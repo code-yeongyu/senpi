@@ -1,14 +1,21 @@
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { ENV_AGENT_DIR, getDebugLogPath } from "../../src/config.ts";
+import { runPrepareChild } from "../../src/runtime-snapshot/prepare-child.ts";
+import { runParentSigkillTrial } from "./parent-sigkill-observer.ts";
 
-const PREPARE_CHILD_MODULE = new URL("../../src/runtime-snapshot/prepare-child.ts", import.meta.url).pathname;
+const PREPARE_CHILD_URL = new URL("../../src/runtime-snapshot/prepare-child.ts", import.meta.url).href;
 const CLI_ENTRY = new URL("../../src/cli.ts", import.meta.url).pathname;
+
+// Preloaded into every thread of a child: the main thread runs on, a worker blocks before its own code starts.
+const BLOCK_WORKERS_URL = `data:text/javascript,${encodeURIComponent(
+	'import { isMainThread } from "node:worker_threads"; if (!isMainThread) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);',
+)}`;
 
 function isAlive(pid: number): boolean {
 	try {
@@ -58,65 +65,29 @@ async function createChildProbeServer(): Promise<{
 	};
 }
 
-// Linux subreaper observer: sends ZERO signals to child, kills ONLY parent with SIGKILL, and collects exact waitpid WTERMSIG of the orphaned child.
-function runLinuxSubreaperSigkillTrial(
-	runtime: "node" | "bun",
-	parentEntry: string,
-	childEntry: string,
-	socketPath: string,
-	extraEnv: Record<string, string> = {},
-): { childSignal: number; childExitCode: number | null; elapsedMs: number } {
-	const pyScript = `
-import ctypes, json, os, signal, socket, subprocess, sys, time
-assert ctypes.CDLL(None).prctl(36, 1, 0, 0, 0) == 0  # PR_SET_CHILD_SUBREAPER
-runtime, parent_entry, child_entry, sock_path = sys.argv[1:5]
-srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-srv.bind(sock_path)
-srv.listen(1)
-env = os.environ.copy()
-parent = subprocess.Popen([runtime, parent_entry, child_entry], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-srv.settimeout(5.0)
-conn, _ = srv.accept()
-data = b""
-while bytes([10]) not in data:
-    chunk = conn.recv(64)
-    if not chunk:
-        break
-    data += chunk
-child_pid = int(data.split(bytes([10]), 1)[0].decode().strip())
-# Allow synchronous busy loop to engage when testing sync preemption.
-conn.close()
-srv.close()
-os.kill(parent.pid, signal.SIGKILL)
-parent.wait()
-t0 = time.monotonic()
-# Wait strictly without signaling the child; bounded by alarm so a leaked child fails deterministically.
-def on_alarm(_sig, _frame):
-    raise TimeoutError("child survived >250ms after parent SIGKILL")
-signal.signal(signal.SIGALRM, on_alarm)
-signal.setitimer(signal.ITIMER_REAL, 0.25)
-try:
-    _, status = os.waitpid(child_pid, 0)
-    elapsed_ms = (time.monotonic() - t0) * 1000.0
-finally:
-    signal.setitimer(signal.ITIMER_REAL, 0)
-sig = os.WTERMSIG(status) if os.WIFSIGNALED(status) else 0
-code = os.WEXITSTATUS(status) if os.WIFEXITED(status) else None
-print(json.dumps({"childSignal": sig, "childExitCode": code, "elapsedMs": round(elapsed_ms, 2)}))
+const PARENT_SOURCE = `import { runPrepareChild } from ${JSON.stringify(PREPARE_CHILD_URL)};
+await runPrepareChild(process.argv[2], []);
 `;
-	const res = spawnSync("python3", ["-c", pyScript, runtime, parentEntry, childEntry, socketPath], {
-		env: { ...process.env, ...extraEnv },
-		encoding: "utf8",
-		timeout: 15_000,
-	});
-	if (res.status !== 0) {
-		throw new Error(`subreaper trial failed (rc=${res.status}): ${res.stderr}`);
-	}
-	return JSON.parse(res.stdout.trim()) as { childSignal: number; childExitCode: number | null; elapsedMs: number };
+
+/** Paths for one trial, removed when the calling test ends. The child creates `workedPath` once it has worked. */
+function createTrialFiles() {
+	const dir = mkdtempSync(join(tmpdir(), "senpi-9418-"));
+	onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+	const parentEntry = join(dir, "parent-entry.mjs");
+	writeFileSync(parentEntry, PARENT_SOURCE);
+	return {
+		parentEntry,
+		childEntry: join(dir, "child-entry.mjs"),
+		socketPath: join(dir, "probe.sock"),
+		workedPath: join(dir, "worked"),
+		agentDir: join(dir, "agent"),
+	};
 }
 
 describe.skipIf(process.platform === "win32")("prepare-child parent lifetime binding (#9254)", () => {
 	describe.skipIf(process.platform !== "linux")("Linux subreaper exact-SIGKILL proofs (zero observer signals)", () => {
+		// No claim about writes here: an armed watchdog still has to be scheduled after the parent's death, so a child
+		// that is already working can finish a write of that moment. What holds is that the lifetime binding ends it.
 		it.each([
 			{ runtime: "node" as const, mode: "idle", skipPdeathsig: "0" },
 			{ runtime: "bun" as const, mode: "idle", skipPdeathsig: "0" },
@@ -124,54 +95,83 @@ describe.skipIf(process.platform === "win32")("prepare-child parent lifetime bin
 			{ runtime: "node" as const, mode: "sync-busy", skipPdeathsig: "0" },
 			{ runtime: "bun" as const, mode: "sync-busy", skipPdeathsig: "1" },
 		])(
-			"under $runtime ($mode, skipPdeathsig=$skipPdeathsig): parent SIGKILL kills prepare-child strictly by SIGKILL (signal 9) within 100ms with 0 post-death writes",
+			"under $runtime ($mode, skipPdeathsig=$skipPdeathsig): parent SIGKILL ends a working prepare child strictly by SIGKILL (signal 9)",
 			({ runtime, mode, skipPdeathsig }) => {
-				const dir = mkdtempSync(join(tmpdir(), "senpi-9254-subreaper-"));
-				const markerDir = join(dir, "writes");
-				const sockPath = join(dir, "probe.sock");
-				const childEntry = join(dir, "child-entry.mjs");
-				const parentEntry = join(dir, "parent-entry.mjs");
-				try {
-					const afterReady =
-						mode === "sync-busy"
-							? "while (true) {}"
-							: `setInterval(() => { try { writeFileSync(join(${JSON.stringify(markerDir)}, "leaked-" + Date.now() + ".txt"), "leak"); } catch {} }, 40);`;
-					writeFileSync(
-						childEntry,
-						`import { mkdirSync, writeFileSync } from "node:fs";
-import { createConnection } from "node:net";
-import { join } from "node:path";
-const mod = await import(${JSON.stringify(pathToFileURL(PREPARE_CHILD_MODULE).href)});
-mod.bindPrepareChildToParentLifetime();
-mkdirSync(${JSON.stringify(markerDir)}, { recursive: true });
-const conn = createConnection(${JSON.stringify(sockPath)}, () => {
+				const files = createTrialFiles();
+				writeFileSync(
+					files.childEntry,
+					`import { createConnection } from "node:net";
+import { bindPrepareChildToParentLifetime } from ${JSON.stringify(PREPARE_CHILD_URL)};
+bindPrepareChildToParentLifetime();
+const conn = createConnection(${JSON.stringify(files.socketPath)}, () => {
 	conn.write(String(process.pid) + "\\n", () => {
-		${afterReady}
+		${mode === "sync-busy" ? "while (true) {}" : "setInterval(() => {}, 10_000);"}
 	});
 });
 `,
-					);
-					writeFileSync(
-						parentEntry,
-						`import { runPrepareChild } from ${JSON.stringify(pathToFileURL(PREPARE_CHILD_MODULE).href)};
-await runPrepareChild(process.argv[2], []);
-`,
-					);
-
-					const trial = runLinuxSubreaperSigkillTrial(runtime, parentEntry, childEntry, sockPath, {
-						SENPI_PREPARE_SKIP_PDEATHSIG: skipPdeathsig,
-					});
-					expect(trial.childSignal).toBe(9);
-					expect(trial.childExitCode).toBeNull();
-					expect(trial.elapsedMs).toBeLessThanOrEqual(100);
-					const leaked = readdirSync(markerDir).filter((f) => f.startsWith("leaked-"));
-					expect(leaked).toEqual([]);
-				} finally {
-					rmSync(dir, { recursive: true, force: true });
-				}
+				);
+				const trial = runParentSigkillTrial({
+					runtime,
+					...files,
+					env: { SENPI_PREPARE_SKIP_PDEATHSIG: skipPdeathsig },
+				});
+				expect(trial).toEqual({ childSignal: 9, childExitCode: null, survived: false });
 			},
 		);
+
+		// #9418: Node has no guard but the watchdog, so binding must not return before it is armed. The parent is dead
+		// and reaped before the child binds, which makes the order certain. The child withholds the parent's pid, so
+		// that only the watchdog can notice: a parent that dies right after the first ppid check looks the same.
+		it("under node: a parent that dies before the watchdog is armed leaves a child that never starts to work", () => {
+			const files = createTrialFiles();
+			writeFileSync(
+				files.childEntry,
+				`import { writeFileSync } from "node:fs";
+import { createConnection } from "node:net";
+import { bindPrepareChildToParentLifetime } from ${JSON.stringify(PREPARE_CHILD_URL)};
+const conn = createConnection(${JSON.stringify(files.socketPath)}, () => conn.write(String(process.pid) + "\\n"));
+conn.once("data", () => {
+	delete process.env.SENPI_RUNTIME_PREPARE_PARENT_PID;
+	bindPrepareChildToParentLifetime();
+	writeFileSync(${JSON.stringify(files.workedPath)}, "");
+	setInterval(() => {}, 10_000);
+});
+`,
+			);
+			const trial = runParentSigkillTrial({ runtime: "node", ...files });
+			expect({ worked: existsSync(files.workedPath), ...trial }).toEqual({
+				worked: false,
+				childSignal: 9,
+				childExitCode: null,
+				survived: false,
+			});
+		});
 	});
+
+	// #9418: the outcome when the only guard under Node is missing.
+	it.each([
+		{ reason: "never arms", execArgv: ["--import", BLOCK_WORKERS_URL], beforeBind: "" },
+		{ reason: "has no pipe", execArgv: [], beforeBind: 'process.env.SENPI_RUNTIME_PREPARE_LIFETIME_FD = "99";' },
+	])(
+		"under node: a watchdog that $reason ends the prepare child before it works, and the launch logs it and goes on",
+		async ({ execArgv, beforeBind }) => {
+			const files = createTrialFiles();
+			vi.stubEnv(ENV_AGENT_DIR, files.agentDir);
+			onTestFinished(() => void vi.unstubAllEnvs());
+			writeFileSync(
+				files.childEntry,
+				`import { writeFileSync } from "node:fs";
+import { bindPrepareChildToParentLifetime } from ${JSON.stringify(PREPARE_CHILD_URL)};
+${beforeBind}
+bindPrepareChildToParentLifetime();
+writeFileSync(${JSON.stringify(files.workedPath)}, "");
+`,
+			);
+			expect(await runPrepareChild(files.childEntry, [], { execArgv })).toBe("failed");
+			expect(existsSync(files.workedPath)).toBe(false);
+			expect(existsSync(getDebugLogPath())).toBe(true);
+		},
+	);
 
 	it.each(["node", "bun"] as const)(
 		"under %s: spawn-to-arm ppid mismatch exits strictly by SIGKILL before creating compile-cache or agent dir",
@@ -229,12 +229,7 @@ const conn = createConnection(${JSON.stringify(probe.socketPath)}, () => {
 setInterval(() => {}, 10_000);
 `,
 				);
-				writeFileSync(
-					parentEntry,
-					`import { runPrepareChild } from ${JSON.stringify(pathToFileURL(PREPARE_CHILD_MODULE).href)};
-await runPrepareChild(process.argv[2], []);
-`,
-				);
+				writeFileSync(parentEntry, PARENT_SOURCE);
 				const childReady = probe.waitForChild();
 				const parent = spawn(runtime, [parentEntry, childEntry], { stdio: ["ignore", "pipe", "pipe"] });
 				const { pid: childPid } = await childReady;
