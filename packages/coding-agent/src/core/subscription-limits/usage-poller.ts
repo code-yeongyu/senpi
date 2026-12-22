@@ -9,6 +9,7 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { AuthStorage } from "../auth-storage.ts";
+import { readClaudeCliKeychainToken } from "../extensions/builtin/anthropic-subscription/claude-cli-keychain.ts";
 import { type SubscriptionLimitStore, subscriptionLimits } from "./limit-store.ts";
 import { listPollAccounts, type PollAccount, SIGN_IN_NEEDED } from "./usage-accounts.ts";
 import {
@@ -122,9 +123,15 @@ export class UsagePoller {
 		const interval = POLL_INTERVAL_MS[account.provider];
 		const now = this.#deps.now();
 		const credential = await account.access(signal);
-		if (credential === undefined) {
-			// Nothing to ask with yet: keep what is known and look again next interval.
-			return { ...(previous ?? { windows: [], updatedAt: now, pending: true }), nextAt: now + interval };
+		if (credential === undefined || "keychainUnreadable" in credential) {
+			// Nothing to ask with yet: keep what is known and look again next interval, or, so that polls do not keep
+			// raising a macOS Keychain prompt, after the longest backoff.
+			const keychainUnreadable = credential?.keychainUnreadable;
+			return {
+				...(previous ?? { windows: [], updatedAt: now, pending: true }),
+				keychainUnreadable,
+				nextAt: now + (keychainUnreadable ? MAX_BACKOFF_MS : interval),
+			};
 		}
 		if ("error" in credential) {
 			return { windows: [], error: credential.error, updatedAt: now, nextAt: now + SIGNED_OUT_INTERVALS * interval };
@@ -218,6 +225,7 @@ export function startSubscriptionUsagePolling(options: {
 				env: (name) => process.env[name],
 				now: Date.now,
 				agentDir: options.agentDir,
+				readClaudeCliKeychain: readClaudeCliKeychainToken,
 			}),
 		fetch: fetchUsageJson,
 		now: Date.now,

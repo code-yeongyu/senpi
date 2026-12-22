@@ -3,8 +3,9 @@
  * (senpi#3684): a Claude account by its slot name, a ChatGPT account by its pool slot name (`default` for a
  * single login). The token is read only when a poll is actually due. A Claude account polls with its
  * `CLAUDE_CODE_OAUTH_TOKEN` env token, or, for a claude CLI account, with the access token the CLI keeps in its
- * own store, read as it stands: senpi never refreshes a Claude token (senpi#4436), so an expired one waits for
- * the CLI's next turn. Tokens never leave this module's callers: they go into one request header and nowhere else.
+ * own store (its credential file, or its Keychain item on macOS, senpi#6361), read as it stands: senpi never refreshes
+ * a Claude token (senpi#4436), so an expired one waits for the CLI's next turn. Tokens never leave this module's
+ * callers: they go into one request header and nowhere else.
  */
 import type { Credential, CredentialStore } from "@earendil-works/pi-ai";
 import { listSlots, type PooledCredential } from "@earendil-works/pi-ai/auth/pool/slots";
@@ -17,13 +18,22 @@ import {
 } from "../extensions/builtin/anthropic-subscription/accounts.ts";
 import {
 	accountDirFor,
+	isAccountDir,
 	isValidAccountDirId,
-	readClaudeCliAccessToken,
+	readClaudeCliLogin,
 } from "../extensions/builtin/anthropic-subscription/claude-cli-account-dir.ts";
+import type { ClaudeCliKeychainRead } from "../extensions/builtin/anthropic-subscription/claude-cli-keychain.ts";
 import type { UsageProvider } from "./usage-endpoints.ts";
 
-/** `undefined`: nothing usable to ask with right now (an expired ChatGPT token a turn will renew). */
-export type AccessResult = { readonly access: string } | { readonly error: string } | undefined;
+/**
+ * `undefined`: nothing usable to ask with right now (an expired ChatGPT token a turn will renew). `keychainUnreadable`:
+ * the Keychain item could not be read, and trying again can raise the same macOS access prompt.
+ */
+export type AccessResult =
+	| { readonly access: string }
+	| { readonly error: string }
+	| { readonly keychainUnreadable: true }
+	| undefined;
 
 export interface PollAccount {
 	readonly provider: UsageProvider;
@@ -37,6 +47,8 @@ export interface AccountSources {
 	readonly now: () => number;
 	/** Where the claude CLI account dirs live; without it, only env token accounts are polled. */
 	readonly agentDir?: string;
+	/** Reads the Keychain item the claude CLI keeps for a config dir on macOS; without it, only its file is read. */
+	readonly readClaudeCliKeychain?: (configDir: string, now: number) => Promise<ClaudeCliKeychainRead | undefined>;
 }
 
 export const SIGN_IN_NEEDED = "auth stale - run /login";
@@ -72,8 +84,13 @@ function claudeAccounts(stored: Credential | undefined, sources: AccountSources)
 				provider: "anthropic-subscription",
 				account: slot.name,
 				async access() {
-					const token = await readClaudeCliAccessToken(accountDir, sources.now());
-					return token === undefined ? undefined : { access: token };
+					const file = await readClaudeCliLogin(accountDir, sources.now());
+					if (file.kind === "token") return { access: file.accessToken };
+					// The Keychain never stands in for a credential file or a linked account dir this engine rejects.
+					if (file.kind !== "missing" || !(await isAccountDir(accountDir))) return undefined;
+					const keychain = await sources.readClaudeCliKeychain?.(accountDir, sources.now());
+					if (keychain?.kind === "token") return { access: keychain.accessToken };
+					return keychain?.kind === "unreadable" ? { keychainUnreadable: true } : undefined;
 				},
 			},
 		];
