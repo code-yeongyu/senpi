@@ -447,7 +447,7 @@ describe("PipeFallbackSession on real Windows", () => {
 						"-NonInteractive",
 						"-Command",
 						`$ErrorActionPreference = 'Stop'
-$ping = Get-Process -Id (Get-CimInstance Win32_Process -Filter "ParentProcessId=${session.pid} AND Name='PING.EXE'").ProcessId
+$ping = Get-Process -Id (([wmisearcher]"SELECT ProcessId FROM Win32_Process WHERE ParentProcessId=${session.pid} AND Name='PING.EXE'").Get() | ForEach-Object { $_['ProcessId'] })
 $null = $ping.Handle
 [Console]::WriteLine('watching')
 $gone = $ping.WaitForExit(20000)
