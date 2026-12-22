@@ -6,7 +6,7 @@ on:
     # publish.
     branches: [main, 'hotfix/v*']
   # Pull requests run this workflow through ci-pr.yml, whose `ci` job calls it, so the required check keeps its name
-  # `ci / Check and test` (senpi#7969). Workflow and scope changes exercise the same jobs as main.
+  # `ci / Check and test` (senpi#7969). A workflow, scope, lockfile or install-input change runs main's jobs.
   workflow_call:
   # Checkpoint run (senpi#7914): ci-checkpoint.yml dispatches this workflow on main every 30 minutes, in its own group
   # that main pushes never replace, so a stream of merges cannot keep every main commit from reaching a settled
@@ -92,8 +92,8 @@ jobs:
     outputs:
       cases: ${{ steps.select.outputs.cases }}
       full_ci: ${{ steps.select.outputs.full_ci }}
-      # senpi#9070: "true" when the pull request changes a path under packages/coding-agent; the coding-agent shards
-      # and the workspace tests then run on the pull request instead of only on the main push after the merge.
+      # senpi#9070: "true" when the pull request changes packages/coding-agent or the source of a package it loads; the
+      # coding-agent shards and the workspace tests then run on the pull request, not only on the main push after it.
       coding_agent: ${{ steps.select.outputs.coding_agent }}
     steps:
       - name: Checkout
@@ -1838,7 +1838,7 @@ jobs:
         run: node scripts/test-temp-guard.mjs snapshot local-ignore/test-temp-before.json --export-env
 
       # senpi#8885: the RPC session-path guards are static analyses of the source graph with frozen, shrink-only
-      # baselines. They also run in the coding-agent shards, which a pull request skips (senpi#7904), so run them
+      # baselines. They also run in the coding-agent shards, which a light pull request skips (senpi#7904), so run them
       # here as well: a PR that adds synchronous work or a new sync caller on the session path fails before merge.
       - name: Session-path sync guards
         working-directory: packages/coding-agent
