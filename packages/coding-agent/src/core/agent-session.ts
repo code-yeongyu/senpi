@@ -15829,9 +15829,13 @@ export class AgentSession {
 				// The fallback starts fresh; the failed model's transient attempts do not carry over.
 				this._retryAttempt = 1;
 			}
-		} else if (this._isCircuitProbeOnCurrentModel() && this._retryFallback.canTryFallback()) {
-			// A half-open probe proves nothing by retrying: its first provider-health
-			// failure reopens the circuit and moves on instead of spending the budget.
+		} else if (
+			(this._isCircuitProbeOnCurrentModel() || this._retryFallback.knownOpenFailureOnCurrentModel()) &&
+			this._retryFallback.canTryFallback()
+		) {
+			// A half-open probe — or a reverted primary whose circuit is still open from this
+			// session's own failure — proves nothing by retrying: its first provider-health
+			// failure returns to the chain instead of spending the same-model retry budget.
 			switchedFallback = await tryFallback("transient", {
 				errorMessage,
 				retryAfterMs: this._getProviderRetryDelayMs(errorMessage),

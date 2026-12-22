@@ -480,6 +480,15 @@
         "packages/coding-agent/src/modes/rpc/host-ensure-start.ts"
       ],
       "description": "Bun skips serialized cold prepare child, flushes programmatic or inherited compile cache before mode start or one-shot stdout (#9215, #9252), and finalized snapshots settle stat identity immediately"
+    },
+    {
+      "id": "turn-start-open-circuit",
+      "spec": "specs/tla/turn-start-open-circuit.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/agent-session.ts",
+        "packages/coding-agent/src/core/retry-fallback/controller.ts"
+      ],
+      "description": "The turn after a turn-level fallback probes the chosen model once and returns to the chain on its first failure; a recovered primary stays (#9431)"
     }
   ]
 }

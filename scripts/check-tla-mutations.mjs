@@ -340,6 +340,21 @@ faults["shell-resolve"].push(
 
 const { models } = JSON.parse(readFileSync("specs/tla/manifest.json", "utf8"));
 assert.ok(models.length > 0, "No models registered");
+faults["turn-start-open-circuit"] = [
+	["if (probeActive) {", "if (false) {", "probeTurnHasSingleAttempt", "primaryFails"],
+	[
+		'if (phase !== "request" || model !== "primary" || primaryHealthy) return',
+		'if (phase !== "request" || model !== "primary") return',
+		"recoveredPrimaryStays",
+		"fallbackSwitches",
+	],
+	[
+		'if (phase !== "request" || model !== "fallback") return\n\tanswers++',
+		'if (phase !== "request" || model !== "fallback") return\n\tanswers += 2',
+		"noDuplicateTurn",
+		"fallbackAnswers",
+	],
+];
 faults["longsession-memory-and-rpc-liveness"] = [
 	["\tmcpInFlight--\n\tcallerListeners--", "\tmcpInFlight--", "mcpListenersMatchInFlight", "finishMcpCall"],
 	["\tgetStateInFlight--", "\tgetStateInFlight--\n\trehydratedByRead = true\n\tresidentBlobs = 2", "readOnlyProbeNeverRehydrates", "finishGetState"],
