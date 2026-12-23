@@ -153,7 +153,7 @@ Direct local Warp-on-WSL sessions accept both `ctrl+v` and `alt+v` for clipboard
 
 Windows Terminal (native Windows and WSL) and Warp on WSL send an empty bracketed-paste event when Ctrl+V finds only an image on the Windows clipboard. In a direct local session the composer then reads the system clipboard through the same image/text paste handler. Non-empty bracketed text pastes and other terminal sessions keep their existing behavior.
 
-This compatibility handling is limited to direct Warp-on-WSL sessions. It does not add Ctrl+V image paste support to Windows Terminal, native Windows, other WSL terminals, SSH, or multiplexers.
+This compatibility handling is limited to direct local sessions in those terminals. It does not add Ctrl+V image paste support to other Windows or WSL terminals, SSH, or multiplexers.
 
 User-verified image attachment after Ctrl+V in Warp on WSL:
 
