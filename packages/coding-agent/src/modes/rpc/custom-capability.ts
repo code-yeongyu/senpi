@@ -40,6 +40,8 @@ export const STOP_KEEP_PERSON_QUEUED_CAPABILITY = "stop_keep_person_queued";
 export const SESSION_HELD_CAPABILITY = "session_held";
 /** Host supports explicit held-wake release; its command reply acknowledges admission. */
 export const RESUME_SESSION_CAPABILITY = "resume_session";
+/** Peer resume checks the observed pause and Stop/parent holds through final turn admission (senpi#7104). */
+export const GUARDED_RESUME_CAPABILITY = "resume_session_guarded_admission_v1";
 /** Host honors open_session.attended:false instead of silently starting unattended work. */
 export const ATTENDED_CAPABILITY = "attended";
 /**
@@ -214,6 +216,8 @@ export const SESSION_ENV_CAPABILITY = "session_env";
  * never written to a settings file and never seen by another session on the host.
  */
 export const RETRY_FALLBACK_PROFILE_CAPABILITY = "retry_fallback_profile";
+/** This host or command validates and enforces retryFallback.retryReasons. */
+export const RETRY_FALLBACK_REASONS_CAPABILITY = "retry_fallback_reasons";
 
 /**
  * HOST capability: this host honors `open_session.persona` (`{ appendSystemPrompt?, tools?, excludeTools? }`). The

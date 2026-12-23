@@ -6,7 +6,7 @@ import type {
 } from "@code-yeongyu/senpi";
 import { type TSchema, type TUnsafe, Type } from "typebox";
 import type { KernelMemoryReport } from "../bridge/memory-protocol.ts";
-import type { HostToKernelMessage, KernelToHostMessage } from "../bridge/protocol.ts";
+import type { HostToKernelMessage, KernelToHostMessage, ModelEnvironment } from "../bridge/protocol.ts";
 import type { QueuedWait } from "./queued-wait.ts";
 import {
 	DEFAULT_FOREGROUND_WINDOW_SECONDS,
@@ -48,7 +48,7 @@ function timeoutFieldDescription(deadlines: EvalDeadlineSeconds): string {
 }
 
 function onTimeoutFieldDescription(deadlines: EvalDeadlineSeconds): string {
-	return `'detach' (interactive default): the call returns after ${deadlines.detachAfterSeconds}s of the cell's own work (a host tool call in flight can hold it up to the ${deadlines.foregroundWindowSeconds}s foreground window) while the cell keeps running; completion arrives as a notification. 'error' (print/json default): the call blocks until the cell settles or a deadline kills it.`;
+	return `'detach' (interactive default): the call returns after ${deadlines.detachAfterSeconds}s of the cell's own work (a host tool call in flight can hold it up to the ${deadlines.foregroundWindowSeconds}s foreground window) while the cell keeps running; completion arrives as a notification. 'error' (print/json default): the call blocks until the cell settles or a deadline kills it, but an interactive call still detaches at the ${deadlines.foregroundWindowSeconds}s window. A queued message detaches an interactive call at once.`;
 }
 
 export interface EvalToolInput {
@@ -61,8 +61,8 @@ export interface EvalToolInput {
 	readonly reset?: boolean;
 	/** Run in a fresh sandbox VM instead of the persistent kernel; accepted only while `sandbox.enabled` is on. */
 	readonly isolate?: boolean;
-	/** Set when the call omitted language and it was filled (senpi#5154); the result then says so. */
-	readonly language_inferred?: "only-enabled-language" | "code-markers";
+	/** Set when the call omitted language and it was filled (senpi#5154, senpi#9338); the result then says so. */
+	readonly language_inferred?: "only-enabled-language" | "code-markers" | "session-language";
 }
 
 export interface EvalListInput {
@@ -183,6 +183,7 @@ export type HostCellExecutor = (context: {
 }) => Promise<HostCellOutcome>;
 
 export interface EvalKernelRunInput {
+	readonly modelEnv?: ModelEnvironment;
 	readonly cellId: string;
 	readonly code: string;
 	readonly host?: HostCellExecutor;
@@ -264,6 +265,8 @@ export interface EvalKernel {
 
 export interface EvalKernelManager {
 	getKernel(language: EvalLanguage, onMessage: (message: KernelToHostMessage) => void): Promise<EvalKernel>;
+	/** The languages a cell has asked a kernel for in this session; an ambiguous run falls back to the only one (senpi#9338). */
+	startedLanguages?(): readonly EvalLanguage[];
 	/**
 	 * Drops the per-cell listener `getKernel` registered for `language` once that cell settled.
 	 * Identity-checked, so releasing a superseded listener never unbinds a newer cell's listener.

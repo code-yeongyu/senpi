@@ -98,6 +98,7 @@ const THINKING_LEVEL_MAP = [
 	"thinkingLevelMap.high",
 	"thinkingLevelMap.xhigh",
 	"thinkingLevelMap.max",
+	"thinkingLevelMap.persistent",
 ] as const;
 const INPUT_LIMITS = [
 	"inputLimits.maxRequestBytes",

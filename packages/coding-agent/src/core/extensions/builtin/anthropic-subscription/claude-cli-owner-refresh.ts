@@ -30,7 +30,7 @@ export type OwnerLoginRefresh<T extends ClaudeCliLoginRead> = LoginRefreshLockWa
 	readonly ownerAccountDir: string;
 	readonly read: () => Promise<T>;
 	/** Runs the refresh; `signal` aborts at the deadline or when the caller aborts. */
-	readonly refresh: (signal: AbortSignal) => Promise<void>;
+	readonly refresh: (signal: AbortSignal, current: T) => Promise<void>;
 	readonly timeoutMs: number;
 };
 
@@ -131,26 +131,16 @@ export async function refreshOwnerLogin<T extends ClaudeCliLoginRead>(input: Own
 		);
 		try {
 			const current = await input.read();
-			if (current.kind !== "stale") return current;
 			held.assertHeld();
+			if (current.kind !== "stale") return current;
 			const stop = input.signal ? AbortSignal.any([input.signal, lost.signal]) : lost.signal;
-			await refreshWithin(input.refresh, input.timeoutMs, stop);
-			return await input.read();
+			await refreshWithin((signal) => input.refresh(signal, current), input.timeoutMs, stop);
+			held.assertHeld();
+			const renewed = await input.read();
+			held.assertHeld();
+			return renewed;
 		} finally {
 			await held.release();
 		}
-	});
-}
-
-/**
- * Waits out a refresh another engine holds for this account dir's login, so a turn on the account's own store never
- * starts while its refresh token is being rotated. The lock is released before the turn: the claude CLI serializes its
- * own refreshes inside the config dir.
- */
-export async function awaitLoginRefresh(accountDir: string, wait: LoginRefreshLockWait = {}): Promise<void> {
-	const lockfilePath = await loginRefreshLockPath(accountDir);
-	await serializeByKey(lockfilePath, async () => {
-		// Released at once with no work under it, so a loss in between has nothing to stop.
-		await (await acquireLoginRefreshLock(lockfilePath, wait, () => {})).release();
 	});
 }

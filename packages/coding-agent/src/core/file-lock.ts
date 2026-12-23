@@ -1,7 +1,7 @@
 /**
- * The entry point for async proper-lockfile locks (test/proper-lockfile-reference-guard.test.ts
- * rejects any other proper-lockfile reference under packages/<name>/src except listed lockSync users
- * and listed vendored self-contained files, whose every lock call passes its own onCompromised).
+ * The entry point for proper-lockfile locks, async and sync (test/proper-lockfile-reference-guard.test.ts
+ * rejects any other proper-lockfile reference under packages/<name>/src except listed vendored
+ * self-contained files, whose every lock call passes its own onCompromised).
  *
  * proper-lockfile 4.1.2 refreshes a held lock from a timer: it `stat`s the lock directory, then
  * `utimes` it. Only the `utimes` callback checks `lock.released`. An unlock that lands while the
@@ -16,11 +16,15 @@
  *   and every write under the lock calls `assertHeld()` right before its write or rename, so it
  *   fails with a typed `FileLockLostError` instead of overwriting the new owner's state.
  */
-import { createHash, randomBytes } from "node:crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { createHash } from "node:crypto";
 import * as nodeFs from "node:fs";
 import { basename, resolve } from "node:path";
+import { hasFunctions, realmRegistry, realmRegistryLookup } from "@earendil-works/pi-realm-registry";
 import lockfile from "proper-lockfile";
 import { appendDebugLogEntry } from "./hidden-stdout-log.ts";
+import { lockOwnerRecord, removeOwnerToken } from "./lock-owner.ts";
+import { sessionLockFs } from "./session-lock-fs.ts";
 
 export type FileLockOptions = Omit<lockfile.LockOptions, "onCompromised"> & {
 	/** Called once, while the lock is still held, when the lock is reported compromised. Must not throw. */
@@ -131,11 +135,7 @@ function ownerCheckedFs(
 				return;
 			}
 		}
-		try {
-			tokenFs.unlinkSync(`${lockDir}.owner`);
-		} catch {
-			// No token file: nothing to remove beside the directory.
-		}
+		removeOwnerToken(lockDir, tokenFs.unlinkSync);
 		base.rmdirSync(lockDir);
 	};
 	// A plain object, never a prototype write: under Bun the node:fs module namespace is frozen, and an object built on
@@ -199,7 +199,7 @@ export async function lockWithLossHandling(path: string, options: FileLockOption
 		const canonical = { realpath: true, ...lockOptions }.realpath;
 		const lockDir =
 			lockOptions.lockfilePath ?? `${canonical ? await nodeFs.promises.realpath(path) : resolve(path)}.lock`;
-		const token = randomBytes(16).toString("hex");
+		const token = lockOwnerRecord();
 		await nodeFs.promises.writeFile(`${lockDir}.owner`, token, { mode: 0o600 });
 		ownerToken = token;
 	} catch {
@@ -217,4 +217,85 @@ export async function lockWithLossHandling(path: string, options: FileLockOption
 			if (lostError !== undefined) throw new FileLockLostError(path, lostError);
 		},
 	};
+}
+
+/**
+ * The synchronous lock for callers that cannot await (auth storage, settings and the two trust stores), with the same
+ * owner-checked removal as lockWithLossHandling (senpi#6431). A sync holder cannot refresh, so another caller takes
+ * its lock over only when the holder's whole process stalls past the stale bound inside its critical section (the
+ * machine suspends); on release that holder then leaves the new holder's lock in place instead of removing it by path.
+ * proper-lockfile's sync adapter runs every fs call through the `Sync` variant, so the owner check is `rmdirSync`.
+ */
+type StoreRelease = () => void;
+
+export function lockSyncOwnerChecked(path: string, lockOptions: lockfile.LockOptions = {}): StoreRelease {
+	let ownerToken: string | undefined;
+	const baseFs = (lockOptions as { fs?: LockFs }).fs ?? nodeFs;
+	// Resolve once, before acquisition. The owner token and dependent locks must
+	// use the same resource even when the caller opened through a symlink.
+	const target = lockOptions.realpath === false ? resolve(path) : baseFs.realpathSync(path);
+	const lockDir = lockOptions.lockfilePath ?? `${target}.lock`;
+	const release = lockfile.lockSync(target, {
+		...lockOptions,
+		realpath: false,
+		fs: ownerCheckedFs(
+			baseFs,
+			() => ownerToken,
+			(dir) =>
+				logLockEvent("file lock found taken over at release", {
+					event: "file_lock_lost_at_release",
+					...lockLogFields(dir),
+				}),
+		),
+	});
+	try {
+		const token = lockOwnerRecord();
+		nodeFs.writeFileSync(`${lockDir}.owner`, token, { mode: 0o600 });
+		ownerToken = token;
+	} catch {
+		// No token: release falls back to the library's plain removal, never worse than before.
+	}
+	return release;
+}
+
+type StoreOptions = lockfile.LockOptions & { realpath: false };
+type StoreLock = (path: string, options: StoreOptions) => StoreRelease;
+interface SessionStoreLocks {
+	run<T>(task: () => Promise<T>): Promise<T>;
+	current(): StoreLock | undefined;
+}
+
+const SESSION_STORE_LOCKS = "@code-yeongyu/senpi/session-store-locks/v1";
+
+function isSessionStoreLocks(value: unknown): value is SessionStoreLocks {
+	return hasFunctions(value, ["run", "current"]);
+}
+
+// A plugin's store can live in another copy of the engine. Share the command's
+// lock policy across all copies on this loop.
+function createSessionStoreLocks(): SessionStoreLocks {
+	const scope = new AsyncLocalStorage<StoreLock>();
+	return {
+		current: () => scope.getStore(),
+		run: async (task) => scope.run(lockSessionStore, task),
+	};
+}
+
+export function withSessionStoreLocks<T>(task: () => Promise<T>): Promise<T> {
+	return realmRegistry(SESSION_STORE_LOCKS, createSessionStoreLocks, isSessionStoreLocks).run(task);
+}
+
+export function lockStoreSync(path: string, options: StoreOptions): StoreRelease {
+	const acquire = realmRegistryLookup(SESSION_STORE_LOCKS, isSessionStoreLocks)?.current() ?? lockSyncOwnerChecked;
+	return acquire(path, options);
+}
+
+function lockSessionStore(path: string, options: StoreOptions): StoreRelease {
+	// The library keys its heartbeat and release by the resource, even with an
+	// explicit lockfilePath. Trust and hook state share a parent, but not a lock.
+	const dir = options.lockfilePath ? resolve(options.lockfilePath) : `${resolve(path)}.lock`;
+	const adapter = sessionLockFs(nodeFs);
+	const release = lockfile.lockSync(dir, { ...options, lockfilePath: dir, fs: adapter.fs });
+	adapter.acquired();
+	return release;
 }

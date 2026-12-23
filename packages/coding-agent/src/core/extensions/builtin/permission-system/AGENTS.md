@@ -1,89 +1,78 @@
 # builtin/permission-system
 
-Builtin extension #3. Full port of opencode's permission flow. Loads preset/rule policy from CLI (`--permission-preset`, `--permission tool=action`), settings (`permissionPreset`, `permission`), and per-session approvals. Defaults to the `full-access` preset, persists "always allow" decisions, blocks denied calls with a structured error, and supports parser-aware patterns (bash command prefixes, file path globs for read/write/edit/apply_patch). **JSONL storage shape is a contract — migration required to change it.**
-
-## FILES
-
-```
-permission-system/
-├── index.ts            # Extension entry — wires session_start / tool_call / session_shutdown + UI prompt
-├── internal-tools.ts   # Engine-owned bookkeeping tool classification
-├── service.ts          # Permission service core (ask/reply/list)
-├── evaluate.ts         # Rule evaluator with wildcard matching
-├── wildcard.ts         # Wildcard matcher
-├── types.ts            # Action ("ask"|"allow"|"deny"), preset names, Rule, Request, Reply
-├── settings.ts         # Loads presets/rules from global/project settings.json + approved JSONL
-├── cli.ts              # `--permission-preset` and `--permission tool=action` flag parsers
-├── config.ts           # preset rules / fromConfig / merge / disabled state transforms
-├── storage.ts          # JSONL persistence (CONTRACT — don't change line shape)
-├── arity.ts            # Bash command prefix parser
-├── bash-command-segments.ts # Every simple command a bash call runs (fail closed: `unparsed`)
-├── parsers.ts          # Tool input parser registry (paths, globs, apply_patch bodies)
-├── prompt.ts           # TUI permission prompt
-├── non-interactive.ts  # No-UI fallback (print/json/rpc modes)
-├── events.ts           # permission_asked / permission_replied events
-├── external-dir.ts     # Detects writes outside repo root → forces ask
-└── changes.md          # Fork tracker (apply_patch path extraction 2026-04-13)
-```
-
-## EVAL CELLS (senpi#3210)
-
-- An `eval` call is decided like any tool without a parser of its own: one `eval` request with pattern `*`, evaluated against the active preset. Approving it approves running the cell's code with this process's rights. Plain Node/Bun side effects inside the cell (`fs`, `child_process`, `Bun.*`, network) do not reach the permission system.
-- Calls a cell makes through `tool.*` (bash, write, edit, …) go through the dispatch authorizer (`dispatch-policy.ts`) and get their own decision, as if the model had called them directly.
-- An "always" answer on `eval` therefore allows arbitrary code for the rest of the session.
-- An `eval` tool's own `permissionParser` never downgrades the class: the shared resolver (`permissionRequestsFor` in `parsers.ts`, used by both the `tool_call` handler and `dispatch-policy.ts`) adds the `eval` request to any call whose tool-owned requests don't include it, so a `read`-class answer can never approve a cell (`fallbackEvalPermissionRequest`). It matches the exact name `eval`; a differently named tool whose execution is arbitrary code would need the same guard.
-- Invariant, pinned by `test/permission/eval-preset-floor.test.ts`: under every preset the `eval` call is at least as strict as the strictest of `bash`, `edit` and `write`, and it is `allow` only when every permission is allowed. `decideAuto` never approves `eval`, and any reviewer or judge layered on `auto` must decline it (or review only the nested `tool.*` calls), never approve a cell wholesale.
-
-## BASH COMMANDS
-
-- A `bash` call (and `bash_input`, command `monitor`) is decided on EVERY simple command it runs: `analyzeBashCommand` splits operators, subshells, substitutions and here-document bodies and unwraps wrappers (`env`, `sudo`, `xargs`, `sh -c`, `find -exec`, ...). The request has one arity-prefix pattern per command; all must be allowed and any deny refuses the call. Never decide a bash call on its first word alone.
-- An `unparsed` command is the target `(unparsed) <command>`: only a `*` rule decides it, so no single-command grant can allow it, and its plain words are still matched against deny rules by a deny-only request.
-- Pinned by `test/permission/bash-command-segments.test.ts` (shape x preset table).
+Port of opencode's permission flow. Policy comes from presets and rules in the CLI, global settings and project settings, plus remembered "Allow always" answers. The default preset is `full-access`. The stored approval line format is a contract: changing it requires a migration.
 
 ## WHERE TO LOOK
 
 | Task | File |
-|------|------|
-| Add a new tool-input parser (e.g. for a new edit tool) | `parsers.ts` |
-| Change wildcard rule matching | `evaluate.ts` |
-| Modify the TUI prompt | `prompt.ts` |
-| Migrate JSONL approval shape | `storage.ts` — and write a one-shot migrator |
-| Change "external write requires ask" policy | `external-dir.ts` |
-| Add a no-UI mode | `non-interactive.ts` (used by `--mode print/json/rpc`) |
+|---|---|
+| Event wiring, prompting, persisting answers | `index.ts` |
+| Preset rules, unknown actions, narrow-only project rules | `config.ts` |
+| Layer order and project trust | `settings.ts` |
+| Final decision for one target (deny, approval, preset) | `decide-target.ts`, called from `service.ts` |
+| Rule matching | `evaluate.ts`, `wildcard.ts` |
+| What a tool call asks for | `parsers.ts`, `read-permission.ts` |
+| Bash analysis and prefixes | `bash-command-segments.ts`, `arity.ts` |
+| Paths outside the working directory | `external-dir.ts`, `external-spellings.ts`, `external-pattern.ts` |
+| Matching a file through any alias | `path-identity*.ts`, `path-facts.ts`, `mount-table.ts` |
+| The `auto` preset's allowlist | `auto-policy.ts` and the other `auto-*.ts` files |
+| Bookkeeping tools that skip the check | `internal-tools.ts` |
+| Approvals store | `storage.ts` |
+| No one to ask | `non-interactive.ts` |
+| Calls made by other tools | `dispatch-policy.ts`, `dispatch.ts` |
 
-## RULE EVALUATION (order)
+## DECISION ORDER
 
-`evaluate.ts` is **last-match-wins** over the concatenated ruleset; later sources override earlier ones:
+Static rules are concatenated in this order and the last match wins:
 
-1. **Default preset** — `full-access`.
-2. **Global preset** (`~/.senpi/agent/settings.json` `permissionPreset`).
-3. **Global settings** (`~/.senpi/agent/settings.json` `permission`).
-4. **Project preset** (`.senpi/settings.json` `permissionPreset`).
-5. **Project settings** (`.senpi/settings.json` `permission`).
-6. **CLI preset** (`--permission-preset`).
-7. **CLI flags** (`--permission`).
-8. **Session approvals** — in-memory "always allow" rules; new ones are persisted to the agent-dir store at `<agentDir>/permissions/approved/<project-hash>.jsonl` (validated, allow-only, symlink-safe), appended at answer time and at session shutdown. The legacy `<projectDir>/.senpi/permissions-approved.jsonl` is imported once, validated, then removed.
-9. **No match** — interactive → ask; non-interactive → block (`non-interactive.ts`).
+1. The default preset, `full-access`.
+2. Global preset, then global rules (`<agentDir>/settings.json`).
+3. Project preset, then project rules (`.senpi/settings.json`).
+4. CLI preset (`--permission-preset`), then CLI rules (`--permission tool=action` or `tool:pattern=action`).
 
-Presets other than `full-access` start with `*=ask` so they mask lower-precedence wildcard allows before adding their own allows.
+These rules then apply on top:
 
-Pattern syntax: tool name + optional arg pattern, e.g. `bash:rm *`, `write:/etc/**`. Wildcard matching in `wildcard.ts`, rule lookup in `evaluate.ts`.
+- When the user's own rules resolve to a deny, it is final: no preset or remembered approval overrides it.
+- A remembered "Allow always" can turn an ask into an allow.
+- An untrusted project may only narrow: its wider preset and its `allow` rules are ignored, and its `ask` and `deny` rules apply only where they are stricter (senpi#8324, senpi#8333).
+- Full access answers asks with allow only when the person chose it (CLI, global settings or the default), not when a project's settings name it (senpi#6918).
+- Under `auto`, the preset's decision and the user's rules are evaluated apart and the stricter wins, so no rule widens the preset.
+- An action other than `allow`, `ask` or `deny` in settings becomes `ask`. A failure to load the rules refuses every call.
+- No match means ask. With no UI, an opener that refuses approvals, or an absent designated answerer, an ask becomes a refusal with a reason.
+
+Presets other than `full-access` start with `*=ask` so they mask lower-precedence wildcard allows. Keep that reset rule when adding a preset.
+
+## APPROVALS STORE
+
+- Approvals live in `<agentDir>/permissions/approved/<project-hash>.jsonl`, outside the workspace, one JSON rule per line. They are appended when the user answers, and at shutdown if that write failed.
+- Loading accepts only `allow` lines with a concrete permission and the user-answer source marker, and never follows a symlink at the store path. The agent's own tools are always denied access to the store.
+- The legacy `<projectDir>/.senpi/permissions-approved.jsonl` is imported once and never read again.
+
+## EVAL CELLS (senpi#3210)
+
+- An `eval` call is one `eval` request with pattern `*`. Approving it approves running the cell's code with this process's rights: plain Node or Bun side effects inside the cell (`fs`, `child_process`, `Bun.*`, network) do not reach the permission system.
+- An "always" answer on `eval` therefore allows arbitrary code from then on.
+- Calls a cell makes through `tool.*` go through the dispatch authorizer and get their own decision, as if the model had called them directly.
+- A tool-owned `permissionParser` never downgrades the class: `permissionRequestsFor` adds the `eval` request to any `eval` call whose own requests omit it. It matches the exact name `eval`; a differently named tool that runs arbitrary code needs the same guard.
+- Invariant, pinned by `test/permission/eval-preset-floor.test.ts`: under every preset `eval` is at least as strict as the strictest of `bash`, `edit` and `write`, and it is `allow` only when every permission is allowed.
+- `decideAuto` never approves `eval`. Any reviewer layered on `auto` must decline it, or review only the nested `tool.*` calls, never approve a cell wholesale.
+- Do not assume deny rules hold inside a cell. `cell-decision.ts` can decide single cell operations and the codemode kernels can enforce them, but no production code connects the two: kernels enforce only when given `permissions`, and only tests pass it (`cell-decision.md`, senpi#4309).
+
+## BASH COMMANDS
+
+- A `bash` call (also `bash_input` and a command `monitor`) is decided on every simple command it runs. `analyzeBashCommand` splits operators, subshells, substitutions and here-documents and unwraps wrappers such as `env`, `sudo`, `xargs`, `sh -c` and `find -exec`.
+- The request has one arity-prefix pattern per command. All must be allowed, and any deny refuses the call. Never decide a bash call on its first word alone.
+- An unparseable command becomes the target `(unparsed) <command>`, which only a `*` rule can decide. Its plain words are still checked against deny rules.
+- Pinned by `test/permission/bash-command-segments.test.ts`.
 
 ## CONVENTIONS
 
-- **JSONL storage is the contract**: `storage.ts` writes append-only newline-delimited JSON. Schema changes require a migration. Other tools (audit, replay) parse this format.
-- **Parsers are tool-aware**: `parsers.ts` extracts the *meaningful* arg per tool — file path for read/write/edit, command prefix for bash, file paths for `apply_patch` body (2026-04-13).
-- **`external-dir.ts` emits an extra permission** when target path is outside repo root. `workspace` and `read-only` ask for that permission unless a later explicit rule allows it.
+- Register a parser in `parsers.ts` for every new tool that changes files. The fallback asks under the tool's own name, so `edit` rules and the outside-directory check would not apply.
+- A parser must classify the exact path the tool will open, not the raw argument, or a spelling the tool normalizes slips past the check (senpi#4311, senpi#4316).
+- `apply_patch` produces one `edit` request per file in the patch body.
+- Do not call blocking filesystem functions while deciding. Read path facts through `path-facts.ts`: a wedged automount would otherwise freeze the host (senpi#4565).
+- `path-identity.ts` has kernel twins in `packages/senpi-codemode/src/kernels/`: `shared/path-identity.mjs` and `py/path_identity.py`. Change all three together and bump `PATH_IDENTITY_VERSION` in each.
+- The prompt must show the same action the parser asked approval for.
+- `events.ts` publishes `permission_asked` and `permission_replied` for other extensions.
 
-## ANTI-PATTERNS
-
-- Changing the JSONL line shape without a migration script — breaks existing approval files.
-- Adding a new tool that mutates files without registering a parser in `parsers.ts` — falls back to wildcard, loses per-path granularity.
-- Bypassing the parser registry from a builtin tool's render path — render and approval must agree on the displayed action.
-- Adding a preset without a reset rule when it needs to override a lower-precedence wildcard allow.
-
-## NOTES
-
-- `apply_patch` permission scope (per-file) was added 2026-04-13 once GPT models routed file edits through `apply_patch`. Without it, every patch would fall back to wildcard edit approval.
-- Print / JSON / RPC modes use `non-interactive.ts` — denies any `ask` result, returning a structured error to the model.
-- `events.ts` emits `permission_asked` / `permission_replied` for telemetry; downstream extensions can subscribe.
+Tests: `packages/coding-agent/test/permission/`.

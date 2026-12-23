@@ -179,3 +179,39 @@ export function shouldTriggerCompaction(
 
 	return usage.tokens >= contextWindow * computeEffectiveThreshold(contextWindow, lastYield);
 }
+
+/** Inputs for the cache-aligned append-only trigger. Kept pure for tla-ts and unit tests. */
+export interface AppendOnlyTriggerInput {
+	tokens: number | null;
+	pendingInputTokens?: number;
+	contextWindow: number;
+	reserveTokens: number;
+	cacheTtlMs: number;
+	lastCacheTouchMs: number | undefined;
+	nowMs: number;
+	idleAfterMs?: number;
+	idleMinTokens?: number;
+	activeTurn: boolean;
+	manual: boolean;
+}
+
+/** Hard ceiling: the next request must not cross the reserved output boundary. */
+export function appendOnlyCeiling(input: Pick<AppendOnlyTriggerInput, "contextWindow" | "reserveTokens">): number {
+	return Math.max(0, input.contextWindow - input.reserveTokens);
+}
+
+/**
+ * Cache-safe dual trigger used by append-only compaction. Ceiling always wins;
+ * idle is best-effort and only fires after the resolved provider cache TTL.
+ */
+export function shouldTriggerAppendOnly(input: AppendOnlyTriggerInput): "ceiling" | "idle" | "manual" | undefined {
+	if (input.manual) return "manual";
+	if (input.tokens === null || input.contextWindow <= 0 || input.activeTurn) return undefined;
+	const tokens = input.tokens + Math.max(0, input.pendingInputTokens ?? 0);
+	if (tokens + input.reserveTokens >= input.contextWindow) return "ceiling";
+	const minimum = Math.min(Math.floor(input.contextWindow / 2), Math.max(200_000, input.idleMinTokens ?? 200_000));
+	const idleAfter = Math.max(300_000, input.idleAfterMs ?? 300_000, input.cacheTtlMs);
+	const cacheCold = input.lastCacheTouchMs === undefined || input.nowMs - input.lastCacheTouchMs >= idleAfter;
+	if (tokens >= minimum && cacheCold) return "idle";
+	return undefined;
+}

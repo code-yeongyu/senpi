@@ -1,7 +1,7 @@
 import type { AssistantMessage, AssistantMessageEventStream } from "../types.ts";
 import { removeToolCalls, rewriteHint } from "./recovery-stream-terminal.ts";
 import type { StreamMessageProjection } from "./stream-wrapper-shared.ts";
-import type { ToolCallFormat } from "./types.ts";
+import type { RecoveryProtocol } from "./types.ts";
 
 export type RecoveryStreamFailure = "collision" | "invalid_content_event_order" | "invalid_native_event_order";
 
@@ -47,7 +47,7 @@ export function terminateRecoveryStreamForFailure(
 	options: {
 		source: AssistantMessage;
 		failure: RecoveryStreamFailure;
-		protocol: ToolCallFormat;
+		protocol: RecoveryProtocol;
 		event?: RecoveryFailureEvent;
 	},
 ): void {

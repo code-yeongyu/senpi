@@ -101,6 +101,7 @@ async function releaseConnectionHolds(
 	// senpi#6443: the name follows the incarnation, as the roles do: a detach or a drop ends it, whatever was held.
 	host.clientIds.delete(connectionId);
 	for (const sessionId of host.sessionsByConnection.get(connectionId)?.keys() ?? []) {
+		host.registry.peek(sessionId)?.spawns?.unwatch(connectionId);
 		host.writer.detachConnectionFromSession(connectionId, sessionId);
 		connectionLeft(host, sessionId, connectionId, incarnation);
 	}
@@ -174,7 +175,11 @@ export async function releaseOwnedSession(host: RouterContext, sessionId: string
 	// Cancel them only here, where the refcount has already decided the session
 	// is being torn down, never on any owner drop.
 	binding?.cancelPendingExtensionUiRequests?.();
-	await finalizeClose(host, sessionId, binding);
+	// The last hold ended the handle, not the transcript. Seal before the writer forgets
+	// the subscriber's last view; neither a disconnect nor a release owes a close reply.
+	await finalizeClose(host, sessionId, binding, () =>
+		host.writer.sealLifecycle(sessionId, { type: "session_closed", sessionId, reason: "last_detach" }),
+	);
 }
 
 /** Detaches the closing connection from the session's record fanout. */
@@ -183,6 +188,7 @@ export function releaseOwnerAttachment(host: RouterContext, owner: string, sessi
 	const count = owned?.get(sessionId);
 	if (!owned || count === undefined) return;
 	if (count === 1) {
+		host.registry.peek(sessionId)?.spawns?.unwatch(owner);
 		host.writer.detachConnectionFromSession(owner, sessionId);
 		owned.delete(sessionId);
 		connectionLeft(host, sessionId, owner, liveIncarnation(host, owner));

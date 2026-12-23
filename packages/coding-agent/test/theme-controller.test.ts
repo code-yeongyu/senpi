@@ -60,6 +60,8 @@ function createController(ui: TUI, getSettingsManager: () => SettingsManager, in
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
+const fullRedraws = (ui: TUI) => vi.mocked(ui.requestRender).mock.calls.filter(([force]) => force === true).length;
+
 afterEach(() => {
 	setTerminalColors({});
 	setTerminalColorScheme(undefined);
@@ -165,6 +167,57 @@ describe("InteractiveThemeController", () => {
 		await query({});
 		await query(structuredClone(DARK));
 		expect(ui.requestRender).toHaveBeenCalledOnce();
+	});
+
+	it("redraws in full when a theme is chosen, but not while it is previewed", async () => {
+		const { ui, queryTerminalColors } = createUi();
+		queryTerminalColors.mockResolvedValue(DARK);
+		const controller = createController(ui, () => SettingsManager.inMemory({ theme: "dark" }));
+		controller.applyFromSettings();
+		await flush();
+		// The first color report only colors the startup frame.
+		expect(fullRedraws(ui)).toBe(0);
+
+		controller.preview("light");
+		expect(fullRedraws(ui)).toBe(0);
+
+		controller.setThemeSetting("light");
+		await flush();
+		expect(theme.name).toBe("light");
+		expect(fullRedraws(ui)).toBe(1);
+
+		controller.setThemeName("dark");
+		expect(fullRedraws(ui)).toBe(2);
+	});
+
+	it("redraws once in full when the terminal switches light/dark under a fixed theme", async () => {
+		const { ui, queryTerminalColors, setTerminalColorSchemeNotifications, emitTerminalColorScheme } = createUi();
+		queryTerminalColors.mockResolvedValue(DARK);
+		const controller = createController(ui, () => SettingsManager.inMemory({ theme: "dark" }));
+		controller.applyFromSettings();
+		await flush();
+		expect(setTerminalColorSchemeNotifications).toHaveBeenCalledWith(true);
+
+		queryTerminalColors.mockResolvedValue(LIGHT);
+		emitTerminalColorScheme("light");
+		await flush();
+
+		expect(theme.name).toBe("dark");
+		expect(fullRedraws(ui)).toBe(1);
+	});
+
+	it("redraws once in full on a light/dark switch from a terminal that reports no colors", async () => {
+		vi.stubEnv("COLORFGBG", "");
+		const { ui, emitTerminalColorScheme } = createUi();
+		const controller = createController(ui, () => SettingsManager.inMemory({ theme: "dark" }));
+		controller.applyFromSettings();
+		await flush();
+		expect(fullRedraws(ui)).toBe(0);
+
+		emitTerminalColorScheme("light");
+		await flush();
+
+		expect(fullRedraws(ui)).toBe(1);
 	});
 
 	it("disables terminal appearance updates when disposed", async () => {

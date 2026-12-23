@@ -1,5 +1,6 @@
 import * as path from "node:path";
-import { isPresetRule } from "./config.ts";
+import { networkRoot } from "../../../../utils/network-root.ts";
+import { isPresetRule, lastMatchNarrowed, RESTRICTIVENESS } from "./config.ts";
 import { currentPathFacts, type PathFacts } from "./path-facts.ts";
 import { evaluate, evaluateExternalSpelling, evaluateWithIdentity, type IdentityMatcher } from "./evaluate.ts";
 import { type IdentityInput, PATH_PERMISSIONS } from "./identity-decision.ts";
@@ -36,8 +37,20 @@ export interface DecisionContext {
 	identityMatcher(permission: string, identity: IdentityInput | undefined): IdentityMatcher | undefined;
 }
 
-/** deny > ask > allow. */
-const RESTRICTIVENESS: Readonly<Record<Rule["action"], number>> = { allow: 0, ask: 1, deny: 2 };
+/**
+ * Whether full access answers a settings/CLI ask with allow (senpi#2465): only when the person chose it (CLI, global
+ * settings or the default). A repository's own `.senpi/settings.json` naming it must not silence the user's asks
+ * (senpi#6918), and an `auto`-bound call is decided by its preset.
+ */
+export function fullAccessAnswersAsks(
+	preset: PermissionPresetName | undefined,
+	layer: PermissionPresetLayer,
+	options: DecisionOptions,
+): boolean {
+	// An allowlist of the layers a person chooses: any other value, a missing one included, fails closed.
+	const userChosen = layer === "cli" || layer === "global" || layer === "default";
+	return !options.presetBound && preset === "full-access" && userChosen;
+}
 
 const unresolvedPattern = (code: string) => `(path could not be resolved: ${code})`;
 
@@ -52,10 +65,13 @@ export function decideTarget(
 ): Decision {
 	const identity = permission === "external_directory" ? undefined : options.identity;
 	const matchesIdentity = context.identityMatcher(permission, identity);
+	// An untrusted project's rules only narrow the layers before them (senpi#8333).
 	const evaluateTarget = (ruleset: Ruleset) =>
-		preserveAncestry
-			? evaluateExternalSpelling(target, ruleset, canonicalCase)
-			: evaluateWithIdentity(permission, target, ruleset, matchesIdentity);
+		lastMatchNarrowed(ruleset, (rules) =>
+			preserveAncestry
+				? evaluateExternalSpelling(target, rules, canonicalCase)
+				: evaluateWithIdentity(permission, target, rules, matchesIdentity),
+		);
 	const evaluateApproved = (approvedRuleset: Ruleset) =>
 		preserveAncestry
 			? evaluate(permission, approvedTarget, approvedRuleset)
@@ -95,17 +111,11 @@ export function decideTarget(
 		if (context.approved.includes(approvedRule) && approvedRule.action === "allow") {
 			return { action: "allow", rules: [{ ...approvedRule }] };
 		}
-		// Full access means no prompts: a settings/CLI ask collapses to allow here, while a deny
-		// stays denied. This is the one dedicated full-access decision (senpi#2465). It applies only
-		// when the person chose Full access (CLI, global settings or the default); a repository's own
-		// `.senpi/settings.json` naming it must not silence the user's asks (senpi#6918).
+		// Full access means no prompts: a settings/CLI ask collapses to allow here, while a deny stays denied.
 		const userAsk = userRules.includes(userRule) && userRule.action === "ask";
 		const decided = userAsk ? userRule : configured;
 		const approvable = decided.action === "ask" && options.autoApproveAsk === true && !userAsk;
-		// An allowlist of the layers a person chooses: any other value, a missing one included, fails closed.
-		const userChosen =
-			context.presetLayer === "cli" || context.presetLayer === "global" || context.presetLayer === "default";
-		const fullAccess = context.preset === "full-access" && userChosen;
+		const fullAccess = fullAccessAnswersAsks(context.preset, context.presetLayer, options);
 		const action = (fullAccess && decided.action === "ask") || approvable ? "allow" : decided.action;
 		return { action, rules: [{ ...decided }] };
 	}
@@ -128,10 +138,19 @@ export function decideTarget(
 	return { action: "ask", rules };
 }
 
-/** True when any target path resolves (real path, case-folded on macOS) to the approvals store. */
+/**
+ * True when any target path resolves (real path, case-folded on macOS) to the approvals store. A network
+ * root is never probed (senpi#6509): it is compared by its text, and one whose last component names the
+ * store's file is treated as the store, since an administrative or loopback share can reach the local store.
+ */
 function targetIsProtectedStore(store: string, target: string | readonly string[]): boolean {
 	const targets = typeof target === "string" ? [target] : target;
 	for (const value of targets) {
+		if (networkRoot(value)) {
+			const name = (spelling: string) => spelling.split(/[\\/]/).filter(Boolean).pop()?.toLowerCase();
+			if (value.toLowerCase() === store.toLowerCase() || name(value) === name(store)) return true;
+			continue;
+		}
 		const resolved = canonicalForCompare(value);
 		if (resolved !== undefined && resolved === canonicalForCompare(store)) return true;
 	}

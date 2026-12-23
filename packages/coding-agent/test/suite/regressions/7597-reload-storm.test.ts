@@ -214,7 +214,7 @@ it("delivers a user edit once to every session, attended or not, with one reload
 // #7599 review: one reload that never settles must not stop watcher reloads for every other session.
 it("releases the queue slot after the bound while a reload that never settles keeps running", async () => {
 	const warnings: string[] = [];
-	const status = { written: false, disabled: true };
+	const status = { written: false, paused: true };
 	const logger: ConfigReloadLogger = {
 		debug: () => status,
 		info: () => status,

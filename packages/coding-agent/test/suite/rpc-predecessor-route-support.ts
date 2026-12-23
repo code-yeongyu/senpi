@@ -31,7 +31,7 @@ export async function fakePredecessor(
 	cleanups: Cleanups,
 	host: { readonly agentDir: string; readonly daemonDir: string },
 	handlers: PredecessorHandlers,
-): Promise<{ readonly kill: () => void }> {
+): Promise<{ readonly kill: () => void; readonly exit: () => Promise<void> }> {
 	const generationDir = join(host.daemonDir, "generations", "pred");
 	const childDir = join(host.daemonDir, "..", "p");
 	await mkdir(generationDir, { recursive: true, mode: 0o700 });
@@ -52,11 +52,15 @@ export async function fakePredecessor(
 	const kill = () => {
 		for (const stream of streams.splice(0)) stream.destroy();
 	};
-	cleanups.push(async () => {
+	let closed: Promise<void> | undefined;
+	/** The predecessor exits: its connections end and its route endpoint stops listening. */
+	const exit = () => {
 		kill();
-		await close();
-	});
-	return { kill };
+		closed ??= close();
+		return closed;
+	};
+	cleanups.push(exit);
+	return { kill, exit };
 }
 
 /**

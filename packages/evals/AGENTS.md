@@ -1,8 +1,7 @@
 # packages/evals
 
 `@code-yeongyu/senpi-evals`: behavioral, model-backed eval suites over a real
-`AgentSession`, adapted to `vitest-evals`. Earned by distinct domain: the only
-token-spending eval surface in the repo.
+`AgentSession`, adapted to `vitest-evals`. Running them spends tokens.
 
 ## WHERE TO LOOK
 
@@ -39,8 +38,8 @@ token-spending eval surface in the repo.
 - Host evals run against workspace source via vitest alias config, not built
   artifacts.
 - Each host invocation writes an ignored `.eval/<timestamp>_<uuid>/` dir:
-  `runs.jsonl` indexing harness runs plus `sessions/` JSONL attachments. Artifacts
-  may contain prompts, responses, source, and tool output, so treat them as sensitive.
+  `runs.jsonl` indexing harness runs, `report.json`, and `sessions/` and `sources/`
+  attachments. Artifacts may contain prompts, responses, source, and tool output, so treat them as sensitive.
 
 ## COMMANDS
 
@@ -53,5 +52,8 @@ PI_PROVIDER=chatgpt-subscription PI_MODEL=gpt-6.1-sol bun run eval       # host 
 bun run eval:docs --provider chatgpt-subscription --model gpt-6.1-sol   # documentation comparison only (Docker)
 bun run test                                               # unit tests, config vitest.test.config.ts
 ```
+
+`bun run eval` passes its flags only to the documentation half, so select the model
+through `PI_PROVIDER` and `PI_MODEL` there.
 
 `PI_EVAL_ARTIFACT_DIR` overrides the host artifact directory.

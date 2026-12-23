@@ -1,9 +1,12 @@
+import { flushStartupCompileCache } from "../../compile-cache.ts";
 /** Starting a fresh generation for `ensureHost`: settings first, then the supervisor, its pidfile, its readiness. */
 import { spawn } from "node:child_process";
 import { spawnWithPrivateFds } from "../../private-fd-spawn.ts";
 import { randomUUID } from "node:crypto";
+import { constants } from "node:fs";
 import { open, readFile } from "node:fs/promises";
 import { keepPreviousDaemonLog } from "./host-daemon-log.ts";
+import { hostLogPrefix, prefixLines } from "./host-supervisor-log.ts";
 import { engineBuildIdentity } from "../../core/engine-build-identity.ts";
 import { type DaemonPidFile, readProcessStartTime, waitForStartTime } from "../../utils/process-identity.ts";
 import { generationPaths, type HostDaemonPaths } from "./host-daemon-paths.ts";
@@ -76,8 +79,11 @@ export async function startHost(
 	// A stranded generation is still writing its diagnostics here; only a fresh endpoint starts over, after keeping the
 	// log it starts over from (#4769).
 	const notKept = generation === 0 ? await keepPreviousDaemonLog(paths) : undefined;
-	const stderr = await open(paths.stderrLog, generation === 0 ? "w" : "a", 0o600);
-	if (notKept !== undefined) await stderr.write(`${notKept}\n`);
+	// Always O_APPEND: a fresh start's offset-based writes would overwrite what a later generation appended (senpi#8515).
+	const fresh = constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_APPEND;
+	const stderr = await open(paths.stderrLog, generation === 0 ? fresh : "a", 0o600);
+	if (notKept !== undefined)
+		await stderr.write(prefixLines(`${notKept}\n`, () => hostLogPrefix(instanceId, process.pid)));
 	let pidFile: DaemonPidFile | undefined;
 	let child: ReturnType<typeof spawn> | undefined;
 	let exitedEarly: ChildExit | undefined;
@@ -220,6 +226,9 @@ export async function startHost(
 	} finally {
 		await stderr.close();
 	}
+	// Overlap any inherited Bun compile-cache flush with the newly spawned daemon's boot so
+	// subsequent host output and exit pay zero extra cold-flush latency (#9252).
+	if (testOptions === undefined) flushStartupCompileCache();
 	const result = await driveStartupToReady({ attempt, socket, childExit, presenterEnrollment, isCompatible });
 	if (result.ready) {
 		await clearStartupIntent(paths.dir);

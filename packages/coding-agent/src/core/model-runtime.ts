@@ -80,6 +80,7 @@ import {
 } from "@earendil-works/pi-ai/utils/model-operations";
 import { APP_NAME, BRAND, getAgentDir } from "../config.ts";
 import { operationSignal, raceWithAbortSignal } from "../utils/abort.ts";
+import { apiKeyReferenceRefusal, type KeyReferenceProblem, type ReadStoredForStatus } from "./api-key-reference-refusal.ts";
 import { AuthStorage as DefaultAuthStorage } from "./auth-storage.ts";
 import { envValue } from "./brand.ts";
 import { signOutClaudeCliSlotsForLogout } from "./credential-accounts-logout.lazy.ts";
@@ -89,7 +90,7 @@ import { retryOnceOnRejectedToken } from "./credential-pool/rejected-token-retry
 import type { RotationSources } from "./credential-pool/rotation-stream.ts";
 import { ModelConfig } from "./model-config.ts";
 import { FileModelsStore, InMemoryCodingAgentModelsStore } from "./models-store.ts";
-import type { StoredProviderEnvReader } from "./provider-api-key-auth.ts";
+import { configuredApiKey, type StoredProviderEnvReader } from "./provider-api-key-auth.ts";
 import {
 	type AuthStatus,
 	type CompatibilityRequestConfig,
@@ -859,6 +860,10 @@ export class ModelRuntime implements Models {
 		}
 	}
 
+	signOutSignal(providerId: string, slotName: string | undefined): AbortSignal | undefined {
+		return this.models.signOutSignal(providerId, slotName);
+	}
+
 	getAuth(providerId: string, overrides?: ModelRuntimeAuthOverrides): Promise<AuthResult | undefined>;
 	getAuth(model: AnyModel, overrides?: ModelRuntimeAuthOverrides): Promise<AuthResult | undefined>;
 	async getAuth(
@@ -1041,6 +1046,27 @@ export class ModelRuntime implements Models {
 		return this.resolveProviderAuth(providerId).status;
 	}
 
+	/**
+	 * Why a request would refuse the reference that holds the provider's API key (senpi#9465). `readStored` lets a
+	 * caller that already holds the loaded store answer without reading auth.json again.
+	 */
+	async apiKeyReferenceRefusal(
+		providerId: string,
+		options: { readonly readStored?: ReadStoredForStatus; readonly fileWaitMs?: number } = {},
+	): Promise<KeyReferenceProblem | undefined> {
+		if (this.credentials.hasRuntimeApiKey(providerId)) return undefined;
+		return apiKeyReferenceRefusal({
+			readStored: options.readStored ?? ((readFile) => this.credentials.readForStatus(providerId, readFile)),
+			fileWaitMs: options.fileWaitMs,
+			configuredKey: () =>
+				configuredApiKey(this.config.getProvider(providerId), this.extensionProviders.get(providerId)),
+			usesPool: () =>
+				this.config.getProvider(providerId)?.credentials?.rotation !== false &&
+				!this.ownsAccountSelection(providerId) &&
+				this.declaresSlotPool(providerId, (name) => process.env[name]),
+		});
+	}
+
 	/** Whether the provider's only credential is a configured header: no configured key, and no key of its own. */
 	providerAuthIsHeaderOnly(providerId: string): boolean {
 		return configuredAuthIsHeaderOnly(
@@ -1099,10 +1125,13 @@ export class ModelRuntime implements Models {
 		const provider = this.models.getProvider(model.provider);
 		if (!provider) throw new ModelsError("provider", `Unknown provider: ${model.provider}`);
 		const slotName = slotAuth?.slotName ?? options?.slotName;
+		// A sign-out covering this request's account aborts it before the token is revoked (senpi#8391).
+		const signOut = this.models.signOutSignal(model.provider, slotName);
+		const signal = signOut && options?.signal ? AbortSignal.any([signOut, options.signal]) : (signOut ?? options?.signal);
 		const resolution = await this.getAuth(model, {
 			apiKey: slotAuth?.apiKey ?? options?.apiKey,
 			env: options?.env,
-			signal: options?.signal,
+			signal,
 			...(slotName === undefined ? {} : { slotName }),
 			...(slotAuth?.rejectedAccess === undefined ? {} : { rejectedAccess: slotAuth.rejectedAccess }),
 		});
@@ -1155,6 +1184,7 @@ export class ModelRuntime implements Models {
 				headers,
 				extraBody,
 				env,
+				...(signal === undefined ? {} : { signal }),
 			} as Omit<TOptions, "transformHeaders"> & ProviderRequestOptions<TModel>,
 		};
 	}
@@ -1193,8 +1223,13 @@ export class ModelRuntime implements Models {
 		if (this.ownsAccountSelection(model.provider)) return false;
 		const env = (name: string) => options?.env?.[name] ?? process.env[name];
 		if (this.snapshot.storedProviders.has(model.provider)) return true;
-		const policySlots = this.config.getProvider(model.provider)?.credentials?.slots;
-		return discoverEnvSlots(model.provider, env).length + Object.keys(policySlots ?? {}).length > 1;
+		return this.declaresSlotPool(model.provider, env);
+	}
+
+	/** More than one environment or models.json slot, so requests rotate over those keys. */
+	private declaresSlotPool(providerId: string, env: (name: string) => string | undefined): boolean {
+		const policySlots = this.config.getProvider(providerId)?.credentials?.slots;
+		return discoverEnvSlots(providerId, env).length + Object.keys(policySlots ?? {}).length > 1;
 	}
 
 	private ownsAccountSelection(providerId: string): boolean {
@@ -1338,7 +1373,14 @@ export class ModelRuntime implements Models {
 			const inner = await this.providerSemaphores.bracket(prepared.model.provider, prepared.options.signal, () =>
 				send(capturing),
 			);
-			const stream = wrapStreamWithModelRecovery(inner, model, getCurrentTools(transcript.messages));
+			const declared = getCurrentTools(transcript.messages);
+			const active = transcript.activeToolNames;
+			const stream = wrapStreamWithModelRecovery(
+				inner,
+				model,
+				active ? declared.filter((tool) => active.includes(tool.name)) : declared,
+				transcript.messages,
+			);
 			this.servedCredentials.observe(stream.result(), {
 				provider: prepared.model.provider,
 				baseUrl: prepared.model.baseUrl,

@@ -5,7 +5,15 @@ import { presetSharedSections, type ResolvedPresetName } from "./contract.ts";
 import { resolvePresetName } from "./presets.ts";
 import { loadPromptPresetSettings } from "./settings.ts";
 
-type PresetContext = Pick<ExtensionContext, "cwd" | "model" | "getSystemPromptOptions">;
+type PresetContext = Pick<ExtensionContext, "cwd" | "model" | "getSystemPromptOptions" | "isProjectTrusted">;
+
+/**
+ * True when an explicit user system prompt override (--system-prompt / SDK loader) is active,
+ * including an empty override ("").
+ */
+export function hasUserSystemPrompt(options: { readonly customPrompt?: string } | undefined): boolean {
+	return options?.customPrompt !== undefined;
+}
 
 /**
  * The preset this extension renders for `model` (default: the context's model), or undefined when none
@@ -16,8 +24,11 @@ export function resolveActivePresetName(
 	model: ExtensionContext["model"] = ctx.model,
 ): ResolvedPresetName | undefined {
 	if (!model) return undefined;
-	if (ctx.getSystemPromptOptions?.()?.customPrompt) return undefined;
-	return resolvePresetName(model, loadPromptPresetSettings(SettingsManager.create(ctx.cwd)));
+	if (hasUserSystemPrompt(ctx.getSystemPromptOptions?.())) return undefined;
+	return resolvePresetName(
+		model,
+		loadPromptPresetSettings(SettingsManager.create(ctx.cwd, undefined, { projectTrusted: ctx.isProjectTrusted() })),
+	);
 }
 
 /**

@@ -177,7 +177,16 @@ describe("ask-user answer chips", () => {
 		response.resolve(answered);
 		await settled;
 		// #3785: async answers retain their frame and take priority over queued input.
-		expect(delivery.deliveries).toEqual([{ content: frame, options: { deliverAs: "followUp", ahead: true } }]);
+		expect(delivery.deliveries).toEqual([
+			{
+				content: frame,
+				options: {
+					deliverAs: "followUp",
+					ahead: true,
+					details: { origin: "ask-user-answer", requestId: "chip-request" },
+				},
+			},
+		]);
 	});
 	it.each(["answered", "timed_out", "comment-submitted"] as const)(
 		"renders a saved %s frame as a chip through session replay",

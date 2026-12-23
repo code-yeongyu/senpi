@@ -227,6 +227,21 @@ describe("senpi#4436 sign-in runs claude auth login, then the connection test", 
 		});
 	});
 
+	// senpi#8204 review: a legacy sign-in retired by anthropic-legacy-sign-out holds a fresh dirId whose dir was never
+	// created. Reconnecting it must not fail on the re-login marker that dir would carry.
+	it("reconnects a migrated account whose previous dir was never created", async () => {
+		const lane = await setup({
+			slots: [cliSlot("work", "f".repeat(32), { signInRequired: "legacy_sign_in_retired" })],
+		});
+		const credential = (await lane.config.login({
+			onPrompt: async (prompt) => (prompt.message.startsWith(DESKTOP_NAME_PREFIX) ? "work" : heldOpen(prompt)),
+		})) as AnthropicSubscriptionCredential;
+		const work = credential.accounts?.find((slot) => slot.name === "work");
+		expect(work).toMatchObject({ store: "claude-cli" });
+		expect(work).not.toHaveProperty("signInRequired");
+		expect(work?.store === "claude-cli" ? work.dirId : "").not.toBe("f".repeat(32));
+	});
+
 	it("T3 Reconnect keeps name, pin and order, signs into a fresh dir and retires the old one", async () => {
 		const oldDirId = "c".repeat(32);
 		const lane = await setup({

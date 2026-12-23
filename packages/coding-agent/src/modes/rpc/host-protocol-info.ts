@@ -24,6 +24,8 @@ export interface HostProtocolInfo {
 	 * child stopped answering new connections (oh-my-openagent#14659): it refuses new work until a successor takes over.
 	 */
 	readonly lifecycle?: HostLifecycle;
+	/** Supervisor observation only, never permission for another process to stop this host. */
+	readonly reclaim_reason?: "owner_gone";
 	/** Present exactly when `lifecycle` is `unresponsive`: since when, and when the child last answered (ISO 8601). */
 	readonly unresponsive?: { readonly since: string; readonly last_answered_at: string | null };
 	readonly protocolVersion: number;
@@ -39,6 +41,8 @@ export interface HostProtocolInfo {
 	readonly engineVersion?: string;
 	readonly engineOrdinal?: EngineOrdinal;
 	readonly launch_profile?: RpcLaunchProfile;
+	/** Takeover progress on the cheap probe, even when a full listing cannot answer. */
+	readonly restoring?: true;
 	/** Whether the answering host's memory sampler reads pressure right now; absent on classic and older hosts. */
 	readonly memory_pressure?: boolean;
 	/** The permission system's path identity resolver as the host reports it; absent on older hosts. */
@@ -85,6 +89,7 @@ export function parseHostProtocolInfo(data: unknown): HostProtocolInfo | undefin
 		serverVersion: data.serverVersion,
 		capabilities: data.capabilities,
 		...(lifecycle !== undefined && { lifecycle }),
+		...(lifecycle === "ready" && data.reclaim_reason === "owner_gone" && { reclaim_reason: data.reclaim_reason }),
 		...(lifecycle === "unresponsive" && unresponsive !== undefined && { unresponsive }),
 		...(typeof data.instanceId === "string" && { instanceId: data.instanceId }),
 		...(typeof data.connectionId === "string" && { connectionId: data.connectionId }),
@@ -93,6 +98,7 @@ export function parseHostProtocolInfo(data: unknown): HostProtocolInfo | undefin
 		...(typeof data.engineVersion === "string" && { engineVersion: data.engineVersion }),
 		...(ordinal && { engineOrdinal: ordinal }),
 		...(launchProfile && { launch_profile: launchProfile }),
+		...(data.restoring === true && { restoring: true }),
 		...(typeof data.memory_pressure === "boolean" && { memory_pressure: data.memory_pressure }),
 		...(pathIdentityResolver !== undefined && { path_identity_resolver: pathIdentityResolver }),
 		...(runtimeBuildId !== undefined && { runtimeBuildId }),
@@ -112,11 +118,14 @@ export function parseEngineOrdinal(value: unknown): EngineOrdinal | undefined {
 
 function parseLaunchProfile(value: unknown): RpcLaunchProfile | undefined {
 	if (!isRecord(value) || typeof value.profile_id !== "string" || !isRecord(value.core)) return undefined;
-	const { extensions, multi_session, session_runtime } = value.core;
+	const { extensions, multi_session, session_runtime, no_extensions } = value.core;
 	if (!Array.isArray(extensions) || !extensions.every((entry) => typeof entry === "string")) return undefined;
 	if (typeof multi_session !== "boolean") return undefined;
 	if (session_runtime !== "in-process" && session_runtime !== "worker") return undefined;
-	return { profile_id: value.profile_id, core: { extensions, multi_session, session_runtime } };
+	return {
+		profile_id: value.profile_id,
+		core: { extensions, multi_session, session_runtime, ...(no_extensions === true && { no_extensions: true }) },
+	};
 }
 
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {

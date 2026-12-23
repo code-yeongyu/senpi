@@ -1,3 +1,193 @@
+## 2026-12-23 - kill_bash reports a stopped monitor as killed when its state dir cannot be removed (senpi#2883)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/terminal/monitor-state-dir.ts`: `removeMonitorStateDir()` keeps one removal in flight per dir, and every caller shares it.
+- `packages/coding-agent/src/core/extensions/builtin/terminal/tools/kill-bash.ts`: with `bash_id`, a failed state dir removal is a line under `Killed ...` instead of the tool's error. A stop that fails is still an error, and so is a shell that reports no exit after the forced stop, which was reported as `Killed`.
+- `packages/coding-agent/src/core/extensions/builtin/terminal/stop-all.ts`: `dropStoppedMonitorStateDir()` holds the failure text that `all: true` already used, so both forms of the kill report it the same way.
+
+### Why
+
+- Killing a monitor removed its state dir from two places at once: the kill and the monitor-ended sink. Bun on macOS can fail one of two concurrent recursive removals with EPERM. The monitor had stopped, but the model saw an error.
+
+### Why an extension could not handle it
+
+- This is the built-in terminal extension.
+
+### Expected merge conflict zones
+
+- LOW: `removeMonitorStateDir()` in `monitor-state-dir.ts` and the `bash_id` path in `kill-bash.ts`.
+
+## 2026-12-22 - A failed reload no longer closes the session's terminals (part of senpi#9485)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/terminal/extension.ts`: on `session_start` with `reason: "reload"`, the previous bundle is torn down only when it is not the bundle just claimed.
+
+### Why
+
+- A reload that throws after the shutdown starts the retiring extension instance again. It claimed back the bundle it had parked and closed it, so no terminal could start for the rest of the session.
+
+### Why an extension could not handle it
+
+- This is the built-in terminal extension.
+
+### Expected merge conflict zones
+
+- LOW: the `session_start` handler in `packages/coding-agent/src/core/extensions/builtin/terminal/extension.ts`.
+
+## 2026-12-22 - kill_bash says which step of a Windows stop failed (senpi#9474)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/terminal/tools/kill-bash.ts`: the "may still be running" answer includes the failed step and its error or time limit.
+- `packages/coding-agent/src/core/extensions/builtin/terminal/runtime-session.ts`, `packages/coding-agent/src/core/extensions/builtin/terminal/stop-all.ts`: `programsMayRemain` is that reason, or undefined.
+
+### Why
+
+- The answer is what a failing test, a log and the model see.
+
+### Why an extension could not handle it
+
+- `kill_bash` is this builtin's tool.
+
+### Expected merge conflict zones
+
+- LOW: the answer text in `kill-bash.ts`.
+
+## 2026-12-22 - kill_bash says when a session's programs may still be running (senpi#9454)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/terminal/tools/kill-bash.ts`: when a stop could not account for a session's programs, the answer names the shell's process id and the command that was run, and says programs may still be running.
+- `packages/coding-agent/src/core/extensions/builtin/terminal/stop-all.ts`: returns those sessions, so `all: true` gets one line for each.
+- `packages/coding-agent/src/core/extensions/builtin/terminal/runtime-session.ts`, `packages/coding-agent/src/core/extensions/builtin/terminal/tools/spawn.ts`: a session keeps the requested command, because its own command is the shell.
+
+### Why
+
+- The model took "Killed bash_1." as proof that a dev server or build was gone.
+
+### Why an extension could not handle it
+
+- `kill_bash` is this builtin's tool.
+
+### Expected merge conflict zones
+
+- LOW: the last lines of `execute` in `kill-bash.ts` and the return value of `stopAllTerminalWork`.
+
+## 2026-12-19 - Restore each watch with its saved mute (senpi#9010)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/terminal/durable-command.ts`, `packages/coding-agent/src/core/extensions/builtin/terminal/durable-file.ts` and `packages/coding-agent/src/core/extensions/builtin/terminal/durable-rpc.ts` pass the saved mute into registration.
+- `packages/coding-agent/src/core/extensions/builtin/terminal/command-monitor-source.ts`, `packages/coding-agent/src/core/extensions/builtin/terminal/file-monitor-record.ts` and `packages/coding-agent/src/core/extensions/builtin/terminal/rpc-monitor-source.ts` initialize the live record with that state.
+- `packages/coding-agent/src/core/extensions/builtin/terminal/restore-handlers.ts` and `packages/coding-agent/src/core/extensions/builtin/terminal/restore.ts` no longer share a file runtime ID or apply a late pause.
+- `packages/coding-agent/src/core/extensions/builtin/terminal/monitor-registry.ts` and `packages/coding-agent/src/core/extensions/builtin/terminal/file-monitor-source.ts` defer a muted file notice and its checkpoint until delivery.
+
+### Why
+
+Concurrent file registrations could pause the wrong watch. A command or RPC watch could emit before the restore handler paused it. Recording an undelivered file change as seen lost the notice on another restart.
+
+### Why an extension could not handle it
+
+Only the terminal registry controls its first published snapshot, buffered output and the checkpoint paired with a file notice.
+
+### Expected merge conflict zones
+
+Watch registration, the first RPC comparison, command output replay, and the immediate file check on resume.
+
+## 2026-12-18 - Default missing bash pagers to cat (senpi#8946)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/terminal/tools/bash.ts` defaults each absent `PAGER` and `GIT_PAGER` to `cat` for both foreground and background PTYs.
+- `packages/coding-agent/src/core/extensions/builtin/terminal/shared.ts` stops overriding explicit pager choices on foreground launches.
+
+### Why
+
+- An interactive pager could keep an unattended background session waiting for input. Foreground commands also ignored explicit pager settings.
+
+### Why an extension could not handle it
+
+- The terminal builtin assembles the final environment for both bash launch modes.
+
+### Expected merge conflict zones
+
+- Low risk in the bash session environment and foreground overrides.
+
+## 2026-12-15 - The rpc monitor observer proves a Windows pipe host's launch (senpi#7571)
+
+### What changed
+- `packages/coding-agent/src/core/extensions/builtin/terminal/rpc-monitor-observer.ts`: a host endpoint is reached through the launch-key challenge on every platform; only a terminal control socket is still sent its secret first.
+
+### Why
+- The observer wrote a Windows pipe's secret before the host proved its launch (senpi#7571).
+
+### Why an extension could not handle it
+- The observer is this builtin's own transport.
+
+### Expected merge conflict zones
+- LOW: the connection setup at the top of `openRpcObserver`.
+
+## 2026-12-14 - Release settled terminal restore decisions (senpi#8644)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/terminal/restore-session.ts` removes a decision on settlement, replacement, reload or shutdown. A retired generation cannot complete the next generation's wait.
+
+### Why
+
+- A long-lived host kept one session key, promise and resolver for each closed session.
+
+### Why an extension could not handle it
+
+- The terminal builtin owns the restore decision and its lease lifecycle.
+
+### Expected merge conflict zones
+
+- Low: terminal restore startup and teardown.
+
+## 2026-11-20 - A bash command starts only after its session-spawn record exists (#7128, senpi#7061)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/terminal/tools/spawn.ts`: a command attested to a session (linux, darwin) or launched behind the tool child's barrier starts behind the go-line shim (moved here from `terminal-jobs.ts`). `spawnCommandSession` writes the session-spawn record, lets the barrier admit the launch, and only then writes the go-line, a random `~senpi-go-<hex>` token.
+- `packages/coding-agent/src/core/extensions/builtin/terminal/go-line-echo.ts` (new): `GoLineEchoFilter` drops the token's echo from the front of a gated command's output and passes everything else through.
+- `packages/coding-agent/src/core/extensions/builtin/terminal/runtime-session.ts`: `TerminalRuntimeOptions.goLine`; the session runs its output through the filter and flushes it at exit.
+- `packages/coding-agent/src/core/extensions/builtin/terminal/tools/context.ts`: `TerminalLaunchBarrier` is one method, `admit(session)`; it no longer wraps the launch or writes the go-line.
+
+### Why
+
+- senpi#7061 / senpi#7120: the record was written a few event-loop turns after the command started, so a command that proves its session as it starts (a seat gate run from bash) usually found none: 8 of 10 immediate self-checks on a Linux host.
+- A native PTY echoes the go-line: 20 of 20 runs on macOS printed it ahead of the command's output, even with the old shim's `stty -echo`, which ran after the line arrived. The shim no longer touches the terminal's echo settings; the filter is what keeps the line out of the output.
+- `runtime-session.ts` also ingests the decoder's final partial UTF-8 bytes at exit when no redactor is set; they were dropped before.
+
+### Why an extension could not handle it
+
+- This is the terminal builtin's own spawn path.
+
+### Expected merge conflict zones
+
+- MEDIUM: `spawnCommandSession` in `tools/spawn.ts`. LOW: the data callback and exit handler in `runtime-session.ts`; `TerminalLaunchBarrier` in `tools/context.ts`.
+
+## 2026-11-14 - Relative and home monitor targets stay local (senpi#6243)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/terminal/rpc-monitor-targets.ts`: `isRemoteShape` no longer reads a target whose first segment starts with `.` or `~` (`./s`, `../s`, `~/s`, `.omo/s`) as `<device>/<session>`, and matches the `.jsonl` suffix in any case. Those targets parse as `{ kind: "id" }` again; `<device>/<session>` and `<device>/*` are unchanged.
+
+### Why
+
+- Since the remote target case (senpi#6151), a relative or home session path with one `/` was refused as a session on another device, or handed to a registered remote source (senpi#6243).
+
+### Why an extension could not handle it
+
+- The target grammar is the terminal builtin's own parse; a remote source only serves targets this parse already classified as remote.
+
+### Expected merge conflict zones
+
+- LOW: `isRemoteShape` and the constants above `parseRpcTarget`.
+
 ## 2026-12-06 - Terminal input handling ignores a delivered message (senpi#8229)
 
 ### What changed

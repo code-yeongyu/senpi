@@ -15,7 +15,7 @@ import {
 	sendSocketHandshake,
 	socketSecretPath,
 } from "../../../../modes/rpc/socket-transport.ts";
-import { socketNeedsHandshake } from "../../../../modes/rpc/tui-socket.ts";
+import { isTuiControlSocket } from "../../../../modes/rpc/tui-socket.ts";
 
 export type RpcRecord = Readonly<Record<string, unknown>>;
 
@@ -40,8 +40,8 @@ export async function openRpcObserver(
 	handlers: RpcObserverHandlers,
 	options: RpcKeyOptions = {},
 ): Promise<RpcObserver> {
-	const secret = socketNeedsHandshake(socketPath) ? await readSocketSecret(socketSecretPath(socketPath)) : undefined;
-	const authenticated = !socketNeedsHandshake(socketPath)
+	const secret = isTuiControlSocket(socketPath) ? await readSocketSecret(socketSecretPath(socketPath)) : undefined;
+	const authenticated = !isTuiControlSocket(socketPath)
 		? await connectAuthenticatedRpcSocket(socketPath, undefined, options)
 		: undefined;
 	const socket: Socket =

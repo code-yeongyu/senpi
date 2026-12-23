@@ -26,6 +26,7 @@ import { readDecisionPresetOverride, registerPermissionPresetReader } from "./pr
 import { showPermissionPrompt } from "./prompt.ts";
 import { PermissionService } from "./service.ts";
 import { loadPermissionSettings } from "./settings.ts";
+import { assertPermissionSettingsLoaded } from "./settings-load-guard.ts";
 import { appendApproved } from "./storage.ts";
 import { createWalkEntryPolicy } from "./walk-entry-policy.ts";
 import {
@@ -243,7 +244,7 @@ export default function permissionSystemExtension(pi: ExtensionAPI): void {
 		}
 		if (presetNotice !== undefined) ctx.ui.notify(presetNotice, "warning");
 		retireAuthorizers.get(contextKey(ctx))?.();
-		retireAuthorizers.set(contextKey(ctx), registerDispatchAuthorizer(contextKey(ctx), dispatchAuthorizer));
+		retireAuthorizers.set(contextKey(ctx), registerDispatchAuthorizer(contextKey(ctx), dispatchAuthorizer, ctx));
 	};
 
 	// `sessionApproved` carries this session's "Always" answers, not yet written to disk, across a reload.
@@ -267,6 +268,7 @@ export default function permissionSystemExtension(pi: ExtensionAPI): void {
 			);
 		}
 
+		assertPermissionSettingsLoaded(settingsManager);
 		const loadedSettings = loadPermissionSettings(
 			settingsManager,
 			cliRuleset,

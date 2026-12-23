@@ -78,6 +78,16 @@ async function canonicalizeByOpening(filePath: string): Promise<string> {
 }
 
 /**
+ * `canonicalizeFilesystemPath` without its deadline and its second walk: exactly one filesystem call is in flight until it
+ * settles, so a caller that counts its calls knows when the thread behind this one is free again (senpi#9424).
+ */
+export async function resolveFilesystemPath(filePath: string): Promise<string> {
+	const absolutePath = resolve(filePath);
+	if ((await automountTriggerPath(absolutePath)) !== undefined) return canonicalizeUnderAutomount(absolutePath);
+	return canonicalizeByOpening(absolutePath);
+}
+
+/**
  * Resolve a filesystem target through existing symlinks. Missing descendants
  * are appended to the nearest existing real parent so new write targets still
  * receive a stable canonical path.

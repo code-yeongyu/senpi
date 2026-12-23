@@ -12,6 +12,7 @@ import { describedProviderError } from "../provider-error-description.ts";
 import { interactiveErrorText } from "../required-compaction-wording.ts";
 import { theme } from "../theme/theme.ts";
 import { accountPoolNoticeText } from "./account-pool-notice.ts";
+import { readThinkingRun } from "./assistant-thinking-run.ts";
 
 type MarkdownDescriptorKind = "text-md" | "thinking-md";
 type TextDescriptorKind =
@@ -107,70 +108,56 @@ export function createAssistantRenderDescriptors(
 	if (message.content.some((content) => isVisibleContent(content, true))) descriptors.push(SPACER_DESCRIPTOR);
 	let thinkingRunIndex = 0;
 	let handoffBlockIndex = 0;
+	// Keep the original whitespace until we know whether a brief thought interrupted a text stream.
+	let pendingText = "";
+	const flushText = (): void => {
+		const text = pendingText.trim();
+		pendingText = "";
+		if (!text) return;
+		splitHandoffBlocks(text).forEach((segment, at) => {
+			if (at > 0) descriptors.push(SPACER_DESCRIPTOR);
+			if (segment.kind === "text") {
+				descriptors.push({ kind: "text-md", text: segment.text });
+				return;
+			}
+			const handoffBlock = handoffBlockIndex++;
+			const open = options.handoffOpenOverrides?.get(handoffBlock) ?? options.expanded;
+			pushHandoffDescriptors(descriptors, segment, handoffBlock, open);
+		});
+	};
 	for (let i = 0; i < message.content.length; i++) {
 		const content = message.content[i];
+		if (content.type !== "thinking") flushText();
 		switch (content.type) {
-			case "text": {
-				const text = content.text.trim();
-				if (!text) break;
-				splitHandoffBlocks(text).forEach((segment, at) => {
-					if (at > 0) descriptors.push(SPACER_DESCRIPTOR);
-					if (segment.kind === "text") {
-						descriptors.push({ kind: "text-md", text: segment.text });
-						return;
-					}
-					const handoffBlock = handoffBlockIndex++;
-					const open = options.handoffOpenOverrides?.get(handoffBlock) ?? options.expanded;
-					pushHandoffDescriptors(descriptors, segment, handoffBlock, open);
-				});
+			case "text":
+				pendingText = content.text;
 				break;
-			}
 			case "thinking": {
-				const thinkingBlocks: string[] = [];
-				let hasTiming = false;
-				let isDone = true;
-				let minStart = Number.POSITIVE_INFINITY;
-				let maxEnd = Number.NEGATIVE_INFINITY;
-				for (; i < message.content.length; i++) {
-					const thinkingContent = message.content[i];
-					if (thinkingContent.type !== "thinking") break;
-					const startedAt = thinkingContent.startedAt;
-					if (startedAt !== undefined) {
-						hasTiming = true;
-						minStart = Math.min(minStart, startedAt);
-						const endedAt = thinkingContent.endedAt;
-						if (endedAt === undefined) {
-							isDone = false;
-						} else {
-							maxEnd = Math.max(maxEnd, endedAt);
-						}
-					}
-					const thinking = thinkingContent.thinking.trim();
-					if (thinking) thinkingBlocks.push(thinking);
+				const run = readThinkingRun(message.content, i);
+				i = run.next - 1;
+				const following = message.content[run.next];
+				if (run.compact && pendingText && following?.type === "text") {
+					// Paint the reasoning above one intact Markdown answer, without editing the message.
+					pendingText += following.text;
+					i++;
+				} else {
+					flushText();
 				}
-				i--;
-				if (thinkingBlocks.length === 0) break;
+				if (!run.body) break;
 				const thinkingRun = thinkingRunIndex++;
 				const hidden = options.thinkingVisibilityOverrides?.get(thinkingRun) ?? options.hideThinkingBlock;
-				if (!hasTiming) {
-					const text = hidden
-						? theme.italic(theme.fg("thinkingText", options.hiddenThinkingLabel))
-						: thinkingBlocks.join("\n\n");
-					descriptors.push({ kind: hidden ? "thinking-label" : "thinking-md", text, thinkingRun });
-				} else {
-					const label = isDone
-						? theme.italic(theme.fg("thinkingText", `Thought: ${formatDuration(Math.max(0, maxEnd - minStart))}`))
-						: theme.italic(theme.fg("thinkingText", options.hiddenThinkingLabel));
-					if (hidden) {
-						descriptors.push({ kind: "thinking-label", text: label, thinkingRun });
-					} else {
-						descriptors.push(
-							{ kind: "thinking-label", text: label, thinkingRun },
-							{ kind: "thinking-md", text: thinkingBlocks.join("\n\n"), thinkingRun },
-						);
-					}
+				// A hidden run still needs its clickable label to reopen it.
+				if (hidden || run.active || (run.duration !== undefined && !run.compact)) {
+					const label =
+						run.duration === undefined ? options.hiddenThinkingLabel : `Thought: ${formatDuration(run.duration)}`;
+					descriptors.push({
+						kind: "thinking-label",
+						text: theme.italic(theme.fg("thinkingText", label)),
+						thinkingRun,
+					});
 				}
-				if (message.content.slice(i + 1).some((following) => isVisibleContent(following, false)))
+				if (!hidden) descriptors.push({ kind: "thinking-md", text: run.body, thinkingRun });
+				if (pendingText || message.content.slice(i + 1).some((part) => isVisibleContent(part, false)))
 					descriptors.push(SPACER_DESCRIPTOR);
 				break;
 			}
@@ -194,6 +181,7 @@ export function createAssistantRenderDescriptors(
 				assertNever(content);
 		}
 	}
+	flushText();
 	const addError = (text: string): void => {
 		descriptors.push(SPACER_DESCRIPTOR, { kind: "error-text", text: theme.fg("error", text) });
 	};

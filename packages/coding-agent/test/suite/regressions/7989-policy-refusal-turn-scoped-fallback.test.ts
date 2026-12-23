@@ -148,6 +148,45 @@ suite("senpi#7989 policy refusals and turn-scoped fallback", () => {
 		});
 	});
 
+	// senpi#9516: the reopened entries hold no text, so the estimate after the refusal's context edits threw.
+	it("answers the message after a refusal in a reopened session whose history holds thinking", async () => {
+		const writer = await createHarness({ persistSession: true });
+		harnesses.push(writer);
+		writer.setResponses([
+			fauxAssistantMessage([
+				{ type: "thinking", thinking: "earlier reasoning" },
+				{ type: "text", text: "earlier answer" },
+			]),
+		]);
+		await writer.session.prompt("earlier question");
+		const file = writer.sessionManager.getSessionFile();
+		if (!file) throw new Error("expected a session file");
+
+		const harness = await createHarness({
+			sessionManager: SessionManager.open(file),
+			restoreSessionContext: true,
+		});
+		harnesses.push(harness);
+		harness.setResponses([
+			fauxAssistantMessage("", {
+				stopReason: "error",
+				errorMessage: "The model refused",
+				stopDetails: { type: "refusal" },
+			}),
+			fauxAssistantMessage("hello back"),
+		]);
+
+		await harness.session.prompt("flagged request");
+		await harness.session.prompt("hello");
+
+		expect(requests(harness).at(-1)?.messages).toEqual([
+			"user:earlier question",
+			"assistant:earlier answer",
+			"user:hello",
+		]);
+		expect(getAssistantTexts(harness).at(-1)).toBe("hello back");
+	});
+
 	it("keeps a transient fallback for its turn only, then starts the next turn on the chosen model", async () => {
 		const harness = await harnessWithChain();
 		harnesses.push(harness);

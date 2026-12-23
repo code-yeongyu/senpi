@@ -48,12 +48,23 @@ function pagerFor(command: GetEntries): Pager {
 export async function answerGetEntries(session: AgentSession, command: GetEntries): Promise<RpcResponse> {
 	const { id, before, since } = command;
 	const pager = pagerFor(command);
+	// The leaf is sampled before the walk: `entries()` snapshots the history as of the call, so an entry appended
+	// while the page streams is in no page of this read, and a leaf read after the walk would name that entry and
+	// point outside `data.entries`. Sampled first, the leaf is the one the snapshot contains, which single-threaded
+	// JavaScript makes atomic with the snapshot itself.
+	const leafId = session.sessionManager.getLeafId();
 	// The range is the entries after `since` and before `before`, in append order; both must name an entry.
 	let sinceSeen = since === undefined;
 	let beforeSeen = false;
 	let firstInRange: string | undefined;
 	let lastInRange: string | undefined;
-	for await (const entry of session.sessionManager.entries()) {
+	// One extra entry lets the existing window establish hasMore, including when the byte cap binds.
+	// Named bounds still need the full walk to validate both ids and preserve error precedence.
+	const options =
+		pager.kind === "tail" && command.tail !== undefined && since === undefined && before === undefined
+			? { tail: command.tail + 1 }
+			: undefined;
+	for await (const entry of session.sessionManager.entries(options)) {
 		if (before !== undefined && entry.id === before) beforeSeen = true;
 		else if (sinceSeen && !beforeSeen) {
 			firstInRange ??= entry.id;
@@ -102,7 +113,7 @@ export async function answerGetEntries(session: AgentSession, command: GetEntrie
 		success: true,
 		data: {
 			entries: page.entries,
-			leafId: session.sessionManager.getLeafId(),
+			leafId,
 			...(bounds.paged ? { hasMore: page.hasMore } : {}),
 			...("nextSince" in page && page.nextSince !== undefined ? { nextSince: page.nextSince } : {}),
 			...("nextBefore" in page && page.nextBefore !== undefined ? { next_before: page.nextBefore } : {}),

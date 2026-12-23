@@ -25,6 +25,7 @@ export interface ExtensionEditorOptions extends EditorOptions {
 }
 
 export class ExtensionEditorComponent extends Container implements Focusable {
+	onDispose?: () => void;
 	private editor: Editor;
 	private onSubmitCallback: (value: string) => void;
 	private onCancelCallback: () => void;
@@ -105,6 +106,11 @@ export class ExtensionEditorComponent extends Container implements Focusable {
 		this.addChild(new DynamicBorder());
 	}
 
+	override dispose(): void {
+		super.dispose();
+		this.onDispose?.();
+	}
+
 	handleInput(keyData: string): void {
 		const kb = getKeybindings();
 		// Escape or Ctrl+C to cancel
@@ -125,7 +131,7 @@ export class ExtensionEditorComponent extends Container implements Focusable {
 
 	private async handleOpenExternalEditor(): Promise<void> {
 		const content = this.editor.getText();
-		this.tui.stop();
+		this.tui.stop({ preserveScreen: this.tui.mode === "fullscreen" });
 		// The editor draws on the real terminal: hand fd 1 and fd 2 back first, as the main editor path does.
 		restoreInteractiveStderr();
 		try {
@@ -139,7 +145,7 @@ export class ExtensionEditorComponent extends Container implements Focusable {
 		} finally {
 			takeOverInteractiveStderr();
 			this.tui.start();
-			this.tui.requestRender(true);
+			if (this.tui.mode !== "fullscreen") this.tui.requestRender(true);
 		}
 	}
 }

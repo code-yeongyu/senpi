@@ -12,6 +12,7 @@ import {
 	MONITOR_NOTIFICATION_CUSTOM_TYPE,
 	WAKE_SOURCE_STATE_EVENT,
 } from "../../../src/core/extensions/builtin/monitor-state-event.ts";
+import { emitSessionShutdownEvent } from "../../../src/core/extensions/runner.ts";
 import type { ExtensionAPI, ExtensionContext, ExtensionToolContext } from "../../../src/core/extensions/types.ts";
 import {
 	cleanAssistantStop,
@@ -21,12 +22,25 @@ import {
 	makeGoalContext,
 	runGoalHandlers,
 	TestEventBus,
+	waitForEventCount,
 	waitForSentCount,
 } from "../goal-monitor-test-harness.ts";
+import { ASYNC_QUESTIONS, createAskUserDelivery } from "../helpers/ask-user-delivery.ts";
 
 const { GOAL_USER_GRACE_DELAY_MS } = continuation;
 // The idle-reply streak the LEAD approved; a literal, so this file runs (and fails for the right reason) on main too.
 const IDLE_REPLY_STREAK = 8;
+// Timer wakes a still-pending question may cause before the goal pauses; a literal for the same reason.
+const ASK_USER_WAIT_WAKE_LIMIT = 2;
+// One idle window of a pending question (`askUser.timeoutMinutes` default 30), plus the deadline timer's second.
+const ASK_USER_WINDOW_MS = 30 * 60_000 + 1_000;
+
+// Reworded "I need your input" replies to wakes on a pending question.
+const ASK_REPLIES = [
+	"I still need your input on which database to use before I can continue.",
+	"Waiting on your answer about the database choice; nothing else I can do meanwhile.",
+	"Your database decision is still open, so I'm holding here.",
+] as const;
 
 // Reworded idle replies: no two normalize to the same text, so an exact-hash streak never forms.
 const IDLE_REPLIES = [
@@ -145,6 +159,47 @@ function monitorEvent(index: number): AgentMessage {
 async function setWakeSources(events: TestEventBus, activeCount: number): Promise<void> {
 	events.emit(WAKE_SOURCE_STATE_EVENT, { source: "terminal-monitors", activeCount });
 	await events.flush();
+}
+
+// Legacy/count-only publishers may keep reporting a live question without a deadline or settlement.
+// The real ask-user publisher and its timeout are exercised in goal-ask-user-integration-async.test.ts.
+async function setAskUserPending(events: TestEventBus, activeCount: number): Promise<void> {
+	events.emit(WAKE_SOURCE_STATE_EVENT, {
+		source: "ask-user",
+		activeCount,
+		items: activeCount > 0 ? [{ id: "q-database", description: "Pick a database" }] : [],
+	});
+	await events.flush();
+}
+
+/**
+ * Asks a question, then advances to each deadline until the scripted replies run out.
+ * The model answers every wake with a reworded
+ * "still need your input" reply. Returns the harness pieces for the caller's assertions.
+ */
+async function waitOnPendingQuestion(threadId: string, wakeReplies: readonly (readonly AgentMessage[])[]) {
+	const notices: string[] = [];
+	const ctx = await makeGoalContext(notices, threadId);
+	const { monitor, harness, events, entries } = createHarness();
+	const ref = goalStoreRef(ctx);
+	const goal = activeGoal(`goal-${threadId}`);
+	await writeGoal(ref, goal);
+	monitor.start(ctx);
+	await setAskUserPending(events, 1);
+	await monitor.afterAgentEnd({ ctx, goal, messages: [reply("I need your input: which database should I use?")] });
+	expect(monitor.scheduledContinuation()).toBe("monitor");
+	for (const [index, messages] of wakeReplies.entries()) {
+		const delivered = waitForSentCount(harness, index + 1);
+		await vi.advanceTimersByTimeAsync(ASK_USER_WINDOW_MS);
+		await delivered;
+		monitor.noteContinuationStarted();
+		await monitor.afterAgentEnd({ ctx, goal: await readGoal(ref), messages });
+	}
+	return { ctx, ref, monitor, harness, events, entries, notices };
+}
+
+function askReplies(count: number): AgentMessage[][] {
+	return Array.from({ length: count }, (_, index) => [reply(ASK_REPLIES[index % ASK_REPLIES.length] ?? "")]);
 }
 
 function isPaused(goal: Goal | null): boolean {
@@ -424,6 +479,136 @@ describe("issue #5160: reworded idle replies and live wake sources", () => {
 		const sentBeforeReply = harness.sent.length;
 		await endTurn("Picking the work back up.");
 		expect(harness.sent).toHaveLength(sentBeforeReply + 1);
+		expect(isPaused(await readGoal(ref))).toBe(false);
+	});
+
+	it("pauses a goal parked on a still-pending question instead of waking it a third time", async () => {
+		vi.useFakeTimers();
+		const { ref, monitor, harness, events, entries, notices } = await waitOnPendingQuestion(
+			"issue-5160-ask-user-pause",
+			askReplies(ASK_USER_WAIT_WAKE_LIMIT),
+		);
+		expect(harness.sent).toHaveLength(ASK_USER_WAIT_WAKE_LIMIT);
+
+		const outcome = Promise.race([
+			waitForEventCount(events, "goal_continuation_guard_tripped", 1),
+			waitForSentCount(harness, ASK_USER_WAIT_WAKE_LIMIT + 1),
+		]);
+		await vi.advanceTimersByTimeAsync(ASK_USER_WINDOW_MS);
+		await outcome;
+		// Nothing is re-armed: hours later the model has still not been woken again.
+		await vi.advanceTimersByTimeAsync(ASK_USER_WINDOW_MS * 8);
+
+		expect(harness.sent).toHaveLength(ASK_USER_WAIT_WAKE_LIMIT);
+		expect(monitor.scheduledContinuation()).toBeUndefined();
+		const paused = await readGoal(ref);
+		expect(paused).toMatchObject({ status: "active", continuationStoppedAt: expect.any(Number) });
+		expect(paused?.blockedReason).toBeUndefined();
+		expect(entries).toContainEqual({
+			customType: "goal-continuation-stopped",
+			data: expect.objectContaining({ reason: "awaiting-input" }),
+		});
+		expect(paused?.continuationStoppedDetail?.reason).toBe("awaiting-input");
+		expect(entries).toContainEqual({
+			customType: "engine-paused",
+			data: expect.objectContaining({ reason: "goal-awaiting-input" }),
+		});
+		expect(notices).toContainEqual(expect.stringContaining("/goal resume"));
+	});
+
+	it("keeps an awaiting-input stop across reload with a still-live question", async () => {
+		const ask = await createAskUserDelivery();
+		vi.useFakeTimers();
+		const { ctx, ref, monitor, events } = await waitOnPendingQuestion(
+			"issue-5160-ask-user-reload",
+			askReplies(ASK_USER_WAIT_WAKE_LIMIT),
+		);
+		const tripped = waitForEventCount(events, "goal_continuation_guard_tripped", 1);
+		await vi.advanceTimersByTimeAsync(ASK_USER_WINDOW_MS);
+		await tripped;
+		const stopped = await readGoal(ref);
+		expect(stopped?.continuationStoppedDetail?.reason).toBe("awaiting-input");
+		monitor.dispose();
+
+		// Restore a real pending question onto the fresh goal generation before its session_start.
+		const reloaded = createGoalHarness();
+		const runner = ask.harness.getExtensionRunner();
+		const askCtx = ask.context(() => new Promise(() => {}));
+		runner.setUIContext(askCtx.ui, "tui");
+		try {
+			const timeoutMs = 30 * 60_000;
+			const deadlineAtMs = Date.now() + timeoutMs;
+			await ask.tool.execute(
+				"q-database",
+				{ questions: ASYNC_QUESTIONS, waitForAnswer: false },
+				undefined,
+				undefined,
+				{ ...askCtx, tools: [], executeTool: vi.fn(), reportToolResult: vi.fn(), issuedByModel: true },
+			);
+			const settled = ask.settled(askCtx, "q-database");
+			await emitSessionShutdownEvent(runner, { type: "session_shutdown", reason: "reload" });
+			runner.onBusEvent(WAKE_SOURCE_STATE_EVENT, (data) => reloaded.events.emit(WAKE_SOURCE_STATE_EVENT, data));
+			await runner.emit({ type: "session_start", reason: "reload" });
+			await reloaded.events.flush();
+			expect(reloaded.events.emitted).toContainEqual({
+				channel: WAKE_SOURCE_STATE_EVENT,
+				data: expect.objectContaining({
+					source: "ask-user",
+					activeCount: 1,
+					items: [expect.objectContaining({ deadlineAtMs })],
+				}),
+			});
+			await runGoalHandlers(reloaded.handlers, "session_start", { type: "session_start", reason: "reload" }, ctx);
+			expect(timerStates(reloaded.events)).toEqual([]);
+			await vi.advanceTimersByTimeAsync(timeoutMs);
+			await expect(settled).resolves.toMatchObject({ status: "timed_out" });
+			await vi.advanceTimersByTimeAsync(ASK_USER_WINDOW_MS);
+			expect(ask.deliveries).toHaveLength(1);
+			expect(reloaded.sent).toHaveLength(0);
+			expect(await readGoal(ref)).toEqual(stopped);
+		} finally {
+			await runGoalHandlers(reloaded.handlers, "session_shutdown", { reason: "quit" }, ctx);
+			await emitSessionShutdownEvent(runner, { type: "session_shutdown", reason: "quit" });
+			ask.harness.cleanup();
+		}
+	});
+
+	it("resumes a goal paused on a pending question when the person sends a message", async () => {
+		vi.useFakeTimers();
+		const { ctx, ref, monitor, harness, events } = await waitOnPendingQuestion(
+			"issue-5160-ask-user-resume",
+			askReplies(ASK_USER_WAIT_WAKE_LIMIT),
+		);
+		const tripped = waitForEventCount(events, "goal_continuation_guard_tripped", 1);
+		await vi.advanceTimersByTimeAsync(ASK_USER_WINDOW_MS);
+		await tripped;
+		expect(await readGoal(ref)).toMatchObject({ continuationStoppedAt: expect.any(Number) });
+
+		// What an accepted direct message does (DirectInputLifecycle.onDisposition), then the user's own turn. The
+		// question is still open, so the goal parks on it again with a fresh wake count.
+		const sentBeforeResume = harness.sent.length;
+		const reset = await resetContinuationStreak(ref, { unattended: true });
+		if (reset === null) throw new Error("Expected the paused goal to persist");
+		monitor.noteUserPrompt();
+		await monitor.afterAgentEnd({ ctx, goal: reset, messages: [reply("Noted, I'll wait for your database pick.")] });
+		expect(monitor.scheduledContinuation()).toBe("monitor");
+		const resumed = waitForSentCount(harness, sentBeforeResume + 1);
+		await vi.advanceTimersByTimeAsync(ASK_USER_WINDOW_MS);
+		await resumed;
+
+		expect(harness.sent).toHaveLength(sentBeforeResume + 1);
+		expect((await readGoal(ref))?.continuationStoppedAt).toBeUndefined();
+	});
+
+	it("keeps waking a goal that does new work between wakes on a pending question", async () => {
+		vi.useFakeTimers();
+		const wakes = ASK_USER_WAIT_WAKE_LIMIT + 2;
+		const { ref, harness } = await waitOnPendingQuestion(
+			"issue-5160-ask-user-progress",
+			Array.from({ length: wakes }, (_, index) => progressTurn(index + 1)),
+		);
+
+		expect(harness.sent).toHaveLength(wakes);
 		expect(isPaused(await readGoal(ref))).toBe(false);
 	});
 

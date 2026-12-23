@@ -209,15 +209,14 @@ function selectUnblocked(
 		options.accountStrategy,
 		roundRobinOffset,
 	).filter((account) => !isBlockedFor(account, now, options.model));
-	return preferHeadroom(
-		usable,
-		"anthropic-subscription",
-		subscriptionLimits.snapshot(),
+	return preferHeadroom(usable, {
+		providerId: "anthropic-subscription",
+		limits: subscriptionLimits.snapshot(),
 		now,
-		preferred?.name,
-		undefined,
-		options.weeklyResetTieBreak === true && (options.accountOrder === undefined || options.accountOrder.length === 0),
-	)[0];
+		held: preferred?.name,
+		model: options.model,
+		weeklyResetTieBreak: options.weeklyResetTieBreak === true && (options.accountOrder ?? []).length === 0,
+	})[0];
 }
 
 function unblockAt(account: AccountSlot, now: number, model: string | undefined): number | undefined {

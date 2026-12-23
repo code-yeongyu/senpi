@@ -43,7 +43,7 @@ import {
 	runInstallLock,
 	runPackageLockRefresh,
 } from "./release-artifacts.mjs";
-import { CHANGELOGS, reAddUnreleasedSections, stampChangelogs } from "./release-changelog.mjs";
+import { CHANGELOGS, ensureUnreleasedSections, reAddUnreleasedSections, stampChangelogs } from "./release-changelog.mjs";
 import { secureCiEvidence, verifyTestedRelease } from "./release-ci-evidence.mjs";
 import { parseArgs, printUsage } from "./release-cli-args.mjs";
 import {
@@ -252,11 +252,18 @@ async function main() {
 			await runForcedTests(args.dryRun, args.forceTests);
 		}
 	}
-	applyWorkspaceVersions(version, args.dryRun, log, dryRunLog);
-	runSyncVersions(args.dryRun, runCommand, log, dryRunLog);
-	runPackageLockRefresh(args.dryRun, runCommand, log, dryRunLog);
+	const stampDependencies = () => {
+		applyWorkspaceVersions(version, args.dryRun, log, dryRunLog);
+		runSyncVersions(args.dryRun, runCommand, log, dryRunLog);
+		runPackageLockRefresh(args.dryRun, runCommand, log, dryRunLog);
+		runInstallLock(args.dryRun, runCommand, log, dryRunLog);
+	};
+	stampDependencies();
 	runClaudeCodeModelSupportReport(args.dryRun, runCommand, log, dryRunLog);
-	runInstallLock(args.dryRun, runCommand, log, dryRunLog);
+	// A hotfix checks out a tagged release commit whose changelogs lack `## [Unreleased]` (senpi#8577).
+	if (hotfix !== null) {
+		ensureUnreleasedSections(args.dryRun, log, dryRunLog);
+	}
 	// Compile only at the cut, on the pinned tree when --sha is set (senpi#3610).
 	compileFragments({ dryRun: args.dryRun, log });
 	stampChangelogs(version, date, args.dryRun, capturedChangelogSubsections, log, dryRunLog);
@@ -277,7 +284,7 @@ async function main() {
 		log(
 			args.dryRun
 				? `dry-run complete; would have pushed ${hotfix.branch} and v${version}`
-				: `pushed ${hotfix.branch} and v${version}; the tag's Build Binaries run builds, smokes and publishes it, and CI runs the full matrix on ${hotfix.branch}`,
+				: `prepared ${hotfix.branch} and v${version}; the tag's Build Binaries run builds, smokes and publishes it, and CI runs the full matrix on ${hotfix.branch}`,
 		);
 		return;
 	}
@@ -295,6 +302,7 @@ async function main() {
 			capture,
 			log,
 			dryRunLog,
+			stampDependencies,
 			...files,
 		});
 	} else syncRemoteMainBeforePush(args.dryRun, runCommand, log, dryRunLog);

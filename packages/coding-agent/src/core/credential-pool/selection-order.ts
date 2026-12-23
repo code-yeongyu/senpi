@@ -1,5 +1,7 @@
 import { applyAccountOrder } from "@earendil-works/pi-ai/auth/pool/select";
 import type { AccountLimits } from "../subscription-limits/limit-store.ts";
+import { type LimitWindow, windowModel } from "../subscription-limits/limit-windows.ts";
+import { modelBlockApplies } from "./model-scope.ts";
 
 const WEEKLY_WINDOW_MINUTES = 7 * 24 * 60;
 const WEEKLY_TIE_MAX_PERCENTAGE_POINTS = 5;
@@ -82,7 +84,6 @@ function usageIsTied(first: AccountLimits, second: AccountLimits, now: number): 
 
 function preferEarlierWeeklyReset<T extends { readonly name: string }>(
 	ordered: readonly T[],
-	provider: string,
 	limits: readonly AccountLimits[],
 	now: number,
 ): readonly T[] {
@@ -90,11 +91,11 @@ function preferEarlierWeeklyReset<T extends { readonly name: string }>(
 	const [first, second] = ordered;
 	if (first === undefined || second === undefined) return ordered;
 	const firstLimits = freshLimits(
-		limits.find((limit) => limit.provider === provider && limit.account === first.name),
+		limits.find((limit) => limit.account === first.name),
 		now,
 	);
 	const secondLimits = freshLimits(
-		limits.find((limit) => limit.provider === provider && limit.account === second.name),
+		limits.find((limit) => limit.account === second.name),
 		now,
 	);
 	if (firstLimits === undefined || secondLimits === undefined || !usageIsTied(firstLimits, secondLimits, now)) {
@@ -143,32 +144,50 @@ function windowStillLive(resetsAt: string | undefined, reportedAt: string, now: 
 	return now - Date.parse(reportedAt) < READING_WITHOUT_RESET_TTL_MS;
 }
 
+/** Reported usage the pick prefers headroom from (omo#9234); a preference, never a block. */
+export type SlotHeadroom = {
+	model?: string;
+	providerId: string;
+	limits: readonly AccountLimits[];
+	now: number;
+	/** This session's round-robin turn: the account it holds, which leads the order. */
+	held?: string;
+	/** The account an earlier headroom skip moved this session to; it only breaks a headroom tie (senpi#5100). */
+	remembered?: string;
+	/** Break a new session's usage tie toward the weekly window that resets within 24 hours (senpi#6970). */
+	weeklyResetTieBreak?: boolean;
+};
+
+/** A window scoped to a model family counts only for a request on that family. */
+function windowApplies(window: LimitWindow, model: string | undefined): boolean {
+	const family = windowModel(window);
+	return family === undefined || (model !== undefined && modelBlockApplies(family, model));
+}
+
 /**
  * Reported usage is a preference, not a block. Preserve the normal order when no account has headroom, and ignore
- * windows that have already reset or whose reading has expired. `preferredAccount` (a session's held or resident
- * account) leads the order; `headroomMemory` (the account an earlier headroom skip moved the session to) only breaks
+ * windows that have already reset or whose reading has expired. `held` (a session's held or resident
+ * account) leads the order; `remembered` (the account an earlier headroom skip moved the session to) only breaks
  * the tie among accounts with headroom when the order's own first account has none, so the user's order and a
  * failover's choice always win (senpi#5100).
  */
 export function preferHeadroom<T extends { readonly name: string }>(
 	ordered: readonly T[],
-	provider: string,
-	limits: readonly AccountLimits[],
-	now: number,
-	preferredAccount?: string,
-	headroomMemory?: string,
-	weeklyResetTieBreak = false,
+	{ providerId, limits, now, held, remembered: headroomMemory, model, weeklyResetTieBreak }: SlotHeadroom,
 ): readonly T[] {
-	const preferred = ordered.find((account) => account.name === preferredAccount);
+	const preferred = ordered.find((account) => account.name === held);
 	const normal =
 		preferred === undefined ? ordered : [preferred, ...ordered.filter((account) => account !== preferred)];
 	const nearLimit = new Set(
 		limits
 			.filter(
 				(limit) =>
-					limit.provider === provider &&
+					limit.provider === providerId &&
 					limit.windows.some(
-						(window) => window.usedPercent >= 95 && windowStillLive(window.resetsAt, limit.reportedAt, now),
+						(window) =>
+							windowApplies(window, model) &&
+							window.usedPercent >= 95 &&
+							windowStillLive(window.resetsAt, limit.reportedAt, now),
 					),
 			)
 			.map((limit) => limit.account),
@@ -176,7 +195,16 @@ export function preferHeadroom<T extends { readonly name: string }>(
 	const withHeadroom = normal.filter((account) => !nearLimit.has(account.name));
 	const tieBreak = (selected: readonly T[]): readonly T[] =>
 		weeklyResetTieBreak && preferred === undefined
-			? preferEarlierWeeklyReset(selected, provider, limits, now)
+			? preferEarlierWeeklyReset(
+					selected,
+					limits
+						.filter((limit) => limit.provider === providerId)
+						.map((limit) => ({
+							...limit,
+							windows: limit.windows.filter((window) => windowApplies(window, model)),
+						})),
+					now,
+				)
 			: selected;
 	if (withHeadroom.length === 0) return tieBreak(normal);
 	if (withHeadroom[0] === normal[0]) return tieBreak(withHeadroom);

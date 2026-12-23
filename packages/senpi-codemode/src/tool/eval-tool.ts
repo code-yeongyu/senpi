@@ -23,6 +23,7 @@ import {
 	createEvalInputSchema,
 	defaultEvalDeadlineSeconds,
 	type EvalInputSchema,
+	type EvalLanguage,
 	type EvalListDetails,
 	type EvalListInput,
 	type EvalResultDetails,
@@ -72,7 +73,8 @@ export function createEvalTool(options: CreateEvalToolOptions) {
 		...(jsCells.typescript || jsCells.scope ? { jsCells } : {}),
 	});
 	const languages = enabledLanguageList(options.enabledLanguages);
-	registerEvalArgumentValidator(parameters, languages);
+	const startedLanguages = (): readonly EvalLanguage[] => options.kernelManager.startedLanguages?.() ?? [];
+	registerEvalArgumentValidator(parameters, languages, startedLanguages);
 	const cellManager =
 		options.cellManager ??
 		new EvalDetachedCellManager({
@@ -90,11 +92,11 @@ export function createEvalTool(options: CreateEvalToolOptions) {
 	async function execute(
 		...[toolCallId, params, signal, onUpdate, ctx]: EvalExecuteArgs<EvalToolRequest>
 	): Promise<AgentToolResult<EvalResultDetails>> {
-		const request = parseEvalRequest(params, languages, { sandbox });
+		const request = parseEvalRequest(params, languages, { sandbox, startedLanguages: startedLanguages() });
 		if (isEvalControlRequest(request)) return await executeEvalControl(cellManager, request);
 		const output = await executeRun(request, toolCallId, signal, onUpdate, ctx);
 		if (request.language_inferred === undefined) return output;
-		// The model sees that its omitted language was filled, and how, so it passes language next time (senpi#5154).
+		// The model sees which language its omitted one was filled with, and why (senpi#5154).
 		const note = evalLanguageInferredNote(request.language, request.language_inferred);
 		return { ...output, content: [{ type: "text", text: note }, ...output.content] };
 	}

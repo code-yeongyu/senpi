@@ -6,16 +6,16 @@
  * every other session's requests for seconds (senpi#3518). `loadEntriesFromFileAsync` reads
  * with asynchronous I/O and hands the loop back whenever its slice budget is spent.
  */
+import { isUtf8 } from "node:buffer";
 import { closeSync, existsSync, fstatSync, ftruncateSync, openSync, readSync, statSync, writeSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { StringDecoder } from "node:string_decoder";
 import { normalizePath } from "../utils/paths.ts";
 import { EventLoopSlicer } from "./event-loop-slicer.ts";
 import {
-	BaseContentHash,
 	captureAndCloseFileIdentity,
 	captureFileIdentity,
-	loadedContentFingerprints,
+	LoadedBaseHash,
 	loadedFileIdentities,
 } from "./session-file-identity.ts";
 import type { FileEntry } from "./session-manager.ts";
@@ -39,13 +39,15 @@ export function parseSessionEntryLine(line: string): FileEntry | null {
  * asynchronously when a reader awaits it (senpi#3968, senpi#7775). A load hands it every parsed line in file order.
  */
 export interface SessionEntryPager {
-	page(entry: FileEntry, offset: number, length: number): FileEntry;
+	page(entry: FileEntry, offset: number, length: number, line: string): FileEntry;
 	/** How many lines the load indexed. */
 	readonly count: number;
 }
 
 /** The pager a load ran its entries through, keyed by the entries it returned (like the file identities). */
 export const loadedPages = new WeakMap<readonly FileEntry[], SessionEntryPager>();
+/** Actual bytes consumed by the loader, including lines the parser rejected. */
+export const loadedFileSizes = new WeakMap<readonly FileEntry[], number>();
 
 /**
  * The byte range of each line a `SessionLineSplitter` returns for the same chunks. A newline byte never sits inside a
@@ -78,16 +80,20 @@ export class SessionLineSplitter {
 	private pending = "";
 
 	push(chunk: Buffer): string[] {
-		this.pending += this.decoder.write(chunk);
-		const lines: string[] = [];
-		let lineStart = 0;
-		let newlineIndex = this.pending.indexOf("\n", lineStart);
-		while (newlineIndex !== -1) {
-			lines.push(this.pending.slice(lineStart, newlineIndex));
-			lineStart = newlineIndex + 1;
-			newlineIndex = this.pending.indexOf("\n", lineStart);
+		// The unfinished prefix has no newline. Searching the concatenation would flatten and rescan it on every read.
+		const text = this.decoder.write(chunk);
+		const first = text.indexOf("\n");
+		if (first === -1) {
+			this.pending += text;
+			return [];
 		}
-		this.pending = this.pending.slice(lineStart);
+		const lines = [this.pending + text.slice(0, first)];
+		let start = first + 1;
+		for (let end = text.indexOf("\n", start); end !== -1; end = text.indexOf("\n", start)) {
+			lines.push(text.slice(start, end));
+			start = end + 1;
+		}
+		this.pending = text.slice(start);
 		return lines;
 	}
 
@@ -96,25 +102,36 @@ export class SessionLineSplitter {
 	}
 }
 
-/** A parsed line becomes an entry; a capturing load also feeds its line to the content fingerprint (RULING-72). */
+/** A parsed line becomes an entry; a capturing load fingerprints its stored id and original line (RULING-72). */
 function countEntry(
 	entries: FileEntry[],
 	line: string,
-	content: BaseContentHash | undefined,
+	base: LoadedBaseHash | undefined,
 	pager?: SessionEntryPager,
 	offset = 0,
 	length = 0,
+	source?: { readonly bytes: Buffer; readonly start: number },
 ): void {
 	const entry = parseSessionEntryLine(line);
 	if (!entry) return;
-	entries.push(pager ? pager.page(entry, offset, length) : entry);
-	content?.line(line);
+	const stored = pager ? pager.page(entry, offset, length, line) : entry;
+	entries.push(stored);
+	if (!base) return;
+	// Only a complete, valid UTF-8 line in this read is byte-identical to the decoded text. Split, malformed
+	// and unterminated lines still use the splitter's text, including its replacement characters.
+	const start = source ? offset - source.start : -1;
+	const bytes = start >= 0 ? source?.bytes.subarray(start, start + length) : undefined;
+	base.add(bytes && isUtf8(bytes) ? bytes : line, stored);
 }
 
 function acceptSessionEntries(entries: FileEntry[]): FileEntry[] {
 	if (entries.length === 0) return entries;
 	const header = entries[0];
-	if (header?.type !== "session" || typeof header.id !== "string") return [];
+	if (header?.type !== "session" || typeof header.id !== "string") {
+		const rejected: FileEntry[] = [];
+		loadedFileSizes.set(rejected, loadedFileSizes.get(entries) ?? 0);
+		return rejected;
+	}
 	return entries;
 }
 
@@ -167,25 +184,29 @@ function readRawEntriesFromFile(filePath: string, captureIdentity = false, pager
 	const entries: FileEntry[] = [];
 	const splitter = new SessionLineSplitter();
 	const ranges = pager ? new LineByteRanges() : undefined;
-	const content = captureIdentity ? new BaseContentHash() : undefined;
+	const base = captureIdentity ? new LoadedBaseHash() : undefined;
 	const fd = openSync(resolvedFilePath, "r");
+	let size = 0;
 	try {
 		const buffer = Buffer.allocUnsafe(SESSION_READ_BUFFER_SIZE);
 		while (true) {
 			const bytesRead = readSync(fd, buffer, 0, buffer.length, null);
 			if (bytesRead === 0) break;
+			size += bytesRead;
 			const chunk = buffer.subarray(0, bytesRead);
 			const bounds = ranges?.push(chunk);
+			const source = base && bounds ? { bytes: chunk, start: size - bytesRead } : undefined;
 			for (const [index, line] of splitter.push(chunk).entries())
-				countEntry(entries, line, content, pager, bounds?.[2 * index], bounds?.[2 * index + 1]);
+				countEntry(entries, line, base, pager, bounds?.[2 * index], bounds?.[2 * index + 1], source);
 		}
 		const [lastOffset, lastLength] = ranges?.finish() ?? [0, 0];
-		countEntry(entries, splitter.finish(), content, pager, lastOffset, lastLength);
+		countEntry(entries, splitter.finish(), base, pager, lastOffset, lastLength);
 	} finally {
 		if (captureIdentity) loadedFileIdentities.set(entries, captureAndCloseFileIdentity(fd, resolvedFilePath));
 		else closeSync(fd);
 	}
-	if (content) loadedContentFingerprints.set(entries, content.digest());
+	loadedFileSizes.set(entries, size);
+	base?.finish(entries);
 	return entries;
 }
 
@@ -205,23 +226,26 @@ export async function loadEntriesFromFileAsync(
 	const entries: FileEntry[] = [];
 	const splitter = new SessionLineSplitter();
 	const ranges = pager ? new LineByteRanges() : undefined;
-	const content = captureIdentity ? new BaseContentHash() : undefined;
+	const base = captureIdentity ? new LoadedBaseHash() : undefined;
 	const handle = await open(resolvedFilePath, "r");
+	let size = 0;
 	try {
 		const buffer = Buffer.allocUnsafe(SESSION_READ_BUFFER_SIZE);
 		while (true) {
 			const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
 			if (bytesRead === 0) break;
+			size += bytesRead;
 			const chunk = buffer.subarray(0, bytesRead);
 			const bounds = ranges?.push(chunk);
+			const source = base && bounds ? { bytes: chunk, start: size - bytesRead } : undefined;
 			for (const [index, line] of splitter.push(chunk).entries()) {
-				countEntry(entries, line, content, pager, bounds?.[2 * index], bounds?.[2 * index + 1]);
+				countEntry(entries, line, base, pager, bounds?.[2 * index], bounds?.[2 * index + 1], source);
 				if (slicer.due) await slicer.yield();
 			}
 		}
 		const [lastOffset, lastLength] = ranges?.finish() ?? [0, 0];
-		countEntry(entries, splitter.finish(), content, pager, lastOffset, lastLength);
-		if (content) loadedContentFingerprints.set(entries, content.digest());
+		countEntry(entries, splitter.finish(), base, pager, lastOffset, lastLength);
+		base?.finish(entries);
 	} finally {
 		if (captureIdentity) {
 			const identity = captureFileIdentity(handle.fd, resolvedFilePath);
@@ -230,6 +254,7 @@ export async function loadEntriesFromFileAsync(
 		}
 		await handle.close();
 	}
+	loadedFileSizes.set(entries, size);
 	return notePages(acceptSessionEntries(entries), pager);
 }
 
@@ -253,7 +278,10 @@ export function terminateFinalSessionLine(
 	if (!existsSync(filePath) || !statSync(filePath).isFile()) return undefined;
 	const fd = openSync(filePath, "r+");
 	try {
-		const size = fstatSync(fd).size;
+		const { size, nlink } = fstatSync(fd);
+		// Another name for the inode has its own sibling lock. Do not even terminate a
+		// line under that uncertainty: the writer at the other name may still be active.
+		if (nlink !== 1) return { kind: "deferred" };
 		const segmentStart = finalSegmentStart(fd, size);
 		if (segmentStart === size) return undefined;
 		const segment = Buffer.alloc(size - segmentStart);

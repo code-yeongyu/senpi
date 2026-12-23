@@ -106,7 +106,7 @@ describe("the usage poll reads claude CLI accounts", () => {
 			]),
 		);
 
-		expect(tokens).toStrictEqual({ expired: undefined, missing: undefined, malformed: undefined });
+		expect(tokens).toStrictEqual({ expired: { tokenExpired: true }, missing: undefined, malformed: undefined });
 	});
 
 	it("skips a CLI account that still has to sign in again, one with an invalid dir id, and every CLI account when the agent dir is unknown", async () => {

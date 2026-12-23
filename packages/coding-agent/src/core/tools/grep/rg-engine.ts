@@ -81,7 +81,6 @@ class RgGrepEngine implements GrepEngine {
 				check,
 				result,
 				excludes: request.excludeEntry,
-				budget: this.batchBudget,
 			});
 			const cursor = request.resumeAfter;
 			const candidates =

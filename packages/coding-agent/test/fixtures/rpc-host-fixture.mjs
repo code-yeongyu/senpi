@@ -8,11 +8,11 @@
  * exits when the socket path it serves disappears (which happens the moment its sandbox directory
  * is removed), and when its parent is gone (a killed test runner reparents it).
  */
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
-import { dirname, win32 } from "node:path";
+import { dirname, join, win32 } from "node:path";
 
 const socketPath = process.argv[2];
 const serverVersion = process.argv[3] ?? "fixture-version";
@@ -37,15 +37,49 @@ const transportAddress =
 	process.platform === "win32"
 		? `\\\\.\\pipe\\senpi-rpc-${createHash("sha256").update(Buffer.concat([Buffer.from(win32.normalize(socketPath).toLowerCase(), "utf8"), secret ?? Buffer.alloc(0)])).digest("hex").slice(0, 32)}`
 		: socketPath;
+/**
+ * A Windows pipe host proves its launch before a client of this release sends anything (senpi#7571), so on win32 the
+ * fixture publishes a launch key record under its agent dir, as a real host does, and answers the challenge.
+ */
+const launch = process.platform === "win32" ? { id: randomUUID(), key: randomBytes(32) } : undefined;
+if (launch) {
+	const agentDir = process.env.SENPI_CODING_AGENT_DIR;
+	if (!agentDir) throw new Error("SENPI_CODING_AGENT_DIR required: the agent dir the fixture's key record goes under");
+	const keys = join(agentDir, "rpc", "keys");
+	await mkdir(keys, { recursive: true });
+	const record = { version: 1, launch_id: launch.id, key: launch.key.toString("hex"), pid: process.pid };
+	await writeFile(
+		join(keys, launch.id),
+		JSON.stringify({ ...record, process_start: null, endpoint: socketPath, created_at: new Date().toISOString() }),
+	);
+}
+const challengeAnswer = (clientNonce) => {
+	const serverNonce = randomBytes(32).toString("hex");
+	const proof = createHmac("sha256", launch.key)
+		.update(["senpi-rpc-server", launch.id, clientNonce, serverNonce].join("\n"), "utf8")
+		.digest("hex");
+	return { launch_id: launch.id, server_nonce: serverNonce, server_proof: proof };
+};
 if (behavior === "ignore-term") process.on("SIGTERM", () => {});
-const answer = (request) =>
-	`${JSON.stringify({
+const answer = (request) => {
+	if (request.type === "authenticate")
+		return `${JSON.stringify({ id: request.id, type: "response", command: "authenticate", success: true })}\n`;
+	const nonce = launch ? request.auth?.client_nonce : undefined;
+	return `${JSON.stringify({
 		id: request.id,
 		type: "response",
 		command: "get_protocol_info",
 		success: true,
-		data: { protocolVersion: 1, serverVersion, capabilities, mode: "multi", ...identity },
+		data: {
+			protocolVersion: 1,
+			serverVersion,
+			capabilities,
+			mode: "multi",
+			...identity,
+			...(nonce ? { auth: challengeAnswer(nonce) } : {}),
+		},
 	})}\n`;
+};
 /** `gated`: released by one line on stdin. */
 const gate = new Promise((resolve) => {
 	if (behavior !== "gated") return;
@@ -61,9 +95,10 @@ const server = createServer((socket) => {
 		if (!authenticated) {
 			handshake = Buffer.concat([handshake, chunk]);
 			if (handshake.length < secret.length) return;
-			if (!timingSafeEqual(handshake.subarray(0, secret.length), secret)) return socket.destroy();
+			// A client of an earlier release sends the pipe secret first; any other first frame is the challenge.
+			const sentSecret = timingSafeEqual(handshake.subarray(0, secret.length), secret);
 			authenticated = true;
-			chunk = handshake.subarray(secret.length);
+			chunk = sentSecret ? handshake.subarray(secret.length) : handshake;
 		}
 		buffer += chunk.toString("utf8");
 		for (;;) {
@@ -81,8 +116,9 @@ const server = createServer((socket) => {
 				});
 				continue;
 			}
-			if (behavior === "exit-after-answer") {
-				// Answers once, then exits as a supervisor ending its own idle shutdown does.
+			if (behavior === "exit-after-answer" && !(launch && request.auth?.client_nonce)) {
+				// Answers once (a challenge counts with its authenticate), then exits as a supervisor ending its own idle
+				// shutdown does.
 				socket.write(answer(request), () => process.exit(0));
 				return;
 			}

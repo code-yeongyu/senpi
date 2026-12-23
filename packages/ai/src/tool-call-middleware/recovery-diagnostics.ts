@@ -1,11 +1,11 @@
 import type { ToolCall } from "../types.ts";
 import type { StreamMessageProjection } from "./stream-wrapper-shared.ts";
-import type { ToolCallFormat } from "./types.ts";
+import type { RecoveryProtocol } from "./types.ts";
 
 export function appendRecoveryDiagnostic(
 	projection: StreamMessageProjection,
 	toolCall: ToolCall,
-	protocol: ToolCallFormat,
+	protocol: RecoveryProtocol,
 ): void {
 	projection.appendDiagnostic({
 		type: "text_tool_call_recovery",

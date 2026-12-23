@@ -87,4 +87,32 @@ describe("visibleWidth width cache", () => {
 		assert.ok(hits / (hits + misses) >= 0.5, `expected hit rate >= 0.5, got ${hits}/${hits + misses}`);
 		assert.ok(after.totalRetained <= 4096);
 	});
+
+	it("measures a string beyond the key length cap on every call without retaining it", () => {
+		// given
+		const long = "汉".repeat(5000);
+		const before = widthCacheStats();
+
+		// when
+		const widths = [utils.visibleWidth(long), utils.visibleWidth(long)];
+		const after = widthCacheStats();
+
+		// then
+		assert.deepStrictEqual(widths, [10000, 10000]);
+		assert.strictEqual(after.totalRetained, before.totalRetained);
+	});
+
+	it("rotates a generation by bytes before it reaches the entry limit", () => {
+		// given: keys just under the length cap cost about 8 KiB each, far fewer than 2048 per generation
+		const keys = Array.from({ length: 300 }, (_, index) => `${index}-${"汉".repeat(4000)}`);
+
+		// when
+		for (const key of keys) {
+			utils.visibleWidth(key);
+		}
+		const stats = widthCacheStats();
+
+		// then
+		assert.ok(stats.totalRetained < keys.length, `expected byte-bounded retention, got ${stats.totalRetained}`);
+	});
 });

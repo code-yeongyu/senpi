@@ -1,7 +1,10 @@
 import { constants } from "node:fs";
 import { access, lstat, mkdir, open, readFile, unlink } from "node:fs/promises";
 import { join } from "node:path";
-import { lockWithLossHandling } from "./file-lock.ts";
+import { setTimeout as delay } from "node:timers/promises";
+import { raceWithAbortSignal } from "../utils/abort.ts";
+import { releaseLock, takeLock } from "./lock-owner.ts";
+import { isLockError } from "./lockfile-policy.ts";
 import { sessionIdFromFile } from "./foreign-session-holders.ts";
 import { resolveMovedPath } from "./extensions/builtin/moved-path-guard/resolve.ts";
 import { assertValidSessionId } from "./session-manager.ts";
@@ -68,8 +71,10 @@ function locations(agentDir: string, id: string) {
 	return { store, marker: join(store, `${id}.json`), markerName: `${STORE}/${id}.json` };
 }
 
-async function syncPath(path: string): Promise<void> {
-	const file = await open(path, "r");
+async function syncPath(path: string, kind: "directory" | "marker"): Promise<void> {
+	// Windows has no directory fsync, and FlushFileBuffers needs a writable file handle.
+	if (kind === "directory" && process.platform === "win32") return;
+	const file = await open(path, process.platform === "win32" ? "r+" : "r");
 	try {
 		await file.sync();
 	} finally {
@@ -78,18 +83,52 @@ async function syncPath(path: string): Promise<void> {
 }
 
 export async function readSessionRetirement(agentDir: string, id: string): Promise<SessionRetirement | undefined> {
-	const { store, marker, markerName } = locations(agentDir, id);
+	const location = locations(agentDir, id);
+	return (await storeReadable(location.store)) ? readMarker(location) : undefined;
+}
+
+/**
+ * `readSessionRetirement` for every id of one listing: each id is checked as it would be alone, the store once, and a
+ * marker only where the store exists. A listing of N sessions on a host with no retired session reads one directory,
+ * not N.
+ */
+export async function readSessionRetirements(
+	agentDir: string,
+	ids: readonly string[],
+): Promise<ReadonlyMap<string, SessionRetirement>> {
+	const found = new Map<string, SessionRetirement>();
+	const located = ids.map((id) => ({ id, location: locations(agentDir, id) }));
+	const first = located[0];
+	if (first === undefined || !(await storeReadable(first.location.store))) return found;
+	await Promise.all(
+		located.map(async ({ id, location }) => {
+			const retirement = await readMarker(location);
+			if (retirement) found.set(id, retirement);
+		}),
+	);
+	return found;
+}
+
+/** Whether the retirement store exists; a store that exists but cannot be read is a fault, not an absence. */
+async function storeReadable(store: string): Promise<boolean> {
 	try {
 		if (!(await lstat(store)).isDirectory()) throw new Error("not a directory");
 		await access(store, constants.R_OK | constants.X_OK);
+		return true;
 	} catch (cause) {
-		if (absent(cause)) return undefined;
+		if (absent(cause)) return false;
 		throw new RetirementFault(
 			"retirement_store_unavailable",
 			{ store: STORE, action: "repair_retirement_store" },
 			store,
 		);
 	}
+}
+
+async function readMarker({
+	marker,
+	markerName,
+}: ReturnType<typeof locations>): Promise<SessionRetirement | undefined> {
 	try {
 		let stat: Awaited<ReturnType<typeof lstat>>;
 		try {
@@ -122,58 +161,125 @@ export async function readSessionRetirement(agentDir: string, id: string): Promi
 	}
 }
 
-/** Serialize retirement and physical open for this durable identity across independent processes. */
-async function lockRetirement(agentDir: string, id: string) {
-	const { store, marker } = locations(agentDir, id);
+// Use the transcript owner protocol at the existing lock path. A kill during release leaves the
+// successor either a complete record it can reclaim or no lock at all (senpi#8969).
+async function takeRetirementLock(path: string): Promise<string> {
+	// The ten waits total 10 + 20 + 40 + 80 + 160 + 5 * 250 ms. Count slow identity probes against that budget.
+	const deadline = performance.now() + 1_560;
+	for (let attempt = 0; ; attempt++) {
+		try {
+			return await takeLock(path);
+		} catch (cause) {
+			const remaining = deadline - performance.now();
+			if (!isLockError(cause) || attempt >= 10 || remaining <= 0) throw cause;
+			await delay(Math.min(10 * 2 ** attempt, 250, remaining));
+		}
+	}
+}
+
+interface HostOpens {
+	readonly pending: Map<string, Set<() => void>>;
+	readonly graceMs: number;
+	readonly signal?: AbortSignal;
+}
+
+/**
+ * A restored session can be listed before its host has finished opening it. Queue that host's
+ * next open behind this one, then let it take its own lock and read the marker again (senpi#9003).
+ */
+async function queueOpen(host: HostOpens, id: string, unavailable: () => RetirementFault): Promise<() => void> {
+	host.signal?.throwIfAborted();
+	const current = host.pending.get(id);
+	const waiters = current ?? new Set<() => void>();
+	const leave = () => {
+		const next = waiters.values().next().value;
+		if (!next) {
+			host.pending.delete(id);
+			return;
+		}
+		waiters.delete(next);
+		next();
+	};
+	if (!current) {
+		host.pending.set(id, waiters);
+		return leave;
+	}
+	const { promise, resolve, reject } = Promise.withResolvers<void>();
+	waiters.add(resolve);
+	const timer = setTimeout(() => reject(unavailable()), host.graceMs);
 	try {
-		if (await mkdir(store, { mode: 0o700, recursive: true })) await syncPath(agentDir);
-		const held = await lockWithLossHandling(marker, {
-			realpath: false,
-			retries: { retries: 10, minTimeout: 10, maxTimeout: 250 },
-			// Every marker write and removal asserts the lock first, so a lost lock refuses the write; this only names it.
-			onLost: () => process.stderr.write(`senpi retirement lock lost before release: ${marker}\n`),
-		});
-		const persist = async (retirement: SessionRetirement) => {
-			held.assertHeld();
-			await writeAtomic(marker, JSON.stringify({ version: 1, ...retirement }), "retirement");
-			await syncPath(marker);
-			await syncPath(store);
-		};
-		return {
-			release: held.release,
-			assertHeld: held.assertHeld,
-			persist,
-			read: () => readSessionRetirement(agentDir, id),
-			clear: async () => {
-				held.assertHeld();
-				await unlink(marker);
-				await syncPath(store);
-			},
-			record: async (reason: SessionRetirement["reason"]) => {
-				const previous = await readSessionRetirement(agentDir, id);
-				if (previous) return previous;
-				const retirement = { retiredAt: new Date().toISOString(), reason };
-				await persist(retirement);
-				return retirement;
-			},
-		};
-	} catch {
-		throw new RetirementFault(
+		await raceWithAbortSignal(promise, host.signal);
+		host.signal?.throwIfAborted();
+		return leave;
+	} catch (cause) {
+		// If release already handed us the turn before the abort, pass it on.
+		if (!waiters.delete(resolve)) leave();
+		throw cause;
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
+/** Serialize retirement and physical open for this durable identity across independent processes. */
+async function lockRetirement(agentDir: string, id: string, host?: HostOpens) {
+	const { store, marker } = locations(agentDir, id);
+	const unavailable = () =>
+		new RetirementFault(
 			"retirement_store_unavailable",
 			{ store: STORE, action: "check_retirement_store_and_retry" },
 			store,
 		);
+	const leave = host && (await queueOpen(host, id, unavailable));
+	try {
+		if (await mkdir(store, { mode: 0o700, recursive: true })) await syncPath(agentDir, "directory");
+		const path = `${marker}.lock`;
+		const owner = await takeRetirementLock(path);
+		let releasing: Promise<void> | undefined;
+		const assertHeld = async () => {
+			if (releasing || (await readFile(path, "utf8").catch(() => undefined)) !== owner) throw unavailable();
+		};
+		const persist = async (retirement: SessionRetirement) => {
+			await assertHeld();
+			await writeAtomic(marker, JSON.stringify({ version: 1, ...retirement }), "retirement");
+			await syncPath(marker, "marker");
+			await syncPath(store, "directory");
+		};
+		return {
+			release: () => (releasing ??= releaseLock(path, owner).finally(leave)),
+			assertHeld,
+			persist,
+			read: () => readSessionRetirement(agentDir, id),
+			clear: async () => {
+				await unlink(marker);
+				await syncPath(store, "directory");
+			},
+			record: async (reason: SessionRetirement["reason"]) => {
+				const previous = await readSessionRetirement(agentDir, id);
+				if (previous) return { retirement: previous, alreadyRetired: true };
+				const retirement = { retiredAt: new Date().toISOString(), reason };
+				await persist(retirement);
+				return { retirement, alreadyRetired: false };
+			},
+		};
+	} catch {
+		leave?.();
+		throw unavailable();
 	}
 }
 
-/** Records retirement under the identity's lock; an identity already retired keeps its first record. */
-export async function recordRetirement(agentDir: string, id: string, reason: SessionRetirement["reason"]) {
+/** Decide whether this call created the marker under the same lock that protects the write. */
+export async function recordRetirementWithStatus(agentDir: string, id: string, reason: SessionRetirement["reason"]) {
 	const lock = await lockRetirement(agentDir, id);
 	try {
 		return await lock.record(reason);
 	} finally {
 		await lock.release();
 	}
+}
+
+/** Records retirement under the identity's lock; an identity already retired keeps its first record. */
+export async function recordRetirement(agentDir: string, id: string, reason: SessionRetirement["reason"]) {
+	return (await recordRetirementWithStatus(agentDir, id, reason)).retirement;
 }
 
 /** Retires a transcript without starting its host or loading its extensions. Does not stop a live turn. */
@@ -193,6 +299,7 @@ export async function admitRetirement(
 	agentDir: string | undefined,
 	target: { readonly sessionPath?: string; readonly durableSessionId?: string },
 	explicit = false,
+	host?: HostOpens,
 ) {
 	if (!agentDir) return undefined;
 	const id =
@@ -214,17 +321,19 @@ export async function admitRetirement(
 		}
 		return undefined;
 	}
-	const lock = await lockRetirement(agentDir, id);
+	const lock = await lockRetirement(agentDir, id, host);
 	try {
 		const recorded = await lock.read();
 		if (recorded && !explicit) throw new RetirementFault("session_retired", { ...recorded });
 		let consuming = false;
 		return {
-			check(actualId: string | undefined) {
-				lock.assertHeld();
+			id,
+			async check(actualId: string | undefined) {
+				await lock.assertHeld();
 				if (actualId && actualId !== id) throw new Error("session identity changed during retirement admission");
 			},
 			async consume() {
+				await lock.assertHeld();
 				if (!recorded) return;
 				consuming = true;
 				await lock.clear();

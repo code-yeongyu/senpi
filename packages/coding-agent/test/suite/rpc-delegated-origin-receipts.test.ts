@@ -62,6 +62,12 @@ describe("omo-relay-daemon#307: a delegated connection's origin is its principal
 });
 
 describe("omo-relay-daemon#307: responses to a relayExec record carry the authority receipt", () => {
+	it("senpi#8874: the declaration that makes a connection role-bound answers its relayExec with the receipt", async () => {
+		const peer = await host.proven();
+		expect(
+			await peer.send({ type: "declare_delegation", principal: VIEWER, granted: GRANT, roles: [], relayExec: 1 }),
+		).toMatchObject({ success: true, authority: { exec: 1, incarnation: 1, epoch: 1, roles: null } });
+	});
 	it("A1/A4: every path of a host-mode connection answers with {exec, incarnation, epoch, roles}", async () => {
 		const { peer, sessionId } = await hostPeer();
 		expect(await peer.send(hold(sessionId, { relayExec: 41 }))).toMatchObject({

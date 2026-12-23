@@ -182,6 +182,25 @@ describe("anthropic-subscription seeded Claude Code transcript", () => {
 		);
 	});
 
+	it("omits the senpi breakpoint when the history ends on a user turn or tool results (senpi#8628)", () => {
+		const options = { sessionId: SESSION_ID, cwd: join(root, "work"), model, cacheTtl: "1h" as const };
+		const history = threeTurnHistory();
+		const endsOnToolResults = { ...history, messages: history.messages.slice(0, 3) };
+		const endsOnUserTurns = {
+			...history,
+			messages: [
+				{ role: "user" as const, content: "environment context", timestamp: 1 },
+				{ role: "user" as const, content: "memory context", timestamp: 2 },
+				{ role: "user" as const, content: "first question", timestamp: 3 },
+			],
+		};
+		for (const context of [endsOnToolResults, endsOnUserTurns]) {
+			const seed = buildSeedTranscript(context, options);
+			expect(seed.entries.length).toBeGreaterThan(0);
+			expect(JSON.stringify(seed.entries)).not.toContain("cache_control");
+		}
+	});
+
 	it("omits the senpi breakpoint when no cache lifetime is pinned", () => {
 		const seed = buildSeedTranscript(threeTurnHistory(), { sessionId: SESSION_ID, cwd: join(root, "work"), model });
 		expect(JSON.stringify(seed.entries)).not.toContain("cache_control");

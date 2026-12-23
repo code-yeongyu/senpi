@@ -147,13 +147,13 @@ The first matching context wins:
 | Idle, editor empty | A second press within 500 ms runs `doubleEscapeAction` (`tree` by default, `fork`, or `none`) |
 | Idle, editor holds a draft | Nothing; the draft stays |
 
-A message sent while a turn runs is queued, not delivered: it is shown below the transcript as `Steering:` or `Follow-up:` until the turn takes it, and only then appears as a sent message.
+A message sent while a turn runs is queued, not delivered: it is shown below the transcript as `Steering:` or `Follow-up:` until the turn takes it, and only then appears as a sent message. A message sent after a turn ended but while its `agent_settled` handlers still run is queued for the next turn the same way: it is shown as `Follow-up:` until settle finishes, then starts its own turn, in the order the messages were sent. `app.message.dequeue` does not restore these.
 
 Direct local Warp-on-WSL sessions accept both `ctrl+v` and `alt+v` for clipboard paste. Other Windows/WSL terminals keep `alt+v`; SSH and multiplexer sessions do not enable the Warp-specific default. Explicit user bindings replace the shortcut defaults, but do not disable terminal-native bracketed-paste events.
 
-When Warp sends an empty bracketed-paste event for a Windows clipboard image, the direct Warp-on-WSL composer reads the system clipboard through the same image/text paste handler. Non-empty bracketed text pastes and other terminal sessions keep their existing behavior.
+Windows Terminal (native Windows and WSL) and Warp on WSL send an empty bracketed-paste event when Ctrl+V finds only an image on the Windows clipboard. In a direct local session the composer then reads the system clipboard through the same image/text paste handler. Non-empty bracketed text pastes and other terminal sessions keep their existing behavior.
 
-This compatibility handling is limited to direct Warp-on-WSL sessions. It does not add Ctrl+V image paste support to Windows Terminal, native Windows, other WSL terminals, SSH, or multiplexers.
+This compatibility handling is limited to direct local sessions in those terminals. It does not add Ctrl+V image paste support to other Windows or WSL terminals, SSH, or multiplexers.
 
 User-verified image attachment after Ctrl+V in Warp on WSL:
 

@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { access } from "node:fs/promises";
 import { join } from "node:path";
 import {
 	activeKillGuardEnvironment,
@@ -34,8 +34,7 @@ import { sessionEnvironmentFrom } from "../kernels/session-env.ts";
 import { resolveSessionArtifactsDir } from "../output/streaming-output.ts";
 import { toolResultIsError } from "../tool/tool-result-marshal.ts";
 import type { EnabledEvalLanguages, EvalLanguage, EvalRuntimeInfo, EvalRuntimes } from "../tool/types.ts";
-import { createGitRunner, createNodeFsAccess } from "../written-files/scan-boundaries.ts";
-import { WrittenFiles } from "../written-files/written-files.ts";
+import { createSessionWrittenFiles, type WrittenFiles } from "../written-files/written-files.ts";
 import { kernelShellEnv, sessionShellPath } from "./kernel-path-env.ts";
 import { reachableToolNames } from "./reachable-tools.ts";
 import { jsRuntimeInfo, runtimeInfoFromDetected, runtimesFromAvailability } from "./runtime-info.ts";
@@ -58,6 +57,7 @@ export interface RuntimeFactoryOptions {
 	readonly createSessionManager?: (
 		options: CreateCodemodeSessionManagerOptions,
 	) => CodemodeSessionManager | Promise<CodemodeSessionManager>;
+	readonly onKernelStarted?: (language: EvalLanguage) => void;
 }
 
 export type SessionRuntime = {
@@ -65,6 +65,7 @@ export type SessionRuntime = {
 	readonly cwd: string;
 	readonly parallelPoolWidth: number;
 	readonly manager: CodemodeSessionManager;
+	selectModelContext(ctx: ExtensionContext): void;
 	readonly enabledLanguages: EnabledEvalLanguages;
 	readonly runtimes: EvalRuntimes;
 	readonly settings: ResolvedCodemodeSettings;
@@ -84,7 +85,8 @@ export async function createRuntime(
 	options: RuntimeFactoryOptions,
 	handles?: HandleRegistry,
 ): Promise<SessionRuntime> {
-	const loaded = await loadCodemodeSettings({ cwd: ctx.cwd });
+	const projectTrusted = typeof ctx.isProjectTrusted === "function" ? ctx.isProjectTrusted() : false;
+	const loaded = await loadCodemodeSettings({ cwd: ctx.cwd, projectTrusted });
 	const trusted = withoutUntrustedInterpreter(
 		loaded.settings,
 		loaded.source,
@@ -107,9 +109,14 @@ export async function createRuntime(
 				}
 			: peeked;
 	const pyReason = availability.py.detected.ok ? undefined : availability.py.detected.reason;
+	// An untrusted project's codemode file is never read; when one exists the user is told it was ignored.
+	const ignoredProjectFile = projectTrusted ? undefined : await untrustedProjectCodemodeFile(ctx.cwd);
 	reportSettingsProblems(ctx, [
 		...loaded.warnings,
 		...(trusted.warning === undefined ? [] : [trusted.warning]),
+		...(ignoredProjectFile === undefined
+			? []
+			: [`${ignoredProjectFile} is ignored because this project is not trusted; it was not run`]),
 		...(pyReason === undefined ? [] : [pyReason]),
 	]);
 	const enabledLanguages = enabledLanguagesFrom(settings, availability);
@@ -125,16 +132,13 @@ export async function createRuntime(
 	const activeTools = reachableToolNames(pi);
 	// Kernels and their children never see the RPC host's supervisor hand-off (senpi#5635) or an engine-only name.
 	const inheritedEnv = () => agentChildEnvironmentOf(process.env);
-	const writtenFiles = new WrittenFiles({
-		cwd: ctx.cwd,
-		artifactsDir: artifacts.dir,
-		git: createGitRunner(inheritedEnv),
-		fs: createNodeFsAccess(),
-		...(typeof ctx.agentDir === "string" && ctx.agentDir !== "" && existsSync(ctx.agentDir)
-			? { cwdCachePath: join(ctx.agentDir, "cache", "codemode-written-files-cwd.json") }
-			: {}),
-		hooksRunHere: () => pi.isLoopRemote?.() !== true,
-	});
+	const writtenFiles = createSessionWrittenFiles(
+		ctx,
+		artifacts.dir,
+		settings,
+		inheritedEnv,
+		() => pi.isLoopRemote?.() !== true,
+	);
 	const executeTool = createExecuteTool(pi, activeTools, (toolName, params) =>
 		writtenFiles.noteToolCall(toolName, params),
 	);
@@ -142,11 +146,15 @@ export async function createRuntime(
 	const sessionId = sessionIdFrom(event);
 	const killGuard = readKillGuardSetting(ctx.cwd, ctx.agentDir) === "on";
 	// The bundled bun directory, and on win32 the bash tool's Git Bash ahead of System32's WSL launcher (omo#10894).
-	const shellEnv = kernelShellEnv({ readShellPath: () => sessionShellPath(ctx) });
+	const shellEnv = kernelShellEnv({ readShellPath: () => sessionShellPath(ctx), agentDir: ctx.agentDir });
 	// The kill guard's runtime layer (senpi#5349): kernels and their children get the shims first on PATH and
 	// bash's BASH_ENV wrapper, as the bash tool does.
 	const killGuardEnv = killGuard ? activeKillGuardEnvironment({ ...process.env, ...shellEnv }, ctx.agentDir) : {};
-	const sessionEnv = { ...sessionEnvironmentFrom(ctx), ...shellEnv, ...killGuardEnv, ...withheldCredentialEntries() };
+	// The host can roll a model selection back after emitting model_select. Keep its live
+	// context and read the accepted model when a lazy interpreter actually starts.
+	let modelContext = ctx;
+	const overrides = { ...shellEnv, ...killGuardEnv, ...withheldCredentialEntries() };
+	const sessionEnv = () => ({ ...sessionEnvironmentFrom(ctx, modelContext), ...overrides });
 	const configuredPoolWidth = settings.parallelPoolWidth;
 	const parallelPoolWidth = Number.isFinite(configuredPoolWidth) ? Math.max(1, Math.trunc(configuredPoolWidth)) : 1;
 	const pythonEnvironments =
@@ -176,7 +184,9 @@ export async function createRuntime(
 		sessionId,
 		ownerSessionId: ctx.sessionManager.getSessionId(),
 		cwd: ctx.cwd,
-		sessionEnv,
+		get sessionEnv() {
+			return sessionEnv();
+		},
 		inheritedEnv,
 		killGuard,
 		settings,
@@ -191,12 +201,16 @@ export async function createRuntime(
 		complete,
 		...(handles === undefined ? {} : { handles }),
 		...(pythonEnvironments === undefined ? {} : { environments: { python: pythonEnvironments } }),
+		...(options.onKernelStarted === undefined ? {} : { onKernelStarted: options.onKernelStarted }),
 	});
 	return {
 		sessionId,
 		cwd: ctx.cwd,
 		parallelPoolWidth,
 		manager,
+		selectModelContext(next) {
+			modelContext = next;
+		},
 		enabledLanguages,
 		runtimes,
 		settings,
@@ -207,12 +221,22 @@ export async function createRuntime(
 			artifactsDir: artifacts.dir,
 			cwd: ctx.cwd,
 			runtime: jsRuntimeInfo().name,
-			env: { ...inheritedEnv(), ...sessionEnv },
+			get env() {
+				return { ...inheritedEnv(), ...sessionEnv() };
+			},
 			settings,
 		}),
 		writtenFiles,
 		...(pythonEnvironments === undefined ? {} : { pythonEnvironments }),
 	};
+}
+
+async function untrustedProjectCodemodeFile(cwd: string): Promise<string | undefined> {
+	const projectFile = join(cwd, ".senpi", "codemode.json");
+	return access(projectFile).then(
+		() => projectFile,
+		() => undefined,
+	);
 }
 
 /** Settings problems reach the user: a notice with a UI, otherwise stderr (print and RPC runs). */

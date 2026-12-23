@@ -19,7 +19,7 @@ import { isTelemetryConsent, type TelemetryConsent } from "../../core/telemetry-
 import type { ThreadSettledBy } from "../../core/session-settled.ts";
 import { existsSync, renameSync } from "node:fs";
 import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import type { SessionRetryFallbackProfile } from "../../core/agent-session-runtime.ts";
 import { type SessionPersona, sessionPersonaError } from "../../core/session-persona.ts";
 import type { BrowserEngine } from "../../core/browser-engine.ts";
@@ -163,6 +163,29 @@ export function recordHandoverParkedSession(daemonDir: string, entry: HandoverPa
 	return enqueueMutation(() => writeEntryFile(daemonDir, entry));
 }
 
+/** Revalidate one entry against its atomic file without reading every other park again. */
+export function readHandoverParkedSession(
+	daemonDir: string,
+	sessionPath: string,
+): Promise<HandoverParkedEntry | undefined> {
+	return readEntryFile(entryFile(daemonDir, sessionPath));
+}
+
+async function readEntryFile(file: string): Promise<HandoverParkedEntry | undefined> {
+	try {
+		const parsed: unknown = JSON.parse(await readFile(file, "utf8"));
+		// A different-version generation can write a well-formed entry this one does not recognize.
+		return isHandoverParkedEntry(parsed) ? parsed : undefined;
+	} catch (cause) {
+		// Writes are atomic. Only corrupt JSON is dropped: ENOENT can race a clear, and EMFILE/EACCES are transient.
+		if (cause instanceof SyntaxError) {
+			process.stderr.write(`senpi rpc handover-parked entry ${basename(file)} is corrupt; dropping it\n`);
+			await rm(file, { force: true });
+		}
+		return undefined;
+	}
+}
+
 export async function readHandoverParkedSessions(daemonDir: string): Promise<readonly HandoverParkedEntry[]> {
 	let names: string[];
 	try {
@@ -172,22 +195,8 @@ export async function readHandoverParkedSessions(daemonDir: string): Promise<rea
 	}
 	const entries: HandoverParkedEntry[] = [];
 	for (const name of names) {
-		const file = join(recordDir(daemonDir), name);
-		try {
-			const parsed: unknown = JSON.parse(await readFile(file, "utf8"));
-			if (isHandoverParkedEntry(parsed)) entries.push(parsed);
-			// A well-formed JSON value that fails the shape check is not corrupt: it may be an entry a
-			// different-version generation wrote (a rollback handover). Leave it alone.
-		} catch (cause) {
-			// Writes are atomic (renameSync), so a torn write cannot happen; only a genuinely corrupt
-			// payload (SyntaxError) is dropped. ENOENT is a normal race with a concurrent clear, and
-			// EMFILE/EACCES are transient - dropping an entry for any of those loses a retained session
-			// for good. On any of those, skip the entry and leave the file for the next read.
-			if (cause instanceof SyntaxError) {
-				process.stderr.write(`senpi rpc handover-parked entry ${name} is corrupt; dropping it\n`);
-				await rm(file, { force: true });
-			}
-		}
+		const entry = await readEntryFile(join(recordDir(daemonDir), name));
+		if (entry !== undefined) entries.push(entry);
 	}
 	return entries;
 }
@@ -240,14 +249,17 @@ export function parkWithoutWork(daemonDir: string, read: HandoverParkedEntry): P
  * Clears the park `read` only while the entry on disk is still exactly `read`: an open that re-recorded the session in
  * between (an explicit reopen of a retired session) keeps its new record (senpi#8094 review).
  */
-export function clearParkedSessionIfUnchanged(daemonDir: string, read: HandoverParkedEntry): Promise<void> {
+export function clearParkedSessionIfUnchanged(daemonDir: string, read: HandoverParkedEntry): Promise<boolean> {
+	let cleared = false;
 	return enqueueMutation(async () => {
 		const file = entryFile(daemonDir, read.sessionPath);
 		const recorded: unknown = await readFile(file, "utf8")
 			.then((text): unknown => JSON.parse(text))
 			.catch(() => undefined);
-		if (JSON.stringify(recorded) === JSON.stringify(read)) await rm(file, { force: true });
-	});
+		if (JSON.stringify(recorded) !== JSON.stringify(read)) return;
+		await rm(file, { force: true });
+		cleared = true;
+	}).then(() => cleared);
 }
 
 export function dropHandoverParkedSessionIfFileGone(daemonDir: string, sessionPath: string): Promise<void> {

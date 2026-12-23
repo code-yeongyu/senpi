@@ -25,7 +25,7 @@
 import { randomUUID } from "node:crypto";
 import { type FSWatcher, watch } from "node:fs";
 import { readFile, rm } from "node:fs/promises";
-import { basename, dirname } from "node:path";
+import { basename, dirname, join } from "node:path";
 import type { HostStopSender } from "./host-crash-record.ts";
 import { HOST_DAEMON_DIR_ENV, type HostGenerationPaths, hostDaemonDirectoryPaths } from "./host-daemon-paths.ts";
 import { generationPaths } from "./host-generation-paths.ts";
@@ -236,7 +236,7 @@ export function watchDrainRequest(
 }
 
 /** The request at `file`, or nothing when it is absent or does not parse as one. */
-async function readDrainRequest(file: string): Promise<HostDrainRequest | undefined> {
+export async function readDrainRequest(file: string): Promise<HostDrainRequest | undefined> {
 	const raw = await readJsonObject(file);
 	if (raw === undefined) return undefined;
 	const sender = parseSender(raw.sender);
@@ -248,6 +248,14 @@ async function readDrainRequest(file: string): Promise<HostDrainRequest | undefi
 		at: raw.at,
 		nonce: raw.nonce,
 	};
+}
+
+/**
+ * Where the supervisor's relay goes when its generation directory cannot take it (senpi#7044): `supervisorDir` is the
+ * private directory only that supervisor writes, which its host child is told at spawn.
+ */
+export function supervisorDrainRelayFile(supervisorDir: string): string {
+	return join(supervisorDir, "host-drain-request.json");
 }
 
 /** What a supervisor publishes once its watch is armed: the pid an asker must prove before asking. */
@@ -277,10 +285,15 @@ export async function readDrainWatch(file: string): Promise<HostDrainWatch | und
  * (daemon directory + instance id). A host started bare has no supervisor to relay anything.
  */
 export function hostChildDrainRequestFile(env: NodeJS.ProcessEnv = process.env): string | undefined {
+	return hostChildGeneration(env)?.childDrainRequestFile;
+}
+
+/** The generation a supervised host child belongs to: its relay file, and the drain request its supervisor reads. */
+export function hostChildGeneration(env: NodeJS.ProcessEnv = process.env): HostGenerationPaths | undefined {
 	const daemonDir = env[HOST_DAEMON_DIR_ENV];
 	const instanceId = env[HOST_INSTANCE_ID_ENV];
 	if (!daemonDir || !instanceId) return undefined;
-	return generationPaths(hostDaemonDirectoryPaths(daemonDir), instanceId).childDrainRequestFile;
+	return generationPaths(hostDaemonDirectoryPaths(daemonDir), instanceId);
 }
 
 async function readFileOrUndefined(file: string): Promise<string | undefined> {

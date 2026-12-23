@@ -742,9 +742,18 @@ pi.on("session_tree", async (event, ctx) => {
 });
 ```
 
+#### session_abort
+
+An interruption between turns, such as cancelling manual compaction or queued work, can fire `session_abort`.
+A user abort has no `abortSource`. When the RPC host stops, the event carries `abortSource: "system"` and
+`abortCause: { kind: "host_shutdown" }`. Check the source before marking work as interrupted by the user.
+An idle session with no work emits no abort. A running turn reports its interruption through `agent_end`.
+
 #### session_shutdown
 
 Fired before a started session runtime is torn down. Use this to clean up resources opened from `session_start` or other session-scoped hooks.
+
+On a reload it fires after the next extensions are loaded, so for a moment both sets exist. If loading fails, the running extensions keep running and receive neither `session_shutdown` nor `session_start`.
 
 ```typescript
 pi.on("session_shutdown", async (event, ctx) => {
@@ -907,6 +916,8 @@ pi.on("agent_end", async (event, ctx) => {
 
 pi.on("agent_settled", async (event, ctx) => {
   // ctx.isIdle() is true here unless another extension started a new run.
+  // Local observers can chain work that may reload the runner onto event.deliveryDone.
+  // Never await deliveryDone here: the window closes after the handlers return or yield to user input.
   // event.fallbackExhausted - present when every fallback rung failed and a failure was limit-shaped;
   //   resumeAt (epoch ms) is the soonest future reset, or latest past reset if all collected resets passed
   //   no resumeAt means no reset was collected; outage-only exhaustion keeps ordinary provider recovery
@@ -1126,6 +1137,18 @@ pi.on("before_provider_request", (event, ctx) => {
 ```
 
 This is mainly useful for debugging provider serialization and cache behavior.
+
+`event.model` is the model the request goes to. The event fires for the session's own turns and fallback, core compaction and branch summaries, probe-back, title generation, and the auxiliary calls made through `ctx.prepareProviderRequest` (extension compaction, cache keepalive, `look_at`, `/btw`, job-widget authoring, codemode `completion()`). The Claude subscription and Devin lanes, which do not send an HTTP payload, fire it with a read-only view of the request. Image generation does not fire it yet. An extension that relies on refusal checks that the package root exports `PROVIDER_REQUEST_REFUSAL_CAPABILITY` when it registers, and refuses to start its policy without it: an older engine reports a refusal and sends the request. A handler that must hold every provider call to a policy can refuse one by throwing a `ProviderRequestRefusedError`: the request is not sent and the call fails with that error. Any other throw is reported as an extension error and the request is sent as if the handler had returned nothing.
+
+```typescript
+import { ProviderRequestRefusedError } from "@code-yeongyu/senpi";
+
+pi.on("before_provider_request", (event) => {
+  if (event.model?.provider === "blocked-provider") {
+    throw new ProviderRequestRefusedError("blocked-provider is not allowed here");
+  }
+});
+```
 
 `before_provider_request`, `provider_stream_event` and `after_provider_response` handlers can declare the providers whose requests or streams they read or change:
 
@@ -1416,6 +1439,8 @@ pi.on("input", async (event, ctx) => {
 - `transform` - modify text/images, then continue to expansion
 - `handled` - skip agent entirely (first handler to return this wins)
 
+The prompt waits for its `input` and `before_agent_start` handlers, so keep them short. A handler still running after `extensionEventHandlerWarnMs` (default 60000) is reported to the user and in `session.log`; from then on, a person's next message makes the prompt go on without that handler's result. At `extensionEventHandlerTimeoutMs` (default 1200000) the prompt goes on by itself and senpi reports an extension error. Both thresholds are settings; `0` disables either one.
+
 #### input_disposition
 
 Fired once the session has decided what happens to an input an `input` handler saw. `event.inputId` matches that `input` event; `event.disposition` is `"handled"` (a handler or command consumed it), `"rejected"`, `"started"` (it began a turn) or `"queued"` (it waits as a steer or follow-up). An input queued while a turn runs gets `"queued"` when it is queued and then `"started"` when its message is delivered into a turn, always in that order.
@@ -1500,7 +1525,7 @@ An opened session keeps entry bodies (message text, tool results, summaries) in 
 | `buildContextEntries(options?)` | `Promise<SessionEntry[]>` | Active branch entries with compaction applied |
 | `buildSessionContext(options?)` | `Promise<SessionContext>` | Messages, thinking level and model of the leaf |
 | `buildSessionProjection(options?)` | `Promise<SessionProjection>` | |
-| `reduceHistory(reducer, options?)` | `Promise<S>` | Fold every entry without holding the history; see below |
+| `reduceHistory(reducer, { branch?, signal? })` | `Promise<S>` | Fold all entries in append order or one path from the root |
 | `entries({ branch?, signal? })` | `AsyncIterableIterator<SessionEntry>` | Streams one entry's bodies at a time: the whole history, or root to `branch` |
 | `getEntryCount()` | `number` | Synchronous; reads no body |
 | `getUsageTotals()` | `UsageTotals` | Synchronous; reads no body |
@@ -1520,6 +1545,8 @@ A handler that runs every turn and needs only the latest or the since-last of so
 const latestNote = { initial: () => undefined, add: (latest, entry) => (entry.type === "custom" && entry.customType === "note" ? entry : latest) };
 const note = await ctx.sessionManager.reduceHistory(latestNote);
 ```
+
+Pass `{ branch: entryId }` to fold only the path from the root to that entry, including its ancestors before the latest compaction. The path matches `entries({ branch: entryId })`. An unknown id yields the initial state. A branch read can walk the path again and leaves the append-order memo untouched.
 
 #### Migrating from synchronous reads
 
@@ -1582,6 +1609,8 @@ Optional hook for work a `session_start` handler must not publish until startup 
 Access to models, providers, and resolved authentication. `ctx.modelRegistry.getProvider(id)` returns the effective pi-ai provider, while `getProviderAuth(id)` resolves its current API key, headers, base URL, and provider-scoped environment without requiring a loaded model. `ctx.model` is the active model, and `ctx.thinkingLevel` is its current effective thinking level.
 
 `ctx.scopedModels` is the read-only list of models scoped to the current session — the same set the `/scoped-models` command shows. It is resolved at session start from the `--models` CLI flag and the `enabledModels` setting (matched against the available catalogue with minimatch on `provider/modelId` or a bare `modelId`). It is empty when no scoping is configured, meaning every available model is usable. Each entry is `{ model, thinkingLevel? }`, where `thinkingLevel` is set only when a pattern pinned it (e.g. `anthropic/*:high`). Use it to populate a model picker that mirrors the built-in one instead of enumerating the whole catalogue via `ctx.modelRegistry.getAvailable()`.
+
+On a hand (the tool side of a split session), `ctx.scopedModels` is the scope of the session that runs there: the session sends it with every tool call, so a scope it changes reaches the hand with its next call, and work a call started reads the latest one after that call ended. Before the hand has received any scope (no call yet, or a session that does not send one), reading it throws as a loop-side member does, rather than answering an empty list that would mean every model is usable.
 
 #### Streaming model calls
 
@@ -1653,7 +1682,7 @@ if (usage && usage.tokens > 100_000) {
 
 ### ctx.getCompactionModel()
 
-Optional on hosts that expose session-owned summarization routing. While the session account is usable, returns the configured `compaction.model` when it resolves to a model whose provider has credentials and whose account can serve, and the current session model otherwise (an override that cannot serve is logged as `compaction_model_fallback`, once per cause until the cause changes or the override is used; before credential availability is known, the override is kept and builtin summarization falls back to the session model if it has no credentials at request time). For a spent account, it tries the held switch target, the configured summary override, then an authenticated alternate with enough context capacity for the active transcript and reserved output. It does not change the active session selection and throws an account-limit error when no usable summary model is available.
+Optional on hosts that expose session-owned summarization routing. While the session account is usable, returns the configured `compaction.model` when it resolves to a model whose provider has credentials and whose account can serve, and the current session model otherwise (an override that cannot serve is logged as `compaction_model_fallback`, once per cause until the cause changes or the override is used; before credential availability is known, the override is kept and builtin summarization falls back to the session model if it has no credentials at request time). For a spent account, it tries the held switch target, the configured summary override, then an authenticated alternate with enough context capacity for the active transcript and reserved output. It does not change the active session selection and throws an account-limit error when no usable summary model is available. A session opened with its own fallback chain stays inside that chain: an override outside it is ignored, and when neither the session model, a held switch target nor a model of the chain can serve, it throws `AccountUsageLimitError`.
 
 ### ctx.compact()
 
@@ -2142,6 +2171,8 @@ Register a custom tool callable by the LLM. See [Custom Tools](#custom-tools) fo
 
 `pi.registerTool()` works both during extension load and after startup. You can call it inside `session_start`, command handlers, or other event handlers. New tools are refreshed immediately in the same session, so they appear in `pi.getAllTools()` and are callable by the LLM without `/reload`.
 
+For a catalog, `pi.registerTools(definitions)` validates all definitions before it registers any of them and refreshes the session once. The last definition for a repeated name wins. An empty array does nothing. On older hosts without `pi.registerTools`, call `pi.registerTool()` for each definition.
+
 Use `pi.setActiveTools()` to enable or disable tools (including dynamically added tools) at runtime.
 
 Use `promptSnippet` to opt a custom tool into a one-line entry in `Available tools`, and `promptGuidelines` to append tool-specific bullets to the default `Guidelines` section when the tool is active.
@@ -2149,6 +2180,12 @@ Use `promptSnippet` to opt a custom tool into a one-line entry in `Available too
 **Important:** `promptGuidelines` bullets are appended flat to the `Guidelines` section with no tool name prefix. Each guideline must name the tool it refers to — avoid "Use this tool when..." because the LLM cannot tell which tool "this" means. Write "Use my_tool when..." instead.
 
 Use `kernelPrelude` to give the `eval` kernels globals that call your tool while it is active. It takes `javascript` and `python` statements, one `documentation` line for the eval prompt's helper list, and the `exports` those statements define. Each snippet runs before a cell only when one of its exports is missing, and a deactivated tool's exports are removed before the next cell. Exports must not shadow built-in kernel helpers such as `display` or `tool`.
+
+For a standalone global, call `registerEvalBinding({ name, documentation, javascript, python, dispatch })` during extension load. Both snippets must define the same `name`. The host rejects duplicate names, reserved helpers, and collisions with extension tools or their declared exports. Unlike `kernelPrelude`, the binding lasts for the extension runtime and has no tool schema, search entry, or `executeTool` route.
+
+`getEvalBindings()` returns bootstrap metadata without callbacks. A trusted host adapter can call `dispatchEvalBinding(name, input, scope)` with JSON input and an `EvalBindingScope` from the live cell. The adapter owns cell, generation, turn and scope validation; never accept scope fields from cell arguments. The host checks session identity and combines the cell signal with runtime retirement. The callback receives `(input, scope)` and returns a promise of JSON or image content. Registration alone does not install a kernel-to-host transport.
+
+Use matching Senpi and `@code-yeongyu/senpi-codemode` releases. On older hosts, check that `registerEvalBinding`, `getEvalBindings`, and `dispatchEvalBinding` are functions before registering. If any is missing, leave the feature disabled. Never substitute a tool, even an eval-only tool. Codemode needs both listing and dispatch to advertise or install standalone globals. If your binding requires resource lifetimes, reject calls without `scope.lifecycle` before acquiring resources; `scope.signal` covers only the current call.
 
 Use `permissionParser` to classify your tool's calls for the permission system. It receives the call input and the working directory and returns requests (`permission`, `patterns`, `always`), so a rule like `my_tool:read=allow` can grant one tier while another stays gated. Without it, every call is one request named after the tool. A built-in parser for the same tool name always wins.
 
@@ -2501,6 +2538,7 @@ pi.sendUserMessage("/review src/index.ts", { expandPromptTemplates: true });
   - `"steer"` - Queues the message for delivery after the current assistant turn finishes executing its tool calls
   - `"followUp"` - Waits for agent to finish all tools
 - `expandPromptTemplates` - Dispatch extension commands and expand skill commands and prompt templates. Defaults to `false`.
+- `details` - Metadata stored on the user message (and its `entry_appended` record), never sent to the provider. The built-in ask-user sends `{ origin: "ask-user-answer", requestId }` on every answer frame so readers can tell it from text a person typed (senpi#3888); a message a Stop or a paused run holds keeps it (see `session-format.md`).
 
 A content array with several text parts becomes one user message whose text parts stay separate text blocks; `input` handlers see them joined by a newline, and a handler that rewrites the text turns them into one block. A built-in later ask-user answer (`[Answer to question <id>]` frame plus labelled word blocks) is never rewritten, so its frame and the user's words stay in separate blocks.
 
@@ -2814,7 +2852,7 @@ export default function (pi: ExtensionAPI) {
 
 ### pi.getSubscriptionLimits()
 
-Every subscription account's latest limit windows, the same records RPC `get_subscription_limits` serves: `{ provider, account, windows, reportedAt, plan?, error? }`. The engine polls each signed-in Claude and ChatGPT subscription account's usage endpoint (interactive and RPC modes) and turns update the same records, so an account's windows are known before its first turn. An account nothing has reported for is absent. `error` says why the last poll failed (for example `auth stale - run /login`); the windows beside it are the last ones reported.
+Every subscription account's latest limit windows, the same records RPC `get_subscription_limits` serves: `{ provider, account, windows, reportedAt, windowReportedAt?, plan?, error? }`. The engine polls each signed-in Claude and ChatGPT subscription account's usage endpoint (interactive and RPC modes) and turns update the same records, so an account's windows are known before its first turn. An account nothing has reported for is absent. `error` says why the last poll failed (for example `auth stale - run /login`); the windows beside it are the last ones reported.
 
 ### pi.onSubscriptionLimits(listener)
 
@@ -2934,6 +2972,8 @@ pi.events.emit("my:event", { ... });
 ## Config reload
 
 Senpi's default-on `config-reload` builtin watches configured global surfaces and trusted project-local `.senpi` surfaces. A real content change requests the normal full session reload when the agent is idle; busy or compacting sessions defer it until a safe idle edge. When an extension vetoes the reload through `session_before_reload` (for example while subagents it owns are still running), the change also defers quietly: one `Hot-reload deferred: <reason>` notice per distinct veto reason, silent retries on later idle edges plus a periodic veto recheck, and the usual `Hot-reloading:`/`Hot-reloaded:` notifications only once the veto clears and the reload actually runs. Parseable built-in files (`settings.json`, `models.json`, and `keybindings.json`) are validated before reload, so a rejected edit keeps the running configuration active.
+
+On macOS, a watch target that names its entries (the JSON files, a missing `.senpi` directory, or a `config-watch:register` target with literal filters) is checked by a `stat` of those paths once per second instead of a directory watch, so a change to them is noticed up to a second later. macOS serves a directory watch every change in the whole tree below it, which made each session pay for every write in the project.
 
 > **Cost on a multi-session host:** the watcher runs per session. Each session's `config-reload` instance lazily spawns one
 > `node:worker_threads` Worker for recursive filesystem watching, so a host serving N sessions carries about N extra
@@ -3676,7 +3716,7 @@ A tool can run other tools with `ctx.executeTool(name, args, { signal, onUpdate 
 
 A tool that already did the work itself can still run the `tool_result` handlers for it with `ctx.reportToolResult({ toolName, input, content, details?, isError? })`. No tool runs and no `tool_call` handler is asked; the event carries `parentToolCallId` and an id of the form `<calling id>/reported-<n>`. It resolves to `{ toolCallId, result, failures }`: `result` is what the handlers changed (undefined when none changed anything), and `failures` lists the handlers that threw, timed out or were interrupted, which never rejects the call. Code mode uses it for the files an `eval` cell wrote without calling `write` or `edit`.
 
-`ctx.issuedByModel` says whether the model issued the running call, either through the agent loop or through a provider's exec channel (Cursor), so its result joins the transcript. On a hand (brain/hand split), a call the brain's agent loop dispatched counts too. It is `false` for a call made through `ctx.executeTool()` or `pi.executeTool()`.
+`ctx.issuedByModel` says whether the model issued the running call, either through the agent loop or through a provider's exec channel (Cursor), so its result joins the transcript. On a hand (brain/hand split), a call the brain's agent loop dispatched counts too. It is `false` for a call made through `ctx.executeTool()` or `pi.executeTool()`. A `pi.executeTool()` run is ephemeral: it goes through validation and the `tool_call` and `tool_result` handlers, but its result reaches only the caller; no `toolCall`/`toolResult` entry is appended to the session, nothing is rendered in the transcript, and it is absent on resume.
 
 `ctx.promptSurface` is the prompt surface (`"terminal"`, `"app"` or `"chat"`) of the session the running call belongs to, which says what that session's host does with a result. On a hand it is the brain session's, sent with the call. It is absent when the runtime knows none.
 

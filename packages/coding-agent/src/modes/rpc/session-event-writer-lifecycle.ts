@@ -101,7 +101,11 @@ export abstract class SessionEventWriterLifecycle extends SessionEventWriterPres
 		if (this.fanout.isEmpty()) this.appendSessionRecord(sessionId, lifecycle);
 		else if (attachedOnly || this.workerSessions.has(sessionId))
 			this.fanout.deliverToSession(sessionId, serializeJsonLine(lifecycle));
-		else this.fanout.broadcast(serializeJsonLine(lifecycle));
+		else if (lifecycle.type === "session_closed" && lifecycle.reason === "last_detach") {
+			// No holder remains. Only peers mirroring this session's status need its final record.
+			const line = serializeJsonLine(lifecycle);
+			for (const id of this.status.matchingConnections(sessionId).keys()) this.fanout.get(id)?.actor.enqueue(line);
+		} else this.fanout.broadcast(serializeJsonLine(lifecycle));
 		this.sealStatus(sessionId, lifecycle);
 		this.requestFlush();
 	}

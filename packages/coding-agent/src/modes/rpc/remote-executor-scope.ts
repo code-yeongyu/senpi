@@ -31,6 +31,7 @@ function callFacts(call: HandCall): LooplessCallFacts {
 	return {
 		...(surface === "terminal" || surface === "app" || surface === "chat" ? { promptSurface: surface } : {}),
 		...(call.inlineHtml === undefined ? {} : { inlineHtml: call.inlineHtml }),
+		...(call.scopedModels === undefined ? {} : { scopedModels: call.scopedModels }),
 	};
 }
 

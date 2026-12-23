@@ -18,7 +18,13 @@ export type SessionRow = Awaited<ReturnType<RpcClient["listSessions"]>>[number];
  */
 export type ResolvedSessionRef =
 	| { readonly kind: "live"; readonly row: SessionRow }
-	| { readonly kind: "parked"; readonly sessionPath: string; readonly cwd: string; readonly durableSessionId: string }
+	| {
+			readonly kind: "parked";
+			readonly sessionId?: string;
+			readonly sessionPath: string;
+			readonly cwd: string;
+			readonly durableSessionId: string;
+	  }
 	| { readonly kind: "ambiguous"; readonly candidates: readonly string[] }
 	| { readonly kind: "unknown" };
 
@@ -46,8 +52,14 @@ export async function resolveSessionRef(
 
 /** A dormant row (senpi#7609) is a parked session the host lists without loading it: it resumes as any park does. */
 function fromRow(row: SessionRow): ResolvedSessionRef {
-	if (Reflect.get(row, "dormant") === true && row.sessionPath !== undefined && row.durableSessionId !== undefined)
-		return parked({ path: row.sessionPath, cwd: row.cwd, id: row.durableSessionId });
+	if (row.dormant && row.sessionPath !== undefined && row.durableSessionId !== undefined)
+		return {
+			kind: "parked",
+			sessionId: row.sessionId,
+			sessionPath: row.sessionPath,
+			cwd: row.cwd,
+			durableSessionId: row.durableSessionId,
+		};
 	return { kind: "live", row };
 }
 

@@ -56,6 +56,7 @@ export type ContinuityReason =
 	| "session_shutdown"
 	| "timeout_retry"
 	| "frames_seed_rejected"
+	| "cache_breakpoint_rejected"
 	| "other";
 
 export type ContinuityObservation = ContinuityTurnCost & {
@@ -135,6 +136,7 @@ const SANITIZED_REASONS = new Set<string>([
 	"session_shutdown",
 	"timeout_retry",
 	"frames_seed_rejected",
+	"cache_breakpoint_rejected",
 	"other",
 ]);
 

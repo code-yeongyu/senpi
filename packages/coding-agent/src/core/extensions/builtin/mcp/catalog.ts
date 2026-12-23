@@ -40,14 +40,18 @@ export async function collectToolCatalog(
 	server: string,
 	connection: ServerConnection,
 	config: McpServerDeclaredConfig,
-	options: McpToolCatalogOptions = {},
+	options: McpToolCatalogOptions & { readonly listedTools?: readonly ListedTool[] } = {},
 ): Promise<McpToolCatalogEntry[]> {
 	const client = connection.client;
-	const result = await collectAllPages<ListedTool>((cursor) =>
-		listMcpTools(client, cursor === undefined ? {} : { cursor }, { timeout: config.requestTimeoutMs }),
-	);
+	const tools =
+		options.listedTools ??
+		(
+			await collectAllPages<ListedTool>((cursor) =>
+				listMcpTools(client, cursor === undefined ? {} : { cursor }, { timeout: config.requestTimeoutMs }),
+			)
+		).items;
 	const modern = isModernMcpClient(client);
-	return offerableTools(result.items, modern ? modernToolSchemaProblem : legacyProblem, connection).map((tool) => ({
+	return offerableTools(tools, modern ? modernToolSchemaProblem : legacyProblem, connection).map((tool) => ({
 		requestOrigin: options.requestOrigin,
 		annotations: tool.annotations,
 		agentDir: options.agentDir,

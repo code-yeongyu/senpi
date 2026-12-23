@@ -15,11 +15,25 @@ platform/runtime).
 | `monitor` | Watch a change and inject it as coalesced events, passing exactly one source - `command`, `path` or `target`: a long-running command (`description`, `command`, `filter?`, `timeout_ms?`, `persistent?`) injects matching PTY output lines, a file (`description`, `path`, `event?`, `persistent?`) fires once natively, and sessions (`type: "rpc"`, `target`, `events?`, `exclude?`, `filter?`, `persistent?`) report status changes, effect receipts and, opted in, content from every RPC host and terminal. Every call returns a stable `mon_` id (with the runtime `bash_N` handle as `details.bash_id`); either id addresses the watch. While watches are live, the interactive footer shows a brief `watching …` status (descriptions, count, paused markers). |
 | `bash_input` | Search-exposed: activates on its first call. Send stdin (`input`) or named keys (`keys: ["ctrl+c"]`, `["enter"]`, `["up"]`) to steer a REPL or interrupt a process. |
 | `bash_resize` | Search-exposed: activates on its first call. Resize a session's PTY (`cols`, `rows`) so full-screen TUIs reflow. |
-| `kill_bash` | Tree-kill one session (`bash_id`) or all (`all: true`), leaving no orphans. |
+| `kill_bash` | Tree-kill one session (`bash_id`) or all (`all: true`). When senpi cannot tell whether a session's programs ended, the answer says so ([below](#programs-that-may-still-be-running)). |
 
 Background sessions are NEVER killed by `timeout` (they live until they exit or you
 call `kill_bash`), even though the bash-timeout extension injects a default `timeout`
 into every `bash` call. Foreground calls behave like the classic `bash` tool.
+
+### Programs that may still be running
+
+On Windows without the native PTY module, senpi finds the programs a session started with
+PowerShell and ends them with `taskkill`. When one of those steps fails or does not answer in
+time, senpi still ends the shell, and `kill_bash` answers:
+
+```text
+Killed bash_1. Programs it started may still be running: its shell (process id 4242) was ended, but senpi could not look for the programs that shell started, or could not end them. The command was: npm run dev
+```
+
+It says `had already ended` when the shell was gone before the call: senpi does not look for its
+programs then. With `all: true` there is one such line per session that was still running; a
+session whose shell had already ended is not listed.
 
 ### Long-running background sessions
 
@@ -254,12 +268,10 @@ Configure the suite under `terminal` in `settings.json` (global
 
 ## Windows
 
-The PTY runs natively on Windows via ConPTY. Shell resolution:
+The PTY runs natively on Windows via ConPTY. Sessions use the same shell as
+the `bash` tool; [Windows Setup](windows.md#which-shell-runs) lists the order. Git for
+Windows is optional.
 
-- Set `SENPI_GIT_BASH_PATH` to point at a specific `bash.exe` — it wins over the
-  Git Bash auto-detection.
-- An explicit shell path (`shellPath` in settings, or `SENPI_GIT_BASH_PATH`) is
-  resolved by kind: `cmd.exe` uses `/c`, PowerShell/`pwsh` use `-NoProfile -Command`,
-  and bash/sh use `-c` (or WSL bash `-s` via stdin).
-
-No shell is bundled; install Git for Windows or point senpi at your shell.
+An explicit shell path (`shellPath` in settings, or `SENPI_GIT_BASH_PATH`) is
+resolved by kind: `cmd.exe` uses `/c`, PowerShell/`pwsh` use `-NoProfile -Command`,
+and bash/sh use `-c` (or WSL bash `-s` via stdin).

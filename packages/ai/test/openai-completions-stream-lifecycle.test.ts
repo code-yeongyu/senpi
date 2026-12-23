@@ -83,37 +83,26 @@ describe("OpenAI completions stream lifecycle", () => {
 
 	it("ends each content block before starting the next block type", async () => {
 		// Given
-		const baseUrl = await startServer((response) => {
-			response.writeHead(200, { "content-type": "text/event-stream" });
-			for (const delta of [
-				{ reasoning_content: "thought" },
-				{ content: "answer" },
-				{
-					tool_calls: [
-						{
-							index: 0,
-							id: "call-1",
-							type: "function",
-							function: { name: "echo", arguments: '{"text":"ok"}' },
-						},
-					],
-				},
-			]) {
-				response.write(
-					`data: ${JSON.stringify({
-						id: "chatcmpl-content-order",
-						choices: [{ index: 0, delta, finish_reason: null }],
-					})}\n\n`,
-				);
-			}
-			response.write(
-				`data: ${JSON.stringify({
-					id: "chatcmpl-content-order",
-					choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }],
-				})}\n\n`,
-			);
-			response.end("data: [DONE]\n\n");
-		});
+		const baseUrl = await startServer((response) =>
+			writeDeltas(
+				response,
+				[
+					{ reasoning_content: "thought" },
+					{ content: "answer" },
+					{
+						tool_calls: [
+							{
+								index: 0,
+								id: "call-1",
+								type: "function",
+								function: { name: "echo", arguments: '{"text":"ok"}' },
+							},
+						],
+					},
+				],
+				"tool_calls",
+			),
+		);
 		const context: Context = {
 			messages: [{ role: "user", content: "Think, answer, then call echo", timestamp: Date.now() }],
 			tools: [
@@ -143,6 +132,91 @@ describe("OpenAI completions stream lifecycle", () => {
 			"toolcall_delta",
 			"toolcall_end",
 			"done",
+		]);
+	});
+
+	it.each([
+		[
+			"duplicated reasoning_content and reasoning",
+			[
+				{ reasoning_content: "Plan", reasoning: "Plan" },
+				{ reasoning_content: " it", reasoning: " it" },
+			],
+			"reasoning_content",
+		],
+		[
+			"reasoning beside reasoning_text",
+			[
+				{ reasoning: "Plan", reasoning_text: "other" },
+				{ reasoning: " it", reasoning_text: "other" },
+			],
+			"reasoning",
+		],
+		["reasoning_text alone", [{ reasoning_text: "Plan" }, { reasoning_text: " it" }], "reasoning_text"],
+		["an empty reasoning_content beside reasoning", [{ reasoning_content: "", reasoning: "Plan it" }], "reasoning"],
+	])("takes a delta's thinking from its first non-empty reasoning field: %s", async (_label, deltas, field) => {
+		const baseUrl = await startServer((response) => writeDeltas(response, deltas, "stop"));
+
+		const message = await streamSimple(testModel(baseUrl), userContext(), { apiKey: "test", maxRetries: 0 }).result();
+
+		expect(message.content).toEqual([{ type: "thinking", thinking: "Plan it", thinkingSignature: field }]);
+	});
+
+	it("publishes each tool-argument chunk's parsed prefix before the next chunk is read", async () => {
+		// Given: arguments split mid-key, after a backslash, inside a surrogate pair and mid-literal
+		const argumentChunks = [
+			'{"pa',
+			'th":"/repo/a',
+			'.ts","edits":[{"old":"x\\',
+			'"y","new":"한\ud83d',
+			'\ude00"}],"dry":tr',
+			"ue}",
+		];
+		const baseUrl = await startServer((response) =>
+			writeDeltas(
+				response,
+				argumentChunks.map((chunk, index) => ({
+					tool_calls: [
+						index === 0
+							? { index: 0, id: "call-1", type: "function", function: { name: "edit", arguments: chunk } }
+							: { index: 0, function: { arguments: chunk } },
+					],
+				})),
+				"tool_calls",
+			),
+		);
+		const context: Context = {
+			messages: [{ role: "user", content: "Edit the file", timestamp: Date.now() }],
+			tools: [{ name: "edit", description: "Edit a file", parameters: Type.Object({ path: Type.String() }) }],
+		};
+		const argumentsBeforeChunk: unknown[] = [];
+
+		// When
+		const response = streamSimple(testModel(baseUrl), context, {
+			apiKey: "test",
+			maxRetries: 0,
+			onProviderStreamEvent: () => {
+				const start = response.queue[0];
+				const block =
+					start?.type === "start" ? start.partial.content.find((part) => part.type === "toolCall") : undefined;
+				argumentsBeforeChunk.push(block === undefined ? undefined : structuredClone(block.arguments));
+			},
+		});
+		const message = await response.result();
+
+		// Then
+		const complete = { path: "/repo/a.ts", edits: [{ old: 'x"y', new: "한😀" }], dry: true };
+		expect(argumentsBeforeChunk).toEqual([
+			undefined,
+			{},
+			{ path: "/repo/a" },
+			{ path: "/repo/a.ts", edits: [{ old: "x" }] },
+			{ path: "/repo/a.ts", edits: [{ old: 'x"y', new: "한\ud83d" }] },
+			complete,
+			complete,
+		]);
+		expect(message.content).toEqual([
+			expect.objectContaining({ type: "toolCall", name: "edit", arguments: complete }),
 		]);
 	});
 });
@@ -181,6 +255,18 @@ async function startServer(handle: (response: ServerResponse) => void | Promise<
 
 async function waitForHandlers(): Promise<void> {
 	await Promise.all(activeHandlers);
+}
+
+function writeDeltas(response: ServerResponse, deltas: readonly object[], finishReason: string): void {
+	response.writeHead(200, { "content-type": "text/event-stream" });
+	const choices = [
+		...deltas.map((delta) => ({ index: 0, delta, finish_reason: null })),
+		{ index: 0, delta: {}, finish_reason: finishReason },
+	];
+	for (const choice of choices) {
+		response.write(`data: ${JSON.stringify({ id: "chatcmpl-recorded", choices: [choice] })}\n\n`);
+	}
+	response.end("data: [DONE]\n\n");
 }
 
 async function streamThinkingResponse(

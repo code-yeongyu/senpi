@@ -110,7 +110,10 @@ authorized implementation (Popen, `os.spawn*`, `pty.spawn`, the bytecode writer)
 runs its own operations unchecked only when every frame between the guarded
 primitive and the region's entry is one of its own code objects (captured before
 interposition) or the layer's, and only while every code-bearing name that code
-reads is still bound as recorded at install (`trusted_region.py`). Cell code
+reads is still bound as recorded at install (`trusted_region.py`). The kill guard
+wraps the same helpers, so when it is on it installs inside the permission
+layer's install, before the bindings are recorded: its wrappers are recorded as
+in force and its frames count as layer code (senpi#8460). Cell code
 reached inside that region, and everything it calls (an implementation entry
 point such as `subprocess.run` included), is checked as usual, and a rebound
 helper refuses the operation. A spawn's environment, standard handles and
@@ -119,8 +122,17 @@ their methods runs inside it. On POSIX, a bare program name is looked up once
 on the PATH the primitive would use, and that absolute path runs
 (`program_path.py`); the host is shown the name the cell wrote while it finds
 the same file on the kernel's own PATH, and the found path otherwise. A shell
-Popen finds elsewhere on PATH is refused. Windows (`os.name == "nt"`) Popen
-does not yet pin that PATH resolution; Windows parity is tracked in #8370.
+Popen finds elsewhere on PATH is refused. On Windows (`os.name == "nt"`), Popen
+hands its program to CreateProcess, which searches for a bare name itself, in
+the kernel's own environment rather than the one passed to the child. The layer
+searches once in that order (the interpreter's directory, the working directory
+unless `NoDefaultCurrentDirectoryInExePath` is set, the system directories,
+then PATH), trying the PATHEXT extensions when the name has none. It pins
+Popen's `executable` to the path found and shows the host the name or that
+path, as on POSIX (senpi#8370). A string command line's first word is that
+program. A program that resolves to a batch file (`.bat`/`.cmd`) is refused as
+an unsupported shell, because CreateProcess runs it through cmd.exe, which
+looks the command line's first word up again.
 
 The PATH pin fixes the pathname, not the file's identity or contents. A file
 replaced between the lookup's `isfile`/`X_OK` checks and exec is not caught.

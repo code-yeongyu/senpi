@@ -67,6 +67,17 @@ export const MOVE_SESSION_OWNERSHIP_CAPABILITY = "move_session_ownership";
 export const RPC_ERROR_INVALID_MOVE_REQUEST = "invalid_move_request";
 /** `export` of a session this host still has open: release it with `release_session` reason `move` first. */
 export const RPC_ERROR_SESSION_OPEN_HERE = "session_open_here";
+
+/**
+ * `session_open_here`'s `errorData` beside `detail` (senpi#8900): how many attachments hold the session open, the
+ * asking client's own (`self`) apart from anyone else's (`other`). A caller whose own hold is the only one can release
+ * it; any `other` is a session someone may be using, which a caller must never close.
+ */
+export interface RpcMoveOpenHereData {
+	holders: { self: number; other: number };
+	/** The hosted session's id, which `release_attachment` takes: the caller names its file, so it learns nothing new. */
+	sessionId: string;
+}
 /** `export` of a session file that is not sealed for this move by a `release_session` reason `move`. */
 export const RPC_ERROR_MOVE_NOT_RELEASED = "move_not_released";
 /** `ownership` of a path with no session file (missing, or no session header): never read as a writable session. */
@@ -196,9 +207,19 @@ export type RpcMoveLanded =
  * beside `accepted` (absent when the record names no landing target).
  */
 export type RpcMoveRecord =
-	| MoveAnswer
+	| Exclude<MoveAnswer, { state: "failed" }>
+	| RpcMoveFailed
 	| (Extract<MoveAnswer, { state: "accepted" }> & RpcMoveLanded)
 	| { state: "ready"; expires_at: string };
+
+/**
+ * A `failed` record as a client hears it. `final`: no import of the move lands after this answer, one still running
+ * included. A commit re-checks the record under its lock right before its stamp and again before its rename, and a
+ * stamp is settled as failed only once no holder can still rename (senpi#6417), so every `failed` this engine answers
+ * is final. A client may then give the session back to its source; one that hears no `final` from an older engine
+ * must not, because that engine's running import may still land.
+ */
+export type RpcMoveFailed = Extract<MoveAnswer, { state: "failed" }> & { final: true };
 
 export type RpcMoveSessionData =
 	| RpcMoveRecord

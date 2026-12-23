@@ -5,22 +5,28 @@
  * for a single credential - never by key material. Nothing reported yet means the account is absent.
  */
 import type { StreamOptions } from "@earendil-works/pi-ai";
+import type { UsageReading } from "./usage-endpoints.ts";
 import type { LimitWindow } from "./limit-windows.ts";
-import { claudeWindowsFromHeaders, codexWindowsFromHeaders } from "./limit-windows.ts";
+import { claudeWindowsFromHeaders, codexWindowsFromHeaders, isAccountWindow } from "./limit-windows.ts";
+
+/** The `error` of an account whose claude CLI access token is past its expiry: no newer reading, not a wrong one. */
+export const TOKEN_EXPIRED = "access token expired; renews on this account's next turn";
 
 export interface AccountLimits {
 	readonly provider: string;
 	readonly account: string;
 	readonly windows: readonly LimitWindow[];
-	/** ISO time of the response that reported them. */
+	/** ISO time of the last account reading, or of the model reading when there is no account window. */
 	readonly reportedAt: string;
 	/**
-	 * ISO time each retained window was last reported. A partial response updates only the windows it names,
-	 * so consumers must not treat `reportedAt` as freshness for an older window kept beside it.
+	 * ISO report time of each window whose own time differs from `reportedAt`. A partial response updates only the
+	 * windows it names, so an older window kept beside them must not pass for as fresh as `reportedAt`.
 	 */
 	readonly windowReportedAt?: Readonly<Record<string, string>>;
 	/** The plan the provider's usage endpoint names (`pro`, `max`, ...), when it names one. */
 	readonly plan?: string;
+	/** Only the usage poll can attest to plan capacity; a turn header must not refresh it. */
+	readonly codexPlanAllowed?: true;
 	/**
 	 * Why the last usage poll for this account failed (`sign-in needed`, `rate limited`, ...). The windows
 	 * beside it are the last ones reported; the next successful report clears it (senpi#3684).
@@ -45,7 +51,7 @@ export interface MirroredLimits extends AccountLimits {
 
 /** What one usage-endpoint poll learned about an account: its full window set, or why it could not ask. */
 export type PollReport =
-	| { readonly windows: readonly LimitWindow[]; readonly plan?: string; readonly reportedAt: Date }
+	| (UsageReading & { readonly reportedAt: Date })
 	| { readonly error: string; readonly reportedAt: Date };
 
 type Listener = (limits: AccountLimits) => void;
@@ -53,6 +59,8 @@ type MirrorListener = (limits: MirroredLimits) => void;
 
 export class SubscriptionLimitStore {
 	readonly #accounts = new Map<string, MirroredLimits>();
+	/** When each held window was last reported, as far as this store knows; a turn names only some of them. */
+	readonly #windowTimes = new Map<string, Map<string, string>>();
 	readonly #listeners = new Set<Listener>();
 	readonly #mirrorListeners = new Set<MirrorListener>();
 
@@ -63,20 +71,28 @@ export class SubscriptionLimitStore {
 		const previous = this.#accounts.get(key);
 		const merged = new Map((previous?.windows ?? []).map((window) => [window.id, window]));
 		for (const window of windows) merged.set(window.id, window);
-		const reportedAt = now.toISOString();
-		const windowReportedAt: Record<string, string> = {};
-		for (const id of merged.keys()) {
-			windowReportedAt[id] = previous?.windowReportedAt?.[id] ?? previous?.reportedAt ?? reportedAt;
-		}
-		for (const window of windows) windowReportedAt[window.id] = reportedAt;
-		this.#write(key, previous, {
-			provider,
-			account,
-			windows: [...merged.values()],
-			reportedAt,
-			windowReportedAt,
-			...(previous?.plan === undefined ? {} : { plan: previous.plan }),
-		});
+		// Mirror the delta at its own time without making a cached account reading fresh (senpi#9060).
+		const changedAt = now.toISOString();
+		const modelOnly = !windows.some(isAccountWindow);
+		this.#noteTimes(key, windows, changedAt);
+		const reportedAt = modelOnly && previous?.windows.some(isAccountWindow) ? previous.reportedAt : changedAt;
+		const named = new Set(windows.map((window) => window.id));
+		this.#write(
+			key,
+			previous,
+			{
+				provider,
+				account,
+				windows: [...merged.values()],
+				reportedAt,
+				...differingTimes(merged.keys(), reportedAt, (id) =>
+					previous === undefined || named.has(id) ? changedAt : windowTimeOf(previous, id),
+				),
+				...(modelOnly && previous?.error !== undefined ? { error: previous.error } : {}),
+				...(previous?.plan === undefined ? {} : { plan: previous.plan }),
+			},
+			changedAt,
+		);
 	}
 
 	/**
@@ -84,13 +100,16 @@ export class SubscriptionLimitStore {
 	 * window set, so it replaces the windows rather than merging; a failed poll keeps the last windows and
 	 * says why beside them. An account with no windows and no prior record stays absent on success. A
 	 * reading older than what the store already holds (a sibling's cached poll adopted after a fresher turn)
-	 * is ignored, so the shown usage never goes backwards.
+	 * gives only its newer model limits, so the shown usage never goes backwards.
 	 */
 	report(provider: string, account: string, report: PollReport): void {
 		const key = `${provider}\u0000${account}`;
 		const previous = this.#accounts.get(key);
 		const reportedAt = report.reportedAt.toISOString();
-		if (previous !== undefined && reportedAt < changedAtOf(previous)) return;
+		if (previous !== undefined && reportedAt < changedAtOf(previous)) {
+			if (!("error" in report)) this.#takeNewerModelWindows(key, previous, report.windows, reportedAt);
+			return;
+		}
 		if ("error" in report) {
 			if (previous?.error === report.error) return;
 			const {
@@ -107,13 +126,56 @@ export class SubscriptionLimitStore {
 			return;
 		}
 		if (report.windows.length === 0 && previous === undefined) return;
+		this.#windowTimes.delete(key);
+		this.#noteTimes(key, report.windows, reportedAt);
 		this.#write(key, previous, {
 			provider,
 			account,
 			windows: [...report.windows],
+			...(report.codexPlanAllowed ? { codexPlanAllowed: true as const } : {}),
 			reportedAt,
-			windowReportedAt: Object.fromEntries(report.windows.map((window) => [window.id, reportedAt])),
 			...(report.plan === undefined ? {} : { plan: report.plan }),
+		});
+	}
+
+	#noteTimes(key: string, windows: readonly LimitWindow[], at: string): void {
+		const times = this.#windowTimes.get(key) ?? new Map<string, string>();
+		for (const window of windows) times.set(window.id, at);
+		this.#windowTimes.set(key, times);
+	}
+
+	/** A mirrored record does not say which windows its writer reported: those that differ from the held ones. */
+	#noteChanges(key: string, held: readonly LimitWindow[], next: MirroredLimits): void {
+		const before = new Map(held.map((window) => [window.id, canonical(window)]));
+		const changed = next.windows.filter((window) => before.get(window.id) !== canonical(window));
+		const kept = new Set(next.windows.map((window) => window.id));
+		const times = this.#windowTimes.get(key);
+		for (const id of before.keys()) if (!kept.has(id)) times?.delete(id);
+		this.#noteTimes(key, changed, changedAtOf(next));
+	}
+
+	/**
+	 * A poll that a later turn overtook is still the newest word on the account's model limits, which a turn does not
+	 * name. Its account windows stay out: under the turn's `reportedAt` they would pass for newer than they are, and
+	 * could lift a limit hold. A window of unknown age counts as old as the record that holds it.
+	 */
+	#takeNewerModelWindows(key: string, previous: MirroredLimits, windows: readonly LimitWindow[], at: string): void {
+		const times = this.#windowTimes.get(key);
+		const held = new Map(previous.windows.map((window) => [window.id, window]));
+		const newer = windows.filter((window) => {
+			if (isAccountWindow(window)) return false;
+			const time = times?.get(window.id) ?? (held.has(window.id) ? changedAtOf(previous) : "");
+			return time < at;
+		});
+		if (newer.length === 0) return;
+		for (const window of newer) held.set(window.id, window);
+		this.#noteTimes(key, newer, at);
+		const { updatedAt: _changedAt, revision: _revision, windowReportedAt: _times, ...base } = previous;
+		const taken = new Set(newer.map((window) => window.id));
+		this.#write(key, previous, {
+			...base,
+			windows: [...held.values()],
+			...differingTimes(held.keys(), base.reportedAt, (id) => (taken.has(id) ? at : windowTimeOf(previous, id))),
 		});
 	}
 
@@ -155,6 +217,7 @@ export class SubscriptionLimitStore {
 	#offer(key: string, limits: MirroredLimits): void {
 		const previous = this.#accounts.get(key);
 		if (previous === undefined) {
+			this.#noteChanges(key, [], limits);
 			this.#publish(key, limits);
 			return;
 		}
@@ -163,10 +226,13 @@ export class SubscriptionLimitStore {
 		if (canonical(limits) === canonical(previous)) return;
 		if (changedAtOf(limits) === changedAtOf(previous) && (limits.revision ?? 0) === (previous.revision ?? 0)) {
 			const combined = combineConcurrent(previous, limits);
-			if (canonical(combined) !== canonical(previous)) this.#publish(key, combined);
+			if (canonical(combined) === canonical(previous)) return;
+			this.#noteChanges(key, previous.windows, combined);
+			this.#publish(key, combined);
 			return;
 		}
 		if (compareRecords(limits, previous) <= 0) return;
+		this.#noteChanges(key, previous.windows, limits);
 		this.#publish(key, limits);
 	}
 
@@ -209,6 +275,20 @@ export class SubscriptionLimitStore {
 	}
 }
 
+function windowTimeOf(limits: AccountLimits, id: string): string {
+	return limits.windowReportedAt?.[id] ?? limits.reportedAt;
+}
+
+/** The `windowReportedAt` of a record: only the windows whose time is not the record's own, absent when none is. */
+function differingTimes(
+	ids: Iterable<string>,
+	reportedAt: string,
+	timeOf: (id: string) => string,
+): Pick<AccountLimits, "windowReportedAt"> {
+	const times = [...ids].map((id) => [id, timeOf(id)] as const).filter(([, time]) => time !== reportedAt);
+	return times.length === 0 ? {} : { windowReportedAt: Object.fromEntries(times) };
+}
+
 /** When the record last really changed: never bumped, so a poll compares against a real time. */
 function changedAtOf(limits: MirroredLimits): string {
 	return limits.updatedAt ?? limits.reportedAt;
@@ -249,20 +329,17 @@ function combineConcurrent(a: MirroredLimits, b: MirroredLimits): MirroredLimits
 			newer.plan,
 			later(a.error, b.error),
 			newer.reportedAt,
+			newer.codexPlanAllowed,
 		);
 	}
 	const windows = new Map(a.windows.map((window) => [window.id, window]));
 	for (const window of b.windows) windows.set(window.id, later(windows.get(window.id), window) ?? window);
-	const windowReportedAt = Object.fromEntries(
-		[...windows.keys()].map((id) => {
-			const first = a.windows.some((window) => window.id === id)
-				? (a.windowReportedAt?.[id] ?? a.reportedAt)
-				: undefined;
-			const second = b.windows.some((window) => window.id === id)
-				? (b.windowReportedAt?.[id] ?? b.reportedAt)
-				: undefined;
-			return [id, later(first, second) ?? a.reportedAt];
-		}),
+	const timeIn = (record: MirroredLimits, id: string): string | undefined =>
+		record.windows.some((window) => window.id === id) ? windowTimeOf(record, id) : undefined;
+	const { windowReportedAt } = differingTimes(
+		windows.keys(),
+		a.reportedAt,
+		(id) => later(timeIn(a, id), timeIn(b, id)) ?? a.reportedAt,
 	);
 	return concurrentRecord(
 		a,
@@ -271,6 +348,7 @@ function combineConcurrent(a: MirroredLimits, b: MirroredLimits): MirroredLimits
 		later(a.plan, b.plan),
 		later(a.error, b.error),
 		a.reportedAt,
+		a.codexPlanAllowed && b.codexPlanAllowed,
 	);
 }
 
@@ -282,6 +360,7 @@ function concurrentRecord(
 	plan: string | undefined,
 	error: string | undefined,
 	reportedAt: string,
+	codexPlanAllowed?: true,
 ): MirroredLimits {
 	const updatedAt = changedAtOf(a);
 	return {
@@ -289,6 +368,7 @@ function concurrentRecord(
 		account: a.account,
 		windows: [...windows].sort((x, y) => (x.id < y.id ? -1 : x.id > y.id ? 1 : 0)),
 		reportedAt,
+		...(codexPlanAllowed ? { codexPlanAllowed: true as const } : {}),
 		...(windowReportedAt === undefined ? {} : { windowReportedAt }),
 		...(plan === undefined ? {} : { plan }),
 		...(error === undefined ? {} : { error }),

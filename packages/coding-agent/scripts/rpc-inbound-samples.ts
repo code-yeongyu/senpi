@@ -50,6 +50,7 @@ export const RPC_INBOUND_SAMPLES = {
 	detach_connection: { type: "detach_connection" },
 	get_subscription_limits: { type: "get_subscription_limits" },
 	list_sessions: { type: "list_sessions" },
+	list_session_spawns: { type: "list_session_spawns", sessionId: SAMPLE_ID },
 	find_session: { type: "find_session", durableSessionId: SAMPLE_ID },
 	retire_session: { type: "retire_session", durableSessionId: SAMPLE_ID },
 	list_hands: { type: "list_hands" },
@@ -103,6 +104,12 @@ export const RPC_INBOUND_SAMPLES = {
 		parentPauseSeq: 1,
 		runRef: { kind: "task", id: SAMPLE_ID },
 	},
+	cancel_for_run: {
+		type: "cancel_for_run",
+		parentSessionId: SAMPLE_ID,
+		parentPauseSeq: 1,
+		runRef: { kind: "task", id: SAMPLE_ID },
+	},
 	resume_for_run: {
 		type: "resume_for_run",
 		parentSessionId: SAMPLE_ID,
@@ -152,6 +159,7 @@ export const RPC_INBOUND_SAMPLES = {
 	set_permission_preset: { type: "set_permission_preset", permissionPreset: "ask" },
 	set_auto_retry: { type: "set_auto_retry", enabled: false },
 	abort_retry: { type: "abort_retry" },
+	realtime: { type: "realtime", input: { type: "close" } },
 	set_retry_fallback: {
 		type: "set_retry_fallback",
 		retryFallback: { modelFallback: false, fallbackChains: { main: [`${PROVIDER}/${MODEL}`] } },

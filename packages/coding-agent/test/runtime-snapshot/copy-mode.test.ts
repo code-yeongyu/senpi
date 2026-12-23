@@ -1,4 +1,7 @@
 import { constants } from "node:fs";
+import { copyFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { createSnapshotFileCopier, type SnapshotFileOperations } from "../../src/runtime-snapshot/file-copier.ts";
 
@@ -54,6 +57,31 @@ describe("snapshot file copier (#2408)", () => {
 		await copier.copy("a", "b");
 		expect(attempts).toEqual(["force", "link", "copy"]);
 		expect(copier.mode).toBe("copy");
+	});
+
+	// #9254: a plain copy creates a new staging file, never truncates an existing one.
+	it("refuses to overwrite an occupied staging path after crossing volumes", async () => {
+		const dir = await mkdtemp(join(tmpdir(), "snapshot-copy-"));
+		try {
+			const source = join(dir, "source");
+			const target = join(dir, "target");
+			await writeFile(source, "new");
+			const copier = createSnapshotFileCopier("linux", {
+				async copyFile(from, to, flags) {
+					if (flags & constants.COPYFILE_FICLONE_FORCE) throw failure("EXDEV");
+					await copyFile(from, to, flags);
+				},
+				async link() {
+					throw failure("EXDEV");
+				},
+			});
+			await copier.copy(source, target);
+			await writeFile(source, "replacement");
+			await expect(copier.copy(source, target)).rejects.toMatchObject({ code: "EEXIST" });
+			expect(await readFile(target, "utf8")).toBe("new");
+		} finally {
+			await rm(dir, { recursive: true, force: true });
+		}
 	});
 
 	it("never hardlinks on macOS when the runtime cannot force a clone", async () => {

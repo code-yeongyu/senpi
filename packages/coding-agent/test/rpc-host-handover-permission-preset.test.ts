@@ -17,6 +17,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { CONFIG_DIR_NAME } from "../src/config.ts";
 import { approvedStorePath } from "../src/core/extensions/builtin/permission-system/storage.ts";
+import { createHostDaemonPaths } from "../src/modes/rpc/host-daemon-paths.ts";
 import { handoffHost } from "../src/modes/rpc/host-handoff.ts";
 import { JsonlPeer, MOCK_MODEL, openedSessionId, type WireRecord } from "./helpers/rpc-generation-support.ts";
 import {
@@ -210,9 +211,17 @@ async function probeTurn(peer: JsonlPeer, sessionId: string, answer?: string): P
 	};
 }
 
+/** The daemon log tail of the endpoint, so a claim that outlives the bound names what its owner was doing. */
+async function daemonLogTail(qa: EndpointScratch): Promise<string> {
+	const log = createHostDaemonPaths({ agentDir: qa.agentDir, socket: qa.legacy }).stderrLog;
+	const text = await readFile(log, "utf8").catch((cause: unknown) => `[daemon log unavailable: ${String(cause)}]`);
+	return text.slice(-8_000);
+}
+
 async function openSession(
 	peer: JsonlPeer,
 	profile: Record<string, unknown>,
+	qa?: EndpointScratch,
 ): Promise<{ sessionId: string; sessionPath: string }> {
 	// docs/rpc.md (`session_path_in_use`): a path a previous generation still parks answers with
 	// `owner.current: false` and `retry_after_ms`, and the open is a retry, not a failure. Retry only
@@ -237,7 +246,11 @@ async function openSession(
 		if (!parkingPredecessor || Date.now() + (data?.retry_after_ms ?? 0) > deadline) break;
 		await new Promise((resolve) => setTimeout(resolve, data?.retry_after_ms));
 	}
-	if (opened.success !== true) throw new Error(`open_session failed: ${JSON.stringify(opened)}`);
+	if (opened.success !== true) {
+		const log =
+			qa && opened.errorCode === "session_path_in_use" ? `\ndaemon log tail:\n${await daemonLogTail(qa)}` : "";
+		throw new Error(`open_session failed: ${JSON.stringify(opened)}${log}`);
+	}
 	const data = opened.data as { sessionPath?: string; state?: { sessionFile?: string } };
 	const sessionPath = data.sessionPath ?? data.state?.sessionFile;
 	if (typeof sessionPath !== "string") throw new Error(`open_session had no session path: ${JSON.stringify(opened)}`);
@@ -292,11 +305,15 @@ describe.skipIf(process.platform === "win32")(
 			await peer.waitForClose();
 			const afterHandoff = await JsonlPeer.connect(qa.legacy);
 			tracked.peers.push(afterHandoff);
-			const resumed = await openSession(afterHandoff, {
-				cwd: qa.cwd,
-				permissionPreset: "full-access",
-				sessionPath: String((parkedRecord as WireRecord).sessionPath),
-			});
+			const resumed = await openSession(
+				afterHandoff,
+				{
+					cwd: qa.cwd,
+					permissionPreset: "full-access",
+					sessionPath: String((parkedRecord as WireRecord).sessionPath),
+				},
+				qa,
+			);
 			const afterHandoverProbe = await probeTurn(afterHandoff, resumed.sessionId);
 			expect(afterHandoverProbe.prompts).toBe(0);
 			expect(afterHandoverProbe.toolError).toBe(false);
@@ -370,11 +387,15 @@ describe.skipIf(process.platform === "win32")(
 			await peer.waitForClose();
 			const afterHandoff = await JsonlPeer.connect(qa.legacy);
 			tracked.peers.push(afterHandoff);
-			const resumed = await openSession(afterHandoff, {
-				cwd: qa.cwd,
-				permissionPreset: "ask",
-				sessionPath: String((parkedRecord as WireRecord).sessionPath),
-			});
+			const resumed = await openSession(
+				afterHandoff,
+				{
+					cwd: qa.cwd,
+					permissionPreset: "ask",
+					sessionPath: String((parkedRecord as WireRecord).sessionPath),
+				},
+				qa,
+			);
 			const afterHandoverProbe = await probeTurn(afterHandoff, resumed.sessionId, "Allow once");
 			expect(afterHandoverProbe.prompts).toBe(1);
 			expect(afterHandoverProbe.toolError).toBe(false);
@@ -442,11 +463,15 @@ describe.skipIf(process.platform === "win32")(
 			await peer.waitForClose();
 			const afterHandoff = await JsonlPeer.connect(qa.legacy);
 			tracked.peers.push(afterHandoff);
-			const resumed = await openSession(afterHandoff, {
-				cwd: qa.cwd,
-				permissionPreset: "full-access",
-				sessionPath: String((parkedRecord as WireRecord).sessionPath),
-			});
+			const resumed = await openSession(
+				afterHandoff,
+				{
+					cwd: qa.cwd,
+					permissionPreset: "full-access",
+					sessionPath: String((parkedRecord as WireRecord).sessionPath),
+				},
+				qa,
+			);
 			const stillDenied = await probeTurn(afterHandoff, resumed.sessionId);
 			expect(stillDenied.prompts).toBe(0);
 			expect(stillDenied.toolError).toBe(true);
@@ -479,11 +504,15 @@ describe.skipIf(process.platform === "win32")(
 			await peer.waitForClose();
 			const afterHandoff = await JsonlPeer.connect(qa.legacy);
 			tracked.peers.push(afterHandoff);
-			const resumed = await openSession(afterHandoff, {
-				cwd: qa.cwd,
-				permissionPreset: "ask",
-				sessionPath: String((parkedRecord as WireRecord).sessionPath),
-			});
+			const resumed = await openSession(
+				afterHandoff,
+				{
+					cwd: qa.cwd,
+					permissionPreset: "ask",
+					sessionPath: String((parkedRecord as WireRecord).sessionPath),
+				},
+				qa,
+			);
 			const afterHandoverProbe = await probeTurn(afterHandoff, resumed.sessionId);
 			expect(afterHandoverProbe.prompts).toBe(0);
 			expect(afterHandoverProbe.toolError).toBe(false);

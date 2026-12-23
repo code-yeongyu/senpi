@@ -61,6 +61,23 @@ export const RULE_FIXTURES: Readonly<Record<string, ReadonlyArray<RuleCase>>> = 
 		["another scope", { level: "high", scope: "session" }, "device_admin"],
 	],
 	"set_model@1": [
+		[
+			"tracked session",
+			{
+				provider: "p",
+				modelId: "m",
+				scope: "session",
+				effectId: "e",
+				settingsRevision: "r",
+				expectedDurableSessionId: "s",
+			},
+			"drive",
+		],
+		[
+			"identity alone grants no session scope",
+			{ provider: "p", modelId: "m", effectId: "e", settingsRevision: "r", expectedDurableSessionId: "s" },
+			"device_admin",
+		],
 		["this session only", { provider: "p", modelId: "m", scope: "session" }, "drive"],
 		["persisted as the default", { provider: "p", modelId: "m" }, "device_admin"],
 		["another scope", { provider: "p", modelId: "m", scope: "turn" }, "device_admin"],

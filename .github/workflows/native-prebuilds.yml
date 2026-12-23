@@ -18,6 +18,16 @@ on:
         value: ${{ jobs.ready.outputs.ready }}
   workflow_dispatch:
     inputs:
+      macos_runner:
+        description: 'macOS runner for this run only (empty: the SENPI_MACOS_RUNNER repository variable, else macos-latest)'
+        required: false
+        type: string
+        default: ''
+      windows_runner:
+        description: 'Windows runner for this run only (empty: the SENPI_WINDOWS_RUNNER repository variable, else windows-latest)'
+        required: false
+        type: string
+        default: ''
       native_package_dir:
         description: 'Directory containing the native package Cargo.toml and package.json'
         required: false
@@ -74,7 +84,7 @@ env:
 
 jobs:
   # senpi#6622: each target's prebuild is keyed by every input that shapes it
-  # (scripts/native-prebuild-key.mjs). This ubuntu job restores the targets whose key already has a
+  # (scripts/native-prebuild-key.mjs). This Linux job restores the targets whose key already has a
   # prebuild in the Actions cache, verifies each file's sha256 against the record the build job wrote,
   # and re-uploads it under the artifact name the build job would have used. Only the remaining
   # targets reach the build matrix, so a release whose inputs main already built starts no macOS job.
@@ -82,6 +92,7 @@ jobs:
   # branch's, so a pull request (including a fork) can never write an entry a release on main reads.
   plan:
     name: Plan native prebuilds
+    # GitHub-hosted for every caller: a release calls this workflow and must not wait for InstaBox.
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -102,7 +113,7 @@ jobs:
           ref: ${{ inputs.ref || '' }}
 
       - name: Setup Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false
@@ -197,7 +208,7 @@ jobs:
 
       - name: Upload reused native-prebuild-win32-x64
         if: ${{ contains(fromJSON(steps.select.outputs.reused), 'native-prebuild-win32-x64') }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-prebuild-win32-x64
           path: .native-prebuild-cache/native-prebuild-win32-x64
@@ -206,7 +217,7 @@ jobs:
 
       - name: Upload reused native-prebuild-win32-arm64
         if: ${{ contains(fromJSON(steps.select.outputs.reused), 'native-prebuild-win32-arm64') }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-prebuild-win32-arm64
           path: .native-prebuild-cache/native-prebuild-win32-arm64
@@ -215,7 +226,7 @@ jobs:
 
       - name: Upload reused native-prebuild-darwin-x64
         if: ${{ contains(fromJSON(steps.select.outputs.reused), 'native-prebuild-darwin-x64') }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-prebuild-darwin-x64
           path: .native-prebuild-cache/native-prebuild-darwin-x64
@@ -224,7 +235,7 @@ jobs:
 
       - name: Upload reused native-prebuild-darwin-arm64
         if: ${{ contains(fromJSON(steps.select.outputs.reused), 'native-prebuild-darwin-arm64') }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-prebuild-darwin-arm64
           path: .native-prebuild-cache/native-prebuild-darwin-arm64
@@ -233,7 +244,7 @@ jobs:
 
       - name: Upload reused native-prebuild-linux-x64
         if: ${{ contains(fromJSON(steps.select.outputs.reused), 'native-prebuild-linux-x64') }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-prebuild-linux-x64
           path: .native-prebuild-cache/native-prebuild-linux-x64
@@ -242,7 +253,7 @@ jobs:
 
       - name: Upload reused native-prebuild-linux-arm64
         if: ${{ contains(fromJSON(steps.select.outputs.reused), 'native-prebuild-linux-arm64') }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-prebuild-linux-arm64
           path: .native-prebuild-cache/native-prebuild-linux-arm64
@@ -253,7 +264,14 @@ jobs:
     name: Build ${{ matrix.artifact }}
     needs: plan
     if: ${{ needs.plan.outputs.missing_count != '0' }}
-    runs-on: ${{ matrix.runner }}
+    # PRs only build Linux. A fork pull request's runner never depends on matrix data from its checkout: it is always
+    # GitHub-hosted Ubuntu. Every other run builds the Linux rows there too and the others on their row's runner.
+    runs-on: >-
+      ${{ (github.event.pull_request.head.repo.full_name || github.repository) != github.repository && 'ubuntu-latest' ||
+          matrix.linux && 'ubuntu-latest' ||
+          matrix.runner == 'macos-latest' && (github.event.inputs.macos_runner || vars.SENPI_MACOS_RUNNER) ||
+          matrix.runner == 'windows-latest' && (github.event.inputs.windows_runner || vars.SENPI_WINDOWS_RUNNER) ||
+          matrix.runner }}
     continue-on-error: ${{ matrix.best_effort }}
     timeout-minutes: 75
     strategy:
@@ -286,7 +304,7 @@ jobs:
           ref: ${{ inputs.ref || '' }}
 
       - name: Setup Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
@@ -298,13 +316,19 @@ jobs:
         run: |
           set -euo pipefail
 
+          # senpi#3457: GitHub's images ship rustup; a runner without it (InstaBox macOS) installs it for this job.
+          if ! command -v rustup > /dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none --no-modify-path
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
           rustup toolchain install stable --profile minimal
           rustup default stable
           rustup target add "${RUST_TARGET}"
 
       # One cache per target: rows sharing a runner OS would otherwise restore each other's target dir.
       - name: Cache Rust
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: native-${{ matrix.rust_target }}
 
@@ -511,7 +535,7 @@ jobs:
           node scripts/native-prebuild-reuse.mjs record --artifact-dir "${RUNNER_TEMP}/native-prebuild-artifact"
 
       - name: Upload native prebuild
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.artifact }}
           path: ${{ runner.temp }}/native-prebuild-artifact
@@ -539,13 +563,13 @@ jobs:
           ref: ${{ inputs.ref || '' }}
 
       - name: Setup Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false
 
       - name: Download built prebuilds
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: native-prebuild-*
           path: .native-prebuild-download

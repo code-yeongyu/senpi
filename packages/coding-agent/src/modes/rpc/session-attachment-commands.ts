@@ -230,7 +230,6 @@ export async function reclaimSession(
 		);
 	}
 	host.writer.detachConnectionFromSession(owner, row.sessionId);
-	host.writer.forgetSession(row.sessionId);
 	return {
 		id: command.id,
 		type: "response",

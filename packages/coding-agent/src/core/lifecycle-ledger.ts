@@ -94,6 +94,11 @@ export class LifecycleLedger {
 		this.current = { ...this.current, restoring: false };
 	}
 
+	/** Whether a human input is written at once (an open epoch) rather than carried by the next epoch's opening record. */
+	get writesHumanInputAtOnce(): boolean {
+		return this.runActive || !(this.sealed || this.current.epoch === 0);
+	}
+
 	humanInput(at: string): void {
 		this.request = undefined;
 		const { settleDecision: _decision, ...current } = this.current;
@@ -107,7 +112,7 @@ export class LifecycleLedger {
 		};
 		// Input that opens a new epoch is recorded by that epoch's opening record (senpi#3980). Input into an
 		// open epoch is written at once: it must supersede a standing settle request durably.
-		if (!this.runActive && (this.sealed || current.epoch === 0)) {
+		if (!this.writesHumanInputAtOnce) {
 			this.current = next;
 			this.unwritten = true;
 		} else if (!this.write(next, true)) this.admissionWriteFailed = true;
@@ -263,6 +268,11 @@ export class LifecycleLedger {
 		}
 		// A brand-new idle session has no completed work epoch to announce.
 		if (terminal && base.epoch === 0) {
+			// A pre-turn pause was already durable. Retire that snapshot without announcing completion.
+			if (this.current.state === "paused") {
+				this.write(next, false);
+				return;
+			}
 			this.current = next;
 			return;
 		}

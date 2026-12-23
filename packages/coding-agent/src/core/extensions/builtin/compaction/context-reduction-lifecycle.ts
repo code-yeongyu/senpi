@@ -145,8 +145,13 @@ export function registerContextReductionLifecycle(
 			emergencyPruneLatch: live ? options.emergencyPruneLatch : { ...options.emergencyPruneLatch },
 			logEmergencyPrune: (fields) => options.logEmergencyPrune(ctx, fields),
 		});
+		// `compaction.enabled: false` turns off every automatic summarizing compaction, this handoff included;
+		// the projection above still prunes, it just never pauses the turn to compact (oh-my-openagent#17047).
 		const managed =
-			!policy.laneOwnsCompaction && !policy.appendOnlyTranscript && !isOpenAiRemoteCompactionModel(ctx.model);
+			settings.enabled &&
+			!policy.laneOwnsCompaction &&
+			!policy.appendOnlyTranscript &&
+			!isOpenAiRemoteCompactionModel(ctx.model);
 		if (!live) return { messages };
 		if (!managed) {
 			pending = undefined;

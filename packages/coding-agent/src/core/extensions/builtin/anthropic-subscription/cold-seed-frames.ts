@@ -142,24 +142,43 @@ export function seedSessionStore(frames: ColdSeedFrames): SessionStore {
 }
 
 /** The API refused the seeded turns (their tool or thinking structure), or Claude Code could not find the seed. */
-function isFramesSeedRejection(error: unknown): boolean {
-	const text = error instanceof Error ? error.message : String(error);
+function isFramesSeedRejection(text: string): boolean {
 	if (/no conversation found/i.test(text)) return true;
 	return /invalid_request|\b400\b/i.test(text) && /tool_use|tool_result|thinking|signature/i.test(text);
 }
 
 /**
- * Runs `first`. When it carried a frames seed (`framesDispatched`) and that seed is rejected before anything visible
- * streamed, the attempt is closed and `fallback` runs once with the rejection; there is no second fallback. Messages
- * pass through as they arrive, and any other failure propagates unchanged.
+ * The API refused the request's cache breakpoints: more than its four, or a 1-hour one after a 5-minute one. Claude
+ * Code fills the limit itself and sends a `cache_control` it finds in a transcript as is (senpi#8628), so a marker
+ * senpi left in a stored transcript, or one Claude Code placed differently than senpi expected, ends here.
  */
-export async function* withFlatFallbackOnce(
+const CACHE_BREAKPOINT_REJECTION = /maximum of \d+ blocks with cache_control|cache_control block must not come after/i;
+
+export type SeedRejection = {
+	/** `frames`: the API refused the seeded turns. `cache_breakpoint`: it refused the request's cache breakpoints. */
+	kind: "frames" | "cache_breakpoint";
+	error: unknown;
+};
+
+function seedRejection(error: unknown, framesDispatched: boolean): SeedRejection | undefined {
+	const text = error instanceof Error ? error.message : String(error);
+	if (CACHE_BREAKPOINT_REJECTION.test(text)) return { kind: "cache_breakpoint", error };
+	return framesDispatched && isFramesSeedRejection(text) ? { kind: "frames", error } : undefined;
+}
+
+/**
+ * Runs `first`. When the request is rejected before anything visible streamed, because it carried a frames seed
+ * (`framesDispatched`) the API refused or because the API refused its cache breakpoints, the attempt is closed and
+ * `fallback` runs once with the rejection; there is no second fallback. Messages pass through as they arrive, and any
+ * other failure propagates unchanged.
+ */
+export async function* withRejectionFallbackOnce(
 	first: AsyncIterable<SDKMessage>,
 	framesDispatched: () => boolean,
-	fallback: (rejection: unknown) => AsyncIterable<SDKMessage>,
+	fallback: (rejection: SeedRejection) => AsyncIterable<SDKMessage>,
 ): AsyncGenerator<SDKMessage> {
 	const iterator = first[Symbol.asyncIterator]();
-	let rejection: { error: unknown } | undefined;
+	let rejection: SeedRejection | undefined;
 	let finished = false;
 	try {
 		let visible = false;
@@ -169,19 +188,17 @@ export async function* withFlatFallbackOnce(
 				next = await iterator.next();
 			} catch (error) {
 				finished = true;
-				if (visible || !framesDispatched() || !isFramesSeedRejection(error)) throw error;
-				rejection = { error };
+				rejection = visible ? undefined : seedRejection(error, framesDispatched());
+				if (rejection === undefined) throw error;
 				break;
 			}
 			if (next.done) {
 				finished = true;
 				return;
 			}
-			const failure = visible || !framesDispatched() ? undefined : sdkFailure(next.value);
-			if (failure !== undefined && isFramesSeedRejection(failure)) {
-				rejection = { error: failure };
-				break;
-			}
+			const failure = visible ? undefined : sdkFailure(next.value);
+			rejection = failure === undefined ? undefined : seedRejection(failure, framesDispatched());
+			if (rejection !== undefined) break;
 			visible ||= visibleSdkMessage(next.value);
 			yield next.value;
 		}
@@ -194,5 +211,5 @@ export async function* withFlatFallbackOnce(
 			}
 		}
 	}
-	if (rejection !== undefined) yield* fallback(rejection.error);
+	if (rejection !== undefined) yield* fallback(rejection);
 }

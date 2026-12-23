@@ -127,6 +127,12 @@ export interface GlobRequest {
 	readonly pattern: string;
 	readonly cwd?: string;
 	readonly limit?: number;
+	/**
+	 * `walk` (default): the first `limit` matches the walk finds, which can differ between runs when more exist.
+	 * `sorted`: the `limit` smallest paths of all visible matches, the same on every run; it reads the whole match set,
+	 * holding at most `limit` paths, and `truncated` means more than `limit` matched.
+	 */
+	readonly order?: "walk" | "sorted";
 }
 export interface GlobResult {
 	/** Matching paths as the search printed them (absolute under `cwd`). */

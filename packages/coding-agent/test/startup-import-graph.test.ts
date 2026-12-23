@@ -45,9 +45,25 @@ const DEFERRED_STARTUP_PACKAGES = [
 		pattern: /\/node_modules\/@anthropic-ai\/claude-agent-sdk\/sdk\.mjs$/u,
 		owner: "claude-sdk-oauth streaming lane (core/extensions/builtin/anthropic-subscription/sdk-boundary.lazy.ts)",
 	},
+	{
+		specifier: "undici",
+		pattern: /\/node_modules\/undici\//u,
+		owner: "HTTP dispatcher, webfetch and the Radius relay (core/undici.lazy.ts)",
+	},
 ] as const;
 
 describe("CLI startup import graph", () => {
+	it("keeps dist/modes/rpc/session-router-errors.js decoupled from session-registry.js (#9215)", async () => {
+		const routerErrorsGraph = await probeImportGraph(
+			repoRoot,
+			`${repoRoot}/packages/coding-agent/dist/modes/rpc/session-router-errors.js`,
+		);
+		const registryReached = routerErrorsGraph.entries.filter((entry) =>
+			/\/modes\/rpc\/session-registry\.js$/u.test(entry.url),
+		);
+		expect(registryReached.map((entry) => entry.url)).toEqual([]);
+	});
+
 	it("does not statically reach deferred heavy packages from dist/main.js", () => {
 		// Guards the probe itself: a graph this small means the walk failed, not
 		// that the CLI got lean, and every assertion below would pass vacuously.

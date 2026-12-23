@@ -1,3 +1,4 @@
+import { IdentityOutputStream } from "@code-yeongyu/senpi-machine-ops";
 import type {
 	TerminalScreen,
 	TerminalScreenSnapshot,
@@ -19,6 +20,8 @@ export interface TerminalRuntimeOptions extends TerminalSessionOptions {
 	readonly redactSecretsInOutput?: boolean;
 	/** The go-line a gated command waits for (`tools/spawn.ts`); its echo is not output (`GoLineEchoFilter`). */
 	readonly goLine?: string;
+	/** What the caller asked to run; the session's own command is the shell that runs it. */
+	readonly requestedCommand?: string;
 	readonly onTreeKillFallback?: TerminalSessionDependencies["onTreeKillFallback"];
 }
 
@@ -47,12 +50,14 @@ const RELEASED_SCREEN: TerminalScreenSnapshot = {
 export class TerminalRuntimeSession {
 	readonly session: TerminalSession;
 	readonly command: string;
+	readonly requestedCommand: string;
 	readonly startedAtMs: number;
 	private readonly argv: readonly string[];
 	private screen: TerminalScreen | null;
 	private finalScreen: TerminalScreenSnapshot | null = null;
 	private readonly screenRelease: Promise<void>;
 	private readonly decoder = new TextDecoder("utf-8", { fatal: false });
+	private readonly identityOutput = new IdentityOutputStream();
 	private readonly redactor: SecretOutputRedactor | undefined;
 	private readonly goLineEcho: GoLineEchoFilter | undefined;
 	private redactionIdleTimer: ReturnType<typeof setTimeout> | undefined;
@@ -71,6 +76,7 @@ export class TerminalRuntimeSession {
 		this.redactor = options.redactSecretsInOutput === true ? new SecretOutputRedactor() : undefined;
 		this.goLineEcho = options.goLine === undefined ? undefined : new GoLineEchoFilter(options.goLine);
 		this.command = command;
+		this.requestedCommand = options.requestedCommand ?? command;
 		this.argv = [options.command ?? command, ...(options.args ?? [])];
 		this.screen = new pty.TerminalScreen({
 			cols: options.cols,
@@ -83,14 +89,15 @@ export class TerminalRuntimeSession {
 		);
 		this.unsubscribeData = this.session.onData((chunk) => {
 			const decoded = this.decoder.decode(chunk, { stream: true });
-			const text = this.goLineEcho ? this.goLineEcho.push(decoded) : decoded;
+			const text = this.identityOutput.push(this.goLineEcho ? this.goLineEcho.push(decoded) : decoded);
 			this.ingest(this.redactor ? this.redactor.push(text) : text);
 			const redactor = this.redactor;
-			if (redactor) {
+			if (redactor || this.identityOutput.holding) {
 				clearTimeout(this.redactionIdleTimer);
 				this.redactionIdleTimer = setTimeout(() => {
 					this.redactionIdleTimer = undefined;
-					this.ingest(redactor.flushIdle());
+					const idle = this.identityOutput.flushIdle();
+					this.ingest(redactor ? redactor.push(idle) + redactor.flushIdle() : idle);
 				}, 50);
 				this.redactionIdleTimer.unref?.();
 			}
@@ -100,7 +107,7 @@ export class TerminalRuntimeSession {
 				clearTimeout(this.redactionIdleTimer);
 				this.redactionIdleTimer = undefined;
 				const held = this.goLineEcho?.flush() ?? "";
-				const tail = held + this.decoder.decode();
+				const tail = this.identityOutput.push(held + this.decoder.decode()) + this.identityOutput.finish();
 				this.ingest(this.redactor ? this.redactor.push(tail) + this.redactor.finish() : tail);
 				// Best-effort like every screen write (#837): a failed release leaves an empty final screen, never an unhandled rejection.
 				void this.releaseScreen()
@@ -154,6 +161,11 @@ export class TerminalRuntimeSession {
 
 	get exitResult(): TerminalSessionExit | null {
 		return this.session.exitResult;
+	}
+
+	/** After a stop: why senpi could not account for every program the command started (Windows pipe fallback). */
+	get programsMayRemain(): string | undefined {
+		return this.session.programsMayRemain;
 	}
 
 	/** Total decoded chars produced so far (including any dropped from the front). */

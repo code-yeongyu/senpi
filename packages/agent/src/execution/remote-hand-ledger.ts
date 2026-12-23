@@ -29,8 +29,10 @@ export type HandAdmission =
 
 export interface HandLedger {
 	/**
-	 * `admits` is the sender's epoch check (S35), run inside every step of the walk: once it fails, the walk stops, a
-	 * record it already wrote is cancelled (the call never dispatches), and the invoke is refused `epoch_fenced`.
+	 * `admits` is the sender's epoch check (S35), run inside each of the sender's steps of the walk (admission, release,
+	 * dispatch): once it fails, the walk stops and the invoke is refused `epoch_fenced`; the call never dispatches. A record
+	 * it already wrote stays at a resumable step (`prepared` or `released`), which a restart keeps: the execution ID is
+	 * the call's across owners, so only the scope's current owner re-issuing that call resumes it (senpi#8431).
 	 */
 	admit(invoke: RemoteInvoke, admits?: () => boolean): Promise<HandAdmission>;
 	settle(invoke: RemoteInvoke, result: RemoteToolResult): Promise<RemoteHandMessage>;
@@ -134,11 +136,11 @@ export function createHandLedger(options: HandLedgerOptions): HandLedger {
 			guard,
 		);
 	};
-	/** A fenced walk: the record it wrote (if any) is cancelled so it never dispatches, and the invoke is refused. */
-	const fenced = async (executionId: string): Promise<HandAdmission> => {
-		if ((await ledger.read(keyOf(executionId))) !== undefined) await apply(executionId, { kind: "cancel" }, issuer);
-		return { kind: "reply", message: { kind: "refused", executionId, reason: "epoch_fenced" } };
-	};
+	/** A fenced walk is refused; the record it wrote (if any) stays at its resumable step, never dispatched. */
+	const fenced = (executionId: string): HandAdmission => ({
+		kind: "reply",
+		message: { kind: "refused", executionId, reason: "epoch_fenced" },
+	});
 	/**
 	 * Walks a call to `dispatched` from whatever its record holds: a new call from admission, a `prepared` or
 	 * `released` call that survived a restart from there. It runs only when THIS walk's `dispatch` applied. A record
@@ -154,11 +156,14 @@ export function createHandLedger(options: HandLedgerOptions): HandLedger {
 			return { kind: "reply", message: { kind: "refused", executionId, reason: "identity_conflict" } };
 		const settled = prior === undefined ? undefined : outcomeOf(prior);
 		if (settled !== undefined) return { kind: "reply", message: settled };
+		// Preparation is the hand's own: it only freezes the request the admitted record already holds, and runs nothing,
+		// so it is never fenced. A floor risen after admission stops the walk at `release` or `dispatch`, leaving the record
+		// `prepared` or `released`: resumable (also after a restart), where an `admitted` or `preparing` one is not.
 		const fromStart: Array<() => Promise<LedgerReply>> = [
 			() => admitNew(invoke, frozen.digest, guard),
-			() => apply(executionId, { kind: "prepare" }, executor, guard),
-			() => apply(executionId, { kind: "effect" }, executor, guard),
-			() => apply(executionId, { kind: "freeze", call: frozen, awaitingConsent: false }, executor, guard),
+			() => apply(executionId, { kind: "prepare" }, executor),
+			() => apply(executionId, { kind: "effect" }, executor),
+			() => apply(executionId, { kind: "freeze", call: frozen, awaitingConsent: false }, executor),
 		];
 		const state = prior?.progress.state;
 		const steps = state === undefined ? fromStart : state === "prepared" || state === "released" ? [] : undefined;

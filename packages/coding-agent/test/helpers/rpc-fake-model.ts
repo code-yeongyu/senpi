@@ -117,8 +117,12 @@ function hasToolResult(body: unknown): boolean {
 	);
 }
 
-// A prompt containing "tool-call-read" gets one `read` call on `probe.txt`, then plain text once its result is back.
-function writeAnthropicToolUseSse(res: ServerResponse, model: string): void {
+interface ToolCall {
+	readonly name: string;
+	readonly input: Record<string, unknown>;
+}
+
+function writeAnthropicToolUseSse(res: ServerResponse, model: string, call: ToolCall): void {
 	res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
 	const send = (event: string, data: Record<string, unknown>) => {
 		res.write(`event: ${event}\n`);
@@ -138,11 +142,11 @@ function writeAnthropicToolUseSse(res: ServerResponse, model: string): void {
 	});
 	send("content_block_start", {
 		index: 0,
-		content_block: { type: "tool_use", id: "toolu_fake_read", name: "read", input: {} },
+		content_block: { type: "tool_use", id: `toolu_fake_${call.name}`, name: call.name, input: {} },
 	});
 	send("content_block_delta", {
 		index: 0,
-		delta: { type: "input_json_delta", partial_json: JSON.stringify({ path: "probe.txt" }) },
+		delta: { type: "input_json_delta", partial_json: JSON.stringify(call.input) },
 	});
 	send("content_block_stop", { index: 0 });
 	send("message_delta", { delta: { stop_reason: "tool_use", stop_sequence: null }, usage: { output_tokens: 1 } });
@@ -170,6 +174,8 @@ function latestText(body: unknown): string {
 export async function startFakeModelServer(
 	options: {
 		multiDelta?: boolean;
+		/** One tool call before this session's first tool result, then the normal text response. */
+		firstTool?: (request: FakeModelRequest) => ToolCall | undefined;
 		/** Never answer a request whose newest text block contains this text (the turn stays open until close). */
 		holdOnLastMessage?: string;
 		/** Never answer a request this matches (the turn stays open until close or `releaseHeld`). */
@@ -224,9 +230,14 @@ export async function startFakeModelServer(
 					}, Number(holdOpenMs));
 					return;
 				}
-				if (requestText(body).includes("tool-call-read") && !hasToolResult(body)) {
-					writeAnthropicToolUseSse(res, model ?? MOCK_MODEL);
-					return;
+				if (!hasToolResult(body)) {
+					const call =
+						options.firstTool?.(request) ??
+						(text.includes("tool-call-read") ? { name: "read", input: { path: "probe.txt" } } : undefined);
+					if (call) {
+						writeAnthropicToolUseSse(res, model ?? MOCK_MODEL, call);
+						return;
+					}
 				}
 				writeAnthropicSse(res, responseTextFor(body), model ?? MOCK_MODEL, options.multiDelta);
 				return;

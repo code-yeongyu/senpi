@@ -44,6 +44,8 @@ export const EXTENSION_EVENT_PLACEMENT = {
 	agent_end: "split",
 	agent_before_settle: "loop",
 	agent_settled: "split",
+	auto_retry_start: "loop",
+	auto_retry_end: "loop",
 	session_control_wake: "loop",
 	external_message_admitted: "loop",
 	ui_prompt_start: "runtime",

@@ -4,6 +4,7 @@
  */
 
 import { execFileSync } from "node:child_process";
+import { appendFileSync } from "node:fs";
 import { captureOutput } from "./release-capture.mjs";
 
 export function log(message) {
@@ -24,11 +25,27 @@ export function captureCommand(bin, args) {
 	}
 }
 
+// The stamp imports this module before switching to a pinned tree. Cover the release,
+// next-cycle and merge-back commits, without changing local or manual dispatches.
+function stampArgs(bin, args) {
+	if (bin !== "git" || process.env.SENPI_DEFER_RELEASE_PUSH !== "1" || process.env.GITHUB_ACTOR !== "doribot-ai") {
+		return args;
+	}
+	const trailer = "Co-authored-by: YeonGyu-Kim <code.yeon.gyu@gmail.com>";
+	if (args[0] === "commit") return [...args, "--trailer", trailer];
+	// A pinned merge uses --no-commit followed by commit --no-edit. Only the
+	// unpinned path creates the merge commit in the merge command itself.
+	if (args[0] === "merge" && !args.includes("--no-commit")) {
+		return [...args, "-m", `Merge main into the release\n\n${trailer}`];
+	}
+	return args;
+}
+
 export function runCommand(bin, args, extraEnv) {
 	try {
 		execFileSync(
 			bin,
-			args,
+			stampArgs(bin, args),
 			extraEnv ? { stdio: "inherit", env: { ...process.env, ...extraEnv } } : { stdio: "inherit" },
 		);
 	} catch (err) {
@@ -81,6 +98,15 @@ export function gitTag(version, dryRun) {
 export function gitPush(refspec, dryRun) {
 	if (dryRun) {
 		dryRunLog(`git push origin ${refspec}`);
+		return;
+	}
+	// The stamp step has read-only credentials. Only its following push step receives the automation token.
+	if (process.env.SENPI_DEFER_RELEASE_PUSH === "1") {
+		const output = process.env.GITHUB_OUTPUT;
+		if (!output) throw new Error("Deferring a release push requires GITHUB_OUTPUT");
+		const kind = refspec.startsWith("v") ? "tag" : "branch";
+		appendFileSync(output, `${kind}=${refspec}\n`);
+		log(`prepared ${kind} ${refspec} for the push step`);
 		return;
 	}
 	log(`git push origin ${refspec}`);

@@ -54,7 +54,6 @@ export async function closePark(host: RouterContext, opened: OpenRpcSession): Pr
 	const claim = tryClaimClose(host, opened.sessionId, { drainAttachments: true });
 	if (claim?.finalizer) await finalizeClose(host, opened.sessionId, host.bindings.get(opened.sessionId));
 	else await host.finalizations.get(opened.sessionId)?.promise;
-	host.writer.forgetSession(opened.sessionId);
 }
 
 export async function parkSession(host: RouterContext, command: ParkCommand): Promise<RpcResponse> {
@@ -172,6 +171,7 @@ async function claimReady(
 				host.connectionOptions?.capabilities ??
 				[],
 		);
+		await host.writer.status.prepareOpen(claimed.sessionId, entry.cwd);
 		publishOpen(host, claimed, entry);
 		await syncRetainedRecord(host, claimed.sessionId, undefined);
 		replyOpen(host, claimed, entry, command);

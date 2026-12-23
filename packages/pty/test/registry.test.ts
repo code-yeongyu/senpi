@@ -103,6 +103,30 @@ describe("SessionRegistry", () => {
 		expect(registry.size).toBe(2);
 	});
 
+	it("reserves capacity before concurrent session factories settle", async () => {
+		let releaseFirst: () => void = () => {
+			throw new Error("first factory was not invoked");
+		};
+		let createCalls = 0;
+		const registry = new SessionRegistry<MockTerminalSession>({
+			maxSessions: 1,
+			createSession({ command }) {
+				createCalls += 1;
+				return new Promise<MockTerminalSession>((resolve) => {
+					releaseFirst = () => resolve(new MockTerminalSession(command));
+				});
+			},
+		});
+
+		const first = registry.create({ command: "bash" });
+		const second = registry.create({ command: "bash" });
+		await expect(second).rejects.toBeInstanceOf(SessionRegistryCapacityError);
+		expect(createCalls).toBe(1);
+		releaseFirst();
+		await expect(first).resolves.toMatchObject({ id: "bash_1" });
+		await registry.teardown();
+	});
+
 	it("stops all sessions and tracked detached children idempotently", async () => {
 		const killed: string[] = [];
 		const registry = new SessionRegistry<MockTerminalSession>({

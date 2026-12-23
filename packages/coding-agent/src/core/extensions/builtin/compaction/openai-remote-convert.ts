@@ -3,13 +3,21 @@ import type {
 	Api,
 	AssistantMessage,
 	ImageContent,
+	InputContent,
 	Message,
 	Model,
 	TextContent,
 	ToolCall,
 	ToolResultMessage,
 } from "@earendil-works/pi-ai";
-import { convertToLlm } from "../../../messages.ts";
+import { elisionPlaceholderText, replaceImageRuns } from "../../../image-elision-placeholder.ts";
+import {
+	BLOCKED_IMAGE_PLACEHOLDER,
+	convertToLlm,
+	selectImagesToElide,
+	type TransportConvertOptions,
+	type TransportImage,
+} from "../../../messages.ts";
 import { type SessionEntry, sessionEntryToContextMessages } from "../../../session-manager.ts";
 import {
 	getOpenAiRemoteCompactionDetails,
@@ -17,6 +25,7 @@ import {
 	type OpenAiAssistantMessageItem,
 	type OpenAiFunctionCallItem,
 	type OpenAiInputContent,
+	type OpenAiInputImage,
 	type OpenAiProviderNativeItem,
 	type OpenAiRemoteInputItem,
 } from "./openai-remote-schema.ts";
@@ -63,10 +72,11 @@ function parseTextSignature(
 	return { id: signature };
 }
 
-function convertUserContent(content: string | (TextContent | ImageContent)[]): OpenAiInputContent[] {
+function convertUserContent(content: string | InputContent[]): OpenAiInputContent[] {
 	if (typeof content === "string") return [{ type: "input_text", text: content }];
 	return content.map((block): OpenAiInputContent => {
 		if (block.type === "text") return { type: "input_text", text: block.text };
+		if (block.type !== "image") return { type: "input_text", text: `(${block.type} omitted during compaction)` };
 		return {
 			type: "input_image",
 			detail: "auto",
@@ -186,6 +196,61 @@ function convertLlmMessage(message: Message, messageIndex: number, model: Model<
 		case "system":
 			return [];
 	}
+}
+
+function inputParts(item: OpenAiRemoteInputItem): unknown[] | undefined {
+	const parts = "role" in item ? item.content : item.type === "function_call_output" ? item.output : undefined;
+	return Array.isArray(parts) ? parts : undefined;
+}
+
+function isInputImage(part: unknown): part is OpenAiInputImage {
+	return isRecord(part) && part.type === "input_image" && typeof part.image_url === "string";
+}
+
+function isAssistantItem(item: OpenAiRemoteInputItem): boolean {
+	return ("role" in item && item.role === "assistant") || item.type === "function_call" || item.type === "reasoning";
+}
+
+/**
+ * Apply the transport image policy to finished input items (senpi#9482). It runs on items, not on messages, because
+ * an earlier checkpoint's `replacementInput` joins the request as items and can hold images too.
+ */
+export function limitInputImages(
+	items: OpenAiRemoteInputItem[],
+	options: TransportConvertOptions,
+): OpenAiRemoteInputItem[] {
+	const lastAssistantIndex = items.findLastIndex(isAssistantItem);
+	const images: (TransportImage & { key: string })[] = [];
+	items.forEach((item, itemIndex) => {
+		inputParts(item)?.forEach((part, partIndex) => {
+			if (!isInputImage(part)) return;
+			images.push({
+				key: `${itemIndex}:${partIndex}`,
+				bytes: part.image_url.length,
+				currentTurn: itemIndex > lastAssistantIndex,
+			});
+		});
+	});
+	const dropped = new Set(
+		[...(options.blockImages ? images : selectImagesToElide(images, options))].map((image) => image.key),
+	);
+	if (dropped.size === 0) return items;
+	return items.map((item, itemIndex) => {
+		const parts = inputParts(item);
+		if (!parts?.some((_part, partIndex) => dropped.has(`${itemIndex}:${partIndex}`))) return item;
+		const limited = replaceImageRuns<unknown>(
+			parts,
+			(part, partIndex) =>
+				isInputImage(part) && dropped.has(`${itemIndex}:${partIndex}`)
+					? part.image_url.slice(part.image_url.indexOf(",") + 1)
+					: undefined,
+			(ids) => ({
+				type: "input_text",
+				text: options.blockImages ? BLOCKED_IMAGE_PLACEHOLDER : elisionPlaceholderText(ids),
+			}),
+		);
+		return { ...item, ["role" in item ? "content" : "output"]: limited } as OpenAiRemoteInputItem;
+	});
 }
 
 /**

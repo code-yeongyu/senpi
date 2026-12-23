@@ -107,15 +107,12 @@ describe("Claude weekly reset tie-break", () => {
 		expect(selectAccount(accounts, { sessionId: key, now: NOW }).name).toBe(first.name);
 		expect(selectAccount(accounts, { sessionId: key, now: NOW, weeklyResetTieBreak: true }).name).toBe(second.name);
 		expect(
-			preferHeadroom(
-				ordered,
-				"anthropic-subscription",
-				subscriptionLimits.snapshot(),
-				NOW,
-				undefined,
-				undefined,
-				true,
-			).map((account) => account.name),
+			preferHeadroom(ordered, {
+				providerId: "anthropic-subscription",
+				limits: subscriptionLimits.snapshot(),
+				now: NOW,
+				weeklyResetTieBreak: true,
+			}).map((account) => account.name),
 		).toEqual([second.name, first.name, third.name]);
 
 		vi.spyOn(subscriptionLimits, "snapshot").mockReturnValue([
@@ -154,13 +151,24 @@ describe("Claude weekly reset tie-break", () => {
 			weekly(first.name, 20, 20, { scopedUsedPercent: 50 }),
 			weekly(second.name, 20, 20, { scopedUsedPercent: 54, scopedResetHours: 2 }),
 		]);
-		expect(selectAccount(accounts, { sessionId: key, now: NOW, weeklyResetTieBreak: true }).name).toBe(second.name);
+		expect(
+			selectAccount(accounts, { sessionId: key, now: NOW, model: "claude-opus-5-5", weeklyResetTieBreak: true })
+				.name,
+		).toBe(second.name);
+		expect(
+			selectAccount(accounts, { sessionId: key, now: NOW, model: "claude-sonnet-5-5", weeklyResetTieBreak: true })
+				.name,
+			"another model family's weekly window does not count",
+		).toBe(first.name);
 
 		vi.spyOn(subscriptionLimits, "snapshot").mockReturnValue([
 			weekly(first.name, 50, 48, { scopedUsedPercent: 50, scopedResetHours: 20 }),
 			weekly(second.name, 50, 24, { scopedUsedPercent: 50, scopedResetHours: 2 }),
 		]);
-		expect(selectAccount(accounts, { sessionId: key, now: NOW, weeklyResetTieBreak: true }).name).toBe(second.name);
+		expect(
+			selectAccount(accounts, { sessionId: key, now: NOW, model: "claude-opus-5-5", weeklyResetTieBreak: true })
+				.name,
+		).toBe(second.name);
 
 		vi.spyOn(subscriptionLimits, "snapshot").mockReturnValue([
 			weekly(first.name, 40, 48, { shortUsedPercent: 80, shortResetHours: -1 }),

@@ -350,6 +350,13 @@ export interface Models {
 	getAuth(providerId: string, overrides?: AuthResolutionOverrides): Promise<AuthResult | undefined>;
 	getAuth(model: AnyModel, overrides?: AuthResolutionOverrides): Promise<AuthResult | undefined>;
 
+	/**
+	 * Abort signal for one request resolved to `slotName` (or to no account): it aborts when a sign-out that covers
+	 * that request starts, before any token is revoked. `undefined` when the provider cannot revoke a sign-in.
+	 * `stream`/`complete` attach it themselves; a caller that dispatches with `getAuth` attaches it (senpi#8391).
+	 */
+	signOutSignal(providerId: string, slotName: string | undefined): AbortSignal | undefined;
+
 	/** Run a provider-owned login flow and persist its returned credential. */
 	login(providerId: string, type: AuthType, interaction: AuthInteraction, options?: LoginOptions): Promise<Credential>;
 
@@ -799,6 +806,11 @@ class ModelsImpl implements MutableModels {
 		};
 	}
 
+	signOutSignal(providerId: string, slotName: string | undefined): AbortSignal | undefined {
+		if (!this.providers.get(providerId)?.auth.oauth?.revoke) return undefined;
+		return this.signOuts.requestSignal(providerId, slotName);
+	}
+
 	async login(
 		providerId: string,
 		type: AuthType,
@@ -940,8 +952,8 @@ class ModelsImpl implements MutableModels {
 	}> {
 		this.requireProvider(model);
 		const slotName = options?.slotName;
-		if (this.providers.get(model.provider)?.auth.oauth?.revoke) {
-			const signOut = this.signOuts.requestSignal(model.provider, slotName);
+		const signOut = this.signOutSignal(model.provider, slotName);
+		if (signOut) {
 			options = {
 				...options,
 				signal: AbortSignal.any([signOut, ...(options?.signal ? [options.signal] : [])]),
@@ -1354,7 +1366,16 @@ export function calculateCost(model: AnyModel, usage: Usage, atMs: number = Date
 	return usage.cost;
 }
 
-const EXTENDED_THINKING_LEVELS: ModelThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+const EXTENDED_THINKING_LEVELS: ModelThinkingLevel[] = [
+	"off",
+	"minimal",
+	"low",
+	"medium",
+	"high",
+	"xhigh",
+	"max",
+	"persistent",
+];
 const OPENAI_THINKING_APIS: Api[] = [
 	"openai-completions",
 	"openai-responses",
@@ -1372,10 +1393,13 @@ const GPT_6_ASTRA_THINKING_LEVEL_MAP: ThinkingLevelMap = {
 };
 
 /** GPT-6 tiers that document no `none` effort, so a map-less row must not offer `off`. */
-const GPT_6_NO_NONE_EFFORT_MODEL_IDS = ["gpt-6-astra", "gpt-6.1-sol", "gpt-6.2-astra", "gpt-6.2-sol"];
+const GPT_6_NO_NONE_EFFORT_MODEL_IDS = ["gpt-6-astra", "gpt-6.1-sol", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.3-astra"];
 
 /** Infer documented OpenAI reasoning controls only when generated metadata is absent. */
 export function inferOpenAIThinkingLevelMap<TApi extends Api>(model: Model<TApi>): ThinkingLevelMap | undefined {
+	if (model.api === "openai-responses" && (model.id === "gpt-6.3-astra" || model.id === "gpt-6.3-astra-fast")) {
+		return { persistent: "disabled", ...(model.thinkingLevelMap ?? GPT_6_ASTRA_THINKING_LEVEL_MAP) };
+	}
 	if (model.thinkingLevelMap !== undefined) return model.thinkingLevelMap;
 	if (
 		OPENAI_THINKING_APIS.includes(model.api) &&
@@ -1394,8 +1418,10 @@ export function inferThinkingLevelMap<TApi extends Api>(model: Model<TApi>): Thi
 export function getSupportedThinkingLevels<TApi extends Api>(model: Model<TApi>): ModelThinkingLevel[] {
 	if (!model.reasoning) return ["off"];
 
+	const map = inferThinkingLevelMap(model);
 	return EXTENDED_THINKING_LEVELS.filter((level) => {
-		const mapped = inferThinkingLevelMap(model)?.[level];
+		const mapped = map?.[level];
+		if (level === "persistent") return model.api === "openai-responses" && mapped === "disabled";
 		if (mapped === null) return false;
 		if (level === "xhigh") return supportsXhigh(model);
 		if (level === "max") return supportsMax(model);
@@ -1451,6 +1477,7 @@ const XHIGH_MODEL_IDS = [
 	"gpt-6.1-sol",
 	"gpt-6.2-astra",
 	"gpt-6.2-sol",
+	"gpt-6.3-astra",
 	"gpt-6-sol",
 	"gpt-6-luna",
 	"deepseek-v4-pro",
@@ -1529,6 +1556,7 @@ const OPENAI_MAX_MODEL_IDS = [
 	"gpt-6.1-sol",
 	"gpt-6.2-astra",
 	"gpt-6.2-sol",
+	"gpt-6.3-astra",
 	"gpt-6-sol",
 	"gpt-6-luna",
 ];

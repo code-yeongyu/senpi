@@ -59,7 +59,8 @@ function perCallMaxResults(value: number): number {
 	return Math.min(MAX_MAX_RESULTS, Math.max(MIN_MAX_RESULTS, Math.trunc(value)));
 }
 
-export type ConfigProvider = () => ConfigLoadResult;
+/** The config a search runs on, asked at each search so the provider can gate it on the context's fresh trust. */
+export type ConfigProvider = (ctx: ExtensionContext | undefined) => ConfigLoadResult | Promise<ConfigLoadResult>;
 type WebSearchTool = ReturnType<typeof defineTool<typeof Params, SearchRenderDetails>>;
 
 async function configWithNativeRoute(
@@ -129,7 +130,7 @@ export function createWebSearchTool(getConfig: ConfigProvider, options: WebSearc
 				return { content: [{ type: "text", text: message }], details };
 			}
 
-			const loaded = getConfig();
+			const loaded = await getConfig(ctx);
 			if (!loaded.ok) {
 				const details = searchErrorDetails(params.query, loaded.message, loaded.reason);
 				return { content: [{ type: "text", text: loaded.message }], details };
@@ -205,9 +206,9 @@ export function createWebSearchTool(getConfig: ConfigProvider, options: WebSearc
 }
 
 function withFreeChainGuidance(text: string, details: SearchDetails, ctx: ExtensionContext): string {
-	const blocked = (details.attempts ?? []).filter((attempt) => attempt.blocked || attempt.skipped);
+	const blocked = (details.attempts ?? []).filter((attempt) => attempt.keylessBlock || attempt.skipped);
 	if (blocked.length === 0 || !details.error) return text;
-	const paths = websearchConfigPaths(ctx.cwd ?? process.cwd(), homedir());
+	const paths = websearchConfigPaths(ctx.cwd ?? process.cwd(), homedir(), ctx.isProjectTrusted());
 	return [
 		text,
 		"",

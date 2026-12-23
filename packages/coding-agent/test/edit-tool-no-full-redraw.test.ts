@@ -8,6 +8,7 @@ import type { Edit } from "../src/core/tools/edit-diff.ts";
 import { computeEditsDiff } from "../src/core/tools/edit-preview.ts";
 import { ToolExecutionComponent } from "../src/modes/interactive/components/tool-execution.ts";
 import { initTheme } from "../src/modes/interactive/theme/theme.ts";
+import { stripAnsi } from "../src/utils/ansi.ts";
 
 class FakeTerminal implements Terminal {
 	columns = 80;
@@ -230,7 +231,8 @@ describe("edit tool TUI rendering", () => {
 			"Could not find",
 			() => tui.requestRender(true),
 		);
-		expect(rendered).not.toContain("+1 ");
-		expect(rendered).not.toContain("-1 ");
+		// A diff row starts with its sign and line number, which are styled apart, so only the plain text shows them
+		// together; a temp path that wraps after "preflight-1" ends a row with "-1 " but never starts one.
+		expect(stripAnsi(rendered)).not.toMatch(/^\s*[-+]\d+ /m);
 	});
 });

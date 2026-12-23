@@ -1,3 +1,5 @@
+import type { ModelEnvironment } from "../bridge/protocol.ts";
+
 /**
  * Session environment exposed to eval kernels and every child they spawn.
  *
@@ -61,21 +63,26 @@ export interface SessionEnvironmentSource {
 	readonly browserEngine?: string | undefined;
 }
 
-export function sessionEnvironmentFrom(source: SessionEnvironmentSource): SessionEnvironment {
+/** These values belong to the invocation, not the lifetime of the kernel. */
+export function modelEnvironmentFrom({ model, thinkingLevel }: SessionEnvironmentSource): ModelEnvironment {
+	return {
+		...(model && { PI_PROVIDER: model.provider, PI_MODEL: model.id }),
+		...(thinkingLevel && { PI_REASONING_LEVEL: thinkingLevel }),
+	};
+}
+
+export function sessionEnvironmentFrom(
+	source: SessionEnvironmentSource,
+	modelSource: SessionEnvironmentSource = source,
+): SessionEnvironment {
 	const env: Record<string, string> = {};
 	env.PI_SESSION_ID = source.sessionManager.getSessionId();
 	env.PI_SESSION_CWD = source.cwd;
 	if (source.goalStoreFile) env.PI_GOAL_STORE_FILE = source.goalStoreFile;
 	const sessionFile = source.sessionManager.getSessionFile();
 	if (sessionFile) env.PI_SESSION_FILE = sessionFile;
-	const model = source.model;
-	if (model) {
-		env.PI_PROVIDER = model.provider;
-		env.PI_MODEL = model.id;
-	}
-	if (source.thinkingLevel) env.PI_REASONING_LEVEL = source.thinkingLevel;
 	if (source.browserEngine) env.OMO_BROWSER_ENGINE = source.browserEngine;
-	return env;
+	return { ...env, ...modelEnvironmentFrom(modelSource) };
 }
 
 /**

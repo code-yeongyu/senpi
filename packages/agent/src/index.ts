@@ -83,6 +83,7 @@ export {
 	type RemoteFloorAck,
 	type RemoteFloorRefused,
 	type RemoteRefused,
+	type RemoteScopedModel,
 	type RemoteSettled,
 	RemoteProtocolError,
 	type RemoteTerminal,
@@ -142,6 +143,11 @@ export {
 	HAND_SELF_SENDER,
 	type HandEpochFence,
 	type HandEpochFenceOptions,
+	OWNER_RECORD_READ_ATTEMPTS,
+	OWNER_RECORD_READ_BACKOFF_MS,
+	OWNER_RECORD_READ_TIMEOUT_MS,
+	OwnerRecordReadError,
+	type ScopeOwner,
 } from "./execution/remote-epoch.ts";
 export {
 	base64Length,
@@ -416,3 +422,6 @@ export { setDefaultStreamFn } from "./stream-fn.ts";
 export { prepareToolArguments } from "./tool-arguments.ts";
 export { resolveToolNameAlias, withToolNameCorrection } from "./tool-name-alias.ts";
 export * from "./types.ts";
+export * from "./harness/compaction/chunks/chunk-core.ts";
+export * from "./harness/compaction/chunks/chunk-log.ts";
+export * from "./harness/compaction/chunks/chunk-schema.ts";

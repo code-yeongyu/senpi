@@ -9,7 +9,7 @@ import type {
 	ExtensionContext,
 	ExtensionHandler,
 } from "../../types.ts";
-import { resolveActivePresetName } from "./active-preset.ts";
+import { hasUserSystemPrompt, resolveActivePresetName } from "./active-preset.ts";
 import { resolvePreset } from "./presets.ts";
 import { loadPromptPresetSettings } from "./settings.ts";
 
@@ -53,11 +53,9 @@ function eventOptionsToBuilderInput(
 }
 
 function getSettings(ctx: ExtensionContext): ReturnType<typeof loadPromptPresetSettings> {
-	return loadPromptPresetSettings(SettingsManager.create(ctx.cwd));
-}
-
-function hasUserSystemPrompt(options: SystemPromptOptionsLike | undefined): boolean {
-	return Boolean(options?.customPrompt);
+	return loadPromptPresetSettings(
+		SettingsManager.create(ctx.cwd, undefined, { projectTrusted: ctx.isProjectTrusted() }),
+	);
 }
 
 function withUserAppends(presetPrompt: string, options: SystemPromptOptionsLike | undefined): string {

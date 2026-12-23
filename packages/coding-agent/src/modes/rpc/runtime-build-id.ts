@@ -52,7 +52,7 @@ export interface RuntimeSource {
 }
 
 export interface RuntimeBuildIdInput {
-	readonly profile: Pick<RpcLaunchProfileCore, "extensions" | "multi_session" | "session_runtime">;
+	readonly profile: Pick<RpcLaunchProfileCore, "extensions" | "multi_session" | "session_runtime" | "no_extensions">;
 	/** Defaults to the runtime this module was loaded from. */
 	readonly source?: RuntimeSource;
 	readonly platform?: string;
@@ -81,7 +81,11 @@ export async function computeRuntimeBuildId(input: RuntimeBuildIdInput): Promise
 		engine: input.engine ?? engineBuildIdentity().text,
 		runtime: await treeDigest(source.root, cache),
 		plugins: plugins.sort(),
-		profile: { multi_session: input.profile.multi_session, session_runtime: input.profile.session_runtime },
+		profile: {
+			multi_session: input.profile.multi_session,
+			session_runtime: input.profile.session_runtime,
+			...(input.profile.no_extensions && { no_extensions: true }),
+		},
 	};
 	await cache.save();
 	return `sha256:${sha256(JSON.stringify(manifest))}`;
