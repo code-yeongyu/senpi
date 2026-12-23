@@ -8350,7 +8350,8 @@ export class AgentSession {
 		for (let candidate = model; ; ) {
 			try {
 				const result = await request(candidate);
-				if (health && candidate !== model) this._retryFallback.noteServed(`${candidate.provider}/${candidate.id}`);
+				if (health && !signal.aborted && candidate !== model)
+					this._retryFallback.noteServed(`${candidate.provider}/${candidate.id}`);
 				return result;
 			} catch (error) {
 				const next = fallbacks.shift();

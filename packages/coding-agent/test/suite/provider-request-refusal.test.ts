@@ -252,6 +252,25 @@ it("#given the provider refused #when the session moves to an earlier entry with
 	expect(policy.seenProviders).toEqual(["faux-refusal", "faux-spare"]);
 });
 
+it("#given a refused branch summary #when the provider is allowed again #then it was never counted as down and serves the next turn", async () => {
+	// given: a policy under which a turn skips a model this session saw fail
+	const { session, policy, answered } = await sessionWithPolicy({ primaryFails: false });
+	session.settingsManager.applyOverrides({ retry: { fallbackRevertPolicy: "cooldown-expiry" } });
+	await session.prompt("first");
+	await session.prompt("second");
+	const firstUser = (await session.sessionManager.getEntries()).find((entry) => entry.type === "message");
+	if (firstUser === undefined) throw new Error("first entry missing");
+	policy.refused.add("faux-refusal");
+	await session.navigateTree(firstUser.id, { summarize: true });
+
+	// when
+	policy.refused.clear();
+	await session.prompt("third");
+
+	// then
+	expect(answered.at(-1)).toBe("faux-refusal/primary");
+});
+
 it("#given an extension that bundles its own refusal class #when it refuses every provider #then no request is sent", async () => {
 	// given
 	const { session, policy, answered } = await sessionWithPolicy({ primaryFails: false });

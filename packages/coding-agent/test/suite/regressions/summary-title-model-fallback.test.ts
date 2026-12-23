@@ -1,4 +1,4 @@
-import { fauxAssistantMessage } from "@earendil-works/pi-ai";
+import { createAssistantMessageEventStream, fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it } from "vitest";
 import { applyRetryFallbackProfile } from "../../../src/core/agent-session-runtime.ts";
 import type { SessionRetryReason } from "../../../src/core/retry-fallback/session-reasons.ts";
@@ -61,6 +61,27 @@ describe("branch summaries and session titles use the model fallback chain", () 
 		harness.setResponses([failed(OUTAGE), failed("503 the fallback is down too")]);
 
 		await expect(leaveBranch(harness)).rejects.toThrow("the fallback is down too");
+	});
+
+	it("asks no further model once the title is aborted, also when the provider answers the abort with an error", async () => {
+		const harness = await harnessWithFallback(undefined, true);
+		harness.setResponses([fauxAssistantMessage("the answer")]);
+		const answer = harness.session.agent.streamFunction;
+		const asked: string[] = [];
+		harness.session.agent.streamFunction = (model, context, options) => {
+			asked.push(model.id);
+			if (asked.length === 1) return answer(model, context, options);
+			void harness.session.abort();
+			const stream = createAssistantMessageEventStream();
+			stream.push({ type: "error", reason: "error", error: failed(OUTAGE) });
+			return stream;
+		};
+
+		await harness.session.prompt("Explain how the parser handles nested quotes");
+		await harness.session.waitForIdle();
+
+		expect(asked).toEqual(["faux-1", "faux-1"]);
+		expect(harness.sessionManager.getSessionName()).toBeUndefined();
 	});
 
 	it("stays on the session's model when the session's own reasons exclude the failure", async () => {
