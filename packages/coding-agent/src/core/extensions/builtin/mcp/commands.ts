@@ -1,12 +1,11 @@
 import { redactResolvedReferenceValues } from "../../../config-reference-redaction.ts";
 import { noticeEntryRenderer } from "../../notice/index.ts";
-import { StaleExtensionContextError } from "../../stale-context-error.ts";
 import type { ExtensionAPI, ExtensionCommandContext } from "../../types.ts";
 import { handleMcpAuthCommand } from "./auth/commands-auth-dispatch.ts";
 import { addGlobalMcpServer, setGlobalMcpServerEnabled } from "./config-edit.ts";
 import type { McpServerConfig } from "./config-schema.ts";
 import { showMcpManager } from "./manager.ts";
-import { reattachSession } from "./reattach.ts";
+import { isSessionGone, reattachSession } from "./reattach.ts";
 import { getMcpService } from "./service.ts";
 import { MCP_STARTUP_RACE_MS } from "./startup-race.ts";
 import { buildMcpStatusRows, formatMcpStatus } from "./status.ts";
@@ -53,7 +52,7 @@ export function registerMcpCommands(
 				await handleMcpCommand(splitCommandArgs(rawArgs), ctx, pi, service);
 			} catch (error) {
 				// The session was closed or replaced while the command ran, so there is nowhere left to report to.
-				if (error instanceof StaleExtensionContextError) return;
+				if (isSessionGone(ctx)) return;
 				ctx.ui.notify(
 					redactResolvedReferenceValues(error instanceof Error ? error.message : String(error)),
 					"error",
