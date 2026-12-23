@@ -4,7 +4,9 @@ import type { McpServerConfig } from "./config-schema.ts";
 import { ConnectError } from "./errors.ts";
 import type { McpLogger } from "./log.ts";
 import { redactMcpLogText } from "./log.ts";
+import { reapProcessTree } from "./process-tree.ts";
 import { loadMcpSdkStdioTransport } from "./sdk.lazy.ts";
+import { type McpAsyncErrorSink, safeOn, safeTimer } from "./wrap.ts";
 
 const MCP_STDIO_DIAGNOSTIC_TIMEOUT_MS = 5000;
 const MCP_STDIO_DIAGNOSTIC_MAX_BYTES = 2048;
@@ -24,6 +26,7 @@ interface ExecResult {
 	readonly error: Error | null;
 	readonly stdout: string;
 	readonly stderr: string;
+	readonly timedOut: boolean;
 }
 
 export async function diagnoseMcpConnectFailure(options: McpConnectFailureDiagnosticOptions): Promise<ConnectError> {
@@ -61,11 +64,15 @@ async function maybeDiagnoseStdioFailure(options: McpStdioDiagnosticOptions): Pr
 	const command = options.config.command;
 	if (command === undefined || command.trim().length === 0) return null;
 	const env = await buildDiagnosticEnv(options);
-	const result = await execFileForDiagnostics(command, options.config.args, { cwd: options.config.cwd, env });
+	const result = await execFileForDiagnostics(command, options.config.args, {
+		cwd: options.config.cwd,
+		env,
+		logger: options.logger,
+	});
 	if (isNodeErrorCode(result.error, "ENOENT")) return commandNotFoundDiagnostic(command, env, options);
 	const lines = meaningfulLines(`${result.stderr}\n${result.stdout}`);
 	if (lines.length > 0) return boundDiagnostic(lines);
-	if (isTimedOut(result.error)) return `diagnostic rerun timed out after ${MCP_STDIO_DIAGNOSTIC_TIMEOUT_MS}ms`;
+	if (result.timedOut) return `diagnostic rerun timed out after ${MCP_STDIO_DIAGNOSTIC_TIMEOUT_MS}ms`;
 	return null;
 }
 
@@ -107,33 +114,60 @@ function boundDiagnostic(lines: readonly string[]): string {
 	return output || lines[0]?.slice(0, MCP_STDIO_DIAGNOSTIC_MAX_BYTES) || "";
 }
 
+/**
+ * Runs the server command once for its message. A rerun that is cut short ends as a whole tree: killing only a
+ * launcher (`npx`, `op run`) would leave the server it started running with nobody to stop it.
+ */
 function execFileForDiagnostics(
 	command: string,
 	args: readonly string[] | undefined,
-	options: { cwd?: string; env: Record<string, string> },
+	options: { cwd?: string; env: Record<string, string>; logger: McpLogger },
 ): Promise<ExecResult> {
 	return new Promise((resolve) => {
-		execFile(
+		const sink: McpAsyncErrorSink = { logger: options.logger };
+		let timedOut = false;
+		let outputBytes = 0;
+		let stopping: Promise<void> | undefined;
+		const child = execFile(
 			command,
 			args ?? [],
 			{
 				cwd: options.cwd,
 				env: options.env,
-				killSignal: "SIGKILL",
-				maxBuffer: MCP_STDIO_DIAGNOSTIC_MAX_BYTES * 4,
-				timeout: MCP_STDIO_DIAGNOSTIC_TIMEOUT_MS,
+				// Bounded by `stop` below; execFile's own limits signal only the root.
+				maxBuffer: Number.POSITIVE_INFINITY,
 				// senpi#3965: an MCP server command can be a console-subsystem
 				// exe on Windows; never flash its own console window.
 				windowsHide: true,
 			},
 			(error, stdout, stderr) => {
-				resolve({
-					error,
-					stdout,
-					stderr,
-				});
+				clearTimeout(timeout);
+				void Promise.resolve(stopping).then(() => resolve({ error, stdout, stderr, timedOut }));
 			},
 		);
+		const stop = (): void => {
+			if (stopping !== undefined || child.pid === undefined) return;
+			// What the tree prints while it is being ended is not the server's message.
+			child.stdout?.destroy();
+			child.stderr?.destroy();
+			stopping = reapProcessTree(child.pid, { termWaitMs: 200, killWaitMs: 200, logger: options.logger });
+		};
+		const timeout = safeTimer(
+			"diagnose.rerunTimeout",
+			MCP_STDIO_DIAGNOSTIC_TIMEOUT_MS,
+			() => {
+				timedOut = true;
+				stop();
+			},
+			sink,
+		);
+		const countOutput = (chunk: unknown): void => {
+			outputBytes += Buffer.byteLength(chunk as string | Buffer);
+			if (outputBytes > MCP_STDIO_DIAGNOSTIC_MAX_BYTES * 4) stop();
+		};
+		for (const stream of [child.stdout, child.stderr]) {
+			if (stream !== null) safeOn(stream, "data", "diagnose.rerunOutput", countOutput, sink);
+		}
 	});
 }
 
@@ -167,12 +201,6 @@ function definedEnv(env: Record<string, string | undefined> | undefined): Record
 		if (value !== undefined) result[key] = value;
 	}
 	return result;
-}
-
-function isTimedOut(error: Error | null): boolean {
-	if (error === null) return false;
-	const signal = getProperty(error, "signal");
-	return signal === "SIGKILL" || error.message.includes("timed out");
 }
 
 function isNodeErrorCode(error: Error | null, code: string): boolean {
