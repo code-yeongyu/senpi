@@ -1,4 +1,6 @@
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import fsPromises from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -12,18 +14,7 @@ import { createKillBashTool } from "../../../src/core/extensions/builtin/termina
 // senpi#2883: kill_bash and the monitor-ended sink removed one state dir at the same time, and a failed
 // removal replaced the `Killed ...` answer of a watch that had already stopped.
 
-const removals = vi.hoisted(() => ({ paths: [] as string[], failure: undefined as Error | undefined }));
-
-vi.mock("node:fs/promises", async (importOriginal) => {
-	const original = await importOriginal<typeof import("node:fs/promises")>();
-	return {
-		...original,
-		rm: (...args: Parameters<typeof original.rm>) => {
-			removals.paths.push(String(args[0]));
-			return removals.failure === undefined ? original.rm(...args) : Promise.reject(removals.failure);
-		},
-	};
-});
+const removals: { paths: string[]; failure: Error | undefined } = { paths: [], failure: undefined };
 
 const MONITOR_ID = "mon_TEST000000000000";
 
@@ -37,9 +28,17 @@ beforeEach(async () => {
 	stateDir = await ensureMonitorStateDir(terminalDir, MONITOR_ID);
 	removals.paths.length = 0;
 	removals.failure = undefined;
+	const rm = fsPromises.rm;
+	vi.spyOn(fsPromises, "rm").mockImplementation((...args) => {
+		removals.paths.push(String(args[0]));
+		return removals.failure === undefined ? rm(...args) : Promise.reject(removals.failure);
+	});
+	syncBuiltinESMExports();
 });
 
 afterEach(() => {
+	vi.restoreAllMocks();
+	syncBuiltinESMExports();
 	rmSync(sessionDir, { recursive: true, force: true });
 });
 
