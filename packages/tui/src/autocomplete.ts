@@ -171,6 +171,8 @@ interface WalkResult {
 	entries: WalkEntry[];
 	/** Every match is listed: the walk was not aborted, cut by its time limit, or cut by its result limit. */
 	complete: boolean;
+	/** The walk was stopped by its own time limit. */
+	timedOut: boolean;
 }
 
 /** The entries fd would list for `query`, out of a complete walk for a prefix of it (file name match, smart case). */
@@ -224,7 +226,7 @@ async function walkDirectoryWithFd(
 
 	return await new Promise((resolve) => {
 		if (signal.aborted) {
-			resolve({ entries: [], complete: false });
+			resolve({ entries: [], complete: false, timedOut: false });
 			return;
 		}
 
@@ -241,7 +243,7 @@ async function walkDirectoryWithFd(
 			resolved = true;
 			clearTimeout(limitTimer);
 			signal.removeEventListener("abort", killChild);
-			resolve({ entries, complete });
+			resolve({ entries, complete, timedOut });
 		};
 
 		const killChild = () => {
@@ -902,20 +904,21 @@ export class CombinedAutocompleteProvider implements AutocompleteProvider {
 			reusable &&
 			last?.baseDir === baseDir &&
 			query.startsWith(last.query) &&
-			Date.now() - last.at < WALK_REUSE_MS
+			performance.now() - last.at < WALK_REUSE_MS
 		) {
 			return narrowWalkEntries(last.entries, query);
 		}
 
-		const at = Date.now();
+		const at = performance.now();
 		const threads = RECURSIVE_WALK_THREADS;
 		const shallow = await walkDirectoryWithFd(baseDir, fdPath, query, signal, {
 			maxDepth: SHALLOW_WALK_DEPTH,
 			timeMs: RECURSIVE_WALK_LIMIT_MS,
 			threads,
 		});
-		const timeMs = RECURSIVE_WALK_LIMIT_MS - (Date.now() - at);
-		if (timeMs <= 0) return shallow.entries;
+		const timeMs = RECURSIVE_WALK_LIMIT_MS - (performance.now() - at);
+		// The timer can fire a moment before this clock reaches the limit.
+		if (shallow.timedOut || timeMs <= 0) return shallow.entries;
 
 		const deep = await walkDirectoryWithFd(baseDir, fdPath, query, signal, { timeMs, threads });
 		if (reusable && deep.complete) {

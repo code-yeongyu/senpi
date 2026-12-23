@@ -581,18 +581,21 @@ describe("CombinedAutocompleteProvider", () => {
 		const walkCount = () => readFileSync(callLog, "utf-8").split("\n").filter(Boolean).length;
 
 		/**
-		 * A walk that lists one path and half of another, then hangs. `started` yields its pid.
+		 * The `hanging` walk lists one path and half of another, then hangs. `started` yields its pid.
 		 * Left alone it logs "expired" and fails, so a missing kill fails the test instead of hanging it.
 		 */
-		const endlessFd = () => {
+		const endlessFd = (hanging: "shallow" | "deep") => {
 			const fifo = join(rootDir, "started");
 			assert.strictEqual(spawnSync("mkfifo", [fifo]).status, 0);
 			const giveUp =
 				'setTimeout(() => { require("fs").appendFileSync(process.argv[1], "expired\\n"); process.exit(1); }, 20000)';
-			const path = fakeFd(
-				`printf 'deep/alpha.ts\\ndeep/alp'\necho $$ > '${fifo}'\nexec '${process.execPath}' -e '${giveUp}' '${callLog}'`,
-				"echo near/alpha.ts",
-			);
+			const hang = (dir: string) =>
+				`printf '${dir}/alpha.ts\\n${dir}/alp'\necho $$ > '${fifo}'\nexec '${process.execPath}' -e '${giveUp}' '${callLog}'`;
+			// Opening the fifo both ways never blocks: `started` settles even if the 4-level walk never ran.
+			const path =
+				hanging === "deep"
+					? fakeFd(hang("deep"), "echo near/alpha.ts")
+					: fakeFd(`echo deep/alpha.ts\necho 0 1<> '${fifo}'`, hang("near"));
 			return { path, started: readFile(fifo, "utf-8").then(Number) };
 		};
 		const assertKilled = (pid: number) => {
@@ -601,11 +604,31 @@ describe("CombinedAutocompleteProvider", () => {
 			assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
 		};
 
+		test("starts no full-depth walk once the 4-level walk used up the time limit", async (t) => {
+			const controller = new AbortController();
+			t.after(() => controller.abort());
+			t.mock.timers.enable({ apis: ["setTimeout"] });
+			const fd = endlessFd("shallow");
+			const provider = new CombinedAutocompleteProvider([], baseDir, fd.path);
+
+			const pending = provider.getSuggestions(["@alp"], 0, 4, { signal: controller.signal });
+			const pid = await fd.started;
+			t.mock.timers.tick(60_000);
+			const result = await pending;
+
+			assert.deepStrictEqual(
+				result?.items.map((item) => item.value),
+				["@near/alpha.ts"],
+			);
+			assertKilled(pid);
+			assert.strictEqual(walkCount(), 0);
+		});
+
 		test("stops a long walk at its time limit and offers what it found", async (t) => {
 			const controller = new AbortController();
 			t.after(() => controller.abort());
 			t.mock.timers.enable({ apis: ["setTimeout"] });
-			const fd = endlessFd();
+			const fd = endlessFd("deep");
 			const provider = new CombinedAutocompleteProvider([], baseDir, fd.path);
 
 			const pending = provider.getSuggestions(["@alp"], 0, 4, { signal: controller.signal });
@@ -625,7 +648,7 @@ describe("CombinedAutocompleteProvider", () => {
 			t.after(() => controller.abort());
 			// The time limit never fires here, so only the abort can end the walk.
 			t.mock.timers.enable({ apis: ["setTimeout"] });
-			const fd = endlessFd();
+			const fd = endlessFd("deep");
 			const provider = new CombinedAutocompleteProvider([], baseDir, fd.path);
 
 			const pending = provider.getSuggestions(["@alp"], 0, 4, { signal: controller.signal });
