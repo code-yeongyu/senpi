@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.23-9] - 2026-12-23
 
 ### Breaking Changes
 
@@ -9,6 +9,8 @@
 ### Changed
 
 ### Fixed
+
+- On a Claude subscription, tool results are no longer sent to the model twice when a request fails and a reminder or message is added before the retry ([#9533](https://github.com/code-yeongyu/senpi/issues/9533))
 
 ### Removed
 
