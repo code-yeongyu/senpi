@@ -1,4 +1,6 @@
 import { bundledShellBlockedHint } from "@earendil-works/pi-agent-core/node";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { BUNDLED_BASH, BUNDLED_DIR, bundledShellIn } from "../../../agent/test/harness/shell-resolve-model.ts";
@@ -26,6 +28,7 @@ afterEach(() => {
 	if (platform) Object.defineProperty(process, "platform", platform);
 	vi.unstubAllEnvs();
 	vi.restoreAllMocks();
+	syncBuiltinESMExports();
 });
 
 function recordingMachine() {
@@ -80,6 +83,19 @@ it("starts a terminal session with the arguments Git Bash gets", async () => {
 	expect(own.command).toBe(BUNDLED_BASH);
 	expect(own.rest).toEqual(git.rest);
 	expect(own.rest).toMatchObject({ args: ["-c", "echo x >/dev/null 2>/dev/null"], redactSecretsInOutput: true });
+});
+
+it("types the command of a terminal session into the WSL launcher (senpi#9159)", async () => {
+	const wsl = "C:\\Windows\\System32\\bash.exe";
+	const exists = fs.existsSync;
+	vi.spyOn(fs, "existsSync").mockImplementation((path) => path === wsl || exists(path));
+	syncBuiltinESMExports();
+	const { create, context } = terminal(wsl);
+	const write = vi.fn();
+	create.mockResolvedValue({ id: "bash_1", runtime: { session: { pid: undefined, write } } } as never);
+	await spawnCommandSession(context, { command: "echo x", cols: 80, rows: 24 });
+	expect(create.mock.calls[0]?.[1]).toMatchObject({ command: wsl, args: ["-s"] });
+	expect(write.mock.calls).toEqual([["echo x\n"]]);
 });
 
 it("explains a refused start from the bash tool, a `!` command and a terminal session, and starts nothing", async () => {

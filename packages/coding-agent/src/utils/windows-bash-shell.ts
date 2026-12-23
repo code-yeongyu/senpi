@@ -1,7 +1,9 @@
 import {
 	type BundledShellResult,
 	explicitWindowsShell,
+	getBashShellConfig as getBashInvocation,
 	gitBashCandidates,
+	mayHaveWslDistribution,
 	noBashShellMessage,
 } from "@earendil-works/pi-agent-core/node";
 import { locateBundledWindowsShell } from "./bundled-shell.ts";
@@ -12,15 +14,8 @@ export class BundledShellUnavailableError extends Error {
 	readonly name = "BundledShellUnavailableError";
 }
 
-function isLegacyWslBashPath(path: string): boolean {
-	const normalized = path.replace(/\//g, "\\").toLowerCase();
-	return /^[a-z]:\\windows\\(?:system32|sysnative)\\bash\.exe$/.test(normalized);
-}
-
 export function getBashShellConfig(shell: string): ShellConfig {
-	return isLegacyWslBashPath(shell)
-		? { shell, args: ["-s"], commandTransport: "stdin", kind: "bash" }
-		: { shell, args: ["-c"], kind: "bash" };
+	return { ...getBashInvocation(shell), kind: "bash" };
 }
 
 export function resolveWindowsBashShell(
@@ -36,10 +31,13 @@ export function resolveWindowsBashShell(
 		return getBashShellConfig(explicit.bash);
 	}
 	const gitBashSearched = gitBashCandidates(env);
-	const installed = gitBashSearched.find(exists) ?? findOnPath("bash.exe");
-	if (installed) return getBashShellConfig(installed);
+	const path = gitBashSearched.find(exists) ?? findOnPath("bash.exe");
+	const installed = path ? getBashShellConfig(path) : undefined;
+	// Only the WSL launcher reads its command from stdin. It is installed without a distribution too (senpi#9497).
+	if (installed && installed.commandTransport !== "stdin") return installed;
 	// A config command written for the platform shell would change meaning under bash, so it moves only when asked to.
 	const bundled: BundledShellResult = caller === "config" ? { kind: "missing", searched: [] } : locateBundled();
+	if (installed && (bundled.kind !== "found" || mayHaveWslDistribution())) return installed;
 	if (bundled.kind === "found") return getBashShellConfig(bundled.bash);
 	throw new Error(noBashShellMessage({ gitBashSearched, bundled }));
 }

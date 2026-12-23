@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
 
 export const WINDOWS_SHELL_MODE_ENV = "SENPI_WINDOWS_SHELL";
@@ -14,6 +15,21 @@ export function gitBashCandidates(env: NodeJS.ProcessEnv): string[] {
 		if (root) paths.push(`${root}\\Git\\bin\\bash.exe`);
 	}
 	return paths;
+}
+
+export interface BashShellConfig {
+	shell: string;
+	args: string[];
+	commandTransport?: "argv" | "stdin";
+}
+
+function isLegacyWslBashPath(path: string): boolean {
+	const normalized = path.replace(/\//g, "\\").toLowerCase();
+	return /^[a-z]:\\windows\\(?:system32|sysnative)\\bash\.exe$/.test(normalized);
+}
+
+export function getBashShellConfig(shell: string): BashShellConfig {
+	return isLegacyWslBashPath(shell) ? { shell, args: ["-s"], commandTransport: "stdin" } : { shell, args: ["-c"] };
 }
 
 type Host = "win32-x64" | "win32-arm64";
@@ -115,11 +131,16 @@ export function noBashShellMessage({
 	gitBashSearched: readonly string[];
 	bundled: BundledShellFailure;
 }): string {
+	const choices = [
+		"Install Git for Windows: https://git-scm.com/download/win",
+		"Add your bash to PATH (Cygwin, MSYS2, etc.)",
+		"Set shellPath in settings.json",
+	];
+	// A shell that is present but unusable was probably blocked, and a reinstalled one would be blocked again.
+	if (bundled.kind === "missing" && bundled.searched.length > 0)
+		choices.unshift("Reinstall with optional dependencies to get the bundled shell");
 	const options =
-		`No bash shell found. Options:\n` +
-		`  1. Install Git for Windows: https://git-scm.com/download/win\n` +
-		`  2. Add your bash to PATH (Cygwin, MSYS2, etc.)\n` +
-		"  3. Set shellPath in settings.json\n\n" +
+		`No bash shell found. Options:\n${choices.map((choice, index) => `  ${index + 1}. ${choice}\n`).join("")}\n` +
 		`Searched Git Bash in:\n${gitBashSearched.map((p) => `  ${p}`).join("\n")}\n`;
 	if (bundled.kind === "missing" && bundled.searched.length === 0) {
 		return `${options}Bundled shell is not available for this build or host.`;
@@ -136,3 +157,34 @@ export function noBashShellMessage({
 			: "")
 	);
 }
+
+const CURRENT_VERSION = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion";
+
+/** The `reg query` listing of one key: its values and the full names of its direct subkeys. Undefined if unreadable. */
+type ReadKey = (key: string) => string | undefined;
+
+function readRegistryKey(key: string): string | undefined {
+	const reg = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "reg.exe");
+	const { status, stdout } = spawnSync(reg, ["query", key], { encoding: "utf8", timeout: 5000, windowsHide: true });
+	return status === 0 ? stdout : undefined;
+}
+
+/**
+ * Whether the WSL launcher can have a distribution to run. WSL runs the one that `DefaultDistribution` names in the
+ * user's `Lxss` key and refuses every command without it (`_GetDefaultDistro` in microsoft/WSL). Reading that starts
+ * neither WSL nor its virtual machine. reg.exe exits 1 for a missing key and for a registry it may not read alike, so
+ * only a listing that was read and lacks the entry means no; anything unclear keeps a WSL that may work.
+ */
+export function createWslDistributionCheck(readKey: ReadKey): () => boolean {
+	let answer: boolean | undefined;
+	const check = () => {
+		const parent = readKey(CURRENT_VERSION);
+		if (parent === undefined) return true;
+		if (!/^HKEY_CURRENT_USER\\.*\\Lxss\r?$/im.test(parent)) return false;
+		const lxss = readKey(`${CURRENT_VERSION}\\Lxss`);
+		return lxss === undefined || /^ +DefaultDistribution /im.test(lxss);
+	};
+	return () => (answer ??= check());
+}
+
+export const mayHaveWslDistribution = createWslDistributionCheck(readRegistryKey);

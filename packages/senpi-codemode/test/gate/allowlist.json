@@ -8711,14 +8711,14 @@
 		},
 		"senpi#9395": {
 			"additions": [
-				"legacyContracts/test/kernel-path-env.test.ts/answers as the shell-resolve model for all 648 kernel machines (senpi#9395)",
+				"legacyContracts/test/kernel-path-env.test.ts/answers as the shell-resolve model for all 864 kernel machines (senpi#9395)",
 				"legacyContracts/test/kernel-path-env.test.ts/kernelShellEnv (omo#10894) does not promote a bundled shell directory without sh.exe",
 				"legacyContracts/test/kernel-path-env.test.ts/kernelShellEnv (omo#10894) in bundled mode throws the searched paths, or the hint for a refused start",
 				"legacyContracts/test/kernel-path-env.test.ts/kernelShellEnv (omo#10894) in auto mode names nothing for a refused start and logs the hint once",
 				"legacyContracts/test/extension-reload-recovery.test.ts/codemode start without the shell the user asked for (senpi#9395) SENPI_WINDOWS_SHELL=bundled fails the eval call with the reason and creates no kernel manager",
 				"legacyContracts/test/extension-reload-recovery.test.ts/codemode start without the shell the user asked for (senpi#9395) SENPI_WINDOWS_SHELL=Bundled fails the eval call with the reason and creates no kernel manager"
 			],
-			"reason": "senpi#9395: the kernel resolver follows specs/tla/shell-resolve.tla.ts. The 648-machine contract takes its expected answers from the model and replaces the matrix that expected an empty bash where the model says error. The other cases pin that an explicit SENPI_WINDOWS_SHELL that cannot be served fails the eval call with the reason and starts no kernel, that a refused start is logged once in auto mode, and that a bundled directory without sh.exe is never put on PATH. No prompt or schema change.",
+			"reason": "senpi#9395: the kernel resolver follows specs/tla/shell-resolve.tla.ts. The 864-machine contract takes its expected answers from the model and replaces the matrix that expected an empty bash where the model says error. The other cases pin that an explicit SENPI_WINDOWS_SHELL that cannot be served fails the eval call with the reason and starts no kernel, that a refused start is logged once in auto mode, and that a bundled directory without sh.exe is never put on PATH. No prompt or schema change.",
 			"changes": []
 		},
 		"senpi#9318": {
