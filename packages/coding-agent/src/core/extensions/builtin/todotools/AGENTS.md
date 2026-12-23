@@ -33,7 +33,7 @@ The `todowrite` builtin: the op-based phased `todo` tool ported from oh-my-pi, t
 - Tool errors are thrown, and the message keeps the header and the full list of remaining items.
 - Tasks are keyed by content; there are no generated ids.
 - `goal/todo-gate.ts` and `compaction/todo-bridge.ts` read todo state through `state.ts`, and a call that ran in another process is adopted from its `details`. Keep `details.op`, `details.phases` and the entry schema stable.
-- The widget stays within its line budget (`TODO_WIDGET_MAX_LINES`).
+- The widget is a title line plus at most three tasks around the active one (`TODO_WIDGET_MAX_TASKS`); the title's count stands for the rest.
 - While the session is not working the widget draws no active item and its title reads paused; stored state does not change. The answer comes from `../session-liveness/` and is read only where a UI exists.
 
 ## TESTS

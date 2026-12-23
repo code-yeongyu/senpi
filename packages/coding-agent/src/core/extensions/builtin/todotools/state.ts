@@ -78,5 +78,4 @@ export {
 export {
 	getTodoWidgetLines,
 	type TodoWidgetModel,
-	type TodoWidgetRow,
 } from "./todo-widget.ts";
