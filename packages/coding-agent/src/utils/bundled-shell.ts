@@ -3,6 +3,7 @@ import { readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname } from "node:path";
 import { type BundledShellResult, locateBundledShell } from "@earendil-works/pi-agent-core/node";
+import { isBunBinary } from "./bun-binary.ts";
 import { BUNDLED_SHELL_PIN } from "./bundled-shell-pin.generated.ts";
 
 type StartAnswer = { ok: true } | { ok: false; code: string };
@@ -47,6 +48,7 @@ export function locateBundledWindowsShell(): BundledShellResult {
 		platform: process.platform,
 		arch: process.arch,
 		execPath: process.execPath,
+		standalone: isBunBinary,
 		expected: BUNDLED_SHELL_PIN,
 		packageDir: shellPackageDir,
 		readText(path) {

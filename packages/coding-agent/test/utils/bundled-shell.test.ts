@@ -3,8 +3,13 @@ import fs, { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { bundledShellBlockedHint } from "@earendil-works/pi-agent-core/node";
+import {
+	type BundledShellFailure,
+	bundledShellBlockedHint,
+	noBashShellMessage,
+} from "@earendil-works/pi-agent-core/node";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import * as bunBinary from "../../src/utils/bun-binary.ts";
 import * as pin from "../../src/utils/bundled-shell-pin.generated.ts";
 import { createStartProbe, locateBundledWindowsShell, shellFailureLogFields } from "../../src/utils/bundled-shell.ts";
 import { getShellConfig } from "../../src/utils/shell.ts";
@@ -48,19 +53,26 @@ describe("the production locator", () => {
 		if (root) rmSync(root, { recursive: true, force: true });
 	});
 
-	it("reports a shell directory the system does not let it read as missing instead of throwing", () => {
-		for (const [key, value] of Object.entries({ platform: "win32", arch: "x64" }))
-			Object.defineProperty(process, key, { configurable: true, value });
-		vi.spyOn(pin as { BUNDLED_SHELL_PIN: unknown }, "BUNDLED_SHELL_PIN", "get").mockReturnValue({
-			version: "1.0.0",
-			artifacts: {},
-		});
-		vi.spyOn(fs, "statSync").mockImplementation(() => {
-			throw Object.assign(new Error("EPERM"), { code: "EPERM" });
-		});
-		syncBuiltinESMExports();
-		expect(locateBundledWindowsShell().kind).toBe("missing");
-	});
+	it.each([
+		[true, "binary"],
+		[false, "npm"],
+	])(
+		"reports a shell directory the system does not let it read as missing (compiled binary: %s)",
+		(compiled, install) => {
+			vi.spyOn(bunBinary as { isBunBinary: boolean }, "isBunBinary", "get").mockReturnValue(compiled);
+			for (const [key, value] of Object.entries({ platform: "win32", arch: "x64" }))
+				Object.defineProperty(process, key, { configurable: true, value });
+			vi.spyOn(pin as { BUNDLED_SHELL_PIN: unknown }, "BUNDLED_SHELL_PIN", "get").mockReturnValue({
+				version: "1.0.0",
+				artifacts: {},
+			});
+			vi.spyOn(fs, "statSync").mockImplementation(() => {
+				throw Object.assign(new Error("EPERM"), { code: "EPERM" });
+			});
+			syncBuiltinESMExports();
+			expect(locateBundledWindowsShell()).toMatchObject({ kind: "missing", install });
+		},
+	);
 
 	it("reports a start the system refuses to every caller with the hint, after one probe", () => {
 		root = mkdtempSync(join(tmpdir(), "bundled-shell-"));
@@ -111,5 +123,23 @@ describe("shellFailureLogFields", () => {
 		expect(`${cause}; ${action}`).toBe(hint);
 		expect(action).toContain("shellPath");
 		expect(action?.length).toBeLessThan(200);
+	});
+
+	const dir = `C:\\${"d; ".repeat(80)}\\native\\shell\\win32-x64`;
+	const reason = "Missing bash.exe; antivirus software may have quarantined the file";
+	const allow = "allow bash.exe in your antivirus or security software if it was quarantined or blocked, ";
+	const binary = `${allow}delete that folder and restart to unpack it again, or use Git for Windows, a bash on PATH or shellPath.`;
+	const npm = "reinstall with optional dependencies to restore it.";
+	it.each<[string, BundledShellFailure, string]>([
+		["an invalid binary shell", { kind: "invalid", dir, reason, install: "binary" }, binary],
+		["a missing binary shell", { kind: "missing", searched: [dir], install: "binary" }, binary],
+		["an invalid npm shell", { kind: "invalid", dir, reason, install: "npm" }, npm],
+		["a missing npm shell", { kind: "missing", searched: [dir], install: "npm" }, npm],
+	])("logs the whole way out of %s, however long its path is", (_name, bundled, expected) => {
+		const message = noBashShellMessage({ gitBashSearched: [], bundled });
+		const { cause, action } = shellFailureLogFields(message);
+		expect(action).toBe(expected);
+		expect(action?.length).toBeLessThanOrEqual(200);
+		expect(message.endsWith(`\n${cause}; ${action}`)).toBe(true);
 	});
 });

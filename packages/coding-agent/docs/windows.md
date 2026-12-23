@@ -90,6 +90,12 @@ To get around it, do one of these:
 
 Senpi remembers a refusal until it exits. If you allow the program in your security software, restart senpi.
 
+To get a lost file back, first allow it in your security software. Then restore the shell the way you installed it, and restart senpi:
+
+- npm, bun or pnpm: reinstall with optional dependencies.
+- A program that unpacks its own runtime, such as omo: delete the folder that the error names. The next start unpacks it again.
+- A standalone Windows archive: extract `native\shell` from the archive again.
+
 ## Config Commands
 
 A config value that starts with `!`, such as an [`apiKey` in `models.json`](models.md#value-resolution), runs a command. These commands do not read `shellPath`, and they do not move to the bundled shell on their own:
