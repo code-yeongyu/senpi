@@ -25,12 +25,12 @@ const PLATFORM_WORKFLOWS = {
 	"session-worker-compile.yml": "Compiled session worker",
 };
 const LINUX_MATRIX = (job) => Array.isArray(job.strategy?.matrix?.os) && job.strategy.matrix.os.every((label) => /^ubuntu-/.test(label));
-// A matrix leg's runner: the row's own label, or outside a fork pull request InstaBox for an Ubuntu row and the
-// macOS/Windows switch for those rows (senpi#3457).
+// A matrix leg's runner: the row's own label, or outside a fork pull request the macOS/Windows switch for those rows
+// (senpi#3457).
 const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const TRUSTED = "(github.event.pull_request.head.repo.full_name || github.repository) == github.repository";
 const MATRIX_OS = new RegExp(
-	`^\\$\\{\\{ (${escape(`matrix.os == 'ubuntu-latest' && ${TRUSTED} && `)}'instabox-(small|medium|large)' \\|\\| )?` +
+	"^\\$\\{\\{ " +
 		`(${escape(`matrix.os == 'macos-latest' && ${TRUSTED} && ${switchExpression("macos-latest")} || `)})?` +
 		`(${escape(`matrix.os == 'windows-latest' && ${TRUSTED} && ${switchExpression("windows-latest")} || `)})?matrix\\.os \\}\\}$`,
 );
@@ -104,7 +104,7 @@ describe("pull request runners across every workflow (senpi#6834)", () => {
 				const runsOn = String(job["runs-on"]);
 				const native = file === "native-prebuilds.yml";
 				if (native) {
-					// A fork pull request stays on GitHub-hosted Ubuntu; a same-repository one uses InstaBox (senpi#7894).
+					// A pull request stays on GitHub-hosted Ubuntu (senpi#9084).
 					const github = { ...RUNNER_CONTEXTS["fork pull request"], workflow: PLATFORM_WORKFLOWS[file] };
 					assert.equal(runnerFor(job, { github }), "ubuntu-latest", name);
 					if (name !== "build") continue;

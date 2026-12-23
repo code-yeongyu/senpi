@@ -331,6 +331,23 @@ export interface TransportConvertOptions extends ElideOldImagesOptions {
 	blockImages: boolean;
 }
 
+/**
+ * Image policy of a request that shortens a conversation (senpi#9482): the turn's settings and budget, with no
+ * image exempt from the budget. `withoutImages` leaves every image out, for the attempts that follow a request the
+ * provider refused as too large.
+ */
+export function compactionImageOptions(
+	settings: { blockImages: boolean; maxHistoricalImages?: number } | undefined,
+	withoutImages: boolean,
+): TransportConvertOptions {
+	return {
+		blockImages: settings?.blockImages ?? false,
+		maxHistoricalImages: settings?.maxHistoricalImages,
+		alwaysKeepNewest: 0,
+		...(withoutImages ? { budgetBytes: 0 } : {}),
+	};
+}
+
 /** Drop consecutive duplicates of a placeholder produced by adjacent image replacements. */
 export function dedupeConsecutivePlaceholder(content: InputContent[], placeholder: string): InputContent[] {
 	return content.filter(
@@ -343,6 +360,52 @@ export function dedupeConsecutivePlaceholder(content: InputContent[], placeholde
 				(blocks[index - 1] as TextContent).text === placeholder
 			),
 	);
+}
+
+/** One inline image of a request, in history order. */
+export interface TransportImage {
+	bytes: number;
+	/** Sent after the last assistant response, so no historical limit counts it. */
+	currentTurn: boolean;
+}
+
+/** The images of a request that go over the byte budget or the historical-image limit; both limits hold. */
+export function selectImagesToElide<T extends TransportImage>(
+	images: readonly T[],
+	options: ElideOldImagesOptions = {},
+): Set<T> {
+	const { budgetBytes = TRANSPORT_IMAGE_BUDGET_BYTES, alwaysKeepNewest = 1, maxHistoricalImages } = options;
+	const elided = new Set<T>();
+	if (maxHistoricalImages !== undefined) {
+		const historical = images.filter((image) => !image.currentTurn);
+		const step = Math.max(1, Math.floor(maxHistoricalImages / 2));
+		const excess = historical.length - maxHistoricalImages;
+		const cutoff = excess > 0 ? Math.ceil(excess / step) * step : 0;
+		for (const image of historical.slice(0, cutoff)) elided.add(image);
+	}
+	// Measured over every image, so the byte cutoff does not move when the historical limit drops one.
+	const total = images.reduce((sum, image) => sum + image.bytes, 0);
+	if (total > budgetBytes) {
+		const protectedImages = new Set(images.slice(Math.max(0, images.length - alwaysKeepNewest)));
+		const step = Math.max(1, Math.floor(budgetBytes / 2));
+		const threshold = Math.ceil((total - budgetBytes) / step) * step;
+		let offset = 0;
+		let elidedBytes = 0;
+		let straddler: T | undefined;
+		for (const image of images) {
+			const start = offset;
+			offset += image.bytes;
+			if (protectedImages.has(image)) continue;
+			if (offset <= threshold) {
+				elided.add(image);
+				elidedBytes += image.bytes;
+			} else if (start < threshold && straddler === undefined) {
+				straddler = image;
+			}
+		}
+		if (straddler !== undefined && total - elidedBytes > budgetBytes) elided.add(straddler);
+	}
+	return elided;
 }
 
 /**
@@ -359,18 +422,15 @@ export function dedupeConsecutivePlaceholder(content: InputContent[], placeholde
  * hash keyed on that history stays valid until the next step. Crossing a step drops up to
  * half the budget at once, so the request shrinks noticeably then grows back image by image.
  *
- * The newest protected blocks, the current turn (when a historical limit is
- * set) and the newest historical images under that limit are always kept. The
- * input and persisted session remain untouched. If every image fits, the
- * original array reference is returned.
+ * The newest protected blocks are always kept. A historical limit never counts
+ * the current turn, but the byte budget does. The input and persisted session
+ * remain untouched. If every image fits, the original array reference is
+ * returned.
  */
 export function elideOldImages(messages: Message[], options?: ElideOldImagesOptions): Message[] {
-	const budgetBytes = options?.budgetBytes ?? TRANSPORT_IMAGE_BUDGET_BYTES;
-	const alwaysKeepNewest = options?.alwaysKeepNewest ?? 1;
-	const maxHistoricalImages = options?.maxHistoricalImages;
 	const lastAssistantIndex = messages.findLastIndex((message) => message.role === "assistant");
 
-	const images: { key: string; bytes: number; currentTurn: boolean }[] = [];
+	const images: (TransportImage & { key: string })[] = [];
 	messages.forEach((message, messageIndex) => {
 		if ((message.role !== "user" && message.role !== "toolResult") || !Array.isArray(message.content)) return;
 		message.content.forEach((block, blockIndex) => {
@@ -378,44 +438,12 @@ export function elideOldImages(messages: Message[], options?: ElideOldImagesOpti
 			images.push({
 				key: `${messageIndex}:${blockIndex}`,
 				bytes: block.data.length,
-				currentTurn: maxHistoricalImages !== undefined && messageIndex > lastAssistantIndex,
+				currentTurn: messageIndex > lastAssistantIndex,
 			});
 		});
 	});
 
-	const imagesToElide = new Set<string>();
-	if (maxHistoricalImages !== undefined) {
-		const historical = images.filter((image) => !image.currentTurn);
-		const step = Math.max(1, Math.floor(maxHistoricalImages / 2));
-		const excess = historical.length - maxHistoricalImages;
-		const cutoff = excess > 0 ? Math.ceil(excess / step) * step : 0;
-		for (const image of historical.slice(0, cutoff)) imagesToElide.add(image.key);
-	} else {
-		const protectedKeys = new Set(
-			images.slice(Math.max(0, images.length - alwaysKeepNewest)).map((image) => image.key),
-		);
-		const total = images.reduce((sum, image) => sum + image.bytes, 0);
-		if (total > budgetBytes) {
-			const step = Math.max(1, Math.floor(budgetBytes / 2));
-			const threshold = Math.ceil((total - budgetBytes) / step) * step;
-			let offset = 0;
-			let elidedBytes = 0;
-			let straddler: (typeof images)[number] | undefined;
-			for (const image of images) {
-				const start = offset;
-				offset += image.bytes;
-				if (protectedKeys.has(image.key)) continue;
-				if (offset <= threshold) {
-					imagesToElide.add(image.key);
-					elidedBytes += image.bytes;
-				} else if (start < threshold && straddler === undefined) {
-					straddler = image;
-				}
-			}
-			if (straddler !== undefined && total - elidedBytes > budgetBytes) imagesToElide.add(straddler.key);
-		}
-	}
-
+	const imagesToElide = new Set([...selectImagesToElide(images, options)].map((image) => image.key));
 	if (imagesToElide.size === 0) return messages;
 
 	return messages.map((message, messageIndex) => {

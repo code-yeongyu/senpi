@@ -1,3 +1,25 @@
+## 2026-12-22 - Compaction requests keep their images under the transport budget (senpi#9482)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/compaction/speculative-summary.ts`: the summary request is converted with `convertToLlmForTransport`, so it follows the byte budget, `images.blockImages` and `images.maxHistoricalImages`.
+- `packages/coding-agent/src/core/extensions/builtin/compaction/speculative.ts`: after an overflow of a request with images, the same text is sent once more without images; only then does the history shrink.
+- `packages/coding-agent/src/core/extensions/builtin/compaction/openai-remote-convert.ts`: `limitInputImages` applies the policy to finished input items, including those of an earlier native checkpoint.
+- `packages/coding-agent/src/core/extensions/builtin/compaction/openai-remote.ts` and `packages/coding-agent/src/core/extensions/builtin/compaction/openai-remote-responses-v2.ts`: all three transports send limited items. A too-large answer is reported as `requestTooLarge` on `remote_fallback`, and the next transport goes without images.
+- `packages/coding-agent/src/core/extensions/builtin/compaction/index.ts`: the local summary after such an answer also goes without images.
+
+### Why
+
+- Every one of these requests carried the images of the whole history, and each fallback repeated them.
+
+### Why an extension could not handle it
+
+- This is the builtin compaction extension.
+
+### Expected merge conflict zones
+
+- LOW: fork-only files `packages/coding-agent/src/core/extensions/builtin/compaction/speculative-summary.ts`, `packages/coding-agent/src/core/extensions/builtin/compaction/speculative.ts`, `packages/coding-agent/src/core/extensions/builtin/compaction/openai-remote-convert.ts`, `packages/coding-agent/src/core/extensions/builtin/compaction/openai-remote.ts`, `packages/coding-agent/src/core/extensions/builtin/compaction/openai-remote-responses-v2.ts` and `packages/coding-agent/src/core/extensions/builtin/compaction/index.ts`.
+
 ## 2026-12-20 - Distinguish unavailable recovery from applied compaction (senpi#9083)
 
 ### What changed

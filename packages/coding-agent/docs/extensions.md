@@ -753,6 +753,8 @@ An idle session with no work emits no abort. A running turn reports its interrup
 
 Fired before a started session runtime is torn down. Use this to clean up resources opened from `session_start` or other session-scoped hooks.
 
+On a reload it fires after the next extensions are loaded, so for a moment both sets exist. If loading fails, the running extensions keep running and receive neither `session_shutdown` nor `session_start`.
+
 ```typescript
 pi.on("session_shutdown", async (event, ctx) => {
   // event.reason - "quit" | "reload" | "new" | "resume" | "fork"
@@ -1436,6 +1438,8 @@ pi.on("input", async (event, ctx) => {
 - `continue` - pass through unchanged (default if handler returns nothing)
 - `transform` - modify text/images, then continue to expansion
 - `handled` - skip agent entirely (first handler to return this wins)
+
+The prompt waits for its `input` and `before_agent_start` handlers, so keep them short. A handler still running after `extensionEventHandlerWarnMs` (default 60000) is reported to the user and in `session.log`; from then on, a person's next message makes the prompt go on without that handler's result. At `extensionEventHandlerTimeoutMs` (default 1200000) the prompt goes on by itself and senpi reports an extension error. Both thresholds are settings; `0` disables either one.
 
 #### input_disposition
 

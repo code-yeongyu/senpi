@@ -6,7 +6,7 @@ on:
     # publish.
     branches: [main, 'hotfix/v*']
   # Pull requests run this workflow through ci-pr.yml, whose `ci` job calls it, so the required check keeps its name
-  # `ci / Check and test` (senpi#7969). Workflow and scope changes exercise the same jobs as main.
+  # `ci / Check and test` (senpi#7969). A workflow, scope, lockfile or install-input change runs main's jobs.
   workflow_call:
   # Checkpoint run (senpi#7914): ci-checkpoint.yml dispatches this workflow on main every 30 minutes, in its own group
   # that main pushes never replace, so a stream of merges cannot keep every main commit from reaching a settled
@@ -45,14 +45,12 @@ env:
   SENPI_TEST_TEMP_GUARD: "1"
   CODING_AGENT_BUN_VERSION: "1.5.0"
 
-# Runners (senpi#7894): this repository's own push, dispatch and same-repository pull request runs put every Linux job on
-# InstaBox (a fresh machine per job, deleted after it; instabox-large = 8 vCPU / 16 GiB, the memory of the hosted Ubuntu
-# runner); a fork pull request runs them on GitHub-hosted Ubuntu. macOS and Windows jobs run on macos-latest and
-# windows-latest unless the repository variable SENPI_MACOS_RUNNER (instabox-macos or a Blacksmith macOS label) or
-# SENPI_WINDOWS_RUNNER (a Blacksmith Windows label) names another pool for trusted runs (senpi#3457); a dispatch can pick
-# one for its own run with the macos_runner / windows_runner inputs. A fork pull request always stays GitHub-hosted.
-# scripts/workflow-runner-policy.test.mjs fails on any other GitHub-hosted job and on a macOS or Windows job without
-# the switch.
+# Runners (senpi#9084): every Linux job runs on GitHub-hosted Ubuntu, which is free for a public repository. macOS and
+# Windows jobs run on macos-latest and windows-latest unless the repository variable SENPI_MACOS_RUNNER (instabox-macos or
+# a Blacksmith macOS label) or SENPI_WINDOWS_RUNNER (a Blacksmith Windows label) names another pool for trusted runs
+# (senpi#3457); a dispatch can pick one for its own run with the macos_runner / windows_runner inputs. A fork pull request
+# always stays GitHub-hosted. scripts/workflow-runner-policy.test.mjs fails on a job that leaves the hosted pools without
+# the switch, and on a macOS or Windows job that ignores it.
 jobs:
   # Measured 2026-11-21 over 51 CI runs: tuned job caps are ceil(2 × runner-duration p95), with a 5-minute floor.
   # Ordinary PRs conserve macOS and Windows runners. CI changes must exercise the gates they change.
@@ -61,7 +59,7 @@ jobs:
   platform-scope:
     name: Platform scope
     needs: prompt-eq-scope
-    runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && 'instabox-small' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
@@ -87,15 +85,15 @@ jobs:
   # cases in fused-equivalence even when the run is light. Share the same diff with the matrix decision.
   prompt-eq-scope:
     name: Prompt EQ scope
-    runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && 'instabox-small' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
     outputs:
       cases: ${{ steps.select.outputs.cases }}
       full_ci: ${{ steps.select.outputs.full_ci }}
-      # senpi#9070: "true" when the pull request changes a path under packages/coding-agent; the coding-agent shards
-      # and the workspace tests then run on the pull request instead of only on the main push after the merge.
+      # senpi#9070: "true" when the pull request changes packages/coding-agent or the source of a package it loads; the
+      # coding-agent shards and the workspace tests then run on the pull request, not only on the main push after it.
       coding_agent: ${{ steps.select.outputs.coding_agent }}
       # senpi#9103: "false" only when the pull request cannot change which bundled Windows shell is installed or found.
       bundled_shell: ${{ steps.select.outputs.bundled_shell }}
@@ -125,7 +123,7 @@ jobs:
 
   codemode-gate:
     name: codemode-gate
-    runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && 'instabox-large' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 22
     steps:
       - name: Checkout
@@ -188,7 +186,8 @@ jobs:
     name: codemode-tests
     needs: platform-scope
     if: needs.platform-scope.outputs.heavy == 'true'
-    runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && 'instabox-large' || 'ubuntu-latest' }}
+    # setup-python has no Python 3.9 for the Ubuntu 26.04 behind ubuntu-latest, and the minimum-version kernel test needs it.
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - name: Checkout
@@ -276,8 +275,9 @@ jobs:
 
   check:
     name: Static checks
-    runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && 'instabox-large' || 'ubuntu-latest' }}
-    timeout-minutes: 6
+    runs-on: ubuntu-latest
+    # The former 6-minute cap stopped main's run 51081450086 in the build step: twice that time, plus slack.
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -404,7 +404,7 @@ jobs:
     name: Build (coding-agent shards)
     needs: [platform-scope, prompt-eq-scope]
     if: needs.platform-scope.outputs.heavy == 'true' || needs.prompt-eq-scope.outputs.coding_agent == 'true'
-    runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && 'instabox-large' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
       CODING_AGENT_SHARD_COUNT: "13"
@@ -491,7 +491,7 @@ jobs:
       fail-fast: false
       matrix:
         shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
-    runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && 'instabox-large' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - name: Checkout
@@ -618,7 +618,7 @@ jobs:
     name: Fused equivalence (EQ E01-E20, Node smoke)
     needs: [platform-scope, prompt-eq-scope]
     if: needs.platform-scope.outputs.heavy == 'true' || needs.prompt-eq-scope.outputs.cases != ''
-    runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && 'instabox-large' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
       # Empty runs every case: a heavy run, and a pull request whose prompt change reaches every golden.
@@ -711,7 +711,7 @@ jobs:
 
 
   grep-native-contract:
-    runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && 'instabox-large' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - name: Checkout
@@ -832,6 +832,18 @@ jobs:
         id: hooks_trust
         timeout-minutes: 2
         run: node ../../scripts/run-tests.mjs vitest run test/suite/hooks-trust.test.ts test/suite/hooks-trust-storage-errors.test.ts test/suite/hooks-trust-storage-release-errors.test.ts test/suite/hooks-trust-storage-aba.test.ts
+        working-directory: packages/coding-agent
+
+      # Network paths and name lookups exist only on Windows (senpi#9445). The alias is a real hosts file line of this runner.
+      - name: Moved-path guard network paths
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.hooks_trust_test_temp_snapshot.outcome == 'success' }}
+        timeout-minutes: 3
+        shell: bash
+        env:
+          SENPI_TEST_HOSTS_ALIAS: senpi-own-alias
+        run: |
+          printf '\r\n127.0.0.1 %s\r\n' "$SENPI_TEST_HOSTS_ALIAS" >> /c/Windows/System32/drivers/etc/hosts
+          node ../../scripts/run-tests.mjs vitest run test/suite/regressions/9445-moved-path-guard-network-paths.test.ts test/suite/regressions/9445-network-path-rule.test.ts --reporter=verbose
         working-directory: packages/coding-agent
 
       - name: Check OS temp after tests
@@ -1531,7 +1543,7 @@ jobs:
       matrix:
         # Windows only for a full run (senpi#3957); Linux always.
         os: ${{ fromJSON(needs.platform-scope.outputs.full == 'true' && '["ubuntu-latest", "windows-latest"]' || '["ubuntu-latest"]') }}
-    runs-on: ${{ matrix.os == 'ubuntu-latest' && (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && 'instabox-large' || matrix.os == 'macos-latest' && (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && (github.event.inputs.macos_runner || vars.SENPI_MACOS_RUNNER) || matrix.os == 'windows-latest' && (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && (github.event.inputs.windows_runner || vars.SENPI_WINDOWS_RUNNER) || matrix.os }}
+    runs-on: ${{ matrix.os == 'macos-latest' && (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && (github.event.inputs.macos_runner || vars.SENPI_MACOS_RUNNER) || matrix.os == 'windows-latest' && (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && (github.event.inputs.windows_runner || vars.SENPI_WINDOWS_RUNNER) || matrix.os }}
     timeout-minutes: 10
     steps:
       - name: Checkout
@@ -1803,7 +1815,7 @@ jobs:
               --workspace packages/server
               --workspace packages/telemetry
               --workspace packages/tui
-    runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && 'instabox-large' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 7
     steps:
       - name: Checkout
@@ -1867,7 +1879,7 @@ jobs:
 
   test-scripts:
     name: Test (scripts)
-    runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && 'instabox-large' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - name: Checkout
@@ -1904,7 +1916,7 @@ jobs:
         run: node scripts/test-temp-guard.mjs snapshot local-ignore/test-temp-before.json --export-env
 
       # senpi#8885: the RPC session-path guards are static analyses of the source graph with frozen, shrink-only
-      # baselines. They also run in the coding-agent shards, which a pull request skips (senpi#7904), so run them
+      # baselines. They also run in the coding-agent shards, which a light pull request skips (senpi#7904), so run them
       # here as well: a PR that adds synchronous work or a new sync caller on the session path fails before merge.
       - name: Session-path sync guards
         working-directory: packages/coding-agent
@@ -1998,7 +2010,7 @@ jobs:
         test-scripts,
       ]
     if: always()
-    runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && 'instabox-small' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Checkout the gate verifier

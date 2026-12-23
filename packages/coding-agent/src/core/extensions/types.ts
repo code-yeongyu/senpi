@@ -827,7 +827,7 @@ export interface ExtensionContext {
 	 */
 	afterSessionStart?(publish: () => void | Promise<void>): void;
 	/** Get resolved image settings from global/project/user overrides. */
-	getImageSettings(): { autoResize: boolean; blockImages: boolean };
+	getImageSettings(): { autoResize: boolean; blockImages: boolean; maxHistoricalImages?: number };
 	/** Manage retry fallback through the SettingsManager owned by this session. */
 	sessionSettings: ExtensionSessionSettings;
 	/** Trigger compaction without awaiting completion. */
@@ -4356,7 +4356,7 @@ export interface ExtensionContextActions {
 	getSessionEnv?: () => Readonly<Record<string, string>> | undefined;
 	getSessionGrants?: () => ReadonlySet<string> | undefined;
 	getDeviceFiles?: () => DeviceFiles;
-	getImageSettings: () => { autoResize: boolean; blockImages: boolean };
+	getImageSettings: () => { autoResize: boolean; blockImages: boolean; maxHistoricalImages?: number };
 	sessionSettings: ExtensionSessionSettings;
 	compact: (options?: CompactOptions) => void;
 	beginCompaction?: (options: BeginCompactionOptions) => AbortSignal | undefined;

@@ -1133,62 +1133,55 @@ export async function generateSummaryWithUsage(
 		Math.floor(0.8 * reserveTokens),
 		model.maxTokens > 0 ? model.maxTokens : Number.POSITIVE_INFINITY,
 	);
+	const withFocus = (prompt: string): string =>
+		customInstructions ? `${prompt}\n\nAdditional focus: ${customInstructions}` : prompt;
+	const sourceContextPrompt = withFocus(
+		previousSummary ? SOURCE_CONTEXT_UPDATE_SUMMARIZATION_PROMPT : SUMMARIZATION_PROMPT,
+	);
 	let sourceContext = cacheFriendly?.sourceContext;
-	let transformedSource = { messages: currentMessages, previousSummary };
-	if (!sourceContext) {
-		transformedSource = await transformSummarySource(currentMessages, previousSummary, transformContext, signal);
-	}
-	const providerPreviousSummary = transformedSource.previousSummary;
-	let basePrompt = providerPreviousSummary
-		? sourceContext
-			? SOURCE_CONTEXT_UPDATE_SUMMARIZATION_PROMPT
-			: UPDATE_SUMMARIZATION_PROMPT
-		: SUMMARIZATION_PROMPT;
-	if (customInstructions) {
-		basePrompt = `${basePrompt}\n\nAdditional focus: ${customInstructions}`;
-	}
-
 	if (
 		sourceContext &&
-		!cacheFriendlyContextFits(model, buildSummarizationContext(basePrompt, sourceContext), maxTokens)
+		!cacheFriendlyContextFits(model, buildSummarizationContext(sourceContextPrompt, sourceContext), maxTokens)
 	) {
 		sourceContext = undefined;
-		transformedSource = await transformSummarySource(currentMessages, previousSummary, transformContext, signal);
-		basePrompt = transformedSource.previousSummary ? UPDATE_SUMMARIZATION_PROMPT : SUMMARIZATION_PROMPT;
-		if (customInstructions) basePrompt = `${basePrompt}\n\nAdditional focus: ${customInstructions}`;
 	}
 
 	// The serialized history is bounded to the window with the builtin compaction's rule (senpi#4032): a history
 	// that is close to the window by construction (an overflow, a required pre-prompt compaction) must not make the
 	// summary request overflow the same window, or the compaction - and with it overflow recovery - never succeeds.
-	const boundsHistory = !sourceContext && model.contextWindow > 0;
-	// Weighed like the history (senpi#4079): a CJK previous summary or focus is part of what is sent.
-	const promptTokens = estimateSerializedTokens(
-		`${SUMMARIZATION_SYSTEM_PROMPT}${basePrompt}${transformedSource.previousSummary ?? ""}${SUMMARY_PROMPT_WRAPPERS}`,
-	);
-	// Measured on what is sent (serialization already truncates long tool results), so a fitting request is unchanged.
-	const serializedFits = (messages: AgentMessage[]): boolean =>
-		estimateSerializedTokens(serializeConversation(convertToLlm(messages))) + promptTokens + maxTokens <=
-		model.contextWindow;
-	let summarizedMessages = transformedSource.messages;
-	if (boundsHistory && !serializedFits(summarizedMessages)) {
-		summarizedMessages = boundSummarizationInput(summarizedMessages, model.contextWindow, promptTokens);
-	}
+	const prepareTextSource = async () => {
+		const source = await transformSummarySource(currentMessages, previousSummary, transformContext, signal);
+		const prompt = withFocus(source.previousSummary ? UPDATE_SUMMARIZATION_PROMPT : SUMMARIZATION_PROMPT);
+		// Weighed like the history (senpi#4079): a CJK previous summary or focus is part of what is sent.
+		const promptTokens = estimateSerializedTokens(
+			`${SUMMARIZATION_SYSTEM_PROMPT}${prompt}${source.previousSummary ?? ""}${SUMMARY_PROMPT_WRAPPERS}`,
+		);
+		// Measured on what is sent (serialization already truncates long tool results), so a fitting request is unchanged.
+		const fits =
+			estimateSerializedTokens(serializeConversation(convertToLlm(source.messages))) + promptTokens + maxTokens <=
+			model.contextWindow;
+		const messages =
+			model.contextWindow > 0 && !fits
+				? boundSummarizationInput(source.messages, model.contextWindow, promptTokens)
+				: source.messages;
+		return { source, prompt, promptTokens, messages };
+	};
+	let textSource = sourceContext ? undefined : await prepareTextSource();
 	const overflowStartedAt = Date.now();
 	let overflowAttempts = 0;
 	let response: AssistantMessage;
 	while (true) {
 		let promptText = "";
-		if (!sourceContext) {
+		if (textSource) {
 			// Bounding drops messages from the summary for good: each gap is marked where it is, so the summary records
 			// it instead of silently losing it (senpi#4079).
-			const conversationText = serializeSummarizationInput(transformedSource.messages, summarizedMessages);
+			const conversationText = serializeSummarizationInput(textSource.source.messages, textSource.messages);
 			promptText = `<conversation>\n${conversationText}\n</conversation>\n\n`;
-			if (transformedSource.previousSummary) {
-				promptText += `<previous-summary>\n${transformedSource.previousSummary}\n</previous-summary>\n\n`;
+			if (textSource.source.previousSummary) {
+				promptText += `<previous-summary>\n${textSource.source.previousSummary}\n</previous-summary>\n\n`;
 			}
 		}
-		promptText += basePrompt;
+		promptText += textSource?.prompt ?? sourceContextPrompt;
 
 		const completionOptions = createSummarizationOptions(
 			model,
@@ -1212,14 +1205,21 @@ export async function generateSummaryWithUsage(
 			callbacks,
 			summarizationMaxDurationMs,
 		);
-		if (!boundsHistory || !isContextOverflow(response, model.contextWindow)) break;
+		if (!isContextOverflow(response, model.contextWindow)) break;
+		if (!textSource) {
+			// The native context was refused; the text request is smaller and carries no images (senpi#9482).
+			sourceContext = undefined;
+			textSource = await prepareTextSource();
+			continue;
+		}
+		if (model.contextWindow <= 0) break;
 		overflowAttempts += 1;
 		const elapsedMs = Date.now() - overflowStartedAt;
 		const shrunk = allowOverflowRetry(overflowAttempts, elapsedMs)
-			? shrinkSummarizationInputForOverflowRetry(summarizedMessages, model.contextWindow, promptTokens)
+			? shrinkSummarizationInputForOverflowRetry(textSource.messages, model.contextWindow, textSource.promptTokens)
 			: undefined;
 		if (shrunk === undefined) throw new SummarizationOverflowExhaustedError(overflowAttempts, elapsedMs);
-		summarizedMessages = shrunk;
+		textSource = { ...textSource, messages: shrunk };
 	}
 
 	const failure = getSummarizationFailure(response, "Summarization");

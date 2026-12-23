@@ -75,6 +75,7 @@ import type {
 	UserMessage,
 } from "@earendil-works/pi-ai/compat";
 import {
+	captureApiProviders,
 	cleanupSessionResources,
 	cursorOverflowCompactionSettings,
 	describeProviderFailureForUser,
@@ -331,6 +332,7 @@ import { ExternalAdmission, type InputHold, type SessionControlDeliveryMessage }
 import { holdsKeepingPeerDelivery } from "./peer-delivery-hold.ts";
 import { HELD_INPUT_ENTRY, type HeldInput, HeldInputs, type HoldInputResult, heldInputHistory } from "./held-inputs.ts";
 import { shouldWarnHighReasoning } from "./high-reasoning-warning.ts";
+import { type IdleHold, type IdleHoldKind, IdleHoldWatch } from "./idle-hold-watch.ts";
 import { customTurnOrigin, type InputOrigin, inputAttributionOf, inputOriginOf } from "./input-origin.ts";
 import {
 	type ConnectionOrigin,
@@ -519,6 +521,7 @@ import type { SessionRelocationHost } from "./session-relocation.ts";
 import { generateSessionTitle, sessionTitleRetryPolicy, shouldSkipSessionTitle } from "./session-title-generator.ts";
 import { SessionWorkBarrier } from "./session-work-barrier.ts";
 import {
+	DEFAULT_EXTENSION_EVENT_HANDLER_WARN_MS,
 	DEFAULT_STREAM_START_TIMEOUT_MS,
 	DEFAULT_TOOL_NAMES,
 	type SettingsManager,
@@ -1933,6 +1936,11 @@ export class AgentSession {
 	private readonly _compactionLifecycle = new CompactionLifecycleCoordinator();
 	// Work held by the barrier is a lifecycle fact: its release is an edge (senpi#3980).
 	private readonly _sessionWorkBarrier = new SessionWorkBarrier(() => this.refreshLifecycle());
+	private readonly _idleHolds = new IdleHoldWatch({
+		limitMs: DEFAULT_EXTENSION_EVENT_HANDLER_WARN_MS,
+		runActive: () => this._isAgentRunActive,
+		report: (hold) => this._sessionLogger.warn("session_held_without_run", { ...hold }),
+	});
 	/**
 	 * Extension-published activity that outlives a turn (background terminal
 	 * jobs, terminal monitors, loop-guard holds). Counts persist across extension
@@ -3955,6 +3963,15 @@ export class AgentSession {
 		return this._cwd;
 	}
 
+	private _beginSessionWork(kind: IdleHoldKind): () => void {
+		const hold = this._idleHolds.begin(kind);
+		const finish = this._sessionWorkBarrier.begin();
+		return () => {
+			hold.end();
+			finish();
+		};
+	}
+
 	private async _waitForSettledSessionWork(): Promise<void> {
 		await this._sessionWorkBarrier.waitForSettled(() => this._agentEventQueue);
 	}
@@ -4077,6 +4094,7 @@ export class AgentSession {
 			return;
 		}
 		this._isAgentRunActive = false;
+		this._idleHolds.runSettled();
 		const kept = (this._resumeQueueAfterAbort && this._canRunKeptQueue()) || this._stopKeptPersonInput.hasKeptInput;
 		this._resumeQueueAfterAbort = false;
 		if (this._pendingAgentEnd) {
@@ -5901,6 +5919,7 @@ export class AgentSession {
 	 */
 	dispose(): void {
 		this._disposed = true;
+		this._idleHolds.stop();
 		this._contextUsageCache = undefined;
 		this._unregisterProjectTrust();
 		releaseDecisionPreset(this.sessionManager);
@@ -7349,6 +7368,8 @@ export class AgentSession {
 		emitUserActivity(this, "prompt");
 		this._deadlineTracker.clearHold();
 		this._engineResumeWindow = false;
+		// A person's input does not queue behind a prompt whose preflight handler already stalled (senpi#9470).
+		this._extensionRunner.releaseStalledPreflightHandlers();
 		this._captureReleaseExtras();
 		// A draining generation's hold is released only on its successor (senpi#8533).
 		if (!this._drainingHere) this._engineTurnInput.begin({ consumeAtSettlement: this._stopHoldLive() });
@@ -7477,8 +7498,10 @@ export class AgentSession {
 		let startWasPending = this._promptStartPending;
 		let ownsPromptStart = false;
 		let claim: { started?: boolean; joined?: boolean } | undefined;
+		let startHold: IdleHold | undefined;
 		const claimStart = (): void => {
 			ownsPromptStart = true;
+			startHold = this._idleHolds.begin("prompt_start");
 			claim = {};
 			this._promptStartPending = true;
 			this._promptStartClaim = claim;
@@ -7493,6 +7516,7 @@ export class AgentSession {
 			// Once only: a cancelled prompt releases its claim at the abort, and again in its `finally` (senpi#8061).
 			if (!ownsPromptStart || claim === undefined || claim.started !== undefined) return;
 			claim.started = started;
+			startHold?.end();
 			this._promptStartPending = false;
 			this._notifyAdmissionIdle();
 			if (!started && claim.joined === true && !this.isStreaming) {
@@ -7560,6 +7584,7 @@ export class AgentSession {
 			!canQueueDuringAutoCompaction &&
 			(!this.isStreaming || this.isCompacting || this._sessionWorkBarrier.hasActiveWork)
 		) {
+			startHold?.at("session_work");
 			await this._waitForSettledSessionWork();
 			throwIfCancelled();
 			options?.onSessionWorkReady?.();
@@ -7666,6 +7691,7 @@ export class AgentSession {
 			let currentImages = options?.images;
 			if (this._extensionRunner.hasHandlers("input")) {
 				inputId = `${this.sessionManager.getSessionId()}:${++this._nextInputId}`;
+				startHold?.at("input");
 				const inputResult = await this._extensionRunner.emitInput(
 					currentText,
 					currentImages,
@@ -7792,6 +7818,7 @@ export class AgentSession {
 
 			// Flush any pending bash messages before the new prompt
 			this._flushPendingBashMessages();
+			startHold?.at("admission");
 
 			if (this._extensionBindingPromptReadiness === undefined && this._lifecycleBinding.needsRestore)
 				await this._lifecycleBinding.restore();
@@ -7848,6 +7875,7 @@ export class AgentSession {
 			// Emit before_agent_start extension event
 			this._refreshToolDeclarationsForModel();
 			this._promptCachePrefixBuilds.cancelAll();
+			startHold?.at("before_agent_start");
 			const result = await this._extensionRunner.emitBeforeAgentStart(
 				expandedText,
 				currentImages,
@@ -7859,6 +7887,7 @@ export class AgentSession {
 			// The preflight above only sees persisted session context. These prompt,
 			// next-turn, and before_agent_start additions are also provider-visible,
 			// so make one final admission decision against the complete request.
+			startHold?.at("final_admission");
 			await this._enforceFinalProviderAdmission(messages);
 			throwIfCancelled();
 			if (options.observedPauseSeq !== undefined && this._stopAddedSince(options.observedPauseSeq)) {
@@ -7894,6 +7923,8 @@ export class AgentSession {
 		} finally {
 			// Resolved before the run starts below, so a joiner enqueues into this turn.
 			releaseStart(messages !== undefined);
+			// An accepted input ended its own hold while this claim still counted as work, so nothing else reports the end.
+			if (ownsPromptStart && messages === undefined && !this.externalAdmission.hasInputWork) this.refreshLifecycle();
 			if (messages === undefined && !this._isAgentRunActive && !this._sessionWorkBarrier.hasActiveWork) {
 				this.releaseSettledSessionMemory();
 			}
@@ -8958,7 +8989,7 @@ export class AgentSession {
 					itemized?.droppedByAbort();
 					return;
 				}
-				finishSessionWork = this._sessionWorkBarrier.begin();
+				finishSessionWork = this._beginSessionWork("custom_message");
 			}
 
 			if (options?.deliverAs === "nextTurn") {
@@ -8992,7 +9023,7 @@ export class AgentSession {
 			) {
 				if (!releasedWake) this._recordWithoutTurn(appMessage);
 			} else if (options?.triggerTurn) {
-				finishSessionWork ??= this._sessionWorkBarrier.begin();
+				finishSessionWork ??= this._beginSessionWork("custom_message");
 				const inputOrigin = customTurnOrigin(message.customType);
 				const wakeTurnClaim: { phase: "starting" | "running"; started?: boolean; joined?: boolean } | undefined =
 					inputOrigin === "engine" && message.customType !== TTSR_INJECTION_CUSTOM_TYPE
@@ -10276,7 +10307,7 @@ export class AgentSession {
 				},
 				onSessionWorkReady: waitForExistingSessionWork
 					? () => {
-							finishSessionWork ??= this._sessionWorkBarrier.begin();
+							finishSessionWork ??= this._beginSessionWork("user_message");
 						}
 					: undefined,
 				sessionTitlePrompt: false,
@@ -10878,7 +10909,7 @@ export class AgentSession {
 	 * (queued into the kept run), and a plain prompt waits on the session work, so neither starts a turn ahead of it.
 	 */
 	private _holdAdmissionForKeptRun(): () => void {
-		const endWork = this._sessionWorkBarrier.begin();
+		const endWork = this._beginSessionWork("kept_run");
 		const claim: { started?: boolean; joined?: boolean } | undefined = this._promptStartPending ? undefined : {};
 		if (claim !== undefined) {
 			this._promptStartPending = true;
@@ -11467,7 +11498,7 @@ export class AgentSession {
 		if (this.isStreaming || this.isCompacting || this.activitySnapshot.hasSessionWork)
 			return "busy";
 		// Claim the gap before awaiting provider checks. A concurrent prompt waits on this same barrier.
-		const finish = this._sessionWorkBarrier.begin();
+		const finish = this._beginSessionWork("model_change");
 		try {
 			let admitted = false;
 			await apply(() => {
@@ -12351,7 +12382,7 @@ export class AgentSession {
 		const controller = new AbortController();
 		const admission: PendingCompactionAdmission = {
 			controller,
-			finishSessionWork: this._sessionWorkBarrier.begin(),
+			finishSessionWork: this._beginSessionWork("compaction"),
 		};
 		this._pendingCompactionAdmission = admission;
 		this._claimCompactionController(controller, "compaction");
@@ -12833,7 +12864,7 @@ export class AgentSession {
 			},
 			controller,
 		);
-		const finishCompactionWork = this._sessionWorkBarrier.begin();
+		const finishCompactionWork = this._beginSessionWork("compaction");
 		const agentMessagesAtStart = request.agentMessagesAtStart ?? this.agent.state.messages.slice();
 		const compactionOwnedDiagnosticMessages = new Set<AgentMessage>();
 		const signal = controller.signal;
@@ -14123,7 +14154,7 @@ export class AgentSession {
 		// Tool hooks wait for queued message persistence, so continue() cannot run inside this event promise.
 		const scheduledWait = retryContinuation ? this._retryWait : undefined;
 		const currentEventQueue = this._agentEventQueue;
-		const finishContinuationWork = this._sessionWorkBarrier.begin();
+		const finishContinuationWork = this._beginSessionWork("continuation");
 		const continueAfterEvent = async (): Promise<void> => {
 			try {
 				const outcome = await this._continueAgentAfterCurrentRun(options, retryTimeoutMs, keepsTurnOrigin);
@@ -14201,7 +14232,7 @@ export class AgentSession {
 		// Model identity is captured before the auth await below: a model switch during
 		// that await must not change the token budgets this compaction was admitted with.
 		const model = this.model;
-		const finishCompactionWork = this._sessionWorkBarrier.begin();
+		const finishCompactionWork = this._beginSessionWork("compaction");
 		const agentMessagesAtStart = this.agent.state.messages.slice();
 		const autoCompactionController = new AbortController();
 		const requestId = randomUUID();
@@ -14425,7 +14456,7 @@ export class AgentSession {
 	async bindExtensions(bindings: ExtensionBindings): Promise<void> {
 		this._sizesOnlyStartup = bindings.sizesOnly === true;
 		this._promptSizeInventory = this._sizesOnlyStartup ? bindings.promptSizeInventory : undefined;
-		const finishBindingWork = this._sessionWorkBarrier.begin();
+		const finishBindingWork = this._beginSessionWork("extension_binding");
 		const settleSessionStart = this._beginSessionStartSettlement();
 		const bindingPromptReadiness = new Set<Promise<void>>();
 		this._extensionBindingPromptReadiness = bindingPromptReadiness;
@@ -14794,6 +14825,7 @@ export class AgentSession {
 				getImageSettings: () => ({
 					autoResize: this.settingsManager.getImageAutoResize(),
 					blockImages: this.settingsManager.getBlockImages(),
+					maxHistoricalImages: this.settingsManager.getMaxHistoricalImages(),
 				}),
 				sessionSettings: {
 					getRetryFallbackSettings: () => this.settingsManager.getRetryFallbackSettings(),
@@ -15171,7 +15203,7 @@ export class AgentSession {
 		const reason = this._reloadBusyReason();
 		if (reason) return { cancelled: true, reason };
 		// Prompts admitted from here on wait for the rebuilt runtime instead of starting on the retiring one.
-		const finishReloadWork = this._sessionWorkBarrier.begin();
+		const finishReloadWork = this._beginSessionWork("reload");
 		try {
 			return await this._rebuildRuntimeForReload(options);
 		} finally {
@@ -15191,7 +15223,7 @@ export class AgentSession {
 		while (this._promptStartPending || this._sessionStartDispatching) {
 			await new Promise<void>((resolve) => this._admissionIdleWaiters.push(resolve));
 		}
-		const finishReloadWork = this._sessionWorkBarrier.begin();
+		const finishReloadWork = this._beginSessionWork("reload");
 		try {
 			await this._rebuildRuntimeForReload();
 		} finally {
@@ -15237,11 +15269,8 @@ export class AgentSession {
 			const entry = this._toolDefinitions.get(name);
 			if (entry) previousActiveToolRegistrationIds.set(name, deriveExtensionRegistrationId(entry.sourceInfo, name));
 		}
-		await emitSessionShutdownEvent(oldExtensionRunner, {
-			type: "session_shutdown",
-			reason: "reload",
-		});
-		time("shutdown", "reload");
+		let retired = false;
+		let restoreRunningApiProviders: (() => void) | undefined;
 		let addedDefaultTools: string[];
 		let requestedActiveToolNamesBeforeRebuild: string[];
 		try {
@@ -15267,6 +15296,7 @@ export class AgentSession {
 			// Re-resolve fixed and declared policy (or SDK override); the registry rebuild refreshes declarations again.
 			this._evalOnlyToolNames = this._resolveEvalOnlyToolNames();
 			this.syncQueueModesFromSettings();
+			restoreRunningApiProviders = captureApiProviders();
 			resetApiProviders();
 			time("settings", "reload");
 			await this._modelRuntime.reloadConfig();
@@ -15294,16 +15324,35 @@ export class AgentSession {
 			});
 			// The project trust changed while this rebuild ran (senpi#3420): what it loaded matches the old
 			// trust, so it loads again under the current one. Nothing is installed until a load matches the
-			// trust at install time; the check and the install below run in one synchronous step.
-			while (this.settingsManager.getTrustEpoch() !== trustEpoch) {
-				trustEpoch = this.settingsManager.getTrustEpoch();
-				await this.settingsManager.reload();
-				await this._resourceLoader.reload({ settingsAlreadyReloadedFor: this.settingsManager });
+			// trust at install time; the last check and the install below run in one synchronous step.
+			for (;;) {
+				while (this.settingsManager.getTrustEpoch() !== trustEpoch) {
+					trustEpoch = this.settingsManager.getTrustEpoch();
+					await this.settingsManager.reload();
+					await this._resourceLoader.reload({ settingsAlreadyReloadedFor: this.settingsManager });
+				}
+				// A session closed meanwhile shut its extensions down itself, and starts no others.
+				if (this._disposed) return { cancelled: false };
+				if (retired) break;
+				time("resources", "reload");
+				// The next extensions are loaded, so the running ones can go: a load that failed above left them untouched
+				// (senpi#9485). Trust can move while they shut down, so the loop checks it once more. They shut down with
+				// their own API providers in place, so removing those cannot remove what the next ones registered.
+				const installNextApiProviders = captureApiProviders();
+				restoreRunningApiProviders();
+				await emitSessionShutdownEvent(oldExtensionRunner, {
+					type: "session_shutdown",
+					reason: "reload",
+				});
+				installNextApiProviders();
+				retired = true;
+				time("shutdown", "reload");
 			}
-			time("resources", "reload");
 			this.securityNotices.setResources(this._resourceLoader.getSkills().diagnostics);
 		} catch (error) {
-			if (this._extensionRunner === oldExtensionRunner) {
+			restoreRunningApiProviders?.();
+			// Only the load repeated after the shutdown can fail here with the old extensions already shut down.
+			if (retired && this._extensionRunner === oldExtensionRunner) {
 				const settleSessionStart = this._beginSessionStartSettlement();
 				this._sessionStartDispatching = true;
 				try {
@@ -16664,7 +16713,7 @@ export class AgentSession {
 		this._branchSummaryAbortController = new AbortController();
 		// The navigation is session work: a prompt, a scheduled tick or a triggered delivery that arrives while it runs
 		// (a branch summary is a model call) waits for it, instead of starting a run on the leaf it is moving (senpi#4154).
-		const finishSessionWork = this._sessionWorkBarrier.begin();
+		const finishSessionWork = this._beginSessionWork("tree_navigation");
 
 		try {
 			let extensionSummary: { summary: string; details?: unknown; usage?: Usage } | undefined;

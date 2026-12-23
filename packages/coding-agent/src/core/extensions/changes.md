@@ -1,3 +1,41 @@
+## 2026-12-22 - `getImageSettings` returns the historical image limit (senpi#9482)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/types.ts`: `getImageSettings()` has an optional `maxHistoricalImages`.
+
+### Why
+
+- The builtin compaction applies the same image settings as a turn.
+
+### Why an extension could not handle it
+
+- This is the extension contract itself.
+
+### Expected merge conflict zones
+
+- LOW: the two `getImageSettings` members in `packages/coding-agent/src/core/extensions/types.ts`.
+
+## 2026-12-22 - input and before_agent_start handlers run under the event handler budget (senpi#9470)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/runner.ts`: `emitInput` and `emitBeforeAgentStart` use the budgeted handler walk, with waits of their own that `releaseStalledPreflightHandlers()` releases.
+- `packages/coding-agent/src/core/extensions/handler-budget.ts`: `HeldHandlerWaits.releaseStalled()` releases only handlers whose warning was already reported.
+
+### Why
+
+- Both events were awaited without a limit or a log line while the prompt held its start claim.
+
+### Why an extension could not handle it
+
+- The host decides how long it waits for a handler.
+
+### Expected merge conflict zones
+
+- MEDIUM: the bodies of `emitInput` and `emitBeforeAgentStart` in `packages/coding-agent/src/core/extensions/runner.ts`.
+- LOW: `HeldHandlerWaits` in `packages/coding-agent/src/core/extensions/handler-budget.ts`.
+
 ## 2026-12-21 - Treat finalized runtime snapshots as stat-identity settled on first launch (senpi#9368)
 
 ### What changed

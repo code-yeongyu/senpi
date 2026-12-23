@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { runInNewContext } from "node:vm";
 import { windowsProcessCreatedAtAsync, windowsTreeKillArgs, windowsTreeKillArgsAsync } from "./windows-process-tree.mjs";
 
 const argsFor = (rows, selfPid = 900) => windowsTreeKillArgs(100, () => ({ status: 0, stdout: rows }), selfPid);
@@ -56,25 +58,26 @@ test("with a recorded root identity a stranger on the reused PID and its childre
 // senpi#9454: "nothing to end" and "could not find out" must not look alike to the stop that reports it.
 test("with a recorded root identity an unknown tree is told apart from an empty one", () => {
 	assert.deepEqual(identified("900 1 100 bun.exe"), []);
-	assert.equal(identified("bad output"), undefined);
-	assert.equal(identified("101 100 210 lsass.exe"), undefined);
-	assert.equal(windowsTreeKillArgs(100, () => ({ error: new Error("no listing") }), 900, 200n), undefined);
+	assert.throws(() => identified("bad output"), /listed no processes/);
+	assert.throws(() => identified("101 100 210 lsass.exe"), /lsass\.exe \(101\)/);
+	assert.throws(() => windowsTreeKillArgs(100, () => ({ error: new Error("no listing") }), 900, 200n), /no listing/);
 });
 
 test("the creation-time reader accepts only a positive FILETIME", async () => {
 	const reading = (out, error = null) => windowsProcessCreatedAtAsync(100, (_file, _args, _options, cb) => cb(error, out));
 	assert.equal(await reading("133000000000000000\r\n"), 133000000000000000n);
-	assert.equal(await reading(""), undefined);
-	assert.equal(await reading("0"), undefined);
-	assert.equal(await reading("x", new Error("denied")), undefined);
+	await assert.rejects(reading(""), /no start time for process 100/);
+	await assert.rejects(reading("0"), /no start time for process 100/);
+	await assert.rejects(reading("x", new Error("denied")), /denied/);
 });
 
 // senpi#9439: loading a cmdlet module can outlast the lookup limits, and the creation times are compared for equality.
 test("the identity query and the listings load no cmdlet module and convert creation times alike", async () => {
 	const queries = [];
-	const runAsync = (_file, args, _options, cb) => {
+	const runAsync = (file, args, _options, cb) => {
+		if (file.endsWith("cscript.exe")) return cb(new Error("the script host is switched off"));
 		queries.push(args.at(-1));
-		cb(null, "");
+		cb(null, args.at(-1).includes("ProcessId=100") ? "200" : "101 7 210 other.exe");
 	};
 	await windowsProcessCreatedAtAsync(100, runAsync);
 	await windowsTreeKillArgsAsync(100, runAsync, 900, 200n);
@@ -95,4 +98,50 @@ test("the identity query and the listings load no cmdlet module and convert crea
 	assert.deepEqual(conversions, Array(3).fill(conversions[0]));
 	assert.match(queries[0], / WHERE ProcessId=100'/u);
 	for (const listing of queries.slice(1)) assert.match(listing, /-ne \$PID\b/u);
+});
+
+/** Runs the shipped script as cscript.exe would, on the given Win32_Process rows; its output, or its exit code. */
+function processListOutput(processes, ...args) {
+	const seen = { out: "", queries: [] };
+	const condition = Object.defineProperty((index) => args[index], "length", { value: args.length });
+	runInNewContext(readFileSync(new URL("../packages/pty/runtime/windows-process-list.jscript", import.meta.url), "utf8"), {
+		WScript: {
+			Arguments: condition,
+			StdOut: { WriteLine: (text) => (seen.out += text) },
+			StdErr: { WriteLine: (text) => (seen.error = text) },
+			Quit: (code) => (seen.exitCode = code),
+		},
+		GetObject: () => ({
+			ExecQuery: (query) => {
+				seen.queries.push(query);
+				if (processes instanceof Error) throw processes;
+				return processes;
+			},
+		}),
+		Enumerator: class {
+			index = 0;
+			constructor(rows) {
+				this.rows = rows;
+			}
+			atEnd = () => this.index >= this.rows.length;
+			moveNext = () => this.index++;
+			item = () => this.rows[this.index];
+		},
+	});
+	return seen;
+}
+
+// senpi#9474: the script host's answer replaces PowerShell's, so its creation times must be the same FILETIMEs.
+test("the script lists processes with exact creation times in every time zone", () => {
+	const created = BigInt(Date.UTC(2026, 11, 22, 15, 49, 47)) * 10_000n + 116_444_736_000_000_000n + 4_068_510n;
+	const at = (CreationDate, Name = "node.exe") => ({ ProcessId: 101, ParentProcessId: 100, CreationDate, Name });
+	for (const date of ["20261222154947.406851+000", "20261222074947.406851-480", "20261223004947.406851+540"]) {
+		assert.equal(processListOutput([at(date)]).out, `101 100 ${created} node.exe`);
+		assert.equal(processListOutput([at(date)], "ProcessId=101").out, String(created));
+	}
+	assert.match(processListOutput([], "ProcessId=101").queries[0], / WHERE ProcessId=101$/u);
+	assert.equal(processListOutput([], "ProcessId=101").out, "0");
+	assert.equal(processListOutput([at(null, "\u00e9 x.exe")]).out, "101 100 0 ? x.exe");
+	const failed = processListOutput(new Error("Access denied"));
+	assert.deepEqual([failed.out, failed.error, failed.exitCode], ["", "Access denied", 1]);
 });

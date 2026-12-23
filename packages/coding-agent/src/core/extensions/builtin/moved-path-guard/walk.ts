@@ -1,10 +1,14 @@
 import { homedir } from "node:os";
-import { basename, dirname, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
+import { parseMovedBreadcrumb } from "./breadcrumb.ts";
 import {
 	breadcrumbFile,
 	type FolderReply,
+	folderProblem,
 	gitEntryOf,
 	homeMarkerFile,
+	isBoundToHome,
+	isInHome,
 	MAX_HOPS,
 	type MovedPath,
 	movedMatch,
@@ -14,7 +18,14 @@ import {
 	type TrustedJson,
 	trustedFolder,
 } from "./breadcrumb-trust.ts";
-import { isLegacyRoot, prefixKey, rememberedReused, rememberReused, rememberTrustedBreadcrumb } from "./known-moves.ts";
+import {
+	isLegacyRoot,
+	LEGACY_ROOT_NAMES,
+	prefixKey,
+	rememberedReused,
+	rememberReused,
+	rememberTrustedBreadcrumb,
+} from "./known-moves.ts";
 import { type PathPlatform, sameSegment } from "./path-match.ts";
 
 /** One filesystem question the walk asks; the sync and async resolvers answer it with their own I/O. */
@@ -133,4 +144,27 @@ export function* movedPathWalk(path: string, platform: PathPlatform): Walk<Moved
 		found = found ? { ...next, oldRoot: found.oldRoot } : next;
 	}
 	return found;
+}
+
+/**
+ * Whether this computer has a folder the OmO desktop moved: a breadcrumb the guard trusts sits at one of the legacy
+ * data roots under the user's home (`~/.t3`, `~/.omo-app`). Network paths are judged only while this holds
+ * (senpi#9445). Every step is yielded, so a failed or unfinished lookup is the caller's to refuse (senpi#9424). An
+ * untrusted breadcrumb is not reported here, because finding the log's place is synchronous work; the walk of a path
+ * below it reports it.
+ */
+export function* movedFolderWalk(platform: PathPlatform): Walk<boolean> {
+	for (const name of LEGACY_ROOT_NAMES) {
+		const root = join(homedir(), name);
+		const read = (yield { op: "json", file: breadcrumbFile(root) }) as TrustedJson | undefined;
+		const parsed = parseMovedBreadcrumb(read?.value);
+		if (read === undefined || parsed.kind !== "valid") continue;
+		const { breadcrumb } = parsed;
+		if (!isInHome(breadcrumb, yield* homeSpellings(), platform)) continue;
+		const folder = (yield { op: "folder", path: root, follow: true }) as FolderReply | undefined;
+		if (folder === undefined || folderProblem(folder, read) !== undefined) continue;
+		const marker = (yield { op: "json", file: homeMarkerFile(breadcrumb.movedTo) }) as TrustedJson | undefined;
+		if (isBoundToHome(root, breadcrumb, marker?.value, platform)) return true;
+	}
+	return false;
 }

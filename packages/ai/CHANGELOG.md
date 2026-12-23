@@ -12,6 +12,20 @@
 
 ### Removed
 
+## [2026.12.22-10] - 2026-12-22
+
+### Breaking Changes
+
+### Added
+
+- A turn that fails because a config reference was refused carries `errorCause: { type: "config_reference", reason }` ([#9484](https://github.com/code-yeongyu/senpi/pull/9484))
+
+### Changed
+
+### Fixed
+
+### Removed
+
 ## [2026.12.22-9] - 2026-12-22
 
 ### Breaking Changes

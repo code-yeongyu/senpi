@@ -126,6 +126,22 @@ Whenever the `eval` tool is available, `bash`, `powershell` and `grep` run only 
 }
 ```
 
+## Network Paths
+
+After the OmO desktop app has moved its data folder, senpi refuses commands and file tools that name the old place. A network path could reach the same folder unseen, so after such a move these are refused too, also when a local link leads to them:
+
+- a server that is this computer: `\\localhost\...`, `\\127.0.0.1\...`, its own name or address, or an alias of it;
+- administrative shares such as `C$` and `ADMIN$`, on any server;
+- device paths: `\\.\...` and `\\?\UNC\...`.
+
+Use the plain local path instead. Ordinary shares of other servers work. senpi does not see when such a server leads back to a folder of this computer.
+
+If the desktop app has not moved its data folder, senpi refuses none of these paths and looks no server name up.
+
+After a move, senpi asks Windows about a server name it does not know, for up to 5 seconds. A name that does not exist passes; one without a clear answer is refused, and the message names the server. Text such as `//foo/bar` in a command reads like a server name too.
+
+If senpi cannot find out within 2 seconds whether the data folder has moved, it refuses the network path.
+
 ## Bash in Eval Cells
 
 A bare `bash` or `sh` started from an `eval` cell (`Bun.$`, `Bun.spawn`, Python `subprocess`, `%%bash`) uses the same list, so it normally runs the shell that the `bash` tool uses. The bundled shell works here too.

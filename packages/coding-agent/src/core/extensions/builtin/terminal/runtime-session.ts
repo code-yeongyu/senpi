@@ -163,8 +163,8 @@ export class TerminalRuntimeSession {
 		return this.session.exitResult;
 	}
 
-	/** After a stop: senpi could not account for every program the command started (Windows pipe fallback). */
-	get programsMayRemain(): boolean {
+	/** After a stop: why senpi could not account for every program the command started (Windows pipe fallback). */
+	get programsMayRemain(): string | undefined {
 		return this.session.programsMayRemain;
 	}
 
