@@ -48,7 +48,7 @@ upstream.json  Accepted upstream baseline recorded by merges (read by scripts)
 
 - GitHub Actions are pinned by full commit SHA (for example, `actions/checkout@3d3c42e5...`); never reference floating tags. Local `./.github/` actions and reusable workflows are the only unpinned `uses:`.
 - `scripts/workflow-runner-policy.test.mjs` enforces where each job runs:
-  - Trusted Linux compute runs on `instabox-*` runners, except the release path (`publish-npm.yml`, `build-binaries.yml`, `native-prebuilds.yml`) and the main CI (`ci.yml`, `ci-checkpoint.yml`, `changelog-gate.yml`, `review-evidence.yml`), which are GitHub-hosted; fork pull requests, issues and issue comments never reach a non-hosted runner.
+  - Every job runs on a GitHub-hosted runner by default, which is free for a public repository; only the macOS/Windows switch below can name another pool, and never for a fork pull request, an issue or an issue comment.
   - A job that holds a publishing, storage, model-auth or repository-push credential runs on a GitHub-hosted runner and does no install, build or test.
   - macOS and Windows jobs follow the `SENPI_MACOS_RUNNER` / `SENPI_WINDOWS_RUNNER` switch.
 - Every install passes `--ignore-scripts`: most jobs use `npm ci`, some use `bun install --frozen-lockfile`. The `Test (scripts)` job runs `test:scripts` under both npm and Bun.

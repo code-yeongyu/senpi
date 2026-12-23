@@ -45,12 +45,12 @@ env:
   SENPI_TEST_TEMP_GUARD: "1"
   CODING_AGENT_BUN_VERSION: "1.5.0"
 
-# Runners: every Linux job runs on GitHub-hosted Ubuntu (4 vCPU / 16 GiB, free for a public repository), for a trusted run
-# and a fork pull request alike. macOS and Windows jobs run on macos-latest and windows-latest unless the repository
-# variable SENPI_MACOS_RUNNER (instabox-macos or a Blacksmith macOS label) or SENPI_WINDOWS_RUNNER (a Blacksmith Windows
-# label) names another pool for trusted runs (senpi#3457); a dispatch can pick one for its own run with the macos_runner /
-# windows_runner inputs. A fork pull request always stays GitHub-hosted. scripts/workflow-runner-policy.test.mjs fails
-# when a Linux job here leaves ubuntu-latest and on a macOS or Windows job without the switch.
+# Runners (senpi#9084): every Linux job runs on GitHub-hosted Ubuntu, which is free for a public repository. macOS and
+# Windows jobs run on macos-latest and windows-latest unless the repository variable SENPI_MACOS_RUNNER (instabox-macos or
+# a Blacksmith macOS label) or SENPI_WINDOWS_RUNNER (a Blacksmith Windows label) names another pool for trusted runs
+# (senpi#3457); a dispatch can pick one for its own run with the macos_runner / windows_runner inputs. A fork pull request
+# always stays GitHub-hosted. scripts/workflow-runner-policy.test.mjs fails on a job that leaves the hosted pools without
+# the switch, and on a macOS or Windows job that ignores it.
 jobs:
   # Measured 2026-11-21 over 51 CI runs: tuned job caps are ceil(2 × runner-duration p95), with a 5-minute floor.
   # Ordinary PRs conserve macOS and Windows runners. CI changes must exercise the gates they change.
