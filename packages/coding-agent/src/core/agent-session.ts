@@ -9105,6 +9105,12 @@ export class AgentSession {
 								return;
 							}
 						}
+						// A wake starting on the head has no user message to reset the previous walk.
+						// A wake still on a fallback continues it, including the network-blip hold (#3709).
+						if (!this._retryFallback.activeState) {
+							this._retryFallback.resetTurn();
+							this._fallbackTurnFailures = [];
+						}
 						await this._assertModelReadyForTurn();
 						await deliveryGate(delivery, "pre_prompt", () =>
 							this._enforceCompactionBeforeProvider(this._findLastAssistantMessage(), false, "pre_prompt"),
