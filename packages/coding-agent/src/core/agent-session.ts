@@ -8455,9 +8455,10 @@ export class AgentSession {
 			input.clientMessageId === undefined
 				? undefined
 				: await this._pendingInputs.restoreHandle(input.clientMessageId);
-		// The pending-input record is the authority: an input it already retired is not queued again.
+		// The pending-input record is the authority: an input it already retired is not queued again, and an edit it holds
+		// may not have reached the ledger this input comes from before the process ended.
 		if (restored === "retired") return;
-		this._enqueuePreparedInput(restored === undefined ? input : { ...input, queuedId: restored.queuedId });
+		this._enqueuePreparedInput({ ...input, ...restored });
 	}
 
 	private _enqueuePreparedInput(

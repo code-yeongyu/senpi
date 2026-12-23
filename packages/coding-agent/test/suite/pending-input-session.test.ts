@@ -40,7 +40,7 @@ async function runWithHeldTool() {
 			return { content: [{ type: "text", text: "released" }], details: {} };
 		},
 	};
-	const harness = await createHarness({ tools: [waitTool] });
+	const harness = await createHarness({ persistSession: true, tools: [waitTool] });
 	harnesses.push(harness);
 	const toolStarted = new Promise<void>((resolve) => {
 		const unsubscribe = harness.session.subscribe((event) => {
@@ -326,6 +326,35 @@ describe("AgentSession pending inputs", () => {
 		expect(harness.session.getQueuedInputs()).toEqual([]);
 	});
 
+	it("restores the edited text when the client ledger still has the text from before the edit", async () => {
+		const { harness, release, toolStarted } = await runWithHeldTool();
+		harness.setResponses([
+			fauxAssistantMessage(fauxToolCall("wait", {}), { stopReason: "toolUse" }),
+			fauxAssistantMessage("handled"),
+		]);
+		const run = harness.session.prompt("start");
+		await toolStarted;
+		await harness.session.followUp("old text", undefined, { clientMessageId: "c-1" });
+		const queuedId = harness.session.getQueuedInputs()[0]?.queuedId ?? "";
+		await harness.session.changeQueuedInput(queuedId, "new text");
+		const file = harness.session.sessionFile;
+		if (file === undefined) throw new Error("the session is not persisted");
+
+		// The host died after the edit was journaled and before the ledger followed.
+		const reopened = await createHarness({ sessionManager: await SessionManager.open(file) });
+		harnesses.push(reopened);
+		await reopened.session.restoreQueuedInput({
+			clientMessageId: "c-1",
+			text: "old text",
+			mode: "followUp",
+			enqueueOrder: 1,
+		});
+
+		expect(reopened.session.getQueuedInputs().map((input) => input.text)).toEqual(["new text"]);
+		release();
+		await run;
+	});
+
 	it("keeps input without a client id out of the journal", async () => {
 		const { harness, release, toolStarted } = await runWithHeldTool();
 		harness.setResponses([
@@ -503,8 +532,8 @@ describe("pending-input recovery on reopen", () => {
 
 		const after = inputsOver(SessionManager.open(first.getSessionFile() ?? "", dir));
 
-		expect(await after.restoreHandle("queued")).toEqual({ queuedId: expect.stringMatching(/^q_/) });
-		expect(await after.restoreHandle("cut")).toEqual({ queuedId: expect.stringMatching(/^q_/) });
+		expect(await after.restoreHandle("queued")).toMatchObject({ queuedId: expect.stringMatching(/^q_/) });
+		expect(await after.restoreHandle("cut")).toMatchObject({ queuedId: expect.stringMatching(/^q_/) });
 		expect(await after.restoreHandle("done")).toBe("retired");
 		expect(await after.restoreHandle("never-admitted")).toBeUndefined();
 	});
