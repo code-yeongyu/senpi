@@ -5,7 +5,7 @@ import { delimiter, join } from "node:path";
 import { listWindowsProcessRowsSync } from "@earendil-works/pi-agent-core/node";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeTempDir } from "../../../../scripts/vitest-temp.ts";
-import * as hostTreeKill from "../../../senpi-codemode/src/kernels/js/windows-tree-kill-host.ts";
+import { listWindowsRows } from "../../../senpi-codemode/src/kernels/js/windows-tree-kill-host.ts";
 import { confirmOwner } from "../../src/core/extensions/builtin/terminal/orphan-reaper.ts";
 import { readProcessStartMs } from "../../src/core/extensions/builtin/terminal/process-start-probe.ts";
 import { listBunChromeBrowsers } from "../../src/core/webview/bun-chrome.ts";
@@ -47,12 +47,12 @@ describe.skipIf(process.platform === "win32")("PowerShell on Windows", () => {
 
 	it.each<[string, string, () => unknown, unknown]>([
 		["tree kill of the shell tools", "70 4 100 my app.exe", () => listWindowsProcessRowsSync(5_000), [TREE_ROW]],
-		["tree kill of the eval host", "70 4 100 my app.exe", () => hostTreeKill.listWindowsRows(), [TREE_ROW]],
+		["tree kill of the eval host", "70 4 100 my app.exe", () => listWindowsRows(), [TREE_ROW]],
 		[
 			"tree kill of the eval worker",
 			"70 4 100 my app.exe",
 			async () => {
-				const worker: Pick<typeof hostTreeKill, "listWindowsRows"> = await import(workerTreeKill);
+				const worker: { listWindowsRows: typeof listWindowsRows } = await import(workerTreeKill);
 				return worker.listWindowsRows();
 			},
 			[TREE_ROW],
