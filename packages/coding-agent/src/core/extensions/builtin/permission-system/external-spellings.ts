@@ -18,7 +18,7 @@ type Decision = { readonly action: Rule["action"]; readonly rules: readonly Rule
  * decided by the rules, never asked ahead of them (senpi#6509). `allowsEveryPath` says the rules allow
  * whatever path they are given, so no rule decides a spelling hidden in a folder closed to this user otherwise. The one
  * check that is no rule is the exception: `decideTarget` refuses the approvals store (`protectedStorePath`) whatever the
- * rules say, and `closed` below keeps a hidden link to that file at `ask`.
+ * rules say, on the paths the lookup can reach.
  */
 export function decideExternalPaths(
 	target: string | readonly string[],
