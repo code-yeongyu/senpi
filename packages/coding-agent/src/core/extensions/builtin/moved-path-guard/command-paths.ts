@@ -139,29 +139,37 @@ function cdTarget(segment: string, cwd: string): string | undefined {
 	return anchoredPath(target) ?? absoluteAsWritten(cwd, target);
 }
 
+/** A path a command names. All but an absolute path outside quotes is a `guess`: it may be plain text (senpi#9517). */
+export interface CommandPath {
+	readonly path: string;
+	readonly guess: boolean;
+}
+
 /**
  * The paths a shell command names (senpi#2898): every anchored path embedded anywhere in the text (inline code,
  * flag values, quote-concatenated words), whole quoted strings that are paths (spaces included), and relative words
  * that contain a separator, below the directory the latest `cd` in the same text moved to, else `cwd`. A `..` stays.
  * A path the command assembles at run time is not seen.
  */
-export function commandPaths(command: string, cwd: string): string[] {
+export function commandPaths(command: string, cwd: string): CommandPath[] {
 	const text = withoutNetworkUrls(command);
-	const paths = new Set(embeddedPaths(text));
+	/** Each path and whether it is a guess. */
+	const paths = new Map<string, boolean>();
+	for (const path of embeddedPaths(text)) paths.set(path, true);
+	for (const path of embeddedPaths(text.replace(QUOTED, " "))) if (paths.has(path)) paths.set(path, false);
 	let current = cwd;
 	for (const segment of segments(text)) {
 		const moved = cdTarget(segment, current);
 		if (moved !== undefined) {
 			current = moved;
-			paths.add(moved);
+			paths.set(moved, false);
 			continue;
 		}
 		for (const word of words(segment)) {
-			const anchored = anchoredPath(word);
-			if (anchored !== undefined) paths.add(anchored);
-			else if (word.includes("/") || word.includes("\\") || word.startsWith("."))
-				paths.add(absoluteAsWritten(current, word));
+			const relative = word.includes("/") || word.includes("\\") || word.startsWith(".");
+			const path = anchoredPath(word) ?? (relative ? absoluteAsWritten(current, word) : undefined);
+			if (path !== undefined && !paths.has(path)) paths.set(path, true);
 		}
 	}
-	return [...paths];
+	return [...paths].map(([path, guess]) => ({ path, guess }));
 }
