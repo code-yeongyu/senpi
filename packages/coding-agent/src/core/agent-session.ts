@@ -502,6 +502,7 @@ import type { ChildLifecycleReport, LifecycleApi, SessionLifecycleEvent } from "
 import { createSessionLogger, type SessionLogger } from "./session-log.ts";
 import { compactionReplyLanguageFields } from "./compaction-reply-language.ts";
 import type { BranchSummaryEntry, CompactionEntry, SessionEntry, SessionProjection } from "./session-manager.ts";
+import { withoutResidentTokens } from "./session-resident-tokens.ts";
 import {
 	buildSessionContext,
 	buildSessionProjection,
@@ -3220,10 +3221,11 @@ export class AgentSession {
 		this.agent.transformContext = async (messages, signal) => {
 			// The idle path tokenizes agent.state.messages in place; every provider
 			// request re-hydrates here so tokens can never reach a model.
-			this.sessionManager.getResidentStore().materializeInPlace(messages);
+			const missing = this.sessionManager.getResidentStore().materializeInPlace(messages);
+			const readable = missing.size === 0 ? messages : await this._restoreForRequest(messages, missing);
 			const model = this.model;
 			const shaped = this._requestShapeRecovery.apply(
-				previousTransformContext ? await previousTransformContext(messages, signal) : messages,
+				previousTransformContext ? await previousTransformContext(readable, signal) : readable,
 			);
 			const transformed =
 				model !== undefined && supportsConfigurationUpdate(model)
@@ -3880,10 +3882,42 @@ export class AgentSession {
 	 */
 	private _runtimeMessages(): AgentMessage[] {
 		if (this._runtimeMessagesTokenized) {
-			this._runtimeMessagesTokenized = false;
-			this.sessionManager.getResidentStore().materializeInPlace(this.agent.state.messages);
+			// What could not be read stays marked: the next provider request restores it (senpi#1631).
+			const missing = this.sessionManager.getResidentStore().materializeInPlace(this.agent.state.messages);
+			this._runtimeMessagesTokenized = missing.size > 0;
 		}
 		return this.agent.state.messages;
+	}
+
+	/** Strings the session file does not hold either; it is not read again for them. */
+	private readonly _unrestorableStrings = new Set<string>();
+
+	/**
+	 * `messages` as a provider may see them when the blobs of `missing` are gone: the strings are read from the session
+	 * file again, and one that is not there either is replaced by a note, because a token in its place fails this request
+	 * and every later one (senpi#1631).
+	 */
+	private async _restoreForRequest(
+		messages: AgentMessage[],
+		missing: ReadonlySet<string>,
+	): Promise<AgentMessage[]> {
+		const store = this.sessionManager.getResidentStore();
+		const wanted = new Set([...missing].filter((id) => !this._unrestorableStrings.has(id)));
+		let error: unknown;
+		if (wanted.size > 0) {
+			try {
+				for (const id of await this.sessionManager.restoreResidentStrings(wanted)) this._unrestorableStrings.add(id);
+			} catch (cause) {
+				error = cause;
+			}
+		}
+		const lost = store.hydrateFromMemory(messages);
+		this._sessionLogger.warn("resident_strings_restored", {
+			missing: missing.size,
+			lost: lost.size,
+			...(error === undefined ? {} : { error: error instanceof Error ? error.message : String(error) }),
+		});
+		return lost.size === 0 ? messages : withoutResidentTokens(messages, store);
 	}
 
 	/** Byte-derived size of the context an admission decision would carry. */
