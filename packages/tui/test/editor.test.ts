@@ -2938,6 +2938,36 @@ describe("Editor component", () => {
 			assert.strictEqual(aborts, 1);
 		});
 
+		// https://github.com/code-yeongyu/senpi/issues/2740
+		for (const { name, input } of [
+			{ name: "a space ends the token", input: " " },
+			{ name: "the line is cleared", input: "\x15" },
+			{ name: "the cursor moves away", input: "\x1b[D" },
+		]) {
+			it(`aborts a running @ request before any list is shown when ${name}`, async () => {
+				const editor = new Editor(createTestTUI(), defaultEditorTheme);
+				const running = new Promise<AbortSignal>((started) => {
+					editor.setAutocompleteProvider({
+						getSuggestions: (_lines, _cursorLine, _cursorCol, options) => {
+							started(options.signal);
+							return new Promise((resolve) => {
+								options.signal.addEventListener("abort", () => resolve(null), { once: true });
+							});
+						},
+						applyCompletion,
+					});
+				});
+
+				editor.handleInput("@");
+				editor.handleInput("m");
+				const signal = await running;
+				assert.strictEqual(signal.aborted, false);
+
+				editor.handleInput(input);
+				assert.strictEqual(signal.aborted, true);
+			});
+		}
+
 		it("hides autocomplete when backspacing slash command to empty", async () => {
 			const editor = new Editor(createTestTUI(), defaultEditorTheme);
 

@@ -416,6 +416,8 @@ export class Editor implements Component, Focusable {
 	private autocompleteItems: readonly AutocompleteItem[] = [];
 	private autocompleteMaxVisible: number = 5;
 	private autocompleteAbort?: AbortController;
+	/** What the running request was asked for; its result is dropped once the editor differs from it. */
+	private autocompleteRequestSnapshot?: { text: string; line: number; col: number };
 	private autocompleteDebounceTimer?: ReturnType<typeof setTimeout>;
 	private autocompleteRequestTask: Promise<void> = Promise.resolve();
 	private autocompleteStartToken: number = 0;
@@ -915,10 +917,16 @@ export class Editor implements Component, Focusable {
 		this.lastAction = null;
 		this.exitHistoryBrowsing();
 		if (this.autocompleteState) this.updateAutocomplete();
+		this.abortOutdatedAutocompleteRequest();
 		return { handled: true, focus: true };
 	}
 
 	handleInput(data: string): void {
+		this.applyInput(data);
+		this.abortOutdatedAutocompleteRequest();
+	}
+
+	private applyInput(data: string): void {
 		data = normalizeWarpWslShiftEnterInput(
 			data,
 			this.terminalEnvironment,
@@ -2714,6 +2722,7 @@ export class Editor implements Component, Focusable {
 			const snapshotText = this.getText();
 			const snapshotLine = this.state.cursorLine;
 			const snapshotCol = this.state.cursorCol;
+			this.autocompleteRequestSnapshot = { text: snapshotText, line: snapshotLine, col: snapshotCol };
 
 			await this.runAutocompleteRequest(requestId, controller, snapshotText, snapshotLine, snapshotCol, options);
 		})();
@@ -2852,6 +2861,19 @@ export class Editor implements Component, Focusable {
 		}
 
 		this.autocompleteState = state;
+	}
+
+	/** Stop a running request when an input that did not start a new one (a space, a deletion, a cursor move) left it behind. */
+	private abortOutdatedAutocompleteRequest(): void {
+		const snapshot = this.autocompleteRequestSnapshot;
+		if (!this.autocompleteAbort || !snapshot) return;
+		if (
+			snapshot.line !== this.state.cursorLine ||
+			snapshot.col !== this.state.cursorCol ||
+			snapshot.text !== this.getText()
+		) {
+			this.cancelAutocompleteRequest();
+		}
 	}
 
 	private cancelAutocompleteRequest(): void {

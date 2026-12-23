@@ -151,20 +151,47 @@ function buildCompletionValue(
 	return `${openQuote}${path}${closeQuote}`;
 }
 
+const MAX_WALK_RESULTS = 100;
+// A query with few matches never reaches MAX_WALK_RESULTS, so without a limit it reads the whole tree.
+const RECURSIVE_WALK_LIMIT_MS = 800;
+// fd starts one thread per core; they contend in the kernel and double the CPU cost of a large tree.
+const RECURSIVE_WALK_THREADS = 3;
+// fd does not walk in depth order, so a cut walk can miss a shallow file. This depth is read first.
+const SHALLOW_WALK_DEPTH = 4;
+const WALK_REUSE_MS = 10_000;
+// Characters that mean the same to fd's regex engine and to JavaScript's.
+const REUSABLE_QUERY = /^[\p{L}\p{N}_. -]*$/u;
+
+interface WalkEntry {
+	path: string;
+	isDirectory: boolean;
+}
+
+interface WalkResult {
+	entries: WalkEntry[];
+	/** Every match is listed: the walk was not aborted, cut by its time limit, or cut by its result limit. */
+	complete: boolean;
+}
+
+/** The entries fd would list for `query`, out of a complete walk for a prefix of it (file name match, smart case). */
+function narrowWalkEntries(entries: WalkEntry[], query: string): WalkEntry[] {
+	const pattern = new RegExp(query, /\p{Lu}/u.test(query) ? "u" : "iu");
+	return entries.filter((entry) => pattern.test(basename(entry.path)));
+}
+
 // Use fd to walk directory tree (fast, respects .gitignore)
 async function walkDirectoryWithFd(
 	baseDir: string,
 	fdPath: string,
 	query: string,
-	maxResults: number,
 	signal: AbortSignal,
-	maxDepth?: number,
-): Promise<Array<{ path: string; isDirectory: boolean }>> {
+	limits: { maxDepth?: number; timeMs?: number; threads?: number },
+): Promise<WalkResult> {
 	const args = [
 		"--base-directory",
 		baseDir,
 		"--max-results",
-		String(maxResults),
+		String(MAX_WALK_RESULTS),
 		"--type",
 		"f",
 		"--type",
@@ -179,8 +206,12 @@ async function walkDirectoryWithFd(
 		".git/**",
 	];
 
-	if (maxDepth !== undefined) {
-		args.push("--max-depth", String(maxDepth));
+	if (limits.maxDepth !== undefined) {
+		args.push("--max-depth", String(limits.maxDepth));
+	}
+
+	if (limits.threads !== undefined) {
+		args.push("--threads", String(limits.threads));
 	}
 
 	if (toDisplayPath(query).includes("/")) {
@@ -193,7 +224,7 @@ async function walkDirectoryWithFd(
 
 	return await new Promise((resolve) => {
 		if (signal.aborted) {
-			resolve([]);
+			resolve({ entries: [], complete: false });
 			return;
 		}
 
@@ -202,37 +233,51 @@ async function walkDirectoryWithFd(
 		});
 		let stdout = "";
 		let resolved = false;
+		let timedOut = false;
+		let limitTimer: ReturnType<typeof setTimeout> | undefined;
 
-		const finish = (results: Array<{ path: string; isDirectory: boolean }>) => {
+		const finish = (entries: WalkEntry[], complete: boolean) => {
 			if (resolved) return;
 			resolved = true;
-			signal.removeEventListener("abort", onAbort);
-			resolve(results);
+			clearTimeout(limitTimer);
+			signal.removeEventListener("abort", killChild);
+			resolve({ entries, complete });
 		};
 
-		const onAbort = () => {
+		const killChild = () => {
 			// A child that never started has no pid; on Node < 24.22 / 26.10 its kill() signals our own process group.
 			if (child.pid !== undefined && child.exitCode === null) {
 				child.kill("SIGKILL");
 			}
 		};
 
-		signal.addEventListener("abort", onAbort, { once: true });
+		signal.addEventListener("abort", killChild, { once: true });
+		if (limits.timeMs !== undefined) {
+			// Only stop fd here: "close" follows once everything it already wrote has been read.
+			limitTimer = setTimeout(() => {
+				timedOut = true;
+				killChild();
+			}, limits.timeMs);
+		}
 		child.stdout.setEncoding("utf-8");
 		child.stdout.on("data", (chunk: string) => {
 			stdout += chunk;
 		});
 		child.on("error", () => {
-			finish([]);
+			finish([], false);
 		});
 		child.on("close", (code) => {
-			if (signal.aborted || code !== 0 || !stdout) {
-				finish([]);
+			if (signal.aborted || (code !== 0 && !timedOut)) {
+				finish([], false);
 				return;
 			}
 
-			const lines = stdout.trim().split("\n").filter(Boolean);
-			const results: Array<{ path: string; isDirectory: boolean }> = [];
+			// A killed fd can leave a half-written last line; only newline-terminated ones are paths.
+			const lines = stdout
+				.slice(0, stdout.lastIndexOf("\n") + 1)
+				.split("\n")
+				.filter(Boolean);
+			const results: WalkEntry[] = [];
 
 			for (const line of lines) {
 				const displayLine = toDisplayPath(line);
@@ -248,7 +293,7 @@ async function walkDirectoryWithFd(
 				});
 			}
 
-			finish(results);
+			finish(results, !timedOut && lines.length < MAX_WALK_RESULTS);
 		});
 	});
 }
@@ -330,6 +375,7 @@ export class CombinedAutocompleteProvider implements AutocompleteProvider {
 	private commands: (SlashCommand | AutocompleteItem)[];
 	private basePath: string;
 	private fdPath: string | null;
+	private lastCompleteWalk: { baseDir: string; query: string; entries: WalkEntry[]; at: number } | undefined;
 	private skillNames:
 		| { commands: readonly (SlashCommand | AutocompleteItem)[]; names: ReadonlySet<string> }
 		| undefined;
@@ -840,16 +886,42 @@ export class CombinedAutocompleteProvider implements AutocompleteProvider {
 		return score;
 	}
 
-	private async getBaseDirSuggestions(
+	/**
+	 * Matches at any depth, shallow ones first, within one time limit for both walks.
+	 * Typing on after a complete walk narrows its entries instead of walking again.
+	 */
+	private async getRecursiveEntries(
+		fdPath: string,
 		baseDir: string,
 		query: string,
 		signal: AbortSignal,
-	): Promise<Array<{ path: string; isDirectory: boolean }>> {
-		if (!this.fdPath || signal.aborted) {
-			return [];
+	): Promise<WalkEntry[]> {
+		const reusable = REUSABLE_QUERY.test(query);
+		const last = this.lastCompleteWalk;
+		if (
+			reusable &&
+			last?.baseDir === baseDir &&
+			query.startsWith(last.query) &&
+			Date.now() - last.at < WALK_REUSE_MS
+		) {
+			return narrowWalkEntries(last.entries, query);
 		}
 
-		return await walkDirectoryWithFd(baseDir, this.fdPath, query, 100, signal, 1);
+		const at = Date.now();
+		const threads = RECURSIVE_WALK_THREADS;
+		const shallow = await walkDirectoryWithFd(baseDir, fdPath, query, signal, {
+			maxDepth: SHALLOW_WALK_DEPTH,
+			timeMs: RECURSIVE_WALK_LIMIT_MS,
+			threads,
+		});
+		const timeMs = RECURSIVE_WALK_LIMIT_MS - (Date.now() - at);
+		if (timeMs <= 0) return shallow.entries;
+
+		const deep = await walkDirectoryWithFd(baseDir, fdPath, query, signal, { timeMs, threads });
+		if (reusable && deep.complete) {
+			this.lastCompleteWalk = { baseDir, query, entries: deep.entries, at };
+		}
+		return [...shallow.entries, ...deep.entries];
 	}
 
 	// Fuzzy file search using fd (fast, respects .gitignore)
@@ -865,8 +937,14 @@ export class CombinedAutocompleteProvider implements AutocompleteProvider {
 			const scopedQuery = this.resolveScopedFuzzyQuery(query);
 			const fdBaseDir = scopedQuery?.baseDir ?? this.basePath;
 			const fdQuery = scopedQuery?.query ?? query;
-			const baseDirEntries = await this.getBaseDirSuggestions(fdBaseDir, fdQuery, options.signal);
-			const recursiveEntries = await walkDirectoryWithFd(fdBaseDir, this.fdPath, fdQuery, 100, options.signal);
+			const { entries: baseDirEntries } = await walkDirectoryWithFd(
+				fdBaseDir,
+				this.fdPath,
+				fdQuery,
+				options.signal,
+				{ maxDepth: 1 },
+			);
+			const recursiveEntries = await this.getRecursiveEntries(this.fdPath, fdBaseDir, fdQuery, options.signal);
 			const seenPaths = new Set(baseDirEntries.map((entry) => entry.path));
 			const entries = [
 				...baseDirEntries,
