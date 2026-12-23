@@ -232,7 +232,7 @@ export interface Terminal {
 	waitForWriteDrain?(timeoutMs: number): Promise<boolean>;
 
 	/**
-	 * After stop(): wait up to `timeoutMs` until everything written is out; resolves false on timeout. A process exit
+	 * After stop(): wait up to `timeoutMs` until everything written is out; resolves false on timeout or when the terminal is gone. A process exit
 	 * drops what is still queued, the sequences that restore the terminal included (senpi#9545).
 	 */
 	waitForLastWrite?(timeoutMs: number): Promise<boolean>;
@@ -504,14 +504,7 @@ export class ProcessTerminal implements Terminal {
 		const timeout = new Promise<boolean>((resolve) => {
 			timer = setTimeout(() => resolve(false), timeoutMs);
 		});
-		const written = await Promise.race([
-			this.backpressure.lastWrite().then(
-				() => true,
-				// The caller is about to exit, so a terminal that is gone counts as one nobody reads.
-				() => false,
-			),
-			timeout,
-		]);
+		const written = await Promise.race([this.backpressure.lastWrite(), timeout]);
 		clearTimeout(timer);
 		this.scheduleStdoutErrorHandlerCleanup();
 		return written;

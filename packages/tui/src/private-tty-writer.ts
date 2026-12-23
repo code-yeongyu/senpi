@@ -29,7 +29,7 @@ export class PrivateTtyWriter {
 	private readonly pending: PendingWrite[] = [];
 	private flushing = false;
 	private disposed = false;
-	private onDisposedDrain?: () => void;
+	private onDisposedDrain?: (written: boolean) => void;
 	private readonly onError: (error: Error) => void;
 	private readonly drainListeners = new Set<() => void>();
 
@@ -83,17 +83,17 @@ export class PrivateTtyWriter {
 	}
 
 	/**
-	 * False when nothing is left to write; otherwise the queue is still written out, and `onDrained` is called when it is
-	 * out or the terminal refused it.
+	 * False when nothing is left to write; otherwise the queue is still written out, and `onEnd` is told whether it all
+	 * got out or the terminal refused it.
 	 */
-	dispose(onDrained?: () => void): boolean {
+	dispose(onEnd?: (written: boolean) => void): boolean {
 		this.disposed = true;
 		this.drainListeners.clear();
 		if (!this.flushing) {
 			this.closeFds();
 			return false;
 		}
-		this.onDisposedDrain = onDrained;
+		this.onDisposedDrain = onEnd;
 		return true;
 	}
 
@@ -173,7 +173,7 @@ export class PrivateTtyWriter {
 			}
 			if (!this.drainPendingNonBlocking()) {
 				this.flushing = false;
-				if (this.disposed) this.finishDisposed();
+				if (this.disposed) this.finishDisposed(false);
 				return;
 			}
 			if (this.pending.length > 0) this.pumpAsync();
@@ -184,7 +184,7 @@ export class PrivateTtyWriter {
 	private abortFlush(err: Error): void {
 		this.abortPending(err);
 		this.flushing = false;
-		if (this.disposed) this.finishDisposed();
+		if (this.disposed) this.finishDisposed(false);
 		this.onError(err);
 	}
 
@@ -195,7 +195,7 @@ export class PrivateTtyWriter {
 	private finishFlush(): void {
 		this.flushing = false;
 		if (this.disposed) {
-			this.finishDisposed();
+			this.finishDisposed(true);
 			return;
 		}
 		const listeners = [...this.drainListeners];
@@ -203,11 +203,11 @@ export class PrivateTtyWriter {
 		for (const listener of listeners) listener();
 	}
 
-	private finishDisposed(): void {
-		const onDrained = this.onDisposedDrain;
+	private finishDisposed(written: boolean): void {
+		const onEnd = this.onDisposedDrain;
 		this.onDisposedDrain = undefined;
 		this.closeFds();
-		onDrained?.();
+		onEnd?.(written);
 	}
 
 	private closeFds(): void {

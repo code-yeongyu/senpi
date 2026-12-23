@@ -87,7 +87,7 @@ if (scenario === "typing-and-drain") {
 	setImmediate(async () => {
 		tui.stop();
 		writeCtrl("EXIT_STOP_DONE");
-		await terminal.waitForLastWrite(5_000);
+		writeCtrl(`LAST_WRITE=${await terminal.waitForLastWrite(5_000)}`);
 		process.exit(0);
 	});
 } else if (scenario === "never-drain") {

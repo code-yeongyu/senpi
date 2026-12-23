@@ -7717,11 +7717,12 @@ export class InteractiveMode {
 
 		// The last frame first: under Bun it goes out through a writer of its own, so the line below could overtake it.
 		const reads = (await this.ui.terminal.waitForLastWrite?.(LAST_WRITE_WAIT_MS)) !== false;
-		const resumeCommand = formatResumeCommand(this.sessionManager);
+		// A terminal nobody reads gets no further line: under Bun that write would block, and the exit with it.
+		const resumeCommand = reads ? formatResumeCommand(this.sessionManager) : undefined;
 		if (resumeCommand) {
 			try {
 				process.stdout.write(`${chalk.dim("To resume this session:")} ${resumeCommand}\n`);
-				if (reads) await this.ui.terminal.waitForLastWrite?.(LAST_WRITE_WAIT_MS);
+				await this.ui.terminal.waitForLastWrite?.(LAST_WRITE_WAIT_MS);
 			} catch (error) {
 				if (!isDeadTerminalError(error)) throw error;
 			}

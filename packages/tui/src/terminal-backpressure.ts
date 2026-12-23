@@ -31,7 +31,7 @@ export class WriteBackpressureTracker {
 	private nonBlockingApplied = false;
 	private drainHandler?: () => void;
 	private readonly drainListeners = new Set<() => void>();
-	private lastPrivateWrite: Promise<void> = Promise.resolve();
+	private lastPrivateWrite: Promise<boolean> = Promise.resolve(true);
 
 	constructor(stream: DrainableStream) {
 		this.defaultStream = stream;
@@ -133,12 +133,13 @@ export class WriteBackpressureTracker {
 		});
 	}
 
-	/** Settles once everything written before {@link dispose} is out. A terminal nobody reads never settles it. */
-	async lastWrite(): Promise<void> {
-		await this.lastPrivateWrite;
-		await new Promise<void>((resolve, reject) =>
-			this.defaultStream.write("", (error) => (error ? reject(error) : resolve())),
-		);
+	/**
+	 * Whether everything written before {@link dispose} got out: false when the terminal refused it. A terminal nobody
+	 * reads never settles it.
+	 */
+	async lastWrite(): Promise<boolean> {
+		if (!(await this.lastPrivateWrite)) return false;
+		return new Promise((resolve) => this.defaultStream.write("", (error) => resolve(!error)));
 	}
 
 	dispose(onDrained?: () => void): void {
@@ -154,11 +155,11 @@ export class WriteBackpressureTracker {
 			this.privateWriter = undefined;
 			this.activeStream = this.defaultStream;
 			this.lastPrivateWrite = new Promise((resolve) => {
-				const stillWriting = writer.dispose(() => {
-					if (wasBackpressured) onDrained?.();
-					resolve();
+				const stillWriting = writer.dispose((written) => {
+					if (written && wasBackpressured) onDrained?.();
+					resolve(written);
 				});
-				if (!stillWriting) resolve();
+				if (!stillWriting) resolve(true);
 			});
 			return;
 		}

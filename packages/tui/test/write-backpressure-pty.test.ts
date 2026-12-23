@@ -107,6 +107,7 @@ const REAL_PTY_BACKPRESSURE_DRIVER = [
 	"    # Later than the 250 ms for which stop() itself keeps the stdout error handler.",
 	"    time.sleep(0.6)",
 	"    os.close(master)",
+	"    wait_ctrl(b'LAST_WRITE=')",
 	"elif scenario == 'never-drain':",
 	"    # Never read master at all; verify child exits promptly without hanging.",
 	"    wait_ctrl(b'NEVER_DRAIN_EXIT_OK\\n')",
@@ -310,6 +311,7 @@ describe("senpi#3926 TUI stdout write backpressure", () => {
 				const run = runRealPtyScenario(runtime, "closed-while-waiting");
 				assert.equal(run.rc, 0, `rc=${run.rc} stderr=${run.stderr} ctrl=${run.ctrl}`);
 				assert.ok(run.ctrl.includes("BLOCKED=1"), `expected real kernel PTY backpressure, ctrl=${run.ctrl}`);
+				assert.ok(run.ctrl.includes("LAST_WRITE=false"), `a closed terminal took nothing, ctrl=${run.ctrl}`);
 				assert.ok(run.elapsedMs < 4_000, `a closed terminal must end the wait (took ${run.elapsedMs}ms)`);
 			});
 
