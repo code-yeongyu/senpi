@@ -128,6 +128,8 @@ export class PythonKernelTransport {
 	#lateRetirePending = false;
 	#lateRetireCleanup: Promise<void> | null = null;
 	#cellPrograms: CellPrograms | undefined;
+	/** Settles once the programs of every cell before the current one are gone; their stop can outlast the cell. */
+	#earlierStops: Promise<unknown> = Promise.resolve();
 
 	private constructor(options: PythonTransportOptions, child: KernelChild) {
 		this.#options = options;
@@ -201,6 +203,7 @@ export class PythonKernelTransport {
 			remove: [...input.preludePlan.remove],
 		};
 		const reader = kernelProgramReader();
+		this.#earlierStops = this.#programStops();
 		this.#cellPrograms =
 			this.#child.pid === undefined || reader === undefined ? undefined : new CellPrograms(this.#child.pid, reader);
 		this.#write({
@@ -246,10 +249,14 @@ export class PythonKernelTransport {
 		await programs.stopped();
 	}
 
+	#programStops(): Promise<unknown> {
+		return Promise.all([this.#earlierStops, this.#cellPrograms?.stopped()]);
+	}
+
 	async close(): Promise<void> {
 		this.#lateRetirePending = false;
 		// The host may exit after this, and the group sweep below misses a program that left the kernel's group.
-		await this.#cellPrograms?.stopped();
+		await this.#programStops();
 		if (this.#lateRetireCleanup !== null) {
 			await this.#lateRetireCleanup;
 			return;
@@ -295,10 +302,16 @@ export class PythonKernelTransport {
 		if (this.#retirement) return this.#retirement;
 		this.#active = false;
 		this.#stdoutBuffer.reset();
-		const retirement = hardKill(this.#child, hardKillWaitMs, this.#options.killProcessGroup).finally(() => {
-			this.#detachListeners();
-			if (this.#retirement === retirement) this.#retirement = null;
-		});
+		// As in close(): a stopped cell's program outside the kernel's group ends only by its own stop.
+		const retirement = Promise.all([
+			hardKill(this.#child, hardKillWaitMs, this.#options.killProcessGroup),
+			this.#programStops(),
+		])
+			.then(() => undefined)
+			.finally(() => {
+				this.#detachListeners();
+				if (this.#retirement === retirement) this.#retirement = null;
+			});
 		this.#retirement = retirement;
 		return retirement;
 	}

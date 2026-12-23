@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { PythonKernel } from "../src/kernels/py/kernel.ts";
+import { kernelProgramReader } from "../src/kernels/shared/kernel-programs.ts";
 import { hasPython3, liveKernel, type ResultMessage, runCell } from "./py-kernel/fixtures.ts";
 import { ProgramProbe } from "./py-kernel/program-probe.ts";
 
@@ -101,5 +102,34 @@ describe.skipIf(process.platform === "win32" || !(await hasPython3()))("Python p
 
 		await cell;
 		await probe.exited("stubborn");
+	});
+
+	/** Interrupts a cell whose program ignores SIGTERM and left the kernel's group, so only its SIGKILL ends it. */
+	async function interruptStubborn(): Promise<number> {
+		const cell = start(
+			"stubborn",
+			"stubborn = subprocess.Popen(program('stubborn', 'ignore-term'), start_new_session=True)\nstubborn.wait()",
+		);
+		const pid = await probe.started("stubborn");
+		await kernel.interrupt("stop", "stubborn");
+		await cell;
+		return pid;
+	}
+
+	it("closes only after an interrupted cell's programs are gone, even when another cell ran since", async () => {
+		const pid = await interruptStubborn();
+		expect(await runCell(kernel, "1 + 1")).toMatchObject({ ok: true });
+
+		await kernel.close();
+
+		expect(kernelProgramReader()?.at(pid)).toBeUndefined();
+	});
+
+	it("resets only after an interrupted cell's programs are gone", async () => {
+		const pid = await interruptStubborn();
+
+		await kernel.reset();
+
+		expect(kernelProgramReader()?.at(pid)).toBeUndefined();
 	});
 });
