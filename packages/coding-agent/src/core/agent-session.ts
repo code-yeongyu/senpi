@@ -16732,6 +16732,8 @@ export class AgentSession {
 		// The navigation is session work: a prompt, a scheduled tick or a triggered delivery that arrives while it runs
 		// (a branch summary is a model call) waits for it, instead of starting a run on the leaf it is moving (senpi#4154).
 		const finishSessionWork = this._beginSessionWork("tree_navigation");
+		const queuedBefore = new Set(this._queuedInputOrder.map((input) => input.queuedId));
+		let navigated = false;
 
 		try {
 			let extensionSummary: { summary: string; details?: unknown; usage?: Usage } | undefined;
@@ -16900,6 +16902,7 @@ export class AgentSession {
 				this._incrementMessageRevision();
 			}
 
+			navigated = true;
 			return { editorText, cancelled: false, summaryEntry, entryId: editedEntryId };
 		} finally {
 			// The navigation's two busy facts end together. Clearing the controller through its setter would recompute
@@ -16908,6 +16911,10 @@ export class AgentSession {
 			this._branchSummaryAbortControllerValue = undefined;
 			finishSessionWork();
 			this.refreshLifecycle();
+			// Input sent while the navigation ran has no other turn to go out with (senpi#3549). Input held from before keeps
+			// waiting for the next prompt.
+			if (navigated && this._queuedInputOrder.some((input) => !queuedBefore.has(input.queuedId)))
+				this._resumeQueuedMessagesAfterCompaction();
 		}
 	}
 
