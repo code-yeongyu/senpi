@@ -234,7 +234,7 @@ it("#given the provider refused after two turns #when the session compacts #then
 	expect(policy.seenProviders).toContain("faux-refusal");
 });
 
-it("#given the provider refused #when the session moves to an earlier entry with a branch summary #then the summary request is refused before it is sent", async () => {
+it("#given the provider refused #when the session moves to an earlier entry with a branch summary #then the refused request is never sent and the summary comes from the listed fallback", async () => {
 	// given
 	const { session, policy, answered } = await sessionWithPolicy({ primaryFails: false });
 	await session.prompt("first");
@@ -245,11 +245,11 @@ it("#given the provider refused #when the session moves to an earlier entry with
 	policy.seenProviders.length = 0;
 
 	// when
-	await session.navigateTree(firstUser.id, { summarize: true }).catch(() => undefined);
+	await session.navigateTree(firstUser.id, { summarize: true });
 
-	// then
-	expect(answered).toEqual(["faux-refusal/primary", "faux-refusal/primary"]);
-	expect(policy.seenProviders).toContain("faux-refusal");
+	// then: as for a turn, the refused provider gets nothing and the listed fallback, judged as well, answers
+	expect(answered).toEqual(["faux-refusal/primary", "faux-refusal/primary", "faux-spare/spare"]);
+	expect(policy.seenProviders).toEqual(["faux-refusal", "faux-spare"]);
 });
 
 it("#given an extension that bundles its own refusal class #when it refuses every provider #then no request is sent", async () => {
