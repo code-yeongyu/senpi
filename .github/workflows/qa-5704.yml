@@ -30,5 +30,5 @@ jobs:
       - name: Repeat the test
         shell: bash
         run: |
-          curl -fsSL -o handle.zip https://download.sysinternals.com/files/Handle.zip && unzip -qo handle.zip -d "$RUNNER_TEMP/handle" && export HANDLE_EXE="$(cygpath -w "$RUNNER_TEMP/handle/handle64.exe")"; ls "$RUNNER_TEMP/handle"
+          curl -fsSL -o handle.zip https://download.sysinternals.com/files/Handle.zip && mkdir -p "$RUNNER_TEMP/handle" && /c/Windows/System32/tar.exe -xf handle.zip -C "$(cygpath -w "$RUNNER_TEMP/handle")" && export HANDLE_EXE="$(cygpath -w "$RUNNER_TEMP/handle/handle64.exe")"; ls "$RUNNER_TEMP/handle"
           for i in $(seq 1 20); do [ $SECONDS -gt 1300 ] && break; bun test scripts/compiled-extension-load.test.ts > out.txt 2>&1; echo "ROUND $i exit $? at $SECONDS s"; grep -E 'HOLDER|\(fail\)' out.txt | cut -c1-330; done
