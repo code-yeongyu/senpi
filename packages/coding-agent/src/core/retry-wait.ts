@@ -12,6 +12,16 @@ export interface RetryWait {
 	readonly error?: string;
 }
 
+/** From here on a clock time says more than a count of seconds. */
+const CLOCK_WAIT_MS = 60_000;
+
+/** `Waiting until 14:35` in local time for a wait of a minute or more, otherwise undefined (senpi#9495). */
+export function waitingUntilText(delayMs: number, now = Date.now()): string | undefined {
+	if (delayMs < CLOCK_WAIT_MS) return undefined;
+	const until = new Date(now + delayMs);
+	return `Waiting until ${until.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}`;
+}
+
 const ERROR_CHARS = 200;
 // The same 429-class markers the retry tier routing reads, plus usage and quota limits.
 export const RATE_LIMITED =
