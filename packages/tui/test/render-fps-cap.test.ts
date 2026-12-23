@@ -115,13 +115,14 @@ describe("fullscreen render rate", { skip: !["arm64", "x64"].includes(process.ar
 	const platform = Object.getOwnPropertyDescriptor(process, "platform");
 	const cached = require.cache[modulePath];
 	let refreshRate = 0;
+	let lookup = async (): Promise<number> => refreshRate;
 
 	before(() => {
 		const helper = new Module(modulePath);
 		helper.exports = {
 			getText: async () => null,
 			getImage: async () => null,
-			getDisplayRefreshRate: async () => refreshRate,
+			getDisplayRefreshRate: () => lookup(),
 		};
 		require.cache[modulePath] = helper;
 		Object.defineProperty(process, "platform", { value: "darwin", configurable: true });
@@ -180,6 +181,37 @@ describe("fullscreen render rate", { skip: !["arm64", "x64"].includes(process.ar
 		} finally {
 			tui.stop();
 			mock.restoreAll();
+		}
+	});
+
+	it("drops the result of a lookup that a newer one or a lost focus overtook", async () => {
+		const pending: PromiseWithResolvers<number>[] = [];
+		const immediate = lookup;
+		lookup = () => {
+			const request = Promise.withResolvers<number>();
+			pending.push(request);
+			return request.promise;
+		};
+		const terminal = new VirtualTerminal(80, 24);
+		const tui = new TuiAltScreen(terminal);
+		const answer = async (index: number, rate: number): Promise<number> => {
+			const request = pending[index];
+			assert.ok(request);
+			request.resolve(rate);
+			await flushNextTick();
+			return tui.maxRenderFps;
+		};
+		tui.start();
+		try {
+			terminal.sendInput("\x1b[I");
+			assert.strictEqual(await answer(1, 144), 144);
+			assert.strictEqual(await answer(0, 120), 144);
+			terminal.sendInput("\x1b[I");
+			terminal.sendInput("\x1b[O");
+			assert.strictEqual(await answer(2, 75), 144);
+		} finally {
+			lookup = immediate;
+			tui.stop();
 		}
 	});
 

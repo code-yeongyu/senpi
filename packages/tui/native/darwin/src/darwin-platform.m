@@ -52,23 +52,28 @@ typedef struct {
     double rate;
 } refresh_rate_job;
 
-static bool is_ancestor(pid_t candidate) {
+// Fills `ancestors` with the processes that started this one, nearest first, without launchd. Returns how many.
+static int read_ancestors(pid_t* ancestors, int capacity) {
+    int count = 0;
     pid_t pid = getpid();
-    for (int depth = 0; depth < 64 && pid > 1; depth++) {
+    while (count < capacity) {
         struct kinfo_proc process;
         size_t size = sizeof(process);
         int query[] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, pid};
-        if (sysctl(query, 4, &process, &size, 0, 0) != 0 || size == 0) return false;
+        if (sysctl(query, 4, &process, &size, 0, 0) != 0 || size == 0) break;
         pid = process.kp_eproc.e_ppid;
-        if (pid == candidate) return pid > 1;
+        if (pid <= 1) break;
+        ancestors[count++] = pid;
     }
-    return false;
+    return count;
 }
 
 // The terminal's window: the frontmost one of a process that started this one, else (tmux, a terminal whose shells
 // belong to a daemon) the frontmost one, which is the terminal's whenever it has the focus.
 static CGRect terminal_window_bounds(void) {
     CGRect bounds = CGRectNull;
+    pid_t ancestors[64];
+    int ancestor_count = read_ancestors(ancestors, 64);
     NSArray* windows = CFBridgingRelease(CGWindowListCopyWindowInfo(
         kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
     for (NSDictionary* window in windows) {
@@ -76,7 +81,10 @@ static CGRect terminal_window_bounds(void) {
         CGRect rect;
         CFDictionaryRef box = (__bridge CFDictionaryRef)window[(__bridge NSString*)kCGWindowBounds];
         if (!box || !CGRectMakeWithDictionaryRepresentation(box, &rect)) continue;
-        if (is_ancestor([window[(__bridge NSString*)kCGWindowOwnerPID] intValue])) return rect;
+        pid_t owner = [window[(__bridge NSString*)kCGWindowOwnerPID] intValue];
+        for (int index = 0; index < ancestor_count; index++) {
+            if (ancestors[index] == owner) return rect;
+        }
         if (CGRectIsNull(bounds)) bounds = rect;
     }
     return bounds;
@@ -112,14 +120,16 @@ static void read_refresh_rate(napi_env env, void* data) {
 }
 
 static void complete_refresh_rate(napi_env env, int status, void* data) {
-    (void)status;
     refresh_rate_job* job = data;
     napi_create_double_fn create_double = (napi_create_double_fn)node_symbol("napi_create_double");
     napi_settle_deferred_fn resolve = (napi_settle_deferred_fn)node_symbol("napi_resolve_deferred");
     napi_async_work_fn delete_work = (napi_async_work_fn)node_symbol("napi_delete_async_work");
-    napi_value rate = 0;
-    if (!create_double || create_double(env, job->rate, &rate) != 0) rate = undefined_value(env);
-    if (resolve) resolve(env, job->deferred, rate);
+    // Work is only cancelled while the process shuts down, when no script waits for the promise any more.
+    if (status == 0) {
+        napi_value rate = 0;
+        if (!create_double || create_double(env, job->rate, &rate) != 0) rate = undefined_value(env);
+        if (resolve) resolve(env, job->deferred, rate);
+    }
     if (delete_work) delete_work(env, job->work);
     free(job);
 }

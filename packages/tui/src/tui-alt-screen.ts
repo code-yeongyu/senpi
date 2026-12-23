@@ -264,6 +264,8 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	#cursorVisible: boolean | undefined;
 	#maxRenderFps = DEFAULT_REFRESH_RATE;
 	#refreshRateReadAt = 0;
+	/** The latest lookup; the result of an earlier one, or of one the focus left, is dropped. */
+	#refreshRateLookup = 0;
 	/** Without the focus the frontmost window may be another application's, so the display is not looked up. */
 	#focused = true;
 	private layoutRoot: Component | undefined;
@@ -382,7 +384,10 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	private async followDisplayRefreshRate(): Promise<void> {
 		if (!this.#focused) return;
 		this.#refreshRateReadAt = performance.now();
-		this.#maxRenderFps = (await displayRefreshRate()) ?? DEFAULT_REFRESH_RATE;
+		const lookup = ++this.#refreshRateLookup;
+		const refreshRate = (await displayRefreshRate()) ?? DEFAULT_REFRESH_RATE;
+		if (lookup !== this.#refreshRateLookup) return;
+		this.#maxRenderFps = refreshRate;
 		this.setMinRenderInterval(1000 / this.#maxRenderFps);
 	}
 
@@ -802,6 +807,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	private handleViewportInput(data: string): { consume?: boolean } | undefined {
 		if (data === FOCUS_OUT) {
 			this.#focused = false;
+			this.#refreshRateLookup++;
 			const hadActiveSelection = this.selectionPressActive;
 			const hadNonEmptyActiveSelection =
 				hadActiveSelection && selectionBounds(this.selectionAnchor, this.selectionFocus) !== undefined;
