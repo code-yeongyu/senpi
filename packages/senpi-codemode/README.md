@@ -554,7 +554,14 @@ notifications before resetting; live cells in other languages do not block reset
 Use `eval({ action: "peek", cell_id })` for its state and buffered output, or
 `eval({ action: "stop", cell_id })` to cancel it. Stopping a queued cell removes it
 without interrupting the active cell; kernel state is retained. Python running-cell stop interrupts the
-existing kernel and preserves variables. JavaScript stop is cooperative first:
+existing kernel and preserves variables. On macOS and Linux a stop, a caller abort and
+a kill deadline also end the programs that cell started: SIGTERM, then SIGKILL after 1 s.
+Programs an earlier cell left running keep running, as does a `Popen` whose cell finished,
+until the kernel restarts or the session ends. A program that detached itself from the
+kernel completely (its own process group and no living parent) is not ended. If a program
+from an earlier cell was running when the cell began, one whose own parent has exited is left
+alone too, since either cell may have started it. A program that a background thread or task of an earlier cell starts while
+the stopped cell runs counts as the stopped cell's. JavaScript stop is cooperative first:
 Stop ends the cell and everything it started, not the kernel's variables. The
 worker rejects the cell's pending bridge `tool.*` calls and releases the cell:
 its timers are cleared (the globals and the `node:timers` module alike), its
