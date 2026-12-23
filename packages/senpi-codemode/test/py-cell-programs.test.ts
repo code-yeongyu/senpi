@@ -87,12 +87,14 @@ describe("CellPrograms", () => {
 		expect(orphan(true)).toEqual([]);
 	});
 
-	it("still claims a child of a collected program after that program is gone", () => {
+	it("still claims a child of a collected program after that program's parent is gone", () => {
 		const table = new ProcessTable();
 		table.run(201, KERNEL);
 		const cell = new CellPrograms(KERNEL, table, table.signal);
-		table.run(401, KERNEL);
+		table.run(400, KERNEL);
+		table.run(401, 400);
 		cell.collect();
+		table.exit(400);
 		table.run(402, 401);
 
 		expect(pidsOf(cell.collect())).toEqual([402]);

@@ -8869,7 +8869,7 @@
 				"legacyContracts/test/py-cell-programs.test.ts/CellPrograms takes a program for the cell's own when it reuses the pid of an earlier program",
 				"legacyContracts/test/py-cell-programs.test.ts/CellPrograms spares an earlier program and everything under it",
 				"legacyContracts/test/py-cell-programs.test.ts/CellPrograms claims a program whose parent is gone only while no earlier program could have started it",
-				"legacyContracts/test/py-cell-programs.test.ts/CellPrograms still claims a child of a collected program after that program is gone",
+				"legacyContracts/test/py-cell-programs.test.ts/CellPrograms still claims a child of a collected program after that program's parent is gone",
 				"legacyContracts/test/py-cell-programs.test.ts/CellPrograms claims nothing when the programs could not be read as the cell began",
 				"legacyContracts/test/py-kernel-interrupt-programs.test.ts/Python programs of an interrupted cell stops a shell pipeline and what it started, and keeps the kernel's variables",
 				"legacyContracts/test/py-kernel-interrupt-programs.test.ts/Python programs of an interrupted cell leaves a program from an earlier cell running, with what it starts during the stopped cell",
