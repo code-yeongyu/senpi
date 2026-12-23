@@ -64,6 +64,8 @@ export function admitted() {
     phase = "idle"
     return
   }
+  // The message that starts the run is written; the run's own record says from here on whether it is owed.
+  resumeNotice = false
   startRun()
 }
 
@@ -268,7 +270,6 @@ export function reopen() {
     continuations++
     triesWithoutWork++
     progressed = false
-    resumeNotice = false
     admit()
     return
   }

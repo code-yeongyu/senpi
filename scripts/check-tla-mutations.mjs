@@ -393,6 +393,7 @@ faults["cut-run-continuation"] = [
 	],
 	["  resumeNotice = false\n  queued = false", "  queued = false", "stoppedStaysStopped", "reopen"],
 	["  queued = false\n  asksAgain = false\n  if (signalled()) return", "  asksAgain = false\n  if (signalled()) return", "stoppedStaysStopped", "reopen"],
+	["  resumeNotice = false\n  startRun()", "  startRun()", "answeredOnce", "reopen"],
 	["  if (cut) notice = true", "  if (cut) notice = true\n  if (cut) compacting = false", "answerOrNotice", "reopen"],
 	["else if (refused) endVisibly()", 'else if (refused) phase = "idle"', "answerOrNotice", "resumeSent"],
 	[

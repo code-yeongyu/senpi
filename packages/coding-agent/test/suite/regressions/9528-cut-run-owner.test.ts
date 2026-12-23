@@ -262,6 +262,50 @@ describe("a person ends the run between its compaction and its next turn (senpi#
 	});
 });
 
+describe("a held resume belongs to the run that carries it (senpi#9528)", () => {
+	it.each([
+		["once its answer is written: it is over", "stop", []],
+		["before it has done any work: it waits, visibly", undefined, ["repeated_restart_no_progress"]],
+	] as const)("killed under a second drain %s", async (_moment, stopReason, reasons) => {
+		const run = await session({ fauxStreamOptions: { tokensPerSecond: 1 } });
+		run.harness.setResponses([LONG]);
+		const started = streaming(run.harness);
+		run.harness.session.prompt("send the reply").catch(() => undefined);
+		await within(started, TURN_MS, "the answer's stream");
+		run.harness.session.holdAutomaticTurns();
+		const held = new Promise<void>((resolve) => {
+			run.harness.session.subscribe((event) => event.type === "session_notice" && resolve());
+		});
+		run.reduce();
+		await within(held, TURN_MS, "the held resume");
+
+		const next = await session({
+			siblingOf: run.harness,
+			sessionManager: SessionManager.open(killed(run.harness)),
+			sessionStartEvent: asStart(continuedStart),
+		});
+		next.harness.setResponses([answer("the answer")]);
+		const cut = new Promise<string>((resolve) => {
+			next.harness.session.subscribe((event) => {
+				if (event.type === "agent_start") next.harness.session.holdAutomaticTurns();
+				if (event.type !== "message_start" && event.type !== "entry_appended") return;
+				const message = event.type === "message_start" ? event.message : undefined;
+				if (stopReason === undefined && message?.role === "assistant") resolve(killed(next.harness));
+				if (event.type !== "entry_appended" || event.entry.type !== "message") return;
+				const written = event.entry.message;
+				if (written.role === "assistant" && written.stopReason === stopReason) resolve(killed(next.harness));
+			});
+		});
+		await next.harness.session.bindExtensions({ mode: "rpc", shutdownHandler: () => {} });
+		const file = await within(cut, TURN_MS, "the continued run's cut");
+		await next.harness.session.waitForSettledSessionWork();
+		await next.harness.session.waitForIdle();
+		const { calls, holds } = await reopened(run.harness, file);
+		expect(calls).toBe(0);
+		expect(holds.map(({ data }) => (data as { reason?: string } | undefined)?.reason)).toEqual(reasons);
+	});
+});
+
 describe("a person's run killed before its provider failure was reported waits for them (senpi#9528)", () => {
 	it("when a connector sent the message", async () => {
 		const { harness } = await session();

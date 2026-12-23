@@ -4470,6 +4470,10 @@ export class AgentSession {
 						this.persistPendingMessageEnds("ticket");
 					const entryId = this._lifecycleBinding.consume(event.message);
 					if (entryId) this._emitEntryAppended(entryId);
+					// The run this message starts carries the resume a drain held: from here on its own record says whether it
+					// is owed. Kept until the run settles, the notice would have the next host ask an answered run again.
+					if (entryId && event.message.role === "custom" && CONTINUATION_TYPES.has(event.message.customType))
+						this._engineTurnHold.consume(REDUCTION_RESUME_TYPE);
 				} catch (error) {
 					this._transcriptWriteFailures.record(event.message, error);
 				}
