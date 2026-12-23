@@ -16,6 +16,8 @@ import { type ClientMessageIdentity, clientMessageIdentity } from "../../core/cl
 import type { CompactionResult } from "../../core/compaction/index.ts";
 import type { ServiceTier } from "../../core/extensions/builtin/service-tier.ts";
 import type { ResolvedMessagePath } from "../../core/message-path-resolution.ts";
+import type { FailedInputChangeRequest } from "../../core/pending-input-session.ts";
+import type { PendingInputOperationResult } from "../../core/pending-input-types.ts";
 import { MissingSessionCwdError } from "../../core/session-cwd.ts";
 import type { TelemetryConsent } from "../../core/telemetry-consent.ts";
 import { unknownCommandErrorFromWire } from "../../core/unknown-command.ts";
@@ -832,6 +834,11 @@ export class RpcClient {
 			...(knownClientMessageIds === undefined ? {} : { knownClientMessageIds: [...knownClientMessageIds] }),
 		};
 		return this.getData<RpcPendingInputsAnswer>(await this.send(command));
+	}
+
+	/** Remove or retry an input whose delivery failed. The same `effectId` answers a repeat and changes nothing. */
+	async changeFailedInput(request: FailedInputChangeRequest): Promise<PendingInputOperationResult> {
+		return this.getData<PendingInputOperationResult>(await this.send({ type: "change_failed_input", ...request }));
 	}
 
 	/** Abort with host refusals and transport loss surfaced to machine callers. */

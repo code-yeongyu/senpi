@@ -123,6 +123,7 @@ export const RPC_INBOUND_SAMPLES = {
 	clear_queue: { type: "clear_queue" },
 	dequeue_message: { type: "dequeue_message", queuedId: SAMPLE_ID },
 	edit_queued_message: { type: "edit_queued_message", queuedId: SAMPLE_ID, text: "Sample edit." },
+	change_failed_input: { type: "change_failed_input", clientMessageId: SAMPLE_ID, action: "remove" },
 	get_steering_messages: { type: "get_steering_messages" },
 	get_follow_up_messages: { type: "get_follow_up_messages" },
 	abort_branch_summary: { type: "abort_branch_summary" },

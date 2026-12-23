@@ -1,9 +1,9 @@
 {
 	"methodClassesVersion": 1,
-	"methodClassesDigest": "4e51fc56f25e4d3f557069832169181ab80478dce419f0790c66e136d4a766c6",
+	"methodClassesDigest": "ac79485f0a8b12da439cf5ff6554442c5c8a7940362a39cd30ac756caffdde53",
 	"sampleId": "00000000-0000-7000-8000-000000000000",
 	"samplePathRoot": "/nonexistent/senpi-rpc-inbound-sample",
-	"methodCount": 145,
+	"methodCount": 146,
 	"methods": [
 		{
 			"method": "abort",
@@ -186,6 +186,17 @@
 					"kind": "task",
 					"id": "00000000-0000-7000-8000-000000000000"
 				}
+			}
+		},
+		{
+			"method": "change_failed_input",
+			"class": "drive",
+			"sampleClass": "drive",
+			"connectionLocal": false,
+			"sample": {
+				"type": "change_failed_input",
+				"clientMessageId": "00000000-0000-7000-8000-000000000000",
+				"action": "remove"
 			}
 		},
 		{

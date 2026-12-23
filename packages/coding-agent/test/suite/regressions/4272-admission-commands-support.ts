@@ -24,6 +24,7 @@ export const admissionCommands = [
 	"clear_queue",
 	"dequeue_message",
 	"edit_queued_message",
+	"change_failed_input",
 	"get_steering_messages",
 	"get_follow_up_messages",
 	"abort_branch_summary",

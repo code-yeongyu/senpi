@@ -172,6 +172,7 @@ import {
 } from "../../core/model-resolver.ts";
 import { CredentialSynchronizationError } from "../../core/model-runtime.ts";
 import { customModelCommand } from "./custom-model-command.ts";
+import type { PendingInputProjection } from "../../core/pending-input-projection.ts";
 import { tuiInputId } from "../../core/pending-input-session.ts";
 import { formatProviderFailure } from "../../core/provider-failure.ts";
 import { failureAlreadyDescribed, headNoticeShownElsewhere } from "./provider-error-description.ts";
@@ -8048,7 +8049,21 @@ export class InteractiveMode {
 	}
 
 	private handleDequeue(): void {
-		const restored = this.restoreQueuedMessagesToEditor();
+		const failed = this.session
+			.readPendingInputs()
+			.filter((input) => input.state === "failed" && input.actions.includes("remove"));
+		if (failed.length === 0) {
+			this.dequeueToEditor([]);
+			return;
+		}
+		this.takeFailedMessages(failed).then(
+			(texts) => this.dequeueToEditor(texts),
+			(error: unknown) => this.showError(error instanceof Error ? error.message : String(error)),
+		);
+	}
+
+	private dequeueToEditor(failed: readonly string[]): void {
+		const restored = this.restoreQueuedMessagesToEditor({ failed });
 		if (restored === 0) {
 			this.showStatus("No queued messages to restore");
 		} else {
@@ -8410,9 +8425,22 @@ export class InteractiveMode {
 		}
 	}
 
-	private restoreQueuedMessagesToEditor(options?: { currentText?: string }): number {
+	/** Removes messages whose delivery failed and returns the texts of those the engine let go. */
+	private async takeFailedMessages(failed: readonly PendingInputProjection[]): Promise<string[]> {
+		const taken: string[] = [];
+		for (const { clientMessageId, revision, text } of failed) {
+			const request = { clientMessageId, action: "remove", expectedRevision: revision } as const;
+			if ((await this.session.changeFailedInput(request))?.outcome === "removed") taken.push(text);
+		}
+		return taken;
+	}
+
+	private restoreQueuedMessagesToEditor(options?: { currentText?: string; failed?: readonly string[] }): number {
 		const { steering, followUp, ordered } = this.clearAllQueues();
-		const allQueued = ordered?.map((message) => message.text) ?? [...steering, ...followUp];
+		const allQueued = [
+			...(options?.failed ?? []),
+			...(ordered?.map((message) => message.text) ?? [...steering, ...followUp]),
+		];
 		if (allQueued.length === 0) {
 			this.updatePendingMessagesDisplay();
 			return 0;

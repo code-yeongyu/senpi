@@ -8,6 +8,7 @@ import type { BashResult } from "../../core/bash-executor.ts";
 
 import type { ClientMessageIdentity } from "../../core/client-message-identity.ts";
 
+import type { FailedInputChangeRequest } from "../../core/pending-input-session.ts";
 import type { RunHoldOwner } from "../../core/run-holds.ts";
 import type { SessionEntry } from "../../core/session-manager.ts";
 import type { ThreadSettledBy } from "../../core/session-settled.ts";
@@ -205,6 +206,8 @@ export type RpcSessionCommand =
 	 * snapshot and only updates after its cursor. At most 64 ids.
 	 */
 	| { id?: string; type: "get_pending_inputs"; knownClientMessageIds?: string[] }
+	/** Remove or retry one input whose delivery failed, by its `clientMessageId` (senpi#3549). */
+	| ({ id?: string; type: "change_failed_input" } & FailedInputChangeRequest)
 
 	// Model
 	/** `scope: "session"` switches only this session's model; without it the device's default model follows. */

@@ -233,6 +233,7 @@ export const RPC_METHOD_CLASS = {
 	clear_queue: "drive",
 	dequeue_message: "drive",
 	edit_queued_message: "drive",
+	change_failed_input: "drive",
 	hold_input: "drive",
 	withdraw_held_input: "drive",
 	append_user_message: "drive",

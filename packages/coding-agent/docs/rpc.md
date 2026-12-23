@@ -6070,6 +6070,17 @@ The answer is consistent through `throughCursor`. To follow changes without a ga
 {"type": "pending_input_update", "lifetimeId": "5b0c…", "cursor": 5, "changes": [{"clientMessageId": "c-7", "state": "sending"}]}
 ```
 
+#### change_failed_input
+
+Removes or retries one input whose delivery failed (senpi#3549). A failed input is no longer in the queue, so it is named by the `clientMessageId` that `get_pending_inputs` lists. `action` is `remove` or `retry`; send it only when the input's projection offers it in `actions`.
+
+```json
+{"type": "change_failed_input", "clientMessageId": "c-7", "action": "retry", "effectId": "retry-1"}
+{"type": "response", "command": "change_failed_input", "success": true, "data": {"outcome": "requeued", "clientMessageId": "c-7", "revision": 1, "lifetimeId": "5b0c…"}}
+```
+
+`outcome` is `removed` or `requeued` when the input changed. Otherwise nothing changed: `not_found` (no such input), `conflict` with `currentRevision` (it is not failed, or `expectedRevision` is not its revision), `not_retryable` (it had attachments, which the session does not keep) or `unresolved` (it may have been delivered). A retried input waits in the queue under the same id and is sent like any queued input; it does not start a turn on an idle session. A repeat with the same `effectId` answers from the record with `replayed: true` and changes nothing; another request under that id answers `effect_id_conflict`.
+
 #### clear_queue
 
 Remove queued steering and follow-up messages and return their text.

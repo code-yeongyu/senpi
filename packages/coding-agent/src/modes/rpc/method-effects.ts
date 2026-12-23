@@ -57,6 +57,7 @@ export const RPC_METHOD_EFFECT = {
 	clear_queue: "other",
 	dequeue_message: "other",
 	edit_queued_message: "other",
+	change_failed_input: "other",
 	hold_input: "other",
 	withdraw_held_input: "other",
 	append_user_message: "new_work",

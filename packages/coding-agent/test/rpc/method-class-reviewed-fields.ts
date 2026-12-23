@@ -120,6 +120,9 @@ export const REVIEWED_FIELDS = {
 	edit_queued_message: {
 		fields: ["admissionId", "effectId", "expectedRevision", "id", "queuedId", "sessionId", "text", "type"],
 	},
+	change_failed_input: {
+		fields: ["action", "admissionId", "clientMessageId", "effectId", "expectedRevision", "id", "sessionId", "type"],
+	},
 	hold_input: {
 		fields: ["admissionId", "id", "inputId", "origin", "parentSessionId", "revision", "sessionId", "text", "type"],
 	},

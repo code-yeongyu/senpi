@@ -157,6 +157,12 @@ const PROMPTING_SCHEMAS = {
 		expectedRevision: OptNum,
 		effectId: OptId,
 	}),
+	change_failed_input: session("change_failed_input", {
+		clientMessageId: Id,
+		action: Str,
+		expectedRevision: OptNum,
+		effectId: OptId,
+	}),
 	get_steering_messages: session("get_steering_messages", {}),
 	get_follow_up_messages: session("get_follow_up_messages", {}),
 	abort_branch_summary: session("abort_branch_summary", {}),

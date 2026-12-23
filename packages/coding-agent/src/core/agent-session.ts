@@ -392,12 +392,14 @@ import { PendingModelSwitchMarkers } from "./model-switch-marker.ts";
 import { NestedToolCallRunner } from "./nested-tool-calls.ts";
 import {
 	holdsPendingInputTransition,
+	type FailedInputChangeRequest,
 	type PendingInputSnapshot,
 	type PendingInputUpdate,
 	SessionPendingInputs,
 	TUI_INPUT_ID_PREFIX,
 } from "./pending-input-session.ts";
 import type { PendingInputProjection } from "./pending-input-projection.ts";
+import type { PendingInputOperationResult } from "./pending-input-types.ts";
 import { recordedClientPreset } from "./permission-mode.ts";
 import { PROMPT_CACHE_SAFE_WAIT_ENV, resolvePromptCacheSafeWaitSeconds } from "./prompt-cache-budget.ts";
 import { PromptCachePrefixBuilds } from "./prompt-cache-prefix-request.ts";
@@ -2259,8 +2261,7 @@ export class AgentSession {
 			// Input a move put back, or typed into a TUI that closed, is in the journal only; the session queues it like
 			// any restored input (senpi#6481, senpi#3549).
 			restoreRequeued: (inputs) => {
-				for (const { clientMessageId, text, mode, queuedId } of inputs)
-					this._enqueuePreparedInput({ clientMessageId, text, mode, queuedId });
+				for (const input of inputs) this._enqueuePreparedInput(input);
 			},
 		});
 		const queuedInputPort = this._pendingInputs.queuedInputPort();
@@ -10466,6 +10467,14 @@ export class AgentSession {
 						() => this._changeQueuedInput(queuedId, text, undefined, true),
 					);
 		return durable ?? this._changeQueuedInput(queuedId, text, options?.expectedRevision);
+	}
+
+	/**
+	 * Removes or retries an input whose delivery failed (senpi#3549), named by its client message id because it left the
+	 * queue. A retried input waits in the queue again under its id. Undefined when no input has that id.
+	 */
+	changeFailedInput(request: FailedInputChangeRequest): Promise<PendingInputOperationResult | undefined> {
+		return this._pendingInputs.changeFailed(request);
 	}
 
 	// Synchronous from the revision check to the change: nothing else on the session loop can land in between.

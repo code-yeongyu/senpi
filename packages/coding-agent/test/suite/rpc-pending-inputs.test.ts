@@ -6,7 +6,7 @@ import { effectHostWorld, openSession } from "./rpc-effect-host-support.ts";
 const MODEL = { provider: "fauxeffect", modelId: "faux-1" };
 
 describe("RPC pending inputs", () => {
-	it("reads queued input with explicit outcomes and publishes each change with a rising cursor", async () => {
+	it("reads queued input, publishes each change with a rising cursor and lets change_failed_input touch only failed input", async () => {
 		await using world = await effectHostWorld();
 		const host = await world.start();
 		const client = await host.connect();
@@ -43,6 +43,10 @@ describe("RPC pending inputs", () => {
 			sessionId,
 			knownClientMessageIds: ["c-1", "never-sent"],
 		});
+		const change = (clientMessageId: string, action: string) =>
+			client.request({ type: "change_failed_input", sessionId, clientMessageId, action });
+		const refused = [await change("c-1", "remove"), await change("never-sent", "retry"), await change("c-1", "edit")];
+		const unchanged = await client.request({ type: "get_pending_inputs", sessionId });
 
 		expect(update).toMatchObject({ changes: [{ clientMessageId: "c-1", state: "queued", text: "draft" }] });
 		expect(Number(editUpdate.cursor)).toBeGreaterThan(Number(update.cursor));
@@ -57,6 +61,12 @@ describe("RPC pending inputs", () => {
 				],
 			},
 		});
+		expect(refused).toMatchObject([
+			{ success: true, data: { outcome: "conflict", currentRevision: 2 } },
+			{ success: true, data: { outcome: "not_found" } },
+			{ success: false },
+		]);
+		expect(unchanged).toMatchObject({ data: { inputs: [{ clientMessageId: "c-1", state: "edited", revision: 2 }] } });
 		await host.stop();
 	}, 240_000);
 

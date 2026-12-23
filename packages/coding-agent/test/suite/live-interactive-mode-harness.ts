@@ -77,9 +77,10 @@ export interface LiveInteractiveMode {
 	/**
 	 * Resolves once the next call of a session method returns and its caller has resumed: after `prompt` a queued
 	 * send is queued and painted; after `stop` the Esc handler has restored queued input to the editor; after
-	 * `reserveQueuedInputOrder` a send typed during compaction is held in the compaction queue and painted.
+	 * `reserveQueuedInputOrder` a send typed during compaction is held in the compaction queue and painted; after
+	 * `changeFailedInput` the dequeue key has put a failed message back into the editor.
 	 */
-	nextReturn(method: "prompt" | "stop" | "reserveQueuedInputOrder"): Promise<void>;
+	nextReturn(method: "prompt" | "stop" | "reserveQueuedInputOrder" | "changeFailedInput"): Promise<void>;
 	/** The transcript region (delivered messages and tool rows), ANSI stripped. */
 	transcript(): string[];
 	/** The pending region (queued input waiting for delivery), ANSI stripped. */

@@ -1900,6 +1900,12 @@ export function createRpcConnectionHandler(
 			case "get_pending_inputs":
 				return success(id, "get_pending_inputs", await session.getPendingInputs(command.knownClientMessageIds));
 
+			case "change_failed_input": {
+				const { clientMessageId, action, expectedRevision, effectId } = command;
+				const changed = await session.changeFailedInput({ clientMessageId, action, expectedRevision, effectId });
+				return success(id, "change_failed_input", changed ?? { outcome: "not_found", clientMessageId });
+			}
+
 			// =================================================================
 			// Model
 			// =================================================================

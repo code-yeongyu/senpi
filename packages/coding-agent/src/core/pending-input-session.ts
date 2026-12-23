@@ -99,6 +99,14 @@ export interface QueuedInputChangeRequest {
 	readonly effectId?: string;
 }
 
+/** Removes or retries an input that failed: it is in no native queue any more, so only its record names it. */
+export interface FailedInputChangeRequest {
+	readonly clientMessageId: string;
+	readonly action: "remove" | "retry";
+	readonly expectedRevision?: number;
+	readonly effectId?: string;
+}
+
 export class ClientMessageIdConflictError extends Error {
 	readonly code = "client_message_id_conflict";
 	readonly clientMessageId: string;
@@ -302,6 +310,58 @@ export class SessionPendingInputs {
 	}
 
 	/**
+	 * Removes or retries a failed input. A retry puts it back into the native queue inside the same gated step, the way
+	 * a reopened session queues its restored input. Undefined when the store never admitted it; `conflict` when it is not failed, so nothing was changed.
+	 */
+	async changeFailed(request: FailedInputChangeRequest): Promise<PendingInputOperationResult | undefined> {
+		if (this.storeOpening === undefined) return undefined;
+		const clearsAtStart = this.clears;
+		const store = await this.storeOpening;
+		return store.transaction(async (tx) => {
+			const { clientMessageId, action } = request;
+			const current = tx.current(clientMessageId);
+			if (current === undefined) return undefined;
+			const effectId = request.effectId ?? randomUUID();
+			if (current.operations[effectId] === undefined) {
+				const { revision } = current;
+				if (current.phase !== "failed") return { outcome: "conflict", clientMessageId, currentRevision: revision };
+				if (action === "retry" && current.attachments.length > 0)
+					return { outcome: "not_retryable", clientMessageId, revision };
+				if (request.expectedRevision !== undefined && request.expectedRevision !== revision)
+					return { outcome: "conflict", clientMessageId, currentRevision: revision };
+			}
+			const target = { effectId, handle: current.handle };
+			let result: PendingInputOperationResult | undefined;
+			try {
+				result = await tx.apply(
+					clientMessageId,
+					action === "retry"
+						? { type: "retry", ...target }
+						: { type: "remove", ...target, expectedRevision: request.expectedRevision ?? current.revision },
+				);
+			} catch (error) {
+				if (action === "retry" && isUncertainAppend(error))
+					this.nativeRecovery = {
+						clientMessageId,
+						finish: (recovered) => {
+							const input = recovered.find((entry) => entry.clientMessageId === clientMessageId);
+							if (input?.phase === "queued" && this.clears === clearsAtStart)
+								this.options.restoreRequeued?.([requeuedInput(input)]);
+						},
+					};
+				throw error;
+			}
+			const next = tx.current(clientMessageId);
+			if (result?.outcome === "requeued" && result.replayed !== true && next !== undefined) {
+				// A clear that ran while the retry was being journaled covers it too, as in `change`.
+				if (this.clears === clearsAtStart) this.options.restoreRequeued?.([requeuedInput(next)]);
+				else await tx.apply(clientMessageId, { type: "cancel", cause: "stop", consumerFenced: true });
+			}
+			return result;
+		});
+	}
+
+	/**
 	 * Records an explicit clear (Stop, `clear_queue`, unload with clearQueue) of identified inputs that just left the
 	 * native queue: each still-queued one is removed by `stop`, so a reopen never queues it again. Inputs a failed
 	 * claim or release still holds are cleared too, even when their reservation landed (`sending`): no turn consumes
@@ -379,7 +439,7 @@ export class SessionPendingInputs {
 		const outcomes = knownClientMessageIds.map((clientMessageId) => {
 			const read = store?.read(clientMessageId);
 			return read?.status === "admitted"
-				? { clientMessageId, status: "admitted" as const, projection: read.projection }
+				? { clientMessageId, status: "admitted" as const, projection: offeredBySession(store, read.projection) }
 				: { clientMessageId, status: "not_admitted" as const };
 		});
 		return { lifetimeId: this.lifetimeId, throughCursor: store?.throughCursor ?? 0, inputs, outcomes };
@@ -440,7 +500,11 @@ export class SessionPendingInputs {
 			const onChange = this.options.onChange;
 			if (onChange !== undefined)
 				store.subscribe((projections, cursor) =>
-					onChange({ lifetimeId: this.lifetimeId, cursor, changes: projections }),
+					onChange({
+						lifetimeId: this.lifetimeId,
+						cursor,
+						changes: projections.map((projection) => offeredBySession(store, projection)),
+					}),
 				);
 			return store;
 		});
@@ -462,7 +526,17 @@ export class SessionPendingInputs {
 }
 
 function unresolvedInputs(store: PendingInputStore | undefined): readonly PendingInputProjection[] {
-	return (store?.snapshot() ?? []).filter((input) => input.state !== "delivered" && input.state !== "removed");
+	if (store === undefined) return [];
+	return store
+		.snapshot()
+		.filter((input) => input.state !== "delivered" && input.state !== "removed")
+		.map((input) => offeredBySession(store, input));
+}
+
+/** The journal keeps only fingerprints of attachments, so this session cannot send such an input a second time. */
+function offeredBySession(store: PendingInputStore | undefined, input: PendingInputProjection): PendingInputProjection {
+	if (!input.actions.includes("retry") || !store?.current(input.clientMessageId)?.attachments.length) return input;
+	return { ...input, actions: input.actions.filter((action) => action !== "retry") };
 }
 
 /** The still-queued inputs only this journal knows: no client replays them. */
@@ -503,12 +577,11 @@ async function failUnrestorableInputs(store: PendingInputStore): Promise<void> {
 }
 
 function requeuedInputs(store: PendingInputStore): RequeuedInput[] {
-	return sessionOwnedInputs(store).map(({ clientMessageId, text, requestedMode: mode, handle }) => ({
-		clientMessageId,
-		text,
-		mode,
-		queuedId: handle.queuedId,
-	}));
+	return sessionOwnedInputs(store).map(requeuedInput);
+}
+
+function requeuedInput({ clientMessageId, text, requestedMode: mode, handle }: PendingInput): RequeuedInput {
+	return { clientMessageId, text, mode, queuedId: handle.queuedId };
 }
 
 function admissionFingerprint(input: IdentifiedInput): string {
