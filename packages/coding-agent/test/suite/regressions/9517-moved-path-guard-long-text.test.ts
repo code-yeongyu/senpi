@@ -34,7 +34,8 @@ describe.skipIf(process.platform === "win32")("moved-path-guard and long quoted 
 		});
 		harnesses.push(harness);
 		await harness.session.bindExtensions({});
-		return { layout, project, run: (text: string) => runTool(harness, "bash", { command: `: "${text}"` }) };
+		const command = (text: string) => runTool(harness, "bash", { command: text });
+		return { layout, project, command, run: (text: string) => command(`: "${text}"`) };
 	}
 
 	it.each([
@@ -70,6 +71,38 @@ describe.skipIf(process.platform === "win32")("moved-path-guard and long quoted 
 		if (gone) rmSync(join(layout.oldRoot, "worktrees"), { recursive: true });
 
 		const result = await run(`out/${MOVED_WORKTREE}/${longText("see docs/notes.md and ", 4200)}`);
+
+		expect(result.outcome).toBe("blocked");
+		expect(result.text).toContain(layout.newWorktree);
+	});
+
+	// The first fits a macOS path and the second a Linux one, until the name of the breadcrumb file comes after it.
+	it.each([1010, 4082])("allows a text of %i bytes, just below the limit", async (bytes) => {
+		const { run } = await setup();
+
+		expect((await run(longText("/ab/cd", bytes).slice(0, bytes))).outcome).toBe("ok");
+	});
+
+	// The guard checks 16 paths at once, so the fillers put the second path in a later batch than the long text.
+	it("refuses the old path after a long text that goes up to the old folder again and again", async () => {
+		const { layout, command } = await setup();
+		const fillers = Array.from({ length: 15 }, (_, index) => `"/none/${index}"`).join(" ");
+		const text = `${layout.oldRoot}${longText("/worktrees/..", 4200)}/dummy`;
+
+		const result = await command(`: "${text}" ${fillers}; cat ${layout.oldWorktree}/a.txt`);
+
+		expect(result.outcome).toBe("blocked");
+		expect(result.text).toContain(layout.newWorktree);
+	});
+
+	it.each([
+		["again and again", longText("/../worktrees", 4200)],
+		["from a folder the command may make first", "/new/../../worktrees"],
+	])("refuses a path that leaves a link into the old folder %s", async (_name, middle) => {
+		const { layout, project, run } = await setup();
+		symlinkSync(join(layout.oldRoot, "worktrees"), join(project, "out"));
+
+		const result = await run(`out${middle}${MOVED_WORKTREE.replace("worktrees", "")}/a.txt`);
 
 		expect(result.outcome).toBe("blocked");
 		expect(result.text).toContain(layout.newWorktree);
