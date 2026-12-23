@@ -68,7 +68,8 @@ if (scenario === "typing-and-drain") {
 		setImmediate(() => {
 			writeCtrl("DRAIN_DONE");
 			tui.stop();
-			process.exit(0);
+			// An exit drops what stdout still has queued, the newest frame included (senpi#9545).
+			process.stdout.write("", () => process.exit(0));
 		});
 	});
 } else if (scenario === "exit-while-blocked") {
