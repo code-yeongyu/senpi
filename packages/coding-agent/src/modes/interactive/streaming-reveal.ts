@@ -5,7 +5,6 @@ import { BlockUnitCounter, buildDisplayMessage, countVisibleUnits } from "./stre
 import {
 	DEFAULT_SMOOTH_FPS,
 	INITIAL_BUFFER_MS,
-	MAX_SMOOTH_FPS,
 	MIN_SMOOTH_FPS,
 	nextStep,
 	updateArrivalRate,
@@ -197,9 +196,7 @@ export class StreamingRevealController {
 
 	#startTimer(): void {
 		const configuredFps = this.#getSmoothStreamingFps();
-		const fps = Number.isFinite(configuredFps)
-			? Math.min(MAX_SMOOTH_FPS, Math.max(MIN_SMOOTH_FPS, configuredFps))
-			: DEFAULT_SMOOTH_FPS;
+		const fps = Number.isFinite(configuredFps) ? Math.max(MIN_SMOOTH_FPS, configuredFps) : DEFAULT_SMOOTH_FPS;
 		if (this.#timer && this.#timerFps === fps) return;
 		this.#stopTimer();
 		this.#lastTickAt = performance.now();

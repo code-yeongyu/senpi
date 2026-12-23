@@ -44,6 +44,66 @@ static napi_value is_modifier_pressed(napi_env env, napi_callback_info info) {
     return result;
 }
 
+typedef struct {
+    napi_async_work work;
+    napi_deferred deferred;
+    double rate;
+} refresh_rate_job;
+
+// The first call connects to the window server, which takes tens of milliseconds, so it runs off the JavaScript thread.
+static void read_refresh_rate(napi_env env, void* data) {
+    (void)env;
+    refresh_rate_job* job = data;
+    CGDirectDisplayID displays[16];
+    uint32_t count = 0;
+    if (CGGetActiveDisplayList(16, displays, &count) != kCGErrorSuccess) return;
+    for (uint32_t index = 0; index < count; index++) {
+        CGDisplayModeRef mode = CGDisplayCopyDisplayMode(displays[index]);
+        if (!mode) continue;
+        double rate = CGDisplayModeGetRefreshRate(mode);
+        if (rate > job->rate) job->rate = rate;
+        CGDisplayModeRelease(mode);
+    }
+}
+
+static void complete_refresh_rate(napi_env env, int status, void* data) {
+    (void)status;
+    refresh_rate_job* job = data;
+    napi_create_double_fn create_double = (napi_create_double_fn)node_symbol("napi_create_double");
+    napi_settle_deferred_fn resolve = (napi_settle_deferred_fn)node_symbol("napi_resolve_deferred");
+    napi_async_work_fn delete_work = (napi_async_work_fn)node_symbol("napi_delete_async_work");
+    napi_value rate = 0;
+    if (!create_double || create_double(env, job->rate, &rate) != 0) rate = undefined_value(env);
+    if (resolve) resolve(env, job->deferred, rate);
+    if (delete_work) delete_work(env, job->work);
+    free(job);
+}
+
+static napi_value get_display_refresh_rate(napi_env env, napi_callback_info info) {
+    (void)info;
+    napi_create_async_work_fn create_work = (napi_create_async_work_fn)node_symbol("napi_create_async_work");
+    napi_async_work_fn queue_work = (napi_async_work_fn)node_symbol("napi_queue_async_work");
+    napi_async_work_fn delete_work = (napi_async_work_fn)node_symbol("napi_delete_async_work");
+    napi_create_promise_fn create_promise = (napi_create_promise_fn)node_symbol("napi_create_promise");
+    napi_create_string_utf8_fn create_string = (napi_create_string_utf8_fn)node_symbol("napi_create_string_utf8");
+    if (!create_work || !queue_work || !delete_work || !create_promise || !create_string) return undefined_value(env);
+    refresh_rate_job* job = calloc(1, sizeof(*job));
+    if (!job) return undefined_value(env);
+    napi_value name = 0;
+    napi_value promise = 0;
+    if (create_string(env, "refreshRate", NAPI_AUTO_LENGTH, &name) != 0 ||
+        create_work(env, 0, name, read_refresh_rate, complete_refresh_rate, job, &job->work) != 0) {
+        free(job);
+        return undefined_value(env);
+    }
+    if (create_promise(env, &job->deferred, &promise) != 0 || queue_work(env, job->work) != 0) {
+        delete_work(env, job->work);
+        free(job);
+        return undefined_value(env);
+    }
+    return promise;
+}
+
 static void clipboard_execute(clipboard_job* job) {
     @autoreleasepool {
         NSPasteboard* pasteboard = [NSPasteboard generalPasteboard];
@@ -124,6 +184,7 @@ static napi_value PI_NAPI_CALL get_clipboard_file_paths(napi_env env, napi_callb
 
 PI_NAPI_EXPORT napi_value napi_register_module_v1(napi_env env, napi_value exports) {
     set_function_export(env, exports, "isModifierPressed", is_modifier_pressed);
+    set_function_export(env, exports, "getDisplayRefreshRate", get_display_refresh_rate);
     set_function_export(env, exports, "getText", get_clipboard_text);
     set_function_export(env, exports, "setText", set_clipboard_text);
     set_function_export(env, exports, "getImage", get_clipboard_image);

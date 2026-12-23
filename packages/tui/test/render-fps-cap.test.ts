@@ -1,6 +1,9 @@
 import assert from "node:assert";
-import { describe, it, mock } from "node:test";
+import { createRequire, Module } from "node:module";
+import { after, before, describe, it, mock } from "node:test";
+import { fileURLToPath } from "node:url";
 import { type Component, TUI } from "../src/tui.ts";
+import { TuiAltScreen } from "../src/tui-alt-screen.ts";
 import { VirtualTerminal } from "./virtual-terminal.ts";
 
 class TestComponent implements Component {
@@ -20,7 +23,10 @@ function viewportHas(terminal: VirtualTerminal, text: string): boolean {
 }
 
 /** Deterministic: setTimeout and performance.now() are both mocked, no wall-clock is read. */
-async function measureRenderIntervalMs(configure?: (tui: TUI) => void): Promise<number> {
+async function measureRenderIntervalMs(
+	configure?: (tui: TUI) => void,
+	create: (terminal: VirtualTerminal) => TUI = (terminal) => new TUI(terminal),
+): Promise<number> {
 	mock.timers.enable({ apis: ["setTimeout"], now: 1_000 });
 	let fakeNow = 1_000;
 	mock.method(performance, "now", () => fakeNow);
@@ -33,7 +39,7 @@ async function measureRenderIntervalMs(configure?: (tui: TUI) => void): Promise<
 	};
 	try {
 		const terminal = new VirtualTerminal(80, 24);
-		const tui = new TUI(terminal);
+		const tui = create(terminal);
 		const component = new TestComponent();
 		component.lines = ["first"];
 		tui.addChild(component);
@@ -49,8 +55,9 @@ async function measureRenderIntervalMs(configure?: (tui: TUI) => void): Promise<
 		}
 		assert.ok(firstRendered, "initial render never happened");
 
-		// Second render: time has not advanced since the first render fired, so
+		// Second render: time has not advanced since the last render, so
 		// scheduleRender() applies the full throttle delay.
+		tui.renderNow();
 		component.lines = ["second"];
 		tui.requestRender();
 		await flushNextTick();
@@ -95,5 +102,68 @@ describe("TUI render fps cap", () => {
 
 	it("clamps above-120fps values down to 120fps", async () => {
 		assert.strictEqual(await measureRenderIntervalMs((tui) => tui.setMaxRenderFps(121)), 8);
+	});
+});
+
+describe("fullscreen render rate", { skip: !["arm64", "x64"].includes(process.arch) }, () => {
+	const require = createRequire(import.meta.url);
+	const modulePath = fileURLToPath(
+		new URL(`../native/darwin/prebuilds/darwin-${process.arch}/darwin-platform.node`, import.meta.url),
+	);
+	const sshVariables = ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"];
+	const savedSsh = sshVariables.map((name) => [name, process.env[name]] as const);
+	const platform = Object.getOwnPropertyDescriptor(process, "platform");
+	const cached = require.cache[modulePath];
+	let refreshRate = 0;
+
+	before(() => {
+		const helper = new Module(modulePath);
+		helper.exports = {
+			getText: async () => null,
+			getImage: async () => null,
+			getDisplayRefreshRate: async () => refreshRate,
+		};
+		require.cache[modulePath] = helper;
+		Object.defineProperty(process, "platform", { value: "darwin", configurable: true });
+		for (const name of sshVariables) delete process.env[name];
+	});
+	after(() => {
+		if (cached) require.cache[modulePath] = cached;
+		else delete require.cache[modulePath];
+		if (platform) Object.defineProperty(process, "platform", platform);
+		for (const [name, value] of savedSsh) {
+			if (value === undefined) delete process.env[name];
+			else process.env[name] = value;
+		}
+	});
+
+	const fullscreen = (terminal: VirtualTerminal) => new TuiAltScreen(terminal);
+
+	it("renders once per display refresh whatever rate is configured", async () => {
+		refreshRate = 100;
+		assert.strictEqual(await measureRenderIntervalMs(undefined, fullscreen), 10);
+		assert.strictEqual(await measureRenderIntervalMs((tui) => tui.setMaxRenderFps(30), fullscreen), 10);
+	});
+
+	it("assumes 60Hz for an unknown rate and reads the rate again when the terminal regains focus", async () => {
+		refreshRate = 0;
+		const terminal = new VirtualTerminal(80, 24);
+		const tui = new TuiAltScreen(terminal);
+		tui.start();
+		try {
+			await flushNextTick();
+			assert.strictEqual(tui.maxRenderFps, 60);
+			refreshRate = 480;
+			terminal.sendInput("\x1b[I");
+			await flushNextTick();
+			assert.strictEqual(tui.maxRenderFps, 480);
+			process.env.SSH_CONNECTION = "client";
+			terminal.sendInput("\x1b[I");
+			await flushNextTick();
+			assert.strictEqual(tui.maxRenderFps, 60);
+		} finally {
+			delete process.env.SSH_CONNECTION;
+			tui.stop();
+		}
 	});
 });

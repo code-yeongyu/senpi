@@ -7,6 +7,7 @@ import {
 import { AltScreenFlashContainer } from "./components/alt-screen-flash.ts";
 import { writeClipboardOsc52 } from "./clipboard.ts";
 import { ScrollView } from "./components/scroll-view.ts";
+import { displayRefreshRate } from "./display-refresh-rate.ts";
 import { getKeybindings } from "./keybindings.ts";
 import { isKeyRelease } from "./keys.ts";
 import {
@@ -78,6 +79,8 @@ const ENABLE_AUTOWRAP = "\x1b[?7h";
 const ENABLE_BUTTON_MOTION_MOUSE = "\x1b[?1000h\x1b[?1002h\x1b[?1004h\x1b[?1006h";
 const ENABLE_ALL_MOTION_MOUSE = "\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1004h\x1b[?1006h";
 const DISABLE_MOUSE = "\x1b[?1006l\x1b[?1004l\x1b[?1003l\x1b[?1002l\x1b[?1000l";
+/** Assumed where the display's rate cannot be read: over SSH, on Linux and on Windows. */
+const DEFAULT_REFRESH_RATE = 60;
 const FOCUS_IN = "\x1b[I";
 const FOCUS_OUT = "\x1b[O";
 const BEGIN_SYNCHRONIZED_OUTPUT = "\x1b[?2026h";
@@ -255,6 +258,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	/** Cursor position sequence and visibility the last written frame left the terminal in; undefined when unknown. */
 	#cursorPosition: string | undefined;
 	#cursorVisible: boolean | undefined;
+	#maxRenderFps = DEFAULT_REFRESH_RATE;
 	private layoutRoot: Component | undefined;
 	private currentLayout: LayoutFrame | undefined;
 	private readonly implicitDocument: Component;
@@ -310,6 +314,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		options: TuiAltScreenOptions = {},
 	) {
 		super(terminal, showHardwareCursor, logDirectory);
+		this.setMinRenderInterval(1000 / this.#maxRenderFps);
 		this.implicitDocument = {
 			render: (width) => super.render(width),
 			handleMouse: (event) => super.handleMouse(event),
@@ -338,6 +343,19 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 
 	get isFollowingOutput(): boolean {
 		return this.getPrimaryScrollView().isFollowingEnd;
+	}
+
+	/** Frames per second this screen renders at most: the display's refresh rate. */
+	get maxRenderFps(): number {
+		return this.#maxRenderFps;
+	}
+
+	/** Fullscreen follows the display, so a configured rate does not apply. */
+	override setMaxRenderFps(_fps: number): void {}
+
+	private async followDisplayRefreshRate(): Promise<void> {
+		this.#maxRenderFps = (await displayRefreshRate()) ?? DEFAULT_REFRESH_RATE;
+		this.setMinRenderInterval(1000 / this.#maxRenderFps);
 	}
 
 	setWheelScrollLines(lines: WheelScrollLines): void {
@@ -405,6 +423,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	}
 
 	protected override beforeTerminalStart(): void {
+		void this.followDisplayRefreshRate();
 		this.stopSelectionAutoScroll();
 		this.selectionPressActive = false;
 		this.stopScrollbarHover();
@@ -772,7 +791,11 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			this.lastClick = undefined;
 			return { consume: true };
 		}
-		if (data === FOCUS_IN) return { consume: true };
+		if (data === FOCUS_IN) {
+			// The display may have changed while another window had the focus.
+			void this.followDisplayRefreshRate();
+			return { consume: true };
+		}
 
 		const wheelEvent = this.parseWheelEvent(data);
 		if (wheelEvent) {

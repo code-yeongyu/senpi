@@ -3,7 +3,6 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import {
 	DEFAULT_SMOOTH_FPS,
 	INITIAL_BUFFER_MS,
-	MAX_SMOOTH_FPS,
 	MIN_SMOOTH_FPS,
 	nextStep,
 	visibleUnits,
@@ -234,7 +233,7 @@ describe("StreamingRevealController", () => {
 		controller.stop();
 	});
 
-	test("#given fps changes while active #when target resyncs #then restarts at the clamped fps", () => {
+	test("#given fps changes while active #when target resyncs #then restarts at the new fps", () => {
 		vi.useFakeTimers();
 		let fps = DEFAULT_SMOOTH_FPS;
 		const setIntervalSpy = vi.spyOn(globalThis, "setInterval");
@@ -243,21 +242,22 @@ describe("StreamingRevealController", () => {
 		const target = makeMessage([{ type: "text", text: "a".repeat(100) }]);
 		controller.begin(component, target);
 
-		fps = 500;
+		fps = 240;
 		controller.setTarget(target);
 
 		expect(setIntervalSpy).toHaveBeenNthCalledWith(1, expect.any(Function), 1000 / DEFAULT_SMOOTH_FPS);
-		expect(setIntervalSpy).toHaveBeenNthCalledWith(2, expect.any(Function), 1000 / MAX_SMOOTH_FPS);
+		expect(setIntervalSpy).toHaveBeenNthCalledWith(2, expect.any(Function), 1000 / 240);
 		expect(clearIntervalSpy).toHaveBeenCalledTimes(1);
 		controller.stop();
 	});
 
 	test("#given a fully drained burst #when a later burst starts #then fractional progress does not leak across the gap", () => {
 		vi.useFakeTimers();
-		const frameMs = 1000 / MAX_SMOOTH_FPS;
+		const fps = 120;
+		const frameMs = 1000 / fps;
 		let now = 0;
 		vi.spyOn(performance, "now").mockImplementation(() => now);
-		const { component, controller } = makeController({ fps: () => MAX_SMOOTH_FPS });
+		const { component, controller } = makeController({ fps: () => fps });
 		controller.begin(component, makeMessage([{ type: "text", text: "abc" }]));
 
 		for (let frame = 1; frame <= 17; frame++) {

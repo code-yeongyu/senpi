@@ -1,6 +1,6 @@
 import { parseStreamingJson } from "@earendil-works/pi-ai";
 import type { ToolExecutionComponent } from "./components/tool-execution.ts";
-import { DEFAULT_SMOOTH_FPS, MAX_SMOOTH_FPS, MIN_SMOOTH_FPS, nextStep } from "./streaming-reveal.ts";
+import { DEFAULT_SMOOTH_FPS, MIN_SMOOTH_FPS, nextStep } from "./streaming-reveal.ts";
 
 export const MIN_TOOL_ARGS_PARSE_DELTA = 64;
 
@@ -132,9 +132,7 @@ export class ToolArgsRevealController {
 
 	#startTimer(restart: boolean): void {
 		const configuredFps = this.#getSmoothStreamingFps();
-		const fps = Number.isFinite(configuredFps)
-			? Math.min(MAX_SMOOTH_FPS, Math.max(MIN_SMOOTH_FPS, configuredFps))
-			: DEFAULT_SMOOTH_FPS;
+		const fps = Number.isFinite(configuredFps) ? Math.max(MIN_SMOOTH_FPS, configuredFps) : DEFAULT_SMOOTH_FPS;
 		if (!restart && this.#timer !== undefined && this.#timerFps === fps) return;
 		this.#stopTimer();
 		const now = performance.now();
