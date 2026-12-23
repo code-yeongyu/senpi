@@ -571,10 +571,10 @@ describe("CombinedAutocompleteProvider", () => {
 			rmSync(rootDir, { recursive: true, force: true });
 		});
 
-		/** An fd whose depth-limited walks run `shallowScript` and whose unlimited walk runs `walkScript`. */
+		/** An fd that lists nothing one level deep, runs `shallowScript` 4 levels deep and `walkScript` without a depth limit. */
 		const fakeFd = (walkScript: string, shallowScript = ""): string => {
 			const path = join(rootDir, "fd");
-			const script = `#!/bin/sh\ncase " $* " in *" --max-depth "*) ${shallowScript}\nexit 0;; esac\necho walk >> '${callLog}'\n${walkScript}\n`;
+			const script = `#!/bin/sh\ncase " $* " in *" --max-depth 1 "*) exit 0;; *" --max-depth 4 "*) ${shallowScript}\nexit 0;; esac\necho walk >> '${callLog}'\n${walkScript}\n`;
 			writeFileSync(path, script, { mode: 0o755 });
 			return path;
 		};
