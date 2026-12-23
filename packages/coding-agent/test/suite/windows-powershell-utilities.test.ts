@@ -2,6 +2,7 @@ import { chmodSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import os, { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { listWindowsProcessRowsSync } from "@earendil-works/pi-agent-core/node";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeTempDir } from "../../../../scripts/vitest-temp.ts";
@@ -20,7 +21,10 @@ import { ensureTool } from "../../src/utils/tools-manager.ts";
 const START = "2026-12-22T01:02:03.0000000Z";
 const START_MS = Date.UTC(2026, 11, 22, 1, 2, 3);
 const TREE_ROW = { pid: 70, parentPid: 4, createdAt: 100n, name: "my app.exe" };
-const workerTreeKill = new URL("../../../senpi-codemode/src/kernels/js/windows-tree-kill.js", import.meta.url).href;
+// Built from path parts, as in senpi-codemode's windows-tree-kill test: knip would count a literal URL as a use of every export.
+const workerTreeKill = pathToFileURL(
+	join(import.meta.dirname, "../../../senpi-codemode/src/kernels/js", "windows-tree-kill.js"),
+).href;
 
 const platform = Object.getOwnPropertyDescriptor(process, "platform");
 let bin: string;
