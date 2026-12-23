@@ -8334,6 +8334,45 @@ export class AgentSession {
 		this._sessionTitlePromise = this._generateSessionTitle(firstPrompt, model, abortController);
 	}
 
+	/**
+	 * Runs a request outside the session's turns on `model`, then on its fallback models while it fails (senpi#9308).
+	 * An abort, an exhausted overflow and a failure the session's own reasons exclude never move on. The last model's
+	 * error is the one thrown. `health` counts the outcome for or against a model: a compaction does, a summary the
+	 * person can repeat and a cosmetic title do not.
+	 */
+	private async _withFallbackModels<T>(
+		model: Model<Api>,
+		signal: AbortSignal,
+		request: (candidate: Model<Api>) => Promise<T>,
+		health = false,
+	): Promise<T> {
+		const fallbacks = this._retryFallback.compactionFallbackCandidates(model, this.thinkingLevel);
+		for (let candidate = model; ; ) {
+			try {
+				const result = await request(candidate);
+				if (health && !signal.aborted && candidate !== model)
+					this._retryFallback.noteServed(`${candidate.provider}/${candidate.id}`);
+				return result;
+			} catch (error) {
+				const next = fallbacks.shift();
+				const errorMessage = error instanceof Error ? error.message : String(error);
+				if (
+					next === undefined ||
+					signal.aborted ||
+					isCompactionExecutionAborted(error) ||
+					(error instanceof Error && error.name === "SummarizationOverflowExhaustedError") ||
+					// Judged by the provider's own words: a label in front hides the status.
+					!this._retryFallback.permitsFallback(
+						error instanceof Error && typeof error.cause === "string" ? error.cause : errorMessage,
+					)
+				)
+					throw error;
+				if (health) this._retryFallback.noteHealthFailure(candidate, this.thinkingLevel, { errorMessage });
+				candidate = next;
+			}
+		}
+	}
+
 	private async _generateSessionTitle(
 		firstPrompt: string,
 		model: Model<Api>,
@@ -8342,17 +8381,19 @@ export class AgentSession {
 		try {
 			// A title is a background, cosmetic job: its auth retry is cancellable with the title and reports
 			// nothing to the UI (no retry banner or summary spinner for a job the user never started).
-			const auth = await this._getSummarizationRequestAuth(model, abortController.signal, {});
-			const title = await generateSessionTitle({
-				firstPrompt,
-				model,
-				auth,
-				sessionId: this.sessionId,
-				baseOptions: this._buildSessionTitleBaseOptions(),
-				retry: sessionTitleRetryPolicy(this.settingsManager.getRetrySettings()),
-				signal: abortController.signal,
-				streamFn: this.agent.streamFunction,
-			});
+			const { signal } = abortController;
+			const title = await this._withFallbackModels(model, signal, async (candidate) =>
+				generateSessionTitle({
+					firstPrompt,
+					model: candidate,
+					auth: await this._getSummarizationRequestAuth(candidate, signal, {}),
+					sessionId: this.sessionId,
+					baseOptions: this._buildSessionTitleBaseOptions(),
+					retry: sessionTitleRetryPolicy(this.settingsManager.getRetrySettings()),
+					signal,
+					streamFn: this.agent.streamFunction,
+				}),
+			);
 			if (abortController.signal.aborted) {
 				return;
 			}
@@ -13011,55 +13052,33 @@ export class AgentSession {
 					// (lifecycle record, preparation, branch) still tracks the session
 					// model. Falls back to the session model when the override is unset
 					// or cannot be resolved.
-					const candidates = [
-						compactionModel,
-						...this._retryFallback.compactionFallbackCandidates(compactionModel, this.thinkingLevel),
-					];
-					for (let index = 0; index < candidates.length; index++) {
-						const candidate = candidates[index];
+					compactionResult = await this._withFallbackModels(compactionModel, signal, async (candidate) => {
 						if (signal.aborted) throw new CompactionCancelledError();
-						try {
-							const {
-								model: requestModel,
-								apiKey,
-								headers,
-								extraBody,
-								env,
-								thinkingLevel,
-							} = await this._getCompactionRequestAuth(
-								candidate,
-								signal,
-								this._summarizationRetryCallbacks({ source: "compaction", reason: request.reason }),
-							);
-							compactionResult = await this._runDefaultCompaction(
-								preparation,
-								requestModel,
-								apiKey,
-								headers,
-								extraBody,
-								request.customInstructions,
-								signal,
-								env,
-								request.reason,
-								thinkingLevel,
-							);
-							if (index > 0) this._retryFallback.noteServed(`${candidate.provider}/${candidate.id}`);
-							break;
-						} catch (candidateError) {
-							if (
-								signal.aborted ||
-								isCompactionExecutionAborted(candidateError) ||
-								(candidateError instanceof Error && candidateError.name === "SummarizationOverflowExhaustedError") ||
-								index === candidates.length - 1
-							) {
-								throw candidateError;
-							}
-							this._retryFallback.noteHealthFailure(candidate, this.thinkingLevel, {
-								errorMessage: candidateError instanceof Error ? candidateError.message : String(candidateError),
-							});
-						}
-					}
-					if (!compactionResult) throw new Error("Compaction failed with no result");
+						const {
+							model: requestModel,
+							apiKey,
+							headers,
+							extraBody,
+							env,
+							thinkingLevel,
+						} = await this._getCompactionRequestAuth(
+							candidate,
+							signal,
+							this._summarizationRetryCallbacks({ source: "compaction", reason: request.reason }),
+						);
+						return await this._runDefaultCompaction(
+							preparation,
+							requestModel,
+							apiKey,
+							headers,
+							extraBody,
+							request.customInstructions,
+							signal,
+							env,
+							request.reason,
+							thinkingLevel,
+						);
+					}, true);
 				}
 				}
 			}
@@ -16798,36 +16817,37 @@ export class AgentSession {
 			let summaryDetails: unknown;
 			let summaryUsage: Usage | undefined;
 			if (options.summarize && entriesToSummarize.length > 0 && !extensionSummary) {
-				const model = this.model!;
-				const {
-					model: requestModel,
-					apiKey,
-					headers,
-					extraBody,
-					env,
-				} = await this._getCompactionRequestAuth(model, this._branchSummaryAbortController.signal);
+				const { signal } = this._branchSummaryAbortController;
 				const branchSummarySettings = this.settingsManager.getBranchSummarySettings();
-				const result = await generateBranchSummary(entriesToSummarize, {
-					model: requestModel,
-					apiKey,
-					headers,
-					extraBody,
-					env,
-					signal: this._branchSummaryAbortController.signal,
-					customInstructions,
-					replaceInstructions,
-					reserveTokens: branchSummarySettings.reserveTokens,
-					streamFn: this._streamWithProviderRequestHook,
-					retry: this.settingsManager.getRetrySettings(),
-					callbacks: this._summarizationRetryCallbacks({
-						source: "branchSummary",
-					}),
+				const result = await this._withFallbackModels(this.model!, signal, async (candidate) => {
+					const {
+						model: requestModel,
+						apiKey,
+						headers,
+						extraBody,
+						env,
+					} = await this._getCompactionRequestAuth(candidate, signal);
+					const summary = await generateBranchSummary(entriesToSummarize, {
+						model: requestModel,
+						apiKey,
+						headers,
+						extraBody,
+						env,
+						signal,
+						customInstructions,
+						replaceInstructions,
+						reserveTokens: branchSummarySettings.reserveTokens,
+						streamFn: this._streamWithProviderRequestHook,
+						retry: this.settingsManager.getRetrySettings(),
+						callbacks: this._summarizationRetryCallbacks({
+							source: "branchSummary",
+						}),
+					});
+					if (summary.error) throw new Error(summary.error, { cause: summary.providerError });
+					return summary;
 				});
 				if (result.aborted) {
 					return { cancelled: true, aborted: true };
-				}
-				if (result.error) {
-					throw new Error(result.error);
 				}
 				summaryText = result.summary;
 				summaryUsage = result.usage;
