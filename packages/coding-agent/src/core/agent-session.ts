@@ -13804,20 +13804,14 @@ export class AgentSession {
 		// responses can still compact and do not reset context accounting.
 		let contextTokens: number;
 		let staleUsageContentTokens: number | undefined;
-		if (inlineReason) {
+		if (inlineReason || !usageScope.usageMatchesProjection) {
+			// A loaded entry's structure holds no text to count: the messages come from the session's context (senpi#7775).
 			contextTokens = this._estimatePrePromptContextTokens(
 				this._persistedContextInMemory() ?? (await this._readPersistedContext()),
 			);
 		} else {
 			const directContextTokens = assistantMessage.usage ? calculateContextTokens(assistantMessage.usage) : 0;
-			if (!usageScope.usageMatchesProjection) {
-				// A loaded entry's structure holds no text to count: the messages come from the session's context (senpi#7775).
-				contextTokens = estimateProjectedContextTokens(
-					{ ...buildProjection(), messages: this._persistedContextMessages() },
-					branch,
-					this._requestPrefix(),
-				).tokens;
-			} else if (assistantMessage.stopReason !== "error" && directContextTokens !== 0) {
+			if (assistantMessage.stopReason !== "error" && directContextTokens !== 0) {
 				contextTokens = this._resolveThresholdContextTokens(directContextTokens);
 			} else {
 				const messages = filterContextExcludedMessages(this.agent.state.messages);
