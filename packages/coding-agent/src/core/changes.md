@@ -1,3 +1,21 @@
+## 2026-12-23 - The message after a policy refusal is answered in a reopened session (senpi#9516)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: when a context edit makes the reported usage stale, `_checkCompaction` estimates through `_estimatePrePromptContextTokens()`, as the pre-prompt check does. Its messages come from the session's context, read from the session file when they are not all in memory, instead of the branch structure.
+
+### Why
+
+- A policy refusal records context edits. In a reopened session the branch structure holds no text (senpi#7775), so counting a thinking part threw and the next prompt failed.
+
+### Why an extension could not handle it
+
+- The estimate runs inside the session's own compaction check, before any extension hook.
+
+### Expected merge conflict zones
+
+- LOW: the stale-usage branch of `_checkCompaction` in `agent-session.ts`.
+
 ## 2026-12-23 - A picture whose spilled copy was removed is read from the session file again (senpi#1631)
 
 ### What changed

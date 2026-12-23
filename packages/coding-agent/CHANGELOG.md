@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.23-4] - 2026-12-23
 
 ### Breaking Changes
 
@@ -9,6 +9,8 @@
 ### Changed
 
 ### Fixed
+
+- After a provider refuses a message in a reopened session, the next message no longer fails with "Cannot read properties of undefined (reading 'length')" ([#9516](https://github.com/code-yeongyu/senpi/issues/9516))
 
 ### Removed
 
