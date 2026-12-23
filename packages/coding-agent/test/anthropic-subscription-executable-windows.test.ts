@@ -14,8 +14,7 @@ import { probeClaudeCodeVersion } from "../src/core/extensions/builtin/anthropic
 const roots: string[] = [];
 
 afterEach(() => {
-	// Windows keeps claude.exe locked for a moment after the version probe that ran it has ended.
-	for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+	for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
 function npmGlobalWithShim(): { bin: string; target: string } {
