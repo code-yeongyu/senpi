@@ -191,7 +191,6 @@ describe("InteractiveMode tool execution update wiring", () => {
 			loadedResourcesContainer: { clear: vi.fn() },
 			chatContainer: { clear: vi.fn() },
 			pendingMessagesContainer: { clear: vi.fn() },
-			compactionTransferAbortControllers: new Map(),
 			renderInitialMessages: vi.fn(),
 			updatePendingMessagesDisplay,
 		});

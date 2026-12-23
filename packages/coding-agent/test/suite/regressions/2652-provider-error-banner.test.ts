@@ -97,9 +97,6 @@ describe("provider error episode: event-driven success-then-terminal", () => {
 		// The prototype-built mode has no field initializers; the compaction success path flushes the
 		// queue through these.
 		const stub = h.mode as unknown as Record<string, unknown>;
-		stub.compactionInFlightMessages = [];
-		stub.compactionQueuedMessages = [];
-		stub.compactionTransferAbortControllers = new Map();
 		await h.event({ type: "message_start", message: { role: "user", content: "go", timestamp: 1 } });
 		for (let i = 0; i < 3; i++)
 			await h.event({

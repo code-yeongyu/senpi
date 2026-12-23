@@ -207,7 +207,7 @@ describe("senpi#6425 Esc contexts", () => {
 		tui.type("/compact");
 		tui.press(ENTER);
 		await compaction.running;
-		const held = tui.nextReturn("reserveQueuedInputOrder");
+		const held = tui.nextReturn("steer");
 		tui.type("resume me");
 		tui.press(ENTER);
 		await held;

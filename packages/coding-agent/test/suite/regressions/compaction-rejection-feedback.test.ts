@@ -135,8 +135,6 @@ describe("Regression: interactive-mode compaction_end fallback", () => {
 			showError: vi.fn(),
 			showStatus: vi.fn(),
 			clearStatusIndicator: vi.fn(),
-			flushCompactionQueue: vi.fn().mockResolvedValue(undefined),
-			compactionQueuedMessages: [] as string[],
 			getSessionLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
 			restoreQueuedMessagesToEditor: vi.fn(),
 			settingsManager: { getShowTerminalProgress: () => false },

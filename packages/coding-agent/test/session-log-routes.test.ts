@@ -488,34 +488,4 @@ describe("session.log stuck-route instrumentation", () => {
 		expect(enqueues.every((line) => typeof line.count === "number" && line.count >= 1)).toBe(true);
 		expect(JSON.stringify(enqueues)).not.toContain("queued steer text");
 	});
-
-	it("logs compaction_queue_enqueue when the TUI parks input during compaction", () => {
-		const queueCompactionMessage = Reflect.get(InteractiveMode.prototype, "queueCompactionMessage");
-		if (typeof queueCompactionMessage !== "function") throw new Error("Expected queueCompactionMessage");
-		const sessionLogger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn() };
-		const context = {
-			optimisticUserEchoes: {
-				begin: vi.fn(() => "pending-test"),
-			},
-			compactionQueuedMessages: [] as Array<{
-				text: string;
-				mode: string;
-				enqueueOrder: number;
-				pendingEchoId?: string;
-			}>,
-			session: { reserveQueuedInputOrder: () => 1 },
-			editor: { addToHistory: vi.fn(), setText: vi.fn() },
-			updatePendingMessagesDisplay: vi.fn(),
-			showStatus: vi.fn(),
-			getSessionLogger: () => sessionLogger,
-		};
-
-		queueCompactionMessage.call(context, "held message", "steer");
-
-		expect(context.compactionQueuedMessages).toHaveLength(1);
-		expect(sessionLogger.debug).toHaveBeenCalledWith(
-			"compaction_queue_enqueue",
-			expect.objectContaining({ mode: "steer", count: 1 }),
-		);
-	});
 });

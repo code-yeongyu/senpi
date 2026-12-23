@@ -329,31 +329,6 @@ describe("optimistic pending user echo", () => {
 		expect(rendered[0]?.replacedWith).toEqual(canonical);
 	});
 
-	it("queues compaction input without painting a sent-looking echo", () => {
-		const beginCalls: string[] = [];
-		const compactionQueuedMessages: unknown[] = [];
-		const context = {
-			optimisticUserEchoes: {
-				begin: (text: string) => {
-					beginCalls.push(text);
-					return "pending-user-stub";
-				},
-			},
-			compactionQueuedMessages,
-			session: { reserveQueuedInputOrder: () => 1 },
-			getSessionLogger: () => ({ debug: () => {} }),
-			editor: { addToHistory: () => {}, setText: () => {} },
-			updatePendingMessagesDisplay: () => {},
-			showStatus: () => {},
-		};
-		const queue = Reflect.get(interactiveModeModule.InteractiveMode.prototype, "queueCompactionMessage");
-		if (typeof queue !== "function") throw new Error("InteractiveMode.queueCompactionMessage is missing");
-		queue.call(context, "queued during compaction", "steer");
-
-		expect(beginCalls).toEqual([]);
-		expect(compactionQueuedMessages).toHaveLength(1);
-	});
-
 	it("is render-only and does not persist before the canonical message", () => {
 		const persisted: AgentMessage[] = [];
 		const { controller, rendered } = createController();

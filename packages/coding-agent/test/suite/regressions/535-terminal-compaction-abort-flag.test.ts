@@ -47,9 +47,6 @@ function createInteractiveContext(harness: Harness) {
 	const context = {
 		isInitialized: true,
 		session: harness.session,
-		compactionQueuedMessages: [] as QueuedMessage[],
-		compactionInFlightMessages: [] as QueuedMessage[],
-		compactionTransferAbortControllers: new Map<QueuedMessage, AbortController>(),
 		compactionEscapeOverrideActive: false,
 		autoCompactionEscapeHandler: undefined,
 		autoCompactionProgressText: "",

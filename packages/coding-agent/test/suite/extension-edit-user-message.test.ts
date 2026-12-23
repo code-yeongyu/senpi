@@ -50,7 +50,6 @@ async function fixture(mode: Mode, metadata = false) {
 		renderInitialMessages: vi.fn(),
 		showStatus: vi.fn(),
 		setExtensionStatus: vi.fn(),
-		flushCompactionQueue: vi.fn(async () => {}),
 		setupAutocompleteProvider: vi.fn(),
 		setupExtensionShortcuts: vi.fn(),
 		showLoadedResources: vi.fn(),

@@ -11,12 +11,6 @@ type Deferred<T> = {
 	readonly resolve: (value: T) => void;
 };
 
-type QueuedMessage = {
-	readonly text: string;
-	readonly mode: "steer" | "followUp";
-	readonly enqueueOrder?: number;
-};
-
 const USER_MARKER = ". [TUI_QUEUED_DOT]";
 const OMO_MARKER = "[OMO_MICROTASK_STEER]";
 const GOAL_MARKER = "[GOAL_FOLLOW_UP]";
@@ -42,13 +36,6 @@ function createAcceptedCompactionExtension() {
 			},
 		}));
 	};
-}
-
-function getFlushCompactionQueue() {
-	const flush = Reflect.get(InteractiveMode.prototype, "flushCompactionQueue");
-	if (typeof flush !== "function") throw new Error("Expected InteractiveMode.flushCompactionQueue");
-	return (context: object, options: { willRetry: boolean; deferAdmission?: boolean }): Promise<void> =>
-		Promise.resolve(flush.call(context, options));
 }
 
 function getClearAllQueues() {
@@ -84,9 +71,6 @@ function getQueueNativeMessage(harness: Harness, mode: "Steer" | "FollowUp") {
 
 function createTuiQueueContext(harness: Harness) {
 	return {
-		compactionQueuedMessages: [] as QueuedMessage[],
-		compactionInFlightMessages: [] as QueuedMessage[],
-		compactionTransferAbortControllers: new Map<QueuedMessage, AbortController>(),
 		isExtensionCommand: () => false,
 		showError: (message: string) => {
 			throw new Error(message);
@@ -112,14 +96,11 @@ function createTuiCompactionEventContext(harness: Harness) {
 		showStatus: (message: string) => void;
 		ui: { requestRender: () => void; terminal: { setProgress: () => void } };
 		settingsManager: { getShowTerminalProgress: () => boolean };
-		flushCompactionQueue: (options: { willRetry: boolean; deferAdmission?: boolean }) => Promise<void>;
-		flushes: Promise<void>[];
 		restoredMessages: string[][];
 		clearAllQueues: () => { steering: string[]; followUp: string[] };
 		editor: { getText: () => string; setText: (text: string) => void };
 		restoreQueuedMessagesToEditor: () => number;
 	};
-	const flushes: Promise<void>[] = [];
 	const statusMessages: string[] = [];
 	const restoredMessages: string[][] = [];
 	let editorText = "";
@@ -141,13 +122,7 @@ function createTuiCompactionEventContext(harness: Harness) {
 		ui: { requestRender: () => {}, terminal: { setProgress: () => {} } },
 		settingsManager: { getShowTerminalProgress: () => false },
 		getSessionLogger: () => ({ debug: () => {}, info: () => {}, warn: () => {} }),
-		flushes,
 		restoredMessages,
-		flushCompactionQueue(options: { willRetry: boolean; deferAdmission?: boolean }) {
-			const flush = getFlushCompactionQueue()(context, options);
-			flushes.push(flush);
-			return flush;
-		},
 		clearAllQueues() {
 			return getClearAllQueues()(context);
 		},
@@ -165,13 +140,9 @@ function createTuiCompactionEventContext(harness: Harness) {
 	return context;
 }
 
-async function submitLikeTui(harness: Harness, context: ReturnType<typeof createTuiQueueContext>, text: string) {
+async function submitLikeTui(harness: Harness, text: string) {
 	if (harness.session.isCompacting) {
-		context.compactionQueuedMessages.push({
-			text,
-			mode: "steer",
-			enqueueOrder: harness.session.reserveQueuedInputOrder(),
-		});
+		await harness.session.steer(text);
 		return;
 	}
 	await harness.session.prompt(text, {
@@ -218,12 +189,6 @@ describe("post-compaction queued input recovery", () => {
 		harnesses.push(harness);
 		harness.setResponses([fauxAssistantMessage("seed context handled")]);
 		await harness.session.prompt("seed persisted context ".repeat(40));
-		const context = createTuiQueueContext(harness);
-		const flushes: Promise<void>[] = [];
-		harness.session.subscribe((event) => {
-			if (event.type !== "compaction_end") return;
-			flushes.push(getFlushCompactionQueue()(context, { willRetry: event.willRetry }));
-		});
 		const recoveryResponse: FauxResponseFactory = () => {
 			recoveryStarted.resolve();
 			return releaseRecovery.promise;
@@ -232,12 +197,10 @@ describe("post-compaction queued input recovery", () => {
 
 		const prompt = harness.session.prompt("initial overflow prompt ".repeat(40));
 		await recoveryStarted.promise;
-		await Promise.all(flushes);
-		const markerSubmission = submitLikeTui(harness, context, USER_MARKER);
+		const markerSubmission = submitLikeTui(harness, USER_MARKER);
 		releaseRecovery.resolve(fauxAssistantMessage("overflow recovery handled"));
 		await Promise.all([prompt, markerSubmission]);
 
-		expect(context.compactionQueuedMessages).toEqual([]);
 		expect(getUserTexts(harness)).toEqual([
 			"seed persisted context ".repeat(40),
 			"initial overflow prompt ".repeat(40),
@@ -257,18 +220,10 @@ describe("post-compaction queued input recovery", () => {
 		harnesses.push(harness);
 		harness.setResponses([fauxAssistantMessage("seed context handled")]);
 		await harness.session.prompt("seed persisted context ".repeat(40));
-		const context = createTuiQueueContext(harness);
-		const flushes: Promise<void>[] = [];
-		harness.session.subscribe((event) => {
-			if (event.type !== "compaction_end") return;
-			flushes.push(getFlushCompactionQueue()(context, { willRetry: event.willRetry }));
-		});
 		harness.setResponses([createOverflowResponse(harness), fauxAssistantMessage("overflow recovery handled")]);
 
 		await harness.session.prompt("initial no-input overflow prompt ".repeat(40));
-		await Promise.all(flushes);
 
-		expect(context.compactionQueuedMessages).toEqual([]);
 		expect(getUserTexts(harness)).toEqual([
 			"seed persisted context ".repeat(40),
 			"initial no-input overflow prompt ".repeat(40),
@@ -304,12 +259,6 @@ describe("post-compaction queued input recovery", () => {
 		harness.setResponses([fauxAssistantMessage("seed context handled")]);
 		await harness.session.prompt("seed persisted context ".repeat(40));
 		continuationsArmed = true;
-		const context = createTuiQueueContext(harness);
-		const flushes: Promise<void>[] = [];
-		harness.session.subscribe((event) => {
-			if (event.type !== "compaction_end") return;
-			flushes.push(getFlushCompactionQueue()(context, { willRetry: event.willRetry }));
-		});
 		const recoveryResponse: FauxResponseFactory = () => {
 			recoveryStarted.resolve();
 			return releaseRecovery.promise;
@@ -324,14 +273,12 @@ describe("post-compaction queued input recovery", () => {
 
 		const prompt = harness.session.prompt("initial competing overflow prompt ".repeat(40));
 		await recoveryStarted.promise;
-		await Promise.all(flushes);
-		const markerSubmission = submitLikeTui(harness, context, USER_MARKER);
+		const markerSubmission = submitLikeTui(harness, USER_MARKER);
 		releaseRecovery.resolve(fauxAssistantMessage("overflow recovery handled"));
 		await Promise.all([prompt, markerSubmission]);
 		await harness.session.agent.waitForIdle();
 
 		const userTexts = getUserTexts(harness);
-		expect(context.compactionQueuedMessages).toEqual([]);
 		expect(userTexts.filter((text) => text === USER_MARKER)).toHaveLength(1);
 		expect(userTexts.filter((text) => text === OMO_MARKER)).toHaveLength(1);
 		expect(userTexts.filter((text) => text === GOAL_MARKER)).toHaveLength(1);
@@ -373,11 +320,7 @@ describe("post-compaction queued input recovery", () => {
 			await getQueueNativeMessage(harness, "Steer")(nativeSteer);
 			await getQueueNativeMessage(harness, "FollowUp")(nativeFollowUp);
 			const context = createTuiCompactionEventContext(harness);
-			context.compactionQueuedMessages.push({
-				text: marker,
-				mode: "steer",
-				enqueueOrder: harness.session.reserveQueuedInputOrder(),
-			});
+			await harness.session.steer(marker);
 			harness.session.subscribe((event) => {
 				if (event.type === "compaction_end") {
 					void getHandleEvent()(context, event);
@@ -395,15 +338,12 @@ describe("post-compaction queued input recovery", () => {
 			} else {
 				await getRunAutoCompaction(harness)(reason!, willRetry);
 			}
-			await Promise.all(context.flushes);
 			await harness.session.waitForSettledSessionWork();
 
 			// Extension rejections and feedback-only aborts always emit willRetry: false,
 			// so every case here is terminal: the marker goes back to the composer and
 			// never reaches a native queue or the provider.
-			expect(context.compactionQueuedMessages).toEqual([]);
 			expect(context.restoredMessages).toEqual([[nativeSteer, nativeFollowUp, marker]]);
-			expect(context.compactionInFlightMessages).toEqual([]);
 			expect(harness.session.getSteeringMessages()).toEqual([]);
 			expect(harness.session.getFollowUpMessages()).toEqual([]);
 			expect(getUserTexts(harness)).not.toContain(marker);
@@ -436,14 +376,11 @@ describe("post-compaction queued input recovery", () => {
 		harness.setResponses([failCompactionProvider]);
 
 		const context = createTuiCompactionEventContext(harness);
+		let queued: Promise<unknown> | undefined;
 		const compactionEnds: Array<Extract<(typeof harness.events)[number], { type: "compaction_end" }>> = [];
 		harness.session.subscribe((event) => {
 			if (event.type === "compaction_start" && event.reason === "overflow") {
-				context.compactionQueuedMessages.push({
-					text: marker,
-					mode: "steer",
-					enqueueOrder: harness.session.reserveQueuedInputOrder(),
-				});
+				queued = harness.session.steer(marker);
 			}
 			if (event.type === "compaction_end" && event.reason === "overflow") {
 				compactionEnds.push(event);
@@ -454,8 +391,9 @@ describe("post-compaction queued input recovery", () => {
 		await expect(harness.session.prompt("retry after overflow")).rejects.toThrow(
 			"Context remains above the compaction threshold because compaction did not complete",
 		);
-		await Promise.all(context.flushes);
 		await harness.session.waitForSettledSessionWork();
+
+		await queued;
 
 		expect(compactionEnds).toHaveLength(1);
 		expect(compactionEnds[0]).toMatchObject({
@@ -466,7 +404,6 @@ describe("post-compaction queued input recovery", () => {
 		});
 		expect(compactionEnds[0]?.errorMessage).toMatch(/Pre-prompt compaction failed/);
 		expect(context.restoredMessages).toEqual([[marker]]);
-		expect(context.compactionQueuedMessages).toEqual([]);
 		expect(harness.session.getSteeringMessages()).toEqual([]);
 		expect(harness.faux.state.callCount).toBe(1);
 	});
@@ -482,11 +419,7 @@ describe("post-compaction queued input recovery", () => {
 		await harness.session.prompt("seed context ".repeat(40));
 		const providerCallsBeforeCompaction = harness.faux.state.callCount;
 		const context = createTuiCompactionEventContext(harness);
-		context.compactionQueuedMessages.push({
-			text: marker,
-			mode: "steer",
-			enqueueOrder: harness.session.reserveQueuedInputOrder(),
-		});
+		await harness.session.steer(marker);
 
 		await getHandleEvent()(context, {
 			type: "compaction_end",
@@ -496,14 +429,11 @@ describe("post-compaction queued input recovery", () => {
 			willRetry: true,
 			errorMessage: "Context overflow recovery failed: transient provider error",
 		});
-		await Promise.all(context.flushes);
 		await harness.session.waitForSettledSessionWork();
 
 		// A retry is still coming, so the queued input is handed to the native steering
 		// queue instead of the editor and must not start its own provider turn.
 		expect(context.restoredMessages).toEqual([]);
-		expect(context.compactionQueuedMessages).toEqual([]);
-		expect(context.compactionInFlightMessages).toEqual([]);
 		expect(harness.session.getSteeringMessages()).toContain(marker);
 		expect(getUserTexts(harness)).not.toContain(marker);
 		expect(harness.faux.state.callCount).toBe(providerCallsBeforeCompaction);
@@ -521,11 +451,7 @@ describe("post-compaction queued input recovery", () => {
 		harness.setResponses([fauxAssistantMessage("seed handled"), fauxAssistantMessage("queued marker handled")]);
 		await harness.session.prompt("seed context ".repeat(40));
 		const context = createTuiCompactionEventContext(harness);
-		context.compactionQueuedMessages.push({
-			text: marker,
-			mode: "steer",
-			enqueueOrder: harness.session.reserveQueuedInputOrder(),
-		});
+		await harness.session.steer(marker);
 		harness.session.subscribe((event) => {
 			if (event.type === "compaction_end") {
 				void getHandleEvent()(context, event);
@@ -533,11 +459,8 @@ describe("post-compaction queued input recovery", () => {
 		});
 
 		await getRunAutoCompaction(harness)("threshold", false);
-		await Promise.all(context.flushes);
 		await harness.session.waitForSettledSessionWork();
 
-		expect(context.compactionQueuedMessages).toEqual([]);
-		expect(context.compactionInFlightMessages).toEqual([]);
 		expect(context.restoredMessages).toEqual([]);
 		expect(getUserTexts(harness).filter((text) => text === marker)).toHaveLength(1);
 		expect(harness.faux.state.callCount).toBe(2);

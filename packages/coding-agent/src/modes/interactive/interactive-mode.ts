@@ -221,11 +221,6 @@ import { ensureTool, type ToolStatus } from "../../utils/tools-manager.ts";
 import { checkForNewPiVersion, getReleaseChangelogUrl } from "../../utils/version-check.ts";
 import { abortedMessageForRendering, isCompactionPause, unrunToolCallText } from "./aborted-error-label.ts";
 import { createChatViewport } from "./chat-viewport.ts";
-import {
-	type CompactionQueuedMessage,
-	transferCompactionQueue,
-	waitForPromptDisposition,
-} from "./compaction-queue-transfer.ts";
 import { afterFirstRender } from "./components/after-first-render.ts";
 import { ArminComponent } from "./components/armin.ts";
 import { getAskUserAnswerHeaders, parseAskUserAnswerFrame } from "./components/ask-user-answer-chip.ts";
@@ -1023,6 +1018,48 @@ interface InteractiveUserInput {
 /** Local copy of pi-tui's image-marker pattern so submission scanning never mutates a shared /g regex. */
 const IMAGE_MARKER_PATTERN = /\[Image #([1-9]\d*)\]/g;
 
+/** A message that goes back to the editor; marker `[Image #N]` in its text stands for `images[N - 1]`. */
+type ReturnedMessage = { readonly text: string; readonly images?: readonly ImageContent[] };
+
+/** Puts messages in front of the draft. Their images get markers numbered through the whole text, as the draft's do. */
+function returnToEditor(
+	{ editor, pendingImages }: { readonly editor: EditorComponent; readonly pendingImages: Map<number, ImageContent> },
+	messages: readonly ReturnedMessage[],
+	draft = editor.getText(),
+): void {
+	const draftImages = new Map(pendingImages);
+	const images: ImageContent[] = [];
+	const renumber = (text: string, imageOf: (id: number) => ImageContent | undefined) =>
+		text.replace(IMAGE_MARKER_PATTERN, (marker, id: string) => {
+			const image = imageOf(Number.parseInt(id, 10));
+			return image === undefined ? marker : `[Image #${images.push(image)}]`;
+		});
+	const parts = messages.map((message) => {
+		const left = [...(message.images ?? [])];
+		const text = renumber(message.text, (id) => {
+			const image = message.images?.[id - 1];
+			const index = image === undefined ? -1 : left.indexOf(image);
+			return index === -1 ? undefined : left.splice(index, 1)[0];
+		});
+		// An RPC client sends images without naming them in the text.
+		return [text, ...left.map((image) => `[Image #${images.push(image)}]`)].join(" ");
+	});
+	parts.push(
+		renumber(draft, (id) => {
+			const image = draftImages.get(id);
+			draftImages.delete(id);
+			return image;
+		}),
+	);
+	const text = parts.filter((part) => part.trim()).join("\n\n");
+	if (images.length > 0) editor.setText("");
+	editor.setText(text);
+	if (images.length === 0) return;
+	editor.setImageMarkerState?.({ ids: images.map((_, index) => index + 1), imageCounter: images.length });
+	pendingImages.clear();
+	for (const [index, image] of images.entries()) pendingImages.set(index + 1, image);
+}
+
 /**
  * The InteractiveMode collaborators {@link attachClipboardImage} needs. Passed
  * explicitly (rather than as `this`) so the paste handler stays a free function
@@ -1375,13 +1412,6 @@ export class InteractiveMode {
 		if (text === undefined) this.updateWorkingIndicatorMessage();
 		else if (this.activeStatusIndicator?.kind === "working") this.activeStatusIndicator.setMessage(text);
 	});
-
-	// Messages queued while compaction is running
-	private compactionQueuedMessages: CompactionQueuedMessage[] = [];
-	private compactionInFlightMessages: CompactionQueuedMessage[] = [];
-	private compactionTransferAbortControllers = new Map<CompactionQueuedMessage, AbortController>();
-	private compactionQueueFlushTail: Promise<void> | undefined;
-	private compactionQueueGeneration = 0;
 
 	// Shutdown state
 	private shutdownRequested = false;
@@ -3199,7 +3229,6 @@ export class InteractiveMode {
 						this.editor.setText(result.editorText);
 					}
 					this.showStatus("Navigated to selected point");
-					void this.flushCompactionQueue({ willRetry: false });
 					return { cancelled: false };
 				},
 				editAssistantMessage: async (entryId, text, options) => {
@@ -3213,7 +3242,6 @@ export class InteractiveMode {
 					}
 					await applyInOrder(this, () => this.renderInitialMessages({ clearChat: true }));
 					this.showStatus("Replaced assistant response");
-					void this.flushCompactionQueue({ willRetry: false });
 					return { cancelled: false, entryId: result.entryId };
 				},
 				editUserMessage: async (entryId, text, options) => {
@@ -3227,7 +3255,6 @@ export class InteractiveMode {
 					}
 					await applyInOrder(this, () => this.renderInitialMessages({ clearChat: true }));
 					this.showStatus("Replaced user prompt");
-					void this.flushCompactionQueue({ willRetry: false });
 					return { cancelled: false, entryId: result.entryId };
 				},
 				switchSession: async (sessionPath, options) => {
@@ -3368,12 +3395,6 @@ export class InteractiveMode {
 		this.loadedResourcesContainer.clear();
 		this.chatContainer.clear();
 		this.pendingMessagesContainer.clear();
-		for (const controller of this.compactionTransferAbortControllers.values()) controller.abort();
-		this.compactionQueueGeneration += 1;
-		this.compactionQueueFlushTail = undefined;
-		this.compactionQueuedMessages = [];
-		this.compactionInFlightMessages = [];
-		this.compactionTransferAbortControllers.clear();
 		this.streamingReveal.stop();
 		this.toolResultReveal.stop();
 		this.streamingComponent = undefined;
@@ -5573,7 +5594,7 @@ export class InteractiveMode {
 						this.editor.setText("");
 						await this.session.prompt(text);
 					} else {
-						this.queueCompactionSubmission(text, "steer", unknownCommandAsText);
+						await this.queueCompactionSubmission(text, "steer", unknownCommandAsText);
 					}
 					return;
 				}
@@ -6162,7 +6183,6 @@ export class InteractiveMode {
 				InteractiveMode.restoreCompactionEscapeOverride(this);
 				this.clearStatusIndicator("compaction");
 				this.autoCompactionProgressText = "";
-				let flushScheduled = false;
 				// Checked before `aborted`: production external-owner rejections are
 				// emitted via `_rejectCompaction(..., true, reason)` and carry
 				// `aborted: true`, so this branch must win for auto reasons or the
@@ -6201,13 +6221,6 @@ export class InteractiveMode {
 					// A successful compaction ends the retry episode: no finish is owed, so a later
 					// never-retried terminal failure must not reopen the banner.
 					this.providerErrors?.clear();
-					// The queue flush is scheduled in the event's own synchronous step, before the transcript is read for
-					// the rebuild below; see the queue resolution at the end of this case.
-					void this.flushCompactionQueue({
-						willRetry: event.willRetry,
-						deferAdmission: false,
-					});
-					flushScheduled = true;
 					// Compaction event consumers in the fork are session-backed and do not
 					// necessarily expose InteractiveMode's SessionManager convenience getter.
 					// Keep the structural fallback for focused handler consumers while using
@@ -6282,24 +6295,12 @@ export class InteractiveMode {
 						this.chatContainer.addChild(new ThemedText(() => theme.fg("error", message), 1, 0));
 					}
 				}
-				// Every terminal compaction_end resolves the TUI compaction queue.
-				// Accepted compactions deliver through prompt admission. Retryable
-				// failures route through the native steer/followUp queues so submitted
-				// input rides along with the retry instead of being silently parked
-				// (field bug: messages typed during a failing compaction were held
-				// forever and lost on session switch). Terminal failures hand the input
-				// back to the editable composer: retrying delivery against the same
-				// over-threshold context would just repeat the failure.
+				// The engine holds what was typed meanwhile (senpi#3549): it sends it after a compaction that completed and
+				// keeps it queued for a retry. After a terminal failure it goes back to the editor: sending it against the
+				// same over-threshold context would just repeat the failure.
 				const compactionSucceeded = event.accepted === true || event.result !== undefined;
-				if (compactionSucceeded) {
-					// A result already scheduled its flush before its transcript read.
-					if (!flushScheduled)
-						void this.flushCompactionQueue({
-							willRetry: event.willRetry,
-							deferAdmission: false,
-						});
-				} else if (event.willRetry === true) {
-					const heldCount = this.compactionQueuedMessages.length;
+				if (!compactionSucceeded && event.willRetry === true) {
+					const heldCount = this.session.getQueuedInputs().length;
 					if (heldCount > 0) {
 						const failureCause =
 							event.errorMessage ?? event.rejectionCause ?? (event.aborted ? "aborted" : "no-result");
@@ -6311,11 +6312,7 @@ export class InteractiveMode {
 							`${heldCount} queued message${heldCount === 1 ? "" : "s"} will send with the next turn (compaction will retry)`,
 						);
 					}
-					void this.flushCompactionQueue({
-						willRetry: true,
-						deferAdmission: true,
-					});
-				} else {
+				} else if (!compactionSucceeded) {
 					const restoredCount = this.restoreQueuedMessagesToEditor();
 					if (restoredCount > 0) {
 						const failureCause =
@@ -7981,17 +7978,14 @@ export class InteractiveMode {
 		// does NOT pass through onSubmit, so the isExtensionCommand check below is the
 		// live dispatch point here: commands go straight to AgentSession.prompt(),
 		// which runs them immediately even while compaction is active, while ordinary
-		// text is queued for delivery after compaction settles. Image attachments
-		// are consumed and dropped VISIBLY inside queueCompactionSubmission - the
-		// queue is text-only, so resolving them here and queueing the text with a
-		// dead marker would lose the images without telling the user.
+		// text is queued, with its images, for delivery after compaction settles.
 		if (this.session.isCompacting) {
 			if (this.isExtensionCommand(text)) {
 				this.editor.addToHistory?.(text);
 				this.editor.setText("");
 				await this.session.prompt(text);
 			} else {
-				this.queueCompactionSubmission(
+				await this.queueCompactionSubmission(
 					text,
 					"followUp",
 					InteractiveMode.confirmsRefusedUnknownCommand(this, text) || unknownCommandAsText,
@@ -8312,7 +8306,7 @@ export class InteractiveMode {
 
 	/**
 	 * The waiting messages in delivery order, steering first. Input the engine records shows the engine's own text and
-	 * status, whoever sent it (senpi#3549); input without an id and the TUI's own compaction buffer have only their text.
+	 * status, whoever sent it (senpi#3549); input without an id has only its text.
 	 * A recorded input still marked queued after it left the queue is being cleared, so it is not listed.
 	 */
 	private getPendingMessageRows(): PendingMessageRow[] {
@@ -8332,78 +8326,43 @@ export class InteractiveMode {
 				const input = clientMessageId === undefined ? undefined : byId.get(clientMessageId);
 				return input === undefined ? { text, mode } : { text: input.text, mode, status: input.statusText };
 			}),
-			...[...this.compactionInFlightMessages, ...this.compactionQueuedMessages].map(({ text, mode }) => ({
-				text,
-				mode,
-			})),
 		];
 		return [...rows.filter((row) => row.mode === "steer"), ...rows.filter((row) => row.mode === "followUp")];
 	}
 
 	/**
 	 * Clear all queued messages and return their contents.
-	 * Clears both session queue and compaction queue.
 	 */
 	private clearAllQueues(options: { abortWillFollow: boolean } = { abortWillFollow: false }): {
 		steering: string[];
 		followUp: string[];
-		ordered: Array<{
-			text: string;
-			mode: "steer" | "followUp";
-			enqueueOrder: number;
-		}>;
+		ordered: Array<ReturnedMessage & { mode: "steer" | "followUp"; enqueueOrder: number }>;
 	} {
 		const clearedNative = this.session.clearQueue(options);
 		const { steering, followUp } = clearedNative;
-		const nativeMessages = clearedNative.ordered ?? [
-			...steering.map((text, enqueueOrder) => ({
-				text,
-				mode: "steer" as const,
-				enqueueOrder,
-			})),
-			...followUp.map((text, index) => ({
-				text,
-				mode: "followUp" as const,
-				enqueueOrder: steering.length + index,
-			})),
-		];
-		const compactionMessages = [...this.compactionInFlightMessages, ...this.compactionQueuedMessages];
-		const compactionSteering = compactionMessages.filter((msg) => msg.mode === "steer").map((msg) => msg.text);
-		const compactionFollowUp = compactionMessages.filter((msg) => msg.mode === "followUp").map((msg) => msg.text);
-		for (const controller of this.compactionTransferAbortControllers.values()) controller.abort();
-		this.compactionInFlightMessages = [];
-		this.compactionTransferAbortControllers.clear();
-		this.compactionQueuedMessages = [];
-		for (const message of compactionMessages) {
-			if (message.pendingEchoId) this.optimisticUserEchoes?.remove(message.pendingEchoId);
-		}
-		const fallbackOrder = nativeMessages.reduce((maximum, message) => Math.max(maximum, message.enqueueOrder), 0);
-		const ordered = [
-			...nativeMessages,
-			...compactionMessages.map((message, index) => ({
-				...message,
-				enqueueOrder: message.enqueueOrder ?? fallbackOrder + index + 1,
-			})),
-		].sort((a, b) => a.enqueueOrder - b.enqueueOrder);
+		const nativeMessages: readonly (ReturnedMessage & { mode: "steer" | "followUp"; enqueueOrder: number })[] =
+			clearedNative.ordered?.map((input) => ({ ...input, images: clearedNative.images?.get(input.queuedId) })) ?? [
+				...steering.map((text, enqueueOrder) => ({
+					text,
+					mode: "steer" as const,
+					enqueueOrder,
+				})),
+				...followUp.map((text, index) => ({
+					text,
+					mode: "followUp" as const,
+					enqueueOrder: steering.length + index,
+				})),
+			];
 		const cleared = {
-			steering: [...steering, ...compactionSteering],
-			followUp: [...followUp, ...compactionFollowUp],
-		} as {
-			steering: string[];
-			followUp: string[];
-			ordered: typeof ordered;
+			steering,
+			followUp,
+			ordered: [...nativeMessages].sort((a, b) => a.enqueueOrder - b.enqueueOrder),
 		};
-		Object.defineProperty(cleared, "ordered", {
-			value: ordered,
-			enumerable: false,
-		});
+		Object.defineProperty(cleared, "ordered", { enumerable: false });
 		return cleared;
 	}
 
 	private updatePendingMessagesDisplay(): void {
-		this.sessionControlHost?.noteBufferedElsewhere(
-			this.compactionQueuedMessages.length + this.compactionInFlightMessages.length > 0,
-		);
 		this.pendingMessagesContainer.clear();
 		const rows = this.getPendingMessageRows();
 		if (rows.length > 0) {
@@ -8438,18 +8397,14 @@ export class InteractiveMode {
 
 	private restoreQueuedMessagesToEditor(options?: { currentText?: string; failed?: readonly string[] }): number {
 		const { steering, followUp, ordered } = this.clearAllQueues();
-		const allQueued = [
-			...(options?.failed ?? []),
-			...(ordered?.map((message) => message.text) ?? [...steering, ...followUp]),
-		];
+		// The record of a failed message keeps no images, so its markers have nothing behind them any more.
+		const failed = (options?.failed ?? []).map((text) => ({ text: text.replace(IMAGE_MARKER_PATTERN, "").trim() }));
+		const allQueued = [...failed, ...(ordered ?? [...steering, ...followUp].map((text) => ({ text })))];
 		if (allQueued.length === 0) {
 			this.updatePendingMessagesDisplay();
 			return 0;
 		}
-		const queuedText = allQueued.join("\n\n");
-		const currentText = options?.currentText ?? this.editor.getText();
-		const combinedText = [queuedText, currentText].filter((t) => t.trim()).join("\n\n");
-		this.editor.setText(combinedText);
+		returnToEditor({ editor: this.editor, pendingImages: this.pendingImages }, allQueued, options?.currentText);
 		this.updatePendingMessagesDisplay();
 		return allQueued.length;
 	}
@@ -8467,7 +8422,7 @@ export class InteractiveMode {
 		const { steering, followUp, ordered } = this.clearAllQueues({
 			abortWillFollow: true,
 		});
-		const allQueued = ordered?.map((message) => message.text) ?? [...steering, ...followUp];
+		const allQueued = ordered ?? [...steering, ...followUp].map((text) => ({ text }));
 		this.updatePendingMessagesDisplay();
 		await this.session.stop();
 
@@ -8475,10 +8430,7 @@ export class InteractiveMode {
 			return 0;
 		}
 
-		const queuedText = allQueued.join("\n\n");
-		const currentText = this.editor.getText();
-		const combinedText = [queuedText, currentText].filter((t) => t.trim()).join("\n\n");
-		this.editor.setText(combinedText);
+		returnToEditor({ editor: this.editor, pendingImages: this.pendingImages }, allQueued);
 		return allQueued.length;
 	}
 
@@ -8497,56 +8449,32 @@ export class InteractiveMode {
 		});
 	}
 
-	private queueCompactionMessage(
+	/** Queues a submission in the engine while a compaction or tree navigation runs; it is sent when that ends. */
+	private async queueCompactionSubmission(
 		text: string,
 		mode: "steer" | "followUp",
-		droppedImageCount = 0,
 		unknownCommandAsText = false,
-	): void {
-		// No optimistic echo here: compaction-queued input is waiting state and must
-		// render only in the pending-messages display until it is actually delivered.
-		this.compactionQueuedMessages.push({
-			text,
-			mode,
-			enqueueOrder: this.session.reserveQueuedInputOrder(),
-			...(unknownCommandAsText ? { unknownCommandAsText } : {}),
-		});
-		this.getSessionLogger().debug("compaction_queue_enqueue", {
-			mode,
-			count: this.compactionQueuedMessages.length,
-		});
+	): Promise<void> {
+		// Resolve BEFORE setText(""): clearing the editor drops the pending images.
+		const images = this.takeSubmissionImages(text);
 		this.editor.addToHistory?.(text);
 		this.editor.setText("");
+		const options = {
+			clientMessageId: tuiInputId(this.session.sessionId),
+			...(unknownCommandAsText ? {} : { refuseUnknownCommand: true }),
+		};
+		let disposition: Awaited<ReturnType<AgentSession["steer"]>>;
+		try {
+			disposition =
+				mode === "steer"
+					? await this.session.steer(text, images, options)
+					: await this.session.followUp(text, images, options);
+		} catch (error) {
+			if (error instanceof UnknownCommandError && this.reportUnknownCommandRejection(error, text)) return;
+			throw error;
+		}
 		this.updatePendingMessagesDisplay();
-		this.showStatus(
-			droppedImageCount > 0
-				? `Queued message for after compaction; dropped ${droppedImageCount} image${droppedImageCount > 1 ? "s" : ""}: messages sent during compaction cannot carry images - paste again after compaction finishes`
-				: "Queued message for after compaction",
-		);
-	}
-
-	/**
-	 * Queue a user submission for delivery after compaction. The compaction
-	 * queue carries text only, so pasted attachments are dropped here -
-	 * VISIBLY, never silently, mirroring attachClipboardImage's paste-time
-	 * contract - and their `[Image #N]` markers are stripped, because a queued
-	 * literal marker has no payload behind it and would ship an unreadable
-	 * `[Image #N]` string to the model once the queue drains.
-	 */
-	private queueCompactionSubmission(text: string, mode: "steer" | "followUp", unknownCommandAsText = false): void {
-		const images = this.takeSubmissionImages(text);
-		if (images.length === 0) {
-			this.queueCompactionMessage(text, mode, 0, unknownCommandAsText);
-			return;
-		}
-		const queued = text.replace(IMAGE_MARKER_PATTERN, "").trim();
-		if (queued) {
-			this.queueCompactionMessage(queued, mode, images.length, unknownCommandAsText);
-			return;
-		}
-		this.showStatus(
-			`Dropped ${images.length} image${images.length > 1 ? "s" : ""}: messages sent during compaction cannot carry images - paste again after compaction finishes`,
-		);
+		if (disposition === "queued") this.showStatus("Queued message for after compaction");
 	}
 
 	private hasRegisteredCommand(command: string): boolean {
@@ -8580,127 +8508,6 @@ export class InteractiveMode {
 		const spaceIndex = text.indexOf(" ");
 		const commandName = spaceIndex === -1 ? text.slice(1) : text.slice(1, spaceIndex);
 		return !!extensionRunner.getCommand(commandName);
-	}
-
-	private async flushCompactionQueue(options?: { willRetry?: boolean; deferAdmission?: boolean }): Promise<void> {
-		const session = this.session;
-		const generation = this.compactionQueueGeneration ?? 0;
-		const previousFlush = this.compactionQueueFlushTail;
-		const runTransfer = async (): Promise<void> => {
-			if ((this.compactionQueueGeneration ?? 0) !== generation || this.session !== session) return;
-			await transferCompactionQueue(
-				{
-					takeBatch: () => {
-						const batch = this.compactionQueuedMessages;
-						this.compactionQueuedMessages = [];
-						this.compactionInFlightMessages.push(...batch);
-						for (const message of batch) {
-							this.compactionTransferAbortControllers.set(message, new AbortController());
-						}
-						this.updatePendingMessagesDisplay();
-						return batch;
-					},
-					commitAccepted: (message) => {
-						const index = this.compactionInFlightMessages.indexOf(message);
-						if (index === -1) return false;
-						this.compactionInFlightMessages.splice(index, 1);
-						this.compactionTransferAbortControllers.delete(message);
-						this.updatePendingMessagesDisplay();
-						return true;
-					},
-					restoreUndelivered: (messages) => {
-						const restorable = messages.filter((message) => this.compactionInFlightMessages.includes(message));
-						const restorableSet = new Set(restorable);
-						this.compactionInFlightMessages = this.compactionInFlightMessages.filter(
-							(message) => !restorableSet.has(message),
-						);
-						for (const message of restorable) this.compactionTransferAbortControllers.delete(message);
-						this.compactionQueuedMessages = [...restorable, ...this.compactionQueuedMessages];
-						this.updatePendingMessagesDisplay();
-						return restorable.length;
-					},
-					isCommand: (message) => this.isExtensionCommand(message.text),
-					deliverCommand: async (message) => {
-						const pendingEchoId = message.pendingEchoId;
-						try {
-							await session.prompt(
-								message.text,
-								pendingEchoId
-									? submissionOptions(this.optimisticUserEchoes, pendingEchoId, session)
-									: undefined,
-							);
-						} catch (error) {
-							if (pendingEchoId) this.optimisticUserEchoes.reject(pendingEchoId);
-							throw error;
-						}
-					},
-					deliverFirstPrompt: (message) =>
-						waitForPromptDisposition(
-							(preflightResult, promptDisposition) => {
-								const echoOptions = message.pendingEchoId
-									? submissionOptions(this.optimisticUserEchoes, message.pendingEchoId, session)
-									: undefined;
-								return session.prompt(message.text, {
-									streamingBehavior: message.mode,
-									...(message.unknownCommandAsText ? { unknownCommandAsText: true } : {}),
-									preflightResult: (success) => {
-										echoOptions?.preflightResult(success);
-										preflightResult(success);
-									},
-									promptDisposition: (disposition) => {
-										echoOptions?.promptDisposition(disposition);
-										promptDisposition(disposition);
-									},
-									signal: this.compactionTransferAbortControllers.get(message)?.signal,
-								});
-							},
-							(error) => {
-								if ((this.compactionQueueGeneration ?? 0) !== generation || this.session !== session) return;
-								this.showError(
-									`Queued prompt failed after acceptance: ${error instanceof Error ? error.message : String(error)}`,
-								);
-							},
-						).catch((error: unknown) => {
-							// A rejected unknown command is consumed here, so it cannot block the queue behind it.
-							if (
-								error instanceof UnknownCommandError &&
-								this.reportUnknownCommandRejection(error, message.text)
-							)
-								return "handled" as const;
-							throw error;
-						}),
-					deliverQueued: (message) => {
-						if (message.enqueueOrder === undefined) {
-							return message.mode === "followUp" ? session.followUp(message.text) : session.steer(message.text);
-						}
-						return message.mode === "followUp"
-							? session.followUp(message.text, undefined, {
-									enqueueOrder: message.enqueueOrder,
-								})
-							: session.steer(message.text, undefined, {
-									enqueueOrder: message.enqueueOrder,
-								});
-					},
-					reportFailure: (error, undeliveredCount) => {
-						this.showError(
-							`Failed to send queued message${undeliveredCount === 1 ? "" : "s"}: ${
-								error instanceof Error ? error.message : String(error)
-							}`,
-						);
-					},
-				},
-				options,
-			);
-			this.updatePendingMessagesDisplay();
-		};
-		const currentFlush = previousFlush ? previousFlush.then(runTransfer, runTransfer) : runTransfer();
-		const settledFlush = currentFlush.catch(() => undefined);
-		this.compactionQueueFlushTail = settledFlush;
-		try {
-			await currentFlush;
-		} finally {
-			if (this.compactionQueueFlushTail === settledFlush) this.compactionQueueFlushTail = undefined;
-		}
 	}
 
 	/** Move pending bash components from pending area to chat */
@@ -9875,7 +9682,6 @@ export class InteractiveMode {
 				this.editor.setText(result.editorText);
 			}
 			this.showStatus(flow.successStatus);
-			void this.flushCompactionQueue({ willRetry: false });
 		} catch (error) {
 			this.showError(error instanceof Error ? error.message : String(error));
 		} finally {

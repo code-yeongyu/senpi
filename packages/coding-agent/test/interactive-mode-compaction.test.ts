@@ -45,12 +45,7 @@ function makeCompactionFakeThis<T extends object>(overrides: T) {
 		showWarning: vi.fn(),
 		showStatus: vi.fn(),
 		clearStatusIndicator: vi.fn(),
-		compactionQueuedMessages: [] as Array<{
-			text: string;
-			mode: "steer" | "followUp";
-		}>,
 		getSessionLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn() }),
-		flushCompactionQueue: vi.fn().mockResolvedValue(undefined),
 		restoreQueuedMessagesToEditor: vi.fn(),
 		settingsManager: { getShowTerminalProgress: () => false },
 		ui: { requestRender: vi.fn(), terminal: { setProgress: vi.fn() } },
@@ -371,10 +366,6 @@ describe("InteractiveMode compaction events", () => {
 			kind: "compaction",
 			usage,
 		});
-		expect(fakeThis.flushCompactionQueue).toHaveBeenCalledWith({
-			willRetry: false,
-			deferAdmission: false,
-		});
 		expect(fakeThis.restoreQueuedMessagesToEditor).not.toHaveBeenCalled();
 	});
 
@@ -508,7 +499,6 @@ describe("InteractiveMode compaction events", () => {
 		"compaction queue recovery restores queued messages after terminal compaction failure: %s",
 		async (_name, errorMessage) => {
 			const fakeThis = makeCompactionFakeThis({
-				compactionQueuedMessages: [{ text: "queued during compaction", mode: "steer" as const }],
 				restoreQueuedMessagesToEditor: vi.fn().mockReturnValue(1),
 			});
 
@@ -534,7 +524,6 @@ describe("InteractiveMode compaction events", () => {
 			});
 
 			expect(fakeThis.restoreQueuedMessagesToEditor).toHaveBeenCalledTimes(1);
-			expect(fakeThis.flushCompactionQueue).not.toHaveBeenCalled();
 			// The status must describe restoration, not promise a next-turn send.
 			const statuses = fakeThis.showStatus.mock.calls.map((call) => String(call[0]));
 			expect(statuses.some((message) => /restored to the editor/i.test(message))).toBe(true);
@@ -542,9 +531,9 @@ describe("InteractiveMode compaction events", () => {
 		},
 	);
 
-	test("compaction queue recovery defers retryable failures to the native queues", async () => {
+	test("compaction queue recovery leaves input queued for a retryable failure", async () => {
 		const fakeThis = makeCompactionFakeThis({
-			compactionQueuedMessages: [{ text: "queued during compaction", mode: "steer" as const }],
+			session: { getQueuedInputs: () => [{ text: "queued during compaction", mode: "steer" as const }] },
 			restoreQueuedMessagesToEditor: vi.fn().mockReturnValue(0),
 		});
 
@@ -569,13 +558,8 @@ describe("InteractiveMode compaction events", () => {
 			errorMessage: "Pre-prompt compaction failed: transient provider error",
 		});
 
-		// A retryable failure keeps the upstream native-queue handoff so the queued
-		// input rides along with the retry instead of returning to the editor.
+		// The engine keeps the input queued, so it goes out with the retry instead of returning to the editor.
 		expect(fakeThis.restoreQueuedMessagesToEditor).not.toHaveBeenCalled();
-		expect(fakeThis.flushCompactionQueue).toHaveBeenCalledWith({
-			willRetry: true,
-			deferAdmission: true,
-		});
 		expect(fakeThis.showStatus.mock.calls.map((call) => String(call[0])).join("\n")).toMatch(/queued message/i);
 	});
 
@@ -616,7 +600,6 @@ describe("InteractiveMode compaction events", () => {
 		expect(feedback).toMatch(/would.?overflow|overflow|rejected/i);
 		// A terminal rejection restores editor-owned input instead of submitting it
 		// through a recursive post-compaction prompt path or a native queue handoff.
-		expect(fakeThis.flushCompactionQueue).not.toHaveBeenCalled();
 		expect(fakeThis.restoreQueuedMessagesToEditor).toHaveBeenCalledTimes(1);
 	});
 
@@ -833,50 +816,6 @@ describe("InteractiveMode compaction events", () => {
 		expect(fakeThis.ui.requestRender).toHaveBeenCalledTimes(2);
 	});
 
-	test("preserves steering behavior when flushing into an active agent run", async () => {
-		const message = { text: "change direction", mode: "steer" as const };
-		const fakeThis = {
-			compactionQueuedMessages: [message],
-			compactionInFlightMessages: [] as (typeof message)[],
-			compactionTransferAbortControllers: new Map<typeof message, AbortController>(),
-			session: {
-				clearQueue: vi.fn(),
-				prompt: vi.fn().mockImplementation(
-					(
-						_text: string,
-						options?: {
-							preflightResult?: (success: boolean) => void;
-							promptDisposition?: (disposition: "handled" | "queued" | "started") => void;
-						},
-					) => {
-						options?.promptDisposition?.("started");
-						options?.preflightResult?.(true);
-						return Promise.resolve();
-					},
-				),
-				steer: vi.fn().mockResolvedValue(undefined),
-				followUp: vi.fn().mockResolvedValue(undefined),
-			},
-			isExtensionCommand: vi.fn().mockReturnValue(false),
-			updatePendingMessagesDisplay: vi.fn(),
-			showError: vi.fn(),
-		};
-
-		const flushCompactionQueue = Reflect.get(InteractiveMode.prototype, "flushCompactionQueue") as (
-			this: typeof fakeThis,
-			options?: { willRetry?: boolean },
-		) => Promise<void>;
-
-		await flushCompactionQueue.call(fakeThis, { willRetry: false });
-
-		expect(fakeThis.session.prompt).toHaveBeenCalledWith(
-			"change direction",
-			expect.objectContaining({ streamingBehavior: "steer" }),
-		);
-		expect(fakeThis.compactionQueuedMessages).toEqual([]);
-		expect(fakeThis.showError).not.toHaveBeenCalled();
-	});
-
 	test("restores the normal escape handler after a superseded compaction sequence", async () => {
 		const statusContainer = new Container();
 		const abortCompaction = vi.fn();
@@ -932,16 +871,11 @@ describe("InteractiveMode compaction events", () => {
 			updateEditorBorderColor: vi.fn(),
 			showTreeSelector: vi.fn(),
 			showUserMessageSelector: vi.fn(),
-			compactionQueuedMessages: [] as Array<{
-				text: string;
-				mode: "steer" | "followUp";
-			}>,
 			getSessionLogger: () => ({
 				debug: vi.fn(),
 				info: vi.fn(),
 				warn: vi.fn(),
 			}),
-			flushCompactionQueue: vi.fn().mockResolvedValue(undefined),
 			settingsManager: {
 				getShowTerminalProgress: () => false,
 				getDoubleEscapeAction: () => "none",
