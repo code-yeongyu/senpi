@@ -195,12 +195,18 @@ describe("Bedrock thinking payload", () => {
 		{ model: { ...profile, name: "ClaudeSonnet45" }, expected: [{ text: "previous answer" }] },
 		{ model: { ...profile, name: "Anthropic Claude (Sonnet 4.5)" }, expected: [{ text: "previous answer" }] },
 		{ model: { ...profile, name: "Claude: Sonnet 4.5" }, expected: [{ text: "previous answer" }] },
+		{ model: { ...profile, name: "Claude v4.5 Sonnet" }, expected: [{ text: "previous answer" }] },
+		{ model: { ...profile, name: "prod_claude_v4_5_sonnet" }, expected: [{ text: "previous answer" }] },
+		{
+			model: { ...opus, id: "us.anthropic.claude-3-5-sonnet-20241022-v2:0", name: "production" },
+			expected: [{ text: "previous answer" }],
+		},
 		{ model: { ...profile, upstreamModelId: nova.id }, expected: withReasoning },
 		{ model: { ...nova, id: profile.id }, expected: withReasoning },
 		{ model: { ...nova, id: profile.id, name: "production" }, expected: withReasoning },
 		{ model: { ...nova, id: profile.id, name: "Nova Pro (Claude Code compatible)" }, expected: withReasoning },
 		{ model: { ...nova, id: profile.id, name: "NotClaudeSonnet" }, expected: withReasoning },
-	])("replays history with thinking off for $model.name ($model.upstreamModelId)", async ({ model, expected }) => {
+	])("replays history with thinking off for $model.name ($model.id, $model.upstreamModelId)", async ({ model, expected }) => {
 		const previousAssistant: AssistantMessage = {
 			role: "assistant",
 			api: "bedrock-converse-stream",
