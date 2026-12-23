@@ -24,7 +24,7 @@ export function fixture() {
 		platform: "win32",
 		arch: "x64",
 		execPath: join(root, "senpi.exe"),
-		standalone: false,
+		install: "unpacking" as const,
 		packageDir(name: string) {
 			expect(name).toBe("@code-yeongyu/senpi-shell-win32-x64");
 			return pkg;

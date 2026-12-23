@@ -534,6 +534,10 @@
       "class": "constant",
       "reason": "value computed or aliased at load; never written after load"
     },
+    "packages/agent/src/harness/env/windows-bash.ts#RECOVERY": {
+      "class": "constant",
+      "reason": "lookup data literal; never written after load"
+    },
     "packages/agent/src/harness/env/windows-bash.ts#mayHaveWslDistribution": {
       "class": "per-copy-safe",
       "reason": "closure over the answer already read from the registry; a split only reads it once more"

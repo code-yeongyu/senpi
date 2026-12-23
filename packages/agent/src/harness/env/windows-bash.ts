@@ -44,8 +44,8 @@ export interface BundledShellOptions {
 	platform: string;
 	arch: string;
 	execPath: string;
-	/** Whether the running program is a single binary, which unpacks the shell beside itself, and not an npm install. */
-	standalone: boolean;
+	/** How the running program was installed. */
+	install: BundledShellInstall;
 	packageDir?: (name: string) => string | undefined;
 	readText: (path: string) => string | undefined;
 	/** Return stat.size for existing paths (including directories), undefined for missing paths. */
@@ -53,8 +53,11 @@ export interface BundledShellOptions {
 	canStart?: (bashPath: string) => { ok: true } | { ok: false; code: string };
 	expected: { version: string; artifacts: Partial<Record<Host, { files: Files }>> } | null;
 }
-/** How the shell gets onto the machine: unpacked beside a single binary, or as an npm package. */
-type BundledShellInstall = "binary" | "npm";
+/**
+ * How the shell gets onto the machine: as an npm package, beside a binary that unpacks it at start, or beside a
+ * binary from a release archive, which nothing unpacks again.
+ */
+export type BundledShellInstall = "npm" | "unpacking" | "archive";
 export type BundledShellFailure =
 	/** No bundled shell is available for this build or host. */
 	| { kind: "missing"; searched: [] }
@@ -99,11 +102,11 @@ export function locateBundledShell(options: BundledShellOptions): BundledShellRe
 	const host = bundledShellHost(options.platform, options.arch);
 	if (!host || !options.expected) return { kind: "missing", searched: [] };
 	const beside = join(dirname(options.execPath), "native", "shell", host);
-	if (options.fileSize(beside) !== undefined) return inspect(beside, "binary", host, options);
+	if (options.fileSize(beside) !== undefined) return inspect(beside, options.install, host, options);
 	const name = `@code-yeongyu/senpi-shell-${host}`;
 	const pkg = options.packageDir?.(name);
 	if (pkg && options.fileSize(pkg) !== undefined) return inspect(pkg, "npm", host, options);
-	return { kind: "missing", searched: [beside, pkg ?? name], install: options.standalone ? "binary" : "npm" };
+	return { kind: "missing", searched: [beside, pkg ?? name], install: options.install };
 }
 
 /**
@@ -132,6 +135,29 @@ export function bundledShellBlockedHint(path: string): string {
 	return `Your antivirus software or Smart App Control may have blocked ${path}; install Git for Windows or set shellPath to avoid the bundled shell.`;
 }
 
+const BLOCKED_BASH = "bash.exe in your antivirus or security software if it was quarantined or blocked";
+const OTHER_BASH = "or use Git for Windows, a bash on PATH or shellPath.";
+
+/**
+ * The way out of a missing or broken bundled shell: `option` in the numbered list, `action` at the end of the last line.
+ * The session log splits that line at its last "; " and cuts each part at 200 characters, so an action has no "; " and
+ * leaves the folder, which can be long, to the cause.
+ */
+const RECOVERY: Record<BundledShellInstall, { option: (dir: string) => string; action: string }> = {
+	npm: {
+		option: () => "Reinstall with optional dependencies to get the bundled shell",
+		action: "reinstall with optional dependencies to restore it.",
+	},
+	unpacking: {
+		option: (dir) => `Allow ${BLOCKED_BASH}, delete ${dir}, and restart to unpack it again`,
+		action: `allow ${BLOCKED_BASH}, delete that folder and restart to unpack it again, ${OTHER_BASH}`,
+	},
+	archive: {
+		option: () => `Allow ${BLOCKED_BASH} and extract the release archive again`,
+		action: `allow ${BLOCKED_BASH} and extract the release archive again, ${OTHER_BASH}`,
+	},
+};
+
 export function noBashShellMessage({
 	gitBashSearched,
 	bundled,
@@ -146,31 +172,20 @@ export function noBashShellMessage({
 	];
 	// A shell that is present but unusable was probably blocked, and a reinstalled one would be blocked again.
 	if (bundled.kind === "missing" && "install" in bundled)
-		choices.unshift(
-			bundled.install === "npm"
-				? "Reinstall with optional dependencies to get the bundled shell"
-				: `Allow bash.exe in your antivirus or security software if it was quarantined or blocked, delete ${bundled.searched[0]}, and restart to unpack it again`,
-		);
+		choices.unshift(RECOVERY[bundled.install].option(bundled.searched[0]));
 	const options =
 		`No bash shell found. Options:\n${choices.map((choice, index) => `  ${index + 1}. ${choice}\n`).join("")}\n` +
 		`Searched Git Bash in:\n${gitBashSearched.map((p) => `  ${p}`).join("\n")}\n`;
 	if (!("install" in bundled)) return `${options}Bundled shell is not available for this build or host.`;
-	const npm = bundled.install === "npm";
 	const detail =
 		bundled.kind === "invalid"
 			? `invalid at ${bundled.dir}: ${bundled.reason}`
-			: npm
+			: bundled.install === "npm"
 				? `missing (searched ${bundled.searched.join(", ")}; omitting optional dependencies leaves it out)`
 				: `missing at ${bundled.searched[0]}`;
-	// The session log splits this line at its last "; " and cuts each part at 200 characters: the way out has no "; " and
-	// leaves the folder, which can be long, to the cause.
-	const recovery = npm
-		? "reinstall with optional dependencies to restore it."
-		: "allow bash.exe in your antivirus or security software if it was quarantined or blocked, " +
-			"delete that folder and restart to unpack it again, or use Git for Windows, a bash on PATH or shellPath.";
 	return (
 		options +
-		`Bundled shell ${detail}; ${recovery}` +
+		`Bundled shell ${detail}; ${RECOVERY[bundled.install].action}` +
 		(bundled.kind === "invalid" && bundled.blocked
 			? `\n${bundledShellBlockedHint(join(bundled.dir, "bash.exe"))}`
 			: "")

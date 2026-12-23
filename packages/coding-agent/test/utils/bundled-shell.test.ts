@@ -54,12 +54,15 @@ describe("the production locator", () => {
 	});
 
 	it.each([
-		[true, "binary"],
-		[false, "npm"],
+		{ compiled: true, omo: "1", install: "unpacking" },
+		{ compiled: true, omo: undefined, install: "archive" },
+		{ compiled: false, omo: "1", install: "npm" },
+		{ compiled: false, omo: undefined, install: "npm" },
 	])(
-		"reports a shell directory the system does not let it read as missing (compiled binary: %s)",
-		(compiled, install) => {
+		"reports a shell directory the system does not let it read as missing ($install: compiled $compiled, OMO_NATIVE $omo)",
+		({ compiled, omo, install }) => {
 			vi.spyOn(bunBinary as { isBunBinary: boolean }, "isBunBinary", "get").mockReturnValue(compiled);
+			vi.stubEnv("OMO_NATIVE", omo);
 			for (const [key, value] of Object.entries({ platform: "win32", arch: "x64" }))
 				Object.defineProperty(process, key, { configurable: true, value });
 			vi.spyOn(pin as { BUNDLED_SHELL_PIN: unknown }, "BUNDLED_SHELL_PIN", "get").mockReturnValue({
@@ -127,15 +130,19 @@ describe("shellFailureLogFields", () => {
 
 	const dir = `C:\\${"d; ".repeat(80)}\\native\\shell\\win32-x64`;
 	const reason = "Missing bash.exe; antivirus software may have quarantined the file";
-	const allow = "allow bash.exe in your antivirus or security software if it was quarantined or blocked, ";
-	const binary = `${allow}delete that folder and restart to unpack it again, or use Git for Windows, a bash on PATH or shellPath.`;
-	const npm = "reinstall with optional dependencies to restore it.";
-	it.each<[string, BundledShellFailure, string]>([
-		["an invalid binary shell", { kind: "invalid", dir, reason, install: "binary" }, binary],
-		["a missing binary shell", { kind: "missing", searched: [dir], install: "binary" }, binary],
-		["an invalid npm shell", { kind: "invalid", dir, reason, install: "npm" }, npm],
-		["a missing npm shell", { kind: "missing", searched: [dir], install: "npm" }, npm],
-	])("logs the whole way out of %s, however long its path is", (_name, bundled, expected) => {
+	const allow = "allow bash.exe in your antivirus or security software if it was quarantined or blocked";
+	const other = "or use Git for Windows, a bash on PATH or shellPath.";
+	const actions = {
+		npm: "reinstall with optional dependencies to restore it.",
+		unpacking: `${allow}, delete that folder and restart to unpack it again, ${other}`,
+		archive: `${allow} and extract the release archive again, ${other}`,
+	} as const;
+	it.each(
+		(["npm", "unpacking", "archive"] as const).flatMap((install): [string, BundledShellFailure, string][] => [
+			[`an invalid ${install} shell`, { kind: "invalid", dir, reason, install }, actions[install]],
+			[`a missing ${install} shell`, { kind: "missing", searched: [dir], install }, actions[install]],
+		]),
+	)("logs the whole way out of %s, however long its path is", (_name, bundled, expected) => {
 		const message = noBashShellMessage({ gitBashSearched: [], bundled });
 		const { cause, action } = shellFailureLogFields(message);
 		expect(action).toBe(expected);

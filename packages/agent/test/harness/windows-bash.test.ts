@@ -72,7 +72,7 @@ it("rejects an arm64 manifest on x64", () => {
 });
 it("missing lists both searched paths", () => {
 	const { beside, pkg, options } = fixture();
-	expect(locateBundledShell(options)).toEqual({ kind: "missing", searched: [beside, pkg], install: "npm" });
+	expect(locateBundledShell(options)).toEqual({ kind: "missing", searched: [beside, pkg], install: "unpacking" });
 });
 it("non-win32 host is undefined", () => {
 	expect(bundledShellHost("linux", "x64")).toBeUndefined();
@@ -107,8 +107,8 @@ it.each<[string, BundledShellFailure, string[]]>([
 		["optional dependencies", "git-scm.com", "PATH", "shellPath"],
 	],
 	[
-		"missing from a single binary",
-		{ kind: "missing", searched: ["beside", "package"], install: "binary" },
+		"missing from a self-unpacking binary",
+		{ kind: "missing", searched: ["beside", "package"], install: "unpacking" },
 		["delete beside, and restart", "git-scm.com", "PATH", "shellPath"],
 	],
 	["not built for this host", { kind: "missing", searched: [] }, ["git-scm.com", "PATH", "shellPath"]],
@@ -119,7 +119,7 @@ it.each<[string, BundledShellFailure, string[]]>([
 	],
 	[
 		"damaged",
-		{ kind: "invalid", dir: "bad", reason: "Missing sh.exe", install: "binary" },
+		{ kind: "invalid", dir: "bad", reason: "Missing sh.exe", install: "unpacking" },
 		["git-scm.com", "PATH", "shellPath"],
 	],
 ])(
@@ -159,7 +159,7 @@ it("a refusing canStart reports a blocked shell and ends with the hint", () => {
 		kind: "invalid",
 		dir: beside,
 		reason: "refused to start (EACCES)",
-		install: "binary",
+		install: "unpacking",
 		blocked: true,
 	});
 	if (bundled.kind !== "invalid") throw new Error(bundled.kind);

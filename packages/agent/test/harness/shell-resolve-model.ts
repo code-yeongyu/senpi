@@ -76,7 +76,7 @@ export function bundledShellIn(state: MachineFacts["bundled"]): BundledShellResu
 			kind: "invalid",
 			dir: BUNDLED_DIR,
 			reason: "refused to start (EACCES)",
-			install: "binary",
+			install: "unpacking",
 			blocked: true,
 		};
 	const files = { "bash.exe": { size: 1 }, "sh.exe": { size: 1 }, "tools/timeout.exe": { size: 1 } };
