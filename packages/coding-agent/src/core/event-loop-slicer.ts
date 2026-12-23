@@ -15,6 +15,7 @@ export class EventLoopSlicer {
 	private readonly budgetMs: number;
 	private readonly clock: () => number;
 	private sliceStart: number;
+	private indexSteps = 0;
 
 	constructor(options: EventLoopSlicerOptions = {}) {
 		this.budgetMs = options.budgetMs ?? DEFAULT_SLICE_BUDGET_MS;
@@ -26,11 +27,35 @@ export class EventLoopSlicer {
 		return this.clock() - this.sliceStart >= this.budgetMs;
 	}
 
+	/** Check the clock once per small batch of structural operations. Parsing and reducer calls check it directly. */
+	get indexDue(): boolean {
+		if (++this.indexSteps < 128) return false;
+		this.indexSteps = 0;
+		return this.due;
+	}
+
+	/** Resume a transcript walk only after the loop has handled other ready work. */
+	async run<T>(work: Generator<void, T>): Promise<T> {
+		let step = work.next();
+		while (!step.done) {
+			await this.yield();
+			step = work.next();
+		}
+		return step.value;
+	}
+
 	/** `setImmediate` rather than a microtask: only a macrotask lets pending I/O callbacks run. */
 	async yield(): Promise<void> {
 		await new Promise<void>((resolve) => setImmediate(resolve));
 		this.sliceStart = this.clock();
 	}
+}
+
+/** The synchronous reader runs the same walks without a slicer or a promise. */
+export function runSync<T>(work: Generator<void, T>): T {
+	let step = work.next();
+	while (!step.done) step = work.next();
+	return step.value;
 }
 
 export async function mapInSlices<T, R>(

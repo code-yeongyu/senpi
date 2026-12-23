@@ -5,6 +5,8 @@ import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { prepareCodemodeJudge } from "./prepare-codemode-judge.mjs";
+import { prepareCodemodeTransforms } from "./prepare-codemode-transforms.mjs";
 import { prepareSenpiBundledWorkspaces } from "./prepare-senpi-bundled-workspaces.mjs";
 import { rewriteOwnedRegistryAliases } from "./prepare-senpi-publish-manifest.mjs";
 import { buildPublishArgs, publishPackage } from "./publish-command.mjs";
@@ -113,6 +115,10 @@ function stagePublishDirectory(pkg) {
 		name: pkg.name,
 	});
 	rewriteOwnedRegistryAliases(manifest);
+	if (pkg.name === "@code-yeongyu/senpi-codemode") {
+		prepareCodemodeJudge(directory);
+		prepareCodemodeTransforms(directory, manifest);
+	}
 	writeFileSync(manifestPath, `${JSON.stringify(manifest, null, "\t")}\n`);
 	temporaryPublishDirectories.push(temporaryRoot);
 	return directory;

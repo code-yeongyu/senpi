@@ -54,6 +54,10 @@ export interface ExecutionToolingRule {
 	readonly fullDirective: Readonly<Record<ExecutionToolingDialect, string>>;
 }
 
+/** Pushes toward extra reads; a preset whose model already reads more than it needs drops it (Claude Opus 5.6). */
+const READ_BREADTH_RATIONALE =
+	" - an extra read-only call in that wave is nearly free, a stale assumption costs the turn -";
+
 export const EXECUTION_TOOLING_RULES = [
 	{
 		id: "eval-routing-decision",
@@ -64,8 +68,7 @@ export const EXECUTION_TOOLING_RULES = [
 			kimi: "Sort a multi-call step before you write it: put independent reads, searches, symbol lookups, and probes into one `eval` cell with `parallel(thunks)`, and run edits[[ ({editTools}, not cell code)]], side-effecting commands, deploys, and approvals one at a time, looking at each result before the next.",
 		},
 		fullDirective: {
-			claude:
-				"Sort a multi-call step before you write it: independent reads, searches, symbol lookups, and probes go into ONE `eval` cell via `parallel(thunks)` - an extra read-only call in that wave is nearly free, a stale assumption costs the turn - while edits[[ ({editTools}, not cell code)]], side-effecting commands, deploys, and approvals run one at a time, each observed before the next.",
+			claude: `Sort a multi-call step before you write it: independent reads, searches, symbol lookups, and probes go into ONE \`eval\` cell via \`parallel(thunks)\`${READ_BREADTH_RATIONALE} while edits[[ ({editTools}, not cell code)]], side-effecting commands, deploys, and approvals run one at a time, each observed before the next.`,
 			kimi: "Sort a multi-call step before you write it: put independent reads, searches, symbol lookups, and probes into one `eval` cell with `parallel(thunks)`, and run edits[[ ({editTools}, not cell code)]], side-effecting commands, deploys, and approvals one at a time, looking at each result before the next.",
 		},
 	},
@@ -121,6 +124,8 @@ export interface BuildExecutionToolingSectionOptions {
 	readonly toolNames: readonly string[];
 	readonly dialect: ExecutionToolingDialect;
 	readonly sharedSections?: SharedSections;
+	/** Drops "an extra read-only call ... is nearly free" from the full Claude wording. */
+	readonly omitReadBreadthRationale?: boolean;
 }
 
 const EDIT_TOOLS_CLAUSE = /\[\[(.*?)\]\]/;
@@ -130,7 +135,8 @@ export function renderExecutionToolingDirective(
 	rule: ExecutionToolingRule,
 	options: BuildExecutionToolingSectionOptions,
 ): string {
-	const directive = (options.sharedSections === "full" ? rule.fullDirective : rule.directive)[options.dialect];
+	const wording = (options.sharedSections === "full" ? rule.fullDirective : rule.directive)[options.dialect];
+	const directive = options.omitReadBreadthRationale ? wording.replace(READ_BREADTH_RATIONALE, ",") : wording;
 	const editTools = resolveFileMutationRouting(options.toolNames).tools;
 	return directive.replace(EDIT_TOOLS_CLAUSE, (_clause, body: string) =>
 		editTools.length > 0 ? body.replace("{editTools}", formatToolList(editTools)) : "",

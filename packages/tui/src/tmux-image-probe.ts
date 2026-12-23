@@ -21,6 +21,7 @@ interface TmuxBaseState {
 	readonly clientTermname: string;
 	readonly nested: boolean;
 	readonly hyperlinks: boolean;
+	readonly rgb?: boolean;
 	readonly cellDimensions?: CellDimensions;
 }
 
@@ -136,6 +137,7 @@ function parseTmuxImageState(output: string): TmuxImageState {
 	const widthPx = parsePositiveInteger(rawCellWidth);
 	const heightPx = parsePositiveInteger(rawCellHeight);
 	const cellDimensions = widthPx && heightPx ? { widthPx, heightPx } : undefined;
+	const features = rawTermfeatures.split(",").map((feature) => feature.trim());
 
 	return {
 		kind: "tmux",
@@ -149,10 +151,8 @@ function parseTmuxImageState(output: string): TmuxImageState {
 		clientCount,
 		clientTermname,
 		nested: isNestedClient(clientTermname),
-		hyperlinks: rawTermfeatures
-			.split(",")
-			.map((feature) => feature.trim())
-			.includes("hyperlinks"),
+		rgb: features.includes("RGB"),
+		hyperlinks: features.includes("hyperlinks"),
 		...(cellDimensions ? { cellDimensions } : {}),
 	};
 }

@@ -8,6 +8,7 @@ import type {
 } from "../types.ts";
 import { classifyOpenAIPromptCacheLane, type OpenAIPromptCacheLane } from "./openai-prompt-cache-lane.ts";
 import { getProviderEnvValue } from "./provider-env.ts";
+import { rejectsSamplingParams } from "./claude-sampling.ts";
 
 export const PROMPT_CACHE_TTL_SHORT_SECONDS = 300;
 export const PROMPT_CACHE_TTL_LONG_SECONDS = 3600;
@@ -65,10 +66,11 @@ export function isAnthropicApiBaseUrl(baseUrl: string): boolean {
 
 /**
  * Families that reject forced tool use (`tool_choice` `any` / `tool` return 400): every Fable and
- * Mythos release, Claude Opus 5.5 and Claude Sonnet 5.5 (`claude-opus-5-5`, `claude-sonnet-5-5`;
+ * Mythos release, Claude Opus 5.5 / 5.6 and Claude Sonnet 5.5 / 5.6 (`claude-opus-5-6`, `claude-sonnet-5-6`;
  * gateways may spell them with a dot).
  */
-const FORCED_TOOL_CHOICE_REJECTING_MODEL_ID = /^claude-(?:(?:fable|mythos)(?:-|$)|(?:opus|sonnet)-5[.-]5(?:[.-]|$))/i;
+const FORCED_TOOL_CHOICE_REJECTING_MODEL_ID =
+	/^claude-(?:(?:fable|mythos)(?:-|$)|(?:opus|sonnet)-5[.-][56](?:[.-]|$))/i;
 
 /**
  * Default for `supportsToolReferences`: Anthropic models served from
@@ -240,6 +242,12 @@ function detectOpenAICompletionsCompat(model: Model<"openai-completions">): Reso
 	const isGrok = provider === "xai" || baseUrl.includes("api.x.ai");
 	const isOpenRouterDeveloperRoleModel =
 		isOpenRouter && (model.id.startsWith("anthropic/") || model.id.startsWith("openai/"));
+	// The empty-tools injection below exists for Anthropic-backed models routed
+	// through an OpenAI-compatible proxy: the Anthropic side requires `tools` to
+	// be present when the history holds tool calls. Every other OpenAI-compatible
+	// endpoint omits the field instead, because several of them reject `[]`.
+	const isAnthropicModel = provider === "anthropic" || model.id.startsWith("anthropic/") || /claude/i.test(model.id);
+	const isOpenAI = baseUrl.includes("api.openai.com");
 	const openRouterCacheControlPrefixes = ["anthropic/", "qwen/", "google/"];
 	const cacheControlModelId = model.id.startsWith("~") ? model.id.slice(1) : model.id;
 	const supportsOpenRouterCacheControl = openRouterCacheControlPrefixes.some((prefix) =>
@@ -250,6 +258,11 @@ function detectOpenAICompletionsCompat(model: Model<"openai-completions">): Reso
 	return {
 		supportsStore: !isNonStandard,
 		supportsDeveloperRole: isOpenRouterDeveloperRoleModel || (!isNonStandard && !isOpenRouter),
+		// Custom OpenAI-compatible endpoints (e.g. Z.AI, MiniMax, MiMo, Qwen)
+		// reject `tools: []` with a 400; real OpenAI accepts it, and
+		// Anthropic-backed models routed through a proxy keep it.
+		omitEmptyTools: !(isOpenAI || isAnthropicModel),
+		supportsSamplingParams: !rejectsSamplingParams(model.id),
 		supportsReasoningEffort:
 			!isGrok && !isZai && !isMoonshot && !isTogether && !isCloudflareAiGateway && !isNvidia && !isAntLing,
 		supportsUsageInStreaming: true,
@@ -311,6 +324,8 @@ export function getOpenAICompletionsCompat(model: Model<"openai-completions">): 
 		supportsWebSearch: model.compat.supportsWebSearch,
 		supportsStore: model.compat.supportsStore ?? detected.supportsStore,
 		supportsDeveloperRole: model.compat.supportsDeveloperRole ?? detected.supportsDeveloperRole,
+		omitEmptyTools: model.compat.omitEmptyTools ?? detected.omitEmptyTools,
+		supportsSamplingParams: model.compat.supportsSamplingParams ?? detected.supportsSamplingParams,
 		supportsReasoningEffort: model.compat.supportsReasoningEffort ?? detected.supportsReasoningEffort,
 		supportsUsageInStreaming: model.compat.supportsUsageInStreaming ?? detected.supportsUsageInStreaming,
 		supportsFinishReason: model.compat.supportsFinishReason ?? detected.supportsFinishReason,

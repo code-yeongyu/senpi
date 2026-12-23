@@ -65,7 +65,9 @@ import {
 	relinkAfterStaleWrite,
 } from "./extensions/builtin/anthropic-subscription/claude-cli-account-link.ts";
 import { retireDuplicateAccountDirs } from "./extensions/builtin/anthropic-subscription/claude-cli-account-retire.ts";
+import type { ConfigReferenceFileReader } from "./config-reference-file.ts";
 import {
+	inspectStoredCredential,
 	resolveReadOnlyCredential,
 	resolveStoredCredential,
 	resolveStoredSlot,
@@ -253,6 +255,12 @@ const localAsyncAuthLocks = realmRegistry(
 export type AuthReloadResult = "loaded" | "busy" | "failed";
 
 type AuthLockOptions = AuthOperationOptions & { readonly existingOnly?: boolean };
+
+/** Options for a serialized credential mutation. */
+export interface AuthModifyOptions extends AuthOperationOptions {
+	/** Delete the provider entry instead of leaving it unchanged when the callback returns undefined. */
+	readonly deleteIfUndefined?: boolean;
+}
 
 export interface AuthStorageBackend extends Pick<CredentialStore, "withRefreshLock"> {
 	withLock<T>(fn: (current: string | undefined) => LockResult<T>): T;
@@ -569,12 +577,12 @@ export class ReadOnlyAuthStorage implements CredentialStore {
 		this.authPath = normalizePath(authPath);
 	}
 
-	private load(): AuthStorageData {
+	private async load(): Promise<AuthStorageData> {
 		if (this.data) return this.data;
 
 		let parsed: unknown;
 		try {
-			parsed = JSON.parse(stripBom(readFileSync(this.authPath, "utf-8")));
+			parsed = JSON.parse(stripBom(await readFile(this.authPath, "utf-8")));
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code === "ENOENT") {
 				this.data = {};
@@ -595,9 +603,18 @@ export class ReadOnlyAuthStorage implements CredentialStore {
 		// keyed by the legacy provider id. Try the canonical key first, then the
 		// legacy spelling, so a credential is never reported missing after the
 		// rename. Nothing is rewritten here.
-		const credential = readByProviderId(this.load(), providerId);
+		const credential = readByProviderId(await this.load(), providerId);
 		options?.signal?.throwIfAborted();
 		return resolveReadOnlyCredential(credential, providerId, this.authPath);
+	}
+
+	async readForStatus(providerId: string, readFile: ConfigReferenceFileReader): Promise<Credential | undefined> {
+		return inspectStoredCredential(
+			readByProviderId(await this.load(), providerId),
+			providerId,
+			this.authPath,
+			readFile,
+		);
 	}
 
 	async readSlot(
@@ -606,7 +623,7 @@ export class ReadOnlyAuthStorage implements CredentialStore {
 		options?: AuthOperationOptions,
 	): Promise<Credential | undefined> {
 		options?.signal?.throwIfAborted();
-		const credential = readByProviderId(this.load(), providerId);
+		const credential = readByProviderId(await this.load(), providerId);
 		options?.signal?.throwIfAborted();
 		return resolveStoredSlot(credential, { providerId, slotName, authPath: this.authPath }, (flat) =>
 			resolveReadOnlyCredential(flat, providerId, this.authPath),
@@ -615,7 +632,7 @@ export class ReadOnlyAuthStorage implements CredentialStore {
 
 	async list(options?: AuthOperationOptions): Promise<readonly CredentialInfo[]> {
 		options?.signal?.throwIfAborted();
-		const credentials = Object.entries(this.load())
+		const credentials = Object.entries(await this.load())
 			.filter(([, credential]) => !isSignedOutRegistration(credential))
 			.map(([providerId, credential]) => ({ providerId, type: credential.type }));
 		options?.signal?.throwIfAborted();
@@ -1003,6 +1020,13 @@ export class AuthStorage implements CredentialStore {
 		return readByProviderId(this.data, provider);
 	}
 
+	/** The loaded credential for a status answer; auth.json is not read again. */
+	async readForStatus(provider: string, readFile: ConfigReferenceFileReader): Promise<Credential | undefined> {
+		const runtimeKey = this.runtimeOverrides.get(provider);
+		if (runtimeKey) return { type: "api_key", key: runtimeKey };
+		return inspectStoredCredential(this.get(provider), provider, this.authPath, readFile);
+	}
+
 	getProviderEnv(provider: string): Record<string, string> | undefined {
 		const credential = readByProviderId(this.data, provider);
 		return credential?.type === "api_key" && credential.env ? { ...credential.env } : undefined;
@@ -1280,7 +1304,7 @@ export class AuthStorage implements CredentialStore {
 	async modify(
 		provider: string,
 		fn: (current: Credential | undefined) => Promise<Credential | undefined>,
-		options?: AuthOperationOptions,
+		options?: AuthModifyOptions,
 	): Promise<Credential | undefined> {
 		let latestData = this.readState.data;
 		let revision: string | undefined;
@@ -1293,6 +1317,11 @@ export class AuthStorage implements CredentialStore {
 			const current = currentData[key];
 			const next = await fn(current);
 			if (next === undefined) {
+				if (options?.deleteIfUndefined) {
+					for (const spelling of providerKeySpellings(provider)) delete currentData[spelling];
+					latestData = currentData;
+					return { result: current, next: JSON.stringify(currentData, null, 2) };
+				}
 				latestData = currentData;
 				revision = this.authPath ? getFileContentRevision(this.authPath) : undefined;
 				return { result: current };

@@ -1,5 +1,24 @@
 # config-reload Extension Changes
 
+## 2026-12-23 - Named config entries are stat-polled on macOS instead of watching their directory (senpi#9524)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/config-reload/watch-engine.ts`: the subscription for a target's root passes the target's `allowList` to the event source as `entries`.
+- `packages/coding-agent/src/core/extensions/builtin/config-reload/watch-event-source.ts`: on macOS a subscription with `entries` runs `fs.watchFile` on those paths once per second and opens no directory watch. Linux and Windows are unchanged.
+
+### Why
+
+- FSEvents has no non-recursive mode, so a watch on the working directory made `fseventsd` serve every write in the whole tree to every session, only to learn whether `.senpi` appeared.
+
+### Why an extension could not handle it
+
+- `config-reload` is the extension; the watch source is private to it.
+
+### Expected merge conflict zones
+
+- LOW: both files are fork-only.
+
 ## 2026-12-16 - Revert config-reload paused status (senpi#2981)
 
 ### What changed

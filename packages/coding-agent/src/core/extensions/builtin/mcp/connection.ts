@@ -62,6 +62,7 @@ export class ServerConnection {
 	#connection: McpTransportConnection | undefined;
 	#pendingConnection: McpTransportConnection | undefined;
 	#pendingConnect: Promise<Client> | undefined;
+	readonly #failedConnectGenerations = new WeakMap<Error, number>();
 	#renegotiatingForms: Promise<Client> | undefined;
 	#stopFormReadiness: (() => void) | undefined;
 	#lastError: Error | undefined;
@@ -142,6 +143,12 @@ export class ServerConnection {
 		return this.#generation;
 	}
 
+	// A state listener can renew between a transport failure and its caller's catch.
+	isSupersededConnectFailure(error: unknown): boolean {
+		const generation = error instanceof Error ? this.#failedConnectGenerations.get(error) : undefined;
+		return generation !== undefined && generation !== this.#generation;
+	}
+
 	refreshCapturedDiagnostics(): void {
 		const current = this.#lastError;
 		if (current === undefined) return;
@@ -192,6 +199,7 @@ export class ServerConnection {
 				this.#renegotiatingForms = undefined;
 			});
 		void this.#renegotiatingForms.catch((error: unknown) => {
+			if (this.isSupersededConnectFailure(error)) return;
 			this.markDegraded(error instanceof Error ? error : new Error(String(error)));
 		});
 	}
@@ -218,9 +226,14 @@ export class ServerConnection {
 				return Promise.reject(error);
 			}
 		}
-		this.#pendingConnect = attempt.finally(() => {
-			if (this.#pendingConnect !== undefined && generation === this.#generation) this.#pendingConnect = undefined;
-		});
+		this.#pendingConnect = attempt
+			.catch((error: unknown) => {
+				if (error instanceof Error) this.#failedConnectGenerations.set(error, generation);
+				throw error;
+			})
+			.finally(() => {
+				if (this.#pendingConnect !== undefined && generation === this.#generation) this.#pendingConnect = undefined;
+			});
 		// Emit "connecting" only after the single-flight promise is published, so a listener that calls
 		// connect() joins this attempt instead of starting a second one.
 		if (generation === this.#generation) this.#setState("connecting");
@@ -430,6 +443,9 @@ export class ServerConnection {
 				logger: this.#logger,
 				serverName: this.serverName,
 			});
+			if (generation !== this.#generation) {
+				throw this.#connectError(`MCP server ${this.serverName} connect was superseded`, "connect", true);
+			}
 			this.markDegraded(connectError);
 			throw connectError;
 		}

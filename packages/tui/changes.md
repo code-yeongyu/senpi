@@ -1,3 +1,21 @@
+## 2026-12-19 - Align tui pins with Bun 1.5 (senpi#9020)
+
+### What changed
+
+- `packages/tui/package.json`: refresh the terminal color library.
+
+### Why
+
+- Keep exact pins consistent with the root dependency graph and reproducible installer locks.
+
+### Why an extension could not handle it
+
+- Package managers resolve these pins before extensions load.
+
+### Expected merge conflict zones
+
+- Concurrent updates to dependency versions in `packages/tui/package.json`.
+
 ## 2026-10-10 - Test-run temporary storage has an owner (senpi#3064)
 
 ### What changed

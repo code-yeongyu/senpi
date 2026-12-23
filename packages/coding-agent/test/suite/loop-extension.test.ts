@@ -454,6 +454,8 @@ describe("loop extension lifecycle", () => {
 		});
 		expect(created.ok).toBe(true);
 		if (!created.ok) return;
+		// senpi#6194. Shutdown owns suspension when the host interrupts queued work.
+		await f.emit("session_abort", { abortSource: "system", abortCause: { kind: "host_shutdown" } });
 		expect(f.timers.armedKeys).toHaveLength(1);
 
 		await f.emit("session_shutdown", { reason: "quit" });

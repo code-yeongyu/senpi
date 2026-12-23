@@ -42,7 +42,7 @@ function reloadRig() {
 	const bus = createEventBus();
 	const listeners = new Set<WatchEventListener>();
 	const warnings: string[] = [];
-	const status = { written: false, disabled: true };
+	const status = { written: false, paused: true };
 	const logger: ConfigReloadLogger = {
 		debug: () => status,
 		info: () => status,

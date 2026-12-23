@@ -12,8 +12,8 @@ import { readFile, writeFile } from "node:fs/promises";
 import { copyToClipboard } from "../../../../utils/clipboard.ts";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "../../types.ts";
 import { markdownToPhases, phasesToMarkdown, resolveTodoMarkdownPath } from "./markdown.ts";
+import { applyTodoCommand } from "./todo-call-apply.ts";
 import {
-	applyOpsToPhases,
 	clonePhases,
 	DEFAULT_INIT_PHASE,
 	formatAskNowNextHeader,
@@ -294,11 +294,7 @@ export function registerTodoCommand(pi: ExtensionAPI, accessors: TodoCommandAcce
 			ctx.ui.notify(`No task matched "${rest}". Use /todo to list current tasks.`, "error");
 			return;
 		}
-		const { phases, errors } = applyOpsToPhases(current, [{ op: "start", task: hit.task.content }]);
-		if (errors.length > 0) {
-			ctx.ui.notify(errors.join("; "), "error");
-			return;
-		}
+		const phases = applyTodoCommand(current, { op: "start", task: hit.task.content });
 		commit(ctx, phases, `/todo start ${hit.task.content}`);
 		ctx.ui.notify(`Started: ${hit.task.content}`, "info");
 	}
@@ -308,11 +304,8 @@ export function registerTodoCommand(pi: ExtensionAPI, accessors: TodoCommandAcce
 		const current = accessors.getCurrentPhases();
 		const trimmed = rest.trim();
 		if (!trimmed) {
-			const { phases, errors } = applyOpsToPhases(current, [{ op }]);
-			if (errors.length > 0) {
-				ctx.ui.notify(errors.join("; "), "error");
-				return;
-			}
+			const targets = current.flatMap((phase) => phase.tasks.map((task) => task.content));
+			const phases = applyTodoCommand(current, { op, targets });
 			commit(ctx, phases, `/todo ${op} (all)`);
 			ctx.ui.notify(`Marked all tasks ${target}.`, "info");
 			return;
@@ -320,11 +313,7 @@ export function registerTodoCommand(pi: ExtensionAPI, accessors: TodoCommandAcce
 
 		const taskHit = findTaskFuzzy(current, trimmed);
 		if (taskHit) {
-			const { phases, errors } = applyOpsToPhases(current, [{ op, task: taskHit.task.content }]);
-			if (errors.length > 0) {
-				ctx.ui.notify(errors.join("; "), "error");
-				return;
-			}
+			const phases = applyTodoCommand(current, { op, targets: [taskHit.task.content] });
 			commit(ctx, phases, `/todo ${op} ${taskHit.task.content}`);
 			ctx.ui.notify(`Marked ${target}: ${taskHit.task.content}`, "info");
 			return;
@@ -332,11 +321,7 @@ export function registerTodoCommand(pi: ExtensionAPI, accessors: TodoCommandAcce
 
 		const phaseHit = findPhaseFuzzy(current, trimmed);
 		if (phaseHit) {
-			const { phases, errors } = applyOpsToPhases(current, [{ op, phase: phaseHit.name }]);
-			if (errors.length > 0) {
-				ctx.ui.notify(errors.join("; "), "error");
-				return;
-			}
+			const phases = applyTodoCommand(current, { op, phase: phaseHit.name });
 			commit(ctx, phases, `/todo ${op} ${phaseHit.name}`);
 			ctx.ui.notify(`Marked phase ${phaseHit.name} ${target}.`, "info");
 			return;
@@ -355,22 +340,14 @@ export function registerTodoCommand(pi: ExtensionAPI, accessors: TodoCommandAcce
 		}
 		const taskHit = findTaskFuzzy(current, trimmed);
 		if (taskHit) {
-			const { phases, errors } = applyOpsToPhases(current, [{ op: "rm", task: taskHit.task.content }]);
-			if (errors.length > 0) {
-				ctx.ui.notify(errors.join("; "), "error");
-				return;
-			}
+			const phases = applyTodoCommand(current, { op: "rm", targets: [taskHit.task.content] });
 			commit(ctx, phases, `/todo rm ${taskHit.task.content}`, { removed: true });
 			ctx.ui.notify(`Removed: ${taskHit.task.content}`, "info");
 			return;
 		}
 		const phaseHit = findPhaseFuzzy(current, trimmed);
 		if (phaseHit) {
-			const { phases, errors } = applyOpsToPhases(current, [{ op: "rm", phase: phaseHit.name }]);
-			if (errors.length > 0) {
-				ctx.ui.notify(errors.join("; "), "error");
-				return;
-			}
+			const phases = applyTodoCommand(current, { op: "rm", phase: phaseHit.name });
 			commit(ctx, phases, `/todo rm ${phaseHit.name}`, { removed: true });
 			ctx.ui.notify(`Removed phase: ${phaseHit.name}`, "info");
 			return;

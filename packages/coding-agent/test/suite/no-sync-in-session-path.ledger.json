@@ -69,13 +69,6 @@
 		{
 			"file": "src/core/auth-storage.ts",
 			"api": "readFileSync",
-			"symbol": "load",
-			"count": 1,
-			"note": "auth.json (KB-scale)"
-		},
-		{
-			"file": "src/core/auth-storage.ts",
-			"api": "readFileSync",
 			"symbol": "readStoredCredential",
 			"count": 1,
 			"note": "auth.json (KB-scale)"
@@ -238,13 +231,6 @@
 			"file": "src/core/trust-manager.ts",
 			"api": "readFileSync",
 			"symbol": "readTrustFile",
-			"count": 1,
-			"note": "trust store JSON (KB-scale)"
-		},
-		{
-			"file": "src/core/trust-manager.ts",
-			"api": "writeFileSync",
-			"symbol": "writeTrustFile",
 			"count": 1,
 			"note": "trust store JSON (KB-scale)"
 		},

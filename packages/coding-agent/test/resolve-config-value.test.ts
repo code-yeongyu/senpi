@@ -1,13 +1,97 @@
+import childProcess from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { bundledShellIn } from "../../agent/test/harness/shell-resolve-model.ts";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import {
 	clearConfigValueCache,
 	resolveConfigValue,
 	resolveConfigValueUncached,
 } from "../src/core/resolve-config-value.ts";
+import { getAgentDir } from "../src/config.ts";
+import * as bundledShell from "../src/utils/bundled-shell.ts";
 import * as shellModule from "../src/utils/shell.ts";
+
+// senpi#9395: a Windows machine without bash, where only the bundled shell differs.
+describe("config commands and the bundled Windows shell", () => {
+	const platformDescriptor = Object.getOwnPropertyDescriptor(process, "platform");
+	const logFile = join(getAgentDir(), "logs", "session.log");
+
+	beforeEach(() => {
+		rmSync(logFile, { force: true });
+		for (const name of ["ProgramFiles", "ProgramFiles(x86)", "SENPI_GIT_BASH_PATH"]) vi.stubEnv(name, undefined);
+		Object.defineProperty(process, "platform", { configurable: true, value: "win32" });
+	});
+
+	afterEach(() => {
+		if (platformDescriptor) Object.defineProperty(process, "platform", platformDescriptor);
+		vi.unstubAllEnvs();
+		vi.restoreAllMocks();
+		syncBuiltinESMExports();
+	});
+
+	/** Runs the command with the platform's own shell standing in for cmd.exe and records what was started. */
+	async function resolveRecorded(command: string, state: "absent" | "ok" | "corrupt") {
+		vi.spyOn(bundledShell, "locateBundledWindowsShell").mockReturnValue(bundledShellIn(state));
+		const spawn = childProcess.spawn;
+		const started: unknown[] = [];
+		vi.spyOn(childProcess, "spawnSync").mockReturnValue({
+			pid: 1,
+			status: 1,
+			stdout: "",
+			stderr: "",
+			signal: null,
+			output: [],
+		});
+		vi.spyOn(childProcess, "spawn").mockImplementation(((
+			file: string,
+			args: string[],
+			options: { shell: boolean },
+		) => {
+			started.push([file, options.shell]);
+			return spawn(file, args, { ...options, shell: "/bin/sh" } as childProcess.SpawnOptions);
+		}) as typeof childProcess.spawn);
+		syncBuiltinESMExports();
+		const value = await resolveConfigValueUncached(command);
+		const log = existsSync(logFile) ? readFileSync(logFile, "utf8").trim().split("\n") : [];
+		return { value, started, log: log.map((line): Record<string, unknown> => JSON.parse(line)) };
+	}
+
+	test.each(["ok", "corrupt"] as const)(
+		"auto mode keeps a command in the platform shell when the bundled shell is %s",
+		async (state) => {
+			vi.stubEnv("SENPI_WINDOWS_SHELL", undefined);
+			expect(await resolveRecorded("!echo %USERNAME%", state)).toEqual({
+				value: "%USERNAME%",
+				started: [["echo %USERNAME%", true]],
+				log: [],
+			});
+		},
+	);
+
+	test.each([
+		["bundled", "absent", "Bundled shell missing", "reinstall with optional dependencies"],
+		["bundled", "corrupt", "Smart App Control", "install Git for Windows or set shellPath"],
+		["Bundled", "ok", "SENPI_WINDOWS_SHELL must be auto or bundled", undefined],
+	] as const)(
+		"SENPI_WINDOWS_SHELL=%s with the bundled shell %s starts nothing and logs once",
+		async (mode, state, cause, action) => {
+			vi.stubEnv("SENPI_WINDOWS_SHELL", mode);
+			const { value, started, log } = await resolveRecorded("!echo value", state);
+			expect(value).toBeUndefined();
+			expect(started).toEqual([]);
+			expect(log).toEqual([
+				expect.objectContaining({
+					event: "config_command_shell_unavailable",
+					cause: expect.stringContaining(cause),
+					...(action === undefined ? {} : { action: expect.stringContaining(action) }),
+				}),
+			]);
+		},
+	);
+});
 
 describe("resolveConfigValue", () => {
 	let tempDir: string;

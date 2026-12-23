@@ -62,6 +62,7 @@ import {
 import type { RetryPolicyOverride } from "./retry-fallback/profile-override.ts";
 import { validateRetryProviderOverrides } from "./retry-fallback/profile-override.ts";
 import {
+	DEFAULT_MAX_SAME_MODEL_WAIT_MS,
 	type FallbackRevertPolicy,
 	type ResolvedHintPolicySettings,
 	type ResolvedRetryFallbackSettings,
@@ -1256,6 +1257,15 @@ export class SettingsManager {
 		return structuredClone(this.projectSettings);
 	}
 
+	/** Read one layer for the permission system without copying unrelated rules on every state request. */
+	getRawPermissionPreset(scope: SettingsScope): unknown {
+		const settings = scope === "global" ? this.globalSettings : this.projectSettings;
+		if (!("permissionPreset" in settings)) return undefined;
+		const value = settings.permissionPreset;
+		// A malformed preset can be an object. Keep it isolated for the caller's validation.
+		return typeof value === "string" ? value : structuredClone(value);
+	}
+
 	/**
 	 * `contextFiles.globalPath` from the user's own layers only: session overrides, then global
 	 * settings. A project's `.senpi/settings.json` never redirects the user's global context file
@@ -2100,6 +2110,17 @@ export class SettingsManager {
 		return this.settings.retry?.maxAgentDelayMs !== undefined;
 	}
 
+	/**
+	 * Provider attempt time one turn may spend on one model's failed attempts before trying the
+	 * fallback chain (senpi#9420). `retry.maxSameModelWaitMs`; 0 disables the cap.
+	 */
+	getSameModelRetryBudgetMs(): number {
+		const configured = this.settings.retry?.maxSameModelWaitMs;
+		return typeof configured === "number" && Number.isFinite(configured) && configured >= 0
+			? configured
+			: DEFAULT_MAX_SAME_MODEL_WAIT_MS;
+	}
+
 	getRetrySettings(): {
 		enabled: boolean;
 		maxRetries: number;
@@ -2545,6 +2566,12 @@ export class SettingsManager {
 
 	getTipsEnabled(): boolean {
 		return this.settings.tips ?? true;
+	}
+
+	setTipsEnabled(enabled: boolean): void {
+		this.globalSettings.tips = enabled;
+		this.markModified("tips");
+		this.save();
 	}
 
 	getReducedMotion(): boolean {

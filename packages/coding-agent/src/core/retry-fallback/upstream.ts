@@ -18,11 +18,13 @@ export function modelUpstream(modelId: string): string | undefined {
 	const slash = modelId.indexOf("/");
 	const prefix = slash > 0 ? modelId.slice(0, slash).toLowerCase() : undefined;
 	const byPrefix = UPSTREAMS.find((upstream) => upstream.name === prefix);
-	return (byPrefix ?? UPSTREAMS.find((upstream) => upstream.family.test(modelId)))?.name;
+	if (byPrefix) return byPrefix.name;
+	const families = UPSTREAMS.filter((upstream) => upstream.family.test(modelId));
+	return families.length === 1 ? families[0]?.name : undefined;
 }
 
-/** The one vendor a failure text names ("...access the Anthropic API"); undefined when it names none or several. */
-export function failureUpstream(errorMessage: string): string | undefined {
+/** Conflicting vendor names are not a missing attribution: never infer an upstream from them. */
+export function failureUpstream(errorMessage: string): string | undefined | null {
 	const named = UPSTREAMS.filter((upstream) => upstream.named.test(errorMessage));
-	return named.length === 1 ? named[0]?.name : undefined;
+	return named.length > 1 ? null : named[0]?.name;
 }

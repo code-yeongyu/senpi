@@ -1,3 +1,120 @@
+## 2026-12-23 - kill_bash reports a stopped monitor as killed when its state dir cannot be removed (senpi#2883)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/terminal/monitor-state-dir.ts`: `removeMonitorStateDir()` keeps one removal in flight per dir, and every caller shares it.
+- `packages/coding-agent/src/core/extensions/builtin/terminal/tools/kill-bash.ts`: with `bash_id`, a failed state dir removal is a line under `Killed ...` instead of the tool's error. A stop that fails is still an error, and so is a shell that reports no exit after the forced stop, which was reported as `Killed`.
+- `packages/coding-agent/src/core/extensions/builtin/terminal/stop-all.ts`: `dropStoppedMonitorStateDir()` holds the failure text that `all: true` already used, so both forms of the kill report it the same way.
+
+### Why
+
+- Killing a monitor removed its state dir from two places at once: the kill and the monitor-ended sink. Bun on macOS can fail one of two concurrent recursive removals with EPERM. The monitor had stopped, but the model saw an error.
+
+### Why an extension could not handle it
+
+- This is the built-in terminal extension.
+
+### Expected merge conflict zones
+
+- LOW: `removeMonitorStateDir()` in `monitor-state-dir.ts` and the `bash_id` path in `kill-bash.ts`.
+
+## 2026-12-22 - A failed reload no longer closes the session's terminals (part of senpi#9485)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/terminal/extension.ts`: on `session_start` with `reason: "reload"`, the previous bundle is torn down only when it is not the bundle just claimed.
+
+### Why
+
+- A reload that throws after the shutdown starts the retiring extension instance again. It claimed back the bundle it had parked and closed it, so no terminal could start for the rest of the session.
+
+### Why an extension could not handle it
+
+- This is the built-in terminal extension.
+
+### Expected merge conflict zones
+
+- LOW: the `session_start` handler in `packages/coding-agent/src/core/extensions/builtin/terminal/extension.ts`.
+
+## 2026-12-22 - kill_bash says which step of a Windows stop failed (senpi#9474)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/terminal/tools/kill-bash.ts`: the "may still be running" answer includes the failed step and its error or time limit.
+- `packages/coding-agent/src/core/extensions/builtin/terminal/runtime-session.ts`, `packages/coding-agent/src/core/extensions/builtin/terminal/stop-all.ts`: `programsMayRemain` is that reason, or undefined.
+
+### Why
+
+- The answer is what a failing test, a log and the model see.
+
+### Why an extension could not handle it
+
+- `kill_bash` is this builtin's tool.
+
+### Expected merge conflict zones
+
+- LOW: the answer text in `kill-bash.ts`.
+
+## 2026-12-22 - kill_bash says when a session's programs may still be running (senpi#9454)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/terminal/tools/kill-bash.ts`: when a stop could not account for a session's programs, the answer names the shell's process id and the command that was run, and says programs may still be running.
+- `packages/coding-agent/src/core/extensions/builtin/terminal/stop-all.ts`: returns those sessions, so `all: true` gets one line for each.
+- `packages/coding-agent/src/core/extensions/builtin/terminal/runtime-session.ts`, `packages/coding-agent/src/core/extensions/builtin/terminal/tools/spawn.ts`: a session keeps the requested command, because its own command is the shell.
+
+### Why
+
+- The model took "Killed bash_1." as proof that a dev server or build was gone.
+
+### Why an extension could not handle it
+
+- `kill_bash` is this builtin's tool.
+
+### Expected merge conflict zones
+
+- LOW: the last lines of `execute` in `kill-bash.ts` and the return value of `stopAllTerminalWork`.
+
+## 2026-12-19 - Restore each watch with its saved mute (senpi#9010)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/terminal/durable-command.ts`, `packages/coding-agent/src/core/extensions/builtin/terminal/durable-file.ts` and `packages/coding-agent/src/core/extensions/builtin/terminal/durable-rpc.ts` pass the saved mute into registration.
+- `packages/coding-agent/src/core/extensions/builtin/terminal/command-monitor-source.ts`, `packages/coding-agent/src/core/extensions/builtin/terminal/file-monitor-record.ts` and `packages/coding-agent/src/core/extensions/builtin/terminal/rpc-monitor-source.ts` initialize the live record with that state.
+- `packages/coding-agent/src/core/extensions/builtin/terminal/restore-handlers.ts` and `packages/coding-agent/src/core/extensions/builtin/terminal/restore.ts` no longer share a file runtime ID or apply a late pause.
+- `packages/coding-agent/src/core/extensions/builtin/terminal/monitor-registry.ts` and `packages/coding-agent/src/core/extensions/builtin/terminal/file-monitor-source.ts` defer a muted file notice and its checkpoint until delivery.
+
+### Why
+
+Concurrent file registrations could pause the wrong watch. A command or RPC watch could emit before the restore handler paused it. Recording an undelivered file change as seen lost the notice on another restart.
+
+### Why an extension could not handle it
+
+Only the terminal registry controls its first published snapshot, buffered output and the checkpoint paired with a file notice.
+
+### Expected merge conflict zones
+
+Watch registration, the first RPC comparison, command output replay, and the immediate file check on resume.
+
+## 2026-12-18 - Default missing bash pagers to cat (senpi#8946)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/terminal/tools/bash.ts` defaults each absent `PAGER` and `GIT_PAGER` to `cat` for both foreground and background PTYs.
+- `packages/coding-agent/src/core/extensions/builtin/terminal/shared.ts` stops overriding explicit pager choices on foreground launches.
+
+### Why
+
+- An interactive pager could keep an unattended background session waiting for input. Foreground commands also ignored explicit pager settings.
+
+### Why an extension could not handle it
+
+- The terminal builtin assembles the final environment for both bash launch modes.
+
+### Expected merge conflict zones
+
+- Low risk in the bash session environment and foreground overrides.
+
 ## 2026-12-15 - The rpc monitor observer proves a Windows pipe host's launch (senpi#7571)
 
 ### What changed

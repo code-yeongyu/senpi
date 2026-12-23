@@ -1,9 +1,9 @@
 {
 	"methodClassesVersion": 1,
-	"methodClassesDigest": "d9d87f7763dec19dcb56b7c5903e959897d6e3253b380d994ca376d12eac5907",
+	"methodClassesDigest": "4e51fc56f25e4d3f557069832169181ab80478dce419f0790c66e136d4a766c6",
 	"sampleId": "00000000-0000-7000-8000-000000000000",
 	"samplePathRoot": "/nonexistent/senpi-rpc-inbound-sample",
-	"methodCount": 143,
+	"methodCount": 145,
 	"methods": [
 		{
 			"method": "abort",
@@ -171,6 +171,21 @@
 			"sample": {
 				"type": "cancel_attempt",
 				"admissionId": "00000000-0000-7000-8000-000000000000"
+			}
+		},
+		{
+			"method": "cancel_for_run",
+			"class": "drive",
+			"sampleClass": "drive",
+			"connectionLocal": false,
+			"sample": {
+				"type": "cancel_for_run",
+				"parentSessionId": "00000000-0000-7000-8000-000000000000",
+				"parentPauseSeq": 1,
+				"runRef": {
+					"kind": "task",
+					"id": "00000000-0000-7000-8000-000000000000"
+				}
 			}
 		},
 		{
@@ -753,6 +768,16 @@
 			"connectionLocal": false,
 			"sample": {
 				"type": "list_hands"
+			}
+		},
+		{
+			"method": "list_session_spawns",
+			"class": "device_admin",
+			"sampleClass": "device_admin",
+			"connectionLocal": false,
+			"sample": {
+				"type": "list_session_spawns",
+				"sessionId": "00000000-0000-7000-8000-000000000000"
 			}
 		},
 		{

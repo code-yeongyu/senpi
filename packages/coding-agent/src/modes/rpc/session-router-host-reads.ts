@@ -11,6 +11,7 @@ import type { RpcCommand, RpcResponse } from "./rpc-types.ts";
 import type { RouterContext } from "./session-router-context.ts";
 import { dormantRows, listableParks } from "./session-router-dormant.ts";
 import { listingMemory } from "./session-router-observation.ts";
+import { supportsSessionSpawns } from "./session-spawn-command.ts";
 
 /**
  * Host-level read routes: answered from host state alone, before any session lookup or worker forwarding.
@@ -23,6 +24,7 @@ export function answerProtocolInfo(
 	const hostCapabilities = multiSessionHostCapabilities({
 		warm: host.registry.warm !== undefined,
 		parkClaim: host.registry.supportsParkClaim === true,
+		sessionSpawns: supportsSessionSpawns(host),
 		toolRuntime: host.defaults.toolRuntime ?? "in-process",
 		negotiated: host.connectionOptions?.capabilities ?? [],
 		mcpPresenters: host.writer.mcpPresenters !== undefined,
@@ -126,7 +128,7 @@ export async function answerListSessions(
 		command: "list_sessions",
 		success: true,
 		data: {
-			sessions: listed,
+			sessions: await host.writer.status.observeWorktrees(listed),
 			// senpi#7020: a successor still taking over its predecessor's sessions lists only part of them so far.
 			...(host.inheritedHandover === undefined
 				? {}

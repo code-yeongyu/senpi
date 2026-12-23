@@ -1,22 +1,34 @@
 import { join } from "node:path";
 import type { FileOwnership, Owner } from "./ownership.ts";
 import type { RecordedWritesContext } from "./recorded-writes.ts";
+import type { ScanDeadline } from "./scan-budget.ts";
 import { type FileSignature, sameSignature } from "./scan-boundaries.ts";
-import { type ChangedFile, withoutCeded, type WrittenFilesChange, type WrittenFilesSelection } from "./window.ts";
+import {
+	type ChangedFile,
+	isSelectionOverBudget,
+	withoutCeded,
+	type WrittenFilesChange,
+	type WrittenFilesSelectResult,
+} from "./window.ts";
 import type { ScannedFiles } from "./workspace-scan.ts";
 
 export interface DiffScanContext extends RecordedWritesContext {
 	readonly ownership: FileOwnership;
 }
 
+export type DiffClaimOutcome =
+	| { readonly kind: "ok"; readonly change: WrittenFilesChange; readonly nextBaseline: ScannedFiles }
+	| { readonly kind: "over_budget" };
+
 export async function diffAndClaimScan(
 	ctx: DiffScanContext,
 	baseline: ScannedFiles,
 	scan: ScannedFiles,
 	owner: Owner,
-	select: (changed: readonly ChangedFile[]) => Promise<WrittenFilesSelection>,
+	select: (changed: readonly ChangedFile[], deadline?: ScanDeadline) => Promise<WrittenFilesSelectResult>,
 	taken: ReadonlySet<string>,
-): Promise<{ readonly change: WrittenFilesChange; readonly nextBaseline: ScannedFiles }> {
+	deadline?: ScanDeadline,
+): Promise<DiffClaimOutcome> {
 	const next = new Map(scan.files);
 	const files: ChangedFile[] = [];
 	for (const [path, signature] of scan.files) {
@@ -31,7 +43,16 @@ export async function diffAndClaimScan(
 		if (hooked !== undefined) {
 			ctx.hooked.delete(path);
 			if (sameSignature(hooked, signature)) continue;
-			const current = await ctx.stat(absolutePath);
+			if (deadline?.expired()) return { kind: "over_budget" };
+			const statWork = ctx.stat(absolutePath);
+			let current: FileSignature | undefined;
+			if (deadline === undefined) {
+				current = await statWork;
+			} else {
+				const raced = await deadline.race(statWork);
+				if (raced.kind === "timeout") return { kind: "over_budget" };
+				current = raced.value;
+			}
 			if (current === undefined) {
 				next.delete(path);
 				continue;
@@ -42,7 +63,8 @@ export async function diffAndClaimScan(
 		files.push({ path, absolutePath });
 	}
 	files.sort((left, right) => (left.path < right.path ? -1 : left.path > right.path ? 1 : 0));
-	const selected = await select(files);
+	const selected = await select(files, deadline);
+	if (isSelectionOverBudget(selected)) return { kind: "over_budget" };
 	const ceded = selected.listed.filter((file) => taken.has(file.path) || ctx.ownership.owned(file.path));
 	const selection = withoutCeded(selected, ceded);
 	for (const file of owner.closed ? selected.listed : ceded) setEntry(next, file.path, baseline.files.get(file.path));
@@ -60,6 +82,7 @@ export async function diffAndClaimScan(
 		}
 	}
 	return {
+		kind: "ok",
 		change: { kind: "changed", selection },
 		nextBaseline: { files: next, head: scan.head, tracked: scan.tracked },
 	};

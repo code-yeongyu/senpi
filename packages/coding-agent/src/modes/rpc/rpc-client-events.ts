@@ -16,6 +16,7 @@ import type {
 	RpcSessionParkedEvent,
 	RpcSessionReleasedEvent,
 	RpcSessionReplacedEvent,
+	RpcSessionSpawnEvent,
 } from "./rpc-types.ts";
 import type { RpcSocketClosingEvent } from "./socket-closing.ts";
 
@@ -50,6 +51,7 @@ export type RpcClientEvent =
 	| RpcSessionArchivedChangedEvent
 	// `set_session_settled` (from any client) changed the session's Done flag.
 	| RpcSessionSettledChangedEvent
+	| RpcSessionSpawnEvent
 	// The host accepted an open_session and says where it is queued; the client also uses it to
 	// switch that open to its post-acknowledgement deadline (senpi#2209).
 	| RpcOpenQueuedEvent

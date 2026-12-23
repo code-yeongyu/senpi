@@ -23,6 +23,7 @@ import { signalSpawnedChild } from "../../utils/child-signal.ts";
 import { DETACH_CONNECTION_CAPABILITY } from "./custom-capability.ts";
 import { ORIGIN_HOST_INSTANCE_FIELD, originHostInstance } from "./host-observe-request.ts";
 import { RpcCommandError } from "./rpc-command-error.ts";
+import type { RpcRunCancellation } from "./rpc-pause-response-types.ts";
 import { type RpcWhenIdle, SESSION_MODEL_APPLY_CAPABILITY } from "./rpc-session-command-types.ts";
 import { handleRpcReply, UnawaitedReplies } from "./rpc-client-replies.ts";
 import {
@@ -68,6 +69,7 @@ import type {
 	RpcProviderAccount,
 	RpcResponse,
 	RpcSessionModelEntry,
+	RpcSessionSpawnSnapshot,
 	RpcSessionState,
 	RpcSlashCommand,
 	RpcUnloadAnswer,
@@ -493,6 +495,12 @@ export class RpcClient {
 		return this.getData<{ held: true; childSeq: number }>(await this.send({ ...command, type: "pause_for_run" }));
 	}
 
+	async cancelForRun(
+		command: Omit<Extract<RpcCommand, { type: "cancel_for_run" }>, "type" | "id">,
+	): Promise<RpcRunCancellation> {
+		return this.getData<RpcRunCancellation>(await this.send({ ...command, type: "cancel_for_run" }));
+	}
+
 	async resumeForRun(command: Omit<Extract<RpcCommand, { type: "resume_for_run" }>, "type" | "id">): Promise<{
 		released: boolean;
 		reason?: "stale" | "not_held";
@@ -637,6 +645,20 @@ export class RpcClient {
 	async listSessions(options?: { observe?: boolean; include_workers?: boolean }): Promise<ListedSession[]> {
 		const response = await this.send({ type: "list_sessions", ...options }, false);
 		return this.getData<{ sessions: ListedSession[] }>(response).sessions;
+	}
+
+	/** Direct launches of this attachment. Subscribe to `session_spawn` via onEvent before requesting a watch. */
+	async listSessionSpawns(options?: { watch?: boolean }): Promise<RpcSessionSpawnSnapshot> {
+		const sessionId = this.sessionId;
+		if (!sessionId) {
+			throw new RpcCommandError("list_session_spawns needs an attached session", RPC_ERROR_SESSION_NOT_ATTACHED, {
+				reason: "this client has no attached session",
+				action: "attach with openSession first",
+			});
+		}
+		return this.getData<RpcSessionSpawnSnapshot>(
+			await this.send({ type: "list_session_spawns", sessionId, watch: options?.watch }, false),
+		);
 	}
 
 	/**
@@ -1469,6 +1491,7 @@ export class RpcClient {
 					event.type === "session_released" ||
 					event.type === "session_archived_changed" ||
 					event.type === "session_settled_changed" ||
+					event.type === "session_spawn" ||
 					event.type === "queued" ||
 					event.type === "socket_closing" ||
 					event.type === "message_tool_arguments_reset"

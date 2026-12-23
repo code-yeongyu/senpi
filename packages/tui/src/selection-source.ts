@@ -10,6 +10,9 @@ import {
 export type { SourceRange } from "./source-ranges.ts";
 
 export interface SourceDocument {
+	readonly identity?: symbol;
+	/** Plain Text keeps its rendered copy semantics; only reflow asks for its source offsets. */
+	readonly plainRanges?: () => readonly SourceRanges[];
 	readonly text: string;
 	readonly enclosures: Array<SourceRange & { readonly content: SourceRange }>;
 	readonly resolveLines?: () => readonly (SourceLine | null | undefined)[] | undefined;
@@ -25,7 +28,9 @@ export interface SourceLine {
 }
 
 // Undefined rows retain rendered plain text; null rows are known layout padding.
-const sources = new WeakMap<readonly string[], (SourceLine | null | undefined)[]>();
+type Mapping = (SourceLine | null | undefined)[];
+const sources = new WeakMap<readonly string[], Mapping | (() => Mapping)>();
+
 /**
  * Joins recorded by {@link deferLineSources}, in call order, whose copies have not run yet: each lays its chunks out one
  * after another from `rowOffset`. Every reader and writer of an array's sources runs them first, so they take effect
@@ -36,7 +41,7 @@ const deferred = new WeakMap<
 	{ readonly chunks: readonly (readonly string[])[]; readonly rowOffset: number }[]
 >();
 
-function mappingOf(lines: readonly string[]): (SourceLine | null | undefined)[] | undefined {
+function mappingOf(lines: readonly string[]): Mapping | undefined {
 	const joins = deferred.get(lines);
 	if (joins !== undefined) {
 		deferred.delete(lines);
@@ -48,7 +53,16 @@ function mappingOf(lines: readonly string[]): (SourceLine | null | undefined)[] 
 			}
 		}
 	}
-	return sources.get(lines);
+	const mapping = sources.get(lines);
+	if (typeof mapping !== "function") return mapping;
+	const resolved = mapping();
+	sources.set(lines, resolved);
+	return resolved;
+}
+
+export function deferSourceMapping(lines: readonly string[], create: () => Mapping): void {
+	deferred.delete(lines);
+	sources.set(lines, create);
 }
 
 export function setLineSources(lines: readonly string[], mapping: readonly (SourceLine | null | undefined)[]): void {
@@ -69,7 +83,7 @@ export function getLineSources(lines: readonly string[]): readonly (SourceLine |
 /**
  * {@link copyLineSources} of each of `chunks`, laid out in `to` one after another from `rowOffset`, run the first time
  * anything reads or writes the sources of `to`. A frame joins every row of a long transcript but almost never reads
- * where they came from (only a selection copy does), so a join records its chunks instead of walking their rows. Like
+ * where they came from (selection copy and reflow do), so a join records its chunks instead of walking their rows. Like
  * the eager copies it relies on the chunks keeping their sources once published; `chunks` must not change afterwards.
  * `to` keeps the chunks alive until then, so a long-lived array should name the arrays it was made of, not an earlier
  * join of them.
@@ -115,7 +129,7 @@ export function resolveSourceSelection(
 	rows: readonly { readonly row: number; readonly start: number; readonly end: number }[],
 ): SourceSelection | undefined {
 	const mapping = mappingOf(lines);
-	if (!mapping) return undefined;
+	if (!mapping || !rows.some(({ row }) => mapping[row] && !mapping[row].document.plainRanges)) return undefined;
 	const resolvedDocuments = new Map<
 		SourceDocument,
 		{ lines: readonly (SourceLine | null | undefined)[] | undefined; document: SourceDocument }
@@ -203,7 +217,7 @@ export function resolveSourceSelection(
 		if (!line) {
 			// Source-owned blank rows are represented by the source interval.
 			// Unmapped plain-text rows must retain their hard blank lines.
-			if (source && !text.trim()) continue;
+			if (source && !source.document.plainRanges && !text.trim()) continue;
 			flush();
 			let column = 0;
 			let selected = "";

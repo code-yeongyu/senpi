@@ -13,6 +13,10 @@ export interface CompactionSettings extends IdealCompactionSettings {
 	restorationMaxTotalTokens?: number;
 	restorationContextRatio?: number;
 	idleCompactionEnabled?: boolean;
+	strategy?: "rewrite" | "append-only";
+	summaryCapRatio?: number;
+	idleCompactionAfterMs?: number;
+	idleCompactionMinTokens?: number;
 	/** Optional per-attempt wall-clock budget override for summarization (adaptive default). */
 	summarizationMaxDurationMs?: number;
 }
@@ -30,5 +34,9 @@ export const DEFAULT_COMPACTION_SETTINGS: CompactionSettings = {
 	restorationMaxTotalTokens: 50_000,
 	restorationContextRatio: 0.15,
 	idleCompactionEnabled: true,
+	strategy: "rewrite",
+	summaryCapRatio: 0.6,
+	idleCompactionAfterMs: 300000,
+	idleCompactionMinTokens: 200000,
 	...DEFAULT_IDEAL_COMPACTION_SETTINGS,
 };

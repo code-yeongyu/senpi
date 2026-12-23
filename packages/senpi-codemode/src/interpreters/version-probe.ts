@@ -68,7 +68,15 @@ export async function runVersionProbe(
 			throw error;
 		});
 		const version = parseVersion(`${result.stdout}\n${result.stderr}`);
-		return version === null ? { ok: false, detail: "did not report a Python version" } : { ok: true, version };
+		if (version === null) return { ok: false, detail: "did not report a Python version" };
+		if (label === "python" && belowPythonMinimum(version)) {
+			return {
+				ok: false,
+				detail: `is Python ${version}; the Python kernel needs Python ${minimumPython.join(".")} or newer`,
+				belowMinimum: true,
+			};
+		}
+		return { ok: true, version };
 	} catch (error) {
 		if (error instanceof ProbeTimeoutError) {
 			return { ok: false, detail: `${label} ${error.message}`, timedOut: true };
@@ -76,6 +84,15 @@ export async function runVersionProbe(
 		const detail = error instanceof Error ? error.message.split("\n")[0] : String(error);
 		return { ok: false, detail: `could not run (${detail})` };
 	}
+}
+
+// senpi#8868: the Python kernel's permission layer relies on 3.10+ stdlib internals (importlib.readers, and pathlib
+// calling os functions directly; 3.9's pathlib goes through an accessor that bypasses the interposed os functions).
+const minimumPython = [3, 10] as const;
+
+function belowPythonMinimum(version: string): boolean {
+	const [major = 0, minor = 0] = version.split(".").map(Number);
+	return major < minimumPython[0] || (major === minimumPython[0] && minor < minimumPython[1]);
 }
 
 function parseVersion(output: string): string | null {

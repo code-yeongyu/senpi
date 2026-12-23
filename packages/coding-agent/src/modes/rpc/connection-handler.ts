@@ -137,6 +137,7 @@ import {
 	RESUME_SESSION_CAPABILITY,
 	GUARDED_RESUME_CAPABILITY,
 	RETRY_FALLBACK_COMMAND_CAPABILITY,
+	RETRY_FALLBACK_REASONS_CAPABILITY,
 	SESSION_HELD_CAPABILITY,
 	STREAM_START_TIMEOUT_STATE_CAPABILITY,
 	TOOL_BARRIER_CAPABILITY,
@@ -149,7 +150,7 @@ import { EFFECT_LEDGER_CAPABILITY } from "./effect-record.ts";
 import { handleModelCommand } from "./handlers-model.ts";
 import { SET_PERMISSION_PRESET_CAPABILITY } from "./host-capabilities.ts";
 import { runSetPermissionPreset } from "./permission-preset-command.ts";
-import { createRpcEventOutputBuffer } from "./event-output-buffer.ts";
+import { createRpcEventOutputBuffer, type RpcEventOutputBuffer } from "./event-output-buffer.ts";
 import { answeredUiRequestId, extensionUiProgressReply, refusedExtensionUiResponse } from "./extension-ui-response.ts";
 import { answerExtensionUiResponse } from "./handlers-answer.ts";
 import { SecretInputRequests, type SecretInputRoute } from "./secret-input-requests.ts";
@@ -208,7 +209,7 @@ import {
 	USER_ACTIVITY_CAPABILITY,
 } from "./rpc-types.ts";
 import { SESSION_MODEL_APPLY_CAPABILITY, SESSION_MODEL_SCOPE_CAPABILITY } from "./rpc-session-command-types.ts";
-import { runPauseForRun, runResumeForRun } from "./run-hold-commands.ts";
+import { runCancelForRun, runPauseForRun, runResumeForRun } from "./run-hold-commands.ts";
 import { interruptRunningTurn } from "./session-control-actions-data.ts";
 import { backgroundSetEvent, subscribeBackgroundSet } from "./background-set-events.ts";
 import {
@@ -296,6 +297,8 @@ export interface RpcConnectionOptions {
  */
 export interface RpcConnectionSink {
 	writeRaw(chunk: string): void;
+	/** A transport with its own wire projection can freeze events before JSONL buffering. */
+	createEventOutputBuffer?(scheduleFlush: RpcConnectionOptions["eventFlushScheduler"]): RpcEventOutputBuffer;
 	/** Shared bindings accept correlated records synchronously, before JSONL buffering. */
 	writeRecord?(record: object): void;
 	/** The internal structured lane (senpi#4272): seeded records and block controls, never a legacy destination. */
@@ -509,7 +512,8 @@ export function createRpcConnectionHandler(
 	let mcpStartupSettledPending = false;
 	const eventOutput = sink.writeRecord
 		? undefined
-		: createRpcEventOutputBuffer(sink.writeRaw, options.eventFlushScheduler);
+		: (sink.createEventOutputBuffer?.(options.eventFlushScheduler) ??
+			createRpcEventOutputBuffer(sink.writeRaw, options.eventFlushScheduler));
 
 	const effectContext = (): EffectCommandContext => ({
 		session,
@@ -1147,9 +1151,12 @@ export function createRpcConnectionHandler(
 		sessionQuestionBridges.set(session, questions);
 		// Installed before the bind below: extensions register their control endpoint on session_start.
 		sessionControl?.dispose();
+		// A memory-only controller must never acquire an inbox. A speculative session also starts
+		// without a file, but keeps this binding when a caller claims it.
+		const profile = runtimeHost.launchProfile;
 		sessionControl = new HostSessionControl(
 			session,
-			runtimeHost.launchProfile?.sessionContext?.host_socket,
+			profile?.persistence === "none" ? undefined : profile?.sessionContext?.host_socket,
 			(line) => void process.stderr.write(`senpi rpc session ${routingSessionId ?? "classic"}: ${line}\n`),
 		);
 		session.setControlEndpointHost?.(sessionControl);
@@ -1501,7 +1508,9 @@ export function createRpcConnectionHandler(
 								ENTRIES_TAIL_CAPABILITY,
 								SET_PERMISSION_PRESET_CAPABILITY,
 								DELIVERY_NOTICE_CAPABILITY,
-								...(options.retryFallbackCommand ? [RETRY_FALLBACK_COMMAND_CAPABILITY] : []),
+								...(options.retryFallbackCommand
+									? [RETRY_FALLBACK_COMMAND_CAPABILITY, RETRY_FALLBACK_REASONS_CAPABILITY]
+									: []),
 								...(realtime ? ["realtime_audio"] : []),
 								...(options.toolRuntime ? toolRuntimeCapabilities(options.toolRuntime) : []),
 								// Client flags cannot advertise a host guard this classic binding does not run, nor a tool runtime.
@@ -1724,6 +1733,11 @@ export function createRpcConnectionHandler(
 			case "pause_for_run": {
 				const answer = await runPauseForRun(session, command, hasRole(TASK_PARENT_CAPABILITY));
 				return answer.ok ? success(id, "pause_for_run", answer.data) : error(id, "pause_for_run", answer.error);
+			}
+
+			case "cancel_for_run": {
+				const answer = await runCancelForRun(session, command, hasRole(TASK_PARENT_CAPABILITY));
+				return answer.ok ? success(id, "cancel_for_run", answer.data) : error(id, "cancel_for_run", answer.error);
 			}
 
 			case "resume_for_run": {
@@ -2040,7 +2054,11 @@ export function createRpcConnectionHandler(
 				// any turn runs, or once the session holds turn history, so a chain never changes under a turn or a
 				// retry already in flight. Extension context messages (`custom`, e.g. one a component adds on
 				// session_start) are not a turn and do not count.
-				if (turnRequested || session.isStreaming || session.messages.some((message) => message.role !== "custom")) {
+				if (
+					turnRequested ||
+					session.isStreaming ||
+					session.agent.state.messages.some((message) => message.role !== "custom")
+				) {
 					return error(
 						id,
 						"set_retry_fallback",
@@ -2585,19 +2603,23 @@ export function createRpcConnectionHandler(
 				await modelRegistry.authStorage.readWhileBusy();
 				const oauthInfos = buildLoginProviderInfos(modelRegistry, "oauth");
 				const apiKeyInfos = buildLoginProviderInfos(modelRegistry, "api_key");
-				const providers: RpcAuthProvider[] = [...oauthInfos, ...apiKeyInfos].map((info) => {
+				const rows = [...oauthInfos, ...apiKeyInfos].map(async (info): Promise<RpcAuthProvider> => {
 					const origin = modelRegistry.getProviderOrigin(info.id);
 					const loginId = modelRegistry.authStorage.get(info.id)?.loginId;
+					const status = authMethodStatus(modelRegistry, info);
+					const configReferenceReason =
+						info.authType === "api_key" ? await modelRegistry.apiKeyReferenceRefusal(info.id) : undefined;
 					return {
 						id: info.id,
 						name: info.name,
 						authType: info.authType,
-						status: authMethodStatus(modelRegistry, info),
+						status: configReferenceReason === undefined ? status : { ...status, configReferenceReason },
 						...storedKeyHint(modelRegistry, info),
 						...(origin === undefined ? {} : { origin }),
 						...(loginId === undefined ? {} : { loginId }),
 					};
 				});
+				const providers = await Promise.all(rows);
 				// Read after the rows: building them re-reads a store that failed to load (#4413).
 				const storeError = modelRegistry.authStorage.getLoadError();
 				const storeBusy = modelRegistry.authStorage.isCredentialStoreBusy();

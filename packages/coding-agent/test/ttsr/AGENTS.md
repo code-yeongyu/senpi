@@ -1,6 +1,6 @@
 # test/ttsr
 
-Coverage for the ttsr stream-rule extension (`src/core/extensions/builtin/ttsr/` — own `changes.md`): collapse and control-token-leak detectors, coordinator generation/abort races, rule parsing, repetitive-turns lane, remediation, persistence, and `/ttsr` settings. 18 files, ~3.4k LOC. Score 11 — distinct detector-grammar/evidence domain.
+Coverage for the ttsr stream-rule extension (`src/core/extensions/builtin/ttsr/` — own `changes.md`): collapse and control-token-leak detectors, coordinator generation/abort races, rule parsing, repetitive-turns lane, remediation, persistence, and `/ttsr` settings.
 
 ## WHERE TO LOOK
 
@@ -11,7 +11,7 @@ Coverage for the ttsr stream-rule extension (`src/core/extensions/builtin/ttsr/`
 | Collapse detection | `detector-collapse.test.ts` + `collapse-test-inputs.ts` |
 | Near-duplicate paragraph frequency | `detector-collapse-near-duplicates.test.ts` + `fixtures/incident-near-duplicate-narration.txt` |
 | Coordinator races / abort semantics | `coordinator.test.ts`, `coordinator-races.test.ts` (`claimAbort`, `createGenerationState`, `markUserCancelled`, `resolveDetection`) |
-| Rule parsing / builtin rules | `rule-parser.test.ts` |
+| Rule parsing / rule matching | `rule-parser.test.ts`, `manager.test.ts` |
 | Repetitive-turns lane | `repetitive-turns.test.ts` |
 | Retry integration / wiring | `integration-retry.test.ts`, `extension-wiring.test.ts` |
 | Persistence / discovery / settings | `persistence.test.ts`, `discovery.test.ts`, `settings-command.test.ts` |
@@ -33,7 +33,9 @@ Coverage for the ttsr stream-rule extension (`src/core/extensions/builtin/ttsr/`
 
 ## COMMANDS
 
+The `test` script already passes `--run`; Vitest rejects a second one.
+
 ```bash
-bun run --cwd packages/coding-agent test --run test/ttsr/<file>.test.ts
-bun run --cwd packages/coding-agent test --run test/ttsr
+bun run --cwd packages/coding-agent test test/ttsr/<file>.test.ts
+bun run --cwd packages/coding-agent test test/ttsr
 ```

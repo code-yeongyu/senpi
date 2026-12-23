@@ -5,6 +5,8 @@ import { ScrollView } from "../src/components/scroll-view.ts";
 import { Text } from "../src/components/text.ts";
 import { VStack } from "../src/components/v-stack.ts";
 import { renderLayoutFrame } from "../src/layout.ts";
+import { getLineSources, setLineSource } from "../src/selection-source.ts";
+import { linearRanges } from "../src/source-ranges.ts";
 import { encodeKitty, registerKittyImageMetadata } from "../src/terminal-image.ts";
 import { stripTerminalSequences } from "../src/utils.ts";
 
@@ -73,6 +75,50 @@ describe("viewport layout", () => {
 		assert.deepStrictEqual(visibleLines(second.lines), ["body", "", "second", "tail"]);
 		label = "third";
 		assert.deepStrictEqual(visibleLines(dock.render(10)), ["third", "tail"]);
+	});
+
+	// #8921. A child's height can exceed the engine's limit on arguments to one call.
+	it("joins a tall stack without exposing clipped rows in the next child's selection", () => {
+		const height = 200_000;
+		const rows = new Array<string>(height).fill("row");
+		rows[height - 1] = "last";
+		rows.push("clipped");
+		const source = { document: { text: "last", enclosures: [] }, ranges: linearRanges(0, 4) };
+		setLineSource(rows, height - 1, source);
+		setLineSource(rows, height, source);
+		const stack = new VStack(
+			[
+				{ component: { render: () => rows, invalidate() {} }, maxSize: height },
+				{ component: { render: () => ["tail"], invalidate() {} }, minSize: 2 },
+			],
+			{ gap: 1 },
+		);
+
+		const lines = stack.render(80);
+		assert.equal(lines.length, height + 3);
+		assert.deepStrictEqual(lines.slice(-4), ["last", "", "tail", ""]);
+		const mapping = getLineSources(lines);
+		assert.strictEqual(mapping?.[height - 1], source);
+		assert.strictEqual(mapping?.[height], null);
+		assert.strictEqual(mapping?.[height + 1], undefined);
+		assert.strictEqual(mapping?.[height + 2], null);
+		assert.equal(rows[height], "clipped");
+	});
+
+	// #8921. Joining many children must not create a selection entry for every plain row.
+	it("keeps sparse selection metadata across a wide vertical stack", () => {
+		const rows = Array.from({ length: 2048 }, () => ["plain"]);
+		const padding = [""];
+		setLineSource(padding, 0, null);
+		rows[rows.length - 1] = padding;
+		const stack = new VStack(rows.map((lines) => ({ render: () => lines, invalidate() {} })));
+
+		const lines = stack.render(80);
+		const mapping = getLineSources(lines);
+		assert.ok(mapping);
+		assert.equal(lines.length, rows.length);
+		assert.strictEqual(mapping.at(-1), null);
+		assert.equal(Object.keys(mapping).length, 1);
 	});
 
 	it("paints only clipped rows from very large scroll content", () => {

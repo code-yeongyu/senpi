@@ -189,6 +189,7 @@ export const RPC_METHOD_CLASS = {
 	get_protocol_info: "observe",
 	get_subscription_limits: "observe",
 	list_sessions: "observe",
+	list_session_spawns: "device_admin",
 	list_hands: "observe",
 	get_state: "observe",
 	get_snapshot: "observe",
@@ -253,6 +254,7 @@ export const RPC_METHOD_CLASS = {
 	set_retry_fallback: "drive",
 	realtime: "drive",
 	pause_for_run: "drive",
+	cancel_for_run: "drive",
 	resume_for_run: "drive",
 	wake: "drive",
 	// the engine writes its own fixed delivery entry: no role=user, input event, command or template expansion (senpi#6233)

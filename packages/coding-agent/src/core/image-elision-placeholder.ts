@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { InputContent, TextContent } from "@earendil-works/pi-ai";
+import type { InputContent } from "@earendil-works/pi-ai";
 
 export const IMAGE_ELISION_PLACEHOLDER =
 	"[Image elided: an older image was removed to keep the request within the provider's size limit. Re-read the source file if you need to view it again.]";
@@ -11,9 +11,9 @@ export function imageContentId(data: string): string {
 	return createHash("sha256").update(data).digest("hex").slice(0, IMAGE_ID_LENGTH);
 }
 
-function elisionPlaceholder(ids: readonly string[]): TextContent {
+export function elisionPlaceholderText(ids: readonly string[]): string {
 	const label = ids.length === 1 ? "id" : "ids";
-	return { type: "text", text: `${IMAGE_ELISION_PLACEHOLDER} (image ${label}: ${ids.join(", ")})` };
+	return `${IMAGE_ELISION_PLACEHOLDER} (image ${label}: ${ids.join(", ")})`;
 }
 
 export function elidedImageIds(text: string): readonly string[] | undefined {
@@ -22,20 +22,22 @@ export function elidedImageIds(text: string): readonly string[] | undefined {
 	return match?.[1]?.split(", ");
 }
 
-/** Placeholder ids let the subscription lane's sent-stream digest match a placeholder to the image it replaced (senpi#2768). */
-export function replaceElidedImages(
-	content: readonly InputContent[],
-	isElided: (blockIndex: number) => boolean,
-): InputContent[] {
-	const replaced: InputContent[] = [];
+/** Put one placeholder in place of each run of blocks whose image `elidedImageData` returns. */
+export function replaceImageRuns<T>(
+	content: readonly T[],
+	elidedImageData: (block: T, blockIndex: number) => string | undefined,
+	placeholder: (ids: readonly string[]) => T,
+): T[] {
+	const replaced: T[] = [];
 	let pending: string[] = [];
 	const flush = () => {
-		if (pending.length > 0) replaced.push(elisionPlaceholder(pending));
+		if (pending.length > 0) replaced.push(placeholder(pending));
 		pending = [];
 	};
 	content.forEach((block, blockIndex) => {
-		if (block.type === "image" && isElided(blockIndex)) {
-			pending.push(imageContentId(block.data));
+		const data = elidedImageData(block, blockIndex);
+		if (data !== undefined) {
+			pending.push(imageContentId(data));
 			return;
 		}
 		flush();
@@ -43,4 +45,16 @@ export function replaceElidedImages(
 	});
 	flush();
 	return replaced;
+}
+
+/** Placeholder ids let the subscription lane's sent-stream digest match a placeholder to the image it replaced (senpi#2768). */
+export function replaceElidedImages(
+	content: readonly InputContent[],
+	isElided: (blockIndex: number) => boolean,
+): InputContent[] {
+	return replaceImageRuns<InputContent>(
+		content,
+		(block, blockIndex) => (block.type === "image" && isElided(blockIndex) ? block.data : undefined),
+		(ids) => ({ type: "text", text: elisionPlaceholderText(ids) }),
+	);
 }

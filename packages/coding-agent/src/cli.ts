@@ -30,9 +30,9 @@ import {
 } from "./config.ts";
 import { hasInheritedInspectorOption, releaseInheritedInspectorForChild } from "./inspector-policy.ts";
 import { ensureAgentDir } from "./utils/ensure-agent-dir.ts";
-import { runtimeExecArgv } from "./utils/runtime-exec-argv.ts";
+import { ISOLATED_CHILD_ENV, runtimeExecArgv } from "./utils/runtime-exec-argv.ts";
 import { prepareRuntimeSnapshot } from "./runtime-snapshot/enter.ts";
-import { prepareInChild } from "./runtime-snapshot/prepare-child.ts";
+import { bindPrepareChildToParentLifetime, prepareInChild } from "./runtime-snapshot/prepare-child.ts";
 import { handleBootstrapSelfUpdate } from "./self-update-bootstrap.ts";
 import { preparePrivateFdSpawn, spawnWithPrivateFds } from "./private-fd-spawn.ts";
 import { classifyInvocation } from "./cli/invocation-class.ts";
@@ -147,6 +147,7 @@ await dispatchSessionOfPidCommand(args);
 // Must run before cli-main is loaded, by either path: it caches the engine graph this process
 // imports on the fast path below, and it publishes NODE_COMPILE_CACHE so a spawned cli-main child
 // inherits this process's cache directory instead of resolving and re-filling its own.
+bindPrepareChildToParentLifetime();
 const compileCacheEnabled = await enableStartupCompileCache();
 
 process.title = APP_NAME;
@@ -174,9 +175,6 @@ function isMissingBundledWorkspaceDependencies(packageDir: string): boolean {
 		return !existsSync(join(packageDir, "node_modules", "@earendil-works", name, "dist", "index.js"));
 	});
 }
-
-/** Marks the child a bundled entry spawned for its exec arguments, so it never spawns again. */
-const ISOLATED_CHILD_ENV = "SENPI_CLI_ISOLATED_CHILD";
 
 /**
  * Decide whether the agent needs its own process.

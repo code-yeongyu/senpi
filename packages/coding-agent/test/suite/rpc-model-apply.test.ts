@@ -1,8 +1,8 @@
-import { fauxAssistantMessage } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, type FauxResponseFactory } from "@earendil-works/pi-ai";
 import { afterEach, expect, it, vi } from "vitest";
 import { EffectLedger } from "../../src/modes/rpc/effect-ledger.ts";
 import { runSetModel } from "../../src/modes/rpc/handlers-model.ts";
-import { createHarness, type Harness } from "./harness.ts";
+import { createHarness, getMessageText, type Harness } from "./harness.ts";
 
 let fixture: Harness | undefined;
 afterEach(() => {
@@ -165,3 +165,54 @@ it("only the latest request runs at idle, even when the older id reconnects", as
 	expect(changes).toEqual(["b"]);
 	expect(ledger.status(newer.effectId)).toMatchObject({ state: "done", disposition: "applied" });
 });
+
+// senpi#3900: an idle between retry cancellation and a queued follow-up refused the waiting selection as interrupted.
+it.each(["a normal turn", "retry cancellation", "retry cancellation with a newer selection"] as const)(
+	"keeps a model selection pending through the follow-up after %s",
+	async (scenario) => {
+		const { h, session, ctx, command, newer, ledger } = await setup();
+		const reconnected = { session, by: { connectionId: "reconnected" } };
+		const replace = scenario === "retry cancellation with a newer selection";
+		const cancel = scenario !== "a normal turn";
+		session.subscribe((event) => {
+			if (event.type === "auto_retry_start") session.abortRetry();
+		});
+		let duringFollowUp: Awaited<ReturnType<typeof runSetModel>> | undefined;
+		const answer: FauxResponseFactory = async ({ messages }) => {
+			if (getMessageText(messages.at(-1)) === "Follow-up") {
+				duringFollowUp = await runSetModel(reconnected, command);
+				if (replace) await runSetModel(reconnected, newer);
+			}
+			return fauxAssistantMessage("Answered.");
+		};
+		h.setResponses([
+			async () => {
+				await runSetModel(ctx, command);
+				await session.followUp("Follow-up", undefined, { source: "rpc" });
+				return cancel
+					? fauxAssistantMessage("", { stopReason: "error", errorMessage: "overloaded_error" })
+					: fauxAssistantMessage("First answer.");
+			},
+			answer,
+			answer,
+		]);
+
+		await session.prompt("First request");
+		await session.waitForSettledSessionWork();
+		const replay = await runSetModel(reconnected, command);
+
+		expect(duringFollowUp).toMatchObject({
+			data: { state: "accepted", replayed: true, effect: { disposition: "turn_active" } },
+		});
+		if (cancel) expect(h.eventsOfType("auto_retry_end")).toMatchObject([{ finalError: "Retry cancelled" }]);
+		expect(h.faux.getCallLog().map((call) => [getMessageText(call.context.messages.at(-1)), call.modelId])).toEqual([
+			["First request", "initial"],
+			["Follow-up", "initial"],
+		]);
+		const winner = replace ? newer : command;
+		expect(h.eventsOfType("model_changed").map((event) => event.model.id)).toEqual([winner.modelId]);
+		expect(ledger.status(winner.effectId)).toMatchObject({ state: "done", disposition: "applied" });
+		if (replace) expect(ledger.status(command.effectId)?.outcome?.kind).toBe("superseded");
+		expect(replay).toMatchObject({ data: { replayed: true, state: replace ? "failed" : "done" } });
+	},
+);

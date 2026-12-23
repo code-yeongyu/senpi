@@ -1,4 +1,7 @@
-import { redactCredentialShapes, redactSecrets as redactProviderSecrets } from "@earendil-works/pi-ai";
+import {
+	redactCredentialShapes,
+	redactSecrets as redactProviderSecrets,
+} from "@earendil-works/pi-ai/utils/secret-redaction";
 import { redactResolvedReferenceValues } from "./config-reference-redaction.ts";
 
 // An environment assignment whose name contains a credential word. One class up to the "=", anchored at a word start,

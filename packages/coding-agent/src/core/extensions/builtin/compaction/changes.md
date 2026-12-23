@@ -1,3 +1,98 @@
+## 2026-12-23 - The context reduction says that it goes on with the run (senpi#9528)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/compaction/context-reduction-handoff.ts`: the handoff passes `continuesRun` and exports the custom type of its resume message.
+
+### Why
+
+- A host that ended between the handoff's abort and its resume left the run without an answer.
+
+### Why an extension could not handle it
+
+- This is the built-in extension that owns the handoff.
+
+### Expected merge conflict zones
+
+- LOW: `createReductionHandoff`.
+
+## 2026-12-22 - Compaction requests keep their images under the transport budget (senpi#9482)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/compaction/speculative-summary.ts`: the summary request is converted with `convertToLlmForTransport`, so it follows the byte budget, `images.blockImages` and `images.maxHistoricalImages`.
+- `packages/coding-agent/src/core/extensions/builtin/compaction/speculative.ts`: after an overflow of a request with images, the same text is sent once more without images; only then does the history shrink.
+- `packages/coding-agent/src/core/extensions/builtin/compaction/openai-remote-convert.ts`: `limitInputImages` applies the policy to finished input items, including those of an earlier native checkpoint.
+- `packages/coding-agent/src/core/extensions/builtin/compaction/openai-remote.ts` and `packages/coding-agent/src/core/extensions/builtin/compaction/openai-remote-responses-v2.ts`: all three transports send limited items. A too-large answer is reported as `requestTooLarge` on `remote_fallback`, and the next transport goes without images.
+- `packages/coding-agent/src/core/extensions/builtin/compaction/index.ts`: the local summary after such an answer also goes without images.
+
+### Why
+
+- Every one of these requests carried the images of the whole history, and each fallback repeated them.
+
+### Why an extension could not handle it
+
+- This is the builtin compaction extension.
+
+### Expected merge conflict zones
+
+- LOW: fork-only files `packages/coding-agent/src/core/extensions/builtin/compaction/speculative-summary.ts`, `packages/coding-agent/src/core/extensions/builtin/compaction/speculative.ts`, `packages/coding-agent/src/core/extensions/builtin/compaction/openai-remote-convert.ts`, `packages/coding-agent/src/core/extensions/builtin/compaction/openai-remote.ts`, `packages/coding-agent/src/core/extensions/builtin/compaction/openai-remote-responses-v2.ts` and `packages/coding-agent/src/core/extensions/builtin/compaction/index.ts`.
+
+## 2026-12-20 - Distinguish unavailable recovery from applied compaction (senpi#9083)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/compaction/degradation-monitor.ts` counts empty completions, not tool work or terminal failures. Unavailable recovery suggests checking tool results before trying manual compaction or another model.
+
+### Why
+
+- A provider error after two empty replies triggered unnecessary compaction. Missing summaries also produced the same notice as applied summaries.
+
+### Why an extension could not handle it
+
+- The builtin alone owns the consecutive reply counter and receives the blocking recovery result.
+
+### Expected merge conflict zones
+
+- LOW: the message classifier and recovery notification in `degradation-monitor.ts`.
+
+## 2026-12-18 - Use one branch read for warm summary admission (senpi#8985)
+
+### What changed
+
+- Store the original warm anchor on the job and assess validity and fit together. Ineligible turns avoid the read.
+- Preserve exact projection for edits, refusals and recovery. Keep the complete branch when the provider's byte budget needs earlier reply-language evidence or a host lacks range reads.
+
+### Why
+
+- Separate reads for admission and validity loaded the same bodies twice. A summary finishing during validation also needs a consistent snapshot of its job state.
+
+### Why an extension could not handle it
+
+- The built-in compaction extension owns job selection and admission. Its host must select the retained range before resolving the bodies.
+
+### Expected merge conflict zones
+
+- `index.ts` idle decisions, `speculative-job.ts`, `warm-candidate.ts` and `rejected-recovery.ts`.
+
+## 2026-12-18 - Apply a warm summary once when the session settles (senpi#5510)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/compaction/speculative-job.ts` tracks whether the job has an idle apply in progress. `packages/coding-agent/src/core/extensions/builtin/compaction/index.ts` reserves it before calling the host and releases it in `finally`.
+
+### Why
+
+- Both generation and settlement can offer the same summary before the host returns. A refused or failed offer must leave the summary available for the next prompt.
+
+### Why an extension could not handle it
+
+- These two triggers share the builtin's private warm job. Other extensions cannot coordinate them.
+
+### Expected merge conflict zones
+
+- The guards in `tryIdleApply` and initialization in `trackSpeculativeJob`. Preserve the existing warm hold on refusal.
+
 ## 2026-11-26 - Forward the session ID during compaction (senpi#3406)
 
 ### What changed

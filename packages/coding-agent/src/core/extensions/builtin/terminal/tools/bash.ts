@@ -172,13 +172,19 @@ type SessionEnvSource = {
 function sessionSpawnContext(ctx: TerminalToolContext): TerminalToolContext {
 	return {
 		...ctx,
-		// Explicit deletions survive backends that merge overrides with the host environment.
-		getEnv: () => ({
-			...ctx.getEnv(),
-			PI_SESSION_CWD: undefined,
-			PI_GOAL_STORE_FILE: undefined,
-			OMO_BROWSER_ENGINE: undefined,
-		}),
+		getEnv: () => {
+			const env = ctx.getEnv();
+			return {
+				...env,
+				// Neither launch mode has a reader for an implicit pager. Session overrides still apply at spawn.
+				PAGER: env.PAGER ?? "cat",
+				GIT_PAGER: env.GIT_PAGER ?? "cat",
+				// Explicit deletions survive backends that merge overrides with the host environment.
+				PI_SESSION_CWD: undefined,
+				PI_GOAL_STORE_FILE: undefined,
+				OMO_BROWSER_ENGINE: undefined,
+			};
+		},
 	};
 }
 

@@ -25,6 +25,7 @@ import {
 } from "./permission-mode.ts";
 import type { CreateAgentSessionResult } from "./sdk.ts";
 import { assertSessionCwdExists } from "./session-cwd.ts";
+import { foldAtLoad, type HistoryReducer } from "./session-history-reduce.ts";
 import type { SessionHolderEndpoint } from "./session-hold-errors.ts";
 import { holdSessionFile, type SessionHold } from "./session-holders.ts";
 import { SessionManager } from "./session-manager.ts";
@@ -127,6 +128,8 @@ export interface SessionRetryFallbackProfile {
 	readonly fallbackChains: Readonly<Record<string, readonly string[]>>;
 	/** `retry.modelConfigFallback` for this session; omitted keeps the settings value. */
 	readonly modelConfigFallback?: boolean;
+	/** Omitted allows the usual fallback policy. An empty list disallows all switches. */
+	readonly retryReasons?: readonly import("./retry-fallback/session-reasons.ts").SessionRetryReason[];
 }
 
 /** Overlays a session's fallback policy on its settings in memory: never saved, never shared. */
@@ -137,6 +140,7 @@ export function applyRetryFallbackProfile(
 	settingsManager.applyOverrides({
 		retry: {
 			modelFallback: profile.modelFallback,
+			retryReasons: profile.retryReasons ? [...profile.retryReasons] : null,
 			fallbackChains: Object.fromEntries(
 				Object.entries(profile.fallbackChains).map(([key, entries]) => [key, [...entries]]),
 			),
@@ -304,14 +308,14 @@ export class AgentSessionRuntime {
 		// While a replacement is in flight (or after one failed) the live session is the disposed one:
 		// nothing may rebuild it. The preset is recorded above, and apply() syncs the next replacement to
 		// it before that one goes live. There is no flag to clear: the check is the session itself.
-		if (this._session !== this._disposedSession) {
+		if (!this._retiredSessions.has(this._session)) {
 			this.syncFullAccessTrust(this._session, preset);
 			applyClientPermissionMode(this._session, preset, { announce: true });
 		}
 	}
 
-	/** The session teardownCurrent disposed; it stays the live session only until apply() installs a replacement. */
-	private _disposedSession: AgentSession | undefined;
+	/** Sessions teardownCurrent disposed; one stays the live session only until apply() installs a replacement. */
+	private readonly _retiredSessions = new WeakSet<AgentSession>();
 
 	/**
 	 * Keeps a Full-access-only project trust in step with the preset (senpi#3414, #3420). Leaving Full
@@ -333,7 +337,7 @@ export class AgentSessionRuntime {
 					session.sessionManager.getCwd(),
 				);
 				// The session may have been retired while the decision was read; a retired session is never rebuilt.
-				if (session === this._disposedSession) return;
+				if (this._retiredSessions.has(session)) return;
 				// The trust always follows the preset. The session is rebuilt only when that can change what it loads: a
 				// session whose loader never saw gated content under trust, in a folder that has none now, has nothing to
 				// load or unload either way, and a rebuild would only race the prompt that follows the preset change.
@@ -402,6 +406,7 @@ export class AgentSessionRuntime {
 	setRetryFallback(profile: SessionRetryFallbackProfile): void {
 		const retryFallback = Object.freeze({
 			modelFallback: profile.modelFallback,
+			...(profile.retryReasons ? { retryReasons: Object.freeze([...profile.retryReasons]) } : {}),
 			fallbackChains: Object.freeze(
 				Object.fromEntries(
 					Object.entries(profile.fallbackChains).map(([key, entries]) => [key, Object.freeze([...entries])]),
@@ -540,7 +545,7 @@ export class AgentSessionRuntime {
 		this.beforeSessionInvalidate?.();
 		const replaced = this.session.sessionManager;
 		this.session.dispose();
-		this._disposedSession = this.session;
+		this._retiredSessions.add(this.session);
 		// As in dispose(): the replaced session's tool child has stopped and its commands are swept before replacement.
 		await this.session.whenToolChildClosed();
 		// Nothing writes to the replaced manager once its session is disposed, so the
@@ -633,7 +638,7 @@ export class AgentSessionRuntime {
 		// Held before the current session is torn down: a session being moved fails the switch here.
 		const hold = await holdActiveSession(
 			sessionManager,
-			await wasFlushed(sessionManager),
+			await sessionManager.reduceHistory(hasAssistantReply),
 			this._launchProfile?.holderEndpoint,
 		);
 		time("open", "switch");
@@ -897,14 +902,12 @@ export class AgentSessionRuntime {
 
 // A persisted session is written to disk with its first assistant message, so one that has an
 // assistant message and no file was moved away after it was read.
-// Streamed, and stopped at the first assistant message: `getEntries()` held every body of the session at once on every
-// open (omo#15434).
-async function wasFlushed(sessionManager: SessionManager): Promise<boolean> {
-	for await (const entry of sessionManager.entries()) {
-		if (entry.type === "message" && entry.message.role === "assistant") return true;
-	}
-	return false;
-}
+// The reply may precede the last compaction. Remember its presence while the loader sees the whole file.
+const hasAssistantReply: HistoryReducer<boolean> = {
+	initial: () => false,
+	add: (seen, entry) => seen || (entry.type === "message" && entry.message.role === "assistant"),
+};
+foldAtLoad(hasAssistantReply);
 
 async function holdActiveSession(
 	sessionManager: SessionManager,
@@ -964,7 +967,7 @@ export async function holdRuntimeSession(
 	sessionManager: SessionManager,
 	holderEndpoint?: SessionHolderEndpoint,
 ): Promise<SessionHold | undefined> {
-	return holdActiveSession(sessionManager, await wasFlushed(sessionManager), holderEndpoint);
+	return holdActiveSession(sessionManager, await sessionManager.reduceHistory(hasAssistantReply), holderEndpoint);
 }
 
 export {

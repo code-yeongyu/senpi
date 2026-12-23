@@ -115,6 +115,24 @@ async function runDefaultScenario(
 		else throw error;
 	}
 	console.log(`OMITTED_LANGUAGE_ERROR: ${omittedLanguageError}`);
+	// senpi#9330: cell_id is for peek and stop; a run that carries an empty one must execute, not fail validation.
+	const emptyCellIdRun = await session.executeTool<EvalToolDetails>("eval", {
+		code: "console.log(JSON.stringify({ ran: 1 + 1 }))",
+		summary: "Run a cell whose arguments carry an empty cell_id",
+		timeout: 300,
+		on_timeout: "error",
+		reset: false,
+		cell_id: "",
+	});
+	const emptyCellIdText = textOf(emptyCellIdRun).trim();
+	console.log(`EMPTY_CELL_ID_RUN: ${emptyCellIdText}`);
+	// senpi#9338: only js has run in this session, so a cell with no sign of either language runs as js and says so.
+	const sessionLanguageRun = await session.executeTool<EvalToolDetails>("eval", {
+		code: "1 + 1",
+		summary: "Run a cell whose language is omitted and whose code fits both js and py",
+	});
+	const sessionLanguageText = textOf(sessionLanguageRun).trim();
+	console.log(`SESSION_LANGUAGE_RUN: ${sessionLanguageText}`);
 	if (tokens.join(",") !== "py,js") throw new QaScenarioError(`unexpected eval languages: ${tokens.join(",")}`);
 	if (!result.details.truncated) throw new QaScenarioError("eval output was not truncated");
 	if (!spillExists) throw new QaScenarioError("eval spill artifact was not written");
@@ -125,6 +143,13 @@ async function runDefaultScenario(
 		.flatMap((line) => /^ {2}- (language|code|summary): eval run requires \1\b.* \(required\)$/u.exec(line)?.[1] ?? []);
 	if (!omittedLanguageError.includes('Validation failed for tool "eval":\n') || omittedFields.join(",") !== "language,code")
 		throw new QaScenarioError(`omitted-language call did not fail schema validation: ${omittedLanguageError}`);
+	if (!emptyCellIdText.includes('{"ran":2}'))
+		throw new QaScenarioError(`run with an empty cell_id did not execute: ${emptyCellIdText}`);
+	// senpi#9333: a run whose language was inferred leads its result with the line that says which language ran.
+	if (!emptyCellIdText.startsWith("**LANGUAGE OMITTED: RAN AS JS (CODE MARKERS)"))
+		throw new QaScenarioError(`inferred-language run did not lead with the inference line: ${emptyCellIdText}`);
+	if (!sessionLanguageText.startsWith("**LANGUAGE OMITTED: RAN AS JS (SESSION)"))
+		throw new QaScenarioError(`ambiguous run did not fall back to the session language: ${sessionLanguageText}`);
 }
 
 async function runAbortScenario(

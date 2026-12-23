@@ -56,6 +56,8 @@ export class RouterContext {
 	readonly opensByConnection = new Map<string, Set<Promise<void>>>();
 	/** Every physical open, including a clientless retained-session reopen before its registry row exists. */
 	opensInFlight = 0;
+	/** Waiters behind each active open on this host, including an automatic restore. */
+	readonly opensByDurableId = new Map<string, Set<() => void>>();
 
 	/** Connections whose socket has already been detached. */
 	readonly releasedConnections = new Set<string>();
@@ -79,11 +81,13 @@ export class RouterContext {
 				| "supportsCompact"
 				| "sweepRows"
 				| "supportsParkClaim"
+				| "supportsSessionSpawns"
 				| "claimPark"
 				| "holderPids"
 				| "attachSession"
 				| "agentDir"
 				| "reserveHandle"
+				| "releaseSettledMemory"
 			>
 		>;
 
@@ -198,11 +202,13 @@ export class RouterContext {
 					| "supportsCompact"
 					| "sweepRows"
 					| "supportsParkClaim"
+					| "supportsSessionSpawns"
 					| "claimPark"
 					| "holderPids"
 					| "attachSession"
 					| "agentDir"
 					| "reserveHandle"
+					| "releaseSettledMemory"
 				>
 			>,
 		writer: SessionEventWriter,
