@@ -112,7 +112,7 @@ describe("planFooterLayout provider priority", () => {
 		Object.assign(session, { modelRuntime: { isUsingSubscription: () => true } });
 		const footer = new FooterComponent(session, createFooterData(1));
 
-		expect(stripAnsi(footer.render(120)[0])).toContain("$0.000 (sub)");
+		expect(stripAnsi(footer.render(120).join("\n"))).toContain("$0.000 (sub)");
 	});
 
 	it("does not mark non-subscription auth as a subscription", () => {
@@ -123,7 +123,7 @@ describe("planFooterLayout provider priority", () => {
 		});
 		Object.assign(session, { modelRuntime: { isUsingSubscription: () => false } });
 		const footer = new FooterComponent(session, createFooterData(1));
-		const stats = stripAnsi(footer.render(120)[0]);
+		const stats = stripAnsi(footer.render(120).join("\n"));
 
 		expect(stats).toContain("$1.234");
 		expect(stats).not.toContain("(sub)");

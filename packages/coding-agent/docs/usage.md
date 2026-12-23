@@ -10,8 +10,8 @@ The interface has four main areas:
 
 - **Startup header** - shortcuts, loaded context files, prompt templates, skills, and extensions
 - **Messages** - user messages, assistant responses, tool calls, tool results, notifications, errors, and extension UI
-- **Editor** - where you type; border color indicates the current thinking level
-- **Footer** - working directory, session name, token/cache usage, cost, context usage, and current model. Totals include assistant responses, usage reported by tools, and summary generation.
+- **Editor** - where you type; border color indicates the current thinking level, and the middle of the top border shows what the session is doing: working, waiting for an answer, pursuing a goal
+- **Footer** - two lines. The first shows the working directory, git branch, session name, and current model. The second shows the other extension statuses, with context usage, output speed (`TPS`, live while a reply streams), cost, and cache hit rate (`CH`) at the right edge. Totals include assistant responses, usage reported by tools, and summary generation.
 
 The editor can be replaced temporarily by built-in UI such as `/settings` or by custom extension UI.
 

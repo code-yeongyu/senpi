@@ -18,6 +18,8 @@ export interface InteractiveFooter extends Component {
 	setAutoCompactEnabled(enabled: boolean): void;
 	/** Optional: mark the context meter while an external owner compacts natively. */
 	setCompactionDelegated?(delegated: boolean): void;
+	/** Optional: show the output speed of the running or last turn. */
+	setThroughput?(tokensPerSecond: number | undefined): void;
 	invalidate(): void;
 	dispose(): void;
 }

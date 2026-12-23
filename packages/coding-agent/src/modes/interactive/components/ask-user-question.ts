@@ -23,6 +23,7 @@ import {
 	renderTabLabels,
 	renderTitle,
 } from "./ask-user-question-render.ts";
+import { StatusBorder } from "./activity-status.ts";
 import {
 	AskUserQuestionState,
 	formatCountdownLabel,
@@ -43,6 +44,8 @@ export interface AskUserQuestionOptions {
 	initialDraft?: QuestionDraft;
 	/** Host digit entry targets the first unanswered sub-question. */
 	initialQuestionIndex?: number;
+	/** Status for the middle of the top border, cut to the given width; "" draws a plain rule. */
+	borderStatus?: (width: number) => string;
 }
 
 export class AskUserQuestionComponent extends Container implements Focusable {
@@ -87,7 +90,7 @@ export class AskUserQuestionComponent extends Container implements Focusable {
 			updateAll: () => this.updateAll(),
 		};
 
-		this.addChild(new DynamicBorder());
+		this.addChild(opts.borderStatus ? new StatusBorder(opts.borderStatus) : new DynamicBorder());
 		this.addChild(new Spacer(1));
 		this.titleText = new Text("", 1, 0);
 		this.addChild(this.titleText);

@@ -8,20 +8,38 @@ import type { SessionLifecycle } from "../../src/core/session-lifecycle-types.ts
 import { InteractiveMode } from "../../src/modes/interactive/interactive-mode.ts";
 import { createHarness, type Harness } from "./harness.ts";
 
-/** Interactive mode bound to a real session; the footer is rendered, not inspected through a status map. */
+/** Interactive mode bound to a real session; its status is rendered, not inspected through a status map. */
 export function invoke(mode: InteractiveMode, name: string): unknown {
 	const method: unknown = Reflect.get(mode, name);
 	if (typeof method !== "function") throw new Error(`Missing ${name}`);
 	return method.call(mode);
 }
 
-export function render(mode: InteractiveMode, width = 240): string {
-	const footer: unknown = Reflect.get(mode, "footer");
-	if (!footer || typeof footer !== "object" || !("render" in footer) || typeof footer.render !== "function")
-		throw new Error("Missing rendered footer");
-	const lines: string[] = footer.render(width);
+function renderLines(mode: InteractiveMode, name: "editor" | "footer", width: number): string[] {
+	const component: unknown = Reflect.get(mode, name);
+	if (
+		!component ||
+		typeof component !== "object" ||
+		!("render" in component) ||
+		typeof component.render !== "function"
+	)
+		throw new Error(`Missing rendered ${name}`);
+	const lines: string[] = component.render(width);
 	for (const line of lines) expect(visibleWidth(line)).toBeLessThanOrEqual(width);
-	return stripVTControlCharacters(lines.join("\n"));
+	return lines.map((line) => stripVTControlCharacters(line));
+}
+
+export function renderPromptBorder(mode: InteractiveMode, width = 240): string {
+	return renderLines(mode, "editor", width)[0] ?? "";
+}
+
+export function renderFooter(mode: InteractiveMode, width = 240): string {
+	return renderLines(mode, "footer", width).join("\n");
+}
+
+/** Everything around the prompt that reports status: its top border and the footer. */
+export function render(mode: InteractiveMode, width = 240): string {
+	return `${renderPromptBorder(mode, width)}\n${renderFooter(mode, width)}`;
 }
 
 export function emit(session: AgentSession, lifecycle: SessionLifecycle): void {

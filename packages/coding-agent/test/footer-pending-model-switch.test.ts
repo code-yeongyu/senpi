@@ -61,12 +61,12 @@ describe("footer names a held model switch (senpi#6092)", () => {
 			}),
 		);
 		expect(plain).toContain(`claude-opus-5-5:medium → ${LONG_TARGET} (after compact)`);
-		expect(plain).toContain("(12.3%)");
+		expect(plain).toContain("/tmp/project");
 		expect(plain).not.toContain("effort medium");
 	});
 
 	it.each([NARROW, EIGHTY])(
-		"elides the held target and keeps the context meter at %i columns (senpi#6120)",
+		"elides the held target and keeps the directory whole at %i columns (senpi#6120)",
 		(width) => {
 			const plain = stripAnsi(
 				render(width, {
@@ -79,7 +79,7 @@ describe("footer names a held model switch (senpi#6092)", () => {
 				}),
 			);
 			expect(plain).toContain(`claude-opus-5-5:medium → ${ELIDED_TARGET} (after compact)`);
-			expect(plain).toContain("(12.3%)");
+			expect(plain).toContain("/tmp/project");
 			expect(plain).not.toContain("deepseek/");
 		},
 	);
@@ -111,7 +111,7 @@ describe("footer names a held model switch (senpi#6092)", () => {
 			}),
 		);
 		expect(plain).toContain("claude-opus-5-5:medium → mock-small (after compact)");
-		expect(plain).toContain("(12.3%)");
+		expect(plain).toContain("/tmp/project");
 		expect(plain).not.toContain("…ock-small");
 	});
 
