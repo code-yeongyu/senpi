@@ -147,10 +147,21 @@ function execFileForDiagnostics(
 		);
 		const stop = (): void => {
 			if (stopping !== undefined || child.pid === undefined) return;
-			// What the tree prints while it is being ended is not the server's message.
-			child.stdout?.destroy();
-			child.stderr?.destroy();
-			stopping = reapProcessTree(child.pid, { termWaitMs: 200, killWaitMs: 200, logger: options.logger });
+			clearTimeout(timeout);
+			// What the tree prints from here on is not the server's message. The pipes stay open until the tree is gone:
+			// a launcher that dies on a closed pipe before its children are listed orphans them.
+			child.stdout?.pause();
+			child.stderr?.pause();
+			stopping = reapProcessTree(child.pid, { termWaitMs: 200, killWaitMs: 200, logger: options.logger })
+				.catch((error: unknown) => {
+					options.logger.error("ending the diagnostic rerun failed", {
+						error: error instanceof Error ? error.message : String(error),
+					});
+				})
+				.finally(() => {
+					child.stdout?.destroy();
+					child.stderr?.destroy();
+				});
 		};
 		const timeout = safeTimer(
 			"diagnose.rerunTimeout",

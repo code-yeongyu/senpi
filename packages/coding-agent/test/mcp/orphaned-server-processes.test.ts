@@ -40,6 +40,15 @@ ${report}
 ${IDLE}`;
 }
 
+/** Puts a `pgrep` first on PATH that answers only after `seconds`, like one starting on a loaded machine. */
+async function slowDownPgrep(root: string, seconds: number): Promise<void> {
+	const pgrep = join(root, "pgrep");
+	await writeFile(pgrep, `#!/bin/sh\nsleep ${seconds}\nPATH="$REAL_PATH" exec pgrep "$@"\n`);
+	await chmod(pgrep, 0o755);
+	vi.stubEnv("REAL_PATH", process.env.PATH);
+	vi.stubEnv("PATH", `${root}${delimiter}${process.env.PATH}`);
+}
+
 describe("servers behind a launcher", () => {
 	it("are all ended after a connect that times out, the diagnostic rerun's server included", async () => {
 		const root = await makeRoot();
@@ -62,11 +71,30 @@ describe("servers behind a launcher", () => {
 		for (const server of servers) await assertProcessDead(server);
 	});
 
+	it.skipIf(process.platform === "win32")("are ended when the rerun stops on its output limit", async () => {
+		const root = await makeRoot();
+		const pidFile = join(root, "servers.txt");
+		const launcher = launcherSource(
+			`require("node:fs").appendFileSync(${JSON.stringify(pidFile)}, server.pid + "\\n");
+setInterval(() => process.stdout.write("noise ".repeat(200) + "\\n"), 5);`,
+		);
+		const connection = new ServerConnection({
+			config: normalizeServer({ command: process.execPath, args: ["-e", launcher], connectTimeoutMs: 2000 }),
+			logger: createMcpLogger("noisy", { logDir: root }),
+			serverName: "noisy",
+		});
+		cleanups.push(() => connection.dispose());
+		await slowDownPgrep(root, 0.3);
+
+		await expect(connection.connect()).rejects.toThrow("noise noise");
+
+		const servers = (await readFile(pidFile, "utf8")).trim().split("\n").map(Number);
+		servers.forEach(killAfterTest);
+		for (const server of servers) await assertProcessDead(server);
+	});
+
 	it.skipIf(process.platform === "win32")("are ended when pgrep needs more than a second", async () => {
 		const root = await makeRoot();
-		const pgrep = join(root, "pgrep");
-		await writeFile(pgrep, `#!/bin/sh\nsleep 1.2\nPATH="$REAL_PATH" exec pgrep "$@"\n`);
-		await chmod(pgrep, 0o755);
 		const launcher = spawn(process.execPath, ["-e", launcherSource("console.log(server.pid);")], {
 			stdio: ["ignore", "pipe", "inherit"],
 		});
@@ -76,8 +104,7 @@ describe("servers behind a launcher", () => {
 		const server = Number(String(line).trim());
 		killAfterTest(server);
 
-		vi.stubEnv("REAL_PATH", process.env.PATH);
-		vi.stubEnv("PATH", `${root}${delimiter}${process.env.PATH}`);
+		await slowDownPgrep(root, 1.2);
 		await reapProcessTree(launcher.pid, { termWaitMs: 1_000, killWaitMs: 1_000 });
 
 		await assertProcessDead(server);
