@@ -70,8 +70,10 @@ function whoHoldsScratch(): string {
 	const name = scratch.split(/[\\/]/).at(-1);
 	const query = `Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and "$($_.ExecutablePath) $($_.CommandLine)" -like '*${name}*' } | ForEach-Object { "$($_.ProcessId), parent $($_.ParentProcessId), since $($_.CreationDate): $($_.CommandLine)" }`;
 	const processes = spawnSync("powershell", ["-NoProfile", "-Command", query], { encoding: "utf8", timeout: 30_000 });
+	// A query that failed must not read as "nobody holds it".
+	const found = processes.error ? `the query failed: ${processes.error.message}` : processes.stdout || processes.stderr || "none";
 	const left = readdirSync(scratch, { recursive: true }).slice(0, 40);
-	return `Left in the folder:\n${left.join("\n")}\nProcesses that name it:\n${processes.stdout || processes.stderr || "none"}`;
+	return `Left in the folder:\n${left.join("\n")}\nProcesses that name it:\n${found}`;
 }
 
 afterAll(() => {
