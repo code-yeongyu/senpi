@@ -197,12 +197,14 @@ describe("whether this computer has a folder that moved (#9463)", () => {
 
 	it("rejects after 2 seconds without an answer", async () => {
 		let release = (_error: Error): void => {};
-		vi.spyOn(fsPromises, "open").mockImplementation(
-			() =>
-				new Promise((_resolve, reject) => {
-					release = reject;
-				}),
-		);
+		// Windows looks at the file with lstat before it opens it.
+		for (const name of ["lstat", "open"] as const)
+			vi.spyOn(fsPromises, name).mockImplementation(
+				() =>
+					new Promise<never>((_resolve, reject) => {
+						release = reject;
+					}),
+			);
 		syncBuiltinESMExports();
 		vi.useFakeTimers();
 
