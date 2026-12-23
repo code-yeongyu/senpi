@@ -286,6 +286,51 @@ describe("TuiAltScreen", () => {
 		tui.stop();
 	});
 
+	it("renders only the transcript for a frame that scrolls, and the dock once its content may have changed", async () => {
+		class CountingText extends Text {
+			renders = 0;
+			override render(width: number): string[] {
+				this.renders++;
+				return super.render(width);
+			}
+		}
+		const terminal = new VirtualTerminal(20, 6);
+		const tui = new TuiAltScreen(terminal);
+		// Shows its scroll position, as a virtualized transcript renders by it.
+		const position = {
+			render: () => Array.from({ length: 30 }, (_, row) => `row ${row} top ${transcript.scrollTop}`),
+			invalidate: () => {},
+		};
+		const transcript = new ScrollView(new VStack([position]), { follow: "end", primary: true });
+		const dock = new CountingText("dock", 0, 0);
+		tui.setLayoutRoot(
+			new ScrollView(new VStack([{ component: transcript, basis: 5, minSize: 1 }, dock]), { follow: "end" }),
+		);
+		tui.start();
+		try {
+			await terminal.waitForRender();
+			const painted = dock.renders;
+			terminal.sendInput("\x1b[<64;1;1M");
+			await terminal.waitForRender();
+			assert.deepStrictEqual(
+				terminal.getViewport().map((line) => line.trimEnd()),
+				[...Array.from({ length: 5 }, (_, row) => `row ${24 + row} top 24`), "dock"],
+			);
+			assert.strictEqual(dock.renders, painted, "a scroll cannot change the dock");
+
+			terminal.sendInput("\x1b[<64;1;1M");
+			dock.setText("changed");
+			tui.requestRender();
+			await terminal.waitForRender();
+			assert.deepStrictEqual(
+				terminal.getViewport().map((line) => line.trimEnd()),
+				[...Array.from({ length: 5 }, (_, row) => `row ${23 + row} top 23`), "changed"],
+			);
+		} finally {
+			tui.stop();
+		}
+	});
+
 	it("invalidates overlays with an explicit layout root", () => {
 		const tui = new TuiAltScreen(new VirtualTerminal());
 		const overlay = new Text("overlay", 0, 0);

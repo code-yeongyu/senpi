@@ -82,6 +82,8 @@ const ENABLE_ALL_MOTION_MOUSE = "\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1004h\x1
 const DISABLE_MOUSE = "\x1b[?1006l\x1b[?1004l\x1b[?1003l\x1b[?1002l\x1b[?1000l";
 /** Assumed where the display's rate cannot be read: over SSH, on Linux and on Windows. */
 const DEFAULT_REFRESH_RATE = 60;
+/** `requestRender` source of a frame that only moves a scroll view. */
+const SCROLL = "scroll";
 const FOCUS_IN = "\x1b[I";
 const FOCUS_OUT = "\x1b[O";
 const BEGIN_SYNCHRONIZED_OUTPUT = "\x1b[?2026h";
@@ -264,6 +266,8 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	private currentLayout: LayoutFrame | undefined;
 	/** Scroll position of the primary scroll view in the frame the terminal shows. */
 	#paintedScroll: { readonly view: ScrollView; readonly top: number } | undefined;
+	/** Whether anything but a scroll position may have changed since the last frame. */
+	#contentChanged = true;
 	private readonly implicitDocument: Component;
 	private readonly implicitScrollView: ScrollView;
 	private readonly flashes: AltScreenFlashContainer;
@@ -352,6 +356,19 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	get maxRenderFps(): number {
 		return this.#maxRenderFps;
 	}
+
+	/** Every request but a scroll view's own means content may have changed. */
+	override requestRender(force = false, source = "unknown"): void {
+		if (source !== SCROLL) this.#contentChanged = true;
+		super.requestRender(force, source);
+	}
+
+	override renderNow(force = false): void {
+		this.#contentChanged = true;
+		super.renderNow(force);
+	}
+
+	private readonly requestScrollFrame = (): void => this.requestRender(false, SCROLL);
 
 	/** Fullscreen follows the display, so a configured rate does not apply. */
 	override setMaxRenderFps(_fps: number): void {}
@@ -586,17 +603,17 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 
 	scrollBy(lines: number): void {
 		this.getPrimaryScrollView().scrollBy(lines);
-		this.requestRender();
+		this.requestScrollFrame();
 	}
 
 	scrollToTop(): void {
 		this.getPrimaryScrollView().scrollToStart();
-		this.requestRender();
+		this.requestScrollFrame();
 	}
 
 	scrollToBottom(): void {
 		this.getPrimaryScrollView().scrollToEnd();
-		this.requestRender();
+		this.requestScrollFrame();
 	}
 
 	private scrollToPrompt(direction: -1 | 1): void {
@@ -1078,7 +1095,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		const primary = this.getPrimaryScrollView();
 		if (remaining !== 0 && !seen.has(primary)) primary.scrollBy(remaining);
 		this.updateScrollbarHover(event.x, event.y);
-		this.requestRender();
+		this.requestScrollFrame();
 	}
 
 	private parseSgrMouseEvent(data: string): SgrMouseEvent | undefined {
@@ -1776,9 +1793,19 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		const width = Math.max(1, this.terminal.columns);
 		const height = Math.max(1, this.terminal.rows);
 		const root = this.layoutRoot ?? this.implicitScrollView;
-		let nextLayout = renderLayoutFrame(root, width, height, () => this.requestRender());
+		const painted = this.currentLayout;
+		const onlyScrolled =
+			!this.#contentChanged && !this.activeSearch && painted?.width === width && painted.height === height;
+		this.#contentChanged = false;
+		let nextLayout = renderLayoutFrame(
+			root,
+			width,
+			height,
+			this.requestScrollFrame,
+			onlyScrolled ? painted : undefined,
+		);
 		if (this.refreshSearch(nextLayout)) {
-			nextLayout = renderLayoutFrame(root, width, height, () => this.requestRender());
+			nextLayout = renderLayoutFrame(root, width, height, this.requestScrollFrame);
 		}
 		let screen = nextLayout.lines.map((line) => line.replace(OSC133_ZONE_PREFIX, ""));
 		screen = this.applySearchHighlights(screen, nextLayout);
