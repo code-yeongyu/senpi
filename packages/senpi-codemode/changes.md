@@ -1,5 +1,25 @@
 # senpi-codemode fork changes
 
+## 2026-12-23 - Stopping a Python cell stops the programs it started (senpi#9529)
+
+### What changed
+
+- `packages/senpi-codemode/src/kernels/shared/kernel-programs.ts`: reads the programs under a POSIX kernel (its process group and its descendants) with their start times, synchronously: libproc through `bun:ffi` on macOS, `/proc` on Linux, one `ps` listing on macOS under Node.
+- `packages/senpi-codemode/src/kernels/py/cell-programs.ts`: tells the programs of the running cell from those an earlier cell left running, and stops them with SIGTERM, then SIGKILL after 1 s. A pid is signalled only while its start time still matches.
+- `packages/senpi-codemode/src/kernels/py/transport.ts` and `packages/senpi-codemode/src/kernels/py/kernel.ts`: an interrupt reads the cell's programs before SIGINT and stops them after it. The cell's result triggers a second read, before the next cell starts, for what the cell started while it unwound. Closing or resetting the kernel waits until the programs of every interrupted cell are gone.
+
+### Why
+
+- An interrupt signalled the interpreter only. `subprocess.run` then killed its shell, and the programs under that shell kept running without a parent until the kernel ended.
+
+### Why an extension could not handle it
+
+- The interrupt and the kernel's process group belong to the Python kernel transport.
+
+### Expected merge conflict zones
+
+- LOW: `interrupt()`, `run()`, `close()` and `retire()` in `packages/senpi-codemode/src/kernels/py/transport.ts`, and `#onResult` in `packages/senpi-codemode/src/kernels/py/kernel.ts`.
+
 ## 2026-12-23 - eval completion() reaches providers an extension registered (senpi#9531)
 
 ### What changed

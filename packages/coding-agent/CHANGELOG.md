@@ -12,6 +12,21 @@
 
 ### Removed
 
+## [2026.12.23-8] - 2026-12-23
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- A required multi-question ask-user call that is answered only in part now refuses the gated action and names the unanswered questions instead of reading as an ordinary partial answer Thanks @surlymochan ([#6283](https://github.com/code-yeongyu/senpi/pull/6283))
+- Commands a session runs on an RPC host no longer see that host's internal `SENPI_RPC_*` variables ([#5635](https://github.com/code-yeongyu/senpi/issues/5635))
+
+### Removed
+
 ## [2026.12.23-7] - 2026-12-23
 
 ### Breaking Changes

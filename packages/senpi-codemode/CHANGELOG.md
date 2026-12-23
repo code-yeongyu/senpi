@@ -12,6 +12,20 @@
 
 ### Removed
 
+## [2026.12.23-8] - 2026-12-23
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Stopping a Python eval cell, or its time limit, now also stops the programs that cell started on macOS and Linux. Variables and programs from earlier cells are kept ([#9534](https://github.com/code-yeongyu/senpi/pull/9534))
+
+### Removed
+
 ## [2026.12.23-7] - 2026-12-23
 
 ### Breaking Changes

@@ -155,13 +155,14 @@ function identityDrift(
 }
 
 /**
- * Same-turn retry after a stream-start timeout: the abandoned attempt already
- * appended its user message to the lineage, so re-attaching would append it a
- * SECOND time and re-bill the whole conversation. Forking at the pre-turn
- * assistant boundary rewinds past the un-answered message, so the retry's
- * request byte-layout matches the failed attempt's (prefix cache read).
- * Requires the FULL current turn to hash-match the checkpoint, so a different
- * turn falls through to the ordinary branches below.
+ * The request after an attempt that was pushed but never answered: the abandoned
+ * attempt already appended its messages to the lineage, so re-attaching would
+ * leave them there and append the new ones behind them. Forking at the pre-turn
+ * assistant boundary rewinds past them, so a retry's request byte-layout matches
+ * the failed attempt's (prefix cache read). Whatever the request now carries -
+ * the same turn, the turn plus a reminder, or another message in its place - the
+ * lineage holds the same leftover, so only the pre-turn prefix has to match
+ * (senpi#9533).
  */
 function retryCheckpointDecision(
 	input: ContinuityDecisionInput,
@@ -169,13 +170,13 @@ function retryCheckpointDecision(
 	reason: "timeout_retry" | "account_changed",
 ): ContinuityDecision | undefined {
 	if (binding.unansweredTurnDigest === undefined) return undefined;
-	if (sentHashPrefixDigest(input.currentHashes, input.currentHashes.length) !== binding.unansweredTurnDigest) {
-		return undefined;
-	}
 	if (input.currentHashes.length < binding.sentCount) return undefined;
+	const answeredDigest = sentHashPrefixDigest(input.currentHashes, binding.sentCount);
+	// The marked turn is part of the answered stream: the marker is stale, nothing is left over.
+	if (answeredDigest === binding.unansweredTurnDigest) return undefined;
 	const prefixMatches =
 		binding.sentPrefixHash !== undefined
-			? sentHashPrefixDigest(input.currentHashes, binding.sentCount) === binding.sentPrefixHash
+			? answeredDigest === binding.sentPrefixHash
 			: commonPrefixLength(binding.sentHashes, input.currentHashes) === binding.sentCount;
 	if (!prefixMatches) return undefined;
 	// The pre-turn boundary may be unmapped (Claude Code rejected it, senpi#1958); any earlier
