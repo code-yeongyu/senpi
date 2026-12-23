@@ -1,3 +1,21 @@
+## 2026-12-22 - The API provider registry can be captured and put back (part of senpi#9485)
+
+### What changed
+
+- `packages/ai/src/api-registry.ts`: `captureApiProviders()` remembers the entries of the active registry and returns a function that puts them back. `packages/ai/src/compat.ts` exports it.
+
+### Why
+
+- A session reload clears the registry before it loads the next extensions. When that load fails, the extensions still running need their providers back.
+
+### Why an extension could not handle it
+
+- The registry is private to `packages/ai`, and an extension is not told about a load that failed.
+
+### Expected merge conflict zones
+
+- LOW: `packages/ai/src/api-registry.ts` next to `clearApiProviders`, and the export list in `packages/ai/src/compat.ts`.
+
 ## 2026-12-22 - `errorCause` gains `config_reference` (senpi#9465)
 
 ### What changed

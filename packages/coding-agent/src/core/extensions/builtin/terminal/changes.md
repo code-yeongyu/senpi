@@ -1,3 +1,21 @@
+## 2026-12-22 - A failed reload no longer closes the session's terminals (part of senpi#9485)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/terminal/extension.ts`: on `session_start` with `reason: "reload"`, the previous bundle is torn down only when it is not the bundle just claimed.
+
+### Why
+
+- A reload that throws after the shutdown starts the retiring extension instance again. It claimed back the bundle it had parked and closed it, so no terminal could start for the rest of the session.
+
+### Why an extension could not handle it
+
+- This is the built-in terminal extension.
+
+### Expected merge conflict zones
+
+- LOW: the `session_start` handler in `packages/coding-agent/src/core/extensions/builtin/terminal/extension.ts`.
+
 ## 2026-12-22 - kill_bash says which step of a Windows stop failed (senpi#9474)
 
 ### What changed
