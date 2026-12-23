@@ -181,7 +181,7 @@ describe.skipIf(!availability.py.detected.ok)("Given a Python cell that defined 
 		);
 
 		expect(textOf(recorded)).toContain("socket timeouts [None, None]");
-	}, 120_000);
+	});
 
 	it("When a host call carries a secret no running cell holds, then it gets no kernel tools", async () => {
 		const { run, calls } = await session();
