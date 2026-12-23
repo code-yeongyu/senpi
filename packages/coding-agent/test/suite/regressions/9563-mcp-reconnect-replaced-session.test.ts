@@ -5,6 +5,7 @@ import { ENV_AGENT_DIR } from "../../../src/config.ts";
 import { registerMcpCommands } from "../../../src/core/extensions/builtin/mcp/commands.ts";
 import { McpManagerView } from "../../../src/core/extensions/builtin/mcp/manager-view.ts";
 import { McpService } from "../../../src/core/extensions/builtin/mcp/service.ts";
+import { StaleExtensionContextError } from "../../../src/core/extensions/stale-context-error.ts";
 import { KeybindingsManager } from "../../../src/core/keybindings.ts";
 import { initTheme, theme } from "../../../src/modes/interactive/theme/theme.ts";
 import { createUi } from "../../mcp/fixtures/commands.ts";
@@ -24,7 +25,7 @@ afterEach(async () => {
 	else process.env[ENV_AGENT_DIR] = originalAgentDir;
 });
 
-async function setup() {
+async function setup(replaced = true) {
 	const root = makeRoot("9563", cleanup);
 	process.env[ENV_AGENT_DIR] = root.agentDir;
 	setConfig(root, { linear: { ...stdioServer(["--tools", "1"]), auth: false } });
@@ -57,7 +58,7 @@ async function setup() {
 	const reconnect = service.reconnectServer.bind(service);
 	vi.spyOn(service, "reconnectServer").mockImplementation(async (name) => {
 		await reconnect(name);
-		runner.invalidate();
+		if (replaced) runner.invalidate();
 	});
 	return { service, harness, ui, errors };
 }
@@ -71,6 +72,15 @@ describe("MCP reconnect in a session that is replaced meanwhile (#9563)", () => 
 		expect(errors).toEqual([]);
 		expect(JSON.stringify(ui.notifications)).not.toContain("stale");
 		expect(service.getConnection("linear")?.state).toBe("connected");
+	});
+
+	it("still reports a failed attach while its own session is alive", async () => {
+		const { service, harness, ui } = await setup(false);
+		vi.spyOn(service, "attachSession").mockRejectedValue(new StaleExtensionContextError("another session is gone"));
+
+		await harness.session.prompt("/mcp reconnect linear");
+
+		expect(JSON.stringify(ui.notifications)).toContain("MCP reconnect linear failed: another session is gone");
 	});
 
 	it("says in the /mcp manager that the server connected", async () => {
