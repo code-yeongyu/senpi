@@ -323,6 +323,20 @@
       "description": "One socket drain preserves FIFO order and queued bytes across backpressure, finalization and close"
     },
     {
+      "id": "cut-run-continuation",
+      "spec": "specs/tla/cut-run-continuation.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/extensions/builtin/compaction/context-reduction-handoff.ts",
+        "packages/coding-agent/src/core/host-restart-continuation.ts",
+        "packages/coding-agent/src/core/lifecycle-history.ts",
+        "packages/coding-agent/src/core/lifecycle-ledger.ts",
+        "packages/coding-agent/src/core/session-lifecycle.ts",
+        "packages/coding-agent/src/modes/rpc/host-stop-drain.ts",
+        "packages/coding-agent/src/modes/rpc/session-drain-hold.ts"
+      ],
+      "description": "A run cut by a drain, a signal or a kill ends in one answer or a notice, compacting or not; a stopped run stays stopped"
+    },
+    {
       "id": "tool-child-lifecycle",
       "spec": "specs/tla/tool-child-lifecycle.tla.ts",
       "watch": [
