@@ -3,7 +3,8 @@ import { extractPatchedPaths } from "../gpt-apply-patch/text.ts";
 import { movedPathReason } from "./breadcrumb-trust.ts";
 import { absoluteAsWritten, commandPaths, isOwnStream } from "./command-paths.ts";
 import { knownMove } from "./known-moves.ts";
-import { lookupFailure } from "./lookups.ts";
+import { logGuardEvent } from "./guard-log.ts";
+import { LookupTimeout, lookupFailure } from "./lookups.ts";
 import { createMovedPathProbe } from "./resolve-async.ts";
 import { networkPathProblem } from "./network-paths.ts";
 import { MOVED_PATH_TOOL_CLASSES } from "./tool-classes.ts";
@@ -82,12 +83,15 @@ function uncheckedReason(path: string, why: string): string {
 		: `Could not check whether ${path} is in a folder that moved: ${why}. Nothing was run.`;
 }
 
+const STOPPED = "The call was stopped before its paths were checked.";
+
 /**
  * Why the call must not run, or `undefined` when it may. The one rule (senpi#9424): it may only when every path it names
  * was checked to the end and none has moved. There is no limit on the number of paths nor on the time all of them take
  * (senpi#9549); one whose lookup fails or does not answer refuses the whole call.
  */
 async function refusal(list: readonly Target[], signal?: AbortSignal): Promise<string | undefined> {
+	if (signal?.aborted) return STOPPED;
 	const { resolve: whereMoved, exists, hasMovedFolder, close } = createMovedPathProbe();
 	let stop = (): void => {};
 	const stopped = new Promise<void>((resolve) => {
@@ -95,10 +99,14 @@ async function refusal(list: readonly Target[], signal?: AbortSignal): Promise<s
 	});
 	signal?.addEventListener("abort", stop, { once: true });
 	try {
-		const network = await networkPathProblem(
-			list.map(({ path }) => path),
-			hasMovedFolder,
-		);
+		const network = await Promise.race([
+			networkPathProblem(
+				list.map(({ path }) => path),
+				hasMovedFolder,
+			),
+			stopped,
+		]);
+		if (signal?.aborted) return STOPPED;
 		if (network) return uncheckedReason(network.path, network.why);
 		let moved: string | undefined;
 		let failed: string | undefined;
@@ -109,6 +117,7 @@ async function refusal(list: readonly Target[], signal?: AbortSignal): Promise<s
 					if (found) moved ??= movedPathReason(found);
 				}
 			} catch (error) {
+				if (error instanceof LookupTimeout) logGuardEvent("debug", "call_bound_reached", { bound: "deadline" });
 				failed ??= uncheckedReason(target.path, lookupFailure(error));
 				// The call is refused whatever the others say, and each of them may still wait for a lookup.
 				stop();
@@ -119,7 +128,7 @@ async function refusal(list: readonly Target[], signal?: AbortSignal): Promise<s
 				await Promise.all(list.slice(start, start + CHECK_BATCH).map(checkTarget));
 		})();
 		await Promise.race([checking, stopped]);
-		return moved ?? failed ?? (signal?.aborted ? "The call was stopped before its paths were checked." : undefined);
+		return moved ?? failed ?? (signal?.aborted ? STOPPED : undefined);
 	} finally {
 		signal?.removeEventListener("abort", stop);
 		close();

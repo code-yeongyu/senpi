@@ -3,7 +3,6 @@ import { access, lstat, open, realpath, stat } from "node:fs/promises";
 import { type FileFacts, type LookupAnswers, MachineOpError, type SmallFile } from "@code-yeongyu/senpi-machine-ops";
 import { RESOLUTION_TIMED_OUT, withResolutionDeadline } from "../../../tools/bounded-realpath.ts";
 import { resolveFilesystemPath } from "../../../tools/filesystem-policy.ts";
-import { logGuardEvent } from "./guard-log.ts";
 import { lookupGate } from "./lookup-gate.ts";
 
 /**
@@ -33,12 +32,14 @@ export const lookupFailure = (error: unknown): string => {
 	return `the lookup failed with ${typeof code === "string" ? code : String(error)}`;
 };
 
+/** A lookup in this process that did not answer in time. */
+export class LookupTimeout extends MachineOpError {}
+
 async function inTime<T>(path: string, answer: Promise<T>): Promise<T> {
 	let value = await withResolutionDeadline(answer, LOOKUP_DEADLINE_MS);
 	if (value === RESOLUTION_TIMED_OUT) value = await withResolutionDeadline(answer, LATE_ANSWER_MS);
 	if (value !== RESOLUTION_TIMED_OUT) return value;
-	logGuardEvent("debug", "call_bound_reached", { bound: "deadline" });
-	throw new MachineOpError(
+	throw new LookupTimeout(
 		"policy_denied",
 		`the lookup of ${path} did not finish within ${LOOKUP_DEADLINE_MS / 1000} seconds, and the same call can be sent again`,
 	);
@@ -100,9 +101,11 @@ export function createCallLookups(): CallLookups {
 	let closed = false;
 	return {
 		ask: async <Op extends keyof LookupAnswers>(op: Op, path: string, maxBytes = 0): Promise<LookupAnswers[Op]> => {
+			const over = () => new MachineOpError("policy_denied", "the check is over");
+			if (closed) throw over();
 			const started = await gate.run(path, async () => {
 				// Its call may have been refused or stopped while this lookup waited for its place.
-				if (closed) throw new MachineOpError("policy_denied", "the check is over");
+				if (closed) throw over();
 				return HERE[op](path, maxBytes);
 			});
 			if (started) return inTime(path, started.answer);

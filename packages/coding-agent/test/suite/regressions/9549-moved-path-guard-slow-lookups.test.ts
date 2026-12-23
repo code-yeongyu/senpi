@@ -12,12 +12,13 @@ import { createMovedLayout, type MovedLayout } from "../moved-path-guard-fixture
 // one with EBADF fails. Time passes in slow lookups only, so the machine's speed decides nothing.
 
 const SLOW_MS = 200;
-const clock = { passed: 0, release: [] as Array<(error: Error) => void> };
+const clock = { passed: 0, lookups: 0, release: [] as Array<(error: Error) => void> };
 
 /** Slows the file calls themselves, for the guard's own imports of `node:fs/promises` too. */
 function slowFileCalls(): void {
 	const real = fsPromises.realpath;
 	vi.spyOn(fsPromises, "realpath").mockImplementation((async (path: string) => {
+		clock.lookups++;
 		if (path.startsWith("/dev/")) throw Object.assign(new Error("EBADF"), { code: "EBADF" });
 		if (path.includes("SLOW")) {
 			clock.passed += SLOW_MS;
@@ -47,6 +48,7 @@ describe.skipIf(process.platform === "win32")("moved-path-guard with slow lookup
 		project = join(layout.home, "code");
 		mkdirSync(project);
 		clock.passed = 0;
+		clock.lookups = 0;
 		movedPathGuardExtension({
 			registerFilesystemPolicy() {},
 			on(_event: string, registered: Handler) {
@@ -108,6 +110,20 @@ describe.skipIf(process.platform === "win32")("moved-path-guard with slow lookup
 		stop.abort();
 
 		expect(await checked).toMatchObject({ block: true });
+	});
+
+	it("starts no further lookup once the call is stopped, and none for a call that already was", async () => {
+		expect(await call(`touch ${slow(3)}`, AbortSignal.abort())).toMatchObject({ block: true });
+		expect(clock.lookups).toBe(0);
+
+		const stop = new AbortController();
+		const checked = call(`touch ${slow(40)}`, stop.signal);
+		stop.abort();
+		await checked;
+		const atTheEnd = clock.lookups;
+		await vi.advanceTimersByTimeAsync(10_000);
+
+		expect(clock.lookups).toBe(atTheEnd);
 	});
 
 	it.each(["/dev/stdin", "/dev/stdout", "/dev/stderr", "/dev/fd/3"])(
