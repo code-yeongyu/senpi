@@ -383,6 +383,44 @@ faults["shell-resolve"].push(
 
 const { models } = JSON.parse(readFileSync("specs/tla/manifest.json", "utf8"));
 assert.ok(models.length > 0, "No models registered");
+faults["same-model-wait-budget"] = [
+	[
+		"const canRetry = retries < MAX_RETRIES && (rungsLeft === 0 || attemptMs < WAIT_BUDGET_MS)",
+		"const canRetry = retries < MAX_RETRIES",
+		"boundedWaitBeforeFallback",
+		"attemptStalls",
+	],
+	[
+		"const canRetry = retries < MAX_RETRIES && (rungsLeft === 0 || attemptMs < WAIT_BUDGET_MS)",
+		"const canRetry = rungsLeft === 0 || attemptMs < WAIT_BUDGET_MS",
+		"noEndlessRetry",
+		"attemptFailsFast",
+	],
+	[
+		"const canRetry = retries < MAX_RETRIES && (rungsLeft === 0 || attemptMs < WAIT_BUDGET_MS)",
+		"const canRetry = retries < MAX_RETRIES && attemptMs < WAIT_BUDGET_MS",
+		"noEarlyEnd",
+		"attemptStalls",
+	],
+	[
+		"\tattemptMs = 0\n\trungElapsedMs = 0",
+		"\trungElapsedMs = 0",
+		"freshBudgetPerRung",
+		"attemptFailsFast",
+	],
+	[
+		"\trungsLeft = 0\n\tif (retries < MAX_RETRIES) {",
+		"\trungsLeft = 0\n\tif (false) {",
+		"noEarlyEnd",
+		"switchRefused",
+	],
+	[
+		'\tanswers++\n\tphase = "done"',
+		'\tanswers += 2\n\tphase = "done"',
+		"noDuplicateTurn",
+		"attemptAnswers",
+	],
+];
 faults["compaction-designated-chain"] = [
 	["const outsideAllowed = () => !sessionPolicy", "const outsideAllowed = () => true", "designatedNeverUsesOutside", "resolve"],
 	["const outsideAllowed = () => !sessionPolicy", "const outsideAllowed = () => false", "unpinnedKeepsOutsideModel", "resolve"],

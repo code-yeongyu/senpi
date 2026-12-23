@@ -62,6 +62,7 @@ import {
 import type { RetryPolicyOverride } from "./retry-fallback/profile-override.ts";
 import { validateRetryProviderOverrides } from "./retry-fallback/profile-override.ts";
 import {
+	DEFAULT_MAX_SAME_MODEL_WAIT_MS,
 	type FallbackRevertPolicy,
 	type ResolvedHintPolicySettings,
 	type ResolvedRetryFallbackSettings,
@@ -2107,6 +2108,17 @@ export class SettingsManager {
 	/** True when the user explicitly configured retry.maxAgentDelayMs in settings (not the shipped default). */
 	isRetryMaxAgentDelayMsConfigured(): boolean {
 		return this.settings.retry?.maxAgentDelayMs !== undefined;
+	}
+
+	/**
+	 * Provider attempt time one turn may spend on one model's failed attempts before trying the
+	 * fallback chain (senpi#9420). `retry.maxSameModelWaitMs`; 0 disables the cap.
+	 */
+	getSameModelRetryBudgetMs(): number {
+		const configured = this.settings.retry?.maxSameModelWaitMs;
+		return typeof configured === "number" && Number.isFinite(configured) && configured >= 0
+			? configured
+			: DEFAULT_MAX_SAME_MODEL_WAIT_MS;
 	}
 
 	getRetrySettings(): {
