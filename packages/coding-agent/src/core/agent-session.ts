@@ -515,6 +515,7 @@ import {
 	sessionEntryToContextMessages,
 } from "./session-manager.ts";
 import { findSessionBrief } from "./session-brief.ts";
+import { withoutLostStrings } from "./session-resident-recovery.ts";
 import { PAGE_ID_MARK, RESIDENT_STRING_PREFIX } from "./session-resident-store.ts";
 import { measureStrings } from "./session-resident-store-size.ts";
 import { SessionThinkingMemory, type ThinkingLevelSource } from "./session-thinking-memory.ts";
@@ -3220,10 +3221,11 @@ export class AgentSession {
 		this.agent.transformContext = async (messages, signal) => {
 			// The idle path tokenizes agent.state.messages in place; every provider
 			// request re-hydrates here so tokens can never reach a model.
-			this.sessionManager.getResidentStore().materializeInPlace(messages);
+			const resolved = this.sessionManager.getResidentStore().materializeInPlace(messages);
+			const readable = resolved ? messages : withoutLostStrings(messages);
 			const model = this.model;
 			const shaped = this._requestShapeRecovery.apply(
-				previousTransformContext ? await previousTransformContext(messages, signal) : messages,
+				previousTransformContext ? await previousTransformContext(readable, signal) : readable,
 			);
 			const transformed =
 				model !== undefined && supportsConfigurationUpdate(model)

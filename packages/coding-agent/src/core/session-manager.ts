@@ -102,6 +102,7 @@ import { branchFlow, compactionFlow, contextEditFlow, ownedFlowMessage } from ".
 import { TranscriptFile } from "./session-transcript-file.ts";
 import type { SessionOwnership } from "./session-move/ownership.ts";
 import { SessionWriteGuard } from "./session-move/write-guard.ts";
+import { recoverResidentStrings } from "./session-resident-recovery.ts";
 import { type ResidentStoreStats, ResidentStringStore } from "./session-resident-store.ts";
 import { OwnedAppend, prepareAdoption } from "./session-owned-append.ts";
 import { discardUnchangedTranscript } from "./session-discard.ts";
@@ -1450,6 +1451,7 @@ export class SessionManager {
 		// dropping strings with no backing would lose them.
 		this.residentStore.configure({
 			blobsDir: () => (this.persist ? sessionCacheDirectory(this.sessionDir, this.sessionId) : undefined),
+			recover: (ids) => (this.sessionFile === undefined ? undefined : recoverResidentStrings(this.sessionFile, ids)),
 		});
 
 		if (sessionFile) {
@@ -3035,7 +3037,8 @@ export class SessionManager {
 	 * The blob directory is keyed by session id, so every live manager over the same
 	 * session file hydrates from it. Removing it while one of them is still reading
 	 * would cost that manager a full JSONL recovery per evicted string, so the last
-	 * owner to let go is the one that clears it.
+	 * owner to let go is the one that clears it. The live-writer list covers this
+	 * process only: a session open in another one reads its lost strings back from the file (senpi#9506).
 	 */
 	private _releaseBlobsDirUnlessShared(): void {
 		const blobsDir = this.residentStore.resolvedBlobsDir();

@@ -28,6 +28,8 @@ export interface ResidentStringStoreOptions {
 	// sentinel tokens, so strings stay resident beyond the budget instead.
 	maxBytes?: number;
 	blobsDir?: () => string | undefined;
+	/** Reads lost strings back from the session file, by token id; undefined when the file cannot be read now. */
+	recover?: (ids: ReadonlySet<string>) => ReadonlyMap<string, string> | undefined;
 }
 
 type Container = Record<string, unknown>;
@@ -102,6 +104,9 @@ export class ResidentStringStore {
 	private readonly accounting = new ResidentSizeAccounting();
 	private readonly maxBytes: number;
 	private blobsDir?: () => string | undefined;
+	private recover: ResidentStringStoreOptions["recover"];
+	/** Ids the session file does not hold either, so a request does not read the whole file for them again. */
+	private readonly unrecoverable = new Set<string>();
 	// The opened file's pages (senpi#3968), for the stats: their tokens are read back only by an awaited session read.
 	private pages: SessionEntryPager | undefined;
 	// Bumped by clear() and stopSpills(): an asynchronous spill started before it stops instead of writing into the
@@ -116,8 +121,9 @@ export class ResidentStringStore {
 		this.blobsDir = options.blobsDir;
 	}
 
-	configure(options: { blobsDir?: () => string | undefined }): void {
+	configure(options: Pick<ResidentStringStoreOptions, "blobsDir" | "recover">): void {
 		this.blobsDir = options.blobsDir;
+		this.recover = options.recover;
 	}
 
 	/** Reports the pages of the entries a paged load returned; a new load or `clear()` replaces it. */
@@ -139,6 +145,7 @@ export class ResidentStringStore {
 		this.generation++;
 		this.pages = undefined;
 		this.strings.clear();
+		this.unrecoverable.clear();
 		this.tokenMetrics.clear();
 		this.accounting.reset();
 		const dir = this.blobsDir?.();
@@ -299,10 +306,30 @@ export class ResidentStringStore {
 		return walkStrings(value, "copy", (text) => this.residentToken(text, minLength, tokenIds)) as T;
 	}
 
-	/** Hydrate resident tokens reachable from `value` in place, such as the copies `externalizeCopy` made. */
-	materializeInPlace(value: unknown): void {
-		if (typeof value === "object" && value !== null)
-			walkStrings(value, "hydrate", (text) => this.materializeString(text));
+	/**
+	 * Hydrate resident tokens reachable from `value` in place, such as the copies `externalizeCopy` made. A string whose
+	 * blob is gone, because another process removed the directory (senpi#9506), is read back from the session file.
+	 * Returns whether every token was resolved.
+	 */
+	materializeInPlace(value: unknown): boolean {
+		if (typeof value !== "object" || value === null) return true;
+		const missing = new Set<string>();
+		walkStrings(value, "hydrate", (text) => {
+			const hydrated = this.materializeString(text);
+			if (hydrated.startsWith(RESIDENT_STRING_PREFIX)) missing.add(hydrated.slice(RESIDENT_STRING_PREFIX.length));
+			return hydrated;
+		});
+		if (missing.size === 0) return true;
+		const wanted = new Set([...missing].filter((id) => !this.unrecoverable.has(id)));
+		const recovered = wanted.size === 0 ? undefined : this.recover?.(wanted);
+		if (recovered === undefined) return false;
+		for (const id of wanted) if (!recovered.has(id)) this.unrecoverable.add(id);
+		walkStrings(value, "hydrate", (text) =>
+			text.startsWith(RESIDENT_STRING_PREFIX)
+				? (recovered.get(text.slice(RESIDENT_STRING_PREFIX.length)) ?? text)
+				: text,
+		);
+		return recovered.size === missing.size;
 	}
 
 	private externalizeString(text: string): string {
