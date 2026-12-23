@@ -1,4 +1,3 @@
-import { MachineOpError } from "@code-yeongyu/senpi-machine-ops";
 import { RESOLUTION_TIMED_OUT, withResolutionDeadline } from "../../../tools/bounded-realpath.ts";
 import type { ExtensionAPI, ToolCallEventResult } from "../../types.ts";
 import { extractPatchedPaths } from "../gpt-apply-patch/text.ts";
@@ -6,7 +5,9 @@ import { movedPathReason } from "./breadcrumb-trust.ts";
 import { absoluteAsWritten, commandPaths } from "./command-paths.ts";
 import { logGuardEvent } from "./guard-log.ts";
 import { knownMove } from "./known-moves.ts";
+import { lookupFailure } from "./lookups.ts";
 import { CALL_DEADLINE_MS, createMovedPathProbe } from "./resolve-async.ts";
+import { networkPathProblem } from "./network-paths.ts";
 import { MOVED_PATH_TOOL_CLASSES } from "./tool-classes.ts";
 
 /** Paths checked at once. Their lookups still run one after the other (`lookup-gate.ts`). */
@@ -73,50 +74,52 @@ function uncheckedReason(path: string, why: string): string {
 		: `Could not check whether ${path} is in a folder that moved: ${why}. Nothing was run.`;
 }
 
-const failure = (error: unknown): string => {
-	if (error instanceof MachineOpError) return error.message;
-	const code = (error as { code?: unknown } | null)?.code;
-	return `the lookup failed with ${typeof code === "string" ? code : String(error)}`;
-};
-
 /**
  * Why the call must not run, or `undefined` when it may. The one rule (senpi#9424): it may only when every path it names
  * was checked to the end within `CALL_DEADLINE_MS` and none has moved. There is no limit on the number of paths; one
  * that is not finished in time, or whose lookup fails, refuses the whole call.
  */
 async function refusal(list: readonly Target[]): Promise<string | undefined> {
-	const { resolve: whereMoved, exists, waitsFor, close } = createMovedPathProbe();
-	const open = new Set(list);
-	let moved: string | undefined;
-	let failed: string | undefined;
-	let stopped = false;
-	const checkTarget = async (target: Target): Promise<void> => {
-		try {
-			if (!target.onlyIfMissing || !(await exists(target.path))) {
-				const found = await whereMoved(target.path);
-				if (found) moved ??= movedPathReason(found);
+	const { resolve: whereMoved, exists, hasMovedFolder, waitsFor, close } = createMovedPathProbe();
+	try {
+		const network = await networkPathProblem(
+			list.map(({ path }) => path),
+			hasMovedFolder,
+		);
+		if (network) return uncheckedReason(network.path, network.why);
+		const open = new Set(list);
+		let moved: string | undefined;
+		let failed: string | undefined;
+		let stopped = false;
+		const checkTarget = async (target: Target): Promise<void> => {
+			try {
+				if (!target.onlyIfMissing || !(await exists(target.path))) {
+					const found = await whereMoved(target.path);
+					if (found) moved ??= movedPathReason(found);
+				}
+			} catch (error) {
+				failed ??= uncheckedReason(target.path, lookupFailure(error));
 			}
-		} catch (error) {
-			failed ??= uncheckedReason(target.path, failure(error));
-		}
-		open.delete(target);
-	};
-	const checking = (async () => {
-		for (let start = 0; start < list.length && !stopped && !moved && !failed; start += CHECK_BATCH)
-			await Promise.all(list.slice(start, start + CHECK_BATCH).map(checkTarget));
-	})();
-	const timedOut = (await withResolutionDeadline(checking, CALL_DEADLINE_MS)) === RESOLUTION_TIMED_OUT;
-	stopped = true;
-	const stuck = waitsFor();
-	close();
-	if (moved || failed) return moved ?? failed;
-	const unfinished = [...open].find(({ path }) => path === stuck) ?? [...open][0];
-	if (!timedOut || !unfinished) return undefined;
-	logGuardEvent("debug", "call_bound_reached", { bound: "deadline", count: String(list.length) });
-	return uncheckedReason(
-		unfinished.path,
-		`the lookup of ${stuck ?? unfinished.path} did not finish within ${CALL_DEADLINE_MS / 1000} seconds, the time for all ${list.length} path(s) of the call`,
-	);
+			open.delete(target);
+		};
+		const checking = (async () => {
+			for (let start = 0; start < list.length && !stopped && !moved && !failed; start += CHECK_BATCH)
+				await Promise.all(list.slice(start, start + CHECK_BATCH).map(checkTarget));
+		})();
+		const timedOut = (await withResolutionDeadline(checking, CALL_DEADLINE_MS)) === RESOLUTION_TIMED_OUT;
+		stopped = true;
+		const stuck = waitsFor();
+		if (moved || failed) return moved ?? failed;
+		const unfinished = [...open].find(({ path }) => path === stuck) ?? [...open][0];
+		if (!timedOut || !unfinished) return undefined;
+		logGuardEvent("debug", "call_bound_reached", { bound: "deadline", count: String(list.length) });
+		return uncheckedReason(
+			unfinished.path,
+			`the lookup of ${stuck ?? unfinished.path} did not finish within ${CALL_DEADLINE_MS / 1000} seconds, the time for all ${list.length} path(s) of the call`,
+		);
+	} finally {
+		close();
+	}
 }
 
 /**

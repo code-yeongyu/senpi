@@ -1,3 +1,22 @@
+## 2026-12-22 - kill_bash says which step of a Windows stop failed (senpi#9474)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/terminal/tools/kill-bash.ts`: the "may still be running" answer includes the failed step and its error or time limit.
+- `packages/coding-agent/src/core/extensions/builtin/terminal/runtime-session.ts`, `packages/coding-agent/src/core/extensions/builtin/terminal/stop-all.ts`: `programsMayRemain` is that reason, or undefined.
+
+### Why
+
+- The answer is what a failing test, a log and the model see.
+
+### Why an extension could not handle it
+
+- `kill_bash` is this builtin's tool.
+
+### Expected merge conflict zones
+
+- LOW: the answer text in `kill-bash.ts`.
+
 ## 2026-12-22 - kill_bash says when a session's programs may still be running (senpi#9454)
 
 ### What changed

@@ -28,7 +28,7 @@ permissions: {}
 jobs:
   pack:
     name: Pack senpi and fetch the shell packages
-    runs-on: instabox-large
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: read

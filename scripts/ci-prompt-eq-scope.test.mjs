@@ -8,10 +8,12 @@ import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
+import { HEAVY_JOBS, PLATFORM_JOBS, verifyNeeds } from "./ci-platform-scope.mjs";
 import {
 	ALL_EQ_CASES,
 	BUNDLED_SHELL_LOCKFILES,
 	BUNDLED_SHELL_PATHS,
+	CODING_AGENT_RUNTIME_PACKAGES,
 	EQ_UNREACHED_PACKAGES,
 	eqSkipReason,
 	selectEqCases,
@@ -222,10 +224,47 @@ describe("coding-agent shard selection (senpi#9070)", () => {
 		}
 	});
 
-	it("leaves the shards to the main run for a pull request outside packages/coding-agent", () => {
-		assert.equal(touchesCodingAgent(["packages/ai/src/index.ts", "packages/coding-agent-extras/a.ts", "scripts/x.mjs"]), false);
-		assert.equal(selectOutputs("packages/ai/src/index.ts\n"), "cases=*\ncoding_agent=false\nbundled_shell=false\nfull_ci=false\n");
+	it("names exactly the other packages in coding-agent's runtime closure", () => {
+		const others = [...codingAgentClosure().closure].filter((dir) => dir !== "packages/coding-agent").map((dir) => `${dir}/`);
+		assert.deepEqual([...CODING_AGENT_RUNTIME_PACKAGES].sort(), others.sort());
+	});
+
+	it("selects the shards, not the full matrix, for the source of a package coding-agent loads, alone or mixed", () => {
+		const sources = [...CODING_AGENT_RUNTIME_PACKAGES.map((prefix) => `${prefix}src/index.ts`),
+			"packages/ai/package.json", "packages/tui/brand-new.bin", "packages/senpi-codemode/src/skill/bun/SKILL.md"];
+		for (const path of sources) {
+			assert.equal(selectOutputs(`docs/plan.md\0${path}\0packages/ai/test/a.test.ts\0`), "cases=*\ncoding_agent=true\nbundled_shell=false\nfull_ci=false\n", path);
+		}
+	});
+
+	it("leaves the shards to the main run for tests and documents of those packages and for anything outside them", () => {
+		const paths = ["packages/ai/test/a.ts", "packages/tui/src/a.test.ts", "packages/ai/README.md", "packages/agent/docs/a.json",
+			"packages/ai/src/changes.md", "packages/server/src/index.ts", "packages/coding-agent-extras/a.ts", "newdir/file.txt"];
+		for (const path of paths) assert.equal(touchesCodingAgent([path]), false, path);
+		assert.equal(selectOutputs(`${paths.join("\n")}\n`), "cases=*\ncoding_agent=false\nbundled_shell=false\nfull_ci=false\n");
 		assert.equal(selectOutputs(""), "cases=\ncoding_agent=false\nbundled_shell=false\nfull_ci=false\n");
+	});
+
+	it("requires the full matrix for a lockfile or an install input, not for an island's or an example's lockfile", () => {
+		for (const path of [".npmrc", "Cargo.lock", "bun.lock", "package-lock.json", "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml",
+			"packages/coding-agent/install-lock/package-lock.json"]) {
+			assert.match(selectOutputs(`docs/plan.md\0${path}\0`), /full_ci=true\n$/, path);
+		}
+		const others = [".agents/skills/senpi-qa/package-lock.json", "packages/coding-agent/examples/extensions/sandbox/package-lock.json"];
+		assert.match(selectOutputs(others.join("\n")), /full_ci=false\n$/);
+	});
+
+	// The selector's own output goes to the verifier as ci.yml passes it: `full_ci` sets both `full` and `heavy`.
+	it("makes the fan-in refuse every job a lockfile or a shared package selected but the run skipped", () => {
+		const refused = (path, jobs) => {
+			const { cases, coding_agent, full_ci } = Object.fromEntries(selectOutputs(path).trim().split("\n").map((line) => line.split("=")));
+			const needs = Object.fromEntries(jobs.map((name) => [name, { result: "skipped" }]));
+			return verifyNeeds(needs, full_ci, full_ci, cases, coding_agent).map((error) => error.split(" ")[0]);
+		};
+		const all = [...PLATFORM_JOBS, ...HEAVY_JOBS];
+		assert.deepEqual(refused("package-lock.json", all), all);
+		assert.deepEqual(refused("packages/ai/src/index.ts", all), ["build-coding-agent", "test-coding-agent", "test-workspaces", "fused-equivalence"]);
+		assert.deepEqual(refused("packages/ai/test/a.test.ts", all), []);
 	});
 
 	it("requires the full matrix for workflow or scope changes, including mixed and unusual paths", () => {

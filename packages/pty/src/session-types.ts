@@ -79,8 +79,16 @@ export interface TerminalSessionHandle {
 	/** After the settle, whether processes the command started are still in its process group (pipe fallback only). */
 	readonly leftoverAlive?: () => boolean;
 	readonly waitLeftoverGone?: (graceMs: number) => Promise<boolean>;
-	/** False when the last kill could not account for the programs the command started (pipe fallback on Windows only). */
-	readonly programsEnded?: () => Promise<boolean>;
+	/**
+	 * How long a stop may look for the command's programs before it ends the shell (pipe fallback on Windows only). A
+	 * forced stop before that ends the shell the lookup is anchored on, and its programs keep running (senpi#9474).
+	 */
+	readonly stopLookupMs?: number;
+	/**
+	 * Why the last kill could not account for the programs the command started, asked for at most `graceMs`; undefined
+	 * when it could (pipe fallback on Windows only).
+	 */
+	readonly programsUnaccounted?: (graceMs: number) => Promise<string | undefined>;
 }
 
 export type CreateNativeTerminalSession = (

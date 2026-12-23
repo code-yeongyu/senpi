@@ -29,7 +29,7 @@ concurrency:
 jobs:
   verify:
     name: Verify Windows shell third-party notices
-    runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && 'instabox-small' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
       contents: read

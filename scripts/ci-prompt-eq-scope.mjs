@@ -14,11 +14,12 @@
 //   git diff --no-renames --name-only <base> <head> | node scripts/ci-prompt-eq-scope.mjs select [--base <base>]
 //
 // writes `cases=` (EQ skipped) or `cases=*` (every case) to GITHUB_OUTPUT, and beside it `coding_agent=true` when the
-// pull request changes a path under packages/coding-agent: such a pull request runs the coding-agent shards and the
-// workspace tests on its own CI instead of leaving them to the main run (senpi#9070, where a new get_protocol_info
-// capability merged green with its list test unchanged and turned main red), and `bundled_shell=true` when it reaches the
-// bundled Windows shell (BUNDLED_SHELL_PATHS): the shell runs only on Windows, so such a pull request runs its Windows
-// proof before the merge (senpi#9103).
+// pull request changes a path under packages/coding-agent or the source of a package it loads: such a pull request runs
+// the coding-agent shards and the workspace tests on its own CI instead of leaving them to the main run (senpi#9070,
+// where a new get_protocol_info capability merged green with its list test unchanged and turned main red), and
+// `bundled_shell=true` when it reaches the bundled Windows shell (BUNDLED_SHELL_PATHS): the shell runs only on Windows, so
+// such a pull request runs its Windows proof before the merge (senpi#9103). `full_ci=true` (a workflow, a scope script, a
+// lockfile or an install input) runs everything main runs.
 
 import { spawnSync } from "node:child_process";
 import { appendFileSync, readFileSync } from "node:fs";
@@ -69,11 +70,48 @@ export function selectEqCases(paths) {
 const CODING_AGENT_PREFIX = "packages/coding-agent/";
 
 /**
+ * The other workspace packages in packages/coding-agent's runtime dependency closure; a source change in one runs the
+ * shards too (ci-prompt-eq-scope.test.mjs fails when this list and the package manifests differ).
+ */
+export const CODING_AGENT_RUNTIME_PACKAGES = [
+	"packages/agent/",
+	"packages/ai/",
+	"packages/chord/",
+	"packages/client/",
+	"packages/machine-ops/",
+	"packages/protocol/",
+	"packages/pty/",
+	"packages/realm-registry/",
+	"packages/senpi-codemode/",
+	"packages/telemetry/",
+	"packages/tui/",
+];
+
+/** A package's documentation. Markdown under src/ is not: codemode ships its SKILL.md files into the system prompt. */
+const PACKAGE_DOC = /^packages\/[^/]+\/(?:docs\/|(?!src\/).*\.mdx?$)/;
+
+/**
  * @param {readonly string[]} paths  repo-relative paths a pull request changes
- * @returns {boolean}  whether any of them is in the coding-agent package
+ * @returns {boolean}  whether any is in the coding-agent package, or is neither test nor document in a package it loads
  */
 export function touchesCodingAgent(paths) {
-	return paths.some((path) => path.startsWith(CODING_AGENT_PREFIX));
+	return paths.some((path) => path.startsWith(CODING_AGENT_PREFIX)
+		|| (CODING_AGENT_RUNTIME_PACKAGES.some((prefix) => path.startsWith(prefix))
+			&& eqSkipReason(path) === null && !PACKAGE_DOC.test(path)));
+}
+
+/** What an install or a locked cargo build resolves from; the QA island's and the examples' own lockfiles are not here. */
+const INSTALL_INPUTS = new Set([
+	".npmrc", "Cargo.lock", "bun.lock", "package-lock.json", "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml",
+]);
+
+/**
+ * @param {readonly string[]} paths  repo-relative paths a pull request changes
+ * @returns {boolean}  whether any changes CI itself or what it installs, so the pull request runs everything main runs
+ */
+function needsFullCi(paths) {
+	return paths.some((path) => path.startsWith(".github/workflows/") || /^scripts\/ci-[^/]*-scope\.mjs$/.test(path)
+		|| INSTALL_INPUTS.has(path) || path.startsWith("packages/coding-agent/install-lock/"));
 }
 
 /**
@@ -139,7 +177,7 @@ function main(argv) {
 	// Git's -z format preserves tabs, newlines and non-ASCII paths. Keep newline input for the standalone CLI.
 	const input = readFileSync(0, "utf8");
 	const paths = input.split(input.includes("\0") ? "\0" : "\n").filter(Boolean);
-	const fullCi = paths.some((path) => path.startsWith(".github/workflows/") || /^scripts\/ci-[^/]*-scope\.mjs$/.test(path));
+	const fullCi = needsFullCi(paths);
 	const cases = selectEqCases(paths);
 	const reaching = paths.find((path) => eqSkipReason(path) === null);
 	console.log(`EQ cases: ${cases === "" ? "none" : `${cases} (first path that reaches EQ: ${reaching})`} (${paths.length} changed paths)`);

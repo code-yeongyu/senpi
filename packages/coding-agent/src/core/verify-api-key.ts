@@ -117,7 +117,9 @@ export function storedKeyHint(
 	if (info.authType !== "api_key") return {};
 	const credential = modelRegistry.authStorage.get(info.id);
 	if (credential?.type !== "api_key" || credential.key === undefined) return {};
-	const key = credential.key;
+	// auth.json may hold a reference object where the credential type says string (senpi#9465).
+	const key: unknown = credential.key;
+	if (typeof key !== "string") return {};
 	if (isCommandConfigValue(key) || getConfigValueEnvVarNames(key).length > 0 || key.length < 12) return {};
 	return { keyHint: key.slice(-4) };
 }

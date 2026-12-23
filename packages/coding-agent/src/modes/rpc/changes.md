@@ -1,3 +1,21 @@
+## 2026-12-22 - `get_auth_providers` names a refused key reference (senpi#9465)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/connection-handler.ts`, `packages/coding-agent/src/modes/rpc/rpc-session-state-types.ts`: the `status` of an API-key row carries `configReferenceReason`, `timed-out` when the file does not answer in a second; the other rows still arrive.
+
+### Why
+
+- A key read through a `$file` reference was reported as ready while the engine would refuse the file; a client learned of it only from the failed turn's text.
+
+### Why an extension could not handle it
+
+- `get_auth_providers` is a core RPC command.
+
+### Expected merge conflict zones
+
+- LOW: the `get_auth_providers` case in `packages/coding-agent/src/modes/rpc/connection-handler.ts`.
+
 ## 2026-12-22 - The host supervisor starts the real worker directly (senpi#9422, PR #9472)
 
 ### What changed
