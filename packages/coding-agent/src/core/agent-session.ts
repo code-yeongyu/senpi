@@ -395,7 +395,9 @@ import {
 	type PendingInputSnapshot,
 	type PendingInputUpdate,
 	SessionPendingInputs,
+	TUI_INPUT_ID_PREFIX,
 } from "./pending-input-session.ts";
+import type { PendingInputProjection } from "./pending-input-projection.ts";
 import { recordedClientPreset } from "./permission-mode.ts";
 import { PROMPT_CACHE_SAFE_WAIT_ENV, resolvePromptCacheSafeWaitSeconds } from "./prompt-cache-budget.ts";
 import { PromptCachePrefixBuilds } from "./prompt-cache-prefix-request.ts";
@@ -2250,7 +2252,8 @@ export class AgentSession {
 			sessionManager: this.sessionManager,
 			nextQueuedId: () => this._mintQueuedId(),
 			onChange: (update) => this._emit({ type: "pending_input_update", ...update }),
-			// Input a move put back is in the journal only; the session queues it like any restored follow-up (senpi#6481).
+			// Input a move put back, or typed into a TUI that closed, is in the journal only; the session queues it like
+			// any restored input (senpi#6481, senpi#3549).
 			restoreRequeued: (inputs) => {
 				for (const { clientMessageId, text, mode, queuedId } of inputs)
 					this._enqueuePreparedInput({ clientMessageId, text, mode, queuedId });
@@ -10552,10 +10555,13 @@ export class AgentSession {
 	/**
 	 * Under a #3131 hold, input a sender waits on (an RPC input with a client id, a peer delivery) fails with the typed
 	 * hold error instead of staying parked on an idle session. A person's TUI input stays queued and visible: they see
-	 * the error and decide. Inputs snapshotted once, so input arriving during the refusal is not refused with them.
+	 * the error and decide. It has a client id too (senpi#3549), so its id namespace tells it apart. Inputs snapshotted
+	 * once, so input arriving during the refusal is not refused with them.
 	 */
 	private async _rejectQueuedInputsForUsageHold(error: AccountUsageLimitError): Promise<void> {
-		const waited = this.getQueuedInputs().filter((input) => input.clientMessageId !== undefined);
+		const waited = this.getQueuedInputs().filter(
+			(input) => input.clientMessageId !== undefined && !input.clientMessageId.startsWith(TUI_INPUT_ID_PREFIX),
+		);
 		try {
 			await this._pendingInputs.rejectBeforeDispatch(
 				waited.flatMap((input) => (input.clientMessageId === undefined ? [] : [input.clientMessageId])),
@@ -10753,6 +10759,11 @@ export class AgentSession {
 	/** The pending inputs in durable custody, and an explicit outcome for each id the caller already knows. */
 	getPendingInputs(knownClientMessageIds?: readonly string[]): Promise<PendingInputSnapshot> {
 		return this._pendingInputs.snapshot(knownClientMessageIds);
+	}
+
+	/** `getPendingInputs` for a renderer that cannot wait: a change still being recorded is not in it yet. */
+	readPendingInputs(): readonly PendingInputProjection[] {
+		return this._pendingInputs.current();
 	}
 
 	getQueuedInputs(): readonly QueuedInput[] {

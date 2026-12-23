@@ -63,6 +63,7 @@ function mountSurface(harness: Harness, ui: TUI): { surface: object; idle: Promi
 		streamingReveal: { stop: vi.fn() },
 		toolResultReveal: { stop: vi.fn() },
 		showLifecycleStatus: vi.fn(),
+		showRestoredPendingInputs: vi.fn(),
 		clearPendingTools: vi.fn(),
 		clearActiveToolExecutionStatus: vi.fn(),
 		clearToolHookStatuses: vi.fn(),

@@ -116,6 +116,8 @@ describe("#6868 follow-ups queued during a failed turn", () => {
 	it.each([
 		{ name: "a refused peer delivery leaves no failed admission, so its sender can redeliver it", input: "peer" },
 		{ name: "a person's follow-up without a client id stays queued", input: "person" },
+		// senpi#3549: TUI input carries an id of its own namespace, and still no sender waits on it.
+		{ name: "a person's follow-up from the TUI stays queued", input: "tui" },
 	] as const)("under an account hold, $name", async ({ input }) => {
 		const harness = await createHarness({
 			persistSession: true,
@@ -142,7 +144,10 @@ describe("#6868 follow-ups queued during a failed turn", () => {
 					session.externalAdmission.admit({ delivery_id: "peer-1", text: FOLLOW_UP, deliverAs: "followUp" }),
 				).toMatchObject({ kind: "queued" });
 			} else {
-				await session.prompt(FOLLOW_UP, { streamingBehavior: "followUp" });
+				await session.prompt(FOLLOW_UP, {
+					streamingBehavior: "followUp",
+					...(input === "tui" ? { clientMessageId: "tui:typed" } : {}),
+				});
 			}
 			expect(session.agent.hasQueuedMessages()).toBe(true);
 
@@ -157,6 +162,9 @@ describe("#6868 follow-ups queued during a failed turn", () => {
 				expect(session.externalAdmission.list()).toEqual({ pending: [], emitted: [] });
 			} else {
 				expect(session.getFollowUpMessages()).toEqual([FOLLOW_UP]);
+				expect(session.readPendingInputs().map((pending) => pending.state)).toEqual(
+					input === "tui" ? ["queued"] : [],
+				);
 			}
 		} finally {
 			release.resolve();
