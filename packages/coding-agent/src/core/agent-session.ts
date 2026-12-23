@@ -13811,7 +13811,12 @@ export class AgentSession {
 		} else {
 			const directContextTokens = assistantMessage.usage ? calculateContextTokens(assistantMessage.usage) : 0;
 			if (!usageScope.usageMatchesProjection) {
-				contextTokens = estimateProjectedContextTokens(buildProjection(), branch, this._requestPrefix()).tokens;
+				// A loaded entry's structure holds no text to count: the messages come from the session's context (senpi#7775).
+				contextTokens = estimateProjectedContextTokens(
+					{ ...buildProjection(), messages: this._persistedContextMessages() },
+					branch,
+					this._requestPrefix(),
+				).tokens;
 			} else if (assistantMessage.stopReason !== "error" && directContextTokens !== 0) {
 				contextTokens = this._resolveThresholdContextTokens(directContextTokens);
 			} else {
