@@ -1,12 +1,14 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.23-6] - 2026-12-23
 
 ### Breaking Changes
 
 ### Added
 
 ### Changed
+
+- The bundled model catalog is refreshed from models.dev and the providers' model listings (`alibaba-token-plan`, `amazon-bedrock`, `cloudflare-ai-gateway`, `cloudflare-workers-ai`, `fireworks`, `google`, `huggingface`, `opencode-go`, `opengateway`, `openrouter`, `qwen-token-plan`, `qwen-token-plan-cn`, `radius`, `venice`, `vercel-ai-gateway`).
 
 ### Fixed
 

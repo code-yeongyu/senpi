@@ -1,5 +1,23 @@
 # changes
 
+## 2026-12-23 - Programs started by the bundled Bun get the trust generation (senpi#5522)
+
+### What changed
+
+- `packages/coding-agent/src/utils/bundled-bun-shim.ts`: under an adopted generation, the POSIX and `.cmd` shims set `SSL_CERT_FILE` to the generation file instead of the empty file. `SSL_CERT_DIR` still names the empty directory. An empty generation keeps the empty file.
+
+### Why
+
+- Every program the bundled Bun starts inherits these names. With the empty file, an OpenSSL `curl` had no roots and failed on every HTTPS URL. Bun already loads the generation through `NODE_EXTRA_CA_CERTS`, so its own trust is unchanged.
+
+### Why an extension could not handle it
+
+- Senpi writes these shims for the agent shell before any extension hook sees the command.
+
+### Expected merge conflict zones
+
+- LOW: the closure lines in `posixShimFiles` and `cmdShimFiles`.
+
 ## 2026-12-23 - A WSL launcher without a distribution no longer hides the bundled shell (senpi#9497)
 
 ### What changed

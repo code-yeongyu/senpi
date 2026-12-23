@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.23-6] - 2026-12-23
 
 ### Breaking Changes
 
@@ -9,6 +9,12 @@
 ### Changed
 
 ### Fixed
+
+- `kill_bash` no longer returns an EPERM error for a monitor it stopped ([#2883](https://github.com/code-yeongyu/senpi/issues/2883))
+- A command or `eval` cell that holds a long quoted text is no longer refused with `ENAMETOOLONG` by the check for folders that moved ([#9521](https://github.com/code-yeongyu/senpi/pull/9521))
+- Programs started by the bundled `bun`/`bunx` get the engine's certificate bundle instead of an empty one, so tools such as an OpenSSL `curl` can connect over HTTPS from package scripts ([#9522](https://github.com/code-yeongyu/senpi/pull/9522))
+- Full access you chose (flag, global settings or the default) no longer asks for `external_directory` when a command names a path in a folder you cannot read, unless a rule denies external paths ([#6825](https://github.com/code-yeongyu/senpi/issues/6825))
+- On macOS an open session no longer costs `fseventsd` CPU for every write below its working directory; named config entries are checked once per second instead ([#9526](https://github.com/code-yeongyu/senpi/pull/9526))
 
 ### Removed
 
