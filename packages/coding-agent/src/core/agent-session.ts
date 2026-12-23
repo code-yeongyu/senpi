@@ -437,7 +437,7 @@ import { SelectorCooldowns } from "./retry-fallback/cooldown.ts";
 import {
 	classifyRateLimitedWait,
 	degradeWithoutFallback,
-	type HintTier,
+	NO_FALLBACK_WAIT_LIMIT_MS,
 	nextInTurnDelayMs,
 	type ProbePhase,
 	probeBackSchedule,
@@ -4844,7 +4844,8 @@ export class AgentSession {
 			return true;
 		}
 
-		if (providerDelayMs <= this.settingsManager.getProviderRetrySettings().maxRetryDelayMs) {
+		const { maxRetryDelayMs } = this.settingsManager.getProviderRetrySettings();
+		if (providerDelayMs <= Math.max(maxRetryDelayMs, NO_FALLBACK_WAIT_LIMIT_MS)) {
 			return true;
 		}
 		return this._retryFallback.canTryFallback();
@@ -15613,16 +15614,30 @@ export class AgentSession {
 	}
 
 	/**
+	 * The final error of a turn that will not sleep through the wait a server named: how long, and until when.
+	 */
+	private _refusedWaitText(waitMs: number, providerError: string | undefined): string {
+		const until = new Date(Date.now() + waitMs).toLocaleString("en-US", {
+			year: "numeric",
+			month: "short",
+			day: "numeric",
+			hour: "numeric",
+			minute: "2-digit",
+			timeZoneName: "short",
+		});
+		return `The provider asked to wait ${Math.ceil(waitMs / 1000)}s (until ${until}) before the next request, and no fallback model can take the turn. Wait until then, or choose another model. Provider error: ${providerError ?? "none"}`;
+	}
+
+	/**
 	 * A 429-class failure with no usable fallback candidate must not fail the
 	 * turn with zero attempts: a provider answering 429 is asking for a retry.
-	 * No-hint and tier2 waits degrade to same-model in-turn retries under the
-	 * normal retry budget (tier2 clamps the hinted wait to the in-turn cap);
-	 * only tier3 hour-plus waits stay terminal, with the requested wait named
-	 * in the final error. Returns the in-turn retry delay, or undefined after
-	 * emitting the terminal auto_retry_end.
+	 * It degrades to same-model in-turn retries under the normal retry budget,
+	 * after the wait the server named. Only a wait above
+	 * `NO_FALLBACK_WAIT_LIMIT_MS` is terminal, with the time named in the final
+	 * error. Returns the in-turn retry delay, or undefined after emitting the
+	 * terminal auto_retry_end.
 	 */
 	private _degradeRateLimitedWithoutFallback(
-		tier: HintTier,
 		hintMs: number | undefined,
 		message: AssistantMessage,
 		errorMessage: string,
@@ -15631,7 +15646,6 @@ export class AgentSession {
 		// Budget checks use the resolved profile (same value as settings.maxRetries
 		// for providers without a declared profile).
 		const turnMaxRetries = this._resolveRetryProfile().turn.maxRetries;
-		const hintSettings = this.settingsManager.getHintPolicySettings();
 		const finishRetryAttempt = (attempt: number, finalError: string | undefined) => {
 			const exhaustedChainKey = this._retryFallback.exhaustedChainKey;
 			if (exhaustedChainKey) {
@@ -15647,27 +15661,9 @@ export class AgentSession {
 			this._resetHintTierState();
 			this._resolveRetry();
 		};
-		const degraded = degradeWithoutFallback(
-			tier,
-			hintMs,
-			this._retryAttempt + 1,
-			settings.baseDelayMs,
-			hintSettings.hintedWaitCapMs,
-		);
+		const degraded = degradeWithoutFallback(hintMs, this._retryAttempt + 1, settings.baseDelayMs);
 		if (degraded.kind === "fail") {
-			const waitSeconds = Math.ceil(degraded.hintMs / 1000);
-			const until = new Date(Date.now() + degraded.hintMs).toLocaleString("en-US", {
-				year: "numeric",
-				month: "short",
-				day: "numeric",
-				hour: "numeric",
-				minute: "2-digit",
-				timeZoneName: "short",
-			});
-			finishRetryAttempt(
-				this._retryAttempt,
-				`The provider asked to wait ${waitSeconds}s (until ${until}) before the next request, and no fallback model can take the turn. Wait until then, or choose another model. Provider error: ${message.errorMessage ?? "none"}`,
-			);
+			finishRetryAttempt(this._retryAttempt, this._refusedWaitText(degraded.hintMs, message.errorMessage));
 			return undefined;
 		}
 		this._retryAttempt++;
@@ -15894,7 +15890,7 @@ export class AgentSession {
 					if (switchedFallback) {
 						this._retryAttempt = 1;
 					} else {
-						const degradedDelayMs = this._degradeRateLimitedWithoutFallback(tier, hintMs, message, errorMessage);
+						const degradedDelayMs = this._degradeRateLimitedWithoutFallback(hintMs, message, errorMessage);
 						if (degradedDelayMs === undefined) return "not-handled";
 						hintTierDelayMs = degradedDelayMs;
 					}
@@ -15983,7 +15979,7 @@ export class AgentSession {
 							this._armProbeBackForDemotedSelector(selector, remainingHintMs);
 						}
 					} else {
-						const degradedDelayMs = this._degradeRateLimitedWithoutFallback(tier, hintMs, message, errorMessage);
+						const degradedDelayMs = this._degradeRateLimitedWithoutFallback(hintMs, message, errorMessage);
 						if (degradedDelayMs === undefined) return "not-handled";
 						hintTierDelayMs = degradedDelayMs;
 					}
@@ -16045,12 +16041,13 @@ export class AgentSession {
 					this._retryAttempt = 1;
 				}
 			}
-			if (!switchedFallback) {
+			// No model can take over: a wait up to the fixed limit is slept through below.
+			if (!switchedFallback && providerDelayMs > NO_FALLBACK_WAIT_LIMIT_MS) {
 				this._emit({
 					type: "auto_retry_end",
 					success: false,
 					attempt: this._retryAttempt,
-					finalError: `Provider requested retry delay ${providerDelayMs}ms, exceeding configured maximum ${maxRetryDelayMs}ms`,
+					finalError: this._refusedWaitText(providerDelayMs, message.errorMessage),
 				});
 				this._retryAttempt = 0;
 				this._resetHintTierState();
@@ -16091,8 +16088,9 @@ export class AgentSession {
 		// (kimi-code) is explicitly uncapped, so a wait the over-ceiling gate above
 		// admitted passes through verbatim; a number is the profile's own cap. The
 		// settings cap applies only when the profile declares no ceiling of its own
-		// (the tiered senpi-default).
-		const agentCeilingMs = this._agentDelayCeilingMs(retryProfile, settings.maxAgentDelayMs);
+		// (the tiered senpi-default), and its default never cuts a wait the server named:
+		// the gates above decided whether that wait is served.
+		const agentCeilingMs = this._agentDelayCeilingMs(retryProfile, settings.maxAgentDelayMs, providerDelayMs);
 		const delayMs = Math.min(plannedDelayMs, agentCeilingMs ?? Number.MAX_SAFE_INTEGER);
 		// Prepare before auto_retry_start so an immediate Esc can cancel the retry sleep.
 		this._retryAbortController = new AbortController();
@@ -16254,16 +16252,19 @@ export class AgentSession {
 
 	/**
 	 * The ceiling on one agent-level wait: an explicitly configured `retry.maxAgentDelayMs` wins, then a profile's own
-	 * override-mode turn ceiling (`null` is explicitly uncapped, as kimi-code declares), then the settings default.
+	 * override-mode turn ceiling (`null` is explicitly uncapped, as kimi-code declares), then the settings default,
+	 * raised to `serverWaitMs` when the caller serves a wait the server named.
 	 */
 	private _agentDelayCeilingMs(
 		retryProfile: ReturnType<SettingsManager["resolveRetryProfile"]>,
 		settingsCeilingMs: number,
+		serverWaitMs = 0,
 	): number | null {
 		const profileTurnCeilingMs =
 			retryProfile.turn.serverHint.mode === "override" ? retryProfile.turn.serverHint.ceiling.maxDelayMs : undefined;
 		const userConfigured = this.settingsManager.isRetryMaxAgentDelayMsConfigured?.() ?? false;
-		return userConfigured || profileTurnCeilingMs === undefined ? settingsCeilingMs : profileTurnCeilingMs;
+		if (userConfigured) return settingsCeilingMs;
+		return profileTurnCeilingMs === undefined ? Math.max(settingsCeilingMs, serverWaitMs) : profileTurnCeilingMs;
 	}
 
 	/**

@@ -324,9 +324,9 @@ See [compaction.md](compaction.md#proactive-compaction) for how each of these be
 | `retry.provider.maxRetries` | number | `0` | Provider/SDK retry attempts |
 | `retry.provider.maxRetryDelayMs` | number | `60000` | Max server-requested delay honored on the same model before the fallback chain engages (60s) |
 
-A server-requested retry delay at or below `retry.provider.maxRetryDelayMs` is honored on the same model. A longer delay means the model is unavailable rather than busy, so Senpi engages the configured fallback chain instead of waiting, suppressing the primary for the requested duration; the turn fails with an informative error only when no chain candidate can take over.
+A server-requested retry delay at or below `retry.provider.maxRetryDelayMs` is honored on the same model. A longer delay means the model is unavailable rather than busy, so Senpi engages the configured fallback chain instead of waiting, suppressing the primary for the requested duration. When no chain candidate can take over, Senpi waits as long as the server asks, up to 30 minutes, and sends the request again; a longer wait ends the turn at once with the time the wait is over. A wait of a minute or more is shown as `Waiting until 14:35`.
 
-Agent-level retries use exponential backoff shaped by the retry profile and capped by `retry.maxAgentDelayMs`, so long retry runs stay responsive after prolonged outages.
+Agent-level retries use exponential backoff shaped by the retry profile and capped by `retry.maxAgentDelayMs`, so long retry runs stay responsive after prolonged outages. The default cap does not shorten a wait the server asked for; a cap you set yourself does.
 
 After an exact provider stream/transport timeout, `retry.provider.streamRetryTimeoutMs` caps the retry's first
 provider request and defers queued user input from that request. The cap applies only to stream guards that are
@@ -364,7 +364,7 @@ When a provider answers a rate limit (429) with a wait time, two settings decide
 | Longer than that, below `retry.probeBackMaxMs` | The turn moves to the fallback chain at once, and Senpi probes the primary in the background, first at half the wait, so the session can return to it |
 | `retry.probeBackMaxMs` or longer | The turn moves to the fallback chain at once, with no background probe |
 
-A rate limit that carries no wait time moves to the fallback chain at once. When no fallback candidate can take over, it is retried on the same model with the normal backoff, waits in the middle row are served on the same model, shortened to `retry.hintedWaitCapMs`, and waits in the last row fail the turn with the time the limit lifts.
+A rate limit that carries no wait time moves to the fallback chain at once. When no fallback candidate can take over, it is retried on the same model with the normal backoff. A longer wait without a usable fallback candidate is served in full on the same model, up to 30 minutes; above that the turn fails at once with the time the limit lifts.
 
 A lower `retry.hintedWaitCapMs` leaves a rate-limited model sooner, which spends the fallback model's quota instead of your time. `retry.probeBackMaxMs` must be larger than `retry.hintedWaitCapMs`; otherwise both go back to their defaults. A provider whose own retry profile keeps rate limits on the retry budget does not use these tiers.
 

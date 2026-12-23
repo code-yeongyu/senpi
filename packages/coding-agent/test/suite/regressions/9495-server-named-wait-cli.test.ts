@@ -50,8 +50,11 @@ function answer(response: ServerResponse): void {
 	);
 }
 
-/** Runs one print-mode turn; the first request gets `refuse`, every later one a normal answer. */
-async function runTurn(refuse: (response: ServerResponse) => void, settings: object = {}) {
+/**
+ * Runs one print-mode turn; the first request gets `refuse`, every later one a normal answer. With `stopAt` the turn is
+ * ended as soon as stderr matches it.
+ */
+async function runTurn(refuse: (response: ServerResponse) => void, settings: object = {}, stopAt?: RegExp) {
 	const arrivals: number[] = [];
 	let refusedAt = 0;
 	const server = createServer((request, response) => {
@@ -104,7 +107,10 @@ async function runTurn(refuse: (response: ServerResponse) => void, settings: obj
 	let stdout = "";
 	let stderr = "";
 	child.stdout.on("data", (chunk) => (stdout += chunk));
-	child.stderr.on("data", (chunk) => (stderr += chunk));
+	child.stderr.on("data", (chunk) => {
+		stderr += chunk;
+		if (stopAt?.test(stderr)) child.kill("SIGKILL");
+	});
 	const [code] = await once(child, "close");
 	return { code, stdout, stderr, requests: arrivals.length, waitedMs: (arrivals[1] ?? refusedAt) - refusedAt };
 }
@@ -132,13 +138,38 @@ describe("a server that names its wait (senpi#9495)", () => {
 			},
 		],
 		["an overloaded error event in a 200 stream", refuseInStream],
-	])("waits, sends again and succeeds after %s", async (_name, refuse) => {
-		const turn = await runTurn(refuse);
+	])(
+		"waits, sends again and succeeds after %s",
+		async (_name, refuse) => {
+			const turn = await runTurn(refuse);
 
-		expect(turn, turn.stderr).toMatchObject({ code: 0, requests: 2 });
-		expect(turn.stdout).toContain("recovered");
-		// Timers may fire a few milliseconds early.
-		expect(turn.waitedMs).toBeGreaterThanOrEqual(WAIT_MS - 50);
+			expect(turn, turn.stderr).toMatchObject({ code: 0, requests: 2 });
+			expect(turn.stdout).toContain("recovered");
+			// Timers may fire a few milliseconds early.
+			expect(turn.waitedMs).toBeGreaterThanOrEqual(WAIT_MS - 50);
+		},
+		60_000,
+	);
+
+	it("tells the user until when it waits", async () => {
+		const startedAt = Date.now();
+		const turn = await runTurn(
+			(response) => {
+				response.writeHead(503, { "content-type": "application/json", "retry-after": "600" });
+				response.end(JSON.stringify(overloaded("No healthy upstream")));
+			},
+			{},
+			/Waiting until \d\d:\d\d, then retrying/,
+		);
+
+		const clock = (at: number) => {
+			const time = new Date(at);
+			return [time.getHours(), time.getMinutes()].map((part) => String(part).padStart(2, "0")).join(":");
+		};
+		const possible: string[] = [];
+		for (let at = startedAt + 600_000; at < Date.now() + 660_000; at += 60_000) possible.push(clock(at));
+		expect(possible).toContain(/Waiting until (\d\d:\d\d)/.exec(turn.stderr)?.[1]);
+		expect(turn.requests).toBe(1);
 	}, 60_000);
 
 	it("waits past maxRetryDelayMs when no fallback model is configured", async () => {

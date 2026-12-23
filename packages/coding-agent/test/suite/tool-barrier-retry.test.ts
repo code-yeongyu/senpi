@@ -68,14 +68,14 @@ describe("session tool barrier across retry exits", () => {
 		await expectNextTurnUnheld(harness, ran);
 	});
 
-	it("leaves no barrier after a retry declined for a provider delay above the maximum", async () => {
+	it("leaves no barrier after a retry declined for a provider delay above the fixed limit", async () => {
 		const ran: string[] = [];
 		const harness = await setup(
 			{ baseDelayMs: 1, provider: { maxRetryDelayMs: 50 }, fallbackChains: { "*": [] } },
 			ran,
 		);
 		harness.setResponses([
-			fauxAssistantMessage("", { stopReason: "error", errorMessage: "overloaded_error (retry-after-ms: 75)" }),
+			fauxAssistantMessage("", { stopReason: "error", errorMessage: "overloaded_error (retry-after-ms: 1800001)" }),
 		]);
 
 		await harness.session.prompt("go", { toolBarrier: BARRIER });
@@ -83,7 +83,7 @@ describe("session tool barrier across retry exits", () => {
 
 		expect(harness.eventsOfType("agent_end").map((event) => event.willRetry)).toEqual([false]);
 		expect(harness.eventsOfType("auto_retry_end").map((event) => event.finalError)).toEqual([
-			"Provider requested retry delay 75ms, exceeding configured maximum 50ms",
+			expect.stringContaining("The provider asked to wait 1801s (until "),
 		]);
 		await expectNextTurnUnheld(harness, ran);
 	});
