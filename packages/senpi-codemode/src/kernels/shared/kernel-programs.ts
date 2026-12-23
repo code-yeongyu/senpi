@@ -136,12 +136,12 @@ function darwinReader({ dlopen, FFIType, ptr }: BunFfi): KernelProgramReader {
 	const { symbols } = dlopen<{
 		proc_listpgrppids: ListPids;
 		proc_listchildpids: ListPids;
-		proc_pidinfo: (pid: number, flavor: number, arg: number, buffer: number, byteLength: number) => number;
+		proc_pidinfo: (pid: number, flavor: number, arg: bigint, buffer: number, byteLength: number) => number;
 	}>("libSystem.B.dylib", {
 		proc_listpgrppids: listPids,
 		proc_listchildpids: listPids,
 		proc_pidinfo: {
-			args: [FFIType.i32, FFIType.i32, FFIType.u32, FFIType.ptr, FFIType.i32],
+			args: [FFIType.i32, FFIType.i32, FFIType.u64, FFIType.ptr, FFIType.i32],
 			returns: FFIType.i32,
 		},
 	});
@@ -150,7 +150,7 @@ function darwinReader({ dlopen, FFIType, ptr }: BunFfi): KernelProgramReader {
 	const view = new DataView(info.buffer);
 	const at = (pid: number): KernelProgram | undefined => {
 		info.fill(0);
-		if (symbols.proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, ptr(info), BSDINFO_BYTES) !== BSDINFO_BYTES) return undefined;
+		if (symbols.proc_pidinfo(pid, PROC_PIDTBSDINFO, 0n, ptr(info), BSDINFO_BYTES) !== BSDINFO_BYTES) return undefined;
 		if (view.getUint32(PBI_PID_OFFSET, true) !== pid || view.getUint32(PBI_STATUS_OFFSET, true) === SZOMB)
 			return undefined;
 		const seconds = view.getBigUint64(PBI_START_SECONDS_OFFSET, true);
