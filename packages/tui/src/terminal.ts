@@ -120,6 +120,11 @@ function interopSocketExists(socketPath: string): boolean {
 	}
 }
 
+/** No SSH or multiplexer between the terminal and senpi, so an inherited terminal marker describes this terminal. */
+function isDirectTerminalSession(env: NodeJS.ProcessEnv): boolean {
+	return !(isMultiplexerSession(env) || env.SSH_CONNECTION?.trim() || env.SSH_CLIENT?.trim() || env.SSH_TTY?.trim());
+}
+
 /**
  * A terminal running directly on this WSL instance: Linux, no SSH or multiplexer between the terminal and
  * senpi, and a validated WSL interop socket. Callers check their terminal marker first, so ordinary
@@ -130,10 +135,7 @@ function isDirectWslInteropSession(
 	platform: NodeJS.Platform,
 	socketExists: (socketPath: string) => boolean,
 ): boolean {
-	if (platform !== "linux") return false;
-	if (isMultiplexerSession(env) || env.SSH_CONNECTION?.trim() || env.SSH_CLIENT?.trim() || env.SSH_TTY?.trim()) {
-		return false;
-	}
+	if (platform !== "linux" || !isDirectTerminalSession(env)) return false;
 	const interopPath = env.WSL_INTEROP?.trim();
 	return interopPath !== undefined && /^\/run\/WSL\/\d+_interop$/.test(interopPath) && socketExists(interopPath);
 }
@@ -154,6 +156,14 @@ export function isWindowsTerminalWslSession(
 	socketExists: (socketPath: string) => boolean = interopSocketExists,
 ): boolean {
 	return Boolean(env.WT_SESSION?.trim()) && isDirectWslInteropSession(env, platform, socketExists);
+}
+
+/** Windows Terminal (`WT_SESSION`) hosting native Windows senpi directly. */
+export function isWindowsTerminalNativeSession(
+	env: NodeJS.ProcessEnv = process.env,
+	platform: NodeJS.Platform = process.platform,
+): boolean {
+	return platform === "win32" && Boolean(env.WT_SESSION?.trim()) && isDirectTerminalSession(env);
 }
 
 export function normalizeWarpWslShiftEnterInput(
