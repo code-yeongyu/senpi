@@ -192,6 +192,17 @@ export function unregisterApiProviders(sourceId: string): void {
 	}
 }
 
+/** Remembers what is registered now; the returned function puts exactly that back, wherever it is called from. */
+export function captureApiProviders(): () => void {
+	const scope = getActiveProviderScope();
+	const registry = scope ? scope.overlay : apiProviderRegistry;
+	const captured = [...registry];
+	return () => {
+		registry.clear();
+		for (const [api, entry] of captured) registry.set(api, entry);
+	};
+}
+
 export function clearApiProviders(): void {
 	const scope = getActiveProviderScope();
 	const registry = scope ? scope.overlay : apiProviderRegistry;
