@@ -2,11 +2,6 @@ import { afterEach, describe, expect, it } from "vitest";
 import { InteractiveMode } from "../../../src/modes/interactive/interactive-mode.ts";
 import { createHarness, type Harness } from "../harness.ts";
 
-type QueuedMessage = {
-	readonly text: string;
-	readonly mode: "steer" | "followUp";
-};
-
 type ClearQueueOptions = { abortWillFollow?: boolean };
 
 function getQueueNativeMessage(harness: Harness, mode: "Steer" | "FollowUp") {
