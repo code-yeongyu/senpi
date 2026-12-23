@@ -87,6 +87,16 @@ describe("CellPrograms", () => {
 		expect(orphan(true)).toEqual([]);
 	});
 
+	it("spares a program whose parent is gone after the earlier program that started it exits", () => {
+		const table = new ProcessTable();
+		table.run(201, KERNEL);
+		const cell = new CellPrograms(KERNEL, table, table.signal);
+		table.run(301, 201);
+		table.exit(201);
+
+		expect(cell.collect()).toEqual([]);
+	});
+
 	it("still claims a child of a collected program after that program's parent is gone", () => {
 		const table = new ProcessTable();
 		table.run(201, KERNEL);

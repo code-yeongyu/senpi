@@ -558,9 +558,9 @@ existing kernel and preserves variables. On macOS and Linux a stop, a caller abo
 a kill deadline also end the programs that cell started: SIGTERM, then SIGKILL after 1 s.
 Programs an earlier cell left running keep running, as does a `Popen` whose cell finished,
 until the kernel restarts or the session ends. A program that detached itself from the
-kernel completely (its own process group and no living parent) is not ended. While a program
-from an earlier cell runs, one whose own parent has exited is left alone too, since either cell
-may have started it. A program that a background thread or task of an earlier cell starts while
+kernel completely (its own process group and no living parent) is not ended. If a program
+from an earlier cell was running when the cell began, one whose own parent has exited is left
+alone too, since either cell may have started it. A program that a background thread or task of an earlier cell starts while
 the stopped cell runs counts as the stopped cell's. JavaScript stop is cooperative first:
 Stop ends the cell and everything it started, not the kernel's variables. The
 worker rejects the cell's pending bridge `tool.*` calls and releases the cell:

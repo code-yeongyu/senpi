@@ -10,7 +10,8 @@ export type SignalProgram = (pid: number, signal: NodeJS.Signals) => void;
 /**
  * The programs one cell started, told apart from what earlier cells left running on purpose. A program is the cell's
  * when it was not there as the cell began and its parents lead to the kernel without passing one that was. A program
- * whose parent is gone is the cell's only while no earlier program could have started it. Anything unproven is spared.
+ * whose parent is gone is the cell's only when nothing ran as the cell began: an earlier program could have started it
+ * and exited since. Anything unproven is spared.
  */
 export class CellPrograms {
 	readonly #kernelPid: number;
@@ -42,7 +43,6 @@ export class CellPrograms {
 		if (!earlier || !running) return [];
 		const byPid = new Map(running.map((program) => [program.pid, program]));
 		const isEarlier = (program: KernelProgram) => isSame(earlier.get(program.pid), program);
-		const earlierRuns = running.some(isEarlier);
 		const isOwned = (program: KernelProgram): boolean => {
 			const seen = new Set<number>();
 			for (let at: KernelProgram | undefined = program; at && !seen.has(at.pid); at = byPid.get(at.ppid)) {
@@ -50,7 +50,7 @@ export class CellPrograms {
 				if (at.ppid === this.#kernelPid || isSame(this.#owned.get(at.pid), at)) return true;
 				seen.add(at.pid);
 			}
-			return !earlierRuns;
+			return earlier.size === 0;
 		};
 		const found = running.filter((program) => !isSame(this.#owned.get(program.pid), program) && isOwned(program));
 		for (const program of found) this.#owned.set(program.pid, program);
