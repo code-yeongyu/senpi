@@ -67,8 +67,31 @@ beforeAll(() => {
 
 afterAll(() => {
 	rmSync(probeEntry, { force: true });
-	rmSync(scratch, { recursive: true, force: true });
-});
+	const started = performance.now();
+	try {
+		rmSync(scratch, { recursive: true, force: true });
+		console.log("HOLDER none");
+	} catch (error) {
+		console.log("HOLDER refused " + String((error as Error).message));
+		const show = (label: string, command: string, args: string[]) => {
+			const result = spawnSync(command, args, { encoding: "utf8", timeout: 40_000 });
+			for (const line of (result.stdout + result.stderr).split(/\r?\n/).filter((text) => text.trim()).slice(0, 40)) console.log("HOLDER " + label + " " + line.slice(0, 300));
+		};
+		show("handle", process.env.HANDLE_EXE ?? "handle64.exe", ["-accepteula", "-nobanner", "-a", "-u", scratch.split("\\").at(-1) ?? scratch]);
+		show("process", "powershell", ["-NoProfile", "-Command", "Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and ($_.CommandLine -like '*senpi-compiled-extension*' -or $_.ExecutablePath -like '*senpi-compiled-extension*') } | ForEach-Object { \"$($_.ProcessId) parent $($_.ParentProcessId) $($_.Name) $($_.CommandLine)\" }"]);
+		show("left", "cmd", ["/c", "dir", "/s", "/b", scratch]);
+		for (;;) {
+			try {
+				rmSync(scratch, { recursive: true, force: true });
+				break;
+			} catch {
+				if (performance.now() - started > 90_000) break;
+				Bun.sleepSync(100);
+			}
+		}
+		console.log("HOLDER free after " + Math.round(performance.now() - started) + " ms");
+	}
+}, 200_000);
 
 // #1946: the Windows job has already built pi.exe. Exercise its lazy Devin loader in both RPC isolates.
 if (process.platform === "win32") registerCompiledProviderCases(binary, scratch, [2]);

@@ -1,0 +1,34 @@
+name: QA who holds the compiled test folder
+# One-off for #5704, do not merge: repeats the test and names the process that holds its folder.
+on:
+  push:
+    branches: [qa/5704-holder]
+permissions:
+  contents: read
+jobs:
+  repeat:
+    name: Repeat (${{ matrix.part }})
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          cache: npm
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.5.0"
+      - name: Build
+        run: |
+          npm ci --ignore-scripts
+          npm run build
+      - name: Repeat the test
+        shell: bash
+        run: |
+          curl -fsSL -o handle.zip https://download.sysinternals.com/files/Handle.zip && unzip -qo handle.zip -d "$RUNNER_TEMP/handle" && export HANDLE_EXE="$(cygpath -w "$RUNNER_TEMP/handle/handle64.exe")"; ls "$RUNNER_TEMP/handle"
+          for i in $(seq 1 20); do [ $SECONDS -gt 1300 ] && break; bun test scripts/compiled-extension-load.test.ts > out.txt 2>&1; echo "ROUND $i exit $? at $SECONDS s"; grep -E 'HOLDER|\(fail\)' out.txt | cut -c1-330; done
