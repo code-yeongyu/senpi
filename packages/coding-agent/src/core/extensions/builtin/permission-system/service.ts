@@ -1,3 +1,4 @@
+import { rulePermissionMatches } from "./tool-name-aliases.ts";
 import { Wildcard } from "./wildcard.ts";
 import { decideTarget, type Decision, type DecisionOptions } from "./decide-target.ts";
 import { createLocalEventEmitter, type PermissionEventEmitter } from "./events.ts";
@@ -228,22 +229,37 @@ export class PermissionService {
 		const facts = options.facts ?? currentPathFacts();
 		const decision = withPathFacts(facts, () => {
 			if (permission === "external_directory") {
-				return decideExternalPaths(target, options.ruleAliases ?? [], (spelling, resolved, canonicalCase) =>
-					this.decideTarget(
-						approved,
-						permission,
-						spelling,
-						options,
-						resolved,
-						spelling !== resolved,
-						canonicalCase,
-					),
+				return decideExternalPaths(
+					target,
+					options.ruleAliases ?? [],
+					(spelling, resolved, canonicalCase) =>
+						this.decideTarget(
+							approved,
+							permission,
+							spelling,
+							options,
+							resolved,
+							spelling !== resolved,
+							canonicalCase,
+						),
+					this.allowsEveryExternalPath(approved),
 				);
 			}
 			return this.decideTarget(approved, permission, options.ruleAliases ?? target, options);
 		});
 		// A decision that read a fact not fetched yet is incomplete: it may deny, never allow (senpi#4565).
 		return facts.incomplete && decision.action === "allow" ? { action: "ask", rules: decision.rules } : decision;
+	}
+
+	/**
+	 * Whether the rules allow any external path at all: every one that covers `external_directory` allows, and one of them
+	 * covers every path, since a path no rule matches is asked for.
+	 */
+	private allowsEveryExternalPath(approved: Ruleset): boolean {
+		const rules = [...this.staticRuleset, ...approved].filter((rule) =>
+			rulePermissionMatches("external_directory", rule.permission),
+		);
+		return rules.every((rule) => rule.action === "allow") && rules.some((rule) => rule.pattern === "*");
 	}
 
 	private decideTarget(

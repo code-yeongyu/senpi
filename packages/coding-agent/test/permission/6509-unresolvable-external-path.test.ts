@@ -27,8 +27,15 @@ const allowExternal: Rule = { permission: "external_directory", pattern: "*", ac
 describe("senpi#6509 external paths the walk cannot resolve", () => {
 	const registry = createBuiltinParserRegistry();
 	const probed: string[] = [];
+	/** A folder every lookup in fails with `code`, whatever the machine's own folder modes are (senpi#6825). */
+	let closed: { readonly dir: string; readonly code: string } | undefined;
+	let unreadableLink: { readonly path: string; readonly kind: string } | undefined;
 	const fetchRecorded: FactFetcher = (kind, path) => {
 		probed.push(path);
+		if (kind === unreadableLink?.kind && path === unreadableLink.path)
+			return Promise.reject(Object.assign(new Error(`EACCES: ${kind} ${path}`), { code: "EACCES" }));
+		if (closed && (path.startsWith(`${closed.dir}/`) || (kind === "readdir" && path === closed.dir)))
+			return Promise.reject(Object.assign(new Error(`${closed.code}: ${kind} ${path}`), { code: closed.code }));
 		if (kind === "lstat") return fs.lstat(path, { bigint: true });
 		if (kind === "stat") return fs.stat(path, { bigint: true });
 		if (kind === "readlink") return fs.readlink(path);
@@ -40,6 +47,8 @@ describe("senpi#6509 external paths the walk cannot resolve", () => {
 
 	beforeEach(() => {
 		probed.length = 0;
+		closed = undefined;
+		unreadableLink = undefined;
 		root = realpathSync.native(mkdtempSync(join(tmpdir(), "permission-6509-")));
 		cwd = join(root, "workspace");
 		mkdirSync(cwd);
@@ -173,6 +182,85 @@ describe("senpi#6509 external paths the walk cannot resolve", () => {
 		expect(longFirst.patterns).toHaveLength(2);
 		expect(longFirst.action).toBe("ask");
 		expect(loopFirst.action).toBe("ask");
+	});
+
+	describe("senpi#6825 a path in a folder this user cannot read", () => {
+		let unreadable: string;
+
+		beforeEach(() => {
+			const dir = join(root, "closed");
+			mkdirSync(dir);
+			closed = { dir, code: "EACCES" };
+			unreadable = join(dir, "tool");
+		});
+
+		it.each(["EACCES", "EPERM"])(
+			"runs under full-access without asking when the lookup fails with %s",
+			async (code) => {
+				closed = { dir: join(root, "closed"), code };
+				const readable = join(root, "readable.txt");
+
+				expect((await decideBash(rulesForPreset("full-access"), `echo ${unreadable}`)).action).toBe("allow");
+				expect((await decideBash(rulesForPreset("full-access"), `echo ${readable} ${unreadable}`)).action).toBe(
+					"allow",
+				);
+				expect(
+					(await decideBash([...rulesForPreset("full-access"), allowExternal], `echo ${unreadable}`)).action,
+				).toBe("allow");
+			},
+		);
+
+		// The unread path may be a link to a place such a rule covers.
+		it.each([
+			["a deny", [{ ...allowExternal, pattern: "/elsewhere/*", action: "deny" }]],
+			["an ask", [{ ...allowExternal, pattern: "/elsewhere/*", action: "ask" }]],
+			["a deny for every tool", [{ permission: "*", pattern: "/elsewhere/*", action: "deny" }]],
+			[
+				"a deny a later allow overrides",
+				[{ ...allowExternal, pattern: "/elsewhere/*", action: "deny" }, allowExternal],
+			],
+		] satisfies [string, Ruleset][])("still asks when the rules hold %s", async (_name, rules) => {
+			expect((await decideBash([...rulesForPreset("full-access"), ...rules], `echo ${unreadable}`)).action).toBe(
+				"ask",
+			);
+		});
+
+		it("still asks when no rule allows every path", async () => {
+			const rules: Ruleset = [{ ...allowExternal, pattern: `${root}/*` }];
+
+			expect((await decideBash(rules, `echo ${join(root, "readable.txt")}`)).action).toBe("allow");
+			expect((await decideBash(rules, `echo ${unreadable}`)).action).toBe("ask");
+		});
+
+		it("still denies a path a rule names", async () => {
+			const rules: Ruleset = [
+				...rulesForPreset("full-access"),
+				{ ...allowExternal, pattern: `${root}/closed/*`, action: "deny" },
+			];
+
+			expect((await decideBash(rules, `echo ${unreadable}`)).action).toBe("deny");
+		});
+
+		// macOS follows a link whose mode hides its target (readlink) or whose ACL hides its attributes (lstat).
+		it.each(["readlink", "lstat"])("still asks for a link the system follows although its %s fails", async (kind) => {
+			const link = join(root, "unreadable-link");
+			symlinkSync(join(root, "elsewhere"), link);
+			unreadableLink = { path: link, kind };
+
+			expect((await decideBash(rulesForPreset("full-access"), `echo ${link}`)).action).toBe("ask");
+			expect((await decideBash(rulesForPreset("full-access"), `echo ${link}/file`)).action).toBe("ask");
+		});
+
+		it("still asks for a lookup that failed for another reason, alone or in the same call", async () => {
+			symlinkSync(join(root, "loop"), join(root, "loop"));
+			const looped = join(root, "loop", "file");
+
+			expect((await decideBash(rulesForPreset("full-access"), `echo ${unreadable} ${looped}`)).action).toBe("ask");
+			expect((await decideBash(rulesForPreset("full-access"), `echo ${looped} ${unreadable}`)).action).toBe("ask");
+
+			closed = { dir: join(root, "closed"), code: "EIO" };
+			expect((await decideBash(rulesForPreset("full-access"), `echo ${unreadable}`)).action).toBe("ask");
+		});
 	});
 
 	it("never probes a network root while checking the protected approvals store, and still protects it by name", async () => {
