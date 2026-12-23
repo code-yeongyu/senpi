@@ -534,6 +534,10 @@
       "class": "constant",
       "reason": "value computed or aliased at load; never written after load"
     },
+    "packages/agent/src/harness/env/windows-bash.ts#RECOVERY": {
+      "class": "constant",
+      "reason": "lookup data literal; never written after load"
+    },
     "packages/agent/src/harness/env/windows-bash.ts#mayHaveWslDistribution": {
       "class": "per-copy-safe",
       "reason": "closure over the answer already read from the registry; a split only reads it once more"
@@ -2926,6 +2930,10 @@
       "class": "constant",
       "reason": "value derived from constants at load; never written after load"
     },
+    "packages/coding-agent/src/bun-global-launcher.ts#isBunBinary": {
+      "class": "constant",
+      "reason": "value computed or aliased at load; never written after load"
+    },
     "packages/coding-agent/src/bun/runtime-modules.ts#registered": {
       "class": "per-copy-safe",
       "reason": "install-once guard or handle for a hook this copy installs; holds no A1-A3 asset"
@@ -3185,10 +3193,6 @@
     "packages/coding-agent/src/config.ts#cachedAccountHome": {
       "class": "per-copy-safe",
       "reason": "derived-value cache; a split only recomputes or misses"
-    },
-    "packages/coding-agent/src/config.ts#isBunBinary": {
-      "class": "constant",
-      "reason": "value computed or aliased at load; never written after load"
     },
     "packages/coding-agent/src/config.ts#isBunRuntime": {
       "class": "constant",
