@@ -1280,7 +1280,7 @@ export class InteractiveMode {
 	private preResolvedSubmissionImages?: ImageContent[];
 	private startupParkedSubmission: { readonly text: string; readonly details?: EditorSubmitDetails } | undefined;
 	private activeStatusIndicator: StatusIndicator | undefined = undefined;
-	private readonly liveThroughput = new LiveThroughput();
+	private liveThroughput = new LiveThroughput();
 	private activeWorkingIndicatorEmbedded = false;
 	private readonly idleStatus = new IdleStatus();
 	private workingMessage: string | undefined = undefined;
@@ -3318,6 +3318,8 @@ export class InteractiveMode {
 		// A session switch/reset ends any external-owner delegation episode.
 		this.externalOwnerCompactionNoticeShown = false;
 		this.footer?.setCompactionDelegated?.(false);
+		// So does its output speed: the next event would write it back into the footer.
+		this.liveThroughput = new LiveThroughput();
 		const session = this.session;
 		this.agentSubscriptionGeneration++;
 		this.unsubscribe?.();
@@ -4845,6 +4847,7 @@ export class InteractiveMode {
 					state.draft = draft;
 					state.onProgress?.(draft);
 				},
+				borderStatus: (width) => this.renderDialogStatus(width),
 			},
 		);
 		this.askUserQuestion = component;

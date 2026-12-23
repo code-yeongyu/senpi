@@ -1,4 +1,4 @@
-import { visibleWidth } from "@earendil-works/pi-tui";
+import { type Container, visibleWidth } from "@earendil-works/pi-tui";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import type { ExtensionUIContext } from "../../src/core/extensions/types.ts";
 import type { SessionLifecycle } from "../../src/core/session-lifecycle-types.ts";
@@ -167,4 +167,25 @@ it("does not repeat why the goal is blocked", async () => {
 	const border = renderPromptBorder(mode, 120);
 	expect(border).toContain("Goal blocked: repeated output");
 	expect(border).not.toContain("Waiting for you");
+});
+
+it("keeps the activity in the border of an expanded async question", async () => {
+	const { mode, ui } = await createMode();
+	ui.setStatus("goal", "Goal blocked: needs a token");
+	void ui.question?.({
+		requestId: "color",
+		questions: [
+			{ id: "color", header: "Color", question: "Which color?", options: [{ label: "Red" }], multiSelect: false },
+		],
+		waitForAnswer: false,
+		timeoutMs: 60_000,
+	});
+	expect(renderPromptBorder(mode, 100)).toContain("Goal blocked: needs a token");
+
+	expect(invoke(mode, "expandPendingQuestion")).toBe(true);
+
+	const dialog = (Reflect.get(mode, "editorContainer") as Container).render(100).map(stripAnsi);
+	expect(dialog.join("\n")).toContain("Which color?");
+	expect(dialog[0]).toContain("─ • Goal blocked: needs a token ─");
+	expect(renderFooter(mode, 160)).not.toContain("Goal blocked");
 });

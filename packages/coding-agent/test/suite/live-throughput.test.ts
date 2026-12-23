@@ -1,6 +1,11 @@
-import { expect, it } from "vitest";
+import { beforeAll, expect, it, vi } from "vitest";
 import type { AgentSessionEvent } from "../../src/core/agent-session.ts";
 import { LiveThroughput } from "../../src/modes/interactive/live-throughput.ts";
+import { initTheme } from "../../src/modes/interactive/theme/theme.ts";
+import { createHarness } from "./harness.ts";
+import { createTuiLifecycle, invoke, renderFooter } from "./tui-lifecycle-harness.ts";
+
+beforeAll(() => initTheme("dark"));
 
 function createTurn() {
 	let now = 0;
@@ -67,4 +72,36 @@ it("settles on the average of the turn without the time tools took", () => {
 	turn.end(30);
 	turn.finish();
 	expect(turn.throughput.rate).toBeCloseTo(20, 5);
+});
+
+it("does not carry the speed of a replaced session into the next one", async () => {
+	const cleanups: Array<() => unknown> = [];
+	try {
+		const { mode, runtime } = await createTuiLifecycle(cleanups);
+		const next = await createHarness();
+		cleanups.push(() => next.cleanup());
+		const clock = vi.spyOn(performance, "now").mockReturnValue(0);
+		cleanups.push(() => clock.mockRestore());
+		const throughput = Reflect.get(mode, "liveThroughput") as LiveThroughput;
+		const observe = (event: object) => throughput.observe(event as AgentSessionEvent);
+		observe({ type: "agent_start" });
+		for (const at of [1000, 2000, 3000]) {
+			clock.mockReturnValue(at);
+			observe({
+				type: "message_update",
+				assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "abcd" },
+			});
+		}
+		const handle = (Reflect.get(mode, "handleEvent") as (event: object) => Promise<void>).bind(mode);
+		await handle({ type: "queue_update", steering: [], followUp: [] });
+		expect(renderFooter(mode)).toContain("1.0 TPS");
+
+		Object.assign(runtime, { _session: next.session });
+		await invoke(mode, "rebindCurrentSession");
+		await handle({ type: "queue_update", steering: [], followUp: [] });
+
+		expect(renderFooter(mode)).not.toContain("TPS");
+	} finally {
+		for (const cleanup of cleanups.reverse()) await cleanup();
+	}
 });
