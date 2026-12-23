@@ -55,6 +55,7 @@ function inert<T extends object>(known: T): T {
 async function terminal(harness: Harness, rows: Map<string, string>, overrides: Record<string, unknown> = {}) {
 	const known: Record<string, unknown> & { defaultEditor: { onSubmit?: (text: string) => void } } = {
 		session: harness.session,
+		sessionManager: harness.sessionManager,
 		defaultEditor: {},
 		editor: inert({ getText: () => "" }),
 		pendingUserInputs: [],
@@ -62,6 +63,7 @@ async function terminal(harness: Harness, rows: Map<string, string>, overrides: 
 		pendingQuestions: new Map(),
 		askUserQuestion: undefined,
 		onInputCallback: undefined,
+		mainLoopStarting: false,
 		lastEditorText: "",
 		isExtensionCommand: () => false,
 		submitAsyncQuestionComment: () => false,
@@ -100,9 +102,11 @@ async function terminal(harness: Harness, rows: Map<string, string>, overrides: 
 	const loop = async (count: number) => {
 		for (let taken = 0; taken < count; taken++) {
 			const input = await mode.getUserInput.call(shell);
+			known.mainLoopStarting = true;
 			try {
 				await harness.session.prompt(input.text, mode.buildMainLoopPromptOptions.call(shell, input));
 			} finally {
+				known.mainLoopStarting = false;
 				input.ticket?.release();
 			}
 		}
@@ -152,7 +156,7 @@ describe("session control admission never overtakes submitted input", () => {
 		const tui = await terminal(harness, rows);
 		const emitted = new Promise<void>((resolve) => harness.session.externalAdmission.onEmitted(() => resolve()));
 
-		const loop = tui.loop(2);
+		const loop = tui.loop(1);
 		tui.submit("first");
 		await firstEntered;
 		tui.submit("second");

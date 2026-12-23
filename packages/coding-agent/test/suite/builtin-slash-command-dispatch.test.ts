@@ -57,6 +57,7 @@ function createSubmitHarness(): SubmitHarness {
 		submitAsyncQuestionComment: vi.fn(() => false),
 		lastEditorText: "",
 		pendingUserInputs: [],
+		mainLoopStarting: false,
 		pendingImages: new Map(),
 		onInputCallback,
 		showError,

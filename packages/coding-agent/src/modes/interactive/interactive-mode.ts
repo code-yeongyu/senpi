@@ -1268,7 +1268,10 @@ export class InteractiveMode {
 	private version: string;
 	private isInitialized = false;
 	private onInputCallback?: (input: InteractiveUserInput) => void;
+	/** Input that waits for the main loop: sent before it runs, or while a finished turn settles. */
 	private pendingUserInputs: InteractiveUserInput[] = [];
+	/** The main loop's prompt was submitted and has not started its turn yet. */
+	private mainLoopStarting = false;
 	private agentIdle = false;
 	/** A deadline stopped the current run: its Working row stays down until the next run starts (senpi#8804). */
 	private deadlineStoppedRun = false;
@@ -2345,6 +2348,7 @@ export class InteractiveMode {
 		// Main interactive loop
 		while (true) {
 			const userInput = await this.getUserInput();
+			this.mainLoopStarting = true;
 			try {
 				const content = await mentionedMedia(userInput.text, this.sessionManager.getCwd());
 				await this.session.prompt(userInput.text, {
@@ -2359,6 +2363,7 @@ export class InteractiveMode {
 				const errorMessage = error instanceof Error ? error.message : "Unknown error occurred";
 				this.showError(errorMessage);
 			} finally {
+				this.mainLoopStarting = false;
 				userInput.ticket?.release();
 			}
 		}
@@ -5604,7 +5609,10 @@ export class InteractiveMode {
 				// (short-circuited at the isExtensionCommand branch above); the steer
 				// behavior here applies only to ordinary text, prompt template expansion,
 				// and queueing.
-				if (this.session.isStreaming) {
+				// The same holds while the main loop's prompt is still starting: the engine records input that arrives then
+				// and takes it into that turn (senpi#3549).
+				const streaming = this.session.isStreaming;
+				if (streaming || (this.mainLoopStarting && this.pendingUserInputs.length === 0)) {
 					const ticket = this.sessionControlHost?.claimHandoff();
 					// Resolve BEFORE setText(""): the editor's prune chain fires
 					// onImageMarkersChanged([]) and destroys pendingImages.
@@ -5614,8 +5622,10 @@ export class InteractiveMode {
 					const pendingEchoId = this.beginUserEcho(text, images);
 					const echoOptions = submissionOptions(this.optimisticUserEchoes, pendingEchoId, this.session);
 					try {
+						const content = streaming ? [] : await mentionedMedia(text, this.sessionManager.getCwd());
 						await this.session.prompt(text, {
 							streamingBehavior: "steer",
+							...(content.length > 0 ? { content } : {}),
 							...(images.length > 0 ? { images } : {}),
 							...(unknownCommandAsText ? { unknownCommandAsText } : {}),
 							...echoOptions,
@@ -5652,8 +5662,9 @@ export class InteractiveMode {
 				if (this.onInputCallback) {
 					this.onInputCallback({ ...submission, pendingEchoId: this.beginUserEcho(text, images) });
 				} else {
-					// The main loop is still inside the previous prompt (its turn ended but settle runs, senpi#6425): the
-					// input waits in the pending region and gets its echo when the loop takes it for the next turn.
+					// The main loop does not run yet, or it is still inside the previous prompt (its turn ended but settle
+					// runs, senpi#6425): the input waits in the pending region and gets its echo when the loop takes it for
+					// the next turn.
 					this.pendingUserInputs.push(submission);
 					this.updatePendingMessagesDisplay();
 					this.ui.requestRender();
@@ -7602,6 +7613,7 @@ export class InteractiveMode {
 			...(userInput.unknownCommandAsText ? { unknownCommandAsText: true } : {}),
 			preflightResult: echoOptions.preflightResult,
 			promptDisposition: (disposition) => {
+				this.mainLoopStarting = false;
 				echoOptions.promptDisposition(disposition);
 				userInput.ticket?.release();
 				// Clear the retained dock on a handled prompt only when it was the last
