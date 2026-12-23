@@ -1,3 +1,5 @@
+import fsPromises from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { homedir, hostname, networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { type FileFacts, type HostAnswer, MachineOpError } from "@code-yeongyu/senpi-machine-ops";
@@ -147,7 +149,11 @@ describe("whether this computer has a folder that moved (#9463)", () => {
 			[join(newHome, "omo-desktop-home.json"), marker],
 		]);
 	});
-	afterEach(() => void vi.useRealTimers());
+	afterEach(() => {
+		vi.useRealTimers();
+		vi.restoreAllMocks();
+		syncBuiltinESMExports();
+	});
 
 	const facts = (file: boolean, mode: number): FileFacts => ({
 		...{ file, directory: !file, mode, mtimeMs, size: 1, ino: 1, dev: 1 },
@@ -181,17 +187,40 @@ describe("whether this computer has a folder that moved (#9463)", () => {
 		await expect(probe(disk).hasMovedFolder()).resolves.toBe(false);
 	});
 
-	it("rejects when the lookup fails, and after 2 seconds without an answer", async () => {
+	it("rejects when the lookup fails", async () => {
 		const fails = (async () => {
 			throw Object.assign(new Error("EIO"), { code: "EIO" });
 		}) as unknown as Lookup;
-		await expect(probe(fails).hasMovedFolder()).rejects.toThrow("EIO");
 
-		vi.useFakeTimers();
-		const hangs = expect(probe((() => new Promise(() => {})) as unknown as Lookup).hasMovedFolder()).rejects.toThrow(
-			"the check for a folder that moved did not finish within 2 seconds",
+		await expect(probe(fails).hasMovedFolder()).rejects.toThrow("EIO");
+	});
+
+	it("rejects after 2 seconds without an answer", async () => {
+		let release = (_error: Error): void => {};
+		vi.spyOn(fsPromises, "open").mockImplementation(
+			() =>
+				new Promise((_resolve, reject) => {
+					release = reject;
+				}),
 		);
-		await vi.advanceTimersByTimeAsync(2000);
+		syncBuiltinESMExports();
+		vi.useFakeTimers();
+
+		const hangs = expect(createMovedPathProbe("win32").hasMovedFolder()).rejects.toThrow(
+			"did not finish within 2 seconds",
+		);
+		await vi.advanceTimersByTimeAsync(2100);
 		await hangs;
+		release(new Error("the mount answered"));
+	});
+
+	it("waits for lookups that answer, whatever they take together (senpi#9549)", async () => {
+		vi.useFakeTimers();
+		const slow = (async (...args: Parameters<Lookup>) => {
+			await vi.advanceTimersByTimeAsync(700);
+			return disk(...args);
+		}) as unknown as Lookup;
+
+		await expect(probe(slow).hasMovedFolder()).resolves.toBe(true);
 	});
 });

@@ -1,7 +1,6 @@
 import { homedir } from "node:os";
 import { dirname, join, parse, relative, resolve, sep } from "node:path";
 import { MachineOpError } from "@code-yeongyu/senpi-machine-ops";
-import { RESOLUTION_TIMED_OUT, withResolutionDeadline } from "../../../tools/bounded-realpath.ts";
 import {
 	breadcrumbFile,
 	fileIdentityAsync,
@@ -18,7 +17,7 @@ import { networkRoot } from "../../../../utils/network-root.ts";
 import { offThisMachine } from "./resolve.ts";
 import { failedReply, movedFolderWalk, movedPathWalk, type ResolverStep } from "./walk.ts";
 
-/** The deadline of the two questions about one place: where a session file lies, and whether a folder moved here. */
+/** How long opening a session waits to learn whether its file moved. */
 export const CALL_DEADLINE_MS = 2000;
 
 /** Whether `path` exists. Any failure other than "nothing there" is thrown: the question stays open. */
@@ -176,18 +175,8 @@ export function createMovedPathProbe(
 ): MovedPathProbe {
 	const { ask, close } = lookups;
 	let movedFolder: Promise<boolean> | undefined;
-	/** Whether this computer has a moved folder, read through the same lookups and bounded by the call's deadline. */
-	const hasMovedFolder = (): Promise<boolean> => {
-		movedFolder ??= withResolutionDeadline(hasMovedFolderOn(platform, ask), CALL_DEADLINE_MS).then((found) => {
-			if (found === RESOLUTION_TIMED_OUT)
-				throw new MachineOpError(
-					"policy_denied",
-					`the check for a folder that moved did not finish within ${CALL_DEADLINE_MS / 1000} seconds`,
-				);
-			return found;
-		});
-		return movedFolder;
-	};
+	/** Whether this computer has a moved folder, read through the same lookups, each of which has its own limit. */
+	const hasMovedFolder = (): Promise<boolean> => (movedFolder ??= hasMovedFolderOn(platform, ask));
 	const answers = new Map<string, Promise<unknown>>();
 	const shared = (step: ResolverStep): Promise<unknown> => {
 		const key = stepKey(step);
