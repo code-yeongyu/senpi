@@ -124,8 +124,8 @@ function recordAnswerBoundary(entry: AnthropicSubscriptionSessionEntry, sentCoun
  * message on the lineage un-answered: `recordSyncedStream` never ran, so the
  * entry still points at the PRE-TURN boundary. Remembering the binding at that
  * boundary, tagged with the attempted turn's full sent-stream digest, lets the
- * SAME turn's retry fork past the orphaned message instead of appending it
- * twice (issue #723 retry storm). In-memory only — nothing here is persisted.
+ * next request fork past the orphaned message instead of appending behind it
+ * (issue #723 retry storm, senpi#9533). In-memory only — nothing here is persisted.
  */
 /** Claude Code answered "No conversation found with session ID": the bound id is dead, never resume it again. */
 const RESUME_TARGET_MISSING = /no conversation found with session id/i;
