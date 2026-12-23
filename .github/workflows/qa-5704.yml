@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3]
+        part: [1]
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
@@ -27,8 +27,8 @@ jobs:
         run: |
           npm ci --ignore-scripts
           npm run build
-      - name: Repeat the test
+      - name: Planted holder, then none, then the other clean-up
         shell: bash
         run: |
-          curl -fsSL -o handle.zip https://download.sysinternals.com/files/Handle.zip && mkdir -p "$RUNNER_TEMP/handle" && /c/Windows/System32/tar.exe -xf handle.zip -C "$(cygpath -w "$RUNNER_TEMP/handle")" && export HANDLE_EXE="$(cygpath -w "$RUNNER_TEMP/handle/handle64.exe")"; ls "$RUNNER_TEMP/handle"
-          for i in $(seq 1 20); do [ $SECONDS -gt 1300 ] && break; bun test scripts/compiled-extension-load.test.ts > out.txt 2>&1; echo "ROUND $i exit $? at $SECONDS s"; grep -E 'HOLDER|\(fail\)' out.txt | cut -c1-330; done
+          for plant in 1 ""; do PLANT=$plant bun test scripts/compiled-extension-load.test.ts > out.txt 2>&1; echo "PLANT=[$plant] exit $?"; grep -nE '\(fail\)|EBUSY|EPERM' out.txt | head -5 | sed 's/^/OUT /'; sed -n '/Left in the folder/,/Processes that name it/p' out.txt | tail -4 | cut -c1-200 | sed 's/^/OUT /'; grep -A4 'Processes that name it' out.txt | head -6 | cut -c1-300 | sed 's/^/OUT /'; done
+          cd packages/coding-agent; ok=0; for i in $(seq 1 25); do node ../../node_modules/vitest/vitest.mjs run test/anthropic-subscription-executable-windows.test.ts > v.txt 2>&1 && ok=$((ok+1)) || tail -20 v.txt; done; echo "CLAUDE $ok of 25"

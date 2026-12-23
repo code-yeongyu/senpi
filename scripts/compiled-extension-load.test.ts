@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
 import { on, once } from "node:events";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { createInterface } from "node:readline";
@@ -65,33 +65,27 @@ beforeAll(() => {
 	expect(graph.status, graph.stderr).toBe(0);
 }, 550_000);
 
+/** What is left in `scratch` and which processes run from it or were started with its path. */
+function whoHoldsScratch(): string {
+	const name = scratch.split(/[\\/]/).at(-1);
+	const query = `Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and "$($_.ExecutablePath) $($_.CommandLine)" -like '*${name}*' } | ForEach-Object { "$($_.ProcessId), parent $($_.ParentProcessId), since $($_.CreationDate): $($_.CommandLine)" }`;
+	const processes = spawnSync("powershell", ["-NoProfile", "-Command", query], { encoding: "utf8", timeout: 30_000 });
+	const left = readdirSync(scratch, { recursive: true }).slice(0, 40);
+	return `Left in the folder:\n${left.join("\n")}\nProcesses that name it:\n${processes.stdout || processes.stderr || "none"}`;
+}
+
 afterAll(() => {
 	rmSync(probeEntry, { force: true });
-	const started = performance.now();
+	// Planted for the QA run: a program that lives in the folder and is not ended.
+	if (process.env.PLANT) spawn("powershell", ["-NoProfile", "-Command", `Start-Sleep 60 # ${scratch}`], { cwd: scratch, detached: true, stdio: "ignore" }).unref();
+	if (process.env.PLANT) Bun.sleepSync(3000);
 	try {
 		rmSync(scratch, { recursive: true, force: true });
-		console.log("HOLDER none");
 	} catch (error) {
-		console.log("HOLDER refused " + String((error as Error).message));
-		const show = (label: string, command: string, args: string[]) => {
-			const result = spawnSync(command, args, { encoding: "utf8", timeout: 40_000 });
-			for (const line of (result.stdout + result.stderr).split(/\r?\n/).filter((text) => text.trim()).slice(0, 40)) console.log("HOLDER " + label + " " + line.slice(0, 300));
-		};
-		show("handle", process.env.HANDLE_EXE ?? "handle64.exe", ["-accepteula", "-nobanner", "-a", "-u", scratch.split("\\").at(-1) ?? scratch]);
-		show("process", "powershell", ["-NoProfile", "-Command", "Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and ($_.CommandLine -like '*senpi-compiled-extension*' -or $_.ExecutablePath -like '*senpi-compiled-extension*') } | ForEach-Object { \"$($_.ProcessId) parent $($_.ParentProcessId) $($_.Name) $($_.CommandLine)\" }"]);
-		show("left", "cmd", ["/c", "dir", "/s", "/b", scratch]);
-		for (;;) {
-			try {
-				rmSync(scratch, { recursive: true, force: true });
-				break;
-			} catch {
-				if (performance.now() - started > 90_000) break;
-				Bun.sleepSync(100);
-			}
-		}
-		console.log("HOLDER free after " + Math.round(performance.now() - started) + " ms");
+		// senpi#5704: a program of the tests outlived them. Name it, so that its owner can be made to end it.
+		throw process.platform === "win32" ? new Error(`${error}\n${whoHoldsScratch()}`, { cause: error }) : error;
 	}
-}, 200_000);
+}, 60_000);
 
 // #1946: the Windows job has already built pi.exe. Exercise its lazy Devin loader in both RPC isolates.
 if (process.platform === "win32") registerCompiledProviderCases(binary, scratch, [2]);
