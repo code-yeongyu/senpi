@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.23-5] - 2026-12-23
 
 ### Breaking Changes
 
@@ -9,6 +9,8 @@
 ### Changed
 
 ### Fixed
+
+- A turn waits as long as the server asks on a 503 and on an error inside a stream. Without a usable fallback model it waits up to 30 minutes and shows the time the wait is over; above that it stops at once and names the time ([#9496](https://github.com/code-yeongyu/senpi/pull/9496))
 
 ### Removed
 

@@ -1,3 +1,21 @@
+## 2026-12-23 - The retry status names the time a long wait is over (senpi#9495)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/status-indicator.ts`: `RetryStatusIndicator` shows `Waiting until 14:35` for a wait of a minute or more, next to the countdown.
+
+### Why
+
+- A wait can now last up to 30 minutes, and a count of seconds does not tell when the turn goes on.
+
+### Why an extension could not handle it
+
+- The retry status row is a built-in component.
+
+### Expected merge conflict zones
+
+- LOW: the message strings in the `RetryStatusIndicator` constructor.
+
 ## 2026-12-23 - Ctrl+V attaches a clipboard image in native Windows Terminal (senpi#8493)
 
 ### What changed

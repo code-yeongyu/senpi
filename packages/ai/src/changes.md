@@ -1,3 +1,21 @@
+## 2026-12-23 - The wait a server names is read on a 503 and in a stream error (senpi#9495)
+
+### What changed
+
+- `packages/ai/src/utils/retry-hint.ts`: `parseRetryAfterMsMarker` also reads the marker at the end of a `message` field of a JSON error. A marker in the middle of a message is still ignored.
+
+### Why
+
+- The retry sent the request again after the default backoff instead of the named wait.
+
+### Why an extension could not handle it
+
+- The marker is read inside `packages/ai`.
+
+### Expected merge conflict zones
+
+- LOW: `parseRetryAfterMsMarker`.
+
 ## 2026-12-22 - The API provider registry can be captured and put back (part of senpi#9485)
 
 ### What changed
