@@ -1,19 +1,12 @@
-import { type AssistantMessage, type Model, normalizeContext, parseStreamingJson } from "@earendil-works/pi-ai";
+import {
+	type AssistantMessage,
+	EventStream,
+	type Model,
+	normalizeContext,
+	parseStreamingJson,
+} from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { streamProxy } from "../src/proxy.ts";
-
-const parsed = vi.hoisted(() => ({ chars: 0 }));
-
-vi.mock("@earendil-works/pi-ai", async (importOriginal) => {
-	const original = await importOriginal<typeof import("@earendil-works/pi-ai")>();
-	return {
-		...original,
-		parseStreamingJson: (text: string | undefined) => {
-			parsed.chars += text?.length ?? 0;
-			return original.parseStreamingJson(text);
-		},
-	};
-});
 
 const model = {
 	id: "proxy-test",
@@ -67,10 +60,43 @@ describe("streamProxy tool-call arguments", () => {
 	it("reads a large argument once", async () => {
 		const args = { path: "src/page.ts", content: 'const 이름 = "값 😀";\n'.repeat(400) };
 		const json = JSON.stringify(args);
-		parsed.chars = 0;
+		const parse = JSON.parse;
+		let scannedChars = 0;
+		const spy = vi.spyOn(JSON, "parse").mockImplementation((text, reviver) => {
+			if (!text.startsWith('{"type"')) scannedChars += text.length;
+			return parse(text, reviver);
+		});
 
 		expect(await finalArguments(json, 24, complete)).toEqual(args);
-		expect(parsed.chars).toBeLessThanOrEqual(json.length * 2);
+		spy.mockRestore();
+		expect(scannedChars).toBeLessThanOrEqual(json.length * 2);
+	});
+
+	it("publishes after every piece what a full parse gives", async () => {
+		for (const text of [
+			'{"path":"a/b.ts","content":"x\\n\\t\\"q\\"\\u00e9한😀","count":42,"ok":true,"tags":["a",{"b":null}]}',
+			'{"path":"a","content":"cut\\u12',
+			'{"path":"a"}}',
+		]) {
+			const published: unknown[] = [];
+			const push = EventStream.prototype.push;
+			const spy = vi.spyOn(EventStream.prototype, "push").mockImplementation(function (
+				this: EventStream<unknown>,
+				event,
+			) {
+				const { type, partial } = event as { type: string; partial: AssistantMessage };
+				const block = type === "toolcall_delta" ? partial.content[0] : undefined;
+				if (block?.type === "toolCall") published.push(structuredClone(block.arguments));
+				push.call(this, event);
+			});
+
+			await finalArguments(text, 1, complete);
+			spy.mockRestore();
+
+			expect(published).toEqual(
+				Array.from({ length: text.length }, (_, index) => parseStreamingJson(text.slice(0, index + 1))),
+			);
+		}
 	});
 
 	it.each([

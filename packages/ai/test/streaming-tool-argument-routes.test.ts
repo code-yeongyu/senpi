@@ -217,6 +217,31 @@ describe("streamed tool-call arguments on every route", () => {
 		expect(scannedChars).toBeLessThanOrEqual(payload.length * 2);
 	});
 
+	it.each(Object.entries(routes))("publishes after every piece what a full parse gives: %s", async (_name, run) => {
+		for (const text of [
+			'{"path":"a/b.ts","content":"x\\n\\t\\"q\\"\\u00e9한😀","count":42,"ok":true,"tags":["a",{"b":null}]}',
+			'{"path":"a","content":"cut\\u12',
+			'{"path":"a"}}',
+		]) {
+			const published: unknown[] = [];
+			const push = AssistantMessageEventStream.prototype.push;
+			const spy = vi.spyOn(AssistantMessageEventStream.prototype, "push").mockImplementation(function (
+				this: AssistantMessageEventStream,
+				...args
+			) {
+				const block = args[0].type === "toolcall_delta" ? args[0].partial.content[args[0].contentIndex] : undefined;
+				if (block?.type === "toolCall") published.push(structuredClone(block.arguments));
+				push.apply(this, args);
+			});
+
+			const pieces = [...text];
+			await run(pieces, false);
+			spy.mockRestore();
+
+			expect(published).toEqual(pieces.map((_, index) => parseStreamingJson(pieces.slice(0, index + 1).join(""))));
+		}
+	});
+
 	// The incremental parser recovers more of a broken string than a full parse does; a tool must not run with that.
 	it.each(Object.entries(routes))("ends a call with the arguments a full parse gives: %s", async (_name, run) => {
 		for (const broken of ['{"path":"a","content":"\\ud83d\\ue00]"}', '{"path":"a","content":"cut \\u12']) {
