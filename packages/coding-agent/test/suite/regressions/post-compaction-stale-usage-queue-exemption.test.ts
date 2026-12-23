@@ -185,9 +185,6 @@ describe("post-compaction queued continuation exemption", () => {
 			label: "the InteractiveMode queue clear",
 			clear: (harness: Harness) =>
 				getClearAllQueues()({
-					compactionQueuedMessages: [],
-					compactionInFlightMessages: [],
-					compactionTransferAbortControllers: new Map(),
 					session: harness.session,
 				}),
 		},
@@ -259,9 +256,6 @@ describe("post-compaction queued continuation exemption", () => {
 
 			const setText = vi.fn<(text: string) => void>();
 			const context = {
-				compactionQueuedMessages: [],
-				compactionInFlightMessages: [],
-				compactionTransferAbortControllers: new Map(),
 				session: harness.session,
 				updatePendingMessagesDisplay: vi.fn(),
 				editor: { getText: () => "draft", setText },

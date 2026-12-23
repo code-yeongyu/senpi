@@ -1333,6 +1333,8 @@ export type ClearedQueue = {
 	followUp: string[];
 	/** Global enqueue order, independent of native delivery priority. */
 	readonly ordered: readonly QueuedInput[];
+	/** The images of each cleared input by `queuedId`, for an editor that takes it back. Never sent to an RPC client. */
+	readonly images: ReadonlyMap<string, readonly ImageContent[]>;
 };
 
 export const RESUME_EFFECT_ENTRY = "session-resume-effect";
@@ -1452,6 +1454,8 @@ export interface QueuedInputOptions extends ClientMessageIdentity {
 	expectedTurnId?: string;
 	/** Queue ahead of the input already waiting, as an answer the agent asked for is (senpi#3785). */
 	ahead?: boolean;
+	/** Refuse `/name` text that names no command, skill or template, as `prompt()` does, instead of queueing it. */
+	refuseUnknownCommand?: boolean;
 }
 
 /** Internal: the id of the `input` event a queued input passed, so its delivery can report `started`. */
@@ -8218,6 +8222,8 @@ export class AgentSession {
 		let expandedText = typeof skillExpansion === "string" ? skillExpansion : await skillExpansion;
 		const templateExpansion = expandPromptTemplateWithMetadata(expandedText, [...this.promptTemplates]);
 		expandedText = templateExpansion.text;
+		if (options?.refuseUnknownCommand === true && expandedText === processedInput.text)
+			this._rejectUnknownCommand(processedInput.text);
 
 		const queuedOptions = { ...options, inputId: processedInput.inputId };
 		if (behavior === "steer") {
@@ -10748,6 +10754,14 @@ export class AgentSession {
 		const steering = [...this._steeringMessages];
 		const followUp = [...this._followUpMessages];
 		const ordered = [...this._queuedInputOrder].sort((a, b) => a.enqueueOrder - b.enqueueOrder);
+		const images = new Map<string, readonly ImageContent[]>();
+		for (const [queuedId, message] of this._queuedMessages) {
+			if (message.role !== "user" || typeof message.content === "string") continue;
+			images.set(
+				queuedId,
+				message.content.filter((block) => block.type === "image"),
+			);
+		}
 		if (options.abortWillFollow && (steering.length > 0 || followUp.length > 0)) {
 			this._hadClearedQueuedMessages = true;
 		}
@@ -10778,9 +10792,9 @@ export class AgentSession {
 		this.externalAdmission.dropQueued();
 		this._emitQueueUpdate();
 		const cleared = { steering, followUp } as ClearedQueue;
-		Object.defineProperty(cleared, "ordered", {
-			value: ordered,
-			enumerable: false,
+		Object.defineProperties(cleared, {
+			ordered: { value: ordered, enumerable: false },
+			images: { value: images, enumerable: false },
 		});
 		return cleared;
 	}
@@ -16734,6 +16748,8 @@ export class AgentSession {
 		// The navigation is session work: a prompt, a scheduled tick or a triggered delivery that arrives while it runs
 		// (a branch summary is a model call) waits for it, instead of starting a run on the leaf it is moving (senpi#4154).
 		const finishSessionWork = this._beginSessionWork("tree_navigation");
+		const queuedBefore = new Set(this._queuedInputOrder.map((input) => input.queuedId));
+		let navigated = false;
 
 		try {
 			let extensionSummary: { summary: string; details?: unknown; usage?: Usage } | undefined;
@@ -16902,6 +16918,7 @@ export class AgentSession {
 				this._incrementMessageRevision();
 			}
 
+			navigated = true;
 			return { editorText, cancelled: false, summaryEntry, entryId: editedEntryId };
 		} finally {
 			// The navigation's two busy facts end together. Clearing the controller through its setter would recompute
@@ -16910,6 +16927,10 @@ export class AgentSession {
 			this._branchSummaryAbortControllerValue = undefined;
 			finishSessionWork();
 			this.refreshLifecycle();
+			// Input sent while the navigation ran has no other turn to go out with (senpi#3549). Input held from before keeps
+			// waiting for the next prompt.
+			if (navigated && this._queuedInputOrder.some((input) => !queuedBefore.has(input.queuedId)))
+				this._resumeQueuedMessagesAfterCompaction();
 		}
 	}
 

@@ -1,6 +1,7 @@
 {
 	"documentation": "Frozen, shrink-only ledger for test/suite/no-sync-callers-in-session-path.test.ts. Every call on the RPC session path into a function that runs synchronous fs, crypto or zlib work or a blocking primitive (itself or through what it calls), keyed `<callee file> <callee symbol> <- <caller file> <caller symbol>`, with the number of call sites. The call-site ledger and baseline cannot see a new caller of a function that already does sync work; this one can. A new key or a higher count fails (make the new call asynchronous, or pass in what it would read); a key that no longer occurs, or a lower count, fails until it is lowered or deleted here. An entry added after the freeze names its reason under `reasons`.",
 	"reasons": {
+		"src/core/agent-session.ts _resumeQueuedMessagesAfterCompaction <- src/core/agent-session.ts _navigateTree": "senpi#3549: input queued while the session tree is navigated starts one turn when the navigation ends, through the continuation a finished compaction already schedules; at most once per navigation, and only when such input waits.",
 		"src/core/extensions/runner.ts createContext <- src/core/extensions/runner.ts start": "senpi#9470: input and before_agent_start handlers run on the same budgeted walk as the lifecycle events, so the calls emitInput and emitBeforeAgentStart made per handler are counted here instead; per handler and event, as before.",
 		"src/core/extensions/runner.ts reportHandlerFailure <- src/core/extensions/runner.ts settle": "senpi#9470: input and before_agent_start handlers run on the same budgeted walk as the lifecycle events, so the calls emitInput and emitBeforeAgentStart made per handler are counted here instead; per handler and event, as before.",
 		"src/core/extensions/runner.ts reportStoppedHandler <- src/core/extensions/runner.ts skip": "senpi#9470: input and before_agent_start handlers run on the same budgeted walk as the lifecycle events, so the calls emitInput and emitBeforeAgentStart made per handler are counted here instead; per handler and event, as before.",
@@ -535,6 +536,7 @@
 		"src/core/agent-session.ts _resumeOnce <- src/core/agent-session.ts _continueAfterHostRestart": 1,
 		"src/core/agent-session.ts _resumeOnce <- src/core/agent-session.ts beginResume": 1,
 		"src/core/agent-session.ts _resumeQueuedMessagesAfterCompaction <- src/core/agent-session.ts _endExtensionCompactionFeedback": 1,
+		"src/core/agent-session.ts _resumeQueuedMessagesAfterCompaction <- src/core/agent-session.ts _navigateTree": 1,
 		"src/core/agent-session.ts _resumeQueuedMessagesAfterCompaction <- src/core/agent-session.ts applyCompaction": 1,
 		"src/core/agent-session.ts _resumeQueuedMessagesAfterCompaction <- src/core/agent-session.ts compact": 2,
 		"src/core/agent-session.ts _resumeRequirementStillBlocks <- src/core/agent-session.ts _clearResumeCompactionRequirementIfFits": 1,

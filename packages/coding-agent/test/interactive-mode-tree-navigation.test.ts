@@ -50,7 +50,6 @@ async function createTreeUI() {
 		renderInitialMessages: vi.fn(),
 		showStatus: vi.fn(),
 		showError: vi.fn(),
-		flushCompactionQueue: vi.fn(async () => {}),
 		// The fork routes both /tree and assistant-message edits through one navigation flow; borrow
 		// the real helpers so the fixture exercises the production guard instead of a stub.
 		promptBranchSummaryChoice: Reflect.get(InteractiveMode.prototype, "promptBranchSummaryChoice"),

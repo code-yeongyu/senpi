@@ -98,7 +98,6 @@ interface ModeContext {
 	session: FakeSession;
 	pendingImages: Map<number, ImageContent>;
 	optimisticUserEchoes: ReturnType<typeof createEchoControllerStub>;
-	compactionQueuedMessages: { text: string; mode: string; enqueueOrder: number }[];
 	pendingUserInputs: UserSubmission[];
 	onInputCallback?: (input: UserSubmission) => void;
 	preResolvedSubmissionImages?: ImageContent[];
@@ -137,7 +136,6 @@ interface ModeContext {
 	takeSubmissionImages?: (submittedText: string) => ImageContent[];
 	reconcilePendingImages?: (order: number[]) => void;
 	queueCompactionSubmission?: (text: string, mode: "steer" | "followUp") => void;
-	queueCompactionMessage?: (text: string, mode: "steer" | "followUp", droppedImageCount?: number) => void;
 	getUserInput?: () => Promise<UserSubmission>;
 	buildMainLoopPromptOptions?: (userInput: UserSubmission) => unknown;
 	isExtensionCommand?: (text: string) => boolean;
@@ -158,12 +156,6 @@ type ModePrototype = {
 	reconcilePendingImages(this: ModeContext, order: number[]): void;
 	subscribeImageMarkers(this: ModeContext, editor: unknown): void;
 	queueCompactionSubmission(this: ModeContext, text: string, mode: "steer" | "followUp"): void;
-	queueCompactionMessage(
-		this: ModeContext,
-		text: string,
-		mode: "steer" | "followUp",
-		droppedImageCount?: number,
-	): void;
 	takeSubmissionImages(this: ModeContext, submittedText: string): ImageContent[];
 	buildMainLoopPromptOptions(this: ModeContext, userInput: UserSubmission): unknown;
 	isExtensionCommand(this: ModeContext, text: string): boolean;
@@ -222,7 +214,6 @@ function createModeContext(): ModeContext {
 			session,
 			pendingImages: new Map<number, ImageContent>(),
 			optimisticUserEchoes: createEchoControllerStub(),
-			compactionQueuedMessages: [],
 			pendingUserInputs: [] as UserSubmission[],
 			onInputCallback: undefined,
 			preResolvedSubmissionImages: undefined,
@@ -292,8 +283,6 @@ function createModeContext(): ModeContext {
 	// through the receiver; a plain object has no prototype chain, so stand in.
 	context.reconcilePendingImages = (order: number[]) => proto.reconcilePendingImages.call(context, order);
 	context.queueCompactionSubmission = (text, mode) => proto.queueCompactionSubmission.call(context, text, mode);
-	context.queueCompactionMessage = (text, mode, droppedImageCount) =>
-		proto.queueCompactionMessage.call(context, text, mode, droppedImageCount);
 	return context;
 }
 
@@ -702,43 +691,33 @@ describe("InteractiveMode image submission - compaction boundary", () => {
 		expect(String(context.showStatus.mock.calls[0]?.[0])).toMatch(/compact/i);
 	});
 
-	it("shows a visible drop status when Alt+Enter queues an image-bearing message during compaction", async () => {
+	it("queues the image with the text when Alt+Enter sends during compaction", async () => {
 		const pending = image("Rk9MTExXUVVFVUU=");
 		const context = createModeContext();
-		context.session.isCompacting = true;
+		const followUp = vi.fn(async () => "queued");
+		Object.assign(context.session, { isCompacting: true, sessionId: "session-1", followUp });
 		context.pendingImages.set(1, pending);
 		context.editor.getText.mockReturnValue("look at [Image #1]");
 
 		await proto.handleFollowUp.call(context);
 
-		// The compaction queue carries text only: the attachment is dropped
-		// VISIBLY (never a silent loss), its dead literal marker never ships in
-		// the queued text, and pendingImages does not leak into a later turn.
-		expect(context.compactionQueuedMessages).toHaveLength(1);
-		expect(context.compactionQueuedMessages[0]?.text).toBe("look at");
-		expect(context.compactionQueuedMessages[0]?.mode).toBe("followUp");
+		// The image travels with the queued text, and pendingImages does not leak into a later turn.
+		expect(followUp).toHaveBeenCalledWith("look at [Image #1]", [pending], expect.anything());
 		expect(context.pendingImages.size).toBe(0);
 		expect(context.showStatus).toHaveBeenCalledTimes(1);
-		const status = String(context.showStatus.mock.calls[0]?.[0]);
-		expect(status).toMatch(/compact/i);
-		expect(status).toMatch(/image/i);
 	});
 
-	it("shows a visible drop status when Enter queues an image-bearing message during compaction", async () => {
+	it("queues the image with the text when Enter sends during compaction", async () => {
 		const pending = image("U1RFRVJRVUVVRR==");
 		const context = createModeContext();
-		context.session.isCompacting = true;
+		const steer = vi.fn(async () => "queued");
+		Object.assign(context.session, { isCompacting: true, sessionId: "session-1", steer });
 		context.pendingImages.set(1, pending);
 		prepareSubmitHandler(context);
 
 		await submit(context, "look at [Image #1]");
 
-		expect(context.compactionQueuedMessages).toHaveLength(1);
-		expect(context.compactionQueuedMessages[0]?.text).toBe("look at");
-		expect(context.compactionQueuedMessages[0]?.mode).toBe("steer");
+		expect(steer).toHaveBeenCalledWith("look at [Image #1]", [pending], expect.anything());
 		expect(context.pendingImages.size).toBe(0);
-		const status = String(context.showStatus.mock.calls[0]?.[0]);
-		expect(status).toMatch(/compact/i);
-		expect(status).toMatch(/image/i);
 	});
 });
