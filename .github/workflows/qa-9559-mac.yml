@@ -1,0 +1,36 @@
+name: QA moved-path guard on macOS
+# One-off for #9559, do not merge: the published version and this branch on GitHub's Mac, against a local fake model.
+on:
+  push:
+    branches: [qa/9559-mac]
+permissions:
+  contents: read
+jobs:
+  mac:
+    name: Guard on macOS
+    runs-on: macos-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "24"
+      - name: Build the branch and install the published version
+        run: |
+          set -e
+          npm install -g bun@1.5.0 >/dev/null 2>&1 || true
+          curl -fsSL https://bun.com/install | bash -s "bun-v1.5.0" >/dev/null 2>&1; export PATH="$HOME/.bun/bin:$PATH"; bun --version
+          bun install --frozen-lockfile --ignore-scripts >/dev/null 2>&1; bun run hydrate:model-data >/dev/null 2>&1; bun run build > build.log 2>&1 || { tail -30 build.log; exit 1; }
+          mkdir -p "$RUNNER_TEMP/new/node_modules/@code-yeongyu" "$RUNNER_TEMP/old"; ln -s "$PWD/packages/coding-agent" "$RUNNER_TEMP/new/node_modules/@code-yeongyu/senpi"
+          cd "$RUNNER_TEMP/old"; echo '{"private":true}' > package.json; npm install @code-yeongyu/senpi@2026.12.23-9 --no-audit --no-fund 2>&1 | tail -1
+      - name: Both reports, before and after
+        run: |
+          N="$(dirname "$(command -v node)")"; B="$HOME/.bun/bin"; Q="$PWD/scripts/qa"; echo "MAC $(sw_vers -productVersion) $(uname -m)"
+          for v in old new; do for rt in bun node; do P="$N:/usr/bin:/bin:/usr/sbin:/sbin"; [ $rt = bun ] && P="$B:$P"
+            for kind in ignore pipe inherit closed; do
+              if [ $kind = closed ]; then r=$(PATH="$P" STDIN_KIND=inherit node "$Q/base.mjs" "$RUNNER_TEMP/$v" "$v" <&- 2>&1 | grep TRIAL | cut -c1-420); else r=$(PATH="$P" STDIN_KIND=$kind node "$Q/base.mjs" "$RUNNER_TEMP/$v" "$v" </dev/null 2>&1 | grep TRIAL | cut -c1-420); fi
+              echo "STDIN $v $rt $kind $r"; done; done
+            for ms in 0 30; do echo "SLOW $v $ms ms $(PATH="$N:/usr/bin:/bin:/usr/sbin:/sbin" NODE_OPTIONS="--require $Q/slowfs.cjs" SLOW_MS=$ms PATHS=20 ROUNDS=3 node "$Q/slow.mjs" "$RUNNER_TEMP/$v" x 2>&1 | grep -E 'COUNT|OTHER' | head -2 | cut -c1-240 | tr '\n' ' ')"; done; done
