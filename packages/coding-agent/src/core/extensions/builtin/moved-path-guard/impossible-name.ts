@@ -1,25 +1,45 @@
 import { basename, dirname, join } from "node:path";
+import { isAbsent } from "./breadcrumb-trust.ts";
 import type { Lookup } from "./lookups.ts";
 
 export const isTooLong = (error: unknown): boolean => (error as { code?: unknown } | null)?.code === "ENAMETOOLONG";
 
 const tooLong = (path: string, ask: Lookup): Promise<boolean> => ask("lstat", path).then(() => false, isTooLong);
 
-/** A path as long as `parent/name` that stays in `parent`, to tell a long name from a long path. */
-const equallyLong = (parent: string, name: string): string =>
-	`${parent}/${"./".repeat(Math.ceil(Buffer.byteLength(name) / 2))}`;
+/** A path as long as `folder/name` that stays in `folder`, to tell a long name from a long path. */
+const equallyLong = (folder: string, name: string): string => {
+	const bytes = Buffer.byteLength(name);
+	return `${folder}/${"./".repeat(bytes / 2)}${bytes % 2 === 0 ? "" : "."}`;
+};
+
+/** The highest folder above `folder` on the same file system, or `undefined` when `folder` does not exist. */
+async function topOfFileSystem(folder: string, ask: Lookup): Promise<string | undefined> {
+	const facts = await ask("stat", folder).catch((error: unknown) => {
+		if (isAbsent(error)) return undefined;
+		throw error;
+	});
+	if (facts === undefined) return undefined;
+	let top = folder;
+	while (dirname(top) !== top && (await ask("stat", dirname(top))).dev === facts.dev) top = dirname(top);
+	return top;
+}
 
 /** Whether the file system at `parent` holds no name like `name`, rather than the whole path being too long. */
 async function isImpossibleName(parent: string, name: string, ask: Lookup): Promise<boolean> {
-	// The start of a name is no longer than the name, so a start that is too long proves it. Shorter starts are tried
-	// because a very long name also makes the path too long, which proves nothing about the name. The steps are small:
-	// on macOS a name of 3-byte characters is too long from 256 of them, and the path from about 330 (senpi#9517).
-	for (let length = name.length; length > 0; length = Math.floor(length * 0.9)) {
-		const start = name.slice(0, length);
-		if (!(await tooLong(join(parent, start), ask))) return false;
-		if (!(await tooLong(equallyLong(parent, start), ask))) return true;
+	// A path that is too long proves nothing about the name in it, but the start of a name is no longer than the name, so
+	// a start that is too long proves it. The longest start whose path still fits decides. It is tried in the top folder,
+	// where the path leaves the most room: on macOS a name is too long from 256 UTF-16 units, which can be 768 bytes of
+	// the 1023 a path may have (senpi#9517).
+	const top = await topOfFileSystem(parent, ask);
+	if (top === undefined) return false;
+	let low = 0;
+	let high = name.length;
+	while (low < high) {
+		const middle = Math.ceil((low + high) / 2);
+		if (await tooLong(equallyLong(top, name.slice(0, middle)), ask)) high = middle - 1;
+		else low = middle;
 	}
-	return false;
+	return tooLong(join(top, name.slice(0, low)), ask);
 }
 
 /**

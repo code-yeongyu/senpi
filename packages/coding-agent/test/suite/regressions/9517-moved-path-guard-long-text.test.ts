@@ -107,4 +107,25 @@ describe.skipIf(process.platform === "win32")("moved-path-guard and long quoted 
 		expect(result.outcome).toBe("blocked");
 		expect(result.text).toContain(layout.newWorktree);
 	});
+
+	// APFS takes names of up to 255 UTF-16 units, whatever their bytes and wherever the folder lies.
+	describe.runIf(process.platform === "darwin")("with a long Korean name in a deep folder", () => {
+		it.each([200, 254, 255, 500])("tells a name no file can have from one it can, %i bytes deep", async (bytes) => {
+			const { project, command } = await setup();
+			let folder = project;
+			for (let left = bytes - Buffer.byteLength(folder); left > 0; left = bytes - Buffer.byteLength(folder))
+				folder += `/${"d".repeat(left > 200 ? 100 : left - 1)}`;
+			mkdirSync(folder, { recursive: true });
+			const run = async (characters: number) =>
+				(await command(`cd "${folder}" && : "${"\uac00".repeat(characters)}/${"ab/".repeat(200)}"`)).outcome;
+
+			const outcomes = [];
+			for (const characters of [256, 257, 275, 283, 330, 1400]) outcomes.push(await run(characters));
+
+			expect(Buffer.byteLength(folder)).toBe(bytes);
+			expect(outcomes).toEqual(outcomes.map(() => "ok"));
+			// 500 bytes deep a name of 255 characters makes the path too long, but the folder can hold it.
+			expect(await run(255)).toBe(bytes === 500 ? "blocked" : "ok");
+		});
+	});
 });
