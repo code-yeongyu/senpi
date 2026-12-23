@@ -3,7 +3,7 @@ import type { AgentMessage, QueuedInputPort } from "@earendil-works/pi-agent-cor
 import type { ImageContent } from "@earendil-works/pi-ai";
 import type { PromptMedia } from "./tools/media-file.ts";
 import { SessionPendingInputJournal } from "./pending-input-journal.ts";
-import type { PendingInputProjection } from "./pending-input-projection.ts";
+import { type PendingInputProjection, projectDelivery, type QueuedDelivery } from "./pending-input-projection.ts";
 import { createSessionQueuedInputPort, type SessionQueuedInputPort } from "./pending-input-session-port.ts";
 import {
 	isUncertainAppend,
@@ -61,6 +61,8 @@ export interface SessionPendingInputsOptions {
 	readonly nextQueuedId: () => string;
 	/** Receives every committed change, in cursor order. */
 	readonly onChange?: (update: PendingInputUpdate) => void;
+	/** Messages from other sessions waiting in the queue. Their own ledger keeps them, so the journal never does. */
+	readonly queuedDeliveries?: () => readonly QueuedDelivery[];
 	/** Defaults to the session JSONL; injectable so tests can fail an append. */
 	readonly journal?: PendingInputJournal;
 	/**
@@ -132,6 +134,8 @@ export const holdsPendingInputTransition: HistoryReducer<boolean> = {
  */
 export class SessionPendingInputs {
 	readonly lifetimeId = randomUUID();
+	/** Delivery changes announced in this lifetime. They share the cursor of the journal's changes, which stays gapless. */
+	private announced = 0;
 	private readonly options: SessionPendingInputsOptions;
 	private storeOpening: Promise<PendingInputStore> | undefined;
 	/** The store once its open finished; the sync guard in `AgentSession` reads it. */
@@ -428,21 +432,40 @@ export class SessionPendingInputs {
 
 	/** The same pending inputs as `snapshot`, read without waiting for a change still being recorded. */
 	current(): readonly PendingInputProjection[] {
-		return unresolvedInputs(this.openedStore);
+		return [...unresolvedInputs(this.openedStore), ...this.waitingDeliveries()];
+	}
+
+	private waitingDeliveries(): readonly PendingInputProjection[] {
+		return (this.options.queuedDeliveries?.() ?? []).map((delivery) => projectDelivery(delivery, "queued"));
+	}
+
+	/** A message from another session entered or left the queue (senpi#6425). */
+	announceDelivery(delivery: QueuedDelivery, state: "queued" | "delivered" | "removed"): void {
+		this.announced++;
+		this.options.onChange?.({
+			lifetimeId: this.lifetimeId,
+			cursor: (this.openedStore?.throughCursor ?? 0) + this.announced,
+			changes: [projectDelivery(delivery, state)],
+		});
 	}
 
 	private snapshotOf(
 		store: PendingInputStore | undefined,
 		knownClientMessageIds: readonly string[],
 	): PendingInputSnapshot {
-		const inputs = unresolvedInputs(store);
+		const inputs = [...unresolvedInputs(store), ...this.waitingDeliveries()];
 		const outcomes = knownClientMessageIds.map((clientMessageId) => {
 			const read = store?.read(clientMessageId);
 			return read?.status === "admitted"
 				? { clientMessageId, status: "admitted" as const, projection: offeredBySession(store, read.projection) }
 				: { clientMessageId, status: "not_admitted" as const };
 		});
-		return { lifetimeId: this.lifetimeId, throughCursor: store?.throughCursor ?? 0, inputs, outcomes };
+		return {
+			lifetimeId: this.lifetimeId,
+			throughCursor: (store?.throughCursor ?? 0) + this.announced,
+			inputs,
+			outcomes,
+		};
 	}
 
 	/**
@@ -502,7 +525,7 @@ export class SessionPendingInputs {
 				store.subscribe((projections, cursor) =>
 					onChange({
 						lifetimeId: this.lifetimeId,
-						cursor,
+						cursor: cursor + this.announced,
 						changes: projections.map((projection) => offeredBySession(store, projection)),
 					}),
 				);
