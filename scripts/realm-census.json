@@ -534,6 +534,10 @@
       "class": "constant",
       "reason": "value computed or aliased at load; never written after load"
     },
+    "packages/agent/src/harness/env/windows-bash.ts#mayHaveWslDistribution": {
+      "class": "per-copy-safe",
+      "reason": "closure over the answer already read from the registry; a split only reads it once more"
+    },
     "packages/agent/src/harness/env/windows-process-tree.ts#PROTECTED_IMAGES": {
       "class": "constant",
       "reason": "lookup collection filled at load; never written after load"

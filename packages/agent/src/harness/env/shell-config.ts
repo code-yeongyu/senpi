@@ -5,6 +5,7 @@ import {
 	type BundledShellResult,
 	explicitWindowsShell,
 	gitBashCandidates,
+	mayHaveWslDistribution,
 	noBashShellMessage,
 } from "./windows-bash.ts";
 
@@ -92,10 +93,11 @@ export async function getShellConfig(
 			}
 		}
 		const bashOnPath = await findBashOnPath(pathExists, runCommand);
-		if (bashOnPath) {
-			return ok(getBashShellConfig(bashOnPath));
-		}
+		const installed = bashOnPath ? getBashShellConfig(bashOnPath) : undefined;
+		// Only the WSL launcher reads its command from stdin. It is installed without a distribution too (senpi#9497).
+		if (installed && installed.commandTransport !== "stdin") return ok(installed);
 		const bundled = locateBundled();
+		if (installed && (bundled.kind !== "found" || mayHaveWslDistribution())) return ok(installed);
 		if (bundled.kind === "found") return ok(getBashShellConfig(bundled.bash));
 		return err(new ExecutionError("shell_unavailable", noBashShellMessage({ gitBashSearched: candidates, bundled })));
 	}

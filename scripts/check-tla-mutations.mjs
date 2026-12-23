@@ -378,7 +378,7 @@ faults["shell-conformance-case"] = [
 faults["shell-resolve"].push(
 	['if (bundled !== "absent" && starts === 0) starts++', 'if (bundled !== "absent") starts++', "startProbedOnce", "attempt"],
 	['  if (now === "error") {\n    reports++', '  if (now === "error") {\n    attempts++\n    reports++', "unavailableShellRunsNothing", "attempt"],
-	['    finished = "yes"\n    return', "    return", "unavailableShellReportedOnce", "attempt"],
+	['    finished = "yes"\n    return', "    return", "unavailableShellReportedOnce", "attempt"], ...[["false", "emptyLauncherNeverHidesBundled"], ['pathBash !== "none"', "workingSetupsUnchanged"]].map(([condition, rule]) => ['pathBash === "wsl-empty" && withBundled', `${condition} && withBundled`, rule, "resolve"]),
 );
 
 const { models } = JSON.parse(readFileSync("specs/tla/manifest.json", "utf8"));

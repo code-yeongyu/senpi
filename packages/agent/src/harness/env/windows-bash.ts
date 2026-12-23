@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
 
 export const WINDOWS_SHELL_MODE_ENV = "SENPI_WINDOWS_SHELL";
@@ -136,3 +137,34 @@ export function noBashShellMessage({
 			: "")
 	);
 }
+
+const CURRENT_VERSION = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion";
+
+/** The `reg query` listing of one key: its values and the full names of its direct subkeys. Undefined if unreadable. */
+type ReadKey = (key: string) => string | undefined;
+
+function readRegistryKey(key: string): string | undefined {
+	const reg = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "reg.exe");
+	const { status, stdout } = spawnSync(reg, ["query", key], { encoding: "utf8", timeout: 5000, windowsHide: true });
+	return status === 0 ? stdout : undefined;
+}
+
+/**
+ * Whether the WSL launcher can have a distribution to run. WSL runs the one that `DefaultDistribution` names in the
+ * user's `Lxss` key and refuses every command without it (`_GetDefaultDistro` in microsoft/WSL). Reading that starts
+ * neither WSL nor its virtual machine. reg.exe exits 1 for a missing key and for a registry it may not read alike, so
+ * only a listing that was read and lacks the entry means no; anything unclear keeps a WSL that may work.
+ */
+export function createWslDistributionCheck(readKey: ReadKey): () => boolean {
+	let answer: boolean | undefined;
+	const check = () => {
+		const parent = readKey(CURRENT_VERSION);
+		if (parent === undefined) return true;
+		if (!/^HKEY_CURRENT_USER\\.*\\Lxss\r?$/im.test(parent)) return false;
+		const lxss = readKey(`${CURRENT_VERSION}\\Lxss`);
+		return lxss === undefined || /^ +DefaultDistribution /im.test(lxss);
+	};
+	return () => (answer ??= check());
+}
+
+export const mayHaveWslDistribution = createWslDistributionCheck(readRegistryKey);

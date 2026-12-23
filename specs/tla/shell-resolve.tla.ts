@@ -6,11 +6,13 @@
 // "corrupt" is a bundled shell that is present but unusable: a wrong size, a missing file or a start the operating
 // system refused. An unknown SENPI_WINDOWS_SHELL value is an explicit choice nobody can serve, so it answers as mode
 // "bundled" with an unusable shell does.
+// "wsl" is the WSL launcher when it has a distribution, or when nobody can tell; "wsl-empty" is one known to have none,
+// so every command it is given fails (senpi#9497).
 type Caller = "tool" | "harness" | "kernel" | "config"
 type Platform = "win32" | "posix"
 type PathState = "unset" | "ok" | "missing"
 type Flag = "yes" | "no"
-type PathBash = "none" | "real" | "wsl"
+type PathBash = "none" | "real" | "wsl" | "wsl-empty"
 type Bundled = "absent" | "ok" | "corrupt"
 type Mode = "auto" | "bundled"
 
@@ -59,7 +61,8 @@ function explicitName() {
 function installed(withBundled: boolean) {
   if (gitBash === "yes") return "git-bash"
   if (pathBash === "real") return "path-bash"
-  if (pathBash === "wsl" && caller !== "kernel") return "wsl-bash"
+  if (pathBash === "wsl-empty" && withBundled && bundled === "ok") return "bundled"
+  if ((pathBash === "wsl" || pathBash === "wsl-empty") && caller !== "kernel") return "wsl-bash"
   if (withBundled && bundled === "ok") return "bundled"
   return nothing()
 }
@@ -81,11 +84,13 @@ function next() {
   return installed(caller !== "config")
 }
 
-// A caller asks the one shared locator only when nothing before the bundled shell answers. The locator starts a
+// A caller asks the one shared locator only when nothing before the bundled shell answers, or only the WSL launcher does:
+// whether that has a distribution matters only beside a usable bundled shell. The locator starts a
 // present artifact to see whether the system allows it, once per process, and keeps the answer.
 function locate() {
   if (explicit() !== "unset" || platform === "posix") return
-  if (mode === "auto" && (caller === "config" || installed(false) !== nothing())) return
+  const own = installed(false)
+  if (mode === "auto" && (caller === "config" || (own !== nothing() && own !== "wsl-bash"))) return
   if (bundled !== "absent" && starts === 0) starts++
 }
 
@@ -130,11 +135,13 @@ export function attempt(succeeds: Flag) {
 }
 
 const done = () => phase === 2
-const broken = (answer: string) => answer === "error" || answer === "none"
+const broken = (answer: string) => answer === "error" || answer === "none" || (answer === "wsl-bash" && pathBash === "wsl-empty")
 // A caller that gets a usable answer today gets the same one unless the user asked for the bundled shell.
 export const workingSetupsUnchanged = () => !done() || mode !== "auto" || broken(was) || now === was
 // A config command that runs through the platform shell today is never moved to bash on its own.
 export const configNeverMovesOnItsOwn = () => !done() || caller !== "config" || mode !== "auto" || now === was
+// A WSL launcher without a distribution never hides a usable bundled shell from a caller that may use it.
+export const emptyLauncherNeverHidesBundled = () => !done() || pathBash !== "wsl-empty" || bundled !== "ok" || caller === "config" || now !== "wsl-bash"
 // The bundled shell is a Windows-only answer.
 export const bundledOnlyOnWindows = () => !done() || now !== "bundled" || platform === "win32"
 // A damaged or missing artifact never runs.

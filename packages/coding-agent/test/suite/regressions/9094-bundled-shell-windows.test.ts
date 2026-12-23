@@ -153,6 +153,18 @@ describe.runIf(process.platform === "win32")("bundled Windows shell end to end (
 		expect(linesOf(text)).toEqual(expect.arrayContaining(["nested", "posix", "t"]));
 	});
 
+	it("runs the bundled shell when the WSL launcher has no distribution (#9497)", async ({ skip }) => {
+		const launcher = join(process.env.SystemRoot ?? "", "System32", "bash.exe");
+		const options = { encoding: "utf8", timeout: 20_000, windowsHide: true } as const;
+		skip(childProcess.spawnSync(launcher, ["-c", "exit 0"], options).status === 0, "WSL works on this machine");
+		vi.stubEnv("SENPI_WINDOWS_SHELL", undefined);
+		expect(childProcess.spawnSync("where.exe", ["bash.exe"], options).stdout.toLowerCase()).toContain(
+			launcher.toLowerCase(),
+		);
+		const text = await bash(await openSession(), PRINT_VERSION);
+		expect(linesOf(text)).toContain("5.3");
+	});
+
 	it("falls back to the bundled shell on its own but keeps config commands in the Windows shell", async () => {
 		useMachine(undefined, RUNTIME_DIRS);
 		expect(childProcess.spawnSync("where.exe", ["bash.exe"]).error).toMatchObject({ code: "ENOENT" });

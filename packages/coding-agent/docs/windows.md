@@ -10,12 +10,18 @@ The `bash` tool, terminal sessions, and the `!` and `!!` editor commands use the
 2. The path in the `SENPI_GIT_BASH_PATH` environment variable.
 3. The bundled shell, if `SENPI_WINDOWS_SHELL` is `bundled`.
 4. Git Bash: `Git\bin\bash.exe` in `C:\Program Files`, then in `C:\Program Files (x86)`.
-5. `bash.exe` on PATH, for example from Cygwin or MSYS2. This can also be `C:\Windows\System32\bash.exe`, which starts WSL.
+5. `bash.exe` on PATH, for example from Cygwin or MSYS2. Only the first one counts. If it is `C:\Windows\System32\bash.exe`, which starts WSL, see [WSL](#wsl).
 6. The bundled shell.
 
 If nothing matches, the command fails, and the error lists what you can do.
 
 If `shellPath` or `SENPI_GIT_BASH_PATH` points to a missing file, the command fails too. Senpi does not try the next shell.
+
+### WSL
+
+Windows can have `C:\Windows\System32\bash.exe` without any Linux distribution, and then it cannot run a command. If it is the first `bash.exe` on PATH, senpi uses it only when WSL has a distribution, and the bundled shell otherwise. This holds even if another `bash.exe` comes later on PATH; to use that one, set `shellPath`.
+
+To find out, senpi reads the default distribution of your Windows user from the registry, once per process. This does not start WSL. If senpi cannot read the registry, or if there is no bundled shell to use instead, it uses WSL. If you install your first distribution while senpi runs, restart senpi.
 
 ### Environment Variables
 
@@ -88,7 +94,7 @@ Senpi remembers a refusal until it exits. If you allow the program in your secur
 
 A config value that starts with `!`, such as an [`apiKey` in `models.json`](models.md#value-resolution), runs a command. These commands do not read `shellPath`, and they do not move to the bundled shell on their own:
 
-- If `SENPI_GIT_BASH_PATH` points to a shell, or a Bash is installed (steps 4 and 5), the command runs in that shell.
+- If `SENPI_GIT_BASH_PATH` points to a shell, or a Bash is installed (steps 4 and 5), the command runs in that shell. This includes the `bash.exe` that starts WSL, even if WSL has no distribution.
 - If not, it runs in the Windows shell, normally `cmd.exe`.
 - To run it in the bundled shell, set `SENPI_WINDOWS_SHELL` to `bundled`. If the bundled shell cannot be used, the command does not run and senpi gets no value. The reason is in `~/.senpi/agent/logs/session.log`, in a `config_command_shell_unavailable` line.
 
@@ -146,7 +152,7 @@ If senpi cannot find out within 2 seconds whether the data folder has moved, it 
 
 A bare `bash` or `sh` started from an `eval` cell (`Bun.$`, `Bun.spawn`, Python `subprocess`, `%%bash`) uses the same list, so it normally runs the shell that the `bash` tool uses. The bundled shell works here too.
 
-There is one difference: senpi never picks `C:\Windows\System32\bash.exe`, which starts WSL, for a cell. If that is your only installed Bash, cells use the bundled shell while the `bash` tool uses WSL. Set `SENPI_WINDOWS_SHELL` to `bundled` to use the bundled shell in both.
+There is one difference: senpi never picks `C:\Windows\System32\bash.exe`, which starts WSL, for a cell. If that is your only installed Bash and WSL has a distribution, cells use the bundled shell while the `bash` tool uses WSL. Set `SENPI_WINDOWS_SHELL` to `bundled` to use the bundled shell in both.
 
 If `shellPath` or `SENPI_GIT_BASH_PATH` names a missing file, `cmd.exe` or PowerShell, senpi does not choose a shell for cells.
 

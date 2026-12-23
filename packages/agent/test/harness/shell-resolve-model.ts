@@ -5,7 +5,7 @@ import type { BundledShellResult } from "../../src/harness/env/windows-bash.ts";
 const PLATFORMS = ["win32", "posix"] as const;
 const PATH_STATES = ["unset", "ok", "missing"] as const;
 const FLAGS = ["yes", "no"] as const;
-const PATH_BASHES = ["none", "real", "wsl"] as const;
+const PATH_BASHES = ["none", "real", "wsl", "wsl-empty"] as const;
 const BUNDLED = ["absent", "ok", "corrupt"] as const;
 const MODES = ["auto", "bundled"] as const;
 
@@ -45,6 +45,12 @@ export function modelAnswers(caller: ModelCaller): { readonly facts: MachineFact
 		),
 	);
 	return machines.map((facts) => ({ facts, expected: modelNext({ ...facts, caller }) }));
+}
+
+/** Only a WSL launcher that no earlier shell beats, beside a usable bundled shell, is worth asking WSL about (senpi#9497). */
+export function mayAskWsl({ platform, gitBash, pathBash, bundled, mode }: MachineFacts): boolean {
+	const launcher = platform === "win32" && gitBash === "no" && (pathBash === "wsl" || pathBash === "wsl-empty");
+	return launcher && bundled === "ok" && mode === "auto";
 }
 
 export const BUNDLED_DIR = String.raw`C:\senpi\native\shell\win32-x64`;

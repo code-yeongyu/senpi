@@ -3,8 +3,10 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { BACKGROUND_CONTEXT } from "../../src/harness/context.ts";
 import { NodeExecutionEnv } from "../../src/harness/env/nodejs.ts";
 import { getShellConfig } from "../../src/harness/env/shell-config.ts";
-import { bundledShellBlockedHint } from "../../src/harness/env/windows-bash.ts";
-import { BUNDLED_BASH, BUNDLED_DIR, bundledShellIn, modelAnswers } from "./shell-resolve-model.ts";
+import { bundledShellBlockedHint, mayHaveWslDistribution } from "../../src/harness/env/windows-bash.ts";
+import { BUNDLED_BASH, BUNDLED_DIR, bundledShellIn, mayAskWsl, modelAnswers } from "./shell-resolve-model.ts";
+
+vi.mock("../../src/harness/env/windows-bash.ts", { spy: true });
 
 const platform = Object.getOwnPropertyDescriptor(process, "platform");
 const arch = Object.getOwnPropertyDescriptor(process, "arch");
@@ -37,9 +39,11 @@ const found = (bash: string) => ({
 	manifest: { target: "win32-x64" as const, files: {} as never },
 });
 
-it("answers as the shell-resolve model for all 648 machines (senpi#9395)", async () => {
+it("answers as the shell-resolve model for all 864 machines (senpi#9395)", async () => {
 	const git = "C:\\Program Files\\Git\\bin\\bash.exe";
-	const onPath = { real: "C:\\msys\\bash.exe", wsl: "C:\\Windows\\System32\\bash.exe" };
+	const launcher = "C:\\Windows\\System32\\bash.exe";
+	const onPath = { real: "C:\\msys\\bash.exe", wsl: launcher, "wsl-empty": launcher };
+	const mayHaveDistribution = vi.mocked(mayHaveWslDistribution);
 	const names = new Map([
 		["settings", "custom"],
 		["override", "override"],
@@ -52,6 +56,7 @@ it("answers as the shell-resolve model for all 648 machines (senpi#9395)", async
 	const machines = modelAnswers("harness");
 	const wrong = [];
 	for (const { facts, expected } of machines) {
+		mayHaveDistribution.mockReset().mockReturnValue(facts.pathBash !== "wsl-empty");
 		Object.defineProperty(process, "platform", {
 			configurable: true,
 			value: facts.platform === "win32" ? "win32" : "linux",
@@ -73,9 +78,10 @@ it("answers as the shell-resolve model for all 648 machines (senpi#9395)", async
 			() => bundledShellIn(facts.bundled),
 		);
 		const answer = result.ok ? names.get(result.value.shell) : "error";
-		if (answer !== expected) wrong.push({ ...facts, expected, answer });
+		const asked = mayHaveDistribution.mock.calls.length;
+		if (answer !== expected || asked > (mayAskWsl(facts) ? 1 : 0)) wrong.push({ ...facts, expected, answer, asked });
 	}
-	expect(machines).toHaveLength(648);
+	expect(machines).toHaveLength(864);
 	expect(wrong).toEqual([]);
 });
 
