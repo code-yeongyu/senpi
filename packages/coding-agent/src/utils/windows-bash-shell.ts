@@ -1,6 +1,7 @@
 import {
 	type BundledShellResult,
 	explicitWindowsShell,
+	getBashShellConfig as getBashInvocation,
 	gitBashCandidates,
 	mayHaveWslDistribution,
 	noBashShellMessage,
@@ -13,15 +14,8 @@ export class BundledShellUnavailableError extends Error {
 	readonly name = "BundledShellUnavailableError";
 }
 
-function isLegacyWslBashPath(path: string): boolean {
-	const normalized = path.replace(/\//g, "\\").toLowerCase();
-	return /^[a-z]:\\windows\\(?:system32|sysnative)\\bash\.exe$/.test(normalized);
-}
-
 export function getBashShellConfig(shell: string): ShellConfig {
-	return isLegacyWslBashPath(shell)
-		? { shell, args: ["-s"], commandTransport: "stdin", kind: "bash" }
-		: { shell, args: ["-c"], kind: "bash" };
+	return { ...getBashInvocation(shell), kind: "bash" };
 }
 
 export function resolveWindowsBashShell(

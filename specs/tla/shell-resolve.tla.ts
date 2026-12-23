@@ -5,7 +5,8 @@
 // next() adds the bundled shell. Each setup step chooses a group of machine facts; resolve runs both.
 // "corrupt" is a bundled shell that is present but unusable: a wrong size, a missing file or a start the operating
 // system refused. An unknown SENPI_WINDOWS_SHELL value is an explicit choice nobody can serve, so it answers as mode
-// "bundled" with an unusable shell does.
+// "bundled" with an unusable shell does. firstOption() is the way out that an error lists first (senpi#9159). It covers
+// neither that value, whose error lists no options, nor a host that no bundled shell is built for.
 // "wsl" is the WSL launcher when it has a distribution, or when nobody can tell; "wsl-empty" is one known to have none,
 // so every command it is given fails (senpi#9497).
 type Caller = "tool" | "harness" | "kernel" | "config"
@@ -27,6 +28,7 @@ let bundled = "absent"
 let mode = "auto"
 let was = "pending"
 let now = "pending"
+let option = "none"
 let starts = 0
 let attempts = 0
 let reports = 0
@@ -84,6 +86,13 @@ function next() {
   return installed(caller !== "config")
 }
 
+// A missing bundled shell is one reinstall away. An unusable one was probably blocked, and a reinstalled one would be
+// blocked again, so Git comes first. A missing explicit path is reported by its name, without options.
+function firstOption(answer: string) {
+  if (answer !== "error" || explicit() !== "unset") return "none"
+  return bundled === "absent" ? "reinstall" : "git"
+}
+
 // A caller asks the one shared locator only when nothing before the bundled shell answers, or only the WSL launcher does:
 // whether that has a distribution matters only beside a usable bundled shell. The locator starts a
 // present artifact to see whether the system allows it, once per process, and keeps the answer.
@@ -116,6 +125,7 @@ export function resolve() {
   if (phase !== 1) return
   was = legacy()
   now = next()
+  option = firstOption(now)
   locate()
   phase = 2
 }
@@ -152,6 +162,11 @@ export const explicitPathKeepsItsMeaning = () => !done() || explicit() === "unse
 export const explicitModeIsHonest = () => !done() || mode !== "bundled" || explicit() !== "unset" || platform !== "win32" || now === (bundled === "ok" ? "bundled" : "error")
 // In auto mode the tool and the harness report an error only when the machine has no shell at all.
 export const errorOnlyWithoutAnyShell = () => !done() || mode !== "auto" || explicit() !== "unset" || now !== "error" || (platform === "win32" && gitBash === "no" && pathBash === "none" && bundled !== "ok")
+const noShell = () => done() && now === "error" && explicit() === "unset"
+// Without a bundled shell the error starts with the reinstall that brings it back.
+export const missingShellIsReinstalledFirst = () => !noShell() || bundled !== "absent" || option === "reinstall"
+// With one that cannot run the error starts with another shell.
+export const unusableShellIsReplacedFirst = () => !noShell() || bundled !== "corrupt" || option === "git"
 // The bundled shell is started as a probe at most once per process, however often a shell is resolved.
 export const startProbedOnce = () => starts <= 1
 // A config command whose explicit shell is unavailable starts nothing.

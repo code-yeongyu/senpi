@@ -109,7 +109,7 @@ const faults = {
 		["rejected = true", "rejected = true; waiting = true", "visibleWait", "rejectAdmission"],
 		["rejected = true", "rejected = true; pendingResponse = true", "responseOwnedBySchedule", "rejectAdmission"],
 	],
-	"shell-resolve": [['return bundled === "ok" ? "bundled" : "error"', 'return "bundled"', "onlyVerifiedArtifactRuns", "resolve"]],
+	"shell-resolve": [['return bundled === "ok" ? "bundled" : "error"', 'return "bundled"', "onlyVerifiedArtifactRuns", "resolve"], ...[["git", "missingShellIsReinstalledFirst"], ["reinstall", "unusableShellIsReplacedFirst"]].map(([first, rule]) => ['return bundled === "absent" ? "reinstall" : "git"', `return "${first}"`, rule, "resolve"])],
 	"shell-pin-chain": [
 		["built[arch] = pinned", "built[arch] = tagAt", "publishedMatchesPin", "publish"],
 		['  if (green[from] === "none") return\n', "", "npmBytesWereTested", "npmPublish"],

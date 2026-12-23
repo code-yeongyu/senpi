@@ -20,17 +20,24 @@ export interface MachineFacts {
 	readonly mode: (typeof MODES)[number];
 }
 
+interface ModelAnswer {
+	readonly expected: string;
+	/** The way out the error lists first: "reinstall", "git", or "none" when it lists no options. */
+	readonly firstOption: string;
+}
+
 // The checked model itself answers, so a changed next() fails the callers instead of a stale copy passing them.
 const model = readFileSync(new URL("../../../../specs/tla/shell-resolve.tla.ts", import.meta.url), "utf8");
 const modelNext = new Function(
 	"facts",
 	`${stripTypeScriptTypes(model.replace(/^export /gm, ""))}
 	;({ caller, platform, custom, override, gitBash, pathBash, bundled, mode } = facts);
-	return next();`,
-) as (facts: MachineFacts & { readonly caller: ModelCaller }) => string;
+	const expected = next();
+	return { expected, firstOption: firstOption(expected) };`,
+) as (facts: MachineFacts & { readonly caller: ModelCaller }) => ModelAnswer;
 
 /** Every machine the model covers, with the answer its next() gives this caller. */
-export function modelAnswers(caller: ModelCaller): { readonly facts: MachineFacts; readonly expected: string }[] {
+export function modelAnswers(caller: ModelCaller): (ModelAnswer & { readonly facts: MachineFacts })[] {
 	const machines = PLATFORMS.flatMap((platform) =>
 		PATH_STATES.flatMap((custom) =>
 			PATH_STATES.flatMap((override) =>
@@ -44,7 +51,7 @@ export function modelAnswers(caller: ModelCaller): { readonly facts: MachineFact
 			),
 		),
 	);
-	return machines.map((facts) => ({ facts, expected: modelNext({ ...facts, caller }) }));
+	return machines.map((facts) => ({ facts, ...modelNext({ ...facts, caller }) }));
 }
 
 /** Only a WSL launcher that no earlier shell beats, beside a usable bundled shell, is worth asking WSL about (senpi#9497). */
