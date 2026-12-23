@@ -33,4 +33,4 @@ jobs:
             for kind in ignore pipe inherit closed; do
               if [ $kind = closed ]; then r=$(PATH="$P" STDIN_KIND=inherit node "$Q/base.mjs" "$RUNNER_TEMP/$v" "$v" <&- 2>&1 | grep TRIAL | cut -c1-420); else r=$(PATH="$P" STDIN_KIND=$kind node "$Q/base.mjs" "$RUNNER_TEMP/$v" "$v" </dev/null 2>&1 | grep TRIAL | cut -c1-420); fi
               echo "STDIN $v $rt $kind $r"; done; done
-            for ms in 0 30; do echo "SLOW $v $ms ms $(PATH="$N:/usr/bin:/bin:/usr/sbin:/sbin" NODE_OPTIONS="--require $Q/slowfs.cjs" SLOW_MS=$ms PATHS=20 ROUNDS=3 node "$Q/slow.mjs" "$RUNNER_TEMP/$v" x 2>&1 | grep -E 'COUNT|OTHER' | head -2 | cut -c1-240 | tr '\n' ' ')"; done; done
+            for ms in 0 60 120 250; do echo "SLOW $v $ms ms $(PATH="$N:/usr/bin:/bin:/usr/sbin:/sbin" NODE_OPTIONS="--require $Q/slowfs.cjs" SLOW_MS=$ms PATHS=20 ROUNDS=3 node "$Q/slow.mjs" "$RUNNER_TEMP/$v" x 2>&1 | grep -E 'COUNT|OTHER' | head -2 | cut -c1-240 | tr '\n' ' ')"; done; done
