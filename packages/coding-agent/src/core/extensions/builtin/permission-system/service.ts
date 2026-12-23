@@ -1,6 +1,6 @@
 import { rulePermissionMatches } from "./tool-name-aliases.ts";
 import { Wildcard } from "./wildcard.ts";
-import { decideTarget, type Decision, type DecisionOptions } from "./decide-target.ts";
+import { decideTarget, type Decision, type DecisionOptions, fullAccessAnswersAsks } from "./decide-target.ts";
 import { createLocalEventEmitter, type PermissionEventEmitter } from "./events.ts";
 import { decideExternalPaths } from "./external-spellings.ts";
 import {
@@ -28,6 +28,7 @@ import { approvedFileVersion, approvedStoreRealPath, loadApproved } from "./stor
 import {
 	type ActivePermissionPreset,
 	DeniedError,
+	type PermissionPresetLayer,
 	type ReplyInput,
 	type Request,
 	type Rule,
@@ -109,6 +110,11 @@ export class PermissionService {
 	/** Stops forwarding resolver state to this service's emitter; decisions keep working. */
 	dispose(): void {
 		this.releaseResolverState();
+	}
+
+	/** No preset: nothing collapses, and the layer is the most restrictive one (senpi#6918). */
+	private get presetLayer(): PermissionPresetLayer {
+		return this.preset?.layer ?? "project";
 	}
 
 	identityWanted(permission: string): boolean {
@@ -242,7 +248,7 @@ export class PermissionService {
 							spelling !== resolved,
 							canonicalCase,
 						),
-					this.allowsEveryExternalPath(approved),
+					this.allowsEveryExternalPath(approved, options),
 				);
 			}
 			return this.decideTarget(approved, permission, options.ruleAliases ?? target, options);
@@ -252,13 +258,16 @@ export class PermissionService {
 	}
 
 	/**
-	 * Whether the rules allow any external path at all: every one that covers `external_directory` allows, and one of them
-	 * covers every path, since a path no rule matches is asked for.
+	 * Whether any external path at all is allowed. Where full access answers the asks, only a deny could decide otherwise.
+	 * Elsewhere every rule that covers `external_directory` has to allow, and one of them has to cover every path, since a
+	 * path no rule matches is asked for.
 	 */
-	private allowsEveryExternalPath(approved: Ruleset): boolean {
+	private allowsEveryExternalPath(approved: Ruleset, options: DecisionOptions): boolean {
 		const rules = [...this.staticRuleset, ...approved].filter((rule) =>
 			rulePermissionMatches("external_directory", rule.permission),
 		);
+		if (fullAccessAnswersAsks(this.preset?.name, this.presetLayer, options))
+			return rules.every((rule) => rule.action !== "deny");
 		return rules.every((rule) => rule.action === "allow") && rules.some((rule) => rule.pattern === "*");
 	}
 
@@ -275,8 +284,7 @@ export class PermissionService {
 			staticRuleset: this.staticRuleset,
 			approved,
 			preset: this.preset?.name,
-			// No preset: nothing collapses, and the layer is the most restrictive one (senpi#6918).
-			presetLayer: this.preset?.layer ?? "project",
+			presetLayer: this.presetLayer,
 			protectedStorePath: this.protectedStorePath,
 			identityMatcher: (candidate: string, identity: IdentityInput | undefined) =>
 				this.identityMatcher(candidate, identity),
