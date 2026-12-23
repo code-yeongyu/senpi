@@ -177,6 +177,7 @@ async function testServer(
 	const connection = service.getConnection(name);
 	if (connection === undefined) return;
 	const started = Date.now();
+	connection.forgetDiagnosis();
 	try {
 		await connection.connect();
 		const result = await connection.client.listTools({}, { timeout: 2000 });
