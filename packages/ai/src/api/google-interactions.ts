@@ -215,6 +215,7 @@ export const stream: StreamFunction<"google-interactions", GoogleInteractionsOpt
 			const reason = mapStatus(converter.status);
 			if (reason === "error") throw new Error(`Interaction ended with status ${converter.status}`);
 			output.stopReason = reason;
+			converter.settleOpenToolCalls();
 			eventStream.push({ type: "done", reason, message: output });
 			eventStream.end();
 		} catch (error) {
@@ -361,7 +362,8 @@ class StepConverter {
 	private readonly emit: (event: AssistantMessageEvent) => void;
 	/** Content index of each open step, keyed by the step index on the wire. */
 	private readonly blocks = new Map<number, number>();
-	private readonly toolArguments = new Map<number, StreamingJsonAccumulator<ToolCall["arguments"]>>();
+	/** The parser of each call still streaming, by block: a step without `step.stop` can lose its index to a later one. */
+	private readonly toolArguments = new Map<ToolCall, StreamingJsonAccumulator<ToolCall["arguments"]>>();
 
 	constructor(
 		model: Model<"google-interactions">,
@@ -387,11 +389,10 @@ class StepConverter {
 		}
 	}
 
-	/** Gives the calls a cut stream left open the arguments a full parse of their text gives. */
+	/** Gives the calls that never got `step.stop` the arguments a full parse of their text gives. */
 	settleOpenToolCalls(): void {
-		for (const [index, argumentParser] of this.toolArguments) {
-			const block = this.output.content[this.blocks.get(index) ?? -1];
-			if (block?.type === "toolCall") block.arguments = parseStreamingJson(argumentParser.raw);
+		for (const [block, argumentParser] of this.toolArguments) {
+			block.arguments = parseStreamingJson(argumentParser.raw);
 		}
 	}
 
@@ -406,9 +407,10 @@ class StepConverter {
 			this.blocks.set(index, content.length - 1);
 			this.emit({ type: "text_start", contentIndex: content.length - 1, partial: this.output });
 		} else if (step.type === "function_call") {
-			content.push({ type: "toolCall", id: step.id ?? "", name: step.name ?? "", arguments: {} });
+			const block: ToolCall = { type: "toolCall", id: step.id ?? "", name: step.name ?? "", arguments: {} };
+			content.push(block);
 			this.blocks.set(index, content.length - 1);
-			this.toolArguments.set(index, new StreamingJsonAccumulator());
+			this.toolArguments.set(block, new StreamingJsonAccumulator());
 			this.emit({ type: "toolcall_start", contentIndex: content.length - 1, partial: this.output });
 		}
 		// Server-side tool steps are never requested, so they are not shown.
@@ -429,7 +431,7 @@ class StepConverter {
 		} else if (delta.type === "thought_signature" && block.type === "thinking") {
 			block.thinkingSignature = (block.thinkingSignature ?? "") + (delta.signature ?? "");
 		} else if (delta.type === "arguments_delta" && block.type === "toolCall") {
-			const argumentParser = this.toolArguments.get(index);
+			const argumentParser = this.toolArguments.get(block);
 			if (!delta.arguments || !argumentParser) return;
 			block.arguments = argumentParser.append(delta.arguments);
 			this.emit({ type: "toolcall_delta", contentIndex, delta: delta.arguments, partial: this.output });
@@ -446,8 +448,8 @@ class StepConverter {
 		} else if (block.type === "thinking") {
 			this.emit({ type: "thinking_end", contentIndex, content: block.thinking, partial: this.output });
 		} else if (block.type === "toolCall") {
-			block.arguments = parseStreamingJson(this.toolArguments.get(index)?.raw);
-			this.toolArguments.delete(index);
+			block.arguments = parseStreamingJson(this.toolArguments.get(block)?.raw);
+			this.toolArguments.delete(block);
 			this.emit({ type: "toolcall_end", contentIndex, toolCall: block, partial: this.output });
 		}
 	}

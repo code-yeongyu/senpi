@@ -103,6 +103,30 @@ async function runTextToolCalls(deltas: readonly string[]): Promise<AssistantMes
 
 type Route = (deltas: readonly string[], cut: boolean) => Promise<AssistantMessageEvent[]>;
 
+/** `ending` is what the stream sends between the last piece and `interaction.completed`; a cut stream sends neither. */
+function googleInteractionsRoute(ending: readonly unknown[]): Route {
+	return (deltas, cut) =>
+		collect(
+			streamGoogleInteractions(testModel("google-interactions"), context, {
+				headers: { Authorization: "Bearer test" },
+				maxRetries: 0,
+				fetch: sse(
+					[
+						{ event_type: "step.start", index: 0, step: { type: "function_call", id: "call-1", name: "write" } },
+						...deltas.map((part) => ({
+							event_type: "step.delta",
+							index: 0,
+							delta: { type: "arguments_delta", arguments: part },
+						})),
+						...(cut ? [] : ending),
+						{ event_type: "interaction.completed", interaction: { id: "i-1", status: "requires_action" } },
+					],
+					cut,
+				),
+			}),
+		);
+}
+
 const routes: Record<string, Route> = {
 	"openai-completions": (deltas, cut) =>
 		collect(
@@ -120,26 +144,11 @@ const routes: Record<string, Route> = {
 				fetch: sse(chatChunks(deltas), cut),
 			}),
 		),
-	"google-interactions": (deltas, cut) =>
-		collect(
-			streamGoogleInteractions(testModel("google-interactions"), context, {
-				headers: { Authorization: "Bearer test" },
-				maxRetries: 0,
-				fetch: sse(
-					[
-						{ event_type: "step.start", index: 0, step: { type: "function_call", id: "call-1", name: "write" } },
-						...deltas.map((part) => ({
-							event_type: "step.delta",
-							index: 0,
-							delta: { type: "arguments_delta", arguments: part },
-						})),
-						...(cut ? [] : [{ event_type: "step.stop", index: 0 }]),
-						{ event_type: "interaction.completed", interaction: { id: "i-1", status: "requires_action" } },
-					],
-					cut,
-				),
-			}),
-		),
+	"google-interactions": googleInteractionsRoute([{ event_type: "step.stop", index: 0 }]),
+	"google-interactions without step.stop": googleInteractionsRoute([]),
+	"google-interactions with the open step's index used again": googleInteractionsRoute([
+		{ event_type: "step.start", index: 0, step: { type: "function_call", id: "call-2", name: "write" } },
+	]),
 	"pi-messages": (deltas, cut) =>
 		collect(
 			streamPiMessages(testModel("pi-messages"), context, {
