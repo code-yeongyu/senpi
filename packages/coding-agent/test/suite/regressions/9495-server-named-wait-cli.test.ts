@@ -6,6 +6,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { hostSpawnEnv } from "../../helpers/rpc-host-spawn-env.ts";
 
 // senpi#9495: the real CLI waits as long as the server asks, on a 503 and on an error event in a 200 stream.
 const CLI = resolve(import.meta.dirname, "../../../src/cli.ts");
@@ -99,7 +100,7 @@ async function runTurn(refuse: (response: ServerResponse) => void, settings: obj
 		[CLI, "--print", "--no-session", "--provider", "waiting", "--model", "wait-1", "hi"],
 		{
 			cwd: home,
-			env: { ...process.env, HOME: home, SENPI_CODING_AGENT_DIR: home, OMO_CODING_AGENT_DIR: home },
+			env: { ...hostSpawnEnv(), HOME: home, SENPI_CODING_AGENT_DIR: home, OMO_CODING_AGENT_DIR: home },
 			stdio: ["ignore", "pipe", "pipe"],
 		},
 	);
