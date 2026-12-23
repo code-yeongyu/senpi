@@ -243,7 +243,10 @@ export function createMovedPathProbe(
 		// A path that is not on this machine has no answer and keeps its text.
 		return { location: ((await shared({ op: "canonical", path: at })) as string | undefined) ?? at };
 	};
-	const whereMoved = async (path: string, guess: boolean): Promise<MovedPath | undefined> => {
+	const whereMoved = async (
+		walk: ReturnType<typeof movedPathWalk>,
+		guess: boolean,
+	): Promise<MovedPath | undefined> => {
 		// Kept for this path only: the other paths of the call read their breadcrumbs themselves.
 		let missing: string | undefined;
 		const reply = async (step: ResolverStep): Promise<unknown> => {
@@ -262,7 +265,6 @@ export function createMovedPathProbe(
 				throw error;
 			}
 		};
-		const walk = movedPathWalk(path, platform);
 		let step = walk.next();
 		while (!step.done) step = walk.next(await reply(step.value));
 		return step.value;
@@ -270,9 +272,12 @@ export function createMovedPathProbe(
 	return {
 		resolve: async (path, guess = false) => {
 			// Programs that tidy a path first see the folded text, the kernel sees the other: neither may have moved.
-			const moved = await whereMoved(resolve(path), guess);
-			if (moved || !goesUp(path)) return moved;
-			return whereMoved(guess ? (await locationOfGuess(path)).location : await followed(path), guess);
+			const asKernel = guess ? async (text: string) => (await locationOfGuess(text)).location : followed;
+			for (const reading of goesUp(path) ? [resolve, asKernel] : [resolve]) {
+				const moved = await whereMoved(movedPathWalk(await reading(path), platform), guess);
+				if (moved) return moved;
+			}
+			return undefined;
 		},
 		exists: (path) => pathExists(path, ask).catch(() => false),
 		hasMovedFolder,
