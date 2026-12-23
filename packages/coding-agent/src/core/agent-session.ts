@@ -8336,19 +8336,21 @@ export class AgentSession {
 
 	/**
 	 * Runs a request outside the session's turns on `model`, then on its fallback models while it fails (senpi#9308).
-	 * An abort, an overflow and a failure the
-	 * session's own reasons exclude never move on. The last model's error is the one thrown.
+	 * An abort, an exhausted overflow and a failure the session's own reasons exclude never move on. The last model's
+	 * error is the one thrown. `health` counts the outcome for or against a model: a compaction does, a summary the
+	 * person can repeat and a cosmetic title do not.
 	 */
 	private async _withFallbackModels<T>(
 		model: Model<Api>,
 		signal: AbortSignal,
 		request: (candidate: Model<Api>) => Promise<T>,
+		health = false,
 	): Promise<T> {
 		const fallbacks = this._retryFallback.compactionFallbackCandidates(model, this.thinkingLevel);
 		for (let candidate = model; ; ) {
 			try {
 				const result = await request(candidate);
-				if (candidate !== model) this._retryFallback.noteServed(`${candidate.provider}/${candidate.id}`);
+				if (health && candidate !== model) this._retryFallback.noteServed(`${candidate.provider}/${candidate.id}`);
 				return result;
 			} catch (error) {
 				const next = fallbacks.shift();
@@ -8358,10 +8360,13 @@ export class AgentSession {
 					signal.aborted ||
 					isCompactionExecutionAborted(error) ||
 					(error instanceof Error && error.name === "SummarizationOverflowExhaustedError") ||
-					!this._retryFallback.permitsFallback(errorMessage)
+					// Judged by the provider's own words: a label in front hides the status.
+					!this._retryFallback.permitsFallback(
+						error instanceof Error && typeof error.cause === "string" ? error.cause : errorMessage,
+					)
 				)
 					throw error;
-				this._retryFallback.noteHealthFailure(candidate, this.thinkingLevel, { errorMessage });
+				if (health) this._retryFallback.noteHealthFailure(candidate, this.thinkingLevel, { errorMessage });
 				candidate = next;
 			}
 		}
@@ -13072,7 +13077,7 @@ export class AgentSession {
 							request.reason,
 							thinkingLevel,
 						);
-					});
+					}, true);
 				}
 				}
 			}
@@ -16837,7 +16842,7 @@ export class AgentSession {
 							source: "branchSummary",
 						}),
 					});
-					if (summary.error) throw new Error(summary.error);
+					if (summary.error) throw new Error(summary.error, { cause: summary.providerError });
 					return summary;
 				});
 				if (result.aborted) {

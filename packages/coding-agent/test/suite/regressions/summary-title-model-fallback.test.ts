@@ -20,7 +20,10 @@ describe("branch summaries and session titles use the model fallback chain", () 
 		const harness = await createHarness({
 			models: [{ id: "faux-1" }, { id: "faux-2" }],
 			autoTitleSessions,
-			settings: { retry: { enabled: true, maxRetries: 0, baseDelayMs: 1 } },
+			settings: {
+				retry: { enabled: true, maxRetries: 0, baseDelayMs: 1 },
+				compaction: { enabled: true, keepRecentTokens: 1, reserveTokens: 0 },
+			},
 		});
 		harnesses.push(harness);
 		registerFallbackModels(harness, "other-faux", ["faux-2"]);
@@ -67,6 +70,40 @@ describe("branch summaries and session titles use the model fallback chain", () 
 		await expect(leaveBranch(harness)).rejects.toThrow(OUTAGE);
 		expect(modelsAsked(harness)).toEqual(["faux-1"]);
 	});
+
+	it.each([
+		["a plain status", OUTAGE],
+		["a JSON body", '503: {"type":"error","error":{"type":"api_error","message":"down"}}'],
+	])(
+		"moves on for a listed server_error, given as %s, in a summary, a title and a compaction",
+		async (_form, outage) => {
+			const summary = await harnessWithFallback(["server_error"]);
+			summary.setResponses([failed(outage), fauxAssistantMessage("summary by the fallback")]);
+			expect((await leaveBranch(summary)).summaryEntry?.summary).toContain("summary by the fallback");
+
+			const title = await harnessWithFallback(["server_error"], true);
+			title.setResponses([
+				fauxAssistantMessage("the answer"),
+				failed(outage),
+				fauxAssistantMessage("<title>Named by the fallback</title>"),
+			]);
+			await title.session.prompt("Explain how the parser handles nested quotes");
+			expect(title.sessionManager.getSessionName()).toBe("Named by the fallback");
+
+			const compaction = await harnessWithFallback(["server_error"]);
+			compaction.setResponses([
+				fauxAssistantMessage("first answer"),
+				fauxAssistantMessage("second answer"),
+				failed(outage),
+				fauxAssistantMessage("compacted by the fallback"),
+				fauxAssistantMessage("compacted by the fallback"),
+			]);
+			await compaction.session.prompt("first ".repeat(400));
+			await compaction.session.prompt("second ".repeat(400));
+			await compaction.session.compact();
+			expect(modelsAsked(compaction).slice(2, 4)).toEqual(["faux-1", "faux-2"]);
+		},
+	);
 
 	it("titles a session with the fallback model when the session's model fails the title", async () => {
 		const harness = await harnessWithFallback(undefined, true);
