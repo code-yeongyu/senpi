@@ -83,6 +83,8 @@ const ENABLE_ALL_MOTION_MOUSE = "\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1004h\x1
 const DISABLE_MOUSE = "\x1b[?1006l\x1b[?1004l\x1b[?1003l\x1b[?1002l\x1b[?1000l";
 /** Assumed where the display's rate cannot be read: over SSH, on Linux and on Windows. */
 const DEFAULT_REFRESH_RATE = 60;
+/** While input arrives, the display is looked up again this often: a window can be dragged to another one. */
+const REFRESH_RATE_RECHECK_MS = 5_000;
 const FOCUS_IN = "\x1b[I";
 const FOCUS_OUT = "\x1b[O";
 const BEGIN_SYNCHRONIZED_OUTPUT = "\x1b[?2026h";
@@ -261,6 +263,9 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	#cursorPosition: string | undefined;
 	#cursorVisible: boolean | undefined;
 	#maxRenderFps = DEFAULT_REFRESH_RATE;
+	#refreshRateReadAt = 0;
+	/** Without the focus the frontmost window may be another application's, so the display is not looked up. */
+	#focused = true;
 	private layoutRoot: Component | undefined;
 	private currentLayout: LayoutFrame | undefined;
 	/** Scroll position of the primary scroll view in the frame the terminal shows. */
@@ -375,6 +380,8 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	override setMaxRenderFps(_fps: number): void {}
 
 	private async followDisplayRefreshRate(): Promise<void> {
+		if (!this.#focused) return;
+		this.#refreshRateReadAt = performance.now();
 		this.#maxRenderFps = (await displayRefreshRate()) ?? DEFAULT_REFRESH_RATE;
 		this.setMinRenderInterval(1000 / this.#maxRenderFps);
 	}
@@ -444,6 +451,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	}
 
 	protected override beforeTerminalStart(): void {
+		this.#focused = true;
 		void this.followDisplayRefreshRate();
 		this.stopSelectionAutoScroll();
 		this.selectionPressActive = false;
@@ -793,6 +801,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 
 	private handleViewportInput(data: string): { consume?: boolean } | undefined {
 		if (data === FOCUS_OUT) {
+			this.#focused = false;
 			const hadActiveSelection = this.selectionPressActive;
 			const hadNonEmptyActiveSelection =
 				hadActiveSelection && selectionBounds(this.selectionAnchor, this.selectionFocus) !== undefined;
@@ -814,9 +823,11 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		}
 		if (data === FOCUS_IN) {
 			// The display may have changed while another window had the focus.
+			this.#focused = true;
 			void this.followDisplayRefreshRate();
 			return { consume: true };
 		}
+		if (performance.now() - this.#refreshRateReadAt > REFRESH_RATE_RECHECK_MS) void this.followDisplayRefreshRate();
 
 		const wheelEvent = this.parseWheelEvent(data);
 		if (wheelEvent) {
@@ -1830,6 +1841,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 
 		const fullRedraw =
 			this.previousScreen.length === 0 || this.previousScreenWidth !== width || this.previousScreenHeight !== height;
+		if (fullRedraw && this.previousScreen.length > 0) void this.followDisplayRefreshRate();
 		let imagesNeedRedraw = screen.some(
 			(line, row) =>
 				line !== this.previousScreen[row] && (isImageLine(line) || isImageLine(this.previousScreen[row] ?? "")),

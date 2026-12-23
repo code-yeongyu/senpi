@@ -21,7 +21,7 @@ export function steadyInterval(periodMs: number, step: () => void): Ticker {
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	const arm = (): void => {
 		const now = performance.now();
-		dueAt = Math.max(dueAt + periodMs, now);
+		dueAt = dueAt + periodMs > now ? dueAt + periodMs : now + periodMs;
 		// Runtimes drop the fraction of a delay, so round to the nearest millisecond here.
 		timer = setTimeout(run, Math.round(Math.min(periodMs, dueAt - now)));
 		timer.unref?.();

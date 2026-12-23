@@ -35,7 +35,9 @@ export function scrollRegion(
 		if (previous[row] === next[row]) gained--;
 	}
 	if (gained <= 0) return undefined;
+	// Deleting or inserting lines at the region's top scrolls it on every terminal; the Linux console has no SU or SD.
 	// The reset keeps uncovered rows blank on terminals that fill them with the current background color.
-	const sequence = `\x1b[0m\x1b[${rows.top + 1};${rows.top + rows.height}r\x1b[${distance}${lines > 0 ? "S" : "T"}\x1b[r`;
+	const region = `\x1b[${rows.top + 1};${rows.top + rows.height}r\x1b[${rows.top + 1};1H`;
+	const sequence = `\x1b[0m${region}\x1b[${distance}${lines > 0 ? "M" : "L"}\x1b[r`;
 	return { sequence, screen };
 }

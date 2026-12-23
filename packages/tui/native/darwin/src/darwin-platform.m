@@ -3,6 +3,8 @@
 #import <Foundation/Foundation.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/sysctl.h>
+#include <unistd.h>
 #define PI_CLIPBOARD_WRITE
 #include "../../clipboard.h"
 
@@ -50,18 +52,61 @@ typedef struct {
     double rate;
 } refresh_rate_job;
 
+static bool is_ancestor(pid_t candidate) {
+    pid_t pid = getpid();
+    for (int depth = 0; depth < 64 && pid > 1; depth++) {
+        struct kinfo_proc process;
+        size_t size = sizeof(process);
+        int query[] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, pid};
+        if (sysctl(query, 4, &process, &size, 0, 0) != 0 || size == 0) return false;
+        pid = process.kp_eproc.e_ppid;
+        if (pid == candidate) return pid > 1;
+    }
+    return false;
+}
+
+// The terminal's window: the frontmost one of a process that started this one, else (tmux, a terminal whose shells
+// belong to a daemon) the frontmost one, which is the terminal's whenever it has the focus.
+static CGRect terminal_window_bounds(void) {
+    CGRect bounds = CGRectNull;
+    NSArray* windows = CFBridgingRelease(CGWindowListCopyWindowInfo(
+        kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
+    for (NSDictionary* window in windows) {
+        if ([window[(__bridge NSString*)kCGWindowLayer] intValue] != 0) continue;
+        CGRect rect;
+        CFDictionaryRef box = (__bridge CFDictionaryRef)window[(__bridge NSString*)kCGWindowBounds];
+        if (!box || !CGRectMakeWithDictionaryRepresentation(box, &rect)) continue;
+        if (is_ancestor([window[(__bridge NSString*)kCGWindowOwnerPID] intValue])) return rect;
+        if (CGRectIsNull(bounds)) bounds = rect;
+    }
+    return bounds;
+}
+
+static CGDirectDisplayID terminal_display(void) {
+    CGRect window = terminal_window_bounds();
+    CGDirectDisplayID displays[16];
+    uint32_t count = 0;
+    CGDirectDisplayID widest = CGMainDisplayID();
+    if (CGRectIsNull(window) || CGGetDisplaysWithRect(window, 16, displays, &count) != kCGErrorSuccess) return widest;
+    double covered = 0;
+    for (uint32_t index = 0; index < count; index++) {
+        CGRect shared = CGRectIntersection(window, CGDisplayBounds(displays[index]));
+        double area = CGRectIsNull(shared) ? 0 : shared.size.width * shared.size.height;
+        if (area <= covered) continue;
+        covered = area;
+        widest = displays[index];
+    }
+    return widest;
+}
+
 // The first call connects to the window server, which takes tens of milliseconds, so it runs off the JavaScript thread.
 static void read_refresh_rate(napi_env env, void* data) {
     (void)env;
     refresh_rate_job* job = data;
-    CGDirectDisplayID displays[16];
-    uint32_t count = 0;
-    if (CGGetActiveDisplayList(16, displays, &count) != kCGErrorSuccess) return;
-    for (uint32_t index = 0; index < count; index++) {
-        CGDisplayModeRef mode = CGDisplayCopyDisplayMode(displays[index]);
-        if (!mode) continue;
-        double rate = CGDisplayModeGetRefreshRate(mode);
-        if (rate > job->rate) job->rate = rate;
+    @autoreleasepool {
+        CGDisplayModeRef mode = CGDisplayCopyDisplayMode(terminal_display());
+        if (!mode) return;
+        job->rate = CGDisplayModeGetRefreshRate(mode);
         CGDisplayModeRelease(mode);
     }
 }

@@ -248,7 +248,7 @@ describe("fullscreen scrolling", () => {
 					await assertRows(terminal.emulator, 0, Reflect.get(tui, "previousScreen"), `step ${step} by ${lines}`);
 					if (step === 0) {
 						assert.ok(
-							terminal.writes.join("").includes("\x1b[1;18r\x1b[1T\x1b[r"),
+							terminal.writes.join("").includes("\x1b[1;18r\x1b[1;1H\x1b[1L\x1b[r"),
 							"the terminal moves the rows",
 						);
 					}

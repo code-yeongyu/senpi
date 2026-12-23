@@ -145,6 +145,42 @@ describe("fullscreen render rate", { skip: !["arm64", "x64"].includes(process.ar
 		assert.strictEqual(await measureRenderIntervalMs((tui) => tui.setMaxRenderFps(30), fullscreen), 10);
 	});
 
+	it("looks the display up again while input arrives and on a resize, but not without the focus", async () => {
+		let now = 1_000;
+		mock.method(performance, "now", () => now);
+		refreshRate = 120;
+		const terminal = new VirtualTerminal(80, 24);
+		const tui = new TuiAltScreen(terminal);
+		tui.start();
+		const rateAfter = async (input: () => void): Promise<number> => {
+			input();
+			await flushNextTick();
+			return tui.maxRenderFps;
+		};
+		const wheel = () => terminal.sendInput("\x1b[<64;1;1M");
+		try {
+			assert.strictEqual(await rateAfter(() => {}), 120);
+			refreshRate = 60;
+			now += 4_000;
+			assert.strictEqual(await rateAfter(wheel), 120);
+			now += 2_000;
+			assert.strictEqual(await rateAfter(wheel), 60);
+
+			refreshRate = 144;
+			terminal.sendInput("\x1b[O");
+			now += 6_000;
+			assert.strictEqual(await rateAfter(wheel), 60);
+			assert.strictEqual(await rateAfter(() => terminal.sendInput("\x1b[I")), 144);
+
+			refreshRate = 75;
+			terminal.resize(90, 24);
+			assert.strictEqual(await rateAfter(() => tui.renderNow()), 75);
+		} finally {
+			tui.stop();
+			mock.restoreAll();
+		}
+	});
+
 	it("assumes 60Hz for an unknown rate and reads the rate again when the terminal regains focus", async () => {
 		refreshRate = 0;
 		const terminal = new VirtualTerminal(80, 24);

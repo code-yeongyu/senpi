@@ -77,7 +77,10 @@ export class FrameScheduler {
 		const late = now - this.#nextSlotAt;
 		// A rounded timer may fire up to half a millisecond early; that frame still belongs to its slot.
 		const onGrid = late > -1 && late < this.#intervalMs;
-		this.#nextSlotAt = (onGrid ? this.#nextSlotAt : now) + this.#intervalMs;
+		// After a late frame the next one keeps half an interval's distance, so that one refresh does not get both.
+		this.#nextSlotAt = onGrid
+			? Math.max(this.#nextSlotAt + this.#intervalMs, now + this.#intervalMs / 2)
+			: now + this.#intervalMs;
 		this.#target.paint();
 	}
 

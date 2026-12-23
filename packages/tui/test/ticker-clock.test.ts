@@ -392,6 +392,6 @@ describe("steadyInterval", () => {
 
 		fire(55);
 		assert.strictEqual(steps, 201);
-		assert.ok(pending && pending.delay <= 10);
+		assert.strictEqual(pending?.delay, 10, "the step the block covered does not run late");
 	});
 });
