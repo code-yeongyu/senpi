@@ -25,8 +25,8 @@ describe("publish-only workflow", () => {
 
 	it("calls native prebuilds and stages their consumer-ready artifacts before building", () => {
 		assert.match(nativePrebuildWorkflow, /workflow_call:/);
-		// The call's readiness is its own output, not needs.<call>.result.
-		assert.doesNotMatch(workflow, /needs\.native-prebuilds\.result/);
+		// The call's readiness is its own output; its result only tells a cancelled call apart.
+		assert.doesNotMatch(workflow, /needs\.native-prebuilds\.result(?! != 'cancelled')/);
 		assert.match(
 			nativePrebuildWorkflow,
 			/path: \$\{\{ runner\.temp \}\}\/native-prebuild-artifact\s*$/m,
@@ -199,21 +199,38 @@ describe("publish-only native addons and inputs", () => {
 });
 
 /** The jobs of `text` that a dispatch on main with `changed` inputs starts, when every started job succeeds. */
-function startedJobs(text, changed) {
+function startedJobs(text, changed, ready = "true") {
 	const { on, jobs } = parse(text);
 	const inputs = Object.fromEntries(Object.entries(on.workflow_dispatch.inputs).map(([name, input]) => [name, input.default]));
 	const context = { inputs: { ...inputs, ...changed }, github: { ref: "refs/heads/main" }, needs: {} };
+	const outputs = { ready };
 	const run = (name) => {
 		if (context.needs[name]) return context.needs[name];
 		const { if: condition = "${{ true }}", needs = [] } = jobs[name];
 		const upstream = [needs].flat().map(run);
-		const ready = condition.includes("always()") || upstream.every(({ result }) => result === "success");
-		const starts = ready && isTruthy(evaluateExpression(condition.slice(3, -2), context));
-		context.needs[name] = starts ? { result: "success", outputs: { ready: "true" } } : { result: "skipped", outputs: {} };
+		const reached = condition.includes("always()") || upstream.every(({ result }) => result === "success");
+		const starts = reached && isTruthy(evaluateExpression(condition.slice(3, -2), context));
+		context.needs[name] = starts ? { result: "success", outputs } : { result: "skipped", outputs: {} };
 		return context.needs[name];
 	};
 	return Object.keys(jobs).filter((name) => run(name).result === "success").sort();
 }
+
+describe("a release whose native prebuilds are not ready", () => {
+	// Such a job skipped instead of failed would leave the run green with nothing published.
+	const binaries = readFileSync(new URL("../.github/workflows/build-binaries.yml", import.meta.url), "utf8");
+	for (const [text, changed, name] of [[binaries, { tag: "v2026.12.22" }, "build"], [workflow, { "publish-only": true, version: "2026.12.22" }, "pack"]]) {
+		it(`starts ${name}, whose first step fails`, () => {
+			assert.ok(startedJobs(text, changed, "").includes(name));
+			const [first] = parse(text).jobs[name].steps;
+			assert.equal(first.if, undefined);
+			assert.equal(first.env.NATIVE_PREBUILDS_READY, "${{ needs.native-prebuilds.outputs.ready }}");
+			const exit = (ready) => spawnSync("bash", ["-c", first.run], { env: { PATH: process.env.PATH, NATIVE_PREBUILDS_READY: ready } }).status;
+			assert.equal(exit(""), 1);
+			assert.equal(exit("true"), 0);
+		});
+	}
+});
 
 describe("bundled shell mode (senpi#9103)", () => {
 	it("starts only the shell jobs, whatever else the dispatch sets, and a dry run waits for nothing", () => {
