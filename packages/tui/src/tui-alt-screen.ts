@@ -21,6 +21,7 @@ import {
 } from "./layout.ts";
 import { getLayoutNode } from "./layout-node.ts";
 import { decodeMouseButton, isMouseSequence, parseSgrMouseEvent, parseWheelEvent } from "./mouse-input.ts";
+import { type RegionScroll, scrollRegion } from "./scroll-region.ts";
 import {
 	reflowSelection,
 	selectionBounds,
@@ -261,6 +262,8 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	#maxRenderFps = DEFAULT_REFRESH_RATE;
 	private layoutRoot: Component | undefined;
 	private currentLayout: LayoutFrame | undefined;
+	/** Scroll position of the primary scroll view in the frame the terminal shows. */
+	#paintedScroll: { readonly view: ScrollView; readonly top: number } | undefined;
 	private readonly implicitDocument: Component;
 	private readonly implicitScrollView: ScrollView;
 	private readonly flashes: AltScreenFlashContainer;
@@ -1754,6 +1757,21 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		this.paintScreen();
 	}
 
+	/** Has the terminal scroll the rows the primary scroll view moved since the last frame, when that saves writes. */
+	private scrollPainted(layout: LayoutFrame, screen: readonly string[]): RegionScroll | undefined {
+		const view = layout.primaryScrollView;
+		const painted = this.#paintedScroll;
+		if (!view || painted?.view !== view) return undefined;
+		const rect = getScrollViewBox(layout, view)?.clip;
+		if (!rect || rect.x !== 0 || rect.width !== layout.width) return undefined;
+		return scrollRegion(
+			this.previousScreen,
+			screen,
+			{ top: rect.y, height: rect.height },
+			view.scrollTop - painted.top,
+		);
+	}
+
 	private paintScreen(entry?: { mouseSequence: string; disableMouse: string }): void {
 		const width = Math.max(1, this.terminal.columns);
 		const height = Math.max(1, this.terminal.rows);
@@ -1830,11 +1848,14 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 				if (placement) stationaryPlacements.set(row, placement);
 			}
 		}
+		const scroll = redrawImages || hadUploadedKittyImages ? undefined : this.scrollPainted(nextLayout, screen);
+		if (scroll) buffer += scroll.sequence;
+		const shown = scroll?.screen ?? this.previousScreen;
 		// The first written row starts from whatever state the terminal is in and keeps its whole segment reset; a later
 		// row starts from the default state its predecessor left, so it drops the part of the reset that changes nothing.
 		let defaultState = false;
 		for (let row = 0; row < height; row++) {
-			if (!fullRedraw && !imagesNeedRedraw && screen[row] === this.previousScreen[row]) continue;
+			if (!fullRedraw && !imagesNeedRedraw && screen[row] === shown[row]) continue;
 			const placement = stationaryPlacements.get(row);
 			if (clearRowsBeforeKittyImages && isImageLine(screen[row] ?? "") && !placement) continue;
 			const line = placement?.text ?? preparedKittyScreen.lines[row] ?? "";
@@ -1883,5 +1904,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		this.previousScreenWidth = width;
 		this.previousScreenHeight = height;
 		this.currentLayout = nextLayout;
+		const scrolled = nextLayout.primaryScrollView;
+		this.#paintedScroll = scrolled && { view: scrolled, top: scrolled.scrollTop };
 	}
 }
