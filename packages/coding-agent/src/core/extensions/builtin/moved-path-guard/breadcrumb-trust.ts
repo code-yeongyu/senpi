@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { MOVED_BREADCRUMB_FILE, type MovedBreadcrumb, parseMovedBreadcrumb } from "./breadcrumb.ts";
 import { logGuardEvent } from "./guard-log.ts";
 import { fileFacts, type Lookup } from "./lookups.ts";
-import { DESKTOP_HOME_MARKER_FILE, parseDesktopHomeMarker } from "./home-marker.ts";
+import { DESKTOP_HOME_MARKER_FILE, type DesktopHomeMarker, parseDesktopHomeMarker } from "./home-marker.ts";
 import { matchMovedPrefix, type PathPlatform } from "./path-match.ts";
 
 export interface MovedPath {
@@ -121,6 +121,10 @@ function ignoreBreadcrumb(file: string, reason: string): undefined {
 	return undefined;
 }
 
+/** Whether the breadcrumb names a home under the user's home; see `movedToInHome`. */
+export const isInHome = (breadcrumb: MovedBreadcrumb, homes: readonly string[], platform: PathPlatform): boolean =>
+	homes.some((home) => matchMovedPrefix(breadcrumb.movedTo, home, [[]], platform));
+
 /**
  * Every OmO desktop data home lives under the user's home (`~/.omo/desktop`, `~/.omo-app`; plan 1.1), so a
  * breadcrumb naming anywhere else is ignored before the walk touches that folder: a committed or planted breadcrumb
@@ -134,7 +138,7 @@ export function movedToInHome(
 	homes: readonly string[],
 	platform: PathPlatform,
 ): boolean {
-	if (homes.some((home) => matchMovedPrefix(breadcrumb.movedTo, home, [[]], platform))) return true;
+	if (isInHome(breadcrumb, homes, platform)) return true;
 	ignoreBreadcrumb(breadcrumbFile(dir), "movedTo is outside the user's home");
 	return false;
 }
@@ -169,20 +173,22 @@ export interface FolderReply {
  */
 export function trustedFolder(dir: string, folder: FolderReply | undefined, read: TrustedJson | undefined): boolean {
 	if (folder === undefined || read === undefined) return false;
-	if (process.platform === "win32") return true;
+	const problem = folderProblem(folder, read);
+	if (problem === undefined) return true;
+	ignoreBreadcrumb(breadcrumbFile(dir), problem);
+	return false;
+}
+
+/** Why the folder may not hold the breadcrumb that was read, or `undefined` when it may; see `trustedFolder`. */
+export function folderProblem(folder: FolderReply, read: TrustedJson): string | undefined {
+	if (process.platform === "win32") return undefined;
 	const { stats } = folder;
 	const owned = stats.directory && stats.uid === process.getuid?.() && (stats.mode & 0o022) === 0;
 	// senpi#2934: where the resolver bound the read to the folder that passed, the breadcrumb there must be the file
 	// that was read, so a link above the folder repointed between the read and this check cannot pair the two.
 	const sameFile = !folder.bound || folder.breadcrumbIdentity === read.identity;
-	if (owned && sameFile) return true;
-	ignoreBreadcrumb(
-		breadcrumbFile(dir),
-		owned
-			? "the breadcrumb read is not the one in the folder that was checked"
-			: "its folder is shared or not the user's",
-	);
-	return false;
+	if (!owned) return "its folder is shared or not the user's";
+	return sameFile ? undefined : "the breadcrumb read is not the one in the folder that was checked";
 }
 
 export function parsedBreadcrumb(dir: string, raw: unknown): MovedBreadcrumb | undefined {
@@ -202,7 +208,7 @@ export function trustedBreadcrumb(
 	markerRaw: unknown,
 	platform: PathPlatform,
 ): MovedBreadcrumb | undefined {
-	if (matchMovedPrefix(breadcrumb.movedTo, dir, [[]], platform))
+	if (movedIntoItself(dir, breadcrumb, platform))
 		return ignoreBreadcrumb(breadcrumbFile(dir), "movedTo is the breadcrumb's own folder or inside it");
 	const marker = parseDesktopHomeMarker(markerRaw);
 	if (marker.kind === "newer") {
@@ -212,10 +218,24 @@ export function trustedBreadcrumb(
 		});
 		return undefined;
 	}
-	if (marker.kind !== "valid" || marker.homeId !== breadcrumb.homeId)
+	if (!isMarkerOf(marker, breadcrumb))
 		return ignoreBreadcrumb(breadcrumbFile(dir), "movedTo holds no desktop home marker with this homeId");
 	return breadcrumb;
 }
+
+const movedIntoItself = (dir: string, breadcrumb: MovedBreadcrumb, platform: PathPlatform): boolean =>
+	matchMovedPrefix(breadcrumb.movedTo, dir, [[]], platform) !== undefined;
+
+const isMarkerOf = (marker: DesktopHomeMarker, breadcrumb: MovedBreadcrumb): boolean =>
+	marker.kind === "valid" && marker.homeId === breadcrumb.homeId;
+
+/** The decision of `trustedBreadcrumb` without a log line. */
+export const isBoundToHome = (
+	dir: string,
+	breadcrumb: MovedBreadcrumb,
+	markerRaw: unknown,
+	platform: PathPlatform,
+): boolean => !movedIntoItself(dir, breadcrumb, platform) && isMarkerOf(parseDesktopHomeMarker(markerRaw), breadcrumb);
 
 /** The listed prefix `canonical` lies under, with its mapped path; the caller still checks the prefix is not live again. */
 export function movedMatch(

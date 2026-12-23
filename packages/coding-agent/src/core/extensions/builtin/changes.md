@@ -1,3 +1,22 @@
+## 2026-12-23 - Account commands know stored accounts while auth.json is locked (senpi#9434, PR #9459)
+
+### What changed
+
+- `anthropic-subscription/account-command.ts`, `gpt-account.ts`, `account/index.ts`: read the store with `readWhileBusy()` before listing; `/claude-account` also before pin, unpin, remove and unblock.
+- `anthropic-subscription/account-list.ts`, `account-list-view.ts`: a blank account says why.
+
+### Why
+
+- Memory is empty when another process held the lock at startup, and "not loaded" was shown as "none".
+
+### Why an extension could not handle it
+
+- These are the built-in account extensions.
+
+### Expected merge conflict zones
+
+- LOW: `showAccounts()` in each command.
+
 ## 2026-12-22 - The moved-path guard refuses every call it could not check to the end (senpi#9424, senpi#9430, senpi#9433, PR #9428)
 
 ### What changed

@@ -35,6 +35,7 @@ export {
 	refuseUnmountedAutomountPath,
 	UNMOUNTED_AUTOMOUNT,
 } from "./files/automount-trigger.ts";
+export { type HostAnswer, lookUpHosts } from "./files/host-addresses.ts";
 export {
 	type FileFacts,
 	type LookupAnswers,

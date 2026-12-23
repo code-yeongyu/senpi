@@ -3,7 +3,7 @@ import type { MovedBreadcrumb } from "./breadcrumb.ts";
 import type { MovedPath } from "./breadcrumb-trust.ts";
 import { currentPathPlatform, matchMovedPrefix, type PathPlatform } from "./path-match.ts";
 
-const LEGACY_ROOT_NAMES = [".t3", ".omo-app"] as const;
+export const LEGACY_ROOT_NAMES = [".t3", ".omo-app"] as const;
 
 /** Whether `path` is, by text, a legacy data root directly under one of the user's home spellings. */
 export const isLegacyRoot = (path: string, homes: readonly string[], platform: PathPlatform): boolean =>

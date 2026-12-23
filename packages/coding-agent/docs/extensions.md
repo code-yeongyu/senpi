@@ -753,6 +753,8 @@ An idle session with no work emits no abort. A running turn reports its interrup
 
 Fired before a started session runtime is torn down. Use this to clean up resources opened from `session_start` or other session-scoped hooks.
 
+On a reload it fires after the next extensions are loaded, so for a moment both sets exist. If loading fails, the running extensions keep running and receive neither `session_shutdown` nor `session_start`.
+
 ```typescript
 pi.on("session_shutdown", async (event, ctx) => {
   // event.reason - "quit" | "reload" | "new" | "resume" | "fork"

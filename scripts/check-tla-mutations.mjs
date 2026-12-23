@@ -10,14 +10,20 @@ const faults = {
 		[
 			"if (parent !== \"joiningChild\" || child !== \"exited\") return",
 			"if (parent !== \"joiningChild\") return",
-			"catchableExitReapsChildFirst",
+			"invariant_catchableExitReapsChildFirst",
 			"parentExitsAfterJoin"
 		],
 		[
-			"if (pipeClosed || parent === \"sigkilled\" || parent === \"exitedCatchable\") {",
+			"if (child !== \"arming\" || !watchdogArmed) return",
+			"if (child !== \"arming\") return",
+			"invariant_workNeedsArmedWatchdog",
+			"childStartsWork"
+		],
+		[
+			"if (parent === \"sigkilled\") {",
 			"if (false) {",
-			"noPostDeathWrites",
-			"childArmsLifetimeWatch"
+			"invariant_noWorkStartsAfterParentDeath",
+			"childStartsWork"
 		]
 	],
 	"eval-binding-lifecycle": [
@@ -181,7 +187,8 @@ const faults = {
 		[" || running !== 0", "", "serialRebuild", "begin"],
 		["if (disposedAt >= 0)", "if (false)", "noStartAfterDisposal", "begin"],
 		["captured = current", "captured = 1", "retireCurrent", "finish"],
-		["recovered++", "", "restartOnLoadFailure", "finish"],
+		["if (shut === 1) recovered++", "", "shutRunnerIsAnswered", "finish"],
+		["if (shut === 1) recovered++", "recovered++", "shutRunnerIsAnswered", "finish"],
 		['  tail = "ready"', '  tail = loadFailed ? "rejected" : "ready"', "tailAcceptsNext", "finish"],
 		["work++", "", "barrierCoversTail", "admit"],
 	],

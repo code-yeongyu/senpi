@@ -1,5 +1,48 @@
 # changes — senpi-monorepo root
 
+## 2026-12-22 - The Windows stop test opens ping without Get-Process (senpi#9486)
+
+### What changed
+
+- `packages/pty/test/pipe-fallback.test.ts`: the helper of the #9439 test gets `ping`'s handle through `[Diagnostics.Process]::GetProcessById()`. Assertions and time limits are unchanged.
+- `packages/pty/runtime/windows-process-tree.mjs`: a comment gives the measured time of `cscript.exe`. No behaviour changes.
+
+### Why
+
+- `Get-Process` took 18 to 42 s on Windows arm64, so the test's 30 s limit ended before the stop it checks.
+- Correction of the senpi#9474 entry: as the first call on 28 fresh Windows machines `cscript.exe` took 252 to 1146 ms. This replaces its "under 0.5 s", which came from 4 machines.
+
+### Why an extension could not handle it
+
+- A test and a comment of the PTY package.
+
+### Expected merge conflict zones
+
+- LOW: `packages/pty` is fork-owned.
+
+## 2026-12-22 - A failed Windows stop names its step and its error or time limit (senpi#9474)
+
+### What changed
+
+- `packages/pty/runtime/windows-process-tree.mjs`, `packages/pty/runtime/windows-process-tree.d.mts`: `windowsProcessCreatedAtAsync()` and, with a recorded root identity, `windowsTreeKillArgs()` and its async twin fail with the reason (time limit, exit code or start error) instead of returning `undefined`.
+- `packages/pty/src/process-tree.ts`: `terminateWindowsTree()` returns the step it is in and why it failed.
+- `packages/pty/runtime/windows-process-list.jscript` (new), `packages/pty/runtime/windows-process-tree.mjs`: a stop finds the shell's start time and its programs through `cscript.exe` (3 s limit each) and asks PowerShell only when that fails (15 s and 3 s, were 5 s and 1 s). A signal forwarded without a recorded identity still uses PowerShell with 1 s.
+- `packages/pty/src/registry.ts`, `packages/pty/src/registry-types.ts`: a stop's grace is at least `stopLookupMs`, which only a Windows pipe session sets (8.5 s for both lookups, so a stop stays below the 10 s a closing session or a stopping host allows). It was 5 s, and the forced stop after it ended the shell the lookup is anchored on.
+- `packages/pty/src/pipe-fallback.ts`, `packages/pty/src/session-types.ts`, `packages/pty/src/session.ts`: `programsUnaccounted()` and `programsMayRemain` carry that reason instead of a boolean.
+
+### Why
+
+- A stop on Windows arm64 failed in CI and its log could not tell an unread start time from a failed listing or a `taskkill` that did not start.
+- Measured on hosted Windows arm64 machines: the first PowerShell start took 3 to over 8 s, longer than a stop can wait inside the 10 s shutdown limits, and the programs kept running. `cscript.exe` answered in under 0.5 s as the first call.
+
+### Why an extension could not handle it
+
+- The process lookup and its errors are internal to the PTY package.
+
+### Expected merge conflict zones
+
+- LOW: `packages/pty` is fork-owned.
+
 ## 2026-12-22 - A Windows stop reports when it could not account for a session's programs (senpi#9454)
 
 ### What changed

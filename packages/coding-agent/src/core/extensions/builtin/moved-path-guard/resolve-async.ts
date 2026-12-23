@@ -1,5 +1,7 @@
 import { homedir } from "node:os";
 import { dirname, join, parse, relative, resolve } from "node:path";
+import { MachineOpError } from "@code-yeongyu/senpi-machine-ops";
+import { RESOLUTION_TIMED_OUT, withResolutionDeadline } from "../../../tools/bounded-realpath.ts";
 import {
 	breadcrumbFile,
 	fileIdentityAsync,
@@ -10,10 +12,11 @@ import {
 } from "./breadcrumb-trust.ts";
 import { isTooLong, locationOfImpossibleName } from "./impossible-name.ts";
 import { type CallLookups, createCallLookups, type Lookup } from "./lookups.ts";
+import { networkPathProblem } from "./network-paths.ts";
 import { currentPathPlatform, type PathPlatform } from "./path-match.ts";
 import { networkRoot } from "../../../../utils/network-root.ts";
 import { offThisMachine } from "./resolve.ts";
-import { failedReply, movedPathWalk, type ResolverStep } from "./walk.ts";
+import { failedReply, movedFolderWalk, movedPathWalk, type ResolverStep } from "./walk.ts";
 
 /** The one deadline of a tool call's check, whatever the number of paths it names. */
 export const CALL_DEADLINE_MS = 2000;
@@ -93,19 +96,37 @@ async function trustedFile(file: string, ask: Lookup): Promise<unknown> {
 	}
 }
 
+/** Whether this computer has a folder the desktop moved, through the probe's own lookups (senpi#9445). */
+async function hasMovedFolderOn(platform: PathPlatform, ask: Lookup): Promise<boolean> {
+	const walk = movedFolderWalk(platform);
+	let step = walk.next();
+	while (!step.done) step = walk.next(await answer(step.value, platform, ask));
+	return step.value;
+}
+
 /**
  * One walk step answered with asynchronous I/O; exported so a test can drive the walk step by step (senpi#2934). A step
  * that fails throws: the only failures that are answers are a missing breadcrumb or `.git`, a name no file system can
  * hold, and a folder another user has closed.
  */
-export async function answer(step: ResolverStep, platform: PathPlatform, ask: Lookup): Promise<unknown> {
+export async function answer(
+	step: ResolverStep,
+	platform: PathPlatform,
+	ask: Lookup,
+	hasMovedFolder: () => Promise<boolean> = () => hasMovedFolderOn(platform, ask),
+): Promise<unknown> {
 	// A moved data folder lies on this machine, so a network root or an unmounted automount is told apart from one without
 	// a probe; a probe there would hold a filesystem pool thread for good (senpi#7157).
 	if (step.op === "canonical" ? networkRoot(step.path, platform) : offThisMachine(step, platform))
 		return failedReply(step);
 	switch (step.op) {
-		case "canonical":
-			return location(step.path, ask);
+		case "canonical": {
+			const canonical = await location(step.path, ask);
+			// A local link can lead onto the network too (senpi#9445).
+			const network = await networkPathProblem([canonical], hasMovedFolder, platform);
+			if (network) throw new MachineOpError("policy_denied", network.why);
+			return canonical;
+		}
 		case "json":
 			return trustedFile(step.file, ask);
 		case "home":
@@ -136,6 +157,8 @@ export interface MovedPathProbe {
 	resolve(path: string): Promise<MovedPath | undefined>;
 	/** Whether the path exists; `false` too when that has no answer, so that `resolve` decides. */
 	exists(path: string): Promise<boolean>;
+	/** Whether this computer has a folder the desktop moved; a lookup that fails or runs out of time rejects. */
+	hasMovedFolder(): Promise<boolean>;
 	/** The path whose lookup the check waits for. */
 	waitsFor(): string | undefined;
 	/** Ends the check, and the helper process if it needed one. */
@@ -151,12 +174,25 @@ export function createMovedPathProbe(
 	lookups: CallLookups = createCallLookups(),
 ): MovedPathProbe {
 	const { ask, waitsFor, close } = lookups;
+	let movedFolder: Promise<boolean> | undefined;
+	/** Whether this computer has a moved folder, read through the same lookups and bounded by the call's deadline. */
+	const hasMovedFolder = (): Promise<boolean> => {
+		movedFolder ??= withResolutionDeadline(hasMovedFolderOn(platform, ask), CALL_DEADLINE_MS).then((found) => {
+			if (found === RESOLUTION_TIMED_OUT)
+				throw new MachineOpError(
+					"policy_denied",
+					`the check for a folder that moved did not finish within ${CALL_DEADLINE_MS / 1000} seconds`,
+				);
+			return found;
+		});
+		return movedFolder;
+	};
 	const answers = new Map<string, Promise<unknown>>();
 	const shared = (step: ResolverStep): Promise<unknown> => {
 		const key = stepKey(step);
 		const known = answers.get(key);
 		if (known) return known;
-		const asked = answer(step, platform, ask);
+		const asked = answer(step, platform, ask, hasMovedFolder);
 		answers.set(key, asked);
 		return asked;
 	};
@@ -183,6 +219,7 @@ export function createMovedPathProbe(
 			return undefined;
 		},
 		exists: (path) => pathExists(path, ask).catch(() => false),
+		hasMovedFolder,
 		waitsFor,
 		close,
 	};

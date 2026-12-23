@@ -1,3 +1,21 @@
+## 2026-12-22 - A refused config reference is a typed cause of the failed turn (senpi#9465)
+
+### What changed
+
+- `packages/ai/src/api/lazy.ts`: the setup-failure message carries `errorCause: { type: "config_reference", reason }` when a config reference was refused.
+
+### Why
+
+- A key read through a `$file` reference was reported as ready while the engine would refuse the file; a client learned of it only from the failed turn's text.
+
+### Why an extension could not handle it
+
+- The message is built inside the provider stream wrapper, before any extension sees it.
+
+### Expected merge conflict zones
+
+- LOW: `createSetupErrorMessage` in `packages/ai/src/api/lazy.ts`.
+
 ## 2026-12-22 - Claude 5.6 thinking rule and recovery from refused strict tools (senpi#9393)
 
 ### What changed
