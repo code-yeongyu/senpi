@@ -218,7 +218,7 @@ const WINDOWS_SUITE_JOBS = {
 	"bundled-shell-windows": {
 		// senpi#9101: new and unmeasured, so its cap is 5 until ten main runs exist.
 		"bundled-shell-windows": { suites: [
-			{ id: "bundled_shell", cap: 5, dir: "packages/coding-agent", shell: "bash", run: "node ../../scripts/run-tests.mjs vitest run test/suite/regressions/9094-bundled-shell-windows.test.ts --reporter=default --reporter=json --outputFile=vitest-bundled-shell.json\nnode ../../scripts/vitest-executed-count.mjs --report vitest-bundled-shell.json --file test/suite/regressions/9094-bundled-shell-windows.test.ts --expect 6\n" },
+			{ id: "bundled_shell", cap: 5, dir: "packages/coding-agent", shell: "bash", run: "node ../../scripts/run-tests.mjs vitest run test/suite/regressions/9094-bundled-shell-windows.test.ts --reporter=default --reporter=json --outputFile=vitest-bundled-shell.json\nnode ../../scripts/vitest-executed-count.mjs --report vitest-bundled-shell.json --file test/suite/regressions/9094-bundled-shell-windows.test.ts --expect 7\n" },
 		] },
 	},
 };
