@@ -3,6 +3,7 @@ import {
 	type EditorOptions,
 	type EditorTheme,
 	isWarpWslSession,
+	isWindowsTerminalNativeSession,
 	isWindowsTerminalWslSession,
 	type TUI,
 	truncateToWidth,
@@ -150,10 +151,11 @@ export class CustomEditor extends Editor {
 			return;
 		}
 
-		// Warp and Windows Terminal on WSL send an empty bracketed paste for a clipboard bitmap.
+		// Windows Terminal, and Warp on WSL, send an empty bracketed paste for a clipboard bitmap.
 		if (
 			this.keybindings.matches(data, "app.clipboard.pasteImage") ||
-			(data === "\x1b[200~\x1b[201~" && (isWarpWslSession() || isWindowsTerminalWslSession()))
+			(data === "\x1b[200~\x1b[201~" &&
+				(isWarpWslSession() || isWindowsTerminalWslSession() || isWindowsTerminalNativeSession()))
 		) {
 			this.onPasteImage?.();
 			return;
