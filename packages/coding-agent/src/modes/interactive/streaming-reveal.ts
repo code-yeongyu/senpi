@@ -1,5 +1,5 @@
 import type { AssistantMessage } from "@earendil-works/pi-ai";
-import { graphemeSegments } from "@earendil-works/pi-tui";
+import { graphemeSegments, steadyInterval, type Ticker } from "@earendil-works/pi-tui";
 import type { AssistantMessageComponent } from "./components/assistant-message.ts";
 import { BlockUnitCounter, buildDisplayMessage, countVisibleUnits } from "./streaming-reveal-content.ts";
 import {
@@ -41,7 +41,7 @@ export class StreamingRevealController {
 		this.#unitCounter.slice(index, text, units);
 	#target: AssistantMessage | undefined;
 	#component: StreamingRevealComponent | undefined;
-	#timer: NodeJS.Timeout | undefined;
+	#timer: Ticker | undefined;
 	#timerFps: number | undefined;
 	#revealed = 0;
 	#lastTickAt = 0;
@@ -200,14 +200,12 @@ export class StreamingRevealController {
 		if (this.#timer && this.#timerFps === fps) return;
 		this.#stopTimer();
 		this.#lastTickAt = performance.now();
-		const timer = setInterval(() => this.#tick(), 1000 / fps);
-		timer.unref();
-		this.#timer = timer;
+		this.#timer = steadyInterval(1000 / fps, () => this.#tick());
 		this.#timerFps = fps;
 	}
 
 	#stopTimer(): void {
-		if (this.#timer) clearInterval(this.#timer);
+		this.#timer?.stop();
 		this.#timer = undefined;
 		this.#timerFps = undefined;
 	}

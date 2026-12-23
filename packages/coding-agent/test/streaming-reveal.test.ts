@@ -82,13 +82,13 @@ function revealedUnitsPerFrame(sharedContent: boolean): { readonly units: number
 describe("StreamingRevealController", () => {
 	test("#given an active reveal #when begin replaces it #then cancels the old interval", () => {
 		vi.useFakeTimers();
-		const clearIntervalSpy = vi.spyOn(globalThis, "clearInterval");
+		const clearTimerSpy = vi.spyOn(globalThis, "clearTimeout");
 		const { component, controller } = makeController();
 
 		controller.begin(component, makeMessage([{ type: "text", text: "first" }]));
 		controller.begin(new RecordingComponent(), makeMessage([{ type: "text", text: "second" }]));
 
-		expect(clearIntervalSpy).toHaveBeenCalledTimes(1);
+		expect(clearTimerSpy).toHaveBeenCalledTimes(1);
 		controller.stop();
 	});
 
@@ -150,7 +150,7 @@ describe("StreamingRevealController", () => {
 	test("#given an active reveal #when smoothing is disabled #then snaps full and cancels pacing", () => {
 		vi.useFakeTimers();
 		let smooth = true;
-		const clearIntervalSpy = vi.spyOn(globalThis, "clearInterval");
+		const clearTimerSpy = vi.spyOn(globalThis, "clearTimeout");
 		const { component, controller, requestRender } = makeController({ smooth: () => smooth });
 		controller.begin(component, makeMessage([{ type: "text", text: "chunk" }]));
 
@@ -161,7 +161,7 @@ describe("StreamingRevealController", () => {
 		vi.advanceTimersByTime(1000);
 
 		expect(latestMessage(component)).toBe(finalTarget);
-		expect(clearIntervalSpy).toHaveBeenCalledTimes(1);
+		expect(clearTimerSpy).toHaveBeenCalledTimes(1);
 		expect(component.messages).toHaveLength(updates);
 		expect(requestRender).not.toHaveBeenCalled();
 	});
@@ -236,8 +236,8 @@ describe("StreamingRevealController", () => {
 	test("#given fps changes while active #when target resyncs #then restarts at the new fps", () => {
 		vi.useFakeTimers();
 		let fps = DEFAULT_SMOOTH_FPS;
-		const setIntervalSpy = vi.spyOn(globalThis, "setInterval");
-		const clearIntervalSpy = vi.spyOn(globalThis, "clearInterval");
+		const setTimerSpy = vi.spyOn(globalThis, "setTimeout");
+		const clearTimerSpy = vi.spyOn(globalThis, "clearTimeout");
 		const { component, controller } = makeController({ fps: () => fps });
 		const target = makeMessage([{ type: "text", text: "a".repeat(100) }]);
 		controller.begin(component, target);
@@ -245,9 +245,9 @@ describe("StreamingRevealController", () => {
 		fps = 240;
 		controller.setTarget(target);
 
-		expect(setIntervalSpy).toHaveBeenNthCalledWith(1, expect.any(Function), 1000 / DEFAULT_SMOOTH_FPS);
-		expect(setIntervalSpy).toHaveBeenNthCalledWith(2, expect.any(Function), 1000 / 240);
-		expect(clearIntervalSpy).toHaveBeenCalledTimes(1);
+		expect(setTimerSpy).toHaveBeenNthCalledWith(1, expect.any(Function), Math.round(1000 / DEFAULT_SMOOTH_FPS));
+		expect(setTimerSpy).toHaveBeenNthCalledWith(2, expect.any(Function), Math.round(1000 / 240));
+		expect(clearTimerSpy).toHaveBeenCalledTimes(1);
 		controller.stop();
 	});
 
@@ -301,7 +301,7 @@ describe("StreamingRevealController", () => {
 	test("#given an active reveal #when its timer starts #then the handle is unrefed", () => {
 		const unref = vi.fn();
 		const handle = { unref } as unknown as NodeJS.Timeout;
-		vi.spyOn(globalThis, "setInterval").mockReturnValue(handle);
+		vi.spyOn(globalThis, "setTimeout").mockReturnValue(handle);
 		const { component, controller } = makeController();
 
 		controller.begin(component, makeMessage([{ type: "text", text: "pending" }]));

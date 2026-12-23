@@ -1,4 +1,5 @@
 import { parseStreamingJson } from "@earendil-works/pi-ai";
+import { steadyInterval, type Ticker } from "@earendil-works/pi-tui";
 import type { ToolExecutionComponent } from "./components/tool-execution.ts";
 import { DEFAULT_SMOOTH_FPS, MIN_SMOOTH_FPS, nextStep } from "./streaming-reveal.ts";
 
@@ -38,7 +39,7 @@ export class ToolArgsRevealController {
 	readonly #getSmoothStreamingFps: () => number;
 	readonly #requestRender: () => void;
 	readonly #states = new Map<string, ToolArgsRevealState>();
-	#timer: NodeJS.Timeout | undefined;
+	#timer: Ticker | undefined;
 	#timerFps: number | undefined;
 
 	constructor(options: ToolArgsRevealControllerOptions) {
@@ -139,14 +140,12 @@ export class ToolArgsRevealController {
 		for (const state of this.#states.values()) {
 			if (state.revealed < state.target.length) state.lastTickAt = now;
 		}
-		const timer = setInterval(() => this.#tick(), 1000 / fps);
-		timer.unref();
-		this.#timer = timer;
+		this.#timer = steadyInterval(1000 / fps, () => this.#tick());
 		this.#timerFps = fps;
 	}
 
 	#stopTimer(): void {
-		if (this.#timer !== undefined) clearInterval(this.#timer);
+		this.#timer?.stop();
 		this.#timer = undefined;
 		this.#timerFps = undefined;
 	}

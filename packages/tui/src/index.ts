@@ -223,7 +223,7 @@ export {
 	wrapTmuxPassthrough,
 } from "./terminal-image.ts";
 export { sanitizeTerminalLabel, shortenImagePath } from "./terminal-text.ts";
-export { TICKER_GRID_MS, type Ticker, tickerClock } from "./ticker-clock.ts";
+export { steadyInterval, TICKER_GRID_MS, type Ticker, tickerClock } from "./ticker-clock.ts";
 export { copyLineSources, deferLineSources } from "./selection-source.ts";
 export {
 	encodeProgramStatus,
