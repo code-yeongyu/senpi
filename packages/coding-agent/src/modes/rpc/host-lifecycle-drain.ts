@@ -131,7 +131,7 @@ export class SupervisorDrain {
 			supervisorLog(`drain requested (${request.reason})`);
 			this.drain();
 		});
-		await writeDrainWatch(generation.drainWatchFile, { pid: process.pid }).catch((cause) => {
+		await writeDrainWatch(generation.drainWatchFile, { pid: process.pid, reportsHeld: true }).catch((cause) => {
 			supervisorLog(`cannot advertise the drain request: ${errorMessage(cause)}`);
 		});
 		return stop;
