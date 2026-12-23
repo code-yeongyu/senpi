@@ -12,6 +12,10 @@ const DEFAULT_RESIDENT_STRING_BUDGET_BYTES = 64 * 1024 * 1024;
 export const RESIDENT_STRING_PREFIX = "\u0000senpi-resident-string:v1:";
 /** Marks a token id as a page of the opened file (senpi#3968); the store's own ids are SHA-256 hex and never hold it. */
 export const PAGE_ID_MARK = "@";
+const PAGED_BODY_READ_ERROR =
+	"A paged session body can only be read through an awaited SessionManager read (senpi#3968)";
+/** No owner tokenizes a shorter string, so `restore` does not hash it. */
+const RESTORABLE_STRING_MIN_LENGTH = 1024;
 
 export interface ResidentStoreStats {
 	blobCount: number;
@@ -299,10 +303,32 @@ export class ResidentStringStore {
 		return walkStrings(value, "copy", (text) => this.residentToken(text, minLength, tokenIds)) as T;
 	}
 
-	/** Hydrate resident tokens reachable from `value` in place, such as the copies `externalizeCopy` made. */
-	materializeInPlace(value: unknown): void {
+	/**
+	 * Hydrate resident tokens reachable from `value` in place, such as the copies `externalizeCopy` made. Returns the ids
+	 * whose string is neither in memory nor in the blob directory: their tokens stay in `value`, which must then not reach
+	 * a consumer. Another process that opens the session removes the directory under a live one (senpi#1631).
+	 */
+	materializeInPlace(value: unknown): ReadonlySet<string> {
+		const missing = new Set<string>();
 		if (typeof value === "object" && value !== null)
-			walkStrings(value, "hydrate", (text) => this.materializeString(text));
+			walkStrings(value, "hydrate", (text) =>
+				this.materializeString(text, (id) => {
+					if (id.startsWith(PAGE_ID_MARK)) throw new Error(PAGED_BODY_READ_ERROR);
+					missing.add(id);
+					return undefined;
+				}),
+			);
+		return missing;
+	}
+
+	/** Holds every string of `value` that `wanted` names in memory again, and takes its id out of `wanted`. */
+	restore(value: object, wanted: Set<string>): void {
+		walkStrings(value, "hydrate", (text) => {
+			if (text.length < RESTORABLE_STRING_MIN_LENGTH || wanted.size === 0) return text;
+			const id = createHash("sha256").update(text, "utf8").digest("hex");
+			if (wanted.delete(id)) this.residentToken(text, 0);
+			return text;
+		});
 	}
 
 	private externalizeString(text: string): string {
@@ -342,7 +368,7 @@ export class ResidentStringStore {
 		const id = text.slice(RESIDENT_STRING_PREFIX.length);
 		if (id.startsWith(PAGE_ID_MARK)) {
 			if (onMissing) return onMissing(id) ?? text;
-			throw new Error("A paged session body can only be read through an awaited SessionManager read (senpi#3968)");
+			throw new Error(PAGED_BODY_READ_ERROR);
 		}
 		const resident = this.strings.get(id);
 		if (resident !== undefined) {

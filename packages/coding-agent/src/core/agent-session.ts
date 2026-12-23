@@ -502,6 +502,7 @@ import type { ChildLifecycleReport, LifecycleApi, SessionLifecycleEvent } from "
 import { createSessionLogger, type SessionLogger } from "./session-log.ts";
 import { compactionReplyLanguageFields } from "./compaction-reply-language.ts";
 import type { BranchSummaryEntry, CompactionEntry, SessionEntry, SessionProjection } from "./session-manager.ts";
+import { withoutResidentTokens } from "./session-resident-tokens.ts";
 import {
 	buildSessionContext,
 	buildSessionProjection,
@@ -3220,10 +3221,10 @@ export class AgentSession {
 		this.agent.transformContext = async (messages, signal) => {
 			// The idle path tokenizes agent.state.messages in place; every provider
 			// request re-hydrates here so tokens can never reach a model.
-			this.sessionManager.getResidentStore().materializeInPlace(messages);
+			const readable = await this._hydrateForRequest(messages);
 			const model = this.model;
 			const shaped = this._requestShapeRecovery.apply(
-				previousTransformContext ? await previousTransformContext(messages, signal) : messages,
+				previousTransformContext ? await previousTransformContext(readable, signal) : readable,
 			);
 			const transformed =
 				model !== undefined && supportsConfigurationUpdate(model)
@@ -3880,10 +3881,35 @@ export class AgentSession {
 	 */
 	private _runtimeMessages(): AgentMessage[] {
 		if (this._runtimeMessagesTokenized) {
-			this._runtimeMessagesTokenized = false;
-			this.sessionManager.getResidentStore().materializeInPlace(this.agent.state.messages);
+			// What could not be read stays marked: the next provider request restores it (senpi#1631).
+			const missing = this.sessionManager.getResidentStore().materializeInPlace(this.agent.state.messages);
+			this._runtimeMessagesTokenized = missing.size > 0;
 		}
 		return this.agent.state.messages;
+	}
+
+	/**
+	 * `messages` as a provider may see them. A string whose blob is gone is read from the session file again; one that is
+	 * not there either is replaced by a note, because a token in its place fails this request and every later one
+	 * (senpi#1631).
+	 */
+	private async _hydrateForRequest(messages: AgentMessage[]): Promise<AgentMessage[]> {
+		const store = this.sessionManager.getResidentStore();
+		const missing = store.materializeInPlace(messages);
+		if (missing.size === 0) return messages;
+		let error: unknown;
+		try {
+			await this.sessionManager.restoreResidentStrings(missing);
+		} catch (cause) {
+			error = cause;
+		}
+		const lost = store.materializeInPlace(messages);
+		this._sessionLogger.warn("resident_strings_restored", {
+			missing: missing.size,
+			lost: lost.size,
+			...(error === undefined ? {} : { error: error instanceof Error ? error.message : String(error) }),
+		});
+		return lost.size === 0 ? messages : withoutResidentTokens(messages);
 	}
 
 	/** Byte-derived size of the context an admission decision would carry. */
