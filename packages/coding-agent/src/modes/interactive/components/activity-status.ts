@@ -28,7 +28,7 @@ const ACTIVITY_STATUS_KEYS = [
 	LIFECYCLE_STATUS_KEY,
 ] as const;
 
-/** Parts of a `waiting_human` text that say why it waits or stopped; the others only name background work. */
+/** Parts of a `waiting_human` text that say why it waits or stopped. */
 const HUMAN_REASON =
 	/^(?:question|approval|goal_blocked|goal_paused|stalled|interrupted_run|deadline|goal_guard|todo_guard|aborted|no_wake)(?:: |$)/;
 /** Reasons the goal status already shows. */
@@ -42,9 +42,6 @@ const LIFECYCLE_LABELS: Readonly<Record<string, string>> = {
 
 /** Waits the goal countdown stands for: it counts the work that has no line of its own on screen. */
 const COUNTED_WAIT = /^waiting_(?:background|children)\b/;
-
-/** Background sources the footer's `watching` status or the goal countdown already shows. */
-const SHOWN_BACKGROUND = /^(?:terminal-monitors|goal-monitor)$/;
 
 const PURSUING_GOAL = /^(Pursuing goal)(?: \((.+)\))?$/;
 const GOAL_GRADIENT_COLUMNS = 26;
@@ -80,13 +77,12 @@ function isCoveredLifecycle(text: string): boolean {
  * one earlier or ended its reply with one; a question that is still open has its own dialog or widget on screen.
  */
 function isQuietLifecycle(text: string): boolean {
-	if (/^done\b/.test(text) || waitsOnlyFor(text, /^question$/)) return true;
-	if (!text.startsWith("waiting_background \u00b7 ")) return false;
-	const sources = Array.from(text.matchAll(/ \u00b7 ([\w-]+): /g), (match) => match[1] ?? "");
-	return sources.length > 0 && sources.every((source) => SHOWN_BACKGROUND.test(source));
+	return /^done\b/.test(text) || waitsOnlyFor(text, /^question$/);
 }
 
 function lifecycleText(text: string): string {
+	const work = /^waiting_(?:children|background) \u00b7 (\d.*)$/.exec(text)?.[1];
+	if (work !== undefined) return `Waiting for ${work}`;
 	const state = text.split(" \u00b7 ", 1)[0] ?? text;
 	return (LIFECYCLE_LABELS[state] ?? state) + text.slice(state.length);
 }

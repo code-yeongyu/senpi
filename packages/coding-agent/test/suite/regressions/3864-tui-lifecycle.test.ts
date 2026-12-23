@@ -19,7 +19,7 @@ afterEach(async () => {
 
 const terminal = (h?: Harness) => createTuiLifecycle(cleanups, h);
 
-it("renders initial lifecycle status and live named child/background waits from the real bus, matching RPC content", async () => {
+it("renders initial lifecycle status and counts live child/background waits from the real bus, while RPC names them", async () => {
 	const { h, publish } = await createLifecycleHarness();
 	const { mode } = await terminal(h);
 	expect(h.session.lifecycle.state).toBe("done");
@@ -44,17 +44,15 @@ it("renders initial lifecycle status and live named child/background waits from 
 		lifecycle: { ...lifecycle, observedAt: expect.any(String) },
 	});
 	const output = render(mode);
-	expect(output).toContain("Waiting for subagents");
-	expect(output).toContain("children: 2");
-	for (const source of [...(lifecycle.waitingOn?.childSources ?? []), ...(lifecycle.waitingOn?.background ?? [])])
-		for (const item of source.items ?? []) expect(output).toContain(item.label ?? item.id);
+	expect(output).toContain("Waiting for 2 subagents · 1 terminal");
+	for (const name of ["Compile parser", "Watch build"]) expect(JSON.stringify(lifecycle.waitingOn)).toContain(name);
 	render(mode, 40);
 });
 
 it.each([
 	{
 		state: "waiting_children" as const,
-		label: "Waiting for subagents",
+		label: "Waiting for 1 subagent",
 		lastStop: { cause: "deadline" as const, deadline: "max_runtime" as const },
 		text: "deadline: max_runtime",
 	},
@@ -95,7 +93,7 @@ it.each([
 	expect(render(mode)).toContain("goal_blocked");
 });
 
-it("renders a lost child failure and named child reports without inventing model activity", async () => {
+it("renders a lost child failure and a reported child without inventing model activity", async () => {
 	const { harness, mode, base } = await terminal();
 	emit(harness.session, { ...base, state: "failed", failure: { reason: "lost", taskId: "lost-task", runEpoch: 2 } });
 	expect(render(mode)).toContain("Failed");
@@ -120,7 +118,7 @@ it("renders a lost child failure and named child reports without inventing model
 			],
 		},
 	});
-	expect(render(mode)).toContain("Review schema");
+	expect(render(mode)).toContain("Waiting for 1 subagent");
 	expect(render(mode)).not.toContain("activity: model");
 });
 

@@ -3553,6 +3553,13 @@ export class InteractiveMode {
 		);
 	}
 
+	/** Ultraworking already says that the session works; a message that asks for something still stands beside it. */
+	private ultraworkingCoversIndicator(): boolean {
+		const message = this.workingMessage;
+		const routine = message === undefined || Array.from(this.activeToolExecutions.values()).includes(message);
+		return routine && this.footerDataProvider.getExtensionStatuses().has(ULTRAWORKING_STATUS_KEY);
+	}
+
 	/** The activity statuses in the working indicator's look; ultraworking sweeps while the session works. */
 	private renderActivityStatuses(): string[] {
 		const active = this.activeStatusIndicator !== undefined;
@@ -3890,6 +3897,7 @@ export class InteractiveMode {
 				this.workingMessage ?? this.defaultWorkingMessage,
 				this.getWorkingIndicatorOptions(),
 				colorFn,
+				() => this.ultraworkingCoversIndicator(),
 			),
 		);
 	}
@@ -3913,6 +3921,8 @@ export class InteractiveMode {
 							this.ui,
 							this.workingMessage ?? this.defaultWorkingMessage,
 							this.getWorkingIndicatorOptions(),
+							undefined,
+							() => this.ultraworkingCoversIndicator(),
 						),
 			);
 		}

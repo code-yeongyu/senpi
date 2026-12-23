@@ -63,7 +63,7 @@ it("says it waits for background work only when that is more than the watched mo
 	waitFor(101, [monitors]);
 	expect(renderPromptBorder(mode, 120)).toBe("─".repeat(120));
 	waitFor(102, [monitors, { source: "senpi-codemode", activeCount: 1 }]);
-	expect(renderPromptBorder(mode, 120)).toContain("Waiting for background work");
+	expect(renderPromptBorder(mode, 120)).toContain("─ • Waiting for 1 eval ─");
 });
 
 it("leaves the prompt border plain once the session is done", async () => {
@@ -92,7 +92,7 @@ it("says it waits for the person only for waits that have no question on screen"
 	waitFor("question", 101);
 	expect(renderPromptBorder(mode, 80)).toBe("─".repeat(80));
 	waitFor("approval", 102);
-	expect(renderPromptBorder(mode, 80)).toMatch(/Waiting for you · .*approval/);
+	expect(renderPromptBorder(mode, 80)).toContain("─ • Waiting for you · approval ─");
 });
 
 it("draws the working indicator and the goal together in the middle, the indicator first", async () => {
@@ -107,6 +107,26 @@ it("draws the working indicator and the goal together in the middle, the indicat
 	const [left, right] = rulesAround(border);
 	expect(Math.abs(left - right)).toBeLessThanOrEqual(1);
 	for (const width of [1, 4, 10, 20, 40]) expect(visibleWidth(renderPromptBorder(mode, width))).toBe(width);
+});
+
+it("lets ultraworking stand for the working indicator, but not for a message that asks for an answer", async () => {
+	const { mode, ui } = await createMode();
+	ui.setStatus("ulw-loop", "⚡ ultraworking");
+	ui.setStatus("goal", "Pursuing goal (2m)");
+	invoke(mode, "showWorkingStatusIndicator");
+	cleanups.push(() => invoke(mode, "clearStatusIndicator"));
+	expect(renderPromptBorder(mode, 100)).toContain("─ ⚡ Ultraworking · 2m ─");
+
+	const tool = { toolCallId: "call", toolName: "bash", args: { command: "bun test" } };
+	(Reflect.get(mode, "handleToolExecutionStart") as (event: object) => void).call(mode, tool);
+	expect(renderPromptBorder(mode, 100)).toContain("─ ⚡ Ultraworking · 2m ─");
+
+	ui.setWorkingMessage("Waiting for your answer");
+	expect(renderPromptBorder(mode, 100)).toMatch(/─ \S Waiting for your answer .*⚡ Ultraworking · 2m ─/);
+
+	ui.setWorkingMessage(undefined);
+	ui.setStatus("ulw-loop", undefined);
+	expect(renderPromptBorder(mode, 100)).toContain("Working");
 });
 
 it("shows the activity in the footer while the prompt border cannot", async () => {

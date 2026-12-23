@@ -11,7 +11,7 @@ export interface GoalWaitLabelInput {
 }
 
 /** Sources with their own line on screen: the footer's `watching` status and the rows below the prompt. */
-const SHOWN_ELSEWHERE: readonly string[] = ["terminal-monitors", "senpi-task", "omo-dag"];
+const SHOWN_ELSEWHERE: readonly string[] = ["terminal-monitors", "goal-monitor", "senpi-task", "omo-dag"];
 const SOURCE_ORDER = ["senpi-codemode", "terminal-background-sessions"] as const;
 
 function elapsedRatioOf(remainingMs: number, totalMs: number): number {
@@ -37,13 +37,12 @@ function formatSourceCount(source: string, count: number): string {
 	}
 }
 
-/** The live work that no other part of the screen shows, e.g. ` · 1 bash`. */
-function hiddenWork(channelCounts: ResumptionChannelCounts): string {
+/** The live work that no other part of the screen shows, e.g. `1 bash`. */
+export function hiddenWork(channelCounts: ResumptionChannelCounts): string[] {
 	return Object.entries(channelCounts)
 		.filter(([source, count]) => count > 0 && !SHOWN_ELSEWHERE.includes(source))
 		.sort(([left], [right]) => sourceSortIndex(left) - sourceSortIndex(right) || left.localeCompare(right))
-		.map(([source, count]) => ` \u00b7 ${formatSourceCount(source, count)}`)
-		.join("");
+		.map(([source, count]) => formatSourceCount(source, count));
 }
 
 /** Minutes and seconds, e.g. `3:01` or `48:02`; only the seconds are padded. */
@@ -57,7 +56,7 @@ export function formatGoalWaitLabel(input: GoalWaitLabelInput): string {
 	const remaining = formatCountdown(input.remainingMs);
 	switch (input.kind) {
 		case "monitor":
-			return `${bar} goal continues in ${remaining}${hiddenWork(input.channelCounts)}`;
+			return [`${bar} goal continues in ${remaining}`, ...hiddenWork(input.channelCounts)].join(" \u00b7 ");
 		case "providerRetry":
 			return `${bar} provider unavailable \u00b7 goal retries in ${remaining}`;
 		case "userGrace":
