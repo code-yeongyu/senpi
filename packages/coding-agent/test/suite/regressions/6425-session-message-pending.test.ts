@@ -44,13 +44,19 @@ describe("a message from another session that waits for a turn (senpi#6425)", ()
 				requestedMode,
 			}));
 
-		session.externalAdmission.admit({ delivery_id: "d-1", text: "from another session", deliverAs });
+		const answer = session.externalAdmission.admit({
+			delivery_id: "d-1",
+			text: "from another session",
+			deliverAs,
+			expected_turn_id: session.externalAdmission.turnEpoch,
+		});
 		const whileWaiting = await listed();
 
 		turn.release();
 		await turn.settled;
 		await session.waitForIdle();
 
+		expect(answer.kind).toBe(deliverAs === "steer" ? "steered" : "queued");
 		expect(whileWaiting).toEqual([{ text: "from another session", state: "queued", requestedMode: deliverAs }]);
 		expect(await listed()).toEqual([]);
 	});
