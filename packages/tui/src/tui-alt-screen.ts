@@ -266,6 +266,8 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	private currentLayout: LayoutFrame | undefined;
 	/** Scroll position of the primary scroll view in the frame the terminal shows. */
 	#paintedScroll: { readonly view: ScrollView; readonly top: number } | undefined;
+	/** Rows of the last frame cut to its width; a scroll shows most of them again. */
+	#fittedRows = new Map<string, string>();
 	/** Whether anything but a scroll position may have changed since the last frame. */
 	#contentChanged = true;
 	private readonly implicitDocument: Component;
@@ -1816,10 +1818,16 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		screen = this.compositeFlashes(screen, width, height);
 
 		const cursorPos = this.extractCursorPosition(screen, height);
+		const lastFitted = this.previousScreenWidth === width ? this.#fittedRows : undefined;
+		const fitted = new Map<string, string>();
 		screen = this.applyLineResets(screen).map((line) => {
-			if (isImageLine(line) || visibleWidth(line) <= width) return line;
-			return sliceByColumn(line, 0, width, true);
+			const row =
+				lastFitted?.get(line) ??
+				(isImageLine(line) || visibleWidth(line) <= width ? line : sliceByColumn(line, 0, width, true));
+			fitted.set(line, row);
+			return row;
 		});
+		this.#fittedRows = fitted;
 
 		const fullRedraw =
 			this.previousScreen.length === 0 || this.previousScreenWidth !== width || this.previousScreenHeight !== height;
