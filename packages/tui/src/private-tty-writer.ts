@@ -82,7 +82,10 @@ export class PrivateTtyWriter {
 		return true;
 	}
 
-	/** False when nothing is left to write; otherwise the queue is still written out and `onDrained` is called then. */
+	/**
+	 * False when nothing is left to write; otherwise the queue is still written out, and `onDrained` is called when it is
+	 * out or the terminal refused it.
+	 */
 	dispose(onDrained?: () => void): boolean {
 		this.disposed = true;
 		this.drainListeners.clear();
@@ -170,7 +173,7 @@ export class PrivateTtyWriter {
 			}
 			if (!this.drainPendingNonBlocking()) {
 				this.flushing = false;
-				if (this.disposed) this.closeFds();
+				if (this.disposed) this.finishDisposed();
 				return;
 			}
 			if (this.pending.length > 0) this.pumpAsync();
@@ -181,7 +184,7 @@ export class PrivateTtyWriter {
 	private abortFlush(err: Error): void {
 		this.abortPending(err);
 		this.flushing = false;
-		if (this.disposed) this.closeFds();
+		if (this.disposed) this.finishDisposed();
 		this.onError(err);
 	}
 
@@ -192,15 +195,19 @@ export class PrivateTtyWriter {
 	private finishFlush(): void {
 		this.flushing = false;
 		if (this.disposed) {
-			const onDrained = this.onDisposedDrain;
-			this.onDisposedDrain = undefined;
-			this.closeFds();
-			onDrained?.();
+			this.finishDisposed();
 			return;
 		}
 		const listeners = [...this.drainListeners];
 		this.drainListeners.clear();
 		for (const listener of listeners) listener();
+	}
+
+	private finishDisposed(): void {
+		const onDrained = this.onDisposedDrain;
+		this.onDisposedDrain = undefined;
+		this.closeFds();
+		onDrained?.();
 	}
 
 	private closeFds(): void {

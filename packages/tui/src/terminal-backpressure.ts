@@ -1,7 +1,7 @@
 import { PrivateTtyWriter } from "./private-tty-writer.ts";
 
 export interface DrainableStream {
-	write(chunk: string, callback?: () => void): boolean;
+	write(chunk: string, callback?: (error?: Error | null) => void): boolean;
 	once(event: "drain", listener: () => void): unknown;
 	off(event: "drain", listener: () => void): unknown;
 	emit(event: "error", error: Error): boolean;
@@ -136,7 +136,9 @@ export class WriteBackpressureTracker {
 	/** Settles once everything written before {@link dispose} is out. A terminal nobody reads never settles it. */
 	async lastWrite(): Promise<void> {
 		await this.lastPrivateWrite;
-		await new Promise<void>((resolve) => this.defaultStream.write("", () => resolve()));
+		await new Promise<void>((resolve, reject) =>
+			this.defaultStream.write("", (error) => (error ? reject(error) : resolve())),
+		);
 	}
 
 	dispose(onDrained?: () => void): void {

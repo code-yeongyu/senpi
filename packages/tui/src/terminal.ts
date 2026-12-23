@@ -498,6 +498,8 @@ export class ProcessTerminal implements Terminal {
 	}
 
 	async waitForLastWrite(timeoutMs: number): Promise<boolean> {
+		// The terminal can close during the wait, which outlasts the handler stop() leaves behind.
+		this.armStdoutErrorHandler(false);
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		const timeout = new Promise<boolean>((resolve) => {
 			timer = setTimeout(() => resolve(false), timeoutMs);
@@ -511,6 +513,7 @@ export class ProcessTerminal implements Terminal {
 			timeout,
 		]);
 		clearTimeout(timer);
+		this.scheduleStdoutErrorHandlerCleanup();
 		return written;
 	}
 

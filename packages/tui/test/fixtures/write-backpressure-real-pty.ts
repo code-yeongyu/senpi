@@ -81,6 +81,15 @@ if (scenario === "typing-and-drain") {
 		await terminal.waitForLastWrite(1500);
 		process.exit(0);
 	});
+} else if (scenario === "closed-while-waiting") {
+	// The hangup of the closed terminal is not what is tested; the write error that follows it is.
+	process.on("SIGHUP", () => {});
+	setImmediate(async () => {
+		tui.stop();
+		writeCtrl("EXIT_STOP_DONE");
+		await terminal.waitForLastWrite(5_000);
+		process.exit(0);
+	});
 } else if (scenario === "never-drain") {
 	const rendersBefore = renderCount;
 	const writableBefore = process.stdout.writableLength;
