@@ -75,9 +75,9 @@ concurrency:
 
 jobs:
   require-version:
-    # Runs before everything else in publish-only, so an empty version fails here with a clear message instead of as a
-    # checkout of refs/tags/v in native-prebuilds (which would also skip the release job and any later guard).
-    if: ${{ inputs.publish-only == true && inputs.shell_run_id == '' }}
+    # Starts only when native-prebuilds below refuses the inputs, to fail the run with a clear message. A valid
+    # publish-only run does not wait for a runner here (3 min in v2026.12.23, for 3 s of work).
+    if: ${{ inputs.publish-only == true && inputs.shell_run_id == '' && (inputs.version == '' || inputs.hotfix_prs != '') }}
     runs-on: ubuntu-latest
     # 3-5 s in its recent runs.
     timeout-minutes: 5
@@ -100,8 +100,9 @@ jobs:
           }
 
   native-prebuilds:
-    needs: require-version
-    if: ${{ inputs.publish-only == true }}
+    # Without a version this would check out refs/tags/v. Every publish-only job after it needs its ready output, so a
+    # refused dispatch stops here.
+    if: ${{ inputs.publish-only == true && inputs.shell_run_id == '' && inputs.version != '' && inputs.hotfix_prs == '' }}
     uses: ./.github/workflows/native-prebuilds.yml
     with:
       # The native addons ship in the same npm tarball, so they are built from the same tagged commit as the JS.

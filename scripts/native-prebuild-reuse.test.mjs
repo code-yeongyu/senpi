@@ -4,8 +4,10 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
+import { parse } from "yaml";
 import { loadTargets } from "./native-prebuild-key.mjs";
 import { recordFileName, writeRecord } from "./native-prebuild-record.mjs";
+import { evaluateExpression } from "./workflow-text.test-support.mjs";
 
 const repoRoot = join(import.meta.dirname, "..");
 const cli = join(import.meta.dirname, "native-prebuild-reuse.mjs");
@@ -187,17 +189,11 @@ describe("native-prebuilds.yml reuse wiring", () => {
 	});
 
 	it("reports ready only when plan succeeded and build ran exactly when targets were missing", () => {
-		const ready = job("ready");
-		assert.match(ready, /if: \$\{\{ always\(\) \}\}/);
-		const script = ready.match(/run: \|\n([\s\S]*)/)?.[1].replace(/^ {10}/gm, "") ?? assert.fail("ready script");
-		const readyFor = (plan, build, missing) => {
-			const outputFile = join(scratch(), "github-output");
-			const result = spawnSync("bash", ["-c", script], {
-				encoding: "utf8",
-				env: { PATH: process.env.PATH, GITHUB_OUTPUT: outputFile, PLAN_RESULT: plan, BUILD_RESULT: build, MISSING_COUNT: missing },
-			});
-			return result.status === 0 && readFileSync(outputFile, "utf8") === "ready=true\n";
-		};
+		const { value } = parse(workflow).on.workflow_call.outputs.ready;
+		const readyFor = (plan, build, missing) =>
+			evaluateExpression(value.slice(3, -2), {
+				jobs: { plan: { result: plan, outputs: { missing_count: missing } }, build: { result: build } },
+			}) === "true";
 		assert.equal(readyFor("success", "skipped", "0"), true, "every target reused");
 		assert.equal(readyFor("success", "success", "2"), true, "missing targets built");
 		assert.equal(readyFor("success", "failure", "2"), false, "a required build failed");

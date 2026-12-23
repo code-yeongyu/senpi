@@ -25,15 +25,13 @@ describe("publish-only workflow", () => {
 
 	it("calls native prebuilds and stages their consumer-ready artifacts before building", () => {
 		assert.match(nativePrebuildWorkflow, /workflow_call:/);
-		// The call's readiness is an output of the always-running ready job, not needs.<call>.result.
-		assert.match(nativePrebuildWorkflow, /    outputs:\n      ready:\n[\s\S]*?value: \$\{\{ jobs\.ready\.outputs\.ready \}\}/);
+		// The call's readiness is its own output, not needs.<call>.result.
 		assert.doesNotMatch(workflow, /needs\.native-prebuilds\.result/);
 		assert.match(
 			nativePrebuildWorkflow,
 			/path: \$\{\{ runner\.temp \}\}\/native-prebuild-artifact\s*$/m,
 		);
-		assert.match(workflow, /native-prebuilds:\s+(?:needs: require-version\s+)?(?:if: [^\n]+\s+)?uses: \.\/\.github\/workflows\/native-prebuilds\.yml/);
-		assert.match(workflow, /native-prebuilds:\s+needs: require-version\s+if: \$\{\{ inputs\.publish-only == true \}\}\s+uses:/);
+		assert.match(workflow, /native-prebuilds:\s+[\s\S]*?if: [^\n]+\s+uses: \.\/\.github\/workflows\/native-prebuilds\.yml/);
 		// The ready output, including the cache-hit case, gates the hosted publisher.
 		assert.match(workflowJob(workflow, "release"), /always\(\) && inputs\.publish-only == true && needs\.native-prebuilds\.outputs\.ready == 'true'/);
 		const nativeDownload = workflow.match(/- name: Download native prebuilds[\s\S]*?(?=\n      - name: Build all workspaces)/)?.[0];
@@ -163,8 +161,9 @@ describe("publish-only native addons and inputs", () => {
 	it("fails an empty publish-only version with the guard's message before native-prebuilds runs", () => {
 		const job = workflow.match(/  require-version:\n[\s\S]*?(?=\n  [a-z-]+:\n)/)?.[0];
 		assert.ok(job, "expected the require-version job");
-		assert.match(job, /if: \$\{\{ inputs\.publish-only == true && inputs\.shell_run_id == '' \}\}/);
-		assert.match(workflow, /  native-prebuilds:\n    needs: require-version\n/);
+		for (const refused of [{ version: "" }, { version: "2026.10.23-1", hotfix_prs: "7836" }]) {
+			assert.deepEqual(startedJobs(workflow, { "publish-only": true, ...refused }), ["require-version"]);
+		}
 		const script = job.match(/run: \|\n([\s\S]*)/)?.[1].replace(/^ {10}/gm, "");
 		assert.ok(script, "expected the guard script");
 		const run = (version) => spawnSync("bash", ["-c", script], { env: { PATH: process.env.PATH, EXPECTED_VERSION: version }, encoding: "utf8" });
@@ -227,11 +226,11 @@ describe("bundled shell mode (senpi#9103)", () => {
 	it("leaves every other dispatch with the jobs it had", () => {
 		assert.deepEqual(startedJobs(workflow, {}), ["preflight", "push-credential", "push-release", "stamp"]);
 		assert.deepEqual(startedJobs(workflow, { dry_run: true }), ["preflight", "stamp"]);
-		assert.deepEqual(startedJobs(workflow, { "publish-only": true, version: "2026.12.22" }), ["native-prebuilds", "pack", "release", "require-version", "verify-npm-readback"]);
+		assert.deepEqual(startedJobs(workflow, { "publish-only": true, version: "2026.12.22" }), ["native-prebuilds", "pack", "release", "verify-npm-readback"]);
 	});
 
 	it("turns red when a job that starts a release loses its shell_run_id condition", () => {
-		for (const [name, inputs] of [["preflight", {}], ["push-credential", {}], ["require-version", { "publish-only": true }]]) {
+		for (const [name, inputs] of [["preflight", {}], ["push-credential", {}], ["require-version", { "publish-only": true }], ["native-prebuilds", { "publish-only": true, version: "2026.12.22" }]]) {
 			const job = workflowJob(workflow, name);
 			const copy = workflow.replace(job, job.replace(" && inputs.shell_run_id == ''", ""));
 			assert.notEqual(copy, workflow, name);

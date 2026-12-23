@@ -53,7 +53,7 @@ jobs:
   build:
     needs: native-prebuilds
     # native-prebuilds skips its build jobs when every target is reused (senpi#6622), so its readiness is read from
-    # the output its ready job sets, not from the call's result (as publish-npm.yml does).
+    # its ready output, not from the call's result (as publish-npm.yml does).
     if: ${{ always() && needs.native-prebuilds.outputs.ready == 'true' }}
     # Like every job of the release path, on GitHub-hosted Ubuntu: this repository is public, so those runners are free,
     # and a release never waits for another pool (scripts/workflow-runner-policy.test.mjs).
