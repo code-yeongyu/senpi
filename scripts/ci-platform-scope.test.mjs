@@ -272,7 +272,7 @@ describe("ci.yml wiring", () => {
 		const [suite, count] = run.trim().split("\n");
 		const [, file, report] = suite.match(/ vitest run (\S+) .*--outputFile=(\S+)$/);
 		assert.ok(existsSync(join(repoRoot, cwd, file)), file);
-		assert.equal(count, `node ../../scripts/vitest-executed-count.mjs --report ${report} --file ${file} --expect 6`);
+		assert.equal(count, `node ../../scripts/vitest-executed-count.mjs --report ${report} --file ${file} --expect 7`);
 		const runners = job.strategy.matrix.arch.map((arch) => [arch, runnerFor(job, { github: RUNNER_CONTEXTS.push, matrix: { arch } })]);
 		assert.deepEqual(runners, [["x64", "windows-latest"], ["arm64", "windows-11-arm"]]);
 		// Either would let the fan-in see success, or hide one architecture's result behind the other's failure.
