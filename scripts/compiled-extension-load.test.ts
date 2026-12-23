@@ -77,8 +77,14 @@ function whoHoldsScratch(): string {
 afterAll(() => {
 	rmSync(probeEntry, { force: true });
 	// Planted for the QA run: a program that lives in the folder and is not ended.
-	if (process.env.PLANT) spawn("powershell", ["-NoProfile", "-Command", `Start-Sleep 60 # ${scratch}`], { cwd: scratch, detached: true, stdio: "ignore" }).unref();
-	if (process.env.PLANT) Bun.sleepSync(3000);
+	if (process.env.PLANT) {
+		const held = join(scratch, "held.exe");
+		writeFileSync(held, readFileSync("C:\\Windows\\System32\\PING.EXE"));
+		const planted = spawn(held, ["-n", "60", "127.0.0.1"], { cwd: repo, detached: true, stdio: "ignore" });
+		planted.unref();
+		Bun.sleepSync(2000);
+		console.log("PLANTED pid " + planted.pid);
+	}
 	try {
 		rmSync(scratch, { recursive: true, force: true });
 	} catch (error) {
