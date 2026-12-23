@@ -49,6 +49,8 @@ export type TranscriptViewport = {
 	readonly height: number;
 	/** The view sticks to the document's end, so this frame shows its last rows whatever `scrollTop` says. */
 	readonly followingEnd: boolean;
+	/** Projected child the reader is following through a width change, before its new row is known. */
+	readonly anchor?: { readonly component: Component; readonly occurrence: number };
 	/** Rows the screen reads beyond the viewport (a selection), or every row while a search scans the document. */
 	readonly keep?: "all" | { readonly top: number; readonly bottom: number };
 };
@@ -614,6 +616,15 @@ export class ProgressiveTranscriptContainer extends Container {
 			[top - margin - frameRow, top + view.height + margin - frameRow],
 			[rows - keptHistoryLineTarget(view.height), rows],
 		];
+		if (view.anchor) {
+			let index = this.children.indexOf(view.anchor.component, from);
+			for (let occurrence = 0; index >= 0 && occurrence < view.anchor.occurrence; occurrence++) {
+				index = this.children.indexOf(view.anchor.component, index + 1);
+			}
+			if (index >= 0 && index < total) {
+				rowRanges.push([topAt(index - from) - margin, topAt(index - from + 1) + view.height + margin]);
+			}
+		}
 		if (view.keep !== undefined) rowRanges.push([view.keep.top - frameRow, view.keep.bottom - frameRow]);
 		// First child whose rows end after `row`: tops are ascending, so a binary search finds it.
 		const childAt = (row: number): number => {
@@ -698,20 +709,24 @@ export class ProgressiveTranscriptContainer extends Container {
 		super.invalidate();
 	}
 
-	override handleMouse(event: TuiMouseEvent): TuiMouseDispatchResult | undefined {
+	override *renderedChildren(width: number) {
 		const layout = this.paintedLayout;
-		// A click laid out for another width than the last paint cannot be mapped to what is on screen.
-		if (layout?.width !== event.width) return undefined;
+		if (layout?.width !== width) return;
+		for (const run of layout.runs) {
+			for (const [index, component] of run.children.entries()) {
+				yield { component, height: run.heights[index] ?? 0 };
+			}
+		}
+	}
+
+	override handleMouse(event: TuiMouseEvent): TuiMouseDispatchResult | undefined {
 		if (event.y < 0 || event.y >= event.height) return undefined;
 		let childY = 0;
-		for (const run of layout.runs) {
-			for (const [index, child] of run.children.entries()) {
-				const height = run.heights[index] ?? 0;
-				if (event.y >= childY && event.y < childY + height) {
-					return dispatchMouseEvent(child, { ...event, y: event.y - childY, height });
-				}
-				childY += height;
+		for (const { component, height } of this.renderedChildren(event.width)) {
+			if (event.y >= childY && event.y < childY + height) {
+				return dispatchMouseEvent(component, { ...event, y: event.y - childY, height });
 			}
+			childY += height;
 		}
 		return undefined;
 	}

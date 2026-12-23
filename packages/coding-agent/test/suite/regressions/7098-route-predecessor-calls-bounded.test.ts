@@ -126,6 +126,24 @@ it.skipIf(process.platform === "win32")(
 	},
 );
 
+// senpi#3529: the predecessor owns the launches, but not the successor's live watch grant.
+it.skipIf(process.platform === "win32")("never forwards a process watch to the preceding host generation", async () => {
+	const host = await successorWithPredecessorClaim(cleanups);
+	await host.predecessorHolds();
+	let forwarded = 0;
+	await fakePredecessor(cleanups, host, {
+		...attaches,
+		list_session_spawns(stream, request) {
+			forwarded++;
+			answer(stream, request, { active: [], exited: [] });
+		},
+	});
+	const sessionId = await routedSessionId(host);
+	const reply = await host.send({ type: "list_session_spawns", sessionId, id: "watch", watch: true });
+	expect(reply).toMatchObject({ success: false, error: "session_spawns_unsupported" });
+	expect(forwarded).toBe(0);
+});
+
 it.skipIf(process.platform === "win32")("a routed command the predecessor never answers is refused", async () => {
 	const { host, asked } = await successorAsking("prompt", attaches);
 	const sessionId = await routedSessionId(host);

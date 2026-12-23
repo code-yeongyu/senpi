@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type { CustomMessage } from "./messages.ts";
 import { normalizeWaitItems, type WaitSourceItems } from "./lifecycle-wait-items.ts";
 import type { ObligationKind } from "./session-lifecycle-types.ts";
@@ -92,6 +93,21 @@ export function closedCustody(record: WorkCustodyRecord): WorkCustodyRecord {
 		...(ticketId === undefined ? {} : { ticketId }),
 		...(noticeId === undefined ? {} : { noticeId }),
 	};
+}
+
+/**
+ * Journal form of a custody transition (senpi#9305). Only `queued` and held external deliveries replay from
+ * `payload`; once consumed (written into the transcript) or closed, repeating `payload` multiplies large delivery
+ * bodies across the JSONL and resident mirror without any reader.
+ */
+export function persistedCustody(record: WorkCustodyRecord): WorkCustodyRecord {
+	if (record.state === "queued" || custodyIsHeldExternal(record) || record.payload === undefined) return record;
+	const { payload: _payload, ...withoutPayload } = record;
+	return withoutPayload;
+}
+
+export function sameCustodyPayload(left: CustodyPayload | undefined, right: CustodyPayload): boolean {
+	return left !== undefined && isDeepStrictEqual(left, right);
 }
 
 function readExternalAdmission(value: unknown): WorkCustodyRecord["external"] {

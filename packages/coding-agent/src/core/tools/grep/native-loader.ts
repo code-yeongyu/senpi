@@ -49,11 +49,15 @@ export type NativeGrepLoadResult =
 export class NativeGrepSentinelMismatchError extends Error {
 	readonly code = "native-sentinel-mismatch";
 	readonly modulePath: string;
+	readonly actual: string;
 
-	constructor(modulePath: string) {
-		super(`Native grep ABI mismatch in ${modulePath}: expected __senpiGrepAbi2() === "2" and a grep function`);
+	constructor(modulePath: string, actual: string) {
+		super(
+			`Native grep ABI mismatch in ${modulePath}: expected __senpiGrepAbi2() === "2" and a grep function, got ${actual}`,
+		);
 		this.name = "NativeGrepSentinelMismatchError";
 		this.modulePath = modulePath;
+		this.actual = actual;
 	}
 }
 
@@ -109,15 +113,15 @@ export function loadNativeGrep(options: NativeGrepLoaderOptions = {}): NativeGre
 }
 
 function assertNativeGrepBinding(value: unknown, modulePath: string): asserts value is NativeGrepBinding {
-	if (
-		typeof value !== "object" ||
-		value === null ||
-		!("grep" in value) ||
-		typeof value.grep !== "function" ||
-		!("__senpiGrepAbi2" in value) ||
-		typeof value.__senpiGrepAbi2 !== "function" ||
-		value.__senpiGrepAbi2() !== NATIVE_GREP_ABI_VERSION
-	) {
-		throw new NativeGrepSentinelMismatchError(modulePath);
+	if (typeof value !== "object" || value === null) {
+		throw new NativeGrepSentinelMismatchError(modulePath, "no binding object");
+	}
+	const abi =
+		"__senpiGrepAbi2" in value && typeof value.__senpiGrepAbi2 === "function" ? value.__senpiGrepAbi2() : undefined;
+	const hasGrep = "grep" in value && typeof value.grep === "function";
+	if (abi !== NATIVE_GREP_ABI_VERSION || !hasGrep) {
+		const actualAbi =
+			abi === undefined ? "no __senpiGrepAbi2 sentinel" : `__senpiGrepAbi2() === ${JSON.stringify(abi)}`;
+		throw new NativeGrepSentinelMismatchError(modulePath, hasGrep ? actualAbi : `${actualAbi} and no grep function`);
 	}
 }

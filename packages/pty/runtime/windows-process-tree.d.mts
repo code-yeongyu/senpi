@@ -1,6 +1,8 @@
 import type { execFile, spawnSync } from "node:child_process";
 
-export function windowsProcessCreatedAtAsync(pid: number, run?: typeof execFile): Promise<bigint | undefined>;
+export const WINDOWS_STOP_LOOKUP_MS: number;
+export function windowsSystemTool(name: "cscript.exe" | "powershell.exe" | "taskkill.exe"): string;
+export function windowsProcessCreatedAtAsync(pid: number, run?: typeof execFile): Promise<bigint>;
 export function windowsTreeKillArgs(
 	rootPid: number,
 	run?: typeof spawnSync,

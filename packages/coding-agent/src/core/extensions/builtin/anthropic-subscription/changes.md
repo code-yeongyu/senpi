@@ -1,3 +1,118 @@
+## 2026-12-23 - A fork after a tool call keeps the call's denial (senpi#6700)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/session-turn-attempt.ts`: `recordAnswerBoundary` (was `recordAssistantUuid`) also records the user row that carries the host's denial, so the fork point of an answer that calls tools is its last row. The fork point of a text answer is unchanged.
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/session-checkpoint-recovery.ts`: `earlierVerifiedCheckpoint` accepts any recorded top-level row, so it does not skip those boundaries.
+
+### Why
+
+- Claude Code writes the denial after the assistant row. A fork at the assistant row dropped it, and Claude Code told the model `[Tool result missing due to internal error]` for calls senpi had run.
+
+### Why an extension could not handle it
+
+- This is the builtin extension that owns the Claude Code session.
+
+### Expected merge conflict zones
+
+- LOW: `recordAnswerBoundary` in `session-turn-attempt.ts` and the `available` set in `session-checkpoint-recovery.ts`.
+
+## 2026-12-22 - Pin the legacy long-context ids by running the bundled Claude Code (senpi#9393)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/context-window.ts`: comment only. The senpi#3801 regression test now runs the bundled binary against a local server and reads each model's window.
+
+### Why
+
+- Claude Code 2.1.355 ships compiled bytecode, so the test can no longer read the model table from the binary. Measured on 2.1.337 and 2.1.355, the windows are the same.
+
+### Why an extension could not handle it
+
+- It is a built-in extension.
+
+### Expected merge conflict zones
+
+- LOW: one comment.
+
+## 2026-12-22 - The usage poll reads the login kind itself (senpi#6361)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/claude-cli-account-dir.ts`: `readClaudeCliAccessToken` is removed. Its one caller, the usage poll, now calls `readClaudeCliLogin`.
+
+### Why
+
+- The poll has to tell a missing credential file (look in the Keychain) from a refused one (do not); the removed helper answered `undefined` for both.
+
+### Why an extension could not handle it
+
+- This is the builtin's own credential path.
+
+### Expected merge conflict zones
+
+- LOW: the removed function after `parseClaudeCliLogin`.
+
+## 2026-12-21 - An ended session's continuity state is released (senpi#9269)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/session-reattach.ts`: `forgetEndedSession` drops the session's binding and pending invalidation and marks its live entry ended in a `WeakSet`; `isEndedEntry` reads that mark.
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/session-registry-wiring.ts`: a non-reload `session_shutdown` calls `forgetEndedSession` and `resetPresetAppendDeprecation` before it closes the session. `session_extensions_removed` for a replacement clears the in-memory invalidation it just persisted; for a reload it keeps it.
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/session-turn-attempt.ts`: `publishBinding` and `rememberUnansweredAttempt` record nothing for an ended entry.
+- `scripts/realm-census.json`: classifies `session-reattach.ts#endedEntries` as per-copy-safe.
+
+### Why
+
+- A multi-session process kept one binding, invalidation and preset-append arm per ended session for its whole life. Measured over 50 sessions: 50 entries in each map on main, 0 after the change. An attempt settling after the shutdown re-inserted the binding (50 of 50 on main).
+- The fence is the ended entry, not `isCurrentGeneration`: a failover attempt runs on a replaced generation and must still record its retry checkpoint or served lineage (senpi#4304).
+
+### Why an extension could not handle it
+
+- This is the extension's own module state.
+
+### Expected merge conflict zones
+
+- LOW: the `session_shutdown` and `session_extensions_removed` handlers in `session-registry-wiring.ts`.
+- LOW: `publishBinding` and `rememberUnansweredAttempt` in `session-turn-attempt.ts`.
+
+## 2026-12-20 - Limit a model refusal to the affected family (senpi#9060)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/failover.ts` merges a model refusal into the current locked record instead of saving the selection snapshot. It keeps session holds out of shared storage, protects replacement logins and does not clear a different family's block on success.
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/usage-limit-block.ts` and `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/limit-recheck.ts` use account windows for the account reset and recheck. `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/affinity.ts` passes the requested model to the headroom comparison.
+
+### Why
+
+- A weekly Fable limit could outlast an account quota and prevent an Opus turn. A stale write could also discard a concurrent account decision or restore a cleared hold.
+
+### Why an extension could not handle it
+
+- This is the built-in provider extension. Only its failover loop sees which refusal it is saving and which session or shared store owns it.
+
+### Expected merge conflict zones
+
+- MEDIUM: locked credential updates, session affinity, reset selection and early rechecks.
+
+## 2026-12-20 - Keep model-scoped Claude limits out of account blocks (senpi#9060)
+
+### What changed
+
+- Family-scoped Anthropic subscription limits now discard stale account-level block fields before persistence, retain the reset under `modelBlocks`, and remain family-scoped even when a writer has no concrete requested model.
+
+### Why
+
+- A live session could merge an old `blockedUntil` snapshot back into `auth.json`, making a Fable-only limit refuse Opus and Sonnet on the same account.
+
+### Why an extension could not handle it
+
+- The stale state was written by Senpi's shared failover persistence path before OmO's fallback/session layers ran.
+
+### Expected merge conflict zones
+
+- LOW: Anthropic subscription failover tests and model-scoped block persistence.
+
 ## 2026-12-18 - Describe the host handoff without concealment instructions (senpi#8932)
 
 ### What changed

@@ -42,6 +42,7 @@ import { routeSubscribe, routeUnsubscribe } from "./session-router-subscriptions
 import { childSessionIds, dormantUnloadAnswer, unloadSession } from "./session-unload.ts";
 import { setTelemetryConsent } from "./session-router-telemetry.ts";
 import { readExtensionState } from "./session-router-extension-read.ts";
+import { answerListSessionSpawns } from "./session-spawn-command.ts";
 
 /**
  * Every routed command runs inside its session's attribution scope, so a stall the
@@ -144,6 +145,7 @@ async function dispatch(
 		}
 		return answerListSessions(host, command);
 	}
+	if (command.type === "list_session_spawns") return answerListSessionSpawns(host, command);
 	if (command.type === "list_hands") return answerListHands(host, command);
 	if (command.type === "select_hand") return answerSelectHand(host, command);
 	if (command.type === "detach_connection")

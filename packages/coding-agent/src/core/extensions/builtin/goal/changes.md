@@ -1,3 +1,41 @@
+## 2026-12-20 - Complete goal-wake registration (senpi#9225)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/goal/goal-wake.ts`: Register the existing wake mode reducer for the initial session load.
+
+### Why
+
+- Reading the mode at startup replayed discarded conversation entries.
+
+### Why an extension could not handle it
+
+- The builtin owns its registration before external extensions run.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/core/extensions/builtin/goal/goal-wake.ts`: goalWakeModes registration.
+
+## 2026-12-14 - Wait for child deliveries without periodic Goal turns (senpi#8687)
+
+### What changed
+
+- The Goal extension registers `/goal-wake lanes`, `/goal-wake default` and `/goal-wake status`. A versioned session entry stores the preference without changing the objective or passing it on to forks.
+- The monitor scheduler parks periodic checks while a child is live. A pending question keeps its deadline. Deliveries, the final silent drain, manual checks and provider recovery use the existing paths.
+
+### Why
+
+- A long-running task already reports completion. A user who trusts that delivery can avoid periodic model turns for this session without changing every other session's backstop or enabling extra cache requests.
+
+### Why an extension could not handle it
+
+- This is implemented in the built-in Goal extension. A separate extension cannot selectively park the private monitor timer while preserving Goal's own admission and recovery checks.
+
+### Expected merge conflict zones
+
+- MEDIUM: `monitor-continuation.ts` timer and wake-source transitions.
+- LOW: Goal command registration, status UI, session documentation and the reducer classification in `scripts/realm-census.json`.
+
 ## 2026-12-18 - Report a queue wake only for admitted work (senpi#3900)
 
 ### What changed

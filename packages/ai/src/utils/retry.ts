@@ -201,6 +201,11 @@ const RETRYABLE_PROVIDER_ERROR_PATTERN = buildProviderErrorPattern([
 	// Generic provider load, HTTP status, and server-side transient failures.
 	"overloaded",
 	"currently experiencing high demand",
+	// A provider busy for a moment, e.g. Anthropic-compatible proxies answering
+	// `api_error` "Service is temporarily busy. Please try again shortly." (#9062).
+	// Anthropic documents `api_error` as an unexpected internal error, transient like a 500.
+	"temporarily.?busy",
+	'"type"\\s*:\\s*"api_error"',
 	"rate.?limit",
 	"too many requests",
 	"429",
@@ -243,6 +248,10 @@ const RETRYABLE_PROVIDER_ERROR_PATTERN = buildProviderErrorPattern([
 	"timeout",
 	"terminated",
 	"ECONNRESET",
+
+	// Claude 5.6 and later output that never matched a strict schema. The request is valid and a new
+	// attempt can succeed; the Anthropic adapter also sends the session's preferred strict tools non-strict.
+	"schema_enforcement_failed",
 
 	// WebSocket transports can report close/error text instead of HTTP/fetch text.
 	"websocket.?closed",

@@ -226,6 +226,26 @@ describe("Anthropic cache checkpoints", () => {
 		expect(cacheBreakpointCount(params)).toBe(1);
 	});
 
+	it("marks an append-only compaction summary as the sealed cache prefix", () => {
+		const model = catalogModel("anthropic", "anthropic-messages");
+		const params = buildAnthropicWarmPromptCacheParams(model, {
+			messages: [
+				{
+					role: "user",
+					content: "<compaction-summary>sealed</compaction-summary>",
+					timestamp: 1,
+					promptCacheBreakpoint: true,
+				},
+				fauxAssistantMessage([{ type: "text", text: "ack" }], { stopReason: "stop" }),
+			],
+		});
+		const marked = params.messages
+			.flatMap((message) => (Array.isArray(message.content) ? message.content : []))
+			.filter((block) => block.type === "text" && block.cache_control !== undefined);
+		expect(marked).toHaveLength(1);
+		expect((marked[0] as { text: string }).text).toContain("sealed");
+	});
+
 	it("preserves standalone string user content when cache retention is none", () => {
 		const model = catalogModel("anthropic", "anthropic-messages");
 		const params = buildAnthropicWarmPromptCacheParams(

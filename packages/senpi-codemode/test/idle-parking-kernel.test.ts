@@ -237,4 +237,34 @@ describe("IdleParkingKernel", () => {
 		expect(wrapped).toBe(kernel);
 		expect(vi.getTimerCount()).toBe(0);
 	});
+	it("returns a rejected promise and parks after a synchronous current-kernel throw", async () => {
+		const first = fakeKernel(1);
+		first.run = () => {
+			throw new Error("closed synchronously");
+		};
+		const parked = new IdleParkingKernel("rb", 1, first, async () => fakeKernel(2));
+
+		const result = parked.run({ cellId: "sync-throw", code: "x" });
+		expect(result).toBeInstanceOf(Promise);
+		await expect(result).rejects.toThrow("closed synchronously");
+		await vi.advanceTimersByTimeAsync(MINUTE);
+		expect(first.closed).toBe(true);
+		await parked.close();
+	});
+
+	it("settles a waiting cell when the replacement kernel throws synchronously", async () => {
+		const first = fakeKernel(1, { holdClose: true });
+		const second = fakeKernel(2);
+		second.run = () => {
+			throw new Error("replacement closed synchronously");
+		};
+		const parked = new IdleParkingKernel("py", 1, first, async () => second);
+
+		await vi.advanceTimersByTimeAsync(MINUTE);
+		const submitted = parked.run({ cellId: "during-close-sync-throw", code: "x" });
+		first.releaseClose?.();
+		await expect(submitted).rejects.toThrow("replacement closed synchronously");
+		expect(parked.queueSnapshot().queuedCellIds).toEqual([]);
+		await parked.close();
+	});
 });

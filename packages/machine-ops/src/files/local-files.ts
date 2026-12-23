@@ -201,15 +201,17 @@ export function createLocalFileOps(options: { resolveFd?: FdResolver }): FileOps
 		async glob(req: GlobRequest, ctx: OpContext): Promise<GlobResult> {
 			let cwd = resolveOpPath(req.cwd ?? ".", ctx);
 			let pattern = req.pattern;
-			if (ctx.scope.root !== undefined && (isAbsolute(pattern) || pattern.split(/[\\/]/).includes(".."))) {
-				// An absolute or ".." pattern is judged by where its fixed part resolves, like every other path: the
-				// check below allows it inside the scope root and refuses it outside.
+			if (isAbsolute(pattern) || pattern.split(/[\\/]/).includes("..")) {
+				// An absolute or ".." pattern walks from where its fixed part resolves, scoped or not: from cwd, a base
+				// outside it is never found and a base under it costs a walk of all of cwd. Under a scope root the
+				// check below allows that base inside the root and refuses it outside.
 				const split = splitGlobBase(pattern, cwd);
-				if (split === undefined) {
+				if (split !== undefined) {
+					cwd = split.base;
+					pattern = split.rest;
+				} else if (ctx.scope.root !== undefined) {
 					throw new MachineOpError("policy_denied", "a glob pattern may not use '..' after a wildcard");
 				}
-				cwd = split.base;
-				pattern = split.rest;
 			}
 			await checkPath(cwd, "enumerate", "files.glob", ctx);
 			return gated("files.glob", req, ctx, async () => {

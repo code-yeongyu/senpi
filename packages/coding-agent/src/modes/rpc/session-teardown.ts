@@ -121,6 +121,7 @@ export function closeMarkedSession(host: SessionTeardownHost, handle: string): P
 	const closeScopeOnce = async (): Promise<void> => {
 		if (scopeClosed) return;
 		scopeClosed = true;
+		entry.spawns?.retire();
 		await disposeOnce().catch(() => undefined);
 		await entry.scope.close?.();
 	};

@@ -64,6 +64,7 @@ export async function spawnCommandSession(
 		cols: request.cols,
 		rows: request.rows,
 		timeoutMs: request.timeoutMs,
+		requestedCommand: request.command,
 		redactSecretsInOutput: ctx.redactSecretsInOutput,
 		...(goLine === undefined ? {} : { goLine }),
 		onTreeKillFallback: ({ pid, signal }) =>

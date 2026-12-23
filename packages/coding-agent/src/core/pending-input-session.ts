@@ -35,7 +35,18 @@ export interface IdentifiedInput {
  */
 export const MOVE_REQUEUE_ID_PREFIX = "move:";
 
-/** A still-queued input a move put back, as the session's queue takes it. */
+/**
+ * The client message id namespace of input typed into the TUI (senpi#3549). Like a moved input it is in no client's
+ * admission ledger, so the session restores it itself; and no sender waits on it, the person sees its state instead.
+ */
+export const TUI_INPUT_ID_PREFIX = "tui:";
+
+/** Names the session the input was typed into: a fork copies the journal, and the input stays with the original. */
+export function tuiInputId(sessionId: string): string {
+	return `${TUI_INPUT_ID_PREFIX}${sessionId}:${randomUUID()}`;
+}
+
+/** A still-queued input no client's ledger holds, as the session's queue takes it when its journal opens. */
 export interface RequeuedInput {
 	readonly clientMessageId: string;
 	readonly text: string;
@@ -45,7 +56,7 @@ export interface RequeuedInput {
 
 export interface SessionPendingInputsOptions {
 	readonly sessionManager: ConstructorParameters<typeof SessionPendingInputJournal>[0] &
-		Pick<SessionManager, "peekHistory">;
+		Pick<SessionManager, "getSessionId" | "peekHistory">;
 	/** The session's own queue-id counter, so a store handle and the session's queued record share one id. */
 	readonly nextQueuedId: () => string;
 	/** Receives every committed change, in cursor order. */
@@ -53,8 +64,9 @@ export interface SessionPendingInputsOptions {
 	/** Defaults to the session JSONL; injectable so tests can fail an append. */
 	readonly journal?: PendingInputJournal;
 	/**
-	 * Puts the still-queued inputs a move put back into the session's native queue. Called once, as the journal opens
-	 * and before anything awaiting the store runs, so no drain, edit or listing can see the journal without them.
+	 * Puts the still-queued inputs no client's ledger holds into the session's native queue. Called once, as the
+	 * journal opens and before anything awaiting the store runs, so no drain, edit or listing can see the journal
+	 * without them.
 	 */
 	readonly restoreRequeued?: (inputs: readonly RequeuedInput[]) => void;
 }
@@ -121,7 +133,7 @@ export class SessionPendingInputs {
 	/** Bumped synchronously by every clear, so a change can tell a clear it raced from a real divergence. */
 	private clears = 0;
 	/**
-	 * Moved inputs the store did not restore because a clear ran while it was opening: they never reached the native
+	 * Such inputs the store did not restore because a clear ran while it was opening: they never reached the native
 	 * queue, so that clear retires them in the journal instead (senpi#6481).
 	 */
 	private unrestoredRequeued: readonly string[] = [];
@@ -354,13 +366,16 @@ export class SessionPendingInputs {
 			: store.transaction(async () => this.snapshotOf(store, knownClientMessageIds));
 	}
 
+	/** The same pending inputs as `snapshot`, read without waiting for a change still being recorded. */
+	current(): readonly PendingInputProjection[] {
+		return unresolvedInputs(this.openedStore);
+	}
+
 	private snapshotOf(
 		store: PendingInputStore | undefined,
 		knownClientMessageIds: readonly string[],
 	): PendingInputSnapshot {
-		const inputs = (store?.snapshot() ?? []).filter(
-			(input) => input.state !== "delivered" && input.state !== "removed",
-		);
+		const inputs = unresolvedInputs(store);
 		const outcomes = knownClientMessageIds.map((clientMessageId) => {
 			const read = store?.read(clientMessageId);
 			return read?.status === "admitted"
@@ -414,7 +429,9 @@ export class SessionPendingInputs {
 				this.nativeRecovery = undefined;
 				native?.finish(inputs, refuseTurn);
 			},
-		}).then((store) => {
+		}).then(async (store) => {
+			await removeInputsOfOriginal(store, this.options.sessionManager.getSessionId());
+			await failUnrestorableInputs(store);
 			this.openedStore = store;
 			const requeued = requeuedInputs(store);
 			// A clear acknowledged while the journal was opening covers these too: they are retired, never queued.
@@ -444,14 +461,54 @@ export class SessionPendingInputs {
 	}
 }
 
-function requeuedInputs(store: PendingInputStore): RequeuedInput[] {
-	return store.snapshot().flatMap((projection) => {
-		if (!projection.clientMessageId.startsWith(MOVE_REQUEUE_ID_PREFIX)) return [];
-		const input = store.current(projection.clientMessageId);
-		if (input?.phase !== "queued") return [];
-		const { clientMessageId, text, requestedMode: mode } = input;
-		return [{ clientMessageId, text, mode, queuedId: input.handle.queuedId }];
+function unresolvedInputs(store: PendingInputStore | undefined): readonly PendingInputProjection[] {
+	return (store?.snapshot() ?? []).filter((input) => input.state !== "delivered" && input.state !== "removed");
+}
+
+/** The still-queued inputs only this journal knows: no client replays them. */
+function sessionOwnedInputs(store: PendingInputStore): PendingInput[] {
+	return store.snapshot().flatMap(({ clientMessageId }) => {
+		if (!clientMessageId.startsWith(MOVE_REQUEUE_ID_PREFIX) && !clientMessageId.startsWith(TUI_INPUT_ID_PREFIX))
+			return [];
+		const input = store.current(clientMessageId);
+		return input?.phase === "queued" ? [input] : [];
 	});
+}
+
+/** A fork's journal starts as a copy: what was typed into the original waits, or failed, there and not here too. */
+async function removeInputsOfOriginal(store: PendingInputStore, sessionId: string): Promise<void> {
+	for (const { clientMessageId } of unresolvedInputs(store)) {
+		if (!clientMessageId.startsWith(TUI_INPUT_ID_PREFIX)) continue;
+		if (clientMessageId.startsWith(`${TUI_INPUT_ID_PREFIX}${sessionId}:`)) continue;
+		const input = store.current(clientMessageId);
+		if (input === undefined) continue;
+		await store.apply(clientMessageId, {
+			type: "remove",
+			effectId: randomUUID(),
+			handle: input.handle,
+			expectedRevision: input.revision,
+		});
+	}
+}
+
+/** The journal keeps only fingerprints of attachments: such an input fails visibly instead of being sent without them. */
+async function failUnrestorableInputs(store: PendingInputStore): Promise<void> {
+	for (const { clientMessageId, attachments } of sessionOwnedInputs(store)) {
+		if (attachments.length === 0) continue;
+		await store.apply(clientMessageId, {
+			type: "reject_before_dispatch",
+			reason: "its attachments were not kept when the session closed",
+		});
+	}
+}
+
+function requeuedInputs(store: PendingInputStore): RequeuedInput[] {
+	return sessionOwnedInputs(store).map(({ clientMessageId, text, requestedMode: mode, handle }) => ({
+		clientMessageId,
+		text,
+		mode,
+		queuedId: handle.queuedId,
+	}));
 }
 
 function admissionFingerprint(input: IdentifiedInput): string {

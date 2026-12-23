@@ -305,6 +305,7 @@ describe("cursor write hygiene", () => {
 		const tui = new TUI(terminal, true);
 		const input = new Input();
 		input.setValue("abc");
+		input.handleInput("\x01");
 		input.handleInput("\x1b[C");
 		tui.addChild(input);
 		tui.setFocus(input);
@@ -324,6 +325,7 @@ describe("cursor write hygiene", () => {
 		const tui = new TUI(terminal, true);
 		const input = new Input();
 		input.setValue("abc");
+		input.handleInput("\x01");
 		input.handleInput("\x1b[C");
 		tui.addChild(input);
 		tui.setFocus(input);

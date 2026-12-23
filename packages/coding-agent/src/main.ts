@@ -51,6 +51,7 @@ import { exitAfterOutput, printThenExit } from "./cli/print-then-exit.ts";
 import { createProjectTrustContext } from "./cli/project-trust.ts";
 import { heldSessionAttachPlan } from "./cli/held-session-attach.ts";
 import { admitStartupSession, prepareSessionOpening, SESSION_HELD_EXIT_CODE } from "./cli/session-opening.ts";
+import { flushStartupCompileCache } from "./compile-cache.ts";
 import {
 	createStartupLoadingIndicator,
 	pauseIndicatorDuringPrompts,
@@ -1872,6 +1873,7 @@ export async function main(args: string[], options?: MainOptions) {
 
 	if (appMode === "rpc") {
 		const { runRpcMode } = await import("./modes/rpc/rpc-mode.ts");
+		flushStartupCompileCache();
 		printTimings();
 		rpcStartupStall?.ready();
 		await runRpcMode(runtime, toolRuntime);
@@ -1896,6 +1898,7 @@ export async function main(args: string[], options?: MainOptions) {
 			initialThemeSetting: parsed.useTheme,
 			programResumeToken,
 		});
+		flushStartupCompileCache();
 		if (startupBenchmark) {
 			await interactiveMode.init();
 			time("interactiveMode.init");
@@ -1917,8 +1920,11 @@ export async function main(args: string[], options?: MainOptions) {
 		}
 
 		printTimings();
-		await interactiveMode.run();
+		// Hand off the promise: suspending this startup frame for the input loop's
+		// lifetime would keep the initial session and its services after /resume.
+		return interactiveMode.run();
 	} else {
+		flushStartupCompileCache();
 		printTimings();
 		const exitCode = await runPrintMode(runtime, {
 			mode: toPrintOutputMode(appMode),

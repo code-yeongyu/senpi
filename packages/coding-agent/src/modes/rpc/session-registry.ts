@@ -43,6 +43,7 @@ export {
 export class RpcSessionRegistry {
 	readonly supportsCompact: (profile?: RpcSessionLaunchProfile) => boolean;
 	readonly supportsParkClaim = true;
+	readonly supportsSessionSpawns: boolean;
 	private readonly entries = new Map<string, RpcSessionEntry>();
 	private readonly reservations = new Set<string>();
 	private readonly pendingClaims: PendingClaims = new Map();
@@ -78,6 +79,7 @@ export class RpcSessionRegistry {
 							options.createRuntime({ ...runtimeOptions, mcpRegistry: options.mcpRegistry }),
 					};
 		this.supportsCompact = options.createRuntime.supportsCompact ?? (() => false);
+		this.supportsSessionSpawns = options.workerIsolate !== true;
 		this.now = options.now ?? Date.now;
 		this.closeGraceMs = options.closeGraceMs ?? 10_000;
 		this.teardownHost = {
@@ -272,5 +274,15 @@ export class RpcSessionRegistry {
 				throw new RpcSessionRegistryError("invalid_session_id", String(cause));
 			}
 		}
+	}
+	/** Releases settled in-memory caches and resident strings across open sessions (senpi#7966). */
+	releaseSettledMemory(): number {
+		let released = 0;
+		for (const entry of this.entries.values()) {
+			if (entry.state !== "open" || entry.speculative || !entry.runtime) continue;
+			entry.runtime.session.releaseSettledSessionMemory({ aggressive: true });
+			released++;
+		}
+		return released;
 	}
 }

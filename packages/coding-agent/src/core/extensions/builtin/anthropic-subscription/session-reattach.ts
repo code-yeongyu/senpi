@@ -76,6 +76,24 @@ export function forgetBinding(senpiSessionId: string): void {
 	bindings.delete(senpiSessionId);
 }
 
+/** Live entries of sessions that really ended: an attempt still settling on one must not record it again. */
+const endedEntries = new WeakSet<AnthropicSubscriptionSessionEntry>();
+
+export function isEndedEntry(entry: AnthropicSubscriptionSessionEntry): boolean {
+	return endedEntries.has(entry);
+}
+
+/**
+ * A session that ended is never read from these maps again (session_start forgets first and re-reads the
+ * sidecar), so its records go now instead of staying for the life of a multi-session process.
+ */
+export function forgetEndedSession(senpiSessionId: string): void {
+	const entry = getSession(senpiSessionId);
+	if (entry) endedEntries.add(entry);
+	forgetBinding(senpiSessionId);
+	bindingInvalidations.delete(senpiSessionId);
+}
+
 /**
  * Reason the newest ledger record invalidated this session's binding. Held next
  * to the binding it replaced so the next continuity decision can name the real

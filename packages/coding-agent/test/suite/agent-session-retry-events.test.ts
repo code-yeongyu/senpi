@@ -69,6 +69,30 @@ describe("AgentSession retry and event characterization", () => {
 		expect(harness.session.isRetrying).toBe(false);
 	});
 
+	it("retries a provider's temporarily-busy api_error with the bounded backoff, then answers (senpi#9062)", async () => {
+		const harness = await createHarness({ settings: { retry: { enabled: true, maxRetries: 3, baseDelayMs: 1 } } });
+		harnesses.push(harness);
+		const retryEvents: string[] = [];
+		harness.session.subscribe((event) => {
+			if (event.type === "auto_retry_start") retryEvents.push(`start:${event.attempt}`);
+			if (event.type === "auto_retry_end") retryEvents.push(`end:${event.success}`);
+		});
+		harness.setResponses([
+			fauxAssistantMessage("", {
+				stopReason: "error",
+				errorMessage:
+					'{"type":"error","error":{"type":"api_error","message":"Service is temporarily busy. Please try again shortly."}}',
+			}),
+			fauxAssistantMessage("recovered"),
+		]);
+
+		await harness.session.prompt("test");
+
+		expect(retryEvents).toEqual(["start:1", "end:true"]);
+		expect(harness.faux.state.callCount).toBe(2);
+		expect(getAssistantTexts(harness)).toContain("recovered");
+	});
+
 	it("an extension hears the retry wait (attempt, delay, rate_limit or retry) and its end, never the provider's words (senpi#8791)", async () => {
 		const heard: unknown[] = [];
 		const harness = await createHarness({

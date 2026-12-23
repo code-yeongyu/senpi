@@ -74,6 +74,7 @@ export function startWebSocketLiveness(
 	socket: LivenessCapableSocket,
 	onDead: (error: WebSocketLivenessError) => void,
 	policy: WebSocketLivenessPolicy = DEFAULT_WEBSOCKET_LIVENESS_POLICY,
+	onActivity?: () => void,
 ): WebSocketLivenessMonitor {
 	const ping = socket.ping;
 	if (typeof ping !== "function") return INERT_MONITOR;
@@ -84,7 +85,10 @@ export function startWebSocketLiveness(
 	let unansweredPings = 0;
 	let stopped = false;
 
-	const onFrame: LivenessListener = () => noteActivity();
+	const onFrame: LivenessListener = () => {
+		noteActivity();
+		onActivity?.();
+	};
 	socket.addEventListener("pong", onFrame);
 	socket.addEventListener("ping", onFrame);
 

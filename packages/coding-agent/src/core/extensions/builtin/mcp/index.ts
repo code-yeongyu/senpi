@@ -48,10 +48,7 @@ export function createMcpExtension(service: McpService, sessionOwned = true): Ex
 		// Prompts that arrive in a later catalog generation (startup race, list_changed) register too (senpi#7249).
 		const promptCommands = createMcpPromptCommandSync(service, pi);
 
-		const releaseNativeSearch = installMcpNativeToolSearchGate(() => {
-			const setting = service.getNativeToolSearchSetting();
-			return setting === true || setting === "auto";
-		});
+		const releaseNativeSearch = installMcpNativeToolSearchGate(nativeToolSearchEnabled(service));
 		// skills-carry-MCP (todo 37): skills declaring MCP servers (mcp.json
 		// sidecar or SKILL.md frontmatter) register lazily with tools hidden;
 		// loading a skill — /skill:<name> input or the model reading its SKILL.md —
@@ -132,7 +129,7 @@ export function createMcpExtension(service: McpService, sessionOwned = true): Ex
 			const key = contextKey(ctx);
 			if (attachedContexts.has(key)) return undefined;
 			attachedContexts.add(key);
-			service.setMcpElicitationUiProvider(() => (ctx.hasUI ? ctx.ui : undefined));
+			service.setMcpElicitationUiProvider(() => (ctx.hasUI ? ctx.ui : undefined), pi);
 			if (attachPromise === undefined) {
 				void onSessionStart({ type: "session_start", reason: "startup" }, ctx);
 				return undefined;
@@ -166,7 +163,7 @@ export function createMcpExtension(service: McpService, sessionOwned = true): Ex
 					await ownAttach;
 				} else {
 					// Elicitation (todo 41): point mid-call forms at this session's UI.
-					service.setMcpElicitationUiProvider(() => (ctx.hasUI ? ctx.ui : undefined));
+					service.setMcpElicitationUiProvider(() => (ctx.hasUI ? ctx.ui : undefined), pi);
 					await (ownAttach ?? attach({ type: "session_start", reason: "startup" }, ctx));
 					service.bindMcpMrtrPresentation(pi, ctx.ui, ctx.sessionManager);
 					service.noteMcpTurnStart(pi);
@@ -242,6 +239,18 @@ export function createMcpExtension(service: McpService, sessionOwned = true): Ex
 				sink,
 			),
 		);
+	};
+}
+
+/**
+ * The native tool-search gate's read. Earlier async contexts keep the gate past this extension instance, so it is built
+ * here and holds the service alone: made in the factory it would share the factory's context, and with it this
+ * session's `pi`, after the session is replaced.
+ */
+function nativeToolSearchEnabled(service: McpService): () => boolean {
+	return () => {
+		const setting = service.getNativeToolSearchSetting();
+		return setting === true || setting === "auto";
 	};
 }
 

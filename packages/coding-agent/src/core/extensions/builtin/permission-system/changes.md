@@ -1,5 +1,25 @@
 # Permission System Builtin Extension
 
+## 2026-12-23 - Full access no longer asks for a path the user cannot look up (senpi#6825)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/permission-system/external-spellings.ts`: a path behind a folder closed to this user (`EACCES` or `EPERM`, confirmed with `stat("<path>/.")`) no longer caps an allow to `ask` when the rules allow every external path. A link the system follows although looking at it fails, loops, hop exhaustion, timeouts and other errors still do.
+- `packages/coding-agent/src/core/extensions/builtin/permission-system/service.ts`: `allowsEveryExternalPath()` says when the rules allow every external path. Under full access the person chose, that is when no rule that covers `external_directory` is a deny. Otherwise every such rule has to be an allow and one of them has to have the pattern `*`. It speaks for the rules only. The built-in check in `decideTarget()` that refuses the approvals store (`protectedStorePath`) is no rule and still applies under full access, on the paths the lookup can reach.
+- `packages/coding-agent/src/core/extensions/builtin/permission-system/decide-target.ts`: `fullAccessAnswersAsks()` holds the condition under which full access turns an ask into an allow, so readable and unreadable paths use the same one.
+
+### Why
+
+- A path in a folder only another user can read made full access prompt, although no rule could have decided the hidden path differently. The path may not even be local: `docker run ... cp x /usr/local/bin/x` names one inside a container. Unattended runs waited on that prompt.
+
+### Why an extension could not handle it
+
+- The external-path decision is the permission-system builtin's own resolution and rule pipeline.
+
+### Expected merge conflict zones
+
+- LOW: `unresolved` in `decideExternalPaths()` and the `external_directory` branch of `dispatchDecision()`; the full-access lines of `decideTarget()`.
+
 ## 2026-12-18 - Resolve preset names without copying rule tables (senpi#8991)
 
 ### What changed

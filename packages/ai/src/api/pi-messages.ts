@@ -23,6 +23,7 @@ import type {
 	ThinkingLevel,
 	ToolCall,
 	TranscriptContext,
+	UserMessage,
 } from "../types.ts";
 import { appendAssistantMessageDiagnostic, createAssistantMessageDiagnostic } from "../utils/diagnostics.ts";
 import { AssistantMessageEventStream } from "../utils/event-stream.ts";
@@ -108,7 +109,7 @@ export class PiMessagesResponseError extends Error {
 }
 
 /** `promptCacheBreakpoint` is a request-local hint for adapters that place cache breakpoints; it is not part of the pi-messages wire. */
-function withoutPromptCacheBreakpoint(message: AssistantMessage): AssistantMessage {
+function withoutPromptCacheBreakpoint(message: AssistantMessage | UserMessage): AssistantMessage | UserMessage {
 	const { promptCacheBreakpoint: _hint, ...rest } = message;
 	return rest;
 }
@@ -398,7 +399,7 @@ export const stream: StreamFunction<"pi-messages", PiMessagesOptions> = (
 											: part,
 									),
 								}
-							: message.role === "assistant" && message.promptCacheBreakpoint
+							: (message.role === "assistant" || message.role === "user") && message.promptCacheBreakpoint
 								? withoutPromptCacheBreakpoint(message)
 								: message,
 					),

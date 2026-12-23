@@ -64,7 +64,8 @@ const validationTool = {
 
 const inferredListFixtureIds = new Set(["fx04", "fx06", "fx07", "fx09", "fx10", "fx11", "fx13", "fx15"]);
 const inferredItemsFixtureIds = new Set(["fx02", "fx08", "fx14"]);
-const notFoundFixtureIds = new Set(["fx01", "fx03", "fx16"]);
+const nearResolvedFixtureIds = new Set(["fx03", "fx16"]);
+const notFoundFixtureIds = new Set(["fx01"]);
 
 function expectedInitializedPhases(rawArgs: FixtureRawArgs): TodoPhase[] {
 	const list = rawArgs.list ?? (rawArgs.items ? [{ phase: DEFAULT_INIT_PHASE, items: rawArgs.items }] : undefined);
@@ -210,10 +211,7 @@ describe("todo argument correction fixture replay", () => {
 			const text = resultText(result);
 
 			expect(result.details.op).toBe("init");
-			expect(text).toContain(
-				'[auto-corrected] "op" was missing; interpreted as "init" because "list" was provided.',
-			);
-			expect(text).toContain('Always pass op explicitly: {"op":"init","list":[...]}');
+			expect(text).toContain("**OP OMITTED: READ AS init. PASS op.**");
 			expect(captured.getCurrentPhases()).toEqual(expectedInitializedPhases(fixture.raw_args));
 			expect(captured.getAppendCalls()).toBe(1);
 			return;
@@ -225,10 +223,7 @@ describe("todo argument correction fixture replay", () => {
 			const text = resultText(result);
 
 			expect(result.details.op).toBe("init");
-			expect(text).toContain(
-				'[auto-corrected] "op" was missing; interpreted as "init" because "items" was provided to an empty todo list.',
-			);
-			expect(text).toContain('Always pass op explicitly: {"op":"init","items":[...]}');
+			expect(text).toContain("**OP OMITTED: READ AS init. PASS op.**");
 			expect(captured.getCurrentPhases()).toEqual(expectedInitializedPhases(fixture.raw_args));
 			expect(captured.getAppendCalls()).toBe(1);
 			return;
@@ -241,7 +236,7 @@ describe("todo argument correction fixture replay", () => {
 			const text = resultText(result);
 
 			expect(result.details.op).toBe("append");
-			expect(text).toContain('[auto-corrected] "append" was used as an items alias and folded into "items".');
+			expect(text).toContain('**"append" READ AS ITEMS ALIAS. PASS "items".**');
 			expect(captured.getCurrentPhases()).toEqual(
 				expectedAliasedAppendState(fixture.starting_state, fixture.raw_args),
 			);
@@ -255,8 +250,20 @@ describe("todo argument correction fixture replay", () => {
 			const result = await executeTodo(captured.tool, fixture.raw_args, captured.context);
 
 			expect(result.details.op).toBe("init");
-			expect(resultText(result)).toContain('[auto-corrected] merged duplicate phase "Dockerfile" in init list');
+			expect(resultText(result)).toContain('**MERGED DUPLICATE PHASE "Dockerfile" IN "list".**');
 			expect(captured.getCurrentPhases()).toEqual(expectedInitializedPhases(fixture.raw_args));
+			expect(captured.getAppendCalls()).toBe(1);
+			return;
+		}
+
+		if (nearResolvedFixtureIds.has(fixture.id)) {
+			if (!fixture.starting_state) throw new Error(`Expected ${fixture.id} starting state`);
+			const captured = captureTodoTool(fixture.starting_state);
+			const result = await executeTodo(captured.tool, fixture.raw_args, captured.context);
+			const text = resultText(result);
+
+			expect(result.details.op).toBe(fixture.id === "fx03" ? "done" : "start");
+			expect(text).toContain("(NEAR). COPY EXACT TEXT.**");
 			expect(captured.getAppendCalls()).toBe(1);
 			return;
 		}
@@ -268,7 +275,7 @@ describe("todo argument correction fixture replay", () => {
 
 			expect(error.message).toContain(`Task "${requiredTask(fixture.raw_args)}" not found`);
 			expect(error.message).toContain("Did you mean");
-			if (fixture.id === "fx03") expect(error.message).not.toContain("[auto-corrected]");
+			expect(error.message).not.toContain("**");
 			expect(captured.getCurrentPhases()).toEqual(fixture.starting_state);
 			expect(captured.getAppendCalls()).toBe(0);
 			return;
@@ -276,15 +283,16 @@ describe("todo argument correction fixture replay", () => {
 
 		if (fixture.id === "fx05") {
 			const captured = captureTodoTool([]);
-
-			expect(() =>
-				validateToolArguments(validationTool, {
-					type: "toolCall",
-					id: fixture.id,
-					name: "todo",
-					arguments: fixture.raw_args as JsonObject,
-				}),
-			).toThrow("op: must be equal to constant");
+			const validated = validateToolArguments(validationTool, {
+				type: "toolCall",
+				id: fixture.id,
+				name: "todo",
+				arguments: fixture.raw_args as JsonObject,
+			});
+			expect(validated).toEqual(fixture.raw_args);
+			const error = await executeError(captured.tool, fixture.raw_args, captured.context);
+			expect(error.message).toContain('Invalid "op"');
+			expect(error.message).toContain("Run: ");
 			expect(captured.getCurrentPhases()).toEqual([]);
 			expect(captured.getAppendCalls()).toBe(0);
 			return;

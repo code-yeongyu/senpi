@@ -430,10 +430,61 @@ it("sends mutation receipts to the provider while keeping full todo history and 
 	if (last.role !== "toolResult") throw new Error("Missing mutation");
 	const edited = { ...last, content: [{ type: "text" as const, text: "replacement" }] };
 	expect(convertToLlm([edited]).map(getMessageText)).toEqual(["replacement"]);
+	const withReminder = {
+		...last,
+		content: [{ type: "text" as const, text: `${history[13].text}\n<system-reminder>\nkeep\n</system-reminder>` }],
+	};
+	expect(convertToLlm([withReminder]).map(getMessageText)).toEqual([
+		`${request[13]}\n<system-reminder>\nkeep\n</system-reminder>`,
+	]);
+	const withAppendedBlock = {
+		...last,
+		content: [...last.content, { type: "text" as const, text: "<system-reminder>\nkeep block\n</system-reminder>" }],
+	};
+	expect(convertToLlm([withAppendedBlock]).map(getMessageText)).toEqual([
+		`${request[13]}\n<system-reminder>\nkeep block\n</system-reminder>`,
+	]);
 	expect(convertToLlm([{ ...last, isError: true }]).map(getMessageText)).toEqual([history[13].text]);
 	expect(request.slice(0, 14).some((text) => text.includes(items[63]))).toBe(false);
-	expect(request[13]).toContain("Ask: check fixtures");
-	expect(request[13]).toContain("Now: " + items[13]);
-	expect(request[13]).toContain("Next: " + items[14]);
-	expect(request[13]).toContain("Overall: 13/64 done");
+	// senpi#9355: Ask appears on handoff-moment receipts (init = list-created) and view, not routine mid-phase mutations.
+	expect(request[0]).toContain("Ask: check fixtures");
+	expect(request[0]).toContain("NOW: " + items[0]);
+	expect(request[0]).toContain('0/64 DONE · PHASE 1/1 "Tasks" 0/64');
+	expect(request[13]).not.toContain("Ask: check fixtures");
+	expect(request[13]).toContain("NOW: " + items[13]);
+	expect(request[13]).toContain("NEXT: " + items[14]);
+	expect(request[13]).toContain('13/64 DONE · PHASE 1/1 "Tasks" 13/64');
+});
+
+// senpi#9355: phase-closed and all-closed handoff receipts keep the Ask line while routine steps omit it.
+it("includes Ask on phase-closed and all-closed receipts and omits it on routine steps", async () => {
+	const harness = await createTodoHarness();
+	await promptWithTodo(
+		harness,
+		"ship the patch",
+		{
+			op: "init",
+			list: [
+				{ phase: "Build", items: ["Step one", "Step two"] },
+				{ phase: "Check", items: ["Step three"] },
+			],
+		},
+		{ op: "done" },
+		{ op: "done" },
+		{ op: "done" },
+	);
+	const request =
+		harness.faux
+			.getCallLog()
+			.at(-1)
+			?.context.messages.filter((m) => m.role === "toolResult" && m.toolName === "todo")
+			.map(getMessageText) ?? [];
+	expect(request).toHaveLength(4);
+	expect(request[0]).toContain("Ask: ship the patch");
+	expect(request[1]).not.toContain("Ask: ship the patch");
+	expect(request[1]).toContain('1/3 DONE · PHASE 1/2 "Build" 1/2');
+	expect(request[2]).toContain("Ask: ship the patch");
+	expect(request[2]).toContain('2/3 DONE · PHASE 2/2 "Check" 0/1');
+	expect(request[3]).toContain("Ask: ship the patch");
+	expect(request[3]).toContain('3/3 DONE · PHASE 2/2 "Check" 1/1');
 });

@@ -1,64 +1,39 @@
 # packages/ai/src/providers
 
-Generated: 2026-08-24. Commit `baf15a54d`.
-
-This directory owns provider factories, catalogs, provider metadata, and the faux test provider. API wire implementations, option translation, and message transforms live in sibling `../api/`. 41 provider factories, 41 matching `*.models.ts` catalogs, 41 `data/` JSONs — the three counts move together or generation is broken.
+Provider factories, catalogs, provider metadata, and the faux test provider. Wire implementations, option translation and message transforms live in `../api/`.
 
 ## FILE MAP
 
 ```text
-register-builtins.ts     One line: `import "../compat.ts"` — that is the whole contract
-all.ts                   Builtin provider/model aggregation: builtinProviders, builtinModels,
-                         builtinImagesProviders, builtinImagesModels, getBuiltinProvider(s)/Model(s);
-                         also re-exports the data/.manifest.json generation timestamp
+all.ts                   Builtin aggregation: builtinProviders, builtinModels, and getBuiltin* catalog
+                         reads for chat, image and classifier models
+register-builtins.ts     One line, `import "../compat.ts"`; that is the whole contract
 faux.ts                  Deterministic public test provider
-*-models.ts              Provider model/catalog helpers where present
-images/register-builtins.ts  Image API registration; holds its own lazy module promises per images
-                         provider and returns a lazy-load-error AssistantImages instead of throwing
-radius.ts                Dynamic Radius provider with persisted model refresh
-radius-config.ts         Radius gateway/model catalog loading
-data/                    41 provider JSONs + .manifest.json (schemaVersion 3, sha256 per file +
-                         structureHash) — committed generated artifacts, never hand-edited
-ollama.ts                Dynamic provider, no .models.ts; runtime catalog via /api/tags
-cloudflare-auth.ts       Cloudflare auth split out of the two Cloudflare providers
-cloudflare-stream.ts     Shared Cloudflare stream plumbing
-google-shared.ts         Shared google/google-vertex catalog logic
-openai-responses-shared.ts Shared openai/azure Responses catalog logic
+*.models.ts              Provider catalog shards (see ownership below)
+data/                    Generated provider JSON plus .manifest.json (sha256 per file, structureHash)
+images/register-builtins.ts  Image API registration; a failed lazy load returns an error AssistantImages
+radius.ts, ollama.ts, devin.ts, opengateway.ts  Dynamic providers with refreshModels
+cloudflare-auth.ts, cloudflare-stream.ts  Shared by the two Cloudflare providers
+google-shared.ts, openai-responses-shared.ts  Re-exports of the ../api/ modules; edit those instead
 ```
-
-Newer providers on disk (each `<name>.ts` + `<name>.models.ts`): ant-ling, kimi-coding, opencode, opencode-go, vercel-ai-gateway, xiaomi + xiaomi-token-plan-{ams,cn,sgp}, zai, zai-coding-cn.
 
 ## ADD OR CHANGE A PROVIDER
 
-1. Define or update the provider factory/catalog in this directory.
-2. Implement wire streaming in `../api/<api>.ts`; use `../api/<api>.lazy.ts` when async loading is required.
-3. Export public provider/API entry points through `packages/ai/package.json` subpaths.
-4. Map simple options in `../api/simple-options.ts` and wire-shape conversions in `../api/transform-messages.ts`.
-5. Update credential detection, model generation, and the provider matrix described in `packages/ai/README.md`.
-6. Regenerate model artifacts instead of editing generated files.
-7. Add faux-first tests and opt-in live coverage only where endpoint behavior must be verified.
+Follow "Adding a New Provider" in `packages/ai/README.md`. The parts that are easy to miss:
+
+1. Add the id to `KnownProvider` in `../types.ts` and the factory to `all.ts`.
+2. Build the factory with `createProvider()`, an auth helper from `../auth/helpers.ts`, and a `.lazy.ts` API wrapper, so the factory never imports an SDK.
+3. Add credential detection in `../env-api-keys.ts` and model generation in `../../scripts/generate-models.ts`.
+4. Set the default model in `defaultModelPerProvider` in `packages/coding-agent/src/core/model-resolver.ts`.
+5. Add faux-first tests, and opt-in live coverage only where endpoint behavior must be verified.
 
 ## INVARIANTS
 
 - Do not put wire clients back into provider factories or restore lazy registration in `register-builtins.ts`.
-- Dynamic providers expose last-known models synchronously and refresh through the ModelsStore/auth-aware refresh path; implement `refreshModels`, cache restore/write, abort handling, and failure retention.
-- `../api/transform-messages.ts` is the canonical cross-provider coercion boundary and must not mutate source messages.
+- Dynamic providers expose last-known models synchronously. `refreshModels` restores from `context.stored`, writes only through `context.publish`, honors `context.allowNetwork` and `context.signal`, and keeps the last good list when a fetch fails or returns nothing.
 - Keep provider-specific quirks local; shared behavior belongs in clearly named shared modules.
-- Every API stream must preserve tool calls, thinking blocks, usage accounting, stop reasons, setup errors, and abort semantics.
-- Default tests run with zero credentials. Use the faux provider for deterministic event sequences.
-- Keep image providers structurally separate under `images/`.
-- `data/` is committed generated source; never hand-edit. Regenerate with `bun run hydrate-model-data`, validate with `bun run check:model-data` (contract in `packages/ai/scripts/AGENTS.md`).
-- Every `*.models.ts` opens with "Do not edit manually - run `bun run generate-models` to update" and flattens its JSON through `../model-catalog.ts`.
-
-## ANTI-PATTERNS
-
-- Hardcoded model inventories in runtime provider files.
-- Static Node-only imports reachable from the package root.
-- Guessing SDK types or silently dropping provider-specific options.
-- Real-key tests without explicit environment gating.
-
-## VALIDATION
-
-- Run focused tests for the changed API/provider plus the applicable cross-provider matrix tests.
+- Do not silently drop provider-specific options.
+- Keep image API registration separate under `images/`.
+- Do not hardcode model inventories in runtime provider files. A dynamic provider's seed belongs in its `*.models.ts` shard.
+- `data/` and generated `*.models.ts` files are never hand-edited; see `packages/ai/scripts/AGENTS.md`. Shards listed in `FORK_OWNED_MODEL_SHARDS` (`../../scripts/model-shards.ts`) are maintained by hand. Check that file before pruning, because still-imported shards are protected too.
 - Run model generation only for intentional catalog changes and inspect the generated diff.
-- Export/import changes require the root browser smoke check; runtime changes require the root QA evidence gate.
