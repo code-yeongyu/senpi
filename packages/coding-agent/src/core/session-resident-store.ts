@@ -321,6 +321,24 @@ export class ResidentStringStore {
 		return missing;
 	}
 
+	/** `materializeInPlace` for strings that are back in memory: it reads no blob. Returns the ids still missing. */
+	hydrateFromMemory(value: object): ReadonlySet<string> {
+		const missing = new Set<string>();
+		walkStrings(value, "hydrate", (text) => {
+			if (!text.startsWith(RESIDENT_STRING_PREFIX)) return text;
+			const id = text.slice(RESIDENT_STRING_PREFIX.length);
+			const resident = this.strings.get(id);
+			if (resident === undefined) missing.add(id);
+			return resident ?? text;
+		});
+		return missing;
+	}
+
+	/** A copy of `value` with `replacement` in place of every token; `value` itself when it holds none. */
+	replaceTokens<T>(value: T, replacement: string): T {
+		return walkStrings(value, "copy", (text) => (text.startsWith(RESIDENT_STRING_PREFIX) ? replacement : text)) as T;
+	}
+
 	/** Holds every string of `value` that `wanted` names in memory again, and takes its id out of `wanted`. */
 	restore(value: object, wanted: Set<string>): void {
 		walkStrings(value, "hydrate", (text) => {

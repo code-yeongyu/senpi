@@ -1,8 +1,10 @@
 import { existsSync, rmSync } from "node:fs";
-import type { AgentTool } from "@earendil-works/pi-agent-core";
+import type { AgentMessage, AgentTool } from "@earendil-works/pi-agent-core";
 import { type FauxResponseStep, fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { RESIDENT_STRING_PREFIX, ResidentStringStore } from "../../../src/core/session-resident-store.ts";
+import { withoutResidentTokens } from "../../../src/core/session-resident-tokens.ts";
 import { createHarness, type Harness } from "../harness.ts";
 
 /**
@@ -106,5 +108,65 @@ describe("a session whose spilled strings were removed", () => {
 		expect(request).not.toContain(RESIDENT_TOKEN_MARKER);
 		expect(request).not.toContain('"type":"image"');
 		expect(request).toContain("An image that was here is no longer available");
+	});
+
+	it("reads the session file once for a string it does not hold", async () => {
+		const { harness, turn } = await sessionWithSpilledPicture();
+		const restore = vi.spyOn(harness.sessionManager, "restoreResidentStrings");
+		restore.mockImplementation(async (ids) => ids);
+
+		await turn("next");
+		const request = await turn("after");
+
+		expect(request).not.toContain(RESIDENT_TOKEN_MARKER);
+		expect(restore).toHaveBeenCalledTimes(1);
+	});
+});
+
+describe("messages with strings that are gone for good", () => {
+	const token = `${RESIDENT_STRING_PREFIX}${"0".repeat(64)}`;
+	const readable = (message: unknown): Record<string, unknown> => {
+		const [result] = withoutResidentTokens([message as AgentMessage], new ResidentStringStore());
+		return result as unknown as Record<string, unknown>;
+	};
+
+	it("leaves a lost signature out and drops redacted thinking, because a provider checks both", () => {
+		const message = readable({
+			role: "assistant",
+			content: [
+				{ type: "thinking", thinking: "plan", thinkingSignature: token },
+				{ type: "thinking", thinking: "", thinkingSignature: token, redacted: true },
+				{ type: "text", text: "answer", textSignature: token },
+				{ type: "thinking", thinking: "kept", thinkingSignature: "valid" },
+				{ type: "toolCall", id: "1", name: "write", arguments: { content: token } },
+			],
+		});
+
+		expect(message.content).toEqual([
+			{ type: "thinking", thinking: "plan" },
+			{ type: "text", text: "answer" },
+			{ type: "thinking", thinking: "kept", thinkingSignature: "valid" },
+			{
+				type: "toolCall",
+				id: "1",
+				name: "write",
+				arguments: { content: expect.stringContaining("no longer available") },
+			},
+		]);
+	});
+
+	it("survives cyclic details and leaves binary data alone", () => {
+		const bytes = new Uint8Array(8);
+		const details: Record<string, unknown> = { bytes, output: token };
+		details.self = details;
+
+		const message = readable({
+			role: "toolResult",
+			content: [{ type: "image", data: token, mimeType: "image/png" }],
+			details,
+		});
+
+		expect(message.content).toEqual([{ type: "text", text: expect.stringContaining("An image that was here") }]);
+		expect(message.details).toMatchObject({ bytes, output: expect.stringContaining("no longer available") });
 	});
 });
