@@ -28,7 +28,7 @@ jobs:
           cd "$RUNNER_TEMP/old"; echo '{"private":true}' > package.json; npm install @code-yeongyu/senpi@2026.12.23-9 --no-audit --no-fund 2>&1 | tail -1
       - name: Both reports, before and after
         run: |
-          N="$(dirname "$(command -v node)")"; B="$HOME/.bun/bin"; Q="$PWD/scripts/qa"; echo "MAC $(sw_vers -productVersion) $(uname -m)"
+          mkdir -p "$RUNNER_TEMP/py"; for p in /opt/homebrew/bin/python3.1[0-9] /Library/Frameworks/Python.framework/Versions/3.1[0-9]/bin/python3; do [ -x "$p" ] && ln -sf "$p" "$RUNNER_TEMP/py/python3"; done; echo "PY $("$RUNNER_TEMP/py/python3" --version)"; N="$RUNNER_TEMP/py:$(dirname "$(command -v node)")"; B="$HOME/.bun/bin"; Q="$PWD/scripts/qa"; echo "MAC $(sw_vers -productVersion) $(uname -m)"
           for v in old new; do for rt in bun node; do P="$N:/usr/bin:/bin:/usr/sbin:/sbin"; [ $rt = bun ] && P="$B:$P"
             for kind in ignore pipe inherit closed; do
               if [ $kind = closed ]; then r=$(PATH="$P" STDIN_KIND=inherit node "$Q/base.mjs" "$RUNNER_TEMP/$v" "$v" <&- 2>&1 | grep TRIAL | cut -c1-420); else r=$(PATH="$P" STDIN_KIND=$kind node "$Q/base.mjs" "$RUNNER_TEMP/$v" "$v" </dev/null 2>&1 | grep TRIAL | cut -c1-420); fi
