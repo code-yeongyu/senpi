@@ -6045,6 +6045,10 @@
       "class": "constant",
       "reason": "unique sentinel symbol, never mutated; compared only by code of the same copy"
     },
+    "packages/coding-agent/src/core/extensions/builtin/terminal/monitor-state-dir.ts#pendingRemovals": {
+      "class": "per-copy-safe",
+      "reason": "removals in flight keyed by path; both removers of a session's monitor run in the copy that serves it, and a split only lets two removals overlap, whose failure is reported and not fatal"
+    },
     "packages/coding-agent/src/core/extensions/builtin/terminal/notify.ts#NON_INTERACTIVE_MODES": {
       "class": "constant",
       "reason": "lookup collection filled at load; never written after load"

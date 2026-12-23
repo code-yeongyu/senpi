@@ -1,8 +1,8 @@
 import { type Static, Type } from "typebox";
-import { removeMonitorStateDir, terminalStateDir } from "../monitor-state-dir.ts";
+import { terminalStateDir } from "../monitor-state-dir.ts";
 import type { TerminalRuntimeSession } from "../runtime-session.ts";
 import { TERMINAL_KILL_TOOL } from "../shared.ts";
-import { stopAllTerminalWork } from "../stop-all.ts";
+import { dropStoppedMonitorStateDir, stopAllTerminalWork } from "../stop-all.ts";
 import {
 	errorResult,
 	resolveTerminalId,
@@ -34,9 +34,10 @@ export function createKillBashTool(ctx: TerminalToolContext) {
 			// An explicit kill ends a standing watch for good, so its restore state dir goes with it.
 			// A process death does NOT come through here and keeps the dir for the next restore.
 			const terminalDir = terminalStateDir(ctx.getSessionContext?.());
-			const dropStateDir = async (monitorId: string | undefined): Promise<void> => {
-				if (terminalDir !== undefined && monitorId !== undefined)
-					await removeMonitorStateDir(terminalDir, monitorId);
+			const killedResult = async (killed: string, monitorId: string | undefined): Promise<TerminalToolResult> => {
+				if (terminalDir === undefined || monitorId === undefined) return textResult(killed);
+				const leftover = await dropStoppedMonitorStateDir(terminalDir, monitorId);
+				return textResult(leftover === undefined ? killed : `${killed}\n- ${monitorId}: ${leftover}`);
 			};
 			if (input.all) {
 				const { killed, failed, programsMayRemain } = await stopAllTerminalWork(ctx);
@@ -50,16 +51,21 @@ export function createKillBashTool(ctx: TerminalToolContext) {
 			const sessionId = resolveTerminalId(ctx.manager, input.bash_id);
 			const monitorId = input.bash_id.startsWith("mon_") ? input.bash_id : ctx.manager.monitorIdOf?.(sessionId);
 			if ((await ctx.monitorRegistry?.stopFile(sessionId)) || ctx.monitorRegistry?.stopRpc(sessionId)) {
-				await dropStateDir(monitorId);
-				return textResult(`Killed ${input.bash_id}.`);
+				return killedResult(`Killed ${input.bash_id}.`, monitorId);
 			}
 			const runtime = ctx.manager.get(sessionId);
 			if (!runtime) return errorResult(`No terminal session found with id: ${input.bash_id}`);
 			const shell = runtime.exited ? "had already ended" : "was ended";
 			await ctx.manager.stop(sessionId);
-			await dropStateDir(monitorId);
+			if (!runtime.exited)
+				return errorResult(
+					`Could not confirm that ${input.bash_id} ended: its shell (process id ${runtime.session.pid}) did not report an exit after a forced stop.`,
+				);
 			const killed = `Killed ${input.bash_id}.`;
-			return textResult(runtime.programsMayRemain ? `${killed} ${programsMayRemainText(runtime, shell)}` : killed);
+			return killedResult(
+				runtime.programsMayRemain ? `${killed} ${programsMayRemainText(runtime, shell)}` : killed,
+				monitorId,
+			);
 		},
 	};
 }
