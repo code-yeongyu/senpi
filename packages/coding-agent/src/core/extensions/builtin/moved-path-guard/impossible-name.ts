@@ -12,8 +12,9 @@ const equallyLong = (parent: string, name: string): string =>
 /** Whether the file system at `parent` holds no name like `name`, rather than the whole path being too long. */
 async function isImpossibleName(parent: string, name: string, ask: Lookup): Promise<boolean> {
 	// The start of a name is no longer than the name, so a start that is too long proves it. Shorter starts are tried
-	// because a very long name also makes the path too long, which proves nothing about the name.
-	for (let length = name.length; length > 0; length = Math.floor(length / 2)) {
+	// because a very long name also makes the path too long, which proves nothing about the name. The steps are small:
+	// on macOS a name of 3-byte characters is too long from 256 of them, and the path from about 330 (senpi#9517).
+	for (let length = name.length; length > 0; length = Math.floor(length * 0.9)) {
 		const start = name.slice(0, length);
 		if (!(await tooLong(join(parent, start), ask))) return false;
 		if (!(await tooLong(equallyLong(parent, start), ask))) return true;

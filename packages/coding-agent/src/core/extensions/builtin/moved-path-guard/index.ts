@@ -19,6 +19,8 @@ interface Target {
 	readonly path: string;
 	/** A read-only target counts only when it is missing (the hint case). */
 	readonly onlyIfMissing: boolean;
+	/** The path may be plain text, see `CommandPath`. */
+	readonly guess?: boolean;
 }
 
 function allStrings(value: unknown, found: string[] = []): string[] {
@@ -40,11 +42,17 @@ function targets(toolName: string, input: Record<string, unknown>, cwd: string):
 	const toolClass = MOVED_PATH_TOOL_CLASSES[toolName];
 	const of = (paths: readonly string[], onlyIfMissing = false): Target[] =>
 		paths.map((path) => ({ path: absoluteAsWritten(cwd, path), onlyIfMissing }));
+	const named = (text: string, isCommand: boolean): Target[] =>
+		commandPaths(text, cwd).map(({ path, guess }) => ({
+			path: absoluteAsWritten(cwd, path),
+			onlyIfMissing: false,
+			guess: guess || !isCommand,
+		}));
 	switch (toolClass?.kind) {
 		case "patch":
 			return of(extractPatchedPaths(stringsOf(input.input).join("\n")));
 		case "command":
-			return of([cwd, ...commandPaths(stringsOf(input[toolClass.field]).join("\n"), cwd)]);
+			return [...of([cwd]), ...named(stringsOf(input[toolClass.field]).join("\n"), true)];
 		case "paths":
 			return [
 				...of(toolClass.write.flatMap((field) => stringsOf(input[field]))),
@@ -55,7 +63,7 @@ function targets(toolName: string, input: Record<string, unknown>, cwd: string):
 			];
 		case undefined: {
 			const strings = allStrings(input);
-			return strings.length > MAX_ARGUMENT_STRINGS ? undefined : of(commandPaths(strings.join("\n"), cwd));
+			return strings.length > MAX_ARGUMENT_STRINGS ? undefined : named(strings.join("\n"), false);
 		}
 		case "filesystem-policy":
 		case "none":
@@ -94,7 +102,7 @@ async function refusal(list: readonly Target[]): Promise<string | undefined> {
 		const checkTarget = async (target: Target): Promise<void> => {
 			try {
 				if (!target.onlyIfMissing || !(await exists(target.path))) {
-					const found = await whereMoved(target.path);
+					const found = await whereMoved(target.path, target.guess);
 					if (found) moved ??= movedPathReason(found);
 				}
 			} catch (error) {

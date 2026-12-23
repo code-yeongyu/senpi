@@ -1,0 +1,77 @@
+import { mkdirSync, rmSync, symlinkSync } from "node:fs";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { builtinExtensions } from "../../../src/core/extensions/builtin/index.ts";
+import { createHarness, type Harness } from "../harness.ts";
+import { createMovedLayout, MOVED_WORKTREE, type MovedLayout, runTool } from "../moved-path-guard-fixtures.ts";
+
+// code-yeongyu/senpi#9517: a quoted string is only a guess at a path. One that is too long to look up as a whole must not
+// refuse the call, but the folder it starts in and the paths inside it are still checked. macOS takes paths up to 1024
+// bytes and Linux up to 4096, so the longer texts fail without the fix on both.
+const guard = builtinExtensions.find((entry) => entry.id === "moved-path-guard");
+const longText = (sentence: string, bytes: number): string => sentence.repeat(Math.ceil(bytes / sentence.length));
+
+describe.skipIf(process.platform === "win32")("moved-path-guard and long quoted text (#9517)", () => {
+	const layouts: MovedLayout[] = [];
+	const harnesses: Harness[] = [];
+
+	afterEach(() => {
+		while (harnesses.length > 0) harnesses.pop()?.cleanup();
+		while (layouts.length > 0) layouts.pop()?.cleanup();
+	});
+
+	async function setup() {
+		if (!guard) throw new Error("moved-path-guard is not registered");
+		const layout = createMovedLayout();
+		layouts.push(layout);
+		const project = join(layout.home, "code");
+		mkdirSync(project);
+		mkdirSync(layout.oldWorktree, { recursive: true });
+		const harness = await createHarness({
+			cwd: project,
+			extensionFactories: [guard.factory],
+			initialActiveToolNames: ["bash"],
+		});
+		harnesses.push(harness);
+		await harness.session.bindExtensions({});
+		return { layout, project, run: (text: string) => runTool(harness, "bash", { command: `: "${text}"` }) };
+	}
+
+	it.each([
+		["with a slash", "", "see docs/notes.md and "],
+		["that starts with a slash", "", "/review docs/notes.md and "],
+		["with a .. between slashes", "", "see docs/../src/notes.md and "],
+		["that is a data URL", "data:image/jpeg;base64,", "/9j/4AAQSkZJRgABAQ"],
+		["whose first name is Korean and longer than a path", `${"\uac00".repeat(700)}/`, "docs and "],
+	])("allows text %s", async (_name, start, sentence) => {
+		const { run } = await setup();
+
+		const results = [await run(start + longText(sentence, 1100)), await run(start + longText(sentence, 4200))];
+
+		expect(results.map(({ outcome }) => outcome)).toEqual(["ok", "ok"]);
+	});
+
+	it("refuses text that holds the old path of a moved folder", async () => {
+		const { layout, run } = await setup();
+		const text = longText("see docs/notes.md and ", 4200);
+
+		const result = await run(`${text}${layout.oldWorktree}/a.txt ${text}`);
+
+		expect(result.outcome).toBe("blocked");
+		expect(result.text).toContain(layout.newWorktree);
+	});
+
+	it.each([
+		["still there", false],
+		["gone", true],
+	])("refuses text that starts in the old folder through a link, with that folder %s", async (_name, gone) => {
+		const { layout, project, run } = await setup();
+		symlinkSync(layout.oldRoot, join(project, "out"));
+		if (gone) rmSync(join(layout.oldRoot, "worktrees"), { recursive: true });
+
+		const result = await run(`out/${MOVED_WORKTREE}/${longText("see docs/notes.md and ", 4200)}`);
+
+		expect(result.outcome).toBe("blocked");
+		expect(result.text).toContain(layout.newWorktree);
+	});
+});

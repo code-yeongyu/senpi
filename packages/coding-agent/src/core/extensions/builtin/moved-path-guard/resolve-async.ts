@@ -1,5 +1,5 @@
 import { homedir } from "node:os";
-import { dirname, join, parse, relative, resolve } from "node:path";
+import { dirname, join, parse, relative, resolve, sep } from "node:path";
 import { MachineOpError } from "@code-yeongyu/senpi-machine-ops";
 import { RESOLUTION_TIMED_OUT, withResolutionDeadline } from "../../../tools/bounded-realpath.ts";
 import {
@@ -153,8 +153,11 @@ const goesUp = (path: string): boolean => namesBelow(parse(path).root, path).ind
 
 /** The check of one tool call's paths. */
 export interface MovedPathProbe {
-	/** The move, or `undefined` when the path did not move. Rejects when a step has no answer (senpi#9424). */
-	resolve(path: string): Promise<MovedPath | undefined>;
+	/**
+	 * The move, or `undefined` when the path did not move. Rejects when a step has no answer (senpi#9424). A `guess` that
+	 * is too long to look up as a whole is looked up as far as it exists (senpi#9517).
+	 */
+	resolve(path: string, guess?: boolean): Promise<MovedPath | undefined>;
 	/** Whether the path exists; `false` too when that has no answer, so that `resolve` decides. */
 	exists(path: string): Promise<boolean>;
 	/** Whether this computer has a folder the desktop moved; a lookup that fails or runs out of time rejects. */
@@ -207,16 +210,56 @@ export function createMovedPathProbe(
 		}
 		return at;
 	};
+	/**
+	 * Where a guess leads that can be too long to look up as a whole: its names up to the first missing one, links
+	 * followed, and the names after it as written. Nothing exists below a missing name, so the breadcrumb lookups there
+	 * are answered here. The later names count all the same: after a move the old folders are gone, and only their names
+	 * tell that they moved.
+	 */
+	const locationOfGuess = async (path: string): Promise<string> => {
+		const { root } = parse(path);
+		const names = namesBelow(root, path);
+		let at = root;
+		let exists: unknown = true;
+		for (let name = names.shift(); name !== undefined; name = names.shift()) {
+			at = at === root ? root + name : at + sep + name;
+			exists = await shared({ op: "exists", path: at }).catch((error: unknown) => {
+				// The canonical step below answers these two or throws.
+				if (isClosed(error) || isTooLong(error)) return false;
+				throw error;
+			});
+			if (exists !== true) break;
+		}
+		// A path that is not on this machine has no answer, and no moved folder lies there.
+		if (exists === undefined) return at;
+		let location = (await shared({ op: "canonical", path: await followed(at) })) as string;
+		for (const name of names) {
+			// The kernel does not get past the missing name, and the folded text is checked on its own.
+			if (name === "..") break;
+			answers.set(stepKey({ op: "json", file: breadcrumbFile(location) }), Promise.resolve(undefined));
+			location = join(location, name);
+		}
+		return location;
+	};
+	const whereMoved = async (path: string, guess: boolean): Promise<MovedPath | undefined> => {
+		const walk = movedPathWalk(path, platform);
+		let step = walk.next();
+		while (!step.done) {
+			const { value } = step;
+			const reply = shared(value).catch((error: unknown) => {
+				if (!guess || value.op !== "canonical" || !isTooLong(error)) throw error;
+				return locationOfGuess(value.path);
+			});
+			step = walk.next(await reply);
+		}
+		return step.value;
+	};
 	return {
-		resolve: async (path) => {
+		resolve: async (path, guess = false) => {
 			// Programs that tidy a path first see the folded text, the kernel sees the other: neither may have moved.
-			for (const reading of goesUp(path) ? [resolve, followed] : [resolve]) {
-				const walk = movedPathWalk(await reading(path), platform);
-				let step = walk.next();
-				while (!step.done) step = walk.next(await shared(step.value));
-				if (step.value) return step.value;
-			}
-			return undefined;
+			const moved = await whereMoved(resolve(path), guess);
+			if (moved || !goesUp(path)) return moved;
+			return whereMoved(await (guess ? locationOfGuess : followed)(path), guess);
 		},
 		exists: (path) => pathExists(path, ask).catch(() => false),
 		hasMovedFolder,
