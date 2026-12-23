@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.23-10] - 2026-12-23
 
 ### Breaking Changes
 
@@ -9,6 +9,8 @@
 ### Changed
 
 ### Fixed
+
+- When the bundled Windows shell is missing, damaged or blocked, the error now fits the install. A binary that unpacks its shell at start says to allow `bash.exe` in the security software, delete the shell's folder and restart. The standalone archive says to extract the archive again. Only an npm install still asks for a reinstall with optional dependencies ([#9554](https://github.com/code-yeongyu/senpi/pull/9554))
 
 ### Removed
 

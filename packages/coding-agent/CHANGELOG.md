@@ -1,14 +1,24 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.23-10] - 2026-12-23
 
 ### Breaking Changes
 
 ### Added
 
+- `ctx.compact({ continuesRun: true })` tells the session that the extension goes on with the stopped run once the compaction completes, so a host that ends meanwhile does not lose it ([#9537](https://github.com/code-yeongyu/senpi/pull/9537))
+
 ### Changed
 
 ### Fixed
+
+- A run cut by a planned restart while it compacts, or by SIGTERM, continues once at the next open instead of ending without an answer ([#9537](https://github.com/code-yeongyu/senpi/pull/9537))
+- A run a person aborted or stopped is not continued after a restart, also when the host ended before the abort was written or while a continuation was being admitted ([#9537](https://github.com/code-yeongyu/senpi/pull/9537))
+- A person's run whose provider failure was not reported before a crash waits for the person and names the failure ([#9537](https://github.com/code-yeongyu/senpi/pull/9537))
+- `host stop --drain` answers once the open sessions are held ([#9537](https://github.com/code-yeongyu/senpi/pull/9537))
+- Branch summaries and automatic session titles use the configured fallback models when the session's model fails
+- When the bundled Windows shell is missing, damaged or blocked, the error now fits the install. A binary that unpacks its shell at start says to allow `bash.exe` in the security software, delete the shell's folder and restart. The standalone archive says to extract the archive again. Only an npm install still asks for a reinstall with optional dependencies ([#9554](https://github.com/code-yeongyu/senpi/pull/9554))
+- Exiting while the terminal does not keep up no longer leaves the cursor hidden and bracketed paste on ([#9545](https://github.com/code-yeongyu/senpi/issues/9545))
 
 ### Removed
 

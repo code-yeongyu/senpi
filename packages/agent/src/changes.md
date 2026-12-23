@@ -1,3 +1,21 @@
+## 2026-12-23 - The bundled shell error fits how the shell was installed (senpi#9554)
+
+### What changed
+
+- `packages/agent/src/harness/env/windows-bash.ts`: `locateBundledShell` takes `install` (`npm`, `unpacking` or `archive`) and records it on a failure; a shell found in its package is always `npm`. `noBashShellMessage` gives each kind its own way out: reinstall, delete the folder and restart, or extract the release archive again. The `npm` wording and the lookup order are unchanged.
+
+### Why
+
+- A binary has no optional dependencies, so the old advice could not restore its shell. Nothing unpacks a release archive again, so its user needs other advice than omo's.
+
+### Why an extension could not handle it
+
+- The harness resolves its shell below the extension API.
+
+### Expected merge conflict zones
+
+- LOW: `noBashShellMessage` and `BundledShellFailure` in `windows-bash.ts`.
+
 ## 2026-12-23 - A WSL launcher without a distribution no longer hides the bundled shell (senpi#9497)
 
 ### What changed

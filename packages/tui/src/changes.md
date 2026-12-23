@@ -1,3 +1,22 @@
+## 2026-12-23 - A terminal can wait for its last write (senpi#9545)
+
+### What changed
+
+- `packages/tui/src/terminal.ts`: `waitForLastWrite(timeoutMs)` settles after `stop()` once everything written is out, or gives up after the bound.
+- `packages/tui/src/terminal-backpressure.ts`, `packages/tui/src/private-tty-writer.ts`: a disposed writer reports whether its queue got out or the terminal refused it.
+
+### Why
+
+- A process exit drops what is still queued, the sequences that restore the terminal included.
+
+### Why an extension could not handle it
+
+- The terminal's writers are below the extension API.
+
+### Expected merge conflict zones
+
+- LOW: `dispose` in both writers.
+
 ## 2026-12-23 - Native Windows Terminal sessions are recognized (senpi#8493)
 
 ### What changed

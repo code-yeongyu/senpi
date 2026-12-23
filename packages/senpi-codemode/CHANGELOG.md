@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.23-10] - 2026-12-23
 
 ### Breaking Changes
 
@@ -9,6 +9,8 @@
 ### Changed
 
 ### Fixed
+
+- Tool, agent and completion calls from a Python `eval` cell no longer fail after 60 seconds with `TimeoutError` ([#9538](https://github.com/code-yeongyu/senpi/issues/9538))
 
 ### Removed
 

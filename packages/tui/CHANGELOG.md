@@ -1,10 +1,12 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.23-10] - 2026-12-23
 
 ### Breaking Changes
 
 ### Added
+
+- `Terminal.waitForLastWrite(timeoutMs)` waits after `stop()` until everything written is out ([#9555](https://github.com/code-yeongyu/senpi/pull/9555))
 
 ### Changed
 

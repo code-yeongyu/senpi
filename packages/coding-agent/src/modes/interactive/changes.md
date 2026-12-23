@@ -1,3 +1,21 @@
+## 2026-12-23 - The interactive mode waits for its last output before it exits (senpi#9545)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: `shutdown` waits up to 1 s for the last write before both exits, and before the resume line. A terminal that does not read, or is gone, gets no resume line.
+
+### Why
+
+- With a terminal that did not keep up, the cursor stayed hidden and bracketed paste stayed on after senpi had exited.
+
+### Why an extension could not handle it
+
+- The mode ends the process itself.
+
+### Expected merge conflict zones
+
+- LOW: the two `process.exit` calls in `shutdown`.
+
 ## 2026-12-23 - The retry status names the time a long wait is over (senpi#9495)
 
 ### What changed

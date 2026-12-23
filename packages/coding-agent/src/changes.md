@@ -1,3 +1,21 @@
+## 2026-12-23 - `isBunBinary` moves out of `config.ts` (senpi#9554)
+
+### What changed
+
+- `packages/coding-agent/src/config.ts`: re-exports `isBunBinary` from `packages/coding-agent/src/bun-global-launcher.ts`. Its value and its importers are unchanged, and no module joins the graph of the RPC host supervisor.
+
+### Why
+
+- The bundled shell locator needs it. Every module the locator loads selects the Windows shell job, and `config.ts` loads many that do not affect the shell.
+
+### Why an extension could not handle it
+
+- The check runs while the program starts, before extensions load.
+
+### Expected merge conflict zones
+
+- LOW: the definition of `isBunBinary` near the top of `config.ts`.
+
 ## 2026-12-23 - Print mode names the time a long wait is over (senpi#9495)
 
 ### What changed
