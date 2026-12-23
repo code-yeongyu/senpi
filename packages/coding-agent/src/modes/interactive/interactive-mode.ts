@@ -172,6 +172,7 @@ import {
 } from "../../core/model-resolver.ts";
 import { CredentialSynchronizationError } from "../../core/model-runtime.ts";
 import { customModelCommand } from "./custom-model-command.ts";
+import { tuiInputId } from "../../core/pending-input-session.ts";
 import { formatProviderFailure } from "../../core/provider-failure.ts";
 import { failureAlreadyDescribed, headNoticeShownElsewhere } from "./provider-error-description.ts";
 import type { ResourceDiagnostic } from "../../core/resource-loader.ts";
@@ -931,6 +932,13 @@ function hasVisibleText(content: AssistantMessage["content"]): boolean {
 	return false;
 }
 
+/** One line of the pending region; `status` is the engine's, for input it records. */
+interface PendingMessageRow {
+	readonly text: string;
+	readonly mode: "steer" | "followUp";
+	readonly status?: string;
+}
+
 /** Coordinates render-only user echoes with AgentSession's canonical input lifecycle. */
 export class OptimisticUserEchoController {
 	private nextId = 0;
@@ -989,6 +997,15 @@ export class OptimisticUserEchoController {
 		record.handle.replace(message);
 		return true;
 	}
+}
+
+/** One submission's options; the id makes the engine record it as a pending input when it has to wait (senpi#3549). */
+function submissionOptions(
+	echoes: OptimisticUserEchoController,
+	echoId: string | undefined,
+	session: Pick<AgentSession, "sessionId">,
+) {
+	return { clientMessageId: tuiInputId(session.sessionId), ...echoes.promptOptions(echoId) };
 }
 
 /** A user submission: editor text plus the images resolved from its `[Image #N]` markers. */
@@ -3332,6 +3349,20 @@ export class InteractiveMode {
 		}
 	}
 
+	/** The input record opens on its own time, and what it queues again or fails then may precede the subscription. */
+	private showRestoredPendingInputs(session: AgentSession): void {
+		void session.getPendingInputs().then(
+			() => {
+				if (this.session !== session) return;
+				this.updatePendingMessagesDisplay();
+				this.ui.requestRender();
+			},
+			(error: unknown) => {
+				if (this.session === session) this.showError(error instanceof Error ? error.message : String(error));
+			},
+		);
+	}
+
 	private renderCurrentSessionState(): void {
 		this.loadedResourcesContainer.clear();
 		this.chatContainer.clear();
@@ -5559,7 +5590,7 @@ export class InteractiveMode {
 					this.editor.addToHistory?.(text);
 					this.editor.setText("");
 					const pendingEchoId = this.beginUserEcho(text, images);
-					const echoOptions = this.optimisticUserEchoes.promptOptions(pendingEchoId);
+					const echoOptions = submissionOptions(this.optimisticUserEchoes, pendingEchoId, this.session);
 					try {
 						await this.session.prompt(text, {
 							streamingBehavior: "steer",
@@ -5650,6 +5681,7 @@ export class InteractiveMode {
 				await this.handleEvent(event);
 			});
 		});
+		this.showRestoredPendingInputs(session);
 	}
 
 	private async handleEvent(event: AgentSessionEvent): Promise<void> {
@@ -5702,6 +5734,7 @@ export class InteractiveMode {
 				break;
 
 			case "queue_update":
+			case "pending_input_update":
 				this.updatePendingMessagesDisplay();
 				this.ui.requestRender();
 				break;
@@ -7557,14 +7590,16 @@ export class InteractiveMode {
 	// still in admission keeps its dock.
 	private buildMainLoopPromptOptions(userInput: InteractiveUserInput): {
 		streamingBehavior: "steer";
+		clientMessageId: string;
 		images?: InteractiveUserInput["images"];
 		unknownCommandAsText?: true;
 		preflightResult: (success: boolean) => void;
 		promptDisposition: (disposition: "handled" | "queued" | "started") => void;
 	} {
-		const echoOptions = this.optimisticUserEchoes.promptOptions(userInput.pendingEchoId);
+		const echoOptions = submissionOptions(this.optimisticUserEchoes, userInput.pendingEchoId, this.session);
 		return {
 			streamingBehavior: "steer",
+			clientMessageId: echoOptions.clientMessageId,
 			...(userInput.images ? { images: userInput.images } : {}),
 			...(userInput.unknownCommandAsText ? { unknownCommandAsText: true } : {}),
 			preflightResult: echoOptions.preflightResult,
@@ -7990,7 +8025,7 @@ export class InteractiveMode {
 					streamingBehavior: "followUp",
 					...(images.length > 0 ? { images } : {}),
 					...(followUpAsText ? { unknownCommandAsText: true } : {}),
-					...this.optimisticUserEchoes.promptOptions(pendingEchoId),
+					...submissionOptions(this.optimisticUserEchoes, pendingEchoId, this.session),
 				});
 			} catch (error) {
 				this.optimisticUserEchoes.reject(pendingEchoId);
@@ -8261,22 +8296,32 @@ export class InteractiveMode {
 	}
 
 	/**
-	 * Get all queued messages (read-only).
-	 * Combines session queue and compaction queue.
+	 * The waiting messages in delivery order, steering first. Input the engine records shows the engine's own text and
+	 * status, whoever sent it (senpi#3549); input without an id and the TUI's own compaction buffer have only their text.
+	 * A recorded input still marked queued after it left the queue is being cleared, so it is not listed.
 	 */
-	private getAllQueuedMessages(): { steering: string[]; followUp: string[] } {
-		return {
-			steering: [
-				...this.session.getSteeringMessages(),
-				...this.compactionInFlightMessages.filter((msg) => msg.mode === "steer").map((msg) => msg.text),
-				...this.compactionQueuedMessages.filter((msg) => msg.mode === "steer").map((msg) => msg.text),
-			],
-			followUp: [
-				...this.session.getFollowUpMessages(),
-				...this.compactionInFlightMessages.filter((msg) => msg.mode === "followUp").map((msg) => msg.text),
-				...this.compactionQueuedMessages.filter((msg) => msg.mode === "followUp").map((msg) => msg.text),
-			],
-		};
+	private getPendingMessageRows(): PendingMessageRow[] {
+		const recorded = this.session.readPendingInputs();
+		const byId = new Map(recorded.map((input) => [input.clientMessageId, input]));
+		const queued = this.session.getQueuedInputs();
+		const queuedIds = new Set(queued.map((input) => input.clientMessageId));
+		const rows: PendingMessageRow[] = [
+			...recorded
+				.filter(
+					(input) =>
+						(input.state === "sending" || input.state === "failed") && !queuedIds.has(input.clientMessageId),
+				)
+				.map((input) => ({ text: input.text, mode: input.requestedMode, status: input.statusText })),
+			...queued.map(({ text, mode, clientMessageId }) => {
+				const input = clientMessageId === undefined ? undefined : byId.get(clientMessageId);
+				return input === undefined ? { text, mode } : { text: input.text, mode, status: input.statusText };
+			}),
+			...[...this.compactionInFlightMessages, ...this.compactionQueuedMessages].map(({ text, mode }) => ({
+				text,
+				mode,
+			})),
+		];
+		return [...rows.filter((row) => row.mode === "steer"), ...rows.filter((row) => row.mode === "followUp")];
 	}
 
 	/**
@@ -8344,24 +8389,22 @@ export class InteractiveMode {
 			this.compactionQueuedMessages.length + this.compactionInFlightMessages.length > 0,
 		);
 		this.pendingMessagesContainer.clear();
-		const { steering: steeringMessages, followUp: followUpMessages } = this.getAllQueuedMessages();
-		if (steeringMessages.length > 0 || followUpMessages.length > 0) {
+		const rows = this.getPendingMessageRows();
+		if (rows.length > 0) {
 			this.pendingMessagesContainer.addChild(new Spacer(1));
-			for (const message of steeringMessages) {
-				const text = theme.fg("dim", `Steering: ${message}`);
-				this.pendingMessagesContainer.addChild(new TruncatedText(text, 1, 0));
-			}
-			for (const message of followUpMessages) {
-				const text = theme.fg("dim", `Follow-up: ${message}`);
-				this.pendingMessagesContainer.addChild(new TruncatedText(text, 1, 0));
+			for (const [index, { text, mode, status }] of rows.entries()) {
+				const label = mode === "steer" ? "Steering" : "Follow-up";
+				this.pendingMessagesContainer.addChild(new TruncatedText(theme.fg("dim", `${label}: ${text}`), 1, 0));
+				// Neighbours with one status share its line, which is its own so a long message never cuts it off.
+				if (status !== undefined && status !== rows[index + 1]?.status)
+					this.pendingMessagesContainer.addChild(new TruncatedText(theme.fg("dim", status), 3, 0));
 			}
 			const dequeueHint = this.getAppKeyDisplay("app.message.dequeue");
 			const hintText = theme.fg("dim", `↳ ${dequeueHint} to edit all queued messages`);
 			this.pendingMessagesContainer.addChild(new TruncatedText(hintText, 1, 0));
 		}
 		// Input buffered behind the main loop starts the next turn; the dequeue hint above does not cover it.
-		if (this.pendingUserInputs.length > 0 && steeringMessages.length + followUpMessages.length === 0)
-			this.pendingMessagesContainer.addChild(new Spacer(1));
+		if (this.pendingUserInputs.length > 0 && rows.length === 0) this.pendingMessagesContainer.addChild(new Spacer(1));
 		for (const input of this.pendingUserInputs) {
 			this.pendingMessagesContainer.addChild(new TruncatedText(theme.fg("dim", `Follow-up: ${input.text}`), 1, 0));
 		}
@@ -8553,7 +8596,9 @@ export class InteractiveMode {
 						try {
 							await session.prompt(
 								message.text,
-								pendingEchoId ? this.optimisticUserEchoes.promptOptions(pendingEchoId) : undefined,
+								pendingEchoId
+									? submissionOptions(this.optimisticUserEchoes, pendingEchoId, session)
+									: undefined,
 							);
 						} catch (error) {
 							if (pendingEchoId) this.optimisticUserEchoes.reject(pendingEchoId);
@@ -8564,7 +8609,7 @@ export class InteractiveMode {
 						waitForPromptDisposition(
 							(preflightResult, promptDisposition) => {
 								const echoOptions = message.pendingEchoId
-									? this.optimisticUserEchoes.promptOptions(message.pendingEchoId)
+									? submissionOptions(this.optimisticUserEchoes, message.pendingEchoId, session)
 									: undefined;
 								return session.prompt(message.text, {
 									streamingBehavior: message.mode,
