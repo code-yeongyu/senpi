@@ -1,3 +1,42 @@
+## 2026-12-23 - A picture whose spilled copy was removed is read from the session file again (senpi#1631)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: `transformContext` restores missing strings through `_restoreForRequest` and never lets a resident token reach a provider. `_runtimeMessages` keeps its flag while a string is missing.
+- `packages/coding-agent/src/core/session-manager.ts`: `restoreResidentStrings` reads missing strings from the session file.
+- `packages/coding-agent/src/core/session-resident-store.ts`: `materializeInPlace` reports what it could not read; `restore` takes a string back and `hydrateFromMemory` puts it into the messages without another read.
+- `packages/coding-agent/src/core/session-resident-tokens.ts`: a note in place of a string that is gone for good. A lost signature is left out, because a provider checks it.
+
+### Why
+
+- Another process that opens a session removes its blob directory. The live session then sent the token as image data, and the provider refused that request and every later one.
+
+### Why an extension could not handle it
+
+- The tokens live in the agent's own messages, below the extension API.
+
+### Expected merge conflict zones
+
+- LOW: `transformContext` and `_runtimeMessages` in `agent-session.ts`.
+
+## 2026-12-22 - The turn after a fallback probes a circuit-open primary once (senpi#9431)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: the circuit-probe branch of `_handleRetryableError` also matches a current model whose circuit breaker is still open from this session's own failure, so its first provider-health failure returns to the fallback chain instead of spending the same-model retry budget; a recovered primary answers and stays. When every fallback refuses the switch (for example, its context window is too small), the turn keeps the ordinary same-model retry budget instead of ending after one failure.
+
+### Why
+
+- Under the default `fallbackRevertPolicy: "turn"`, the next turn starts on the chosen primary again; when its circuit was still open from this session's failure the turn held no probe token and spent the same-model retry budget on it before falling back.
+
+### Why an extension could not handle it
+
+- Router state, the circuit breaker and the retry budget live inside `AgentSession` and its fallback controller; the extension API has no hook over turn-start model selection or same-model retries.
+
+### Expected merge conflict zones
+
+- LOW: the circuit-probe branch condition in `_handleRetryableError` (`agent-session.ts`) and the new method after `rerouteAroundOpenCircuit` (`retry-fallback/controller.ts`).
+
 ## 2026-12-23 - Input typed into the TUI is a recorded pending input (part of senpi#3549)
 
 ### What changed

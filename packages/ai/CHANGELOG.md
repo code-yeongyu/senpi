@@ -1,12 +1,15 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.23-3] - 2026-12-23
 
 ### Breaking Changes
 
 ### Added
 
 ### Changed
+
+- The OpenGateway model catalog now matches the gateway: it adds `anthropic/claude-opus-5-6`, `anthropic/claude-sonnet-5-6`, `google/gemini-helium`.
+- The OpenGateway model catalog now matches the gateway: it updates limits, prices, or capabilities for 1 models.
 
 ### Fixed
 
