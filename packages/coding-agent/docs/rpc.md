@@ -2370,7 +2370,7 @@ time, about this endpoint; an unproven or unknown generation is refused `unknown
 The request needs no signal and is the same on every platform:
 
 1. A supervisor reads drain requests once it is serving and says so in `generations/<instanceId>/drain-watch.json`
-   `{ pid, at }`. The asker uses the request only when that marker names the very pid it just proved.
+   `{ pid, at, reportsHeld }`. The asker uses the request only when that marker names the very pid it just proved.
 2. The asker writes `generations/<instanceId>/drain-request.json` `{ sender, reason, at, nonce }` by rename.
 3. The supervisor polls that file once a second; each new `nonce` is one drain request. It runs the drain
    described under [Generation handoff](#generation-handoff-handoffhost-probehost-stophost): stop admitting, park each session as it
@@ -2378,6 +2378,10 @@ The request needs no signal and is the same on every platform:
    `generations/<instanceId>/host-drain-request.json`, which the child polls (on POSIX SIGUSR1 still follows as
    an immediate wake; the child drains on it only when a relayed request backs it). When that directory cannot
    take the relay, the supervisor writes it into its own private directory, which the child reads on the wake.
+4. The child holds every open session that runs in its own process (one in a worker cannot be held), then writes `generations/<instanceId>/drain-held.json`. When the marker said
+   `reportsHeld: true`, the asker answers after that file exists, or after 1.5 seconds without it; the answer does not say which. A caller that ends
+   the host right after the answer therefore cuts sessions that already carry the hold, so their runs continue at the
+   next open.
 
 A generation only a flat record proves is asked through the drain request of the instance its endpoint answers as.
 A generation without the marker - one from before the request existed - is drained by SIGUSR1 as before, and only

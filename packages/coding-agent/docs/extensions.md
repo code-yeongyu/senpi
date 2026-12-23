@@ -1700,6 +1700,8 @@ ctx.compact({
 });
 ```
 
+Compaction stops the active run. Set `continuesRun: true` when `onComplete` sends the message that goes on with that run. The session then records the run as interrupted until its next turn starts, so a host that ends in between does not lose it.
+
 ### ctx.getSystemPrompt()
 
 Returns senpi's current system prompt string.

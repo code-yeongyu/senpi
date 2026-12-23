@@ -550,6 +550,11 @@ export interface ContextUsage {
 
 export interface CompactOptions {
 	customInstructions?: string;
+	/**
+	 * The caller's `onComplete` continues the turn this compaction stops. Until that turn starts the run is recorded as
+	 * cut, so a host that ends meanwhile leaves it to be continued or reported.
+	 */
+	continuesRun?: boolean;
 	onComplete?: (result: CompactionResult) => void;
 	onError?: (error: Error) => void;
 }

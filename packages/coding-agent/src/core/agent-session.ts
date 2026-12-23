@@ -485,7 +485,8 @@ import {
 	type RunHoldOwner,
 	RunHolds,
 } from "./run-holds.ts";
-import { HOST_DRAIN_HOLD_KEY, restartHoldData, restartRelease } from "./host-restart-continuation.ts";
+import { CONTINUATION_TYPES, HOST_DRAIN_HOLD_KEY, restartHoldData, restartRelease } from "./host-restart-continuation.ts";
+import { REDUCTION_RESUME_TYPE } from "./extensions/builtin/compaction/context-reduction-handoff.ts";
 import { startRunResumeTurn } from "./run-resume-turn.ts";
 import { SecurityNoticeSnapshot } from "./security-notices.ts";
 import { isSessionBusySnapshot, type SessionActivitySnapshot, WakeSourceTracker } from "./session-activity.ts";
@@ -4469,6 +4470,10 @@ export class AgentSession {
 						this.persistPendingMessageEnds("ticket");
 					const entryId = this._lifecycleBinding.consume(event.message);
 					if (entryId) this._emitEntryAppended(entryId);
+					// The run this message starts carries the resume a drain held: from here on its own record says whether it
+					// is owed. Kept until the run settles, the notice would have the next host ask an answered run again.
+					if (entryId && event.message.role === "custom" && CONTINUATION_TYPES.has(event.message.customType))
+						this._engineTurnHold.consume(REDUCTION_RESUME_TYPE);
 				} catch (error) {
 					this._transcriptWriteFailures.record(event.message, error);
 				}
@@ -6409,12 +6414,16 @@ export class AgentSession {
 	 * restarting): a system abort whose `agent_end` carries `abortCause: { kind: "host_shutdown" }`, never a user abort.
 	 */
 	async abortForHostShutdown(): Promise<void> {
+		const { controller } = this._lifecycleBinding;
+		if (!this.isStreaming && controller.ledger.compacting === undefined) return;
+		// The next host reads the cut run as interrupted, exactly as a kill leaves it (senpi#7020). Recorded before the
+		// abort: a second signal ends this process at once, and an aborted response alone reads as a person's stop.
+		controller.cutByHostShutdown();
 		if (!this.isStreaming) return;
 		if (this._abortCause === undefined) this._abortCause = { kind: "host_shutdown" };
 		await this._abortActiveAgentAndRetry("system");
 		if (!this.isIdle) await this._waitForIdleAfterAbort();
-		// The next host reads the cut run as interrupted, exactly as a kill leaves it (senpi#7020).
-		this._lifecycleBinding.controller.cutByHostShutdown();
+		controller.cutByHostShutdown();
 	}
 
 	/** Adapter for the deadline owner interface: end the turn through the normal system abort. */
@@ -9062,7 +9071,7 @@ export class AgentSession {
 				} finally {
 					settled?.();
 				}
-				if (userAbortGeneration !== this._userAbortGeneration) {
+				if (userAbortGeneration !== this._userAbortGeneration || this._takenBack(options?.ticket)) {
 					// A plain wake is dropped here; an itemized batch is decided again so no item leaves custody.
 					this._persistWatchers.delete(appMessage);
 					itemized?.droppedByAbort();
@@ -9121,6 +9130,7 @@ export class AgentSession {
 					const queueTriggerForLater = (): void => {
 						// A released wake stays in notice custody until final admission claims it.
 						if (releasedWake) return;
+						if (this._takenBack(options.ticket)) return;
 						if (options.deliverAs === "followUp") {
 							this.agent.followUp(appMessage);
 						} else {
@@ -9730,7 +9740,11 @@ export class AgentSession {
 	private _continueAfterHostRestart(): void {
 		if (this._sessionStartEvent.continued !== true || this._restartContinued) return;
 		this._restartContinued = true;
-		const release = restartRelease(this._engineTurnHold.holds, () => this.sessionManager.getBranchStructure());
+		const release = restartRelease(
+			this._engineTurnHold.holds,
+			() => this.sessionManager.getBranchStructure(),
+			this._lifecycleBinding.restoredOverflow,
+		);
 		if (release === undefined) return;
 		if ("release" in release) {
 			this._engineTurnHold.release([...release.release], "resume_session");
@@ -10024,6 +10038,7 @@ export class AgentSession {
 			this._sessionStartEvent.continued === true,
 			() => this.sessionManager.getBranchStructure(),
 			this._engineTurnHold.getHold(HOST_DRAIN_HOLD_KEY) !== undefined,
+			this._lifecycleBinding.restoredOverflow,
 		);
 		this._engineTurnHold.addHold("session_hold", { key: "interrupted-run", ...(data === undefined ? {} : { data }) });
 	}
@@ -10916,15 +10931,35 @@ export class AgentSession {
 	}
 
 	/**
-	 * Abort current operation and wait for agent to become idle.
+	 * Abort current operation and wait for agent to become idle. `closing`: the engine closes the session, which stops
+	 * the active run but is no person's stop of a run that only waits to go on, such as one a drain hold keeps.
 	 */
-	async abort(options?: { readonly cause?: AgentAbortCause; readonly keepQueued?: boolean }): Promise<void> {
+	async abort(options?: {
+		readonly cause?: AgentAbortCause;
+		readonly keepQueued?: boolean;
+		readonly closing?: true;
+	}): Promise<void> {
 		const hostShutdown = options?.cause?.kind === "host_shutdown" ? options.cause : undefined;
 		if (hostShutdown && this.isStreaming) return this.abortForHostShutdown();
 		// The first named cause wins until the `agent_end` it explains is emitted (or a new run starts):
 		// a plain abort racing a replacement's teardown never erases the replacement's cause.
 		if (options?.cause !== undefined && this._abortCause === undefined) this._abortCause = options.cause;
+		const ended = hostShutdown === undefined && (options?.closing !== true || this.isStreaming);
+		// Recorded before the abort settles: a host that ends meanwhile must not leave a run its successor continues.
+		if (ended) this._endRunByPerson();
 		await this._abortWithProvenance(options?.keepQueued === true, hostShutdown);
+	}
+
+	/** The person's end takes back what would go on with the run: a resume a drain holds, one on its way to its turn. */
+	private _endRunByPerson(): void {
+		if (this._lifecycleBinding.controller.endByPerson()) this._engineTurnHold.consume(REDUCTION_RESUME_TYPE);
+		for (const { state, ticketId, payload } of this.workObligations.active)
+			if (state === "queued" && ticketId !== undefined && CONTINUATION_TYPES.has(payload?.message.customType ?? ""))
+				this._retireLifecycleDelivery(ticketId, false);
+	}
+
+	private _takenBack(ticket: string | undefined): boolean {
+		return ticket !== undefined && this.workObligations.admission(ticket) === "closed";
 	}
 
 	/**
@@ -11055,6 +11090,7 @@ export class AgentSession {
 			!this._isAgentRunActive &&
 			!this.automaticInputHoldLive() &&
 			!this._lifecycleBinding.controller.requiresHumanContinuation &&
+			!this._lifecycleBinding.controller.ledger.cutByThisHost &&
 			this.agent.hasQueuedMessages()
 		);
 	}
@@ -12951,6 +12987,7 @@ export class AgentSession {
 			},
 			controller,
 		);
+		if (request.willRetry) this._lifecycleBinding.controller.ledger.beginCompacting("retry");
 		const finishCompactionWork = this._beginSessionWork("compaction");
 		const agentMessagesAtStart = request.agentMessagesAtStart ?? this.agent.state.messages.slice();
 		const compactionOwnedDiagnosticMessages = new Set<AgentMessage>();
@@ -14194,6 +14231,19 @@ export class AgentSession {
 		}
 	}
 
+	/**
+	 * Once the work a finished handoff started has settled, its run went on, waits as a notice under a hold, or was
+	 * refused (the engine-turn cap, no credential, a failed compaction): only the last leaves nothing to continue.
+	 */
+	private _settleCompactedRun(): void {
+		void this._waitForSettledSessionWork()
+			.then(() => {
+				if (this._disposed || this.isStreaming || this._engineTurnHold.isHeld()) return;
+				this._lifecycleBinding.controller.compactionContinuationMissing();
+			})
+			.catch((error: unknown) => this._sessionLogger.warn("compacted_run_settle_failed", { error: String(error) }));
+	}
+
 	/** A continuation run has no prompt to reject, so a message write it lost is reported like a failed continuation. */
 	private _reportContinuationTranscriptFailure(): void {
 		const failure = this._transcriptWriteFailures.takeReport();
@@ -14949,6 +14999,8 @@ export class AgentSession {
 
 						// One lifetime finally over the operation and the callback, so neither a throwing observer nor a
 						// throwing callback skips the admission release and the queue recovery (senpi#7482 review).
+						const { ledger } = this._lifecycleBinding.controller;
+						if (options?.continuesRun) ledger.beginCompacting("paused");
 						try {
 							try {
 							await this._abortActiveAgentAndRetry("system", new CompactionAbortError());
@@ -15000,6 +15052,9 @@ export class AgentSession {
 								}
 							}
 						}
+						// Aborted after the summary was written: the caller must not go on with the run.
+						if (options?.continuesRun && terminal?.kind === "complete" && ledger.endedByPerson)
+							terminal = { kind: "error", error: new CompactionAbortError() };
 						try {
 							if (terminal?.kind === "complete") options?.onComplete?.(terminal.result);
 							else if (terminal !== undefined) options?.onError?.(terminal.error);
@@ -15015,6 +15070,7 @@ export class AgentSession {
 							}
 							this._releasePendingCompactionAdmission(admission, outcome);
 							if (compactionCompleted) this._resumeQueuedMessagesAfterCompaction();
+							if (options?.continuesRun) this._settleCompactedRun();
 						}
 					})();
 				},
