@@ -1,3 +1,22 @@
+## 2026-12-23 - A fork after a tool call keeps the call's denial (senpi#6700)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/session-turn-attempt.ts`: `recordAnswerBoundary` (was `recordAssistantUuid`) also records the user row that carries the host's denial, so the fork point of an answer that calls tools is its last row. The fork point of a text answer is unchanged.
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/session-checkpoint-recovery.ts`: `earlierVerifiedCheckpoint` accepts any recorded top-level row, so it does not skip those boundaries.
+
+### Why
+
+- Claude Code writes the denial after the assistant row. A fork at the assistant row dropped it, and Claude Code told the model `[Tool result missing due to internal error]` for calls senpi had run.
+
+### Why an extension could not handle it
+
+- This is the builtin extension that owns the Claude Code session.
+
+### Expected merge conflict zones
+
+- LOW: `recordAnswerBoundary` in `session-turn-attempt.ts` and the `available` set in `session-checkpoint-recovery.ts`.
+
 ## 2026-12-22 - Pin the legacy long-context ids by running the bundled Claude Code (senpi#9393)
 
 ### What changed
