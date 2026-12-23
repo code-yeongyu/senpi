@@ -15,11 +15,20 @@ import { createMcpLogger, type McpLogger } from "../log.ts";
 import type { McpPromptServer } from "../prompts.ts";
 import type { McpRequestOriginFor } from "../request-origin.ts";
 import { createMcpResourceTools, type McpResourceServer } from "../resources.ts";
-import { computeMcpExposurePolicy } from "./policy.ts";
+import { computeMcpExposurePolicy, type McpExposurePolicyResult } from "./policy.ts";
 import type { McpCatalogRegistrationOptions } from "./register.ts";
 import { type McpTierBRegistration, registerMcpTierBTools } from "./tier-b.ts";
 
+interface ServerRegistration {
+	readonly catalog: McpCachedServerCatalog | undefined;
+	readonly generation: number;
+	readonly identity: string;
+	readonly policy: McpExposurePolicyResult;
+}
+
 export type McpSessionRegistration = McpTierBRegistration & {
+	readonly config: ResolvedMcpConfig;
+	readonly servers: ReadonlyMap<ServerConnection, ServerRegistration>;
 	resourceServers: McpResourceServer[];
 	promptServers: McpPromptServer[];
 };
@@ -48,48 +57,63 @@ export async function registerDirectMcpTools(
 	config: ResolvedMcpConfig,
 	entries: Iterable<McpDirectRegistrationEntry>,
 	toolSearchService: ToolSearchService,
-	options: McpCatalogRegistrationOptions = {},
+	options: McpCatalogRegistrationOptions & { readonly previous?: McpSessionRegistration } = {},
 ): Promise<McpSessionRegistration | undefined> {
+	const previous = options.previous?.config === config ? options.previous : undefined;
+	const servers = new Map<ServerConnection, ServerRegistration>();
 	const registeredEntries: McpToolCatalogEntry[] = [];
 	const activeEntries: McpToolCatalogEntry[] = [];
 	let searchMode = false;
-	const proxyGateways: { server: string; entries: McpToolCatalogEntry[] }[] = [];
+	const proxyGateways: { server: string; entries: readonly McpToolCatalogEntry[] }[] = [];
 	const resourceServers: McpResourceServer[] = [];
 	const promptServers: McpPromptServer[] = [];
 	const recordRegisteredListings: Array<() => void> = [];
 	for (const entry of entries) {
 		const server = config.servers[entry.name];
 		if (server?.config === undefined) continue;
-		const catalog =
-			entry.cachedCatalog === undefined
-				? entry.connection.state === "connected" &&
-					entry.startupCatalogPending !== true &&
-					entry.localCatalogOnly !== true
-					? await collectToolCatalog(entry.name, entry.connection, server.config, {
-							agentDir: entry.agentDir,
-							artifacts: entry.artifacts,
-							ensureFresh: entry.ensureFresh,
-							invocation: entry.invocation,
-							requestOrigin: entry.requestOrigin,
-							outputGuard: config.settings.outputGuard,
-						})
-					: []
-				: cachedToolsToCatalogEntries(
-						entry.name,
-						entry.cachedCatalog,
-						entry.connection,
-						server.config.requestTimeoutMs,
-						entry.ensureCachedToolConnected ?? (() => entry.connection.connect().then(() => undefined)),
-						{
-							agentDir: entry.agentDir,
-							artifacts: entry.artifacts,
-							ensureFresh: entry.ensureFresh,
-							invocation: entry.invocation,
-							requestOrigin: entry.requestOrigin,
-							outputGuard: config.settings.outputGuard,
-						},
-					);
-		const identity = mcpRegistrationIdentity(catalog, entry.cachedCatalog);
+		let registration = previous?.servers.get(entry.connection);
+		if (
+			!registration ||
+			!entry.cachedCatalog ||
+			entry.cachedCatalog !== registration.catalog ||
+			entry.connection.generation !== registration.generation
+		) {
+			const catalog =
+				entry.cachedCatalog === undefined
+					? entry.connection.state === "connected" &&
+						entry.startupCatalogPending !== true &&
+						entry.localCatalogOnly !== true
+						? await collectToolCatalog(entry.name, entry.connection, server.config, {
+								agentDir: entry.agentDir,
+								artifacts: entry.artifacts,
+								ensureFresh: entry.ensureFresh,
+								invocation: entry.invocation,
+								requestOrigin: entry.requestOrigin,
+								outputGuard: config.settings.outputGuard,
+							})
+						: []
+					: cachedToolsToCatalogEntries(
+							entry.name,
+							entry.cachedCatalog,
+							entry.connection,
+							server.config.requestTimeoutMs,
+							entry.ensureCachedToolConnected ?? (() => entry.connection.connect().then(() => undefined)),
+							{
+								agentDir: entry.agentDir,
+								artifacts: entry.artifacts,
+								ensureFresh: entry.ensureFresh,
+								invocation: entry.invocation,
+								requestOrigin: entry.requestOrigin,
+								outputGuard: config.settings.outputGuard,
+							},
+						);
+			const identity = mcpRegistrationIdentity(catalog, entry.cachedCatalog);
+			const policy = computeMcpExposurePolicy(catalog, server.config, config.settings);
+			for (const warning of policy.warnings) entry.logger.warn(warning);
+			registration = { catalog: entry.cachedCatalog, generation: entry.connection.generation, identity, policy };
+		}
+		servers.set(entry.connection, registration);
+		const { identity, policy } = registration;
 		recordRegisteredListings.push(() => entry.onRegistered?.(identity));
 		const cachedPrompts = entry.cachedCatalog?.prompts ?? [];
 		if (cachedPrompts.length > 0) {
@@ -104,7 +128,8 @@ export async function registerDirectMcpTools(
 			});
 		}
 		const cachedResources = entry.cachedCatalog?.resources ?? [];
-		if (cachedResources.length > 0) {
+		const cachedResourceTemplates = entry.cachedCatalog?.resourceTemplates ?? [];
+		if (cachedResources.length > 0 || cachedResourceTemplates.length > 0) {
 			resourceServers.push({
 				ensureFresh: entry.ensureFresh,
 				requestOrigin: entry.requestOrigin,
@@ -114,13 +139,12 @@ export async function registerDirectMcpTools(
 				outputGuard: config.settings.outputGuard,
 				requestTimeoutMs: server.config.requestTimeoutMs,
 				resources: cachedResources,
+				resourceTemplates: cachedResourceTemplates,
 				server: entry.name,
 			});
 		}
-		const policy = computeMcpExposurePolicy(catalog, server.config, config.settings);
-		for (const warning of policy.warnings) entry.logger.warn(warning);
 		if (policy.mode === "search") searchMode = true;
-		if (policy.mode === "proxy") proxyGateways.push({ entries: [...policy.filteredEntries], server: entry.name });
+		if (policy.mode === "proxy") proxyGateways.push({ entries: policy.filteredEntries, server: entry.name });
 		registeredEntries.push(...policy.registeredEntries);
 		activeEntries.push(...policy.activeEntries);
 	}
@@ -138,10 +162,18 @@ export async function registerDirectMcpTools(
 	const utilityTools = resourceServers.length > 0 ? createMcpResourceTools(() => resourceServers) : [];
 	const registration = registerMcpTierBTools(
 		pi,
-		{ activeEntries, proxyGateways, registeredEntries, searchMode, settings: config.settings, utilityTools },
+		{
+			activeEntries,
+			proxyGateways,
+			registeredEntries,
+			searchMode,
+			settings: config.settings,
+			utilityTools,
+			previous,
+		},
 		toolSearchService,
 		(message) => createMcpLogger("service").warn(message),
 	);
 	for (const record of recordRegisteredListings) record();
-	return { ...registration, promptServers, resourceServers };
+	return { ...registration, promptServers, resourceServers, servers, config };
 }

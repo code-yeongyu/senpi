@@ -1,44 +1,14 @@
 // senpi#6841: a host (the desktop app's provider card) reads `get_auth_providers`, for example right
 // after the machine wakes, while another process holds auth.json's lock for a write. The lock is real:
 // a second process holds the store's own proper-lockfile lock, never an injected busy backend.
-import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AuthStorage } from "../../../src/core/auth-storage.ts";
 import { createRpcConnectionHandler } from "../../../src/modes/rpc/connection-handler.ts";
+import { holdLockFromAnotherProcess } from "../../support/auth-lock-holder.ts";
 import { makeHarness, makeSink } from "../rpc-connection-harness.ts";
-
-const HOLDER = [
-	"const lockfile = require('proper-lockfile');",
-	"lockfile.lock(process.argv[1], { realpath: false }).then((release) => {",
-	"  process.stdout.write('HELD\\n');",
-	"  process.stdin.once('data', () => release().then(() => process.exit(0)));",
-	"});",
-].join("\n");
-
-async function holdLockFromAnotherProcess(path: string) {
-	const child: ChildProcessWithoutNullStreams = spawn(process.execPath, ["-e", HOLDER, path], { cwd: process.cwd() });
-	await new Promise<void>((resolve, reject) => {
-		const timer = setTimeout(() => reject(new Error("the lock holder never held the lock")), 10_000);
-		child.stdout.on("data", (chunk) => {
-			if (String(chunk).includes("HELD")) {
-				clearTimeout(timer);
-				resolve();
-			}
-		});
-		child.once("exit", (code) => {
-			clearTimeout(timer);
-			reject(new Error(`the lock holder exited ${code}`));
-		});
-	});
-	return () =>
-		new Promise<void>((resolve) => {
-			child.once("exit", () => resolve());
-			child.stdin.end("\n");
-		});
-}
 
 type Rows = {
 	providers: Array<{ id: string; authType: string; status: unknown }>;

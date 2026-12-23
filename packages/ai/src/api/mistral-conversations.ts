@@ -178,10 +178,6 @@ export const stream: StreamFunction<"mistral-conversations", MistralOptions> = (
 			stream.push({ type: "done", reason: output.stopReason, message: output });
 			stream.end();
 		} catch (error) {
-			for (const block of output.content) {
-				// partialArgs is only a streaming scratch buffer; never persist it.
-				delete (block as { partialArgs?: string }).partialArgs;
-			}
 			output.stopReason = options?.signal?.aborted ? "aborted" : "error";
 			const providerDiagnostic = output.stopReason === "error" ? readProviderDiagnostic(error) : undefined;
 			if (providerDiagnostic !== undefined) output.providerDiagnostic = providerDiagnostic;
@@ -589,6 +585,9 @@ async function consumeChatStream(
 	const blocks = output.content;
 	const blockIndex = () => blocks.length - 1;
 	const toolBlocksByKey = new Map<string | number, number>();
+	// Streamed argument JSON stays here, never on the block: every event carries the live `output`, so a field on a
+	// block reaches whatever serializes that event, at whatever moment it runs (senpi#9324).
+	const partialArgsByKey = new Map<string | number, string>();
 
 	const finishCurrentBlock = (block?: typeof currentBlock) => {
 		if (!block) return;
@@ -724,12 +723,12 @@ async function consumeChatStream(
 					: deriveMistralToolCallId(`toolcall:${toolCall.index ?? 0}`, 0);
 			const key = toolCall.index ?? callId;
 			const existingIndex = toolBlocksByKey.get(key);
-			let block: (ToolCall & { partialArgs?: string }) | undefined;
+			let block: ToolCall | undefined;
 
 			if (existingIndex !== undefined) {
 				const existing = output.content[existingIndex];
 				if (existing?.type === "toolCall") {
-					block = existing as ToolCall & { partialArgs?: string };
+					block = existing;
 				}
 			}
 
@@ -739,7 +738,6 @@ async function consumeChatStream(
 					id: callId,
 					name: toolCall.function.name,
 					arguments: {},
-					partialArgs: "",
 				};
 				output.content.push(block);
 				toolBlocksByKey.set(key, output.content.length - 1);
@@ -750,8 +748,9 @@ async function consumeChatStream(
 				typeof toolCall.function.arguments === "string"
 					? toolCall.function.arguments
 					: JSON.stringify(toolCall.function.arguments || {});
-			block.partialArgs = (block.partialArgs || "") + argsDelta;
-			block.arguments = parseStreamingJson<ToolCall["arguments"]>(block.partialArgs);
+			const partialArgs = (partialArgsByKey.get(key) ?? "") + argsDelta;
+			partialArgsByKey.set(key, partialArgs);
+			block.arguments = parseStreamingJson<ToolCall["arguments"]>(partialArgs);
 			stream.push({
 				type: "toolcall_delta",
 				contentIndex: toolBlocksByKey.get(key)!,
@@ -762,18 +761,14 @@ async function consumeChatStream(
 	}
 
 	finishCurrentBlock(currentBlock);
-	for (const index of toolBlocksByKey.values()) {
+	for (const [key, index] of toolBlocksByKey) {
 		const block = output.content[index];
 		if (block.type !== "toolCall") continue;
-		const toolBlock = block as ToolCall & { partialArgs?: string };
-		toolBlock.arguments = parseStreamingJson<ToolCall["arguments"]>(toolBlock.partialArgs);
-		// Finalize in-place and strip the scratch buffer so replay only
-		// carries parsed arguments.
-		delete toolBlock.partialArgs;
+		block.arguments = parseStreamingJson<ToolCall["arguments"]>(partialArgsByKey.get(key));
 		stream.push({
 			type: "toolcall_end",
 			contentIndex: index,
-			toolCall: toolBlock,
+			toolCall: block,
 			partial: output,
 		});
 	}

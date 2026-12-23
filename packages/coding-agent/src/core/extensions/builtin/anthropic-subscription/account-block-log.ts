@@ -12,6 +12,27 @@ export type AccountBlockRecord = {
 	readonly detail: string;
 };
 
+export type AccountFailoverRecord = {
+	readonly from: string;
+	readonly to: string;
+	readonly reason: string;
+	readonly detail: string;
+};
+
+/**
+ * Writes one `account_failover` line to session.log for every switch to another account, with the classified
+ * reason and the start of the error, so a switch whose kind has no block (a login this process could not read)
+ * still has a recorded cause (senpi#8570). Accounts are named by seat digest only.
+ */
+export function logAccountFailover(record: AccountFailoverRecord): void {
+	logContinuityEvent("account_failover", {
+		from: seatDigest(record.from),
+		to: seatDigest(record.to),
+		reason: record.reason,
+		error: record.detail.slice(0, MAX_DETAIL_CHARS),
+	});
+}
+
 /**
  * Writes one `account_blocked` line to session.log for every block that is saved, so a pool that later
  * refuses a request locally has a recorded cause (senpi#4671). The account is named by its seat digest,

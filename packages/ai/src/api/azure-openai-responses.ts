@@ -186,7 +186,7 @@ export const streamSimple: StreamFunction<"azure-openai-responses", SimpleStream
 			? undefined
 			: clampedReasoning === "max" && supportsMax(model)
 				? "max"
-				: clampedReasoning === "max"
+				: clampedReasoning === "max" || clampedReasoning === "persistent"
 					? "high"
 					: clampedReasoning;
 

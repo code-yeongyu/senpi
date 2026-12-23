@@ -6,7 +6,7 @@ import { readKillGuardSetting } from "../../../kill-guard/host.ts";
 import { createRestartableCommandHandler } from "./durable-command.ts";
 import { createCheckpointedFileRestoreHandler } from "./durable-file.ts";
 import { createCheckpointedRpcRestoreHandler } from "./durable-rpc.ts";
-import { type RestoreHandler, type RestoreHandlers, reapplyPersistedMute } from "./restore.ts";
+import type { RestoreHandler, RestoreHandlers } from "./restore.ts";
 import type { TerminalSessionBundle } from "./session-bundle.ts";
 import type { TerminalManifestWriter } from "./terminal-manifest.ts";
 import type { TerminalToolContext } from "./tools/context.ts";
@@ -29,15 +29,6 @@ export function restoreHandlers(
 			}
 			return result;
 		};
-	let freshFileRuntimeId: string | undefined;
-	const checkpointedFile = createCheckpointedFileRestoreHandler({
-		registry,
-		writer,
-		bindMonitorId: (monitorId, runtimeId) => {
-			freshFileRuntimeId = runtimeId;
-			bundle.manager.bindMonitorId(monitorId, runtimeId);
-		},
-	});
 	return {
 		"restartable-command": adopting(
 			createRestartableCommandHandler({
@@ -50,12 +41,13 @@ export function restoreHandlers(
 				},
 			}),
 		),
-		"checkpointed-file": adopting(async (monitor, context) => {
-			freshFileRuntimeId = undefined;
-			const result = await checkpointedFile(monitor, context);
-			if (result.outcome !== "restored" || freshFileRuntimeId === undefined) return result;
-			return { ...result, outcome: reapplyPersistedMute(registry, monitor, freshFileRuntimeId) };
-		}),
+		"checkpointed-file": adopting(
+			createCheckpointedFileRestoreHandler({
+				registry,
+				writer,
+				bindMonitorId: (monitorId, runtimeId) => bundle.manager.bindMonitorId(monitorId, runtimeId),
+			}),
+		),
 		"checkpointed-rpc": adopting(
 			createCheckpointedRpcRestoreHandler({
 				registry,

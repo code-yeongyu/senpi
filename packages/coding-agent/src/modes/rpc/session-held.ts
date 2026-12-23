@@ -25,6 +25,7 @@ const READ_ONLY_OR_CONTROL = new Set<RpcInboundRecord["type"]>([
 	"resolve_path",
 	"get_fork_messages",
 	"get_entries",
+	"read_extension_state",
 	"get_tree",
 	"get_last_assistant_text",
 	"get_messages",
@@ -138,6 +139,30 @@ export function sessionHeldCheck(
 				})),
 			});
 	};
+}
+
+/**
+ * Whether a live standalone process - one that runs the session itself, like a TUI, not a session of another host -
+ * holds it: the holders `sessionHeldCheck` refuses an open for, without a host endpoint. Such a session is that
+ * process's, so this host must not record, keep or restore a park of it, or every later start of this endpoint adopts
+ * it again (oh-my-openagent#16533). A session another host holds is left to the paths that wait for that host.
+ */
+export async function heldByStandaloneProcess(
+	sessionFile: string,
+	sessionId: string | undefined,
+	resolveDaemonPids?: (observedStarts: ReadonlyMap<number, number | undefined>) => Promise<readonly number[]>,
+): Promise<boolean> {
+	try {
+		await sessionHeldCheck(resolveDaemonPids)(sessionFile, sessionId);
+		return false;
+	} catch (cause) {
+		if (!(cause instanceof RpcSessionRegistryError) || cause.code !== RPC_ERROR_SESSION_HELD) throw cause;
+		const holders = cause.detail?.holders;
+		return (
+			Array.isArray(holders) &&
+			holders.some((holder) => typeof holder === "object" && holder !== null && !("host_instance" in holder))
+		);
+	}
 }
 
 /** The session-command admission boundary shared by in-process and worker hosts. */

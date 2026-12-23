@@ -127,8 +127,8 @@ describe("issue #2537: a persisted message is held once", () => {
 			timestamp: 1,
 		};
 		const id = manager.appendOwnedMessage(message);
-		// The idle release tokenizes the agent's live messages in place.
-		manager.getResidentStore().externalizeInPlace([message]);
+		// The idle release swaps the agent's live content for a tokenized copy.
+		message.content = manager.getResidentStore().externalizeCopy(message.content);
 		const stored = ((await manager.getEntry(id)) as SessionMessageEntry).message as { content: { text: string }[] };
 		expect(stored.content[0]?.text).toBe(big);
 		const projected = (await manager.buildSessionContext()).messages.at(-1) as { content: { text: string }[] };

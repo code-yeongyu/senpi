@@ -99,7 +99,7 @@ const ROWS: ReadonlyArray<readonly [string, string, Partial<TurnEndLivenessInput
 	],
 	[
 		"wake",
-		"queued input retained after a user abort stays visible as a pending-messages fact (#3900)",
+		"an abort that keeps the queue starts the extension's pending message (#3900)",
 		{ endedBy: "user-abort", expectations: [ENGINE_QUEUED] },
 		{ kind: "waiting", on: [ENGINE_QUEUED], heldBy: "user-abort" },
 	],
@@ -457,6 +457,30 @@ describe("collectTurnEndLivenessInput reads the hold ledger (#3863, senpi#3860)"
 		const collected = await collectTurnEndLivenessInput(ctxWith(extra), event, state);
 		expect(collected.ledgerHold).toBe(ledgerHold);
 		expect(evaluateTurnEndLiveness(collected).kind).toBe(ledgerHold === undefined ? "waiting" : "held");
+	});
+
+	it.each([
+		[["unattended", "session_hold"], "session_hold"],
+		[["inherited_hold"], "inherited_hold"],
+		[["run_fence"], "run_fence"],
+		[["unattended"], "unattended"],
+	] as const)("reports the live hold reason for %j", async (kinds, reason) => {
+		const ctx = ctxWith({
+			engineTurnsHeld: () => true,
+			getPauseState: () => ({ pauseSeq: 1, holds: kinds.map((kind) => ({ kind, key: kind })) }),
+		});
+		expect(evaluateTurnEndLiveness(await collectTurnEndLivenessInput(ctx, event, state))).toEqual({
+			kind: "held",
+			reason,
+		});
+	});
+
+	it("does not turn a fence on one run into a session-wide hold", async () => {
+		const ctx = ctxWith({
+			engineTurnsHeld: () => false,
+			getPauseState: () => ({ pauseSeq: 1, holds: [{ kind: "run_fence", key: "run" }] }),
+		});
+		expect(evaluateTurnEndLiveness(await collectTurnEndLivenessInput(ctx, event, state)).kind).toBe("waiting");
 	});
 });
 

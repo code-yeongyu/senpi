@@ -1,4 +1,5 @@
 import { BoundedAsyncQueue, SESSION_STREAM_QUEUE_CAPACITY } from "./bounded-queue.ts";
+import { type ContinuityTurnCost, continuityTurnCost } from "./continuity-turn-cost.ts";
 import { sdkResultFailure } from "./errors.ts";
 import type { SDKMessage, SDKUserMessage } from "./sdk-boundary.ts";
 import { logContinuityEvent } from "./session-observability.ts";
@@ -6,6 +7,7 @@ import {
 	bindingFromEntry,
 	type ContinuityBinding,
 	forgetBinding,
+	isEndedEntry,
 	keepBindingThenClose,
 	rememberBinding,
 } from "./session-reattach.ts";
@@ -23,7 +25,7 @@ import {
 } from "./session-registry-pump.ts";
 import { recordSyncedStream, sentHashPrefixDigest } from "./session-sync.ts";
 
-type StagedContinuityDecision = { emit(): void };
+type StagedContinuityDecision = { emit(cost?: ContinuityTurnCost): void };
 
 /** Pending while the attempt that submitted the entry's latest turn has not yet recorded what that turn sent. */
 const attemptBookkeeping = new WeakMap<AnthropicSubscriptionSessionEntry, Promise<void>>();
@@ -103,10 +105,18 @@ function successfulTurn(messages: readonly SDKMessage[]): boolean {
 	);
 }
 
-function recordAssistantUuid(entry: AnthropicSubscriptionSessionEntry, sentCount: number, message: SDKMessage): void {
-	if (message.type === "assistant" && message.parent_tool_use_id === null) {
-		entry.assistantUuidByIndex.set(sentCount, message.uuid);
-	}
+function carriesToolResult(message: Extract<SDKMessage, { type: "user" }>): boolean {
+	const content = message.message.content;
+	return Array.isArray(content) && content.some((block) => block.type === "tool_result");
+}
+
+/**
+ * The boundary is the answer's last row. For a tool call that is the host's denial, the user row after the assistant
+ * row: a fork at the assistant row drops it, and Claude Code then reports the tool result as missing (senpi#6700).
+ */
+function recordAnswerBoundary(entry: AnthropicSubscriptionSessionEntry, sentCount: number, message: SDKMessage): void {
+	if (message.type !== "assistant" && !(message.type === "user" && carriesToolResult(message))) return;
+	if (message.parent_tool_use_id === null && message.uuid) entry.assistantUuidByIndex.set(sentCount, message.uuid);
 }
 
 /**
@@ -114,8 +124,8 @@ function recordAssistantUuid(entry: AnthropicSubscriptionSessionEntry, sentCount
  * message on the lineage un-answered: `recordSyncedStream` never ran, so the
  * entry still points at the PRE-TURN boundary. Remembering the binding at that
  * boundary, tagged with the attempted turn's full sent-stream digest, lets the
- * SAME turn's retry fork past the orphaned message instead of appending it
- * twice (issue #723 retry storm). In-memory only — nothing here is persisted.
+ * next request fork past the orphaned message instead of appending behind it
+ * (issue #723 retry storm, senpi#9533). In-memory only — nothing here is persisted.
  */
 /** Claude Code answered "No conversation found with session ID": the bound id is dead, never resume it again. */
 const RESUME_TARGET_MISSING = /no conversation found with session id/i;
@@ -151,6 +161,7 @@ function publishBinding(
 	entry: AnthropicSubscriptionSessionEntry,
 	binding: Parameters<typeof rememberBinding>[0],
 ): void {
+	if (isEndedEntry(entry)) return;
 	rememberBinding({ ...binding, sdkSessionIdConfirmed: entry.sdkSessionIdConfirmed });
 }
 
@@ -175,6 +186,7 @@ function rememberUnansweredAttempt(
 	hashes: readonly string[],
 	servedLineage: ContinuityBinding | undefined,
 ): void {
+	if (isEndedEntry(entry)) return;
 	if (servedLineage !== undefined && servedLineage.accountName !== entry.accountName) rememberBinding(servedLineage);
 	else rememberRetryCheckpoint(entry, hashes);
 }
@@ -225,7 +237,7 @@ export function createSessionTurnAttempt(
 				message,
 				signal,
 				onMessage: (sdkMessage) => {
-					recordAssistantUuid(entry, hashes.length, sdkMessage);
+					recordAnswerBoundary(entry, hashes.length, sdkMessage);
 					queue.push(sdkMessage);
 				},
 				writable: () =>
@@ -255,7 +267,7 @@ export function createSessionTurnAttempt(
 				// exactly one continuity observation - this retained attempt, or the
 				// single terminal observation residentSessionMessages emits when every
 				// attempt fails.
-				staged.emit();
+				staged.emit(continuityTurnCost(turn.messages));
 			} catch (error) {
 				// The queue failed (completion rejected: pump failure, query end,
 				// attribution error). The payload was still pushed, so the retry needs

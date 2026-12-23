@@ -330,15 +330,28 @@ export class CombinedAutocompleteProvider implements AutocompleteProvider {
 	private commands: (SlashCommand | AutocompleteItem)[];
 	private basePath: string;
 	private fdPath: string | null;
+	private skillNames:
+		| { commands: readonly (SlashCommand | AutocompleteItem)[]; names: ReadonlySet<string> }
+		| undefined;
 
 	constructor(commands: (SlashCommand | AutocompleteItem)[] = [], basePath: string, fdPath: string | null = null) {
-		this.commands = commands;
+		// Own the list: a caller mutating its array afterwards must not leave the skill-name set stale.
+		this.commands = [...commands];
 		this.basePath = basePath;
 		this.fdPath = fdPath;
 	}
 
 	getMentionRanges(line: string): readonly MentionRange[] {
-		return findDollarSkillMentions(line, knownSkillNames(this.commands)).map(({ start, end }) => ({ start, end }));
+		return findDollarSkillMentions(line, this.skillNameSet()).map(({ start, end }) => ({ start, end }));
+	}
+
+	/** Skill names of the command list, rebuilt whenever that list is replaced; the editor asks on every render. */
+	private skillNameSet(): ReadonlySet<string> {
+		const cached = this.skillNames;
+		if (cached?.commands === this.commands) return cached.names;
+		const names = knownSkillNames(this.commands);
+		this.skillNames = { commands: this.commands, names };
+		return names;
 	}
 
 	async getSuggestions(

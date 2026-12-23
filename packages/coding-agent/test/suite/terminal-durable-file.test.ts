@@ -6,7 +6,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createCheckpointedFileRestoreHandler } from "../../src/core/extensions/builtin/terminal/durable-file.ts";
 import { TerminalManager } from "../../src/core/extensions/builtin/terminal/manager.ts";
 import { type MonitorEvent, MonitorRegistry } from "../../src/core/extensions/builtin/terminal/monitor-registry.ts";
+import { monitorElapsedSeconds } from "../../src/core/extensions/builtin/terminal/monitor-status.ts";
 import { restoreTerminalState } from "../../src/core/extensions/builtin/terminal/restore.ts";
+import { restoreHandlers } from "../../src/core/extensions/builtin/terminal/restore-handlers.ts";
+import { TerminalSessionBundle } from "../../src/core/extensions/builtin/terminal/session-bundle.ts";
 import {
 	DURABLE_MONITOR_EXPIRY_MS,
 	type ManifestMonitor,
@@ -169,6 +172,83 @@ describe("checkpointed-file durability class", () => {
 			digest: sampleDigest("one"),
 			present: true,
 		});
+	});
+
+	// senpi#2968: restarting must not reset the age displayed in the footer.
+	it("counts a restored file watch's age from its first registration", async () => {
+		const initial = Date.now();
+		const clock = vi.spyOn(Date, "now").mockReturnValue(initial);
+		try {
+			await createPersistentWatch(join(root, "future.txt"), "create");
+			expect(monitorElapsedSeconds(lane.registry.snapshot(), initial)).toBe(0);
+			lane.restart();
+			const elapsedSeconds = 2 * 3600;
+			const restoredAt = initial + elapsedSeconds * 1000;
+			clock.mockReturnValue(restoredAt);
+			expect((await lane.restore()).restored).toBe(1);
+			expect(monitorElapsedSeconds(lane.registry.snapshot(), restoredAt)).toBe(elapsedSeconds);
+		} finally {
+			clock.mockRestore();
+		}
+	});
+
+	it("keeps each file watch muted when two registrations return together", async () => {
+		await createPersistentWatch(join(root, "first"), "create");
+		await createPersistentWatch(join(root, "second"), "create");
+		lane.registry.pauseAll();
+		await lane.writer.observeMonitorState(lane.registry.snapshot());
+		lane.restart();
+
+		const bundle = new TerminalSessionBundle({});
+		const registry = bundle.monitors;
+		const register = registry.registerFile.bind(registry);
+		const ready = Promise.withResolvers<boolean[]>();
+		// Release the two real registrations in one turn, before either restore can finish.
+		vi.spyOn(registry, "registerFile").mockImplementation(async (options) => {
+			const watch = await register(options);
+			const snapshot = registry.snapshot();
+			if (snapshot.length === 2) ready.resolve(snapshot.map((entry) => entry.paused));
+			await ready.promise;
+			return watch;
+		});
+		try {
+			const ctx = { manager: bundle.manager, cwd: root, defaultCols: 80, defaultRows: 24, getEnv: () => ({}) };
+			const digest = await restoreTerminalState({
+				manifest: lane.writer.store,
+				handlers: restoreHandlers(lane.writer, ctx, bundle, undefined),
+			});
+			expect(digest.muted).toBe(2);
+			expect(await ready.promise).toEqual([true, true]);
+			expect(registry.snapshot().map((watch) => watch.paused)).toEqual([true, true]);
+		} finally {
+			await bundle.teardown();
+		}
+	});
+
+	it("keeps a detached file change through two muted restarts and reports it once on rearm", async () => {
+		const path = join(root, "late.txt");
+		await createPersistentWatch(path, "create");
+		lane.registry.pauseAll();
+		await lane.writer.observeMonitorState(lane.registry.snapshot());
+		lane.restart();
+		await writeFile(path, "landed");
+
+		expect((await lane.restore()).muted).toBe(1);
+		expect(lane.lines()).toEqual([]);
+		await lane.writer.flush();
+		const registry = lane.restart();
+		const digest = await lane.restore();
+		expect(lane.lines()).toEqual([]);
+		expect(digest.muted).toBe(1);
+		const [watch] = registry.snapshot();
+		expect(watch).toBeDefined();
+		registry.setParked(true);
+		expect(registry.rearm(watch.id)).toBe("rearmed");
+		expect(lane.lines()).toEqual([]);
+		registry.setParked(false);
+		expect(lane.lines()).toEqual([`changed while detached: created ${path}`]);
+		await lane.writer.flush();
+		expect((await lane.writer.store.read())?.monitors[0]?.lastCheckpoint?.present).toBe(true);
 	});
 
 	it("reports one created line when a watch on an absent path finds the file after a restart", async () => {

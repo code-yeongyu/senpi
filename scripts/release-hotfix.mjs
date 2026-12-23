@@ -140,6 +140,7 @@ export function hotfixToolingPaths({ ref, show }) {
 		queue.push([path, text]);
 	};
 	for (const workflow of HOTFIX_TOOLING_WORKFLOWS) add(workflow);
+	add("scripts/hotfix-gitleaks.toml");
 	while (queue.length > 0) {
 		const [path, text] = queue.shift();
 		if (path.endsWith(".yml")) {
@@ -187,7 +188,7 @@ export function buildHotfixTree({ base, picks, dispatchSha, branch, run, capture
 				// Nothing to abort when the pick failed before it started.
 			}
 			throw new Error(
-				`#${number} (${sha.slice(0, 12)}) does not apply cleanly to ${base}. Add the merged PRs it builds on to hotfix_prs, or cut a normal release (sha + ci_basis_receipt for a main commit)`,
+				`#${number} (${sha.slice(0, 12)}) does not apply cleanly to ${base}. Add the merged PRs it builds on to hotfix_prs, or cut a normal release of a main commit (sha)`,
 				{ cause: error },
 			);
 		}

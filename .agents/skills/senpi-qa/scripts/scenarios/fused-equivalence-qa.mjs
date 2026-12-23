@@ -5,6 +5,8 @@
 //
 //   node .agents/skills/senpi-qa/scripts/scenarios/fused-equivalence-qa.mjs --compare \
 //     --placement fused [--cases E01,E02] [--surface rpc] [--repeat N] [--child node|binary:<path>] --evidence <slug>
+// The console previews mismatches. For full values and rows, read results[].diffs and results[].repeatDiffs
+// in the evidence directory's receipt.json (`--evidence eq-ci` in CI).
 //
 // `--surface tui` (EQ.tui, plan P0-05c) runs the cases that list O8 through the real interactive TUI instead
 // (lib/equivalence-tui-cases.mjs) and compares their TUI captures against `golden-tui/<platform>`.
@@ -15,7 +17,11 @@
 // and does not fail the run. A listed cell whose golden exists fails the run (lib/equivalence-deferred.mjs).
 // A `--record` run fails when a golden already on disk was not rewritten (not selected, failed, or skipped, e.g. E29
 // without a gondolin image store) unless `--leave-unrecorded <ids>` names it: a partial re-record is said out loud
-// (senpi#5189).
+// (senpi#5189). `--leave-unrecorded rest` names every golden the run did not select (senpi#5215).
+//
+// Before anything else it removes every inherited OMO_*, SENPI_* and PI_* variable from its own environment and names
+// them on stderr (`eq-env-guard scrubbed=...`, lib/equivalence-env-guard.mjs): an agent shell's variables reached the
+// CLI children and produced false diffs, so no caller has to clean the environment by hand.
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -36,6 +42,8 @@ import {
 	validateDeferredList,
 } from "../lib/equivalence-deferred.mjs";
 import { diffNormalized } from "../lib/equivalence-normalize.mjs";
+import { summarizeDiffs } from "../lib/equivalence-diff-summary.mjs";
+import { scrubInheritedAgentEnv } from "../lib/equivalence-env-guard.mjs";
 import { tuiCaptureHash, tuiGoldenDir } from "../lib/equivalence-tui-capture.mjs";
 import { diffTuiObservations, tuiVerdictLine } from "../lib/equivalence-tui-compare.mjs";
 import { runTuiCase, TUI_CASE_IDS } from "../lib/equivalence-tui-cases.mjs";
@@ -119,16 +127,8 @@ async function runCaseWithWitness(testCase, { surface }, witnessFile) {
 	}
 }
 
-function summarizeDiffs(diffs) {
-	return diffs
-		.slice(0, 12)
-		.map(
-			(row) =>
-				`    ${row.path}: golden=${JSON.stringify(row.golden)?.slice(0, 160)} actual=${JSON.stringify(row.actual)?.slice(0, 160)}`,
-		);
-}
-
 async function main() {
+	scrubInheritedAgentEnv();
 	installCleanupHooks();
 	const options = parseArgs(process.argv.slice(2));
 	const guard = guardRealAuth();

@@ -4,6 +4,7 @@ import { annotateShellTrust } from "../../../../../engine-trust/shell-trust.ts";
 import { createSessionLogger, type SessionLogger } from "../../../../session-log.ts";
 import { stallThresholdMs, watchForStall } from "../../../../stall-warning.ts";
 import type { AgentToolUpdateCallback } from "../../../types.ts";
+import { emptyOutputPlaceholder } from "../../../../tools/model-only-text.ts";
 import { formatTerminalToolOutput } from "../output-format.ts";
 import type { TerminalRuntimeSession } from "../runtime-session.ts";
 import {
@@ -171,13 +172,19 @@ type SessionEnvSource = {
 function sessionSpawnContext(ctx: TerminalToolContext): TerminalToolContext {
 	return {
 		...ctx,
-		// Explicit deletions survive backends that merge overrides with the host environment.
-		getEnv: () => ({
-			...ctx.getEnv(),
-			PI_SESSION_CWD: undefined,
-			PI_GOAL_STORE_FILE: undefined,
-			OMO_BROWSER_ENGINE: undefined,
-		}),
+		getEnv: () => {
+			const env = ctx.getEnv();
+			return {
+				...env,
+				// Neither launch mode has a reader for an implicit pager. Session overrides still apply at spawn.
+				PAGER: env.PAGER ?? "cat",
+				GIT_PAGER: env.GIT_PAGER ?? "cat",
+				// Explicit deletions survive backends that merge overrides with the host environment.
+				PI_SESSION_CWD: undefined,
+				PI_GOAL_STORE_FILE: undefined,
+				OMO_BROWSER_ENGINE: undefined,
+			};
+		},
 	};
 }
 
@@ -436,12 +443,9 @@ async function runForeground(
 			isError: true,
 		});
 	}
-	return noticedResult(output || "(no output)", [formatted.marker], {
-		details: {
-			status,
-			...(formatted.truncated ? { truncation: formatted.truncation } : {}),
-		},
-	});
+	const details = { status, ...(formatted.truncated ? { truncation: formatted.truncation } : {}) };
+	if (!output) return { content: [emptyOutputPlaceholder()], details };
+	return noticedResult(output, [formatted.marker], { details });
 }
 
 async function runBackground(

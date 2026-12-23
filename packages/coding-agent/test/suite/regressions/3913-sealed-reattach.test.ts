@@ -20,10 +20,11 @@ it("refuses sealed reattach and answers old-handle commands instead of silently 
 				session: {
 					...fakeSessionBase(options),
 					isFastModeActive: () => false,
-					agent: { state: {} },
+					agent: { state: { messages: [] } },
 					isStreaming: false,
 					activitySnapshot: {},
 					activeWakeSources: [],
+					unrestorableWakeSources: [],
 					externalAdmission: { list: () => ({ pending: [] }), close: () => {} },
 					getContextUsage: () => undefined,
 					favoriteModels: [],

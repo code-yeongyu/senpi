@@ -6,10 +6,18 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { type Api, type Model, registerFauxProvider, TOOL_RESULT_PLACEHOLDER } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it } from "vitest";
+import { buildOpenAiRemoteCompactionResult } from "../../src/core/extensions/builtin/compaction/openai-remote.ts";
+import { openAiRemoteCompactionOrigin } from "../../src/core/extensions/builtin/compaction/openai-remote-model.ts";
 import { buildCompactionContext } from "../../src/core/extensions/builtin/compaction/context-pipeline.ts";
 import { createEmergencyPruneLatch } from "../../src/core/extensions/builtin/compaction/emergency-prune.ts";
 import type { ContextEvent, ExtensionContext } from "../../src/core/extensions/types.ts";
-import { SessionManager } from "../../src/core/session-manager.ts";
+import {
+	buildSessionContext,
+	inheritSessionContextEntryId,
+	type SessionEntry,
+	SessionManager,
+} from "../../src/core/session-manager.ts";
+import { OPENAI_CANONICAL_LEGACY_MODEL } from "./openai-remote-test-models.ts";
 
 const WINDOW = 100_000;
 const registrations: Array<{ unregister: () => void }> = [];
@@ -83,6 +91,7 @@ async function run(
 		cwd: process.cwd(),
 		sessionManager: SessionManager.inMemory(),
 		getContextUsage: () => ({ tokens: options.usageTokens ?? 1_000, contextWindow: WINDOW, percent: 1 }),
+		isProjectTrusted: () => true,
 	} as unknown as ExtensionContext;
 	const event: ContextEvent = { type: "context", messages: deepFreeze(messages) };
 	return (await buildCompactionContext({
@@ -177,5 +186,139 @@ describe("compaction context pipeline on frozen input (senpi#2525)", () => {
 
 		expect(firstText(out.find((message) => message.role === "toolResult")).length).toBeLessThan(huge.length);
 		expect((messages[1] as unknown as { content: string }).content).toBe(huge);
+	});
+
+	it("openai remote replay boundary survives repeated shared-transcript passes and frozen web_search_call raw blocks (oh-my-openagent#17587)", () => {
+		const model = OPENAI_CANONICAL_LEGACY_MODEL;
+		const origin = openAiRemoteCompactionOrigin(model, new Headers({ authorization: "Bearer tenant-17587" }));
+		const rawWebSearch = {
+			type: "web_search_call",
+			id: "ws_17587",
+			status: "completed",
+			action: { type: "search", query: "readonly property regression" },
+		};
+		const checkpoint = buildOpenAiRemoteCompactionResult({
+			model,
+			firstKeptEntryId: "a1",
+			tokensBefore: 1_234,
+			requestInputItemCount: 3,
+			response: {
+				id: "resp_17587",
+				created_at: 1_775_000_001,
+				object: "response.compaction",
+				output: [{ type: "context_compaction", encrypted_content: "checkpoint-17587" }],
+			},
+			origin,
+		});
+		const branch: SessionEntry[] = [
+			{
+				type: "message",
+				id: "u1",
+				parentId: null,
+				timestamp: new Date(1_775_000_000_000).toISOString(),
+				message: { role: "user", content: "Search for the regression", timestamp: 1 },
+			},
+			{
+				type: "message",
+				id: "a1",
+				parentId: "u1",
+				timestamp: new Date(1_775_000_001_000).toISOString(),
+				message: {
+					role: "assistant",
+					api: model.api,
+					provider: model.provider,
+					model: model.id,
+					content: [
+						{ type: "providerNative", subtype: "web_search_call", raw: rawWebSearch },
+						{ type: "text", text: "Searched." },
+					],
+					usage: USAGE,
+					stopReason: "stop",
+					timestamp: 2,
+				},
+			},
+			{
+				type: "compaction",
+				id: "c1",
+				parentId: "a1",
+				timestamp: new Date(1_775_000_002_000).toISOString(),
+				summary: checkpoint.summary,
+				firstKeptEntryId: checkpoint.firstKeptEntryId,
+				tokensBefore: checkpoint.tokensBefore,
+				details: checkpoint.details,
+				fromHook: true,
+			},
+		];
+		const sharedMessages: AgentMessage[] = [
+			...buildSessionContext(branch).messages,
+			{ role: "user", content: "Follow-up prompt", timestamp: 3 },
+		];
+		const ctx = {
+			model,
+			cwd: process.cwd(),
+			sessionManager: SessionManager.inMemory(),
+			getContextUsage: () => ({ tokens: 1_000, contextWindow: model.contextWindow, percent: 1 }),
+			isProjectTrusted: () => true,
+		} as unknown as ExtensionContext;
+
+		// Two consecutive context passes on the same shared transcript objects (matching
+		// `mutatesMessages: false` in dispatchContextMessages) must not throw
+		// "Attempting to change value of a readonly property." on the second pass.
+		const pass1 = buildCompactionContext({
+			event: { type: "context", messages: sharedMessages, source: "projection" },
+			ctx,
+			branchEntries: branch,
+			contextWindow: model.contextWindow,
+			promptContextWindow: model.contextWindow,
+			toolAdmissionEnabled: false,
+			breakerFallback: false,
+			laneOwnsCompaction: false,
+			emergencyPruneLatch: createEmergencyPruneLatch(),
+		});
+		const pass2 = buildCompactionContext({
+			event: { type: "context", messages: sharedMessages, source: "agent" },
+			ctx,
+			branchEntries: branch,
+			contextWindow: model.contextWindow,
+			promptContextWindow: model.contextWindow,
+			toolAdmissionEnabled: false,
+			breakerFallback: false,
+			laneOwnsCompaction: false,
+			emergencyPruneLatch: createEmergencyPruneLatch(),
+		});
+
+		expect(pass1.length).toBeGreaterThan(0);
+		expect(pass2.length).toBeGreaterThan(0);
+		expect(Object.getOwnPropertyNames(rawWebSearch)).not.toContain("__piContextProvenance");
+
+		// Deep-frozen shared messages (including frozen providerNative.raw) must also pass cleanly.
+		const frozenMessages = deepFreeze([...buildSessionContext(branch).messages]);
+		const passFrozen = buildCompactionContext({
+			event: { type: "context", messages: frozenMessages, source: "agent" },
+			ctx,
+			branchEntries: branch,
+			contextWindow: model.contextWindow,
+			promptContextWindow: model.contextWindow,
+			toolAdmissionEnabled: false,
+			breakerFallback: false,
+			laneOwnsCompaction: false,
+			emergencyPruneLatch: createEmergencyPruneLatch(),
+		});
+		expect(passFrozen.length).toBeGreaterThan(0);
+	});
+
+	it("inheritSessionContextEntryId does not mutate a frozen source message when derived === source (oh-my-openagent#17587)", () => {
+		const branch: SessionEntry[] = [
+			{
+				type: "message",
+				id: "u-frozen",
+				parentId: null,
+				timestamp: new Date(1_775_000_000_000).toISOString(),
+				message: { role: "user", content: "hello", timestamp: 1 },
+			},
+		];
+		const [message] = buildSessionContext(branch).messages;
+		deepFreeze(message);
+		expect(() => inheritSessionContextEntryId(message, message)).not.toThrow();
 	});
 });

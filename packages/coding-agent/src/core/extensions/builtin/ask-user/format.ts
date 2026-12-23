@@ -1,4 +1,4 @@
-import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
+import type { InputContent, TextContent } from "@earendil-works/pi-ai";
 import { type ToolResultUserWord, userWordBlocks } from "../../../tool-result-user-words.ts";
 import {
 	type AskUserVariant,
@@ -6,6 +6,7 @@ import {
 	type QuestionRequest,
 	type QuestionResponse,
 } from "./schema.ts";
+import { TYPED_MESSAGE } from "./typed-message.ts";
 import {
 	INLINE_WORDS,
 	readUserWordBlocks,
@@ -113,6 +114,19 @@ function selectedBlock(prefix: string, selected: readonly string[]): string[] {
 
 const GATED_NO_ANSWER = "No answer: do not take the action it gates. Keep that action pending and end the turn.";
 
+// A deferred notice also reaches the model as a user message, not a language choice.
+function timeoutNotice(response: QuestionResponse): string {
+	const minutes = Math.round((response.autoResolvedAfterMs ?? DEFAULT_ASK_USER_TIMEOUT_MS) / 60_000);
+	return `The user did not answer within ${minutes} ${minutes === 1 ? "minute" : "minutes"}.`;
+}
+
+/**
+ * A partial answer still gates the action on the unanswered question, so its closing line names
+ * that question instead of contradicting the answers above it with "No answer:" (senpi#6283).
+ */
+const PARTIAL_GATED_NO_ANSWER =
+	"The unanswered question still gates the action: do not take the action it gates until it is answered. Keep that action pending and end the turn.";
+
 /** A required question gates an action, so every settlement without an answer refuses that action (senpi#2949). */
 function formatGatedNoAnswer(
 	response: QuestionResponse,
@@ -120,20 +134,41 @@ function formatGatedNoAnswer(
 	words: WordPlacement,
 	cancellationReason?: string,
 ): string {
-	const reason =
-		cancellationReason ??
-		(response.status === "timed_out"
-			? `The user did not answer within ${Math.round((response.autoResolvedAfterMs ?? DEFAULT_ASK_USER_TIMEOUT_MS) / 60_000)} minutes. (사용자가 답변을 안하고 timeout 으로 종료됨)`
-			: response.status === "cancelled"
-				? "The user dismissed the question."
-				: response.status === "orphaned-after-restart"
-					? "The pending question could not be resumed after a restart."
-					: "This session has no user attached (subagent or headless).");
-	const lines = [reason];
+	const partial =
+		(response.status === "answered" || response.status === "comment-submitted") && response.unanswered.length > 0;
+	const comment = response.status === "comment-submitted" ? (response.comment?.trim() ?? "") : "";
+	// Registered before the answered lines so the comment keeps its place ahead of them, exactly
+	// as the non-gated comment-submitted branch renders it.
+	const commentLine = comment.length > 0 ? `The user responded: ${words.comment(comment)}` : undefined;
 	const selected = answeredLines(response, questions, words);
-	if (selected.length > 0)
-		lines.push(...selectedBlock("Before going idle the user had selected (not an answer):", selected));
-	lines.push(GATED_NO_ANSWER);
+	// A comment-only reply still gates: a comment is not an answer to the gating question, so the
+	// action stays pending until the question is actually answered. The reason line says so
+	// accurately instead of claiming a partial answer (senpi#6283).
+	const reason = partial
+		? selected.length > 0
+			? "The user answered only part of the question."
+			: comment.length > 0
+				? "The user left a comment without answering the question."
+				: "The user did not answer the question."
+		: (cancellationReason ??
+			(response.status === "timed_out"
+				? timeoutNotice(response)
+				: response.status === "cancelled"
+					? "The user dismissed the question."
+					: response.status === "orphaned-after-restart"
+						? "The pending question could not be resumed after a restart."
+						: "This session has no user attached (subagent or headless)."));
+	const lines = [reason];
+	if (commentLine !== undefined) lines.push(commentLine);
+	if (selected.length > 0) {
+		// A partial answer's answered lines are real answers, not idle
+		// selections, so they stand on their own; the unanswered questions
+		// are named below and the gated action is refused (senpi#2966).
+		if (partial) lines.push(...selected);
+		else lines.push(...selectedBlock("Before going idle the user had selected (not an answer):", selected));
+	}
+	if (partial) lines.push(...unansweredLine(response, questions));
+	lines.push(partial ? PARTIAL_GATED_NO_ANSWER : GATED_NO_ANSWER);
 	return lines.join("\n");
 }
 
@@ -151,7 +186,15 @@ export function formatGatedCancellation(
 }
 
 function formatBody(response: QuestionResponse, questions: Questions, words: WordPlacement, required = false): string {
-	if (required && response.status !== "answered" && response.status !== "comment-submitted") {
+	// A required call with any unanswered question refuses the gated action,
+	// even when it settled as answered/comment-submitted (senpi#2966). A typed
+	// message answers the whole question (senpi#3774), so it is never gated.
+	const typedAnswer = response.status === "comment-submitted" && response.resolvedBy === TYPED_MESSAGE;
+	if (
+		required &&
+		!typedAnswer &&
+		((response.status !== "answered" && response.status !== "comment-submitted") || response.unanswered.length > 0)
+	) {
 		return formatGatedNoAnswer(response, questions, words);
 	}
 	switch (response.status) {
@@ -159,18 +202,17 @@ function formatBody(response: QuestionResponse, questions: Questions, words: Wor
 			return [...answeredLines(response, questions, words), ...unansweredLine(response, questions)].join("\n");
 		case "comment-submitted": {
 			const comment = response.comment?.trim() ?? "";
+			// A typed message answers the whole question, so no part of it reads as unanswered.
+			const typed = response.resolvedBy === TYPED_MESSAGE;
 			const lines = [
-				`The user responded: ${comment.length > 0 ? words.comment(comment) : ""}`,
+				`${typed ? "The user answered with a message" : "The user responded"}: ${comment.length > 0 ? words.comment(comment) : ""}`,
 				...answeredLines(response, questions, words),
-				...unansweredLine(response, questions),
+				...(typed ? [] : unansweredLine(response, questions)),
 			];
 			return lines.join("\n");
 		}
 		case "timed_out": {
-			const minutes = Math.round((response.autoResolvedAfterMs ?? DEFAULT_ASK_USER_TIMEOUT_MS) / 60_000);
-			const lines = [
-				`The user did not answer within ${minutes} minutes. (사용자가 답변을 안하고 timeout 으로 종료됨)`,
-			];
+			const lines = [timeoutNotice(response)];
 			const selected = answeredLines(response, questions, words);
 			if (selected.length > 0) {
 				lines.push(
@@ -228,6 +270,14 @@ export function formatModelAnswer(
  * structure, then each of the user's words after its own label block. An answer with no typed
  * words stays the single framed string it always was.
  */
+/**
+ * The marker on every engine-sent ask-user answer frame (senpi#3888): it tells the stored message and the RPC entry
+ * apart from identical text a person typed. One definition for every sender, the builtin and `/answer skip`.
+ */
+export function askUserAnswerDetails(requestId: string): { origin: "ask-user-answer"; requestId: string } {
+	return { origin: "ask-user-answer", requestId };
+}
+
 export function formatUserMessage(
 	response: QuestionResponse,
 	requestId: string,
@@ -241,7 +291,7 @@ export function formatUserMessage(
 }
 
 /** Display text of a framed answer whose words travel as labelled blocks; undefined otherwise. */
-export function askUserAnswerDisplayText(content: string | (TextContent | ImageContent)[]): string | undefined {
+export function askUserAnswerDisplayText(content: string | InputContent[]): string | undefined {
 	if (typeof content === "string") return undefined;
 	const [first, ...rest] = content;
 	if (first?.type !== "text" || rest.length === 0 || !parseAskUserAnswerFrame(first.text)) return undefined;

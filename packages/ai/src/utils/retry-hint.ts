@@ -244,10 +244,23 @@ export function appendRetryAfterMsMarker(message: string, hintMs: number): strin
 	return `${message} (retry-after-ms: ${hintMs})`;
 }
 
+/**
+ * The wait a canonical marker names: at the end of the text, or at the end of a `message` field when the text carries
+ * the provider's JSON error (`503 {"error":{"message":"... (retry-after-ms: 5000)"}}`, senpi#9495).
+ */
 export function parseRetryAfterMsMarker(message: string): number | undefined {
-	const m = message.match(MARKER_RE);
-	if (!m) return undefined;
-	return Number.parseInt(m[1], 10);
+	const trailing = message.match(MARKER_RE);
+	if (trailing) return Number.parseInt(trailing[1], 10);
+	if (!message.includes("(retry-after-ms: ")) return undefined;
+	const json = tryParseJSON(message.slice(Math.max(0, message.indexOf("{"))));
+	let hintMs: number | undefined;
+	scanValue(json, (value, key) => {
+		const match = key === "message" && typeof value === "string" ? value.match(MARKER_RE) : null;
+		if (!match) return false;
+		hintMs = Number.parseInt(match[1], 10);
+		return true;
+	});
+	return hintMs;
 }
 
 /* ---------- wall-clock reset prose ---------- */

@@ -1,66 +1,9 @@
-import type {
-	Api,
-	AssistantMessage,
-	ImageContent,
-	Message,
-	Model,
-	TextContent,
-	ToolCall,
-	ToolResultMessage,
-} from "../types.ts";
+import type { Api, AssistantMessage, InputContent, Message, Model, ToolCall, ToolResultMessage } from "../types.ts";
 import { isVideoMimeType } from "../types.ts";
+import { describeReplayHistory, describeReplayText } from "../utils/replay-header.ts";
 
 const NON_VISION_USER_IMAGE_PLACEHOLDER = "(image omitted: model does not support images)";
 const NON_VISION_TOOL_IMAGE_PLACEHOLDER = "(tool image omitted: model does not support images)";
-const NO_VIDEO_USER_PLACEHOLDER = "(video omitted: model does not support video input)";
-const NO_VIDEO_TOOL_PLACEHOLDER = "(tool video omitted: model does not support video input)";
-
-function replaceMediaWithPlaceholder(
-	content: (TextContent | ImageContent)[],
-	placeholder: string,
-	matches: (block: ImageContent) => boolean,
-): (TextContent | ImageContent)[] {
-	if (!content.some((block) => block.type === "image" && matches(block))) {
-		return content;
-	}
-	const result: (TextContent | ImageContent)[] = [];
-	let previousWasPlaceholder = false;
-
-	for (const block of content) {
-		if (block.type === "image" && matches(block)) {
-			if (!previousWasPlaceholder) {
-				result.push({ type: "text", text: placeholder });
-			}
-			previousWasPlaceholder = true;
-			continue;
-		}
-
-		result.push(block);
-		previousWasPlaceholder = block.type === "text" && block.text === placeholder;
-	}
-
-	return result;
-}
-
-function replaceImagesWithPlaceholder(content: (TextContent | ImageContent)[], placeholder: string): TextContent[] {
-	const result: TextContent[] = [];
-	let previousWasPlaceholder = false;
-
-	for (const block of content) {
-		if (block.type === "image") {
-			if (!previousWasPlaceholder) {
-				result.push({ type: "text", text: placeholder });
-			}
-			previousWasPlaceholder = true;
-			continue;
-		}
-
-		result.push(block);
-		previousWasPlaceholder = block.text === placeholder;
-	}
-
-	return result;
-}
 
 export interface ImageDowngradeOptions {
 	/**
@@ -80,11 +23,6 @@ export function downgradeUnsupportedImages<TApi extends Api>(
 	model: Model<TApi>,
 	options: ImageDowngradeOptions = {},
 ): Message[] {
-	const supportsImages = model.input.includes("image");
-	const supportsVideo = model.input.includes("video");
-	if (supportsImages && supportsVideo) {
-		return messages;
-	}
 	const tool = options.imageDescriptionTool;
 	const userImagePlaceholder = tool
 		? `(image omitted: this model cannot see images; ${tool} describes an image given its file path)`
@@ -94,35 +32,25 @@ export function downgradeUnsupportedImages<TApi extends Api>(
 		: NON_VISION_TOOL_IMAGE_PLACEHOLDER;
 
 	return messages.map((msg) => {
-		if (msg.role === "user" && Array.isArray(msg.content)) {
-			let content = msg.content;
-			// Video payloads ride ImageContent blocks; strip them first for models
-			// without the "video" modality so they never hit an incompatible wire.
-			if (!supportsVideo) {
-				content = replaceMediaWithPlaceholder(content, NO_VIDEO_USER_PLACEHOLDER, (b) =>
-					isVideoMimeType(b.mimeType),
-				);
+		if ((msg.role !== "user" && msg.role !== "toolResult") || !Array.isArray(msg.content)) return msg;
+		const isTool = msg.role === "toolResult";
+		const content: InputContent[] = [];
+		for (const block of msg.content) {
+			const kind = block.type === "image" && isVideoMimeType(block.mimeType) ? "video" : block.type;
+			if ((kind !== "image" && kind !== "video" && kind !== "audio") || model.input.includes(kind)) {
+				content.push(block);
+				continue;
 			}
-			if (!supportsImages) {
-				content = replaceImagesWithPlaceholder(content, userImagePlaceholder);
-			}
-			return { ...msg, content };
+			const placeholder =
+				kind === "image"
+					? isTool
+						? toolImagePlaceholder
+						: userImagePlaceholder
+					: `(${isTool ? "tool " : ""}${kind} omitted: model does not support ${kind} input)`;
+			const last = content.at(-1);
+			if (last?.type !== "text" || last.text !== placeholder) content.push({ type: "text", text: placeholder });
 		}
-
-		if (msg.role === "toolResult") {
-			let content = msg.content;
-			if (!supportsVideo) {
-				content = replaceMediaWithPlaceholder(content, NO_VIDEO_TOOL_PLACEHOLDER, (b) =>
-					isVideoMimeType(b.mimeType),
-				);
-			}
-			if (!supportsImages) {
-				content = replaceImagesWithPlaceholder(content, toolImagePlaceholder);
-			}
-			return { ...msg, content };
-		}
-
-		return msg;
+		return { ...msg, content };
 	});
 }
 
@@ -148,6 +76,26 @@ export interface TransformMessagesOptions {
 }
 
 /**
+ * Tool results can carry an already-prefixed `data:<mime>;base64,...` payload even though
+ * `ImageContent.data` is raw base64. Strip only the canonical prefix for the declared MIME
+ * type so serializers never add a second prefix; leave raw and arbitrary payloads untouched.
+ */
+function normalizeToolResultImageData(messages: Message[]): Message[] {
+	return messages.map((msg) => {
+		if (msg.role !== "toolResult") return msg;
+		let changed = false;
+		const content = msg.content.map((block) => {
+			if (block.type !== "image") return block;
+			const prefix = `data:${block.mimeType};base64,`;
+			if (typeof block.data !== "string" || !block.data.startsWith(prefix)) return block;
+			changed = true;
+			return { ...block, data: block.data.slice(prefix.length) };
+		});
+		return changed ? { ...msg, content } : msg;
+	});
+}
+
+/**
  * Normalize tool call ID for cross-provider compatibility.
  * OpenAI Responses API generates IDs that are 450+ chars with special characters like `|`.
  * Anthropic APIs require IDs matching ^[a-zA-Z0-9_-]+$ (max 64 chars).
@@ -163,11 +111,13 @@ export function transformMessages<TApi extends Api>(
 	// Normalize null/undefined content from untyped callers (custom tools, hand-built
 	// histories, old session files) so downstream code can rely on the type contract.
 	const normalizedMessages = messages.map((msg) => (msg.content == null ? { ...msg, content: [] } : msg));
-	const imageAwareMessages = downgradeUnsupportedImages(normalizedMessages, model);
+	const imageAwareMessages = downgradeUnsupportedImages(normalizeToolResultImageData(normalizedMessages), model);
 	const preserveThinking = options.preserveThinking ?? true;
 	const preserveTextSignatures = options.preserveTextSignatures ?? false;
 	const preserveUnsignedThinking = options.preserveUnsignedThinking ?? false;
 	const normalizeSameModelToolCallIds = options.normalizeSameModelToolCallIds ?? false;
+	const googleReplay =
+		model.api === "google-generative-ai" || model.api === "google-vertex" || model.api === "google-interactions";
 
 	// First pass: transform messages (unsupported image downgrade, thinking blocks, tool call ID normalization)
 	const transformed = imageAwareMessages.map((msg) => {
@@ -187,7 +137,7 @@ export function transformMessages<TApi extends Api>(
 
 		// Assistant messages need transformation check
 		if (msg.role === "assistant") {
-			const assistantMsg = msg as AssistantMessage;
+			const assistantMsg = describeReplayHistory(msg);
 			const isSameModel =
 				assistantMsg.provider === model.provider &&
 				assistantMsg.api === model.api &&
@@ -197,6 +147,8 @@ export function transformMessages<TApi extends Api>(
 
 			const transformedContent = assistantMsg.content.flatMap((block) => {
 				if (block.type === "thinking") {
+					// Google would interpret downgraded reasoning as a visible model reply.
+					if (googleReplay && !isSameModel) return [];
 					// Redacted thinking is opaque encrypted content, only valid for the same model.
 					// Drop it for cross-model to avoid API errors.
 					if (block.redacted) {
@@ -216,7 +168,7 @@ export function transformMessages<TApi extends Api>(
 					}
 					return {
 						type: "text" as const,
-						text: block.thinking,
+						text: describeReplayText(block.thinking),
 					};
 				}
 

@@ -16,7 +16,7 @@ import type { EmergencyPruneLatch } from "./emergency-prune.ts";
 import { getPromptContextWindow } from "./extension-wiring.ts";
 import { isOpenAiRemoteCompactionModel } from "./openai-remote-model.ts";
 import { resolveCompactionGeometry } from "./orchestration.ts";
-import { estimateTotalTokens } from "./overflow-retry.ts";
+import { estimateTotalTokens } from "../../../compaction/overflow-retry.ts";
 import { computeEffectiveThreshold } from "./policy.ts";
 import type { CompactionYieldSnapshot } from "./state.ts";
 
@@ -145,8 +145,13 @@ export function registerContextReductionLifecycle(
 			emergencyPruneLatch: live ? options.emergencyPruneLatch : { ...options.emergencyPruneLatch },
 			logEmergencyPrune: (fields) => options.logEmergencyPrune(ctx, fields),
 		});
+		// `compaction.enabled: false` turns off every automatic summarizing compaction, this handoff included;
+		// the projection above still prunes, it just never pauses the turn to compact (oh-my-openagent#17047).
 		const managed =
-			!policy.laneOwnsCompaction && !policy.appendOnlyTranscript && !isOpenAiRemoteCompactionModel(ctx.model);
+			settings.enabled &&
+			!policy.laneOwnsCompaction &&
+			!policy.appendOnlyTranscript &&
+			!isOpenAiRemoteCompactionModel(ctx.model);
 		if (!live) return { messages };
 		if (!managed) {
 			pending = undefined;

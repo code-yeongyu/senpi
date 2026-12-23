@@ -45,16 +45,32 @@ async function flushAutocomplete(): Promise<void> {
 const EXPLICIT_NEWLINE = "\x1b[13;2u";
 
 describe("Editor cursor rendering", () => {
-	it("does not draw a fake cursor when the hardware cursor is visible", () => {
-		const tui = new TuiMainScreen(new VirtualTerminal(80, 24), true);
-		const editor = new Editor(tui, defaultEditorTheme);
-		editor.focused = true;
-		editor.setText("한글");
+	it("marks every cursor position without drawing a fake cursor when the hardware cursor is visible", () => {
+		// End of text, inside text (#6890: the marker went missing there), and start of text.
+		const cases: ReadonlyArray<readonly [string, number]> = [
+			["한글", 0],
+			["한글", 1],
+			["alpha beta gamma", 6],
+			["alpha beta gamma", 16],
+		];
+		for (const [text, leftPresses] of cases) {
+			const tui = new TuiMainScreen(new VirtualTerminal(80, 24), true);
+			const editor = new Editor(tui, defaultEditorTheme);
+			editor.focused = true;
+			editor.setText(text);
+			for (let press = 0; press < leftPresses; press++) editor.handleInput("\x1b[D");
 
-		const rendered = editor.render(80).join("\n");
+			const rendered = editor.render(80).join("\n");
+			const markerIndex = rendered.indexOf(CURSOR_MARKER);
+			const label = `${text} after ${leftPresses} left presses`;
 
-		assert.ok(rendered.includes(CURSOR_MARKER));
-		assert.doesNotMatch(rendered, /\x1b\[7m/);
+			assert.notStrictEqual(markerIndex, -1, label);
+			assert.ok(
+				stripVTControlCharacters(rendered.slice(0, markerIndex)).endsWith(text.slice(0, text.length - leftPresses)),
+				label,
+			);
+			assert.doesNotMatch(rendered, /\x1b\[7m/, label);
+		}
 	});
 });
 
@@ -2396,6 +2412,74 @@ describe("Editor component", () => {
 			}
 		});
 
+		// Re-querying after the space found an empty token and listed the working directory instead.
+		it("closes an @ or Tab path picker when a space ends the path", async (t) => {
+			t.mock.timers.enable({ apis: ["setTimeout"] });
+			for (const [typed, openWithTab] of [
+				["@src/", false],
+				["src/", true],
+			] as const) {
+				const editor = new Editor(createTestTUI(), defaultEditorTheme);
+				const requested: string[] = [];
+				editor.setAutocompleteProvider({
+					getSuggestions: async (lines, cursorLine, cursorCol) => {
+						const text = (lines[cursorLine] ?? "").slice(0, cursorCol);
+						requested.push(text);
+						if (text.endsWith(" ")) return { prefix: "", items: [{ value: "cwd-entry/", label: "cwd-entry/" }] };
+						return {
+							prefix: text,
+							items: [
+								{ value: `${text}a.ts`, label: "a.ts" },
+								{ value: `${text}b.ts`, label: "b.ts" },
+							],
+						};
+					},
+					applyCompletion,
+				});
+
+				for (const char of typed) editor.handleInput(char);
+				if (openWithTab) editor.handleInput("\t");
+				t.mock.timers.tick(20);
+				await flushAutocomplete();
+				assert.strictEqual(editor.isShowingAutocomplete(), true, typed);
+
+				editor.handleInput(" ");
+				t.mock.timers.tick(20);
+				await flushAutocomplete();
+
+				assert.strictEqual(editor.getText(), `${typed} `, typed);
+				assert.strictEqual(editor.isShowingAutocomplete(), false, typed);
+				assert.ok(!requested.some((text) => text.endsWith(" ")), typed);
+			}
+		});
+
+		// A quoted @ path may contain spaces (`@"My Docs/`), so its picker keeps narrowing across one.
+		it("keeps a quoted @ path picker open across a space", async (t) => {
+			t.mock.timers.enable({ apis: ["setTimeout"] });
+			const editor = new Editor(createTestTUI(), defaultEditorTheme);
+			const requested: string[] = [];
+			editor.setAutocompleteProvider({
+				getSuggestions: async (lines, cursorLine, cursorCol) => {
+					const text = (lines[cursorLine] ?? "").slice(0, cursorCol);
+					requested.push(text);
+					return { prefix: text, items: [{ value: '@"My Docs/"', label: "My Docs/" }] };
+				},
+				applyCompletion,
+			});
+
+			for (const char of '@"My') editor.handleInput(char);
+			t.mock.timers.tick(20);
+			await flushAutocomplete();
+			assert.strictEqual(editor.isShowingAutocomplete(), true);
+
+			editor.handleInput(" ");
+			t.mock.timers.tick(20);
+			await flushAutocomplete();
+
+			assert.strictEqual(editor.isShowingAutocomplete(), true);
+			assert.strictEqual(requested.at(-1), '@"My ');
+		});
+
 		it("completes Chinese path prefixes after whitespace or CJK punctuation with Tab", async (t) => {
 			const baseDir = mkdtempSync(join(tmpdir(), "pi-editor-autocomplete-"));
 			t.after(() => rmSync(baseDir, { recursive: true, force: true }));
@@ -2441,12 +2525,14 @@ describe("Editor component", () => {
 					assert.strictEqual(editor.isShowingAutocomplete(), true);
 					editor.handleInput(separator);
 					await flushAutocomplete();
-					assert.deepStrictEqual(requests, [prefix, prefix + separator]);
+					// Whitespace closes an @ picker outright; re-querying would list the working directory.
+					const expected = trigger === "@" && /\s/.test(separator) ? [prefix] : [prefix, prefix + separator];
+					assert.deepStrictEqual(requests, expected);
 					assert.strictEqual(editor.isShowingAutocomplete(), false);
 					editor.handleInput("文");
 					t.mock.timers.tick(20);
 					await flushAutocomplete();
-					assert.deepStrictEqual(requests, [prefix, prefix + separator]);
+					assert.deepStrictEqual(requests, expected);
 				}
 			}
 		});

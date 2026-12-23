@@ -401,7 +401,7 @@ describe("subscription cap and transport refusal codes (#3198 review, L4 + L2)",
 				throw new Error("expected a failure response");
 			return response as { success: false; error: string; errorCode?: string; errorData?: unknown };
 		};
-		const subscribe = answerSubscribeSessions({ id: "s1", type: "subscribe_sessions" }, undefined, stream);
+		const subscribe = await answerSubscribeSessions({ id: "s1", type: "subscribe_sessions" }, undefined, stream);
 		const subscribeFailure = failure(subscribe.answer);
 		expect(subscribeFailure.errorCode).toBe("unsupported_transport");
 		expect(subscribeFailure.error).toContain("stdio");

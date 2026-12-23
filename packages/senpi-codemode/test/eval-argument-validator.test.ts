@@ -121,13 +121,21 @@ describe("eval argument validator", () => {
 			expect(lines.map(({ field, keyword }) => ({ field, keyword }))).toEqual([
 				{ field: "language", keyword: "required" },
 			]);
-			expect(validate(tool, { ...run, language, code: "const total = 1 + 1;" })).toEqual({
-				...run,
-				language: "js",
-				code: "const total = 1 + 1;",
-				language_inferred: "code-markers",
-			});
+			// Execution infers an omitted language itself, so none is left in the validated arguments (senpi#9333).
+			const inferable = { code: "const total = 1 + 1;", summary: run.summary };
+			expect(validate(tool, { ...inferable, language })).toEqual(inferable);
 		}
+	});
+
+	// senpi#9330: cell_id addresses a cell for peek and stop; a run never reads it, so an empty one must not refuse the run.
+	it("runs a call that carries an empty cell_id, dropping the field", () => {
+		const actions: JsonObject[] = [{}, { action: "run" }];
+		for (const action of actions) {
+			expect(validate(tool, { ...run, ...action, cell_id: "" })).toEqual({ ...run, ...action });
+		}
+		// The shape seen in the field: language omitted but inferable, every optional field filled, cell_id empty.
+		const filled = { code: 'JSON.parse("1")', summary: run.summary, timeout: 300, on_timeout: "error", reset: false };
+		expect(validate(tool, { ...filled, cell_id: "" })).toEqual(filled);
 	});
 
 	it("keeps list, peek and stop validating without run fields", () => {
@@ -141,10 +149,15 @@ describe("eval argument validator", () => {
 		const invalid: JsonObject[] = [
 			{ action: "peek" },
 			{ action: "stop" },
+			// senpi#9330: peek and stop need the id, so an empty one is still refused there.
+			{ action: "peek", cell_id: "" },
+			{ action: "stop", cell_id: "" },
 			{ action: "list", reset: "x" },
 			{ action: "bogus" },
 			{ ...run, language: "rb" },
 			{ ...run, timeout: "abc" },
+			// senpi#9330: a dropped cell_id stands only for a run that validates; this one reports what was sent.
+			{ ...run, timeout: "abc", cell_id: "" },
 		];
 		for (const args of invalid) {
 			const message = failureMessage(tool, args);

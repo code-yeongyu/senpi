@@ -15,6 +15,16 @@ describe.each(["in-process", "worker"] as const)("attachment gate (%s)", (sessio
 			const opened = await owner.request({ type: "open_session", cwd: host.cwd });
 			expect(opened.success).toBe(true);
 			const sessionId = opened.data?.sessionId;
+			// senpi#3529: a worker isolate cannot attest that the session has no subprocesses.
+			const info = await owner.request({ type: "get_protocol_info" });
+			const spawns = await owner.request({ type: "list_session_spawns", sessionId });
+			if (sessionRuntime === "worker") {
+				expect(info.data?.capabilities).not.toContain("session_spawns_v1");
+				expect(spawns).toMatchObject({ success: false, error: "session_spawns_unsupported" });
+			} else {
+				expect(info.data?.capabilities).toContain("session_spawns_v1");
+				expect(spawns).toMatchObject({ success: true, data: { seq: 0, active: [], exited: [] } });
+			}
 			const mutations = [
 				{ type: "append_user_message", content: "not admitted" },
 				{ type: "prompt", message: "not admitted" },
@@ -72,6 +82,11 @@ describe.each(["in-process", "worker"] as const)("attachment gate (%s)", (sessio
 			const opened = await owner.request({ type: "open_session", cwd: host.cwd });
 			const sessionId = opened.data?.sessionId;
 			expect(opened.success).toBe(true);
+			// senpi#3529: the temporary compatibility flag cannot create a subprocess observation grant.
+			expect(await stranger.request({ type: "list_session_spawns", sessionId, watch: true })).toMatchObject({
+				success: false,
+				errorCode: "session_not_attached",
+			});
 			for (const type of ["append_user_message", "abort"]) {
 				const logged = waitForStderr(
 					host.child,

@@ -2,7 +2,7 @@ import os from "node:os";
 import chalk from "chalk";
 import { existsSync, mkdirSync, readdirSync, renameSync } from "fs";
 import { dirname, join } from "path";
-import { APP_NAME, CONFIG_DIR_NAME, getAgentDir } from "./config.ts";
+import { APP_NAME, CONFIG_DIR_NAME, getAgentDir, getBrandHomeDir, hasRelocatedBrandHome } from "./config.ts";
 import {
 	copyMissingEntries,
 	isRegenerableEntry,
@@ -83,9 +83,11 @@ export function migrateLegacySenpiDirs(cwd: string): void {
 
 	const homeDir = os.homedir();
 	const globalNewAgentDir = getAgentDir();
-	const globalNewMomDir = join(homeDir, CONFIG_DIR_NAME, "mom");
+	const brandHome = getBrandHomeDir(homeDir);
+	const globalNewMomDir = join(brandHome, "mom");
 	const projectNewDir = join(cwd, CONFIG_DIR_NAME);
-	const shouldMigrateHomeConfig = isWithinOrSamePath(globalNewAgentDir, join(homeDir, CONFIG_DIR_NAME));
+	// A relocated brand home belongs to the app that set it: the user's legacy dirs are not moved into it.
+	const shouldMigrateHomeConfig = !hasRelocatedBrandHome() && isWithinOrSamePath(globalNewAgentDir, brandHome);
 
 	const dirs: LegacyDir[] = [
 		{ from: join(cwd, ".pi"), to: projectNewDir, label: "project config directory", transfer: "copy" },
@@ -107,14 +109,14 @@ export function migrateLegacySenpiDirs(cwd: string): void {
 				isAgentConfig: true,
 			},
 			{
-				from: join(homeDir, CONFIG_DIR_NAME, ".pi", "agent"),
+				from: join(brandHome, ".pi", "agent"),
 				to: globalNewAgentDir,
 				label: "nested global agent directory",
 				transfer: "move",
 			},
 			{ from: join(homeDir, ".pi", "mom"), to: globalNewMomDir, label: "global mom directory", transfer: "copy" },
 			{
-				from: join(homeDir, CONFIG_DIR_NAME, ".pi", "mom"),
+				from: join(brandHome, ".pi", "mom"),
 				to: globalNewMomDir,
 				label: "nested global mom directory",
 				transfer: "move",

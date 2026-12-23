@@ -1,6 +1,7 @@
 import { getMcpMrtrPresentation, type McpMrtrPresentation } from "../../../mcp-mrtr-presentations.ts";
 import type { ExtensionUIContext } from "../../types.ts";
 import type { ResolvedMcpConfig } from "./config-schema.ts";
+import type { McpElicitationUiProvider } from "./elicitation.ts";
 import { McpMrtrError } from "./modern/errors.ts";
 import { createMcpRequestOrigin, type McpRequestOrigin } from "./request-origin.ts";
 import type { McpConnectionEntry, McpSessionContext } from "./service-types.ts";
@@ -28,6 +29,39 @@ export interface McpScopedBinding {
 	readonly scopes: Map<object, McpBindingScope>;
 	/** Its own context's elicitation UI, so a scoped call of that context opens its form there and not in a peer's. */
 	readonly ui: () => McpScopeUi | undefined;
+}
+
+/** Where a connection's declarer shows private forms: its binding, or the host UI an attach that bound none passed. */
+export type McpFormsDeclarer = { readonly binding: McpScopedBinding } | { readonly ui: object | undefined };
+
+/**
+ * The legacy form readiness a connection negotiates (senpi#4210): its declarer's private presenter while that declarer
+ * is live, then the last one it showed, which the host owns, so a release changes nothing the connection negotiated.
+ * The binding is held weakly and its context never: a connection keeps no released session alive and never reads a
+ * retired ctx.ui. A peer's presenter is never taken, so private forms never move to another identity. `hostUi` answers
+ * the forms no presenter enforces.
+ */
+export function declarerFormsProvider(
+	declarer: McpFormsDeclarer,
+	hostUi: () => McpScopeUi | undefined,
+): McpElicitationUiProvider {
+	const declared = "binding" in declarer ? new WeakRef(declarer.binding) : undefined;
+	const ui = "ui" in declarer ? declarer.ui : undefined;
+	let shown = "binding" in declarer ? declarer.binding.presentation : undefined;
+	const privateForms = () => {
+		if (declared === undefined) return ui === undefined ? undefined : getMcpMrtrPresentation(ui)?.privateForms;
+		const live = declared.deref();
+		if (live !== undefined && !live.lifetime.signal.aborted) shown = live.presentation;
+		return shown?.privateForms;
+	};
+	return Object.assign(() => hostUi(), {
+		enforced: () => privateForms() !== undefined,
+		subscribe: (listener: () => void) => privateForms()?.subscribe?.(listener) ?? (() => {}),
+		eligible: () => {
+			const forms = privateForms();
+			return forms === undefined || forms.capture()?.ready() === true;
+		},
+	});
 }
 
 /** A context's elicitation UI, read per request: a host that offers none answers no form (`hasUI` false). */

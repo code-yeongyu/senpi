@@ -1,7 +1,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import { JavaScriptKernel } from "../src/kernels/js/context-manager.ts";
@@ -324,6 +324,36 @@ describe("JavaScriptKernel process isolation", () => {
 		},
 		30_000,
 	);
+
+	// senpi#9042: a fake execPath cannot exercise Bun's embedded entry or a real child re-entering the binary.
+	it("a compiled host runs JS without a system runtime and still prefers the user's Bun", async () => {
+		const root = await trackedTempRoot("senpi-js-compiled-");
+		const host = join(root, process.platform === "win32" ? "omo.exe" : "omo");
+		// senpi#9043: only the real sidecar can prove the child has its own copy of the embedded judge.
+		const copier = join(import.meta.dirname, "../../../scripts/copy-codemode-sidecar.mjs");
+		execFileSync(process.execPath, [copier, root], { timeout: 30_000 });
+		const fixture = join(import.meta.dirname, "fixtures", "compiled-process-host.ts");
+		const bun = productChild();
+		execFileSync(bun, ["build", "--compile", fixture, "--external", "@code-yeongyu/senpi", "--outfile", host], {
+			timeout: 30_000,
+		});
+		const run = (path: string, ...args: string[]): unknown =>
+			JSON.parse(
+				execFileSync(host, args, {
+					cwd: root,
+					env: { ...process.env, PATH: path, BUN_BE_BUN: undefined },
+					encoding: "utf8",
+					timeout: 20_000,
+				}),
+			);
+		const expected = { answer: 42, separate: true, flag: null, refusal: "kill_guard_refused", descendant: "compiled-host" };
+		expect(run("")).toEqual({ ...expected, bundled: true });
+		expect(run(dirname(bun))).toEqual({ ...expected, bundled: false });
+		// A real file URL stays authoritative even with a VFS-looking name and no sibling left.
+		const moved = join(root, "~BUNDLE judge.mjs");
+		renameSync(join(root, "node_modules/@code-yeongyu/senpi-codemode/src/kernels/js/kill-guard.mjs"), moved);
+		expect(run("", pathToFileURL(moved).href)).toEqual({ ...expected, bundled: true });
+	});
 
 	itProcessMode(
 		"When the host's executable is not bun or node (a compiled binary) and neither is on PATH, then the cell settles with a capability gap naming the runtime",

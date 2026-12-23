@@ -7,6 +7,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, it } from "node:test";
+import { parse } from "yaml";
+import { evaluateExpression, isTruthy, workflowJob } from "./workflow-text.test-support.mjs";
 
 const nativePrebuildWorkflow = readFileSync(new URL("../.github/workflows/native-prebuilds.yml", import.meta.url), "utf8");
 const workflow = readFileSync(new URL("../.github/workflows/publish-npm.yml", import.meta.url), "utf8");
@@ -32,12 +34,8 @@ describe("publish-only workflow", () => {
 		);
 		assert.match(workflow, /native-prebuilds:\s+(?:needs: require-version\s+)?(?:if: [^\n]+\s+)?uses: \.\/\.github\/workflows\/native-prebuilds\.yml/);
 		assert.match(workflow, /native-prebuilds:\s+needs: require-version\s+if: \$\{\{ inputs\.publish-only == true \}\}\s+uses:/);
-		// senpi#6642 added the forced-suite jobs to the release job's needs; publish-only still gates on the ready output
-		// (scripts/publish-forced-suite-workflow.test.mjs evaluates the whole condition).
-		assert.match(
-			workflow,
-			/needs: \[native-prebuilds, [^\]\n]*\]\s+(?:#[^\n]*\s+)*if: \$\{\{ always\(\) && \(inputs\.publish-only != true \|\| needs\.native-prebuilds\.outputs\.ready == 'true'\) && /,
-		);
+		// The ready output, including the cache-hit case, gates the hosted publisher.
+		assert.match(workflowJob(workflow, "release"), /always\(\) && inputs\.publish-only == true && needs\.native-prebuilds\.outputs\.ready == 'true'/);
 		const nativeDownload = workflow.match(/- name: Download native prebuilds[\s\S]*?(?=\n      - name: Build all workspaces)/)?.[0];
 		assert.ok(nativeDownload, "expected native prebuild download before workspace builds");
 		assert.match(nativeDownload, /if: inputs\.publish-only == true/);
@@ -55,8 +53,8 @@ describe("publish-only workflow", () => {
 		// index-based copies would mislabel the sorted-first grep addon as PTY.
 		assert.match(nativePrebuildWorkflow, /cp "\$\{pty_file\}" "\$\{prebuild_dir\}\/senpi_pty\.\$\{host\}\.node"/);
 		assert.doesNotMatch(nativePrebuildWorkflow, /node_files\[0\]/);
-		// The grep addon stays in the artifact for its own consumers.
-		assert.match(nativePrebuildWorkflow, /cp "\$\{grep_file\}" "\$\{artifact_dir\}\/"/);
+		// The grep addon lands beside it under the name the grep loader probes (senpi#3513).
+		assert.match(nativePrebuildWorkflow, /cp "\$\{grep_file\}" "\$\{prebuild_dir\}\/senpi_grep\.\$\{host\}\.node"/);
 		// The download goes to an untracked scratch root, never straight into the package.
 		assert.match(nativeDownload, /path: packages\/pty\/\.native-prebuild-artifacts/);
 		assert.match(nativeDownload, /merge-multiple: true/);
@@ -65,22 +63,26 @@ describe("publish-only workflow", () => {
 		const stagingStep = workflow.match(/- name: Stage PTY prebuilds into the pty package[\s\S]*?(?=\n      - name: Build all workspaces)/)?.[0];
 		assert.ok(stagingStep, "expected the PTY prebuild staging step before workspace builds");
 		assert.match(stagingStep, /if: inputs\.publish-only == true/);
-		assert.match(stagingStep, /"\$\{artifacts\}"\/native\/prebuilds\/\*\/senpi_pty\.\*\.node/);
-		assert.match(stagingStep, /packages\/pty\/native\/prebuilds\/\$\{target\}\/senpi_pty\.\$\{target\}\.node/);
+		// The same script stages the standalone archives in build-binaries.sh (senpi#7902).
+		assert.match(stagingStep, /node scripts\/copy-native-pty-prebuilds\.mjs --artifacts packages\/pty\/\.native-prebuild-artifacts --dest packages\/pty\n/);
 		// The producer and consumer blocks are executed with distinct addon bytes in
 		// native-prebuild-staging.test.mjs; this test only pins the workflow wiring.
 	});
 
 	it("reuses the release validation instead of rerunning the full suite", () => {
-		const publishStep = workflow.match(/- name: Publish prepared version[\s\S]*?(?=\n      - name: Workflow summary)/)?.[0];
-		assert.ok(publishStep, "expected publish-only step");
-		assert.match(publishStep, /node scripts\/publish\.mjs/);
+		// senpi#7894: the pack job validates and packs; the release job only publishes the verified tarballs.
+		const publishStep = workflowJob(workflow, "pack").match(/- name: Pack prepared version[\s\S]*?(?=\n      - name: )/)?.[0];
+		assert.ok(publishStep, "expected the pack step");
+		assert.match(publishStep, /node scripts\/publish\.mjs --pack-dir=/);
 		// Every non-best-effort PTY target is required; win32-arm64 stays best-effort for the PTY (pipe fallback).
 		assert.match(publishStep, /--require-native-prebuilds=darwin-arm64,darwin-x64,linux-x64,linux-arm64,win32-x64(?=\s)/);
 		assert.doesNotMatch(publishStep, /--require-native-prebuilds=[^\s]*win32-arm64/);
 		// The socket-secret bridge has no fallback (sisyphuslabs/omo-desktop-app#4199): both Windows targets are required.
 		assert.match(publishStep, /--require-socket-secret-bridge=win32-x64,win32-arm64/);
 		assert.doesNotMatch(publishStep, /npm run check|npm test/);
+		const releaseStep = workflowJob(workflow, "release").match(/- name: Publish prepared version[\s\S]*?(?=\n      - name: )/)?.[0];
+		assert.match(releaseStep, /MANIFEST_SHA256: \$\{\{ needs\.pack\.outputs\.manifest_sha256 \}\}/);
+		assert.match(releaseStep, /node scripts\/publish-tarballs\.mjs "\$\{ARGS\[@\]\}"/);
 	});
 
 	it("resets only tracked files, so the reset step cannot fail on a removed or untracked path", () => {
@@ -161,7 +163,7 @@ describe("publish-only native addons and inputs", () => {
 	it("fails an empty publish-only version with the guard's message before native-prebuilds runs", () => {
 		const job = workflow.match(/  require-version:\n[\s\S]*?(?=\n  [a-z-]+:\n)/)?.[0];
 		assert.ok(job, "expected the require-version job");
-		assert.match(job, /if: \$\{\{ inputs\.publish-only == true \}\}/);
+		assert.match(job, /if: \$\{\{ inputs\.publish-only == true && inputs\.shell_run_id == '' \}\}/);
 		assert.match(workflow, /  native-prebuilds:\n    needs: require-version\n/);
 		const script = job.match(/run: \|\n([\s\S]*)/)?.[1].replace(/^ {10}/gm, "");
 		assert.ok(script, "expected the guard script");
@@ -173,10 +175,10 @@ describe("publish-only native addons and inputs", () => {
 	});
 
 	it("reports the published commit in the run summary for publish-only, and the dispatch commit otherwise", () => {
-		const step = workflow.match(/- name: Workflow summary\n[\s\S]*?run: \|\n([\s\S]*?)(?=\n\n|\n      - name: |$)/)?.[1];
-		assert.ok(step, "expected the Workflow summary script");
 		const head = spawnSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim();
 		const render = (publishOnly) => {
+			const step = workflowJob(workflow, publishOnly ? "pack" : "stamp").match(/- name: Workflow summary\n[\s\S]*?run: \|\n([\s\S]*?)(?=\n\n|\n      - name: |$)/)?.[1];
+			assert.ok(step, "expected the Workflow summary script");
 			const script = step
 				.replace(/^ {10}/gm, "")
 				.replaceAll("${{ inputs.publish-only }}", String(publishOnly))
@@ -192,5 +194,48 @@ describe("publish-only native addons and inputs", () => {
 		};
 		assert.equal(render(true), head);
 		assert.equal(render(false), "DISPATCHSHA");
+		// The publishing job has no full checkout: it reports the commit the pack job verified against the tag.
+		assert.match(workflowJob(workflow, "release"), /\n          commit="\$\{\{ needs\.pack\.outputs\.commit \|\| 'unknown' \}\}"\n/);
+	});
+});
+
+/** The jobs of `text` that a dispatch on main with `changed` inputs starts, when every started job succeeds. */
+function startedJobs(text, changed) {
+	const { on, jobs } = parse(text);
+	const inputs = Object.fromEntries(Object.entries(on.workflow_dispatch.inputs).map(([name, input]) => [name, input.default]));
+	const context = { inputs: { ...inputs, ...changed }, github: { ref: "refs/heads/main" }, needs: {} };
+	const run = (name) => {
+		if (context.needs[name]) return context.needs[name];
+		const { if: condition = "${{ true }}", needs = [] } = jobs[name];
+		const upstream = [needs].flat().map(run);
+		const ready = condition.includes("always()") || upstream.every(({ result }) => result === "success");
+		const starts = ready && isTruthy(evaluateExpression(condition.slice(3, -2), context));
+		context.needs[name] = starts ? { result: "success", outputs: { ready: "true" } } : { result: "skipped", outputs: {} };
+		return context.needs[name];
+	};
+	return Object.keys(jobs).filter((name) => run(name).result === "success").sort();
+}
+
+describe("bundled shell mode (senpi#9103)", () => {
+	it("starts only the shell jobs, whatever else the dispatch sets, and a dry run waits for nothing", () => {
+		for (const others of [{}, { "publish-only": true, version: "2026.12.22" }, { force_tests: true }]) {
+			assert.deepEqual(startedJobs(workflow, { shell_run_id: "7", ...others }), ["shell-release", "shell-verify"]);
+		}
+		assert.deepEqual(startedJobs(workflow, { shell_run_id: "7", dry_run: true }), ["shell-release"]);
+	});
+
+	it("leaves every other dispatch with the jobs it had", () => {
+		assert.deepEqual(startedJobs(workflow, {}), ["preflight", "push-credential", "push-release", "stamp"]);
+		assert.deepEqual(startedJobs(workflow, { dry_run: true }), ["preflight", "stamp"]);
+		assert.deepEqual(startedJobs(workflow, { "publish-only": true, version: "2026.12.22" }), ["native-prebuilds", "pack", "release", "require-version", "verify-npm-readback"]);
+	});
+
+	it("turns red when a job that starts a release loses its shell_run_id condition", () => {
+		for (const [name, inputs] of [["preflight", {}], ["push-credential", {}], ["require-version", { "publish-only": true }]]) {
+			const job = workflowJob(workflow, name);
+			const copy = workflow.replace(job, job.replace(" && inputs.shell_run_id == ''", ""));
+			assert.notEqual(copy, workflow, name);
+			assert.ok(startedJobs(copy, { shell_run_id: "7", ...inputs }).includes(name), name);
+		}
 	});
 });

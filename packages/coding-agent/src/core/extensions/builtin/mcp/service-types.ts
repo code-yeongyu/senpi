@@ -78,7 +78,7 @@ export type McpWireStatusSnapshot = {
 	readonly servers: readonly McpWireStatusServer[];
 };
 
-export type McpSessionContext = Pick<ExtensionContext, "cwd" | "isProjectTrusted"> & {
+export type McpSessionContext = Pick<ExtensionContext, "cwd" | "isProjectTrusted" | "refreshProjectTrust"> & {
 	ui?: ExtensionUIContext;
 	/** False on a context whose host offers no UI: its `ui` never collects a form (print mode, headless hosts). */
 	hasUI?: boolean;
@@ -133,6 +133,8 @@ export interface McpServerSnapshot {
 	generation: number | null;
 	pid: number | null;
 	lastError: string | null;
+	/** Why an `invalid` entry never connects (X-7); null otherwise. */
+	problem: string | null;
 	/** Tools the server lists that the latest catalog leaves out because their schema cannot be offered. */
 	skippedTools: string[];
 	uptimeMs: number | null;

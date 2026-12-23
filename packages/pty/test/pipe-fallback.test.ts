@@ -1,6 +1,9 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { windowsProcessCreatedAtAsync } from "../runtime/windows-process-tree.mjs";
 import type { NativePtyLoadResult } from "../src/native-loader.ts";
 import {
 	createPipeFallbackSession,
@@ -233,7 +236,7 @@ describe("PipeFallbackSession terminal detachment", () => {
 		async () => {
 			// Without a group kill, SIGTERM reaches only the direct shell; the
 			// backgrounded grandchild keeps the stdout pipe open and 'close'
-			// never fires (the POSIX twin of the Windows taskkill /T branch).
+			// never fires (the POSIX twin of the Windows descendant-cleanup path).
 			const session = new PipeFallbackSession({
 				command: "sh",
 				args: ["-c", "sleep 300 & echo READY; wait"],
@@ -260,15 +263,133 @@ describe("PipeFallbackSession terminal detachment", () => {
 });
 
 describe("PipeFallbackSession Windows process-tree cleanup", () => {
+	// Review of #7315: the root is identified by the creation time recorded while its handle was open, and signalled only
+	// through that handle; verified descendants are still ended by explicit PID after the root exits; a stranger that
+	// reused the root's PID, and its children, are never signalled.
+	const OURS = [
+		"100 9 200 root.exe",
+		"101 100 210 child.exe",
+		"102 100 50 older.exe",
+		"103 102 220 unrelated.exe",
+		"104 101 230 grandchild.exe",
+	];
+	const REUSED = [
+		"100 9 300 stranger.exe",
+		"105 100 310 stranger-child.exe",
+		"101 100 210 child.exe",
+		"104 101 230 grandchild.exe",
+	];
+	it.each([
+		[
+			"root alive and listed",
+			{ alive: true, rows: OURS, identity: "200" },
+			[
+				["/F", "/PID", "101", "/PID", "104"],
+				["owned handle", "SIGTERM"],
+			],
+		],
+		[
+			"root exited, descendants still running",
+			{ alive: false, rows: OURS.slice(1), identity: "200" },
+			[["/F", "/PID", "101", "/PID", "104"]],
+		],
+		[
+			"root exited and its PID reused",
+			{ alive: false, rows: REUSED, identity: "200" },
+			[["/F", "/PID", "101", "/PID", "104"]],
+		],
+		["listing unavailable", { alive: true, rows: null, identity: "200" }, [["owned handle", "SIGTERM"]]],
+		["root identity never recorded", { alive: true, rows: OURS, identity: null }, [["owned handle", "SIGTERM"]]],
+	])("signals only verified processes when %s (#4053)", (_name, setup, expected) => {
+		const moduleUrl = new URL("../src/process-tree.ts", import.meta.url).href;
+		// Intercept both OS commands before importing production code. No real process is listed or signalled.
+		const script = `
+			import childProcess from "node:child_process";
+			import { EventEmitter } from "node:events";
+			import { syncBuiltinESMExports } from "node:module";
+			const setup = ${JSON.stringify(setup)};
+			childProcess.execFile = (file, args, options, cb) => {
+				if (file !== "powershell.exe") throw new Error("unexpected listing command");
+				if (setup.rows) cb(null, setup.rows.join("\\n"));
+				else cb(new Error("listing unavailable"), "");
+			};
+			childProcess.spawn = (file, args) => {
+				if (file !== "taskkill.exe") throw new Error("unexpected termination command");
+				console.log(JSON.stringify(args));
+				return new EventEmitter();
+			};
+			syncBuiltinESMExports();
+			const { terminateWindowsTree } = await import(${JSON.stringify(moduleUrl)});
+			// On real Windows the programs are otherwise named by full path (windows-system-tool-path.test.ts).
+			delete process.env.SystemRoot;
+			terminateWindowsTree(
+				{
+					pid: 100, exitCode: setup.alive ? null : 0, signalCode: null,
+					kill: signal => console.log(JSON.stringify(["owned handle", signal])),
+				},
+				100,
+				"SIGTERM",
+				setup.identity === null ? Promise.reject(new Error("no identity")) : Promise.resolve(BigInt(setup.identity)),
+			);
+		`;
+		const probe = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "--eval", script], {
+			encoding: "utf8",
+			timeout: 5000,
+		});
+		expect(probe.status, probe.stderr).toBe(0);
+		const requests = probe.stdout
+			.trim()
+			.split("\n")
+			.filter(Boolean)
+			.map((line) => JSON.parse(line));
+		expect(requests).toEqual(expected);
+	});
+
+	// Review of #7315: a CIM query (root identity or process listing) can take seconds; the forced stop of
+	// TerminalSession.terminate() must still reach the owned child inside its forced grace.
+	it("delivers the forced stop through terminate() while every CIM query is still pending (#4053)", () => {
+		const moduleUrl = new URL("../src/session.ts", import.meta.url).href;
+		const script = `
+			import childProcess from "node:child_process";
+			import { syncBuiltinESMExports } from "node:module";
+			Object.defineProperty(process, "platform", { configurable: true, value: "win32" });
+			// No CIM answer ever arrives: neither the root identity nor a process listing.
+			childProcess.execFile = () => ({ kill() {} });
+			syncBuiltinESMExports();
+			const { TerminalSession } = await import(${JSON.stringify(moduleUrl)});
+			const session = new TerminalSession(
+				{ command: process.execPath, args: ["-e", "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)"] },
+				{
+					nativeLoadResult: { native: null, diagnostic: { code: "native-unavailable", runtime: "node", host: "test", attemptedPath: "/missing", attemptedPaths: ["/missing"] } },
+					env: { SENPI_PTY_FORCE_PIPE: "1" },
+				},
+			);
+			session.start();
+			const exit = await session.terminate({ graceMs: 100, forcedGraceMs: 2000 });
+			process.stdout.write(JSON.stringify({ backend: session.backend, settled: exit !== null }) + "\\n");
+			process.exit(0);
+		`;
+		const result = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "--eval", script], {
+			encoding: "utf8",
+			timeout: 10_000,
+		});
+		expect(result.status, result.stderr).toBe(0);
+		expect(JSON.parse(result.stdout.trim())).toEqual({ backend: "pipe-fallback", settled: true });
+	});
+
 	it("does not crash when taskkill is unavailable during kill", () => {
 		const moduleUrl = new URL("../src/pipe-fallback.ts", import.meta.url).href;
 		const script = `
 			Object.defineProperty(process, "platform", { configurable: true, value: "win32" });
 			process.env.PATH = "";
 			const { PipeFallbackSession } = await import(${JSON.stringify(moduleUrl)});
+			// Without SystemRoot real Windows cannot find the programs either; the child still needs it to start.
+			const { SystemRoot } = process.env;
+			delete process.env.SystemRoot;
 			const session = new PipeFallbackSession({
 				command: process.execPath,
 				args: ["-e", "setInterval(() => {}, 1000)"],
+				env: SystemRoot ? { SystemRoot } : undefined,
 			}).start();
 			const timeout = setTimeout(() => {
 				process.stderr.write("PIPE_FALLBACK_KILL_TIMEOUT\\n");
@@ -297,6 +418,76 @@ describe("PipeFallbackSession Windows process-tree cleanup", () => {
 			stdout: "DIRECT_FALLBACK_SETTLED\n",
 		});
 	});
+});
+
+describe("PipeFallbackSession on real Windows", () => {
+	const windowsIt = process.platform === "win32" ? it : it.skip;
+
+	windowsIt(
+		"stops the children of a command when PATH lacks the PowerShell directory (#9439)",
+		async () => {
+			const system32 = join(process.env.SystemRoot ?? "C:\\Windows", "System32");
+			const powershell = join(system32, "WindowsPowerShell", "v1.0", "powershell.exe");
+			const session = new PipeFallbackSession({
+				command: "cmd.exe",
+				args: ["/c", "ping", "-n", "300", "127.0.0.1"],
+			});
+			vi.stubEnv("PATH", system32);
+			try {
+				const bare = spawnSync("powershell.exe", ["-NoProfile", "-Command", "exit 0"], { windowsHide: true });
+				expect(bare.error).toMatchObject({ code: "ENOENT" });
+
+				const pinging = new Promise<void>((resolve) => session.onData(() => resolve()));
+				session.start();
+				await within("ping printing its first line", pinging);
+
+				// The recorded identity is the real creation time in any time zone; WMI reports it in whole microseconds.
+				const createdAt = await windowsProcessCreatedAtAsync(session.pid as number);
+				const startTime = spawnSync(
+					powershell,
+					[
+						"-NoProfile",
+						"-NonInteractive",
+						"-Command",
+						`[Diagnostics.Process]::GetProcessById(${session.pid}).StartTime.ToFileTimeUtc()`,
+					],
+					{ encoding: "utf8", timeout: EVENT_BOUND_MS, windowsHide: true },
+				);
+				expect(startTime.stdout.trim(), startTime.stderr).toMatch(/^\d+$/);
+				expect(createdAt / 10n).toBe(BigInt(startTime.stdout.trim()) / 10n);
+
+				// Holds ping's process handle from before the stop, so its exit is an event and its PID cannot be reused.
+				// Not Get-Process: like Get-CimInstance (#9439) it loads a module first.
+				const watcher = spawn(
+					powershell,
+					[
+						"-NoProfile",
+						"-NonInteractive",
+						"-Command",
+						`$ErrorActionPreference = 'Stop'
+$ping = [Diagnostics.Process]::GetProcessById((([wmisearcher]"SELECT ProcessId FROM Win32_Process WHERE ParentProcessId=${session.pid} AND Name='PING.EXE'").Get() | ForEach-Object { $_['ProcessId'] }))
+$null = $ping.Handle
+[Console]::WriteLine('watching')
+$gone = $ping.WaitForExit(20000)
+if (-not $gone) { $ping.Kill() }
+[Console]::WriteLine("gone=$gone")`,
+					],
+					{ stdio: ["ignore", "pipe", "inherit"], windowsHide: true },
+				);
+				const lines = createInterface({ input: watcher.stdout })[Symbol.asyncIterator]();
+				expect((await within("the watcher opening ping", lines.next())).value).toBe("watching");
+
+				expect(session.kill("SIGTERM").ok).toBe(true);
+				expect((await within("the watcher reporting on ping", lines.next())).value).toBe("gone=True");
+				await within("the session settling", session.waitExit());
+			} finally {
+				session.kill("SIGKILL");
+				vi.unstubAllEnvs();
+			}
+		},
+		// Six bounded waits; a stop that leaves ping running is reported by the watcher after 20 s.
+		7 * EVENT_BOUND_MS,
+	);
 });
 
 describe("terminateChildTree", () => {

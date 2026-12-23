@@ -16,6 +16,7 @@
  * own copy of the method-class table only while that copy's digest equals the running engine's,
  * so the advertised pair must be the table this process actually loaded.
  */
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { VERSION } from "../src/config.ts";
@@ -69,6 +70,22 @@ describe("hostLaunchProfile", () => {
 		expect(one.core.extensions).toEqual(["/a", "/b"]);
 		expect(worker.profile_id).not.toBe(one.profile_id);
 		expect(worker.core.session_runtime).toBe("worker");
+	});
+
+	it("records --no-extensions as no_extensions in core and in the hashed canonical JSON", () => {
+		const argv = ["--mode", "rpc", "--multi-session", "--listen", "unix:///s", "-e", "/a"];
+		const discovering = hostLaunchProfile(argv, "/w");
+		const closed = hostLaunchProfile([...argv, "--no-extensions"], "/w");
+		const canonical = JSON.stringify({
+			extensions: ["/a"],
+			multi_session: true,
+			no_extensions: true,
+			session_runtime: "in-process",
+		});
+
+		expect(closed.core).toEqual({ ...discovering.core, no_extensions: true });
+		expect(closed.profile_id).toBe(createHash("sha256").update(canonical).digest("hex"));
+		expect(discovering.profile_id).toBe(expectedProfileId(discovering.core));
 	});
 
 	it("reports a classic host as a worker-runtime, single-session profile with no extensions", () => {

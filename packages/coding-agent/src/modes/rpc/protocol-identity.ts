@@ -10,8 +10,9 @@
  * The launch profile is derived from the host's OWN argv rather than from anything a
  * caller passes in, because that is the only description of the host that cannot drift
  * from what it actually loaded. `profile_id` is the sha256 of the canonical JSON of
- * `core` (keys sorted: `extensions`, `multi_session`, `session_runtime`), so any client
- * in any language can recompute it and compare two hosts without parsing paths.
+ * `core` (keys sorted: `extensions`, `multi_session`, `no_extensions`, `session_runtime`), so any
+ * client in any language can recompute it and compare two hosts without parsing paths.
+ * `no_extensions` appears only when set, so a profile without it hashes as it always did.
  */
 import { createHash, randomUUID } from "node:crypto";
 import { resolve } from "node:path";
@@ -49,10 +50,12 @@ export function hostLaunchProfile(argv: readonly string[], cwd: string): RpcLaun
 		extensions: [...new Set((parsed.extensions ?? []).map((path) => resolve(cwd, path)))].sort(),
 		multi_session: parsed.multiSession === true,
 		session_runtime: resolveSessionRuntime(parsed),
+		...(parsed.noExtensions === true && { no_extensions: true }),
 	};
 	const canonical = JSON.stringify({
 		extensions: core.extensions,
 		multi_session: core.multi_session,
+		...(core.no_extensions && { no_extensions: true }),
 		session_runtime: core.session_runtime,
 	});
 	return { profile_id: createHash("sha256").update(canonical).digest("hex"), core };

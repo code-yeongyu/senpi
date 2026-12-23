@@ -19,12 +19,7 @@ import { formatElapsedSeconds } from "./monitor-status.ts";
 import { type ReapResult, reapBeforeRespawn } from "./orphan-reaper.ts";
 import { sanitizeTerminalOutput } from "./output-format.ts";
 import type { ChildProcessIdentity } from "./process-identity.ts";
-import {
-	type RestoreContext,
-	type RestoreHandler,
-	type RestoreHandlerResult,
-	reapplyPersistedMute,
-} from "./restore.ts";
+import type { RestoreContext, RestoreHandler, RestoreHandlerResult } from "./restore.ts";
 import type { TerminalRuntimeSession } from "./runtime-session.ts";
 import {
 	DEFAULT_COLS,
@@ -172,6 +167,7 @@ export function createRestartableCommandHandler(deps: RestartableCommandDeps): R
 		deps.registry.register({
 			id: spawned.id,
 			monitorId: monitor.monitorId,
+			deliveryPaused: monitor.deliveryPaused,
 			description: monitor.description,
 			command,
 			persistent: monitor.persistent,
@@ -199,9 +195,7 @@ export function createRestartableCommandHandler(deps: RestartableCommandDeps): R
 			`restored after up to ${formatElapsedSeconds(context.downtimeMs / 1000)} offline; the command started fresh`,
 		);
 		deps.onRestored?.(monitor.monitorId, spawned.id);
-		// A persisted mute is re-applied by the FRESH runtime id; the registry resolves
-		// records by runtime id only, so the mon_ id would silently no-op here.
-		const outcome = reapplyPersistedMute(deps.registry, monitor, spawned.id);
+		const outcome = monitor.deliveryPaused ? "muted" : "restored";
 		const runtime = spawned.runtime.identity();
 		return { outcome, ...(orphan !== undefined ? { orphan } : {}), ...(runtime !== undefined ? { runtime } : {}) };
 	};

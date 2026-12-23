@@ -44,6 +44,14 @@ describe("RPC held model effect settlement", () => {
 			],
 		});
 		harnesses.push(harness);
+		// A small first turn: every compaction pins the session's first user message (oh-my-openagent#9570), so the
+		// oversized context must be later history a compaction can summarize, not the brief itself.
+		harness.sessionManager.appendMessage({
+			role: "user",
+			content: [{ type: "text", text: "brief" }],
+			timestamp: Date.now() - 3,
+		});
+		harness.sessionManager.appendMessage(fauxAssistantMessage("ok"));
 		harness.sessionManager.appendMessage({
 			role: "user",
 			content: [{ type: "text", text: "large live context ".repeat(30_000) }],
@@ -245,5 +253,31 @@ describe("RPC held model effect settlement", () => {
 			state: "done",
 			disposition: "applied",
 		});
+	});
+
+	it("keeps a session-only request correlated through compaction and replay", async () => {
+		const h = await setup();
+		const command = {
+			type: "set_model",
+			scope: "session",
+			provider: h.session.model?.provider ?? "missing",
+			modelId: "372k",
+			effectId: "compact-1",
+			settingsRevision: "opaque-1",
+			expectedDurableSessionId: h.session.sessionId,
+		} as const;
+		const ctx = { session: h.session, by: { connectionId: "synthetic" } };
+		const saved = h.settingsManager.getDefaultModel();
+		expect(await runSetModel(ctx, command)).toMatchObject({
+			data: { state: "accepted", effect: { disposition: "compaction" } },
+		});
+		expect(h.session.model?.id).toBe("million");
+		h.setResponses([fauxAssistantMessage("answered")]);
+		await h.session.prompt("continue");
+		expect(await runSetModel(ctx, command)).toMatchObject({
+			data: { replayed: true, state: "done", effect: { modelRequest: { settingsRevision: "opaque-1" } } },
+		});
+		expect(h.session.model?.id).toBe("372k");
+		expect(h.settingsManager.getDefaultModel()).toBe(saved);
 	});
 });

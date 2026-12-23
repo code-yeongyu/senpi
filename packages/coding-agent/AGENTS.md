@@ -7,7 +7,9 @@
 ```text
 src/cli.ts, cli-main.ts, main.ts   Bootstrap, args, mode dispatch
 src/bun-runtime.ts              Bun-vs-Node runtime selection for bun-installed CLI (`SENPI_RUNTIME` pin)
-src/bun/cli.ts, src/bun/register-cursor-agent.ts   Bun-binary entry; static cursor-agent module install
+src/bun/cli.ts                     Handle `__kill-guard`, `config agent-dir` and `session-of-pid` before loading runtime setup, then cli-main.ts
+src/bun/runtime-setup.ts           Set process identity and call registerBunRuntimeModules()
+src/bun/runtime-modules.ts         Register bundled providers and OAuth flows once per Bun isolate
 src/package-manager-cli.ts         install/update/config subcommands (incl. `senpi update --models`)
 src/core/agent-session.ts          Session lifecycle and runtime
 src/core/cursor-exec-bridge.ts     Maps Cursor exec frames to session tools (cursorExecHandlers wiring)
@@ -15,18 +17,18 @@ src/core/cursor-exec-bridge-session.ts  Per-session Cursor exec bridge state
 src/core/agent-abort-provenance.ts Abort ownership across retries and event dispatch
 src/core/agent-settled-delivery.ts Cancellable extension messages after settlement
 src/core/dynamic-prompt/           Dynamic system-prompt assembly + workstation facts
-src/core/model-runtime.ts          Model runtime bootstrap
-src/core/model-config.ts           Per-model config resolution
+src/core/model-runtime.ts          Provider catalog, auth, refresh and streaming for sessions
+src/core/model-config.ts           Immutable, credential-blind `models.json` snapshot
 src/core/models-store.ts           Persisted model store
-src/core/provider-composer.ts      Provider payload composition
+src/core/provider-composer.ts      Composes built-in, `models.json` and extension provider layers
 src/core/remote-catalog-provider.ts Remote model-catalog fetch
-src/core/runtime-credentials.ts    Credential resolution and refresh
-src/core/auth-providers.ts         Provider auth registration
+src/core/runtime-credentials.ts    In-memory overlay for runtime API keys that are never persisted
+src/core/auth-providers.ts         Provider rows for the /login and /logout selectors
 src/core/provider-timeout-retry.ts Provider timeout/retry policy
 src/core/retry-fallback/           Model fallback chains + billing classification
 src/core/project-trust.ts, trust-manager.ts  Project trust decisions
 src/core/resource-loader.ts        Bundled extension/resource resolution
-src/core/session-resident-store.ts Session-resident state store
+src/core/session-resident-store.ts Bounded store for large session strings, evicting to blobs on disk
 src/core/session-discovery.ts, session-record.ts, session-summary*.ts  Session listing, record shape, summary cache/LRU
 src/core/extensions/               Public extension API and loader
 src/core/extensions/builtin/       In-tree fork extensions; bundled extensions (e.g. codemode) resolved via resource-loader.ts
@@ -67,17 +69,16 @@ src/changes.md                     Root fork-change record
 - Preserve the inlined UUIDv7 implementation; do not add a `uuid` dependency.
 - Do not run real providers in tests. Use `test/suite/harness.ts` and the faux provider.
 - RPC-mode JSONL is bounded and strict: LF-only framing, `MAX_RPC_LINE_CHARACTERS` 16 MiB line ceiling with oversized-record resynchronization, and `MAX_RPC_MESSAGE_CHARACTERS` 1,000,000-character message limit (`src/modes/rpc/jsonl.ts`, `src/modes/rpc/rpc-input-validation.ts`); preserve those bounds.
-- The RPC command surface (`get_commands`, post-baseline `commands_changed`, `command_invocation`/`skill_invocation` metadata) is owned by `src/modes/rpc/`; the suppressed initial `commands_changed` (baseline digest starts `undefined`) is intentional — see `src/modes/rpc/AGENTS.md`.
 - MCP token/log storage preserves restricted directory/file permissions; do not widen inherited child environments. RPC child stderr is currently emitted and embedded raw, so treat diagnostics as potentially secret-bearing and do not claim redaction without implementing it.
 
 ## DOCS (`docs/`)
 
-This section replaces the former `docs/AGENTS.md`. `docs/` ships in the npm tarball (`package.json` `files` includes `"docs"`) and `test/documentation.test.ts` rejects any Markdown page there that is not reachable from `docs.json`, so agent guidance lives here instead.
+`docs/` ships in the npm tarball, and `test/documentation.test.ts` rejects any Markdown page there that is not reachable from `docs.json`. Agent guidance for the docs therefore lives here, not in a guide inside `docs/`.
 
 ### Navigation manifest
 
 `docs.json` has two top-level keys: `navigation` (ordered section and page list) and `redirects`.
-Sections are `{ "title", "items": [{ "title", "path" }] }`; page paths are relative to `docs/`.
+Sections are `{ "title", "items" }`. An item has a `title` plus a `path` relative to `docs/`, nested `items`, or both.
 
 - Every new `.md` file needs an entry in `docs.json` under `navigation`.
 - Renamed or moved pages need a `redirects` entry to avoid broken links.
@@ -85,10 +86,7 @@ Sections are `{ "title", "items": [{ "title", "path" }] }`; page paths are relat
 
 ### Landing page and images
 
-`index.md` is the landing page. Images live under `docs/images/`:
-`doom-extension.png`, `exy.png`, `interactive-mode.png`, `tree-view.png`.
-
-New images go in `docs/images/`. Don't reference images by absolute URL when a relative path works.
+`index.md` is the landing page. Images go in `docs/images/`; reference them by relative path.
 
 ### Protocol and reference pages
 
@@ -96,7 +94,7 @@ These pages must track their implementation counterparts. Treat them as specs, n
 
 | Page | Tracks |
 |------|--------|
-| `docs/rpc.md` | `src/modes/rpc/` |
+| `rpc.md` | `src/modes/rpc/` |
 | `json.md` | JSONL wire format and record shapes |
 | `session-format.md` | Session file structure and field types |
 | `extensions.md` | Public extension API in `src/core/extensions/`; largest page — API tables must match `types.ts` |
@@ -124,15 +122,12 @@ Consistent names: CLI binary is `senpi`, config directory is `.senpi`, npm packa
 
 ### Anti-patterns
 
-- No new `.md` file without a `docs.json` entry.
 - Don't copy claims from upstream Pi docs without verifying they apply to the senpi fork.
 - Don't embed bearer tokens, session IDs, or raw API keys in example output.
 
 ## ANTI-PATTERNS
 
-- Implementing extension-capable features in core.
 - Editing `src/core/slash-commands.ts` for fork-only commands.
-- Hardcoding keys, spending tokens in tests, or using real API credentials.
 - Running release-only `prepublishOnly` as a repair command.
 - Editing generated distribution output.
 
@@ -143,6 +138,3 @@ Consistent names: CLI binary is `senpi`, config directory is `.senpi`, npm packa
 - Interactive changes also follow `src/modes/interactive/AGENTS.md`; extension/tool changes follow their nearest child guide.
 - RPC, test, and example changes follow their local `AGENTS.md` files.
 - Keep `src/changes.md`, nested `changes.md`, public docs, and examples aligned with fork behavior.
-
----
-Generated: 2026-08-22 | Commit: `a5eed4453`

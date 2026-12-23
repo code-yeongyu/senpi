@@ -9,7 +9,7 @@ import type { RpcProviderAccount } from "./rpc-types.ts";
 
 export type ProviderAccountSummary = Pick<
 	RpcProviderAccount,
-	"name" | "displayName" | "source" | "blocked" | "blockedReason" | "blockedUntil" | "pinned"
+	"name" | "displayName" | "source" | "blocked" | "blockedReason" | "blockedUntil" | "pinned" | "lastSuccessAt"
 >;
 
 export interface ProviderAccounts {
@@ -39,6 +39,7 @@ function summary(account: RpcProviderAccount): ProviderAccountSummary {
 		...(account.blockedReason !== undefined && { blockedReason: account.blockedReason }),
 		...(account.blockedUntil !== undefined && { blockedUntil: account.blockedUntil }),
 		pinned: account.pinned,
+		...(account.lastSuccessAt !== undefined && { lastSuccessAt: account.lastSuccessAt }),
 	};
 }
 
@@ -87,7 +88,7 @@ export async function hostSessionRemoveAccount(
 	sessionId: string | undefined,
 	request: HostSessionRemoveAccount,
 ): Promise<HostOutcome> {
-	const { notice } = await client.removeProviderAccount(request.provider, request.name);
+	const { notice, next } = await client.removeProviderAccount(request.provider, request.name);
 	return {
 		exitCode: HOST_EXIT_OK,
 		payload: {
@@ -96,6 +97,8 @@ export async function hostSessionRemoveAccount(
 			provider: request.provider,
 			name: request.name,
 			...(typeof notice === "string" && { notice }),
+			...(next === null && { next: null }),
+			...(typeof next?.name === "string" && { next: { name: next.name } }),
 		},
 	};
 }

@@ -18,6 +18,7 @@
 import type { EffectStatus } from "./effect-record.ts";
 import { serializeJsonLine } from "./jsonl.ts";
 import { effectStatusRecord } from "./session-effect-status.ts";
+import { sessionWorktrees, type SessionWorktree } from "./session-worktree.ts";
 import { statusRecord } from "./session-status-record.ts";
 import { MirrorPending } from "./compact-mirror-pending.ts";
 import {
@@ -58,6 +59,8 @@ export class SessionStatusStream {
 	private readonly subscriptions = new Map<string, Subscription>();
 	private readonly pendings = new Map<string, PendingSubscription>();
 	private readonly terminals = new Map<string, SessionStatusTerminal>();
+	private readonly worktrees = new Map<string, { cwd: string; fields: SessionWorktree; revision: number }>();
+	private worktreeRevision = 0;
 	private readonly lastViews = new Map<string, SessionView>();
 	private readonly lastChanges = new Map<string, LastChange>();
 	private source: SessionStatusSource | undefined;
@@ -87,6 +90,55 @@ export class SessionStatusStream {
 		for (const pending of this.pendings.values()) if (pending.connectionId === connectionId) count++;
 		for (const subscription of this.subscriptions.values()) if (subscription.connectionId === connectionId) count++;
 		return count;
+	}
+
+	/** Resolve before taking a snapshot. The actual snapshot, sequence and FIFO are still one synchronous cut. */
+	async prepareSnapshot(options: SubscriptionOptions): Promise<void> {
+		const rows = [];
+		for (const sessionId of this.source?.sessionIds() ?? []) {
+			const entry = this.source?.entryView(sessionId);
+			if (entry && subscriptionMatches(options, sessionId, entry)) rows.push({ sessionId, cwd: entry.cwd });
+		}
+		await this.observeWorktrees(rows, true);
+	}
+
+	async prepareOpen(sessionId: string, cwd: string): Promise<void> {
+		if (!this.subscriptions.size && !this.pendings.size) return;
+		const entry = this.source?.entryView(sessionId);
+		if (!entry) return;
+		const matches = ({ options }: Subscription) => subscriptionMatches(options, sessionId, entry);
+		if ([...this.subscriptions.values()].some(matches) || [...this.pendings.values()].some(matches)) {
+			await this.observeWorktrees([{ sessionId, cwd }], true);
+		}
+	}
+
+	/** Only observed sessions retain their last sample. No filesystem work on event delivery. */
+	async observeWorktrees<T extends { sessionId: string; cwd: string } & SessionWorktree>(
+		rows: readonly T[],
+		remember = false,
+	) {
+		if (!rows.length) return [];
+		const revision = ++this.worktreeRevision;
+		const slots = rows.map(({ sessionId, cwd }) => {
+			const previous = this.worktrees.get(sessionId);
+			if (previous?.cwd === cwd) return previous;
+			if (!remember && !previous) return undefined;
+			const slot = { cwd, fields: {}, revision: 0 };
+			this.worktrees.set(sessionId, slot);
+			return slot;
+		});
+		const locations = await sessionWorktrees(rows.map((row) => row.cwd));
+		return rows.map(({ worktree: _worktree, branch: _branch, ...row }, index) => {
+			const fields = locations.get(row.cwd) ?? {};
+			const slot = slots[index];
+			// An older read can still fill an empty slot, but cannot undo a newer
+			// completed sample. Forgetting the session detaches the slot entirely.
+			if (slot && slot.revision < revision) {
+				slot.revision = revision;
+				slot.fields = fields;
+			}
+			return { ...row, ...fields };
+		});
 	}
 
 	subscribe(
@@ -225,6 +277,7 @@ export class SessionStatusStream {
 	}
 
 	forget(sessionId: string): void {
+		this.worktrees.delete(sessionId);
 		this.terminals.delete(sessionId);
 		this.lastViews.delete(sessionId);
 		this.lastChanges.delete(sessionId);
@@ -304,6 +357,8 @@ export class SessionStatusStream {
 		derived: DerivedSessionStatus,
 		lastChange: LastChange,
 	): SessionStatusRecord {
-		return statusRecord(subscription, sessionId, derived, lastChange, this.lastEffect?.(sessionId));
+		const record = statusRecord(subscription, sessionId, derived, lastChange, this.lastEffect?.(sessionId));
+		const observed = this.worktrees.get(sessionId);
+		return observed?.cwd === record.cwd ? { ...record, ...observed.fields } : record;
 	}
 }

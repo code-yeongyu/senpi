@@ -49,6 +49,51 @@ describe("binary framing", () => {
 		expect(frames).toEqual([payload]);
 	});
 
+	// #8925. A complete input must not require a new transport view for every internal block.
+	test.each([0, 2, 4, 123, 65_541])("copies a large final chunk in one piece after %i bytes", (split) => {
+		class TransportChunk extends Uint8Array {
+			views = 0;
+
+			override subarray(begin?: number, end?: number) {
+				this.views++;
+				return super.subarray(begin, end);
+			}
+		}
+
+		const payload = Uint8Array.from({ length: 256 * 1024 + 7 }, (_, i) => i % 251);
+		const wire = encodeFrame(payload);
+		const first = wire.subarray(0, split);
+		const last = new TransportChunk(wire.subarray(split));
+		const decoder = new FrameDecoder({ maxFrameLength: payload.length });
+		expect(decoder.push(first)).toEqual([]);
+		first.fill(0);
+		const frames = decoder.push(last);
+		last.fill(0);
+		decoder.end();
+
+		expect(frames).toHaveLength(1);
+		expect(frames[0]?.length).toBe(payload.length);
+		expect(frames[0]?.every((byte, i) => byte === payload[i])).toBe(true);
+		// At most one view of the remaining header and one of the payload.
+		expect(last.views).toBeLessThanOrEqual(2);
+	});
+
+	// #8925. Buffer.slice aliases its input, including other frames in the same read.
+	test("owns distinct output buffers for a coalesced transport read", () => {
+		const payload = new Uint8Array(70_000).fill(41);
+		const wire = Buffer.from(concatenate(encodeFrame(payload), encodeFrame(new Uint8Array()), encodeFrame(payload)));
+		const decoder = new FrameDecoder();
+		const frames = decoder.push(wire);
+		decoder.end();
+		wire.fill(0);
+
+		expect(frames.map((frame) => frame.byteLength)).toEqual([70_000, 0, 70_000]);
+		expect(frames[0]?.buffer.byteLength).toBe(payload.length);
+		expect(frames[0]?.buffer).not.toBe(frames[2]?.buffer);
+		expect(frames[0]?.every((byte) => byte === 41)).toBe(true);
+		expect(frames[2]?.every((byte) => byte === 41)).toBe(true);
+	});
+
 	test("handles every split point across a frame", () => {
 		const wire = encodeFrame(new Uint8Array([10, 20, 30, 40]));
 		for (let split = 0; split <= wire.byteLength; split++) {
@@ -86,6 +131,14 @@ describe("binary framing", () => {
 		const decoder = new FrameDecoder({ maxFrameLength: 3 });
 		expect(() => decoder.push(new Uint8Array([0, 0, 0, 4]))).toThrow(/limit/i);
 		expect(() => decoder.push(new Uint8Array([1]))).toThrow(/failed/i);
+	});
+
+	// #8925. Incremental length arithmetic must preserve the unsigned high bit.
+	test("rejects a split high-bit length immediately after a complete frame", () => {
+		const decoder = new FrameDecoder({ maxFrameLength: 0x7fff_ffff });
+		expect(decoder.push(new Uint8Array([0, 0, 0, 1, 42, 0x80, 0]))).toEqual([new Uint8Array([42])]);
+		expect(() => decoder.push(new Uint8Array([0, 0]))).toThrow(/2147483648 exceeds configured limit/);
+		expect(() => decoder.end()).toThrow(/failed/i);
 	});
 
 	test("accepts a frame exactly at the configured maximum", () => {

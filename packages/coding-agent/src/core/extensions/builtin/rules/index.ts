@@ -1,5 +1,8 @@
 import { readFileSync, realpathSync } from "node:fs";
-import { isAbsolute, relative } from "node:path";
+import { homedir } from "node:os";
+import { isAbsolute, join, posix, relative } from "node:path";
+
+import { CONFIG_DIR_NAME, getBrandHomeDir } from "../../../../config.ts";
 
 import type {
 	BeforeAgentStartEvent,
@@ -37,7 +40,15 @@ export default function piRulesExtension(pi: ExtensionAPI): void {
 	const config = configFromEnvironment();
 	const envDisabled = config.disabled;
 	const engine = createEngine(config, {
-		findCandidates: findRuleCandidates,
+		// The brand's own user rules live in its home, which `<ENV_PREFIX>_HOME` relocates (oh-my-openagent#17049).
+		findCandidates: (options) =>
+			findRuleCandidates({
+				...options,
+				brandRules: {
+					subdir: posix.join(CONFIG_DIR_NAME, "rules"),
+					directory: join(getBrandHomeDir(options.homeDir ?? homedir()), "rules"),
+				},
+			}),
 		readFile: (path) => {
 			try {
 				return readFileSync(path, "utf-8");
@@ -68,6 +79,9 @@ export default function piRulesExtension(pi: ExtensionAPI): void {
 		if (typeof disabled === "boolean") {
 			engine.config.disabled = disabled || envDisabled;
 		}
+		// A session whose grants omit "context.files" reads no rule file, statically or on a tool result (senpi#7944).
+		const grants = ctx.session?.grants;
+		if (grants !== undefined && !grants.has("context.files")) engine.config.disabled = true;
 		if (typeof mode === "string" && isPiRulesMode(mode)) {
 			engine.config.mode = mode;
 		}

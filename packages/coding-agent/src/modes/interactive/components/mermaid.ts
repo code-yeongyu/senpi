@@ -67,6 +67,9 @@ export function createMermaidMarkdownTransformer(options: MermaidTransformerOpti
 		) {
 			return markdown;
 		}
+		// A Mermaid block is a fenced code token, and every fence opens with ``` or ~~~;
+		// without either marker the lexer cannot produce one.
+		if (!markdown.includes("```") && !markdown.includes("~~~")) return markdown;
 
 		let changed = false;
 		const transformed = markdownParser

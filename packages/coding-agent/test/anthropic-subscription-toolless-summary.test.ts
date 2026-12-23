@@ -151,7 +151,7 @@ describe("claude-sdk-oauth tool-less requests", () => {
 		expect(calls[1]?.mcpServers).toEqual({ "custom-tools": {} });
 	});
 
-	it("carries the summarizer retry through a claude-sdk-oauth runtime boundary", async () => {
+	it("disables SDK and MCP tools on the first summary request", async () => {
 		const calls: Options[] = [];
 		const runtime = {
 			stream: (_selectedModel: Model<Api>, requestContext: Context, streamOptions: Record<string, unknown>) => {
@@ -201,7 +201,6 @@ describe("claude-sdk-oauth tool-less requests", () => {
 			messages: [],
 			prompt: { system: "system", user: "summarize" },
 			auth: {},
-			forbidToolCalls: true,
 		});
 
 		expect(result && "content" in result ? result.content : result).toEqual([
@@ -209,5 +208,6 @@ describe("claude-sdk-oauth tool-less requests", () => {
 		]);
 		expect(calls).toHaveLength(1);
 		expect(calls[0]?.tools).toEqual([]);
+		expect(calls[0]?.maxTurns).toBe(1);
 	});
 });

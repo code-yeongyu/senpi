@@ -20,7 +20,7 @@ export const parseReadPermission: ToolPermissionParser = (_toolName, input, cwd)
 		always: [filePath],
 		executed: [readPath],
 	};
-	if (getBundledResourceRoots().some((root) => !isExternalPath(target, root))) {
+	if (facts.once(getBundledResourceRoots).some((root) => !isExternalPath(target, root))) {
 		// The service still evaluates denial rules; only an ask result is auto-approved.
 		return [
 			{

@@ -13,12 +13,7 @@ import { type ImageContent, modelsAreEqual } from "@earendil-works/pi-ai";
 import { setCapabilityOverrides } from "@earendil-works/pi-tui";
 import chalk from "chalk";
 import { type Args, type Mode, normalizeSessionName, parseArgs, printHelp, resolveSessionRuntime } from "./cli/args.ts";
-import {
-	type AuthCheckResult,
-	checkProviderAuth,
-	createAuthCheckModelRuntime,
-	getProviderCredential,
-} from "./cli/auth-check.ts";
+import { runAuthCheck } from "./cli/auth-check.ts";
 import {
 	type AuthCommand,
 	AuthCommandError,
@@ -27,10 +22,13 @@ import {
 	isAuthCommandHelp,
 	parseAuthCommand,
 	printAuthCommandHelp,
-	validateAuthCommandArgs,
 } from "./cli/auth-command.ts";
 import { movedSessionToContinue } from "./cli/continue-moved.ts";
 import { resolveCredentialForPrint } from "./cli/credential-print.ts";
+import { classifyInvocation, firstTokenMetaRequest } from "./cli/invocation-class.ts";
+import { LAUNCH_KEY_FAILED_EXIT_CODE, LaunchKeyError, readLaunchKey } from "./cli/launch-key.ts";
+import { createModelListingServices, resolveCliPaths } from "./cli/model-listing.ts";
+import { sessionFlagRefusal } from "./cli/session-flag-refusal.ts";
 import { chooseCrossProjectAction, confirmSameRepositoryRebind } from "./cli/cross-project-session.ts";
 import {
 	dispatchConfigCommand,
@@ -39,6 +37,7 @@ import {
 	dispatchScheduleCommand,
 } from "./cli/deferred-commands.ts";
 import { processFileArguments } from "./cli/file-processor.ts";
+import type { PromptMedia } from "./core/tools/media-file.ts";
 import { resolveHelpExtensionFlags } from "./cli/help-extension-flags.ts";
 import { helpFlagsScope, isPlainHelpRequest, resolveHelpProjectTrust } from "./cli/help-fast-path.ts";
 import { writeHelpFlagsCache } from "./cli/help-flags-cache.ts";
@@ -52,6 +51,7 @@ import { exitAfterOutput, printThenExit } from "./cli/print-then-exit.ts";
 import { createProjectTrustContext } from "./cli/project-trust.ts";
 import { heldSessionAttachPlan } from "./cli/held-session-attach.ts";
 import { admitStartupSession, prepareSessionOpening, SESSION_HELD_EXIT_CODE } from "./cli/session-opening.ts";
+import { flushStartupCompileCache } from "./compile-cache.ts";
 import {
 	createStartupLoadingIndicator,
 	pauseIndicatorDuringPrompts,
@@ -78,13 +78,12 @@ import {
 	createAgentSessionServices,
 } from "./core/agent-session-services.ts";
 import { formatNoModelsAvailableMessage } from "./core/auth-guidance.ts";
-import { AuthStorage, ReadOnlyAuthStorage } from "./core/auth-storage.ts";
+import { AuthStorage } from "./core/auth-storage.ts";
 import { envValue } from "./core/brand.ts";
-import { type CredentialAccountSummary, summarizeCredentialAccounts } from "./core/credential-accounts.ts";
 import { ModelUsabilityBudgetError } from "./core/extensions/builtin/compaction/model-usability-budget.ts";
 import { resolveMovedPath } from "./core/extensions/builtin/moved-path-guard/resolve.ts";
 import type { InlineExtension } from "./core/extensions/types.ts";
-import { applyHttpProxySettings, configureHttpDispatcher } from "./core/http-dispatcher.ts";
+import { applyHttpProxySettings } from "./core/http-dispatcher.ts";
 import { installMemoryReportSignal } from "./core/memory-report/memory-report-write.ts";
 import {
 	getModelNarrowingPatterns,
@@ -97,7 +96,13 @@ import { recordOpenerRefusal, refusesApprovals } from "./core/opener-approvals.t
 import { markMovedSessions, movedHereSessionToContinue, withMovedSessions } from "./core/moved-sessions.ts";
 import { restoreStdout, takeOverStdout } from "./core/output-guard.ts";
 import { recordProcessLifetime } from "./core/process-crash-record.ts";
-import { type AppMode, presetTrustsProject, resolveProjectTrusted } from "./core/project-trust.ts";
+import {
+	type AppMode,
+	presetTrustsProject,
+	projectTrustBasisOf,
+	resolveProjectTrusted,
+	startupProjectTrusted,
+} from "./core/project-trust.ts";
 import { resolveResumeTarget } from "./core/resume-target.ts";
 import type { CreateAgentSessionOptions } from "./core/sdk.ts";
 import {
@@ -107,8 +112,10 @@ import {
 	type SessionCwdIssue,
 } from "./core/session-cwd.ts";
 import { sessionExtensionFlagValues } from "./core/session-extension-flags.ts";
+import { grantedResourceLoaderOptions } from "./core/session-grants.ts";
+import { SessionManager, sessionFileNameId } from "./core/session-manager.ts";
 import { personaToolsUnsupported, withSessionPersona } from "./core/session-persona.ts";
-import { assertValidSessionId, SessionManager, sessionFileNameId } from "./core/session-manager.ts";
+import { durableSessionPersona } from "./core/session-persona-record.ts";
 import { classifySessionRepository, readSessionCwd, rebindSessionFile } from "./core/session-rebind.ts";
 import { collectSettingsDiagnosticsWithContext } from "./core/settings-diagnostics.ts";
 import { SettingsManager } from "./core/settings-manager.ts";
@@ -122,6 +129,7 @@ import {
 	hasTrustRequiringProjectResources,
 	ProjectTrustStore,
 } from "./core/trust-manager.ts";
+import { prepareHttpDispatcher } from "./core/undici.lazy.ts";
 import { builtInExtensions } from "./extensions/index.ts";
 import { getFromSourceRealConfigWarning } from "./from-source-config-guard.ts";
 import { legacyPiEditStartupNotice } from "./legacy-pi-edits.ts";
@@ -130,14 +138,17 @@ import { takePresenterAccountAuthority } from "./presenter-authority-slot.ts";
 import { takeProgramResumeToken } from "./core/program-resume-token.ts";
 import { initTheme, stopThemeWatcher } from "./modes/interactive/theme/theme.ts";
 import { runPrintMode } from "./modes/print-mode.ts";
+import { isRuntimePrepareChild, PREPARE_CHILD_TIMEOUT_MS } from "./runtime-snapshot/prepare-child.ts";
 import { startHostChildReaper } from "./modes/rpc/child-reaper.ts";
 import { AUTO_TITLE_SESSIONS_CAPABILITY, parseClientCapabilities } from "./modes/rpc/custom-capability.ts";
 import type { PreparableRuntimeFactory } from "./modes/rpc/host-warm.ts";
 import { completeCompactFactory } from "./modes/rpc/compact-runtime-factory.ts";
 import { dispatchInternalSupervisor } from "./modes/rpc/supervisor-route.ts";
-import { isLocalPath, normalizePath, resolvePath } from "./utils/paths.ts";
+import { normalizePath, resolvePath } from "./utils/paths.ts";
 import { readPipedStdin } from "./utils/piped-stdin.ts";
+import { ensureAgentDir } from "./utils/ensure-agent-dir.ts";
 import { cleanupWindowsSelfUpdateQuarantine } from "./utils/windows-self-update.ts";
+import { setLaunchProjectTrustOverride } from "./core/session-project-trust.ts";
 
 const EXTENSION_LOAD_FAILURE_HINT = `Hint: Start without extensions using "${APP_NAME} -ne".`;
 
@@ -152,24 +163,32 @@ export async function collectAuthDiagnostics(
 	options: { persistSeen: boolean },
 ): Promise<AgentSessionRuntimeDiagnostic[]> {
 	await authStorage.settleLoad();
-	return [
-		...authStorage.drainErrors().map((error) => error.message),
-		...authStorage.takePendingNotices(options).map((notice) => notice.message),
-	].map((message) => ({ type: "warning", message: `(${context}, auth storage) ${message}` }));
+	// Notices first: recording them as seen can fail, and that failure is an auth error to drain here (senpi#3499).
+	const notices = authStorage.takePendingNotices(options).map((notice) => notice.message);
+	return [...authStorage.drainErrors().map((error) => error.message), ...notices].map((message) => ({
+		type: "warning",
+		message: `(${context}, auth storage) ${message}`,
+	}));
 }
 
-/** The TUI shows auth problems at startup; credential notices are marked seen once shown (senpi#3486). */
+/** The TUI shows auth problems at startup; credential notices are marked seen once painted (senpi#3486, #3499). */
 export async function interactiveAuthNotices(
 	authStorage: AuthStorage,
-): Promise<{ messages: string[]; markSeen: () => void }> {
+): Promise<{ messages: string[]; markSeen: () => readonly string[] }> {
 	await authStorage.settleLoad();
 	const pending = authStorage.takePendingNotices({ persistSeen: false });
+	// Nothing to paint: drop stale seen ids now, since markSeen only runs after a notice is painted (senpi#3499).
+	if (pending.length === 0) authStorage.markNoticesSeen([]);
 	return {
 		messages: [
 			...authStorage.drainErrors().map((error) => error.message),
 			...pending.map((notice) => notice.message),
 		],
-		markSeen: () => authStorage.markNoticesSeen(pending.map((notice) => notice.id)),
+		// A failed seen-file write is recorded as an auth error; it goes back to the TUI to show (senpi#3499).
+		markSeen: () => {
+			authStorage.markNoticesSeen(pending.map((notice) => notice.id));
+			return authStorage.drainErrors().map((error) => error.message);
+		},
 	};
 }
 
@@ -287,37 +306,15 @@ async function runAuthCommand(args: string[]): Promise<boolean> {
 			return true;
 		}
 
-		const requestedAuth = validateAuthCommandArgs(parsed, command.kind);
-		let result: AuthCheckResult;
-		let credential: string | undefined;
-		try {
-			const credentials = command.noRefresh ? new ReadOnlyAuthStorage() : AuthStorage.create();
-			const modelRuntime = await createAuthCheckModelRuntime(credentials);
-			result = await checkProviderAuth(parsed, modelRuntime, { refresh: !command.noRefresh });
-			if (command.credentials && result.status === "ready") {
-				credential = await getProviderCredential(result.provider, modelRuntime, credentials, {
-					refresh: !command.noRefresh,
-				});
-				if (!credential) {
-					result = { status: "not_ready", provider: result.provider, reason: "credential_not_available" };
-				}
-			}
-		} catch {
-			result = {
-				status: "invalid",
-				provider: requestedAuth.provider ?? requestedAuth.model!,
-				reason: "invalid_state",
-			};
-		}
-		let accounts: CredentialAccountSummary[] = [];
-		if (command.json && result.status !== "invalid") {
-			try {
-				const credentials = command.noRefresh ? new ReadOnlyAuthStorage() : AuthStorage.create();
-				accounts = await summarizeCredentialAccounts(result.provider, await credentials.read(result.provider));
-			} catch {
-				// Account enrichment must never turn a readable auth state into a failure.
-			}
-		}
+		const {
+			result,
+			accounts = [],
+			credential,
+		} = await runAuthCheck(parsed, {
+			refresh: !command.noRefresh,
+			json: command.json,
+			credential: command.credentials,
+		});
 		const output = command.json
 			? JSON.stringify({ ...result, accounts, ...(credential ? { credentials: credential } : {}) })
 			: (credential ?? result.status);
@@ -338,19 +335,23 @@ async function prepareInitialMessage(
 ): Promise<{
 	initialMessage?: string;
 	initialImages?: ImageContent[];
+	initialContent?: PromptMedia[];
 	initialTitlePrompt?: string;
 }> {
 	if (parsed.fileArgs.length === 0) {
 		return buildInitialMessage({ parsed, stdinContent });
 	}
 
-	const { text, images } = await processFileArguments(parsed.fileArgs, { autoResizeImages });
-	return buildInitialMessage({
-		parsed,
-		fileText: text,
-		fileImages: images,
-		stdinContent,
-	});
+	const { text, images, content } = await processFileArguments(parsed.fileArgs, { autoResizeImages });
+	return {
+		initialContent: content,
+		...buildInitialMessage({
+			parsed,
+			fileText: text,
+			fileImages: images,
+			stdinContent,
+		}),
+	};
 }
 
 /** Result from resolving a session argument */
@@ -358,7 +359,7 @@ type ResolvedSession =
 	| { type: "path"; path: string } // Direct file path
 	| { type: "local"; path: string } // Found in current project
 	| { type: "global"; path: string; cwd: string } // Found in different project
-	| { type: "not_found"; arg: string }; // Not found anywhere
+	| { type: "not_found"; arg: string; path?: string }; // Not found anywhere; `path` is the missing file a path argument named
 
 /**
  * Resolve a session argument to a file path.
@@ -387,9 +388,10 @@ function findSessionByIdOrFileName<T extends { id: string; path: string }>(sessi
 }
 
 async function resolveSessionPath(sessionArg: string, cwd: string, sessionDir?: string): Promise<ResolvedSession> {
-	// If it looks like a file path, resolve it before handing it to the session manager.
+	// A file path must name an existing file: the session manager would start a new session at a missing one (senpi#2889).
 	if (sessionArg.includes("/") || sessionArg.includes("\\") || sessionArg.endsWith(".jsonl")) {
-		return { type: "path", path: resolvePath(sessionArg, cwd) };
+		const path = resolvePath(sessionArg, cwd);
+		return existsSync(path) ? { type: "path", path } : { type: "not_found", arg: sessionArg, path };
 	}
 
 	// Try to match as session ID in current project first
@@ -410,6 +412,12 @@ async function resolveSessionPath(sessionArg: string, cwd: string, sessionDir?: 
 
 	// Not found anywhere
 	return { type: "not_found", arg: sessionArg };
+}
+
+function sessionNotFoundMessage(resolved: { arg: string; path?: string }): string {
+	return resolved.path === undefined
+		? `No session found matching '${resolved.arg}'`
+		: `No session file at ${resolved.path}`;
 }
 
 /**
@@ -436,63 +444,6 @@ export async function promptConfirm(message: string): Promise<boolean> {
 		});
 		rl.once("close", () => settle(false));
 	});
-}
-
-function validateForkFlags(parsed: Args): void {
-	if (!parsed.fork) return;
-
-	const conflictingFlags = [
-		parsed.session ? "--session" : undefined,
-		parsed.continue ? "--continue" : undefined,
-		parsed.resume ? "--resume" : undefined,
-		parsed.noSession ? "--no-session" : undefined,
-	].filter((flag): flag is string => flag !== undefined);
-
-	if (conflictingFlags.length > 0) {
-		console.error(chalk.red(`Error: --fork cannot be combined with ${conflictingFlags.join(", ")}`));
-		process.exit(1);
-	}
-}
-
-function validateRebindFlags(parsed: Args): void {
-	if (!parsed.rebind) return;
-
-	const conflictingFlags = [
-		parsed.session ? "--session" : undefined,
-		parsed.fork ? "--fork" : undefined,
-		parsed.continue ? "--continue" : undefined,
-		parsed.resume ? "--resume" : undefined,
-		parsed.noSession ? "--no-session" : undefined,
-		parsed.sessionId !== undefined ? "--session-id" : undefined,
-	].filter((flag): flag is string => flag !== undefined);
-
-	if (conflictingFlags.length > 0) {
-		console.error(chalk.red(`Error: --rebind cannot be combined with ${conflictingFlags.join(", ")}`));
-		process.exit(1);
-	}
-}
-
-function validateSessionIdFlags(parsed: Args): void {
-	if (parsed.sessionId === undefined) return;
-
-	const conflictingFlags = [
-		parsed.session ? "--session" : undefined,
-		parsed.continue ? "--continue" : undefined,
-		parsed.resume ? "--resume" : undefined,
-	].filter((flag): flag is string => flag !== undefined);
-
-	if (conflictingFlags.length > 0) {
-		console.error(chalk.red(`Error: --session-id cannot be combined with ${conflictingFlags.join(", ")}`));
-		process.exit(1);
-	}
-
-	try {
-		assertValidSessionId(parsed.sessionId);
-	} catch (error: unknown) {
-		const message = error instanceof Error ? error.message : String(error);
-		console.error(chalk.red(`Error: ${message}`));
-		process.exit(1);
-	}
 }
 
 /**
@@ -635,7 +586,7 @@ export async function createSessionManager(
 				return forkSessionOrExit(resolved.path, cwd, sessionDir, parsed.sessionId);
 
 			case "not_found":
-				console.error(chalk.red(`No session found matching '${resolved.arg}'`));
+				console.error(chalk.red(sessionNotFoundMessage(resolved)));
 				process.exit(1);
 		}
 	}
@@ -643,7 +594,7 @@ export async function createSessionManager(
 	if (parsed.rebind) {
 		const resolved = await resolveSessionPath(parsed.rebind, cwd, sessionDir);
 		if (resolved.type === "not_found") {
-			console.error(chalk.red(`No session found matching '${resolved.arg}'`));
+			console.error(chalk.red(sessionNotFoundMessage(resolved)));
 			process.exit(1);
 		}
 		const sessionCwd = resolved.type === "global" ? resolved.cwd : await sessionCwdOrUndefined(resolved.path);
@@ -694,7 +645,7 @@ export async function createSessionManager(
 			}
 
 			case "not_found":
-				console.error(chalk.red(`No session found matching '${resolved.arg}'`));
+				console.error(chalk.red(sessionNotFoundMessage(resolved)));
 				process.exit(1);
 		}
 	}
@@ -746,12 +697,15 @@ export async function createSessionManager(
 			await admitOrExit(movedHere, appMode, attach);
 			return openWithHomeSessionDir(movedHere, sessionDir);
 		}
-		// Loading the recent session can migrate and rewrite it, so its file is admitted before it is loaded.
+		// Loading the recent session can migrate and rewrite it, so its file is admitted before it is loaded, and the
+		// admitted file is the one opened: a second lookup could pick a newer session another process wrote meanwhile
+		// and open it unadmitted (senpi#6183).
 		const recentPath = SessionManager.recentSessionFile(cwd, sessionDir);
-		if (recentPath !== null && existsSync(recentPath)) await admitOrExit(recentPath, appMode, attach);
-		const recent = SessionManager.continueRecent(cwd, sessionDir);
-		const recentFile = recent.getSessionFile();
-		if (recentFile !== undefined && existsSync(recentFile)) return recent;
+		if (recentPath !== null && existsSync(recentPath)) {
+			await admitOrExit(recentPath, appMode, attach);
+			return SessionManager.open(recentPath, sessionDir, cwd);
+		}
+		const recent = SessionManager.create(cwd, sessionDir);
 		const movedChoice = await movedSessionToContinue({
 			cwd,
 			...(sessionDir === undefined ? {} : { sessionDir }),
@@ -895,10 +849,6 @@ function buildSessionOptions(
 	return { options, cliThinkingFromModel, diagnostics };
 }
 
-function resolveCliPaths(cwd: string, paths: string[] | undefined): string[] | undefined {
-	return paths?.map((value) => (isLocalPath(value) ? resolvePath(value, cwd) : value));
-}
-
 async function promptForMissingSessionCwd(
 	issue: SessionCwdIssue,
 	settingsManager: SettingsManager,
@@ -911,6 +861,11 @@ async function promptForMissingSessionCwd(
 
 export interface MainOptions {
 	extensionFactories?: InlineExtension[];
+	/**
+	 * Called once the first-token answers (help, version) are behind and the invocation is about to reach main()'s
+	 * action branches. A caller that drives main() in process observes that point here; the binary passes nothing.
+	 */
+	beforeActions?: () => void;
 }
 
 /**
@@ -960,7 +915,11 @@ export function createCliRuntimeFactory(
 ): PreparableRuntimeFactory {
 	const { parsed, cwd, agentDir, appMode, toolRuntime } = configuration;
 	const extensionFactories = local.extensionFactories ?? builtInExtensions;
-	const startupSettingsManager = local.startupSettingsManager ?? SettingsManager.create(cwd, agentDir);
+	const startupSettingsManager =
+		local.startupSettingsManager ??
+		SettingsManager.create(cwd, agentDir, {
+			projectTrusted: startupProjectTrusted(parsed.projectTrustOverride, cwd, agentDir),
+		});
 	const startupLoadingIndicator =
 		local.startupLoadingIndicator ??
 		createStartupLoadingIndicator({
@@ -995,7 +954,7 @@ export function createCliRuntimeFactory(
 	}) => {
 		const timer = startOpenTimer("runtime-services");
 		const projectTrustDiagnostics: AgentSessionRuntimeDiagnostic[] = [];
-		const hasTrustRequiringResources = hasTrustRequiringProjectResources(cwd);
+		const hasTrustRequiringResources = hasTrustRequiringProjectResources(cwd, agentDir);
 		// The saved decision, including the one a linked git worktree inherits from its main checkout (senpi#4388).
 		const savedState = await getSavedProjectTrustState(trustStore, cwd);
 		const savedProjectTrust = savedState === "no_inherit" ? null : savedState;
@@ -1025,23 +984,32 @@ export function createCliRuntimeFactory(
 			cachedProjectTrust === undefined &&
 			!fullAccessTrust &&
 			hasTrustRequiringResources;
+		// Only a decision trusts a project; a folder with nothing gated is "vacuous": nothing is asked and nothing
+		// project-scoped is read, and a saved "do not trust" always wins.
 		const projectTrusted = shouldResolveProjectTrust
 			? false
-			: (cachedProjectTrust ??
-				parsed.projectTrustOverride ??
-				(fullAccessTrust || !hasTrustRequiringResources || savedProjectTrust === true));
-		// Trusted only because of Full access (resources need trust and nothing else granted it): leaving
-		// Full access withdraws it (#3420 review T5).
+			: (cachedProjectTrust ?? parsed.projectTrustOverride ?? (fullAccessTrust || savedProjectTrust === true));
+		// Nothing gated at open, so nothing was asked and nothing project-scoped is read: gated content that appears later
+		// asks for a decision at the next load.
+		const trustIsVacuous =
+			projectTrustBasisOf({
+				trusted: projectTrusted,
+				nothingGated: !hasTrustRequiringResources,
+				savedProjectTrust,
+				explicit: parsed.projectTrustOverride !== undefined || cachedProjectTrust !== undefined,
+			}) === "vacuous";
+		// Trusted only because of Full access (nothing else granted it): leaving Full access withdraws it (#3420 T5).
 		const trustFromFullAccess =
 			fullAccessTrust &&
-			hasTrustRequiringResources &&
 			cachedProjectTrust === undefined &&
 			parsed.projectTrustOverride === undefined &&
 			savedProjectTrust !== true;
 		const runtimeSettingsManager = SettingsManager.create(cwd, agentDir, {
 			projectTrusted,
+			projectTrustVacuous: trustIsVacuous,
 			trustFromFullAccess,
 			projectTrustLocked: parsed.projectTrustOverride !== undefined,
+			projectTrustBasis: savedProjectTrust,
 		});
 		// The opener's per-session fallback policy is an in-memory override: never saved, never shared.
 		if (launchProfile?.retryFallback) applyRetryFallbackProfile(runtimeSettingsManager, launchProfile.retryFallback);
@@ -1058,6 +1026,7 @@ export function createCliRuntimeFactory(
 						resolveProjectTrust: async ({ extensionsResult }) => {
 							const trusted = await resolveProjectTrusted({
 								cwd,
+								agentDir,
 								trustStore,
 								trustOverride: parsed.projectTrustOverride,
 								defaultProjectTrust: startupSettingsManager.getDefaultProjectTrust(),
@@ -1080,7 +1049,29 @@ export function createCliRuntimeFactory(
 							return trusted;
 						},
 					}
-				: undefined,
+				: trustIsVacuous
+					? {
+							// Asks through the opener's trust UI (desktop, RPC). The terminal's startup prompt cannot draw over a
+							// running TUI, so without one this stays untrusted and interactive mode asks with its /trust selector.
+							resolveLapsedProjectTrust: ({ extensionsResult }) =>
+								resolveProjectTrusted({
+									cwd,
+									agentDir,
+									trustStore,
+									defaultProjectTrust: startupSettingsManager.getDefaultProjectTrust(),
+									extensionsResult,
+									projectTrustContext:
+										projectTrustContext ??
+										createProjectTrustContext({
+											cwd,
+											mode: appMode,
+											settingsManager: startupSettingsManager,
+											hasUI: false,
+										}),
+									onExtensionError: (message) => projectTrustDiagnostics.push({ type: "warning", message }),
+								}),
+						}
+					: undefined,
 			resourceLoaderOptions: {
 				// Per-session identity reaches the extensions this session loads and stops
 				// there: it is deliberately NOT merged into `parsed`, so it can never move
@@ -1100,6 +1091,9 @@ export function createCliRuntimeFactory(
 				appendSystemPrompt: parsed.appendSystemPrompt,
 				appendSystemPromptText: launchProfile?.persona?.appendSystemPrompt,
 				extensionFactories,
+				// Last: a session's grants (persona.grants, senpi#7944) withhold context files, skills and prompt
+				// templates whatever the host's own flags say.
+				...grantedResourceLoaderOptions(launchProfile?.persona?.grants),
 			},
 		});
 		timer.mark("services");
@@ -1111,9 +1105,15 @@ export function createCliRuntimeFactory(
 		sessionManager,
 		sessionStartEvent,
 		projectTrustContext,
-		launchProfile,
+		launchProfile: requestedProfile,
 		mcpRegistry,
 	}) => {
+		// The persona the session file records, or the opener's recorded now: never less than the file holds (senpi#7979).
+		const persona = await durableSessionPersona(sessionManager, requestedProfile?.persona, cwd);
+		const launchProfile =
+			persona === requestedProfile?.persona
+				? requestedProfile
+				: Object.freeze({ ...(requestedProfile ?? { cwd }), persona });
 		const isInitialRuntime = sessionStartEvent === undefined;
 		const markSwitch = (label: string): void => {
 			if (sessionStartEvent?.reason === "resume") time(label, "switch");
@@ -1230,6 +1230,7 @@ export function createCliRuntimeFactory(
 			promptSurface: launchProfile?.promptSurface,
 			browserEngine: launchProfile?.browserEngine,
 			sessionEnv: launchProfile?.sessionEnv,
+			...(launchProfile?.persona?.grants !== undefined ? { grants: launchProfile.persona.grants } : {}),
 			...(toolRuntime !== undefined ? { toolRuntime } : {}),
 		});
 		markSwitch("createSession");
@@ -1245,12 +1246,62 @@ export function createCliRuntimeFactory(
 			...created,
 			services,
 			diagnostics,
+			...(persona !== undefined ? { persona } : {}),
 		};
 	};
 	// A host open creates its session with no start event, so a warm prepares exactly that open.
 	return completeCompactFactory(createRuntime, async (options) => {
 		await createServices({ ...options, isInitialRuntime: true });
 	});
+}
+
+/**
+ * The first launch's prepare child (`runtime-snapshot/prepare-child.ts`): builds the services this launch's session
+ * would build, as a host `warm` does (senpi#2314), and loads the mode module the launch imports before its first paint,
+ * so its exit persists a compile cache that holds them. Nothing else in `main()` runs: no session or session file, no
+ * migration, no launch key, no stdout takeover. Its own deadline ends it if the launch waiting for it dies first.
+ */
+async function prepareRuntimeAndExit(args: string[], extensionFactories: InlineExtension[]): Promise<never> {
+	setTimeout(() => process.exit(1), PREPARE_CHILD_TIMEOUT_MS).unref();
+	const parsed = parseArgs(args);
+	if (parsed.diagnostics.some((diagnostic) => diagnostic.type === "error")) process.exit(1);
+	setLaunchProjectTrustOverride(parsed.projectTrustOverride);
+	const cwd = process.cwd();
+	const agentDir = getAgentDir();
+	ensureAgentDir(agentDir);
+	const createRuntime = createCliRuntimeFactory({ parsed, cwd, agentDir, appMode: "print" }, { extensionFactories });
+	await createRuntime.prepare?.({ cwd, agentDir, launchProfile: { cwd } });
+	if (parsed.mode === "rpc") await import("./modes/rpc/rpc-mode.ts");
+	else await import("./modes/interactive/interactive-mode.ts");
+	process.exit(0);
+}
+
+/** Prints the help screen from the flags alone and exits 0; never loads the model runtime or a session. */
+async function answerHelp(
+	parsed: Args,
+	cwd: string,
+	agentDir: string,
+	extensionFactories: InlineExtension[],
+): Promise<never> {
+	// Help is answered before main()'s agent-dir guard, and the compiled binary reaches it without cli.ts's: its
+	// resource loading writes cache/ and extensions/ under the agent dir, whose nested `mkdir -p` would otherwise
+	// create it with the umask's group bits, which the RPC host refuses as its key root (senpi#6560).
+	ensureAgentDir(agentDir);
+	const projectTrusted = resolveHelpProjectTrust(parsed, cwd, agentDir);
+	const scope = helpFlagsScope(parsed, cwd, agentDir, projectTrusted);
+	const { flags, extensionPaths } = await resolveHelpExtensionFlags({
+		cwd,
+		agentDir,
+		settingsManager: SettingsManager.create(cwd, agentDir, { projectTrusted }),
+		additionalExtensionPaths: resolveCliPaths(cwd, parsed.extensions) ?? [],
+		noExtensions: parsed.noExtensions === true,
+		extensionFactories,
+	});
+	writeHelpFlagsCache({ scope, flags, extensionPaths });
+	return printThenExit(() => {
+		printHelp(flags);
+		printTimings();
+	}, 0);
 }
 
 export async function main(args: string[], options?: MainOptions) {
@@ -1262,6 +1313,8 @@ export async function main(args: string[], options?: MainOptions) {
 	// The pre-main phase - runtime boot, cli.js, and this module's static import graph - is already
 	// over when the first statement runs, so it is read from the process clock rather than measured.
 	recordTiming("processStart->main", Math.round(process.uptime() * 1000));
+	const extensionFactories = [...builtInExtensions, ...(options?.extensionFactories ?? [])];
+	if (isRuntimePrepareChild()) return prepareRuntimeAndExit(args, extensionFactories);
 	// A stdio RPC client sees nothing until startup ends, so a stall names its last phase on stderr (senpi#7556).
 	const rpcStartupStall = isStdioRpcLaunch(args)
 		? armStartupStallNotice({
@@ -1271,13 +1324,36 @@ export async function main(args: string[], options?: MainOptions) {
 				write: (line) => void process.stderr.write(line),
 			})
 		: undefined;
-	const extensionFactories = [...builtInExtensions, ...(options?.extensionFactories ?? [])];
+	// Help or version as the first token is answered here, before any branch can start or run anything: the classifier
+	// calls these invocations exempt by the same predicate, so they never read the private table (B10).
+	const metaRequest = firstTokenMetaRequest(args);
+	if (metaRequest === "version") {
+		await printThenExit(() => console.log(DISPLAY_VERSION), 0);
+		return;
+	}
+	if (metaRequest === "help") {
+		await answerHelp(parseArgs(args), process.cwd(), getAgentDir(), extensionFactories);
+		return;
+	}
+	options?.beforeActions?.();
 	const offlineMode =
 		args.includes("--print-prompt-sizes") || args.includes("--offline") || isTruthyEnvFlag(envValue("OFFLINE"));
 	if (offlineMode) {
 		process.env.PI_OFFLINE = "1";
 		process.env.PI_SKIP_VERSION_CHECK = "1";
 	}
+
+	// Internal launch surface used by bundled/rebranded runtimes. It is deliberately
+	// not accepted by parseArgs, so existing CLI modes remain unchanged. The route and
+	// the RPC host graph behind it live in ./modes/rpc/supervisor-route.ts.
+	if (await dispatchInternalSupervisor(args)) {
+		return;
+	}
+
+	// Before any command writes under it: a nested `mkdir -p` would otherwise create the agent dir with the
+	// umask's group bits, and the RPC host refuses that dir as its key root (senpi#6560).
+	const agentDir = getAgentDir();
+	ensureAgentDir(agentDir);
 
 	if (await runAuthCommand(args)) {
 		return;
@@ -1288,26 +1364,20 @@ export async function main(args: string[], options?: MainOptions) {
 		return;
 	}
 
-	// Internal launch surface used by bundled/rebranded runtimes. It is deliberately
-	// not accepted by parseArgs, so existing CLI modes remain unchanged. The route and
-	// the RPC host graph behind it live in ./modes/rpc/supervisor-route.ts.
-	if (await dispatchInternalSupervisor(args)) {
-		return;
-	}
-
 	if (process.platform === "win32") {
 		cleanupWindowsSelfUpdateQuarantine(getInstallPackageDir());
 	}
 
 	const cwd = process.cwd();
-	const agentDir = getAgentDir();
 	const fromSourceWarning = getFromSourceRealConfigWarning(agentDir);
 	if (fromSourceWarning) {
 		console.error(chalk.yellow(fromSourceWarning));
 	}
 	const bootstrapSettingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted: false });
 	applyHttpProxySettings(bootstrapSettingsManager.getGlobalSettings().httpProxy);
-	configureHttpDispatcher();
+	// The step, not a bare configure: a proxy the settings just applied must fail here under Bun as well, and an SDK
+	// caller of main() under Node may not have run an entry point's step.
+	await prepareHttpDispatcher();
 
 	if (await dispatchPackageCommand(args, { extensionFactories })) {
 		const exitCode = process.exitCode ?? 0;
@@ -1331,15 +1401,25 @@ export async function main(args: string[], options?: MainOptions) {
 	const hostExitCode = await dispatchHostCommand(args);
 	if (hostExitCode !== undefined) {
 		await exitAfterOutput("", hostExitCode);
+		return;
 	}
 
 	// Durable scheduled prompts: fired out of process, so a job scheduled by an exited --print run still runs.
 	const scheduleExitCode = await dispatchScheduleCommand(args);
 	if (scheduleExitCode !== undefined) {
 		await exitAfterOutput("", scheduleExitCode);
+		return;
+	}
+
+	// `senpi mcp add|remove|list|login|logout` works without a session; loaded on demand like the deferred commands.
+	if (args[0] === "mcp") {
+		const { runMcpCliProcess } = await import("./core/extensions/builtin/mcp/cli.ts");
+		await exitAfterOutput("", await runMcpCliProcess(args.slice(1), cwd, agentDir));
+		return;
 	}
 
 	const parsed = parseArgs(args);
+	setLaunchProjectTrustOverride(parsed.projectTrustOverride);
 	if (parsed.diagnostics.length > 0) {
 		for (const d of parsed.diagnostics) {
 			const color = d.type === "error" ? chalk.red : chalk.yellow;
@@ -1349,6 +1429,24 @@ export async function main(args: string[], options?: MainOptions) {
 			process.exit(1);
 		}
 	}
+	// An invocation that starts no session never reads the private table (security design B10).
+	const launchKey =
+		classifyInvocation(args) === "no_session"
+			? undefined
+			: await readLaunchKey().catch((error: unknown) =>
+					error instanceof LaunchKeyError
+						? error
+						: new LaunchKeyError("launch_key_unreadable", "the launch key could not be read"),
+				);
+	if (launchKey instanceof LaunchKeyError) {
+		console.error(chalk.red(`Error: ${launchKey.code}: ${launchKey.message}`));
+		process.exit(LAUNCH_KEY_FAILED_EXIT_CODE);
+	}
+	if (launchKey !== undefined && parsed.apiKey !== undefined) {
+		console.error(chalk.red("Error: --api-key and a launch key cannot be combined"));
+		process.exit(1);
+	}
+	if (launchKey !== undefined) parsed.apiKey = launchKey;
 	const toolRuntimeResolution = resolveToolRuntime(parsed);
 	// --version and --help never run a tool, so a bad tool-runtime env value must not block them.
 	if (!toolRuntimeResolution.ok && !parsed.version && !parsed.help) {
@@ -1360,6 +1458,7 @@ export async function main(args: string[], options?: MainOptions) {
 
 	if (parsed.version) {
 		await printThenExit(() => console.log(DISPLAY_VERSION), 0);
+		return;
 	}
 
 	if (parsed.attach && parsed.session && !parsed.help) {
@@ -1386,9 +1485,10 @@ export async function main(args: string[], options?: MainOptions) {
 		const exported = await exportSessionHtml({ session: parsed.export, ...(outputPath ? { out: outputPath } : {}) });
 		if (exported.kind === "error") {
 			console.error(chalk.red(`Error: ${exported.error.message}`));
-			process.exit(1);
+			return process.exit(1);
 		}
 		await printThenExit(() => console.log(`Exported to: ${exported.value.path}`), 0);
+		return;
 	}
 
 	let appMode: AppMode = parsed.printPromptSizes
@@ -1399,78 +1499,61 @@ export async function main(args: string[], options?: MainOptions) {
 	if (shouldTakeOverStdout) {
 		takeOverStdout();
 	}
+	let restoreConsoleLog: (() => void) | undefined;
 	if (parsed.mode === "json") {
-		const log = console.log.bind(console);
+		const log = console.log;
 		console.log = (...args: unknown[]) => console.error(...args);
-		process.once("exit", () => {
+		restoreConsoleLog = () => {
 			console.log = log;
-		});
+		};
+		process.once("exit", restoreConsoleLog);
 	}
+	// A command that returns before print mode hands stdout back as print mode does, for a caller whose
+	// process.exit returns (an embedder or a test).
+	const releaseOutput = (): void => {
+		restoreStdout();
+		if (restoreConsoleLog) {
+			process.off("exit", restoreConsoleLog);
+			restoreConsoleLog();
+		}
+	};
 
-	if (parsed.mode === "rpc" && parsed.fileArgs.length > 0) {
-		console.error(chalk.red("Error: @file arguments are not supported in RPC mode"));
+	const sessionRefusal = sessionFlagRefusal(parsed);
+	if (sessionRefusal !== undefined) {
+		console.error(chalk.red(`Error: ${sessionRefusal}`));
 		process.exit(1);
 	}
-
-	validateForkFlags(parsed);
-	validateRebindFlags(parsed);
-	validateSessionIdFlags(parsed);
 
 	// Run migrations (pass cwd for project-local migrations)
 	const { migratedAuthProviders: migratedProviders, deprecationWarnings } = runMigrations(cwd);
 	time("runMigrations");
 
-	const startupSettingsManager = SettingsManager.create(cwd, agentDir);
+	const startupSettingsManager = SettingsManager.create(cwd, agentDir, {
+		projectTrusted: startupProjectTrusted(parsed.projectTrustOverride, cwd, agentDir),
+	});
 	reportDiagnostics(collectSettingsDiagnosticsWithContext(startupSettingsManager, "startup session lookup"));
-	const resolvedExtensionPaths = resolveCliPaths(cwd, parsed.extensions);
-	const resolvedSkillPaths = resolveCliPaths(cwd, parsed.skills);
-	const resolvedPromptTemplatePaths = resolveCliPaths(cwd, parsed.promptTemplates);
-	const resolvedThemePaths = resolveCliPaths(cwd, parsed.themes);
 
 	// Help is answered from the flags alone, so it stops here instead of continuing into the model
 	// runtime, the session manager and the rest of the resource load. The flags are cached for the
 	// next run, which `cli.ts` then answers before this module is even imported.
 	if (isPlainHelpRequest(parsed)) {
-		const projectTrusted = resolveHelpProjectTrust(parsed, cwd, agentDir);
-		const scope = helpFlagsScope(parsed, cwd, agentDir, projectTrusted);
-		const { flags, extensionPaths } = await resolveHelpExtensionFlags({
-			cwd,
-			agentDir,
-			settingsManager: SettingsManager.create(cwd, agentDir, { projectTrusted }),
-			additionalExtensionPaths: resolvedExtensionPaths ?? [],
-			noExtensions: parsed.noExtensions === true,
-			...(extensionFactories ? { extensionFactories } : {}),
-		});
-		writeHelpFlagsCache({ scope, flags, extensionPaths });
-		await printThenExit(() => {
-			printHelp(flags);
-			printTimings();
-		}, 0);
+		await answerHelp(parsed, cwd, agentDir, extensionFactories);
+		return;
 	}
 
 	if (parsed.listTips) {
 		const { listTips } = await import("./cli/list-tips.ts");
 		await printThenExit(listTips, 0);
+		releaseOutput();
+		return;
 	}
 
 	if (parsed.listModels !== undefined) {
-		const services = await createAgentSessionServices({
+		const services = await createModelListingServices(parsed, {
 			cwd,
 			agentDir,
 			settingsManager: startupSettingsManager,
-			extensionFlagValues: parsed.unknownFlags,
-			resourceLoaderOptions: {
-				additionalExtensionPaths: resolvedExtensionPaths,
-				additionalSkillPaths: resolvedSkillPaths,
-				additionalPromptTemplatePaths: resolvedPromptTemplatePaths,
-				additionalThemePaths: resolvedThemePaths,
-				noExtensions: parsed.noExtensions,
-				noSkills: true,
-				noPromptTemplates: true,
-				noThemes: true,
-				noContextFiles: true,
-				extensionFactories,
-			},
+			extensionFactories,
 		});
 		reportDiagnostics([
 			...services.diagnostics,
@@ -1479,6 +1562,8 @@ export async function main(args: string[], options?: MainOptions) {
 		]);
 		const searchPattern = typeof parsed.listModels === "string" ? parsed.listModels : undefined;
 		await printThenExit(() => listModels(services.modelRegistry, searchPattern), 0);
+		releaseOutput();
+		return;
 	}
 
 	// Experimental first-time setup: theme choice and analytics opt-in.
@@ -1535,6 +1620,7 @@ export async function main(args: string[], options?: MainOptions) {
 						modelsPath: join(agentDir, "models.json"),
 						signal: AbortSignal.timeout(15_000),
 					});
+		void hostModelRuntime?.startBackgroundCatalogRefresh();
 		// The multi-session host below never returns, so the initTheme() call further
 		// down main() is unreachable on this path. Extensions load per open_session and
 		// read the theme proxy: the worker runtime initializes the theme inside each
@@ -1600,12 +1686,6 @@ export async function main(args: string[], options?: MainOptions) {
 	}
 	time("createSessionManager");
 
-	const sessionCwd = sessionManager.getCwd();
-	const autoTrustOnReloadCwd =
-		parsed.projectTrustOverride === undefined && !hasTrustRequiringProjectResources(sessionCwd)
-			? sessionCwd
-			: undefined;
-
 	// Immediate feedback while the heavy runtime (extensions, models, trust) is
 	// created; without it the terminal stays blank and looks stuck (codex-style
 	// UI-first startup). Stopped before any other surface writes to stdout.
@@ -1655,7 +1735,7 @@ export async function main(args: string[], options?: MainOptions) {
 	const { settingsManager, modelRuntime, resourceLoader } = services;
 	setCapabilityOverrides(settingsManager.getTerminalCapabilityOverrides());
 	applyHttpProxySettings(settingsManager.getGlobalSettings().httpProxy);
-	configureHttpDispatcher(settingsManager.getHttpIdleTimeoutMs());
+	await prepareHttpDispatcher(settingsManager.getHttpIdleTimeoutMs());
 
 	const loadedExtensions = resourceLoader.getExtensions().extensions;
 	const extensionFlags = loadedExtensions.flatMap((extension) => Array.from(extension.flags.values()));
@@ -1673,6 +1753,9 @@ export async function main(args: string[], options?: MainOptions) {
 	}
 	if (parsed.help) {
 		await printThenExit(() => printHelp(extensionFlags), 0);
+		await runtime.dispose();
+		releaseOutput();
+		return;
 	}
 	time("extensionFlags");
 	// Every full launch refreshes what `--help` reads, so the fast path stays warm without a help
@@ -1697,7 +1780,7 @@ export async function main(args: string[], options?: MainOptions) {
 	recordProcessLifetime(agentDir, appMode, { supervised: appMode === "rpc" });
 	time("recordProcessLifetime");
 
-	const { initialMessage, initialImages, initialTitlePrompt } = await prepareInitialMessage(
+	const { initialMessage, initialImages, initialContent, initialTitlePrompt } = await prepareInitialMessage(
 		parsed,
 		settingsManager.getImageAutoResize(),
 		stdinContent,
@@ -1724,7 +1807,11 @@ export async function main(args: string[], options?: MainOptions) {
 	if (appMode !== "interactive") {
 		reportDiagnostics(
 			[...(resourceLoader.getAgentsFiles().diagnostics ?? []), ...resourceLoader.getSkills().diagnostics]
-				.filter((diagnostic) => diagnostic.type === "warning" && diagnostic.category === "size-limit")
+				.filter(
+					(diagnostic) =>
+						diagnostic.type === "warning" &&
+						(diagnostic.category === "size-limit" || diagnostic.category === "skill-untrusted"),
+				)
 				.map((diagnostic) => ({
 					type: "warning" as const,
 					message: diagnostic.path ? `${diagnostic.path}: ${diagnostic.message}` : diagnostic.message,
@@ -1744,6 +1831,11 @@ export async function main(args: string[], options?: MainOptions) {
 
 	if (appMode !== "interactive" && !session.model) {
 		console.error(chalk.red(formatNoModelsAvailableMessage()));
+		process.exit(1);
+	}
+
+	if (appMode !== "interactive" && appMode !== "rpc" && !initialMessage && parsed.messages.length === 0) {
+		console.error(chalk.red(`Error: Print mode requires a prompt. Use "${APP_NAME} --help" for usage.`));
 		process.exit(1);
 	}
 
@@ -1781,6 +1873,7 @@ export async function main(args: string[], options?: MainOptions) {
 
 	if (appMode === "rpc") {
 		const { runRpcMode } = await import("./modes/rpc/rpc-mode.ts");
+		flushStartupCompileCache();
 		printTimings();
 		rpcStartupStall?.ready();
 		await runRpcMode(runtime, toolRuntime);
@@ -1794,9 +1887,9 @@ export async function main(args: string[], options?: MainOptions) {
 			authNotices: await interactiveAuthNotices(services.authStorage),
 			legacyPiEditNotice: legacyPiEditStartupNotice(),
 			modelFallbackMessage,
-			autoTrustOnReloadCwd,
 			initialMessage,
 			initialImages,
+			initialContent,
 			initialTitlePrompt,
 			initialMessages: parsed.messages,
 			verbose: parsed.verbose,
@@ -1805,6 +1898,7 @@ export async function main(args: string[], options?: MainOptions) {
 			initialThemeSetting: parsed.useTheme,
 			programResumeToken,
 		});
+		flushStartupCompileCache();
 		if (startupBenchmark) {
 			await interactiveMode.init();
 			time("interactiveMode.init");
@@ -1826,14 +1920,18 @@ export async function main(args: string[], options?: MainOptions) {
 		}
 
 		printTimings();
-		await interactiveMode.run();
+		// Hand off the promise: suspending this startup frame for the input loop's
+		// lifetime would keep the initial session and its services after /resume.
+		return interactiveMode.run();
 	} else {
+		flushStartupCompileCache();
 		printTimings();
 		const exitCode = await runPrintMode(runtime, {
 			mode: toPrintOutputMode(appMode),
 			messages: parsed.messages,
 			initialMessage,
 			initialImages,
+			initialContent,
 		});
 		reportDiagnostics(await collectAuthDiagnostics(services.authStorage, "print mode", { persistSeen: true }));
 		stopChildReaper();

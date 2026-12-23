@@ -5,6 +5,7 @@ import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/provid
 import { expect, it } from "vitest";
 import type { RpcCommand } from "../../src/modes/rpc/rpc-types.ts";
 import { contextHost, responseData } from "./rpc-session-context-support.ts";
+import { startWorkerHost } from "./rpc-worker-host-support.ts";
 
 /** Every file and directory under `root` with each file's content digest: what a session could have left on disk. */
 async function tree(root: string): Promise<string[]> {
@@ -244,3 +245,69 @@ it("keeps a replaced session in memory: new_session stays unpersisted and switch
 	expect(state.sessionFile ?? null).toBeNull();
 	expect(await tree(host.scratch)).toEqual(before);
 });
+
+const controlExtension = `import { join } from "node:path";
+export default function (pi) {
+	const registration = Promise.withResolvers();
+	let wakes = 0;
+	let drains = 0;
+	pi.on("session_start", async (_event, ctx) => {
+		const result = await pi.session.registerControlEndpoint({
+			inboxDir: join(ctx.cwd, "inboxes", ctx.sessionManager.getSessionId()),
+			drain(event) {
+				if (event.reasons.includes("command")) drains++;
+				return { admitted: [] };
+			},
+		});
+		registration.resolve({ status: result.status, reason: result.reason });
+	});
+	pi.on("session_control_wake", (event) => {
+		if (event.reasons.includes("command")) wakes++;
+	});
+	pi.rpc.handle("probe.endpoint", async () => ({ registration: await registration.promise, wakes, drains }));
+}`;
+
+it.each(["in-process", "worker"] as const)(
+	"keeps memory-only sessions out of control inboxes but still delivers direct wakes over a socket (%s)",
+	async (sessionRuntime) => {
+		const host = await startWorkerHost(controlExtension, { socket: true, sessionRuntime });
+		try {
+			// Given a persistent conversation and a controller on the same host.
+			const client = await host.connect();
+			const persisted = await client.request({ type: "open_session", cwd: host.cwd });
+			const memory = await client.request({ type: "open_session", cwd: host.cwd, persistence: "none" });
+			const wake = async (sessionId: string) => {
+				// Replacement answers before session_start finishes. Observe registration before issuing the command.
+				const probe = async () =>
+					responseData(await client.request({ type: "extension_request", sessionId, name: "probe.endpoint" }));
+				expect(await probe()).toMatchObject({ wakes: 0, drains: 0 });
+				expect(responseData(await client.request({ type: "wake", sessionId }))).toEqual({ admitted: [] });
+				return probe();
+			};
+
+			// When both receive a wake, then the controller replaces its session and receives another.
+			const sessionId = memory.data?.sessionId;
+			const conversationId = persisted.data?.sessionId;
+			if (!sessionId || !conversationId) throw new Error(memory.error ?? persisted.error ?? "missing session id");
+			const before = await wake(sessionId);
+			expect((await client.request({ type: "new_session", sessionId })).success).toBe(true);
+			const after = await wake(sessionId);
+			const conversation = await wake(conversationId);
+
+			// Then only the persistent session registered a drain or acquired an inbox.
+			const unsupported = {
+				registration: { status: "unsupported", reason: "unsupported_mode" },
+				wakes: 1,
+				drains: 0,
+			};
+			expect(before).toEqual(unsupported);
+			expect(after).toEqual(unsupported);
+			expect(conversation).toEqual({ registration: { status: "registered" }, wakes: 1, drains: 1 });
+			for (const id of [sessionId, conversationId])
+				expect((await client.request({ type: "close_session", sessionId: id })).success).toBe(true);
+			expect(await readdir(join(host.cwd, "inboxes"))).toEqual([persisted.data?.state?.sessionId]);
+		} finally {
+			await host.dispose();
+		}
+	},
+);

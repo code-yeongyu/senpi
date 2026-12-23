@@ -1,5 +1,7 @@
 import { changelogAfterPinnedRelease } from "./release-pinned-changelog.mjs";
 
+const isDependencyFile = (path) => /(?:^|\/)(?:package\.json|package-lock\.json|bun\.lock)$/.test(path);
+
 /**
  * Release an exact commit instead of whatever main is at dispatch (senpi#3609). The commit must be one of main's own
  * first-parent commits, so a release never ships a tree main did not have. The checks are read-only, so a dry run
@@ -55,8 +57,12 @@ export function preparePinnedRelease({ sha, dryRun, runCommand, capture, build, 
  * (senpi#3731 review). A plain merge puts every entry main added after the pinned commit into the stamped section, so
  * main would claim the release shipped them. Each changelog is rebuilt from main's [Unreleased] minus the pinned
  * entries, the tag's own release section, and main's older sections. The tag itself is never touched.
+ *
+ * The release stamps its version into the same manifests and lockfiles a dependency change edits, so Git cannot merge the
+ * two (senpi#9462). When main changed one of them, all come from main as they are and `stampDependencies` puts the version
+ * on top and rebuilds the lockfiles, as the release did on the pinned tree. A caller that must not install leaves it out.
  */
-export function syncPinnedReleaseIntoMain({ pinnedSha, version, changelogs, dryRun, runCommand, capture, readFile, writeFile, log, dryRunLog }) {
+export function syncPinnedReleaseIntoMain({ pinnedSha, version, changelogs, dryRun, runCommand, capture, readFile, writeFile, log, dryRunLog, stampDependencies }) {
 	if (dryRun) {
 		dryRunLog("git fetch origin main");
 		dryRunLog("git merge --no-edit --no-commit origin/main; CHANGELOG entries merged after the pinned commit stay under [Unreleased]");
@@ -71,6 +77,9 @@ export function syncPinnedReleaseIntoMain({ pinnedSha, version, changelogs, dryR
 	} catch {
 		log("git merge --no-edit --no-commit origin/main");
 	}
+	const paths = (...args) => capture("git", args).split("\n").filter(Boolean);
+	const mergeBase = capture("git", ["merge-base", "HEAD", "origin/main"]).trim();
+	const restamps = stampDependencies !== undefined && paths("diff", "--name-only", mergeBase, "origin/main").some(isDependencyFile);
 	try {
 		runCommand("git", ["merge", "--no-edit", "--no-commit", "origin/main"]);
 	} catch {
@@ -93,9 +102,18 @@ export function syncPinnedReleaseIntoMain({ pinnedSha, version, changelogs, dryR
 		writeFile(file, next);
 		runCommand("git", ["add", "--", file]);
 	}
-	const unresolved = capture("git", ["diff", "--name-only", "--diff-filter=U"]).trim();
-	if (unresolved) {
-		throw new Error(`merging main into the pinned release left conflicts outside the changelogs: ${unresolved.split("\n").join(", ")}`);
+	const dependencyFiles = restamps ? paths("ls-tree", "-r", "--name-only", "origin/main").filter(isDependencyFile) : [];
+	if (restamps) {
+		log(`main changed dependencies after ${pinnedSha.slice(0, 12)}: taking its manifests and lockfiles`);
+		runCommand("git", ["checkout", "origin/main", "--", ...dependencyFiles]);
+	}
+	const unresolved = paths("diff", "--name-only", "--diff-filter=U");
+	if (unresolved.length > 0) {
+		throw new Error(`merging main into the pinned release left conflicts outside the changelogs: ${unresolved.join(", ")}`);
+	}
+	if (restamps) {
+		stampDependencies();
+		runCommand("git", ["add", "--", ...dependencyFiles]);
 	}
 	runCommand("git", ["commit", "--no-edit"]);
 }

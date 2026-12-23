@@ -5,10 +5,82 @@ import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createConfigReloadHarness } from "./config-reload-harness.ts";
 import { promptDuringReloadTeardown } from "./config-reload-teardown-support.ts";
+import { createHarness, getAssistantTexts } from "./harness.ts";
 
 afterEach(() => vi.useRealTimers());
 
 describe("config reload during first-message admission", () => {
+	it("does not dispatch a veto to extensions when a prompt is already being admitted", async () => {
+		let vetoCalls = 0;
+		const h = await createHarness({
+			extensionFactories: [
+				(pi) => {
+					pi.on("session_before_reload", () => {
+						vetoCalls++;
+					});
+				},
+			],
+		});
+		try {
+			h.setResponses([fauxAssistantMessage("accepted")]);
+			const prompt = h.session.prompt("first");
+			const result = await h.session.reload();
+			await prompt;
+			expect(result.cancelled).toBe(true);
+			expect(vetoCalls).toBe(0);
+
+			// The same handler must be reachable once admission ends.
+			expect((await h.session.reload()).cancelled).toBe(false);
+			expect(vetoCalls).toBe(1);
+		} finally {
+			h.cleanup();
+		}
+	});
+
+	it("keeps the original observer when admission starts between the veto and the reload barrier", async () => {
+		const settled: string[] = [];
+		const h = await createHarness({
+			extensionFactories: [
+				(pi) => {
+					pi.on("session_before_reload", () => undefined);
+					pi.on("agent_settled", (_event, ctx) => {
+						settled.push(ctx.sessionManager.getSessionId());
+					});
+				},
+			],
+		});
+		const { session } = h;
+		const original = h.getExtensionRunner();
+		const sessionId = session.sessionId;
+		const check = session.checkReloadVeto.bind(session);
+		const checked = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		// Hold the real decision after its own post-handler check. Holding the handler itself would
+		// exercise the inner veto, not the last check in reload() (#8693).
+		const veto = vi.spyOn(session, "checkReloadVeto").mockImplementationOnce(async () => {
+			const decision = await check();
+			checked.resolve();
+			await release.promise;
+			return decision;
+		});
+		try {
+			h.setResponses([fauxAssistantMessage("accepted")]);
+			const reload = session.reload();
+			await checked.promise;
+			const prompt = session.prompt("first");
+			release.resolve();
+			const [result] = await Promise.all([reload, prompt]);
+			expect(result.cancelled).toBe(true);
+			expect(h.getExtensionRunner()).toBe(original);
+			expect(settled).toEqual([sessionId]);
+			expect(getAssistantTexts(h)).toEqual(["accepted"]);
+		} finally {
+			release.resolve();
+			veto.mockRestore();
+			h.cleanup();
+		}
+	});
+
 	// omo#9365: a prompt can be admitted before the provider's agent run is marked active.
 	it("defers a configuration reload until the admitted first request finishes", async () => {
 		// Given: the real session is waiting on an asynchronous first-turn extension.
