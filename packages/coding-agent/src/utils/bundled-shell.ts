@@ -7,7 +7,7 @@ import {
 	type BundledShellResult,
 	locateBundledShell,
 } from "@earendil-works/pi-agent-core/node";
-import { isBunBinary } from "./bun-binary.ts";
+import { isBunBinary } from "../bun-global-launcher.ts";
 import { BUNDLED_SHELL_PIN } from "./bundled-shell-pin.generated.ts";
 
 type StartAnswer = { ok: true } | { ok: false; code: string };

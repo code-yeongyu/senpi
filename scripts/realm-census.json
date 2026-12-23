@@ -2930,6 +2930,10 @@
       "class": "constant",
       "reason": "value derived from constants at load; never written after load"
     },
+    "packages/coding-agent/src/bun-global-launcher.ts#isBunBinary": {
+      "class": "constant",
+      "reason": "value computed or aliased at load; never written after load"
+    },
     "packages/coding-agent/src/bun/runtime-modules.ts#registered": {
       "class": "per-copy-safe",
       "reason": "install-once guard or handle for a hook this copy installs; holds no A1-A3 asset"
@@ -11241,10 +11245,6 @@
     "packages/coding-agent/src/utils/ansi.ts#regex": {
       "class": "constant",
       "reason": "value derived from constants at load; never written after load"
-    },
-    "packages/coding-agent/src/utils/bun-binary.ts#isBunBinary": {
-      "class": "constant",
-      "reason": "value computed or aliased at load; never written after load"
     },
     "packages/coding-agent/src/utils/bundled-bun-shim.ts#CMD_VARIANTS": {
       "class": "constant",

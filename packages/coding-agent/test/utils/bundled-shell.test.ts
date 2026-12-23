@@ -9,7 +9,7 @@ import {
 	noBashShellMessage,
 } from "@earendil-works/pi-agent-core/node";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import * as bunBinary from "../../src/utils/bun-binary.ts";
+import * as bunBinary from "../../src/bun-global-launcher.ts";
 import * as pin from "../../src/utils/bundled-shell-pin.generated.ts";
 import { createStartProbe, locateBundledWindowsShell, shellFailureLogFields } from "../../src/utils/bundled-shell.ts";
 import { getShellConfig } from "../../src/utils/shell.ts";

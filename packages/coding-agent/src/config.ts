@@ -2,11 +2,10 @@ import { accessSync, constants, existsSync, readFileSync, realpathSync } from "f
 import { homedir, userInfo } from "os";
 import { basename, dirname, join, resolve, sep, win32 } from "path";
 import { fileURLToPath } from "url";
-import { createBunLauncherRepairCommand } from "./bun-global-launcher.ts";
+import { createBunLauncherRepairCommand, isBunBinary } from "./bun-global-launcher.ts";
 import { type BrandProfile, brandProfile, envValue } from "./core/brand.ts";
 import { findNearestParentConfigDir } from "./nearest-parent-config.ts";
 import { resolveInstallPath } from "./runtime-snapshot/marker.ts";
-import { isBunBinary } from "./utils/bun-binary.ts";
 import { spawnProcessSync } from "./utils/child-process.ts";
 import { AGENT_DIR_GUARD_PATH_FORMS_KEY, foldAgentDirGuardCase, normalizePath } from "./utils/paths.ts";
 import { stripBom } from "./utils/text.ts";
