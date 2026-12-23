@@ -12536,6 +12536,10 @@
       "class": "per-copy-safe",
       "reason": "lazy load or memo of a module, native binding or probe result; each copy loads its own, a split only repeats the load"
     },
+    "packages/senpi-codemode/src/kernels/shared/kernel-programs.ts#reader": {
+      "class": "per-copy-safe",
+      "reason": "lazy load or memo of a module, native binding or probe result; each copy loads its own, a split only repeats the load"
+    },
     "packages/senpi-codemode/src/kernels/shared/process-group-cpu.ts#groupReader": {
       "class": "per-copy-safe",
       "reason": "lazy load or memo of a module, native binding or probe result; each copy loads its own, a split only repeats the load"

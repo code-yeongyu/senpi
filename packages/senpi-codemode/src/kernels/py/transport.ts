@@ -14,9 +14,11 @@ import {
 } from "../../bridge/protocol.ts";
 import { applySessionEnvironment, type InheritedEnvironment, type SessionEnvironment } from "../session-env.ts";
 import type { KernelPreludePlan } from "../shared/kernel-prelude-plan.ts";
+import { kernelProgramReader } from "../shared/kernel-programs.ts";
 import { type AttestKernelSpawn, attestKernelChild } from "../shared/session-spawn-attestation.ts";
 import { readKernelCpuTime } from "../shared/process-cpu.ts";
 import { type CodemodeRuntimeAssetEnvironment, requireCodemodeRuntimeAsset } from "../shared/runtime-asset.ts";
+import { CellPrograms } from "./cell-programs.ts";
 import {
 	defaultSpawn,
 	hardKill,
@@ -125,6 +127,7 @@ export class PythonKernelTransport {
 	#retireOffer: PendingRetireOffer | null = null;
 	#lateRetirePending = false;
 	#lateRetireCleanup: Promise<void> | null = null;
+	#cellPrograms: CellPrograms | undefined;
 
 	private constructor(options: PythonTransportOptions, child: KernelChild) {
 		this.#options = options;
@@ -197,6 +200,9 @@ export class PythonKernelTransport {
 			install: input.preludePlan.install.map(({ exports, python }) => ({ exports: [...exports], python })),
 			remove: [...input.preludePlan.remove],
 		};
+		const reader = kernelProgramReader();
+		this.#cellPrograms =
+			this.#child.pid === undefined || reader === undefined ? undefined : new CellPrograms(this.#child.pid, reader);
 		this.#write({
 			type: "run",
 			modelEnv: input.modelEnv,
@@ -219,12 +225,31 @@ export class PythonKernelTransport {
 		}
 		// Only a started kernel reaches here; the guard keeps that invariant local (senpi#3706).
 		if (this.#child.pid === undefined) return;
-		if (process.platform === "win32") this.#child.kill();
-		else this.#child.kill("SIGINT");
+		if (process.platform === "win32") {
+			this.#child.kill();
+			return;
+		}
+		const programs = this.#cellPrograms?.collect() ?? [];
+		// SIGINT goes first: a cell whose program ends before the interrupt lands would run its next statement.
+		this.#child.kill("SIGINT");
+		this.#cellPrograms?.stop(programs);
+	}
+
+	/**
+	 * Stops what an interrupted cell started while it unwound, and settles once all of its programs are gone. Call it as
+	 * the cell's result arrives, before the next cell runs: that cell's programs would be taken for this one's.
+	 */
+	async stopCellPrograms(): Promise<void> {
+		const programs = this.#cellPrograms;
+		if (programs === undefined) return;
+		programs.stop(programs.collect());
+		await programs.stopped();
 	}
 
 	async close(): Promise<void> {
 		this.#lateRetirePending = false;
+		// The host may exit after this, and the group sweep below misses a program that left the kernel's group.
+		await this.#cellPrograms?.stopped();
 		if (this.#lateRetireCleanup !== null) {
 			await this.#lateRetireCleanup;
 			return;
