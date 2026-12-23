@@ -1456,6 +1456,8 @@ export interface QueuedInputOptions extends ClientMessageIdentity {
 	ahead?: boolean;
 	/** Refuse `/name` text that names no command, skill or template, as `prompt()` does, instead of queueing it. */
 	refuseUnknownCommand?: boolean;
+	/** `runOwnTurnInput()` gives this input a turn of its own; until then it waits like any queued input. */
+	ownTurn?: boolean;
 }
 
 /** Internal: the id of the `input` event a queued input passed, so its delivery can report `started`. */
@@ -1808,6 +1810,8 @@ export class AgentSession {
 	private _followUpMessages: string[] = [];
 	/** Queued-input ids a person enqueued (see `hasQueuedPersonInput`); stale ids are pruned on read. */
 	private readonly _personQueuedIds = new Set<string>();
+	/** Queued inputs `runOwnTurnInput()` runs, each in a turn of its own (`QueuedInputOptions.ownTurn`). */
+	private readonly _ownTurnQueuedIds = new Set<string>();
 	private readonly _stopKeptPersonInput = new StopKeptPersonInput({
 		runEnding: () => this.isStreaming || this._retryAbortController !== undefined,
 		personQueued: () => this.getQueuedInputs().filter((input) => this._queuedInputPersonStarted(input.queuedId)),
@@ -8517,6 +8521,7 @@ export class AgentSession {
 		} else {
 			this.agent.followUp(message, { ahead });
 		}
+		if (input.ownTurn === true) this._ownTurnQueuedIds.add(queuedId);
 		// Announce the input only once it is queued everywhere, so a listener can already change it by queuedId.
 		this._emitQueueUpdate();
 	}
@@ -10996,6 +11001,29 @@ export class AgentSession {
 			// A person input that released the Stop meanwhile would have run this input with it: it runs now.
 			if (this._canRunKeptQueue()) this._runKeptQueue();
 		};
+	}
+
+	/**
+	 * Runs the oldest input queued with `ownTurn` as a turn of its own and resolves once that turn has settled; the input
+	 * set aside for it is back in the queue then. False when none waits or the session may not start a turn now.
+	 */
+	async runOwnTurnInput(): Promise<boolean> {
+		const next = this.getQueuedInputs().find((input) => this._ownTurnQueuedIds.has(input.queuedId));
+		if (next === undefined || !this._canRunKeptQueue()) return false;
+		this._ownTurnQueuedIds.delete(next.queuedId);
+		const parked = this.getQueuedInputs().flatMap(({ queuedId, mode }) => {
+			const message = queuedId === next.queuedId ? undefined : this._queuedMessages.get(queuedId);
+			return message !== undefined && this.agent.removeQueuedMessage(message) ? [{ mode, message }] : [];
+		});
+		this._runKeptQueue();
+		await this._waitForSettledSessionWork();
+		const stillQueued = new Set(this._queuedMessages.values());
+		for (const mode of ["steer", "followUp"] as const)
+			this._requeueAtOriginalPlace(
+				parked.filter((entry) => entry.mode === mode && stillQueued.has(entry.message)).map((entry) => entry.message),
+				mode,
+			);
+		return true;
 	}
 
 	private _canRunKeptQueue(): boolean {

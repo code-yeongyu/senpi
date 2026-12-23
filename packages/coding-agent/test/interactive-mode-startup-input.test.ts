@@ -89,6 +89,7 @@ type RunContext = {
 		preflightResult: (s: boolean) => void;
 		promptDisposition: (d: string) => void;
 	};
+	runInputSentDuringSettle: () => Promise<void>;
 	clearStatusIndicator: (kind?: string) => void;
 	ui: { requestRender: () => void };
 	agentIdle: boolean;
@@ -146,6 +147,7 @@ function createRunContext(options: {
 		getUserInput: options.getUserInput,
 		buildMainLoopPromptOptions: (userInput: { text: string; images?: unknown[]; pendingEchoId: string }) =>
 			interactiveModePrototype.buildMainLoopPromptOptions.call(context, userInput),
+		runInputSentDuringSettle: vi.fn(async () => {}),
 		clearStatusIndicator: vi.fn(),
 		ui: { requestRender: vi.fn() },
 		agentIdle: false,
