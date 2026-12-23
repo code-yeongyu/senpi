@@ -109,11 +109,11 @@ jobs:
       ref: refs/tags/v${{ inputs.version }}
 
   # senpi#7894: builds, validates and packs the tagged commit. It holds no OIDC grant and no token; the
-  # release job below publishes what it packed. A cache hit can skip native build jobs, so check the ready output even
-  # when the call was skipped.
+  # release job below publishes what it packed. A cache hit can skip native build jobs, so it starts whatever the call's
+  # result and reads the ready output in its first step. The input conditions are native-prebuilds' own.
   pack:
     needs: native-prebuilds
-    if: ${{ always() && inputs.publish-only == true && needs.native-prebuilds.outputs.ready == 'true' }}
+    if: ${{ always() && inputs.publish-only == true && inputs.shell_run_id == '' && inputs.version != '' && inputs.hotfix_prs == '' && needs.native-prebuilds.result != 'cancelled' }}
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -123,6 +123,17 @@ jobs:
       commit: ${{ steps.tagged.outputs.commit }}
       manifest_sha256: ${{ steps.pack.outputs.manifest_sha256 }}
     steps:
+      # An expression cannot fail a run, so without this step a lost answer would skip the job and end green, with nothing
+      # built or published. It costs a runner only when something is already wrong.
+      - name: Refuse missing native prebuilds
+        env:
+          NATIVE_PREBUILDS_READY: ${{ needs.native-prebuilds.outputs.ready }}
+        run: |
+          test "$NATIVE_PREBUILDS_READY" = true || {
+            echo "::error::native prebuilds not ready" >&2
+            exit 1
+          }
+
       - name: Refuse a live publish from any ref but its release tag
         if: github.ref != format('refs/tags/v{0}', inputs.version) && (inputs.dry_run != true || github.ref != 'refs/heads/main')
         env:
