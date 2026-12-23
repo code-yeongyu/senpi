@@ -6912,6 +6912,14 @@
       "class": "constant",
       "reason": "lookup data literal; never written after load"
     },
+    "packages/coding-agent/src/core/host-restart-continuation.ts#CONTINUATION_TYPES": {
+      "class": "constant",
+      "reason": "lookup data literal; never written after load"
+    },
+    "packages/coding-agent/src/core/host-restart-continuation.ts#SAME_RUN_TURNS": {
+      "class": "constant",
+      "reason": "lookup data literal; never written after load"
+    },
     "packages/coding-agent/src/core/http-dispatcher.ts#configuredTimeoutMs": {
       "class": "per-copy-safe",
       "reason": "dispatcher timeout this copy installs once it loads undici; a split only means another copy installs its own configuration, or keeps undici's default until it is configured"
