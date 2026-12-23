@@ -172,16 +172,18 @@ export class SessionPendingInputs {
 
 	/**
 	 * How a restored input (from the RPC admission ledger after a reopen) re-enters the native queue: under the
-	 * store's rebound queue id while it is still queued; not at all once the store retired it (delivered, removed,
-	 * failed); `undefined` when the store never held it, so the caller restores it as before.
+	 * store's rebound queue id and text while it is still queued; not at all once the store retired it (delivered,
+	 * removed, failed); `undefined` when the store never held it, so the caller restores it as before.
 	 */
-	async restoreHandle(clientMessageId: string): Promise<{ readonly queuedId: string } | "retired" | undefined> {
+	async restoreHandle(
+		clientMessageId: string,
+	): Promise<{ readonly queuedId: string; readonly text: string } | "retired" | undefined> {
 		if (this.storeOpening === undefined) return undefined;
 		const store = await this.storeOpening;
 		return store.transaction(async (tx) => {
 			const input = tx.current(clientMessageId);
 			if (input === undefined) return undefined;
-			return input.phase === "queued" ? { queuedId: input.handle.queuedId } : "retired";
+			return input.phase === "queued" ? { queuedId: input.handle.queuedId, text: input.text } : "retired";
 		});
 	}
 
