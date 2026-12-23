@@ -80,12 +80,16 @@ afterEach(() => {
 
 describe("subscription tool-call arguments", () => {
 	it("reads a large argument once", async () => {
-		const args = { title: "page", body: 'const 이름 = "값 😀";\n'.repeat(400) };
+		const line = 'const 이름 = "값 😀";\n';
+		const args = { title: "page", body: line.repeat(400) };
 		const json = JSON.stringify(args);
+		// Vitest parses source maps through the spy whenever an error stack is formatted, and this file's map holds `line`
+		// once. Only the streamed text holds it twice in a row.
+		const streamedText = JSON.stringify(line.repeat(2)).slice(1, -1);
 		const parse = JSON.parse;
 		let scannedChars = 0;
 		const spy = vi.spyOn(JSON, "parse").mockImplementation((text, reviver) => {
-			scannedChars += text.length;
+			if (text.includes(streamedText)) scannedChars += text.length;
 			return parse(text, reviver);
 		});
 

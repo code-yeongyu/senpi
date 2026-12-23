@@ -58,12 +58,16 @@ afterEach(() => {
 // senpi#9550: the proxy client parsed all of a call's arguments again for every piece that arrived.
 describe("streamProxy tool-call arguments", () => {
 	it("reads a large argument once", async () => {
-		const args = { path: "src/page.ts", content: 'const 이름 = "값 😀";\n'.repeat(400) };
+		const line = 'const 이름 = "값 😀";\n';
+		const args = { path: "src/page.ts", content: line.repeat(400) };
 		const json = JSON.stringify(args);
+		// The spy also sees the proxy's event lines, and source maps when Vitest formats an error stack. Only the streamed
+		// text holds `line` twice in a row.
+		const streamedText = JSON.stringify(line.repeat(2)).slice(1, -1);
 		const parse = JSON.parse;
 		let scannedChars = 0;
 		const spy = vi.spyOn(JSON, "parse").mockImplementation((text, reviver) => {
-			if (!text.startsWith('{"type"')) scannedChars += text.length;
+			if (text.includes(streamedText)) scannedChars += text.length;
 			return parse(text, reviver);
 		});
 
