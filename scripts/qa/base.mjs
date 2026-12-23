@@ -10,7 +10,7 @@ import { join } from "node:path";
 const [, , installDir, label] = process.argv;
 const command = "echo trial-$((6*7)); uname -s; command -v bash";
 // In a default session the shell is reached from an eval cell, as a real model does it.
-const cell = { language: "js", summary: "run", code: "const r = await tool.bash({ command: 'echo hi | cat /dev/stdin; echo trial-42' }); print(r.text)" };
+const cell = { language: "js", summary: "run", code: "const r = await tool.bash({ command: 'echo hi | cat /dev/stdin; echo trial-42' }); print('RUNTIME ' + (typeof Bun === 'undefined' ? 'node' : 'bun') + ' ' + r.text)" };
 const event = (data) => `event: ${data.type}\ndata: ${JSON.stringify(data)}\n\n`;
 const answer = (block, delta, stop) =>
 	[
@@ -56,7 +56,7 @@ writeFileSync(join(agentDir, "models.json"), JSON.stringify({ providers: { local
 const cli = join(installDir, "node_modules/@code-yeongyu/senpi/dist/bundle/cli.js");
 const env = { ...process.env, HOME: home, USERPROFILE: home, SENPI_CODING_AGENT_DIR: agentDir, PI_TELEMETRY: "0" };
 const runCli = async (...args) => {
-	const child = spawn(process.execPath, [cli, ...args], { cwd: home, detached: true, env, stdio: [process.env.STDIN_KIND === "pipe" ? "pipe" : process.env.STDIN_KIND === "inherit" ? "inherit" : "ignore", "pipe", "pipe"] });
+	const child = spawn(process.env.RT ?? process.execPath, [cli, ...args], { cwd: home, detached: true, env, stdio: [process.env.STDIN_KIND === "pipe" ? "pipe" : process.env.STDIN_KIND === "inherit" ? "inherit" : "ignore", "pipe", "pipe"] });
 	started.add(child); child.once("exit", () => started.delete(child));
 	let out = "";
 	let err = "";

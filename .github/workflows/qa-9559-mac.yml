@@ -29,8 +29,8 @@ jobs:
       - name: Both reports, before and after
         run: |
           mkdir -p "$RUNNER_TEMP/py"; for p in /opt/homebrew/bin/python3.1[0-9] /Library/Frameworks/Python.framework/Versions/3.1[0-9]/bin/python3; do [ -x "$p" ] && ln -sf "$p" "$RUNNER_TEMP/py/python3"; done; echo "PY $("$RUNNER_TEMP/py/python3" --version)"; N="$RUNNER_TEMP/py:$(dirname "$(command -v node)")"; B="$HOME/.bun/bin"; Q="$PWD/scripts/qa"; echo "MAC $(sw_vers -productVersion) $(uname -m)"
-          for v in old new; do for rt in bun node; do P="$N:/usr/bin:/bin:/usr/sbin:/sbin"; [ $rt = bun ] && P="$B:$P"
-            for kind in ignore pipe inherit closed; do
-              if [ $kind = closed ]; then r=$(PATH="$P" STDIN_KIND=inherit node "$Q/base.mjs" "$RUNNER_TEMP/$v" "$v" <&- 2>&1 | grep TRIAL | cut -c1-420); else r=$(PATH="$P" STDIN_KIND=$kind node "$Q/base.mjs" "$RUNNER_TEMP/$v" "$v" </dev/null 2>&1 | grep TRIAL | cut -c1-420); fi
-              echo "STDIN $v $rt $kind $r"; done; done
-            for ms in 0 60 120 250; do echo "SLOW $v $ms ms $(PATH="$N:/usr/bin:/bin:/usr/sbin:/sbin" NODE_OPTIONS="--require $Q/slowfs.cjs" SLOW_MS=$ms PATHS=20 ROUNDS=3 node "$Q/slow.mjs" "$RUNNER_TEMP/$v" x 2>&1 | grep -E 'COUNT|OTHER' | head -2 | cut -c1-240 | tr '\n' ' ')"; done; done
+          mkdir -p "$RUNNER_TEMP/only"; ln -sf "$(command -v node)" "$RUNNER_TEMP/only/node"; ND="$(command -v node)"; P="$RUNNER_TEMP/py:$RUNNER_TEMP/only:/usr/bin:/bin:/usr/sbin:/sbin"
+          for v in old new; do
+            for rt in bun node; do R="$ND"; [ $rt = bun ] && R="$B/bun"
+              for kind in ignore pipe; do for n in 1 2 3; do echo "STDIN $v $rt $kind $(RT="$R" PATH="$P" STDIN_KIND=$kind "$ND" "$Q/base.mjs" "$RUNNER_TEMP/$v" "$v" </dev/null 2>&1 | grep TRIAL | cut -c1-400)"; done; done; done
+            for ms in 0 30 60 120; do echo "SLOW $v $ms ms $(RT="$ND" PATH="$P" NODE_OPTIONS="--require $Q/slowfs.cjs" SLOW_MS=$ms PATHS=20 ROUNDS=2 "$ND" "$Q/slow.mjs" "$RUNNER_TEMP/$v" x 2>&1 | grep -E 'COUNT|OTHER' | head -2 | cut -c1-240 | tr '\n' ' ')"; done; done

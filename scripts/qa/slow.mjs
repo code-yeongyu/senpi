@@ -58,7 +58,7 @@ writeFileSync(join(agentDir, "models.json"), JSON.stringify({ providers: { local
 const cli = join(installDir, "node_modules/@code-yeongyu/senpi/dist/bundle/cli.js");
 const env = { ...process.env, HOME: home, USERPROFILE: home, SENPI_CODING_AGENT_DIR: agentDir, PI_TELEMETRY: "0" };
 const runCli = async (...args) => {
-	const child = spawn(process.execPath, [cli, ...args], { cwd: home, detached: true, env, stdio: ["ignore", "pipe", "pipe"] });
+	const child = spawn(process.env.RT ?? process.execPath, [cli, ...args], { cwd: home, detached: true, env, stdio: ["ignore", "pipe", "pipe"] });
 	started.add(child); child.once("exit", () => started.delete(child));
 	let out = "";
 	let err = "";
