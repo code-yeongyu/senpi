@@ -56,6 +56,7 @@ import {
 	type Ticker,
 	TruncatedText,
 	type TUI,
+	TRANSCRIPT_RENDER,
 	TuiAltScreen,
 	TuiMainScreen,
 	tickerClock,
@@ -1497,17 +1498,17 @@ export class InteractiveMode {
 			getSmoothStreaming: () => this.settingsManager.getSmoothStreaming(),
 			getSmoothStreamingFps: () => this.streamingRevealFps(),
 			getHideThinkingBlock: () => this.hideThinkingBlock,
-			requestRender: () => this.ui.requestRender(),
+			requestRender: () => this.ui.requestRender(false, TRANSCRIPT_RENDER),
 		});
 		this.toolArgsReveal = new ToolArgsRevealController({
 			getSmoothStreaming: () => this.settingsManager.getSmoothStreaming(),
 			getSmoothStreamingFps: () => this.streamingRevealFps(),
-			requestRender: () => this.ui.requestRender(),
+			requestRender: () => this.ui.requestRender(false, TRANSCRIPT_RENDER),
 		});
 		this.toolResultReveal = new ToolResultRevealController({
 			getSmoothStreaming: () => this.settingsManager.getSmoothStreaming(),
 			getSmoothStreamingFps: () => this.streamingRevealFps(),
-			requestRender: () => this.ui.requestRender(),
+			requestRender: () => this.ui.requestRender(false, TRANSCRIPT_RENDER),
 		});
 		this.applySmoothStreamingRenderFps();
 		this.ui.setClearOnShrink(this.settingsManager.getClearOnShrink());
@@ -1519,7 +1520,7 @@ export class InteractiveMode {
 		const transcript = new ExplorationTranscriptContainer({
 			tailBudget: DEFAULT_TAIL_BUDGET,
 			warmChunkSize: DEFAULT_WARM_CHUNK_SIZE,
-			requestRender: () => this.ui.requestRender(),
+			requestRender: () => this.ui.requestRender(false, TRANSCRIPT_RENDER),
 			historyMarker: (hidden) => theme.fg("muted", ` ${defaultHistoryMarker(hidden)}`),
 			viewport: () => this.transcriptViewport(),
 		});

@@ -22,7 +22,7 @@ import {
 	resetCapabilitiesCache,
 	setCapabilities,
 } from "../src/terminal-image.ts";
-import type { TuiMouseEvent } from "../src/tui.ts";
+import { TRANSCRIPT_RENDER, type TuiMouseEvent } from "../src/tui.ts";
 import { TuiAltScreen } from "../src/tui-alt-screen.ts";
 import { getOsc8LinkAtColumn, stripTerminalSequences, visibleWidth } from "../src/utils.ts";
 import { VirtualTerminal } from "./virtual-terminal.ts";
@@ -286,7 +286,7 @@ describe("TuiAltScreen", () => {
 		tui.stop();
 	});
 
-	it("renders only the transcript for a frame that scrolls, and the dock once its content may have changed", async () => {
+	it("renders only the transcript for a frame that cannot change the rest, and the dock once it may have", async () => {
 		class CountingText extends Text {
 			renders = 0;
 			override render(width: number): string[] {
@@ -297,8 +297,9 @@ describe("TuiAltScreen", () => {
 		const terminal = new VirtualTerminal(20, 6);
 		const tui = new TuiAltScreen(terminal);
 		// Shows its scroll position, as a virtualized transcript renders by it.
+		let label = "row";
 		const position = {
-			render: () => Array.from({ length: 30 }, (_, row) => `row ${row} top ${transcript.scrollTop}`),
+			render: () => Array.from({ length: 30 }, (_, row) => `${label} ${row} top ${transcript.scrollTop}`),
 			invalidate: () => {},
 		};
 		const transcript = new ScrollView(new VStack([position]), { follow: "end", primary: true });
@@ -316,7 +317,11 @@ describe("TuiAltScreen", () => {
 				terminal.getViewport().map((line) => line.trimEnd()),
 				[...Array.from({ length: 5 }, (_, row) => `row ${24 + row} top 24`), "dock"],
 			);
-			assert.strictEqual(dock.renders, painted, "a scroll cannot change the dock");
+			label = "new";
+			tui.requestRender(false, TRANSCRIPT_RENDER);
+			await terminal.waitForRender();
+			assert.strictEqual(terminal.getViewport()[0]?.trimEnd(), "new 24 top 24");
+			assert.strictEqual(dock.renders, painted, "neither a scroll nor transcript content can change the dock");
 
 			terminal.sendInput("\x1b[<64;1;1M");
 			dock.setText("changed");
@@ -324,7 +329,7 @@ describe("TuiAltScreen", () => {
 			await terminal.waitForRender();
 			assert.deepStrictEqual(
 				terminal.getViewport().map((line) => line.trimEnd()),
-				[...Array.from({ length: 5 }, (_, row) => `row ${23 + row} top 23`), "changed"],
+				[...Array.from({ length: 5 }, (_, row) => `new ${23 + row} top 23`), "changed"],
 			);
 		} finally {
 			tui.stop();

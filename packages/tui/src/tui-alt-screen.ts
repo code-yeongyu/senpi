@@ -53,6 +53,7 @@ import {
 	type OverlayHandle,
 	retargetMouseEvent,
 	rowFromDefaultState,
+	TRANSCRIPT_RENDER,
 	TuiBase,
 	type TuiMouseButton,
 	type TuiMouseDispatchResult,
@@ -82,8 +83,6 @@ const ENABLE_ALL_MOTION_MOUSE = "\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1004h\x1
 const DISABLE_MOUSE = "\x1b[?1006l\x1b[?1004l\x1b[?1003l\x1b[?1002l\x1b[?1000l";
 /** Assumed where the display's rate cannot be read: over SSH, on Linux and on Windows. */
 const DEFAULT_REFRESH_RATE = 60;
-/** `requestRender` source of a frame that only moves a scroll view. */
-const SCROLL = "scroll";
 const FOCUS_IN = "\x1b[I";
 const FOCUS_OUT = "\x1b[O";
 const BEGIN_SYNCHRONIZED_OUTPUT = "\x1b[?2026h";
@@ -268,7 +267,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	#paintedScroll: { readonly view: ScrollView; readonly top: number } | undefined;
 	/** Rows of the last frame cut to its width; a scroll shows most of them again. */
 	#fittedRows = new Map<string, string>();
-	/** Whether anything but a scroll position may have changed since the last frame. */
+	/** Whether anything beside the primary scroll view may have changed since the last frame. */
 	#contentChanged = true;
 	private readonly implicitDocument: Component;
 	private readonly implicitScrollView: ScrollView;
@@ -359,9 +358,9 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		return this.#maxRenderFps;
 	}
 
-	/** Every request but a scroll view's own means content may have changed. */
+	/** Every request but a {@link TRANSCRIPT_RENDER} means anything on the screen may have changed. */
 	override requestRender(force = false, source = "unknown"): void {
-		if (source !== SCROLL) this.#contentChanged = true;
+		if (source !== TRANSCRIPT_RENDER) this.#contentChanged = true;
 		super.requestRender(force, source);
 	}
 
@@ -370,7 +369,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		super.renderNow(force);
 	}
 
-	private readonly requestScrollFrame = (): void => this.requestRender(false, SCROLL);
+	private readonly requestScrollFrame = (): void => this.requestRender(false, TRANSCRIPT_RENDER);
 
 	/** Fullscreen follows the display, so a configured rate does not apply. */
 	override setMaxRenderFps(_fps: number): void {}

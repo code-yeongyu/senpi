@@ -265,6 +265,7 @@ export {
 	TUI,
 	type TuiInputListener,
 	type TuiInputListenerResult,
+	TRANSCRIPT_RENDER,
 	type TuiMode,
 	type TuiMouseButton,
 	type TuiMouseDispatchResult,

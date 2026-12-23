@@ -1144,6 +1144,12 @@ export function compositeTuiLine(
 
 export type TuiMode = "regular" | "fullscreen";
 
+/**
+ * `requestRender` source for a change confined to the primary scroll view: its position, or its content. Fullscreen
+ * then keeps what it rendered around the view for the last frame.
+ */
+export const TRANSCRIPT_RENDER = "transcript";
+
 export interface TuiStopOptions {
 	/** Leave renderer output in place for another TUI taking over the same terminal. */
 	preserveScreen?: boolean;
