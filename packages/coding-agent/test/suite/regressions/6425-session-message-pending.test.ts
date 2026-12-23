@@ -38,7 +38,11 @@ describe("a message from another session that waits for a turn (senpi#6425)", ()
 		const { session } = target;
 		const turn = await holdTurn(target);
 		const listed = async () =>
-			(await session.getPendingInputs()).inputs.map(({ text, state, requestedMode }) => ({ text, state, requestedMode }));
+			(await session.getPendingInputs()).inputs.map(({ text, state, requestedMode }) => ({
+				text,
+				state,
+				requestedMode,
+			}));
 
 		session.externalAdmission.admit({ delivery_id: "d-1", text: "from another session", deliverAs });
 		const whileWaiting = await listed();
@@ -51,23 +55,54 @@ describe("a message from another session that waits for a turn (senpi#6425)", ()
 		expect(await listed()).toEqual([]);
 	});
 
-	it("tells subscribers when it starts to wait", async () => {
+	it("announces the wait and the delivery, in one rising cursor with typed input", async () => {
 		const target = await createHarness({ persistSession: true });
 		harnesses.push(target);
 		const { session } = target;
 		const turn = await holdTurn(target);
-		const announced: string[] = [];
+		const changes: { text: string; state: string }[] = [];
+		const cursors: number[] = [];
 		session.subscribe((event) => {
-			if (event.type === "pending_input_update")
-				for (const change of event.changes) if (change.state === "queued") announced.push(change.text);
+			if (event.type !== "pending_input_update") return;
+			cursors.push(event.cursor);
+			for (const { text, state } of event.changes) changes.push({ text, state });
 		});
 
 		session.externalAdmission.admit({ delivery_id: "d-1", text: "from another session", deliverAs: "followUp" });
-		await session.getPendingInputs();
+		await session.followUp("typed", undefined, { clientMessageId: "typed-1" });
+		session.externalAdmission.admit({ delivery_id: "d-2", text: "another one", deliverAs: "followUp" });
+		const snapshot = await session.getPendingInputs();
+		expect(snapshot.inputs.map((input) => input.text).sort()).toEqual([
+			"another one",
+			"from another session",
+			"typed",
+		]);
+		expect(snapshot.throughCursor).toBe(cursors.at(-1));
 
 		turn.release();
 		await turn.settled;
 		await session.waitForIdle();
-		expect(announced).toEqual(["from another session"]);
+		expect(cursors).toEqual([...new Set(cursors)].sort((a, b) => a - b));
+		for (const text of ["from another session", "another one"]) {
+			expect(changes.filter((change) => change.text === text).map((change) => change.state)).toEqual([
+				"queued",
+				"delivered",
+			]);
+		}
+	});
+
+	it("can be copied but not edited or removed, and leaves the list when the queue is cleared", async () => {
+		const target = await createHarness({ persistSession: true });
+		harnesses.push(target);
+		const { session } = target;
+		const turn = await holdTurn(target);
+
+		session.externalAdmission.admit({ delivery_id: "d-1", text: "from another session", deliverAs: "followUp" });
+		expect(session.readPendingInputs().map((input) => input.actions)).toEqual([["copy"]]);
+		session.clearQueue();
+		expect(session.readPendingInputs()).toEqual([]);
+
+		turn.release();
+		await turn.settled;
 	});
 });
