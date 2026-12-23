@@ -309,6 +309,7 @@ describe("senpi#3926 TUI stdout write backpressure", () => {
 				assert.ok(m, `missing never-drain stats in ctrl=${run.ctrl}`);
 				assert.equal(Number(m[1]), 0, `expected 0 renders across 500 blocked updates, got ${m[1]}`);
 				assert.equal(Number(m[2]), 0, `expected 0 buffered write growth across 500 blocked updates, got ${m[2]}`);
+				assert.ok(run.ctrl.includes("LAST_WRITE=false"), `the wait must give up, ctrl=${run.ctrl}`);
 				assert.ok(run.elapsedMs < 5000, `exit must not hang on never-draining PTY (took ${run.elapsedMs}ms)`);
 			});
 

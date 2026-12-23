@@ -82,14 +82,16 @@ export class PrivateTtyWriter {
 		return true;
 	}
 
-	dispose(onDrained?: () => void): void {
+	/** False when nothing is left to write; otherwise the queue is still written out and `onDrained` is called then. */
+	dispose(onDrained?: () => void): boolean {
 		this.disposed = true;
 		this.drainListeners.clear();
 		if (!this.flushing) {
 			this.closeFds();
-			return;
+			return false;
 		}
 		this.onDisposedDrain = onDrained;
+		return true;
 	}
 
 	private tryWriteNonBlocking(

@@ -718,6 +718,8 @@ function isCompactionCostNotice(item: RenderSessionItem): item is CompactionCost
 const DEAD_TERMINAL_ERROR_CODES = new Set(["EIO", "EPIPE", "ENOTCONN"]);
 // Bun's macOS tty shim can report a dead terminal as raw positive errno 5 without a string code.
 const EIO_ERRNO = 5;
+/** How long an exit waits for the terminal to take the last output; a terminal nobody reads must not hold it up. */
+const LAST_WRITE_WAIT_MS = 1_000;
 const DEFAULT_RETRY_STATUS_REFRESH_INTERVAL_MS = 80;
 const LARGE_SESSION_RETRY_STATUS_REFRESH_INTERVAL_MS = 60_000;
 const DEFAULT_WORKING_STATUS_REFRESH_INTERVAL_MS = 600;
@@ -7689,6 +7691,7 @@ export class InteractiveMode {
 			this.themeController.disableAutoSync();
 			await this.ui.terminal.drainInput(1000);
 			this.stop();
+			await this.ui.terminal.waitForLastWrite?.(LAST_WRITE_WAIT_MS);
 			process.exit(options.exitCode ?? 0);
 		}
 
@@ -7712,10 +7715,13 @@ export class InteractiveMode {
 			restoreInteractiveStderr();
 		}
 
+		// The last frame first: under Bun it goes out through a writer of its own, so the line below could overtake it.
+		const reads = (await this.ui.terminal.waitForLastWrite?.(LAST_WRITE_WAIT_MS)) !== false;
 		const resumeCommand = formatResumeCommand(this.sessionManager);
 		if (resumeCommand) {
 			try {
 				process.stdout.write(`${chalk.dim("To resume this session:")} ${resumeCommand}\n`);
+				if (reads) await this.ui.terminal.waitForLastWrite?.(LAST_WRITE_WAIT_MS);
 			} catch (error) {
 				if (!isDeadTerminalError(error)) throw error;
 			}

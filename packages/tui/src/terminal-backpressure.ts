@@ -1,7 +1,7 @@
 import { PrivateTtyWriter } from "./private-tty-writer.ts";
 
 export interface DrainableStream {
-	write(chunk: string): boolean;
+	write(chunk: string, callback?: () => void): boolean;
 	once(event: "drain", listener: () => void): unknown;
 	off(event: "drain", listener: () => void): unknown;
 	emit(event: "error", error: Error): boolean;
@@ -31,6 +31,7 @@ export class WriteBackpressureTracker {
 	private nonBlockingApplied = false;
 	private drainHandler?: () => void;
 	private readonly drainListeners = new Set<() => void>();
+	private lastPrivateWrite: Promise<void> = Promise.resolve();
 
 	constructor(stream: DrainableStream) {
 		this.defaultStream = stream;
@@ -132,6 +133,12 @@ export class WriteBackpressureTracker {
 		});
 	}
 
+	/** Settles once everything written before {@link dispose} is out. A terminal nobody reads never settles it. */
+	async lastWrite(): Promise<void> {
+		await this.lastPrivateWrite;
+		await new Promise<void>((resolve) => this.defaultStream.write("", () => resolve()));
+	}
+
 	dispose(onDrained?: () => void): void {
 		const wasBackpressured = this.backpressured;
 		if (this.drainHandler) {
@@ -144,7 +151,13 @@ export class WriteBackpressureTracker {
 			const writer = this.privateWriter;
 			this.privateWriter = undefined;
 			this.activeStream = this.defaultStream;
-			writer.dispose(wasBackpressured ? onDrained : undefined);
+			this.lastPrivateWrite = new Promise((resolve) => {
+				const stillWriting = writer.dispose(() => {
+					if (wasBackpressured) onDrained?.();
+					resolve();
+				});
+				if (!stillWriting) resolve();
+			});
 			return;
 		}
 		if (wasBackpressured && onDrained) {

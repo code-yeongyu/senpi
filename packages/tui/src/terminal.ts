@@ -231,6 +231,12 @@ export interface Terminal {
 	/** Wait up to `timeoutMs` for a backpressured stdout stream to drain; resolves false on timeout. */
 	waitForWriteDrain?(timeoutMs: number): Promise<boolean>;
 
+	/**
+	 * After stop(): wait up to `timeoutMs` until everything written is out; resolves false on timeout. A process exit
+	 * drops what is still queued, the sequences that restore the terminal included (senpi#9545).
+	 */
+	waitForLastWrite?(timeoutMs: number): Promise<boolean>;
+
 	// Get terminal dimensions
 	get columns(): number;
 	get rows(): number;
@@ -489,6 +495,23 @@ export class ProcessTerminal implements Terminal {
 
 	waitForWriteDrain(timeoutMs: number): Promise<boolean> {
 		return this.backpressure.waitForDrain(timeoutMs);
+	}
+
+	async waitForLastWrite(timeoutMs: number): Promise<boolean> {
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const timeout = new Promise<boolean>((resolve) => {
+			timer = setTimeout(() => resolve(false), timeoutMs);
+		});
+		const written = await Promise.race([
+			this.backpressure.lastWrite().then(
+				() => true,
+				// The caller is about to exit, so a terminal that is gone counts as one nobody reads.
+				() => false,
+			),
+			timeout,
+		]);
+		clearTimeout(timer);
+		return written;
 	}
 
 	private installExternalStdoutGuard(): void {
