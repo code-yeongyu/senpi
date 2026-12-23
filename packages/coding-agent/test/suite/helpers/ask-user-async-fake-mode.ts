@@ -33,6 +33,7 @@ export type FakeSession = {
 	emitExtensionEvent: Mock<(channel: string, data: unknown) => void>;
 	sendUserMessage: Mock<(text: string, options?: { deliverAs?: "steer" | "followUp" }) => Promise<void>>;
 	prompt: Mock<(text: string, options?: object) => Promise<void>>;
+	readPendingInputs: () => readonly [];
 };
 
 export type FakeInteractiveMode = {
@@ -76,6 +77,7 @@ export function createFakeInteractiveMode(options: { isStreaming?: boolean } = {
 	let focused: unknown = editor;
 	editorContainer.addChild(editor);
 	const session: FakeSession = {
+		readPendingInputs: () => [],
 		admitHumanAnswer: vi.fn(),
 		isStreaming: options.isStreaming ?? false,
 		isCompacting: false,
