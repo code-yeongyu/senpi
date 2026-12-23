@@ -94,7 +94,7 @@ export class ConfigFileLinkTracker {
 			.map(([linkPath]) => linkPath);
 	}
 
-	/** The root is skipped: the engine already watches it. */
+	/** The root is skipped: the engine's own subscription there reports a change of a sibling target. */
 	reconcile(
 		links: ReadonlyMap<string, string>,
 		subscribe: (directory: string) => (() => void) | undefined,
