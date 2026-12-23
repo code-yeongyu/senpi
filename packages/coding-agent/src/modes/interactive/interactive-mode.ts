@@ -1897,6 +1897,7 @@ export class InteractiveMode {
 		nextUi.invalidate();
 		nextUi.setFocus(focus);
 		if (!startRenderer) return true;
+		this.applySmoothStreamingRenderFps();
 		nextUi.start();
 		this.resumeQuestionMouseCapture();
 		this.themeController.rebindTui();
