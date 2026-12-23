@@ -105,10 +105,18 @@ function successfulTurn(messages: readonly SDKMessage[]): boolean {
 	);
 }
 
-function recordAssistantUuid(entry: AnthropicSubscriptionSessionEntry, sentCount: number, message: SDKMessage): void {
-	if (message.type === "assistant" && message.parent_tool_use_id === null) {
-		entry.assistantUuidByIndex.set(sentCount, message.uuid);
-	}
+function carriesToolResult(message: Extract<SDKMessage, { type: "user" }>): boolean {
+	const content = message.message.content;
+	return Array.isArray(content) && content.some((block) => block.type === "tool_result");
+}
+
+/**
+ * The boundary is the answer's last row. For a tool call that is the host's denial, the user row after the assistant
+ * row: a fork at the assistant row drops it, and Claude Code then reports the tool result as missing (senpi#6700).
+ */
+function recordAnswerBoundary(entry: AnthropicSubscriptionSessionEntry, sentCount: number, message: SDKMessage): void {
+	if (message.type !== "assistant" && !(message.type === "user" && carriesToolResult(message))) return;
+	if (message.parent_tool_use_id === null && message.uuid) entry.assistantUuidByIndex.set(sentCount, message.uuid);
 }
 
 /**
@@ -229,7 +237,7 @@ export function createSessionTurnAttempt(
 				message,
 				signal,
 				onMessage: (sdkMessage) => {
-					recordAssistantUuid(entry, hashes.length, sdkMessage);
+					recordAnswerBoundary(entry, hashes.length, sdkMessage);
 					queue.push(sdkMessage);
 				},
 				writable: () =>
