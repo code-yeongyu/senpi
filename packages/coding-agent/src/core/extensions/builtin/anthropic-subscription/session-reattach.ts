@@ -30,9 +30,9 @@ export type ContinuityBinding = {
 	assistantUuidByIndex?: readonly (readonly [number, string])[];
 	/**
 	 * Digest of the FULL sent stream an attempt pushed but never got answered
-	 * (stream-start timeout abort/failure). Purely in-memory: it lets the SAME
-	 * turn's retry fork at the pre-turn boundary instead of re-appending its user
-	 * message to a lineage that already carries it. Never persisted — the sidecar
+	 * (stream-start timeout abort/failure). Purely in-memory: it lets the next
+	 * request fork at the pre-turn boundary instead of appending to a lineage that
+	 * already carries the unanswered messages. Never persisted — the sidecar
 	 * schema is fixed at schemaVersion 1 and restart retries are out of scope.
 	 */
 	unansweredTurnDigest?: string;
