@@ -12,6 +12,20 @@
 
 ### Removed
 
+## [2026.12.23-7] - 2026-12-23
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- `completion()` in `eval` answers on models served by an extension-registered provider, such as `anthropic-subscription` ([#9535](https://github.com/code-yeongyu/senpi/pull/9535))
+
+### Removed
+
 ## [2026.12.23-6] - 2026-12-23
 
 ### Breaking Changes

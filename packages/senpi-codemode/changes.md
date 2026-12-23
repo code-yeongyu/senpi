@@ -1,5 +1,23 @@
 # senpi-codemode fork changes
 
+## 2026-12-23 - eval completion() reaches providers an extension registered (senpi#9531)
+
+### What changed
+
+- `packages/senpi-codemode/src/completion/handler.ts`: `completion()` sends its request through `ctx.modelRegistry.streamSimple()` instead of pi-ai's compat `completeSimple()`. It passes the session's `cwd`, which the `anthropic-subscription` lane requires, and keeps the headers as the session's `before_provider_headers` handlers left them.
+
+### Why
+
+- The compat registry holds only the built-in API ids. On a session whose model comes from `pi.registerProvider()`, such as `anthropic-subscription`, the default tier failed with `No API provider registered for api: claude-sdk-oauth`.
+
+### Why an extension could not handle it
+
+- `senpi-codemode` is the extension; this changes its own eval helper.
+
+### Expected merge conflict zones
+
+- LOW: `createCompletionHandler` and `runCompletion` in `packages/senpi-codemode/src/completion/handler.ts`.
+
 ## 2026-12-22 - Refresh non-major dependencies in packages/senpi-codemode (senpi#9416)
 
 ### What changed
