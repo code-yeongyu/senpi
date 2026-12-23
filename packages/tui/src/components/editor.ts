@@ -416,7 +416,7 @@ export class Editor implements Component, Focusable {
 	private autocompleteItems: readonly AutocompleteItem[] = [];
 	private autocompleteMaxVisible: number = 5;
 	private autocompleteAbort?: AbortController;
-	/** What the running request was asked for; its result is dropped once the editor differs from it. */
+	/** The text and cursor the waiting or running request stands for. */
 	private autocompleteRequestSnapshot?: { text: string; line: number; col: number };
 	private autocompleteDebounceTimer?: ReturnType<typeof setTimeout>;
 	private autocompleteRequestTask: Promise<void> = Promise.resolve();
@@ -2695,6 +2695,7 @@ export class Editor implements Component, Focusable {
 
 		this.cancelAutocompleteRequest();
 		const startToken = ++this.autocompleteStartToken;
+		this.recordAutocompleteRequestSnapshot();
 
 		const debounceMs = this.getAutocompleteDebounceMs(options);
 		if (debounceMs > 0) {
@@ -2722,7 +2723,6 @@ export class Editor implements Component, Focusable {
 			const snapshotText = this.getText();
 			const snapshotLine = this.state.cursorLine;
 			const snapshotCol = this.state.cursorCol;
-			this.autocompleteRequestSnapshot = { text: snapshotText, line: snapshotLine, col: snapshotCol };
 
 			await this.runAutocompleteRequest(requestId, controller, snapshotText, snapshotLine, snapshotCol, options);
 		})();
@@ -2774,6 +2774,7 @@ export class Editor implements Component, Focusable {
 		}
 
 		this.autocompleteAbort = undefined;
+		this.autocompleteRequestSnapshot = undefined;
 
 		const unaskedListing =
 			!options.force && !options.explicitTab && suggestions?.prefix === "" && this.isCursorPastAnyToken();
@@ -2863,17 +2864,30 @@ export class Editor implements Component, Focusable {
 		this.autocompleteState = state;
 	}
 
-	/** Stop a running request when an input that did not start a new one (a space, a deletion, a cursor move) left it behind. */
+	private recordAutocompleteRequestSnapshot(): void {
+		this.autocompleteRequestSnapshot = {
+			text: this.getText(),
+			line: this.state.cursorLine,
+			col: this.state.cursorCol,
+		};
+	}
+
+	/** Drop a waiting or running request when an input that made no new one (a space, a deletion, a cursor move) left it behind. */
 	private abortOutdatedAutocompleteRequest(): void {
 		const snapshot = this.autocompleteRequestSnapshot;
-		if (!this.autocompleteAbort || !snapshot) return;
-		if (
-			snapshot.line !== this.state.cursorLine ||
-			snapshot.col !== this.state.cursorCol ||
-			snapshot.text !== this.getText()
-		) {
-			this.cancelAutocompleteRequest();
+		if (!snapshot) return;
+		const textChanged = snapshot.text !== this.getText();
+		if (!textChanged && snapshot.line === this.state.cursorLine && snapshot.col === this.state.cursorCol) return;
+
+		// A waiting request reads the text when it starts, so it still serves a token that went on (`@src`, then `/`).
+		const waiting = this.autocompleteAbort === undefined;
+		const beforeCursor = (this.state.lines[this.state.cursorLine] || "").slice(0, this.state.cursorCol);
+		const inToken = this.isInSlashCommandContext(beforeCursor) || this.autocompleteTriggerPattern.test(beforeCursor);
+		if (waiting && textChanged && inToken) {
+			this.recordAutocompleteRequestSnapshot();
+			return;
 		}
+		this.cancelAutocompleteRequest();
 	}
 
 	private cancelAutocompleteRequest(): void {
@@ -2884,6 +2898,7 @@ export class Editor implements Component, Focusable {
 		}
 		this.autocompleteAbort?.abort();
 		this.autocompleteAbort = undefined;
+		this.autocompleteRequestSnapshot = undefined;
 	}
 
 	private clearAutocompleteUi(): void {
