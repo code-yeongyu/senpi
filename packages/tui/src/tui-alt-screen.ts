@@ -83,7 +83,7 @@ const ENABLE_ALL_MOTION_MOUSE = "\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1004h\x1
 const DISABLE_MOUSE = "\x1b[?1006l\x1b[?1004l\x1b[?1003l\x1b[?1002l\x1b[?1000l";
 /** Assumed where the display's rate cannot be read: over SSH, on Linux and on Windows. */
 const DEFAULT_REFRESH_RATE = 60;
-/** While input arrives, the display is looked up again this often: a window can be dragged to another one. */
+/** While keys arrive, the display is looked up again this often: a window can be dragged to another one. */
 const REFRESH_RATE_RECHECK_MS = 5_000;
 const FOCUS_IN = "\x1b[I";
 const FOCUS_OUT = "\x1b[O";
@@ -827,7 +827,10 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			void this.followDisplayRefreshRate();
 			return { consume: true };
 		}
-		if (performance.now() - this.#refreshRateReadAt > REFRESH_RATE_RECHECK_MS) void this.followDisplayRefreshRate();
+		// The wheel also reaches a window without the focus, and not every terminal reports that it lost it.
+		if (!isMouseSequence(data) && performance.now() - this.#refreshRateReadAt > REFRESH_RATE_RECHECK_MS) {
+			void this.followDisplayRefreshRate();
+		}
 
 		const wheelEvent = this.parseWheelEvent(data);
 		if (wheelEvent) {

@@ -145,7 +145,7 @@ describe("fullscreen render rate", { skip: !["arm64", "x64"].includes(process.ar
 		assert.strictEqual(await measureRenderIntervalMs((tui) => tui.setMaxRenderFps(30), fullscreen), 10);
 	});
 
-	it("looks the display up again while input arrives and on a resize, but not without the focus", async () => {
+	it("looks the display up again while keys arrive and on a resize, but not for the wheel or without the focus", async () => {
 		let now = 1_000;
 		mock.method(performance, "now", () => now);
 		refreshRate = 120;
@@ -158,18 +158,20 @@ describe("fullscreen render rate", { skip: !["arm64", "x64"].includes(process.ar
 			return tui.maxRenderFps;
 		};
 		const wheel = () => terminal.sendInput("\x1b[<64;1;1M");
+		const key = () => terminal.sendInput("x");
 		try {
 			assert.strictEqual(await rateAfter(() => {}), 120);
 			refreshRate = 60;
 			now += 4_000;
-			assert.strictEqual(await rateAfter(wheel), 120);
+			assert.strictEqual(await rateAfter(key), 120);
 			now += 2_000;
-			assert.strictEqual(await rateAfter(wheel), 60);
+			assert.strictEqual(await rateAfter(wheel), 120);
+			assert.strictEqual(await rateAfter(key), 60);
 
 			refreshRate = 144;
 			terminal.sendInput("\x1b[O");
 			now += 6_000;
-			assert.strictEqual(await rateAfter(wheel), 60);
+			assert.strictEqual(await rateAfter(key), 60);
 			assert.strictEqual(await rateAfter(() => terminal.sendInput("\x1b[I")), 144);
 
 			refreshRate = 75;
