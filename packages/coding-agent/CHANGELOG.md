@@ -12,6 +12,21 @@
 
 ### Removed
 
+## [2026.12.23] - 2026-12-23
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- On Windows, once the desktop app has moved its data folder, commands and file tools can no longer reach the old folder through a network path to this computer, an administrative share or a device path. Without a moved folder these paths work as before, and no server name is looked up ([#9463](https://github.com/code-yeongyu/senpi/pull/9463))
+- A config reload that fails leaves the running extensions, terminals and background jobs as they were, and closing a session during a reload no longer starts new extensions in it ([#9487](https://github.com/code-yeongyu/senpi/pull/9487))
+
+### Removed
+
 ## [2026.12.22-10] - 2026-12-22
 
 ### Breaking Changes

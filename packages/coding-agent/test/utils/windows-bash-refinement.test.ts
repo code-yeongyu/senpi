@@ -8,24 +8,29 @@ import {
 	BUNDLED_BASH,
 	bundledShellIn,
 	type MachineFacts,
+	mayAskWsl,
 	type ModelCaller,
 	modelAnswers,
 } from "../../../agent/test/harness/shell-resolve-model.ts";
+import { mayHaveWslDistribution } from "../../../agent/src/harness/env/windows-bash.ts";
 import { runConfigCommand } from "../../src/core/resolve-config-command.ts";
 import * as bundledShell from "../../src/utils/bundled-shell.ts";
 import { getShellConfig } from "../../src/utils/shell.ts";
+
+vi.mock("../../../agent/src/harness/env/windows-bash.ts", { spy: true });
 
 // senpi#9395: the bash tool and `!` config commands resolve the shell exactly as specs/tla/shell-resolve.tla.ts says.
 const SETTINGS = "D:\\settings\\bash.exe";
 const OVERRIDE = "D:\\override\\bash.exe";
 const GIT = "C:\\Program Files\\Git\\bin\\bash.exe";
-const ON_PATH = { real: "C:\\msys\\bash.exe", wsl: "C:\\Windows\\System32\\bash.exe" };
+const WSL = "C:\\Windows\\System32\\bash.exe";
+const ON_PATH = { real: "C:\\msys\\bash.exe", wsl: WSL, "wsl-empty": WSL };
 const NAMES = new Map([
 	[SETTINGS, "custom"],
 	[OVERRIDE, "override"],
 	[GIT, "git-bash"],
 	[ON_PATH.real, "path-bash"],
-	[ON_PATH.wsl, "wsl-bash"],
+	[WSL, "wsl-bash"],
 	[BUNDLED_BASH, "bundled"],
 	["/bin/bash", "system"],
 ]);
@@ -102,14 +107,18 @@ async function configAnswer(): Promise<string | undefined> {
 it.each<[ModelCaller, (facts: MachineFacts) => string | undefined | Promise<string | undefined>]>([
 	["tool", toolAnswer],
 	["config", configAnswer],
-])("caller %s answers as the model for all 648 machines", async (caller, answerOn) => {
+])("caller %s answers as the model for all 864 machines", async (caller, answerOn) => {
 	const machines = modelAnswers(caller);
 	const wrong = [];
+	const mayHaveDistribution = vi.mocked(mayHaveWslDistribution);
 	for (const { facts, expected } of machines) {
 		become(facts);
+		mayHaveDistribution.mockReset().mockReturnValue(facts.pathBash !== "wsl-empty");
 		const answer = await answerOn(facts);
-		if (answer !== expected) wrong.push({ ...facts, expected, answer });
+		const asked = mayHaveDistribution.mock.calls.length;
+		if (answer !== expected || asked > (caller === "tool" && mayAskWsl(facts) ? 1 : 0))
+			wrong.push({ ...facts, expected, answer, asked });
 	}
-	expect(machines).toHaveLength(648);
+	expect(machines).toHaveLength(864);
 	expect(wrong).toEqual([]);
 });

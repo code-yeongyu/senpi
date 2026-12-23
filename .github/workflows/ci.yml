@@ -1115,7 +1115,7 @@ jobs:
         shell: bash
         run: |
           node ../../scripts/run-tests.mjs vitest run test/suite/regressions/9094-bundled-shell-windows.test.ts --reporter=default --reporter=json --outputFile=vitest-bundled-shell.json
-          node ../../scripts/vitest-executed-count.mjs --report vitest-bundled-shell.json --file test/suite/regressions/9094-bundled-shell-windows.test.ts --expect 6
+          node ../../scripts/vitest-executed-count.mjs --report vitest-bundled-shell.json --file test/suite/regressions/9094-bundled-shell-windows.test.ts --expect 7
         working-directory: packages/coding-agent
 
       - name: Check OS temp after tests

@@ -1,3 +1,37 @@
+## 2026-12-22 - The network path rule is tested on real Windows (PR #9463)
+
+### What changed
+
+- `.github/workflows/ci.yml`: `Windows combined` runs the network path tests of the moved-path guard, with an alias of the runner in its hosts file.
+
+### Why
+
+- Network paths and the way Windows looks names up exist only there (senpi#9445).
+
+### Why an extension could not handle it
+
+- This is repository CI.
+
+### Expected merge conflict zones
+
+- LOW: the step list of `windows-combined`.
+
+## 2026-12-22 - Every Linux CI job runs on GitHub-hosted runners (senpi#9084)
+
+### What changed
+- `.github/workflows/changelog-gate.yml`, `.github/workflows/ci-checkpoint.yml`, `.github/workflows/ci.yml`, `.github/workflows/model-catalog-refresh.yml`, `.github/workflows/npm-audit.yml`, `.github/workflows/opengateway-catalog-refresh.yml`, `.github/workflows/publish-model-catalog.yml`, `.github/workflows/read-summary-binary-parity.yml`, `.github/workflows/registry-packages-published.yml`, `.github/workflows/review-evidence.yml`, `.github/workflows/session-worker-compile.yml`, `.github/workflows/shell-e2e.yml`, `.github/workflows/shell-notices.yml`, `.github/workflows/shell-pin-verify.yml`, `.github/workflows/verify-package-managers.yml`: every remaining `instabox-*` Linux job (CI, changelog gate, review evidence, checkpoint, audits, catalog refreshes, parity, session worker, shell checks) runs on GitHub-hosted Ubuntu. `codemode-tests` uses `ubuntu-24.04`, because `setup-python` has no Python 3.9 for the Ubuntu 26.04 image.
+- `.github/AGENTS.md`, `.github/actionlint.yaml`: the runner rule is updated, and the now unused InstaBox label list is removed.
+- `scripts/workflow-runner-policy.test.mjs`, `scripts/ci-platform-scope.test.mjs`, `scripts/workflow-text.test-support.mjs`: a job that starts a paid runner while no switch is set now fails; the list of jobs excused from InstaBox is gone. The macOS/Windows switch is unchanged.
+
+### Why
+- This repository is public, so GitHub-hosted runners are free, while each dedicated Linux runner start is billed. The release path moved in senpi#9453; this moves the rest.
+
+### Why an extension could not handle it
+- GitHub Actions picks runners before any extension runs.
+
+### Expected merge conflict zones
+- LOW: job-level `runs-on` lines, the runner comment in `ci.yml`, and the runner policy test.
+
 ## 2026-12-22 - The main CI's Linux jobs run on GitHub-hosted runners (PR #9455)
 
 ### What changed

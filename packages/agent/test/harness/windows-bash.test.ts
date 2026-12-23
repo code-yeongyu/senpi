@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import {
+	type BundledShellFailure,
 	bundledShellBlockedHint,
 	bundledShellHost,
 	gitBashCandidates,
@@ -127,6 +128,24 @@ it("message contains every searched path", () => {
 		noBashShellMessage({ gitBashSearched, bundled: { kind: "invalid", dir: "bad", reason: "wrong size" } }),
 	).toContain("wrong size");
 });
+it.each<[string, BundledShellFailure, string[]]>([
+	[
+		"missing",
+		{ kind: "missing", searched: ["beside"] },
+		["optional dependencies", "git-scm.com", "PATH", "shellPath"],
+	],
+	["not built for this host", { kind: "missing", searched: [] }, ["git-scm.com", "PATH", "shellPath"]],
+	["blocked", { kind: "invalid", dir: "bad", reason: "x", blocked: true }, ["git-scm.com", "PATH", "shellPath"]],
+	["damaged", { kind: "invalid", dir: "bad", reason: "Missing sh.exe" }, ["git-scm.com", "PATH", "shellPath"]],
+])(
+	"numbers every option, the likeliest first, when the bundled shell is %s (senpi#9159)",
+	(_name, bundled, options) => {
+		const lines = noBashShellMessage({ gitBashSearched: [], bundled }).split("\n");
+		expect(lines.filter((line) => /^ {2}\d\. /.test(line))).toEqual(
+			options.map((text, index) => expect.stringMatching(new RegExp(`^  ${index + 1}\\. .*${text}`))),
+		);
+	},
+);
 it("expected: null ignores a complete directory", () => {
 	const { beside, options } = fixture();
 	install(beside);

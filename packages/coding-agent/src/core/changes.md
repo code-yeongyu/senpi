@@ -1,3 +1,22 @@
+## 2026-12-22 - A reload shuts the extensions down only after the next ones are loaded (part of senpi#9485)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: `_rebuildRuntimeNow` emits `session_shutdown` after the settings, models and resources are loaded. Project trust is checked again after the shutdown, and the old runner is started again only if the load repeated for that fails. A session disposed during the load gets no second shutdown and no new runner.
+- `packages/coding-agent/src/core/agent-session.ts`: a reload that fails puts the API provider registry back as it was. The retiring extensions shut down with their own providers registered; what the next ones registered is installed afterwards.
+
+### Why
+
+- A load that failed after the shutdown left the restarted extensions without what they had disposed. Closing a session during a reload started new extensions in the closed session.
+
+### Why an extension could not handle it
+
+- The order of a reload is internal to `AgentSession`.
+
+### Expected merge conflict zones
+
+- MEDIUM: `_rebuildRuntimeNow` in `packages/coding-agent/src/core/agent-session.ts`.
+
 ## 2026-12-22 - One image selection for turns and for requests that shorten a conversation (senpi#9482)
 
 ### What changed
