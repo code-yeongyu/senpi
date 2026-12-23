@@ -160,8 +160,7 @@ describe("whether this computer has a folder that moved (#9463)", () => {
 		if (!files.has(path)) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
 		return { facts: facts(true, 0o600), text: JSON.stringify(files.get(path)) };
 	}) as unknown as Lookup;
-	const probe = (ask: Lookup) =>
-		createMovedPathProbe("win32", { ask, waitsFor: () => undefined, close: () => {} } satisfies CallLookups);
+	const probe = (ask: Lookup) => createMovedPathProbe("win32", { ask, close: () => {} } satisfies CallLookups);
 
 	it("says yes for a breadcrumb the guard trusts, and no without one", async () => {
 		await expect(probe(disk).hasMovedFolder()).resolves.toBe(true);

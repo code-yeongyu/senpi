@@ -18,7 +18,7 @@ import { networkRoot } from "../../../../utils/network-root.ts";
 import { offThisMachine } from "./resolve.ts";
 import { failedReply, movedFolderWalk, movedPathWalk, type ResolverStep } from "./walk.ts";
 
-/** The one deadline of a tool call's check, whatever the number of paths it names. */
+/** The deadline of the two questions about one place: where a session file lies, and whether a folder moved here. */
 export const CALL_DEADLINE_MS = 2000;
 
 /** Whether `path` exists. Any failure other than "nothing there" is thrown: the question stays open. */
@@ -162,8 +162,6 @@ export interface MovedPathProbe {
 	exists(path: string): Promise<boolean>;
 	/** Whether this computer has a folder the desktop moved; a lookup that fails or runs out of time rejects. */
 	hasMovedFolder(): Promise<boolean>;
-	/** The path whose lookup the check waits for. */
-	waitsFor(): string | undefined;
 	/** Ends the check, and the helper process if it needed one. */
 	close(): void;
 }
@@ -176,7 +174,7 @@ export function createMovedPathProbe(
 	platform: PathPlatform = currentPathPlatform(),
 	lookups: CallLookups = createCallLookups(),
 ): MovedPathProbe {
-	const { ask, waitsFor, close } = lookups;
+	const { ask, close } = lookups;
 	let movedFolder: Promise<boolean> | undefined;
 	/** Whether this computer has a moved folder, read through the same lookups and bounded by the call's deadline. */
 	const hasMovedFolder = (): Promise<boolean> => {
@@ -281,7 +279,6 @@ export function createMovedPathProbe(
 		},
 		exists: (path) => pathExists(path, ask).catch(() => false),
 		hasMovedFolder,
-		waitsFor,
 		close,
 	};
 }
