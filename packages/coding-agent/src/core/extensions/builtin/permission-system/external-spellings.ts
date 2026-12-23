@@ -16,7 +16,9 @@ type Decision = { readonly action: Rule["action"]; readonly rules: readonly Rule
  * an unresolved lexical parent. Discovery uses only lstat/readlink; case recovery is separate.
  * A network root is decided on its text and never probed; a path the walk cannot resolve is still
  * decided by the rules, never asked ahead of them (senpi#6509). `allowsEveryPath` says the rules allow
- * whatever path they are given, so a path in a folder closed to this user cannot hide a spelling that changes the answer.
+ * whatever path they are given, so no rule decides a spelling hidden in a folder closed to this user otherwise. The one
+ * check that is no rule is the exception: `decideTarget` refuses the approvals store (`protectedStorePath`) whatever the
+ * rules say, and `closed` below keeps a hidden link to that file at `ask`.
  */
 export function decideExternalPaths(
 	target: string | readonly string[],

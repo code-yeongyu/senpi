@@ -258,9 +258,10 @@ export class PermissionService {
 	}
 
 	/**
-	 * Whether any external path at all is allowed. Where full access answers the asks, only a deny could decide otherwise.
-	 * Elsewhere every rule that covers `external_directory` has to allow, and one of them has to cover every path, since a
-	 * path no rule matches is asked for.
+	 * Whether the rules allow any external path at all. Where full access answers the asks, only a deny rule could decide
+	 * otherwise. Elsewhere every rule that covers `external_directory` has to allow, and one of them has to cover every
+	 * path, since a path no rule matches is asked for. This says nothing about the approvals store: `decideTarget` refuses
+	 * it (`protectedStorePath`) whatever the rules say.
 	 */
 	private allowsEveryExternalPath(approved: Ruleset, options: DecisionOptions): boolean {
 		const rules = [...this.staticRuleset, ...approved].filter((rule) =>
