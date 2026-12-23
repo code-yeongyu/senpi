@@ -1,3 +1,39 @@
+## 2026-12-23 - Ctrl+V attaches a clipboard image in native Windows Terminal (senpi#8493)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/custom-editor.ts`: an empty bracketed paste also calls `onPasteImage` when `isWindowsTerminalNativeSession()` holds.
+
+### Why
+
+- Only the WSL sessions read the clipboard for that input, so native Windows attached nothing.
+
+### Why an extension could not handle it
+
+- The branch is in the built-in composer's input handling.
+
+### Expected merge conflict zones
+
+- LOW: the empty bracketed-paste condition in `custom-editor.ts`.
+
+## 2026-12-23 - The pending region shows the engine's status of each queued message (part of senpi#3549)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: a submission carries a `tui:` client message id, and the pending region draws the recorded text and status of every pending input, whoever sent it. Input without an id keeps its plain row.
+
+### Why
+
+- The TUI built its rows from the text queues, so an edit, a send in progress or a failure had no status there.
+
+### Why an extension could not handle it
+
+- The queue record and the pending region are internal to the session and the TUI.
+
+### Expected merge conflict zones
+
+- MEDIUM: `updatePendingMessagesDisplay` and `OptimisticUserEchoController.promptOptions` in `packages/coding-agent/src/modes/interactive/interactive-mode.ts`.
+
 ## 2026-12-22 - Shortcut contexts return the historical image limit (senpi#9482)
 
 ### What changed

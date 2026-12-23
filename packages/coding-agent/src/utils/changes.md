@@ -1,5 +1,41 @@
 # changes
 
+## 2026-12-23 - A WSL launcher without a distribution no longer hides the bundled shell (senpi#9497)
+
+### What changed
+
+- `packages/coding-agent/src/utils/windows-bash-shell.ts`: the same rule for the bash tool, terminal sessions and `!` commands. Config commands keep the launcher, as before.
+
+### Why
+
+- Every command failed on Windows without Git Bash when the launcher was present and WSL had no distribution.
+
+### Why an extension could not handle it
+
+- Shell resolution is a core utility that the built-in tools import.
+
+### Expected merge conflict zones
+
+- LOW: the PATH step of `resolveWindowsBashShell`.
+
+## 2026-12-22 - The WSL launcher rule comes from the agent package (senpi#9159)
+
+### What changed
+
+- `packages/coding-agent/src/utils/windows-bash-shell.ts`: `getBashShellConfig` adds `kind` to the agent package's result; its copy of the WSL launcher rule is gone.
+
+### Why
+
+- Two copies of one rule could drift apart.
+
+### Why an extension could not handle it
+
+- Shell resolution is a core utility that the built-in tools import.
+
+### Expected merge conflict zones
+
+- LOW: `getBashShellConfig` in `windows-bash-shell.ts`.
+
 ## 2026-12-22 - The relaunch marker's name is exported (senpi#9422, PR #9472)
 
 ### What changed

@@ -1,3 +1,22 @@
+## 2026-12-23 - Native Windows Terminal sessions are recognized (senpi#8493)
+
+### What changed
+
+- `packages/tui/src/terminal.ts`: new `isWindowsTerminalNativeSession` holds on `win32` with a non-blank `WT_SESSION` and no SSH or multiplexer. The SSH and multiplexer check moved out of `isDirectWslInteropSession` into a private `isDirectTerminalSession` that both use.
+- `packages/tui/src/index.ts`: exports `isWindowsTerminalNativeSession`.
+
+### Why
+
+- Windows Terminal sends an empty bracketed paste for Ctrl+V on an image-only clipboard on native Windows too, and nothing could tell that session apart.
+
+### Why an extension could not handle it
+
+- Terminal detection is part of `packages/tui`, and the editor needs it before extensions see the input.
+
+### Expected merge conflict zones
+
+- LOW: next to `isDirectWslInteropSession` and `isWindowsTerminalWslSession` in `packages/tui/src/terminal.ts`.
+
 ## 2026-12-22 - Coalesce scheduled TUI frames under stdout write backpressure (senpi#3926, PR #9405)
 
 ### What changed
