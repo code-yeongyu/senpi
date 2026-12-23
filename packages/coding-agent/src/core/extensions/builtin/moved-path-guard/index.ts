@@ -110,6 +110,8 @@ async function refusal(list: readonly Target[], signal?: AbortSignal): Promise<s
 				}
 			} catch (error) {
 				failed ??= uncheckedReason(target.path, lookupFailure(error));
+				// The call is refused whatever the others say, and each of them may still wait for a lookup.
+				stop();
 			}
 		};
 		const checking = (async () => {

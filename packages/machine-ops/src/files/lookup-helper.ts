@@ -215,8 +215,16 @@ export function createLookupHelper(options: LookupHelperOptions = {}): LookupHel
 		);
 		return root;
 	};
+	const start = (): HelperProcess => {
+		const helper = new HelperProcess();
+		// One that ends between two requests answers nothing any more; the next lookup starts another.
+		void helper.gone.then(() => {
+			if (running === helper) running = undefined;
+		});
+		return helper;
+	};
 	const lookUp = async (op: string, path: string, maxBytes: number): Promise<unknown> => {
-		const helper = (running ??= new HelperProcess());
+		const helper = (running ??= start());
 		let answer: Answer;
 		try {
 			answer = await helper.request({ op, path, maxBytes, dead: [...dead.keys()] });

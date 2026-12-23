@@ -23,6 +23,7 @@ function slowFileCalls(): void {
 			clock.passed += SLOW_MS;
 			await vi.advanceTimersByTimeAsync(SLOW_MS);
 		}
+		if (path.includes("STUCK")) return new Promise<string>((_resolve, reject) => clock.release.push(reject));
 		if (path.includes("HANG")) {
 			const hangs = new Promise<string>((_resolve, reject) => clock.release.push(reject));
 			void vi.advanceTimersByTimeAsync(3000);
@@ -89,6 +90,16 @@ describe.skipIf(process.platform === "win32")("moved-path-guard with slow lookup
 		expect(result).toMatchObject({ block: true, reason: expect.stringContaining(hanging) });
 		expect(result?.reason).toContain("did not finish within 2 seconds");
 		expect(result?.reason).toContain("can be sent again");
+	});
+
+	it("refuses at the first lookup that fails, without waiting for the others", async () => {
+		const stuck = Array.from({ length: 10 }, (_, index) => join(project, `STUCK${index}`)).join(" ");
+
+		// No time passes on the fake clock, so waiting for one of the others would never end.
+		expect(await call(`cat /dev/tty ${stuck}`)).toMatchObject({
+			block: true,
+			reason: expect.stringContaining("EBADF"),
+		});
 	});
 
 	it("does not run a call that was stopped during its check", async () => {

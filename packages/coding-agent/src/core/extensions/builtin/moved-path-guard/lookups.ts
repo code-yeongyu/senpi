@@ -100,7 +100,11 @@ export function createCallLookups(): CallLookups {
 	let closed = false;
 	return {
 		ask: async <Op extends keyof LookupAnswers>(op: Op, path: string, maxBytes = 0): Promise<LookupAnswers[Op]> => {
-			const started = await gate.run(path, () => HERE[op](path, maxBytes));
+			const started = await gate.run(path, async () => {
+				// Its call may have been refused or stopped while this lookup waited for its place.
+				if (closed) throw new MachineOpError("policy_denied", "the check is over");
+				return HERE[op](path, maxBytes);
+			});
 			if (started) return inTime(path, started.answer);
 			if (!closed) release ??= gate.helper().use();
 			return gate.helper().ask(op, path, maxBytes, () => closed);
