@@ -18,6 +18,16 @@ export interface StoppedTerminalWork {
 	readonly programsMayRemain: readonly { readonly id: string; readonly runtime: TerminalRuntimeSession }[];
 }
 
+/** Drops the restore state dir of a monitor that already stopped; a failure is returned as text, never thrown. */
+export async function dropStoppedMonitorStateDir(terminalDir: string, monitorId: string): Promise<string | undefined> {
+	try {
+		await removeMonitorStateDir(terminalDir, monitorId);
+		return undefined;
+	} catch (error) {
+		return `stopped, but its state dir could not be removed: ${error instanceof Error ? error.message : String(error)}`;
+	}
+}
+
 /**
  * Tree-kill every live terminal session and every monitor (command, file and rpc watches), and drop each monitor's
  * restore state dir: an explicit kill ends a standing watch for good. Shared by `kill_bash { all: true }` and the
@@ -49,16 +59,9 @@ export async function stopAllTerminalWork(ctx: TerminalToolContext): Promise<Sto
 	if (terminalDir !== undefined)
 		for (const watch of watches) {
 			if (watch.monitorId === undefined) continue;
-			try {
-				await removeMonitorStateDir(terminalDir, watch.monitorId);
-			} catch (error) {
-				failed.push({
-					kind: "monitor",
-					id: watch.monitorId,
-					label: watch.description,
-					reason: `stopped, but its state dir could not be removed: ${error instanceof Error ? error.message : String(error)}`,
-				});
-			}
+			const reason = await dropStoppedMonitorStateDir(terminalDir, watch.monitorId);
+			if (reason !== undefined)
+				failed.push({ kind: "monitor", id: watch.monitorId, label: watch.description, reason });
 		}
 	return {
 		monitors,

@@ -12,6 +12,61 @@
 
 ### Removed
 
+## [2026.12.23-5] - 2026-12-23
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- The wait named by a 503 response or by a JSON error message is passed on for every retryable Anthropic error ([#9496](https://github.com/code-yeongyu/senpi/pull/9496))
+
+### Removed
+
+## [2026.12.23-4] - 2026-12-23
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.23-3] - 2026-12-23
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- The OpenGateway model catalog now matches the gateway: it adds `anthropic/claude-opus-5-6`, `anthropic/claude-sonnet-5-6`, `google/gemini-helium`.
+- The OpenGateway model catalog now matches the gateway: it updates limits, prices, or capabilities for 1 models.
+
+### Fixed
+
+### Removed
+
+## [2026.12.23-2] - 2026-12-23
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- The OpenGateway model catalog now matches the gateway: it updates limits, prices, or capabilities for 1 models.
+
+### Fixed
+
+### Removed
+
 ## [2026.12.23] - 2026-12-23
 
 ### Breaking Changes

@@ -393,6 +393,21 @@ export class RetryFallbackController {
 		return true;
 	}
 
+	/**
+	 * Whether the current model's circuit is open from a failure this session recorded (or an
+	 * exhausted verdict every session shares), so its first provider-health failure must return to the
+	 * chain instead of spending the same-model retry budget (senpi#9431). Under the default `turn`
+	 * revert policy the next turn starts on the chosen model; that request is the probe.
+	 */
+	knownOpenFailureOnCurrentModel(): boolean {
+		if (this.deps.getSettings().retryReasons || !this.deps.circuits) return false;
+		const current = this.deps.getCurrentSelector();
+		if (!current) return false;
+		const base = formatSelector(current.model);
+		if (!this.ownFailures.has(base) && !this.probes.isExhausted(base)) return false;
+		return this.probes.governs(base);
+	}
+
 	async tryFallback(
 		reason: FallbackReason,
 		failure: CircuitFailure & { refusedProvider?: string; modelConfig?: boolean },

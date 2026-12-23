@@ -12,6 +12,70 @@
 
 ### Removed
 
+## [2026.12.23-5] - 2026-12-23
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- A turn waits as long as the server asks on a 503 and on an error inside a stream. Without a usable fallback model it waits up to 30 minutes and shows the time the wait is over; above that it stops at once and names the time ([#9496](https://github.com/code-yeongyu/senpi/pull/9496))
+
+### Removed
+
+## [2026.12.23-4] - 2026-12-23
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- After a provider refuses a message in a reopened session, the next message no longer fails with "Cannot read properties of undefined (reading 'length')" ([#9516](https://github.com/code-yeongyu/senpi/issues/9516))
+
+### Removed
+
+## [2026.12.23-3] - 2026-12-23
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- Claude Opus 5.6 no longer treats waiting on CI or a review as a reason to look for extra work; it finishes what you asked for and says what it is waiting on ([#9505](https://github.com/code-yeongyu/senpi/pull/9505))
+
+### Fixed
+
+- The turn after a model fallback no longer spends the same-model retry budget on a primary whose circuit breaker is still open; the reverted primary receives one probe request and its first failure returns to the fallback chain ([#9431](https://github.com/code-yeongyu/senpi/issues/9431))
+- A session with pictures no longer fails every turn with an invalid base64 error after another process opened the same session: the pictures are read from the session file again ([#1631](https://github.com/code-yeongyu/senpi/issues/1631))
+
+### Removed
+
+## [2026.12.23-2] - 2026-12-23
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- Queued messages in the TUI show their delivery status, and text still queued when a session closes is queued again when it is reopened ([#3549](https://github.com/code-yeongyu/senpi/issues/3549)).
+- When Windows has no usable bash and the bundled shell is not installed, the error now suggests reinstalling with optional dependencies before installing Git for Windows ([#9159](https://github.com/code-yeongyu/senpi/issues/9159))
+
+### Fixed
+
+- A silent provider endpoint no longer spends every same-model retry on the full stream-start bound before trying the fallback chain; `retry.maxSameModelWaitMs` bounds the wait on each model and thinking level, rate-limit retries included (default 300000, 0 disables) ([#9420](https://github.com/code-yeongyu/senpi/issues/9420))
+- Ctrl+V in Windows Terminal attaches a clipboard image in native Windows sessions, as it already did under WSL ([#8493](https://github.com/code-yeongyu/senpi/issues/8493))
+- On Windows without Git Bash, commands run in the bundled shell instead of failing when `C:\Windows\System32\bash.exe` is present but WSL has no Linux distribution. A WSL with a distribution is still used ([#9497](https://github.com/code-yeongyu/senpi/issues/9497))
+
+### Removed
+
 ## [2026.12.23] - 2026-12-23
 
 ### Breaking Changes

@@ -109,7 +109,7 @@ const faults = {
 		["rejected = true", "rejected = true; waiting = true", "visibleWait", "rejectAdmission"],
 		["rejected = true", "rejected = true; pendingResponse = true", "responseOwnedBySchedule", "rejectAdmission"],
 	],
-	"shell-resolve": [['return bundled === "ok" ? "bundled" : "error"', 'return "bundled"', "onlyVerifiedArtifactRuns", "resolve"]],
+	"shell-resolve": [['return bundled === "ok" ? "bundled" : "error"', 'return "bundled"', "onlyVerifiedArtifactRuns", "resolve"], ...[["git", "missingShellIsReinstalledFirst"], ["reinstall", "unusableShellIsReplacedFirst"]].map(([first, rule]) => ['return bundled === "absent" ? "reinstall" : "git"', `return "${first}"`, rule, "resolve"])],
 	"shell-pin-chain": [
 		["built[arch] = pinned", "built[arch] = tagAt", "publishedMatchesPin", "publish"],
 		['  if (green[from] === "none") return\n', "", "npmBytesWereTested", "npmPublish"],
@@ -378,11 +378,27 @@ faults["shell-conformance-case"] = [
 faults["shell-resolve"].push(
 	['if (bundled !== "absent" && starts === 0) starts++', 'if (bundled !== "absent") starts++', "startProbedOnce", "attempt"],
 	['  if (now === "error") {\n    reports++', '  if (now === "error") {\n    attempts++\n    reports++', "unavailableShellRunsNothing", "attempt"],
-	['    finished = "yes"\n    return', "    return", "unavailableShellReportedOnce", "attempt"],
+	['    finished = "yes"\n    return', "    return", "unavailableShellReportedOnce", "attempt"], ...[["false", "emptyLauncherNeverHidesBundled"], ['pathBash !== "none"', "workingSetupsUnchanged"]].map(([condition, rule]) => ['pathBash === "wsl-empty" && withBundled', `${condition} && withBundled`, rule, "resolve"]),
 );
 
 const { models } = JSON.parse(readFileSync("specs/tla/manifest.json", "utf8"));
 assert.ok(models.length > 0, "No models registered");
+faults["turn-start-open-circuit"] = [
+	["if (probeActive) {", "if (false) {", "probeTurnHasSingleAttempt", "primaryFails"],
+	[
+		'if (phase !== "request" || model !== "primary" || primaryHealthy) return',
+		'if (phase !== "request" || model !== "primary") return',
+		"recoveredPrimaryStays",
+		"fallbackSwitches",
+	],
+	[
+		'if (phase !== "request" || model !== "fallback") return\n\tanswers++',
+		'if (phase !== "request" || model !== "fallback") return\n\tanswers += 2',
+		"noDuplicateTurn",
+		"fallbackAnswers",
+	],
+];
+
 faults["same-model-wait-budget"] = [
 	[
 		"const canRetry = retries < MAX_RETRIES && (rungsLeft === 0 || attemptMs < WAIT_BUDGET_MS)",

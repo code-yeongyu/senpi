@@ -1,3 +1,21 @@
+## 2026-12-23 - A 503 passes on the wait in its headers (senpi#9495)
+
+### What changed
+
+- `packages/ai/src/api/anthropic-messages.ts`: the wait in the headers of a 503 is appended to the error text as the canonical marker, as it already was for a 429. Only a 429 also has its text searched for a wait.
+
+### Why
+
+- The wait of a 503 was dropped, so the retry used the default backoff.
+
+### Why an extension could not handle it
+
+- The adapter builds the error text.
+
+### Expected merge conflict zones
+
+- LOW: the `catch` block of the Anthropic stream.
+
 ## 2026-12-22 - A refused config reference is a typed cause of the failed turn (senpi#9465)
 
 ### What changed

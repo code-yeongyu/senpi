@@ -1,3 +1,21 @@
+## 2026-12-23 - Print mode names the time a long wait is over (senpi#9495)
+
+### What changed
+
+- `packages/coding-agent/src/modes/print-mode.ts`: on `auto_retry_start` with a wait of a minute or more, print mode writes the time the wait is over, the attempt and the error to stderr.
+
+### Why
+
+- A print-mode run can now wait up to 30 minutes and would look stuck without a line.
+
+### Why an extension could not handle it
+
+- Print mode writes its own stderr lines.
+
+### Expected merge conflict zones
+
+- LOW: the event handler in `packages/coding-agent/src/modes/print-mode.ts`.
+
 ## 2026-12-22 - A prepare child under Node works only once its lifetime watchdog is armed (senpi#9418)
 
 ### What changed

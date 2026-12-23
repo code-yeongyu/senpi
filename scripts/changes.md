@@ -1,3 +1,21 @@
+## 2026-12-23 - Two faults for the WSL launcher rule (senpi#9497)
+
+### What changed
+
+- `scripts/check-tla-mutations.mjs`: `shell-resolve` gets the old order and a rule that takes a working WSL away. `scripts/realm-census.json` classifies the kept registry answer.
+
+### Why
+
+- The model had no state for a launcher that cannot run a command.
+
+### Why an extension could not handle it
+
+- This is repository tooling.
+
+### Expected merge conflict zones
+
+- LOW: the `shell-resolve` faults.
+
 ## 2026-12-22 - Windows archives carry the process listing script (senpi#9474)
 
 ### What changed

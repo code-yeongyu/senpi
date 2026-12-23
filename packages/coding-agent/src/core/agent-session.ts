@@ -395,7 +395,9 @@ import {
 	type PendingInputSnapshot,
 	type PendingInputUpdate,
 	SessionPendingInputs,
+	TUI_INPUT_ID_PREFIX,
 } from "./pending-input-session.ts";
+import type { PendingInputProjection } from "./pending-input-projection.ts";
 import { recordedClientPreset } from "./permission-mode.ts";
 import { PROMPT_CACHE_SAFE_WAIT_ENV, resolvePromptCacheSafeWaitSeconds } from "./prompt-cache-budget.ts";
 import { PromptCachePrefixBuilds } from "./prompt-cache-prefix-request.ts";
@@ -437,7 +439,7 @@ import { SelectorCooldowns } from "./retry-fallback/cooldown.ts";
 import {
 	classifyRateLimitedWait,
 	degradeWithoutFallback,
-	type HintTier,
+	NO_FALLBACK_WAIT_LIMIT_MS,
 	nextInTurnDelayMs,
 	type ProbePhase,
 	probeBackSchedule,
@@ -500,6 +502,7 @@ import type { ChildLifecycleReport, LifecycleApi, SessionLifecycleEvent } from "
 import { createSessionLogger, type SessionLogger } from "./session-log.ts";
 import { compactionReplyLanguageFields } from "./compaction-reply-language.ts";
 import type { BranchSummaryEntry, CompactionEntry, SessionEntry, SessionProjection } from "./session-manager.ts";
+import { withoutResidentTokens } from "./session-resident-tokens.ts";
 import {
 	buildSessionContext,
 	buildSessionProjection,
@@ -2254,7 +2257,8 @@ export class AgentSession {
 			sessionManager: this.sessionManager,
 			nextQueuedId: () => this._mintQueuedId(),
 			onChange: (update) => this._emit({ type: "pending_input_update", ...update }),
-			// Input a move put back is in the journal only; the session queues it like any restored follow-up (senpi#6481).
+			// Input a move put back, or typed into a TUI that closed, is in the journal only; the session queues it like
+			// any restored input (senpi#6481, senpi#3549).
 			restoreRequeued: (inputs) => {
 				for (const { clientMessageId, text, mode, queuedId } of inputs)
 					this._enqueuePreparedInput({ clientMessageId, text, mode, queuedId });
@@ -3217,10 +3221,11 @@ export class AgentSession {
 		this.agent.transformContext = async (messages, signal) => {
 			// The idle path tokenizes agent.state.messages in place; every provider
 			// request re-hydrates here so tokens can never reach a model.
-			this.sessionManager.getResidentStore().materializeInPlace(messages);
+			const missing = this.sessionManager.getResidentStore().materializeInPlace(messages);
+			const readable = missing.size === 0 ? messages : await this._restoreForRequest(messages, missing);
 			const model = this.model;
 			const shaped = this._requestShapeRecovery.apply(
-				previousTransformContext ? await previousTransformContext(messages, signal) : messages,
+				previousTransformContext ? await previousTransformContext(readable, signal) : readable,
 			);
 			const transformed =
 				model !== undefined && supportsConfigurationUpdate(model)
@@ -3877,10 +3882,42 @@ export class AgentSession {
 	 */
 	private _runtimeMessages(): AgentMessage[] {
 		if (this._runtimeMessagesTokenized) {
-			this._runtimeMessagesTokenized = false;
-			this.sessionManager.getResidentStore().materializeInPlace(this.agent.state.messages);
+			// What could not be read stays marked: the next provider request restores it (senpi#1631).
+			const missing = this.sessionManager.getResidentStore().materializeInPlace(this.agent.state.messages);
+			this._runtimeMessagesTokenized = missing.size > 0;
 		}
 		return this.agent.state.messages;
+	}
+
+	/** Strings the session file does not hold either; it is not read again for them. */
+	private readonly _unrestorableStrings = new Set<string>();
+
+	/**
+	 * `messages` as a provider may see them when the blobs of `missing` are gone: the strings are read from the session
+	 * file again, and one that is not there either is replaced by a note, because a token in its place fails this request
+	 * and every later one (senpi#1631).
+	 */
+	private async _restoreForRequest(
+		messages: AgentMessage[],
+		missing: ReadonlySet<string>,
+	): Promise<AgentMessage[]> {
+		const store = this.sessionManager.getResidentStore();
+		const wanted = new Set([...missing].filter((id) => !this._unrestorableStrings.has(id)));
+		let error: unknown;
+		if (wanted.size > 0) {
+			try {
+				for (const id of await this.sessionManager.restoreResidentStrings(wanted)) this._unrestorableStrings.add(id);
+			} catch (cause) {
+				error = cause;
+			}
+		}
+		const lost = store.hydrateFromMemory(messages);
+		this._sessionLogger.warn("resident_strings_restored", {
+			missing: missing.size,
+			lost: lost.size,
+			...(error === undefined ? {} : { error: error instanceof Error ? error.message : String(error) }),
+		});
+		return lost.size === 0 ? messages : withoutResidentTokens(messages, store);
 	}
 
 	/** Byte-derived size of the context an admission decision would carry. */
@@ -4850,7 +4887,8 @@ export class AgentSession {
 			return true;
 		}
 
-		if (providerDelayMs <= this.settingsManager.getProviderRetrySettings().maxRetryDelayMs) {
+		const { maxRetryDelayMs } = this.settingsManager.getProviderRetrySettings();
+		if (providerDelayMs <= Math.max(maxRetryDelayMs, NO_FALLBACK_WAIT_LIMIT_MS)) {
 			return true;
 		}
 		return this._retryFallback.canTryFallback();
@@ -10605,10 +10643,13 @@ export class AgentSession {
 	/**
 	 * Under a #3131 hold, input a sender waits on (an RPC input with a client id, a peer delivery) fails with the typed
 	 * hold error instead of staying parked on an idle session. A person's TUI input stays queued and visible: they see
-	 * the error and decide. Inputs snapshotted once, so input arriving during the refusal is not refused with them.
+	 * the error and decide. It has a client id too (senpi#3549), so its id namespace tells it apart. Inputs snapshotted
+	 * once, so input arriving during the refusal is not refused with them.
 	 */
 	private async _rejectQueuedInputsForUsageHold(error: AccountUsageLimitError): Promise<void> {
-		const waited = this.getQueuedInputs().filter((input) => input.clientMessageId !== undefined);
+		const waited = this.getQueuedInputs().filter(
+			(input) => input.clientMessageId !== undefined && !input.clientMessageId.startsWith(TUI_INPUT_ID_PREFIX),
+		);
 		try {
 			await this._pendingInputs.rejectBeforeDispatch(
 				waited.flatMap((input) => (input.clientMessageId === undefined ? [] : [input.clientMessageId])),
@@ -10806,6 +10847,11 @@ export class AgentSession {
 	/** The pending inputs in durable custody, and an explicit outcome for each id the caller already knows. */
 	getPendingInputs(knownClientMessageIds?: readonly string[]): Promise<PendingInputSnapshot> {
 		return this._pendingInputs.snapshot(knownClientMessageIds);
+	}
+
+	/** `getPendingInputs` for a renderer that cannot wait: a change still being recorded is not in it yet. */
+	readPendingInputs(): readonly PendingInputProjection[] {
+		return this._pendingInputs.current();
 	}
 
 	getQueuedInputs(): readonly QueuedInput[] {
@@ -13759,15 +13805,14 @@ export class AgentSession {
 		// responses can still compact and do not reset context accounting.
 		let contextTokens: number;
 		let staleUsageContentTokens: number | undefined;
-		if (inlineReason) {
+		if (inlineReason || !usageScope.usageMatchesProjection) {
+			// A loaded entry's structure holds no text to count: the messages come from the session's context (senpi#7775).
 			contextTokens = this._estimatePrePromptContextTokens(
 				this._persistedContextInMemory() ?? (await this._readPersistedContext()),
 			);
 		} else {
 			const directContextTokens = assistantMessage.usage ? calculateContextTokens(assistantMessage.usage) : 0;
-			if (!usageScope.usageMatchesProjection) {
-				contextTokens = estimateProjectedContextTokens(buildProjection(), branch, this._requestPrefix()).tokens;
-			} else if (assistantMessage.stopReason !== "error" && directContextTokens !== 0) {
+			if (assistantMessage.stopReason !== "error" && directContextTokens !== 0) {
 				contextTokens = this._resolveThresholdContextTokens(directContextTokens);
 			} else {
 				const messages = filterContextExcludedMessages(this.agent.state.messages);
@@ -15666,16 +15711,30 @@ export class AgentSession {
 	}
 
 	/**
+	 * The final error of a turn that will not sleep through the wait a server named: how long, and until when.
+	 */
+	private _refusedWaitText(waitMs: number, providerError: string | undefined): string {
+		const until = new Date(Date.now() + waitMs).toLocaleString("en-US", {
+			year: "numeric",
+			month: "short",
+			day: "numeric",
+			hour: "numeric",
+			minute: "2-digit",
+			timeZoneName: "short",
+		});
+		return `The provider asked to wait ${Math.ceil(waitMs / 1000)}s (until ${until}) before the next request, and no fallback model can take the turn. Wait until then, or choose another model. Provider error: ${providerError ?? "none"}`;
+	}
+
+	/**
 	 * A 429-class failure with no usable fallback candidate must not fail the
 	 * turn with zero attempts: a provider answering 429 is asking for a retry.
-	 * No-hint and tier2 waits degrade to same-model in-turn retries under the
-	 * normal retry budget (tier2 clamps the hinted wait to the in-turn cap);
-	 * only tier3 hour-plus waits stay terminal, with the requested wait named
-	 * in the final error. Returns the in-turn retry delay, or undefined after
-	 * emitting the terminal auto_retry_end.
+	 * It degrades to same-model in-turn retries under the normal retry budget,
+	 * after the wait the server named. Only a wait above
+	 * `NO_FALLBACK_WAIT_LIMIT_MS` is terminal, with the time named in the final
+	 * error. Returns the in-turn retry delay, or undefined after emitting the
+	 * terminal auto_retry_end.
 	 */
 	private _degradeRateLimitedWithoutFallback(
-		tier: HintTier,
 		hintMs: number | undefined,
 		message: AssistantMessage,
 		errorMessage: string,
@@ -15684,7 +15743,6 @@ export class AgentSession {
 		// Budget checks use the resolved profile (same value as settings.maxRetries
 		// for providers without a declared profile).
 		const turnMaxRetries = this._resolveRetryProfile().turn.maxRetries;
-		const hintSettings = this.settingsManager.getHintPolicySettings();
 		const finishRetryAttempt = (attempt: number, finalError: string | undefined) => {
 			const exhaustedChainKey = this._retryFallback.exhaustedChainKey;
 			if (exhaustedChainKey) {
@@ -15700,27 +15758,9 @@ export class AgentSession {
 			this._resetHintTierState();
 			this._resolveRetry();
 		};
-		const degraded = degradeWithoutFallback(
-			tier,
-			hintMs,
-			this._retryAttempt + 1,
-			settings.baseDelayMs,
-			hintSettings.hintedWaitCapMs,
-		);
+		const degraded = degradeWithoutFallback(hintMs, this._retryAttempt + 1, settings.baseDelayMs);
 		if (degraded.kind === "fail") {
-			const waitSeconds = Math.ceil(degraded.hintMs / 1000);
-			const until = new Date(Date.now() + degraded.hintMs).toLocaleString("en-US", {
-				year: "numeric",
-				month: "short",
-				day: "numeric",
-				hour: "numeric",
-				minute: "2-digit",
-				timeZoneName: "short",
-			});
-			finishRetryAttempt(
-				this._retryAttempt,
-				`The provider asked to wait ${waitSeconds}s (until ${until}) before the next request, and no fallback model can take the turn. Wait until then, or choose another model. Provider error: ${message.errorMessage ?? "none"}`,
-			);
+			finishRetryAttempt(this._retryAttempt, this._refusedWaitText(degraded.hintMs, message.errorMessage));
 			return undefined;
 		}
 		this._retryAttempt++;
@@ -15880,17 +15920,19 @@ export class AgentSession {
 				// The fallback starts fresh; the failed model's transient attempts do not carry over.
 				this._retryAttempt = 1;
 			}
-		} else if (this._isCircuitProbeOnCurrentModel() && this._retryFallback.canTryFallback()) {
-			// A half-open probe proves nothing by retrying: its first provider-health
-			// failure reopens the circuit and moves on instead of spending the budget.
-			switchedFallback = await tryFallback("transient", {
+		} else if (
+			(this._isCircuitProbeOnCurrentModel() || this._retryFallback.knownOpenFailureOnCurrentModel()) &&
+			this._retryFallback.canTryFallback() &&
+			(await tryFallback("transient", {
 				errorMessage,
 				retryAfterMs: this._getProviderRetryDelayMs(errorMessage),
-			});
-			if (!switchedFallback) {
-				this._resolveRetry();
-				return "not-handled";
-			}
+			}))
+		) {
+			// A half-open probe — or a reverted primary whose circuit is still open from this
+			// session's own failure — proves nothing by retrying: its first provider-health
+			// failure returns to the chain instead of spending the same-model retry budget.
+			// When every candidate refuses the switch, the ordinary same-model budget below applies.
+			switchedFallback = true;
 			this._retryAttempt = 1;
 		} else {
 			// A provider-stream stall is an ordinary transient failure: it consumes
@@ -15952,7 +15994,7 @@ export class AgentSession {
 					if (switchedFallback) {
 						this._retryAttempt = 1;
 					} else {
-						const degradedDelayMs = this._degradeRateLimitedWithoutFallback(tier, hintMs, message, errorMessage);
+						const degradedDelayMs = this._degradeRateLimitedWithoutFallback(hintMs, message, errorMessage);
 						if (degradedDelayMs === undefined) return "not-handled";
 						hintTierDelayMs = degradedDelayMs;
 					}
@@ -16041,7 +16083,7 @@ export class AgentSession {
 							this._armProbeBackForDemotedSelector(selector, remainingHintMs);
 						}
 					} else {
-						const degradedDelayMs = this._degradeRateLimitedWithoutFallback(tier, hintMs, message, errorMessage);
+						const degradedDelayMs = this._degradeRateLimitedWithoutFallback(hintMs, message, errorMessage);
 						if (degradedDelayMs === undefined) return "not-handled";
 						hintTierDelayMs = degradedDelayMs;
 					}
@@ -16106,12 +16148,13 @@ export class AgentSession {
 					this._retryAttempt = 1;
 				}
 			}
-			if (!switchedFallback) {
+			// No model can take over: a wait up to the fixed limit is slept through below.
+			if (!switchedFallback && providerDelayMs > NO_FALLBACK_WAIT_LIMIT_MS) {
 				this._emit({
 					type: "auto_retry_end",
 					success: false,
 					attempt: this._retryAttempt,
-					finalError: `Provider requested retry delay ${providerDelayMs}ms, exceeding configured maximum ${maxRetryDelayMs}ms`,
+					finalError: this._refusedWaitText(providerDelayMs, message.errorMessage),
 				});
 				this._retryAttempt = 0;
 				this._resetHintTierState();
@@ -16152,8 +16195,9 @@ export class AgentSession {
 		// (kimi-code) is explicitly uncapped, so a wait the over-ceiling gate above
 		// admitted passes through verbatim; a number is the profile's own cap. The
 		// settings cap applies only when the profile declares no ceiling of its own
-		// (the tiered senpi-default).
-		const agentCeilingMs = this._agentDelayCeilingMs(retryProfile, settings.maxAgentDelayMs);
+		// (the tiered senpi-default), and its default never cuts a wait the server named:
+		// the gates above decided whether that wait is served.
+		const agentCeilingMs = this._agentDelayCeilingMs(retryProfile, settings.maxAgentDelayMs, providerDelayMs);
 		const delayMs = Math.min(plannedDelayMs, agentCeilingMs ?? Number.MAX_SAFE_INTEGER);
 		// Prepare before auto_retry_start so an immediate Esc can cancel the retry sleep.
 		this._retryAbortController = new AbortController();
@@ -16315,16 +16359,19 @@ export class AgentSession {
 
 	/**
 	 * The ceiling on one agent-level wait: an explicitly configured `retry.maxAgentDelayMs` wins, then a profile's own
-	 * override-mode turn ceiling (`null` is explicitly uncapped, as kimi-code declares), then the settings default.
+	 * override-mode turn ceiling (`null` is explicitly uncapped, as kimi-code declares), then the settings default,
+	 * raised to `serverWaitMs` when the caller serves a wait the server named.
 	 */
 	private _agentDelayCeilingMs(
 		retryProfile: ReturnType<SettingsManager["resolveRetryProfile"]>,
 		settingsCeilingMs: number,
+		serverWaitMs = 0,
 	): number | null {
 		const profileTurnCeilingMs =
 			retryProfile.turn.serverHint.mode === "override" ? retryProfile.turn.serverHint.ceiling.maxDelayMs : undefined;
 		const userConfigured = this.settingsManager.isRetryMaxAgentDelayMsConfigured?.() ?? false;
-		return userConfigured || profileTurnCeilingMs === undefined ? settingsCeilingMs : profileTurnCeilingMs;
+		if (userConfigured) return settingsCeilingMs;
+		return profileTurnCeilingMs === undefined ? Math.max(settingsCeilingMs, serverWaitMs) : profileTurnCeilingMs;
 	}
 
 	/**
