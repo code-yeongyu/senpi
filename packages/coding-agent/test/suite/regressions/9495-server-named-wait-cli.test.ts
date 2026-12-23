@@ -138,18 +138,14 @@ describe("a server that names its wait (senpi#9495)", () => {
 			},
 		],
 		["an overloaded error event in a 200 stream", refuseInStream],
-	])(
-		"waits, sends again and succeeds after %s",
-		async (_name, refuse) => {
-			const turn = await runTurn(refuse);
+	])("waits, sends again and succeeds after %s", async (_name, refuse) => {
+		const turn = await runTurn(refuse);
 
-			expect(turn, turn.stderr).toMatchObject({ code: 0, requests: 2 });
-			expect(turn.stdout).toContain("recovered");
-			// Timers may fire a few milliseconds early.
-			expect(turn.waitedMs).toBeGreaterThanOrEqual(WAIT_MS - 50);
-		},
-		60_000,
-	);
+		expect(turn, turn.stderr).toMatchObject({ code: 0, requests: 2 });
+		expect(turn.stdout).toContain("recovered");
+		// Timers may fire a few milliseconds early.
+		expect(turn.waitedMs).toBeGreaterThanOrEqual(WAIT_MS - 50);
+	});
 
 	it("tells the user until when it waits", async () => {
 		const startedAt = Date.now();
@@ -170,7 +166,7 @@ describe("a server that names its wait (senpi#9495)", () => {
 		for (let at = startedAt + 600_000; at < Date.now() + 660_000; at += 60_000) possible.push(clock(at));
 		expect(possible).toContain(/Waiting until (\d\d:\d\d)/.exec(turn.stderr)?.[1]);
 		expect(turn.requests).toBe(1);
-	}, 60_000);
+	});
 
 	it("waits past maxRetryDelayMs when no fallback model is configured", async () => {
 		const turn = await runTurn(
@@ -184,5 +180,5 @@ describe("a server that names its wait (senpi#9495)", () => {
 		expect(turn, turn.stderr).toMatchObject({ code: 0, requests: 2 });
 		expect(turn.stdout).toContain("recovered");
 		expect(turn.waitedMs).toBeGreaterThanOrEqual(WAIT_MS - 50);
-	}, 60_000);
+	});
 });
