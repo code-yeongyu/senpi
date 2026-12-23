@@ -172,7 +172,7 @@ import {
 } from "../../core/model-resolver.ts";
 import { CredentialSynchronizationError } from "../../core/model-runtime.ts";
 import { customModelCommand } from "./custom-model-command.ts";
-import type { PendingInputProjection } from "../../core/pending-input-projection.ts";
+import { isDeliveryProjection, type PendingInputProjection } from "../../core/pending-input-projection.ts";
 import { tuiInputId } from "../../core/pending-input-session.ts";
 import { formatProviderFailure } from "../../core/provider-failure.ts";
 import { failureAlreadyDescribed, headNoticeShownElsewhere } from "./provider-error-description.ts";
@@ -8324,7 +8324,8 @@ export class InteractiveMode {
 			...recorded
 				.filter(
 					(input) =>
-						(input.state === "sending" || input.state === "failed") && !queuedIds.has(input.clientMessageId),
+						(input.state === "sending" || input.state === "failed" || isDeliveryProjection(input)) &&
+						!queuedIds.has(input.clientMessageId),
 				)
 				.map((input) => ({ text: input.text, mode: input.requestedMode, status: input.statusText })),
 			...queued.map(({ text, mode, clientMessageId }) => {

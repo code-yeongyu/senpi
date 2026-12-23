@@ -2258,6 +2258,7 @@ export class AgentSession {
 			sessionManager: this.sessionManager,
 			nextQueuedId: () => this._mintQueuedId(),
 			onChange: (update) => this._emit({ type: "pending_input_update", ...update }),
+			queuedDeliveries: () => this.externalAdmission.queuedDeliveries(),
 			// Input a move put back, or typed into a TUI that closed, is in the journal only; the session queues it like
 			// any restored input (senpi#6481, senpi#3549).
 			restoreRequeued: (inputs) => {
@@ -2431,6 +2432,7 @@ export class AgentSession {
 			now: this._fallbackNow,
 		});
 		this._extensionRunnerRef = config.extensionRunnerRef;
+		this.externalAdmission.onQueuedDelivery((delivery, state) => this._pendingInputs.announceDelivery(delivery, state));
 		// Read at admission, so a reloaded runner hears it; before any turn takes the delivery (oh-my-openagent#15221).
 		this.externalAdmission.onAdmitted((admitted) => {
 			void this._extensionRunner
