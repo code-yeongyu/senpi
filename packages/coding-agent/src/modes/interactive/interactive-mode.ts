@@ -1268,10 +1268,15 @@ export class InteractiveMode {
 	private version: string;
 	private isInitialized = false;
 	private onInputCallback?: (input: InteractiveUserInput) => void;
-	/** Input that waits for the main loop: sent before it runs, or while a finished turn settles. */
+	/** Input on its way to the engine's queue, by client message id: it has no record there yet. */
+	private readonly submittingInputs = new Map<string, PendingMessageRow>();
+	private engineQueueTail: Promise<void> = Promise.resolve();
+	/** Input sent before the main loop runs. */
 	private pendingUserInputs: InteractiveUserInput[] = [];
 	/** The main loop's prompt was submitted and has not started its turn yet. */
 	private mainLoopStarting = false;
+	/** The main loop has not come back for input: its prompt lasts until the turn has settled. */
+	private mainLoopBusy = false;
 	private agentIdle = false;
 	/** A deadline stopped the current run: its Working row stays down until the next run starts (senpi#8804). */
 	private deadlineStoppedRun = false;
@@ -2349,6 +2354,7 @@ export class InteractiveMode {
 		while (true) {
 			const userInput = await this.getUserInput();
 			this.mainLoopStarting = true;
+			this.mainLoopBusy = true;
 			try {
 				const content = await mentionedMedia(userInput.text, this.sessionManager.getCwd());
 				await this.session.prompt(userInput.text, {
@@ -2366,6 +2372,8 @@ export class InteractiveMode {
 				this.mainLoopStarting = false;
 				userInput.ticket?.release();
 			}
+			await this.runInputSentDuringSettle();
+			this.mainLoopBusy = false;
 		}
 	}
 
@@ -5661,10 +5669,19 @@ export class InteractiveMode {
 				};
 				if (this.onInputCallback) {
 					this.onInputCallback({ ...submission, pendingEchoId: this.beginUserEcho(text, images) });
+				} else if (this.mainLoopBusy && this.pendingUserInputs.length === 0) {
+					// The turn ended but settle still runs (senpi#6425): the engine records the input, which waits in the
+					// pending region and then starts a turn of its own.
+					this.editor.addToHistory?.(text);
+					try {
+						await this.queueInEngine(text, "followUp", images, unknownCommandAsText, true);
+					} finally {
+						ticket?.release();
+					}
+					return;
 				} else {
-					// The main loop does not run yet, or it is still inside the previous prompt (its turn ended but settle
-					// runs, senpi#6425): the input waits in the pending region and gets its echo when the loop takes it for
-					// the next turn.
+					// The main loop does not run yet: the input waits in the pending region and gets its echo when the loop
+					// takes it.
 					this.pendingUserInputs.push(submission);
 					this.updatePendingMessagesDisplay();
 					this.ui.requestRender();
@@ -7576,6 +7593,15 @@ export class InteractiveMode {
 		);
 	}
 
+	/** Input sent while a turn settled starts its own turns, in the order it was sent (senpi#6425). */
+	private async runInputSentDuringSettle(): Promise<void> {
+		for (;;) {
+			const recorded = this.engineQueueTail;
+			await recorded;
+			if (!(await this.session.runOwnTurnInput()) && recorded === this.engineQueueTail) return;
+		}
+	}
+
 	async getUserInput(): Promise<InteractiveUserInput> {
 		const queuedInput = this.pendingUserInputs.shift();
 		if (queuedInput !== undefined) {
@@ -8338,6 +8364,9 @@ export class InteractiveMode {
 				const input = clientMessageId === undefined ? undefined : byId.get(clientMessageId);
 				return input === undefined ? { text, mode } : { text: input.text, mode, status: input.statusText };
 			}),
+			...[...this.submittingInputs]
+				.filter(([clientMessageId]) => !byId.has(clientMessageId) && !queuedIds.has(clientMessageId))
+				.map(([, row]) => row),
 		];
 		return [...rows.filter((row) => row.mode === "steer"), ...rows.filter((row) => row.mode === "followUp")];
 	}
@@ -8471,22 +8500,51 @@ export class InteractiveMode {
 		const images = this.takeSubmissionImages(text);
 		this.editor.addToHistory?.(text);
 		this.editor.setText("");
-		const options = {
-			clientMessageId: tuiInputId(this.session.sessionId),
-			...(unknownCommandAsText ? {} : { refuseUnknownCommand: true }),
-		};
-		let disposition: Awaited<ReturnType<AgentSession["steer"]>>;
-		try {
-			disposition =
-				mode === "steer"
-					? await this.session.steer(text, images, options)
-					: await this.session.followUp(text, images, options);
-		} catch (error) {
-			if (error instanceof UnknownCommandError && this.reportUnknownCommandRejection(error, text)) return;
-			throw error;
-		}
-		this.updatePendingMessagesDisplay();
+		const disposition = await this.queueInEngine(text, mode, images, unknownCommandAsText);
 		if (disposition === "queued") this.showStatus("Queued message for after compaction");
+	}
+
+	/**
+	 * Queues input under a client message id, in the order it was sent. Its row shows at once, not only when the engine has
+	 * recorded it. With `ownTurn` the input starts a turn of its own, so its file mentions are read as for any prompt.
+	 */
+	private async queueInEngine(
+		text: string,
+		mode: "steer" | "followUp",
+		images: ImageContent[],
+		unknownCommandAsText: boolean,
+		ownTurn = false,
+	): Promise<"queued" | "handled" | "refused"> {
+		const { session } = this;
+		const clientMessageId = tuiInputId(session.sessionId);
+		this.submittingInputs.set(clientMessageId, { text, mode });
+		this.updatePendingMessagesDisplay();
+		this.ui.requestRender();
+		const send = async () => {
+			const content = ownTurn ? await mentionedMedia(text, session.sessionManager.getCwd()) : [];
+			const options = {
+				clientMessageId,
+				...(ownTurn ? { ownTurn } : {}),
+				...(content.length > 0 ? { content } : {}),
+				...(unknownCommandAsText ? {} : { refuseUnknownCommand: true }),
+			};
+			return mode === "steer" ? session.steer(text, images, options) : session.followUp(text, images, options);
+		};
+		const sent = this.engineQueueTail.then(send);
+		this.engineQueueTail = sent.then(
+			() => undefined,
+			() => undefined,
+		);
+		try {
+			return await sent;
+		} catch (error) {
+			if (error instanceof UnknownCommandError && this.reportUnknownCommandRejection(error, text)) return "refused";
+			throw error;
+		} finally {
+			this.submittingInputs.delete(clientMessageId);
+			this.updatePendingMessagesDisplay();
+			this.ui.requestRender();
+		}
 	}
 
 	private hasRegisteredCommand(command: string): boolean {

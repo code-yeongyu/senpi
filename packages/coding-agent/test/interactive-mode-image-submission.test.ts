@@ -136,6 +136,9 @@ interface ModeContext {
 	takeSubmissionImages?: (submittedText: string) => ImageContent[];
 	reconcilePendingImages?: (order: number[]) => void;
 	queueCompactionSubmission?: (text: string, mode: "steer" | "followUp") => void;
+	queueInEngine?: (...args: unknown[]) => unknown;
+	submittingInputs?: Map<string, unknown>;
+	engineQueueTail?: Promise<void>;
 	getUserInput?: () => Promise<UserSubmission>;
 	buildMainLoopPromptOptions?: (userInput: UserSubmission) => unknown;
 	isExtensionCommand?: (text: string) => boolean;
@@ -156,6 +159,7 @@ type ModePrototype = {
 	reconcilePendingImages(this: ModeContext, order: number[]): void;
 	subscribeImageMarkers(this: ModeContext, editor: unknown): void;
 	queueCompactionSubmission(this: ModeContext, text: string, mode: "steer" | "followUp"): void;
+	queueInEngine(this: ModeContext, ...args: unknown[]): unknown;
 	takeSubmissionImages(this: ModeContext, submittedText: string): ImageContent[];
 	buildMainLoopPromptOptions(this: ModeContext, userInput: UserSubmission): unknown;
 	isExtensionCommand(this: ModeContext, text: string): boolean;
@@ -283,6 +287,9 @@ function createModeContext(): ModeContext {
 	// through the receiver; a plain object has no prototype chain, so stand in.
 	context.reconcilePendingImages = (order: number[]) => proto.reconcilePendingImages.call(context, order);
 	context.queueCompactionSubmission = (text, mode) => proto.queueCompactionSubmission.call(context, text, mode);
+	context.queueInEngine = (...args) => proto.queueInEngine.call(context, ...args);
+	context.submittingInputs = new Map();
+	context.engineQueueTail = Promise.resolve();
 	return context;
 }
 
