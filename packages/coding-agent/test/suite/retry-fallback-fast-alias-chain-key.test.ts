@@ -66,6 +66,8 @@ describe("a chain keyed by a -fast alias governs the base model the session runs
 		});
 	}
 
+	// senpi#9580: the standard tier of the same model is a rung of its own after the -fast one.
+
 	/** Answers in order and notes each request's model and the tier it carries on the wire. */
 	function script(harness: Harness, answers: ReturnType<typeof fauxAssistantMessage>[]): unknown[][] {
 		const requests: unknown[][] = [];

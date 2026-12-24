@@ -22,6 +22,7 @@ const fast = model("gpt-6-luna-fast");
 const BASE = `${PROVIDER}/${base.id}`;
 const FAST = `${PROVIDER}/${fast.id}`;
 
+// senpi#9580: a fast session's failures belong to the -fast rung, not to the standard tier after it.
 describe("health of the -fast rung a fast session runs on", () => {
 	it("#given the fast rung failed #when the provider names the base model in a later answer #then the failure is cleared", () => {
 		const logger = { debug: () => {}, info: () => {}, warn: () => {} };
