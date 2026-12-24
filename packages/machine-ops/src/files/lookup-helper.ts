@@ -91,7 +91,7 @@ async function mountOf(path: string): Promise<string> {
 const doesNotAnswer = (mount: string): MachineOpError =>
 	new MachineOpError("policy_denied", `the file system at ${mount} does not answer`);
 
-type Answer = { readonly value?: unknown; readonly code?: string; readonly dead?: string };
+type Answer = { readonly value?: unknown; readonly code?: string; readonly dead?: string; readonly own?: true };
 
 /** One helper process and the one request it works on. */
 class HelperProcess {
@@ -250,6 +250,8 @@ export function createLookupHelper(options: LookupHelperOptions = {}): LookupHel
 			throw doesNotAnswer(await giveUp(helper, helper.at));
 		}
 		if (answer.dead !== undefined) throw doesNotAnswer(answer.dead);
+		if (answer.own)
+			throw new MachineOpError("policy_denied", `${path} names the process that asks; only that process can answer`);
 		if (answer.code !== undefined) throw Object.assign(new Error(answer.code), { code: answer.code });
 		return answer.value;
 	};
