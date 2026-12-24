@@ -5,7 +5,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { hasFunctions, realmRegistry } from "@earendil-works/pi-realm-registry";
 import { MachineOpError } from "../errors.ts";
-import { canonicalizeFilesystemPath } from "../policy/filesystem.ts";
+import { canonicalizeFilesystemPath, canonicalizeWithin } from "../policy/filesystem.ts";
 import { isMissingPathError } from "./bounded-realpath.ts";
 import { filesystemAnswer, openAnswered } from "./filesystem-answer.ts";
 
@@ -103,12 +103,32 @@ async function metadata(path: string): Promise<BigIntStats | undefined> {
 	}
 }
 
+/**
+ * A protected name has nothing to do with most calls, and a lookup also waits for a free thread of the shared filesystem
+ * pool, so a busy pool must not refuse them: this deadline is longer than the one a call's own path gets (senpi#9596).
+ */
+const PROTECTED_NAME_DEADLINE_MS = 10_000;
+
+/** Where a protected name leads. No answer still refuses `path`, because it may be the identity under another name. */
+async function resolveProtectedName(name: string, path: string): Promise<string> {
+	try {
+		return await canonicalizeWithin(name, PROTECTED_NAME_DEADLINE_MS);
+	} catch (error) {
+		if (!(error instanceof MachineOpError)) throw error;
+		throw new MachineOpError(
+			error.code,
+			`${path} was refused: ${name} is protected and did not resolve before its deadline, so whether they are the same file is unknown. Nothing was opened; the same call can be sent again.`,
+			{ cause: error },
+		);
+	}
+}
+
 /** Metadata only. Volume semantics, not the platform name, determine case and aliases. */
 export async function checkIdentityAccess(path: string, opened?: BigIntStats): Promise<void> {
 	const canonical = await canonicalizeFilesystemPath(path);
 	const info = opened ?? (await metadata(canonical));
 	for await (const name of protectedNames(canonical, info !== undefined)) {
-		if (resolve(name) === canonical || (!info && (await canonicalizeFilesystemPath(name)) === canonical)) {
+		if (resolve(name) === canonical || (!info && (await resolveProtectedName(name, path)) === canonical)) {
 			throw new MachineOpError("policy_denied", `IDENTITY_FILE_REFUSED ${name}`);
 		}
 		if (info) {
