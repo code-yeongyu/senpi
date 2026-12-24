@@ -1,6 +1,10 @@
 {
 	"documentation": "Frozen, shrink-only ledger for test/suite/no-sync-callers-in-session-path.test.ts. Every call on the RPC session path into a function that runs synchronous fs, crypto or zlib work or a blocking primitive (itself or through what it calls), keyed `<callee file> <callee symbol> <- <caller file> <caller symbol>`, with the number of call sites. The call-site ledger and baseline cannot see a new caller of a function that already does sync work; this one can. A new key or a higher count fails (make the new call asynchronous, or pass in what it would read); a key that no longer occurs, or a lower count, fails until it is lowered or deleted here. An entry added after the freeze names its reason under `reasons`.",
 	"reasons": {
+		"src/core/session-manager.ts getBranch <- src/core/extensions/builtin/goal/branch-facts.ts readGoalBranchFacts": "senpi#9607: the awaited branch read collectTurnEndLivenessInput ran at every turn end, moved behind the remembered facts; it now runs only when the branch did not simply grow. The second site serves a session manager that offers only getBranch.",
+		"src/core/session-manager.ts getEntry <- src/core/extensions/builtin/goal/branch-facts.ts appendedSince": "senpi#9607: awaited reads of only the entries appended since the last read, in place of a read of the whole branch.",
+		"src/core/extensions/builtin/goal/branch-facts.ts appendedSince <- src/core/extensions/builtin/goal/branch-facts.ts readGoalBranchFacts": "senpi#9607: the walk over the appended entries; it only awaits getEntry.",
+		"src/core/extensions/builtin/goal/branch-facts.ts readGoalBranchFacts <- src/core/extensions/builtin/goal/turn-end-liveness-report.ts collectTurnEndLivenessInput": "senpi#9607: replaces this function's own getBranch call.",
 		"src/core/extensions/runner.ts createContext <- src/core/extensions/runner.ts start": "senpi#9470: input and before_agent_start handlers run on the same budgeted walk as the lifecycle events, so the calls emitInput and emitBeforeAgentStart made per handler are counted here instead; per handler and event, as before.",
 		"src/core/extensions/runner.ts reportHandlerFailure <- src/core/extensions/runner.ts settle": "senpi#9470: input and before_agent_start handlers run on the same budgeted walk as the lifecycle events, so the calls emitInput and emitBeforeAgentStart made per handler are counted here instead; per handler and event, as before.",
 		"src/core/extensions/runner.ts reportStoppedHandler <- src/core/extensions/runner.ts skip": "senpi#9470: input and before_agent_start handlers run on the same budgeted walk as the lifecycle events, so the calls emitInput and emitBeforeAgentStart made per handler are counted here instead; per handler and event, as before.",
@@ -1628,7 +1632,10 @@
 		"src/core/session-manager.ts getBranch <- src/core/agent-session.ts applyCompaction": 1,
 		"src/core/session-manager.ts getBranch <- src/core/agent-session.ts compact": 1,
 		"src/core/session-manager.ts getBranch <- src/core/compaction/branch-summarization.ts collectEntriesForBranchSummary": 2,
-		"src/core/session-manager.ts getBranch <- src/core/extensions/builtin/goal/turn-end-liveness-report.ts collectTurnEndLivenessInput": 1,
+		"src/core/session-manager.ts getBranch <- src/core/extensions/builtin/goal/branch-facts.ts readGoalBranchFacts": 2,
+		"src/core/session-manager.ts getEntry <- src/core/extensions/builtin/goal/branch-facts.ts appendedSince": 1,
+		"src/core/extensions/builtin/goal/branch-facts.ts appendedSince <- src/core/extensions/builtin/goal/branch-facts.ts readGoalBranchFacts": 1,
+		"src/core/extensions/builtin/goal/branch-facts.ts readGoalBranchFacts <- src/core/extensions/builtin/goal/turn-end-liveness-report.ts collectTurnEndLivenessInput": 1,
 		"src/core/session-manager.ts getBranch <- src/core/session-manager.ts getFullBranch": 1,
 		"src/core/session-manager.ts getDefaultSessionDir <- src/core/session-manager.ts continueRecent": 1,
 		"src/core/session-manager.ts getDefaultSessionDir <- src/core/session-manager.ts create": 1,

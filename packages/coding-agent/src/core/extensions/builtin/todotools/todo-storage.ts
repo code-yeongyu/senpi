@@ -130,9 +130,15 @@ export function getTodoStateFromToolResult(message: unknown): TodoState | undefi
 	return parsed ? { phases: clonePhases(parsed.phases), ask: parsed.ask } : undefined;
 }
 
-/** Latest todo list and its captured ask on the branch; the ask travels with the entry that wrote the list. */
-export function getLatestTodoStateFromBranchEntries(entries: readonly BranchEntry[]): TodoState {
-	let state: TodoState = { phases: [], ask: undefined };
+/**
+ * Latest todo list and its captured ask on the branch; the ask travels with the entry that wrote the list. `before` is
+ * the state of the branch the entries continue.
+ */
+export function getLatestTodoStateFromBranchEntries(
+	entries: readonly BranchEntry[],
+	before: TodoState = { phases: [], ask: undefined },
+): TodoState {
+	let state = before;
 
 	for (const entry of entries) {
 		if (entry.type === "custom" && entry.customType === TODO_STATE_ENTRY_TYPE) {
