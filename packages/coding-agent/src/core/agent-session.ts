@@ -641,6 +641,12 @@ const MAX_INVALIDATED_COMPACTION_RERUNS = 2;
 const OVERFLOW_RECOVERY_EXHAUSTED_MESSAGE =
 	"Context overflow recovery failed after two compact-and-retry attempts. Try reducing context or switching to a larger-context model.";
 const DEFERRED_RETRY_QUEUE_OWNERS = new WeakSet<object>();
+
+/** A continuation on its way to its run. `endsRun`: the stop found the previous run still open, so it must be settled. */
+interface ScheduledContinuation {
+	stopped?: { readonly endsRun: boolean };
+}
+
 /** Abort reason for a retry backoff a manual model change cuts short (senpi#6893). */
 const MANUAL_MODEL_SWITCH_HANDOFF = "manual-model-switch-handoff";
 
@@ -1997,6 +2003,8 @@ export class AgentSession {
 	private _delegatedCompactionKey: { provider: string; id: string } | undefined;
 	private _skipNextPostCompactionAssistantCheck = false;
 	private _scheduledContinuationRecompacted = false;
+	/** Continuations whose run has not started. The core has no run to abort yet, so an abort stops them here. */
+	private readonly _scheduledContinuations = new Set<ScheduledContinuation>();
 	private readonly _assistantsPendingAtCompaction = new WeakSet<AssistantMessage>();
 	private readonly _postCompactionUsageExemptAssistants = new WeakSet<AssistantMessage>();
 	private _messageRevision = 0;
@@ -6249,6 +6257,11 @@ export class AgentSession {
 		return this._isAgentRunActive;
 	}
 
+	/** Whether a run is about to start on its own, which an abort still stops while `isStreaming` may be false. */
+	get hasScheduledContinuation(): boolean {
+		return this._scheduledContinuations.size > 0;
+	}
+
 	/** The running turn's id (its admission epoch); undefined while no turn runs. A steer names it as `expectedTurnId`. */
 	get currentTurnId(): string | undefined {
 		return this._isAgentRunActive ? String(this.externalAdmission.turnEpoch) : undefined;
@@ -6423,6 +6436,7 @@ export class AgentSession {
 		controller.cutByHostShutdown();
 		if (!this.isStreaming) return;
 		if (this._abortCause === undefined) this._abortCause = { kind: "host_shutdown" };
+		this._stopScheduledContinuations();
 		await this._abortActiveAgentAndRetry("system");
 		if (!this.isIdle) await this._waitForIdleAfterAbort();
 		controller.cutByHostShutdown();
@@ -10949,7 +10963,20 @@ export class AgentSession {
 		const ended = hostShutdown === undefined && (options?.closing !== true || this.isStreaming);
 		// Recorded before the abort settles: a host that ends meanwhile must not leave a run its successor continues.
 		if (ended) this._endRunByPerson();
-		await this._abortWithProvenance(options?.keepQueued === true, hostShutdown);
+		// With no run to end, a continuation goes on through a close, and it is what sends the input `keepQueued` keeps.
+		const stoppedContinuation =
+			(this.isStreaming || (options?.keepQueued !== true && options?.closing !== true)) &&
+			this._stopScheduledContinuations();
+		await this._abortWithProvenance(options?.keepQueued === true, hostShutdown, stoppedContinuation);
+	}
+
+	/** Stops every continuation whose run has not started. Returns whether there was one. */
+	private _stopScheduledContinuations(): boolean {
+		if (this._scheduledContinuations.size === 0) return false;
+		for (const scheduled of this._scheduledContinuations) scheduled.stopped = { endsRun: this.isStreaming };
+		this._scheduledContinuations.clear();
+		this._continueWithQueuedInput = false;
+		return true;
 	}
 
 	/** The person's end takes back what would go on with the run: a resume a drain holds, one on its way to its turn. */
@@ -10969,8 +10996,13 @@ export class AgentSession {
 	 * once the session is idle, from the same queue entries (nothing is re-sent, so nothing runs twice). An abort that
 	 * ends no run, or a session a Stop or run hold pauses, leaves the queue waiting as a plain abort does.
 	 */
-	private async _abortWithProvenance(keepQueued = false, cause?: HostShutdownCause): Promise<void> {
-		// Streaming aborts are carried by agent_end provenance; only gaps need session_abort.
+	private async _abortWithProvenance(
+		keepQueued = false,
+		cause?: HostShutdownCause,
+		stoppedContinuation = false,
+	): Promise<void> {
+		// Streaming aborts are carried by agent_end provenance; only gaps need session_abort. A continuation stopped before
+		// its run is such a gap.
 		const wasMidRun = this.isStreaming && this._retryAbortController === undefined;
 		const hadRetryBackoff = this._retryAbortController !== undefined;
 		const hasPendingTriggerTurnAdmission =
@@ -10981,7 +11013,9 @@ export class AgentSession {
 		const joinedAgentEndBoundary = this._abortProvenance.hasOpenAgentEndBoundary;
 		this._hadClearedQueuedMessages = false;
 		const shouldEmitAbort =
-			!joinedAgentEndBoundary && !wasMidRun && (hadRetryBackoff || hadCompactionOrPending || hadClearedQueues);
+			!joinedAgentEndBoundary &&
+			(stoppedContinuation ||
+				(!wasMidRun && (hadRetryBackoff || hadCompactionOrPending || hadClearedQueues)));
 		this.abortCompaction();
 		this._pendingSessionTitlePrompt = undefined;
 		this.abortSessionTitleGeneration();
@@ -14111,13 +14145,15 @@ export class AgentSession {
 	}
 
 	private async _continueAgentAfterCurrentRun(
+		scheduled: ScheduledContinuation,
 		options: AgentContinuationOptions = {},
 		retryTimeoutMs?: number,
 		keepsTurnOrigin = false,
-	): Promise<"continued" | "taken-over"> {
+	): Promise<"continued" | "taken-over" | "stopped"> {
 		await this.agent.waitForIdle();
 		try {
 			if (this.agent.state.isStreaming) return "taken-over";
+			if (scheduled.stopped) return "stopped";
 
 			// Pre-admission restore point. Every scheduled continuation admission - auto/overflow
 			// compaction recovery, _resumeQueuedMessagesAfterCompaction(), the agent_end queued
@@ -14131,6 +14167,9 @@ export class AgentSession {
 
 			await this._revalidateScheduledContinuationAdmission();
 			if (this.agent.state.isStreaming) return "taken-over";
+			if (scheduled.stopped) return "stopped";
+			// The core's run starts in this same tick, so from here an abort reaches it.
+			this._scheduledContinuations.delete(scheduled);
 			if (!this._promptOwnsRun) this._transcriptWriteFailures.startRun();
 
 			// A continuation after the run settled (an extension compaction aborts the run, then resumes its queue)
@@ -14159,11 +14198,20 @@ export class AgentSession {
 			) {
 				return "taken-over";
 			}
+			if (scheduled.stopped) {
+				// The abort also cancels the compaction this admission may wait for, which fails the admission.
+				this._sessionLogger.debug("stopped_continuation_admission_failed", { error: String(error) });
+				return "stopped";
+			}
 			throw error;
 		} finally {
+			this._scheduledContinuations.delete(scheduled);
 			endTurnContinuation(this.sessionManager);
-			this._scheduledContinuationRecompacted = false;
-			this._continueWithQueuedInput = false;
+			// After a stop these may already belong to the run that input kept through it started.
+			if (!scheduled.stopped) {
+				this._scheduledContinuationRecompacted = false;
+				this._continueWithQueuedInput = false;
+			}
 		}
 	}
 
@@ -14271,11 +14319,23 @@ export class AgentSession {
 		const scheduledWait = retryContinuation ? this._retryWait : undefined;
 		const currentEventQueue = this._agentEventQueue;
 		const finishContinuationWork = this._beginSessionWork("continuation");
+		const scheduled: ScheduledContinuation = {};
+		this._scheduledContinuations.add(scheduled);
 		const continueAfterEvent = async (): Promise<void> => {
 			try {
-				const outcome = await this._continueAgentAfterCurrentRun(options, retryTimeoutMs, keepsTurnOrigin);
-				if (retryContinuation && outcome === "taken-over") {
+				const outcome = await this._continueAgentAfterCurrentRun(
+					scheduled,
+					options,
+					retryTimeoutMs,
+					keepsTurnOrigin,
+				);
+				if (retryContinuation && outcome !== "continued") {
 					DEFERRED_RETRY_QUEUE_OWNERS.delete(this);
+				}
+				if (outcome === "stopped") {
+					if (scheduledWait && this._retryWait === scheduledWait)
+						this._emit(this._takeRetryFailure("Retry cancelled"));
+					if (scheduled.stopped?.endsRun) await this._settleRunWithoutContinuation();
 				}
 			} catch (error) {
 				const message = error instanceof Error ? error.message : String(error);
@@ -14299,6 +14359,14 @@ export class AgentSession {
 			.then(continueAfterEvent, continueAfterEvent)
 			.finally(finishContinuationWork)
 			.catch(() => undefined);
+	}
+
+	/** Settles a run whose continuation was stopped: no agent_end follows to consume what the abort recorded for it. */
+	private async _settleRunWithoutContinuation(): Promise<void> {
+		this._suppressQueuedContinuationAfterUserAbort = false;
+		this._skipNextPostRetryCompactionCheck = false;
+		this._abortProvenance.endWithoutRun();
+		await this._emitAgentSettled();
 	}
 
 	/**
