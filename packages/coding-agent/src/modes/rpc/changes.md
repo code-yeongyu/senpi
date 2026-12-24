@@ -1,3 +1,24 @@
+## 2026-12-24 - An attach finds a parked session that another attach has just loaded (senpi#9597)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/session-router-dormant.ts`: `wakeByDurableId` joins the load another attach has begun, or answers with the loaded session, when no park has the durable id any more.
+
+- An attach with an old handle and the right durable id now also reaches a session that was loaded here long before; it was refused with `unknown_session` or `session_identity_mismatch`. All checks of an attach still run for the handle it reaches.
+- Not joined: an `open_session` for the same path that is still opening. Such an attach is refused as before.
+
+### Why
+
+- Two clients that attached to one parked session at once raced: the second looked for the park after the first had begun or finished loading it, and was refused.
+
+### Why an extension could not handle it
+
+- The host routes attaches before any session exists.
+
+### Expected merge conflict zones
+
+- LOW: `wake` and `wakeByDurableId` in `packages/coding-agent/src/modes/rpc/session-router-dormant.ts`.
+
 ## 2026-12-23 - `host stop --drain` answers once the sessions are held (senpi#9528)
 
 ### What changed

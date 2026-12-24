@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.24-4] - 2026-12-24
 
 ### Breaking Changes
 
@@ -9,6 +9,8 @@
 ### Changed
 
 ### Fixed
+
+- Two clients that open the same resting session at the same moment both get it; one could be refused. A client that comes back with an old handle also reaches a session that is already loaded ([#9597](https://github.com/code-yeongyu/senpi/issues/9597))
 
 ### Removed
 
