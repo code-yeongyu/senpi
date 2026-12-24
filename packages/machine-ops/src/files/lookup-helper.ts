@@ -223,7 +223,13 @@ export function createLookupHelper(options: LookupHelperOptions = {}): LookupHel
 		return root;
 	};
 	const start = (): HelperProcess => {
-		const helper = new HelperProcess();
+		let helper: HelperProcess;
+		try {
+			helper = new HelperProcess();
+		} catch (cause) {
+			// A synchronous spawn failure is not a filesystem answer about the requested path (senpi#9608).
+			throw new MachineOpError("policy_denied", "the lookup helper could not be started", { cause });
+		}
 		// One that ends between two requests answers nothing any more; the next lookup starts another.
 		void helper.gone.then(() => {
 			if (running === helper) running = undefined;

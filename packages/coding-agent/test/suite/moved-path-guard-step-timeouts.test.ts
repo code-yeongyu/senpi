@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { builtinExtensions } from "../../src/core/extensions/builtin/index.ts";
 import { createHarness, type Harness } from "./harness.ts";
-import { createMovedLayout, type MovedLayout, runTool } from "./moved-path-guard-fixtures.ts";
+import { createMovedLayout, type MovedLayout, runTool, stallHelperWhen } from "./moved-path-guard-fixtures.ts";
 
 // code-yeongyu/senpi#2898 fourth review M-d: and senpi#9424: when a breadcrumb read or a .git check times out, the
 // call is refused. The refusal names the new location of a prefix trusted earlier, and never calls a re-used worktree
@@ -38,8 +38,10 @@ const guard = builtinExtensions.find((entry) => entry.id === "moved-path-guard")
 describe("moved-path-guard step timeouts on breadcrumb and .git (#2898)", () => {
 	const layouts: MovedLayout[] = [];
 	const harnesses: Harness[] = [];
+	let restoreHelper: () => void;
 
 	afterEach(() => {
+		restoreHelper();
 		for (const release of stall.release.splice(0)) release(new Error("the mount answered"));
 		stall.breadcrumb = "";
 		stall.git = false;
@@ -49,6 +51,10 @@ describe("moved-path-guard step timeouts on breadcrumb and .git (#2898)", () => 
 	});
 
 	async function setup(cwd?: (layout: MovedLayout) => string) {
+		restoreHelper = stallHelperWhen(
+			(op, path) =>
+				(op === "read" && path === stall.breadcrumb) || (op === "access" && stall.git && path.endsWith(".git")),
+		);
 		if (!guard) throw new Error("moved-path-guard is not registered");
 		const layout = createMovedLayout();
 		layouts.push(layout);
