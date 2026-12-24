@@ -1,5 +1,11 @@
 import { stripVTControlCharacters } from "node:util";
-import { fauxAssistantMessage } from "@earendil-works/pi-ai";
+import {
+	type AssistantMessage,
+	fauxAssistantMessage,
+	type ToolCall,
+	type ToolResultMessage,
+	type UserMessage,
+} from "@earendil-works/pi-ai";
 import {
 	Container,
 	resetMainScreenHistoryLines,
@@ -11,12 +17,15 @@ import {
 } from "@earendil-works/pi-tui";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ExplorationTranscriptContainer } from "../../src/modes/interactive/components/exploration-transcript-container.ts";
+import { ToolExecutionComponent } from "../../src/modes/interactive/components/tool-execution.ts";
 import { DormantTranscriptRun } from "../../src/modes/interactive/components/transcript-run.ts";
-import { explorationSurface, invoke } from "./exploration-surface-harness.ts";
+import type { InteractiveMode } from "../../src/modes/interactive/interactive-mode.ts";
+import { explorationSurface, invoke, runTool } from "./exploration-surface-harness.ts";
 
 const WIDTH = 120 as const;
 const TURNS = 60 as const;
 const HISTORY_LINES = 40 as const;
+const LIVE_TURNS = 24 as const;
 
 class RecordingTerminal implements Terminal {
 	columns: number = WIDTH;
@@ -44,35 +53,95 @@ class RecordingTerminal implements Terminal {
 
 type Surface = Awaited<ReturnType<typeof explorationSurface>>;
 
+/**
+ * One turn's messages: a question, a step that calls a tool, its result, and the answer. A live run goes dormant only
+ * when its replay paints the same lines, and a live bash card paints a duration row its replay does not have, so the
+ * live turns call `read`.
+ */
+function turnMessages(turn: number, toolName: "bash" | "read" = "bash") {
+	const prompt: UserMessage = {
+		role: "user",
+		content: [{ type: "text", text: `question ${turn}` }],
+		timestamp: turn,
+	};
+	const call: ToolCall = {
+		type: "toolCall",
+		id: `call-${turn}`,
+		name: toolName,
+		arguments: toolName === "bash" ? { command: `echo ${turn}` } : { path: `file-${turn}.txt` },
+	};
+	const step: AssistantMessage = {
+		...fauxAssistantMessage(""),
+		content: [{ type: "text", text: `running step ${turn}` }, call],
+		stopReason: "toolUse",
+	};
+	const result: ToolResultMessage = {
+		role: "toolResult",
+		toolCallId: call.id,
+		toolName,
+		content: [{ type: "text", text: `output ${turn}` }],
+		isError: false,
+		timestamp: turn,
+	};
+	const answer: AssistantMessage = { ...fauxAssistantMessage(`answer ${turn}`), stopReason: "stop" };
+	return { prompt, call, step, result, answer };
+}
+
 function appendTurns(surface: Surface): void {
 	const sessionManager = surface.harness.sessionManager;
 	for (let turn = 0; turn < TURNS; turn++) {
-		sessionManager.appendMessage({
-			role: "user",
-			content: [{ type: "text", text: `question ${turn}` }],
-			timestamp: turn,
-		});
-		const call = {
-			type: "toolCall",
-			id: `call-${turn}`,
-			name: "bash",
-			arguments: { command: `echo ${turn}` },
-		} as const;
-		sessionManager.appendMessage({
-			...fauxAssistantMessage(""),
-			content: [{ type: "text", text: `running step ${turn}` }, call],
-			stopReason: "toolUse",
-		});
-		sessionManager.appendMessage({
-			role: "toolResult",
-			toolCallId: call.id,
-			toolName: "bash",
-			content: [{ type: "text", text: `output ${turn}` }],
-			isError: false,
-			timestamp: turn,
-		});
-		sessionManager.appendMessage({ ...fauxAssistantMessage(`answer ${turn}`), stopReason: "stop" });
+		const { prompt, step, result, answer } = turnMessages(turn);
+		for (const message of [prompt, step, result, answer]) sessionManager.appendMessage(message);
 	}
+}
+
+/**
+ * Runs one turn live, the way the interactive mode sees it: the prompt echoed above the run, then the run's events,
+ * each entry appended to the session as the run produces it. `paint` draws a frame while the run is still writing.
+ */
+async function liveTurn(surface: Surface, turn: number, paint: () => void): Promise<void> {
+	const sessionManager = surface.harness.sessionManager;
+	const { prompt, call, step, result, answer } = turnMessages(turn, "read");
+	invoke(surface.mode, "addMessageToChat", prompt);
+	await surface.event({ type: "agent_start" });
+	sessionManager.appendMessage(prompt);
+	await surface.event({ type: "message_start", message: step });
+	await surface.event({
+		type: "message_update",
+		message: step,
+		assistantMessageEvent: { type: "toolcall_end", contentIndex: 1, toolCall: call, partial: step },
+	});
+	await surface.event({ type: "message_end", message: step });
+	sessionManager.appendMessage(step);
+	await runTool(surface, { id: call.id, toolName: call.name, args: call.arguments, output: `output ${turn}` });
+	sessionManager.appendMessage(result);
+	paint();
+	await surface.event({ type: "message_start", message: answer });
+	await surface.event({ type: "message_end", message: answer });
+	sessionManager.appendMessage(answer);
+	await surface.event({ type: "agent_end", messages: [], willRetry: false });
+}
+
+/**
+ * `agent_end` checks a live run against its replay without returning the promise. The returned function resolves once
+ * every check started so far has finished.
+ */
+function liveRunChecks(mode: InteractiveMode): () => Promise<void> {
+	const check: unknown = Reflect.get(mode, "verifyLiveRun");
+	if (typeof check !== "function") throw new TypeError("Missing interactive method: verifyLiveRun");
+	const started: Promise<void>[] = [];
+	Reflect.set(mode, "verifyLiveRun", (...args: unknown[]) => {
+		const running: Promise<void> = Reflect.apply(check, mode, args);
+		started.push(running);
+		return running;
+	});
+	return async () => {
+		await Promise.all(started.splice(0));
+	};
+}
+
+function toolCards(chat: Container): ToolExecutionComponent[] {
+	return chat.children.filter((child): child is ToolExecutionComponent => child instanceof ToolExecutionComponent);
 }
 
 function dormantRuns(chat: Container): DormantTranscriptRun[] {
@@ -183,6 +252,48 @@ describe("transcript history above the main-screen window", () => {
 			expect(lazyFrame.terminal.output).toBe(eagerFrame.terminal.output);
 			lazyFrame.tui.stop();
 			eagerFrame.tui.stop();
+
+			// When: the whole document is needed again
+			const rebuilt = await wholeDocument(lazy.chat);
+
+			// Then: every dormant run was rebuilt from the session entries into exactly the lines the built history shows
+			expect(rebuilt).toBe(await wholeDocument(eager.chat));
+		} finally {
+			lazy.cleanup();
+			eager.cleanup();
+		}
+	});
+});
+
+describe("a run the transcript showed live", () => {
+	it("goes dormant above the main-screen window like resumed history, paints the same bytes, and rebuilds identical lines", async () => {
+		// Given: two main screens that run the same turns live, one with dormant history and one with every child kept built
+		const lazy = await explorationSurface();
+		const eager = await explorationSurface();
+		try {
+			Reflect.apply(Reflect.get(eager.chat, "setMaterializer"), eager.chat, [undefined]);
+			const screens = [
+				{ surface: lazy, frame: await paintMainScreen(lazy.chat), checked: liveRunChecks(lazy.mode) },
+				{ surface: eager, frame: await paintMainScreen(eager.chat), checked: liveRunChecks(eager.mode) },
+			];
+
+			// When: every turn is painted while it runs and again once it has settled
+			for (let turn = 0; turn < LIVE_TURNS; turn++) {
+				for (const { surface, frame, checked } of screens) {
+					await liveTurn(surface, turn, () => frame.tui.renderNow());
+					await checked();
+					frame.tui.renderNow();
+				}
+			}
+
+			// Then: the runs above the kept window are dormant and took their tool cards with them, and the terminal
+			// received exactly the same bytes
+			const dormant = dormantRuns(lazy.chat).length;
+			expect(dormant).toBeGreaterThan(LIVE_TURNS / 2);
+			expect(toolCards(lazy.chat)).toHaveLength(LIVE_TURNS - dormant);
+			expect(toolCards(eager.chat)).toHaveLength(LIVE_TURNS);
+			expect(screens[0]?.frame.terminal.output).toBe(screens[1]?.frame.terminal.output);
+			for (const { frame } of screens) frame.tui.stop();
 
 			// When: the whole document is needed again
 			const rebuilt = await wholeDocument(lazy.chat);

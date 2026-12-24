@@ -1525,7 +1525,12 @@ export class InteractiveMode {
 			segmentOf: (child) => this.releasableSegmentOf(child),
 			rebuild: (source) => this.rebuildTranscriptRun(source),
 			released: (source) => {
-				if (source instanceof ReplaySegment) source.children = undefined;
+				if (!(source instanceof ReplaySegment)) return;
+				this.shiftLiveRun(1 - (source.children?.length ?? 1));
+				source.children = undefined;
+			},
+			landed: (source) => {
+				if (source instanceof ReplaySegment) this.shiftLiveRun((source.children?.length ?? 1) - 1);
 			},
 		});
 		this.transcript = transcript;
@@ -5748,7 +5753,6 @@ export class InteractiveMode {
 				break;
 
 			case "entry_appended":
-				this.noteAppendedEntry?.(event.entry);
 				if (this.entriesRenderedByBoundaryCompaction.delete(event.entry.id)) break;
 				if (event.entry.type === "custom") {
 					this.addCustomEntryToChat(event.entry);
@@ -7241,13 +7245,14 @@ export class InteractiveMode {
 		return this.replayInSandbox(source, items);
 	}
 
-	/** A live run from `agent_start` on: where its children start, the replay state there, and the entries it appended. */
+	/** A live run from `agent_start` on: where its children start, the replay state there, and the session leaf before it. */
 	private liveRun:
 		| {
-				readonly start: number;
+				/** Moves when history above the run goes dormant or is rebuilt while the run is still writing (`shiftLiveRun`). */
+				start: number;
 				readonly chatHadChildren: boolean;
 				readonly copilotNoticeSessionId: string | undefined;
-				readonly entries: { readonly id: string; readonly userPrompt: boolean }[];
+				readonly leafId: string | null;
 		  }
 		| undefined;
 
@@ -7257,8 +7262,25 @@ export class InteractiveMode {
 			start: children.length,
 			chatHadChildren: children.length > 0,
 			copilotNoticeSessionId: this.copilotToolLimitNoticeSessionId,
-			entries: [],
+			leafId: this.sessionManager.getLeafId(),
 		};
+	}
+
+	/** A segment above the live run was replaced by `delta` more (or fewer) transcript children: the run starts that much later. */
+	private shiftLiveRun(delta: number): void {
+		if (this.liveRun !== undefined) this.liveRun.start += delta;
+	}
+
+	/**
+	 * The entries the session appended after `leafId`, oldest first, as the branch structure holds them (ids and roles,
+	 * no content). The session publishes `entry_appended` to RPC clients only, so a TUI run reads its entries here. None
+	 * when that leaf is no longer on the branch.
+	 */
+	private entriesAppendedAfter(leafId: string | null): readonly SessionEntry[] {
+		const branch = this.sessionManager.getBranchStructure();
+		if (leafId === null) return branch;
+		const at = branch.findLastIndex((entry) => entry.id === leafId);
+		return at < 0 ? [] : branch.slice(at + 1);
 	}
 
 	/**
@@ -7274,9 +7296,16 @@ export class InteractiveMode {
 		if (run === undefined || children.length === 0) return;
 		const first = children.find((child) => !(child instanceof Spacer));
 		const promptInside = first instanceof UserMessageComponent || first instanceof SkillInvocationMessageComponent;
+		const entries = this.entriesAppendedAfter(run.leafId);
+		// A prompt echoed above the run is not part of it: the run's entries start after the last prompt before the reply.
 		let leading = 0;
-		while (!promptInside && run.entries[leading]?.userPrompt === true) leading++;
-		const entryIds = run.entries.slice(leading).map((entry) => entry.id);
+		for (let index = 0; !promptInside && index < entries.length; index++) {
+			const entry = entries[index];
+			if (entry?.type !== "message") continue;
+			if (entry.message.role !== "user") break;
+			leading = index + 1;
+		}
+		const entryIds = entries.slice(leading).map((entry) => entry.id);
 		if (entryIds.length === 0) return;
 		const segment = new ReplaySegment(entryIds, run.chatHadChildren, run.copilotNoticeSessionId, children);
 		void this.verifyLiveRun(segment, children).catch(() => {});
@@ -7333,14 +7362,6 @@ export class InteractiveMode {
 			this.lastStatusSpacer = lastStatusSpacer;
 		}
 		return sandbox.children.filter((child) => child !== lead);
-	}
-
-	/** Notes a just-appended entry for the live run (`settleLiveRun`). */
-	private noteAppendedEntry(entry: SessionEntry): void {
-		this.liveRun?.entries.push({
-			id: entry.id,
-			userPrompt: entry.type === "message" && entry.message.role === "user",
-		});
 	}
 
 	/**
