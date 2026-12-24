@@ -1,6 +1,9 @@
 {
 	"documentation": "Frozen, shrink-only ledger for test/suite/no-sync-callers-in-session-path.test.ts. Every call on the RPC session path into a function that runs synchronous fs, crypto or zlib work or a blocking primitive (itself or through what it calls), keyed `<callee file> <callee symbol> <- <caller file> <caller symbol>`, with the number of call sites. The call-site ledger and baseline cannot see a new caller of a function that already does sync work; this one can. A new key or a higher count fails (make the new call asynchronous, or pass in what it would read); a key that no longer occurs, or a lower count, fails until it is lowered or deleted here. An entry added after the freeze names its reason under `reasons`.",
 	"reasons": {
+		"src/core/agent-session.ts _settleFastModeAfterFallback <- src/core/agent-session.ts emit": "senpi#9584: once per applied fallback, settle the session flag against the newly installed rung. Only the existing event dispatcher reaches synchronous work.",
+		"src/core/agent-session.ts _emitServiceTierChangeIfNeeded <- src/core/agent-session.ts _settleFastModeAfterFallback": "senpi#9584: compare in-memory tier state after applying a rung and notify subscribers through the existing dispatcher only on change.",
+		"src/core/agent-session.ts _emitServiceTierChangeIfNeeded <- src/core/agent-session.ts emit": "senpi#9584: after fallback reverts, compare in-memory tier state once with the rung cleared. No I/O beyond existing event dispatch.",
 		"src/core/session-manager.ts getBranch <- src/core/extensions/builtin/goal/branch-facts.ts readGoalBranchFacts": "senpi#9607: the awaited branch read collectTurnEndLivenessInput ran at every turn end, moved behind the remembered facts; it now runs only when the branch did not simply grow. The second site serves a session manager that offers only getBranch.",
 		"src/core/session-manager.ts getEntry <- src/core/extensions/builtin/goal/branch-facts.ts appendedSince": "senpi#9607: awaited reads of only the entries appended since the last read, in place of a read of the whole branch.",
 		"src/core/extensions/builtin/goal/branch-facts.ts appendedSince <- src/core/extensions/builtin/goal/branch-facts.ts readGoalBranchFacts": "senpi#9607: the walk over the appended entries; it only awaits getEntry.",
@@ -366,7 +369,9 @@
 		"src/core/agent-session.ts _emitQueueUpdate <- src/core/agent-session.ts clearQueue": 1,
 		"src/core/agent-session.ts _emitServerFallbackAborted <- src/core/agent-session.ts _handleAgentEvent": 1,
 		"src/core/agent-session.ts _emitServiceTierChangeIfNeeded <- src/core/agent-session.ts _cycleFavoriteModel": 1,
+		"src/core/agent-session.ts _emitServiceTierChangeIfNeeded <- src/core/agent-session.ts _settleFastModeAfterFallback": 1,
 		"src/core/agent-session.ts _emitServiceTierChangeIfNeeded <- src/core/agent-session.ts _switchActiveModel": 1,
+		"src/core/agent-session.ts _emitServiceTierChangeIfNeeded <- src/core/agent-session.ts emit": 1,
 		"src/core/agent-session.ts _emitServiceTierChangeIfNeeded <- src/core/agent-session.ts setSessionFastMode": 1,
 		"src/core/agent-session.ts _emitSessionAbort <- src/core/agent-session.ts _abortWithProvenance": 1,
 		"src/core/agent-session.ts _emitSessionAbort <- src/core/agent-session.ts _emitAgentSettled": 1,
@@ -590,6 +595,7 @@
 		"src/core/agent-session.ts _setThinkingLevel <- src/core/agent-session.ts _switchActiveModel": 1,
 		"src/core/agent-session.ts _setThinkingLevel <- src/core/agent-session.ts setSessionThinkingLevel": 1,
 		"src/core/agent-session.ts _setThinkingLevel <- src/core/agent-session.ts setThinkingLevel": 1,
+		"src/core/agent-session.ts _settleFastModeAfterFallback <- src/core/agent-session.ts emit": 1,
 		"src/core/agent-session.ts _settleInputRelease <- src/core/agent-session.ts _deliverCustomMessage": 1,
 		"src/core/agent-session.ts _settleInputRelease <- src/core/agent-session.ts _emitAgentIdleAfterDeferredTurns": 2,
 		"src/core/agent-session.ts _settleInputRelease <- src/core/agent-session.ts prompt": 1,
