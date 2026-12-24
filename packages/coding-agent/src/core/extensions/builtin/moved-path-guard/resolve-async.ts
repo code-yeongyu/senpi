@@ -1,7 +1,6 @@
 import { homedir } from "node:os";
-import { dirname, join, parse, relative, resolve } from "node:path";
+import { dirname, join, parse, relative, resolve, sep } from "node:path";
 import { MachineOpError } from "@code-yeongyu/senpi-machine-ops";
-import { RESOLUTION_TIMED_OUT, withResolutionDeadline } from "../../../tools/bounded-realpath.ts";
 import {
 	breadcrumbFile,
 	fileIdentityAsync,
@@ -18,7 +17,7 @@ import { networkRoot } from "../../../../utils/network-root.ts";
 import { offThisMachine } from "./resolve.ts";
 import { failedReply, movedFolderWalk, movedPathWalk, type ResolverStep } from "./walk.ts";
 
-/** The one deadline of a tool call's check, whatever the number of paths it names. */
+/** How long opening a session waits to learn whether its file moved. */
 export const CALL_DEADLINE_MS = 2000;
 
 /** Whether `path` exists. Any failure other than "nothing there" is thrown: the question stays open. */
@@ -153,14 +152,15 @@ const goesUp = (path: string): boolean => namesBelow(parse(path).root, path).ind
 
 /** The check of one tool call's paths. */
 export interface MovedPathProbe {
-	/** The move, or `undefined` when the path did not move. Rejects when a step has no answer (senpi#9424). */
-	resolve(path: string): Promise<MovedPath | undefined>;
+	/**
+	 * The move, or `undefined` when the path did not move. Rejects when a step has no answer (senpi#9424). A `guess` that
+	 * is too long to look up as a whole is looked up as far as it exists (senpi#9517).
+	 */
+	resolve(path: string, guess?: boolean): Promise<MovedPath | undefined>;
 	/** Whether the path exists; `false` too when that has no answer, so that `resolve` decides. */
 	exists(path: string): Promise<boolean>;
 	/** Whether this computer has a folder the desktop moved; a lookup that fails or runs out of time rejects. */
 	hasMovedFolder(): Promise<boolean>;
-	/** The path whose lookup the check waits for. */
-	waitsFor(): string | undefined;
 	/** Ends the check, and the helper process if it needed one. */
 	close(): void;
 }
@@ -173,20 +173,10 @@ export function createMovedPathProbe(
 	platform: PathPlatform = currentPathPlatform(),
 	lookups: CallLookups = createCallLookups(),
 ): MovedPathProbe {
-	const { ask, waitsFor, close } = lookups;
+	const { ask, close } = lookups;
 	let movedFolder: Promise<boolean> | undefined;
-	/** Whether this computer has a moved folder, read through the same lookups and bounded by the call's deadline. */
-	const hasMovedFolder = (): Promise<boolean> => {
-		movedFolder ??= withResolutionDeadline(hasMovedFolderOn(platform, ask), CALL_DEADLINE_MS).then((found) => {
-			if (found === RESOLUTION_TIMED_OUT)
-				throw new MachineOpError(
-					"policy_denied",
-					`the check for a folder that moved did not finish within ${CALL_DEADLINE_MS / 1000} seconds`,
-				);
-			return found;
-		});
-		return movedFolder;
-	};
+	/** Whether this computer has a moved folder, read through the same lookups, each of which has its own limit. */
+	const hasMovedFolder = (): Promise<boolean> => (movedFolder ??= hasMovedFolderOn(platform, ask));
 	const answers = new Map<string, Promise<unknown>>();
 	const shared = (step: ResolverStep): Promise<unknown> => {
 		const key = stepKey(step);
@@ -207,20 +197,77 @@ export function createMovedPathProbe(
 		}
 		return at;
 	};
+	/**
+	 * Where a guess leads that can be too long to look up as a whole, and the first folder on the way there that does not
+	 * exist. Up to that one links are followed, and a `..` is folded at once: kept, it would make a path to an existing
+	 * folder too long to look up. The names after it stay as written and count all the same: after a move the old folders
+	 * are gone, and only their names tell that they moved. A `..` that leaves the missing folder ends that, since the
+	 * command may make the folder first.
+	 */
+	const locationOfGuess = async (path: string): Promise<{ location: string; missing?: string }> => {
+		const { root } = parse(path);
+		let at = root;
+		let missing: string | undefined;
+		for (const name of namesBelow(root, path)) {
+			if (name === "..") {
+				if (missing === undefined) at = await followed(at + sep + name);
+				else {
+					if (at === missing) missing = undefined;
+					at = dirname(at);
+				}
+				continue;
+			}
+			at = join(at, name);
+			if (missing !== undefined) continue;
+			const exists = await shared({ op: "exists", path: at }).catch((error: unknown) => {
+				// The canonical step below answers these two or throws.
+				if (isClosed(error) || isTooLong(error)) return false;
+				throw error;
+			});
+			if (exists === false) at = missing = (await shared({ op: "canonical", path: at })) as string;
+		}
+		if (missing !== undefined) return { location: at, missing };
+		// A path that is not on this machine has no answer and keeps its text.
+		return { location: ((await shared({ op: "canonical", path: at })) as string | undefined) ?? at };
+	};
+	const whereMoved = async (
+		walk: ReturnType<typeof movedPathWalk>,
+		guess: boolean,
+	): Promise<MovedPath | undefined> => {
+		// Kept for this path only: the other paths of the call read their breadcrumbs themselves.
+		let missing: string | undefined;
+		const reply = async (step: ResolverStep): Promise<unknown> => {
+			const isMissing = (): boolean =>
+				step.op === "json" && missing !== undefined && step.file.startsWith(missing + sep);
+			if (isMissing()) return undefined;
+			try {
+				return await shared(step);
+			} catch (error) {
+				if (!guess || !isTooLong(error) || (step.op !== "canonical" && step.op !== "json")) throw error;
+				const found = await locationOfGuess(step.op === "json" ? step.file : step.path);
+				missing = found.missing;
+				if (step.op === "canonical") return found.location;
+				// The breadcrumb's own name can be what makes the path too long.
+				if (isMissing()) return undefined;
+				throw error;
+			}
+		};
+		let step = walk.next();
+		while (!step.done) step = walk.next(await reply(step.value));
+		return step.value;
+	};
 	return {
-		resolve: async (path) => {
+		resolve: async (path, guess = false) => {
 			// Programs that tidy a path first see the folded text, the kernel sees the other: neither may have moved.
-			for (const reading of goesUp(path) ? [resolve, followed] : [resolve]) {
-				const walk = movedPathWalk(await reading(path), platform);
-				let step = walk.next();
-				while (!step.done) step = walk.next(await shared(step.value));
-				if (step.value) return step.value;
+			const asKernel = guess ? async (text: string) => (await locationOfGuess(text)).location : followed;
+			for (const reading of goesUp(path) ? [resolve, asKernel] : [resolve]) {
+				const moved = await whereMoved(movedPathWalk(await reading(path), platform), guess);
+				if (moved) return moved;
 			}
 			return undefined;
 		},
 		exists: (path) => pathExists(path, ask).catch(() => false),
 		hasMovedFolder,
-		waitsFor,
 		close,
 	};
 }

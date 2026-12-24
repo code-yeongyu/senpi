@@ -534,6 +534,10 @@
       "class": "constant",
       "reason": "value computed or aliased at load; never written after load"
     },
+    "packages/agent/src/harness/env/windows-bash.ts#RECOVERY": {
+      "class": "constant",
+      "reason": "lookup data literal; never written after load"
+    },
     "packages/agent/src/harness/env/windows-bash.ts#mayHaveWslDistribution": {
       "class": "per-copy-safe",
       "reason": "closure over the answer already read from the registry; a split only reads it once more"
@@ -2926,6 +2930,10 @@
       "class": "constant",
       "reason": "value derived from constants at load; never written after load"
     },
+    "packages/coding-agent/src/bun-global-launcher.ts#isBunBinary": {
+      "class": "constant",
+      "reason": "value computed or aliased at load; never written after load"
+    },
     "packages/coding-agent/src/bun/runtime-modules.ts#registered": {
       "class": "per-copy-safe",
       "reason": "install-once guard or handle for a hook this copy installs; holds no A1-A3 asset"
@@ -3185,10 +3193,6 @@
     "packages/coding-agent/src/config.ts#cachedAccountHome": {
       "class": "per-copy-safe",
       "reason": "derived-value cache; a split only recomputes or misses"
-    },
-    "packages/coding-agent/src/config.ts#isBunBinary": {
-      "class": "constant",
-      "reason": "value computed or aliased at load; never written after load"
     },
     "packages/coding-agent/src/config.ts#isBunRuntime": {
       "class": "constant",
@@ -6045,6 +6049,10 @@
       "class": "constant",
       "reason": "unique sentinel symbol, never mutated; compared only by code of the same copy"
     },
+    "packages/coding-agent/src/core/extensions/builtin/terminal/monitor-state-dir.ts#pendingRemovals": {
+      "class": "per-copy-safe",
+      "reason": "removals in flight keyed by path; both removers of a session's monitor run in the copy that serves it, and a split only lets two removals overlap, whose failure is reported and not fatal"
+    },
     "packages/coding-agent/src/core/extensions/builtin/terminal/notify.ts#NON_INTERACTIVE_MODES": {
       "class": "constant",
       "reason": "lookup collection filled at load; never written after load"
@@ -6905,6 +6913,14 @@
       "reason": "g/y regex; lastIndex is reset or consumed by this copy's own callers only"
     },
     "packages/coding-agent/src/core/held-inputs.ts#heldInputHistory": {
+      "class": "constant",
+      "reason": "lookup data literal; never written after load"
+    },
+    "packages/coding-agent/src/core/host-restart-continuation.ts#CONTINUATION_TYPES": {
+      "class": "constant",
+      "reason": "lookup data literal; never written after load"
+    },
+    "packages/coding-agent/src/core/host-restart-continuation.ts#SAME_RUN_TURNS": {
       "class": "constant",
       "reason": "lookup data literal; never written after load"
     },
@@ -12529,6 +12545,10 @@
       "reason": "lookup collection filled at load; never written after load"
     },
     "packages/senpi-codemode/src/kernels/shared/process-cpu.ts#windowsReader": {
+      "class": "per-copy-safe",
+      "reason": "lazy load or memo of a module, native binding or probe result; each copy loads its own, a split only repeats the load"
+    },
+    "packages/senpi-codemode/src/kernels/shared/kernel-programs.ts#reader": {
       "class": "per-copy-safe",
       "reason": "lazy load or memo of a module, native binding or probe result; each copy loads its own, a split only repeats the load"
     },

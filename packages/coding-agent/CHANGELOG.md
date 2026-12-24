@@ -12,6 +12,209 @@
 
 ### Removed
 
+## [2026.12.24-2] - 2026-12-24
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.24] - 2026-12-24
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- An MCP server that exits at startup without an error message is started 8 times instead of 13 before the reconnect breaker opens ([#4377](https://github.com/code-yeongyu/senpi/issues/4377))
+
+### Removed
+
+## [2026.12.23-12] - 2026-12-23
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- `/mcp` no longer shows "This extension ctx is stale" when the session was closed or replaced during a reconnect ([#9563](https://github.com/code-yeongyu/senpi/issues/9563))
+
+### Removed
+
+## [2026.12.23-11] - 2026-12-23
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Ordinary commands that name many paths are no longer refused on a slow disk; a lookup that does not answer still refuses the call ([#9549](https://github.com/code-yeongyu/senpi/issues/9549))
+- A command may name its own `/dev/stdin`, `/dev/stdout` and `/dev/stderr` on macOS ([#9556](https://github.com/code-yeongyu/senpi/issues/9556))
+
+### Removed
+
+## [2026.12.23-10] - 2026-12-23
+
+### Breaking Changes
+
+### Added
+
+- `ctx.compact({ continuesRun: true })` tells the session that the extension goes on with the stopped run once the compaction completes, so a host that ends meanwhile does not lose it ([#9537](https://github.com/code-yeongyu/senpi/pull/9537))
+
+### Changed
+
+### Fixed
+
+- A run cut by a planned restart while it compacts, or by SIGTERM, continues once at the next open instead of ending without an answer ([#9537](https://github.com/code-yeongyu/senpi/pull/9537))
+- A run a person aborted or stopped is not continued after a restart, also when the host ended before the abort was written or while a continuation was being admitted ([#9537](https://github.com/code-yeongyu/senpi/pull/9537))
+- A person's run whose provider failure was not reported before a crash waits for the person and names the failure ([#9537](https://github.com/code-yeongyu/senpi/pull/9537))
+- `host stop --drain` answers once the open sessions are held ([#9537](https://github.com/code-yeongyu/senpi/pull/9537))
+- Branch summaries and automatic session titles use the configured fallback models when the session's model fails
+- When the bundled Windows shell is missing, damaged or blocked, the error now fits the install. A binary that unpacks its shell at start says to allow `bash.exe` in the security software, delete the shell's folder and restart. The standalone archive says to extract the archive again. Only an npm install still asks for a reinstall with optional dependencies ([#9554](https://github.com/code-yeongyu/senpi/pull/9554))
+- Exiting while the terminal does not keep up no longer leaves the cursor hidden and bracketed paste on ([#9545](https://github.com/code-yeongyu/senpi/issues/9545))
+
+### Removed
+
+## [2026.12.23-9] - 2026-12-23
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- On a Claude subscription, tool results are no longer sent to the model twice when a request fails and a reminder or message is added before the retry ([#9533](https://github.com/code-yeongyu/senpi/issues/9533))
+
+### Removed
+
+## [2026.12.23-8] - 2026-12-23
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- A required multi-question ask-user call that is answered only in part now refuses the gated action and names the unanswered questions instead of reading as an ordinary partial answer Thanks @surlymochan ([#6283](https://github.com/code-yeongyu/senpi/pull/6283))
+- Commands a session runs on an RPC host no longer see that host's internal `SENPI_RPC_*` variables ([#5635](https://github.com/code-yeongyu/senpi/issues/5635))
+
+### Removed
+
+## [2026.12.23-7] - 2026-12-23
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- A finished terminal command no longer keeps a native thread until its timeout passes, up to 30 minutes with the `bash` tool's default ([#9525](https://github.com/code-yeongyu/senpi/issues/9525))
+- On a Claude subscription, a tool call that ran is no longer reported to the model as `[Tool result missing due to internal error]` after a reminder, a failed request or another conversation fork ([#6700](https://github.com/code-yeongyu/senpi/issues/6700))
+
+### Removed
+
+## [2026.12.23-6] - 2026-12-23
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- `kill_bash` no longer returns an EPERM error for a monitor it stopped ([#2883](https://github.com/code-yeongyu/senpi/issues/2883))
+- A command or `eval` cell that holds a long quoted text is no longer refused with `ENAMETOOLONG` by the check for folders that moved ([#9521](https://github.com/code-yeongyu/senpi/pull/9521))
+- Programs started by the bundled `bun`/`bunx` get the engine's certificate bundle instead of an empty one, so tools such as an OpenSSL `curl` can connect over HTTPS from package scripts ([#9522](https://github.com/code-yeongyu/senpi/pull/9522))
+- Full access you chose (flag, global settings or the default) no longer asks for `external_directory` when a command names a path in a folder you cannot read, unless a rule denies external paths ([#6825](https://github.com/code-yeongyu/senpi/issues/6825))
+- On macOS an open session no longer costs `fseventsd` CPU for every write below its working directory; named config entries are checked once per second instead ([#9526](https://github.com/code-yeongyu/senpi/pull/9526))
+
+### Removed
+
+## [2026.12.23-5] - 2026-12-23
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- A turn waits as long as the server asks on a 503 and on an error inside a stream. Without a usable fallback model it waits up to 30 minutes and shows the time the wait is over; above that it stops at once and names the time ([#9496](https://github.com/code-yeongyu/senpi/pull/9496))
+
+### Removed
+
+## [2026.12.23-4] - 2026-12-23
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- After a provider refuses a message in a reopened session, the next message no longer fails with "Cannot read properties of undefined (reading 'length')" ([#9516](https://github.com/code-yeongyu/senpi/issues/9516))
+
+### Removed
+
+## [2026.12.23-3] - 2026-12-23
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- Claude Opus 5.6 no longer treats waiting on CI or a review as a reason to look for extra work; it finishes what you asked for and says what it is waiting on ([#9505](https://github.com/code-yeongyu/senpi/pull/9505))
+
+### Fixed
+
+- The turn after a model fallback no longer spends the same-model retry budget on a primary whose circuit breaker is still open; the reverted primary receives one probe request and its first failure returns to the fallback chain ([#9431](https://github.com/code-yeongyu/senpi/issues/9431))
+- A session with pictures no longer fails every turn with an invalid base64 error after another process opened the same session: the pictures are read from the session file again ([#1631](https://github.com/code-yeongyu/senpi/issues/1631))
+
+### Removed
+
+## [2026.12.23-2] - 2026-12-23
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- Queued messages in the TUI show their delivery status, and text still queued when a session closes is queued again when it is reopened ([#3549](https://github.com/code-yeongyu/senpi/issues/3549)).
+- When Windows has no usable bash and the bundled shell is not installed, the error now suggests reinstalling with optional dependencies before installing Git for Windows ([#9159](https://github.com/code-yeongyu/senpi/issues/9159))
+
+### Fixed
+
+- A silent provider endpoint no longer spends every same-model retry on the full stream-start bound before trying the fallback chain; `retry.maxSameModelWaitMs` bounds the wait on each model and thinking level, rate-limit retries included (default 300000, 0 disables) ([#9420](https://github.com/code-yeongyu/senpi/issues/9420))
+- Ctrl+V in Windows Terminal attaches a clipboard image in native Windows sessions, as it already did under WSL ([#8493](https://github.com/code-yeongyu/senpi/issues/8493))
+- On Windows without Git Bash, commands run in the bundled shell instead of failing when `C:\Windows\System32\bash.exe` is present but WSL has no Linux distribution. A WSL with a distribution is still used ([#9497](https://github.com/code-yeongyu/senpi/issues/9497))
+
+### Removed
+
 ## [2026.12.23] - 2026-12-23
 
 ### Breaking Changes

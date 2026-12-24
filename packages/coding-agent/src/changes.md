@@ -1,3 +1,39 @@
+## 2026-12-23 - `isBunBinary` moves out of `config.ts` (senpi#9554)
+
+### What changed
+
+- `packages/coding-agent/src/config.ts`: re-exports `isBunBinary` from `packages/coding-agent/src/bun-global-launcher.ts`. Its value and its importers are unchanged, and no module joins the graph of the RPC host supervisor.
+
+### Why
+
+- The bundled shell locator needs it. Every module the locator loads selects the Windows shell job, and `config.ts` loads many that do not affect the shell.
+
+### Why an extension could not handle it
+
+- The check runs while the program starts, before extensions load.
+
+### Expected merge conflict zones
+
+- LOW: the definition of `isBunBinary` near the top of `config.ts`.
+
+## 2026-12-23 - Print mode names the time a long wait is over (senpi#9495)
+
+### What changed
+
+- `packages/coding-agent/src/modes/print-mode.ts`: on `auto_retry_start` with a wait of a minute or more, print mode writes the time the wait is over, the attempt and the error to stderr.
+
+### Why
+
+- A print-mode run can now wait up to 30 minutes and would look stuck without a line.
+
+### Why an extension could not handle it
+
+- Print mode writes its own stderr lines.
+
+### Expected merge conflict zones
+
+- LOW: the event handler in `packages/coding-agent/src/modes/print-mode.ts`.
+
 ## 2026-12-22 - A prepare child under Node works only once its lifetime watchdog is armed (senpi#9418)
 
 ### What changed

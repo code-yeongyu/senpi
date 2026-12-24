@@ -1,3 +1,58 @@
+## 2026-12-23 - The compiled-binary check selects the bundled Windows shell job (senpi#9554)
+
+### What changed
+
+- `scripts/ci-prompt-eq-scope.mjs`: `BUNDLED_SHELL_PATHS` names `packages/coding-agent/src/bun-global-launcher.ts`.
+
+### Why
+
+- The shell locator now loads that file.
+
+### Why an extension could not handle it
+
+- The script runs in CI.
+
+### Expected merge conflict zones
+
+- NONE: fork-only script.
+
+## 2026-12-23 - Faults for the cut-run model (senpi#9528)
+
+### What changed
+
+- `scripts/check-tla-mutations.mjs`: 15 faults for `cut-run-continuation`, each caught by the rule it breaks.
+- `scripts/realm-census.json`: the two constant sets of `host-restart-continuation.ts`.
+
+### Why
+
+- The model decides which run continues after a cut, so each of its rules needs a proof that it can fail.
+
+### Why an extension could not handle it
+
+- This is a repository check.
+
+### Expected merge conflict zones
+
+- LOW: the end of the `faults` table.
+
+## 2026-12-23 - Two faults for the WSL launcher rule (senpi#9497)
+
+### What changed
+
+- `scripts/check-tla-mutations.mjs`: `shell-resolve` gets the old order and a rule that takes a working WSL away. `scripts/realm-census.json` classifies the kept registry answer.
+
+### Why
+
+- The model had no state for a launcher that cannot run a command.
+
+### Why an extension could not handle it
+
+- This is repository tooling.
+
+### Expected merge conflict zones
+
+- LOW: the `shell-resolve` faults.
+
 ## 2026-12-22 - Windows archives carry the process listing script (senpi#9474)
 
 ### What changed

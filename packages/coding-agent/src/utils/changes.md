@@ -1,5 +1,77 @@
 # changes
 
+## 2026-12-23 - The bundled shell locator says how senpi was installed (senpi#9554)
+
+### What changed
+
+- `packages/coding-agent/src/utils/bundled-shell.ts`: `locateBundledWindowsShell` passes the install kind: `npm` outside a compiled binary, `unpacking` in one with `OMO_NATIVE=1`, `archive` in any other.
+
+### Why
+
+- When no bundled shell is found, only the caller knows what brings it back.
+
+### Why an extension could not handle it
+
+- The locator runs before any extension supplies a shell.
+
+### Expected merge conflict zones
+
+- LOW: the options of the `locateBundledShell` call.
+
+## 2026-12-23 - Programs started by the bundled Bun get the trust generation (senpi#5522)
+
+### What changed
+
+- `packages/coding-agent/src/utils/bundled-bun-shim.ts`: under an adopted generation, the POSIX and `.cmd` shims set `SSL_CERT_FILE` to the generation file instead of the empty file. `SSL_CERT_DIR` still names the empty directory. An empty generation keeps the empty file.
+
+### Why
+
+- Every program the bundled Bun starts inherits these names. With the empty file, an OpenSSL `curl` had no roots and failed on every HTTPS URL. Bun already loads the generation through `NODE_EXTRA_CA_CERTS`, so its own trust is unchanged.
+
+### Why an extension could not handle it
+
+- Senpi writes these shims for the agent shell before any extension hook sees the command.
+
+### Expected merge conflict zones
+
+- LOW: the closure lines in `posixShimFiles` and `cmdShimFiles`.
+
+## 2026-12-23 - A WSL launcher without a distribution no longer hides the bundled shell (senpi#9497)
+
+### What changed
+
+- `packages/coding-agent/src/utils/windows-bash-shell.ts`: the same rule for the bash tool, terminal sessions and `!` commands. Config commands keep the launcher, as before.
+
+### Why
+
+- Every command failed on Windows without Git Bash when the launcher was present and WSL had no distribution.
+
+### Why an extension could not handle it
+
+- Shell resolution is a core utility that the built-in tools import.
+
+### Expected merge conflict zones
+
+- LOW: the PATH step of `resolveWindowsBashShell`.
+
+## 2026-12-22 - The WSL launcher rule comes from the agent package (senpi#9159)
+
+### What changed
+
+- `packages/coding-agent/src/utils/windows-bash-shell.ts`: `getBashShellConfig` adds `kind` to the agent package's result; its copy of the WSL launcher rule is gone.
+
+### Why
+
+- Two copies of one rule could drift apart.
+
+### Why an extension could not handle it
+
+- Shell resolution is a core utility that the built-in tools import.
+
+### Expected merge conflict zones
+
+- LOW: `getBashShellConfig` in `windows-bash-shell.ts`.
+
 ## 2026-12-22 - The relaunch marker's name is exported (senpi#9422, PR #9472)
 
 ### What changed

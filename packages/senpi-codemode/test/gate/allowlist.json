@@ -8858,6 +8858,39 @@
 					"reason": "senpi#9412: an explicit on_timeout error no longer ignores a queued message; the parametrized detach row asserts the new behavior."
 				}
 			]
+		},
+		"senpi#9529": {
+			"additions": [
+				"imports/extension/packages/senpi-codemode/src/kernels/py/cell-programs.ts",
+				"imports/extension/packages/senpi-codemode/src/kernels/shared/kernel-programs.ts",
+				"imports/firstKernel/packages/senpi-codemode/src/kernels/py/cell-programs.ts",
+				"imports/firstKernel/packages/senpi-codemode/src/kernels/shared/kernel-programs.ts",
+				"legacyContracts/test/py-cell-programs.test.ts/CellPrograms does not signal a process that reused the pid of a program of the cell",
+				"legacyContracts/test/py-cell-programs.test.ts/CellPrograms takes a program for the cell's own when it reuses the pid of an earlier program",
+				"legacyContracts/test/py-cell-programs.test.ts/CellPrograms spares an earlier program and everything under it",
+				"legacyContracts/test/py-cell-programs.test.ts/CellPrograms claims a program whose parent is gone only while no earlier program could have started it",
+				"legacyContracts/test/py-cell-programs.test.ts/CellPrograms spares a program whose parent is gone after the earlier program that started it exits",
+				"legacyContracts/test/py-cell-programs.test.ts/CellPrograms still claims a child of a collected program after that program's parent is gone",
+				"legacyContracts/test/py-cell-programs.test.ts/CellPrograms claims nothing when the programs could not be read as the cell began",
+				"legacyContracts/test/py-kernel-interrupt-programs.test.ts/Python programs of an interrupted cell stops a shell pipeline and what it started, and keeps the kernel's variables",
+				"legacyContracts/test/py-kernel-interrupt-programs.test.ts/Python programs of an interrupted cell leaves a program from an earlier cell running, with what it starts during the stopped cell",
+				"legacyContracts/test/py-kernel-interrupt-programs.test.ts/Python programs of an interrupted cell leaves a program running when the cell that started it finishes",
+				"legacyContracts/test/py-kernel-interrupt-programs.test.ts/Python programs of an interrupted cell stops a child that moved to its own process group",
+				"legacyContracts/test/py-kernel-interrupt-programs.test.ts/Python programs of an interrupted cell stops a program the interrupted cell starts while it unwinds",
+				"legacyContracts/test/py-kernel-interrupt-programs.test.ts/Python programs of an interrupted cell kills a program that ignores SIGTERM",
+				"legacyContracts/test/py-kernel-interrupt-programs.test.ts/Python programs of an interrupted cell closes only after an interrupted cell's programs are gone, even when another cell ran since",
+				"legacyContracts/test/py-kernel-interrupt-programs.test.ts/Python programs of an interrupted cell resets only after an interrupted cell's programs are gone"
+			],
+			"reason": "senpi#9529: interrupting a Python cell also stops the programs that cell started. Two small modules read the programs under the kernel and decide which of them the cell started; the Python transport imports both. Seven ownership contracts cover a reused pid, earlier programs and unreadable tables, and eight live-kernel contracts cover the interrupt itself and the close or reset after it. No prompt, schema, helper or baseline change.",
+			"changes": []
+		},
+		"senpi#9538": {
+			"additions": [
+				"legacyContracts/test/py-slow-host.test.ts/Python cell calls to a slow host have no socket timeout, neither their own nor the process's default",
+				"legacyContracts/test/py-slow-host.test.ts/Python cell calls to a slow host end when the cell is interrupted, on the host too, and the kernel runs the next cell"
+			],
+			"reason": "senpi#9538: a host call from a Python cell no longer has a 60 second socket timeout of its own. Two live-kernel contracts cover tool, agent and completion calls against a host that is slower than the default socket timeout, and an interrupt during such a call. No prompt, schema, helper or baseline change.",
+			"changes": []
 		}
 	}
 }

@@ -1,8 +1,17 @@
 import { constants, type Stats } from "node:fs";
 import { access, lstat, open, realpath, stat } from "node:fs/promises";
 import { type FileFacts, type LookupAnswers, MachineOpError, type SmallFile } from "@code-yeongyu/senpi-machine-ops";
+import { RESOLUTION_TIMED_OUT, withResolutionDeadline } from "../../../tools/bounded-realpath.ts";
 import { resolveFilesystemPath } from "../../../tools/filesystem-policy.ts";
 import { lookupGate } from "./lookup-gate.ts";
+
+/**
+ * How long one lookup in this process may take. A call has no limit of its own: a slow disk that answers must not refuse
+ * a command because it names many paths (senpi#9549). The helper bounds its lookups itself.
+ */
+const LOOKUP_DEADLINE_MS = 2000;
+/** After a blocked event loop the deadline fires before an answer that is already there is delivered. */
+const LATE_ANSWER_MS = 50;
 
 export type Lookup = <Op extends keyof LookupAnswers>(
 	op: Op,
@@ -13,8 +22,6 @@ export type Lookup = <Op extends keyof LookupAnswers>(
 /** The lookups of one call's check. `close()` ends the helper process if one was needed. */
 export interface CallLookups {
 	readonly ask: Lookup;
-	/** The path of the oldest lookup without an answer. Lookups run in order, so it is the one the others wait for. */
-	waitsFor(): string | undefined;
 	close(): void;
 }
 
@@ -24,6 +31,19 @@ export const lookupFailure = (error: unknown): string => {
 	const code = (error as { code?: unknown } | null)?.code;
 	return `the lookup failed with ${typeof code === "string" ? code : String(error)}`;
 };
+
+/** A lookup in this process that did not answer in time. */
+export class LookupTimeout extends MachineOpError {}
+
+async function inTime<T>(path: string, answer: Promise<T>): Promise<T> {
+	let value = await withResolutionDeadline(answer, LOOKUP_DEADLINE_MS);
+	if (value === RESOLUTION_TIMED_OUT) value = await withResolutionDeadline(answer, LATE_ANSWER_MS);
+	if (value !== RESOLUTION_TIMED_OUT) return value;
+	throw new LookupTimeout(
+		"policy_denied",
+		`the lookup of ${path} did not finish within ${LOOKUP_DEADLINE_MS / 1000} seconds, and the same call can be sent again`,
+	);
+}
 
 export const fileFacts = (stats: Stats): FileFacts => ({
 	file: stats.isFile(),
@@ -79,28 +99,19 @@ export function createCallLookups(): CallLookups {
 	const gate = lookupGate();
 	let release: (() => void) | undefined;
 	let closed = false;
-	const unanswered = new Set<{ readonly path: string }>();
-	const run = async <Op extends keyof LookupAnswers>(
-		op: Op,
-		path: string,
-		maxBytes: number,
-	): Promise<LookupAnswers[Op]> => {
-		const started = await gate.run(path, () => HERE[op](path, maxBytes));
-		if (started) return started.answer;
-		if (!closed) release ??= gate.helper().use();
-		return gate.helper().ask(op, path, maxBytes, () => closed);
-	};
 	return {
 		ask: async <Op extends keyof LookupAnswers>(op: Op, path: string, maxBytes = 0): Promise<LookupAnswers[Op]> => {
-			const asked = { path };
-			unanswered.add(asked);
-			try {
-				return await run(op, path, maxBytes);
-			} finally {
-				unanswered.delete(asked);
-			}
+			const over = () => new MachineOpError("policy_denied", "the check is over");
+			if (closed) throw over();
+			const started = await gate.run(path, async () => {
+				// Its call may have been refused or stopped while this lookup waited for its place.
+				if (closed) throw over();
+				return HERE[op](path, maxBytes);
+			});
+			if (started) return inTime(path, started.answer);
+			if (!closed) release ??= gate.helper().use();
+			return gate.helper().ask(op, path, maxBytes, () => closed);
 		},
-		waitsFor: () => unanswered.values().next().value?.path,
 		close: () => {
 			closed = true;
 			release?.();

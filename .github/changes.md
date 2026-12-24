@@ -1,3 +1,21 @@
+## 2026-12-23 - One more bundled shell case on Windows (senpi#9497)
+
+### What changed
+
+- `.github/workflows/ci.yml`: the bundled shell end-to-end step expects seven executed tests.
+
+### Why
+
+- The new case runs with the WSL launcher on PATH and no distribution, which the Windows runners have.
+
+### Why an extension could not handle it
+
+- This is repository CI.
+
+### Expected merge conflict zones
+
+- LOW: the `--expect` count of the bundled shell step.
+
 ## 2026-12-22 - The network path rule is tested on real Windows (PR #9463)
 
 ### What changed

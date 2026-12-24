@@ -1,3 +1,25 @@
+## 2026-12-23 - `host stop --drain` answers once the sessions are held (senpi#9528)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/multi-session-host.ts`, `packages/coding-agent/src/modes/rpc/session-command-router.ts`: a draining host puts its hold on every open session before anything else.
+- `packages/coding-agent/src/modes/rpc/host-drain-channels.ts`, `packages/coding-agent/src/modes/rpc/host-generation-paths.ts`: it then writes `drain-held.json` into its generation.
+- `packages/coding-agent/src/modes/rpc/host-stop-intent.ts`, `packages/coding-agent/src/modes/rpc/host-lifecycle-drain.ts`, `packages/coding-agent/src/modes/rpc/host-stop-drain.ts`: a generation whose `drain-watch.json` says `reportsHeld` is waited for, at most 1.5 seconds.
+- `packages/coding-agent/src/modes/rpc/session-teardown.ts`, `packages/coding-agent/src/modes/rpc/session-worker.ts`: closing a session aborts it as the engine's own close.
+
+### Why
+
+- A caller that ended the host right after the answer could be faster than the holds. The cut then read as a crash, and the person's run waited instead of continuing.
+
+### Why an extension could not handle it
+
+- The drain request and its answer belong to the host.
+
+### Expected merge conflict zones
+
+- LOW: `drainForHandoff` in `packages/coding-agent/src/modes/rpc/multi-session-host.ts`.
+- LOW: `packages/coding-agent/src/modes/rpc/host-stop-drain.ts`.
+
 ## 2026-12-22 - `get_auth_providers` names a refused key reference (senpi#9465)
 
 ### What changed

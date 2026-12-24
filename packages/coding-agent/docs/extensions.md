@@ -1700,6 +1700,8 @@ ctx.compact({
 });
 ```
 
+Compaction stops the active run. Set `continuesRun: true` when `onComplete` sends the message that goes on with that run. The session then records the run as interrupted until its next turn starts, so a host that ends in between does not lose it.
+
 ### ctx.getSystemPrompt()
 
 Returns senpi's current system prompt string.
@@ -2972,6 +2974,8 @@ pi.events.emit("my:event", { ... });
 ## Config reload
 
 Senpi's default-on `config-reload` builtin watches configured global surfaces and trusted project-local `.senpi` surfaces. A real content change requests the normal full session reload when the agent is idle; busy or compacting sessions defer it until a safe idle edge. When an extension vetoes the reload through `session_before_reload` (for example while subagents it owns are still running), the change also defers quietly: one `Hot-reload deferred: <reason>` notice per distinct veto reason, silent retries on later idle edges plus a periodic veto recheck, and the usual `Hot-reloading:`/`Hot-reloaded:` notifications only once the veto clears and the reload actually runs. Parseable built-in files (`settings.json`, `models.json`, and `keybindings.json`) are validated before reload, so a rejected edit keeps the running configuration active.
+
+On macOS, a watch target that names its entries (the JSON files, a missing `.senpi` directory, or a `config-watch:register` target with literal filters) is checked by a `stat` of those paths once per second instead of a directory watch, so a change to them is noticed up to a second later. macOS serves a directory watch every change in the whole tree below it, which made each session pay for every write in the project.
 
 > **Cost on a multi-session host:** the watcher runs per session. Each session's `config-reload` instance lazily spawns one
 > `node:worker_threads` Worker for recursive filesystem watching, so a host serving N sessions carries about N extra

@@ -831,6 +831,9 @@ async function runSocketHost(options: MultiSessionHostOptions, socketPath: strin
 		drainStartedAt = Date.now();
 		crashCleanupPaths.length = 0;
 		hostLog("draining for a generation handoff");
+		// Before anything awaited: whoever asked for the drain may end this host as soon as it is told of the holds.
+		router.holdForDrain();
+		void drainChannels.reportHeld();
 		// No successor starts from a drain this host did not admit (senpi#7044).
 		void drainChannels.retireEndpoint();
 		const identity = { instanceId: hostInstanceId(), generation: hostGeneration(process.env) };

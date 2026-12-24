@@ -393,6 +393,21 @@ export class RetryFallbackController {
 		return true;
 	}
 
+	/**
+	 * Whether the current model's circuit is open from a failure this session recorded (or an
+	 * exhausted verdict every session shares), so its first provider-health failure must return to the
+	 * chain instead of spending the same-model retry budget (senpi#9431). Under the default `turn`
+	 * revert policy the next turn starts on the chosen model; that request is the probe.
+	 */
+	knownOpenFailureOnCurrentModel(): boolean {
+		if (this.deps.getSettings().retryReasons || !this.deps.circuits) return false;
+		const current = this.deps.getCurrentSelector();
+		if (!current) return false;
+		const base = formatSelector(current.model);
+		if (!this.ownFailures.has(base) && !this.probes.isExhausted(base)) return false;
+		return this.probes.governs(base);
+	}
+
 	async tryFallback(
 		reason: FallbackReason,
 		failure: CircuitFailure & { refusedProvider?: string; modelConfig?: boolean },
@@ -541,8 +556,15 @@ export class RetryFallbackController {
 		this.deps.emit({ type: "retry_fallback_applied", ...applied });
 	}
 
+	/** Whether the session's own list of reasons, if it has one, lets a request that failed this way change models. */
+	permitsFallback(errorMessage: string): boolean {
+		const reasons = this.deps.getSettings().retryReasons;
+		return reasons === undefined || permitsSessionFallback(reasons, errorMessage);
+	}
+
 	/**
-	 * Ordered usable fallback models for `current` when compaction summarization hits a provider outage (senpi#9308).
+	 * Ordered usable fallback models for `current` when a request outside the turns fails: a compaction, a branch
+	 * summary or a session title (senpi#9308).
 	 * Read-only: never mutates the active fallback episode or session model.
 	 */
 	compactionFallbackCandidates(current: Model<Api>, thinkingLevel?: ThinkingLevel, maxCandidates = 4): Model<Api>[] {

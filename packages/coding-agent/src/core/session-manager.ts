@@ -2095,6 +2095,24 @@ export class SessionManager {
 		return this.residentStore;
 	}
 
+	/**
+	 * Brings strings whose blob is gone back into the resident store, from the session file: it is the authority for every
+	 * string the store ever spilled (senpi#1631). Reads the file once, however many strings are missing, and resolves the
+	 * ids it does not hold.
+	 */
+	async restoreResidentStrings(ids: ReadonlySet<string>): Promise<ReadonlySet<string>> {
+		const wanted = new Set(ids);
+		if (this.sessionFile === undefined) return wanted;
+		const slicer = new EventLoopSlicer();
+		for (const entry of await sessionEntryLoader(this.sessionFile, slicer)) {
+			if (wanted.size === 0) break;
+			this.disposal.signal.throwIfAborted();
+			if (slicer.due) await slicer.yield();
+			this.residentStore.restore(entry, wanted);
+		}
+		return wanted;
+	}
+
 	getResidentStoreStats(): ResidentStoreStats {
 		return this.residentStore.stats();
 	}

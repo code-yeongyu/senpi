@@ -1,3 +1,43 @@
+## 2026-12-23 - A crashing MCP server is diagnosed once, not after every retry (senpi#4377)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/diagnose.ts`: the diagnostic rerun, which starts the server once more to read its message, is kept per failure cause and reused.
+- `packages/coding-agent/src/core/extensions/builtin/mcp/connection.ts`: a connection owns its reruns across `renew()`. `forgetDiagnosis()` drops them, and a successful connect calls it.
+- `packages/coding-agent/src/core/extensions/builtin/mcp/reconnect.ts`, `commands.ts`, `shared-lease.ts`: a manual reconnect and `/mcp test` diagnose again, also through a shared connection.
+- `packages/coding-agent/test/mcp/reconnect.test.ts`: the start bound of the breaker test is 8 instead of 12.
+
+### Why
+
+- The breaker counts attempts, not starts. A server that exits without writing to stderr was started once more after each of its 6 attempts, 13 starts for each session.
+
+### Why an extension could not handle it
+
+- This is the builtin extension that owns MCP connections.
+
+### Expected merge conflict zones
+
+- LOW: `maybeDiagnoseStdioFailure` in `diagnose.ts` and the failure branch of `#connectTransport` in `connection.ts`.
+
+## 2026-12-24 - A reconnect whose session was replaced ends without an error (senpi#9563)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/reattach.ts` (new): attaches the session of a running command again, and does nothing when that session is gone.
+- `packages/coding-agent/src/core/extensions/builtin/mcp/commands.ts`, `packages/coding-agent/src/core/extensions/builtin/mcp/manager.ts`: use it. The command returns quietly on a stale context.
+
+### Why
+
+- A session that was closed or replaced during a reconnect showed an internal message to the user.
+
+### Why an extension could not handle it
+
+- MCP is a built-in extension.
+
+### Expected merge conflict zones
+
+- LOW: the handler and the attach calls in `commands.ts`.
+
 ## 2026-12-21 - Isolate per-call MCP AbortController to prevent SDK listener leak (senpi#9332)
 
 ### What changed

@@ -5,6 +5,7 @@ import { updateMcpServerConfig } from "./config-edit.ts";
 import type { McpServerDeclaredConfig } from "./config-schema.ts";
 import { collectAllPages } from "./expose/pagination.ts";
 import { McpManagerView } from "./manager-view.ts";
+import { reattachSession } from "./reattach.ts";
 import type { McpService } from "./service.ts";
 import type { McpServerSnapshot } from "./service-types.ts";
 import { buildMcpStatusRows, formatMcpStatus } from "./status.ts";
@@ -154,7 +155,7 @@ async function manage(
 						continue;
 					}
 					view.status(`MCP server ${name}`, "Applying configuration...");
-					await service.attachSession({ type: "session_start", reason: "reload" }, ctx, pi);
+					await reattachSession(service, ctx, pi);
 					message = "Configuration saved.";
 				} else if (action === "test" || action === "reconnect") {
 					view.status(`MCP server ${name}`, action === "test" ? "Testing..." : "Reconnecting...");

@@ -193,6 +193,7 @@ test("mixed changes select lifecycle retry without losing queue admission", () =
     "rpc-wake-queued-prompt": [paths[0]],
     "session-reload": [paths[0]],
     "lifecycle-retry": paths,
+    "turn-start-open-circuit": [paths[0], paths[1]],
     "same-model-wait-budget": [paths[0]],
     "compaction-designated-chain": [paths[0]],
     "session-order": [paths[0]],

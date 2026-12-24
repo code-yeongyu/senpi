@@ -797,8 +797,9 @@ describe("Coding Agent Tools", () => {
 			expect(result.details?.truncation?.outputLines).toBe(2000);
 			expect(output).toContain("line-2001");
 			expect(output).toContain("line-4000");
+			// Not the bare number: the notice ends with a log file's random name, which can hold any digits.
 			expect(output).toMatch(/\[Showing lines 2001-4000 of 4000\. Full output: /);
-			expect(output).not.toContain("4001");
+			expect(output).not.toContain("line-4001");
 		});
 
 		it("should decode UTF-8 characters split across output chunks", async () => {

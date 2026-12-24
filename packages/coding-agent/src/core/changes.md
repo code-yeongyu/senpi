@@ -1,3 +1,180 @@
+## 2026-12-23 - Branch summaries and session titles use the model fallback chain
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: `_withFallbackModels` holds the walk along the fallback models that compaction had to itself (senpi#9308). Branch summaries and session titles go through it, too.
+- `packages/coding-agent/src/core/retry-fallback/controller.ts`: `permitsFallback` applies a session's own list of reasons to these requests, compaction included. The provider's own message is judged, carried as the error's `cause` from `compaction/compaction.ts`, `compaction/compaction-execution.ts`, `compaction/branch-summarization.ts` and `session-title-generator.ts`, because the label in front of it hides the status.
+
+### Why
+
+- Both asked only the session's model. While that model was down, a branch could not be left with a summary and a session got no title, although a fallback model was configured.
+
+### Why an extension could not handle it
+
+- The session sends both requests itself.
+
+### Expected merge conflict zones
+
+- MEDIUM: the default summarizer in `_compact` and the one in `navigateTree` in `agent-session.ts`.
+
+## 2026-12-23 - A run cut in a compaction or by SIGTERM continues once (senpi#9528)
+
+### What changed
+
+- `packages/coding-agent/src/core/lifecycle-ledger.ts`, `packages/coding-agent/src/core/lifecycle-record.ts`, `packages/coding-agent/src/core/session-lifecycle.ts`: a `session-lifecycle` record says `interrupted` and `compacting` from the moment the engine stops a run to compact until its next run starts. `endRunByPerson` and `cutRun` write the end of a run before its abort settles.
+- `packages/coding-agent/src/core/lifecycle-history.ts`: `lastRunEnd` tells an answer, a truncated answer, an overflow, another provider failure and an abort apart, and whether a person asked for the run.
+- `packages/coding-agent/src/core/host-restart-continuation.ts`: a context that did not fit is not a provider failure to hold for. The turn after a context reduction or a stream rule belongs to the run it stopped, so it brings no new tries.
+- `packages/coding-agent/src/core/agent-session.ts`, `packages/coding-agent/src/core/lifecycle-session-binding.ts`: `abortForHostShutdown` records the cut before it aborts. The message that carries a held resume takes the resume out of the notices when it is written, not when its run has settled. An abort or a Stop takes back a continuation that is still being admitted or that a drain holds. `abort({ closing: true })` is the engine's own close of a session, not a person's stop.
+
+### Why
+
+- The next host read a run stopped for a compaction, or aborted by the first of two SIGTERMs, as a run a person had ended. The message stayed without an answer and nothing was held for the person.
+- A run a person aborted was continued when the host ended before the abort was on disk.
+
+### Why an extension could not handle it
+
+- The lifecycle record and the restart rule belong to the session core.
+
+### Expected merge conflict zones
+
+- MEDIUM: `abort`, `_abortWithProvenance`, `abortForHostShutdown` and the extension `compact` action in `packages/coding-agent/src/core/agent-session.ts`.
+- MEDIUM: the constructor and `write` of `packages/coding-agent/src/core/lifecycle-ledger.ts`.
+- LOW: `restartVerdict` in `packages/coding-agent/src/core/host-restart-continuation.ts`.
+
+## 2026-12-23 - A session's shell no longer sees its host's internal variables (senpi#5635)
+
+### What changed
+
+- `packages/coding-agent/src/core/engine-only-env.ts`: `agentChildEnvironmentOf` returns every host hand-off name as `undefined` instead of leaving it out, as it already does for the engine-only names.
+
+### Why
+
+- A terminal session lays the environment it is given over the process's own, so a name that was only missing came back. The `bash` tool of a session on an RPC host with many sessions still saw the host's instance id, generation, daemon directory and socket secret path.
+
+### Why an extension could not handle it
+
+- The host's child environment is built below the extension API.
+
+### Expected merge conflict zones
+
+- LOW: `agentChildEnvironmentOf` in `engine-only-env.ts`.
+
+## 2026-12-23 - A turn waits as long as the server asks (senpi#9495)
+
+### What changed
+
+- `packages/coding-agent/src/core/retry-fallback/hint-policy.ts`: `NO_FALLBACK_WAIT_LIMIT_MS` (30 minutes) is the longest named wait a turn sleeps through when no fallback model can take it. `degradeWithoutFallback` serves the named wait in full up to that limit and is terminal above it. It no longer reads the tier or `retry.hintedWaitCapMs`.
+- `packages/coding-agent/src/core/agent-session.ts`: a wait above `retry.provider.maxRetryDelayMs` without a usable fallback follows the same limit instead of failing at once. The error above the limit names the time for every failure class. The default of `retry.maxAgentDelayMs` no longer shortens a named wait; a configured value still does.
+- `packages/coding-agent/src/core/retry-wait.ts`: `waitingUntilText()` gives the local time a wait of a minute or more is over.
+
+### Why
+
+- A server that named a wait of 2 to 20 minutes ended the turn when no fallback model was configured, or was asked again too early.
+
+### Why an extension could not handle it
+
+- The wait of an agent-level retry is planned and slept inside `AgentSession`.
+
+### Expected merge conflict zones
+
+- MEDIUM: `_handleRetryableError` and `_degradeRateLimitedWithoutFallback` in `packages/coding-agent/src/core/agent-session.ts`.
+- LOW: the end of `packages/coding-agent/src/core/retry-fallback/hint-policy.ts`.
+
+## 2026-12-23 - The message after a policy refusal is answered in a reopened session (senpi#9516)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: when a context edit makes the reported usage stale, `_checkCompaction` estimates through `_estimatePrePromptContextTokens()`, as the pre-prompt check does. Its messages come from the session's context, read from the session file when they are not all in memory, instead of the branch structure.
+
+### Why
+
+- A policy refusal records context edits. In a reopened session the branch structure holds no text (senpi#7775), so counting a thinking part threw and the next prompt failed.
+
+### Why an extension could not handle it
+
+- The estimate runs inside the session's own compaction check, before any extension hook.
+
+### Expected merge conflict zones
+
+- LOW: the stale-usage branch of `_checkCompaction` in `agent-session.ts`.
+
+## 2026-12-23 - A picture whose spilled copy was removed is read from the session file again (senpi#1631)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: `transformContext` restores missing strings through `_restoreForRequest` and never lets a resident token reach a provider. `_runtimeMessages` keeps its flag while a string is missing.
+- `packages/coding-agent/src/core/session-manager.ts`: `restoreResidentStrings` reads missing strings from the session file.
+- `packages/coding-agent/src/core/session-resident-store.ts`: `materializeInPlace` reports what it could not read; `restore` takes a string back and `hydrateFromMemory` puts it into the messages without another read.
+- `packages/coding-agent/src/core/session-resident-tokens.ts`: a note in place of a string that is gone for good. A lost signature is left out, because a provider checks it.
+
+### Why
+
+- Another process that opens a session removes its blob directory. The live session then sent the token as image data, and the provider refused that request and every later one.
+
+### Why an extension could not handle it
+
+- The tokens live in the agent's own messages, below the extension API.
+
+### Expected merge conflict zones
+
+- LOW: `transformContext` and `_runtimeMessages` in `agent-session.ts`.
+
+## 2026-12-22 - The turn after a fallback probes a circuit-open primary once (senpi#9431)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: the circuit-probe branch of `_handleRetryableError` also matches a current model whose circuit breaker is still open from this session's own failure, so its first provider-health failure returns to the fallback chain instead of spending the same-model retry budget; a recovered primary answers and stays. When every fallback refuses the switch (for example, its context window is too small), the turn keeps the ordinary same-model retry budget instead of ending after one failure.
+
+### Why
+
+- Under the default `fallbackRevertPolicy: "turn"`, the next turn starts on the chosen primary again; when its circuit was still open from this session's failure the turn held no probe token and spent the same-model retry budget on it before falling back.
+
+### Why an extension could not handle it
+
+- Router state, the circuit breaker and the retry budget live inside `AgentSession` and its fallback controller; the extension API has no hook over turn-start model selection or same-model retries.
+
+### Expected merge conflict zones
+
+- LOW: the circuit-probe branch condition in `_handleRetryableError` (`agent-session.ts`) and the new method after `rerouteAroundOpenCircuit` (`retry-fallback/controller.ts`).
+
+## 2026-12-23 - Input typed into the TUI is a recorded pending input (part of senpi#3549)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: `readPendingInputs()` reads the pending inputs without waiting. A usage hold keeps queued input with a `tui:` id queued, as it did when TUI input had no id.
+- `packages/coding-agent/src/core/pending-input-session.ts`: still-queued `tui:` input is queued again when its session opens. Input with attachments fails instead, because the record keeps only their fingerprints. The id names the session, so a fork, whose journal starts as a copy, removes the original's input from its own.
+
+### Why
+
+- No client's ledger holds input typed into the TUI, so without this a reopened session would list it as queued and never send it.
+
+### Why an extension could not handle it
+
+- The queue record and the pending region are internal to the session and the TUI.
+
+### Expected merge conflict zones
+
+- LOW: `_rejectQueuedInputsForUsageHold` and `getQueuedInputs` in `packages/coding-agent/src/core/agent-session.ts`.
+
+## 2026-12-22 - Same-model retry waits are bounded before the fallback chain is tried (senpi#9420)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: records each failed attempt's duration on the current model and, when the accumulated provider attempt time reaches the wait budget and a fallback candidate is available, moves the next failure to the fallback chain (`_waitBudgetCallsForFallback`, asked by `_willRetryAfterAgentEnd` and by the 429 `after-turn-budget`, 429 `tier1-in-turn` and ordinary transient paths of `_handleRetryableError`). Attempts are timed on the monotonic clock and keyed on model plus thinking level; `_resetSameModelAttemptTime` gives a fresh budget after every fallback switch and retry reset. Retry backoff delays are not counted as attempt time, each attempt keeps its configured stream-start bound, and with no configured or available fallback the retry-count budget is spent as before.
+- `packages/coding-agent/src/core/settings-manager.ts`: `getSameModelRetryBudgetMs()` resolves `retry.maxSameModelWaitMs` (default 300000, 0 disables; a negative or non-finite value resolves to the default).
+
+### Why
+
+- A silent provider endpoint re-spent the full stream-start bound on every same-model retry, so the fallback chain was only tried after `(maxRetries + 1) x streamStartTimeoutMs` (~30.5 minutes with defaults).
+
+### Why an extension could not handle it
+
+- Retry scheduling and the retry budget live in `AgentSession`'s retry handler; the extension API has no hook over same-model retry waits.
+
+### Expected merge conflict zones
+
+- LOW: the new retry-state fields beside `_retryAttempt`, the budget conditions in `_handleRetryableError` and `_willRetryAfterAgentEnd`, the reset calls in `_resetHintTierState` and the handler's `tryFallback` closure, and the new accessor in `settings-manager.ts`.
+
 ## 2026-12-22 - A reload shuts the extensions down only after the next ones are loaded (part of senpi#9485)
 
 ### What changed

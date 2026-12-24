@@ -1,3 +1,62 @@
+## 2026-12-23 - The recursive `@` file walk is bounded, reads shallow folders first and is reused while typing (senpi#2740)
+
+### What changed
+
+- In a tree too large to read in 800 ms, `@name` no longer finds every file deeper than 4 levels. `@folder/name` still finds them.
+- `packages/tui/src/autocomplete.ts`: the recursive `fd` walk behind `@` suggestions uses `RECURSIVE_WALK_THREADS` (3) threads instead of one per core. It reads `SHALLOW_WALK_DEPTH` (4) levels first, then every depth. Both walks share `RECURSIVE_WALK_LIMIT_MS` (800 ms); when it runs out, the paths already printed are offered. A walk that listed every match is kept for `WALK_REUSE_MS` (10 s); a longer query for the same folder narrows it in memory instead of starting `fd` again. The one-level walk still runs for every request.
+- `packages/tui/src/components/editor.ts`: after each key or click the editor drops a waiting (debounced or queued) or running autocomplete request whose text or cursor position no longer matches. Before, a space, a deletion or a cursor move left it to run while no list was shown.
+
+### Why
+
+- A query with fewer than 100 matches read the whole start folder, and every keystroke started that walk again.
+
+### Why an extension could not handle it
+
+- The walk is a private step of the built-in `CombinedAutocompleteProvider`, and the request lifecycle is private to the editor component.
+
+### Expected merge conflict zones
+
+- MEDIUM: `walkDirectoryWithFd` and `getFuzzyFileSuggestions` in `packages/tui/src/autocomplete.ts`.
+- LOW: the first lines of `handleInput` and the code above `cancelAutocompleteRequest` in `packages/tui/src/components/editor.ts`.
+
+## 2026-12-23 - A terminal can wait for its last write (senpi#9545)
+
+### What changed
+
+- `packages/tui/src/terminal.ts`: `waitForLastWrite(timeoutMs)` settles after `stop()` once everything written is out, or gives up after the bound.
+- `packages/tui/src/terminal-backpressure.ts`, `packages/tui/src/private-tty-writer.ts`: a disposed writer reports whether its queue got out or the terminal refused it.
+
+### Why
+
+- A process exit drops what is still queued, the sequences that restore the terminal included.
+
+### Why an extension could not handle it
+
+- The terminal's writers are below the extension API.
+
+### Expected merge conflict zones
+
+- LOW: `dispose` in both writers.
+
+## 2026-12-23 - Native Windows Terminal sessions are recognized (senpi#8493)
+
+### What changed
+
+- `packages/tui/src/terminal.ts`: new `isWindowsTerminalNativeSession` holds on `win32` with a non-blank `WT_SESSION` and no SSH or multiplexer. The SSH and multiplexer check moved out of `isDirectWslInteropSession` into a private `isDirectTerminalSession` that both use.
+- `packages/tui/src/index.ts`: exports `isWindowsTerminalNativeSession`.
+
+### Why
+
+- Windows Terminal sends an empty bracketed paste for Ctrl+V on an image-only clipboard on native Windows too, and nothing could tell that session apart.
+
+### Why an extension could not handle it
+
+- Terminal detection is part of `packages/tui`, and the editor needs it before extensions see the input.
+
+### Expected merge conflict zones
+
+- LOW: next to `isDirectWslInteropSession` and `isWindowsTerminalWslSession` in `packages/tui/src/terminal.ts`.
+
 ## 2026-12-22 - Coalesce scheduled TUI frames under stdout write backpressure (senpi#3926, PR #9405)
 
 ### What changed

@@ -1,6 +1,7 @@
 import assert from "node:assert";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, it, test } from "node:test";
@@ -549,6 +550,144 @@ describe("CombinedAutocompleteProvider", () => {
 
 			const applied = provider.applyCompletion([line], 0, cursorCol, item!, result!.prefix);
 			assert.strictEqual(applied.lines[0], '@"my folder/test.txt" ');
+		});
+	});
+
+	// https://github.com/code-yeongyu/senpi/issues/2740
+	describe("recursive @ walk cost", { skip: process.platform === "win32" }, () => {
+		let rootDir = "";
+		let baseDir = "";
+		let callLog = "";
+
+		beforeEach(() => {
+			rootDir = mkdtempSync(join(tmpdir(), "pi-autocomplete-walk-"));
+			baseDir = join(rootDir, "cwd");
+			callLog = join(rootDir, "calls");
+			mkdirSync(baseDir);
+			writeFileSync(callLog, "");
+		});
+
+		afterEach(() => {
+			rmSync(rootDir, { recursive: true, force: true });
+		});
+
+		/** An fd that lists nothing one level deep, runs `shallowScript` 4 levels deep and `walkScript` without a depth limit. */
+		const fakeFd = (walkScript: string, shallowScript = ""): string => {
+			const path = join(rootDir, "fd");
+			const script = `#!/bin/sh\ncase " $* " in *" --max-depth 1 "*) exit 0;; *" --max-depth 4 "*) ${shallowScript}\nexit 0;; esac\necho walk >> '${callLog}'\n${walkScript}\n`;
+			writeFileSync(path, script, { mode: 0o755 });
+			return path;
+		};
+		const walkCount = () => readFileSync(callLog, "utf-8").split("\n").filter(Boolean).length;
+
+		/**
+		 * The `hanging` walk lists one path and half of another, then hangs. `started` yields its pid.
+		 * Left alone it logs "expired" and fails, so a missing kill fails the test instead of hanging it.
+		 */
+		const endlessFd = (hanging: "shallow" | "deep") => {
+			const fifo = join(rootDir, "started");
+			assert.strictEqual(spawnSync("mkfifo", [fifo]).status, 0);
+			const giveUp =
+				'setTimeout(() => { require("fs").appendFileSync(process.argv[1], "expired\\n"); process.exit(1); }, 20000)';
+			const hang = (dir: string) =>
+				`printf '${dir}/alpha.ts\\n${dir}/alp'\necho $$ > '${fifo}'\nexec '${process.execPath}' -e '${giveUp}' '${callLog}'`;
+			// Opening the fifo both ways never blocks: `started` settles even if the 4-level walk never ran.
+			const path =
+				hanging === "deep"
+					? fakeFd(hang("deep"), "echo near/alpha.ts")
+					: fakeFd(`echo deep/alpha.ts\necho 0 1<> '${fifo}'`, hang("near"));
+			return { path, started: readFile(fifo, "utf-8").then(Number) };
+		};
+		const assertKilled = (pid: number) => {
+			assert.ok(pid > 0);
+			assert.doesNotMatch(readFileSync(callLog, "utf-8"), /expired/, "the walk ran on until it gave up by itself");
+			assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+		};
+
+		test("starts no full-depth walk once the 4-level walk used up the time limit", async (t) => {
+			const controller = new AbortController();
+			t.after(() => controller.abort());
+			t.mock.timers.enable({ apis: ["setTimeout"] });
+			const fd = endlessFd("shallow");
+			const provider = new CombinedAutocompleteProvider([], baseDir, fd.path);
+
+			const pending = provider.getSuggestions(["@alp"], 0, 4, { signal: controller.signal });
+			const pid = await fd.started;
+			t.mock.timers.tick(60_000);
+			const result = await pending;
+
+			assert.deepStrictEqual(
+				result?.items.map((item) => item.value),
+				["@near/alpha.ts"],
+			);
+			assertKilled(pid);
+			assert.strictEqual(walkCount(), 0);
+		});
+
+		test("stops a long walk at its time limit and offers what it found", async (t) => {
+			const controller = new AbortController();
+			t.after(() => controller.abort());
+			t.mock.timers.enable({ apis: ["setTimeout"] });
+			const fd = endlessFd("deep");
+			const provider = new CombinedAutocompleteProvider([], baseDir, fd.path);
+
+			const pending = provider.getSuggestions(["@alp"], 0, 4, { signal: controller.signal });
+			const pid = await fd.started;
+			t.mock.timers.tick(60_000);
+			const result = await pending;
+
+			assert.deepStrictEqual(
+				result?.items.map((item) => item.value),
+				["@deep/alpha.ts", "@near/alpha.ts"],
+			);
+			assertKilled(pid);
+		});
+
+		test("leaves no fd behind when the request is aborted", async (t) => {
+			const controller = new AbortController();
+			t.after(() => controller.abort());
+			// The time limit never fires here, so only the abort can end the walk.
+			t.mock.timers.enable({ apis: ["setTimeout"] });
+			const fd = endlessFd("deep");
+			const provider = new CombinedAutocompleteProvider([], baseDir, fd.path);
+
+			const pending = provider.getSuggestions(["@alp"], 0, 4, { signal: controller.signal });
+			const pid = await fd.started;
+			controller.abort();
+			await pending;
+
+			assertKilled(pid);
+		});
+
+		test("narrows a complete walk in memory while the query grows", async () => {
+			const provider = new CombinedAutocompleteProvider(
+				[],
+				baseDir,
+				fakeFd("printf 'deep/alpha-one.ts\\ndeep/Alpha-two.ts\\n'"),
+			);
+			await getSuggestions(provider, ["@alpha"], 0, 6);
+
+			const narrowed = await getSuggestions(provider, ["@alpha-t"], 0, 8);
+			assert.deepStrictEqual(
+				narrowed?.items.map((item) => item.value),
+				["@deep/Alpha-two.ts"],
+			);
+			await getSuggestions(provider, ["@alpha-tx"], 0, 9);
+			assert.strictEqual(walkCount(), 1);
+
+			await getSuggestions(provider, ["@alp"], 0, 4);
+			assert.strictEqual(walkCount(), 2, "a shorter query can match more than the last walk listed");
+		});
+
+		test("walks again when the last walk stopped at its result limit", async () => {
+			const provider = new CombinedAutocompleteProvider(
+				[],
+				baseDir,
+				fakeFd('i=0; while [ $i -lt 100 ]; do echo "deep/alpha-$i.ts"; i=$((i+1)); done'),
+			);
+			await getSuggestions(provider, ["@alpha"], 0, 6);
+			await getSuggestions(provider, ["@alpha-1"], 0, 8);
+			assert.strictEqual(walkCount(), 2);
 		});
 	});
 

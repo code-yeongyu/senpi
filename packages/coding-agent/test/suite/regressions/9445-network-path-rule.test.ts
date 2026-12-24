@@ -1,3 +1,5 @@
+import fsPromises from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { homedir, hostname, networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { type FileFacts, type HostAnswer, MachineOpError } from "@code-yeongyu/senpi-machine-ops";
@@ -147,7 +149,11 @@ describe("whether this computer has a folder that moved (#9463)", () => {
 			[join(newHome, "omo-desktop-home.json"), marker],
 		]);
 	});
-	afterEach(() => void vi.useRealTimers());
+	afterEach(() => {
+		vi.useRealTimers();
+		vi.restoreAllMocks();
+		syncBuiltinESMExports();
+	});
 
 	const facts = (file: boolean, mode: number): FileFacts => ({
 		...{ file, directory: !file, mode, mtimeMs, size: 1, ino: 1, dev: 1 },
@@ -160,8 +166,7 @@ describe("whether this computer has a folder that moved (#9463)", () => {
 		if (!files.has(path)) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
 		return { facts: facts(true, 0o600), text: JSON.stringify(files.get(path)) };
 	}) as unknown as Lookup;
-	const probe = (ask: Lookup) =>
-		createMovedPathProbe("win32", { ask, waitsFor: () => undefined, close: () => {} } satisfies CallLookups);
+	const probe = (ask: Lookup) => createMovedPathProbe("win32", { ask, close: () => {} } satisfies CallLookups);
 
 	it("says yes for a breadcrumb the guard trusts, and no without one", async () => {
 		await expect(probe(disk).hasMovedFolder()).resolves.toBe(true);
@@ -182,17 +187,42 @@ describe("whether this computer has a folder that moved (#9463)", () => {
 		await expect(probe(disk).hasMovedFolder()).resolves.toBe(false);
 	});
 
-	it("rejects when the lookup fails, and after 2 seconds without an answer", async () => {
+	it("rejects when the lookup fails", async () => {
 		const fails = (async () => {
 			throw Object.assign(new Error("EIO"), { code: "EIO" });
 		}) as unknown as Lookup;
-		await expect(probe(fails).hasMovedFolder()).rejects.toThrow("EIO");
 
+		await expect(probe(fails).hasMovedFolder()).rejects.toThrow("EIO");
+	});
+
+	it("rejects after 2 seconds without an answer", async () => {
+		let release = (_error: Error): void => {};
+		// Windows looks at the file with lstat before it opens it.
+		for (const name of ["lstat", "open"] as const)
+			vi.spyOn(fsPromises, name).mockImplementation(
+				() =>
+					new Promise<never>((_resolve, reject) => {
+						release = reject;
+					}),
+			);
+		syncBuiltinESMExports();
 		vi.useFakeTimers();
-		const hangs = expect(probe((() => new Promise(() => {})) as unknown as Lookup).hasMovedFolder()).rejects.toThrow(
-			"the check for a folder that moved did not finish within 2 seconds",
+
+		const hangs = expect(createMovedPathProbe("win32").hasMovedFolder()).rejects.toThrow(
+			"did not finish within 2 seconds",
 		);
-		await vi.advanceTimersByTimeAsync(2000);
+		await vi.advanceTimersByTimeAsync(2100);
 		await hangs;
+		release(new Error("the mount answered"));
+	});
+
+	it("waits for lookups that answer, whatever they take together (senpi#9549)", async () => {
+		vi.useFakeTimers();
+		const slow = (async (...args: Parameters<Lookup>) => {
+			await vi.advanceTimersByTimeAsync(700);
+			return disk(...args);
+		}) as unknown as Lookup;
+
+		await expect(probe(slow).hasMovedFolder()).resolves.toBe(true);
 	});
 });

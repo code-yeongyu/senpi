@@ -1,3 +1,59 @@
+## 2026-12-23 - The bundled shell error fits how the shell was installed (senpi#9554)
+
+### What changed
+
+- `packages/agent/src/harness/env/windows-bash.ts`: `locateBundledShell` takes `install` (`npm`, `unpacking` or `archive`) and records it on a failure; a shell found in its package is always `npm`. `noBashShellMessage` gives each kind its own way out: reinstall, delete the folder and restart, or extract the release archive again. The `npm` wording and the lookup order are unchanged.
+
+### Why
+
+- A binary has no optional dependencies, so the old advice could not restore its shell. Nothing unpacks a release archive again, so its user needs other advice than omo's.
+
+### Why an extension could not handle it
+
+- The harness resolves its shell below the extension API.
+
+### Expected merge conflict zones
+
+- LOW: `noBashShellMessage` and `BundledShellFailure` in `windows-bash.ts`.
+
+## 2026-12-23 - A WSL launcher without a distribution no longer hides the bundled shell (senpi#9497)
+
+### What changed
+
+- `packages/agent/src/harness/env/windows-bash.ts`: `mayHaveWslDistribution` reads once per process whether the registry names a default WSL distribution.
+- `packages/agent/src/harness/env/shell-config.ts`: when the `bash.exe` on PATH is the WSL launcher and a bundled shell is usable, the launcher is kept only if WSL may have a distribution.
+
+### Why
+
+- Windows can have the launcher without any distribution. Every command then failed although the bundled shell was installed.
+
+### Why an extension could not handle it
+
+- The harness resolves its shell below the extension API.
+
+### Expected merge conflict zones
+
+- LOW: the PATH step of `getShellConfig` in `shell-config.ts`.
+
+## 2026-12-22 - One WSL launcher rule, and the no-shell error starts with what helps (senpi#9159)
+
+### What changed
+
+- `packages/agent/src/harness/env/windows-bash.ts`: exports `getBashShellConfig`, the one place that decides which bash reads its command from stdin. `noBashShellMessage` lists the reinstall with optional dependencies first when the bundled shell is missing. When it is present but unusable, or no bundled shell is built for the host, Git for Windows stays first. No option was removed.
+- `packages/agent/src/harness/env/shell-config.ts`: uses that helper instead of its own copy. The lookup order is unchanged.
+
+### Why
+
+- The rule existed twice, and the error sent a user whose bundled shell was only left out to another download first.
+
+### Why an extension could not handle it
+
+- The harness resolves its shell below the extension API.
+
+### Expected merge conflict zones
+
+- LOW: `getBashShellConfig` and `ShellConfig`, removed from `shell-config.ts`.
+
 ## 2026-12-22 - The Node harness finds the bundled Windows shell (senpi#9395)
 
 ### What changed
