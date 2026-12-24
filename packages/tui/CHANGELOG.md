@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.24] - 2026-12-24
 
 ### Breaking Changes
 
@@ -8,7 +8,11 @@
 
 ### Changed
 
+- In a very large folder, `@name` may no longer list a file more than 4 levels deep: the search now stops after 0.8 s. The file is still there; type `@folder/name` to search inside its folder ([#9536](https://github.com/code-yeongyu/senpi/pull/9536))
+
 ### Fixed
+
+- `@` file suggestions no longer read a whole large folder on every keystroke: the search uses 3 threads, reads the top folders first and stops after 0.8 s with what it found, typing on narrows a finished search in memory, and leaving the `@` text ends a running search ([#9536](https://github.com/code-yeongyu/senpi/pull/9536))
 
 ### Removed
 
