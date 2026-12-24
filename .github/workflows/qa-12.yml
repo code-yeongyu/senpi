@@ -1,0 +1,57 @@
+name: QA install of -12 and two pull requests
+# One-off, do not merge.
+on:
+  push:
+    branches: [qa/12-install-and-two-prs]
+permissions:
+  contents: read
+jobs:
+  install:
+    name: npm install of -12 (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      - name: Clean install, version, one shell command
+        shell: bash
+        run: |
+          set +e +o pipefail
+          D="$RUNNER_TEMP/clean"; mkdir -p "$D/home"; cd "$D"; echo '{"private":true}' > package.json
+          npm install @code-yeongyu/senpi@2026.12.23-12 --no-audit --no-fund 2>&1 | tail -3 | sed 's/^/NPM /'; echo "INSTALL exit ${PIPESTATUS[0]}"
+          export HOME="$D/home" USERPROFILE="$D/home"; [ "$RUNNER_OS" = Windows ] && export USERPROFILE="$(cygpath -w "$D/home")"
+          v="$(node node_modules/@code-yeongyu/senpi/dist/bundle/cli.js --version 2>/dev/null | tail -1)"; echo "VERSION $v $RUNNER_OS node $(node --version)"
+          node "$GITHUB_WORKSPACE/scripts/qa/release-shell-trial.mjs" "$D" 2026.12.23-12 > t.txt 2>&1; c=$?; grep TRIAL t.txt | cut -c1-600; echo "TRIALEXIT $c"
+          [ "$v" = 2026.12.23-12 ] && grep -q '"commandRan":true' t.txt || { tail -20 t.txt; exit 1; }
+  tests:
+    name: Tests of the two (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          cache: npm
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.5.0"
+      - run: |
+          npm ci --ignore-scripts
+          npm run build
+      - name: Tests
+        shell: bash
+        run: |
+          set +e +o pipefail; bad=0; [ "$RUNNER_OS" = macOS ] && brew install fd >/dev/null 2>&1; [ "$RUNNER_OS" = Windows ] && choco install fd -y >/dev/null 2>&1; echo "FD $(command -v fd || echo none)"
+          cd packages/coding-agent; for f in test/mcp/diagnose.test.ts test/mcp/reconnect.test.ts test/suite/regressions/9563-mcp test/suite/regressions/2716-mcp-manager-dispatch; do node ../../node_modules/vitest/vitest.mjs run $f > o.txt 2>&1; c=$?; echo "FILE $f exit $c $(sed 's/\x1b\[[0-9;]*m//g' o.txt | grep 'Tests ' | tail -1)"; [ $c = 0 ] || { bad=1; sed 's/\x1b\[[0-9;]*m//g' o.txt | grep -E 'FAIL |Error' | sort -u | head -12 | sed 's/^/OUT /'; }; done
+          cd ../tui; for f in test/autocomplete.test.ts test/editor.test.ts; do node --import tsx --test $f > o.txt 2>&1; c=$?; echo "FILE tui/$f exit $c $(grep -E '^. (tests|pass|fail|skipped) ' o.txt | tr '\n' ' ')"; [ $c = 0 ] || { bad=1; grep -E '✖|not ok|Error' o.txt | sort -u | head -14 | sed 's/^/OUT /'; }; done; exit $bad
