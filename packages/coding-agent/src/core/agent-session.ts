@@ -1657,6 +1657,17 @@ function promptKind(options: PromptOptions | undefined): HumanInputAdmittedEvent
 	return "prompt";
 }
 
+/** The read of a session without drafts that one boundary dispatch reuses, and the session state it was read at. */
+type HeldBoundaryRead = {
+	read?: {
+		manager: SessionManager;
+		leafId: string | null;
+		entryCount: number;
+		projection: SessionProjection;
+		llmMessages: Message[];
+	};
+};
+
 /** Whether two batches carry the same items, in any order; duplicate ids count, so [a, a] is not [a, b]. */
 function sameItems(a: readonly string[], b: readonly string[]): boolean {
 	const left = [...a].sort();
@@ -3149,6 +3160,7 @@ export class AgentSession {
 			const entryId = this._findPersistedMessageEntryId(result);
 			return entryId ? [entryId] : [];
 		});
+		const held: HeldBoundaryRead = {};
 		const boundary = await this._extensionRunner.emitBoundary(
 			{
 				type: "turn_end",
@@ -3159,7 +3171,7 @@ export class AgentSession {
 				toolResultEntryIds,
 				outcome: this._lastActivityOutcome,
 			},
-			this._boundaryContextBuilder("turn_end"),
+			(entries) => this._buildBoundaryContext(entries, "turn_end", held),
 		);
 		if (boundary.entries.length > 0) {
 			await this._commitBoundaryDrafts(boundary.entries);
@@ -3436,45 +3448,43 @@ export class AgentSession {
 	}
 
 	/**
-	 * The context builder of one boundary dispatch. The runner asks for the context before the first handler and again
-	 * after every handler. Projecting the session reads every body it paged out, so a session without drafts is read
-	 * once and that read is reused until its leaf or its entry count moves; drafts are always projected again. Every
-	 * call returns its own frame: new arrays and new entry objects over the same messages, as two reads of bodies held
-	 * in memory already gave, with the pending messages and the continue verdict as of that call.
+	 * The context of one boundary call. The runner asks for it before the first handler and again after every handler.
+	 * Projecting the session reads every body it paged out, so a session without drafts is read once per dispatch and
+	 * that read is reused from `held` until the session's leaf or entry count moves; drafts are always projected again.
+	 * Every call returns its own frame: new arrays and new entry objects over the same messages, as two reads of bodies
+	 * held in memory already gave, with the pending messages and the continue verdict as of that call.
 	 */
-	private _boundaryContextBuilder(
+	private async _buildBoundaryContext(
+		drafts: SessionBoundaryDraft[],
 		boundary: "turn_end" | "agent_before_settle",
-	): (drafts: SessionBoundaryDraft[]) => Promise<BoundaryContextPreview> {
-		type Read = { projection: SessionProjection; llmMessages: Message[] };
-		let held: (Read & { manager: SessionManager; leafId: string | null; entryCount: number }) | undefined;
-		const read = async (manager: SessionManager): Promise<Read> => {
-			const projection = await manager.buildSessionProjection();
-			return { projection, llmMessages: convertToLlm(projection.messages) };
-		};
-		return async (drafts) => {
-			const manager = this.sessionManager;
-			const leafId = manager.getLeafId();
-			const entryCount = manager.getEntryCount();
-			let current: Read;
-			if (drafts.length > 0) {
-				current = await read(await this._createBoundaryPreviewManager(drafts));
-			} else {
-				if (held?.manager !== manager || held.leafId !== leafId || held.entryCount !== entryCount) {
-					held = { ...(await read(manager)), manager, leafId, entryCount };
-				}
-				current = held;
-			}
-			const { projection, llmMessages } = current;
-			return {
-				contextEntries: projection.entries.map((entry) => ({ ...entry })),
-				contextMessages: [...projection.messages],
-				llmMessages: [...llmMessages],
-				pendingMessages: this._getPendingBoundaryMessages(),
-				canContinue: this._boundaryCanContinue(
-					llmMessages.map((message) => message.role),
-					boundary,
-				),
-			};
+		held: HeldBoundaryRead,
+	): Promise<BoundaryContextPreview> {
+		const manager = this.sessionManager;
+		const leafId = manager.getLeafId();
+		const entryCount = manager.getEntryCount();
+		const unchanged =
+			held.read?.manager === manager && held.read.leafId === leafId && held.read.entryCount === entryCount;
+		let read = drafts.length === 0 && unchanged ? held.read : undefined;
+		if (read === undefined) {
+			// With no drafts the preview is the session itself; cloning the branch into a new manager
+			// re-indexed and re-copied every entry twice per turn.
+			const projection =
+				drafts.length === 0
+					? await manager.buildSessionProjection()
+					: await (await this._createBoundaryPreviewManager(drafts)).buildSessionProjection();
+			read = { manager, leafId, entryCount, projection, llmMessages: convertToLlm(projection.messages) };
+			if (drafts.length === 0) held.read = read;
+		}
+		const { projection, llmMessages } = read;
+		return {
+			contextEntries: projection.entries.map((entry) => ({ ...entry })),
+			contextMessages: [...projection.messages],
+			llmMessages: [...llmMessages],
+			pendingMessages: this._getPendingBoundaryMessages(),
+			canContinue: this._boundaryCanContinue(
+				llmMessages.map((message) => message.role),
+				boundary,
+			),
 		};
 	}
 
@@ -3522,9 +3532,10 @@ export class AgentSession {
 		this._isBeforeSettle = true;
 		this._abortDuringBeforeSettle = false;
 		try {
+			const held: HeldBoundaryRead = {};
 			const result = await this._extensionRunner.emitBoundary(
 				{ type: "agent_before_settle", outcome: this._lastActivityOutcome },
-				this._boundaryContextBuilder("agent_before_settle"),
+				(entries) => this._buildBoundaryContext(entries, "agent_before_settle", held),
 			);
 			if (result.entries.length > 0) await this._commitBoundaryDrafts(result.entries);
 			this._flushPendingCustomMessages();
