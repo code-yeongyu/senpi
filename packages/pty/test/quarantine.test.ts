@@ -14,6 +14,9 @@ let dir: string;
 let addon: string;
 
 beforeEach(() => {
+	// A file that changed less than 2 s ago is never remembered, so the new files have to look older.
+	const now = Date.now;
+	vi.spyOn(Date, "now").mockImplementation(() => now() + 60_000);
 	dir = mkdtempSync(path.join(tmpdir(), "senpi-pty-quarantine-"));
 	addon = path.join(dir, "addon.node");
 	writeFileSync(addon, "addon");
@@ -123,6 +126,14 @@ describe("isQuarantinedNativeFile", () => {
 
 	it("probes on every check while an attribute file lies beside it (FAT)", () => {
 		writeFileSync(path.join(dir, "._addon.node"), "other attribute");
+		answerProbes(UNMARKED, MARKED);
+
+		expect(check()).toBe(false);
+		expect(check()).toBe(true);
+	});
+
+	it("probes a file on every check until its last change is 2 s old (HFS+)", () => {
+		vi.mocked(Date.now).mockRestore();
 		answerProbes(UNMARKED, MARKED);
 
 		expect(check()).toBe(false);

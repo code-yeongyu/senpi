@@ -4,6 +4,9 @@ import { basename, dirname, join } from "node:path";
 
 export const QUARANTINE_ATTRIBUTE = "com.apple.quarantine";
 
+/** Coarsest time step of a volume that stores extended attributes itself is 1 s (HFS+); a second one is margin. */
+const SETTLED_MS = 2000;
+
 /** Resolved path -> identity of the file the last probe found unmarked. */
 const unmarkedFiles = new Map<string, string>();
 
@@ -64,7 +67,8 @@ function resolveLinks(modulePath: string): string | undefined {
 }
 
 /**
- * `undefined` for a file that must be probed every time: one that cannot be examined, or one with a `._` file beside it.
+ * `undefined` for a file that must be probed every time: one that cannot be examined, one with a `._` file beside it, or
+ * one that changed so recently that a new mark could still get the same ctime.
  * Volumes without extended attributes (exFAT, FAT) keep them in that file, and FAT times are too coarse to show a new
  * mark in an existing one. Everywhere else a new mark moves ctime, but not mtime.
  */
@@ -72,7 +76,8 @@ function fileIdentity(filePath: string): string | undefined {
 	try {
 		const attributeFile = join(dirname(filePath), `._${basename(filePath)}`);
 		if (statSync(attributeFile, { throwIfNoEntry: false }) !== undefined) return undefined;
-		const { dev, ino, size, ctimeNs } = statSync(filePath, { bigint: true });
+		const { dev, ino, size, ctimeMs, ctimeNs } = statSync(filePath, { bigint: true });
+		if (Date.now() - Number(ctimeMs) < SETTLED_MS) return undefined;
 		return `${dev}:${ino}:${size}:${ctimeNs}`;
 	} catch {
 		return undefined;
