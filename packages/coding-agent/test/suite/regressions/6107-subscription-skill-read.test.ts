@@ -8,6 +8,7 @@ import { buildAnthropicSubscriptionQueryOptions } from "../../../src/core/extens
 import {
 	applyStreamEvent,
 	createSdkResponseTracker,
+	type ToolArgumentParsers,
 } from "../../../src/core/extensions/builtin/anthropic-subscription/stream-events.ts";
 import {
 	emptyOutput,
@@ -271,12 +272,13 @@ describe("subscription skill locations reach only this session's loaded copies",
 		const model = harness.getModel();
 		const output = emptyOutput(model);
 		const blocks: StreamBlock[] = [];
+		const argumentParsers: ToolArgumentParsers = new Map();
 		const stream = createAssistantMessageEventStream();
 		const responses = createSdkResponseTracker();
 		const observation = await runInstalledSdkLocalTurn("Read", { file_path: path }, (message) => {
 			if (message.type === "stream_event") {
 				applyStreamEvent(
-					{ model, output, blocks, stream, customToolNameToPi: new Map(), responses },
+					{ model, output, blocks, argumentParsers, stream, customToolNameToPi: new Map(), responses },
 					message.event,
 				);
 			}
