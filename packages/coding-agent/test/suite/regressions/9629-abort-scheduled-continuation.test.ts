@@ -181,6 +181,47 @@ describe("abort of a continuation whose run has not started", () => {
 		expect(aborted).toEqual([false, false]);
 	});
 
+	it("a stopped retry leaves its compaction skip to no later run", async () => {
+		// A retry over the threshold lets its own answer skip that check. Where an external owner compacts, nothing else exempts
+		// the next answer, so a skip left behind would decide how the next run treats input that arrives as it ends.
+		const harness = await createHarness({
+			persistSession: true,
+			models: [{ id: "faux-1", contextWindow: 20_000, maxTokens: 64 }],
+			settings: {
+				compaction: { enabled: true, reserveTokens: 10_000, keepRecentTokens: 1 },
+				retry: { enabled: true, maxRetries: 2, baseDelayMs: 1 },
+			},
+			extensionFactories: [
+				(pi) => {
+					pi.on("session_before_compact", () => ({ cancel: true, rejectionCause: "external-owner" as const }));
+				},
+			],
+		});
+		harnesses.push(harness);
+		const { session, sessionManager } = harness;
+		const skip = () => Reflect.get(session, "_skipNextPostRetryCompactionCheck");
+		session.subscribe((event) => {
+			if (event.type !== "auto_retry_start") return;
+			sessionManager.appendMessage({ role: "user", content: "x".repeat(12_000), timestamp: Date.now() });
+		});
+		let whenStopped: unknown;
+		const acted = actAt(harness, "scheduled", () => {
+			whenStopped = skip();
+			return session.stop();
+		});
+		harness.setResponses([
+			fauxAssistantMessage("", { stopReason: "error", errorMessage: "overloaded_error" }),
+			REPLY,
+		]);
+
+		await session.prompt("first");
+		await settle(harness);
+		await acted.done;
+
+		expect(whenStopped).toBe(true);
+		expect(skip()).toBe(false);
+	});
+
 	it.each(["session_before_compact", "session_compact"] as const)(
 		"stops while the admission runs its own compaction, in %s",
 		async (moment) => {

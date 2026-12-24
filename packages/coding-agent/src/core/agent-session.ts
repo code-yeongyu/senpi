@@ -14346,6 +14346,7 @@ export class AgentSession {
 			if (endsRun) {
 				// No agent_end follows to consume what the abort recorded for the run it ended.
 				this._suppressQueuedContinuationAfterUserAbort = false;
+				this._skipNextPostRetryCompactionCheck = false;
 				this._abortProvenance.endWithoutRun();
 			}
 			if (endsRun || (failure !== undefined && !this.agent.state.isStreaming)) await this._emitAgentSettled();
