@@ -84,7 +84,10 @@ describe("isQuarantinedNativeFile", () => {
 		expect(check(link)).toBe(true);
 	});
 
-	it.skipIf(process.platform === "win32")("examines one file when a link moves during the probe", () => {
+	it.skipIf(process.platform === "win32").each([
+		["away and back", true],
+		["away for good", false],
+	])("answers for the file a link leads to when it is moved %s during the probe", (_move, back) => {
 		const other = path.join(dir, "other.node");
 		writeFileSync(other, "other");
 		const link = path.join(dir, "link.node");
@@ -93,11 +96,11 @@ describe("isQuarantinedNativeFile", () => {
 			symlinkSync(target, link);
 		};
 		pointTo(addon);
-		const marked = realpathSync(addon);
+		const marked = realpathSync(back ? addon : other);
 		vi.spyOn(childProcess, "spawnSync").mockImplementation(((_command: string, args: string[]) => {
 			pointTo(other);
 			const answer = realpathSync(args[2]) === marked ? MARKED : UNMARKED;
-			pointTo(addon);
+			if (back) pointTo(addon);
 			return answer;
 		}) as unknown as typeof childProcess.spawnSync);
 		syncBuiltinESMExports();

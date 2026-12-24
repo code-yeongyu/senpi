@@ -36,6 +36,8 @@ export function isQuarantinedNativeFile(modulePath: string, platform: string = p
 	const mark = probeMark(file);
 	if (mark === "absent" && identity !== undefined && fileIdentity(file) === identity)
 		unmarkedFiles.set(file, identity);
+	// The caller loads `modulePath`: when its link moved during the probe, the file it leads to now has to answer.
+	if (resolveLinks(modulePath) !== file) return probeMark(modulePath) === "present";
 	return mark === "present";
 }
 
