@@ -1,6 +1,7 @@
 import type { Tool } from "@earendil-works/pi-ai";
 import type { SessionEntry } from "../../../session-manager.ts";
 import type { ContextEvent, ExtensionAPI, ExtensionContext } from "../../types.ts";
+import { appendedSince, type Position, positionOf } from "../goal/branch-facts.ts";
 import { buildCompactionContext } from "./context-pipeline.ts";
 import { createReductionHandoff } from "./context-reduction-handoff.ts";
 import {
@@ -38,7 +39,7 @@ export function registerContextReductionLifecycle(
 ) {
 	let state = createContextReductionState();
 	let sessionId: string | undefined;
-	let pending: (ContextReductionRequest & { leaf: string | null }) | undefined;
+	let pending: (ContextReductionRequest & { sentFrom: Position }) | undefined;
 	// A navigation retires a restore still reading the branch it left.
 	let resets = 0;
 	const handoff = createReductionHandoff(pi, options.emergencyInstructions);
@@ -86,7 +87,14 @@ export function registerContextReductionLifecycle(
 		const request = pending;
 		if (!request || sessionId !== ctx.sessionManager.getSessionId() || event.message.role !== "assistant") return;
 		if (event.message.stopReason === "aborted" || event.message.stopReason === "error") return;
-		if (request.leaf && !(await ctx.sessionManager.getBranch()).some((entry) => entry.id === request.leaf)) return;
+		const { leafId } = request.sentFrom;
+		// A branch that only grew still holds that leaf; anything else needs the read of every body.
+		if (
+			leafId &&
+			!(await appendedSince(ctx.sessionManager, request.sentFrom, positionOf(ctx.sessionManager))) &&
+			!(await ctx.sessionManager.getBranch()).some((entry) => entry.id === leafId)
+		)
+			return;
 		// Another request may have replaced this one while the branch was read.
 		if (pending !== request) return;
 		const before = JSON.stringify(snapshotReductionState(state));
@@ -169,7 +177,7 @@ export function registerContextReductionLifecycle(
 				count: event.messages.length,
 				cut: state.cutIndex,
 				hash: state.prefixHash,
-				leaf: ctx.sessionManager.getLeafId(),
+				sentFrom: positionOf(ctx.sessionManager),
 			};
 		}
 		return { messages };

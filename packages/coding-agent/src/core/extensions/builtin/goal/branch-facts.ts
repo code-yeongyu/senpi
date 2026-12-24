@@ -8,7 +8,8 @@ export interface GoalBranchFacts {
 	readonly deadlineStop: DeadlineStopData | undefined;
 }
 
-interface Position {
+/** Where a session stood at one moment. */
+export interface Position {
 	readonly sessionId: string;
 	readonly leafId: string | null;
 	readonly entryCount: number;
@@ -35,7 +36,7 @@ function factsOf(entries: SessionEntry[], before?: GoalBranchFacts): GoalBranchF
  * session gained since. A compaction changes what `getBranch()` shows of the entries before it, so it always asks for a
  * new read, also when the session moved off it again.
  */
-async function appendedSince(
+export async function appendedSince(
 	session: ReadonlySessionManager,
 	before: Position,
 	now: Position,
@@ -65,7 +66,7 @@ function generationOf(session: ReadonlySessionManager): number {
 	return remembered.get(session)?.generation ?? 0;
 }
 
-function positionOf(session: ReadonlySessionManager): Position {
+export function positionOf(session: ReadonlySessionManager): Position {
 	return { sessionId: session.getSessionId(), leafId: session.getLeafId(), entryCount: session.getEntryCount() };
 }
 
