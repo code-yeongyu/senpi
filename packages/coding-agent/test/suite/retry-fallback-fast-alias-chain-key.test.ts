@@ -228,6 +228,17 @@ describe("a chain keyed by a -fast alias governs the base model the session runs
 		{ name: "/fast on", turnOn: (harness: Harness) => harness.session.prompt("/fast on") },
 		// What a reload keeps after /fast on, and what the RPC command sets.
 		{ name: "the session flag alone", turnOn: async (harness: Harness) => harness.session.setSessionFastMode(true) },
+		{
+			name: "/fast on, then another model and back,",
+			turnOn: async (harness: Harness) => {
+				await harness.session.prompt("/fast on");
+				for (const id of [OTHER_ID, FAST_ID]) {
+					const model = harness.getModel(id);
+					if (!model) throw new Error(`Missing fixture model: ${id}`);
+					await harness.session.setSessionModel(model);
+				}
+			},
+		},
 	]) {
 		it(`#given ${name} on the -fast model #when the fast tier is refused #then the base model runs at the standard tier`, async () => {
 			const harness = await startOnFastAlias({ [FAST]: [BASE] }, {});

@@ -224,6 +224,8 @@ export default function serviceTierExtension(pi: ExtensionAPI): void {
 	let sessionFastMode = false;
 	/** The `-fast` model this session was started on and stays on. Until a model is picked, it outranks a remembered "auto". */
 	let startedOnFastKey: string | undefined;
+	/** The selected `-fast` model's chain names its base model too, so each rung runs at the tier its own name says. */
+	let tiersAreRungs = false;
 	/** Set while this extension itself moves the session back to that `-fast` model: that switch is not a pick. */
 	let returningToFast = false;
 	/** The `-fast` model the start swapped for its base model, until the first turn or a model pick. */
@@ -270,6 +272,7 @@ export default function serviceTierExtension(pi: ExtensionAPI): void {
 		// On its base model the session could not fall back to that model: the controller would skip the standard tier as
 		// the rung in flight (senpi#9580). So it stays on the `-fast` model, and the catalog tier is what makes it fast.
 		const staysOnFast = baseModel !== undefined && fallsBackToBase(ctx, model, baseModel, requestedThinkingLevel);
+		tiersAreRungs = staysOnFast;
 		if (staysOnFast) {
 			startedOnFastKey = `${model.provider}/${model.id}`;
 		} else if (baseModel) {
@@ -323,18 +326,21 @@ export default function serviceTierExtension(pi: ExtensionAPI): void {
 		const memoryModel = resolveServiceTierMemoryModel(ctx.modelRegistry, event.model);
 		liveMemoryKey = `${memoryModel.provider}/${memoryModel.id}`;
 		const selectedKey = `${event.model.provider}/${event.model.id}`;
-		if (event.source !== "fallback" && event.source !== "fallback-revert" && !returningToFast) {
-			swappedFast = undefined;
-			startedOnFastKey = undefined;
+		if (event.source !== "fallback" && event.source !== "fallback-revert") {
+			const baseModel = findBaseModel(ctx.modelRegistry, event.model);
+			tiersAreRungs = baseModel !== undefined && fallsBackToBase(ctx, event.model, baseModel, pi.getThinkingLevel());
+			if (!returningToFast) {
+				swappedFast = undefined;
+				startedOnFastKey = undefined;
+			}
 		}
 		liveMemoryTier =
 			selectedKey === startedOnFastKey
 				? PRIORITY_TIER
 				: getRememberedServiceTier(settingsManager, ctx.modelRegistry, event.model);
 
-		// Each rung of a chain that lists both tiers runs at the tier its own name says, so a session flag left from an
-		// earlier `/fast on` must not promote the standard one.
-		if (event.source === "fallback" && startedOnFastKey !== undefined) {
+		// A session flag left from an earlier `/fast on` must not promote the standard rung.
+		if (event.source === "fallback" && tiersAreRungs) {
 			sessionFastMode = false;
 			if (ctx.modelRegistry.getServiceTier(event.model) !== PRIORITY_TIER) pi.setSessionFastMode(false);
 		}
