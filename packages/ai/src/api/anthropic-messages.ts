@@ -42,13 +42,22 @@ import type {
 	Tool,
 	ToolCall,
 	ToolResultMessage,
+	Usage,
 	UserMessage,
 } from "../types.ts";
 import { isVideoMimeType } from "../types.ts";
 import { combineAbortSignals } from "../utils/abort-signals.ts";
+import {
+	addRequestUsage,
+	continuesIncompleteBlocks,
+	DEFAULT_MAX_RESUMES,
+	enableResumption,
+	RESUMPTION_BETA,
+	resumeAnthropicEvents,
+} from "../utils/anthropic-resumption.ts";
 import { pushAssistantProgress } from "../utils/assistant-capture.ts";
 import { splitDeferredTools } from "../utils/deferred-tools.ts";
-import { appendAssistantMessageDiagnostic } from "../utils/diagnostics.ts";
+import { appendAssistantMessageDiagnostic, extractDiagnosticError } from "../utils/diagnostics.ts";
 import { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import {
 	formatGitHubCopilotToolLimitError,
@@ -468,6 +477,12 @@ export interface AnthropicOptions extends StreamOptions {
 	interleavedThinking?: boolean;
 	/** Anthropic server-side fallback for eligible refusal stop reasons. */
 	refusalFallbacks?: AnthropicRefusalFallback;
+	/**
+	 * How many more requests may continue a response that Anthropic paused at `max_tokens`, at its server
+	 * timeout or with `pause_turn`. Each one is billed. Needs `compat.supportsResumption`; 0 turns it off.
+	 * Default: 3, or 0 when `maxTokens` caps the output, because resuming would exceed that cap.
+	 */
+	maxResumes?: number;
 	/**
 	 * Anthropic tool choice behavior. String values map to Anthropic's built-in
 	 * choices; `{ type: "tool", name }` forces a specific tool.
@@ -1359,6 +1374,20 @@ export function appendAnthropicToolCallArguments(
 // https://platform.claude.com/docs/en/build-with-claude/structured-outputs/output-that-never-matches
 const SCHEMA_ENFORCEMENT_FAILED = "schema_enforcement_failed";
 const STRICT_TOOLS_FALLBACK_DIAGNOSTIC = "anthropic_strict_tools_fallback";
+const RESUMPTION_FAILED_DIAGNOSTIC = "anthropic_resumption_failed";
+// A paused turn exists only here, so the agent-level retry cannot repeat a resuming request.
+const RESUMING_REQUEST_RETRIES = 2;
+
+function emptyUsage(): Usage {
+	return {
+		input: 0,
+		output: 0,
+		cacheRead: 0,
+		cacheWrite: 0,
+		totalTokens: 0,
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+	};
+}
 
 export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 	model: Model<"anthropic-messages">,
@@ -1377,14 +1406,7 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 			provider: model.provider,
 			model: model.id,
 			...(providerThinkingLevel === undefined ? {} : { providerThinkingLevel }),
-			usage: {
-				input: 0,
-				output: 0,
-				cacheRead: 0,
-				cacheWrite: 0,
-				totalTokens: 0,
-				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-			},
+			usage: emptyUsage(),
 			stopReason: "pending",
 			timestamp: Date.now(),
 		};
@@ -1463,7 +1485,7 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 			let disablePreferredStrictTools = haveStrictToolsBeenRejected(options?.sessionId);
 			let sentPreferredStrictTools = false;
 			let lastSentParams: MessageCreateParamsStreaming | undefined;
-			const createRequest = async (): Promise<{ params: MessageCreateParamsStreaming; response: Response }> => {
+			const createRequest = async () => {
 				sentPreferredStrictTools = false;
 				const replay = thinkingRecovery.strip(normalizedContext);
 				let params = buildParams(
@@ -1520,7 +1542,7 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 					send,
 					prime: (response) => primeAnthropicResponse(response, requestSignal, options?.onTransportActivity),
 				});
-				return { params: sent.params, response: sent.result };
+				return { params: sent.params, response: sent.result, send };
 			};
 			// True when the error names web search payloads this request had not demoted yet.
 			const markNewlyExpiredSearches = (error: unknown): boolean => {
@@ -1609,7 +1631,7 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 					}
 				}
 			};
-			let requestOutcome: { params: MessageCreateParamsStreaming; response: Response };
+			let requestOutcome: Awaited<ReturnType<typeof createRequest>>;
 			try {
 				requestOutcome = await retryProviderRequest(createWithReplayRecovery, {
 					maxRetries: options?.maxRetries,
@@ -1628,7 +1650,7 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 				}
 				throw error;
 			}
-			const { params: sentParams, response } = requestOutcome;
+			const { params: sentParams, response, send } = requestOutcome;
 			sentForcedToolChoice = isForcedAnthropicToolChoice(sentParams.tool_choice);
 			// senpi#3399: with `thinking.display: "summarized"` a streamed thinking block is the
 			// summary, not the billed reasoning itself, which ran before the first summary chunk.
@@ -1646,9 +1668,42 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 				| (ProviderNativeContent & { partialJson?: string; index?: number });
 			const blocks = output.content as Block[];
 
+			let settledUsage: Usage | undefined;
+			let requestUsage = output.usage;
+			const reportUsage = () => {
+				output.usage = settledUsage ? addRequestUsage(settledUsage, requestUsage) : requestUsage;
+			};
+			const resumeTurn = async (resumingParams: MessageCreateParamsStreaming) => {
+				let resumed: Response;
+				try {
+					resumed = await retryProviderRequest(() => send(resumingParams), {
+						maxRetries: Math.max(options?.maxRetries ?? 0, RESUMING_REQUEST_RETRIES),
+						maxRetryDelayMs: options?.maxRetryDelayMs,
+						signal: requestSignal,
+					});
+				} catch (error) {
+					if (requestSignal?.aborted) throw error;
+					appendAssistantMessageDiagnostic(output, {
+						type: RESUMPTION_FAILED_DIAGNOSTIC,
+						timestamp: Date.now(),
+						error: extractDiagnosticError(error),
+					});
+					return undefined;
+				}
+				settledUsage = output.usage;
+				requestUsage = emptyUsage();
+				await options?.onResponse?.({ status: resumed.status, headers: headersToRecord(resumed.headers) }, model);
+				return iterateAnthropicEvents(resumed, requestSignal, options?.onTransportActivity);
+			};
+
 			const onBytes = responsesReportingOwnActivity.has(response) ? undefined : options?.onTransportActivity;
 			for await (const event of observeStreamErrors(
-				iterateAnthropicEvents(response, requestSignal, onBytes),
+				resumeAnthropicEvents(
+					iterateAnthropicEvents(response, requestSignal, onBytes),
+					sentParams,
+					resumeLimit(model, options),
+					resumeTurn,
+				),
 				(streamError) => {
 					if (
 						!(
@@ -1685,15 +1740,16 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 					usageModel = fallbackCost ? { ...model, id: responseModel, cost: fallbackCost } : model;
 					// Capture initial token usage from message_start event
 					// This ensures we have input token counts even if the stream is aborted early
-					output.usage.input = event.message.usage.input_tokens || 0;
-					output.usage.output = event.message.usage.output_tokens || 0;
-					output.usage.cacheRead = event.message.usage.cache_read_input_tokens || 0;
-					output.usage.cacheWrite = event.message.usage.cache_creation_input_tokens || 0;
-					output.usage.cacheWrite1h = event.message.usage.cache_creation?.ephemeral_1h_input_tokens || 0;
+					requestUsage.input = event.message.usage.input_tokens || 0;
+					requestUsage.output = event.message.usage.output_tokens || 0;
+					requestUsage.cacheRead = event.message.usage.cache_read_input_tokens || 0;
+					requestUsage.cacheWrite = event.message.usage.cache_creation_input_tokens || 0;
+					requestUsage.cacheWrite1h = event.message.usage.cache_creation?.ephemeral_1h_input_tokens || 0;
 					// Anthropic doesn't provide total_tokens, compute from components
-					output.usage.totalTokens =
-						output.usage.input + output.usage.output + output.usage.cacheRead + output.usage.cacheWrite;
-					calculateCost(model, output.usage);
+					requestUsage.totalTokens =
+						requestUsage.input + requestUsage.output + requestUsage.cacheRead + requestUsage.cacheWrite;
+					calculateCost(model, requestUsage);
+					reportUsage();
 					const stickyReceipt =
 						options?.abortServerSideFallback === true
 							? parseStickyFallbackReceipt(event.message.usage, sentParams.model, event.message.model)
@@ -1887,34 +1943,35 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 					// Preserves input_tokens from message_start when proxies omit it in message_delta.
 					if (event.usage) {
 						if (event.usage.input_tokens != null) {
-							output.usage.input = event.usage.input_tokens;
+							requestUsage.input = event.usage.input_tokens;
 						}
 						if (event.usage.output_tokens != null) {
-							output.usage.output = event.usage.output_tokens;
+							requestUsage.output = event.usage.output_tokens;
 						}
 						if (event.usage.cache_read_input_tokens != null) {
-							output.usage.cacheRead = event.usage.cache_read_input_tokens;
+							requestUsage.cacheRead = event.usage.cache_read_input_tokens;
 						}
 						if (event.usage.cache_creation_input_tokens != null) {
-							output.usage.cacheWrite = event.usage.cache_creation_input_tokens;
+							requestUsage.cacheWrite = event.usage.cache_creation_input_tokens;
 						}
 						// Vercel AI Gateway includes the TTL breakdown in deltas, though the SDK only types it on message_start.
 						const cacheCreation = (
 							event.usage as typeof event.usage & { cache_creation?: { ephemeral_1h_input_tokens?: number } }
 						).cache_creation;
 						if (cacheCreation?.ephemeral_1h_input_tokens != null) {
-							output.usage.cacheWrite1h = cacheCreation.ephemeral_1h_input_tokens;
+							requestUsage.cacheWrite1h = cacheCreation.ephemeral_1h_input_tokens;
 						}
 						// Anthropic reports reasoning tokens as a subset of output tokens.
 						const thinkingTokens = event.usage.output_tokens_details?.thinking_tokens;
 						if (thinkingTokens != null) {
-							output.usage.reasoning = thinkingTokens;
+							requestUsage.reasoning = thinkingTokens;
 						}
 					}
 					// Anthropic doesn't provide total_tokens, compute from components
-					output.usage.totalTokens =
-						output.usage.input + output.usage.output + output.usage.cacheRead + output.usage.cacheWrite;
-					calculateCost(usageModel, output.usage);
+					requestUsage.totalTokens =
+						requestUsage.input + requestUsage.output + requestUsage.cacheRead + requestUsage.cacheWrite;
+					calculateCost(usageModel, requestUsage);
+					reportUsage();
 				}
 			}
 
@@ -2165,6 +2222,8 @@ export const streamSimple: StreamFunction<"anthropic-messages", SimpleStreamOpti
 	const base = {
 		...buildBaseOptions(model, context, options, options?.apiKey),
 		toolChoice: options?.toolChoice,
+		// buildBaseOptions always fills in maxTokens, so only the caller's own value counts as a cap.
+		maxResumes: options?.maxTokens === undefined ? DEFAULT_MAX_RESUMES : 0,
 	} satisfies AnthropicOptions;
 	if (!options?.reasoning) {
 		return stream(model, context, {
@@ -2372,12 +2431,20 @@ function configuredBetaHeader(
 	return configured;
 }
 
+function resumeLimit(model: Model<"anthropic-messages">, options: AnthropicOptions | undefined): number {
+	if (!getAnthropicCompat(model).supportsResumption || configuredBetaHeader(model, options) === null) return 0;
+	// A resuming request never falls back, and a fallback replaces blocks this turn would have to send again.
+	if (options?.refusalFallbacks !== undefined) return 0;
+	return options?.maxResumes ?? (options?.maxTokens === undefined ? DEFAULT_MAX_RESUMES : 0);
+}
+
 /** What the request body carries that the API accepts only under a beta (senpi#2957). */
 interface BetaDependentShape {
 	midConvoEffort: boolean;
 	thinkingBinding: boolean;
 	nativeToolChanges: boolean;
 	refusalFallbacks: boolean;
+	resumption: boolean;
 }
 
 function getBetaFeatures(
@@ -2394,6 +2461,7 @@ function getBetaFeatures(
 	if (shape.thinkingBinding) required.push(THINKING_BINDING_CONTROLS_BETA);
 	if (shape.nativeToolChanges) required.push(MID_CONVERSATION_TOOL_CHANGES_BETA);
 	if (shape.refusalFallbacks) required.push(SERVER_SIDE_FALLBACK_BETA);
+	if (shape.resumption) required.push(RESUMPTION_BETA);
 	// A configured header owns the optional betas and is merged with the required ones, never replacing them: a
 	// proxy route's own header used to drop the effort beta, and Claude 5.5 models then 400ed (senpi#2957).
 	// Interleaved thinking is stripped on adaptive models here too, as it is from the client headers.
@@ -2491,6 +2559,14 @@ function buildParams(
 	const deferredToolNames = new Set(deferredTools.map((tool) => tool.name));
 	const activeEffort = managedEffortForRequest(model, options) ?? "high";
 	const sendFallbacks = options?.refusalFallbacks !== undefined && !betasSuppressed;
+	const resumable = resumeLimit(model, options) > 0;
+	// A request with strict tools gets no resumption token inside a block, and a strict call that max_tokens cuts
+	// arrives with no block at all (seen on claude-opus-5-6, 2026-12-24). Where the model could continue the call,
+	// `strict: "prefer"` tools go non-strict and the agent loop's own validation guards their arguments. The model
+	// decides, not the request, so that every request of a session shares one cached tool prefix.
+	const relaxPreferredStrictTools =
+		disablePreferredStrictTools ||
+		(compat.supportsResumption && !betasSuppressed && continuesIncompleteBlocks(model.id));
 	// senpi#5587: any Claude request replaying signed thinking asks the API to drop a block bound elsewhere.
 	const bindsManagedThinking = midConvoEffort && options?.thinkingEnabled !== false && replay.bindReplayedThinking;
 	const bindsReplayedThinking =
@@ -2509,6 +2585,7 @@ function buildParams(
 			thinkingBinding: bindsManagedThinking || bindsReplayedThinking,
 			nativeToolChanges,
 			refusalFallbacks: sendFallbacks,
+			resumption: resumable,
 		},
 		options,
 	);
@@ -2575,7 +2652,7 @@ function buildParams(
 				initialTools,
 				compat.supportsEagerToolInputStreaming,
 				compat.supportsStrictTools,
-				disablePreferredStrictTools,
+				relaxPreferredStrictTools,
 				toolCacheControl,
 			),
 			DEFERRED_TOOL_PLACEHOLDER,
@@ -2583,7 +2660,7 @@ function buildParams(
 				laterTools,
 				compat.supportsEagerToolInputStreaming,
 				compat.supportsStrictTools,
-				disablePreferredStrictTools,
+				relaxPreferredStrictTools,
 				undefined,
 				true,
 			),
@@ -2594,14 +2671,14 @@ function buildParams(
 				immediateTools,
 				compat.supportsEagerToolInputStreaming,
 				compat.supportsStrictTools,
-				disablePreferredStrictTools,
+				relaxPreferredStrictTools,
 				toolCacheControl,
 			),
 			...convertTools(
 				deferredTools,
 				compat.supportsEagerToolInputStreaming,
 				compat.supportsStrictTools,
-				disablePreferredStrictTools,
+				relaxPreferredStrictTools,
 				undefined,
 				true,
 			),
@@ -2694,6 +2771,7 @@ function buildParams(
 		// is mutable, so copy rather than widen the fork's public type.
 		params.fallbacks = options.refusalFallbacks === "default" ? "default" : [...options.refusalFallbacks];
 	}
+	if (resumable) enableResumption(params);
 
 	capCacheBreakpoints(params);
 	return params;
@@ -3239,6 +3317,7 @@ function mapStopReason(
 		case "end_turn":
 			return { stopReason: "stop" };
 		case "max_tokens":
+		case "server_timeout":
 			return { stopReason: "length" };
 		case "tool_use":
 			return { stopReason: "toolUse" };

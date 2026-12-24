@@ -137,6 +137,7 @@ describe("Anthropic onPayload request metadata", () => {
 			apiKey: "fake-key",
 			thinkingEnabled: true,
 			effort: "high",
+			maxResumes: 0,
 			onPayload: (payload) => ({
 				...(payload as Record<string, unknown>),
 				thinking: { type: "enabled", budget_tokens: 4096, display: "summarized" },

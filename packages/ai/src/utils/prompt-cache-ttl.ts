@@ -151,6 +151,7 @@ export function getAnthropicCompat(
 		// found`).
 		supportsWebSearch: model.compat?.supportsWebSearch ?? isAnthropicApiBaseUrl(model.baseUrl),
 		supportsGzipRequestBody: model.compat?.supportsGzipRequestBody ?? isAnthropicApiBaseUrl(model.baseUrl),
+		supportsResumption: model.compat?.supportsResumption ?? isAnthropicApiBaseUrl(model.baseUrl),
 	};
 }
 

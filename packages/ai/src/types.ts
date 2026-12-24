@@ -1382,6 +1382,13 @@ export interface AnthropicMessagesCompat {
 	 * origin stays uncompressed for the process. Default: true only for the first-party Anthropic endpoint.
 	 */
 	supportsGzipRequestBody?: boolean;
+	/**
+	 * Whether the endpoint accepts Anthropic's Resumable Messages beta (`resumption-2026-10-08`). A response
+	 * paused at `max_tokens`, at the server timeout or with `pause_turn` is then continued in the same turn.
+	 * Requests with strict tools pause only after a server tool. Default: true only for the first-party
+	 * Anthropic endpoint.
+	 */
+	supportsResumption?: boolean;
 }
 
 /** Compatibility settings for Amazon Bedrock models. */
