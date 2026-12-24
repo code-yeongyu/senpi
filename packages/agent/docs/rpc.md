@@ -54,7 +54,7 @@ After setup, each host privately resolves the recorded requirements against loca
 
 ## Bindings and identity
 
-A presentation host combines services from its connected server and selected Session in one graph. All of its facets use the same unqualified environment API. A Session-service call never accepts a client-selected durable `sessionId`; the server authorizes and routes the presentation's selected Session binding to its worker.
+A presentation host combines services from its connected server and selected Session in one graph. All of its facets use the same unqualified environment API. A Session-service call never accepts a client-selected durable `sessionId`; the server authorizes and routes the presentation's selected Session binding to its worker, properly registering and awaiting ongoing host reopening and opening operations by durable session ID to prevent duplicate concurrent load attempts.
 
 ### Server control plane
 
