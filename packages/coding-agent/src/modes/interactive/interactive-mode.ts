@@ -3346,6 +3346,7 @@ export class InteractiveMode {
 		if (extensionHint) {
 			this.chatContainer.addChild(new ThemedText(() => theme.fg("warning", extensionHint), this.outputPad, 0));
 		}
+		leaveWatchesToProcessExit();
 		stopThemeWatcher();
 		this.stop("transcript");
 		process.exit(1);
