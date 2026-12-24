@@ -1,5 +1,5 @@
 import childProcess, { execFileSync, type SpawnSyncReturns } from "node:child_process";
-import fs, { appendFileSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import fs, { appendFileSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -31,8 +31,8 @@ function answerProbes(...answers: Partial<SpawnSyncReturns<string>>[]) {
 	return probe;
 }
 
-function check(): boolean {
-	return isQuarantinedNativeFile(addon, "darwin");
+function check(file = addon): boolean {
+	return isQuarantinedNativeFile(file, "darwin");
 }
 
 describe("isQuarantinedNativeFile", () => {
@@ -73,6 +73,16 @@ describe("isQuarantinedNativeFile", () => {
 		expect(check()).toBe(true);
 	});
 
+	it.skipIf(process.platform === "win32")("probes again when a link's target gets an attribute file (exFAT)", () => {
+		answerProbes(UNMARKED, MARKED);
+		const link = path.join(dir, "link.node");
+		symlinkSync(addon, link);
+
+		expect(check(link)).toBe(false);
+		writeFileSync(path.join(dir, "._addon.node"), "mark");
+		expect(check(link)).toBe(true);
+	});
+
 	it("probes again while the attribute file beside it cannot be examined", () => {
 		answerProbes(UNMARKED, MARKED);
 
@@ -96,8 +106,10 @@ describe("isQuarantinedNativeFile", () => {
 	it.runIf(process.platform === "darwin")("sees a mark that is added, cleared and added again", () => {
 		const xattr = (...args: string[]) => execFileSync("/usr/bin/xattr", [...args, addon]);
 		const mark = () => xattr("-w", QUARANTINE_ATTRIBUTE, "0081;00000000;test;");
+		const probe = answerProbes();
 
-		expect(check()).toBe(false);
+		expect([check(), check()]).toEqual([false, false]);
+		expect(probe).toHaveBeenCalledTimes(1);
 		mark();
 		expect(check()).toBe(true);
 		xattr("-d", QUARANTINE_ATTRIBUTE);

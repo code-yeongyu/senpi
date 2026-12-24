@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, statSync } from "node:fs";
+import { existsSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 
 export const QUARANTINE_ATTRIBUTE = "com.apple.quarantine";
@@ -50,11 +50,13 @@ export function isQuarantinedNativeFile(modulePath: string, platform: string = p
 
 /**
  * Volumes without extended attributes (exFAT) keep them in a `._` file beside the original, so that file counts too.
+ * `xattr` follows a link, so the link's target is the original.
  * `undefined` when either file cannot be examined: such a file is probed and not remembered.
  */
 function fileIdentity(modulePath: string): string | undefined {
 	try {
-		return `${fileStamp(modulePath)}|${fileStamp(join(dirname(modulePath), `._${basename(modulePath)}`))}`;
+		const target = realpathSync(modulePath);
+		return `${fileStamp(target)}|${fileStamp(join(dirname(target), `._${basename(target)}`))}`;
 	} catch {
 		return undefined;
 	}
