@@ -940,6 +940,8 @@ interface PendingMessageRow {
 	readonly text: string;
 	readonly mode: "steer" | "followUp";
 	readonly status?: string;
+	/** The message of another session: it stays its sender's, so it is shown but not offered for editing. */
+	readonly foreign?: boolean;
 }
 
 /** Coordinates render-only user echoes with AgentSession's canonical input lifecycle. */
@@ -8320,7 +8322,12 @@ export class InteractiveMode {
 						(input.state === "sending" || input.state === "failed" || isDeliveryProjection(input)) &&
 						!queuedIds.has(input.clientMessageId),
 				)
-				.map((input) => ({ text: input.text, mode: input.requestedMode, status: input.statusText })),
+				.map((input) => ({
+					text: input.text,
+					mode: input.requestedMode,
+					status: input.statusText,
+					foreign: isDeliveryProjection(input),
+				})),
 			...queued.map(({ text, mode, clientMessageId }) => {
 				const input = clientMessageId === undefined ? undefined : byId.get(clientMessageId);
 				return input === undefined ? { text, mode } : { text: input.text, mode, status: input.statusText };
@@ -8408,9 +8415,11 @@ export class InteractiveMode {
 				if (status !== undefined && status !== rows[index + 1]?.status)
 					this.pendingMessagesContainer.addChild(new TruncatedText(theme.fg("dim", status), 3, 0));
 			}
-			const dequeueHint = this.getAppKeyDisplay("app.message.dequeue");
-			const hintText = theme.fg("dim", `↳ ${dequeueHint} to edit all queued messages`);
-			this.pendingMessagesContainer.addChild(new TruncatedText(hintText, 1, 0));
+			if (rows.some((row) => !row.foreign)) {
+				const dequeueHint = this.getAppKeyDisplay("app.message.dequeue");
+				const hintText = theme.fg("dim", `↳ ${dequeueHint} to edit all queued messages`);
+				this.pendingMessagesContainer.addChild(new TruncatedText(hintText, 1, 0));
+			}
 		}
 		// Input buffered behind the main loop starts the next turn; the dequeue hint above does not cover it.
 		if (this.pendingUserInputs.length > 0 && rows.length === 0) this.pendingMessagesContainer.addChild(new Spacer(1));
