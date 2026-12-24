@@ -4,6 +4,7 @@ import goalExtension from "../../src/core/extensions/builtin/goal/index.ts";
 import todotoolsExtension from "../../src/core/extensions/builtin/todotools/index.ts";
 import { createHarness, type Harness } from "./harness.ts";
 
+// senpi#9607: each end of a run read the whole branch up to five times.
 describe("the goal builtin's session reads at the end of a run", () => {
 	const harnesses: Harness[] = [];
 

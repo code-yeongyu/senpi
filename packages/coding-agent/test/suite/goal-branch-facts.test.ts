@@ -10,6 +10,7 @@ import { TURN_DEADLINE_ENTRY_TYPE } from "../../src/core/turn-deadline.ts";
 
 const DEADLINE_STOP = { kind: "inactivity", limitMs: 120_000, elapsedMs: 120_000, at: 0 };
 
+// senpi#9607: the remembered facts must never outlive the branch they describe.
 describe("readGoalBranchFacts", () => {
 	const sessions: SessionManager[] = [];
 
