@@ -8,6 +8,7 @@ import {
 	type FallbackChains,
 	type FallbackSelector,
 	formatSelector,
+	listsModel,
 	parseFallbackSelector,
 	resolveChainKey,
 	rungSelector,
@@ -69,7 +70,7 @@ export class RetryFallbackController {
 		this.deps = deps;
 		this.probes = new CircuitProbes(deps.circuits);
 		this.unusable = new UnusableEntries(deps.cooldowns, deps.registry, () => {
-			const current = deps.getCurrentSelector();
+			const current = this.currentRung();
 			const key = current && this.managedChainKey(current);
 			if (!key) return [];
 			return [key, ...(this.canonicalChains()[key] ?? [])]
@@ -164,6 +165,28 @@ export class RetryFallbackController {
 	}
 
 	/**
+	 * The rung in flight. A session started on a `-fast` alias runs on its base model in fast mode. When the alias's own
+	 * chain lists that base model too, the standard tier is a rung of its own, so the alias is the one in flight. Inside
+	 * an episode the current model already is its rung.
+	 */
+	private currentRung(): { model: Model<Api>; thinkingLevel?: ThinkingLevel } | undefined {
+		const current = this.deps.getCurrentSelector();
+		if (!current || this.state || !this.deps.isSessionFast?.()) return current;
+		const { fastSibling } = fastSiblingOption(this.deps.registry, current.model);
+		if (!fastSibling) return current;
+		const chains = this.canonicalChains();
+		const key = resolveChainKey(fastSibling, current.thinkingLevel, chains);
+		return key && listsModel(chains[key] ?? [], current.model) ? { ...current, model: fastSibling } : current;
+	}
+
+	/** `model`, or the rung in flight when `model` is the one the session runs on. */
+	private rungOf<T extends Pick<Model<Api>, "provider" | "id">>(model: T): T | Model<Api> {
+		const current = this.deps.getCurrentSelector();
+		if (!current || current.model.provider !== model.provider || current.model.id !== model.id) return model;
+		return this.currentRung()?.model ?? model;
+	}
+
+	/**
 	 * `refusedProvider`: a provider the failure being decided rules out (a request-level refusal or
 	 * a spent account) before the walk records it.
 	 */
@@ -173,7 +196,7 @@ export class RetryFallbackController {
 
 	/** Before agent_end no hold has been recorded yet. Preview it rather than excluding the whole gateway. */
 	canTryAfterLimit(message: AssistantMessage): boolean {
-		const failed = { provider: message.provider, id: message.model };
+		const failed = this.rungOf({ provider: message.provider, id: message.model });
 		const preview = this.unusable.previewLimit(failed, message);
 		return this.nextCandidate(false, false, undefined, preview) !== undefined;
 	}
@@ -188,7 +211,7 @@ export class RetryFallbackController {
 	 * this scans with the exclusion `tryFallback({ modelConfig: true })` applies to its whole walk.
 	 */
 	canHopModelConfigFailure(refusedProvider?: string): boolean {
-		const current = this.deps.getCurrentSelector();
+		const current = this.currentRung();
 		if (!this.deps.getSettings().modelConfigFallback || !current) return false;
 		this.configFailedModel = formatSelector(current.model);
 		try {
@@ -205,7 +228,7 @@ export class RetryFallbackController {
 	 * configured a chain" apart from "the chain is spent".
 	 */
 	hasConfiguredChain(): boolean {
-		const current = this.deps.getCurrentSelector();
+		const current = this.currentRung();
 		if (!current) return false;
 		const chains = this.canonicalChains();
 		return (
@@ -271,7 +294,7 @@ export class RetryFallbackController {
 			current.thinkingLevel === state.lastAppliedThinkingLevel
 				? (state.originalThinkingLevel ?? current.thinkingLevel ?? "off")
 				: (current.thinkingLevel ?? "off");
-		await this.switchOrRelease(model, thinking, "fallback-revert");
+		await this.switchOrRelease(model, thinking, "fallback-revert", current.model);
 		const from = formatSelector(current.model);
 		this.state = undefined;
 		const cause = stranded ? ({ cause: "fallback-unusable" } as const) : {};
@@ -335,16 +358,13 @@ export class RetryFallbackController {
 	 * and the usage-limit holds that response disproves are released (senpi#4577).
 	 */
 	noteServed(selector: string): void {
-		this.ownFailures.delete(selector);
-		this.probes.accept(selector);
 		const slash = selector.indexOf("/");
-		if (slash > 0)
-			this.emitScopeProbe(
-				this.unusable.noteServed({
-					provider: selector.slice(0, slash),
-					id: selector.slice(slash + 1).split(":")[0] ?? "",
-				}),
-			);
+		const served = { provider: selector.slice(0, slash), id: selector.slice(slash + 1).split(":")[0] ?? "" };
+		const rung = this.rungOf(served);
+		const rungKey = rung === served ? selector : `${rung.provider}/${rung.id}`;
+		this.ownFailures.delete(rungKey);
+		this.probes.accept(rungKey);
+		if (slash > 0) this.emitScopeProbe(this.unusable.noteServed(rung));
 	}
 
 	private emitScopeProbe(probe: UsageLimitScopeProbe | undefined): void {
@@ -358,7 +378,8 @@ export class RetryFallbackController {
 	 * or quota exhaustion, or a transient failure that spent its budget or failed a
 	 * half-open probe - independent of whether a fallback candidate remains.
 	 */
-	noteHealthFailure(model: Model<Api>, thinkingLevel: ThinkingLevel | undefined, failure: CircuitFailure): void {
+	noteHealthFailure(failed: Model<Api>, thinkingLevel: ThinkingLevel | undefined, failure: CircuitFailure): void {
+		const model = this.rungOf(failed);
 		this.emitScopeProbe(this.unusable.note(model, failure));
 		if (!this.managedChainKey({ model, thinkingLevel })) return;
 		// A pure network fault is the transport's, not the model's: it never opens the shared circuit (senpi#3306).
@@ -378,7 +399,7 @@ export class RetryFallbackController {
 	 */
 	async rerouteAroundOpenCircuit(): Promise<boolean> {
 		if (this.deps.getSettings().retryReasons) return false;
-		const current = this.deps.getCurrentSelector();
+		const current = this.currentRung();
 		if (!this.deps.circuits || !current) return false;
 		const currentBase = formatSelector(current.model);
 		// A half-open entry is still claimed as this session's single probe whoever opened it.
@@ -401,7 +422,7 @@ export class RetryFallbackController {
 	 */
 	knownOpenFailureOnCurrentModel(): boolean {
 		if (this.deps.getSettings().retryReasons || !this.deps.circuits) return false;
-		const current = this.deps.getCurrentSelector();
+		const current = this.currentRung();
 		if (!current) return false;
 		const base = formatSelector(current.model);
 		if (!this.ownFailures.has(base) && !this.probes.isExhausted(base)) return false;
@@ -420,7 +441,7 @@ export class RetryFallbackController {
 		)
 			return false;
 		if (failure.refusedProvider !== undefined) this.refusedProviders.add(failure.refusedProvider);
-		const current = this.deps.getCurrentSelector();
+		const current = this.currentRung();
 		const blip = reason === "transient" && isPureNetworkTransient(failure.errorMessage);
 		this.blipModel = blip && current ? formatSelector(current.model) : undefined;
 		if (this.blipModel) this.turnBlips.add(this.blipModel);
@@ -438,7 +459,7 @@ export class RetryFallbackController {
 		failure: CircuitFailure,
 		failureObserved: boolean,
 	): Promise<boolean> {
-		const current = this.deps.getCurrentSelector();
+		const current = this.currentRung();
 		// A network blip that outlasted the same-model retries may fall back for this turn, but it
 		// leaves no cooldown or open circuit on the primary, so the next turn boundary reverts (senpi#3306).
 		const networkBlip = reason === "transient" && isPureNetworkTransient(failure.errorMessage);
@@ -527,7 +548,7 @@ export class RetryFallbackController {
 		}
 		const thinking = this.selectThinking(candidate.selector, candidate.model, current.thinkingLevel);
 		this.probes.admit(baseSelector(candidate.selector));
-		await this.switchOrRelease(candidate.model, thinking, "fallback");
+		await this.switchOrRelease(candidate.model, thinking, "fallback", current.model);
 		this.triedSelectors.add(rungSelector(candidate.selector));
 		const from = formatSelector(current.model);
 		const to = formatSelector(candidate.model);
@@ -617,7 +638,7 @@ export class RetryFallbackController {
 		refusedProvider?: string,
 		previewLimit?: CandidateFilters["isSpent"],
 	): ({ chainKey: string } & UsableCandidate) | undefined {
-		const current = this.deps.getCurrentSelector();
+		const current = this.currentRung();
 		if (!this.deps.getSettings().modelFallback || !current) return undefined;
 		// Models without an explicitly configured chain do not enter an implicit fallback lane.
 		const chainKey = this.managedChainKey(current);
@@ -677,9 +698,10 @@ export class RetryFallbackController {
 		model: Model<Api>,
 		thinking: ThinkingLevel,
 		reason: "fallback" | "fallback-revert",
+		from: Model<Api>,
 	): Promise<void> {
 		try {
-			await this.deps.switchModel(model, thinking, reason);
+			await this.deps.switchModel(model, thinking, reason, from);
 		} catch (error) {
 			this.probes.release();
 			throw error;

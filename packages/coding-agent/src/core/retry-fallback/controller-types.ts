@@ -60,7 +60,13 @@ export interface RetryFallbackControllerDeps {
 	/** Chain-entry circuits shared with every session in the process on the same agent dir. */
 	circuits?: FallbackCircuitAccess;
 	logger: FallbackLogger;
-	switchModel(model: Model<Api>, thinking: ThinkingLevel, reason: "fallback" | "fallback-revert"): Promise<void>;
+	/** `from` is the rung being left: the `-fast` alias when a fast session leaves it for its own base model. */
+	switchModel(
+		model: Model<Api>,
+		thinking: ThinkingLevel,
+		reason: "fallback" | "fallback-revert",
+		from: Model<Api>,
+	): Promise<void>;
 	/** True when `switchModel` refused this candidate itself (e.g. its window cannot hold the session), so the next rung may still fit. */
 	isCandidateRefusal?(error: unknown): boolean;
 	emit(
@@ -84,6 +90,8 @@ export interface RetryFallbackControllerDeps {
 			  },
 	): void;
 	getCurrentSelector(): { model: Model<Api>; thinkingLevel?: ThinkingLevel } | undefined;
+	/** Whether session fast mode, not the model or a pin, puts the current model on the priority tier. */
+	isSessionFast?(): boolean;
 	isAuthAvailable(provider: string): boolean;
 	/**
 	 * The `loginId` the last sign-in stored for `provider` ("" when none did), never key material;

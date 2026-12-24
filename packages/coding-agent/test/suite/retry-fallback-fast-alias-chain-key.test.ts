@@ -14,6 +14,8 @@ const FALLBACK = `my-proxy/${FALLBACK_ID}`;
 const USAGE_LIMIT =
 	"You have hit your ChatGPT usage limit (pro plan). Buy credits at https://chatgpt.com/settings/usage.";
 
+const TIER_REFUSED = "400 The requested service tier is not available for this model.";
+
 /**
  * omo#12063: a session that starts on a `-fast` catalog alias runs on its base model (the
  * service-tier extension swaps it at session start and sends the priority tier instead), so a
@@ -26,7 +28,7 @@ describe("a chain keyed by a -fast alias governs the base model the session runs
 		while (harnesses.length) harnesses.pop()?.cleanup();
 	});
 
-	async function startOnFastAlias(chainKey: string): Promise<Harness> {
+	async function startOnFastAlias(fallbackChains: Record<string, string[]>): Promise<Harness> {
 		const harness = await createHarness({
 			api: "openai-codex-responses",
 			provider: CODEX_PROVIDER,
@@ -36,7 +38,7 @@ describe("a chain keyed by a -fast alias governs the base model the session runs
 			fallbackNow: () => 0,
 			extensionFactories: [serviceTierExtension],
 			settings: {
-				retry: { enabled: true, maxRetries: 3, baseDelayMs: 1, fallbackChains: { [chainKey]: [FALLBACK] } },
+				retry: { enabled: true, maxRetries: 3, baseDelayMs: 1, fallbackChains },
 			},
 		});
 		harnesses.push(harness);
@@ -47,7 +49,7 @@ describe("a chain keyed by a -fast alias governs the base model the session runs
 
 	for (const chainKey of [FAST, BASE]) {
 		it(`#given a chain keyed ${chainKey} #when the ChatGPT usage limit fails the turn #then the next rung answers`, async () => {
-			const harness = await startOnFastAlias(chainKey);
+			const harness = await startOnFastAlias({ [chainKey]: [FALLBACK] });
 			expect(harness.session.model?.id).toBe(BASE_ID);
 			harness.setResponses([
 				fauxAssistantMessage("", { stopReason: "error", errorMessage: USAGE_LIMIT }),
@@ -62,4 +64,55 @@ describe("a chain keyed by a -fast alias governs the base model the session runs
 			}).toEqual({ models: [BASE_ID, FALLBACK_ID], applied: [[BASE, FALLBACK]] });
 		});
 	}
+
+	/** Answers in order and notes each request's model and the tier it carries on the wire. */
+	function script(harness: Harness, answers: ReturnType<typeof fauxAssistantMessage>[]): unknown[][] {
+		const requests: unknown[][] = [];
+		harness.setResponses(
+			answers.map((answer) => async (_context, _options, _state, model) => {
+				const payload = await harness.getExtensionRunner().emitBeforeProviderRequest({ model: model.id });
+				requests.push([model.provider, model.id, (payload as { service_tier?: string }).service_tier]);
+				return answer;
+			}),
+		);
+		return requests;
+	}
+	const refused = () => fauxAssistantMessage("", { stopReason: "error", errorMessage: TIER_REFUSED });
+
+	for (const { name, chains } of [
+		{ name: "only the -fast alias has a chain", chains: { [FAST]: [BASE, FALLBACK] } },
+		{ name: "the base model has a chain of its own too", chains: { [FAST]: [BASE, FALLBACK], [BASE]: [FALLBACK] } },
+	]) {
+		it(`#given the base model as the next rung and ${name} #when the fast tier is refused #then the standard tier answers and the next turn is fast again`, async () => {
+			const harness = await startOnFastAlias(chains);
+			const requests = script(harness, [
+				refused(),
+				fauxAssistantMessage("standard answer"),
+				fauxAssistantMessage("fast answer"),
+			]);
+
+			await harness.session.prompt("hello");
+			expect(harness.session.isFastModeActive()).toBe(false);
+			await harness.session.prompt("again");
+
+			expect(requests.map(([, , tier]) => tier)).toEqual(["priority", undefined, "priority"]);
+			expect(harness.session.isFastModeActive()).toBe(true);
+			expect(harness.eventsOfType("retry_fallback_applied").map((event) => [event.from, event.to])).toEqual([
+				[FAST, BASE],
+			]);
+		});
+	}
+
+	it("#given the base model as the next rung #when the standard tier fails too #then the rung after it answers", async () => {
+		const harness = await startOnFastAlias({ [FAST]: [BASE, FALLBACK] });
+		const requests = script(harness, [refused(), refused(), fauxAssistantMessage("fallback answer")]);
+
+		await harness.session.prompt("hello");
+
+		expect(requests).toEqual([
+			[CODEX_PROVIDER, BASE_ID, "priority"],
+			[CODEX_PROVIDER, BASE_ID, undefined],
+			["my-proxy", FALLBACK_ID, undefined],
+		]);
+	});
 });

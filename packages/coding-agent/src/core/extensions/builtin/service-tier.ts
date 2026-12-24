@@ -280,6 +280,19 @@ export default function serviceTierExtension(pi: ExtensionAPI): void {
 			return;
 		}
 
+		// A fallback from a `-fast` rung to its own base model asks for the standard tier. The revert at the next turn
+		// goes to the `-fast` model itself, whose catalog tier is priority.
+		if (
+			sessionFastMode &&
+			event.source === "fallback" &&
+			event.previousModel &&
+			findBaseModel(ctx.modelRegistry, event.previousModel)?.id === event.model.id
+		) {
+			sessionFastMode = false;
+			pi.setSessionFastMode(false);
+			return;
+		}
+
 		// The session's own request path now carries `effectiveServiceTier` (sdk streamFn), which the
 		// switch just re-resolved from the incoming model's catalog. A remembered "auto" for a Codex
 		// model whose catalog says priority therefore has to reach SESSION state, not only this

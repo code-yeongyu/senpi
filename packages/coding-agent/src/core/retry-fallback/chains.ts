@@ -264,6 +264,12 @@ function siblingChainKey(
 	return ownChainKey(sibling, thinking, chains);
 }
 
+/** Whether canonical chain entries name `model`, at any thinking level. */
+export function listsModel(entries: readonly string[], model: Model<Api>): boolean {
+	const base = normalizedBase(formatSelector(model));
+	return entries.some((entry) => normalizedBase(entry) === base);
+}
+
 function formatParsedSelector(selector: FallbackSelector): string {
 	return rungSelector(selector);
 }
