@@ -64,6 +64,7 @@ export function disposeMcpReconnect(connection: ServerConnection): void {
 }
 
 export async function reconnectMcpNow(connection: ServerConnection): Promise<void> {
+	connection.forgetDiagnosis();
 	const state = reconnectStates.get(connection);
 	if (state === undefined) {
 		await connection.renew();

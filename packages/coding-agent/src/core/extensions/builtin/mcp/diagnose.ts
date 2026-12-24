@@ -20,14 +20,23 @@ export interface McpConnectFailureDiagnosticOptions extends McpStdioDiagnosticOp
 	readonly cause: Error;
 }
 
+/**
+ * The diagnostic reruns of one connection, by failure cause. A rerun starts the server once more, so a failure that
+ * repeats across automatic reconnects reuses the first result.
+ */
+export type McpDiagnosticReruns = Map<string, Promise<string | null>>;
+
 interface ExecResult {
 	readonly error: Error | null;
 	readonly stdout: string;
 	readonly stderr: string;
 }
 
-export async function diagnoseMcpConnectFailure(options: McpConnectFailureDiagnosticOptions): Promise<ConnectError> {
-	const diagnostic = await maybeDiagnoseStdioFailure(options);
+export async function diagnoseMcpConnectFailure(
+	options: McpConnectFailureDiagnosticOptions,
+	reruns: McpDiagnosticReruns,
+): Promise<ConnectError> {
+	const diagnostic = await maybeDiagnoseStdioFailure(options, reruns);
 	return connectErrorFromDiagnostic(options, diagnostic);
 }
 
@@ -54,12 +63,23 @@ function connectErrorFromDiagnostic(
 	});
 }
 
-async function maybeDiagnoseStdioFailure(options: McpStdioDiagnosticOptions): Promise<string | null> {
+async function maybeDiagnoseStdioFailure(
+	options: McpConnectFailureDiagnosticOptions,
+	reruns: McpDiagnosticReruns,
+): Promise<string | null> {
 	if (options.config.type !== "stdio") return null;
 	const captured = extractCapturedStderr(options.logger);
 	if (captured.length > 0) return boundDiagnostic(captured);
 	const command = options.config.command;
 	if (command === undefined || command.trim().length === 0) return null;
+	const known = reruns.get(options.cause.message);
+	if (known !== undefined) return known;
+	const rerun = rerunForDiagnostic(command, options);
+	reruns.set(options.cause.message, rerun);
+	return rerun;
+}
+
+async function rerunForDiagnostic(command: string, options: McpStdioDiagnosticOptions): Promise<string | null> {
 	const env = await buildDiagnosticEnv(options);
 	const result = await execFileForDiagnostics(command, options.config.args, { cwd: options.config.cwd, env });
 	if (isNodeErrorCode(result.error, "ENOENT")) return commandNotFoundDiagnostic(command, env, options);
