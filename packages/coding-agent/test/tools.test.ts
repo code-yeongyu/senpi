@@ -499,13 +499,15 @@ describe("Coding Agent Tools", () => {
 			const result = await bashTool.execute("test-call-8", { command: "echo 'test output'" });
 
 			expect(getTextOutput(result)).toContain("test output");
-			expect(result.details).toBeUndefined();
+			// The shell card paints its `Took` row from this, live and replayed from the session.
+			expect(result.details).toEqual({ durationMs: expect.any(Number) });
 		});
 
 		it("should report non-zero exit codes as error results with structured content", async () => {
 			const result = await bashTool.execute("test-call-9", { command: "echo out; exit 3" });
 			expect(result.isError).toBe(true);
 			expect(getTextOutput(result)).toBe("out\n\n\nCommand exited with code 3");
+			expect(result.details).toEqual({ durationMs: expect.any(Number) });
 			expect(result.structuredContent).toEqual({
 				output: "out\n",
 				truncated: false,
