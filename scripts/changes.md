@@ -1,3 +1,21 @@
+## 2026-12-22 - The bundled session worker reaches the real Bun runtime modules
+
+### What changed
+
+- `scripts/build-coding-agent-bundle.mjs`: the split main build keeps `bun/runtime-modules`, so the worker's import is a lazy edge to the `./bun-runtime` entry. The single-file builds still omit it, so Node never loads that graph. `scripts/standalone-bundled-session-worker.test.ts` compiles a binary from the built bundle and opens a worker session in it.
+
+### Why
+
+- The bundle emptied `bun/runtime-modules` for every importer, the session worker included. A standalone binary compiled from the published bundle therefore failed every `open_session` in the worker runtime with "registerBunRuntimeModules is not a function" (oh-my-openagent#16291).
+
+### Why an extension could not handle it
+
+- It is the package build, and the failure happens before a session loads any extension.
+
+### Expected merge conflict zones
+
+- LOW: the bundle build options.
+
 ## 2026-12-23 - The compiled-binary check selects the bundled Windows shell job (senpi#9554)
 
 ### What changed

@@ -2938,6 +2938,101 @@ describe("Editor component", () => {
 			assert.strictEqual(aborts, 1);
 		});
 
+		// https://github.com/code-yeongyu/senpi/issues/2740
+		for (const { name, input } of [
+			{ name: "a space ends the token", input: " " },
+			{ name: "the line is cleared", input: "\x15" },
+			{ name: "the cursor moves away", input: "\x1b[D" },
+		]) {
+			it(`aborts a running @ request before any list is shown when ${name}`, async () => {
+				const editor = new Editor(createTestTUI(), defaultEditorTheme);
+				const running = new Promise<AbortSignal>((started) => {
+					editor.setAutocompleteProvider({
+						getSuggestions: (_lines, _cursorLine, _cursorCol, options) => {
+							started(options.signal);
+							return new Promise((resolve) => {
+								options.signal.addEventListener("abort", () => resolve(null), { once: true });
+							});
+						},
+						applyCompletion,
+					});
+				});
+
+				editor.handleInput("@");
+				editor.handleInput("m");
+				const signal = await running;
+				assert.strictEqual(signal.aborted, false);
+
+				editor.handleInput(input);
+				assert.strictEqual(signal.aborted, true);
+			});
+
+			it(`starts no @ request when ${name} during the debounce`, async (t) => {
+				t.mock.timers.enable({ apis: ["setTimeout"] });
+				const editor = new Editor(createTestTUI(), defaultEditorTheme);
+				const asked: string[] = [];
+				editor.setAutocompleteProvider({
+					getSuggestions: async (lines, cursorLine, cursorCol) => {
+						asked.push((lines[cursorLine] || "").slice(0, cursorCol));
+						return null;
+					},
+					applyCompletion,
+				});
+
+				editor.handleInput("@");
+				editor.handleInput("m");
+				editor.handleInput(input);
+				t.mock.timers.tick(20);
+				await flushAutocomplete();
+
+				assert.deepStrictEqual(asked, []);
+			});
+		}
+
+		it("starts no @ request when the cursor moves while it waits for the previous one to end", async (t) => {
+			t.mock.timers.enable({ apis: ["setTimeout"] });
+			const editor = new Editor(createTestTUI(), defaultEditorTheme);
+			const asked: string[] = [];
+			let endFirst = () => {};
+			editor.setAutocompleteProvider({
+				getSuggestions: (lines, cursorLine, cursorCol) => {
+					asked.push((lines[cursorLine] || "").slice(0, cursorCol));
+					return new Promise((resolve) => {
+						endFirst = () => resolve(null);
+					});
+				},
+				applyCompletion,
+			});
+
+			editor.handleInput("@");
+			t.mock.timers.tick(20);
+			await flushAutocomplete();
+			editor.handleInput("m");
+			t.mock.timers.tick(20);
+			editor.handleInput("\x1b[D");
+			endFirst();
+			await flushAutocomplete();
+
+			assert.deepStrictEqual(asked, ["@"]);
+		});
+
+		it("keeps a waiting slash command request when a space typed in one burst goes on to its arguments", async () => {
+			const editor = new Editor(createTestTUI(), defaultEditorTheme);
+			const asked: string[] = [];
+			editor.setAutocompleteProvider({
+				getSuggestions: async (lines, cursorLine, cursorCol) => {
+					asked.push((lines[cursorLine] || "").slice(0, cursorCol));
+					return null;
+				},
+				applyCompletion,
+			});
+
+			for (const char of "/cmd ") editor.handleInput(char);
+			await flushAutocomplete();
+
+			assert.deepStrictEqual(asked, ["/cmd "]);
+		});
+
 		it("hides autocomplete when backspacing slash command to empty", async () => {
 			const editor = new Editor(createTestTUI(), defaultEditorTheme);
 

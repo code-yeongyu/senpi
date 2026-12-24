@@ -1,3 +1,65 @@
+## 2026-12-24 - `/mcp` and MCP forms stay with their own session (senpi#3001)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/commands.ts`, `manager.ts`, `auth/commands-auth-dispatch.ts`: `/mcp`, its subcommands and the manager list and change only the servers the calling session declares.
+- `packages/coding-agent/src/core/extensions/builtin/mcp/service.ts`: `getOwnServerSnapshots(pi)`; `getAuthTarget(name, pi)`. A caller without a binding sees the configuration only while at most one session is live, as for the wire status (#6169).
+- `packages/coding-agent/src/core/extensions/builtin/mcp/service-scopes.ts`: each tool call carries its session, so a form its server sends opens there, also when another session joins while the call runs.
+- Not covered: two sessions that declare one server name with different settings still share one connection of that name.
+
+### Why
+
+- In one process with two sessions, `/mcp` in the first showed the second's servers and could test, reconnect or sign out of them. A form for a tool call of the first session was put to the user of the session that had started a turn last.
+
+### Why an extension could not handle it
+
+- This is the builtin MCP extension and the service its sessions share.
+
+### Expected merge conflict zones
+
+- LOW: `getServerSnapshots`, `getAuthTarget` and `#requestOrigin` in `service.ts`; `callerScope` in `service-scopes.ts`.
+
+## 2026-12-24 - A failed MCP connect leaves no server process behind (senpi#9568)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/diagnose.ts`: the diagnostic rerun enforces its time and output limits with `reapProcessTree` instead of `execFile`'s `timeout` and `maxBuffer`.
+- `packages/coding-agent/src/core/extensions/builtin/mcp/process-tree.ts`: `pgrep` gets 5 s instead of 1 s to list a process's children.
+
+### Why
+
+- `execFile` signals only the root. A server started through `npx` or another launcher kept running with parent PID 1 after the rerun timed out.
+- A `pgrep` that did not answer within 1 s on a loaded machine read as "no children", with the same result.
+
+### Why an extension could not handle it
+
+- This is the builtin extension that owns MCP connections.
+
+### Expected merge conflict zones
+
+- LOW: `execFileForDiagnostics` in `diagnose.ts` and `childPids` in `process-tree.ts`.
+
+## 2026-12-23 - A crashing MCP server is diagnosed once, not after every retry (senpi#4377)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/diagnose.ts`: the diagnostic rerun, which starts the server once more to read its message, is kept per failure cause and reused.
+- `packages/coding-agent/src/core/extensions/builtin/mcp/connection.ts`: a connection owns its reruns across `renew()`. `forgetDiagnosis()` drops them, and a successful connect calls it.
+- `packages/coding-agent/src/core/extensions/builtin/mcp/reconnect.ts`, `commands.ts`, `shared-lease.ts`: a manual reconnect and `/mcp test` diagnose again, also through a shared connection.
+- `packages/coding-agent/test/mcp/reconnect.test.ts`: the start bound of the breaker test is 8 instead of 12.
+
+### Why
+
+- The breaker counts attempts, not starts. A server that exits without writing to stderr was started once more after each of its 6 attempts, 13 starts for each session.
+
+### Why an extension could not handle it
+
+- This is the builtin extension that owns MCP connections.
+
+### Expected merge conflict zones
+
+- LOW: `maybeDiagnoseStdioFailure` in `diagnose.ts` and the failure branch of `#connectTransport` in `connection.ts`.
+
 ## 2026-12-24 - A reconnect whose session was replaced ends without an error (senpi#9563)
 
 ### What changed
