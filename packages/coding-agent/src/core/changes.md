@@ -1,3 +1,97 @@
+## 2026-12-25 - An abort stops a continuation whose run has not started (senpi#9629)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: a scheduled continuation has a record until its run starts. An abort marks it stopped, the continuation checks the mark right before it starts, and a stopped one settles the run that was still open. `hasScheduledContinuation` tells the TUI that such a turn is on its way.
+- `packages/coding-agent/src/core/agent-abort-provenance.ts`: `endWithoutRun()` clears the source of an abort that no `agent_end` will carry.
+
+### Why
+
+- The core had no run to abort between the schedule and the start, so the turn went on after Escape, Stop or an RPC abort.
+
+### Why an extension could not handle it
+
+- The schedule, the admission and the settle are internal to the session.
+
+### Expected merge conflict zones
+
+- MEDIUM: `abort`, `_abortWithProvenance`, `_continueAgentAfterCurrentRun` and `_scheduleContinuationAfterCurrentEvent` in `packages/coding-agent/src/core/agent-session.ts`.
+
+## 2026-12-24 - Input queued after an auto-compaction read the queue is sent (senpi#9618)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: the response an accepted compaction summarized no longer reads as waiting for the post-compaction usage exemption. `agent_end` decides after the compaction whether queued input continues the run, through one function that the settle asks again once the core is idle. A user abort is read after every await there. A continuation whose queue was cleared before its run began settles the run instead of leaving it streaming.
+
+### Why
+
+- Such input stayed on the idle session until another prompt overtook it, and the prompt could be rejected as if the compaction had failed.
+
+### Why an extension could not handle it
+
+- The queue, the exemption and the settle are internal to the session.
+
+### Expected merge conflict zones
+
+- MEDIUM: the `agent_end` part of `_processAgentEvent`, the start of `_emitAgentSettled` and the end of `_continueAgentAfterCurrentRun` in `packages/coding-agent/src/core/agent-session.ts`.
+
+## 2026-12-24 - A boundary reads the session once for all of its handlers (senpi#9575)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: `_buildBoundaryContext` takes the read its dispatch holds. One `turn_end` or `agent_before_settle` dispatch projects a session without drafts once and reuses that read until the session's leaf or entry count moves. Drafts are projected on every call, as before. Every call returns new arrays and new entry objects, and reads the pending messages and the continue verdict again.
+
+### Why
+
+- `emitBoundary` asks for the context before the first handler and after every handler. Each ask read every paged-out body of the branch again: N + 1 reads of the whole branch for N handlers, each time an assistant message ends.
+
+### Why an extension could not handle it
+
+- The session core builds the context it hands to the boundary handlers.
+
+### Expected merge conflict zones
+
+- LOW: `_buildBoundaryContext` and its two callers in `agent-session.ts`.
+
+## 2026-12-23 - A message from another session is a pending input while it waits (part of senpi#6425)
+
+### What changed
+
+- `packages/coding-agent/src/core/external-admission.ts`: keeps the deliveries that are in the agent's queue (`queuedDeliveries()`) and tells `onQueuedDelivery` listeners when one enters or leaves it.
+- `packages/coding-agent/src/core/pending-input-projection.ts`: `projectDelivery()` describes such a delivery under the id `delivery:<id>`; it can be copied, not edited or removed.
+- `packages/coding-agent/src/core/pending-input-session.ts`: snapshots include the waiting deliveries, and `announceDelivery()` reports each change. The journal never records them. The reported cursor is the journal's plus the number of these announcements.
+- `packages/coding-agent/src/core/agent-session.ts`: connects the two.
+
+### Why
+
+- A steer or follow-up from another session went straight into the agent's queue, so no surface could show that it waits.
+
+### Why an extension could not handle it
+
+- The delivery ledger and the pending-input view are internal to the session.
+
+### Expected merge conflict zones
+
+- LOW: `snapshotOf` and `current` in `packages/coding-agent/src/core/pending-input-session.ts`, and the end of `route` in `packages/coding-agent/src/core/external-admission.ts`.
+
+## 2026-12-24 - A message that starts no turn joins the running turn's next request (senpi#9590)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: `_flushPendingCustomMessages` reports every message it wrote, not only notices of senpi#7964, so the next request is built from the refreshed state.
+
+### Why
+
+- The message was missing from the rest of the turn and then stood in the middle of the next turn's history. Everything after it was written to the prompt cache again.
+
+### Why an extension could not handle it
+
+- The session decides which history a request gets.
+
+### Expected merge conflict zones
+
+- LOW: `_flushPendingCustomMessages` and its call at `turn_end`.
+
 ## 2026-12-23 - Branch summaries and session titles use the model fallback chain
 
 ### What changed
