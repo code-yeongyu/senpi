@@ -46,17 +46,6 @@ function persistedNotices(fixture: ResumeFixture): number {
 		.reduce((sum, event) => sum + event.noticeIds.length, 0);
 }
 
-/** Custody settles at agent_idle, after the run's notification handlers; subscribe before starting it. */
-function nextRunIdle(fixture: ResumeFixture): Promise<void> {
-	return new Promise((resolve) => {
-		const unsubscribe = fixture.h.session.subscribe((event) => {
-			if (event.type !== "agent_idle") return;
-			unsubscribe();
-			resolve();
-		});
-	});
-}
-
 /** Resolves once the ticket's delivery released it: the queued message is in custody, no longer being delivered. */
 function deliveryEnded(fixture: ResumeFixture, ticket: string): Promise<void> {
 	const obligations = fixture.h.session.workObligations;
@@ -187,14 +176,13 @@ describe("itemized sendMessage with a delivery ticket", () => {
 			return persist();
 		};
 
-		// When the batch is sent with that ticket, and the turn reaches its custody settlement boundary
-		const runEnded = nextRunIdle(fixture);
+		// When the batch is sent with that ticket
 		const receipts = await sendWithTicket(fixture, ticket);
-		await settlesWithin(runEnded, "the re-admitted batch's turn");
 		await settle(fixture);
 
-		// Then nothing holds it: it is decided again, delivered, and its ticket is settled
+		// Then nothing holds it: it is decided again, written without a turn, and its ticket is settled
 		expect(aborted).toBe(true);
+		expect(fixture.h.faux.state.callCount).toBe(0);
 		expect(receipts?.map((receipt) => receipt.disposition)).toEqual(["message_persisted", "message_persisted"]);
 		expect(ticketOpen(fixture, ticket)).toBe(false);
 		expect(fixture.h.session.lifecycle.state).toBe("done");

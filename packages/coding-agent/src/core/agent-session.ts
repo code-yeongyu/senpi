@@ -2086,6 +2086,8 @@ export class AgentSession {
 	private readonly _abortProvenance = new AgentAbortProvenance();
 	private _deadlineTracker!: AgentDeadlineTracker;
 	private readonly _agentSettledDelivery = new AgentSettledDelivery();
+	/** Itemized sends the settle window deferred. One left after the window was dropped by a stop and still owes an answer. */
+	private readonly _itemizedSettleSends = new Set<(claim?: DeferredTurnClaim, stopped?: boolean) => void>();
 	/** Resolved when a person's input moves on while this settle's agent_settled handlers still run (omo#11419). */
 	private _settledHandlersYield: PromiseWithResolvers<void> | undefined;
 	private _suppressQueuedContinuationAfterUserAbort = false;
@@ -4242,6 +4244,7 @@ export class AgentSession {
 			this._resolveIdleWaitIfIdle();
 		}
 		for (const action of deferredActions) action();
+		for (const dropped of this._itemizedSettleSends) dropped(undefined, true);
 		queueMicrotask(() => {
 			void this._emitAgentIdleAfterDeferredTurns(settlementEpoch, deferredTurnClaims, toolCallWork);
 		});
@@ -8734,15 +8737,19 @@ export class AgentSession {
 		options: SendMessageOptions & { items: readonly SendMessageItem[] },
 	): Promise<readonly SendMessageReceipt[]> {
 		const receipts = Promise.withResolvers<readonly SendMessageReceipt[]>();
-		const admit = (claim?: DeferredTurnClaim): void => {
-			this._admitItemized(message, options, claim).then(receipts.resolve, (error: unknown) => {
+		const admit = (claim?: DeferredTurnClaim, stopped = false): void => {
+			this._itemizedSettleSends.delete(admit);
+			this._admitItemized(message, options, claim, stopped).then(receipts.resolve, (error: unknown) => {
 				if (error instanceof ModelNotReadyError) this._noticeProviderRequired(error.message);
 				receipts.reject(error);
 			});
 		};
-		if (options.triggerTurn === true && this._agentSettledDelivery.deferTriggerTurn((claim) => admit(claim)))
-			return receipts.promise;
-		if (!this._agentSettledDelivery.defer(() => admit())) admit();
+		const deferred =
+			options.triggerTurn === true
+				? this._agentSettledDelivery.deferTriggerTurn((claim) => admit(claim))
+				: this._agentSettledDelivery.defer(() => admit());
+		if (deferred) this._itemizedSettleSends.add(admit);
+		else admit();
 		return receipts.promise;
 	}
 
@@ -8751,11 +8758,13 @@ export class AgentSession {
 	 * producer and run), every item becomes its own notice, all in one entry; otherwise the batch is delivered as one
 	 * message and every item's receipt names the entry that message was written to. Async so a failed write rejects
 	 * the receipts even on a deferred path; the held branch still decides custody before its first await.
+	 * A batch a person's stop overtook (`stopped`) starts no turn: it joins a turn that runs by now, or is only written.
 	 */
 	private async _admitItemized<T>(
 		message: Pick<CustomMessage<T>, "customType" | "content" | "display" | "details">,
 		options: SendMessageOptions & { items: readonly SendMessageItem[] },
 		claim?: DeferredTurnClaim,
+		stopped = false,
 	): Promise<readonly SendMessageReceipt[]> {
 		const { items } = options;
 		const held =
@@ -8784,11 +8793,12 @@ export class AgentSession {
 			return notices.map((notice) => ({ ...notice, disposition: "notice_persisted" as const }));
 		}
 		const outcome = Promise.withResolvers<readonly SendMessageReceipt[]>();
-		this.sendCustomMessage(message, options, claim, undefined, {
+		const delivery = stopped && !this.isStreaming ? { ...options, triggerTurn: false } : options;
+		this.sendCustomMessage(message, delivery, claim, undefined, {
 			persisted: (entryId) => outcome.resolve(deliveredReceipts(items, entryId)),
 			failed: outcome.reject,
 			droppedByAbort: () => {
-				this._admitItemized(message, options).then(outcome.resolve, outcome.reject);
+				this._admitItemized(message, options, undefined, true).then(outcome.resolve, outcome.reject);
 			},
 			itemIds: items.map((item) => item.itemId),
 		}).catch(outcome.reject);
