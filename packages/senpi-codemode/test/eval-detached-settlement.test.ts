@@ -64,6 +64,27 @@ describe("detached eval settlement", () => {
 		expect(provider).not.toHaveBeenCalled();
 	});
 
+	it("counts an ended cell whose result never settles as unfinished for ten minutes only", () => {
+		let nowMs = 0;
+		const manager = new EvalDetachedCellManager({ now: () => nowMs });
+		const input = { language: "js" as const, code: "42", summary: "stuck hook" };
+		const cell = manager.create("stuck-cell", input);
+		const ended: AgentToolResult<EvalToolDetails> = {
+			content: [{ type: "text", text: "42" }],
+			details: { language: "js", languages: ["js"], durationMs: 0, toolCalls: [], truncated: false },
+		};
+		manager.bindKernel(cell, new FakeKernel([]), () => ended);
+		manager.markRunning(cell);
+		manager.detach(cell);
+		nowMs = 5_000;
+		manager.complete(cell, ended, new Promise(() => {}));
+
+		nowMs += 599_999;
+		expect(manager.unfinishedCells()).toEqual([{ cellId: "stuck-cell", language: "js" }]);
+		nowMs += 1;
+		expect(manager.unfinishedCells()).toEqual([]);
+	});
+
 	it("keeps cancellation authoritative over a late completion", async () => {
 		vi.useFakeTimers();
 		const manager = new EvalDetachedCellManager();
