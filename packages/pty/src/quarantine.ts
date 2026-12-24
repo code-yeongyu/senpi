@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { statSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 
 export const QUARANTINE_ATTRIBUTE = "com.apple.quarantine";
@@ -21,36 +21,47 @@ const unmarkedFiles = new Map<string, string>();
  *
  * The probe blocks the thread and every terminal session asks, so a file found
  * unmarked is not probed again until it changes. A mark and a failed probe are
- * never remembered. The identity is read before the probe: a mark set while the
- * probe runs leaves a stale identity behind, and the next call probes again.
+ * never remembered; `xattr` exits 1 for a read error too, so only its message
+ * proves that the attribute is absent. The identity is read before the probe: a
+ * mark set while the probe runs leaves a stale identity behind, and the next call
+ * probes again.
  */
 export function isQuarantinedNativeFile(modulePath: string, platform: string = process.platform): boolean {
 	if (platform !== "darwin") return false;
+	if (!existsSync(modulePath)) return false;
 	const identity = fileIdentity(modulePath);
-	if (identity === undefined || unmarkedFiles.get(modulePath) === identity) return false;
+	if (identity !== undefined && unmarkedFiles.get(modulePath) === identity) return false;
 
 	const probe = spawnSync("/usr/bin/xattr", ["-p", QUARANTINE_ATTRIBUTE, modulePath], {
-		stdio: ["ignore", "ignore", "ignore"],
+		encoding: "utf8",
+		stdio: ["ignore", "ignore", "pipe"],
 		timeout: 2000,
 	});
 
-	if (probe.error === undefined && probe.status === 1) unmarkedFiles.set(modulePath, identity);
+	if (
+		identity !== undefined &&
+		probe.status === 1 &&
+		probe.stderr.trimEnd().endsWith(`: No such xattr: ${QUARANTINE_ATTRIBUTE}`)
+	) {
+		unmarkedFiles.set(modulePath, identity);
+	}
 	return probe.error === undefined && probe.status === 0;
 }
 
-/** Volumes without extended attributes (exFAT) keep them in a `._` file beside the original, so that file counts too. */
+/**
+ * Volumes without extended attributes (exFAT) keep them in a `._` file beside the original, so that file counts too.
+ * `undefined` when either file cannot be examined: such a file is probed and not remembered.
+ */
 function fileIdentity(modulePath: string): string | undefined {
-	const stamp = fileStamp(modulePath);
-	if (stamp === undefined) return undefined;
-	return `${stamp}|${fileStamp(join(dirname(modulePath), `._${basename(modulePath)}`))}`;
-}
-
-/** Setting an extended attribute moves ctime but not mtime, so only ctime shows a new mark. */
-function fileStamp(filePath: string): string | undefined {
 	try {
-		const { dev, ino, size, ctimeNs } = statSync(filePath, { bigint: true });
-		return `${dev}:${ino}:${size}:${ctimeNs}`;
+		return `${fileStamp(modulePath)}|${fileStamp(join(dirname(modulePath), `._${basename(modulePath)}`))}`;
 	} catch {
 		return undefined;
 	}
+}
+
+/** Setting an extended attribute moves ctime but not mtime, so only ctime shows a new mark. */
+function fileStamp(filePath: string): string {
+	const stats = statSync(filePath, { bigint: true, throwIfNoEntry: false });
+	return stats === undefined ? "absent" : `${stats.dev}:${stats.ino}:${stats.size}:${stats.ctimeNs}`;
 }

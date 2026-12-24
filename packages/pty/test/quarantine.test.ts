@@ -1,5 +1,5 @@
 import childProcess, { execFileSync, type SpawnSyncReturns } from "node:child_process";
-import { appendFileSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import fs, { appendFileSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { isQuarantinedNativeFile, QUARANTINE_ATTRIBUTE } from "../src/quarantine.ts";
 
 const MARKED = { status: 0 };
-const UNMARKED = { status: 1 };
+const UNMARKED = { status: 1, stderr: `xattr: addon.node: No such xattr: ${QUARANTINE_ATTRIBUTE}\n` };
 
 let dir: string;
 let addon: string;
@@ -24,9 +24,9 @@ afterEach(() => {
 	rmSync(dir, { recursive: true, force: true });
 });
 
-function answerProbes(...answers: Partial<SpawnSyncReturns<NonSharedBuffer>>[]) {
+function answerProbes(...answers: Partial<SpawnSyncReturns<string>>[]) {
 	const probe = vi.spyOn(childProcess, "spawnSync");
-	for (const answer of answers) probe.mockReturnValueOnce(answer as SpawnSyncReturns<NonSharedBuffer>);
+	for (const answer of answers) probe.mockReturnValueOnce(answer as SpawnSyncReturns<string>);
 	syncBuiltinESMExports();
 	return probe;
 }
@@ -65,10 +65,24 @@ describe("isQuarantinedNativeFile", () => {
 		["could not start", { error: new Error("spawn failed"), status: null }],
 		["timed out", { error: new Error("ETIMEDOUT"), status: null, signal: "SIGTERM" as const }],
 		["was killed", { status: null, signal: "SIGKILL" as const }],
+		["could not read the file", { status: 1, stderr: "xattr: [Errno 13] Permission denied: 'addon.node'\n" }],
 	])("does not remember a probe that %s", (_failure, failed) => {
 		answerProbes(failed, MARKED);
 
 		expect(check()).toBe(false);
+		expect(check()).toBe(true);
+	});
+
+	it("probes again while the attribute file beside it cannot be examined", () => {
+		answerProbes(UNMARKED, MARKED);
+
+		expect(check()).toBe(false);
+		const stat = fs.statSync;
+		vi.spyOn(fs, "statSync").mockImplementation(((file: string, options: object) => {
+			if (path.basename(file).startsWith("._")) throw new Error("EIO");
+			return stat(file, options);
+		}) as typeof fs.statSync);
+		syncBuiltinESMExports();
 		expect(check()).toBe(true);
 	});
 
