@@ -1,7 +1,7 @@
 import type { Tool } from "@earendil-works/pi-ai";
 import type { CompactionResult } from "../../../compaction/index.ts";
 import { beginDeliveryOperation } from "../../../delivery-timing.ts";
-import { isWarmSummaryAnchorValid } from "../../../compaction/warm-anchor.ts";
+import { isWarmSummaryAnchorValid, type WarmAnchorSnapshot } from "../../../compaction/warm-anchor.ts";
 import { formatCompactionFailure } from "../../../compaction-failure-text.ts";
 import { AccountUsageLimitError } from "../../../retry-fallback/usage-limit.ts";
 import type { SessionEntry } from "../../../session-manager.ts";
@@ -106,6 +106,8 @@ const EMERGENCY_COMPACTION_INSTRUCTIONS =
 const PROACTIVE_COMPACTION_INSTRUCTIONS = "Proactively compact before the next agent turn.";
 const MAX_PENDING_METADATA = 8;
 const MAX_WARM_REGENERATIONS = 1;
+/** One lead can go by in a single step with several large tool results. */
+const RUN_START_LEADS = 2;
 
 interface PendingCompactionMetadata {
 	checkpoint: checkpointState.AgentCheckpoint;
@@ -356,13 +358,46 @@ export default function compactionExtension(
 		if (!job) return undefined;
 		if (event.customInstructions !== undefined) return undefined;
 		if (job.snapshot.origin !== "speculative") return undefined;
-		if (job.snapshot.preparation.firstKeptEntryId !== event.preparation.firstKeptEntryId) return undefined;
 		if (!isSameModelIdentity(job.snapshot.model, ctx.model)) return undefined;
 		if (!job.anchor || !isWarmSummaryAnchorValid(job.anchor, branchEntries)) {
 			return undefined;
 		}
+		if (!isWarmCutUsable(event, ctx, job, job.anchor, branchEntries)) return undefined;
 		speculativeJob = undefined;
 		return job;
+	}
+
+	/**
+	 * A run moves core's cut on while its summary is made. At core's own limit the earlier cut stays usable: it only
+	 * keeps more entries verbatim, as long as they fit. A cut before the summary's own would drop entries core wants to
+	 * keep. A person who asks for a compaction gets the deepest cut, and so does a provider overflow, which has just
+	 * proved the size estimate behind the fit wrong.
+	 */
+	function isWarmCutUsable(
+		event: SessionBeforeCompactEvent,
+		ctx: ExtensionContext,
+		job: SpeculativeJob,
+		anchor: WarmAnchorSnapshot,
+		branchEntries: SessionEntry[],
+	): boolean {
+		const coreFirstKeptEntryId = event.preparation.firstKeptEntryId;
+		if (anchor.firstKeptEntryId === coreFirstKeptEntryId) return true;
+		if (event.reason !== "threshold" && event.reason !== "pre_prompt") return false;
+		const coreCutIndex = branchEntries.findIndex((entry) => entry.id === coreFirstKeptEntryId);
+		if (coreCutIndex < anchor.prefixEntryIds.length) return false;
+		const { model, contextWindow, preparation } = job.snapshot;
+		return assessWarmCandidateFit({
+			branchEntries,
+			compaction: job.result ?? {
+				summary: "",
+				firstKeptEntryId: anchor.firstKeptEntryId,
+				tokensBefore: preparation.tokensBefore,
+			},
+			model,
+			contextWindow,
+			settings: ctx.getCompactionSettings(),
+			lastYield: state.lastYield ?? undefined,
+		}).fits;
 	}
 
 	function invalidateSpeculativeCompaction(ctx: ExtensionContext): void {
@@ -389,6 +424,28 @@ export default function compactionExtension(
 		if (!snapshot || speculativeJob || generation !== speculativeGeneration) return;
 		getLogger(ctx).debug("speculative_started", { generation, origin: "speculative" });
 		launchSpeculativeJob(ctx, snapshot);
+	}
+
+	/**
+	 * The later requests of a run pass no `before_agent_start`, and core compacts a run only at the hard limit. The
+	 * lead therefore counts back from that limit here, so core finds the summary there instead of making the run wait,
+	 * and the entries kept after it stay few.
+	 */
+	async function startSpeculativeCompactionDuringRun(ctx: ExtensionContext): Promise<void> {
+		const model = ctx.model;
+		const usage = ctx.getContextUsage();
+		const settings = ctx.getCompactionSettings();
+		if (!model || !usage || !settings.enabled || ctx.signal?.aborted) return;
+		// The remote route cannot use a local summary.
+		if (isOpenAiRemoteCompactionModel(model) || breaker.isTripped(state, Date.now())) return;
+		const lastYield = state.lastYield ?? undefined;
+		const { contextWindow } = usage;
+		const { reserveTokens, leadTokens } = resolveCompactionGeometry({ contextWindow, settings, lastYield });
+		// Core compacts before the next request: its own summary shows progress and retries, a background one does not.
+		if (policy.isAtHardLimit(usage, contextWindow, reserveTokens)) return;
+		if (!policy.isAtHardLimit(usage, contextWindow, reserveTokens, RUN_START_LEADS * leadTokens)) return;
+		if (!policy.shouldStartSpeculativeCompaction(usage, contextWindow, settings, lastYield, leadTokens)) return;
+		await startSpeculativeCompaction(ctx, PROACTIVE_COMPACTION_INSTRUCTIONS);
 	}
 
 	/** Decide anchor validity and fit from a single branch read. */
@@ -902,7 +959,7 @@ export default function compactionExtension(
 				if (warmFailure === undefined && warmCompaction && !event.signal.aborted) {
 					getLogger(ctx).debug("warm_consumed", { generation: claimedWarmJob.generation, route: "core-route" });
 					warmJobConsumed = true;
-					return { compaction: warmCompaction };
+					return { compaction: { ...warmCompaction, tokensBefore: event.preparation.tokensBefore } };
 				}
 				if (
 					warmFailure !== undefined &&
@@ -1221,7 +1278,7 @@ export default function compactionExtension(
 		);
 	});
 
-	pi.on("turn_end", async (_event, ctx) => {
+	pi.on("turn_end", async (event, ctx) => {
 		try {
 			if (lanePolicy.disablesSenpiCompaction(ctx)) return;
 			handleTurnEnd(degradationState);
@@ -1230,6 +1287,8 @@ export default function compactionExtension(
 				// The recovery runs on after turn_end; reading its branch here starts its admission within this turn_end.
 				const branch = await ctx.sessionManager.getBranch();
 				void applyBlockingCompaction(ctx, RECOVERY_INSTRUCTIONS, branch).catch(() => {});
+			} else if (event.outcome === "completed" && event.toolResults.length > 0) {
+				await startSpeculativeCompactionDuringRun(ctx);
 			}
 		} finally {
 			state = resetTurnCounter(state, "");
