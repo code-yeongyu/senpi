@@ -4,7 +4,7 @@
  * none); every other one stays a plain park, which later generations leave alone and a client wakes by attaching.
  */
 import { join } from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { BOOT_INSTANT_TOLERANCE_MS } from "../../../src/core/extensions/builtin/terminal/process-identity.ts";
 import { createHostDaemonPaths } from "../../../src/modes/rpc/host-daemon-paths.ts";
 import {
@@ -13,6 +13,7 @@ import {
 } from "../../../src/modes/rpc/host-handover-parked.ts";
 import { reopenHandoverParkedSessions } from "../../../src/modes/rpc/host-handover-reopen.ts";
 import { currentResidentWriter } from "../../../src/modes/rpc/host-handover-resident-writer.ts";
+import { PredecessorRoutes } from "../../../src/modes/rpc/predecessor-routes.ts";
 import { RpcSessionRegistryError } from "../../../src/modes/rpc/session-registry.ts";
 import { cleanupParkHosts, type ParkHost, parkHost, parkScratch } from "./7020-live-park-support.ts";
 import {
@@ -254,4 +255,34 @@ it("loads a parked session once for every attach that names it, and still refuse
 		"third",
 	);
 	expect(unknown).toMatchObject({ success: false, error: "unknown_session" });
+});
+
+it("answers an attach that looks for the park only after another attach has loaded it", async () => {
+	const { dir, socket, daemonDir, paths } = await killedPredecessor();
+	const successor = await restore(dir, socket, daemonDir, "76090000-successor");
+	const index = RESIDENTS.findIndex((resident) => resident.name === "done");
+	const attach = { type: "attach_session", sessionId: "rpc-1", durableSessionId: durableId(index) } as const;
+	const firstAnswered = Promise.withResolvers<void>();
+	const askRoutes = PredecessorRoutes.prototype.attachByIdentity;
+	const routes = vi.spyOn(PredecessorRoutes.prototype, "attachByIdentity").mockImplementation(async function (
+		this: PredecessorRoutes,
+		command,
+		refusal,
+	) {
+		if (command.id === "late") await firstAnswered.promise;
+		return askRoutes.call(this, command, refusal);
+	});
+
+	const late = successor.send({ ...attach, id: "late" }, "second");
+	const first = await successor.send({ ...attach, id: "first" }, "first");
+	firstAnswered.resolve();
+	const second = await late;
+	routes.mockRestore();
+
+	const rows = successor.registry.list().filter((row) => row.sessionPath === paths[index]);
+	expect(rows).toHaveLength(1);
+	const attached = { success: true, data: { sessionId: rows[0]?.sessionId, attached: true } };
+	expect(first).toMatchObject(attached);
+	expect(second).toMatchObject(attached);
+	expect(successor.registry.peek(rows[0]?.sessionId ?? "")?.attachments).toBe(2);
 });

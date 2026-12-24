@@ -272,18 +272,21 @@ export function wakeForCommand(
 
 /**
  * The handle of the parked session `durableSessionId` names once it is loaded here (an attach by durable id with a
- * handle from another generation); undefined when no park names it.
+ * handle from another generation); undefined when neither a park nor a loaded session has it.
  */
 export async function wakeByDurableId(host: RouterContext, durableSessionId: string): Promise<string | undefined> {
+	const loadedHandle = (): string | undefined =>
+		host.registry.list().find((row) => row.durableSessionId === durableSessionId)?.sessionId;
 	const park = (await parksNotLoaded(host)).parks.find((entry) => entry.durableSessionId === durableSessionId);
-	if (park === undefined) return undefined;
+	// Another attach can have loaded it since this one was first refused: then it is no park any more.
+	if (park === undefined) return loadedHandle();
 	const refused = await wake(host, park);
 	if (refused !== undefined) {
 		const why = refused.success === false ? refused.error : "open_failed";
 		process.stderr.write(`senpi rpc attach could not load parked session ${park.sessionPath}: ${why}\n`);
 		return undefined;
 	}
-	return host.registry.list().find((row) => row.durableSessionId === durableSessionId)?.sessionId;
+	return loadedHandle();
 }
 
 /**
