@@ -615,6 +615,7 @@ describe("senpi#2514: the shared service keeps sessions apart under concurrency 
 	});
 
 	for (const { name, quit } of [
+		{ name: "quits before its new attach", quit: "before" },
 		{ name: "quits while its new attach is queued", quit: "queued" },
 		{ name: "attached again and then quits", quit: "attached" },
 	]) {
@@ -630,12 +631,16 @@ describe("senpi#2514: the shared service keeps sessions apart under concurrency 
 			} as const;
 			const [before, after] = [capturingPi(), capturingPi()];
 			await service.attachSession({ type: "session_start", reason: "startup" }, context, before);
-			await service.releaseSession(before, undefined, { reloading: true });
+			const sessionId = context.sessionManager.getSessionId();
+			await service.releaseSession(before, undefined, { sessionId, reloading: true });
 
-			// When: the reloaded session attaches and quits.
-			const attached = service.attachSession({ type: "session_start", reason: "reload" }, context, after);
+			// When: the reloaded session quits, before, during or after its new attach.
+			const attached =
+				quit === "before"
+					? undefined
+					: service.attachSession({ type: "session_start", reason: "reload" }, context, after);
 			if (quit === "attached") await attached;
-			await service.releaseSession(after, "quit");
+			await service.releaseSession(after, "quit", { sessionId });
 			await attached;
 
 			// Then: nothing keeps the service or its server process.
@@ -643,6 +648,53 @@ describe("senpi#2514: the shared service keeps sessions apart under concurrency 
 			expect(service.getSnapshot().connectionCount).toBe(0);
 		});
 	}
+
+	it("disposes the service when a session is closed during its own reload and its peer then quits", async () => {
+		// Given: a parent that is disposed right after its old extensions shut down for a reload, and a live peer.
+		configureServer();
+		let closing: Harness | undefined;
+		const parent = await openSession(
+			await mcpExtensions((pi) => {
+				pi.on("session_shutdown", (event) => {
+					if (event.reason === "reload") closing?.session.dispose();
+				});
+			}),
+		);
+		const peer = await openSession();
+		await untilToolRegistered(parent, TOOL);
+		await untilToolRegistered(peer, TOOL);
+		const service = getMcpService();
+
+		// When: the parent's reload ends with the session closed, and then the peer quits.
+		closing = parent;
+		await parent.session.reload();
+		close(parent);
+		await shutDown(peer, "quit");
+
+		// Then: nothing keeps the service or its server process.
+		expect(service.isDisposed()).toBe(true);
+		expect(service.getSnapshot().connectionCount).toBe(0);
+	});
+
+	it("keeps the service for a reloading session without an id when another one without an id starts and quits", async () => {
+		// Given: a session with no session manager is between the two halves of its reload.
+		configureServer();
+		const service = getMcpService();
+		const context = { cwd: root.cwd, mode: "print", isProjectTrusted: () => true } as const;
+		const [before, after, peer] = [capturingPi(), capturingPi(), capturingPi()];
+		await service.attachSession({ type: "session_start", reason: "startup" }, context, before);
+		await service.releaseSession(before, undefined, { reloading: true });
+
+		// When: another session with no session manager starts and quits.
+		await service.attachSession({ type: "session_start", reason: "startup" }, context, peer);
+		await service.releaseSession(peer, "quit");
+
+		// Then: the service is still there for the reloaded session, and goes when that one quits.
+		expect(service.isDisposed()).toBe(false);
+		await service.attachSession({ type: "session_start", reason: "reload" }, context, after);
+		await service.releaseSession(after, "quit");
+		expect(service.isDisposed()).toBe(true);
+	});
 
 	it("refuses a session's earlier MCP tool once that session's own server configuration changes", async () => {
 		// Given: a session whose `fx` tool is registered.

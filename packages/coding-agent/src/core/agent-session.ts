@@ -15452,7 +15452,17 @@ export class AgentSession {
 					await this._resourceLoader.reload({ settingsAlreadyReloadedFor: this.settingsManager });
 				}
 				// A session closed meanwhile shut its extensions down itself, and starts no others.
-				if (this._disposed) return { cancelled: false };
+				if (this._disposed) {
+					// Its extensions already shut down for the reload, not for good, and nothing else tells them.
+					if (retired) {
+						await oldExtensionRunner.emit({
+							type: "session_extensions_removed",
+							reason: "reload",
+							removed: oldExtensionIdentities,
+						});
+					}
+					return { cancelled: false };
+				}
 				if (retired) break;
 				time("resources", "reload");
 				// The next extensions are loaded, so the running ones can go: a load that failed above left them untouched

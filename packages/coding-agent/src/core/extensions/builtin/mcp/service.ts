@@ -233,9 +233,7 @@ export class McpService {
 				throw new Error("The MCP service is disposed; attach the session to a live service instead.");
 			}
 			const sessionId = ctx.sessionManager?.getSessionId?.();
-			for (const [pi, reloading] of this.#reloadingSessions) {
-				if (reloading === sessionId) this.#reloadingSessions.delete(pi);
-			}
+			if (sessionId !== undefined || event.reason === "reload") this.#endReload(sessionId);
 			// A session that quit while this attach was queued is gone: it binds nothing, and adopting its config would
 			// replace the servers its live peers use, with no re-sync to follow. A deferred dispose still runs after it.
 			if (_pi !== undefined && this.#releasedSessions.has(_pi)) return;
@@ -414,6 +412,15 @@ export class McpService {
 		return getToolSearchServiceForExtension(binding.pi) ?? binding.fallbackToolSearch;
 	}
 
+	/** The session is through its reload. Sessions without an id cannot be told apart, so one ends one such reload. */
+	#endReload(sessionId: string | undefined): void {
+		for (const [pi, reloading] of this.#reloadingSessions) {
+			if (reloading !== sessionId) continue;
+			this.#reloadingSessions.delete(pi);
+			return;
+		}
+	}
+
 	/** No session is bound, and none is between the two halves of its reload. */
 	#isUnused(): boolean {
 		return this.#liveBindings().length === 0 && this.#reloadingSessions.size === 0;
@@ -444,11 +451,15 @@ export class McpService {
 	async releaseSession(
 		pi: object,
 		disposeReason?: McpDisposeReason,
-		options: { readonly reloading?: boolean } = {},
+		options: { readonly sessionId?: string; readonly reloading?: boolean } = {},
 	): Promise<void> {
 		const released = this.#bindings.get(pi);
 		if (options.reloading && released !== undefined) this.#reloadingSessions.set(pi, released.sessionId);
-		else this.#reloadingSessions.delete(pi);
+		else {
+			this.#reloadingSessions.delete(pi);
+			// A reload that built its next extensions can end before they attach: they quit without a binding of their own.
+			if (options.sessionId !== undefined) this.#endReload(options.sessionId);
+		}
 		released?.lifetime.abort();
 		this.#bindings.delete(pi);
 		if (disposeReason !== undefined) this.#releasedSessions.add(pi);
@@ -793,6 +804,7 @@ export class McpService {
 		this.#lastDisposeReason = reason;
 		for (const binding of this.#bindings.values()) binding.lifetime.abort();
 		this.#bindings.clear();
+		this.#reloadingSessions.clear();
 		this.#inventoryTarget = null;
 		this.#config = null;
 		this.setMcpElicitationUiProvider(undefined);
