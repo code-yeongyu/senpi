@@ -203,6 +203,49 @@ describe("a chain keyed by a -fast alias governs the base model the session runs
 		expect(isOpen()).toBe(false);
 	});
 
+	it("#given the standard tier still answering #when the -fast model is picked meanwhile #then the answer closes the standard tier's circuit", async () => {
+		const harness = await startOnFastAlias({ [FAST]: [BASE] });
+		answerAsRequestId(harness);
+		const breaker = fallbackCircuitsFor(join(harness.tempDir, "agent"));
+		const fast = harness.getModel(FAST_ID);
+		if (!fast) throw new Error(`Missing fixture model: ${FAST_ID}`);
+		harness.setResponses([
+			refused(),
+			async () => {
+				await harness.session.setSessionModel(fast);
+				for (const selector of [FAST, BASE])
+					breaker.open(selector, { now, cooldownMs: 60_000, maxCooldownMs: 60_000 });
+				return fauxAssistantMessage("standard answer");
+			},
+		]);
+
+		await harness.session.prompt("hello");
+
+		expect([breaker.isOpen(FAST, now, "sibling"), breaker.isOpen(BASE, now, "sibling")]).toEqual([true, false]);
+	});
+
+	for (const { name, turnOn } of [
+		{ name: "/fast on", turnOn: (harness: Harness) => harness.session.prompt("/fast on") },
+		// What a reload keeps after /fast on, and what the RPC command sets.
+		{ name: "the session flag alone", turnOn: async (harness: Harness) => harness.session.setSessionFastMode(true) },
+	]) {
+		it(`#given ${name} on the -fast model #when the fast tier is refused #then the base model runs at the standard tier`, async () => {
+			const harness = await startOnFastAlias({ [FAST]: [BASE] }, {});
+			await turnOn(harness);
+			const tiers: unknown[] = [];
+			harness.setResponses(
+				[refused(), fauxAssistantMessage("standard answer")].map((answer) => () => {
+					tiers.push(harness.session.effectiveServiceTier);
+					return answer;
+				}),
+			);
+
+			await harness.session.prompt("hello");
+
+			expect(tiers).toEqual(["priority", undefined]);
+		});
+	}
+
 	it("#given a chain that arrives after session_start #when the fast tier is refused in the first turn #then the standard tier answers", async () => {
 		const harness = await startOnFastAlias({});
 		expect(harness.session.model?.id).toBe(BASE_ID);

@@ -332,6 +332,13 @@ export default function serviceTierExtension(pi: ExtensionAPI): void {
 				? PRIORITY_TIER
 				: getRememberedServiceTier(settingsManager, ctx.modelRegistry, event.model);
 
+		// Each rung of a chain that lists both tiers runs at the tier its own name says, so a session flag left from an
+		// earlier `/fast on` must not promote the standard one.
+		if (event.source === "fallback" && startedOnFastKey !== undefined) {
+			sessionFastMode = false;
+			if (ctx.modelRegistry.getServiceTier(event.model) !== PRIORITY_TIER) pi.setSessionFastMode(false);
+		}
+
 		// `service_tier` is an OpenAI-family request field, so hopping to a non-Codex model leaves the
 		// intent with nothing to act on: `before_provider_request` already refuses to emit the tier
 		// there, but the session flag kept `isFastModeActive()` (and with it the RPC `fastMode` and the

@@ -36,6 +36,7 @@ export class RetryFallbackController {
 	private readonly deps: RetryFallbackControllerDeps;
 	private readonly triedSelectors = new Set<string>();
 	private state: ActiveFallbackState | undefined;
+	private requested: Model<Api> | undefined;
 	private lastExhaustedChainKey: string | undefined;
 	// A fallback forced by a network blip serves out its turn; only the next turn boundary reverts it.
 	private heldForNetworkBlip = false;
@@ -182,15 +183,20 @@ export class RetryFallbackController {
 		return this.unusable.scope(this.askedModel(message), message);
 	}
 
+	/** Notes the model each request is prepared for, so its response is credited there even after a switch. */
+	noteRequested(model: Model<Api>): void {
+		this.requested = model;
+	}
+
 	/**
 	 * The model `message` answers for. A provider names the request id, which a catalog alias such as `x-fast` shares
-	 * with `x`, so a response that names it belongs to the active alias (senpi#9580).
+	 * with `x`, so a response that names it belongs to the alias the request was prepared for (senpi#9580).
 	 */
 	askedModel(message: AssistantMessage): Pick<Model<Api>, "provider" | "id"> {
-		const current = this.deps.getCurrentSelector()?.model;
-		return current?.provider === message.provider &&
-			this.deps.registry.getUpstreamModelId?.(current) === message.model
-			? current
+		const { requested } = this;
+		return requested?.provider === message.provider &&
+			this.deps.registry.getUpstreamModelId?.(requested) === message.model
+			? requested
 			: { provider: message.provider, id: message.model };
 	}
 

@@ -4905,6 +4905,7 @@ export class AgentSession {
 	 * time; another model or thinking level, or a completed exchange, starts a fresh sequence.
 	 */
 	private _noteModelRequestStarted(model: Model<Api>, thinkingLevel: ThinkingLevel): void {
+		this._retryFallback.noteRequested(model);
 		const selector = formatSelector(model, thinkingLevel);
 		if (this._retryAttempt === 0 || selector !== this._sameModelAttemptSelector) {
 			this._resetSameModelAttemptTime();
