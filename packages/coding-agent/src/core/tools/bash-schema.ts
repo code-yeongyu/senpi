@@ -36,6 +36,11 @@ export interface BashToolDetails {
 	truncation?: TruncationResult;
 	fullOutputPath?: string;
 	trust?: ShellTrust;
+	/**
+	 * Wall time of a command that ran to an exit code, in milliseconds. The shell card paints its `Took` row from it, so
+	 * a card replayed from the session shows the row the live card showed.
+	 */
+	durationMs?: number;
 }
 
 export interface BashSpawnContext {
