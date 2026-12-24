@@ -6,8 +6,8 @@ import { currentPathPlatform } from "../../src/core/extensions/builtin/moved-pat
 import { createMovedPathProbe } from "../../src/core/extensions/builtin/moved-path-guard/resolve-async.ts";
 import { type FirstMissing, movedPathWalk } from "../../src/core/extensions/builtin/moved-path-guard/walk.ts";
 
-// A long quoted argument that starts with "/" is one path to the guard. The names below its first missing folder must not
-// each cost a path as long as the text before them.
+// senpi#9642: a long quoted argument that starts with "/" is one path to the guard. The names below its first missing
+// folder must not each cost a path as long as the text before them.
 describe.skipIf(process.platform === "win32")("the moved-path guard on a text longer than a path", () => {
 	it("builds as many paths for 4000 names as for 1000", async () => {
 		const joined = vi.spyOn(path, "join");
