@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.24-3] - 2026-12-24
 
 ### Breaking Changes
 
@@ -9,6 +9,8 @@
 ### Changed
 
 ### Fixed
+
+- `streamProxy` no longer reads a tool call's whole arguments again for every piece that arrives ([#9550](https://github.com/code-yeongyu/senpi/issues/9550))
 
 ### Removed
 

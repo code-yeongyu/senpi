@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.24-3] - 2026-12-24
 
 ### Breaking Changes
 
@@ -9,6 +9,9 @@
 ### Changed
 
 ### Fixed
+
+- Writing a large file through an OpenAI-style endpoint or a Claude subscription no longer uses seconds of CPU while the arguments stream ([#9550](https://github.com/code-yeongyu/senpi/issues/9550))
+- An MCP server started through a launcher such as `npx` no longer keeps running after its connection fails ([#9568](https://github.com/code-yeongyu/senpi/issues/9568))
 
 ### Removed
 
