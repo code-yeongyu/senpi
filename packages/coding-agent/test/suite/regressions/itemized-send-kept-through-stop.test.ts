@@ -183,6 +183,40 @@ describe("an itemized send that meets a person's stop", () => {
 		expect(await copiesInNextRequest(fixture)).toBe(1);
 	});
 
+	it("starts no turn when an abort comes after the turn ended but before its batch is delivered", async () => {
+		// Given a batch sent while a turn runs, whose header write outlasts that turn
+		const fixture = await resumeFixture();
+		fixtures.push(fixture);
+		const toolStarted = fixture.toolStarted();
+		const running = fixture.h.session.prompt("start");
+		await toolStarted;
+		const manager = fixture.h.sessionManager;
+		const persist = manager.persistHeaderNow.bind(manager);
+		const reached = Promise.withResolvers<void>();
+		const go = Promise.withResolvers<void>();
+		manager.persistHeaderNow = async () => {
+			reached.resolve();
+			await go.promise;
+			return persist();
+		};
+		const sent = sendResult(fixture, true);
+		await reached.promise;
+		fixture.releaseTool();
+		await running;
+		await settle(fixture);
+
+		// When the person aborts the idle session before the write ends
+		await fixture.h.session.abort();
+		go.resolve();
+		const answered = await settlesWithin(sent, "the batch's receipts", 2_000);
+		await settle(fixture);
+
+		// Then the sender is answered with no turn started, and the person's next turn sees the result once
+		expect(answered?.map((receipt) => receipt.disposition)).toEqual(["message_persisted"]);
+		expect(requestCount(fixture)).toBe(2);
+		expect(await copiesInNextRequest(fixture)).toBe(1);
+	});
+
 	it("answers a batch deferred by a settle that fails", async () => {
 		// Given a listener that sends a batch when the turn settles and then throws
 		const fixture = await resumeFixture();
