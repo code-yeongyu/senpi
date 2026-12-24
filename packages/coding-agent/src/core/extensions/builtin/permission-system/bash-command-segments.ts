@@ -70,6 +70,28 @@ interface Word {
 	glob: boolean;
 	/** Length of the text before the first expansion; `undefined` while the word has none. */
 	dynamicAt?: number;
+	/** The word as the shell builds it, with each expansion kept apart. */
+	parts: BashWordPart[];
+}
+
+/** Plain text of a word, or an expansion as written: `$X` has a name, `${X:-word}` a name and the `rest` `:-word`. */
+export type BashWordPart = string | { readonly raw: string; readonly name?: string; readonly rest?: string };
+
+/** What brace expansion reads: an unquoted `{`, `,` or `}` stands in `parts` as one of these. */
+export const BRACES = { open: "\uE002", comma: "\uE003", close: "\uE004" } as const;
+const BRACE_PART: Readonly<Record<string, string>> = { "{": BRACES.open, ",": BRACES.comma, "}": BRACES.close };
+
+/** `text` with the brace signs as written. */
+export const plainBraces = (text: string): string =>
+	text.replaceAll(BRACES.open, "{").replaceAll(BRACES.comma, ",").replaceAll(BRACES.close, "}");
+
+/** One word the shell reads anywhere in a command: an argument, a redirection target, a value, a loop item. */
+export interface BashReadWord {
+	readonly parts: readonly BashWordPart[];
+	/** The name of its simple command, empty for the name itself and what stands before it. */
+	readonly program: string;
+	/** It stands in a text no shell is seen to run, so it may be prose. */
+	readonly guess: boolean;
 }
 
 interface LexedSegment {
@@ -77,14 +99,83 @@ interface LexedSegment {
 	readonly pipeline: number;
 }
 
-/** Collects the simple commands of one command, in source order, and numbers its pipelines. */
+/** Every word one command reads, for `readBashWords`. */
+class WordReader {
+	readonly words: BashReadWord[] = [];
+	/** The texts read words come from now are a guess. */
+	guess = false;
+	complete = true;
+	/** Per pipeline: whether a shell runs in it, and the texts it may be given to run. */
+	private readonly pipelines = new Map<number, { shell: boolean; readonly scripts: string[] }>();
+
+	private at(pipeline: number) {
+		let entry = this.pipelines.get(pipeline);
+		if (entry === undefined) {
+			entry = { shell: false, scripts: [] };
+			this.pipelines.set(pipeline, entry);
+		}
+		return entry;
+	}
+
+	add(parts: readonly BashWordPart[], program: string): void {
+		this.words.push({ parts, program, guess: this.guess });
+	}
+
+	addWord(word: Word, pipeline: number, program: string): void {
+		this.add(word.parts, program);
+		const text = plainBraces(word.parts.map((part) => (typeof part === "string" ? part : part.raw)).join(""));
+		const expands = word.parts.some((part) => typeof part !== "string");
+		// A command whose name only the shell will know can be a shell.
+		if (runsScripts(text) || (expands && program === "")) this.at(pipeline).shell = true;
+		if (word.quoted && /[\s;&|<>()$`'"\\=]/.test(text)) this.script(text, pipeline);
+	}
+
+	script(text: string, pipeline: number): void {
+		this.at(pipeline).scripts.push(text);
+	}
+
+	/** The words of a text that cannot be split into commands, each on its own. */
+	addLoose(text: string): void {
+		for (const word of text.split(/[\s;&|<>(){}'"`]+/))
+			if (word !== "") this.words.push({ parts: [word], program: "", guess: true });
+	}
+
+	/** The texts found since the last call. Without a shell in its pipeline, a text is only a guess. */
+	takeScripts(): { text: string; guess: boolean }[] {
+		const scripts = [...this.pipelines.values()].flatMap(({ shell, scripts }) =>
+			scripts.map((text) => ({ text, guess: this.guess || !shell })),
+		);
+		this.pipelines.clear();
+		return scripts;
+	}
+}
+
+/**
+ * Collects the simple commands of one command, in source order, and numbers its pipelines. With a `reader`, the lexer
+ * reads on where it would otherwise refuse the command, because the reader needs each word and not which command has it.
+ */
 class SegmentSink {
 	readonly segments: LexedSegment[] = [];
+	readonly reader: WordReader | undefined;
 	private pipelines = 0;
+
+	constructor(reader?: WordReader) {
+		this.reader = reader;
+	}
 
 	newPipeline(): number {
 		this.pipelines += 1;
 		return this.pipelines;
+	}
+
+	/** Lets the reader have a word whose commands were already found. */
+	readApart(text: string, depth: number): void {
+		if (this.reader === undefined) return;
+		try {
+			new Lexer(text, depth, this).run();
+		} catch {
+			this.reader.complete = false;
+		}
 	}
 }
 
@@ -110,7 +201,7 @@ const fail = (): never => {
 	throw new Unparsed();
 };
 
-const isDigits = (text: string) => /^[0-9]+$/.test(text);
+const DESCRIPTOR = /^(?:[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*(?:\[.*\])?\})$/s;
 const NAME_CHAR = /[A-Za-z0-9_]/;
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])?\+?=/;
 
@@ -129,6 +220,10 @@ function matchParen(source: string, start: number): number {
 		const char = source[index];
 		if (char === "\\") {
 			index += 2;
+			continue;
+		}
+		if (char === "$" && source[index + 1] === "'") {
+			index = skipAnsiC(source, index + 2);
 			continue;
 		}
 		if (char === "'") {
@@ -195,43 +290,11 @@ function skipBackticks(source: string, start: number): number {
 	return fail();
 }
 
-/** Index just past the `}` closing a `${` whose body starts at `start`. */
-function matchBrace(source: string, start: number): number {
-	let depth = 1;
+/** Index just past the `'` closing a `$'` string whose body starts at `start`. */
+function skipAnsiC(source: string, start: number): number {
 	let index = start;
-	while (index < source.length) {
-		step();
-		const char = source[index];
-		if (char === "\\") {
-			index += 2;
-			continue;
-		}
-		if (char === "'") {
-			const end = source.indexOf("'", index + 1);
-			if (end < 0) fail();
-			index = end + 1;
-			continue;
-		}
-		if (char === '"') {
-			index = skipDoubleQuoted(source, index + 1);
-			continue;
-		}
-		if (char === "`") {
-			index = skipBackticks(source, index + 1);
-			continue;
-		}
-		if (char === "$" && source[index + 1] === "(") {
-			index = matchParen(source, index + 2);
-			continue;
-		}
-		if (char === "{") depth += 1;
-		if (char === "}") {
-			depth -= 1;
-			if (depth === 0) return index + 1;
-		}
-		index += 1;
-	}
-	return fail();
+	while (index < source.length && source[index] !== "'") index += source[index] === "\\" ? 2 : 1;
+	return index < source.length ? index + 1 : fail();
 }
 
 /**
@@ -244,15 +307,78 @@ function isArithmetic(source: string, open: number): boolean {
 	return innerEnd === outerEnd - 1;
 }
 
-/** The unescaped body of a backtick substitution (bash removes `\` before `$`, `` ` `` and `\`). */
-function unescapeBackticks(body: string): string {
-	return body.replace(/\\([$`\\])/g, "$1");
+/** The unescaped body of a backtick substitution: bash removes `\` before `$`, `` ` `` and `\`, and in double quotes before `"`. */
+function unescapeBackticks(body: string, inDoubleQuotes: boolean): string {
+	return body.replace(inDoubleQuotes ? /\\([$`"\\])/g : /\\([$`\\])/g, "$1");
+}
+
+const ANSI_C: Readonly<Record<string, string>> = {
+	a: "\x07",
+	b: "\b",
+	e: "\x1b",
+	E: "\x1b",
+	f: "\f",
+	n: "\n",
+	r: "\r",
+	t: "\t",
+	v: "\v",
+};
+
+/** The text of a `$'…'` string. */
+function decodeAnsiC(body: string): string {
+	const text = body.replace(
+		/\\(?:x\{?([0-9A-Fa-f]{1,2})\}?|u([0-9A-Fa-f]{1,4})|U([0-9A-Fa-f]{1,8})|([0-7]{1,3})|c(.)|(.))/gs,
+		(whole, hex, short, long, octal, control, char) => {
+			if (octal !== undefined) return String.fromCharCode(Number.parseInt(octal, 8) & 0xff);
+			if (control !== undefined) return String.fromCharCode(control.charCodeAt(0) & 0x1f);
+			if (char !== undefined) return ANSI_C[char] ?? ("\\'\"?".includes(char) ? char : whole);
+			const code = Number.parseInt(hex ?? short ?? long, 16);
+			return code > 0x10ffff ? whole : String.fromCodePoint(code);
+		},
+	);
+	// A NUL ends the string.
+	return text.split("\0", 1)[0] ?? "";
+}
+
+/** Whether `text` has a `{` with a `,` or `..` before its `}`. */
+function hasBraceList(text: string): boolean {
+	return text
+		.split("}")
+		.slice(0, -1)
+		.some((piece) => {
+			const open = piece.indexOf("{");
+			return open >= 0 && (piece.includes(",", open + 1) || piece.includes("..", open + 1));
+		});
+}
+
+/**
+ * Whether the shell may run a command in the word's own text: a subscript in arithmetic (`a[$(…)]`) is evaluated once
+ * more, and so is a prompt, `PS4` of `set -x` included.
+ */
+function runsWhenEvaluated(word: Word): boolean {
+	const inSubscript = word.text.split("]").some((piece) => {
+		const open = piece.indexOf("[");
+		return open >= 0 && /\$\(|`/.test(piece.slice(open));
+	});
+	if (inSubscript) return true;
+	return (
+		/^PROMPT_COMMAND(?:\[.*\])?\+?=/.test(word.text) ||
+		(/^PS[0-4]\+?=/.test(word.text) && (word.dynamic || /\$\(|`/.test(word.text)))
+	);
+}
+
+/** Whether the line ends in a `\` that no other `\` escapes. */
+function endsInBackslash(line: string): boolean {
+	let index = line.length;
+	while (index > 0 && line[index - 1] === "\\") index -= 1;
+	return (line.length - index) % 2 === 1;
 }
 
 interface PendingHeredoc {
 	readonly delimiter: string;
 	readonly expands: boolean;
 	readonly stripTabs: boolean;
+	readonly pipeline: number;
 }
 
 /**
@@ -271,8 +397,18 @@ class Lexer {
 	private readonly sink: SegmentSink;
 	private pipeline: number;
 
-	constructor(source: string, depth: number, sink: SegmentSink) {
+	/** A redirection stands before the command name, so no keyword can follow. */
+	private redirected = false;
+	/** `case` without its `esac` yet: a `)` ends a pattern. */
+	private cases = 0;
+	/** What the `)` at the end closes: commands, or the items of `name=( … )`. */
+	private readonly inside: "commands" | "items" | undefined;
+	private closed = false;
+
+	constructor(source: string, depth: number, sink: SegmentSink, start = 0, inside?: "commands" | "items") {
 		if (depth > MAX_DEPTH) fail();
+		this.index = start;
+		this.inside = inside;
 		this.source = source;
 		this.depth = depth;
 		this.sink = sink;
@@ -281,11 +417,14 @@ class Lexer {
 
 	run(): void {
 		const source = this.source;
-		while (this.index < source.length) {
+		while (this.index < source.length && !this.closed) {
 			step();
 			const char = source[this.index];
 			if (this.word === undefined && char === "#") {
+				const start = this.index;
 				while (this.index < source.length && source[this.index] !== "\n") this.index += 1;
+				// An interactive shell may run what follows a `#`.
+				this.sink.reader?.addLoose(source.slice(start + 1, this.index));
 				continue;
 			}
 			if (char === " " || char === "\t") {
@@ -321,14 +460,11 @@ class Lexer {
 				continue;
 			}
 			if (char === "`") {
-				const end = skipBackticks(source, this.index + 1);
-				this.nested(unescapeBackticks(source.slice(this.index + 1, end - 1)));
-				this.append("", { dynamic: true });
-				this.index = end;
+				this.readBackticks(false);
 				continue;
 			}
 			if (char === "$") {
-				this.readDollar();
+				this.readDollar(false);
 				continue;
 			}
 			if (this.inDoubleBracket && !(this.word !== undefined && !this.word.quoted && this.word.text === "]]")) {
@@ -337,9 +473,8 @@ class Lexer {
 				continue;
 			}
 			if ((char === "<" || char === ">") && source[this.index + 1] === "(" && this.word === undefined) {
-				const end = matchParen(source, this.index + 2);
-				this.nested(source.slice(this.index + 2, end - 1));
-				this.append("", { dynamic: true });
+				const end = this.readToParen(this.index + 2, "commands");
+				this.append("", { dynamic: true, raw: source.slice(this.index, end) });
 				this.index = end;
 				continue;
 			}
@@ -352,6 +487,7 @@ class Lexer {
 					this.endWord();
 					this.index += source[this.index + 2] === ">" ? 3 : 2;
 					this.redirectNext = {};
+					this.redirected = true;
 					continue;
 				}
 				this.endSegment();
@@ -366,7 +502,7 @@ class Lexer {
 				continue;
 			}
 			if (char === ";") {
-				if (source[this.index + 1] === ";" || source[this.index + 1] === "&") fail();
+				if (source[this.index + 1] === ";" || source[this.index + 1] === "&") this.refuse();
 				this.endSegment();
 				this.index += 1;
 				continue;
@@ -375,18 +511,30 @@ class Lexer {
 				this.readOpenParen();
 				continue;
 			}
-			if (char === ")") fail();
-			this.append(char, {});
+			if (char === ")") {
+				if (this.inside !== undefined && this.cases === 0) this.closed = true;
+				else this.refuse();
+				this.endSegment();
+				this.index += 1;
+				continue;
+			}
+			this.append(char, { part: BRACE_PART[char] });
 			if (this.word !== undefined && char === "{") this.word.brace = true;
 			if (this.word !== undefined && (char === "*" || char === "?" || char === "[")) this.word.glob = true;
 			this.index += 1;
 		}
-		this.endSegment();
+		if (!this.closed) {
+			if (this.inside !== undefined) fail();
+			this.endSegment();
+		}
 		// A here-document with no line after it has an empty body; there is nothing left to run.
 		this.pendingHeredocs = [];
 	}
 
-	private append(text: string, flags: { dynamic?: boolean; quoted?: boolean }): void {
+	private append(
+		text: string,
+		flags: { dynamic?: boolean; quoted?: boolean; raw?: string; name?: string; rest?: string; part?: string },
+	): void {
 		if (this.word === undefined) {
 			this.word = {
 				text: "",
@@ -396,9 +544,15 @@ class Lexer {
 				plainEnded: false,
 				brace: false,
 				glob: false,
+				parts: [],
 			};
 		}
 		const word = this.word;
+		const last = word.parts.length - 1;
+		const part = flags.part ?? text;
+		if (flags.raw !== undefined) word.parts.push({ raw: flags.raw, name: flags.name, rest: flags.rest });
+		else if (typeof word.parts[last] === "string") word.parts[last] += part;
+		else word.parts.push(part);
 		if (flags.dynamic && word.dynamicAt === undefined) word.dynamicAt = word.text.length;
 		word.text += text;
 		if (flags.dynamic) word.dynamic = true;
@@ -411,12 +565,34 @@ class Lexer {
 		new Lexer(source, this.depth + this.textDepth + 1, this.sink).run();
 	}
 
+	/** Reads from `start` to the `)` that closes what stands there; returns the index just past it. */
+	private readToParen(start: number, inside: "commands" | "items"): number {
+		const inner = new Lexer(this.source, this.depth + this.textDepth + 1, this.sink, start, inside);
+		inner.run();
+		// Older shells find this `)` by counting signs, comments and here-documents included. The command rules follow
+		// only a text that both ways read alike.
+		if (this.sink.reader === undefined && matchParen(this.source, start) !== inner.index) fail();
+		return inner.index;
+	}
+
+	private readBackticks(inDoubleQuotes: boolean): void {
+		const end = skipBackticks(this.source, this.index + 1);
+		this.nested(unescapeBackticks(this.source.slice(this.index + 1, end - 1), inDoubleQuotes));
+		this.append("", { dynamic: true, raw: this.source.slice(this.index, end) });
+		this.index = end;
+	}
+
+	/** Syntax this lexer does not follow: the command is `unparsed`, unless only its words are being read. */
+	private refuse(): void {
+		if (this.sink.reader === undefined) fail();
+	}
+
 	private endWord(): void {
 		const word = this.word;
 		this.word = undefined;
 		if (word === undefined) return;
 		// Only `{a,b}` and `{1..3}` expand; `{}` (find's placeholder) and `{x}` stay literal.
-		if (word.brace && /\{[^}]*(,|\.\.)[^}]*\}/.test(word.text)) {
+		if (word.brace && hasBraceList(word.text)) {
 			word.dynamic = true;
 			word.dynamicAt ??= 0;
 		}
@@ -425,21 +601,34 @@ class Lexer {
 			word.dynamic = true;
 			word.dynamicAt ??= 0;
 		}
+		if (this.redirectNext?.heredoc === undefined && runsWhenEvaluated(word)) this.refuse();
+		if (this.redirectNext?.heredoc === undefined) {
+			const program = this.words.find((leader) => !leadsCommand(leader))?.text ?? "";
+			this.sink.reader?.addWord(word, this.pipeline, program);
+		}
 		if (this.redirectNext !== undefined) {
 			const heredoc = this.redirectNext.heredoc;
 			this.redirectNext = undefined;
 			if (heredoc !== undefined) {
-				if (word.dynamic) fail();
-				this.pendingHeredocs.push({ delimiter: word.text, expands: !word.quoted, stripTabs: heredoc.stripTabs });
+				// Shells differ on a delimiter with a line break.
+				if (word.dynamic || word.text.includes("\n")) fail();
+				this.pendingHeredocs.push({
+					delimiter: word.text,
+					expands: !word.quoted,
+					stripTabs: heredoc.stripTabs,
+					pipeline: this.pipeline,
+				});
 			}
 			return;
 		}
 		if (
 			!word.quoted &&
-			word.text === "[[" &&
+			!this.redirected &&
 			this.words.every((leader) => !leader.quoted && RESERVED_LEADERS.has(leader.text))
 		) {
-			this.inDoubleBracket = true;
+			if (word.text === "[[") this.inDoubleBracket = true;
+			if (word.text === "case") this.cases += 1;
+			if (word.text === "esac" && this.cases > 0) this.cases -= 1;
 		}
 		if (!word.quoted && word.text === "]]" && this.inDoubleBracket) this.inDoubleBracket = false;
 		this.words.push(word);
@@ -448,11 +637,24 @@ class Lexer {
 	private endSegment(pipesOn = false): void {
 		this.endWord();
 		// A redirection operator with no target is a syntax error; bash runs nothing.
-		if (this.redirectNext !== undefined) fail();
-		if (this.inDoubleBracket) fail();
-		if (this.words.length > 0) this.sink.segments.push({ words: this.words, pipeline: this.pipeline });
+		if (this.redirectNext !== undefined) this.refuse();
+		this.redirectNext = undefined;
+		if (this.inDoubleBracket) this.refuse();
+		this.inDoubleBracket = false;
+		if (this.sink.reader !== undefined) this.readDirectoryChange(this.sink.reader);
+		if (this.words.length > 0 && this.inside !== "items")
+			this.sink.segments.push({ words: this.words, pipeline: this.pipeline });
 		this.words = [];
+		this.redirected = false;
 		if (!pipesOn) this.pipeline = this.sink.newPipeline();
+	}
+
+	/** `cd` without a directory goes home, and `cd -` back to the last one. */
+	private readDirectoryChange(reader: WordReader): void {
+		const at = this.words.findLastIndex((word) => DIRECTORY_CHANGES.has(word.text));
+		const operands = this.words.slice(at + 1);
+		if (at < 0 || operands.some((word) => word.dynamic || !word.text.startsWith("-"))) return;
+		reader.add([operands.some((word) => word.text === "-") ? "~-" : "~"], "cd");
 	}
 
 	private readDoubleQuoted(): void {
@@ -477,14 +679,11 @@ class Lexer {
 				continue;
 			}
 			if (char === "`") {
-				const end = skipBackticks(source, this.index + 1);
-				this.nested(unescapeBackticks(source.slice(this.index + 1, end - 1)));
-				this.append("", { dynamic: true });
-				this.index = end;
+				this.readBackticks(true);
 				continue;
 			}
 			if (char === "$") {
-				this.readDollar();
+				this.readDollar(true);
 				continue;
 			}
 			this.append(char, {});
@@ -494,37 +693,34 @@ class Lexer {
 	}
 
 	/** `$…` in or out of double quotes: substitutions are searched, every expansion is dynamic. */
-	private readDollar(): void {
+	private readDollar(inDoubleQuotes: boolean): void {
 		const source = this.source;
 		const next = source[this.index + 1];
 		if (next === "(" && source[this.index + 2] === "(" && isArithmetic(source, this.index + 1)) {
 			const end = matchParen(source, this.index + 2);
 			this.nestedText(source.slice(this.index + 3, end - 2));
-			this.append("", { dynamic: true });
+			this.append("", { dynamic: true, raw: source.slice(this.index, end) });
 			this.index = end;
 			return;
 		}
 		if (next === "(") {
-			const end = matchParen(source, this.index + 2);
-			this.nested(source.slice(this.index + 2, end - 1));
-			this.append("", { dynamic: true });
+			const end = this.readToParen(this.index + 2, "commands");
+			this.append("", { dynamic: true, raw: source.slice(this.index, end) });
 			this.index = end;
 			return;
 		}
 		if (next === "{") {
-			const end = matchBrace(source, this.index + 2);
-			this.nestedText(source.slice(this.index + 2, end - 1));
-			this.append("", { dynamic: true });
-			this.index = end;
+			this.readBraceExpansion(inDoubleQuotes);
 			return;
 		}
-		if (next === "'") {
-			// ANSI-C quoting decodes escapes, so its value is unknown to this lexer.
-			let index = this.index + 2;
-			while (index < source.length && source[index] !== "'") index += source[index] === "\\" ? 2 : 1;
-			if (index >= source.length) fail();
-			this.append("", { dynamic: true, quoted: true });
-			this.index = index + 1;
+		if (next === "'" && !inDoubleQuotes) {
+			const end = skipAnsiC(source, this.index + 2);
+			const body = source.slice(this.index + 2, end - 1);
+			const text = decodeAnsiC(body);
+			// Shells differ on these escapes, so the command rules take their value as unknown.
+			if (/\\(?:[uUc]|x\{)/.test(body)) this.append("", { dynamic: true, quoted: true, part: text });
+			else this.append(text, { quoted: true });
+			this.index = end;
 			return;
 		}
 		if (next !== undefined && (NAME_CHAR.test(next) || "@*#?$!-".includes(next))) {
@@ -534,12 +730,69 @@ class Lexer {
 			} else {
 				index += 1;
 			}
-			this.append("", { dynamic: true });
+			this.append("", {
+				dynamic: true,
+				raw: source.slice(this.index, index),
+				name: source.slice(this.index + 1, index),
+			});
 			this.index = index;
 			return;
 		}
-		this.append("$", {});
+		// `$"…"` is a translated string: the `$` is not part of it.
+		if (next === '"' && !inDoubleQuotes) this.append("", { quoted: true });
+		else this.append("$", {});
 		this.index += 1;
+	}
+
+	/** `${…}`: its body is searched for commands, and a word in it is a word of its own. */
+	private readBraceExpansion(inDoubleQuotes: boolean): void {
+		const source = this.source;
+		const start = this.index;
+		const head = /\$\{([!#]?)([A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*#?$!-])?/y;
+		head.lastIndex = start;
+		const [opening, prefix, name] = head.exec(source) ?? fail();
+		// In double quotes a `'` quotes nothing, except in the pattern of `#`, `%`, `/`, `^` and `,`.
+		const operator = source[start + opening.length];
+		const quotes = !inDoubleQuotes || (operator !== undefined && "#%/^,".includes(operator));
+		const word = this.word;
+		this.word = undefined;
+		this.index = start + opening.length;
+		while (source[this.index] !== "}") {
+			step();
+			const char = source[this.index];
+			if (char === undefined) fail();
+			if (char === "\\") {
+				this.index += 2;
+			} else if (char === "'") {
+				const end = source.indexOf("'", this.index + 1);
+				// Older shells do quote here: only a text both read alike is followed.
+				if (end < 0 || (!quotes && /[}"]/.test(source.slice(this.index, end)))) fail();
+				// A subscript is evaluated once more, so its quoted text can still run a command.
+				if (quotes) this.nestedText(source.slice(this.index + 1, end));
+				this.index = quotes ? end + 1 : this.index + 1;
+			} else if (char === '"') {
+				this.readDoubleQuoted();
+			} else if (char === "`") {
+				this.readBackticks(inDoubleQuotes);
+			} else if (char === "$") {
+				this.readDollar(inDoubleQuotes);
+			} else {
+				this.index += 1;
+			}
+		}
+		const rest = source.slice(start + opening.length, this.index);
+		this.index += 1;
+		this.word = word;
+		// `@P` runs the commands in the value.
+		if (/@P$/.test(rest)) this.refuse();
+		const value = /^(?:\[[^\]]*\])?:?[-=+?](.*)$/s.exec(rest)?.[1];
+		if (value !== undefined) this.sink.readApart(value, this.depth + this.textDepth + 1);
+		this.append("", {
+			dynamic: true,
+			raw: source.slice(start, this.index),
+			name: prefix === "" ? name : undefined,
+			rest,
+		});
 	}
 
 	/** Searches text that is not a command list (a `${…}` body, a here-document) for substitutions. */
@@ -556,42 +809,26 @@ class Lexer {
 	}
 
 	private scanText(text: string): void {
-		let index = 0;
-		while (index < text.length) {
-			const char = text[index];
-			if (char === "\\") {
-				index += 2;
-				continue;
-			}
-			if (char === "`") {
-				const end = skipBackticks(text, index + 1);
-				this.nested(unescapeBackticks(text.slice(index + 1, end - 1)));
-				index = end;
-				continue;
-			}
-			if (char === "$" && text[index + 1] === "(") {
-				const end = matchParen(text, index + 2);
-				if (text[index + 2] === "(" && isArithmetic(text, index + 1))
-					this.nestedText(text.slice(index + 3, end - 2));
-				else this.nested(text.slice(index + 2, end - 1));
-				index = end;
-				continue;
-			}
-			if (char === "$" && text[index + 1] === "{") {
-				const end = matchBrace(text, index + 2);
-				this.nestedText(text.slice(index + 2, end - 1));
-				index = end;
-				continue;
-			}
-			index += 1;
+		new Lexer(text, this.depth + this.textDepth, this.sink).readText();
+	}
+
+	/** Reads the substitutions in this lexer's text, where a quote is a plain character. */
+	private readText(): void {
+		while (this.index < this.source.length) {
+			step();
+			const char = this.source[this.index];
+			if (char === "`") this.readBackticks(false);
+			else if (char === "$") this.readDollar(true);
+			else this.index += char === "\\" ? 2 : 1;
 		}
 	}
 
 	private readRedirection(): void {
 		const source = this.source;
+		this.redirected = true;
 		const word = this.word;
-		// A word made only of digits right before the operator is a file descriptor, not an argument.
-		if (word !== undefined && !word.quoted && !word.dynamic && isDigits(word.text)) {
+		// Digits or a `{name}` right before the operator are where its file descriptor goes, not an argument.
+		if (word !== undefined && !word.quoted && !word.dynamic && DESCRIPTOR.test(word.text)) {
 			this.word = undefined;
 		} else {
 			this.endWord();
@@ -620,10 +857,9 @@ class Lexer {
 		const word = this.word;
 		if (word !== undefined) {
 			// `name=( … )` is an array assignment; any other `word(` is a function definition or a syntax error.
-			if (word.quoted || !/^[A-Za-z_][A-Za-z0-9_]*\+?=$/.test(word.text)) fail();
-			const end = matchParen(source, this.index + 1);
-			this.nestedText(source.slice(this.index + 1, end - 1));
-			this.append("", { dynamic: true });
+			if (word.quoted || !/^[A-Za-z_][A-Za-z0-9_]*\+?=$/.test(word.text)) this.refuse();
+			const end = this.readToParen(this.index + 1, "items");
+			this.append("", { dynamic: true, raw: source.slice(this.index, end) });
 			this.index = end;
 			return;
 		}
@@ -633,26 +869,35 @@ class Lexer {
 			this.index = end;
 			return;
 		}
-		const end = matchParen(source, this.index + 1);
 		this.endSegment();
-		this.nested(source.slice(this.index + 1, end - 1));
-		this.index = end;
+		this.index = this.readToParen(this.index + 1, "commands");
 	}
 
 	private readHeredocBodies(): void {
 		const source = this.source;
 		for (const heredoc of this.pendingHeredocs) {
 			const body: string[] = [];
+			let pending = "";
 			for (;;) {
-				if (this.index >= source.length) break;
+				if (this.index >= source.length) {
+					if (pending !== "") body.push(pending);
+					break;
+				}
 				const lineEnd = source.indexOf("\n", this.index);
 				const end = lineEnd < 0 ? source.length : lineEnd;
-				const raw = source.slice(this.index, end);
+				const raw = pending + source.slice(this.index, end);
 				this.index = lineEnd < 0 ? source.length : lineEnd + 1;
+				// Where expansions are read, a line join comes before the search for the delimiter.
+				if (heredoc.expands && lineEnd >= 0 && endsInBackslash(raw)) {
+					pending = raw.slice(0, -1);
+					continue;
+				}
+				pending = "";
 				const line = heredoc.stripTabs ? raw.replace(/^\t+/, "") : raw;
 				if (line === heredoc.delimiter) break;
 				body.push(line);
 			}
+			this.sink.reader?.script(body.join("\n"), heredoc.pipeline);
 			if (heredoc.expands) this.nestedText(body.join("\n"));
 		}
 		this.pendingHeredocs = [];
@@ -663,6 +908,31 @@ const RESERVED_LEADERS = new Set(["!", "{", "}", "if", "then", "else", "elif", "
 const UNSUPPORTED_LEADERS = new Set(["case", "esac", "function", "coproc"]);
 const LOOP_HEADERS = new Set(["for", "select"]);
 const SHELLS = new Set(["bash", "sh", "zsh", "dash", "ksh", "mksh", "ash", "yash", "posh", "fish", "csh", "tcsh"]);
+
+/** Whether the word after `word` can still be the name of the command. */
+const leadsCommand = (word: Word): boolean =>
+	RESERVED_LEADERS.has(word.text) || isAssignment(word) || word.text === "builtin" || word.text === "command";
+
+const DIRECTORY_CHANGES = new Set(["cd", "chdir", "pushd"]);
+
+/** Programs besides the shells that split a text they are given into a command or its words. */
+const SCRIPT_RUNNERS = new Set([
+	"eval",
+	"su",
+	"runuser",
+	"trap",
+	"alias",
+	"watch",
+	"env",
+	"script",
+	"parallel",
+	"xargs",
+]);
+
+function runsScripts(text: string): boolean {
+	const name = pathBasename(text).replace(/(\.exe|[0-9.-]+)$/i, "");
+	return SHELLS.has(name) || SCRIPT_RUNNERS.has(name) || name === "rbash" || text === "$SHELL";
+}
 
 /** One command line the permission system decides, with the words and context it was built from. */
 interface Entry {
@@ -972,9 +1242,22 @@ function publicWord(word: Word): BashCommandWord {
 	};
 }
 
-/** Every entry `command` would run, or `undefined` when any part of it is outside what this lexer understands. */
+/**
+ * Every entry `command` would run, or `undefined` when any part of it is outside what this lexer understands. A shell
+ * joins lines before it looks for signs and names, so the joined text has to give the same commands.
+ */
 function analyze(command: string): Entry[] | undefined {
 	steps = 0;
+	const entries = analyzeText(command);
+	if (entries === undefined || !command.includes("\\\n")) return entries;
+	const joined = analyzeText(joinLines(command));
+	const lines = (list: readonly Entry[]) => JSON.stringify(list.map((entry) => entry.line.map(joinLines)));
+	return joined !== undefined && lines(joined) === lines(entries) ? entries : undefined;
+}
+
+const joinLines = (text: string): string => text.replaceAll("\\\n", "");
+
+function analyzeText(command: string): Entry[] | undefined {
 	if (command.length > MAX_COMMAND_LENGTH) return undefined;
 	try {
 		const out: Entry[] = [];
@@ -1036,4 +1319,33 @@ export function bestEffortCommandLines(command: string): string[][] {
 		.map(pathBasename)
 		.filter((word) => word !== "");
 	return words.map((_word, index) => words.slice(index, index + CANDIDATE_WORDS));
+}
+
+/** Characters the reader may visit for one command: a longer read answers `complete: false`. */
+const MAX_READ_STEPS = 400_000;
+
+/**
+ * Every word `command` makes a shell read, wherever it stands: arguments, redirection targets, assigned values, loop
+ * items, and the same inside substitutions, compound commands and texts another shell may run. A word of a text no
+ * shell is seen to run is a `guess`. `complete` is false when some of the command could not be read to its end, so
+ * `words` may lack some.
+ */
+export function readBashWords(command: string): { words: readonly BashReadWord[]; complete: boolean } {
+	steps = MAX_STEPS - MAX_READ_STEPS;
+	const reader = new WordReader();
+	const read = ({ text, guess }: { text: string; guess: boolean }) => {
+		reader.guess = guess;
+		try {
+			new Lexer(text, 0, new SegmentSink(reader)).run();
+		} catch {
+			if (guess) reader.addLoose(text);
+			// Text without any of these names no path outside a folder.
+			else if (/[/~$\\`]|\.\./.test(text)) reader.complete = false;
+		}
+		return reader.takeScripts();
+	};
+	// A line join can stand inside a name or an operator, so the joined text is read too.
+	let texts = [...new Set([command, joinLines(command)])].map((text) => ({ text, guess: false }));
+	for (let depth = 0; texts.length > 0 && depth < MAX_DEPTH; depth += 1) texts = texts.flatMap(read);
+	return { words: reader.words, complete: reader.complete && texts.length === 0 && steps <= MAX_STEPS };
 }
