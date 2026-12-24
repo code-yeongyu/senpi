@@ -8,7 +8,12 @@ import { constants } from "node:fs";
 import { access, stat } from "node:fs/promises";
 import { sessionHeaderFromFile } from "../../core/foreign-session-holders.ts";
 import { parseThreadSettledBy } from "../../core/session-settled.ts";
-import { describeRetirementFailure, readSessionRetirement, RetirementFault } from "../../core/session-retirement.ts";
+import {
+	afterRunningOpen,
+	describeRetirementFailure,
+	readSessionRetirement,
+	RetirementFault,
+} from "../../core/session-retirement.ts";
 import { EMPTY_SESSION_CONTEXT } from "../../core/extensions/types.ts";
 import {
 	clearParkedSessionIfUnchanged,
@@ -23,17 +28,13 @@ import { publishedSessionContext } from "./session-context-patch.ts";
 import { claimDormantClose, dormantClosing, dormantHandle, dormantPathOf } from "./session-dormant-handles.ts";
 import { canonicalSessionPath } from "./session-path-key.ts";
 import { outsideThisMachine } from "./session-path-on-this-machine.ts";
+import { openInProgressWaitMs } from "./session-registry-attach.ts";
 import type { RpcSessionRow } from "./session-registry-types.ts";
 import type { RouterContext } from "./session-router-context.ts";
 import { error } from "./session-router-errors.ts";
 import { reopenParked } from "./session-router-reopen.ts";
 
-/** A park being loaded for a client, by the key of its path. */
-interface RunningWake {
-	readonly durableSessionId?: string;
-	readonly loaded: Promise<RpcResponse | undefined>;
-}
-const wakes = new WeakMap<RouterContext, Map<string, RunningWake>>();
+const wakes = new WeakMap<RouterContext, Map<string, Promise<RpcResponse | undefined>>>();
 const writerProbes = new WeakMap<RouterContext, ReturnType<typeof residentWriterProbe>>();
 
 const key = (sessionPath: string): string => canonicalSessionPath(sessionPath, outsideThisMachine);
@@ -243,10 +244,10 @@ function wake(host: RouterContext, park: HandoverParkedEntry): Promise<RpcRespon
 	const path = key(park.sessionPath);
 	if (dormantClosing(host, path)) return Promise.resolve(error(undefined, "open_session", "session_closing"));
 	const running = inFlight.get(path);
-	if (running !== undefined) return running.loaded;
-	const loaded = reopenParked(host, park, true).finally(() => inFlight.delete(path));
-	inFlight.set(path, { durableSessionId: park.durableSessionId, loaded });
-	return loaded;
+	if (running !== undefined) return running;
+	const woken = reopenParked(host, park, true).finally(() => inFlight.delete(path));
+	inFlight.set(path, woken);
+	return woken;
 }
 
 /** An unloaded park and the registry snapshot used to identify it before admission. */
@@ -277,15 +278,14 @@ export function wakeForCommand(
 
 /**
  * The handle of the parked session `durableSessionId` names once it is loaded here (an attach by durable id with a
- * handle from another generation); undefined when neither a park nor a loaded session has it. Another attach can have
- * begun or finished loading it since this one was first refused (senpi#9597): then no park names it any more, and this
- * one joins that load.
+ * handle from another generation); undefined when neither a park nor a loaded session has it. A session that is being
+ * loaded is listed and no longer parked, so without a park this waits for its open to end, whether another attach
+ * (senpi#9597), an `open_session` or the host's own restore (senpi#9599) started it.
  */
 export async function wakeByDurableId(host: RouterContext, durableSessionId: string): Promise<string | undefined> {
 	const park = (await parksNotLoaded(host)).parks.find((entry) => entry.durableSessionId === durableSessionId);
 	if (park === undefined) {
-		const running = [...(wakes.get(host)?.values() ?? [])].find((one) => one.durableSessionId === durableSessionId);
-		if ((await running?.loaded) !== undefined) return undefined;
+		await afterRunningOpen({ pending: host.opensByDurableId, graceMs: openInProgressWaitMs() }, durableSessionId);
 	} else {
 		const refused = await wake(host, park);
 		if (refused !== undefined) {
