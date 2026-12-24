@@ -90,6 +90,7 @@ import { setSessionArchived } from "../../core/session-archived.ts";
 import { parseSessionSettled, setSessionSettled, settledFields } from "../../core/session-settled.ts";
 import { carryRecovery } from "../../core/session-recovery-identity.ts";
 import { subscriptionLimits } from "../../core/subscription-limits/limit-store.ts";
+import { subscriptionUsageReadings } from "../../core/subscription-limits/usage-poller.ts";
 import { storedKeyHint, verifyApiKey } from "../../core/verify-api-key.ts";
 import { type Theme, theme } from "../interactive/theme/theme.ts";
 import {
@@ -2423,7 +2424,10 @@ export function createRpcConnectionHandler(
 			// =================================================================
 
 			case "get_subscription_limits": {
-				return success(id, "get_subscription_limits", { accounts: subscriptionLimits.snapshot() });
+				return success(id, "get_subscription_limits", {
+					accounts: subscriptionLimits.snapshot(),
+					readings: subscriptionUsageReadings(),
+				});
 			}
 
 			case "get_messages": {
