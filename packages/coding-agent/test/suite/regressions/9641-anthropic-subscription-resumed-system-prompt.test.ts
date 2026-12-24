@@ -57,6 +57,9 @@ describe.runIf(claudeCodeExecutable !== undefined)("a resumed Claude Code sessio
 		keepBindingThenClose(sessionId, "test_restart");
 		const reopened = await turn("U3", NEW);
 
+		// Resumed, not seeded again from the history: only a resume can bring the record back.
+		expect(reopened.continuity).toEqual([expect.objectContaining({ kind: "fork" })]);
+
 		// The prompt comes before the messages, so any other byte here would lose the cached conversation.
 		expect(systemText(reopened.request)).toEqual(systemText(changed.request));
 		expect(userTexts(reopened.request)).toEqual(expect.arrayContaining(["U1", "U2", "U3"]));
