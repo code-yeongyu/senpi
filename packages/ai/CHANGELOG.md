@@ -1,12 +1,14 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.24-2] - 2026-12-24
 
 ### Breaking Changes
 
 ### Added
 
 ### Changed
+
+- The bundled model catalog is refreshed from models.dev and the providers' model listings (`cloudflare-ai-gateway`, `huggingface`, `opencode`, `opencode-go`, `openrouter`, `venice`, `vercel-ai-gateway`).
 
 ### Fixed
 
