@@ -14102,10 +14102,11 @@ export class AgentSession {
 		);
 	}
 
-	private async _revalidateScheduledContinuationAdmission(): Promise<void> {
+	/** Returns whether it compacted the context the continuation starts from. */
+	private async _revalidateScheduledContinuationAdmission(): Promise<boolean> {
 		const model = this.model;
 		const settings = this._getCompactionSettings();
-		if (!model || !settings.enabled) return;
+		if (!model || !settings.enabled) return false;
 
 		const contextTokens = this._estimatePrePromptContextTokens(
 			this._persistedContextInMemory() ?? (await this._readPersistedContext()),
@@ -14125,7 +14126,7 @@ export class AgentSession {
 			model.contextWindow,
 			settings,
 		);
-		if (!atHardLimit && !overProactiveThreshold) return;
+		if (!atHardLimit && !overProactiveThreshold) return false;
 
 		const compacted = await this._runPrePromptCompaction(this._findLastAssistantMessage(), true, "pre_prompt");
 		if (!compacted) {
@@ -14137,11 +14138,11 @@ export class AgentSession {
 				this._isCompactionDelegated() ||
 				this._hasSupersedingCompactionClaim()
 			) {
-				return;
+				return false;
 			}
 			throw new RequiredCompactionError();
 		}
-		this._scheduledContinuationRecompacted = true;
+		return true;
 	}
 
 	private async _continueAgentAfterCurrentRun(
@@ -14165,9 +14166,10 @@ export class AgentSession {
 			// retry-continuation restore uses.
 			await this._maybeRestoreFallbackPrimary("continuation");
 
-			await this._revalidateScheduledContinuationAdmission();
+			const recompacted = await this._revalidateScheduledContinuationAdmission();
 			if (this.agent.state.isStreaming) return "taken-over";
 			if (scheduled.stopped) return "stopped";
+			if (recompacted) this._scheduledContinuationRecompacted = true;
 			// The core's run starts in this same tick, so from here an abort reaches it.
 			this._scheduledContinuations.delete(scheduled);
 			if (!this._promptOwnsRun) this._transcriptWriteFailures.startRun();
@@ -14322,51 +14324,39 @@ export class AgentSession {
 		const scheduled: ScheduledContinuation = {};
 		this._scheduledContinuations.add(scheduled);
 		const continueAfterEvent = async (): Promise<void> => {
+			let outcome: "continued" | "taken-over" | "stopped" | undefined;
+			let failure: string | undefined;
 			try {
-				const outcome = await this._continueAgentAfterCurrentRun(
-					scheduled,
-					options,
-					retryTimeoutMs,
-					keepsTurnOrigin,
-				);
-				if (retryContinuation && outcome !== "continued") {
-					DEFERRED_RETRY_QUEUE_OWNERS.delete(this);
-				}
-				if (outcome === "stopped") {
-					if (scheduledWait && this._retryWait === scheduledWait)
-						this._emit(this._takeRetryFailure("Retry cancelled"));
-					if (scheduled.stopped?.endsRun) await this._settleRunWithoutContinuation();
-				}
+				outcome = await this._continueAgentAfterCurrentRun(scheduled, options, retryTimeoutMs, keepsTurnOrigin);
 			} catch (error) {
-				const message = error instanceof Error ? error.message : String(error);
-				if (retryContinuation) {
-					DEFERRED_RETRY_QUEUE_OWNERS.delete(this);
-					// Admission failed before agent_start. A takeover or a newer wait owns its own retry end.
-					if (scheduledWait && this._retryWait === scheduledWait) this._emit(this._takeRetryFailure(message));
-				}
+				failure = error instanceof Error ? error.message : String(error);
+			}
+			const stopped = outcome === "stopped";
+			if (retryContinuation && outcome !== "continued") DEFERRED_RETRY_QUEUE_OWNERS.delete(this);
+			// The retry ended before agent_start. A takeover or a newer wait owns its own retry end.
+			if ((stopped || failure !== undefined) && scheduledWait && this._retryWait === scheduledWait)
+				this._emit(this._takeRetryFailure(failure ?? "Retry cancelled"));
+			if (failure !== undefined) {
 				this._emit({
 					type: "continuation_error",
-					errorMessage: `Failed to continue queued messages: ${message}`,
+					errorMessage: `Failed to continue queued messages: ${failure}`,
 				});
-				if (!this.agent.state.isStreaming) {
-					await this._emitAgentSettled();
-				}
-				if (retryContinuation) this._resolveRetry();
 			}
+			const endsRun = stopped && scheduled.stopped?.endsRun === true;
+			if (endsRun) {
+				// No agent_end follows to consume what the abort recorded for the run it ended.
+				this._suppressQueuedContinuationAfterUserAbort = false;
+				this._skipNextPostRetryCompactionCheck = false;
+				this._abortProvenance.endWithoutRun();
+			}
+			if (endsRun || (failure !== undefined && !this.agent.state.isStreaming)) await this._emitAgentSettled();
+			if (retryContinuation && failure !== undefined) this._resolveRetry();
 		};
 
 		void currentEventQueue
 			.then(continueAfterEvent, continueAfterEvent)
 			.finally(finishContinuationWork)
 			.catch(() => undefined);
-	}
-
-	/** Settles a run whose continuation was stopped: no agent_end follows to consume what the abort recorded for it. */
-	private async _settleRunWithoutContinuation(): Promise<void> {
-		this._suppressQueuedContinuationAfterUserAbort = false;
-		this._skipNextPostRetryCompactionCheck = false;
-		this._abortProvenance.endWithoutRun();
-		await this._emitAgentSettled();
 	}
 
 	/**

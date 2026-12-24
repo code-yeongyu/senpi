@@ -1,14 +1,19 @@
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it } from "vitest";
+import type { ExtensionAPI } from "../../../src/core/extensions/index.ts";
 import { createHarness, getMessageText, type Harness } from "../harness.ts";
 
 // senpi#9629: a continuation (after a compaction, or a retry) is scheduled first and starts its run later. An abort in between finds
 // no run in the core, so it must stop the continuation itself. The abort is made exactly there, so nothing depends on timing.
 describe("abort of a continuation whose run has not started", () => {
 	const harnesses: Harness[] = [];
+	/** `aborted` of each `agent_end` as extensions get it: only that event carries who aborted the run. */
+	const aborted: boolean[] = [];
 	afterEach(() => {
+		aborted.length = 0;
 		while (harnesses.length > 0) harnesses.pop()?.cleanup();
 	});
+	const recordAborted = (pi: ExtensionAPI) => pi.on("agent_end", (event) => void aborted.push(event.aborted === true));
 
 	const REPLY = fauxAssistantMessage("reply");
 	const MOMENTS = {
@@ -54,6 +59,7 @@ describe("abort of a continuation whose run has not started", () => {
 			models: [{ id: "faux-1", contextWindow: 20_000, maxTokens: 64 }],
 			settings: { compaction: { enabled: kind === "auto", reserveTokens: 10_000, keepRecentTokens: 1 } },
 			extensionFactories: [
+				recordAborted,
 				(pi) => {
 					pi.on("session_before_compact", async ({ preparation: { firstKeptEntryId, tokensBefore } }) => {
 						if (!queued) await harness.session.steer("queued");
@@ -112,13 +118,15 @@ describe("abort of a continuation whose run has not started", () => {
 	it.each(["auto", "manual"] as const)("%s compaction: the abort is reported once and ends with it", async (kind) => {
 		const harness = await compactWithQueuedInput(kind, "admission", STOPS.abort);
 		expect(harness.eventsOfType("session_abort")).toHaveLength(1);
+		aborted.length = 0;
 
 		await harness.session.prompt("third");
 		await settle(harness);
 
 		expect(sent(harness).toSorted()).toEqual(["first", "queued", "second", "third"]);
 		expect(harness.eventsOfType("agent_end").at(-1)?.messages.at(-1)).toMatchObject({ stopReason: "stop" });
-		expect(harness.eventsOfType("agent_end").filter((event) => event.aborted)).toEqual([]);
+		expect(aborted).not.toContain(true);
+		expect(aborted.length).toBeGreaterThan(0);
 		expect(harness.session.pendingMessageCount).toBe(0);
 	});
 
@@ -142,14 +150,14 @@ describe("abort of a continuation whose run has not started", () => {
 	});
 
 	it.each(["scheduled", "admission"] as const)("stops a retry, %s, and closes it", async (moment) => {
-		const harness = await createHarness({ settings: { retry: { enabled: true, maxRetries: 2, baseDelayMs: 1 } } });
+		const harness = await createHarness({
+			settings: { retry: { enabled: true, maxRetries: 2, baseDelayMs: 1 } },
+			extensionFactories: [recordAborted],
+		});
 		harnesses.push(harness);
 		const acted = actAt(harness, moment, STOPS.stop);
-		harness.setResponses([
-			fauxAssistantMessage("", { stopReason: "error", errorMessage: "overloaded_error" }),
-			REPLY,
-			REPLY,
-		]);
+		const overloaded = fauxAssistantMessage("", { stopReason: "error", errorMessage: "overloaded_error" });
+		harness.setResponses([overloaded, overloaded, REPLY]);
 
 		await harness.session.prompt("first");
 		await settle(harness);
@@ -162,9 +170,61 @@ describe("abort of a continuation whose run has not started", () => {
 			attempt: 0,
 		});
 
+		// The stop ended with that run: the next one retries, and no extension hears it as aborted.
+		aborted.length = 0;
 		await harness.session.prompt("second");
 		await settle(harness);
 		expect(sent(harness)).toEqual(["first", "second"]);
-		expect(harness.eventsOfType("agent_end").at(-1)?.aborted).toBeUndefined();
+		expect(harness.faux.getCallLog()).toHaveLength(3);
+		expect(harness.eventsOfType("auto_retry_end").at(-1)).toMatchObject({ success: true });
+		expect(aborted).toEqual([false, false]);
 	});
+
+	it.each(["session_before_compact", "session_compact"] as const)(
+		"stops while the admission runs its own compaction, in %s",
+		async (moment) => {
+			let compactions = 0;
+			let stopped: Promise<void> | undefined;
+			const stopInSecond = () => {
+				if (compactions === 2) stopped = harness.session.stop();
+			};
+			const harness = await createHarness({
+				persistSession: true,
+				models: [{ id: "faux-1", contextWindow: 20_000, maxTokens: 64 }],
+				settings: { compaction: { enabled: true, reserveTokens: 10_000, keepRecentTokens: 1 } },
+				extensionFactories: [
+					(pi) => {
+						pi.on("session_before_compact", async ({ preparation: { firstKeptEntryId, tokensBefore } }) => {
+							compactions += 1;
+							if (compactions === 1) await harness.session.steer("queued");
+							if (moment === "session_before_compact") stopInSecond();
+							return { compaction: { summary: "summary", firstKeptEntryId, tokensBefore } };
+						});
+						pi.on("session_compact", () => {
+							if (moment === "session_compact") stopInSecond();
+						});
+					},
+				],
+			});
+			harnesses.push(harness);
+			// Content that arrives after the schedule puts the context over the limit, so the admission must compact first.
+			actAt(harness, "scheduled", async ({ sessionManager }) =>
+				sessionManager.appendMessage({ role: "user", content: "x".repeat(48_000), timestamp: Date.now() }),
+			);
+			harness.setResponses([REPLY, REPLY, REPLY, REPLY]);
+			await harness.session.prompt("first");
+			await harness.session.prompt("second");
+			await harness.session.compact();
+			await settle(harness);
+			expect(compactions).toBe(2);
+			await stopped;
+
+			expect(harness.faux.getCallLog()).toHaveLength(2);
+			expect(harness.eventsOfType("continuation_error")).toEqual([]);
+			expect({ idle: harness.session.isIdle, pending: harness.session.pendingMessageCount }).toEqual({
+				idle: true,
+				pending: 1,
+			});
+		},
+	);
 });
