@@ -1,0 +1,38 @@
+name: QA two pull requests on Windows and macOS
+# One-off, do not merge: #9569 and #9552 on top of main; a file that fails is run again on plain main.
+on:
+  push:
+    branches: [qa/9569-9552-win-mac]
+permissions:
+  contents: read
+jobs:
+  test:
+    name: Both (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          cache: npm
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.5.0"
+      - run: |
+          npm ci --ignore-scripts
+          npm run build
+      - name: Tests
+        shell: bash
+        run: |
+          set +e +o pipefail; R="$PWD"; bad=0
+          one() { cd "$R/packages/$1"; node "$R/node_modules/vitest/vitest.mjs" run "$2" > o.txt 2>&1; c=$?; echo "FILE $3 $1/$2 exit $c $(sed 's/\x1b\[[0-9;]*m//g' o.txt | grep 'Tests ' | tail -1)"; [ $c = 0 ] || { sed 's/\x1b\[[0-9;]*m//g' o.txt | grep -E 'FAIL |AssertionError|Error:' | sort -u | head -10 | cut -c1-240 | sed 's/^/OUT /'; echo "$1 $2" >> "$RUNNER_TEMP/red"; bad=1; }; }
+          one coding-agent test/mcp/orphaned-server-processes.test.ts BOTH; one coding-agent test/mcp/diagnose.test.ts BOTH; one coding-agent test/mcp/reconnect.test.ts BOTH; one coding-agent test/suite/regressions/issue-3965 BOTH
+          one coding-agent test/suite/regressions/9550 BOTH; one coding-agent test/suite/regressions/6107 BOTH; one agent test/proxy BOTH; one ai test/streaming-tool-argument-routes.test.ts BOTH; one ai test/devin-agent BOTH; one ai test/google-interactions BOTH; one ai test/mistral BOTH; one ai test/openai-completions BOTH; one ai test/pi-messages BOTH; one ai test/tool-call-middleware BOTH
+          cd "$R"; if [ -f "$RUNNER_TEMP/red" ]; then cp "$RUNNER_TEMP/red" "$RUNNER_TEMP/again"; git checkout -q -f origin/main && npm run build > /dev/null 2>&1; while read -r p f; do one $p $f MAIN < /dev/null; done < "$RUNNER_TEMP/again"; fi; exit $bad
