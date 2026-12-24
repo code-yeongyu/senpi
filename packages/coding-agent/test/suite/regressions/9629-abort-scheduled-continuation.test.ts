@@ -13,7 +13,8 @@ describe("abort of a continuation whose run has not started", () => {
 		aborted.length = 0;
 		while (harnesses.length > 0) harnesses.pop()?.cleanup();
 	});
-	const recordAborted = (pi: ExtensionAPI) => pi.on("agent_end", (event) => void aborted.push(event.aborted === true));
+	const recordAborted = (pi: ExtensionAPI) =>
+		void pi.on("agent_end", (event) => void aborted.push(event.aborted === true));
 
 	const REPLY = fauxAssistantMessage("reply");
 	const MOMENTS = {
