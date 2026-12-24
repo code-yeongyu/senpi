@@ -2,6 +2,7 @@ import { fauxAssistantMessage, type ImageContent } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it } from "vitest";
 import { deliveryIdOf } from "../../../src/core/delivery-ids.ts";
 import { SESSION_CONTROL_DELIVERY_TYPE } from "../../../src/core/extensions/types.ts";
+import { AgentSettlementInterruptedError } from "../../../src/core/agent-run-continuation.ts";
 import { createHarness, getMessageText, type Harness } from "../harness.ts";
 
 // senpi#9618: an auto-compaction at the end of a run reads the queue once. Input that joins the queue after that read, while the
@@ -250,5 +251,77 @@ describe("input queued after an auto-compaction read the queue", () => {
 		expect({ checks, compactions: compactions(harness) }).toEqual({ checks: 1, compactions: 1 });
 		expect(sent(harness)).toEqual(["first", LONG_INPUT]);
 		expect(session.pendingMessageCount).toBe(1);
+	});
+
+	it("goes idle when the waiting input is taken back as its run starts", async () => {
+		const harness = await compactingHarness(async () => {});
+		const { agent, session } = harness;
+		let takeBack = false;
+		const port: { claim(...args: unknown[]): Promise<unknown> } = Reflect.get(agent, "queuedInputPort");
+		const claim = port.claim.bind(port);
+		port.claim = async (...args) => {
+			if (takeBack) session.clearQueue();
+			takeBack = false;
+			return await claim(...args);
+		};
+		submitWhileSettling(harness, async () => {
+			await session.prompt("late", { streamingBehavior: "steer" });
+			takeBack = true;
+		});
+		harness.setResponses([FIRST_ANSWER, OVER_THRESHOLD, REPLY]);
+
+		await session.prompt("first");
+		await session.prompt("second");
+		await settle(harness);
+
+		expect(takeBack).toBe(false);
+		expect(sent(harness)).toEqual(["first", "second"]);
+		expect({ idle: session.isIdle, pending: session.pendingMessageCount }).toEqual({ idle: true, pending: 0 });
+	});
+
+	it("keeps the input queued when the settle gave up waiting for the core", async () => {
+		const harness = await compactingHarness(async () => {});
+		const { session } = harness;
+		let giveUp = false;
+		const continuations: { idleOrContinued(...args: unknown[]): Promise<boolean> } = Reflect.get(
+			session,
+			"_runContinuations",
+		);
+		const wait = continuations.idleOrContinued.bind(continuations);
+		continuations.idleOrContinued = async (...args) => {
+			const continued = await wait(...args);
+			if (giveUp) throw new AgentSettlementInterruptedError("timeout");
+			return continued;
+		};
+		submitWhileSettling(harness, async () => {
+			await session.prompt("late", { streamingBehavior: "steer" });
+			giveUp = true;
+		});
+		harness.setResponses([FIRST_ANSWER, OVER_THRESHOLD, REPLY]);
+
+		await session.prompt("first");
+		await session.prompt("second");
+		await settle(harness);
+
+		expect(giveUp).toBe(true);
+		expect(sent(harness)).toEqual(["first", "second"]);
+		expect(session.pendingMessageCount).toBe(1);
+	});
+
+	it("keeps the input queued when the host shuts down after the compaction", async () => {
+		let shutdown: Promise<unknown> | undefined;
+		const harness = await compactingHarness(async ({ session }) => {
+			await session.steer("late");
+			shutdown = session.abortForHostShutdown();
+		});
+		harness.setResponses([FIRST_ANSWER, OVER_THRESHOLD, REPLY]);
+
+		await harness.session.prompt("first");
+		await harness.session.prompt("second");
+		await shutdown;
+		await settle(harness);
+
+		expect(sent(harness)).toEqual(["first", "second"]);
+		expect(harness.session.pendingMessageCount).toBe(1);
 	});
 });

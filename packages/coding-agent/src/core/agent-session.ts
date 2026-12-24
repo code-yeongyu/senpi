@@ -4106,6 +4106,7 @@ export class AgentSession {
 
 	/** @param continueWithQueue Starts the run's continuation when input may still drain; asked once the core is idle. */
 	private async _emitAgentSettled(agentEnd?: AgentEvent, continueWithQueue?: () => boolean): Promise<void> {
+		let interrupted = false;
 		if (this.agent.state.isStreaming) {
 			try {
 				if (
@@ -4120,6 +4121,7 @@ export class AgentSession {
 				}
 			} catch (error) {
 				if (!(error instanceof AgentSettlementInterruptedError)) throw error;
+				interrupted = true;
 				if (error.reason === "timeout") {
 					console.warn("Agent settlement deadline reached; releasing run-owned waits");
 				}
@@ -4135,7 +4137,7 @@ export class AgentSession {
 			return;
 		}
 		// Input that arrived during the wait above has no other reader: the core is done with its queue (senpi#9618).
-		if (continueWithQueue?.()) {
+		if (!interrupted && continueWithQueue?.()) {
 			this._abortProvenance.closeAgentEndBoundary();
 			return;
 		}
@@ -5402,6 +5404,7 @@ export class AgentSession {
 				if (
 					retryContinuationBlocked ||
 					userAborted() ||
+					this._lifecycleBinding.controller.ledger.cutByThisHost ||
 					!(
 						allowsQueuedContinuation ||
 						allowsPostCompactionUsageExemptContinuation ||
@@ -14161,18 +14164,18 @@ export class AgentSession {
 			// interrupt it and typed input waited for it to end (senpi#6345). Its agent_end settles it as usual.
 			const openedRun = this._beginActiveRun();
 			let runStarted = false;
-			const unsubscribeRunStart = openedRun
-				? this.agent.subscribe((event) => {
-						if (event.type === "agent_start") runStarted = true;
-					})
-				: undefined;
+			const unsubscribeRunStart = this.agent.subscribe((event) => {
+				if (event.type === "agent_start") runStarted = true;
+			});
 			try {
 				await this._runContinuation(options, retryTimeoutMs, keepsTurnOrigin);
 			} finally {
-				unsubscribeRunStart?.();
+				unsubscribeRunStart();
 				// Nothing was left to continue: close the bracket this continuation opened, as no agent_end will.
 				if (openedRun && !runStarted && !this.agent.state.isStreaming) await this._emitAgentSettled();
 			}
+			// The same for a run this continuation was to go on with: its queue was cleared meanwhile (senpi#9618).
+			if (!openedRun && !runStarted && !this.agent.state.isStreaming) await this._emitAgentSettled();
 			return "continued";
 		} catch (error) {
 			if (
