@@ -21,6 +21,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { CompactionSettings } from "../../src/core/compaction-settings-access.ts";
 import compactionExtension from "../../src/core/extensions/builtin/compaction/index.ts";
 import { flushCompactionLogs } from "../../src/core/extensions/builtin/compaction/log.ts";
+import type { StructuralYield } from "../../src/core/extensions/builtin/compaction/yield.ts";
+import type { Settings } from "../../src/core/settings-manager.ts";
 import { getMessageText, type Harness } from "./harness.ts";
 import { createHarnessWithMinimalRequestPrefix } from "./minimal-request-prefix.ts";
 
@@ -61,8 +63,10 @@ interface RunOptions {
 	steps: number;
 	callsInStep?: (step: number) => number;
 	provider?: string;
+	contextWindow?: number;
 	api?: string;
 	compaction?: CompactionSettings;
+	retry?: Settings["retry"];
 }
 
 async function createRun(options: RunOptions): Promise<Run> {
@@ -79,8 +83,11 @@ async function createRun(options: RunOptions): Promise<Run> {
 	const harness = await createHarnessWithMinimalRequestPrefix({
 		provider: options.provider ?? "anthropic-subscription",
 		api: options.api,
-		models: [{ id: "faux-1", contextWindow: CONTEXT_WINDOW, maxTokens: 4_096 }],
-		settings: { compaction: { keepRecentTokens: 6_000, ...options.compaction }, retry: { enabled: false } },
+		models: [{ id: "faux-1", contextWindow: options.contextWindow ?? CONTEXT_WINDOW, maxTokens: 4_096 }],
+		settings: {
+			compaction: { keepRecentTokens: 6_000, ...options.compaction },
+			retry: options.retry ?? { enabled: false },
+		},
 		tools: [read],
 		extensionFactories: [compactionExtension],
 	});
@@ -144,6 +151,12 @@ describe("a summary for the hard limit is made while the run goes on", () => {
 		expect(others).toEqual([]);
 		expect(compaction.summary).toBe("summary 1");
 		expect(compaction.tokensBefore).toBeGreaterThan(HARD_LIMIT);
+		const { structuralYield } = compaction.details as { structuralYield: StructuralYield };
+		expect(structuralYield).toEqual({
+			savedTokens: structuralYield.savedTokens,
+			tokensBefore: compaction.tokensBefore,
+			savingsRatio: structuralYield.savedTokens / compaction.tokensBefore,
+		});
 		expectNothingLostOrDoubled(run, summaryRequests(run)[0], resultMarkers(STEPS_PAST_THE_LIMIT));
 	});
 
@@ -199,6 +212,21 @@ describe("a summary for the hard limit is made while the run goes on", () => {
 		expectNothingLostOrDoubled(run, summaryRequests(run)[1], [...ran, "<second-prompt>"]);
 	});
 
+	it("applies it before a retry, which core compacts at the threshold already", async () => {
+		const run = await createRun({ steps: 15, retry: { enabled: true, maxRetries: 1, baseDelayMs: 1 } });
+		run.onRequest = async (request, index) =>
+			request.kind === "turn" && index === 16
+				? fauxAssistantMessage("", { stopReason: "error", errorMessage: "overloaded_error" })
+				: undefined;
+
+		await run.harness.session.prompt("<prompt> read every part");
+
+		expect(run.order).toMatch(/^t+St+Ct$/);
+		expect(run.harness.eventsOfType("compaction_end").map((event) => event.reason)).toEqual(["pre_prompt"]);
+		expect(await compactions(run)).toEqual([expect.objectContaining({ summary: "summary 1" })]);
+		expectNothingLostOrDoubled(run, summaryRequests(run)[0], resultMarkers(15));
+	});
+
 	it("leaves a step that jumps over the limit to the compaction at the limit", async () => {
 		// Nine results stay below the start; the nine of step 10 land past the limit at once.
 		const run = await createRun({ steps: 10, callsInStep: (step) => (step === 10 ? 9 : 1) });
@@ -213,6 +241,10 @@ describe("a summary for the hard limit is made while the run goes on", () => {
 });
 
 const nothing = async (): Promise<void> => {};
+// Cursor requests carry earlier results shortened, so only one step with many results reaches the start.
+const CURSOR = { provider: "cursor", steps: 5, callsInStep: (step: number): number => (step === 5 ? 15 : 1) };
+// The start is 31,232 and the limit 47,616, but only 27,008 tokens may stay after a compaction.
+const SMALL_WINDOW = { contextWindow: 64_000, steps: 8, compaction: { keepRecentTokens: 20_000 } };
 
 async function cancelAfterResult14(run: Run): Promise<void> {
 	let results = 0;
@@ -241,6 +273,8 @@ describe("a run that passes the start and ends below the limit", () => {
 		["starts none when compaction is off", 0, { compaction: { enabled: false } }, nothing],
 		["starts none when background summaries are off", 0, { compaction: { speculativeEnabled: false } }, nothing],
 		["starts none when the provider makes its own", 0, { provider: "openai", api: "openai-responses" }, nothing],
+		["starts none on Cursor, which core never compacts at the limit of a run", 0, CURSOR, nothing],
+		["starts none on a window too small to keep what follows", 0, SMALL_WINDOW, nothing],
 		["starts none when it is cancelled at that step", 0, {}, cancelAfterResult14],
 		["starts none while failures pause compaction", 0, {}, failThreeCompactions],
 	] as const)("%s", async (_name, starts, options, arrange) => {

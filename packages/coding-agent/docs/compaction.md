@@ -65,7 +65,7 @@ A run that is already going is compacted only when it crosses the reserve limit.
 
 The lead is 12.5% of the threshold. `speculativeLeadTokens` replaces that figure. Either way the lead stays between 8192 and 32768 tokens.
 
-No background summary starts on a model that compacts through OpenAI's remote compaction route, or while automatic compaction is paused after repeated failures. During a run, none starts with `enabled: false` either. With `speculativeEnabled: false` none starts at all, and a prompt that reaches the threshold waits while the summary is written.
+No background summary starts on a model that compacts through OpenAI's remote compaction route, or while automatic compaction is paused after repeated failures. During a run, none starts with `enabled: false` either, on a Cursor model, or on a window so small that what the run adds until the limit would not fit after the compaction (below about 75,000 tokens with the default settings). With `speculativeEnabled: false` none starts at all, and a prompt that reaches the threshold waits while the summary is written.
 
 `enabled: false` does not stop background summaries. With threshold compaction off, such a summary is written and paid for but not applied at the threshold, so set `speculativeEnabled: false` together with `enabled: false`.
 

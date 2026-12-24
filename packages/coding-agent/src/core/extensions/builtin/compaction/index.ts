@@ -63,6 +63,7 @@ import {
 	compactionRecoveryStateKey,
 	isAutomaticCompactionBlocked,
 	REJECTED_RECOVERY_ENTRY,
+	usesCursorHistoryAdmission,
 	wouldCompactionOverflow,
 } from "./rejected-recovery.ts";
 import * as restoration from "./restoration-tracker.ts";
@@ -98,7 +99,7 @@ import {
 	requiresDeterministicCompactionFallback,
 	withAdditionalTokens,
 } from "./extension-wiring.ts";
-import { isIneffectiveCompaction } from "./yield.ts";
+import { isIneffectiveCompaction, withTokensBefore } from "./yield.ts";
 
 const DEFAULT_CONTEXT_WINDOW = 200_000;
 const EMERGENCY_COMPACTION_INSTRUCTIONS =
@@ -436,14 +437,27 @@ export default function compactionExtension(
 		const usage = ctx.getContextUsage();
 		const settings = ctx.getCompactionSettings();
 		if (!model || !usage || !settings.enabled || ctx.signal?.aborted) return;
-		// The remote route cannot use a local summary.
-		if (isOpenAiRemoteCompactionModel(model) || breaker.isTripped(state, Date.now())) return;
+		// Nothing would use it at the limit: the remote route makes its own, and core never compacts a Cursor run there.
+		if (isOpenAiRemoteCompactionModel(model) || usesCursorHistoryAdmission(model)) return;
+		if (breaker.isTripped(state, Date.now())) return;
 		const lastYield = state.lastYield ?? undefined;
 		const { contextWindow } = usage;
-		const { reserveTokens, leadTokens } = resolveCompactionGeometry({ contextWindow, settings, lastYield });
+		const { reserveTokens, thresholdTokens, leadTokens } = resolveCompactionGeometry({
+			contextWindow,
+			settings,
+			lastYield,
+		});
+		const growthTokens = RUN_START_LEADS * leadTokens;
 		// Core compacts before the next request: its own summary shows progress and retries, a background one does not.
 		if (policy.isAtHardLimit(usage, contextWindow, reserveTokens)) return;
-		if (!policy.isAtHardLimit(usage, contextWindow, reserveTokens, RUN_START_LEADS * leadTokens)) return;
+		if (!policy.isAtHardLimit(usage, contextWindow, reserveTokens, growthTokens)) return;
+		// On a small window what stays after the compaction would not fit, so core would ask for a new summary anyway.
+		const keepRecentTokens = policy.computeEffectiveKeepRecentTokens(
+			settings.keepRecentTokens,
+			contextWindow,
+			policy.computeEffectiveThreshold(contextWindow),
+		);
+		if (keepRecentTokens + growthTokens > thresholdTokens - leadTokens) return;
 		if (!policy.shouldStartSpeculativeCompaction(usage, contextWindow, settings, lastYield, leadTokens)) return;
 		await startSpeculativeCompaction(ctx, PROACTIVE_COMPACTION_INSTRUCTIONS);
 	}
@@ -959,7 +973,7 @@ export default function compactionExtension(
 				if (warmFailure === undefined && warmCompaction && !event.signal.aborted) {
 					getLogger(ctx).debug("warm_consumed", { generation: claimedWarmJob.generation, route: "core-route" });
 					warmJobConsumed = true;
-					return { compaction: { ...warmCompaction, tokensBefore: event.preparation.tokensBefore } };
+					return { compaction: withTokensBefore(warmCompaction, event.preparation.tokensBefore) };
 				}
 				if (
 					warmFailure !== undefined &&
