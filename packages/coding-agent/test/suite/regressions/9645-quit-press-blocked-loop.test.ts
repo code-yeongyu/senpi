@@ -34,6 +34,7 @@ describe("InteractiveMode Ctrl+C twice", () => {
 		expect(context.shutdown).toHaveBeenCalledTimes(1);
 	});
 
+	// senpi#9645
 	it("quits when the event loop was blocked between the presses", () => {
 		const context = createQuitContext();
 		handleCtrlC.call(context);
