@@ -94,8 +94,9 @@ jobs:
             echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
             export PATH="$HOME/.cargo/bin:$PATH"
           fi
-          rustup toolchain install stable --profile minimal
-          rustup default stable
+          toolchain=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          rustup toolchain install "${toolchain:?rust-toolchain.toml names no channel}" --profile minimal
+          rustup default "$toolchain"
           rustup target add aarch64-apple-darwin
           rustc -vV
 
