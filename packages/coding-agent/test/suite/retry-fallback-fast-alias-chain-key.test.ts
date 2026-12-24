@@ -11,6 +11,7 @@ const OTHER_ID = "gpt-6.2-astra";
 const FALLBACK_ID = "claude-haiku-5-5";
 const BASE = `${CODEX_PROVIDER}/${BASE_ID}`;
 const FAST = `${CODEX_PROVIDER}/${FAST_ID}`;
+const OTHER = `${CODEX_PROVIDER}/${OTHER_ID}`;
 const FALLBACK = `my-proxy/${FALLBACK_ID}`;
 const USAGE_LIMIT =
 	"You have hit your ChatGPT usage limit (pro plan). Buy credits at https://chatgpt.com/settings/usage.";
@@ -29,7 +30,10 @@ describe("a chain keyed by a -fast alias governs the base model the session runs
 		while (harnesses.length) harnesses.pop()?.cleanup();
 	});
 
-	async function startOnFastAlias(fallbackChains: Record<string, string[]>): Promise<Harness> {
+	async function startOnFastAlias(
+		fallbackChains: Record<string, string[]>,
+		modelServiceTiers?: Record<string, "auto">,
+	): Promise<Harness> {
 		const harness = await createHarness({
 			api: "openai-codex-responses",
 			provider: CODEX_PROVIDER,
@@ -38,7 +42,9 @@ describe("a chain keyed by a -fast alias governs the base model the session runs
 			serviceTier: "priority",
 			fallbackNow: () => 0,
 			extensionFactories: [serviceTierExtension],
+			fileSettings: modelServiceTiers !== undefined,
 			settings: {
+				modelServiceTiers,
 				retry: { enabled: true, maxRetries: 3, baseDelayMs: 1, fallbackChains },
 			},
 		});
@@ -82,12 +88,17 @@ describe("a chain keyed by a -fast alias governs the base model the session runs
 	}
 	const refused = () => fauxAssistantMessage("", { stopReason: "error", errorMessage: TIER_REFUSED });
 
-	for (const { name, chains } of [
+	for (const { name, chains, remembered } of [
 		{ name: "only the -fast alias has a chain", chains: { [FAST]: [BASE, FALLBACK] } },
+		{
+			name: "fast mode was turned off in an earlier session",
+			chains: { [FAST]: [BASE, FALLBACK] },
+			remembered: { [BASE]: "auto" as const },
+		},
 		{ name: "the base model has a chain of its own too", chains: { [FAST]: [BASE, FALLBACK], [BASE]: [FALLBACK] } },
 	]) {
 		it(`#given the base model as the next rung and ${name} #when the fast tier is refused #then the standard tier answers and the next turn is fast again`, async () => {
-			const harness = await startOnFastAlias(chains);
+			const harness = await startOnFastAlias(chains, remembered);
 			const requests = script(harness, [
 				refused(),
 				fauxAssistantMessage("standard answer"),
@@ -106,26 +117,16 @@ describe("a chain keyed by a -fast alias governs the base model the session runs
 		});
 	}
 
-	it("#given a fast session on another model #when its chain ends on this pair's standard tier #then the next turn is fast again", async () => {
-		const harness = await startOnFastAlias({ [`${CODEX_PROVIDER}/${OTHER_ID}`]: [FAST, BASE] });
-		const other = harness.getModel(OTHER_ID);
-		if (!other) throw new Error(`Missing fixture model: ${OTHER_ID}`);
-		await harness.session.setSessionModel(other);
-		const requests = script(harness, [
-			refused(),
-			refused(),
-			fauxAssistantMessage("standard answer"),
-			fauxAssistantMessage("fast answer"),
-		]);
+	it("#given another Codex model between the two tiers #when it fails too #then the base model is still asked at the standard tier", async () => {
+		const harness = await startOnFastAlias({ [FAST]: [OTHER, BASE] });
+		const requests = script(harness, [refused(), refused(), fauxAssistantMessage("standard answer")]);
 
 		await harness.session.prompt("hello");
-		await harness.session.prompt("again");
 
-		expect(requests.map(([, id, tier]) => [id, tier])).toEqual([
-			[OTHER_ID, "priority"],
-			[FAST_ID, "priority"],
-			[BASE_ID, undefined],
-			[OTHER_ID, "priority"],
+		expect(requests).toEqual([
+			[CODEX_PROVIDER, FAST_ID, "priority"],
+			[CODEX_PROVIDER, OTHER_ID, undefined],
+			[CODEX_PROVIDER, BASE_ID, undefined],
 		]);
 	});
 
@@ -136,7 +137,7 @@ describe("a chain keyed by a -fast alias governs the base model the session runs
 		await harness.session.prompt("hello");
 
 		expect(requests).toEqual([
-			[CODEX_PROVIDER, BASE_ID, "priority"],
+			[CODEX_PROVIDER, FAST_ID, "priority"],
 			[CODEX_PROVIDER, BASE_ID, undefined],
 			["my-proxy", FALLBACK_ID, undefined],
 		]);

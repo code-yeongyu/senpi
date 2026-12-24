@@ -2405,7 +2405,7 @@ export class AgentSession {
 			cooldowns: this._selectorCooldowns,
 			circuits: this._fallbackCircuits,
 			logger: fallbackLogger,
-			switchModel: async (model, thinking, reason, leftRung) => {
+			switchModel: async (model, thinking, reason) => {
 				const from = this.model ? `${this.model.provider}/${this.model.id}` : undefined;
 				await this._switchActiveModel(model, {
 					persistDefault: false,
@@ -2414,7 +2414,6 @@ export class AgentSession {
 					origin: { source: reason },
 					emitModelSelect: true,
 					modelSelectSource: reason,
-					leftRung,
 					invalidateCompaction: true,
 					ephemeralThinkingLevel: thinking,
 					allowDeferral: false,
@@ -2425,7 +2424,6 @@ export class AgentSession {
 			isCandidateRefusal: (error) => error instanceof ModelUsabilityBudgetError,
 			emit: (event) => this._emit(event),
 			getCurrentSelector: () => (this.model ? { model: this.model, thinkingLevel: this.thinkingLevel } : undefined),
-			isSessionFast: () => this._sessionFastMode && this._currentServiceTier === undefined,
 			isAuthAvailable: (provider) => this._modelRuntime.hasConfiguredAuth(provider),
 			recoveryRevision: (provider) => credentialRecoveryRevision(this._modelRuntime.authStorage, provider),
 		});
@@ -11822,8 +11820,6 @@ export class AgentSession {
 			origin: ModelChangeOrigin;
 			emitModelSelect: boolean;
 			modelSelectSource: ModelSelectSource;
-			/** The fallback rung being left, when it is not the active model: `model_select` names it as the previous model. */
-			leftRung?: Model<Api>;
 			invalidateCompaction: boolean;
 			ephemeralThinkingLevel?: ThinkingLevel;
 			requestedThinkingLevel?: ThinkingLevel;
@@ -11901,7 +11897,7 @@ export class AgentSession {
 		const previousSystemPrompt = this.agent.state.systemPrompt;
 		try {
 			const systemPromptChange = opts.emitModelSelect
-				? await this._emitModelSelect(model, opts.leftRung ?? previousModel, opts.modelSelectSource)
+				? await this._emitModelSelect(model, previousModel, opts.modelSelectSource)
 				: undefined;
 			const deferral =
 				opts.allowDeferral === false ? undefined : this._projectSwitchDeferral(model, charge);
