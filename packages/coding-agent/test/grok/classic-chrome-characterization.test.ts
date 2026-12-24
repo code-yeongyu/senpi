@@ -293,7 +293,7 @@ describe("classic chrome characterization", () => {
 			" ".repeat(56) +
 			theme.style(" 2", {
 				fg: "text",
-				bg: mixColors(theme.colors.selectedBg, theme.colors.success, 0.35, "srgb"),
+				bg: mixColors(theme.colors.selectedBg, theme.colors.success, 0.2, "srgb"),
 			}) +
 			theme.style("5K/200K ", { fg: "text", bg: "selectedBg" }) +
 			theme.style("(12.3%) ", { fg: "text", bg: "selectedBg", bold: true }) +
