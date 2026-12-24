@@ -1,0 +1,94 @@
+import childProcess, { execFileSync, type SpawnSyncReturns } from "node:child_process";
+import { appendFileSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { isQuarantinedNativeFile, QUARANTINE_ATTRIBUTE } from "../src/quarantine.ts";
+
+const MARKED = { status: 0 };
+const UNMARKED = { status: 1 };
+
+let dir: string;
+let addon: string;
+
+beforeEach(() => {
+	dir = mkdtempSync(path.join(tmpdir(), "senpi-pty-quarantine-"));
+	addon = path.join(dir, "addon.node");
+	writeFileSync(addon, "addon");
+});
+
+afterEach(() => {
+	vi.restoreAllMocks();
+	syncBuiltinESMExports();
+	rmSync(dir, { recursive: true, force: true });
+});
+
+function answerProbes(...answers: Partial<SpawnSyncReturns<NonSharedBuffer>>[]) {
+	const probe = vi.spyOn(childProcess, "spawnSync");
+	for (const answer of answers) probe.mockReturnValueOnce(answer as SpawnSyncReturns<NonSharedBuffer>);
+	syncBuiltinESMExports();
+	return probe;
+}
+
+function check(): boolean {
+	return isQuarantinedNativeFile(addon, "darwin");
+}
+
+describe("isQuarantinedNativeFile", () => {
+	it("probes an unchanged unmarked file once", () => {
+		const probe = answerProbes(UNMARKED);
+
+		expect([check(), check(), check()]).toEqual([false, false, false]);
+		expect(probe).toHaveBeenCalledTimes(1);
+	});
+
+	it.each([
+		["is written to", () => appendFileSync(addon, "!")],
+		[
+			"is replaced by a file of the same size",
+			() => {
+				writeFileSync(`${addon}.new`, "other");
+				renameSync(`${addon}.new`, addon);
+			},
+		],
+		["gets an attribute file beside it (exFAT)", () => writeFileSync(path.join(dir, "._addon.node"), "mark")],
+	])("probes again when the file %s", (_change, change) => {
+		answerProbes(UNMARKED, MARKED);
+
+		expect(check()).toBe(false);
+		change();
+		expect(check()).toBe(true);
+	});
+
+	it.each([
+		["could not start", { error: new Error("spawn failed"), status: null }],
+		["timed out", { error: new Error("ETIMEDOUT"), status: null, signal: "SIGTERM" as const }],
+		["was killed", { status: null, signal: "SIGKILL" as const }],
+	])("does not remember a probe that %s", (_failure, failed) => {
+		answerProbes(failed, MARKED);
+
+		expect(check()).toBe(false);
+		expect(check()).toBe(true);
+	});
+
+	it("probes a marked file on every check", () => {
+		const probe = answerProbes(MARKED, MARKED, UNMARKED);
+
+		expect([check(), check(), check()]).toEqual([true, true, false]);
+		expect(probe).toHaveBeenCalledTimes(3);
+	});
+
+	it.runIf(process.platform === "darwin")("sees a mark that is added, cleared and added again", () => {
+		const xattr = (...args: string[]) => execFileSync("/usr/bin/xattr", [...args, addon]);
+		const mark = () => xattr("-w", QUARANTINE_ATTRIBUTE, "0081;00000000;test;");
+
+		expect(check()).toBe(false);
+		mark();
+		expect(check()).toBe(true);
+		xattr("-d", QUARANTINE_ATTRIBUTE);
+		expect(check()).toBe(false);
+		mark();
+		expect(check()).toBe(true);
+	});
+});
