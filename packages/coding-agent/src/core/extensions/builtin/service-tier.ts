@@ -208,49 +208,16 @@ function toFastModeContext(pi: ExtensionAPI, ctx: ExtensionCommandContext): Fast
 
 export default function serviceTierExtension(pi: ExtensionAPI): void {
 	let settingsServiceTier: ServiceTier | undefined;
-	/**
-	 * Session-level fast mode for Codex models that have no `-fast` catalog sibling.
-	 *
-	 * The catalog generator emits `-fast` priority variants only for the direct
-	 * `openai` provider, so `chatgpt-subscription` models never have a switch target. The
-	 * ChatGPT backend still offers the tier to subscriptions:
-	 * `chatgpt.com/backend-api/codex/models` advertises a `priority` service tier
-	 * labelled "Fast" ("1.5x speed, increased usage")
-	 * for gpt-5.4/5.5/5.6-*, and the first-party Codex CLI sends
-	 * `service_tier: "priority"` on subscription OAuth. The response echo is not a
-	 * confirmation channel — it reads `auto`/`default` whether or not a tier was
-	 * sent — so this toggle drives the request field directly. See issue #545.
-	 */
-	let sessionFastMode = false;
-	/** The `-fast` model this session was started on and stays on. Until a model is picked, it outranks a remembered "auto". */
-	let startedOnFastKey: string | undefined;
-	/** The selected `-fast` model's chain names its base model too, so each rung runs at the tier its own name says. */
-	let tiersAreRungs = false;
-	/** Set while this extension itself moves the session back to that `-fast` model: that switch is not a pick. */
-	let returningToFast = false;
 	/** The `-fast` model the start swapped for its base model, until the first turn or a model pick. */
 	let swappedFast: Model<Api> | undefined;
-	/**
-	 * The per-model memory tier `/fast` last wrote or read for the active base model this
-	 * session. Lives only to suppress an inherited priority when the user turns fast off in
-	 * the SAME session: the host's resolved `ctx.serviceTier` is recomputed on model switch,
-	 * not on a memory write, so without this an in-session `/fast off` (no model swap) would
-	 * keep sending `priority` until a restart. Scoped to the active base key (re-derived on
-	 * model_select for the incoming model) so it never leaks across models.
-	 */
-	let liveMemoryTier: ServiceTier | undefined;
-	let liveMemoryKey: string | undefined;
 	let lastUltrafastWarningKey: string | undefined;
 
 	pi.on("session_start", async (_event, ctx) => {
 		const settingsManager = SettingsManager.create(ctx.cwd, ctx.agentDir, { projectTrusted: ctx.isProjectTrusted() });
 		settingsServiceTier = settingsManager.getOpenAIServiceTier();
-		startedOnFastKey = undefined;
-		swappedFast = undefined;
 
 		const model = ctx.model;
 		if (model?.api !== OPENAI_CODEX_RESPONSES_API) {
-			sessionFastMode = false;
 			pi.setSessionFastMode(false);
 			return;
 		}
@@ -269,13 +236,7 @@ export default function serviceTierExtension(pi: ExtensionAPI): void {
 		const requestedThinkingLevel = pi.getThinkingLevel();
 
 		const baseModel = findBaseModel(ctx.modelRegistry, model);
-		// On its base model the session could not fall back to that model: the controller would skip the standard tier as
-		// the rung in flight (senpi#9580). So it stays on the `-fast` model, and the catalog tier is what makes it fast.
-		const staysOnFast = baseModel !== undefined && fallsBackToBase(ctx, model, baseModel, requestedThinkingLevel);
-		tiersAreRungs = staysOnFast;
-		if (staysOnFast) {
-			startedOnFastKey = `${model.provider}/${model.id}`;
-		} else if (baseModel) {
+		if (baseModel) {
 			await pi.setSessionModel(baseModel);
 			swappedFast = model;
 			if (requestedThinkingLevel !== undefined) {
@@ -283,94 +244,36 @@ export default function serviceTierExtension(pi: ExtensionAPI): void {
 			}
 		}
 
-		sessionFastMode =
-			!staysOnFast &&
+		pi.setSessionFastMode(
 			ctx.serviceTier !== "ultrafast" &&
-			(baseModel !== undefined ||
-				remembered === PRIORITY_TIER ||
-				(remembered === undefined && ctx.serviceTier === PRIORITY_TIER));
-		if (!staysOnFast) pi.setSessionFastMode(sessionFastMode);
-		const memoryModel = resolveServiceTierMemoryModel(ctx.modelRegistry, model);
-		liveMemoryKey = `${memoryModel.provider}/${memoryModel.id}`;
-		liveMemoryTier = staysOnFast ? PRIORITY_TIER : remembered;
+				(baseModel !== undefined ||
+					remembered === PRIORITY_TIER ||
+					(remembered === undefined && ctx.serviceTier === PRIORITY_TIER)),
+		);
 	});
 
-	// A single-session RPC client sends its chains (`set_retry_fallback`) after session_start and before the first turn.
+	// On its base model the session cannot fall back to that model: the controller skips the standard tier as the rung in
+	// flight (senpi#9580). So a chain that names both tiers starts on the `-fast` model. This is decided once, before the
+	// first turn, because a single-session RPC client sends its chains (`set_retry_fallback`) after session_start.
 	pi.on("before_agent_start", async (_event, ctx) => {
 		const fastModel = swappedFast;
 		swappedFast = undefined;
-		if (!fastModel || !ctx.model || ctx.effectiveServiceTier !== PRIORITY_TIER) return;
+		if (!fastModel || ctx.effectiveServiceTier !== PRIORITY_TIER) return;
 		const baseModel = findBaseModel(ctx.modelRegistry, fastModel);
-		if (baseModel?.id !== ctx.model.id || baseModel.provider !== ctx.model.provider) return;
 		const thinkingLevel = pi.getThinkingLevel();
-		if (!fallsBackToBase(ctx, fastModel, baseModel, thinkingLevel)) return;
-		startedOnFastKey = `${fastModel.provider}/${fastModel.id}`;
-		sessionFastMode = false;
-		pi.setSessionFastMode(false);
-		returningToFast = true;
-		try {
-			await pi.setSessionModel(fastModel);
-		} finally {
-			returningToFast = false;
-		}
-		pi.setSessionThinkingLevel(thinkingLevel);
+		if (!baseModel || !fallsBackToBase(ctx, fastModel, baseModel, thinkingLevel)) return;
+		if (await pi.setSessionModel(fastModel)) pi.setSessionThinkingLevel(thinkingLevel);
 	});
 
 	pi.on("model_select", (event, ctx) => {
-		// A model switch changes the base key the memory lives under, so the live tier is RE-DERIVED
-		// for the incoming model instead of merely dropped: dropping it would leave a remembered
-		// "auto" unable to suppress a catalog-inherited priority after switching away and back in one
-		// session, silently re-sending the tier `/fast off` turned off. Per-key scoping is preserved —
-		// each model reads ITS OWN memory, never the previous model's.
-		const settingsManager = SettingsManager.create(ctx.cwd, ctx.agentDir, { projectTrusted: ctx.isProjectTrusted() });
-		const memoryModel = resolveServiceTierMemoryModel(ctx.modelRegistry, event.model);
-		liveMemoryKey = `${memoryModel.provider}/${memoryModel.id}`;
-		const selectedKey = `${event.model.provider}/${event.model.id}`;
-		if (event.source !== "fallback" && event.source !== "fallback-revert") {
-			const baseModel = findBaseModel(ctx.modelRegistry, event.model);
-			tiersAreRungs = baseModel !== undefined && fallsBackToBase(ctx, event.model, baseModel, pi.getThinkingLevel());
-			if (!returningToFast) {
-				swappedFast = undefined;
-				startedOnFastKey = undefined;
-			}
-		}
-		liveMemoryTier =
-			selectedKey === startedOnFastKey
-				? PRIORITY_TIER
-				: getRememberedServiceTier(settingsManager, ctx.modelRegistry, event.model);
+		// A fallback keeps the user's choices: the session computes the tier of each rung from them.
+		if (event.source === "fallback" || event.source === "fallback-revert") return;
+		swappedFast = undefined;
 
-		// A session flag left from an earlier `/fast on` must not promote the standard rung.
-		if (event.source === "fallback" && tiersAreRungs) {
-			sessionFastMode = false;
-			if (ctx.modelRegistry.getServiceTier(event.model) !== PRIORITY_TIER) pi.setSessionFastMode(false);
-		}
-
-		// `service_tier` is an OpenAI-family request field, so hopping to a non-Codex model leaves the
-		// intent with nothing to act on: `before_provider_request` already refuses to emit the tier
-		// there, but the session flag kept `isFastModeActive()` (and with it the RPC `fastMode` and the
-		// lightning indicator) claiming fast for a model that can never be served at that tier.
-		//
-		// Except for an explicit Ultrafast selection, Codex -> Codex keeps the SESSION intent across a
-		// mid-session Codex switch (see service-tier-extension.test.ts "keeps session fast mode on
-		// across a mid-session switch to another Codex model"), and an incoming model's remembered
-		// "auto" is honored on the wire by `liveMemoryTier` below, not by clearing the flag here.
-		if (sessionFastMode && (event.model.api !== OPENAI_CODEX_RESPONSES_API || ctx.serviceTier === "ultrafast")) {
-			sessionFastMode = false;
-			pi.setSessionFastMode(false);
-			return;
-		}
-
-		// The session's own request path now carries `effectiveServiceTier` (sdk streamFn), which the
-		// switch just re-resolved from the incoming model's catalog. A remembered "auto" for a Codex
-		// model whose catalog says priority therefore has to reach SESSION state, not only this
-		// extension's payload hook: `setSessionFastMode(false)` clears exactly a catalog-inherited
-		// Codex priority (never a scoped/favorite `:priority` pin), so both writers agree.
-		if (
-			!sessionFastMode &&
-			liveMemoryTier === "auto" &&
-			event.model.api === OPENAI_CODEX_RESPONSES_API &&
-			ctx.modelRegistry.getServiceTier(event.model) === PRIORITY_TIER
-		) {
+		// `service_tier` is an OpenAI-family request field, so picking a non-Codex model or an explicit Ultrafast one ends
+		// fast mode. Codex -> Codex keeps it (see service-tier-extension.test.ts "keeps session fast mode on across a
+		// mid-session switch to another Codex model").
+		if (event.model.api !== OPENAI_CODEX_RESPONSES_API || ctx.serviceTier === "ultrafast") {
 			pi.setSessionFastMode(false);
 		}
 	});
@@ -388,52 +291,19 @@ export default function serviceTierExtension(pi: ExtensionAPI): void {
 			}
 
 			// No argument keeps the established toggle UX.
-			const active = sessionFastMode || ctx.serviceTier === PRIORITY_TIER;
+			const active = ctx.effectiveServiceTier === PRIORITY_TIER;
 			const enabled = argument === "" ? !active : argument === "on";
-			const result = await applyFastMode(toFastModeContext(pi, ctx), enabled);
-			sessionFastMode = result.enabled;
-			// Track this session's own write AFTER applyFastMode's internal model switch (which fires
-			// model_select and clears the live tier). Keyed to the active base model so a later switch
-			// cannot carry it across models.
-			if (result.applied && ctx.model) {
-				const memoryModel = resolveServiceTierMemoryModel(ctx.modelRegistry, ctx.model);
-				liveMemoryKey = `${memoryModel.provider}/${memoryModel.id}`;
-				liveMemoryTier = result.recordedTier;
-			}
+			await applyFastMode(toFastModeContext(pi, ctx), enabled);
 		},
 	});
 
 	pi.on("before_provider_request", (event, ctx) => {
-		let effectiveServiceTier: ServiceTier | undefined;
-		if (ctx.serviceTier === "ultrafast") {
-			effectiveServiceTier = ctx.serviceTier;
-		} else if (ctx.model?.api === OPENAI_CODEX_RESPONSES_API) {
-			if (sessionFastMode) {
-				effectiveServiceTier = PRIORITY_TIER;
-			} else {
-				const memoryModel = ctx.model ? resolveServiceTierMemoryModel(ctx.modelRegistry, ctx.model) : undefined;
-				const activeBaseKey = memoryModel ? `${memoryModel.provider}/${memoryModel.id}` : undefined;
-				// Same-session /fast off: the host's resolved ctx.serviceTier is only recomputed on a
-				// model switch, so an inherited priority would otherwise keep emitting until a restart.
-				// Only a CATALOG-explained priority may be suppressed: a priority the catalog does not
-				// explain is an explicit scoped/favorite `:priority` pin, which outranks the memory
-				// (same discriminator `applyFastMode` uses to refuse `/fast off` under a pin).
-				const catalogExplainsPriority =
-					ctx.model !== undefined && ctx.modelRegistry.getServiceTier(ctx.model) === PRIORITY_TIER;
-				if (
-					liveMemoryTier === "auto" &&
-					activeBaseKey === liveMemoryKey &&
-					ctx.serviceTier === PRIORITY_TIER &&
-					catalogExplainsPriority
-				) {
-					effectiveServiceTier = undefined;
-				} else {
-					effectiveServiceTier = ctx.serviceTier;
-				}
-			}
-		} else {
-			effectiveServiceTier = ctx.serviceTier ?? settingsServiceTier;
-		}
+		// The session computes the tier; this hook only puts it on the wire. A response's own tier echo reads `auto` or
+		// `default` whether or not one was sent, so it cannot confirm the request (#545).
+		const effectiveServiceTier =
+			ctx.model?.api === OPENAI_CODEX_RESPONSES_API || ctx.serviceTier === "ultrafast"
+				? ctx.effectiveServiceTier
+				: (ctx.serviceTier ?? settingsServiceTier);
 		const requestModel = ctx.model
 			? { provider: ctx.model.provider, id: getRequestModelId(ctx.modelRegistry, ctx.model) }
 			: undefined;

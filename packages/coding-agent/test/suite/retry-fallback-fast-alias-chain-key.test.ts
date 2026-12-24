@@ -274,6 +274,96 @@ describe("a chain keyed by a -fast alias governs the base model the session runs
 		expect(requests.map(([, , tier]) => tier)).toEqual(["priority", undefined, "priority"]);
 	});
 
+	it("#given a chain that is taken away after session_start #when the first turn runs #then the session is fast on the base model as without a chain", async () => {
+		const harness = await startOnFastAlias({ [FAST]: [BASE] });
+		applyRetryFallbackProfile(harness.settingsManager, { modelFallback: false, fallbackChains: {} });
+		const requests = script(harness, [fauxAssistantMessage("fast answer")]);
+
+		await harness.session.prompt("hello");
+
+		expect(requests).toEqual([[CODEX_PROVIDER, BASE_ID, "priority"]]);
+	});
+
+	it.each(Array.from({ length: 25 }, (_, index) => index + 1))(
+		"#given a random order of fast-mode toggles, model picks and refusals (seed %i) #when each request goes out #then it carries the tier computed from the user's choices",
+		async (seed) => {
+			type Model = "fast" | "base" | "other";
+			const ids = { fast: FAST_ID, base: BASE_ID, other: OTHER_ID };
+			let random = seed;
+			const pick = <T>(items: readonly T[]): T => {
+				random = (random * 48_271) % 2_147_483_647;
+				return items[random % items.length] as T;
+			};
+			const harness = await startOnFastAlias({ [FAST]: [BASE, OTHER] }, {});
+			// The oracle: the user's choices only, never what the session did with them.
+			let picked: Model = "fast";
+			let fastMode = true;
+			let rememberedOff = false;
+			// Until the first turn the session shows the base model with fast mode on, so picking that model changes nothing.
+			let showsBase = true;
+			const steps: string[] = [];
+			const own = (model: Model) => (model === "fast" && !rememberedOff ? "priority" : undefined);
+			const chosen = (model: Model) => (fastMode ? "priority" : own(model));
+
+			for (let step = 0; step < 10; step++) {
+				const action = pick(["on", "off", "fast", "base", "other", "prompt", "prompt", "prompt"] as const);
+				if (action === "on" || action === "off") {
+					steps.push(`/fast ${action}`);
+					await harness.session.prompt(`/fast ${action}`);
+					fastMode = action === "on";
+					if (picked !== "other") {
+						rememberedOff = !fastMode;
+						picked = fastMode ? "fast" : "base";
+					}
+					if (fastMode) showsBase = false;
+				} else if (action !== "prompt") {
+					steps.push(`pick ${action}`);
+					const model = harness.getModel(ids[action]);
+					if (!model) throw new Error(`Missing fixture model: ${ids[action]}`);
+					await harness.session.setSessionModel(model);
+					if (action !== "base" || !showsBase) picked = action;
+					if (action !== "base") showsBase = false;
+				} else {
+					showsBase = false;
+					const rungs: Array<[Model, string | undefined]> =
+						picked === "fast"
+							? [
+									["fast", chosen("fast")],
+									["base", undefined],
+									["other", undefined],
+								]
+							: picked === "base"
+								? [
+										["base", chosen("base")],
+										["other", chosen("other")],
+									]
+								: [["other", chosen("other")]];
+					const refusals = pick([0, 1, 2]) % rungs.length;
+					steps.push(`prompt, ${refusals} refused`);
+					now += 1_000_000_000;
+					const computed: unknown[] = [];
+					const sent = script(harness, [
+						...Array.from({ length: refusals }, refused),
+						fauxAssistantMessage("answer"),
+					]);
+					const stop = harness.session.subscribe((event) => {
+						if (event.type === "message_start" && event.message.role === "assistant")
+							computed.push(harness.session.effectiveServiceTier);
+					});
+					await harness.session.prompt("go");
+					stop();
+					const expected = rungs.slice(0, refusals + 1);
+					const label = `seed ${seed}: ${steps.join(" -> ")}`;
+					expect(
+						sent.map(([, id, tier]) => [id, tier]),
+						label,
+					).toEqual(expected.map(([model, tier]) => [ids[model], tier]));
+					expect(computed, label).toEqual(expected.map(([, tier]) => tier));
+				}
+			}
+		},
+	);
+
 	it("#given the base model pinned to priority #when the fast tier is refused #then the same request is not sent again", async () => {
 		const harness = await startOnFastAlias({ [FAST]: [BASE, FALLBACK] }, undefined, "priority");
 		const requests = script(harness, [refused(), fauxAssistantMessage("fallback answer")]);

@@ -565,6 +565,7 @@ export class RetryFallbackController {
 			originalThinkingLevel: prior?.originalThinkingLevel ?? current.thinkingLevel,
 			lastAppliedThinkingLevel: thinking,
 			...pin,
+			rungsNameTiers: prior?.rungsNameTiers ?? this.namesBothTiers(current.model, candidate.chainKey),
 			...(pinnedUntil === undefined ? {} : { pinnedUntil }),
 		};
 		const scope = revertPolicy === "turn" ? "turn" : "session";
@@ -572,6 +573,16 @@ export class RetryFallbackController {
 		const applied = { from, to, chainKey: candidate.chainKey, reason, scope, ...limited } as const;
 		this.deps.logger.info("fallback_applied", applied);
 		this.deps.emit({ type: "retry_fallback_applied", ...applied });
+	}
+
+	/** Whether `model` is a `-fast` model and the chain names the base model it is paired with. */
+	private namesBothTiers(model: Model<Api>, chainKey: string): boolean {
+		return (this.canonicalChains()[chainKey] ?? []).some((entry) => {
+			const selector = parseFallbackSelector(entry, this.deps.registry);
+			const rung = selector && this.deps.registry.find(selector.provider, selector.id);
+			const fast = rung && fastSiblingOption(this.deps.registry, rung).fastSibling;
+			return fast?.provider === model.provider && fast.id === model.id;
+		});
 	}
 
 	/** Whether the session's own list of reasons, if it has one, lets a request that failed this way change models. */

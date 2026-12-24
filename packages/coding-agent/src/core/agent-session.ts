@@ -265,7 +265,11 @@ import {
 	pendingSwitchKeepRecentTokens,
 } from "./extensions/builtin/compaction/switch-admission.ts";
 import { isWakeSourceStateEvent, WAKE_SOURCE_STATE_EVENT } from "./extensions/builtin/monitor-state-event.ts";
-import { CODEX_RESPONSES_API, type ServiceTier } from "./extensions/builtin/service-tier.ts";
+import {
+	CODEX_RESPONSES_API,
+	resolveServiceTierMemoryModel,
+	type ServiceTier,
+} from "./extensions/builtin/service-tier.ts";
 import { deriveExtensionRegistrationId } from "./extensions/builtin/tool-search/engine/marker.ts";
 import { adoptToolSearchServiceForSession, type ToolSearchService } from "./extensions/builtin/tool-search/service.ts";
 import {
@@ -528,7 +532,7 @@ import {
 	DEFAULT_EXTENSION_EVENT_HANDLER_WARN_MS,
 	DEFAULT_STREAM_START_TIMEOUT_MS,
 	DEFAULT_TOOL_NAMES,
-	type SettingsManager,
+	SettingsManager,
 	type SettingsSourceSelection,
 } from "./settings-manager.ts";
 import { BlockedSkillLinkError, readSkillFileChecked } from "./skill-access.ts";
@@ -2193,7 +2197,9 @@ export class AgentSession {
 	// Base system prompt (without extension appends) - used to apply fresh appends each turn
 	private _baseSystemPrompt = "";
 	private _currentServiceTier: ServiceTier | undefined = undefined;
+	/** The user's fast-mode choice, also for Codex models without a `-fast` twin (#545). `isFastModeActive` computes the tier from it. */
 	private _sessionFastMode = false;
+	private _reportedServiceTier: { tier: ServiceTier | undefined; fastMode: boolean } | undefined;
 	private readonly _shownHighReasoningWarningKeys = new Set<string>();
 	private readonly _shownThinkingClampWarningKeys = new Set<string>();
 	private readonly _startupThinkingClamp: ThinkingClampNotice | undefined;
@@ -2422,7 +2428,10 @@ export class AgentSession {
 				this._modelSwitchMarkers.record({ from, to: `${model.provider}/${model.id}`, reason });
 			},
 			isCandidateRefusal: (error) => error instanceof ModelUsabilityBudgetError,
-			emit: (event) => this._emit(event),
+			emit: (event) => {
+				this._emit(event);
+				if (event.type === "retry_fallback_applied") this._settleFastModeAfterFallback();
+			},
 			getCurrentSelector: () => (this.model ? { model: this.model, thinkingLevel: this.thinkingLevel } : undefined),
 			isAuthAvailable: (provider) => this._modelRuntime.hasConfiguredAuth(provider),
 			recoveryRevision: (provider) => credentialRecoveryRevision(this._modelRuntime.authStorage, provider),
@@ -2492,6 +2501,7 @@ export class AgentSession {
 				config.serviceTier ?? scopedMatch?.serviceTier,
 			);
 		}
+		this._reportedServiceTier = { tier: this._currentServiceTier, fastMode: this.isFastModeActive() };
 
 		this._unsubscribeAgent = this.agent.subscribe(this._handleAgentEvent);
 		this._unsubscribeTransportSilence = this.agent.onTransportSilence(({ silentSince }) =>
@@ -6170,10 +6180,20 @@ export class AgentSession {
 	 * `serviceTier` stays the single request-side source.
 	 */
 	isFastModeActive(): boolean {
-		// An explicit Ultrafast tier outranks stale Priority-mode state.
-		return (
-			this._currentServiceTier !== "ultrafast" && (this._sessionFastMode || this._currentServiceTier === "priority")
-		);
+		if (this._currentServiceTier === "ultrafast") return false;
+		// A chain that names both tiers of a model decides the tier of each rung, not the session's choice (senpi#9580).
+		const choiceApplies = this._retryFallback.activeState?.rungsNameTiers !== true;
+		return this._currentServiceTier === "priority" || (this._sessionFastMode && choiceApplies);
+	}
+
+	/**
+	 * A fallback to a model that cannot run at the priority tier ends session fast mode, as picking that model does. In a
+	 * chain that names both tiers the choice waits for the return to the `-fast` model instead.
+	 */
+	private _settleFastModeAfterFallback(): void {
+		const canRunFast = this.model?.api === CODEX_RESPONSES_API && this._currentServiceTier !== "ultrafast";
+		if (!canRunFast && this._retryFallback.activeState?.rungsNameTiers !== true) this._sessionFastMode = false;
+		this._emitServiceTierChangeIfNeeded();
 	}
 
 	/**
@@ -6195,8 +6215,6 @@ export class AgentSession {
 	 * the user's model selection, not by `/fast`.
 	 */
 	setSessionFastMode(enabled: boolean): void {
-		const previousFastMode = this.isFastModeActive();
-		const previousTier = this._currentServiceTier;
 		this._sessionFastMode = enabled;
 		if (!enabled && this._currentServiceTier === "priority" && this.model?.api === CODEX_RESPONSES_API) {
 			// Only an INHERITED (catalog) priority is cleared. A priority the catalog does not
@@ -6205,7 +6223,7 @@ export class AgentSession {
 				this._currentServiceTier = undefined;
 			}
 		}
-		this._emitServiceTierChangeIfNeeded(previousTier, previousFastMode);
+		this._emitServiceTierChangeIfNeeded();
 	}
 
 	/**
@@ -6214,9 +6232,11 @@ export class AgentSession {
 	 * and they can move independently: a session fast-mode toggle need not change the resolved
 	 * tier, and a model switch can change the tier with fast mode untouched.
 	 */
-	private _emitServiceTierChangeIfNeeded(previousTier: ServiceTier | undefined, previousFastMode: boolean): void {
+	private _emitServiceTierChangeIfNeeded(): void {
 		const fastMode = this.isFastModeActive();
-		if (previousTier === this._currentServiceTier && previousFastMode === fastMode) return;
+		const tier = this._currentServiceTier;
+		if (this._reportedServiceTier?.tier === tier && this._reportedServiceTier?.fastMode === fastMode) return;
+		this._reportedServiceTier = { tier, fastMode };
 		this._emit({
 			type: "service_tier_changed",
 			tier: this.effectiveServiceTier,
@@ -6226,10 +6246,7 @@ export class AgentSession {
 
 	/**
 	 * Explicit scoped/favorite tiers win; otherwise fall back to the model's
-	 * configured serviceTier from models.json/extension compatibility config. The per-model
-	 * `/fast` memory is honored by the service-tier extension (`liveMemoryTier` + the session
-	 * flag in `before_provider_request`), not cached here: caching it would survive a same-session
-	 * `/fast off` (no model switch to re-resolve) and leak an inherited priority onto the wire.
+	 * configured serviceTier from models.json/extension compatibility config.
 	 */
 	private _resolveServiceTier(
 		model: Model<any> | undefined,
@@ -6238,6 +6255,18 @@ export class AgentSession {
 		if (explicit) return explicit;
 		if (!model) return undefined;
 		return this._modelRuntime.getCompatibilityRequestConfig(model).serviceTier;
+	}
+
+	/** The tier of a model the session switches to: a remembered `/fast off` outranks a priority its catalog entry gives. */
+	private _resolveSwitchServiceTier(model: Model<Api>, explicit: ServiceTier | undefined): ServiceTier | undefined {
+		const tier = this._resolveServiceTier(model, explicit);
+		if (explicit || tier !== "priority" || model.api !== CODEX_RESPONSES_API) return tier;
+		// `/fast` writes through its own settings manager, so read the file instead of this session's snapshot.
+		const settings = SettingsManager.create(this.cwd, this._agentDir, {
+			projectTrusted: this.settingsManager.isProjectTrusted(),
+		});
+		const remembered = resolveServiceTierMemoryModel(this._modelRegistry, model);
+		return settings.getModelServiceTier(remembered.provider, remembered.id) === "auto" ? undefined : tier;
 	}
 
 	/** Under a virtual selection, the physical model and thinking level of the latest successful response. */
@@ -11880,13 +11909,12 @@ export class AgentSession {
 		}
 		const scopedMatch = this._scopedModels.find((sm) => modelsAreEqual(sm.model, model));
 		const previousTier = this._currentServiceTier;
-		const previousFastMode = this.isFastModeActive();
 		const previousThinkingLevel = this.agent.state.thinkingLevel;
 		const previousThinkingSelection = this.agent.state.thinkingSelection;
 		const previousThinkingLevelSource = this._thinkingLevelSource;
 		this.agent.abortServerSideFallback =
 			this.settingsManager.getAbortServerSideFallback() && this._retryFallback.hasConfiguredChain();
-		this._currentServiceTier = this._resolveServiceTier(model, scopedMatch?.serviceTier);
+		this._currentServiceTier = this._resolveSwitchServiceTier(model, scopedMatch?.serviceTier);
 
 		if (opts.ephemeralThinkingLevel !== undefined) {
 			this._applyEphemeralThinkingLevel(thinking.level);
@@ -11962,7 +11990,7 @@ export class AgentSession {
 				...(previousModel === undefined ? {} : { previousModel }),
 				duringTurn,
 			});
-			this._emitServiceTierChangeIfNeeded(previousTier, previousFastMode);
+			this._emitServiceTierChangeIfNeeded();
 			return systemPromptChange;
 		} catch (error) {
 			if (previousModel) this.agent.state.model = previousModel;
@@ -12112,12 +12140,11 @@ export class AgentSession {
 			this.agent.state.reasoningBaseline = undefined;
 		}
 		const previousTier = this._currentServiceTier;
-		const previousFastMode = this.isFastModeActive();
 		const previousThinkingLevel = this.agent.state.thinkingLevel;
 		const previousThinkingSelection = this.agent.state.thinkingSelection;
 		const previousThinkingLevelSource = this._thinkingLevelSource;
 		const previousSystemPrompt = this.agent.state.systemPrompt;
-		this._currentServiceTier = this._resolveServiceTier(next.model, next.serviceTier);
+		this._currentServiceTier = this._resolveSwitchServiceTier(next.model, next.serviceTier);
 		const rollback = () => {
 			this.agent.state.model = currentModel;
 			this.agent.state.systemPrompt = previousSystemPrompt;
@@ -12187,7 +12214,7 @@ export class AgentSession {
 				...(currentModel === undefined ? {} : { previousModel: currentModel }),
 				duringTurn,
 			});
-			this._emitServiceTierChangeIfNeeded(previousTier, previousFastMode);
+			this._emitServiceTierChangeIfNeeded();
 
 			const cycleResult: ModelCycleResult = {
 				model: next.model,
