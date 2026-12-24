@@ -72,7 +72,7 @@ async function handleMcpCommand(
 	const subcommand = args[0] ?? "";
 	if (subcommand === "") {
 		if (!ctx.hasUI || ctx.mode !== "tui") {
-			ctx.ui.notify(await renderStatus("MCP servers", service));
+			ctx.ui.notify(await renderStatus("MCP servers", pi, service));
 		} else {
 			await showMcpManager(ctx, pi, service, (command, name, commandCtx, commandNotify) =>
 				handleMcpCommand([command, name], commandCtx, pi, service, commandNotify),
@@ -85,7 +85,7 @@ async function handleMcpCommand(
 		return;
 	}
 	if (subcommand === "status") {
-		await notifyStatus(ctx, service);
+		await notifyStatus(ctx, pi, service);
 		return;
 	}
 	if (subcommand === "add") {
@@ -97,11 +97,11 @@ async function handleMcpCommand(
 		return;
 	}
 	if (subcommand === "test") {
-		await testServer(args[1] ?? "", ctx, service, notify);
+		await testServer(args[1] ?? "", ctx, pi, service, notify);
 		return;
 	}
 	if (subcommand === "logs") {
-		showLogs(args[1] ?? "", ctx, service);
+		showLogs(args[1] ?? "", ctx, pi, service);
 		return;
 	}
 	if (subcommand === "reconnect") {
@@ -113,12 +113,14 @@ async function handleMcpCommand(
 
 type McpCommandService = ReturnType<typeof getMcpService>;
 
-async function notifyStatus(ctx: ExtensionCommandContext, service: McpCommandService): Promise<void> {
-	ctx.ui.notify(await renderStatus("MCP status", service));
+async function notifyStatus(ctx: ExtensionCommandContext, pi: object, service: McpCommandService): Promise<void> {
+	ctx.ui.notify(await renderStatus("MCP status", pi, service));
 }
 
-async function renderStatus(title: string, service: McpCommandService): Promise<string> {
-	const rows = await buildMcpStatusRows(service.getServerSnapshots(), (name) => service.getServerExposureStatus(name));
+async function renderStatus(title: string, pi: object, service: McpCommandService): Promise<string> {
+	const rows = await buildMcpStatusRows(service.getOwnServerSnapshots(pi), (name) =>
+		service.getServerExposureStatus(name),
+	);
 	return formatMcpStatus(title, rows);
 }
 
@@ -155,8 +157,8 @@ async function setServerEnabled(
 	name: string,
 	enabled: boolean,
 ): Promise<void> {
-	if (!ensureKnown(name, ctx, service)) return;
-	const problem = service.getServerSnapshots().find((server) => server.name === name)?.problem;
+	if (!ensureKnown(name, ctx, pi, service)) return;
+	const problem = service.getOwnServerSnapshots(pi).find((server) => server.name === name)?.problem;
 	if (enabled && problem) {
 		ctx.ui.notify(`MCP server ${name} is invalid: ${problem}`, "error");
 		return;
@@ -173,10 +175,11 @@ async function setServerEnabled(
 async function testServer(
 	name: string,
 	ctx: ExtensionCommandContext,
+	pi: object,
 	service: McpCommandService,
 	notify: Notify = (text, type) => ctx.ui.notify(text, type),
 ): Promise<void> {
-	if (!ensureKnown(name, ctx, service, notify)) return;
+	if (!ensureKnown(name, ctx, pi, service, notify)) return;
 	const connection = service.getConnection(name);
 	if (connection === undefined) return;
 	const started = Date.now();
@@ -195,8 +198,8 @@ async function testServer(
 	}
 }
 
-function showLogs(name: string, ctx: ExtensionCommandContext, service: McpCommandService): void {
-	if (!ensureKnown(name, ctx, service)) return;
+function showLogs(name: string, ctx: ExtensionCommandContext, pi: object, service: McpCommandService): void {
+	if (!ensureKnown(name, ctx, pi, service)) return;
 	const lines = service.getLogLines(name, 20);
 	ctx.ui.notify(lines.length === 0 ? `MCP logs for ${name}: (empty)` : lines.join("\n"));
 }
@@ -208,7 +211,7 @@ async function reconnectServer(
 	service: McpCommandService,
 	notify: Notify = (text, type) => ctx.ui.notify(text, type),
 ): Promise<void> {
-	if (!ensureKnown(name, ctx, service, notify)) return;
+	if (!ensureKnown(name, ctx, pi, service, notify)) return;
 	try {
 		await service.reconnectServer(name);
 		await reattachSession(service, ctx, pi);
@@ -222,14 +225,13 @@ async function reconnectServer(
 function ensureKnown(
 	name: string,
 	ctx: ExtensionCommandContext,
+	pi: object,
 	service: McpCommandService,
 	notify: Notify = (text, type) => ctx.ui.notify(text, type),
 ): boolean {
-	if (name.length > 0 && service.getServerSnapshots().some((snapshot) => snapshot.name === name)) return true;
-	const known = service
-		.getServerSnapshots()
-		.map((snapshot) => snapshot.name)
-		.join(", ");
+	const servers = service.getOwnServerSnapshots(pi);
+	if (name.length > 0 && servers.some((snapshot) => snapshot.name === name)) return true;
+	const known = servers.map((snapshot) => snapshot.name).join(", ");
 	notify(`Unknown MCP server: ${name || "<missing>"}\nKnown MCP servers: ${known || "(none)"}`, "error");
 	return false;
 }

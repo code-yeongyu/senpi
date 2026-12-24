@@ -17,7 +17,7 @@ import type {
 import { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { shortHash } from "../utils/hash.ts";
 import { headersToRecord } from "../utils/headers.ts";
-import { parseStreamingJson } from "../utils/json-parse.ts";
+import { parseStreamingJson, StreamingJsonAccumulator } from "../utils/json-parse.ts";
 import { getPiUserAgent } from "../utils/pi-user-agent.ts";
 import { attachProviderDiagnostic } from "../utils/provider-diagnostic-carrier.ts";
 import { classifyProviderFailure } from "../utils/provider-diagnostic-vocabulary.ts";
@@ -134,6 +134,9 @@ export const stream: StreamFunction<"mistral-conversations", MistralOptions> = (
 
 	(async () => {
 		const output = createOutput(model);
+		// Streamed argument JSON stays here, never on the block: every event carries the live `output`, so a field on a
+		// block reaches whatever serializes that event, at whatever moment it runs (senpi#9324).
+		const argumentParsers: ArgumentParsers = new Map();
 
 		try {
 			const apiKey = options?.apiKey;
@@ -162,7 +165,7 @@ export const stream: StreamFunction<"mistral-conversations", MistralOptions> = (
 			}
 			const mistralStream = await requestMistralStream(model, payload, apiKey, options);
 			stream.push({ type: "start", partial: output });
-			await consumeChatStream(model, output, stream, mistralStream, options?.onProviderStreamEvent);
+			await consumeChatStream(model, output, stream, mistralStream, argumentParsers, options?.onProviderStreamEvent);
 
 			if (options?.signal?.aborted) {
 				throw new Error("Request was aborted");
@@ -178,6 +181,9 @@ export const stream: StreamFunction<"mistral-conversations", MistralOptions> = (
 			stream.push({ type: "done", reason: output.stopReason, message: output });
 			stream.end();
 		} catch (error) {
+			for (const [block, argumentParser] of argumentParsers) {
+				block.arguments = parseStreamingJson(argumentParser.raw);
+			}
 			output.stopReason = options?.signal?.aborted ? "aborted" : "error";
 			const providerDiagnostic = output.stopReason === "error" ? readProviderDiagnostic(error) : undefined;
 			if (providerDiagnostic !== undefined) output.providerDiagnostic = providerDiagnostic;
@@ -574,20 +580,20 @@ function getMistralCachedPromptTokens(usage: unknown, promptTokens: number): num
 	return Math.min(promptTokens, Math.max(0, cachedTokens));
 }
 
+type ArgumentParsers = Map<ToolCall, StreamingJsonAccumulator<ToolCall["arguments"]>>;
+
 async function consumeChatStream(
 	model: Model<"mistral-conversations">,
 	output: AssistantMessage,
 	stream: AssistantMessageEventStream,
 	mistralStream: AsyncIterable<MistralCompletionEvent>,
+	argumentParsers: ArgumentParsers,
 	onProviderStreamEvent: StreamOptions["onProviderStreamEvent"],
 ): Promise<void> {
 	let currentBlock: TextContent | ThinkingContent | null = null;
 	const blocks = output.content;
 	const blockIndex = () => blocks.length - 1;
 	const toolBlocksByKey = new Map<string | number, number>();
-	// Streamed argument JSON stays here, never on the block: every event carries the live `output`, so a field on a
-	// block reaches whatever serializes that event, at whatever moment it runs (senpi#9324).
-	const partialArgsByKey = new Map<string | number, string>();
 
 	const finishCurrentBlock = (block?: typeof currentBlock) => {
 		if (!block) return;
@@ -748,9 +754,9 @@ async function consumeChatStream(
 				typeof toolCall.function.arguments === "string"
 					? toolCall.function.arguments
 					: JSON.stringify(toolCall.function.arguments || {});
-			const partialArgs = (partialArgsByKey.get(key) ?? "") + argsDelta;
-			partialArgsByKey.set(key, partialArgs);
-			block.arguments = parseStreamingJson<ToolCall["arguments"]>(partialArgs);
+			const argumentParser = argumentParsers.get(block) ?? new StreamingJsonAccumulator<ToolCall["arguments"]>();
+			argumentParsers.set(block, argumentParser);
+			block.arguments = argumentParser.append(argsDelta);
 			stream.push({
 				type: "toolcall_delta",
 				contentIndex: toolBlocksByKey.get(key)!,
@@ -761,10 +767,10 @@ async function consumeChatStream(
 	}
 
 	finishCurrentBlock(currentBlock);
-	for (const [key, index] of toolBlocksByKey) {
+	for (const index of toolBlocksByKey.values()) {
 		const block = output.content[index];
 		if (block.type !== "toolCall") continue;
-		block.arguments = parseStreamingJson<ToolCall["arguments"]>(partialArgsByKey.get(key));
+		block.arguments = parseStreamingJson<ToolCall["arguments"]>(argumentParsers.get(block)?.raw);
 		stream.push({
 			type: "toolcall_end",
 			contentIndex: index,
