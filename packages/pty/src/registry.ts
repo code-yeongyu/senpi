@@ -227,18 +227,15 @@ export class SessionRegistry<TSession extends SessionRegistrySession = SessionRe
 		return count;
 	}
 
+	/**
+	 * Removes exited sessions until every create on its way has a slot. The need is read again after each removal:
+	 * another create can arrive while one waits for a cleanup (senpi#9595).
+	 */
 	private async enforceCapacityForCreate(): Promise<void> {
 		this.refreshExitedStates();
-		await this.pruneExitedUntilAtMost(this.maxSessions - this.pendingCreates);
-		if (this.entries.size + this.pendingCreates > this.maxSessions) {
-			throw new SessionRegistryCapacityError(this.maxSessions);
-		}
-	}
-
-	private async pruneExitedUntilAtMost(maxSize: number): Promise<void> {
-		while (this.entries.size > maxSize) {
+		while (this.entries.size + this.pendingCreates > this.maxSessions) {
 			const entry = this.findLeastRecentlyUsedExited();
-			if (!entry) return;
+			if (!entry) throw new SessionRegistryCapacityError(this.maxSessions);
 			await this.cleanupDetachedChildren(entry);
 			await entry.session.stopLeftover?.();
 			this.removeEntry(entry.id);
