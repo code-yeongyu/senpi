@@ -159,13 +159,14 @@ describe("anthropic-subscription per-session state after the session ends", () =
 	});
 
 	it("keeps the extension-removal cause only while the session lives on", async () => {
+		const removed = [{ path: "<builtin:claude-sdk-oauth>", resolvedPath: "<builtin:claude-sdk-oauth>" }];
 		await fire("session_start", { reason: "new" });
 		await fire("session_shutdown", { reason: "new" });
-		await fire("session_extensions_removed", { reason: "new", removed: [] });
+		await fire("session_extensions_removed", { reason: "new", removed });
 		expect(bindingInvalidationReason(SESSION_ID)).toBeUndefined();
 
 		await fire("session_start", { reason: "new" });
-		await fire("session_extensions_removed", { reason: "reload", removed: [] });
+		await fire("session_extensions_removed", { reason: "reload", removed });
 		expect(bindingInvalidationReason(SESSION_ID)).toBe("extensions_removed");
 	});
 });
