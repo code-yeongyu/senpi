@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CodemodeSessionManager } from "../src/extension/session-manager.ts";
 import senpiCodemode, { type CodemodeExtensionAPI } from "../src/index.ts";
 import { EVAL_EXECUTION_EVENT } from "../src/tool/eval-execution-event.ts";
+import { WAKE_SOURCE_STATE_EVENT, type WakeSourceState } from "../src/extension/wake-source-state.ts";
 import { Deferred, FakeKernel, fakeExtensionContext } from "./eval/fakes.ts";
 
 interface RegisteredHandler {
@@ -147,9 +148,23 @@ describe("codemode reload veto while a cell runs", () => {
 			.find((entry) => entry.event === "session_before_reload")
 			?.handler({ type: "session_before_reload" }, ctx);
 
+	/** Settles once a detached cell was counted and no cell is counted any more: its completion notice was delivered. */
+	function cellsAnnounced(pi: FakePi): Promise<void> {
+		const announced = new Deferred<void>();
+		let counted = false;
+		pi.events.emit = (channel, data) => {
+			if (channel !== WAKE_SOURCE_STATE_EVENT) return;
+			const active = (data as WakeSourceState).activeCount > 0;
+			if (counted && !active) announced.resolve(undefined);
+			counted ||= active;
+		};
+		return announced.promise;
+	}
+
 	async function detachedCell(cellId: string) {
 		vi.useFakeTimers();
 		const pi = new FakePi();
+		const announced = cellsAnnounced(pi);
 		const kernel = new FakeKernel([]);
 		senpiCodemode(pi, { createSessionManager: () => ({ ...makeManager(), getKernel: async () => kernel }) });
 		const ctx = { ...sessionContext(), mode: "tui" as const };
@@ -167,26 +182,27 @@ describe("codemode reload veto while a cell runs", () => {
 		await started;
 		await vi.advanceTimersByTimeAsync(30_000);
 		await call;
-		return { pi, kernel, ctx };
+		return { pi, kernel, ctx, announced };
 	}
 
 	it("holds a reload off for a detached cell and lets it through once the cell ends", async () => {
-		const { pi, kernel, ctx } = await detachedCell("long-work");
+		const { pi, kernel, ctx, announced } = await detachedCell("long-work");
 		expect(await askReload(pi, ctx)).toMatchObject({ cancel: true, reason: expect.stringContaining("long-work") });
 		expect(kernel.interrupts).toEqual([]);
 
 		kernel.completeDeferredRun({ type: "result", cellId: "long-work", ok: true, valueRepr: "1", durationMs: 1 });
-		await vi.advanceTimersByTimeAsync(0);
+		await announced;
 		expect(await askReload(pi, ctx)).toBeUndefined();
 	});
 
 	it("lets a reload through at the cell's own deadline when the cell never ends", async () => {
-		const { pi, kernel, ctx } = await detachedCell("never-ends");
+		const { pi, kernel, ctx, announced } = await detachedCell("never-ends");
 		await vi.advanceTimersByTimeAsync(7_100_000);
 		expect(await askReload(pi, ctx)).toMatchObject({ cancel: true });
 
 		await vi.advanceTimersByTimeAsync(100_000);
 		expect(kernel.interrupts).toHaveLength(1);
+		await announced;
 		expect(await askReload(pi, ctx)).toBeUndefined();
 	});
 
@@ -196,7 +212,6 @@ describe("codemode reload veto while a cell runs", () => {
 		const sent = join(directory, "sent.txt");
 		const betweenWrites = new Deferred<void>();
 		const release = new Deferred<void>();
-		const settled = new Deferred<void>();
 		const pi = new (class extends FakePi {
 			override async executeTool(): Promise<never> {
 				betweenWrites.resolve(undefined);
@@ -205,9 +220,7 @@ describe("codemode reload veto while a cell runs", () => {
 			}
 		})();
 		pi.setActiveTools(["eval", "pause"]);
-		pi.events.emit = (channel) => {
-			if (channel === EVAL_EXECUTION_EVENT) settled.resolve(undefined);
-		};
+		const announced = cellsAnnounced(pi);
 		const ctx = { ...sessionContext(), mode: "tui" as const };
 		senpiCodemode(pi);
 		const reload = async (): Promise<"held" | "reloaded"> => {
@@ -235,7 +248,7 @@ describe("codemode reload veto while a cell runs", () => {
 
 			expect(await reload()).toBe("held");
 			release.resolve(undefined);
-			await settled.promise;
+			await announced;
 
 			expect(await readFile(sent, "utf8")).toBe("first\nsecond\n");
 			expect(await reload()).toBe("reloaded");
