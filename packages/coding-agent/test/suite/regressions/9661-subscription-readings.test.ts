@@ -137,6 +137,26 @@ describe("get_subscription_limits says how far the readings are (senpi#9661)", (
 		expect(usage.readings()).toEqual({ state: "finished", unread: [] });
 	});
 
+	it("does not take a store it could not read, or cannot yet, for nobody signed in", async () => {
+		let unsure: "unreadable" | "locked" | undefined = "unreadable";
+		const usage = poller([], { accountsUnsure: () => unsure });
+		await usage.pollOnce();
+		expect(usage.readings()).toEqual({ state: "failed", reason: "accounts_unreadable", unread: [] });
+		unsure = "locked";
+		expect(usage.readings()).toEqual({ state: "reading", unread: [] });
+		unsure = undefined;
+		expect(usage.readings()).toEqual({ state: "finished", unread: [] });
+	});
+
+	it("finishes for an account whose provider answers without any limits", async () => {
+		const usage = poller([chatgpt()], { fetch: async () => ({ plan_type: "plus" }) });
+		await usage.pollOnce();
+		expect(usage.readings()).toEqual({
+			state: "finished",
+			unread: [{ provider: "chatgpt-subscription", account: "main", reason: "no_limits" }],
+		});
+	});
+
 	it("tells a stored Claude account that needs a sign-in, which no poll asks about", async () => {
 		const stored = {
 			type: "oauth",

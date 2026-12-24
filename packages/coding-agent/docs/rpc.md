@@ -6226,9 +6226,10 @@ nothing has reported for is absent - unknown, never 0%. The command only reads a
 `readings` says what an absent account means. `state` is `reading` while an account's first look is not through,
 `finished` once every look is over, and `failed` when the looks cannot run, with a `reason`: `not_polling` (print
 mode, `--offline`), `accounts_unreadable` or `poll_failed`. `unread` names the stored accounts that have no entry in
-`accounts`, each with a `reason`: `reading`, `token_expired` (renewed on the account's next turn),
-`keychain_unreadable`, `sign_in_required` or `no_token`. With `finished`, no `accounts` and no `unread`, nobody is
-signed in. Treat an unknown `state` or `reason`, and an answer without `readings` (an older engine), as unknown.
+`accounts`, each with a `reason`: `reading`, `no_limits` (the provider answered without any), `token_expired`
+(renewed on the account's next turn), `keychain_unreadable`, `sign_in_required` or `no_token`. With `finished`, no
+`accounts` and no `unread`, nobody is signed in. After a sign-in the answer can be up to 30 seconds old. Treat an
+unknown `state` or `reason`, and an answer without `readings` (an older engine), as unknown.
 
 `account` is the credential slot that served the request: a stored account's name, `env` for an
 environment key, `default` for a single credential; it never carries key material. Each window has an `id`

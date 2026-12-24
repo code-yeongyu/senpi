@@ -68,6 +68,8 @@ export interface UsagePollerDeps {
 	readonly listAccounts: () => Promise<PollAccount[]>;
 	/** The stored accounts `listAccounts` leaves out. */
 	readonly listUnaskable?: () => Promise<UnaskableAccount[]>;
+	/** Why the accounts listed last are not known to be all: the account store could not be read, or is still locked. */
+	readonly accountsUnsure?: () => "unreadable" | "locked" | undefined;
 	readonly fetch: UsageFetch;
 	readonly now: () => number;
 }
@@ -130,8 +132,15 @@ export class UsagePoller {
 			),
 			...(seen?.unaskable ?? []).filter((account) => !shown.has(usageKey(account.provider, account.account))),
 		];
-		if (this.#failure !== undefined) return { state: "failed", reason: this.#failure, unread };
-		const reading = seen === undefined || unread.some((account) => account.reason === "reading");
+		// An unreadable store lists no accounts instead of failing: that must never pass for "nobody is signed in".
+		const unsure = this.#deps.accountsUnsure?.();
+		const failure = this.#failure ?? (unsure === "unreadable" ? "accounts_unreadable" : undefined);
+		if (failure !== undefined) return { state: "failed", reason: failure, unread };
+		const listed = (seen?.accounts.size ?? 0) + (seen?.unaskable.length ?? 0) > 0;
+		const reading =
+			seen === undefined ||
+			(unsure === "locked" && !listed) ||
+			unread.some((account) => account.reason === "reading");
 		return { state: reading ? "reading" : "finished", unread };
 	}
 
@@ -278,7 +287,9 @@ function isBlankDue(cache: UsageCacheFile, key: string, now: number, provider: U
 
 /** A token renewed after a look that found none is asked with next, so that account counts as being read. */
 function unreadReason(account: PollAccount, reading: CachedReading | undefined): UnreadReason {
-	if (reading?.pending !== true) return "reading";
+	if (reading === undefined) return "reading";
+	// Answered, but with no limits to show: the store keeps no record of that.
+	if (reading.pending !== true) return "no_limits";
 	if (reading.keychainUnreadable) return "keychain_unreadable";
 	if (account.expired === undefined) return "no_token";
 	return account.expired() ? "token_expired" : "reading";
@@ -397,6 +408,8 @@ export function startSubscriptionUsagePolling(options: {
 			return [...named.map((account) => ({ ...account, displayOnly: true as const })), ...live];
 		},
 		listUnaskable: () => listUnaskableAccounts({ ...sources, store: { read: async (id) => storage.get(id) } }),
+		accountsUnsure: () =>
+			storage.getLoadError() !== undefined ? "unreadable" : storage.isCredentialStoreBusy() ? "locked" : undefined,
 		fetch: fetchUsageJson,
 		now: Date.now,
 	});

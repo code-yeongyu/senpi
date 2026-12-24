@@ -48,7 +48,13 @@ export interface PollAccount {
 }
 
 /** Why a signed-in account has no reading to show. */
-export type UnreadReason = "reading" | "token_expired" | "keychain_unreadable" | "sign_in_required" | "no_token";
+export type UnreadReason =
+	| "reading"
+	| "no_limits"
+	| "token_expired"
+	| "keychain_unreadable"
+	| "sign_in_required"
+	| "no_token";
 
 /** A stored account that no poll can ask about. */
 export interface UnaskableAccount {
