@@ -173,13 +173,25 @@ export class RetryFallbackController {
 
 	/** Before agent_end no hold has been recorded yet. Preview it rather than excluding the whole gateway. */
 	canTryAfterLimit(message: AssistantMessage): boolean {
-		const failed = { provider: message.provider, id: message.model };
+		const failed = this.askedModel(message);
 		const preview = this.unusable.previewLimit(failed, message);
 		return this.nextCandidate(false, false, undefined, preview) !== undefined;
 	}
 
 	limitScope(message: AssistantMessage): UsageLimitScope | undefined {
-		return this.unusable.scope({ provider: message.provider, id: message.model }, message);
+		return this.unusable.scope(this.askedModel(message), message);
+	}
+
+	/**
+	 * The model `message` answers for. A provider names the request id, which a catalog alias such as `x-fast` shares
+	 * with `x`, so a response that names it belongs to the active alias (senpi#9580).
+	 */
+	askedModel(message: AssistantMessage): Pick<Model<Api>, "provider" | "id"> {
+		const current = this.deps.getCurrentSelector()?.model;
+		return current?.provider === message.provider &&
+			this.deps.registry.getUpstreamModelId?.(current) === message.model
+			? current
+			: { provider: message.provider, id: message.model };
 	}
 
 	/**

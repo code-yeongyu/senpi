@@ -1446,6 +1446,7 @@ export function createRpcConnectionHandler(
 		model: session.model,
 		modelRegistry: session.modelRegistry,
 		serviceTier: session.serviceTier,
+		fallbackOriginal: session.fallbackOriginalSelector,
 		isProjectTrusted: () => session.settingsManager.isProjectTrusted(),
 		notify: () => {},
 		setSessionModel: async (model) => {

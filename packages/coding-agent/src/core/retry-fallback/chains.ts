@@ -265,9 +265,11 @@ function siblingChainKey(
 }
 
 /** Whether canonical chain entries name `model`, at any thinking level. */
-export function listsModel(entries: readonly string[], model: Model<Api>): boolean {
-	const base = normalizedBase(formatSelector(model));
-	return entries.some((entry) => normalizedBase(entry) === base);
+export function listsModel(entries: readonly string[], model: Model<Api>, lookup: FallbackModelLookup): boolean {
+	return entries.some((entry) => {
+		const selector = parseFallbackSelector(entry, lookup);
+		return selector?.provider === model.provider && selector.id === model.id;
+	});
 }
 
 function formatParsedSelector(selector: FallbackSelector): string {

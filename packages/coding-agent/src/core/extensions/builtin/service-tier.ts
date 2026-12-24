@@ -83,6 +83,8 @@ export interface FastModeContext {
 	modelRegistry: ModelRegistry;
 	/** Tier the host resolved for the active model (scoped/favorite pin or catalog). */
 	serviceTier: ServiceTier | undefined;
+	/** The model an active fallback returns to, as `provider/id`. */
+	fallbackOriginal: string | undefined;
 	isProjectTrusted(): boolean;
 	notify(message: string, level: "info" | "warning" | "error"): void;
 	setSessionModel(model: Model<Api>): Promise<boolean>;
@@ -149,7 +151,10 @@ export async function applyFastMode(ctx: FastModeContext, enabled: boolean): Pro
 	await settingsManager.flush();
 
 	const baseModel = findBaseModel(ctx.modelRegistry, model);
-	const targetModel = enabled ? findFastModel(ctx.modelRegistry, model) : baseModel;
+	const fastModel = findFastModel(ctx.modelRegistry, model);
+	// Turned off on the standard-tier rung of a `-fast` model, the session must not return to that `-fast` model.
+	const leavesFast = fastModel !== undefined && ctx.fallbackOriginal === `${fastModel.provider}/${fastModel.id}`;
+	const targetModel = enabled ? fastModel : (baseModel ?? (leavesFast ? model : undefined));
 	if (targetModel) {
 		if (!(await ctx.setSessionModel(targetModel))) {
 			const message = `Could not switch to ${targetModel.provider}/${targetModel.id}.`;
@@ -165,7 +170,7 @@ export async function applyFastMode(ctx: FastModeContext, enabled: boolean): Pro
 	return { enabled, applied: true, recordedTier: tier, message };
 }
 
-/** Whether the `-fast` model's own fallback chain names its base model, so the standard tier is a rung of its own. */
+/** Whether the `-fast` model's own fallback chain reaches its base model at the standard tier, as a rung of its own. */
 function fallsBackToBase(
 	ctx: ExtensionContext,
 	fastModel: Model<Api>,
@@ -174,9 +179,11 @@ function fallsBackToBase(
 ): boolean {
 	const settings = ctx.sessionSettings.getRetryFallbackSettings();
 	if (!settings.modelFallback) return false;
+	const pin = ctx.scopedModels.find(({ model }) => model.provider === baseModel.provider && model.id === baseModel.id);
+	if ((pin?.serviceTier ?? ctx.modelRegistry.getServiceTier(baseModel)) === PRIORITY_TIER) return false;
 	const chains = canonicalizeFallbackChains(settings.chains, ctx.modelRegistry);
 	const key = resolveChainKey(fastModel, thinking, chains);
-	return key !== undefined && listsModel(chains[key] ?? [], baseModel);
+	return key !== undefined && listsModel(chains[key] ?? [], baseModel, ctx.modelRegistry);
 }
 
 function toCompletions(values: readonly string[], prefix: string): AutocompleteItem[] | null {
@@ -191,6 +198,7 @@ function toFastModeContext(pi: ExtensionAPI, ctx: ExtensionCommandContext): Fast
 		model: ctx.model,
 		modelRegistry: ctx.modelRegistry,
 		serviceTier: ctx.serviceTier,
+		fallbackOriginal: ctx.sessionSettings.getFallbackStatus()?.originalSelector,
 		isProjectTrusted: () => ctx.isProjectTrusted(),
 		notify: (message, level) => ctx.ui.notify(message, level),
 		setSessionModel: (model) => pi.setSessionModel(model),
@@ -214,8 +222,12 @@ export default function serviceTierExtension(pi: ExtensionAPI): void {
 	 * sent — so this toggle drives the request field directly. See issue #545.
 	 */
 	let sessionFastMode = false;
-	/** The `-fast` model this session was started on and stays on: that choice outranks a remembered "auto". */
+	/** The `-fast` model this session was started on and stays on. Until a model is picked, it outranks a remembered "auto". */
 	let startedOnFastKey: string | undefined;
+	/** Set while this extension itself moves the session back to that `-fast` model: that switch is not a pick. */
+	let returningToFast = false;
+	/** The `-fast` model the start swapped for its base model, until the first turn or a model pick. */
+	let swappedFast: Model<Api> | undefined;
 	/**
 	 * The per-model memory tier `/fast` last wrote or read for the active base model this
 	 * session. Lives only to suppress an inherited priority when the user turns fast off in
@@ -232,6 +244,7 @@ export default function serviceTierExtension(pi: ExtensionAPI): void {
 		const settingsManager = SettingsManager.create(ctx.cwd, ctx.agentDir, { projectTrusted: ctx.isProjectTrusted() });
 		settingsServiceTier = settingsManager.getOpenAIServiceTier();
 		startedOnFastKey = undefined;
+		swappedFast = undefined;
 
 		const model = ctx.model;
 		if (model?.api !== OPENAI_CODEX_RESPONSES_API) {
@@ -257,13 +270,11 @@ export default function serviceTierExtension(pi: ExtensionAPI): void {
 		// On its base model the session could not fall back to that model: the controller would skip the standard tier as
 		// the rung in flight (senpi#9580). So it stays on the `-fast` model, and the catalog tier is what makes it fast.
 		const staysOnFast = baseModel !== undefined && fallsBackToBase(ctx, model, baseModel, requestedThinkingLevel);
-		if (baseModel) {
-			if (staysOnFast) {
-				startedOnFastKey = `${model.provider}/${model.id}`;
-				pi.setSessionFastMode(false);
-			}
-			// Selecting the `-fast` model again resolves the catalog tier that turning fast mode off just cleared.
-			await pi.setSessionModel(staysOnFast ? model : baseModel);
+		if (staysOnFast) {
+			startedOnFastKey = `${model.provider}/${model.id}`;
+		} else if (baseModel) {
+			await pi.setSessionModel(baseModel);
+			swappedFast = model;
 			if (requestedThinkingLevel !== undefined) {
 				pi.setSessionThinkingLevel(requestedThinkingLevel);
 			}
@@ -281,6 +292,27 @@ export default function serviceTierExtension(pi: ExtensionAPI): void {
 		liveMemoryTier = staysOnFast ? PRIORITY_TIER : remembered;
 	});
 
+	// A single-session RPC client sends its chains (`set_retry_fallback`) after session_start and before the first turn.
+	pi.on("before_agent_start", async (_event, ctx) => {
+		const fastModel = swappedFast;
+		swappedFast = undefined;
+		if (!fastModel || !ctx.model || ctx.effectiveServiceTier !== PRIORITY_TIER) return;
+		const baseModel = findBaseModel(ctx.modelRegistry, fastModel);
+		if (baseModel?.id !== ctx.model.id || baseModel.provider !== ctx.model.provider) return;
+		const thinkingLevel = pi.getThinkingLevel();
+		if (!fallsBackToBase(ctx, fastModel, baseModel, thinkingLevel)) return;
+		startedOnFastKey = `${fastModel.provider}/${fastModel.id}`;
+		sessionFastMode = false;
+		pi.setSessionFastMode(false);
+		returningToFast = true;
+		try {
+			await pi.setSessionModel(fastModel);
+		} finally {
+			returningToFast = false;
+		}
+		pi.setSessionThinkingLevel(thinkingLevel);
+	});
+
 	pi.on("model_select", (event, ctx) => {
 		// A model switch changes the base key the memory lives under, so the live tier is RE-DERIVED
 		// for the incoming model instead of merely dropped: dropping it would leave a remembered
@@ -290,8 +322,13 @@ export default function serviceTierExtension(pi: ExtensionAPI): void {
 		const settingsManager = SettingsManager.create(ctx.cwd, ctx.agentDir, { projectTrusted: ctx.isProjectTrusted() });
 		const memoryModel = resolveServiceTierMemoryModel(ctx.modelRegistry, event.model);
 		liveMemoryKey = `${memoryModel.provider}/${memoryModel.id}`;
+		const selectedKey = `${event.model.provider}/${event.model.id}`;
+		if (event.source !== "fallback" && event.source !== "fallback-revert" && !returningToFast) {
+			swappedFast = undefined;
+			startedOnFastKey = undefined;
+		}
 		liveMemoryTier =
-			`${event.model.provider}/${event.model.id}` === startedOnFastKey
+			selectedKey === startedOnFastKey
 				? PRIORITY_TIER
 				: getRememberedServiceTier(settingsManager, ctx.modelRegistry, event.model);
 
@@ -346,7 +383,6 @@ export default function serviceTierExtension(pi: ExtensionAPI): void {
 			// model_select and clears the live tier). Keyed to the active base model so a later switch
 			// cannot carry it across models.
 			if (result.applied && ctx.model) {
-				startedOnFastKey = undefined;
 				const memoryModel = resolveServiceTierMemoryModel(ctx.modelRegistry, ctx.model);
 				liveMemoryKey = `${memoryModel.provider}/${memoryModel.id}`;
 				liveMemoryTier = result.recordedTier;

@@ -422,7 +422,7 @@ import { RequiredCompactionError } from "./required-compaction-error.ts";
 import type { ResourceExtensionPaths, ResourceLoader } from "./resource-loader.ts";
 import { isBillingErrorMessage } from "./retry-fallback/billing.ts";
 import { fallbackClassificationText } from "./retry-fallback/classification-text.ts";
-import { formatSelector } from "./retry-fallback/chains.ts";
+import { baseSelector, formatSelector } from "./retry-fallback/chains.ts";
 import {
 	acquireFallbackCircuits,
 	createFallbackCircuitAccess,
@@ -5063,7 +5063,7 @@ export class AgentSession {
 					assistantMsg.stopReason !== "aborted" &&
 					!isClassifierRefusal(assistantMsg);
 				if (succeeded) {
-					this._retryFallback.noteServed(`${assistantMsg.provider}/${assistantMsg.model}`);
+					this._retryFallback.noteServed(baseSelector(this._retryFallback.askedModel(assistantMsg)));
 					this._forcedToolChoiceRecovery.recordSuccess(this._modelForMessage(assistantMsg) ?? this.model);
 				}
 				if (succeeded && assistantMsg.stopReason !== "length") {
@@ -5535,7 +5535,7 @@ export class AgentSession {
 	/** The first streamed content from the probed entry proves it serves again. */
 	private _acceptCircuitProbeOnProgress(message: AssistantMessage, event: AssistantMessageEvent): void {
 		const probing = this._retryFallback.probes.probing;
-		if (probing === undefined || `${message.provider}/${message.model}` !== probing) return;
+		if (probing === undefined || baseSelector(this._retryFallback.askedModel(message)) !== probing) return;
 		const streamedContent =
 			(event.type === "text_delta" || event.type === "thinking_delta" || event.type === "toolcall_delta") &&
 			event.delta.length > 0;
@@ -6152,6 +6152,11 @@ export class AgentSession {
 
 	get serviceTier(): ServiceTier | undefined {
 		return this._currentServiceTier;
+	}
+
+	/** The model an active fallback returns to, as `provider/id`. */
+	get fallbackOriginalSelector(): string | undefined {
+		return this._retryFallback.activeState?.originalSelector;
 	}
 
 	/**

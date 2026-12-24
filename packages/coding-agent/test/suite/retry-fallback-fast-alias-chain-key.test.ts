@@ -1,6 +1,9 @@
+import { join } from "node:path";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it } from "vitest";
+import { applyRetryFallbackProfile } from "../../src/core/agent-session-runtime.ts";
 import serviceTierExtension from "../../src/core/extensions/builtin/service-tier.ts";
+import { fallbackCircuitsFor } from "../../src/core/retry-fallback/circuit.ts";
 import { registerFallbackModels } from "./fallback-provider-fixture.ts";
 import { createHarness, type Harness } from "./harness.ts";
 
@@ -25,14 +28,17 @@ const TIER_REFUSED = "400 The requested service tier is not available for this m
  */
 describe("a chain keyed by a -fast alias governs the base model the session runs on", () => {
 	const harnesses: Harness[] = [];
+	let now = 0;
 
 	afterEach(() => {
 		while (harnesses.length) harnesses.pop()?.cleanup();
+		now = 0;
 	});
 
 	async function startOnFastAlias(
 		fallbackChains: Record<string, string[]>,
 		modelServiceTiers?: Record<string, "auto">,
+		basePin?: "priority",
 	): Promise<Harness> {
 		const harness = await createHarness({
 			api: "openai-codex-responses",
@@ -40,7 +46,7 @@ describe("a chain keyed by a -fast alias governs the base model the session runs
 			models: [{ id: FAST_ID }, { id: BASE_ID }, { id: OTHER_ID }, { id: FALLBACK_ID }],
 			upstreamModelId: BASE_ID,
 			serviceTier: "priority",
-			fallbackNow: () => 0,
+			fallbackNow: () => now,
 			extensionFactories: [serviceTierExtension],
 			fileSettings: modelServiceTiers !== undefined,
 			settings: {
@@ -50,6 +56,8 @@ describe("a chain keyed by a -fast alias governs the base model the session runs
 		});
 		harnesses.push(harness);
 		registerFallbackModels(harness, "my-proxy", [FALLBACK_ID]);
+		const base = harness.getModel(BASE_ID);
+		if (base && basePin) harness.session.setScopedModels([{ model: base, serviceTier: basePin }]);
 		await harness.session.bindExtensions({});
 		return harness;
 	}
@@ -127,6 +135,100 @@ describe("a chain keyed by a -fast alias governs the base model the session runs
 			[CODEX_PROVIDER, FAST_ID, "priority"],
 			[CODEX_PROVIDER, OTHER_ID, undefined],
 			[CODEX_PROVIDER, BASE_ID, undefined],
+		]);
+	});
+
+	it("#given the standard tier answering #when /fast off runs #then the session stays on the base model, also after a reload", async () => {
+		const harness = await startOnFastAlias({ [FAST]: [BASE] }, {});
+		const requests = script(harness, [refused(), fauxAssistantMessage("one"), fauxAssistantMessage("two")]);
+
+		await harness.session.prompt("hello");
+		await harness.session.prompt("/fast off");
+		await harness.session.prompt("again");
+		expect(requests.slice(1)).toEqual(Array(2).fill([CODEX_PROVIDER, BASE_ID, undefined]));
+
+		await harness.session.reload();
+		expect([harness.session.model?.id, harness.session.isFastModeActive()]).toEqual([BASE_ID, false]);
+	});
+
+	/** The real Codex path sends the request id, so an answer to `x-fast` names `x`. */
+	function answerAsRequestId(harness: Harness): void {
+		const { agent } = harness.session;
+		const stream = agent.streamFunction;
+		agent.streamFunction = (model, context, options) =>
+			stream(model.id === FAST_ID ? { ...model, id: BASE_ID } : model, context, options);
+	}
+
+	it("#given answers that name the base model #when a model limit fails the fast tier #then the standard tier answers", async () => {
+		const harness = await startOnFastAlias({ [FAST]: [BASE] });
+		answerAsRequestId(harness);
+		harness.setResponses([
+			{
+				...fauxAssistantMessage("", { stopReason: "error", errorMessage: USAGE_LIMIT }),
+				errorCause: { type: "usage_limit", scope: "model" },
+			},
+			fauxAssistantMessage("standard answer"),
+		]);
+
+		await harness.session.prompt("hello");
+
+		expect(harness.eventsOfType("retry_fallback_applied").map((event) => [event.from, event.to])).toEqual([
+			[FAST, BASE],
+		]);
+	});
+
+	it("#given answers that name the base model #when the fast tier streams again on a half-open probe #then its circuit closes", async () => {
+		const harness = await startOnFastAlias({ [FAST]: [BASE] });
+		answerAsRequestId(harness);
+		const breaker = fallbackCircuitsFor(join(harness.tempDir, "agent"));
+		const isOpen = () => breaker.isOpen(FAST, now, "sibling");
+		const overloaded = () => fauxAssistantMessage("", { stopReason: "error", errorMessage: "HTTP 503: overloaded" });
+		harness.setResponses([
+			...Array.from({ length: 4 }, overloaded),
+			fauxAssistantMessage("standard answer"),
+			fauxAssistantMessage("fast answer ".repeat(20)),
+		]);
+
+		await harness.session.prompt("hello");
+		expect(isOpen()).toBe(true);
+		now = 3_600_000;
+		const openWhileStreaming: boolean[] = [];
+		harness.session.subscribe((event) => {
+			if (event.type === "message_update") openWhileStreaming.push(isOpen());
+		});
+		await harness.session.prompt("again");
+
+		expect(harness.session.model?.id).toBe(FAST_ID);
+		expect(openWhileStreaming.at(-1)).toBe(false);
+		expect(isOpen()).toBe(false);
+	});
+
+	it("#given a chain that arrives after session_start #when the fast tier is refused in the first turn #then the standard tier answers", async () => {
+		const harness = await startOnFastAlias({});
+		expect(harness.session.model?.id).toBe(BASE_ID);
+		applyRetryFallbackProfile(harness.settingsManager, { modelFallback: true, fallbackChains: { [FAST]: [BASE] } });
+		const requests = script(harness, [
+			refused(),
+			fauxAssistantMessage("standard answer"),
+			fauxAssistantMessage("fast answer"),
+		]);
+
+		await harness.session.prompt("hello");
+		expect(harness.session.effectiveServiceTier).toBeUndefined();
+		await harness.session.prompt("again");
+
+		expect(requests.map(([, , tier]) => tier)).toEqual(["priority", undefined, "priority"]);
+	});
+
+	it("#given the base model pinned to priority #when the fast tier is refused #then the same request is not sent again", async () => {
+		const harness = await startOnFastAlias({ [FAST]: [BASE, FALLBACK] }, undefined, "priority");
+		const requests = script(harness, [refused(), fauxAssistantMessage("fallback answer")]);
+
+		await harness.session.prompt("hello");
+
+		expect(requests.map(([provider, id]) => [provider, id])).toEqual([
+			[CODEX_PROVIDER, BASE_ID],
+			["my-proxy", FALLBACK_ID],
 		]);
 	});
 
