@@ -1,0 +1,50 @@
+name: QA own native build for 9553
+# One-off, do not merge. The author's prebuilt files are not in this branch as programs; they are only compared, never loaded.
+on:
+  push:
+    branches: [qa/9553-own-native]
+permissions:
+  contents: read
+jobs:
+  build:
+    name: Build and try (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-latest, arch: arm64 }
+          - { os: macos-15-intel, arch: x64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          cache: npm
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.5.0"
+      - name: Build both from source, twice
+        shell: bash
+        run: |
+          set -e; P=packages/tui/native/darwin; echo "OWN $(sw_vers -productVersion) $(uname -m) $(xcrun clang --version | head -1) sdk $(xcrun --sdk macosx --show-sdk-version)"; bash $P/build.sh 2>&1 | sed 's/^/CC /'; for a in arm64 x64; do shasum -a 256 $P/prebuilds/darwin-$a/darwin-platform.node | sed "s/^/OWN first $a /"; done
+          cp -R $P/prebuilds "$RUNNER_TEMP/first"; bash $P/build.sh > /dev/null 2>&1; for a in arm64 x64; do cmp -s "$RUNNER_TEMP/first/darwin-$a/darwin-platform.node" $P/prebuilds/darwin-$a/darwin-platform.node && echo "OWN $a repeats byte for byte" || echo "OWN $a differs between two builds"; done
+      - name: Compare with the author's files, without loading them
+        shell: bash
+        run: |
+          set +e; mkdir -p "$RUNNER_TEMP/f"; for a in arm64 x64; do base64 -D -i qa-foreign/$a.b64 -o "$RUNNER_TEMP/f/$a.bin"; chmod 600 "$RUNNER_TEMP/f/$a.bin"; O=packages/tui/native/darwin/prebuilds/darwin-$a/darwin-platform.node; F="$RUNNER_TEMP/f/$a.bin"
+          for t in "nm -u" "nm -gU" "otool -L" "otool -l" "strings -a"; do diff <($t $O | grep -vE 'darwin-platform|\.bin' | sed -E 's/^[0-9a-f]{16} //' | sort) <($t $F | grep -vE 'darwin-platform|\.bin' | sed -E 's/^[0-9a-f]{16} //' | sort) > d.txt; echo "CMP $a [$t] lines different: $(grep -c '^[<>]' d.txt)"; case "$t" in "otool -l") ;; *) grep '^[<>]' d.txt | head -12 | cut -c1-150 | sed "s/^/CMP   /";; esac; done; otool -tvV $O | sed -E 's/^[0-9a-f]+//' | grep -vE 'platform|bin:' > a.txt; otool -tvV $F | sed -E 's/^[0-9a-f]+//' | grep -vE 'platform|bin:' > b.txt; echo "CMP $a machine code lines ours $(wc -l < a.txt) theirs $(wc -l < b.txt) different $(diff a.txt b.txt | grep -c '^[<>]')"; done; rm -rf "$RUNNER_TEMP/f" qa-foreign; exit 0
+      - name: Try our build
+        shell: bash
+        run: |
+          set +e; F="$PWD/packages/tui/native/darwin/prebuilds/darwin-${{ matrix.arch }}/darwin-platform.node"; S="$(date '+%Y-%m-%d %H:%M:%S')"; node qa-native.cjs "$F"; echo "OWN node exit $?"; bun qa-native.cjs "$F"; echo "OWN bun exit $?"; sleep 5
+          log show --start "$S" --style compact --predicate 'subsystem == "com.apple.TCC" AND (eventMessage CONTAINS "node" OR eventMessage CONTAINS "bun" OR eventMessage CONTAINS "ScreenCapture")' 2>/dev/null | grep -vE '^Timestamp' > tcc.txt; echo "TCC lines naming node, bun or ScreenCapture: $(wc -l < tcc.txt)"; cut -c1-260 tcc.txt | head -12 | sed 's/^/TCC /'
+      - name: Install and test with our build
+        shell: bash
+        run: |
+          set +e +o pipefail; npm ci --ignore-scripts > /dev/null 2>&1; npm run build > /dev/null 2>&1; echo "TEST build exit $?"; cd packages/tui; for f in test/frame-scheduler test/frame-write-equivalence test/render-fps-cap test/ticker-clock test/tui-alt-screen test/markdown-stream-lex; do node --import tsx --test $f.test.ts > o.txt 2>&1; echo "TEST $f exit $? $(grep -E '^. (tests|pass|fail|skipped) ' o.txt | tr '\n' ' ')"; done; ls test | grep -iE 'native|clipboard|platform' | grep test.ts | while read -r f; do node --import tsx --test test/$f > o.txt 2>&1 < /dev/null; echo "TEST $f exit $? $(grep -E '^. (pass|fail|skipped) ' o.txt | tr '\n' ' ')"; done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: own-native-${{ matrix.arch }}-host
+          path: packages/tui/native/darwin/prebuilds
