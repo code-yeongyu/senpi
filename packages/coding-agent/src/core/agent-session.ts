@@ -10339,13 +10339,14 @@ export class AgentSession {
 	/**
 	 * Writes the custom messages a run held back; true when there were any. The run's next request must then read the
 	 * history again: a message it leaves out shows up in the middle of a later one and breaks the prompt cache (senpi#9590).
+	 * A message the session file refuses is reported, and the ones held after it are still written.
 	 */
 	private _flushPendingCustomMessages(): boolean {
 		const pending = this._pendingCustomMessages;
 		this._pendingCustomMessages = [];
 		for (const message of pending) {
 			if (isNoticeDelivery(message)) this._writeNotice(message);
-			else this._appendCustomMessage(message);
+			else this._recordWithoutTurn(message);
 		}
 		return pending.length > 0;
 	}

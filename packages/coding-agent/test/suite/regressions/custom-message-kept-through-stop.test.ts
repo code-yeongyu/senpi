@@ -115,6 +115,30 @@ describe("a custom message that asks for no turn, sent around a stop", () => {
 		await expectDeliveredOnce(harness, requests);
 	});
 
+	it("writes the messages held at the end of a run when the session file refuses one of them", async () => {
+		let sent = false;
+		const { harness, requests, answer } = await setup((pi) => {
+			pi.on("agent_end", () => {
+				if (sent) return;
+				sent = true;
+				pi.sendMessage({ ...NOTE, content: "refused note" }, { triggerTurn: false });
+				pi.sendMessage(NOTE, { triggerTurn: false });
+			});
+		});
+		const append = harness.sessionManager.appendCustomMessageEntry.bind(harness.sessionManager);
+		harness.sessionManager.appendCustomMessageEntry = (...args) => {
+			if (args[1] === "refused note") throw new Error("disk full");
+			return append(...args);
+		};
+		harness.setResponses([fauxAssistantMessage("first"), answer("second")]);
+
+		await expect(harness.session.prompt("start")).rejects.toThrow("disk full");
+
+		await expectDeliveredOnce(harness, requests);
+		expect(requests[0]).not.toContain("refused note");
+		expect(harness.eventsOfType("transcript_write_failed")).toHaveLength(1);
+	});
+
 	it("still drops a send that would start a turn when the stop lands in the settle window", async () => {
 		let stopping: Promise<void> | undefined;
 		const { harness, requests, answer } = await setup((pi) => {
