@@ -4389,6 +4389,10 @@
       "class": "per-copy-safe",
       "reason": "derived-value cache; a split only recomputes or misses"
     },
+    "packages/coding-agent/src/core/extensions/builtin/goal/branch-facts.ts#remembered": {
+      "class": "per-copy-safe",
+      "reason": "side table keyed by session manager; a copy that does not hold a manager's facts reads its branch once"
+    },
     "packages/coding-agent/src/core/extensions/builtin/goal/cache-warm-renderer.ts#renderGoalCacheWarmupEntry": {
       "class": "constant",
       "reason": "schema or descriptor built once at load; never written after load"
