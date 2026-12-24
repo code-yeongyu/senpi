@@ -580,7 +580,7 @@
 		"src/core/agent-session.ts _scheduleContinuationAfterCurrentEvent <- src/core/agent-session.ts _drainJoinedInput": 1,
 		"src/core/agent-session.ts _scheduleContinuationAfterCurrentEvent <- src/core/agent-session.ts _drainQueueAfterProviderBackoff": 1,
 		"src/core/agent-session.ts _scheduleContinuationAfterCurrentEvent <- src/core/agent-session.ts _handleRetryableError": 1,
-		"src/core/agent-session.ts _scheduleContinuationAfterCurrentEvent <- src/core/agent-session.ts _processAgentEvent": 3,
+		"src/core/agent-session.ts _scheduleContinuationAfterCurrentEvent <- src/core/agent-session.ts _processAgentEvent": 2,
 		"src/core/agent-session.ts _scheduleContinuationAfterCurrentEvent <- src/core/agent-session.ts _resumeQueuedMessagesAfterCompaction": 1,
 		"src/core/agent-session.ts _scheduleContinuationAfterCurrentEvent <- src/core/agent-session.ts _runAutoCompaction": 3,
 		"src/core/agent-session.ts _sendItemizedMessage <- src/core/agent-session.ts sendItemizedMessage": 1,
