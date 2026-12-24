@@ -1,6 +1,7 @@
+import { Buffer } from "node:buffer";
 import type { Terminal as XtermTerminalType } from "@xterm/headless";
 import xterm from "@xterm/headless";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { TerminalScreen } from "../src/screen.ts";
 
 const bytes = (value: string): Uint8Array => new TextEncoder().encode(value);
@@ -471,6 +472,47 @@ describe("TerminalScreen", () => {
 			xterm.Terminal.prototype.write = originalWrite;
 		}
 	}, 30_000);
+
+	it("replays exactly the last chars of a flood without rebuilding them for every chunk", async () => {
+		// senpi#9579: past the pending cap every 1 KB chunk copied and rescanned the whole 1,000,000-char replay,
+		// about 0.9 s of CPU per MB of output.
+		const originalWrite = xterm.Terminal.prototype.write;
+		const writes: string[] = [];
+		let releaseFirstWrite: () => void = () => undefined;
+		xterm.Terminal.prototype.write = function recordingWrite(data: string | Uint8Array, callback?: () => void): void {
+			writes.push(typeof data === "string" ? data : new TextDecoder().decode(data));
+			if (writes.length === 1) releaseFirstWrite = () => callback?.();
+			else callback?.();
+		};
+		const copies = vi.spyOn(Buffer, "from");
+
+		try {
+			// Given: a full pending queue behind a write xterm has not parsed yet.
+			const screen = new TerminalScreen({ cols: 120, rows: 40, scrollback: 10_000 });
+			const queued = ["held", ...Array.from({ length: 16 }, () => "q".repeat(65_536))];
+			const flood = Array.from({ length: 500 }, (_, index) =>
+				`\u001b[3${index % 8}m${index} 한글 😀 `.padEnd(1_022, "x").concat("\r\n"),
+			);
+			const output = [...queued, ...flood];
+
+			// When: 1 KB chunks of coloured, multi-byte rows keep arriving.
+			const outcomes = output.map((chunk) => screen.feed(chunk));
+			releaseFirstWrite();
+			await Promise.all(outcomes);
+
+			// Then: the replay is the exact tail of the output, copied a few times and not once per chunk.
+			const copiedChars = copies.mock.calls.reduce(
+				(total, [value]) => total + (typeof value === "string" ? value.length : 0),
+				0,
+			);
+			expect(writes.at(-1)).toBe(output.join("").slice(-1_000_000));
+			expect(copiedChars).toBeLessThan(10_000_000);
+			screen.dispose();
+		} finally {
+			copies.mockRestore();
+			xterm.Terminal.prototype.write = originalWrite;
+		}
+	});
 
 	it("delivers write rejections to the owning caller and keeps the queue usable", async () => {
 		const originalWrite = xterm.Terminal.prototype.write;

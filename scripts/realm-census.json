@@ -4389,6 +4389,10 @@
       "class": "per-copy-safe",
       "reason": "derived-value cache; a split only recomputes or misses"
     },
+    "packages/coding-agent/src/core/extensions/builtin/goal/branch-facts.ts#remembered": {
+      "class": "per-copy-safe",
+      "reason": "side table keyed by session manager; a copy that does not hold a manager's facts reads its branch once"
+    },
     "packages/coding-agent/src/core/extensions/builtin/goal/cache-warm-renderer.ts#renderGoalCacheWarmupEntry": {
       "class": "constant",
       "reason": "schema or descriptor built once at load; never written after load"
@@ -5485,6 +5489,18 @@
       "class": "constant",
       "reason": "lookup collection filled at load; never written after load"
     },
+    "packages/coding-agent/src/core/extensions/builtin/permission-system/bash-command-segments.ts#ANSI_C": {
+      "class": "constant",
+      "reason": "lookup data literal; never written after load"
+    },
+    "packages/coding-agent/src/core/extensions/builtin/permission-system/bash-command-segments.ts#BRACE_PART": {
+      "class": "constant",
+      "reason": "lookup data literal; never written after load"
+    },
+    "packages/coding-agent/src/core/extensions/builtin/permission-system/bash-command-segments.ts#DIRECTORY_CHANGES": {
+      "class": "constant",
+      "reason": "lookup data literal; never written after load"
+    },
     "packages/coding-agent/src/core/extensions/builtin/permission-system/bash-command-segments.ts#ENV_OPTIONS": {
       "class": "constant",
       "reason": "schema or descriptor built once at load; never written after load"
@@ -5494,6 +5510,10 @@
       "reason": "lookup collection filled at load; never written after load"
     },
     "packages/coding-agent/src/core/extensions/builtin/permission-system/bash-command-segments.ts#RESERVED_LEADERS": {
+      "class": "constant",
+      "reason": "lookup collection filled at load; never written after load"
+    },
+    "packages/coding-agent/src/core/extensions/builtin/permission-system/bash-command-segments.ts#SCRIPT_RUNNERS": {
       "class": "constant",
       "reason": "lookup collection filled at load; never written after load"
     },
@@ -5620,6 +5640,18 @@
     "packages/coding-agent/src/core/extensions/builtin/permission-system/service.ts#READ_ONLY_PERMISSIONS": {
       "class": "constant",
       "reason": "lookup collection filled at load; never written after load"
+    },
+    "packages/coding-agent/src/core/extensions/builtin/permission-system/shell-path-words.ts#POSIX": {
+      "class": "constant",
+      "reason": "lookup data literal; never written after load"
+    },
+    "packages/coding-agent/src/core/extensions/builtin/permission-system/shell-path-words.ts#SEPARATOR_PROGRAMS": {
+      "class": "constant",
+      "reason": "lookup collection filled at load; never written after load"
+    },
+    "packages/coding-agent/src/core/extensions/builtin/permission-system/shell-path-words.ts#WINDOWS": {
+      "class": "constant",
+      "reason": "lookup data literal; never written after load"
     },
     "packages/coding-agent/src/core/extensions/builtin/permission-system/tool-name-aliases.ts#currentNameByLegacy": {
       "class": "per-copy-safe",

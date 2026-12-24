@@ -53,9 +53,9 @@ const allowedExternalPackages = new Set([
 	"supports-color",
 ]);
 
-// Only standalone Bun isolates register these modules. esbuild follows the worker's
-// literal import even behind isBunBinary; keep that unreachable graph out of Node.
-// The `./bun-runtime` export's own entry is the module itself and keeps its real contents.
+// Only standalone Bun isolates register these modules. esbuild follows the worker's literal import even behind
+// isBunBinary and, without splitting, would inline that graph into files Node loads. The split main build keeps the
+// real module: the import is a lazy edge to the `./bun-runtime` entry, which only a compiled binary's worker follows.
 const bunRuntimeModulesPlugin = {
 	name: "omit-bun-runtime-modules",
 	setup(build) {
@@ -93,7 +93,7 @@ const httpsProxyAgentNamedExportPlugin = {
 	},
 };
 
-export function commonBuildOptions() {
+export function commonBuildOptions({ splitting = false } = {}) {
 	return {
 		absWorkingDir: repoRoot,
 		banner,
@@ -119,8 +119,14 @@ export function commonBuildOptions() {
 		minifySyntax: true,
 		minifyWhitespace: true,
 		platform: "node",
-		plugins: [httpsProxyAgentNamedExportPlugin, bunRuntimeModulesPlugin, fileAttributePlugin, zodSingleCopyPlugin()],
+		plugins: [
+			httpsProxyAgentNamedExportPlugin,
+			...(splitting ? [] : [bunRuntimeModulesPlugin]),
+			fileAttributePlugin,
+			zodSingleCopyPlugin(),
+		],
 		sourcemap: false,
+		splitting,
 		target: "node22.19",
 		// Do not apply the monorepo's source-oriented path aliases while bundling
 		// compiled output. Release builds must resolve the same package entries as
@@ -221,13 +227,12 @@ async function buildBundle() {
 	mkdirSync(bundleDir, { recursive: true });
 
 	const mainResult = await build({
-		...commonBuildOptions(),
+		...commonBuildOptions({ splitting: true }),
 		entryNames: "[name]",
 		// Every `exports` subpath beside the CLI, so each subpath shares the CLI's module instances.
 		entryPoints: { cli: join(codingAgentDistDir, "cli.js"), ...exportEntryPoints({ codingAgentDistDir }) },
 		outdir: bundleDir,
 		chunkNames: "chunks/[name]-[hash]",
-		splitting: true,
 	});
 
 	const bedrockLoaderOutput = findContainingOutput(mainResult.metafile, "packages/ai/dist/api/bedrock-converse-stream.lazy.js");
@@ -253,7 +258,6 @@ async function buildBundle() {
 		entryNames: "[name]",
 		entryPoints: lazy,
 		outdir: dirname(bedrockLoaderOutput),
-		splitting: false,
 	});
 
 	const imageResizeWorkerOutput = resolve(dirname(bedrockLoaderOutput), "image-resize-worker.js");
@@ -305,7 +309,6 @@ function buildSupervisor() {
 		entryNames: "[name]",
 		entryPoints: { "host-supervisor": join(codingAgentDistDir, "modes", "rpc", "host-supervisor-entry.js") },
 		outdir: bundleDir,
-		splitting: false,
 	});
 }
 

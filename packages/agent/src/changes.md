@@ -1,3 +1,22 @@
+## 2026-12-23 - The proxy stream reads a streamed tool argument once (senpi#9550)
+
+### What changed
+
+- `packages/agent/src/proxy.ts`: `streamProxy` owns a map of the open calls' parsers, passes it to `processProxyEvent`, and settles the open calls when the connection drops, fails or is aborted.
+- `packages/agent/src/proxy-event-reducer.ts`: `toolcall_delta` appends only the new piece, `message_tool_arguments_reset` replaces the parser's text, and `toolcall_end`, `done` and `error` take the arguments from one full parse.
+
+### Why
+
+- Every piece parsed all of the text so far.
+
+### Why an extension could not handle it
+
+- The proxy client rebuilds the message inside the agent package.
+
+### Expected merge conflict zones
+
+- LOW: the `processProxyEvent` call and the two failure paths in `proxy.ts`.
+
 ## 2026-12-23 - The bundled shell error fits how the shell was installed (senpi#9554)
 
 ### What changed

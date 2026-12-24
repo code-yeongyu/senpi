@@ -1,3 +1,4 @@
+import "./worker-compile-cache.ts";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { parentPort, workerData } from "node:worker_threads";

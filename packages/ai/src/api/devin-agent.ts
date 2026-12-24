@@ -18,6 +18,7 @@
 
 import type { AssistantMessage, Model, StreamFunction, ToolCall, TranscriptContext } from "../types.ts";
 import { AssistantMessageEventStream } from "../utils/event-stream.ts";
+import { parseStreamingJson } from "../utils/json-parse.ts";
 import {
 	AssignModelRequestSchema,
 	AssignModelResponseSchema,
@@ -256,6 +257,7 @@ function finalizeBlocks(output: AssistantMessage, events: AssistantMessageEventS
 	for (const [, entry] of state.toolCalls) {
 		const block = output.content[entry.contentIndex];
 		if (block?.type === "toolCall") {
+			block.arguments = parseStreamingJson(entry.argumentParser.raw);
 			events.push({ type: "toolcall_end", contentIndex: entry.contentIndex, toolCall: block, partial: output });
 		}
 	}
