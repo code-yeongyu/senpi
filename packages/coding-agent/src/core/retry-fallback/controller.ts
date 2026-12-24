@@ -556,8 +556,15 @@ export class RetryFallbackController {
 		this.deps.emit({ type: "retry_fallback_applied", ...applied });
 	}
 
+	/** Whether the session's own list of reasons, if it has one, lets a request that failed this way change models. */
+	permitsFallback(errorMessage: string): boolean {
+		const reasons = this.deps.getSettings().retryReasons;
+		return reasons === undefined || permitsSessionFallback(reasons, errorMessage);
+	}
+
 	/**
-	 * Ordered usable fallback models for `current` when compaction summarization hits a provider outage (senpi#9308).
+	 * Ordered usable fallback models for `current` when a request outside the turns fails: a compaction, a branch
+	 * summary or a session title (senpi#9308).
 	 * Read-only: never mutates the active fallback episode or session model.
 	 */
 	compactionFallbackCandidates(current: Model<Api>, thinkingLevel?: ThinkingLevel, maxCandidates = 4): Model<Api>[] {

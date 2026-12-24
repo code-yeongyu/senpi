@@ -18,12 +18,13 @@ import type {
 	StreamFunction,
 	StreamOptions,
 	TextContent,
+	ToolCall,
 	TranscriptContext,
 } from "../types.ts";
 import { formatProviderError, normalizeProviderError } from "../utils/error-body.ts";
 import { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { headersToRecord, providerHeadersToRecord } from "../utils/headers.ts";
-import { parseStreamingJson } from "../utils/json-parse.ts";
+import { parseStreamingJson, StreamingJsonAccumulator } from "../utils/json-parse.ts";
 import { getPiUserAgent } from "../utils/pi-user-agent.ts";
 import { retryProviderRequest } from "../utils/provider-retry.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
@@ -136,6 +137,7 @@ export const stream: StreamFunction<"google-interactions", GoogleInteractionsOpt
 			stopReason: "stop",
 			timestamp: Date.now(),
 		};
+		const converter = new StepConverter(model, output, (event) => eventStream.push(event));
 
 		try {
 			const hasAuthorization = Object.keys(options?.headers ?? {}).some(
@@ -200,7 +202,6 @@ export const stream: StreamFunction<"google-interactions", GoogleInteractionsOpt
 			if (!response.body) throw new Error(`${model.provider} response has no body`);
 
 			eventStream.push({ type: "start", partial: output });
-			const converter = new StepConverter(model, output, (event) => eventStream.push(event));
 			for await (const event of readSseEvents(response.body)) {
 				await options?.onProviderStreamEvent?.(event, model);
 				converter.handle(event);
@@ -214,9 +215,11 @@ export const stream: StreamFunction<"google-interactions", GoogleInteractionsOpt
 			const reason = mapStatus(converter.status);
 			if (reason === "error") throw new Error(`Interaction ended with status ${converter.status}`);
 			output.stopReason = reason;
+			converter.settleOpenToolCalls();
 			eventStream.push({ type: "done", reason, message: output });
 			eventStream.end();
 		} catch (error) {
+			converter.settleOpenToolCalls();
 			output.stopReason = options?.signal?.aborted ? "aborted" : "error";
 			output.errorMessage = formatProviderError(normalizeProviderError(error));
 			eventStream.push({ type: "error", reason: output.stopReason, error: output });
@@ -359,7 +362,8 @@ class StepConverter {
 	private readonly emit: (event: AssistantMessageEvent) => void;
 	/** Content index of each open step, keyed by the step index on the wire. */
 	private readonly blocks = new Map<number, number>();
-	private readonly toolArguments = new Map<number, string>();
+	/** The parser of each call still streaming, by block: a step without `step.stop` can lose its index to a later one. */
+	private readonly toolArguments = new Map<ToolCall, StreamingJsonAccumulator<ToolCall["arguments"]>>();
 
 	constructor(
 		model: Model<"google-interactions">,
@@ -385,6 +389,13 @@ class StepConverter {
 		}
 	}
 
+	/** Gives the calls that never got `step.stop` the arguments a full parse of their text gives. */
+	settleOpenToolCalls(): void {
+		for (const [block, argumentParser] of this.toolArguments) {
+			block.arguments = parseStreamingJson(argumentParser.raw);
+		}
+	}
+
 	private start(index: number, step: { type: string; id?: string; name?: string; signature?: string }): void {
 		const content = this.output.content;
 		if (step.type === "thought") {
@@ -396,9 +407,10 @@ class StepConverter {
 			this.blocks.set(index, content.length - 1);
 			this.emit({ type: "text_start", contentIndex: content.length - 1, partial: this.output });
 		} else if (step.type === "function_call") {
-			content.push({ type: "toolCall", id: step.id ?? "", name: step.name ?? "", arguments: {} });
+			const block: ToolCall = { type: "toolCall", id: step.id ?? "", name: step.name ?? "", arguments: {} };
+			content.push(block);
 			this.blocks.set(index, content.length - 1);
-			this.toolArguments.set(index, "");
+			this.toolArguments.set(block, new StreamingJsonAccumulator());
 			this.emit({ type: "toolcall_start", contentIndex: content.length - 1, partial: this.output });
 		}
 		// Server-side tool steps are never requested, so they are not shown.
@@ -419,10 +431,9 @@ class StepConverter {
 		} else if (delta.type === "thought_signature" && block.type === "thinking") {
 			block.thinkingSignature = (block.thinkingSignature ?? "") + (delta.signature ?? "");
 		} else if (delta.type === "arguments_delta" && block.type === "toolCall") {
-			if (!delta.arguments) return;
-			const text = (this.toolArguments.get(index) ?? "") + delta.arguments;
-			this.toolArguments.set(index, text);
-			block.arguments = parseStreamingJson(text);
+			const argumentParser = this.toolArguments.get(block);
+			if (!delta.arguments || !argumentParser) return;
+			block.arguments = argumentParser.append(delta.arguments);
 			this.emit({ type: "toolcall_delta", contentIndex, delta: delta.arguments, partial: this.output });
 		}
 	}
@@ -437,8 +448,8 @@ class StepConverter {
 		} else if (block.type === "thinking") {
 			this.emit({ type: "thinking_end", contentIndex, content: block.thinking, partial: this.output });
 		} else if (block.type === "toolCall") {
-			block.arguments = parseStreamingJson(this.toolArguments.get(index));
-			this.toolArguments.delete(index);
+			block.arguments = parseStreamingJson(this.toolArguments.get(block)?.raw);
+			this.toolArguments.delete(block);
 			this.emit({ type: "toolcall_end", contentIndex, toolCall: block, partial: this.output });
 		}
 	}

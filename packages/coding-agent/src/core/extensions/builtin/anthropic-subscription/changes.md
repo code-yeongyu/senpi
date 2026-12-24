@@ -1,3 +1,62 @@
+## 2026-12-23 - The subscription route reads a streamed tool argument once (senpi#9550)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/stream-events.ts`: `StreamEventContext` carries the parsers of the open calls, and an `input_json_delta` appends only the new piece.
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/stream.ts`: a query that ends with a call open takes that call's arguments from one full parse. When the turn still ends normally, one empty `toolcall_delta` publishes them.
+
+### Why
+
+- Every piece parsed all of the text so far.
+- `AssistantCommitBoundary` compares the last `message_update` with `message_end`. Without the empty update, a call left open with broken JSON looked rewritten and the next turn forked the session.
+
+### Why an extension could not handle it
+
+- This is the builtin extension that owns the provider.
+
+### Expected merge conflict zones
+
+- NONE: the directory is fork-only.
+
+## 2026-12-23 - The request after a failed turn forks before it, whatever it carries (senpi#9533)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/session-continuity.ts`: `retryCheckpointDecision` no longer needs the whole history to equal the unanswered turn. While the marker is present and the pre-turn prefix matches, the next request forks before that turn. A marker whose turn is part of the answered stream is ignored.
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/session-stream.ts`: the binding of a fork or reattach drops `unansweredTurnDigest`, which describes the source lineage.
+- With no fork point left, the next request re-seeds the conversation, as the unchanged retry already did. Its reason is `timeout_retry`, also when the session id was never confirmed (that was `session_unconfirmed` when another message had joined).
+
+### Why
+
+- Claude Code's transcript keeps the messages of a failed or aborted request. When a reminder or user message joined the history before the retry, senpi resumed after them and sent the same tool results again.
+
+### Why an extension could not handle it
+
+- This is the builtin extension that owns the Claude Code session.
+
+### Expected merge conflict zones
+
+- LOW: `retryCheckpointDecision` in `session-continuity.ts` and the binding built for a reattach or fork in `session-stream.ts`.
+
+## 2026-12-23 - A fork after a tool call keeps the call's denial (senpi#6700)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/session-turn-attempt.ts`: `recordAnswerBoundary` (was `recordAssistantUuid`) also records the user row that carries the host's denial, so the fork point of an answer that calls tools is its last row. The fork point of a text answer is unchanged.
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/session-checkpoint-recovery.ts`: `earlierVerifiedCheckpoint` accepts any recorded top-level row, so it does not skip those boundaries.
+
+### Why
+
+- Claude Code writes the denial after the assistant row. A fork at the assistant row dropped it, and Claude Code told the model `[Tool result missing due to internal error]` for calls senpi had run.
+
+### Why an extension could not handle it
+
+- This is the builtin extension that owns the Claude Code session.
+
+### Expected merge conflict zones
+
+- LOW: `recordAnswerBoundary` in `session-turn-attempt.ts` and the `available` set in `session-checkpoint-recovery.ts`.
+
 ## 2026-12-22 - Pin the legacy long-context ids by running the bundled Claude Code (senpi#9393)
 
 ### What changed

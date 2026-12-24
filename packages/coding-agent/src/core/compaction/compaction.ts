@@ -1223,7 +1223,7 @@ export async function generateSummaryWithUsage(
 	}
 
 	const failure = getSummarizationFailure(response, "Summarization");
-	if (failure) throw new Error(failure);
+	if (failure) throw new Error(failure, { cause: response.errorMessage });
 	if (response.content.some((block) => block.type === "toolCall")) {
 		throw new Error("Summarization attempted to call a tool");
 	}

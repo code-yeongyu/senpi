@@ -1,3 +1,21 @@
+## 2026-12-23 - `ctx.compact({ continuesRun })` (senpi#9528)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/types.ts`: `CompactOptions.continuesRun` says that the caller goes on with the stopped run in `onComplete`. The session records that run as cut until then.
+
+### Why
+
+- The session cannot know from the abort alone that a continuation is owed, so a host that ended meanwhile lost the run.
+
+### Why an extension could not handle it
+
+- Only the session core writes the lifecycle record a reopen reads.
+
+### Expected merge conflict zones
+
+- LOW: `CompactOptions`.
+
 ## 2026-12-22 - `getImageSettings` returns the historical image limit (senpi#9482)
 
 ### What changed

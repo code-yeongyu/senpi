@@ -1410,8 +1410,9 @@ jobs:
       - name: Setup Rust
         shell: bash
         run: |
-          rustup toolchain install stable --profile minimal
-          rustup default stable
+          toolchain=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          rustup toolchain install "${toolchain:?rust-toolchain.toml names no channel}" --profile minimal
+          rustup default "$toolchain"
 
       - name: Cache Rust
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -1935,6 +1936,7 @@ jobs:
           node scripts/run-tests.mjs bun test scripts/node-bundle-reinstall.test.ts
           node scripts/run-tests.mjs bun test scripts/packed-global-default-extensions.test.ts
           node scripts/run-tests.mjs bun test scripts/bun-bundle-provider-coverage.test.ts
+          node scripts/run-tests.mjs bun test scripts/standalone-bundled-session-worker.test.ts
           node scripts/run-tests.mjs bun test scripts/compiled-provider-probe.test.ts
           node scripts/run-tests.mjs bun test scripts/compiled-global-default-extensions.test.ts
 

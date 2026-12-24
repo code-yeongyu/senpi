@@ -16,20 +16,14 @@ const stall = vi.hoisted(() => ({
 	release: [] as Array<(error: Error) => void>,
 }));
 
-vi.mock("../../src/core/extensions/builtin/moved-path-guard/breadcrumb-trust.ts", async (importOriginal) => {
-	const actual =
-		await importOriginal<typeof import("../../src/core/extensions/builtin/moved-path-guard/breadcrumb-trust.ts")>();
-	return {
-		...actual,
-		readJsonFileAsync: (...args: Parameters<typeof actual.readJsonFileAsync>) =>
-			args[0] === stall.breadcrumb ? new Promise<unknown>(() => {}) : actual.readJsonFileAsync(...args),
-	};
-});
-
 vi.mock("node:fs/promises", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("node:fs/promises")>();
 	return {
 		...actual,
+		open: (...args: Parameters<typeof actual.open>) =>
+			args[0] === stall.breadcrumb
+				? new Promise<never>((_resolve, reject) => stall.release.push(reject))
+				: actual.open(...args),
 		access: (path: string, mode?: number) => {
 			if (!String(path).endsWith(".git")) return actual.access(path, mode);
 			if (stall.git) return new Promise<void>((_resolve, reject) => stall.release.push(reject));
@@ -73,7 +67,7 @@ describe("moved-path-guard step timeouts on breadcrumb and .git (#2898)", () => 
 		expect(await runTool(harness, "bash", { command: `touch ${layout.oldWorktree}/a` })).toMatchObject({
 			outcome: "blocked",
 		});
-		// Only the old root's breadcrumb is slow, so the call stays well inside its own deadline.
+		// Only the old root's breadcrumb is slow.
 		stall.breadcrumb = join(layout.oldRoot, "omo-desktop-moved.json");
 
 		const result = await runTool(harness, "bash", { command: `touch ${layout.oldWorktree}/b` });

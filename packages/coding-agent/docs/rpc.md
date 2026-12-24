@@ -2370,7 +2370,7 @@ time, about this endpoint; an unproven or unknown generation is refused `unknown
 The request needs no signal and is the same on every platform:
 
 1. A supervisor reads drain requests once it is serving and says so in `generations/<instanceId>/drain-watch.json`
-   `{ pid, at }`. The asker uses the request only when that marker names the very pid it just proved.
+   `{ pid, at, reportsHeld }`. The asker uses the request only when that marker names the very pid it just proved.
 2. The asker writes `generations/<instanceId>/drain-request.json` `{ sender, reason, at, nonce }` by rename.
 3. The supervisor polls that file once a second; each new `nonce` is one drain request. It runs the drain
    described under [Generation handoff](#generation-handoff-handoffhost-probehost-stophost): stop admitting, park each session as it
@@ -2378,6 +2378,10 @@ The request needs no signal and is the same on every platform:
    `generations/<instanceId>/host-drain-request.json`, which the child polls (on POSIX SIGUSR1 still follows as
    an immediate wake; the child drains on it only when a relayed request backs it). When that directory cannot
    take the relay, the supervisor writes it into its own private directory, which the child reads on the wake.
+4. The child holds every open session that runs in its own process (one in a worker cannot be held), then writes `generations/<instanceId>/drain-held.json`. When the marker said
+   `reportsHeld: true`, the asker answers after that file exists, or after 1.5 seconds without it; the answer does not say which. A caller that ends
+   the host right after the answer therefore cuts sessions that already carry the hold, so their runs continue at the
+   next open.
 
 A generation only a flat record proves is asked through the drain request of the instance its endpoint answers as.
 A generation without the marker - one from before the request existed - is drained by SIGUSR1 as before, and only
@@ -4448,7 +4452,8 @@ What the host does enforce are lifecycle windows, and they only ever return memo
   and its list entry without starting a runtime. The transcript stays on disk. A read naming it (`get_state`, `get_messages` and the other unattached reads) does not load
   it and answers `unknown_session`, so a poll over the listing never loads every parked session. An `attach_session`
   naming its `durableSessionId` with a handle from another generation loads it the same way and answers with the
-  session's `sessionId`. The load is an attended open. A session the restore has not reached yet is listed the same
+  session's `sessionId`. It joins a load another command has begun, and answers the same way when the session is
+  already loaded here (senpi#9597). The load is an attended open. A session the restore has not reached yet is listed the same
   way from the restarted host's first `list_sessions` on, and the restore's own reopen of it keeps the listed
   `sessionId`; a command that loads it continues it as the restore would have (senpi#7020), so a park the restore
   left parked releases the drain's hold when it loads (senpi#8551). Except for `close` and `unload`, the session CLI resumes a dormant row like any parked
@@ -5197,7 +5202,8 @@ only to the live session selected by both routing and durable identity. The answ
 connection now answers the run's prompts: with `answerKey`, the run's key from its `open_session` reply, the caller
 becomes an answerer (see "Designated answerer"); without it, or with a wrong key, `answerer` is `false`. A vanished or non-open target
 returns `unknown_session`; a recycled routing id or mismatching host instance returns
-`session_identity_mismatch`. A draining or shutting-down host refuses before admission with
+`session_identity_mismatch`. If this host has the durable session parked, loading or loaded under another handle, the
+attach reaches it there and answers with that `sessionId`. A draining or shutting-down host refuses before admission with
 `session_busy_lifecycle` and `errorData: { reason: "host_draining" }`; a caller without a connection
 receives `session_not_attached` with `errorData: { reason: "no_connection" }`. It never creates or resumes a runtime, and never applies a permission preset,
 prompt surface, or browser engine. Each success adds one attachment, connects the event stream, and publishes
@@ -6061,6 +6067,8 @@ For both commands, `status` is `removed` / `edited`, or `already_delivered` (the
 #### get_pending_inputs
 
 What the engine holds for every pending input, and the outcome of each id a client sent, read in one consistent step (senpi#3549). `inputs` lists every input still queued, sending or failed, each as a projection: `clientMessageId`, `state` (`queued`, `edited`, `sending`, `failed`), `text`, `requestedMode`, `revision`, `statusCode`, `statusText`, `actions` and `pendingDecoration`. `knownClientMessageIds` (at most 64 non-empty ids of at most 256 characters) asks for an outcome per id: `admitted` with its projection, including `delivered` and `removed`, or `not_admitted`. Absence from `inputs` is never an outcome; read the id's outcome instead.
+
+A steer or follow-up from another session is listed in `inputs` while it waits, under the id `delivery:<delivery id>` and with `copy` as its only action (senpi#6425). The session's delivery ledger owns it, not this record. So do not ask for such an id in `knownClientMessageIds`: the outcome is always `not_admitted`, also while the message waits. After the session is reopened from disk, a message that still waits is delivered but not listed.
 
 The answer is consistent through `throughCursor`. To follow changes without a gap, subscribe first, apply the snapshot, then apply only `pending_input_update` events whose `cursor` is later. Each event carries every input one committed change touched, under that change's single `cursor`, with the same `lifetimeId`. A different `lifetimeId` means the session reopened: read the snapshot again.
 

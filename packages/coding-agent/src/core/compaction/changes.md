@@ -1,3 +1,22 @@
+## 2026-12-23 - A failed summary carries the provider's own message
+
+### What changed
+
+- `packages/coding-agent/src/core/compaction/compaction.ts`, `packages/coding-agent/src/core/compaction/compaction-execution.ts`: the error of a failed summary has the provider's message as its `cause`.
+- `packages/coding-agent/src/core/compaction/branch-summarization.ts`: `BranchSummaryResult.providerError` holds it.
+
+### Why
+
+- The error text starts with a label such as "Summarization failed:", which hides the status from the rule that decides whether a session may change models.
+
+### Why an extension could not handle it
+
+- The summaries are requested below the extension API.
+
+### Expected merge conflict zones
+
+- LOW: the two `getSummarizationFailure` call sites and `BranchSummaryResult`.
+
 ## 2026-12-22 - A refused cache-friendly summary continues as text (senpi#9482)
 
 ### What changed

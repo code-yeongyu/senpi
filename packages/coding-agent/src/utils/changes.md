@@ -1,5 +1,23 @@
 # changes
 
+## 2026-12-23 - The bundled shell locator says how senpi was installed (senpi#9554)
+
+### What changed
+
+- `packages/coding-agent/src/utils/bundled-shell.ts`: `locateBundledWindowsShell` passes the install kind: `npm` outside a compiled binary, `unpacking` in one with `OMO_NATIVE=1`, `archive` in any other.
+
+### Why
+
+- When no bundled shell is found, only the caller knows what brings it back.
+
+### Why an extension could not handle it
+
+- The locator runs before any extension supplies a shell.
+
+### Expected merge conflict zones
+
+- LOW: the options of the `locateBundledShell` call.
+
 ## 2026-12-23 - Programs started by the bundled Bun get the trust generation (senpi#5522)
 
 ### What changed

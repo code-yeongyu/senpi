@@ -29,11 +29,14 @@ import {
 	watchDrainRequest,
 	writeDrainRequest,
 } from "./host-stop-intent.ts";
+import { writeJsonAtomic } from "./host-state-json.ts";
 import { errorMessage } from "./host-supervisor-log.ts";
 
 export interface HostDrainChannels {
 	/** Starts the drain of a handoff this host admitted. */
 	drainForAdmittedHandoff(admitted: AdmittedDrain): void;
+	/** Run once the drain holds the open sessions: tells whoever asked for it (`drainHost`). */
+	reportHeld(): Promise<void>;
 	/** Run as every drain begins: marks what may start from it, unless an admitted drain already did. */
 	retireEndpoint(): Promise<void>;
 }
@@ -97,6 +100,12 @@ export function armHostDrainChannels(host: {
 					host.drain();
 				});
 			});
+		},
+		reportHeld: async () => {
+			if (generation === undefined) return;
+			await writeJsonAtomic(generation.drainHeldFile, { pid: process.pid, at: new Date().toISOString() }).catch(
+				(cause: unknown) => host.log(`could not report the drain's holds: ${errorMessage(cause)}`),
+			);
 		},
 		retireEndpoint: () => (retired === undefined ? retire("unadmitted", {}) : Promise.resolve()),
 	};

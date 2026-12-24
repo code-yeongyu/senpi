@@ -323,6 +323,20 @@
       "description": "One socket drain preserves FIFO order and queued bytes across backpressure, finalization and close"
     },
     {
+      "id": "cut-run-continuation",
+      "spec": "specs/tla/cut-run-continuation.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/extensions/builtin/compaction/context-reduction-handoff.ts",
+        "packages/coding-agent/src/core/host-restart-continuation.ts",
+        "packages/coding-agent/src/core/lifecycle-history.ts",
+        "packages/coding-agent/src/core/lifecycle-ledger.ts",
+        "packages/coding-agent/src/core/session-lifecycle.ts",
+        "packages/coding-agent/src/modes/rpc/host-stop-drain.ts",
+        "packages/coding-agent/src/modes/rpc/session-drain-hold.ts"
+      ],
+      "description": "A run cut by a drain, a signal or a kill ends in one answer or a notice, compacting or not; a stopped run stays stopped"
+    },
+    {
       "id": "tool-child-lifecycle",
       "spec": "specs/tla/tool-child-lifecycle.tla.ts",
       "watch": [
@@ -554,6 +568,16 @@
         "packages/coding-agent/src/core/retry-fallback/settings.ts"
       ],
       "description": "A session with a designated retry-fallback profile compacts only on its session model or a chain rung and fails typed otherwise; unpinned sessions keep today's fallback (#6175)"
+    },
+    {
+      "id": "shell-path-question",
+      "spec": "specs/tla/shell-path-question.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/extensions/builtin/permission-system/bash-command-segments.ts",
+        "packages/coding-agent/src/core/extensions/builtin/permission-system/shell-path-words.ts",
+        "packages/coding-agent/src/core/extensions/builtin/permission-system/external-dir.ts"
+      ],
+      "description": "Every path outside the folder that a shell command can open has its answer before the command runs, and nothing else is asked"
     }
   ]
 }

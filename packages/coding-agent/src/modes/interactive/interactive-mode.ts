@@ -172,6 +172,7 @@ import {
 } from "../../core/model-resolver.ts";
 import { CredentialSynchronizationError } from "../../core/model-runtime.ts";
 import { customModelCommand } from "./custom-model-command.ts";
+import { isDeliveryProjection } from "../../core/pending-input-projection.ts";
 import { tuiInputId } from "../../core/pending-input-session.ts";
 import { formatProviderFailure } from "../../core/provider-failure.ts";
 import { failureAlreadyDescribed, headNoticeShownElsewhere } from "./provider-error-description.ts";
@@ -736,6 +737,8 @@ function isCompactionCostNotice(item: RenderSessionItem): item is CompactionCost
 const DEAD_TERMINAL_ERROR_CODES = new Set(["EIO", "EPIPE", "ENOTCONN"]);
 // Bun's macOS tty shim can report a dead terminal as raw positive errno 5 without a string code.
 const EIO_ERRNO = 5;
+/** How long an exit waits for the terminal to take the last output; a terminal nobody reads must not hold it up. */
+const LAST_WRITE_WAIT_MS = 1_000;
 const DEFAULT_RETRY_STATUS_REFRESH_INTERVAL_MS = 80;
 const LARGE_SESSION_RETRY_STATUS_REFRESH_INTERVAL_MS = 60_000;
 const DEFAULT_WORKING_STATUS_REFRESH_INTERVAL_MS = 600;
@@ -955,6 +958,8 @@ interface PendingMessageRow {
 	readonly text: string;
 	readonly mode: "steer" | "followUp";
 	readonly status?: string;
+	/** The message of another session: it stays its sender's, so it is shown but not offered for editing. */
+	readonly foreign?: boolean;
 }
 
 /** Coordinates render-only user echoes with AgentSession's canonical input lifecycle. */
@@ -1542,7 +1547,16 @@ export class InteractiveMode {
 			segmentOf: (child) => this.releasableSegmentOf(child),
 			rebuild: (source) => this.rebuildTranscriptRun(source),
 			released: (source) => {
-				if (source instanceof ReplaySegment) source.children = undefined;
+				if (!(source instanceof ReplaySegment)) return;
+				this.shiftLiveRun(1 - (source.children?.length ?? 1));
+				source.children = undefined;
+			},
+			landed: (source) => {
+				if (source instanceof ReplaySegment) this.shiftLiveRun((source.children?.length ?? 1) - 1);
+			},
+			// A rebuild in the middle of a run (a compaction, `/tree`) drops the children the run's start counted.
+			cleared: () => {
+				this.liveRun = undefined;
 			},
 		});
 		this.transcript = transcript;
@@ -5125,7 +5139,7 @@ export class InteractiveMode {
 		// so they work correctly regardless of which editor is active
 		this.defaultEditor.onEscape = () => {
 			this.refusedUnknownCommandText = undefined;
-			if (this.session.isStreaming || this.session.retryAttempt > 0) {
+			if (this.session.isStreaming || this.session.retryAttempt > 0 || this.session.hasScheduledContinuation) {
 				void this.abortAndFireQueuedMessages().catch((error) =>
 					this.showError(error instanceof Error ? error.message : String(error)),
 				);
@@ -5824,7 +5838,6 @@ export class InteractiveMode {
 				break;
 
 			case "entry_appended":
-				this.noteAppendedEntry?.(event.entry);
 				if (this.entriesRenderedByBoundaryCompaction.delete(event.entry.id)) break;
 				if (event.entry.type === "custom") {
 					this.addCustomEntryToChat(event.entry);
@@ -7325,13 +7338,14 @@ export class InteractiveMode {
 		return this.replayInSandbox(source, items);
 	}
 
-	/** A live run from `agent_start` on: where its children start, the replay state there, and the entries it appended. */
+	/** A live run from `agent_start` on: where its children start, the replay state there, and the session leaf before it. */
 	private liveRun:
 		| {
-				readonly start: number;
+				/** Moves when history above the run goes dormant or is rebuilt while the run is still writing (`shiftLiveRun`). */
+				start: number;
 				readonly chatHadChildren: boolean;
 				readonly copilotNoticeSessionId: string | undefined;
-				readonly entries: { readonly id: string; readonly userPrompt: boolean }[];
+				readonly leafId: string | null;
 		  }
 		| undefined;
 
@@ -7341,8 +7355,25 @@ export class InteractiveMode {
 			start: children.length,
 			chatHadChildren: children.length > 0,
 			copilotNoticeSessionId: this.copilotToolLimitNoticeSessionId,
-			entries: [],
+			leafId: this.sessionManager.getLeafId(),
 		};
+	}
+
+	/** A segment above the live run was replaced by `delta` more (or fewer) transcript children: the run starts that much later. */
+	private shiftLiveRun(delta: number): void {
+		if (this.liveRun !== undefined) this.liveRun.start += delta;
+	}
+
+	/**
+	 * The entries the session appended after `leafId`, oldest first, as the branch structure holds them (ids and roles,
+	 * no content). The session publishes `entry_appended` to RPC clients only, so a TUI run reads its entries here. None
+	 * when that leaf is no longer on the branch.
+	 */
+	private entriesAppendedAfter(leafId: string | null): readonly SessionEntry[] {
+		const branch = this.sessionManager.getBranchStructure();
+		if (leafId === null) return branch;
+		const at = branch.findLastIndex((entry) => entry.id === leafId);
+		return at < 0 ? [] : branch.slice(at + 1);
 	}
 
 	/**
@@ -7354,13 +7385,20 @@ export class InteractiveMode {
 	private settleLiveRun(): void {
 		const run = this.liveRun;
 		this.liveRun = undefined;
-		const children = run === undefined ? [] : this.chatContainer.children.slice(run.start);
+		const children = run === undefined || run.start < 0 ? [] : this.chatContainer.children.slice(run.start);
 		if (run === undefined || children.length === 0) return;
 		const first = children.find((child) => !(child instanceof Spacer));
 		const promptInside = first instanceof UserMessageComponent || first instanceof SkillInvocationMessageComponent;
+		const entries = this.entriesAppendedAfter(run.leafId);
+		// A prompt echoed above the run is not part of it: the run's entries start after the last prompt before the reply.
 		let leading = 0;
-		while (!promptInside && run.entries[leading]?.userPrompt === true) leading++;
-		const entryIds = run.entries.slice(leading).map((entry) => entry.id);
+		for (let index = 0; !promptInside && index < entries.length; index++) {
+			const entry = entries[index];
+			if (entry?.type !== "message") continue;
+			if (entry.message.role !== "user") break;
+			leading = index + 1;
+		}
+		const entryIds = entries.slice(leading).map((entry) => entry.id);
 		if (entryIds.length === 0) return;
 		const segment = new ReplaySegment(entryIds, run.chatHadChildren, run.copilotNoticeSessionId, children);
 		void this.verifyLiveRun(segment, children).catch(() => {});
@@ -7417,14 +7455,6 @@ export class InteractiveMode {
 			this.lastStatusSpacer = lastStatusSpacer;
 		}
 		return sandbox.children.filter((child) => child !== lead);
-	}
-
-	/** Notes a just-appended entry for the live run (`settleLiveRun`). */
-	private noteAppendedEntry(entry: SessionEntry): void {
-		this.liveRun?.entries.push({
-			id: entry.id,
-			userPrompt: entry.type === "message" && entry.message.role === "user",
-		});
 	}
 
 	/**
@@ -7775,6 +7805,7 @@ export class InteractiveMode {
 			this.themeController.disableAutoSync();
 			await this.ui.terminal.drainInput(1000);
 			this.stop();
+			await this.ui.terminal.waitForLastWrite?.(LAST_WRITE_WAIT_MS);
 			process.exit(options.exitCode ?? 0);
 		}
 
@@ -7798,10 +7829,14 @@ export class InteractiveMode {
 			restoreInteractiveStderr();
 		}
 
-		const resumeCommand = formatResumeCommand(this.sessionManager);
+		// The last frame first: under Bun it goes out through a writer of its own, so the line below could overtake it.
+		const reads = (await this.ui.terminal.waitForLastWrite?.(LAST_WRITE_WAIT_MS)) !== false;
+		// A terminal nobody reads gets no further line: under Bun that write would block, and the exit with it.
+		const resumeCommand = reads ? formatResumeCommand(this.sessionManager) : undefined;
 		if (resumeCommand) {
 			try {
 				process.stdout.write(`${chalk.dim("To resume this session:")} ${resumeCommand}\n`);
+				await this.ui.terminal.waitForLastWrite?.(LAST_WRITE_WAIT_MS);
 			} catch (error) {
 				if (!isDeadTerminalError(error)) throw error;
 			}
@@ -8395,9 +8430,15 @@ export class InteractiveMode {
 			...recorded
 				.filter(
 					(input) =>
-						(input.state === "sending" || input.state === "failed") && !queuedIds.has(input.clientMessageId),
+						(input.state === "sending" || input.state === "failed" || isDeliveryProjection(input)) &&
+						!queuedIds.has(input.clientMessageId),
 				)
-				.map((input) => ({ text: input.text, mode: input.requestedMode, status: input.statusText })),
+				.map((input) => ({
+					text: input.text,
+					mode: input.requestedMode,
+					status: input.statusText,
+					foreign: isDeliveryProjection(input),
+				})),
 			...queued.map(({ text, mode, clientMessageId }) => {
 				const input = clientMessageId === undefined ? undefined : byId.get(clientMessageId);
 				return input === undefined ? { text, mode } : { text: input.text, mode, status: input.statusText };
@@ -8485,9 +8526,11 @@ export class InteractiveMode {
 				if (status !== undefined && status !== rows[index + 1]?.status)
 					this.pendingMessagesContainer.addChild(new TruncatedText(theme.fg("dim", status), 3, 0));
 			}
-			const dequeueHint = this.getAppKeyDisplay("app.message.dequeue");
-			const hintText = theme.fg("dim", `↳ ${dequeueHint} to edit all queued messages`);
-			this.pendingMessagesContainer.addChild(new TruncatedText(hintText, 1, 0));
+			if (rows.some((row) => !row.foreign)) {
+				const dequeueHint = this.getAppKeyDisplay("app.message.dequeue");
+				const hintText = theme.fg("dim", `↳ ${dequeueHint} to edit all queued messages`);
+				this.pendingMessagesContainer.addChild(new TruncatedText(hintText, 1, 0));
+			}
 		}
 		// Input buffered behind the main loop starts the next turn; the dequeue hint above does not cover it.
 		if (this.pendingUserInputs.length > 0 && rows.length === 0) this.pendingMessagesContainer.addChild(new Spacer(1));

@@ -139,6 +139,12 @@ function cdTarget(segment: string, cwd: string): string | undefined {
 	return anchoredPath(target) ?? absoluteAsWritten(cwd, target);
 }
 
+/**
+ * Whether `path` is a standard stream of the program that names it. That is no place on disk, and here it would be looked
+ * up as a stream of this process, which macOS can refuse (senpi#9556). Only the exact names: any other spelling is checked.
+ */
+export const isOwnStream = (path: string): boolean => /^\/dev\/(?:stdin|stdout|stderr|fd\/\d+)$/.test(path);
+
 /** A path a command names. All but an absolute path outside quotes is a `guess`: it may be plain text (senpi#9517). */
 export interface CommandPath {
 	readonly path: string;

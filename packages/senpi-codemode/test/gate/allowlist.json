@@ -8883,6 +8883,14 @@
 			],
 			"reason": "senpi#9529: interrupting a Python cell also stops the programs that cell started. Two small modules read the programs under the kernel and decide which of them the cell started; the Python transport imports both. Seven ownership contracts cover a reused pid, earlier programs and unreadable tables, and eight live-kernel contracts cover the interrupt itself and the close or reset after it. No prompt, schema, helper or baseline change.",
 			"changes": []
+		},
+		"senpi#9538": {
+			"additions": [
+				"legacyContracts/test/py-slow-host.test.ts/Python cell calls to a slow host have no socket timeout, neither their own nor the process's default",
+				"legacyContracts/test/py-slow-host.test.ts/Python cell calls to a slow host end when the cell is interrupted, on the host too, and the kernel runs the next cell"
+			],
+			"reason": "senpi#9538: a host call from a Python cell no longer has a 60 second socket timeout of its own. Two live-kernel contracts cover tool, agent and completion calls against a host that is slower than the default socket timeout, and an interrupt during such a call. No prompt, schema, helper or baseline change.",
+			"changes": []
 		}
 	}
 }

@@ -1,3 +1,21 @@
+## 2026-12-23 - The context reduction says that it goes on with the run (senpi#9528)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/compaction/context-reduction-handoff.ts`: the handoff passes `continuesRun` and exports the custom type of its resume message.
+
+### Why
+
+- A host that ended between the handoff's abort and its resume left the run without an answer.
+
+### Why an extension could not handle it
+
+- This is the built-in extension that owns the handoff.
+
+### Expected merge conflict zones
+
+- LOW: `createReductionHandoff`.
+
 ## 2026-12-22 - Compaction requests keep their images under the transport budget (senpi#9482)
 
 ### What changed

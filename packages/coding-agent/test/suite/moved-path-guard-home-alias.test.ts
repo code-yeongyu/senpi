@@ -24,13 +24,15 @@ vi.mock("../../src/core/tools/filesystem-policy.ts", async (importOriginal) => {
 	};
 });
 
-vi.mock("../../src/core/extensions/builtin/moved-path-guard/breadcrumb-trust.ts", async (importOriginal) => {
-	const actual =
-		await importOriginal<typeof import("../../src/core/extensions/builtin/moved-path-guard/breadcrumb-trust.ts")>();
+// The breadcrumb never opens, so the guard's own limit on a lookup decides.
+vi.mock("node:fs/promises", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("node:fs/promises")>();
 	return {
 		...actual,
-		readJsonFileAsync: (...args: Parameters<typeof actual.readJsonFileAsync>) =>
-			args[0] === stall.breadcrumb ? new Promise<unknown>(() => {}) : actual.readJsonFileAsync(...args),
+		open: (...args: Parameters<typeof actual.open>) =>
+			args[0] === stall.breadcrumb
+				? new Promise<never>((_resolve, reject) => stall.release.push(reject))
+				: actual.open(...args),
 	};
 });
 

@@ -534,6 +534,10 @@
       "class": "constant",
       "reason": "value computed or aliased at load; never written after load"
     },
+    "packages/agent/src/harness/env/windows-bash.ts#RECOVERY": {
+      "class": "constant",
+      "reason": "lookup data literal; never written after load"
+    },
     "packages/agent/src/harness/env/windows-bash.ts#mayHaveWslDistribution": {
       "class": "per-copy-safe",
       "reason": "closure over the answer already read from the registry; a split only reads it once more"
@@ -2926,6 +2930,10 @@
       "class": "constant",
       "reason": "value derived from constants at load; never written after load"
     },
+    "packages/coding-agent/src/bun-global-launcher.ts#isBunBinary": {
+      "class": "constant",
+      "reason": "value computed or aliased at load; never written after load"
+    },
     "packages/coding-agent/src/bun/runtime-modules.ts#registered": {
       "class": "per-copy-safe",
       "reason": "install-once guard or handle for a hook this copy installs; holds no A1-A3 asset"
@@ -3185,10 +3193,6 @@
     "packages/coding-agent/src/config.ts#cachedAccountHome": {
       "class": "per-copy-safe",
       "reason": "derived-value cache; a split only recomputes or misses"
-    },
-    "packages/coding-agent/src/config.ts#isBunBinary": {
-      "class": "constant",
-      "reason": "value computed or aliased at load; never written after load"
     },
     "packages/coding-agent/src/config.ts#isBunRuntime": {
       "class": "constant",
@@ -4385,6 +4389,10 @@
       "class": "per-copy-safe",
       "reason": "derived-value cache; a split only recomputes or misses"
     },
+    "packages/coding-agent/src/core/extensions/builtin/goal/branch-facts.ts#remembered": {
+      "class": "per-copy-safe",
+      "reason": "side table keyed by session manager; a copy that does not hold a manager's facts reads its branch once"
+    },
     "packages/coding-agent/src/core/extensions/builtin/goal/cache-warm-renderer.ts#renderGoalCacheWarmupEntry": {
       "class": "constant",
       "reason": "schema or descriptor built once at load; never written after load"
@@ -5485,6 +5493,18 @@
       "class": "constant",
       "reason": "lookup collection filled at load; never written after load"
     },
+    "packages/coding-agent/src/core/extensions/builtin/permission-system/bash-command-segments.ts#ANSI_C": {
+      "class": "constant",
+      "reason": "lookup data literal; never written after load"
+    },
+    "packages/coding-agent/src/core/extensions/builtin/permission-system/bash-command-segments.ts#BRACE_PART": {
+      "class": "constant",
+      "reason": "lookup data literal; never written after load"
+    },
+    "packages/coding-agent/src/core/extensions/builtin/permission-system/bash-command-segments.ts#DIRECTORY_CHANGES": {
+      "class": "constant",
+      "reason": "lookup data literal; never written after load"
+    },
     "packages/coding-agent/src/core/extensions/builtin/permission-system/bash-command-segments.ts#ENV_OPTIONS": {
       "class": "constant",
       "reason": "schema or descriptor built once at load; never written after load"
@@ -5494,6 +5514,10 @@
       "reason": "lookup collection filled at load; never written after load"
     },
     "packages/coding-agent/src/core/extensions/builtin/permission-system/bash-command-segments.ts#RESERVED_LEADERS": {
+      "class": "constant",
+      "reason": "lookup collection filled at load; never written after load"
+    },
+    "packages/coding-agent/src/core/extensions/builtin/permission-system/bash-command-segments.ts#SCRIPT_RUNNERS": {
       "class": "constant",
       "reason": "lookup collection filled at load; never written after load"
     },
@@ -5620,6 +5644,18 @@
     "packages/coding-agent/src/core/extensions/builtin/permission-system/service.ts#READ_ONLY_PERMISSIONS": {
       "class": "constant",
       "reason": "lookup collection filled at load; never written after load"
+    },
+    "packages/coding-agent/src/core/extensions/builtin/permission-system/shell-path-words.ts#POSIX": {
+      "class": "constant",
+      "reason": "lookup data literal; never written after load"
+    },
+    "packages/coding-agent/src/core/extensions/builtin/permission-system/shell-path-words.ts#SEPARATOR_PROGRAMS": {
+      "class": "constant",
+      "reason": "lookup collection filled at load; never written after load"
+    },
+    "packages/coding-agent/src/core/extensions/builtin/permission-system/shell-path-words.ts#WINDOWS": {
+      "class": "constant",
+      "reason": "lookup data literal; never written after load"
     },
     "packages/coding-agent/src/core/extensions/builtin/permission-system/tool-name-aliases.ts#currentNameByLegacy": {
       "class": "per-copy-safe",
@@ -6917,6 +6953,14 @@
       "reason": "g/y regex; lastIndex is reset or consumed by this copy's own callers only"
     },
     "packages/coding-agent/src/core/held-inputs.ts#heldInputHistory": {
+      "class": "constant",
+      "reason": "lookup data literal; never written after load"
+    },
+    "packages/coding-agent/src/core/host-restart-continuation.ts#CONTINUATION_TYPES": {
+      "class": "constant",
+      "reason": "lookup data literal; never written after load"
+    },
+    "packages/coding-agent/src/core/host-restart-continuation.ts#SAME_RUN_TURNS": {
       "class": "constant",
       "reason": "lookup data literal; never written after load"
     },
