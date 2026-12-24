@@ -4104,8 +4104,11 @@ export class AgentSession {
 		return resets.length === 0 ? {} : { resumeAt: Math.max(...resets) };
 	}
 
-	/** @param continueWithQueue Starts the run's continuation when input may still drain; asked once the core is idle. */
-	private async _emitAgentSettled(agentEnd?: AgentEvent, continueWithQueue?: () => boolean): Promise<void> {
+	/**
+	 * @param queueMayContinue Whether queued input may still continue this run; asked once the core is idle.
+	 * @returns True when it may: the run is not settled then, and the caller schedules its continuation.
+	 */
+	private async _emitAgentSettled(agentEnd?: AgentEvent, queueMayContinue?: () => boolean): Promise<boolean> {
 		let interrupted = false;
 		if (this.agent.state.isStreaming) {
 			try {
@@ -4117,7 +4120,7 @@ export class AgentSession {
 				) {
 					// The core continued this run with input queued during agent_end; that continuation settles it.
 					this._abortProvenance.closeAgentEndBoundary();
-					return;
+					return false;
 				}
 			} catch (error) {
 				if (!(error instanceof AgentSettlementInterruptedError)) throw error;
@@ -4134,13 +4137,10 @@ export class AgentSession {
 		if (!this._isAgentRunActive) {
 			this._abortProvenance.closeAgentEndBoundary();
 			this._resolveIdleWaitIfIdle();
-			return;
+			return false;
 		}
 		// Input that arrived during the wait above has no other reader: the core is done with its queue (senpi#9618).
-		if (!interrupted && continueWithQueue?.()) {
-			this._abortProvenance.closeAgentEndBoundary();
-			return;
-		}
+		if (!interrupted && queueMayContinue?.()) return true;
 		this._isAgentRunActive = false;
 		this._idleHolds.runSettled();
 		const kept = (this._resumeQueueAfterAbort && this._canRunKeptQueue()) || this._stopKeptPersonInput.hasKeptInput;
@@ -4205,6 +4205,7 @@ export class AgentSession {
 		queueMicrotask(() => {
 			void this._emitAgentIdleAfterDeferredTurns(settlementEpoch, deferredTurnClaims, toolCallWork);
 		});
+		return false;
 	}
 
 	/**
@@ -5346,10 +5347,6 @@ export class AgentSession {
 					launchedContinuation = true;
 				} else {
 					launchedContinuation = await this._checkCompaction(msg, true, undefined, retryAfterRequiredCompaction);
-					// An accepted compaction read the queue once. Input that joins it from here until the run settles
-					// continues below, as it does after a run that needed no compaction.
-					if (requiredAutoCompaction && !launchedContinuation)
-						allowsQueuedContinuation ||= this._agentEndAllowsQueuedContinuation(event.messages);
 					if (launchedContinuation && this.agent.hasQueuedMessages()) {
 						// Same supersession on the post-check path: an accepted recovery
 						// compaction owns the continuation now.
@@ -5367,7 +5364,10 @@ export class AgentSession {
 							: msg.stopReason !== "aborted");
 					// Released before the admission re-sample below, which would otherwise still read the armed
 					// exemption's "threshold" placeholder and fail the prompt with a false RequiredCompactionError.
-					if (this._releaseSpentPostCompactionExemption(msg)) {
+					const releasedExemption = this._releaseSpentPostCompactionExemption(msg);
+					// An accepted compaction read the queue once. Input that joins it from here until the run settles
+					// continues below, as it does after a run that needed no compaction (senpi#9618).
+					if (releasedExemption || (requiredAutoCompaction && !launchedContinuation)) {
 						releasedExemptionAllowsQueuedContinuation = this._agentEndAllowsQueuedContinuation(event.messages);
 					}
 					// _runAutoCompaction() returns false both when recovery was rejected and
@@ -5400,29 +5400,15 @@ export class AgentSession {
 			// Read anew after every await below: an abort can land during any of them.
 			const userAborted = () =>
 				userAbortSuppressedQueuedContinuation || abortGeneration !== this._userAbortGeneration;
-			const continueWithQueue = (): boolean => {
-				if (
-					retryContinuationBlocked ||
-					userAborted() ||
-					this._lifecycleBinding.controller.ledger.cutByThisHost ||
-					!(
-						allowsQueuedContinuation ||
-						allowsPostCompactionUsageExemptContinuation ||
-						releasedExemptionAllowsQueuedContinuation ||
-						retryExhaustionAllowsQueuedContinuation
-					) ||
-					!this.agent.hasQueuedMessages()
-				)
-					return false;
-				// A scheduled continuation owns the queue now; the stored admission
-				// rejection from a superseded required compaction must not surface.
-				this._requiredCompactionAdmissionError = undefined;
-				// A cancelled retry may have removed the failed assistant. Start with the queue,
-				// since continuing from that transcript would send the original request again.
-				if (deadlineStopReleasesQueue || retryCancelled) this._continueWithQueuedInput = true;
-				this._scheduleContinuationAfterCurrentEvent();
-				return true;
-			};
+			const queueMayContinue = (): boolean =>
+				!retryContinuationBlocked &&
+				!userAborted() &&
+				!this._lifecycleBinding.controller.ledger.cutByThisHost &&
+				(allowsQueuedContinuation ||
+					allowsPostCompactionUsageExemptContinuation ||
+					releasedExemptionAllowsQueuedContinuation ||
+					retryExhaustionAllowsQueuedContinuation) &&
+				this.agent.hasQueuedMessages();
 			if (
 				endedInProviderError &&
 				!launchedContinuation &&
@@ -5446,26 +5432,31 @@ export class AgentSession {
 				}
 			}
 			if (userAborted()) this._suppressQueuedContinuationAfterUserAbort = false;
-			launchedContinuation ||= continueWithQueue();
-			// agent_before_settle (D-15): handlers may append entries or ask for one more request before
-			// the run settles. A user abort or a blocked retry settles without it.
-			if (
-				!launchedContinuation &&
-				!retryContinuationBlocked &&
-				!userAborted() &&
-				this._extensionRunner.hasHandlers("agent_before_settle") &&
-				(await this._runBeforeSettleBoundary(this.agent.hasQueuedMessages()))
-			) {
-				this._requiredCompactionAdmissionError = undefined;
-				this._scheduleContinuationAfterCurrentEvent();
-				launchedContinuation = true;
-			}
 			if (!launchedContinuation) {
+				let continuesWithQueue = queueMayContinue();
+				// agent_before_settle (D-15): handlers may append entries or ask for one more request before
+				// the run settles. A user abort or a blocked retry settles without it.
+				const continuesAtBoundary =
+					!continuesWithQueue &&
+					!retryContinuationBlocked &&
+					!userAborted() &&
+					this._extensionRunner.hasHandlers("agent_before_settle") &&
+					(await this._runBeforeSettleBoundary(this.agent.hasQueuedMessages()));
 				// After a provider error only the usage check above may release the queue (senpi#3131); later input waits.
-				await this._emitAgentSettled(event, endedInProviderError ? undefined : continueWithQueue);
-			} else {
-				this._abortProvenance.closeAgentEndBoundary();
+				if (!continuesWithQueue && !continuesAtBoundary)
+					continuesWithQueue = await this._emitAgentSettled(event, endedInProviderError ? undefined : queueMayContinue);
+				launchedContinuation = continuesWithQueue || continuesAtBoundary;
+				if (launchedContinuation) {
+					// A scheduled continuation owns the queue now; the stored admission
+					// rejection from a superseded required compaction must not surface.
+					this._requiredCompactionAdmissionError = undefined;
+					// A cancelled retry may have removed the failed assistant. Start with the queue,
+					// since continuing from that transcript would send the original request again.
+					if (continuesWithQueue && (deadlineStopReleasesQueue || retryCancelled)) this._continueWithQueuedInput = true;
+					this._scheduleContinuationAfterCurrentEvent();
+				}
 			}
+			if (launchedContinuation) this._abortProvenance.closeAgentEndBoundary();
 		}
 	}
 
@@ -14164,18 +14155,20 @@ export class AgentSession {
 			// interrupt it and typed input waited for it to end (senpi#6345). Its agent_end settles it as usual.
 			const openedRun = this._beginActiveRun();
 			let runStarted = false;
+			let returned = false;
 			const unsubscribeRunStart = this.agent.subscribe((event) => {
-				if (event.type === "agent_start") runStarted = true;
+				// A run that failed before its start emits only its end, whose handling settles it.
+				if (event.type === "agent_start" || event.type === "agent_end") runStarted = true;
 			});
 			try {
 				await this._runContinuation(options, retryTimeoutMs, keepsTurnOrigin);
+				returned = true;
 			} finally {
 				unsubscribeRunStart();
-				// Nothing was left to continue: close the bracket this continuation opened, as no agent_end will.
-				if (openedRun && !runStarted && !this.agent.state.isStreaming) await this._emitAgentSettled();
+				// Nothing was left to continue: close the bracket this continuation opened, as no agent_end will. The same
+				// holds for a run it was to go on with, whose queue was cleared meanwhile (senpi#9618); a throw settles that one.
+				if ((openedRun || returned) && !runStarted && !this.agent.state.isStreaming) await this._emitAgentSettled();
 			}
-			// The same for a run this continuation was to go on with: its queue was cleared meanwhile (senpi#9618).
-			if (!openedRun && !runStarted && !this.agent.state.isStreaming) await this._emitAgentSettled();
 			return "continued";
 		} catch (error) {
 			if (

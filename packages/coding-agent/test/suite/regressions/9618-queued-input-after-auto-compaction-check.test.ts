@@ -152,6 +152,7 @@ describe("input queued after an auto-compaction read the queue", () => {
 
 		expect(compactions(harness)).toBe(1);
 		expect(harness.events.filter((event) => event.type === "agent_start")).toHaveLength(2);
+		expect(harness.events.filter((event) => event.type === "continuation_error")).toEqual([]);
 		expect(harness.faux.getCallLog()).toHaveLength(2);
 	});
 
@@ -257,7 +258,8 @@ describe("input queued after an auto-compaction read the queue", () => {
 		const harness = await compactingHarness(async () => {});
 		const { agent, session } = harness;
 		let takeBack = false;
-		const port: { claim(...args: unknown[]): Promise<unknown> } = Reflect.get(agent, "queuedInputPort");
+		const port = agent.queuedInputPort;
+		if (port === undefined) throw new Error("Expected a queued input port");
 		const claim = port.claim.bind(port);
 		port.claim = async (...args) => {
 			if (takeBack) session.clearQueue();
@@ -323,5 +325,41 @@ describe("input queued after an auto-compaction read the queue", () => {
 
 		expect(sent(harness)).toEqual(["first", "second"]);
 		expect(harness.session.pendingMessageCount).toBe(1);
+	});
+
+	it("settles a run whose waiting input could not be taken after that run's end", async () => {
+		const harness = await compactingHarness(async () => {});
+		const { agent, session } = harness;
+		const port = agent.queuedInputPort;
+		if (port === undefined) throw new Error("Expected a queued input port");
+		const commit = port.commitConsumption.bind(port);
+		let fail = false;
+		port.commitConsumption = async (...args) => {
+			if (fail) {
+				fail = false;
+				throw new Error("disk full");
+			}
+			await commit(...args);
+		};
+		let steered: Promise<unknown> | undefined;
+		session.subscribe((event) => {
+			if (event.type === "compaction_start") steered = session.steer("late");
+			if (event.type === "compaction_end") fail = true;
+		});
+		harness.setResponses([FIRST_ANSWER, OVER_THRESHOLD, REPLY]);
+
+		await session.prompt("first");
+		await session.prompt("second").catch(() => undefined);
+		await steered;
+		await settle(harness);
+
+		expect(fail).toBe(false);
+		const types = harness.events.map((event) => event.type);
+		const afterCompaction = types.slice(types.indexOf("compaction_end"));
+		expect(afterCompaction.filter((type) => type === "agent_end" || type === "agent_settled")).toEqual([
+			"agent_end",
+			"agent_settled",
+		]);
+		expect(session.pendingMessageCount).toBe(1);
 	});
 });
