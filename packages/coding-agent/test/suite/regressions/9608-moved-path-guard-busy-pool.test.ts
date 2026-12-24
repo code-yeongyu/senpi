@@ -37,6 +37,7 @@ async function withBusyPool<T>(home: string, check: () => Promise<T>): Promise<T
 describe.skipIf(process.platform === "win32")("moved-path guard with a busy file pool (senpi#9608)", () => {
 	let layout: MovedLayout;
 	let handler: Handler;
+	let releaseHelper: (() => void) | undefined;
 	beforeEach(() => {
 		layout = createMovedLayout();
 		movedPathGuardExtension({
@@ -47,10 +48,19 @@ describe.skipIf(process.platform === "win32")("moved-path guard with a busy file
 		} as unknown as ExtensionAPI);
 	});
 	afterEach(() => {
+		releaseHelper?.();
+		releaseHelper = undefined;
 		vi.restoreAllMocks();
 		syncBuiltinESMExports();
 		layout.cleanup();
 	});
+
+	// A process start on a loaded machine can take longer than the guard waits; these tests are about the busy pool.
+	const startHelper = async (): Promise<void> => {
+		const helper = lookupGate().helper();
+		releaseHelper = helper.use();
+		await helper.ask("lstat", layout.home, 0, () => false);
+	};
 
 	const call = (command: string) =>
 		withBusyPool(layout.home, () => handler({ toolName: "bash", input: { command } }, { cwd: layout.home }));
@@ -75,6 +85,7 @@ describe.skipIf(process.platform === "win32")("moved-path guard with a busy file
 				stat: expect.objectContaining({ file: true, size: 4 }),
 				realpath: path,
 			};
+			await startHelper();
 			const lookups = createCallLookups();
 			try {
 				expect(await withBusyPool(layout.home, () => lookups.ask(op, path, 4))).toEqual(expected[op]);
@@ -85,10 +96,12 @@ describe.skipIf(process.platform === "win32")("moved-path guard with a busy file
 	);
 
 	it("allows an ordinary command after checking it", async () => {
+		await startHelper();
 		await expect(call("touch ./local.txt")).resolves.toBeUndefined();
 	});
 
 	it("refuses a command by the location in the moved folder's breadcrumb", async () => {
+		await startHelper();
 		expect(await call(`touch ${layout.oldWorktree}/file`)).toMatchObject({
 			block: true,
 			reason: expect.stringContaining(join(layout.newWorktree, "file")),
