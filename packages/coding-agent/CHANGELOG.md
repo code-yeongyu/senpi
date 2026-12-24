@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.24-7] - 2026-12-24
 
 ### Breaking Changes
 
@@ -9,6 +9,9 @@
 ### Changed
 
 ### Fixed
+
+- `/mcp` and its manager show and change only the servers of the session they are used in, and a question from an MCP server goes to the session whose tool call caused it. With several sessions in one process, such as subagents, they could be another session's ([#3001](https://github.com/code-yeongyu/senpi/issues/3001))
+- Commands, extensions and eval cells no longer inherit `NODE_COMPILE_CACHE` from the engine, which slowed Node test runs in fresh checkouts and filled the temp directory. A value you set yourself is passed on as before ([#9540](https://github.com/code-yeongyu/senpi/issues/9540))
 
 ### Removed
 
