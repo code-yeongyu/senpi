@@ -7,6 +7,7 @@ import {
 	DEFAULT_RUN_BUDGET_SECONDS,
 } from "../config/settings.ts";
 import type { WakeSourceState } from "../extension/wake-source-state.ts";
+import { DEFAULT_MAX_PAUSE_GRACE_MS } from "../timeouts/idle-timeout.ts";
 import type { CellDeadlineExpiry } from "./cell-deadlines.ts";
 import type {
 	EvalDetachedCellManagerOptions,
@@ -45,8 +46,8 @@ export class EvalDetachedCellManager {
 	readonly #detached = new Map<string, ManagedCell>();
 	/** Ended cells whose final result is still settling, by id; a new cell under the id supersedes the old one. */
 	readonly #amending = new Map<string, ManagedCell>();
-	/** Ended detached cells whose completion notice was not handed to the notifier yet. */
-	readonly #unannounced = new Set<ManagedCell>();
+	/** Ended detached cells whose completion notice was not handed to the notifier yet, with the time each ended. */
+	readonly #unannounced = new Map<ManagedCell, number>();
 	readonly #settling = new SettlingCells<ManagedCell>(() => this.#emitWakeSourceState([...this.#detached.values()]));
 	readonly #terminalSnapshots: TerminalSnapshotStore;
 	readonly #notificationQueue: DetachedNotificationQueue;
@@ -250,10 +251,16 @@ export class EvalDetachedCellManager {
 		return { live: this.liveCells(), recent: this.#terminalSnapshots.list() };
 	}
 
-	/** Cells a teardown would cut short: live, being interrupted, or ended with their completion notice still owed. */
+	/**
+	 * Cells a teardown would cut short: live, being interrupted, or ended with their completion notice still owed. An
+	 * ended cell counts for a bounded time only: a write hook that never returns would keep its notice back forever.
+	 */
 	unfinishedCells(): readonly { readonly cellId: string; readonly language: EvalLanguage }[] {
 		const live = [...this.#cells.values()].filter((cell) => detachedCellIsActive(cell.state));
-		return [...new Set([...live, ...this.#interrupting.values(), ...this.#unannounced])]
+		const owed = [...this.#unannounced]
+			.filter(([, endedAtMs]) => this.#now() - endedAtMs < DEFAULT_MAX_PAUSE_GRACE_MS)
+			.map(([cell]) => cell);
+		return [...new Set([...live, ...this.#interrupting.values(), ...owed])]
 			.sort((a, b) => a.startedAtMs - b.startedAtMs)
 			.map((cell) => ({ cellId: cell.cellId, language: cell.input.language }));
 	}
@@ -305,7 +312,7 @@ export class EvalDetachedCellManager {
 			this.#emitStatus();
 			if (!cell.notificationQueued) {
 				cell.notificationQueued = true;
-				this.#unannounced.add(cell);
+				this.#unannounced.set(cell, this.#now());
 				this.#notificationQueue.enqueue({
 					snapshot: async () => {
 						await cell.interruptOutcome?.promise;

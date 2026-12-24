@@ -71,7 +71,10 @@ describe("a config reload waits for eval cells (#9581)", () => {
 		cleanups.push(() => harness.cleanup());
 		// The default 500 ms scan for written files can run over on a busy machine, and then no write hook runs.
 		mkdirSync(join(harness.tempDir, ".senpi"));
-		writeFileSync(join(harness.tempDir, ".senpi", "codemode.json"), '{"cellTimeoutSeconds":1,"writtenFiles":{"timeoutMs":60000}}');
+		writeFileSync(
+			join(harness.tempDir, ".senpi", "codemode.json"),
+			'{"cellTimeoutSeconds":1,"writtenFiles":{"timeoutMs":60000}}',
+		);
 		harness.setResponses(Array.from({ length: 4 }, () => fauxAssistantMessage("noted")));
 		await harness.session.bindExtensions({
 			mode: "tui",
@@ -146,7 +149,6 @@ describe("a config reload waits for eval cells (#9581)", () => {
 				await f.harness.getExtensionRunner().emit({ type: "agent_settled" });
 				expect(f.reloads).toEqual([{ effects: "first\nsecond\nqueued\n", notices: 2 }]);
 			},
-			60_000,
 		);
 	}
 
@@ -176,7 +178,7 @@ describe("a config reload waits for eval cells (#9581)", () => {
 		settled.resolve();
 		await f.reloaded.promise;
 		expect(f.reloads).toEqual([{ effects: "", notices: 1 }]);
-	}, 60_000);
+	});
 
 	it("reloads after the host's hook deadline when a write hook of an ended cell never returns", async () => {
 		vi.stubEnv("SENPI_TOOL_RESULT_HANDLER_TIMEOUT_MS", "300");
@@ -195,5 +197,5 @@ describe("a config reload waits for eval cells (#9581)", () => {
 		f.release();
 		await f.reloaded.promise;
 		expect(f.reloads).toEqual([{ effects: "", notices: 1 }]);
-	}, 60_000);
+	});
 });

@@ -537,9 +537,8 @@ A session reload (`/reload` or the automatic config reload) waits while a cell i
 queued or running, or its completion notification is still owed, because it replaces
 every kernel. A config change made meanwhile is applied after the last notification;
 `/reload` names the unfinished cells instead. The wait is bounded: a cell ends at its
-hard limit at the latest, and each write hook of an ended cell has a deadline: the host's
-(`SENPI_TOOL_RESULT_HANDLER_TIMEOUT_MS`, 120 s by default, 0 for none), or the timeout
-configured for a user command hook.
+hard limit at the latest, and an ended cell holds a reload for at most 10 minutes, so a
+write hook that never returns cannot block it forever.
 
 While any cell is detached, the interactive footer shows a highlighted
 `↗ <language> · <summary>` status on the extension status line (the cell id

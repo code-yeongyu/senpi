@@ -8896,9 +8896,10 @@
 			"additions": [
 				"legacyContracts/test/extension-reload-recovery.test.ts/codemode reload veto while a cell runs holds a reload off for a detached cell and lets it through once the cell ends",
 				"legacyContracts/test/extension-reload-recovery.test.ts/codemode reload veto while a cell runs lets a reload through at the cell's own deadline when the cell never ends",
-				"legacyContracts/test/extension-reload-recovery.test.ts/codemode reload veto while a cell runs runs both writes of a cell once when a reload is asked for between them"
+				"legacyContracts/test/extension-reload-recovery.test.ts/codemode reload veto while a cell runs runs both writes of a cell once when a reload is asked for between them",
+				"legacyContracts/test/eval-detached-settlement.test.ts/detached eval settlement counts an ended cell whose result never settles as unfinished for ten minutes only"
 			],
-			"reason": "senpi#9581: a session reload waits for unfinished eval cells. Three contracts cover a detached cell that holds the reload, a cell that never ends and lets it through at its own deadline, and a cell whose two writes each run once. No prompt, schema, helper or import changes.",
+			"reason": "senpi#9581: a session reload waits for unfinished eval cells. Four contracts cover a detached cell that holds the reload, a cell that never ends and lets it through at its own deadline, a cell whose two writes each run once, and an ended cell whose result never settles. No prompt, schema, helper or import changes.",
 			"changes": []
 		}
 	}
