@@ -50,12 +50,13 @@ export function isQuarantinedNativeFile(modulePath: string, platform: string = p
 
 /**
  * Volumes without extended attributes (exFAT) keep them in a `._` file beside the original, so that file counts too.
- * `xattr` follows a link, so the link's target is the original.
+ * `xattr` follows a link, so the link's target is the original. Only the native realpath always finds the same target:
+ * Bun's `realpathSync()` drops `link/..` before it follows the link.
  * `undefined` when either file cannot be examined: such a file is probed and not remembered.
  */
 function fileIdentity(modulePath: string): string | undefined {
 	try {
-		const target = realpathSync(modulePath);
+		const target = realpathSync.native(modulePath);
 		return `${fileStamp(target)}|${fileStamp(join(dirname(target), `._${basename(target)}`))}`;
 	} catch {
 		return undefined;
