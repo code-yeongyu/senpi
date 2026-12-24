@@ -32,9 +32,23 @@ async function askHelper<Op extends keyof LookupAnswers>(
 	}
 }
 
+/** Race a slow lookup with the caller's helper, leaving its lifetime and deadline to the caller (senpi#9608). */
+export async function raceSlowLookup<T, U>(
+	lookup: Promise<T>,
+	ask: (cancelled: () => boolean) => Promise<U>,
+): Promise<T | U> {
+	const early = await withResolutionDeadline(lookup, PATIENCE_MS);
+	if (early !== RESOLUTION_TIMED_OUT) return early;
+	let ended = false;
+	const end = (): void => {
+		ended = true;
+	};
+	lookup.then(end, end);
+	// The helper takes one request at a time: one that this process has answered meanwhile leaves the queue.
+	return Promise.race([lookup, ask(() => ended)]);
+}
+
 /**
- * The answer of `lookup`, or of the same lookup `op` in a helper process when `lookup` is slow; whichever comes first.
- *
  * A lookup of this process also waits for a free thread of the runtime's shared pool, so a busy pool looks like a mount
  * that does not answer (senpi#9596). The helper has a thread of its own: it answers when only the pool is busy, and gives
  * up fast on a mount that is silent. When it has no answer either, `lookup` keeps the rest of its own deadline.
@@ -46,18 +60,10 @@ export async function answerOffPool<Op extends keyof LookupAnswers>(
 	deadlineMs: number,
 ): Promise<LookupAnswers[Op] | typeof RESOLUTION_TIMED_OUT> {
 	const startedAt = performance.now();
-	const early = await withResolutionDeadline(lookup, PATIENCE_MS);
-	if (early !== RESOLUTION_TIMED_OUT) return early;
-	let ended = false;
-	const end = (): void => {
-		ended = true;
-	};
-	lookup.then(end, end);
-	// The helper takes one request at a time: one that this process has answered meanwhile leaves the queue.
-	const late = askHelper(op, path, () => ended).then((answered) =>
-		answered
+	return raceSlowLookup(lookup, async (cancelled) => {
+		const answered = await askHelper(op, path, cancelled);
+		return answered
 			? answered.answer
-			: withResolutionDeadline(lookup, Math.max(0, startedAt + deadlineMs - performance.now())),
-	);
-	return Promise.race([lookup, late]);
+			: withResolutionDeadline(lookup, Math.max(0, startedAt + deadlineMs - performance.now()));
+	});
 }

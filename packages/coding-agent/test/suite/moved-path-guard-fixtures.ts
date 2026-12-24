@@ -1,8 +1,23 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { lookupGate } from "../../src/core/extensions/builtin/moved-path-guard/lookup-gate.ts";
 import { ExecuteToolError } from "../../src/core/extensions/types.ts";
 import type { Harness } from "./harness.ts";
+
+// senpi#9608: a silent mount stalls the same lookup in both processes. A stall here alone models a busy pool.
+export function stallHelperWhen(stalls: (op: string, path: string) => boolean): () => void {
+	const helper = lookupGate().helper();
+	const { ask } = helper;
+	const pending = Promise.withResolvers<never>();
+	helper.ask = (op, path, maxBytes, cancelled) =>
+		stalls(op, path) ? pending.promise : ask(op, path, maxBytes, cancelled);
+	return () => {
+		helper.ask = ask;
+		pending.promise.catch(() => undefined);
+		pending.reject(new Error("the mount answered"));
+	};
+}
 
 /**
  * A desktop data-home move as the OmO desktop leaves it (code-yeongyu/senpi#2898): the old root keeps only

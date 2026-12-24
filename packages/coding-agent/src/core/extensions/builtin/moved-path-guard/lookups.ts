@@ -1,6 +1,12 @@
 import { constants, type Stats } from "node:fs";
 import { access, lstat, open, realpath, stat } from "node:fs/promises";
-import { type FileFacts, type LookupAnswers, MachineOpError, type SmallFile } from "@code-yeongyu/senpi-machine-ops";
+import {
+	type FileFacts,
+	type LookupAnswers,
+	MachineOpError,
+	raceSlowLookup,
+	type SmallFile,
+} from "@code-yeongyu/senpi-machine-ops";
 import { RESOLUTION_TIMED_OUT, withResolutionDeadline } from "../../../tools/bounded-realpath.ts";
 import { resolveFilesystemPath } from "../../../tools/filesystem-policy.ts";
 import { lookupGate } from "./lookup-gate.ts";
@@ -107,9 +113,25 @@ export function createCallLookups(): CallLookups {
 				if (closed) throw over();
 				return HERE[op](path, maxBytes);
 			});
-			if (started) return inTime(path, started.answer);
-			if (!closed) release ??= gate.helper().use();
-			return gate.helper().ask(op, path, maxBytes, () => closed);
+			const askHelper = async (cancelled: () => boolean) => {
+				if (closed) throw over();
+				const helper = gate.helper();
+				release ??= helper.use();
+				try {
+					return await helper.ask(op, path, maxBytes, () => closed || cancelled());
+				} catch (error) {
+					// A missing helper is not a missing file. Only the local lookup can still answer.
+					if (started && error instanceof MachineOpError && !closed) return started.answer;
+					throw error;
+				}
+			};
+			// A busy pool can hold the very first lookup too (senpi#9608). Keep the gate's slot until the local
+			// work really ends, but bound both attempts together by the original deadline.
+			const answer = started
+				? await inTime(path, raceSlowLookup(started.answer, askHelper))
+				: await askHelper(() => false);
+			if (closed) throw over();
+			return answer;
 		},
 		close: () => {
 			closed = true;
