@@ -2,8 +2,12 @@ import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
-const indexPath = fileURLToPath(new URL("../../src/core/extensions/builtin/gpt-apply-patch/index.ts", import.meta.url));
+const indexPath = fileURLToPath(
+	new URL("../../../src/core/extensions/builtin/gpt-apply-patch/index.ts", import.meta.url),
+);
 
+// senpi#9627: a module-level map kept the patch text of every finished call until the process exited, about 1.12 heap
+// bytes per patch character. It runs under Bun because long sessions run on Bun's JSC.
 describe("apply_patch call retention", () => {
 	it("keeps no patch text once the cards of finished calls are gone", () => {
 		const output = execFileSync(
