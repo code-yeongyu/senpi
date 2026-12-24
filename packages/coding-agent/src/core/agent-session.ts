@@ -2095,6 +2095,8 @@ export class AgentSession {
 	/** A detached settlement handler can observe a later start. Keep the decision with its own end (#3900). */
 	private _pendingAgentEnd: { event: AgentEndEvent; retry: boolean } | undefined;
 	private _userAbortGeneration = 0;
+	/** The turn the last user abort was for; while that turn still runs, it is ending. */
+	private _userAbortedTurnEpoch: number | undefined;
 	/** Set when clearQueue({ abortWillFollow: true }) drains queues immediately before abort(). */
 	private _hadClearedQueuedMessages = false;
 	private _closedOnRequest = false;
@@ -4237,14 +4239,16 @@ export class AgentSession {
 				this._userAbortGeneration,
 			));
 		} finally {
+			const windowFailed = this._agentSettledDelivery.active;
 			this._agentSettledDelivery.cancel();
+			if (windowFailed) this._keepDroppedItemizedSends();
 			delivery.resolve();
 			this._settledHandlersYield = undefined;
 			this._abortProvenance.closeAgentEndBoundary();
 			this._resolveIdleWaitIfIdle();
 		}
 		for (const action of deferredActions) action();
-		for (const dropped of this._itemizedSettleSends) dropped(undefined, true);
+		this._keepDroppedItemizedSends();
 		queueMicrotask(() => {
 			void this._emitAgentIdleAfterDeferredTurns(settlementEpoch, deferredTurnClaims, toolCallWork);
 		});
@@ -8753,18 +8757,29 @@ export class AgentSession {
 		return receipts.promise;
 	}
 
+	/** Answers the itemized sends the settle window deferred and never admitted; they start no turn. */
+	private _keepDroppedItemizedSends(): void {
+		for (const dropped of this._itemizedSettleSends) dropped(undefined, true);
+	}
+
+	/** Whether the running turn is the one a person stopped and it has not ended yet. */
+	private _isUserAbortedTurnEnding(): boolean {
+		return this.isStreaming && this.externalAdmission.turnEpoch === this._userAbortedTurnEpoch;
+	}
+
 	/**
 	 * The atomic admission of an itemized batch: if a live hold applies to the batch or to any item (by that item's
 	 * producer and run), every item becomes its own notice, all in one entry; otherwise the batch is delivered as one
 	 * message and every item's receipt names the entry that message was written to. Async so a failed write rejects
 	 * the receipts even on a deferred path; the held branch still decides custody before its first await.
-	 * A batch a person's stop overtook (`stopped`) starts no turn: it joins a turn that runs by now, or is only written.
+	 * A batch a person's stop overtook (`overtaken`), or one sent while the stopped turn is still ending, starts no turn:
+	 * it waits for that turn's end, then joins a turn the person has started by then, or is only written.
 	 */
 	private async _admitItemized<T>(
 		message: Pick<CustomMessage<T>, "customType" | "content" | "display" | "details">,
 		options: SendMessageOptions & { items: readonly SendMessageItem[] },
 		claim?: DeferredTurnClaim,
-		stopped = false,
+		overtaken = false,
 	): Promise<readonly SendMessageReceipt[]> {
 		const { items } = options;
 		const held =
@@ -8793,15 +8808,22 @@ export class AgentSession {
 			return notices.map((notice) => ({ ...notice, disposition: "notice_persisted" as const }));
 		}
 		const outcome = Promise.withResolvers<readonly SendMessageReceipt[]>();
-		const delivery = stopped && !this.isStreaming ? { ...options, triggerTurn: false } : options;
-		this.sendCustomMessage(message, delivery, claim, undefined, {
+		const admission: ItemizedAdmission = {
 			persisted: (entryId) => outcome.resolve(deliveredReceipts(items, entryId)),
 			failed: outcome.reject,
 			droppedByAbort: () => {
 				this._admitItemized(message, options, undefined, true).then(outcome.resolve, outcome.reject);
 			},
 			itemIds: items.map((item) => item.itemId),
-		}).catch(outcome.reject);
+		};
+		if (this._isUserAbortedTurnEnding()) {
+			await this.waitForIdle();
+			admission.droppedByAbort();
+			return outcome.promise;
+		}
+		// Without `triggerTurn` the delivery reads, at the moment it writes, whether a turn runs that it can join.
+		const delivery = overtaken && options.triggerTurn === true ? { ...options, triggerTurn: undefined } : options;
+		this.sendCustomMessage(message, delivery, claim, undefined, admission).catch(outcome.reject);
 		return outcome.promise;
 	}
 
@@ -12622,6 +12644,7 @@ export class AgentSession {
 	private _recordUserAbort(): void {
 		this._suppressQueuedContinuationAfterUserAbort = true;
 		this._userAbortGeneration += 1;
+		this._userAbortedTurnEpoch = this.externalAdmission.turnEpoch;
 	}
 
 	/** `reason` reaches the aborted run: a compaction passes `CompactionAbortError` so the turn reads as paused (senpi#4172). */

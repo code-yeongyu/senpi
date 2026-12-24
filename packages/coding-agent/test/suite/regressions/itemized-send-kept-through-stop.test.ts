@@ -115,6 +115,93 @@ describe("an itemized send that meets a person's stop", () => {
 		expect(await copiesInNextRequest(fixture)).toBe(1);
 	});
 
+	it.each([
+		{ decidedAgain: "after the aborted turn ended", secondWriteWaits: true },
+		{ decidedAgain: "while the aborted turn still unwinds", secondWriteWaits: false },
+	])(
+		"starts no turn when an abort of a running turn overtakes the admission, delivered $decidedAgain",
+		async ({ secondWriteWaits }) => {
+			// Given a running turn and a batch whose header writes the test holds
+			const fixture = await resumeFixture();
+			fixtures.push(fixture);
+			const toolStarted = fixture.toolStarted();
+			const running = fixture.h.session.prompt("start");
+			await toolStarted;
+			const manager = fixture.h.sessionManager;
+			const persist = manager.persistHeaderNow.bind(manager);
+			const writes = [0, 1].map(() => ({
+				reached: Promise.withResolvers<void>(),
+				go: Promise.withResolvers<void>(),
+			}));
+			if (!secondWriteWaits) writes[1]?.go.resolve();
+			let calls = 0;
+			manager.persistHeaderNow = async () => {
+				const write = writes[calls++];
+				write?.reached.resolve();
+				await write?.go.promise;
+				return persist();
+			};
+			const sent = sendResult(fixture, true);
+			await writes[0]?.reached.promise;
+
+			// When the person aborts while the turn's tool still runs, and the batch is decided again
+			const aborted = fixture.h.session.abort();
+			writes[0]?.go.resolve();
+			await settlesWithin(writes[1]?.reached.promise ?? Promise.resolve(), "the second admission", 2_000);
+			fixture.releaseTool();
+			await Promise.all([running, aborted]);
+			writes[1]?.go.resolve();
+			const answered = await settlesWithin(sent, "the batch's receipts", 2_000);
+			await settle(fixture);
+
+			// Then the sender is answered with no turn started, and the person's next turn sees the result once
+			expect(answered?.map((receipt) => receipt.disposition)).toEqual(["message_persisted"]);
+			expect(requestCount(fixture)).toBe(1);
+			expect(await copiesInNextRequest(fixture)).toBe(1);
+		},
+	);
+
+	it("starts no turn for a batch sent while the aborted turn still unwinds", async () => {
+		// Given a turn a person has aborted whose tool has not returned yet
+		const fixture = await resumeFixture();
+		fixtures.push(fixture);
+		const toolStarted = fixture.toolStarted();
+		const running = fixture.h.session.prompt("start");
+		await toolStarted;
+		const aborted = fixture.h.session.abort();
+
+		// When a child's result arrives and the turn then ends
+		const sent = sendResult(fixture, true);
+		fixture.releaseTool();
+		await Promise.all([running, aborted]);
+		const answered = await settlesWithin(sent, "the batch's receipts", 2_000);
+		await settle(fixture);
+
+		// Then the sender is answered with no turn started, and the person's next turn sees the result once
+		expect(answered?.map((receipt) => receipt.disposition)).toEqual(["message_persisted"]);
+		expect(requestCount(fixture)).toBe(1);
+		expect(await copiesInNextRequest(fixture)).toBe(1);
+	});
+
+	it("answers a batch deferred by a settle that fails", async () => {
+		// Given a listener that sends a batch when the turn settles and then throws
+		const fixture = await resumeFixture();
+		fixtures.push(fixture);
+		let sent: Receipts | undefined;
+		fixture.h.session.subscribe((event) => {
+			if (event.type !== "agent_settled" || sent !== undefined) return;
+			sent = sendResult(fixture, true);
+			throw new Error("listener failed");
+		});
+
+		// When the turn settles
+		await runTurn(fixture, () => {}).catch(() => undefined);
+
+		// Then the batch is still answered
+		const answered = await settlesWithin(sent as Receipts, "the batch's receipts", 2_000);
+		expect(answered?.map((receipt) => receipt.disposition)).toEqual(["message_persisted"]);
+	});
+
 	it("joins the turn a person already started when an abort overtakes the batch's admission", async () => {
 		// Given a batch whose header write is overtaken by an abort and then by the person's next turn
 		const fixture = await resumeFixture();
