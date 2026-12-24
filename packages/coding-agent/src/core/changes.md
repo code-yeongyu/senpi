@@ -1,3 +1,21 @@
+## 2026-12-24 - A message that starts no turn joins the running turn's next request (senpi#9590)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: `_flushPendingCustomMessages` reports every message it wrote, not only notices of senpi#7964, so the next request is built from the refreshed state.
+
+### Why
+
+- The message was missing from the rest of the turn and then stood in the middle of the next turn's history. Everything after it was written to the prompt cache again.
+
+### Why an extension could not handle it
+
+- The session decides which history a request gets.
+
+### Expected merge conflict zones
+
+- LOW: `_flushPendingCustomMessages` and its call at `turn_end`.
+
 ## 2026-12-23 - Branch summaries and session titles use the model fallback chain
 
 ### What changed

@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.24-5] - 2026-12-24
 
 ### Breaking Changes
 
@@ -9,6 +9,8 @@
 ### Changed
 
 ### Fixed
+
+- Slow-command reminders and loop-guard notices no longer break the prompt cache: they reach the model in the same turn instead of appearing inside earlier history in the next one ([#9590](https://github.com/code-yeongyu/senpi/issues/9590))
 
 ### Removed
 
