@@ -128,11 +128,6 @@ export type ApplyPatchTheme = {
 };
 
 export type ApplyPatchRenderState = {
-	cwd?: string;
-	patchText?: string;
-	callText?: string;
-	collapsed?: string;
-	expanded?: string;
 	streamingInput?: string;
 	streamingParser?: {
 		pushDelta: (delta: string) => ParsedPatch[];

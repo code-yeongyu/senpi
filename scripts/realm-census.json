@@ -4509,10 +4509,6 @@
       "class": "constant",
       "reason": "value computed or aliased at load; never written after load"
     },
-    "packages/coding-agent/src/core/extensions/builtin/gpt-apply-patch/preview-format.ts#applyPatchRenderStates": {
-      "class": "per-copy-safe",
-      "reason": "state keyed by session, conversation, connection or path, written and read by the copy that serves it; a split only loses reuse or a learned fallback"
-    },
     "packages/coding-agent/src/core/extensions/builtin/gpt-apply-patch/streaming-render.ts#NO_LINES": {
       "class": "constant",
       "reason": "shared empty line list the streaming patch box compares by identity; never written after load"

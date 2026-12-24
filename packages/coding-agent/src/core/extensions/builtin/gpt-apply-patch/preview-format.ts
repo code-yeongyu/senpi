@@ -1,21 +1,13 @@
 import path from "node:path";
 import { renderToolDiff } from "../../../tools/diff-render.ts";
-import { parsePatch } from "./parser.ts";
 import { extractPatchedPaths } from "./text.ts";
-import type {
-	ApplyPatchOperation,
-	ApplyPatchPreview,
-	ApplyPatchPreviewFile,
-	ApplyPatchRenderState,
-	ApplyPatchTheme,
-} from "./types.ts";
+import type { ApplyPatchOperation, ApplyPatchPreview, ApplyPatchPreviewFile, ApplyPatchTheme } from "./types.ts";
 
 export const PATCH_PREVIEW_MAX_LINES = 16;
 export const PATCH_PREVIEW_MAX_CHARS = 4000;
 const PATCH_PREVIEW_HEAD_LINES = 8;
 const PATCH_PREVIEW_TAIL_LINES = PATCH_PREVIEW_MAX_LINES - PATCH_PREVIEW_HEAD_LINES - 1;
 const PATCH_PREVIEW_TRUNCATION_MARKER = "…";
-const applyPatchRenderStates = new Map<string, ApplyPatchRenderState>();
 
 function isChangedPreviewLine(line: string): boolean {
 	return /^[+-]\s*\d+\s/.test(line);
@@ -163,37 +155,6 @@ export function formatInFlightCallText(patchText: string): string {
 	const noun = paths.length === 1 ? "file" : "files";
 	const count = paths.length > 1 ? ` (${paths.length} ${noun})` : "";
 	return `Patching${count}: ${paths.join(", ")}`;
-}
-
-export function getApplyPatchRenderState(toolCallId: string, cwd: string, patchText: string): ApplyPatchRenderState {
-	const existing = applyPatchRenderStates.get(toolCallId);
-	if (existing && existing.cwd === cwd && existing.patchText === patchText) return existing;
-
-	const callText = formatInFlightCallText(patchText);
-	let collapsed = "";
-	let expanded = "";
-	try {
-		const hunks = parsePatch(patchText);
-		if (hunks.length > 0) {
-			const files = hunks.map((hunk) => ({
-				filePath: hunk.filePath,
-				movePath: hunk.type === "update" ? hunk.movePath : undefined,
-				operation: hunk.type,
-				diff: "",
-				added: 0,
-				removed: 0,
-			})) satisfies ApplyPatchPreviewFile[];
-			const preview: ApplyPatchPreview = { files, added: 0, removed: 0 };
-			collapsed = formatPatchPreview(preview, cwd, false);
-			expanded = formatPatchPreview(preview, cwd, true);
-		}
-	} catch {
-		// ignore incomplete patch text
-	}
-
-	const nextState: ApplyPatchRenderState = { ...existing, cwd, patchText, callText, collapsed, expanded };
-	applyPatchRenderStates.set(toolCallId, nextState);
-	return nextState;
 }
 
 export function renderPatchPreview(
