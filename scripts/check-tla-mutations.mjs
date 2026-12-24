@@ -53,6 +53,10 @@ const faults = {
 		[' && otherStart !== "pending") deliver()', ") deliver()", "checkLeavesPendingStart", "checkQueue"],
 		["  deliveries++\n", "  deliveries += 2\n", "deliveredAtMostOnce", "lastLook"],
 	],
+	"shell-path-question": [
+		["approved = yes", "approved = false", "opensOnlyWhatWasAnswered", "answer"],
+		["phase = asks ?", "phase = false ?", "opensOnlyWhatWasAnswered", "finish"],
+	],
 	"extension-import-edits": [
 		["cursor = end", "cursor = start + replacement", "originalCoordinates", "edit"],
 		["length += replacement", "length += width", "positionPreserved", "publish"],

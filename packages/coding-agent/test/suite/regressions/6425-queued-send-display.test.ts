@@ -54,4 +54,39 @@ describe("senpi#6425 queued send display", () => {
 		hold.release();
 		await tui.harness.session.waitForIdle();
 	});
+
+	it("shows another session's waiting message, and offers only typed ones for editing", async () => {
+		const hold = createHoldTool();
+		const tui = await createLiveInteractiveMode({ tools: [hold.tool], persistSession: true });
+		tui.harness.setResponses([
+			fauxAssistantMessage(fauxToolCall("hold", {}), { stopReason: "toolUse" }),
+			fauxAssistantMessage("done"),
+			fauxAssistantMessage("answered"),
+		]);
+		const { session } = tui.harness;
+		const started = hold.started();
+		tui.type("start");
+		tui.press(ENTER);
+		await started;
+
+		const announced = Promise.withResolvers<void>();
+		session.subscribe((event) => {
+			if (event.type === "pending_input_update") announced.resolve();
+		});
+		session.externalAdmission.admit({ delivery_id: "d-1", text: "from another session", deliverAs: "followUp" });
+		await announced.promise;
+		expect(tui.pending().some((line) => line.includes("from another session"))).toBe(true);
+		expect(tui.pending().some((line) => line.includes("to edit all queued"))).toBe(false);
+
+		const queued = tui.nextReturn("prompt");
+		tui.type("typed here");
+		tui.press(ENTER);
+		await queued;
+		expect(tui.pending().some((line) => line.includes("from another session"))).toBe(true);
+		expect(tui.pending().some((line) => line.includes("to edit all queued"))).toBe(true);
+
+		hold.release();
+		await session.waitForIdle();
+		expect(tui.pending().some((line) => line.includes("from another session"))).toBe(false);
+	});
 });
