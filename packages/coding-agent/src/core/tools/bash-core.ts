@@ -173,9 +173,7 @@ export function createShellToolCore(
 				if (exitCode === null) {
 					throw new Error(appendStatus(outputText, "Command terminated without an exit code"));
 				}
-				const elapsedMs = performance.now() - startedAt;
-				const wallTimeSeconds = Math.round(elapsedMs / 100) / 10;
-				const timedDetails: BashToolDetails = { ...details, durationMs: Math.round(elapsedMs) };
+				const wallTimeSeconds = Math.round((performance.now() - startedAt) / 100) / 10;
 				const fullOutput = await output.readFullOutput(STRUCTURED_OUTPUT_MAX_BYTES);
 				const structuredContent: BashToolOutput = {
 					output: fullOutput.content,
@@ -192,19 +190,19 @@ export function createShellToolCore(
 					// `outputSchema` (and the prompt bytes it costs) stays unchanged.
 					const annotation = annotateTrust?.({ exitCode, output: fullOutput.content });
 					if (annotation === undefined) {
-						return { content: [{ type: "text", text }], details: timedDetails, structuredContent, isError: true };
+						return { content: [{ type: "text", text }], details, structuredContent, isError: true };
 					}
 					return {
 						content: [
 							{ type: "text", text: annotation.text === undefined ? text : `${text}\n\n${annotation.text}` },
 						],
-						details: { ...timedDetails, trust: annotation.trust },
+						details: { ...details, trust: annotation.trust },
 						structuredContent: { ...structuredContent, trust: annotation.trust },
 						isError: true,
 					};
 				}
 				// Success keeps the fork's model-only truncation notice; the error text above carries it inline.
-				return { content, details: timedDetails, structuredContent };
+				return { content, details, structuredContent };
 			} finally {
 				shellOutput.clearUpdateTimer();
 			}
