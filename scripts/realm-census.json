@@ -5637,9 +5637,17 @@
       "class": "constant",
       "reason": "lookup collection filled at load; never written after load"
     },
+    "packages/coding-agent/src/core/extensions/builtin/permission-system/shell-path-words.ts#POSIX": {
+      "class": "constant",
+      "reason": "lookup data literal; never written after load"
+    },
     "packages/coding-agent/src/core/extensions/builtin/permission-system/shell-path-words.ts#SEPARATOR_PROGRAMS": {
       "class": "constant",
       "reason": "lookup collection filled at load; never written after load"
+    },
+    "packages/coding-agent/src/core/extensions/builtin/permission-system/shell-path-words.ts#WINDOWS": {
+      "class": "constant",
+      "reason": "lookup data literal; never written after load"
     },
     "packages/coding-agent/src/core/extensions/builtin/permission-system/tool-name-aliases.ts#currentNameByLegacy": {
       "class": "per-copy-safe",

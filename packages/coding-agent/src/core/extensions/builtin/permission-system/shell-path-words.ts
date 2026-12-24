@@ -1,6 +1,7 @@
 import * as os from "node:os";
 import * as path from "node:path";
 import { BRACES, type BashReadWord, type BashWordPart, plainBraces, readBashWords } from "./bash-command-segments.ts";
+import { networkRoot } from "../../../../utils/network-root.ts";
 import { currentPathFacts } from "./path-facts.ts";
 
 /** Characters of spellings looked at for one command; past it the answer is that any path can be named. */
@@ -26,6 +27,21 @@ const UNKNOWN = "\uE000";
 const BLANK = "\uE001";
 const PRINT_DIRECTORY = /^(?:\$\(\s*pwd(?:\s+-[LP])?\s*\)|`\s*pwd(?:\s+-[LP])?\s*`)$/;
 
+/** What splits a word into names, and what makes a word a path that can lead out of a folder. */
+const POSIX = {
+	path: path.posix,
+	fromRoot: /^\//,
+	separators: /[=:,@<]/g,
+	leadsOut: /^(?:[/~]|\$HOME)|(?:^|\/)\.\.(?:\/|$)/,
+};
+const WINDOWS = {
+	path: path.win32,
+	fromRoot: /^[\\/]/,
+	// The `:` of a drive (`C:\`, `X=C:/`, `-IC:/`) belongs to its path.
+	separators: /[=,@<]|(?<!(?:^(?:-[A-Za-z0-9])?|[=:,@<])[A-Za-z](?=:[\\/])):/g,
+	leadsOut: /^(?:[\\/~]|\$HOME|[A-Za-z]:)|(?:^|[\\/])\.\.(?:[\\/]|$)/,
+};
+
 /** The command names more than can be looked at. */
 class TooMuch extends Error {}
 
@@ -34,11 +50,15 @@ class PathReader {
 	readonly paths = new Set<string>();
 	private work = 0;
 	private readonly cwd: string;
+	private readonly platform: NodeJS.Platform;
+	private readonly system: typeof POSIX;
 	/** The names the command gives a value to, each with the plain values it gives. */
 	private readonly assigned = new Map<string, string[]>();
 
-	constructor(words: readonly BashReadWord[], cwd: string) {
+	constructor(words: readonly BashReadWord[], cwd: string, platform: NodeJS.Platform) {
 		this.cwd = cwd;
+		this.platform = platform;
+		this.system = platform === "win32" ? WINDOWS : POSIX;
 		for (const { parts } of words) {
 			const [, name, value] = /^([A-Za-z_][A-Za-z0-9_]*)(?:\[|\+?=(.*)|$)/s.exec(textOf(parts[0])) ?? [];
 			if (name === undefined) continue;
@@ -88,7 +108,7 @@ class PathReader {
 		if (PRINT_DIRECTORY.test(raw)) return [this.cwd];
 		if (name === undefined) return [UNKNOWN];
 		if (name === "IFS" && rest === "" && !this.assigned.has(name)) return [BLANK];
-		const own = ownValue(name, this.cwd);
+		const own = ownValue(name, this.cwd, this.platform);
 		const assigned = this.assigned.get(name);
 		const values = assigned === undefined ? [own ?? UNKNOWN] : [...assigned, own || UNKNOWN, UNKNOWN];
 		if (rest === "") return values;
@@ -140,10 +160,11 @@ class PathReader {
 			// `-C../x`, and a cluster as in `-xf../x`.
 			for (let at = 2; at < Math.min(text.length, 8); at += 1) {
 				const value = text.slice(at).replace(/^@/, "");
-				this.add(value, guess || (at > 2 && value.startsWith("/")));
+				this.add(value, guess || (at > 2 && this.system.fromRoot.test(value)));
+				if (this.system === WINDOWS && /^[A-Za-z]:[\\/]/.test(value)) break;
 			}
 		}
-		const separators = [...text.matchAll(/[=:,@<]/g)];
+		const separators = [...text.matchAll(this.system.separators)];
 		if (separators.length > MAX_PATHS) throw new TooMuch();
 		const isAssignment = /^[A-Za-z_][A-Za-z0-9_]*\+?=/.test(text);
 		for (const [count, { 0: sign, index }] of separators.entries()) {
@@ -155,7 +176,7 @@ class PathReader {
 			if (sign === ":" && value.startsWith("//")) continue;
 			// `/a` in `x:/a` can belong to another machine or a container; in `X=b:/a`, `--x=/a` and `@/a` it is a path here.
 			const isPath = sign === "=" || (sign === ":" && isAssignment) || index === 0 || text[index - 1] === "=";
-			this.add(value, guess || (!isPath && value.startsWith("/")));
+			this.add(value, guess || (!isPath && this.system.fromRoot.test(value)));
 			if (sign === "=" && count < 4) {
 				this.spend(text.length);
 				this.add(text.slice(index + 1), guess);
@@ -180,15 +201,19 @@ class PathReader {
 		// Some shells let `.*` and `..*` match `..`.
 		const opened = asOpened(value, this.cwd).replace(/(^|\/)\.\.?[*?[][^/]*(?=\/)/g, "$1..");
 		if (this.paths.has(opened)) return;
-		if (guess) {
-			if (/^\/+$/.test(opened) || !/^(?:[/~]|\$HOME)|(?:^|\/)\.\.(?:\/|$)/.test(opened)) return;
-			const absolute = path.resolve(
+		// `"\bword\b"` is a pattern far more often than a path from the root of the drive.
+		if (guess || (this.system === WINDOWS && /^\\(?!\\)/.test(opened))) {
+			if (/^\/+$/.test(opened) || !this.system.leadsOut.test(opened)) return;
+			const absolute = this.system.path.resolve(
 				this.cwd,
 				opened.replace(/^(?:~|\$HOME)(?=[/\\]|$)/, () => os.homedir()),
 			);
-			const folder = path.dirname(absolute);
+			const folder = this.system.path.dirname(absolute);
 			// A file still to be written has only its folder.
-			if (!exists(absolute) && (folder === path.dirname(folder) || !exists(folder))) return;
+			// A network path is judged by its text: looking it up would open a connection to that host (senpi#6509).
+			if (!networkRoot(opened, this.platform) && !exists(absolute)) {
+				if (folder === this.system.path.dirname(folder) || !exists(folder)) return;
+			}
 		}
 		this.paths.add(opened);
 		this.spend(opened.length);
@@ -198,14 +223,14 @@ class PathReader {
 const textOf = (part: BashWordPart | undefined): string => (typeof part === "string" ? part : (part?.raw ?? ""));
 
 /** The value a variable has before the command runs, or `undefined` when it is unknown here. */
-function ownValue(name: string, cwd: string): string | undefined {
+function ownValue(name: string, cwd: string, platform: NodeJS.Platform): string | undefined {
 	// `$HOME` stays as written: the path resolver, the prompt and stored rules know it.
 	if (name === "HOME") return "$HOME";
 	if (name === "PWD") return cwd;
 	if (SHELL_SET.test(name)) return undefined;
 	const value = process.env[name] ?? "";
 	// A list such as `PATH` names no one path.
-	return value.includes(":") && !/^[A-Za-z]:[\\/]/.test(value) ? undefined : value;
+	return value.includes(platform === "win32" ? ";" : ":") ? undefined : value;
 }
 
 /** Whether `value` names something on this machine, from the decision's facts. */
@@ -238,14 +263,14 @@ function decodeUrl(value: string): string {
 }
 
 /** Every path a shell command names, as spelled, wherever in the command it stands. `/` stands for any path. */
-export function shellPathWords(command: string, cwd: string): string[] {
+export function shellPathWords(command: string, cwd: string, platform: NodeJS.Platform = process.platform): string[] {
 	// A shell drops a NUL, a terminal takes a carriage return for Enter, and the signs used here are no text.
 	const text = command
 		.replaceAll("\0", "")
 		.replaceAll("\r", "\n")
 		.replace(/[\uE000-\uE004]/g, "_");
 	const { words, complete } = readBashWords(text);
-	const reader = new PathReader(words, cwd);
+	const reader = new PathReader(words, cwd, platform);
 	try {
 		for (const word of words) reader.read(word);
 	} catch (error) {

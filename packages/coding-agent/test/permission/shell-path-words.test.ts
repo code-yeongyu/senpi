@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, parse, resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { analyzeBashCommand } from "../../src/core/extensions/builtin/permission-system/bash-command-segments.ts";
 import { rulesForPreset } from "../../src/core/extensions/builtin/permission-system/config.ts";
@@ -11,7 +11,7 @@ import { shellPathWords } from "../../src/core/extensions/builtin/permission-sys
 import { withFetchedFacts } from "./path-facts-support.ts";
 
 describe("shellPathWords reads words the way the shell does", () => {
-	const cwd = "/work/project";
+	const cwd = process.platform === "win32" ? "C:/work/project" : "/work/project";
 	it.each([
 		["cp a.txt b.txt", ["cp", "a.txt", "b.txt"]],
 		["sort<in.txt>out.txt", ["sort", "in.txt", "out.txt"]],
@@ -36,8 +36,8 @@ describe("shellPathWords reads words the way the shell does", () => {
 		["DATA=/data/x tool", "/data/x"],
 		["LIST=lib:/data/x tool", "/data/x"],
 		["tool file:///data/x", "/data/x"],
-		["tool $PWD/../x", "/work/project/../x"],
-		["tool ~+/../x", "/work/project/../x"],
+		["tool $PWD/../x", `${cwd}/../x`],
+		["tool ~+/../x", `${cwd}/../x`],
 	])("finds the path inside a word: %s", (command, expected) => {
 		expect(shellPathWords(command, cwd)).toContain(expected);
 	});
@@ -57,6 +57,24 @@ describe("shellPathWords reads words the way the shell does", () => {
 		"NODE_ENV=test npx vitest run test/a.test.ts --reporter=dot",
 	])("names nothing outside the folder: %s", (command) => {
 		expect(extractExternalPaths(command, cwd)).toEqual([]);
+	});
+
+	it.each([
+		["tool 'C:\\data\\x'", ["tool", "C:\\data\\x"]],
+		["tool C:/data/x", ["tool", "C:/data/x"]],
+		["tool --out=C:/data/x", ["tool", "C:/data/x"]],
+		["tool -IC:/data/x", ["tool", "C:/data/x"]],
+		["X=a:'C:\\b' tool", ["X=a:C:\\b", "a:C:\\b", "a", "C:\\b", "tool"]],
+		["LIST=C:/a:/data tool", ["LIST=C:/a:/data", "C:/a:/data", "C:/a", "/data", "tool"]],
+		["tool 'C:..\\x'", ["tool", "C:..\\x", "C", "..\\x"]],
+		["tool '\\\\host\\share\\x'", ["tool", "\\\\host\\share\\x"]],
+		['tool "\\bword\\b" src', ["tool", "src"]],
+	])("on Windows: %s", (command, expected) => {
+		expect(shellPathWords(command, "C:/work/project", "win32").sort()).toEqual([...expected].sort());
+	});
+
+	it("takes a letter before a colon as a list item elsewhere", () => {
+		expect(shellPathWords("LIST=c:/data tool", "/work/project", "linux")).toContain("/data");
 	});
 
 	it("reads a long command in time", () => {
@@ -139,7 +157,9 @@ describe("a shell command that names a path outside the folder", () => {
 
 	it("remembers the root only as itself", async () => {
 		const requests = await withFetchedFacts(() => registry.parse("bash", { command: "ls /" }, cwd));
-		expect(requests.find((request) => request.permission === "external_directory")?.always).toEqual(["/"]);
+		expect(requests.find((request) => request.permission === "external_directory")?.always).toEqual([
+			parse(resolve("/")).root === "/" ? "/" : expect.stringMatching(/^(?:[A-Za-z]:)?\\$/),
+		]);
 	});
 
 	it.each(["ls /*", "ls /?", "ls ../*/x"])("remembers nothing for a folder that is a pattern: %s", async (command) => {
@@ -149,7 +169,9 @@ describe("a shell command that names a path outside the folder", () => {
 
 	it("asks for a command it cannot read to the end", async () => {
 		const requests = await withFetchedFacts(() => registry.parse("bash", { command: "cat notes/a.txt 'open" }, cwd));
-		expect(requests.find((request) => request.permission === "external_directory")?.always).toEqual(["/"]);
+		expect(requests.find((request) => request.permission === "external_directory")?.always).toEqual([
+			parse(resolve("/")).root === "/" ? "/" : expect.stringMatching(/^(?:[A-Za-z]:)?\\$/),
+		]);
 	});
 
 	it("names the file behind a link in the folder", async () => {
