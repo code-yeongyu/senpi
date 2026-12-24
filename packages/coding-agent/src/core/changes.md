@@ -1,3 +1,58 @@
+## 2026-12-25 - An abort stops a continuation whose run has not started (senpi#9629)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: a scheduled continuation has a record until its run starts. An abort marks it stopped, the continuation checks the mark right before it starts, and a stopped one settles the run that was still open. `hasScheduledContinuation` tells the TUI that such a turn is on its way.
+- `packages/coding-agent/src/core/agent-abort-provenance.ts`: `endWithoutRun()` clears the source of an abort that no `agent_end` will carry.
+
+### Why
+
+- The core had no run to abort between the schedule and the start, so the turn went on after Escape, Stop or an RPC abort.
+
+### Why an extension could not handle it
+
+- The schedule, the admission and the settle are internal to the session.
+
+### Expected merge conflict zones
+
+- MEDIUM: `abort`, `_abortWithProvenance`, `_continueAgentAfterCurrentRun` and `_scheduleContinuationAfterCurrentEvent` in `packages/coding-agent/src/core/agent-session.ts`.
+
+## 2026-12-24 - Input queued after an auto-compaction read the queue is sent (senpi#9618)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: the response an accepted compaction summarized no longer reads as waiting for the post-compaction usage exemption. `agent_end` decides after the compaction whether queued input continues the run, through one function that the settle asks again once the core is idle. A user abort is read after every await there. A continuation whose queue was cleared before its run began settles the run instead of leaving it streaming.
+
+### Why
+
+- Such input stayed on the idle session until another prompt overtook it, and the prompt could be rejected as if the compaction had failed.
+
+### Why an extension could not handle it
+
+- The queue, the exemption and the settle are internal to the session.
+
+### Expected merge conflict zones
+
+- MEDIUM: the `agent_end` part of `_processAgentEvent`, the start of `_emitAgentSettled` and the end of `_continueAgentAfterCurrentRun` in `packages/coding-agent/src/core/agent-session.ts`.
+
+## 2026-12-24 - A boundary reads the session once for all of its handlers (senpi#9575)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: `_buildBoundaryContext` takes the read its dispatch holds. One `turn_end` or `agent_before_settle` dispatch projects a session without drafts once and reuses that read until the session's leaf or entry count moves. Drafts are projected on every call, as before. Every call returns new arrays and new entry objects, and reads the pending messages and the continue verdict again.
+
+### Why
+
+- `emitBoundary` asks for the context before the first handler and after every handler. Each ask read every paged-out body of the branch again: N + 1 reads of the whole branch for N handlers, each time an assistant message ends.
+
+### Why an extension could not handle it
+
+- The session core builds the context it hands to the boundary handlers.
+
+### Expected merge conflict zones
+
+- LOW: `_buildBoundaryContext` and its two callers in `agent-session.ts`.
+
 ## 2026-12-23 - A message from another session is a pending input while it waits (part of senpi#6425)
 
 ### What changed

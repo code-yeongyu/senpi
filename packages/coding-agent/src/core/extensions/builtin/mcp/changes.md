@@ -1,3 +1,21 @@
+## 2026-12-25 - Cutting a large MCP result no longer blocks the session (senpi#9639)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/guard/output-guard.ts`: `trimBytes` starts at the first 256-character step that can fit the preview budget instead of building and measuring every longer one. The cut lands on the same step, so the preview text is unchanged.
+
+### Why
+
+- Each step copied and measured everything that was left. A one-line result of 9.48 MB blocked the event loop for 7 to 10 seconds, and the discarded copies raised the peak memory of cells that take many results.
+
+### Why an extension could not handle it
+
+- This is the builtin MCP extension's own output guard.
+
+### Expected merge conflict zones
+
+- LOW: `trimBytes` in `output-guard.ts`.
+
 ## 2026-12-24 - `/mcp` and MCP forms stay with their own session (senpi#3001)
 
 ### What changed
