@@ -6066,6 +6066,8 @@ For both commands, `status` is `removed` / `edited`, or `already_delivered` (the
 
 What the engine holds for every pending input, and the outcome of each id a client sent, read in one consistent step (senpi#3549). `inputs` lists every input still queued, sending or failed, each as a projection: `clientMessageId`, `state` (`queued`, `edited`, `sending`, `failed`), `text`, `requestedMode`, `revision`, `statusCode`, `statusText`, `actions` and `pendingDecoration`. `knownClientMessageIds` (at most 64 non-empty ids of at most 256 characters) asks for an outcome per id: `admitted` with its projection, including `delivered` and `removed`, or `not_admitted`. Absence from `inputs` is never an outcome; read the id's outcome instead.
 
+A steer or follow-up from another session is listed in `inputs` while it waits, under the id `delivery:<delivery id>` and with `copy` as its only action (senpi#6425). The session's delivery ledger owns it, not this record. So do not ask for such an id in `knownClientMessageIds`: the outcome is always `not_admitted`, also while the message waits. After the session is reopened from disk, a message that still waits is delivered but not listed.
+
 The answer is consistent through `throughCursor`. To follow changes without a gap, subscribe first, apply the snapshot, then apply only `pending_input_update` events whose `cursor` is later. Each event carries every input one committed change touched, under that change's single `cursor`, with the same `lifetimeId`. A different `lifetimeId` means the session reopened: read the snapshot again.
 
 ```json
