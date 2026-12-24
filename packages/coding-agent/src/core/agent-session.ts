@@ -8816,11 +8816,6 @@ export class AgentSession {
 			},
 			itemIds: items.map((item) => item.itemId),
 		};
-		if (this._isUserAbortedTurnEnding()) {
-			await this.waitForIdle();
-			admission.droppedByAbort();
-			return outcome.promise;
-		}
 		// Without `triggerTurn` the delivery reads, at the moment it writes, whether a turn runs that it can join.
 		const delivery = overtaken && options.triggerTurn === true ? { ...options, triggerTurn: undefined } : options;
 		this.sendCustomMessage(message, delivery, claim, undefined, admission).catch(outcome.reject);
@@ -8959,15 +8954,20 @@ export class AgentSession {
 						itemIds: itemized.itemIds,
 					};
 		try {
-			// The turn that runs now can end during the wait, so an abort must see a waiting itemized send even then.
-			const startsTurn = options?.triggerTurn === true && (!this.isStreaming || itemized !== undefined);
-			if (startsTurn) this._pendingCustomTurnHeaders++;
-			try {
-				await this.sessionManager.persistHeaderNow();
-			} finally {
-				if (startsTurn) this._pendingCustomTurnHeaders--;
+			// Custody holds the batch from here on, so a restart during the wait can still re-send it.
+			const meetsStoppedTurn = itemized !== undefined && this._isUserAbortedTurnEnding();
+			if (meetsStoppedTurn) await this.waitForIdle();
+			else {
+				// The turn that runs now can end during the wait, so an abort must see a waiting itemized send even then.
+				const startsTurn = options?.triggerTurn === true && (!this.isStreaming || itemized !== undefined);
+				if (startsTurn) this._pendingCustomTurnHeaders++;
+				try {
+					await this.sessionManager.persistHeaderNow();
+				} finally {
+					if (startsTurn) this._pendingCustomTurnHeaders--;
+				}
 			}
-			if (generation !== this._userAbortGeneration) {
+			if (meetsStoppedTurn || generation !== this._userAbortGeneration) {
 				if (ticket && !obligations.externalTicket(ticket))
 					this._retireLifecycleDelivery(ticket, !this._isEngineDelivery(ticket));
 				deferredTurnClaim?.resolve("finished-without-start");
@@ -11238,6 +11238,8 @@ export class AgentSession {
 	 */
 	private _beginActiveRun(): boolean {
 		if (this._isAgentRunActive) return false;
+		// An abort of an idle session has no agent_end to consume what it recorded; this run is not the one it stopped.
+		this._suppressQueuedContinuationAfterUserAbort = false;
 		this.externalAdmission.beginTurn();
 		this._queuedInputAges.noteRunStarted();
 		this._isAgentRunActive = true;

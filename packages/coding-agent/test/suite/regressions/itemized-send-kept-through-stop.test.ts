@@ -40,6 +40,19 @@ function copiesInLastRequest(fixture: ResumeFixture): number {
 	return JSON.stringify(fixture.h.faux.getCallLog().at(-1)?.context.messages).split(RESULT).length - 1;
 }
 
+/** The person's next prompt meets one transient provider error; true when it is retried to an answer. */
+async function nextTurnRetries(fixture: ResumeFixture): Promise<boolean> {
+	fixture.h.settingsManager.applyOverrides({ retry: { enabled: true, baseDelayMs: 1, maxRetries: 1 } });
+	fixture.h.setResponses([
+		fauxAssistantMessage("", { stopReason: "error", errorMessage: "overloaded_error" }),
+		fauxAssistantMessage("recovered"),
+	]);
+	const before = requestCount(fixture);
+	await fixture.h.session.prompt("next");
+	await settle(fixture);
+	return requestCount(fixture) === before + 2;
+}
+
 async function copiesInNextRequest(fixture: ResumeFixture): Promise<number> {
 	await fixture.h.session.prompt("next");
 	await settle(fixture);
@@ -182,6 +195,66 @@ describe("an itemized send that meets a person's stop", () => {
 		expect(requestCount(fixture)).toBe(1);
 		expect(await copiesInNextRequest(fixture)).toBe(1);
 	});
+
+	it("holds a batch in custody while the aborted turn still unwinds", async () => {
+		// Given a turn a person has aborted whose tool has not returned yet
+		const fixture = await resumeFixture();
+		fixtures.push(fixture);
+		const toolStarted = fixture.toolStarted();
+		const running = fixture.h.session.prompt("start");
+		await toolStarted;
+		const aborted = fixture.h.session.abort();
+
+		// When a child's result arrives
+		const sent = sendResult(fixture, true);
+		const held = fixture.h.session.workObligations.active.map((record) => record.payload?.message.content);
+		fixture.releaseTool();
+		await Promise.all([running, aborted]);
+		await settlesWithin(sent, "the batch's receipts", 2_000);
+
+		// Then a restart could re-send it, and nothing is owed once it is answered
+		expect(held).toEqual([RESULT]);
+		expect(fixture.h.session.workObligations.activeCount).toBe(0);
+	});
+
+	it.each([{ sent: "while idle" }, { sent: "in a turn its header write outlasts" }])(
+		"still retries the person's next turn after an idle abort overtakes a batch sent $sent",
+		async ({ sent }) => {
+			// Given a batch whose header write is still open once the session is idle
+			const fixture = await resumeFixture();
+			fixtures.push(fixture);
+			const manager = fixture.h.sessionManager;
+			const persist = manager.persistHeaderNow.bind(manager);
+			const reached = Promise.withResolvers<void>();
+			const go = Promise.withResolvers<void>();
+			let batch: Receipts | undefined;
+			const send = async () => {
+				manager.persistHeaderNow = async () => {
+					reached.resolve();
+					await go.promise;
+					return persist();
+				};
+				batch = sendResult(fixture, true);
+				await reached.promise;
+			};
+			const toolStarted = fixture.toolStarted();
+			const running = fixture.h.session.prompt("start");
+			await toolStarted;
+			if (sent !== "while idle") await send();
+			fixture.releaseTool();
+			await running;
+			await settle(fixture);
+			if (sent === "while idle") await send();
+
+			// When the person aborts the idle session and then prompts into a transient provider error
+			await fixture.h.session.abort();
+			go.resolve();
+			await settlesWithin(batch as Receipts, "the batch's receipts", 2_000);
+
+			// Then that turn is not taken for the aborted one
+			expect(await nextTurnRetries(fixture)).toBe(true);
+		},
+	);
 
 	it("starts no turn when an abort comes after the turn ended but before its batch is delivered", async () => {
 		// Given a batch sent while a turn runs, whose header write outlasts that turn
