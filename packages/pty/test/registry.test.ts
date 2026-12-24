@@ -127,6 +127,21 @@ describe("SessionRegistry", () => {
 		await registry.teardown();
 	});
 
+	it("makes room for every concurrent create that replaces an exited session", async () => {
+		const registry = new SessionRegistry<MockTerminalSession>({
+			maxSessions: 3,
+			createSession: ({ command }) => new MockTerminalSession(command),
+		});
+		for (let index = 0; index < 3; index += 1) (await registry.create({ command: "bash" })).session.exit();
+
+		const created = await Promise.all([1, 2, 3].map(() => registry.create({ command: "bash" })));
+
+		expect(created.map(({ id }) => id)).toEqual(["bash_4", "bash_5", "bash_6"]);
+		expect(registry.size).toBe(3);
+		await expect(registry.create({ command: "bash" })).rejects.toBeInstanceOf(SessionRegistryCapacityError);
+		await registry.teardown();
+	});
+
 	it("stops all sessions and tracked detached children idempotently", async () => {
 		const killed: string[] = [];
 		const registry = new SessionRegistry<MockTerminalSession>({
