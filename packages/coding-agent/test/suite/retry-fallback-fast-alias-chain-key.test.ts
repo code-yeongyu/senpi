@@ -7,6 +7,7 @@ import { createHarness, type Harness } from "./harness.ts";
 const CODEX_PROVIDER = "chatgpt-subscription";
 const BASE_ID = "gpt-6-luna";
 const FAST_ID = `${BASE_ID}-fast`;
+const OTHER_ID = "gpt-6.2-astra";
 const FALLBACK_ID = "claude-haiku-5-5";
 const BASE = `${CODEX_PROVIDER}/${BASE_ID}`;
 const FAST = `${CODEX_PROVIDER}/${FAST_ID}`;
@@ -32,7 +33,7 @@ describe("a chain keyed by a -fast alias governs the base model the session runs
 		const harness = await createHarness({
 			api: "openai-codex-responses",
 			provider: CODEX_PROVIDER,
-			models: [{ id: FAST_ID }, { id: BASE_ID }, { id: FALLBACK_ID }],
+			models: [{ id: FAST_ID }, { id: BASE_ID }, { id: OTHER_ID }, { id: FALLBACK_ID }],
 			upstreamModelId: BASE_ID,
 			serviceTier: "priority",
 			fallbackNow: () => 0,
@@ -102,6 +103,29 @@ describe("a chain keyed by a -fast alias governs the base model the session runs
 			]);
 		});
 	}
+
+	it("#given a fast session on another model #when its chain ends on this pair's standard tier #then the next turn is fast again", async () => {
+		const harness = await startOnFastAlias({ [`${CODEX_PROVIDER}/${OTHER_ID}`]: [FAST, BASE] });
+		const other = harness.getModel(OTHER_ID);
+		if (!other) throw new Error(`Missing fixture model: ${OTHER_ID}`);
+		await harness.session.setSessionModel(other);
+		const requests = script(harness, [
+			refused(),
+			refused(),
+			fauxAssistantMessage("standard answer"),
+			fauxAssistantMessage("fast answer"),
+		]);
+
+		await harness.session.prompt("hello");
+		await harness.session.prompt("again");
+
+		expect(requests.map(([, id, tier]) => [id, tier])).toEqual([
+			[OTHER_ID, "priority"],
+			[FAST_ID, "priority"],
+			[BASE_ID, undefined],
+			[OTHER_ID, "priority"],
+		]);
+	});
 
 	it("#given the base model as the next rung #when the standard tier fails too #then the rung after it answers", async () => {
 		const harness = await startOnFastAlias({ [FAST]: [BASE, FALLBACK] });
