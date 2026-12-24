@@ -1,3 +1,4 @@
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it } from "vitest";
 import type { SendMessageReceipt } from "../../../src/core/extensions/types.ts";
 import { type ResumeFixture, resumeFixture, settle, settlesWithin } from "./issue-3811-resume-support.ts";
@@ -35,10 +36,14 @@ function requestCount(fixture: ResumeFixture): number {
 	return fixture.h.faux.state.callCount;
 }
 
+function copiesInLastRequest(fixture: ResumeFixture): number {
+	return JSON.stringify(fixture.h.faux.getCallLog().at(-1)?.context.messages).split(RESULT).length - 1;
+}
+
 async function copiesInNextRequest(fixture: ResumeFixture): Promise<number> {
 	await fixture.h.session.prompt("next");
 	await settle(fixture);
-	return JSON.stringify(fixture.h.faux.getCallLog().at(-1)?.context.messages).split(RESULT).length - 1;
+	return copiesInLastRequest(fixture);
 }
 
 describe("an itemized send that meets a person's stop", () => {
@@ -110,6 +115,52 @@ describe("an itemized send that meets a person's stop", () => {
 		expect(await copiesInNextRequest(fixture)).toBe(1);
 	});
 
+	it("joins the turn a person already started when an abort overtakes the batch's admission", async () => {
+		// Given a batch whose header write is overtaken by an abort and then by the person's next turn
+		const fixture = await resumeFixture();
+		fixtures.push(fixture);
+		await runTurn(fixture, () => {});
+		await settle(fixture);
+		fixture.h.setResponses([
+			fauxAssistantMessage(fauxToolCall("hold", {}), { stopReason: "toolUse" }),
+			fauxAssistantMessage("done"),
+		]);
+		const queued = Promise.withResolvers<void>();
+		const agent = fixture.h.session.agent;
+		const steer = agent.steer.bind(agent);
+		agent.steer = (message) => {
+			steer(message);
+			queued.resolve();
+		};
+		const manager = fixture.h.sessionManager;
+		const persist = manager.persistHeaderNow.bind(manager);
+		let running: Promise<void> | undefined;
+		let overtaken = false;
+		manager.persistHeaderNow = async () => {
+			if (!overtaken) {
+				overtaken = true;
+				await fixture.h.session.abort();
+				const toolStarted = fixture.toolStarted();
+				running = fixture.h.session.prompt("next");
+				await toolStarted;
+			}
+			return persist();
+		};
+
+		// When the batch is sent and that turn goes on
+		const sent = sendResult(fixture, true);
+		await settlesWithin(queued.promise, "the batch joining the running turn", 2_000);
+		fixture.releaseTool();
+		const answered = await settlesWithin(sent, "the joined batch's receipts");
+		await running;
+		await settle(fixture);
+
+		// Then the running turn's next request carries it once, and no other turn starts
+		expect(answered?.map((receipt) => receipt.disposition)).toEqual(["message_persisted"]);
+		expect(requestCount(fixture)).toBe(4);
+		expect(copiesInLastRequest(fixture)).toBe(1);
+	});
+
 	it("still starts one turn for a batch sent from agent_settled when nobody stops the session", async () => {
 		const fixture = await resumeFixture();
 		fixtures.push(fixture);
@@ -121,5 +172,6 @@ describe("an itemized send that meets a person's stop", () => {
 		await settle(fixture);
 		expect(answered?.map((receipt) => receipt.disposition)).toEqual(["message_persisted"]);
 		expect(requestCount(fixture)).toBe(3);
+		expect(await copiesInNextRequest(fixture)).toBe(1);
 	});
 });
