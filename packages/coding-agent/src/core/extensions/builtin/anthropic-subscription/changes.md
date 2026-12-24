@@ -1,3 +1,23 @@
+## 2026-12-23 - The subscription route reads a streamed tool argument once (senpi#9550)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/stream-events.ts`: `StreamEventContext` carries the parsers of the open calls, and an `input_json_delta` appends only the new piece.
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/stream.ts`: a query that ends with a call open takes that call's arguments from one full parse. When the turn still ends normally, one empty `toolcall_delta` publishes them.
+
+### Why
+
+- Every piece parsed all of the text so far.
+- `AssistantCommitBoundary` compares the last `message_update` with `message_end`. Without the empty update, a call left open with broken JSON looked rewritten and the next turn forked the session.
+
+### Why an extension could not handle it
+
+- This is the builtin extension that owns the provider.
+
+### Expected merge conflict zones
+
+- NONE: the directory is fork-only.
+
 ## 2026-12-23 - The request after a failed turn forks before it, whatever it carries (senpi#9533)
 
 ### What changed

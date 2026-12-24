@@ -52,7 +52,7 @@ import {
 } from "../utils/github-copilot-tool-limit.ts";
 import { shortHash } from "../utils/hash.ts";
 import { headersToRecord } from "../utils/headers.ts";
-import { parseStreamingJson } from "../utils/json-parse.ts";
+import { parseStreamingJson, StreamingJsonAccumulator } from "../utils/json-parse.ts";
 import { getPiUserAgent } from "../utils/pi-user-agent.ts";
 import {
 	getOpenAICompletionsCompat as getCompat,
@@ -585,6 +585,18 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 			}
 		};
 
+		interface ToolCallScratch {
+			argumentParser?: StreamingJsonAccumulator<ToolCall["arguments"]>;
+			customInput?: {
+				property: string;
+				jsonBuffer: GrammarToolInputJsonBuffer;
+			};
+			streamIndex?: number;
+		}
+		// Parse state lives beside the blocks, never on them: every event carries the live `output`, so a field on
+		// a block reaches whatever serializes that event, at whatever moment it runs (senpi#9324).
+		const toolCallScratch = new Map<ToolCall, ToolCallScratch>();
+
 		let sentForcedToolChoice = false;
 		let providerStreamError = false;
 		try {
@@ -670,14 +682,6 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 			sentForcedToolChoice = isForcedOpenAICompletionsToolChoice(params.tool_choice);
 			stream.push({ type: "start", partial: output });
 
-			interface ToolCallScratch {
-				partialArgs?: string;
-				customInput?: {
-					property: string;
-					jsonBuffer: GrammarToolInputJsonBuffer;
-				};
-				streamIndex?: number;
-			}
 			type StreamingBlock = TextContent | ThinkingContent | ToolCall;
 			type StreamingToolCallDelta = {
 				index?: number;
@@ -698,9 +702,6 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 			const deferredToolCallDeltas = new Map<ToolCall, string[]>();
 			const toolCallBlocksByIndex = new Map<number, ToolCall>();
 			const toolCallBlocksById = new Map<string, ToolCall>();
-			// Parse state lives beside the blocks, never on them: every event carries the live `output`, so a field on
-			// a block reaches whatever serializes that event, at whatever moment it runs (senpi#9324).
-			const toolCallScratch = new Map<ToolCall, ToolCallScratch>();
 			const scratchOf = (block: ToolCall): ToolCallScratch => {
 				let scratch = toolCallScratch.get(block);
 				if (!scratch) {
@@ -762,7 +763,7 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 							});
 						}
 					} else {
-						block.arguments = parseStreamingJson(scratch.partialArgs);
+						block.arguments = parseStreamingJson(scratch.argumentParser?.raw);
 					}
 					toolCallScratch.delete(block);
 					stream.push({
@@ -841,7 +842,6 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 						arguments: hasCustomInput ? { [customInputProperty]: "" } : {},
 					};
 					toolCallScratch.set(block, {
-						partialArgs: hasCustomInput ? undefined : "",
 						customInput: hasCustomInput
 							? { property: customInputProperty, jsonBuffer: { input: "", started: false, closed: false } }
 							: undefined,
@@ -881,7 +881,7 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 						property: customInputProperty,
 						jsonBuffer: { input: "", started: false, closed: false },
 					};
-					scratch.partialArgs = undefined;
+					scratch.argumentParser = undefined;
 				}
 				return block;
 			};
@@ -1031,8 +1031,8 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 							if (toolCall.function?.arguments) {
 								delta = toolCall.function.arguments;
 								const scratch = scratchOf(block);
-								scratch.partialArgs = (scratch.partialArgs ?? "") + toolCall.function.arguments;
-								block.arguments = parseStreamingJson(scratch.partialArgs);
+								scratch.argumentParser ??= new StreamingJsonAccumulator();
+								block.arguments = scratch.argumentParser.append(delta);
 							} else if (toolCall.custom?.input) {
 								const nextInput = getCustomToolCallInput(block) + toolCall.custom.input;
 								delta = appendCustomToolCallInput(block, nextInput, false) ?? "";
@@ -1096,6 +1096,9 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 					applyStreamedReasoningDetails(block);
 				}
 				delete (block as { index?: number }).index;
+			}
+			for (const [block, { argumentParser }] of toolCallScratch) {
+				if (argumentParser) block.arguments = parseStreamingJson(argumentParser.raw);
 			}
 			output.stopReason = options?.signal?.aborted ? "aborted" : "error";
 			const providerDiagnostic = output.stopReason === "error" ? readProviderDiagnostic(error) : undefined;

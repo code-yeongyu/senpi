@@ -108,7 +108,12 @@ describe("approvals are scoped per session (S16d)", () => {
 		};
 
 		// Then the fence allows the first session's nested call and sends the second's to its own ask.
-		expect(authorizer.policy(request, contextOf(first)).action).toBe("allow");
-		expect(authorizer.policy(request, contextOf(second)).action).toBe("ask");
+		for (const [session, action] of [
+			[first, "allow"],
+			[second, "ask"],
+		] as const) {
+			await authorizer.prepare?.(request, contextOf(session));
+			expect(authorizer.policy(request, contextOf(session)).action).toBe(action);
+		}
 	});
 });

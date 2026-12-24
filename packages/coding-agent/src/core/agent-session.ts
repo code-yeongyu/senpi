@@ -2269,6 +2269,7 @@ export class AgentSession {
 			sessionManager: this.sessionManager,
 			nextQueuedId: () => this._mintQueuedId(),
 			onChange: (update) => this._emit({ type: "pending_input_update", ...update }),
+			queuedDeliveries: () => this.externalAdmission.queuedDeliveries(),
 			// Input a move put back, or typed into a TUI that closed, is in the journal only; the session queues it like
 			// any restored input (senpi#6481, senpi#3549).
 			restoreRequeued: (inputs) => {
@@ -2443,6 +2444,7 @@ export class AgentSession {
 			now: this._fallbackNow,
 		});
 		this._extensionRunnerRef = config.extensionRunnerRef;
+		this.externalAdmission.onQueuedDelivery((delivery, state) => this._pendingInputs.announceDelivery(delivery, state));
 		// Read at admission, so a reloaded runner hears it; before any turn takes the delivery (oh-my-openagent#15221).
 		this.externalAdmission.onAdmitted((admitted) => {
 			void this._extensionRunner
@@ -5833,7 +5835,7 @@ export class AgentSession {
 				await this._dispatchTurnEndBoundary(event.message, event.toolResults);
 			}
 			this._turnIndex++;
-			// A notice written at this tool boundary joins the run: its next request is built from the refreshed state (senpi#7964).
+			// A message written at this tool boundary joins the run: its next request is built from the refreshed state (senpi#7964, senpi#9590).
 			if (this._flushPendingCustomMessages()) this._boundaryRefreshedTurns.add(event.message);
 		} else if (event.type === "message_start") {
 			const extensionEvent: MessageStartEvent = {
@@ -10291,18 +10293,18 @@ export class AgentSession {
 		notify(() => this._emit({ type: "message_end", message: appMessage }));
 	}
 
-	/** Writes the custom messages a run held back; true when a notice (senpi#7964) was among them. */
+	/**
+	 * Writes the custom messages a run held back; true when there were any. The run's next request must then read the
+	 * history again: a message it leaves out shows up in the middle of a later one and breaks the prompt cache (senpi#9590).
+	 */
 	private _flushPendingCustomMessages(): boolean {
 		const pending = this._pendingCustomMessages;
 		this._pendingCustomMessages = [];
-		let wroteNotice = false;
 		for (const message of pending) {
-			if (isNoticeDelivery(message)) {
-				this._writeNotice(message);
-				wroteNotice = true;
-			} else this._appendCustomMessage(message);
+			if (isNoticeDelivery(message)) this._writeNotice(message);
+			else this._appendCustomMessage(message);
 		}
-		return wroteNotice;
+		return pending.length > 0;
 	}
 
 	/**
