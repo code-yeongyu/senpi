@@ -64,19 +64,17 @@ function resolveLinks(modulePath: string): string | undefined {
 }
 
 /**
- * Volumes without extended attributes (exFAT) keep them in a `._` file beside the original, so that file counts too.
- * `undefined` when either file cannot be examined: such a file is probed and not remembered.
+ * `undefined` for a file that must be probed every time: one that cannot be examined, or one with a `._` file beside it.
+ * Volumes without extended attributes (exFAT, FAT) keep them in that file, and FAT times are too coarse to show a new
+ * mark in an existing one. Everywhere else a new mark moves ctime, but not mtime.
  */
 function fileIdentity(filePath: string): string | undefined {
 	try {
-		return `${fileStamp(filePath)}|${fileStamp(join(dirname(filePath), `._${basename(filePath)}`))}`;
+		const attributeFile = join(dirname(filePath), `._${basename(filePath)}`);
+		if (statSync(attributeFile, { throwIfNoEntry: false }) !== undefined) return undefined;
+		const { dev, ino, size, ctimeNs } = statSync(filePath, { bigint: true });
+		return `${dev}:${ino}:${size}:${ctimeNs}`;
 	} catch {
 		return undefined;
 	}
-}
-
-/** Setting an extended attribute moves ctime but not mtime, so only ctime shows a new mark. */
-function fileStamp(filePath: string): string {
-	const stats = statSync(filePath, { bigint: true, throwIfNoEntry: false });
-	return stats === undefined ? "absent" : `${stats.dev}:${stats.ino}:${stats.size}:${stats.ctimeNs}`;
 }

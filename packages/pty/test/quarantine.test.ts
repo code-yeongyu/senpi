@@ -121,6 +121,14 @@ describe("isQuarantinedNativeFile", () => {
 		expect(check()).toBe(true);
 	});
 
+	it("probes on every check while an attribute file lies beside it (FAT)", () => {
+		writeFileSync(path.join(dir, "._addon.node"), "other attribute");
+		answerProbes(UNMARKED, MARKED);
+
+		expect(check()).toBe(false);
+		expect(check()).toBe(true);
+	});
+
 	it("probes a marked file on every check", () => {
 		const probe = answerProbes(MARKED, MARKED, UNMARKED);
 
