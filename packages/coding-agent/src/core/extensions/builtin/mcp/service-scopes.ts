@@ -108,11 +108,14 @@ export function bindingServesScopeSession(binding: McpScopedBinding, sessionId: 
 }
 
 /**
- * The scope a call belongs to while its binding serves several. A binding serving its own context alone resolves to
- * none, and its requests carry no scope: the single-session path is unchanged.
+ * The scope a call belongs to while its binding serves several, or while other sessions share the service: a form its
+ * server sends then opens in the calling session, never in the one that started a turn last (senpi#3001). A binding
+ * serving its own context alone in an unshared service resolves to none: the single-session path is unchanged.
  */
-function callerScope(binding: McpScopedBinding, caller: McpCaller | undefined) {
+function callerScope(binding: McpScopedBinding, caller: McpCaller | undefined, servesPeers: boolean) {
 	const key = caller?.sessionManager;
+	if (binding.scopes.size === 0 && servesPeers)
+		return { key: key ?? binding, presentation: binding.presentation, ui: binding.ui };
 	if (binding.scopes.size === 0 || key === undefined) return undefined;
 	const joined = binding.scopes.get(key);
 	if (joined !== undefined) return { key, presentation: joined.presentation, ui: joined.ui };
@@ -127,9 +130,10 @@ export function scopedRequestOrigin(
 	entry: McpConnectionEntry,
 	caller: McpCaller | undefined,
 	isCurrent: () => boolean,
+	servesPeers: boolean,
 ): McpRequestOrigin {
 	const source = binding.config.servers[entry.name]?.source;
-	const scope = callerScope(binding, caller);
+	const scope = callerScope(binding, caller, servesPeers);
 	const presentation = scope === undefined ? binding.presentation : scope.presentation;
 	return createMcpRequestOrigin({
 		binding,

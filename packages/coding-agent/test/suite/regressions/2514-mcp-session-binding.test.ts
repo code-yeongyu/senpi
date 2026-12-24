@@ -23,6 +23,7 @@ import { createAgentSession } from "../../../src/core/sdk.ts";
 import { SessionManager } from "../../../src/core/session-manager.ts";
 import { SettingsManager } from "../../../src/core/settings-manager.ts";
 import { KeybindingsManager } from "../../../src/core/keybindings.ts";
+import type { ExtensionUIContext } from "../../../src/core/extensions/types.ts";
 import type { ExtensionAPI, LoadExtensionsResult } from "../../../src/index.ts";
 import { initTheme, theme } from "../../../src/modes/interactive/theme/theme.ts";
 import { type CapturingPi, capturingPi, registeredTool } from "../../mcp/fixtures/register-call.ts";
@@ -40,7 +41,7 @@ import {
 import { sharingHttpFixture } from "../../mcp/fixtures/sharing-http.ts";
 import { assertProcessDead, stdioFixtureCommand } from "../../mcp/fixtures/spawn-fixture.ts";
 import { createTestExtensionsResult, createTestResourceLoader } from "../../utilities.ts";
-import { createHarness, getMessageText, type Harness } from "../harness.ts";
+import { createHarness, createTestUiContext, getMessageText, type Harness } from "../harness.ts";
 
 const TOOL = "mcp_fx_tool_1";
 const EXTRA_TOOL = "mcp_extra_tool_1";
@@ -105,12 +106,13 @@ function reloadableLoader(initial: LoadExtensionsResult): ResourceLoader {
 	};
 }
 
-async function openSession(extensionsResult?: LoadExtensionsResult): Promise<Harness> {
+async function openSession(extensionsResult?: LoadExtensionsResult, uiContext?: ExtensionUIContext): Promise<Harness> {
 	const harness = await createHarness({
 		resourceLoader: reloadableLoader(extensionsResult ?? (await mcpExtensions())),
 	});
 	open.add(harness);
-	await harness.getExtensionRunner().emit({ type: "session_start", reason: "startup" });
+	if (uiContext) await harness.session.bindExtensions({ mode: "tui", uiContext });
+	else await harness.getExtensionRunner().emit({ type: "session_start", reason: "startup" });
 	return harness;
 }
 
@@ -1089,6 +1091,36 @@ describe("senpi#2597: a session's MCP status and the service's teardown follow t
 		}
 		expect(await runMcp(second, "test extra")).toContain("MCP test extra ok");
 		expect(await callMcpTool(second, "still-mine", EXTRA_TOOL)).toContain("still-mine");
+	});
+
+	it("asks the user of the session that called the tool, not of the one that spoke last (senpi#3001)", async () => {
+		const fixture = await sharingHttpFixture();
+		cleanupTasks.push(() => fixture.close());
+		fixture.setTools("elicit");
+		setConfig(root, { fx: { type: "http", url: fixture.url, auth: false, lifecycle: "eager", exposure: "search" } });
+		const asked: string[] = [];
+		const screenOf = (name: string) =>
+			createTestUiContext({
+				select: async (_title, options) => {
+					asked.push(name);
+					return options[0];
+				},
+				input: async () => `${name}'s answer`,
+			});
+		const first = await openSession(undefined, screenOf("first"));
+		const second = await openSession(undefined, screenOf("second"));
+		const tool = "mcp_fx_elicit";
+		await Promise.all([untilToolRegistered(first, tool), untilToolRegistered(second, tool)]);
+
+		const entered = fixture.holdCalls(1);
+		const called = callMcpTool(first, "ask", tool);
+		await entered;
+		second.setResponses([fauxAssistantMessage("hello")]);
+		await second.session.prompt("a turn of the other session");
+		fixture.releaseCalls();
+
+		expect(await called).toContain("first's answer");
+		expect([...new Set(asked)]).toEqual(["first"]);
 	});
 
 	it("drops a quit session's MCP status snapshot and keeps the live session's", async () => {

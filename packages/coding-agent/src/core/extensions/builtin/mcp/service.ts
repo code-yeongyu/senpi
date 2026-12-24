@@ -1450,6 +1450,7 @@ export class McpService {
 				declares(binding.config, entry.name, entry.configHash) &&
 				entry.isCurrent?.() !== false &&
 				entry.credentialsCurrent?.() !== false,
+			this.#servesPeers(),
 		);
 	}
 
