@@ -47,7 +47,10 @@ async function appendedSince(
 	return appended.length === added ? appended.reverse() : undefined;
 }
 
-/** Moving through the session tree can bring compacted entries back into the branch without moving its leaf. */
+/**
+ * Moving through the session tree can bring compacted entries back into the branch without moving its leaf, and a
+ * reload keeps the session manager, so neither may trust what was remembered before it.
+ */
 export function forgetGoalBranchFacts(session: ReadonlySessionManager): void {
 	remembered.delete(session);
 }

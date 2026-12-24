@@ -55,6 +55,23 @@ describe("the goal builtin's session reads at the end of a run", () => {
 		expect(branchReads).toHaveBeenCalledTimes(1);
 	});
 
+	it("reads the branch once more after a reload", async () => {
+		// Given a session whose facts are known
+		const harness = await createHarness({ persistSession: true, extensionFactories: [goalExtension] });
+		harnesses.push(harness);
+		await harness.session.bindExtensions({});
+		harness.setResponses([1, 2].map((run) => fauxAssistantMessage(`answer ${run}`)));
+		await harness.session.prompt("first");
+		const branchReads = vi.spyOn(harness.sessionManager, "getBranch");
+
+		// When the session reloads and the next run ends
+		await harness.session.reload();
+		await harness.session.prompt("second");
+
+		// Then the facts from before the reload were not trusted
+		expect(branchReads).toHaveBeenCalledTimes(1);
+	});
+
 	it("still sees a todo list the run itself registered", async () => {
 		// Given a session that already answered once, so its facts are known
 		const harness = await createHarness({

@@ -201,6 +201,7 @@ export default function goalExtension(pi: ExtensionAPI): void {
 		}) ?? (() => {});
 
 	pi.on("session_start", async (event, ctx) => {
+		forgetGoalBranchFacts(ctx.sessionManager);
 		ctx.ui.setStatus("todo-waiting", undefined);
 		// A reset or session switch replaces the UI surface; clear a footer this generation showed.
 		clearGoalWakeFooter(ctx);
