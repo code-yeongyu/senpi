@@ -24,7 +24,8 @@ export type FirstTurnGateInput = {
 	preview: boolean | undefined;
 	trigger: BeforeAgentStartEvent["trigger"];
 	prompt: string;
-	branchEntries: readonly SessionEntry[];
+	/** Whether an earlier request is on the branch; see `holdsRequest`. */
+	requestOnBranch: boolean;
 	todoActive: boolean;
 	setting: TodoFirstTurnPlan;
 	mode: ExtensionMode;
@@ -52,7 +53,12 @@ export function shouldArmFirstTurn(input: FirstTurnGateInput): boolean {
 	if (parseAskUserAnswerFrame(input.prompt) !== undefined) return false;
 	const request = input.prompt.trim().replace(TRAILING_CLOSERS, "");
 	if (request === "" || /[?!\uFF1F\uFF01]$/u.test(request)) return false;
-	return !input.branchEntries.some(isRequestEntry);
+	return !input.requestOnBranch;
+}
+
+/** Whether a work request is among `entries`: a user message or an admitted delivery that is no answer frame. */
+export function holdsRequest(entries: readonly SessionEntry[]): boolean {
+	return entries.some(isRequestEntry);
 }
 
 function isRequestEntry(entry: SessionEntry): boolean {

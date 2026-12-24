@@ -2,6 +2,7 @@ import { createSessionLogger, type SessionLogger } from "../../../session-log.ts
 import { SettingsManager } from "../../../settings-manager.ts";
 import type { TodoFirstTurnPlan } from "../../../settings-shapes.ts";
 import type { ExtensionAPI, ExtensionContext } from "../../types.ts";
+import { forgetGoalBranchFacts, readGoalBranchFacts } from "../goal/branch-facts.ts";
 import { registerTodoCommand } from "./commands.ts";
 import { FIRST_TURN_CUSTOM_TYPE, FIRST_TURN_REMINDER, shouldArmFirstTurn, withForcedTodoChoice } from "./first-turn.ts";
 import { phasesFromCursorTodos } from "./native-todo-mirror.ts";
@@ -72,6 +73,7 @@ export default function todotoolsExtension(pi: ExtensionAPI): void {
 	});
 
 	const syncFromSession = async (ctx: ExtensionContext): Promise<void> => {
+		forgetGoalBranchFacts(ctx.sessionManager);
 		currentState = getLatestTodoStateFromBranchEntries(await ctx.sessionManager.getBranch());
 		syncWidget(ctx);
 	};
@@ -156,13 +158,13 @@ export default function todotoolsExtension(pi: ExtensionAPI): void {
 				? event.systemPrompt
 				: `${event.systemPrompt}\n${section}`;
 			if (event.preview) return { systemPrompt };
-			const branchEntries = await ctx.sessionManager.getBranch();
+			const { requestOnBranch } = await readGoalBranchFacts(ctx.sessionManager);
 			const setting = readFirstTurnPlan(ctx, presetFirstTurnPlanDefault(preset));
 			const armed = shouldArmFirstTurn({
 				preview: event.preview,
 				trigger: event.trigger,
 				prompt: event.prompt,
-				branchEntries,
+				requestOnBranch,
 				todoActive: pi.getActiveTools().includes("todo"),
 				setting,
 				mode: ctx.mode,

@@ -12,6 +12,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
 	FIRST_TURN_CUSTOM_TYPE,
 	type FirstTurnGateInput,
+	holdsRequest,
 	shouldArmFirstTurn,
 } from "../../../src/core/extensions/builtin/todotools/first-turn.ts";
 import todotoolsExtension from "../../../src/core/extensions/builtin/todotools/index.ts";
@@ -45,7 +46,7 @@ const ARMED: FirstTurnGateInput = {
 	preview: false,
 	trigger: "prompt",
 	prompt: "add retries to fetchUser",
-	branchEntries: [],
+	requestOnBranch: false,
 	todoActive: true,
 	setting: "force",
 	mode: "tui",
@@ -57,17 +58,17 @@ describe("shouldArmFirstTurn with ask-user answer frames (senpi#2419)", () => {
 		["skips a CRLF answer frame", { prompt: "[Answer to question q-1]\r\nShip: yes" }, false],
 		[
 			"arms for a work request after an earlier answer frame",
-			{ branchEntries: [userEntry([{ type: "text", text: ANSWER }])] },
+			{ requestOnBranch: holdsRequest([userEntry([{ type: "text", text: ANSWER }])]) },
 			true,
 		],
 		[
 			"skips a work request after a real user request",
-			{ branchEntries: [userEntry([{ type: "text", text: "fix it" }])] },
+			{ requestOnBranch: holdsRequest([userEntry([{ type: "text", text: "fix it" }])]) },
 			false,
 		],
 		[
 			"skips a work request after a text-less (image-only) user message",
-			{ branchEntries: [userEntry([{ type: "image", data: "AAAA", mimeType: "image/png" }])] },
+			{ requestOnBranch: holdsRequest([userEntry([{ type: "image", data: "AAAA", mimeType: "image/png" }])]) },
 			false,
 		],
 	])("%s", (_label, override, expected) => {

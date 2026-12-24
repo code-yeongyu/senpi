@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
 	FIRST_TURN_CUSTOM_TYPE,
 	type FirstTurnGateInput,
+	holdsRequest,
 	shouldArmFirstTurn,
 } from "../../../src/core/extensions/builtin/todotools/first-turn.ts";
 import todotoolsExtension from "../../../src/core/extensions/builtin/todotools/index.ts";
@@ -42,7 +43,7 @@ const DELIVERY_GATE: FirstTurnGateInput = {
 	preview: false,
 	trigger: "delivery",
 	prompt: WORK,
-	branchEntries: [],
+	requestOnBranch: false,
 	todoActive: true,
 	setting: "force",
 	mode: "tui",
@@ -55,8 +56,8 @@ describe("shouldArmFirstTurn with session-control deliveries (senpi#2424)", () =
 		["skips a delivery exclamation", { prompt: "ship it!" }, false],
 		["skips a delivery in print mode", { mode: "print" }, false],
 		["skips a delivery in json mode", { mode: "json" }, false],
-		["skips a delivery after an earlier delivery", { branchEntries: [deliveryEntry()] }, false],
-		["arms after an answer-frame delivery", { branchEntries: [deliveryEntry(ANSWER)] }, true],
+		["skips a delivery after an earlier delivery", { requestOnBranch: holdsRequest([deliveryEntry()]) }, false],
+		["arms after an answer-frame delivery", { requestOnBranch: holdsRequest([deliveryEntry(ANSWER)]) }, true],
 	])("%s", (_label, override, expected) => {
 		// Given
 		const input = { ...DELIVERY_GATE, ...override };

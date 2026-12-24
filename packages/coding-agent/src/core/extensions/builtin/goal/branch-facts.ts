@@ -1,11 +1,16 @@
 import type { ReadonlySessionManager, SessionEntry } from "../../../session-manager.ts";
 import { type DeadlineStopData, deadlineStopPendingSinceLastTurn } from "../../../turn-deadline.ts";
+import { holdsRequest } from "../todotools/first-turn.ts";
 import { getLatestTodoStateFromBranchEntries, type TodoState } from "../todotools/state.ts";
 
-/** What the goal builtin asks of the branch at every turn end; small, so remembering it holds no message body. */
+/**
+ * What the goal builtin asks of the branch at every turn end, and the todo builtin before every run; small, so
+ * remembering it holds no message body.
+ */
 export interface GoalBranchFacts {
 	readonly todo: TodoState;
 	readonly deadlineStop: DeadlineStopData | undefined;
+	readonly requestOnBranch: boolean;
 }
 
 interface Position {
@@ -27,6 +32,7 @@ function factsOf(entries: SessionEntry[], before?: GoalBranchFacts): GoalBranchF
 	return {
 		todo: getLatestTodoStateFromBranchEntries(entries, before?.todo),
 		deadlineStop: deadlineStopPendingSinceLastTurn(entries) ?? (userSpoke ? undefined : before?.deadlineStop),
+		requestOnBranch: before?.requestOnBranch === true || holdsRequest(entries),
 	};
 }
 
