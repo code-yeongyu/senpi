@@ -7,6 +7,7 @@ import { rulesForPreset } from "../../src/core/extensions/builtin/permission-sys
 import { evaluate } from "../../src/core/extensions/builtin/permission-system/evaluate.ts";
 import { extractExternalPaths } from "../../src/core/extensions/builtin/permission-system/external-dir.ts";
 import { createBuiltinParserRegistry } from "../../src/core/extensions/builtin/permission-system/parsers.ts";
+import { PermissionService } from "../../src/core/extensions/builtin/permission-system/service.ts";
 import { shellPathWords } from "../../src/core/extensions/builtin/permission-system/shell-path-words.ts";
 import { withFetchedFacts } from "./path-facts-support.ts";
 
@@ -138,11 +139,10 @@ describe("a shell command that names a path outside the folder", () => {
 				(request) => request.permission === "external_directory",
 			);
 		const answered = (await ask(`wc "${outside}"`))?.always ?? [];
-		const rules = answered.map((pattern) => ({
-			permission: "external_directory",
-			pattern,
-			action: "allow" as const,
-		}));
+		const service = new PermissionService(
+			[],
+			answered.map((pattern) => ({ permission: "external_directory", pattern, action: "allow" as const })),
+		);
 		for (const command of [
 			`wc<"${outside}"`,
 			`date;wc "${outside}"|sort`,
@@ -151,7 +151,10 @@ describe("a shell command that names a path outside the folder", () => {
 		]) {
 			const patterns = (await ask(command))?.patterns ?? [];
 			expect(patterns, command).toEqual([outside]);
-			expect(evaluate("external_directory", patterns[0] ?? "", rules).action, command).toBe("allow");
+			const decision = await withFetchedFacts((facts) =>
+				service.dispatchDecision("external_directory", patterns[0] ?? "", { facts }),
+			);
+			expect(decision.action, command).toBe("allow");
 		}
 	});
 

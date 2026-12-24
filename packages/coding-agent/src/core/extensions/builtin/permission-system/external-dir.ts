@@ -60,13 +60,12 @@ export function resolveExternalPath(inputPath: string, cwd: string): string | un
 	const absolutePath = path.isAbsolute(expandedPath) ? expandedPath : path.resolve(normalizedCwd, expandedPath);
 	const normalizedTarget = realpathWithoutOpenWith(absolutePath, facts.walkIo);
 
-	if (normalizedTarget === normalizedCwd) {
-		return undefined;
+	// On Windows a folder given without a drive is on the current one, where a relative path resolves to.
+	for (const base of [normalizedCwd, path.resolve(normalizedCwd)]) {
+		if (normalizedTarget === base || normalizedTarget.startsWith(base.endsWith(path.sep) ? base : base + path.sep)) {
+			return undefined;
+		}
 	}
-
-	const cwdWithSeparator = normalizedCwd.endsWith(path.sep) ? normalizedCwd : normalizedCwd + path.sep;
-
-	if (normalizedTarget.startsWith(cwdWithSeparator)) return undefined;
 
 	// Case-preserving spellings can name the same directory on a case-insensitive volume.
 	// stat compares filesystem identity without opening a directory (unlike Bun's realpath).
