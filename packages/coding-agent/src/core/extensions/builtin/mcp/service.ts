@@ -1450,7 +1450,6 @@ export class McpService {
 				declares(binding.config, entry.name, entry.configHash) &&
 				entry.isCurrent?.() !== false &&
 				entry.credentialsCurrent?.() !== false,
-			this.#servesPeers(),
 		);
 	}
 
@@ -1559,16 +1558,17 @@ export class McpService {
 				callbackUrl?: string;
 		  }
 		| undefined {
-		const own = pi === undefined ? undefined : this.#bindings.get(pi)?.config;
-		const config = own ?? (pi !== undefined && this.#servesPeers() ? undefined : this.#config);
+		const own = pi === undefined ? undefined : this.#bindings.get(pi);
+		const config = own?.config ?? (pi !== undefined && this.#servesPeers() ? undefined : this.#config);
 		const server = config?.servers[name];
 		if (server?.config === undefined) return undefined;
-		const credentials = this.#credentialOptions(name);
+		// The session's own: the one connection of that name can be a peer's, with the peer's credentials.
+		const credentials = own?.options ?? this.#credentialOptions(name);
 		return {
 			config: server.config,
 			agentDir: credentials?.agentDir,
 			env: credentials?.env,
-			callbackUrl: this.#config?.settings.oauthCallbackUrl,
+			callbackUrl: config?.settings.oauthCallbackUrl,
 		};
 	}
 

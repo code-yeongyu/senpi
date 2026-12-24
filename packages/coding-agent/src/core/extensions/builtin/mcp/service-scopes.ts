@@ -108,15 +108,19 @@ export function bindingServesScopeSession(binding: McpScopedBinding, sessionId: 
 }
 
 /**
- * The scope a call belongs to while its binding serves several, or while other sessions share the service: a form its
- * server sends then opens in the calling session, never in the one that started a turn last (senpi#3001). A binding
- * serving its own context alone in an unshared service resolves to none: the single-session path is unchanged.
+ * The scope a call belongs to: a form its server sends opens there, never in the session that started a turn last. A
+ * binding that serves one session is that scope itself, also while no other session is live, because one can join
+ * while the call runs (senpi#3001). One that serves several looks the caller up.
  */
-function callerScope(binding: McpScopedBinding, caller: McpCaller | undefined, servesPeers: boolean) {
+function callerScope(binding: McpScopedBinding, caller: McpCaller | undefined) {
+	if (binding.scopes.size === 0)
+		return {
+			key: binding.context.sessionManager ?? binding,
+			presentation: binding.presentation,
+			ui: binding.ui,
+		};
 	const key = caller?.sessionManager;
-	if (binding.scopes.size === 0 && servesPeers)
-		return { key: key ?? binding, presentation: binding.presentation, ui: binding.ui };
-	if (binding.scopes.size === 0 || key === undefined) return undefined;
+	if (key === undefined) return undefined;
 	const joined = binding.scopes.get(key);
 	if (joined !== undefined) return { key, presentation: joined.presentation, ui: joined.ui };
 	return key === binding.context.sessionManager
@@ -130,10 +134,9 @@ export function scopedRequestOrigin(
 	entry: McpConnectionEntry,
 	caller: McpCaller | undefined,
 	isCurrent: () => boolean,
-	servesPeers: boolean,
 ): McpRequestOrigin {
 	const source = binding.config.servers[entry.name]?.source;
-	const scope = callerScope(binding, caller, servesPeers);
+	const scope = callerScope(binding, caller);
 	const presentation = scope === undefined ? binding.presentation : scope.presentation;
 	return createMcpRequestOrigin({
 		binding,
