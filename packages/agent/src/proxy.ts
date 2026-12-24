@@ -15,7 +15,7 @@ import {
 	type ToolCall,
 	type TranscriptContext,
 } from "@earendil-works/pi-ai";
-import { processProxyEvent } from "./proxy-event-reducer.ts";
+import { type ProxyArgumentParsers, processProxyEvent, settleOpenToolCalls } from "./proxy-event-reducer.ts";
 
 // Create stream class matching ProxyMessageEventStream
 class ProxyMessageEventStream extends EventStream<AssistantMessageEvent, AssistantMessage> {
@@ -157,6 +157,8 @@ export function streamProxy(
 			timestamp: Date.now(),
 		};
 
+		const argumentParsers: ProxyArgumentParsers = new Map();
+
 		let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
 
 		const abortHandler = () => {
@@ -207,7 +209,7 @@ export function streamProxy(
 				const data = line.slice(6).trim();
 				if (!data) return;
 				const proxyEvent = JSON.parse(data) as ProxyAssistantMessageEvent;
-				const event = processProxyEvent(proxyEvent, partial);
+				const event = processProxyEvent(proxyEvent, partial, argumentParsers);
 				if (event) {
 					if (event.type === "done" || event.type === "error") sawTerminalEvent = true;
 					stream.push(event);
@@ -246,6 +248,7 @@ export function streamProxy(
 				// A clean EOF without a done/error event means the server dropped the
 				// response mid-stream. Surface it as an error instead of leaving
 				// consumers waiting on a result that never arrives.
+				settleOpenToolCalls(partial, argumentParsers);
 				partial.stopReason = "error";
 				partial.errorMessage = "Connection closed by proxy server before the response completed";
 				stream.push({
@@ -259,6 +262,7 @@ export function streamProxy(
 		} catch (error) {
 			const errorMessage = error instanceof Error ? error.message : String(error);
 			const reason = options.signal?.aborted ? "aborted" : "error";
+			settleOpenToolCalls(partial, argumentParsers);
 			partial.stopReason = reason;
 			partial.errorMessage = errorMessage;
 			stream.push({

@@ -28,7 +28,7 @@ import type {
 import { appendAssistantMessageDiagnostic, createAssistantMessageDiagnostic } from "../utils/diagnostics.ts";
 import { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { headersToRecord, providerHeadersToRecord } from "../utils/headers.ts";
-import { parseStreamingJson } from "../utils/json-parse.ts";
+import { parseStreamingJson, StreamingJsonAccumulator } from "../utils/json-parse.ts";
 import { getProviderEnvValue } from "../utils/provider-env.ts";
 
 export interface PiMessagesOptions extends StreamOptions {
@@ -195,11 +195,18 @@ function createEventConverter(model: Model<"pi-messages">) {
 		stopReason: "pending",
 		timestamp: Date.now(),
 	};
-	const toolJson = new Map<number, string>();
+	const argumentParsers = new Map<number, StreamingJsonAccumulator<ToolCall["arguments"]>>();
+
+	const settleOpenToolCalls = (): void => {
+		for (const [contentIndex, argumentParser] of argumentParsers) {
+			(partial.content[contentIndex] as ToolCall).arguments = parseStreamingJson(argumentParser.raw);
+		}
+	};
 
 	return (event: PiMessagesEvent): AssistantMessageEvent => {
 		switch (event.type) {
 			case "done":
+				settleOpenToolCalls();
 				Object.assign(partial, {
 					stopReason: event.reason,
 					usage: event.usage,
@@ -211,6 +218,7 @@ function createEventConverter(model: Model<"pi-messages">) {
 				appendRewriteDiagnostic(partial, event.rewrite);
 				return { type: "done", reason: event.reason, message: partial };
 			case "error":
+				settleOpenToolCalls();
 				Object.assign(partial, {
 					stopReason: event.reason,
 					usage: event.usage,
@@ -256,18 +264,18 @@ function createEventConverter(model: Model<"pi-messages">) {
 					name: event.toolName,
 					arguments: {},
 				};
-				toolJson.set(event.contentIndex, "");
+				argumentParsers.set(event.contentIndex, new StreamingJsonAccumulator());
 				break;
 			case "toolcall_delta": {
-				const json = `${toolJson.get(event.contentIndex) ?? ""}${event.delta}`;
-				toolJson.set(event.contentIndex, json);
-				(partial.content[event.contentIndex] as ToolCall).arguments =
-					parseStreamingJson<ToolCall["arguments"]>(json);
+				const argumentParser =
+					argumentParsers.get(event.contentIndex) ?? new StreamingJsonAccumulator<ToolCall["arguments"]>();
+				argumentParsers.set(event.contentIndex, argumentParser);
+				(partial.content[event.contentIndex] as ToolCall).arguments = argumentParser.append(event.delta);
 				break;
 			}
 			case "toolcall_end":
 				Object.assign(partial.content[event.contentIndex]!, event.toolCall);
-				toolJson.delete(event.contentIndex);
+				argumentParsers.delete(event.contentIndex);
 				return {
 					type: "toolcall_end",
 					contentIndex: event.contentIndex,
