@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.24-11] - 2026-12-24
 
 ### Breaking Changes
 
@@ -9,6 +9,8 @@
 ### Changed
 
 ### Fixed
+
+- A config reload no longer cuts an `eval` cell that is still running. It waits until every cell ended and its notification was delivered, and `/reload` names the unfinished cells ([#9581](https://github.com/code-yeongyu/senpi/issues/9581))
 
 ### Removed
 

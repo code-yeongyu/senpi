@@ -1,3 +1,39 @@
+## 2026-12-24 - Check the first slow lookup off the file pool (senpi#9608)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/lookups.ts`: ask the gate's helper for the same lookup after 250 ms, within the original two seconds.
+
+### Why
+
+- A busy file pool delayed the first lookup even when the helper could answer it.
+
+### Why an extension could not handle it
+
+- The built-in guard owns the gate and the refusal decision.
+
+### Expected merge conflict zones
+
+- LOW: `createCallLookups`.
+
+## 2026-12-24 - The guard's lookups leave out the new identity lookup (senpi#9596)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/lookups.ts`: the type of its lookups excludes `identity`. No behaviour changes.
+
+### Why
+
+- The lookup helper answers one more question, which this guard does not ask.
+
+### Why an extension could not handle it
+
+- It is a type inside this builtin.
+
+### Expected merge conflict zones
+
+- LOW: the `Lookup` type and `HERE` in `lookups.ts`.
+
 ## 2026-12-24 - The moved-path guard limits each lookup, not the whole call (senpi#9549, senpi#9556)
 
 ### What changed

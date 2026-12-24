@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.24-11] - 2026-12-24
 
 ### Breaking Changes
 
@@ -9,6 +9,10 @@
 ### Changed
 
 ### Fixed
+
+- File reads, writes and searches are no longer refused because the thread pool of a busy process answers late; a refusal about a protected identity file now names the file it refuses ([#9604](https://github.com/code-yeongyu/senpi/pull/9604))
+- On macOS, starting a shell command no longer waits for a repeated quarantine check of the terminal library ([#9610](https://github.com/code-yeongyu/senpi/pull/9610))
+- A busy file thread pool no longer causes the moved-path guard to refuse an ordinary command when its helper can complete the check ([senpi#9608](https://github.com/code-yeongyu/senpi/issues/9608)).
 
 ### Removed
 

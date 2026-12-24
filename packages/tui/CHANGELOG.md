@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.24-11] - 2026-12-24
 
 ### Breaking Changes
 
@@ -9,6 +9,8 @@
 ### Changed
 
 ### Fixed
+
+- `@name` lists files at every depth again in a very large folder: after 0.8 s the list shows what was found so far, and it is refreshed when the search ends ([#9578](https://github.com/code-yeongyu/senpi/pull/9578))
 
 ### Removed
 
