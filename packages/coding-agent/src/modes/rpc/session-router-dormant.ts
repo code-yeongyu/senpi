@@ -28,7 +28,12 @@ import type { RouterContext } from "./session-router-context.ts";
 import { error } from "./session-router-errors.ts";
 import { reopenParked } from "./session-router-reopen.ts";
 
-const wakes = new WeakMap<RouterContext, Map<string, Promise<RpcResponse | undefined>>>();
+/** A park being loaded for a client, by the key of its path. */
+interface RunningWake {
+	readonly durableSessionId?: string;
+	readonly loaded: Promise<RpcResponse | undefined>;
+}
+const wakes = new WeakMap<RouterContext, Map<string, RunningWake>>();
 const writerProbes = new WeakMap<RouterContext, ReturnType<typeof residentWriterProbe>>();
 
 const key = (sessionPath: string): string => canonicalSessionPath(sessionPath, outsideThisMachine);
@@ -238,10 +243,10 @@ function wake(host: RouterContext, park: HandoverParkedEntry): Promise<RpcRespon
 	const path = key(park.sessionPath);
 	if (dormantClosing(host, path)) return Promise.resolve(error(undefined, "open_session", "session_closing"));
 	const running = inFlight.get(path);
-	if (running !== undefined) return running;
-	const woken = reopenParked(host, park, true).finally(() => inFlight.delete(path));
-	inFlight.set(path, woken);
-	return woken;
+	if (running !== undefined) return running.loaded;
+	const loaded = reopenParked(host, park, true).finally(() => inFlight.delete(path));
+	inFlight.set(path, { durableSessionId: park.durableSessionId, loaded });
+	return loaded;
 }
 
 /** An unloaded park and the registry snapshot used to identify it before admission. */
@@ -272,16 +277,22 @@ export function wakeForCommand(
 
 /**
  * The handle of the parked session `durableSessionId` names once it is loaded here (an attach by durable id with a
- * handle from another generation); undefined when no park names it.
+ * handle from another generation); undefined when neither a park nor a loaded session has it. Another attach can have
+ * begun or finished loading it since this one was first refused (senpi#9597): then no park names it any more, and this
+ * one joins that load.
  */
 export async function wakeByDurableId(host: RouterContext, durableSessionId: string): Promise<string | undefined> {
 	const park = (await parksNotLoaded(host)).parks.find((entry) => entry.durableSessionId === durableSessionId);
-	if (park === undefined) return undefined;
-	const refused = await wake(host, park);
-	if (refused !== undefined) {
-		const why = refused.success === false ? refused.error : "open_failed";
-		process.stderr.write(`senpi rpc attach could not load parked session ${park.sessionPath}: ${why}\n`);
-		return undefined;
+	if (park === undefined) {
+		const running = [...(wakes.get(host)?.values() ?? [])].find((one) => one.durableSessionId === durableSessionId);
+		if ((await running?.loaded) !== undefined) return undefined;
+	} else {
+		const refused = await wake(host, park);
+		if (refused !== undefined) {
+			const why = refused.success === false ? refused.error : "open_failed";
+			process.stderr.write(`senpi rpc attach could not load parked session ${park.sessionPath}: ${why}\n`);
+			return undefined;
+		}
 	}
 	return host.registry.list().find((row) => row.durableSessionId === durableSessionId)?.sessionId;
 }
