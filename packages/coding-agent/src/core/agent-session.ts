@@ -5458,7 +5458,8 @@ export class AgentSession {
 				launchedContinuation = true;
 			}
 			if (!launchedContinuation) {
-				await this._emitAgentSettled(event, continueWithQueue);
+				// After a provider error only the usage check above may release the queue (senpi#3131); later input waits.
+				await this._emitAgentSettled(event, endedInProviderError ? undefined : continueWithQueue);
 			} else {
 				this._abortProvenance.closeAgentEndBoundary();
 			}

@@ -1,5 +1,7 @@
 import { fauxAssistantMessage, type ImageContent } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it } from "vitest";
+import { deliveryIdOf } from "../../../src/core/delivery-ids.ts";
+import { SESSION_CONTROL_DELIVERY_TYPE } from "../../../src/core/extensions/types.ts";
 import { createHarness, getMessageText, type Harness } from "../harness.ts";
 
 // senpi#9618: an auto-compaction at the end of a run reads the queue once. Input that joins the queue after that read, while the
@@ -14,6 +16,7 @@ describe("input queued after an auto-compaction read the queue", () => {
 	const FIRST_ANSWER = fauxAssistantMessage("a".repeat(24_000));
 	const OVER_THRESHOLD = fauxAssistantMessage("b".repeat(18_000));
 	const REPLY = fauxAssistantMessage("reply");
+	const LONG_INPUT = "s".repeat(5_000);
 
 	/** Calls `submit` each time a run-end check that ran a compaction has returned, before the run settles. */
 	async function compactingHarness(submit: (harness: Harness, compaction: number) => Promise<void>, cancel = false) {
@@ -65,6 +68,37 @@ describe("input queued after an auto-compaction read the queue", () => {
 		await session.waitForIdle();
 	}
 
+	/** Submits from a raw listener that holds the second run's end open until the settle waits for the core to go idle. */
+	function submitWhileSettling({ agent }: Harness, submit: () => Promise<void>) {
+		let ends = 0;
+		agent.subscribe(async (event) => {
+			if (event.type !== "agent_end" || ++ends !== 2) return;
+			const settling = Promise.withResolvers<void>();
+			const waitForIdle = agent.waitForIdle.bind(agent);
+			agent.waitForIdle = () => {
+				settling.resolve();
+				return waitForIdle();
+			};
+			await settling.promise;
+			agent.waitForIdle = waitForIdle;
+			await submit();
+		});
+	}
+
+	/** Runs a second turn that a provider error ends while its context is over the threshold. */
+	async function failSecondTurn(harness: Harness) {
+		const { session } = harness;
+		const failed = fauxAssistantMessage("", { stopReason: "error", errorMessage: "invalid_request_error: refused" });
+		harness.setResponses([FIRST_ANSWER, failed, REPLY]);
+		await session.prompt("first");
+		session.setAutoCompactionEnabled(false);
+		session.subscribe((event) => {
+			if (event.type === "message_end" && event.message.role === "assistant") session.setAutoCompactionEnabled(true);
+		});
+		await session.prompt(LONG_INPUT);
+		await settle(harness);
+	}
+
 	it.each(["steer", "followUp"] as const)("sends each %s once, in the order entered", async (streamingBehavior) => {
 		const harness = await compactingHarness(async ({ session }) => {
 			await session.prompt("one", { streamingBehavior });
@@ -82,6 +116,42 @@ describe("input queued after an auto-compaction read the queue", () => {
 			(message) => message.role === "user" && JSON.stringify(message.content).includes('"two"'),
 		);
 		expect(withImage).toMatchObject({ content: expect.arrayContaining([IMAGE]) });
+	});
+
+	it("sends messages from another session in the order they arrived", async () => {
+		const harness = await compactingHarness(async ({ session }) => {
+			for (const [delivery_id, text] of [
+				["d-1", "one"],
+				["d-2", "two"],
+			] as const)
+				expect(session.externalAdmission.admit({ delivery_id, text, deliverAs: "followUp" }).kind).toBe("queued");
+		});
+		harness.setResponses([FIRST_ANSWER, OVER_THRESHOLD, REPLY, REPLY]);
+
+		await harness.session.prompt("first");
+		await harness.session.prompt("second");
+		await settle(harness);
+
+		const delivered = (await harness.sessionManager.getEntries()).flatMap((entry) =>
+			entry.type === "custom_message" && entry.customType === SESSION_CONTROL_DELIVERY_TYPE
+				? [deliveryIdOf({ role: "custom", ...entry, display: entry.display, timestamp: 0 })]
+				: [],
+		);
+		expect(delivered).toEqual(["d-1", "d-2"]);
+		expect(harness.session.externalAdmission.list()).toEqual({ pending: [], emitted: ["d-1", "d-2"] });
+	});
+
+	it("starts no further run when no input waits", async () => {
+		const harness = await compactingHarness(async () => {});
+		harness.setResponses([FIRST_ANSWER, OVER_THRESHOLD, REPLY]);
+
+		await harness.session.prompt("first");
+		await harness.session.prompt("second");
+		await settle(harness);
+
+		expect(compactions(harness)).toBe(1);
+		expect(harness.events.filter((event) => event.type === "agent_start")).toHaveLength(2);
+		expect(harness.faux.getCallLog()).toHaveLength(2);
 	});
 
 	it("sends input whose hook outlived the compaction", async () => {
@@ -136,20 +206,8 @@ describe("input queued after an auto-compaction read the queue", () => {
 
 	it("sends input that arrives while the settle waits for the core to go idle", async () => {
 		const harness = await compactingHarness(async () => {});
-		const { agent, session } = harness;
-		let ends = 0;
-		agent.subscribe(async (event) => {
-			if (event.type !== "agent_end" || ++ends !== 2) return;
-			const settling = Promise.withResolvers<void>();
-			const waitForIdle = agent.waitForIdle.bind(agent);
-			agent.waitForIdle = () => {
-				settling.resolve();
-				return waitForIdle();
-			};
-			await settling.promise;
-			agent.waitForIdle = waitForIdle;
-			await session.prompt("late", { streamingBehavior: "steer" });
-		});
+		const { session } = harness;
+		submitWhileSettling(harness, () => session.prompt("late", { streamingBehavior: "steer" }));
 		harness.setResponses([FIRST_ANSWER, OVER_THRESHOLD, REPLY, REPLY]);
 
 		await session.prompt("first");
@@ -159,6 +217,18 @@ describe("input queued after an auto-compaction read the queue", () => {
 		expect(compactions(harness)).toBe(1);
 		expect(sent(harness)).toEqual(["first", "second", "late"]);
 		expect(session.pendingMessageCount).toBe(0);
+	});
+
+	it("keeps input queued that arrives while a failed turn settles, after its usage check", async () => {
+		const harness = await compactingHarness(async () => {});
+		const { session } = harness;
+		submitWhileSettling(harness, () => session.prompt("late", { streamingBehavior: "steer" }));
+
+		await failSecondTurn(harness);
+
+		expect(compactions(harness)).toBe(1);
+		expect(sent(harness)).toEqual(["first", LONG_INPUT]);
+		expect(session.pendingMessageCount).toBe(1);
 	});
 
 	it("keeps the input queued when the user aborts during the usage check of a failed turn", async () => {
@@ -174,20 +244,11 @@ describe("input queued after an auto-compaction read the queue", () => {
 			await session.abort();
 			return await usageHold.call(session);
 		});
-		const failed = fauxAssistantMessage("", { stopReason: "error", errorMessage: "invalid_request_error: refused" });
-		harness.setResponses([FIRST_ANSWER, failed, REPLY]);
-		const second = "s".repeat(5_000);
 
-		await session.prompt("first");
-		session.setAutoCompactionEnabled(false);
-		session.subscribe((event) => {
-			if (event.type === "message_end" && event.message.role === "assistant") session.setAutoCompactionEnabled(true);
-		});
-		await session.prompt(second);
-		await settle(harness);
+		await failSecondTurn(harness);
 
 		expect({ checks, compactions: compactions(harness) }).toEqual({ checks: 1, compactions: 1 });
-		expect(sent(harness)).toEqual(["first", second]);
+		expect(sent(harness)).toEqual(["first", LONG_INPUT]);
 		expect(session.pendingMessageCount).toBe(1);
 	});
 });
