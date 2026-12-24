@@ -63,18 +63,23 @@ export function createBunExtensionImporter(
 	options: { readonly preparedCache?: { readonly dir: string; readonly release: string } } = {},
 ) {
 	// Lexing runs on one lexer (see `loadLexer`) while an import of this generation is in flight, or for one
-	// synchronous load outside any, and the lexer is dropped with its heap afterwards.
+	// synchronous load outside any, and the lexer is dropped with its heap afterwards. The prepared texts live as long:
+	// Bun asks twice for a module that two importers reach at once, and keeps its own copy of what it evaluated, so a
+	// text held for the life of the generation is a second copy of every extension source.
 	let createLexer: (() => LexerParse) | undefined;
 	let lexer: LexerParse | undefined;
+	const sources = new Map<string, ModuleSource>();
 	let importsInFlight = 0;
+	const releaseWhenIdle = () => {
+		if (importsInFlight > 0) return;
+		lexer = undefined;
+		sources.clear();
+	};
 	const parse: LexerParse = (source, name) => {
 		if (createLexer === undefined)
 			throw new Error("An extension module was lexed before its importer loaded the lexer");
 		lexer ??= createLexer();
-		if (importsInFlight === 0)
-			queueMicrotask(() => {
-				if (importsInFlight === 0) lexer = undefined;
-			});
+		if (importsInFlight === 0) queueMicrotask(releaseWhenIdle);
 		return lexer(source, name);
 	};
 	let preparedCache: ReturnType<typeof createPreparedSourceCache> | undefined;
@@ -109,10 +114,9 @@ export function createBunExtensionImporter(
 			return await pending();
 		} finally {
 			importsInFlight--;
-			if (importsInFlight === 0) lexer = undefined;
+			releaseWhenIdle();
 		}
 	};
-	const sources = new Map<string, ModuleSource>();
 	const fingerprints = new Map<string, string>();
 	const commonJs = new Set<string>();
 	// Live `module` objects by id, registered while a CommonJS body runs: a require inside a
@@ -305,12 +309,16 @@ export function createBunExtensionImporter(
 				if (ready !== cached || cached.identity !== (identity?.stable ? identity.key : undefined))
 					preparedCache?.write(filename, fingerprint, ready, identity);
 			}
-			rememberSource(filename, fingerprint, identity);
+			// A second request changes nothing Bun evaluated, so the graph keeps the fingerprint of the first.
+			if (!fingerprints.has(filename)) {
+				rememberSource(filename, fingerprint, identity);
+				fingerprints.set(filename, fingerprint);
+			}
 			if (ready.commonJs) commonJs.add(moduleId(filename));
 			const contents = ready.contents.replaceAll(ready.token, registration.generation);
 			const prepared = { contents, loader: "js" } satisfies ModuleSource;
 			sources.set(filename, prepared);
-			fingerprints.set(filename, fingerprint);
+			if (importsInFlight === 0) queueMicrotask(releaseWhenIdle);
 			return prepared;
 		},
 	};

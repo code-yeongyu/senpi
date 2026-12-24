@@ -463,6 +463,54 @@ assert.deepEqual([again.big.length, again.thing], [1_200_000, "thing"]);
 			expect(readFileSync(join(root, "first", file), "utf8")).toBe(readFileSync(join(root, "second", file), "utf8"));
 	});
 
+	// Bun keeps the text of a module it evaluated, so a text the importer also kept was a second copy for the whole session.
+	it("keeps no copy of a prepared text once the load that needed it settled", () => {
+		// Given: a module imported by the generation and one its factory imports later, each holding 8 MiB of text.
+		const root = fixture("export default (name: string) => import(name);");
+		for (const name of ["eager", "late"])
+			writeFileSync(
+				join(root, `${name}.ts`),
+				`export const text = (suffix: string) => "${name}${"x".repeat(8 << 20)}" + suffix;\n`,
+			);
+		// When / Then: with the importer still alive, neither text is held on the JavaScript heap.
+		run(
+			root,
+			`
+const { heapStats } = await import("bun:jsc");
+const held = () => { for (let i = 0; i < 3; i++) Bun.gc(true); return heapStats().extraMemorySize; };
+const importer = createBunExtensionImporter({});
+const load = await importer.import(entry, { default: true });
+const before = held();
+await importer.importNamespace(join(root, "eager.ts"));
+assert.ok(held() - before < 2 ** 22, "the text of an imported module was kept");
+await load("./late.ts");
+assert.ok(held() - before < 2 ** 22, "the text of a module imported by the factory was kept");
+assert.equal(importer.compiledSources().size, 3);
+`,
+		);
+	});
+
+	it("keeps the fingerprint of the source it evaluated when a changed module is requested again", () => {
+		// Given: a module its factory imports, then requires once the file has changed.
+		const root = fixture('export default { load: () => import("./late.ts"), again: () => require("./late.ts") };');
+		writeFileSync(join(root, "late.ts"), 'export const value = "first";');
+		// When / Then: Bun answers with the module it evaluated, so the graph must still read as stale.
+		run(
+			root,
+			`
+const importer = createBunExtensionImporter({});
+const late = await importer.import(entry, { default: true });
+assert.equal((await late.load()).value, "first");
+const file = realpathSync(join(root, "late.ts"));
+const evaluated = importer.compiledSources().get(file);
+assert.ok(evaluated);
+writeFileSync(file, 'export const value = "second";');
+assert.equal(late.again().value, "first");
+assert.equal(importer.compiledSources().get(file), evaluated);
+`,
+		);
+	});
+
 	it("propagates transform and resolution errors when extension input is malformed", () => {
 		// Given
 		const root = fixture("export const broken: = ;");
