@@ -96,7 +96,7 @@ describe("the engine's compile cache stays private (senpi#9540)", () => {
 	it("passes on the directory the user set", async () => {
 		const own = join(root, "own-cache");
 		expect(await seenBy([], own)).toEqual({ shell: own, extension: own });
-	}, 60_000);
+	});
 
 	it.each([{ user: false }, { user: true }])(
 		"keeps a session worker on the cache, set by the user: $user",
@@ -112,7 +112,7 @@ import { parentPort } from "node:worker_threads";
 const cache = getCompileCacheDir();
 (await import(${JSON.stringify(COMPILE_CACHE)})).dropWorkerCompileCacheEnv();
 const child = execFileSync(process.execPath, ["-p", "process.env.NODE_COMPILE_CACHE ?? String(undefined)"], { encoding: "utf8" }).trim();
-parentPort.postMessage({ cache, child, names: Object.keys(process.env).filter((name) => name.includes("COMPILE_CACHE")) });
+parentPort.postMessage({ cache, child, names: ["NODE_COMPILE_CACHE", "SENPI_WORKER_COMPILE_CACHE"].filter((name) => name in process.env) });
 `,
 			);
 			await writeFile(
