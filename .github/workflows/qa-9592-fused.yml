@@ -1,0 +1,99 @@
+name: QA complete fused equivalence for 9592
+# One-off, do not merge: the whole job of ci.yml, all cases and the Node smoke.
+on:
+  push:
+    branches: [qa/9592-fused]
+permissions:
+  contents: read
+jobs:
+  fused-equivalence:
+    name: Fused equivalence (EQ E01-E20, Node smoke)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      # Empty runs every case: a heavy run, and a pull request whose prompt change reaches every golden.
+      EQ_CASES: ""
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Build workspace package entries
+        run: npm run build
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.5.0"
+
+      - name: Snapshot OS temp before tests
+        id: test_temp_snapshot
+        shell: bash
+        run: node scripts/test-temp-guard.mjs snapshot local-ignore/test-temp-before.json --export-env
+
+      - name: senpi-qa harness unit tests
+        shell: bash
+        run: |
+          # tui-smoke.test.mjs drives the real tmux driver (senpi#4986 regression); make sure tmux exists.
+          command -v tmux >/dev/null || { sudo apt-get update && sudo apt-get install -y tmux; }
+          node --test .agents/skills/senpi-qa/scripts/lib/equivalence-normalize.test.mjs .agents/skills/senpi-qa/scripts/lib/equivalence-tui-compare.test.mjs .agents/skills/senpi-qa/scripts/lib/tui-smoke.test.mjs .agents/skills/senpi-qa/scripts/lib/equivalence-mutations.test.mjs .agents/skills/senpi-qa/scripts/lib/equivalence-codemode-settings.test.mjs .agents/skills/senpi-qa/scripts/lib/equivalence-record-guard.test.mjs .agents/skills/senpi-qa/scripts/lib/equivalence-deferred.test.mjs .agents/skills/senpi-qa/scripts/lib/equivalence-env-guard.test.mjs
+
+      # E29 (example extension gondolin) starts a real micro-VM, so the runner needs QEMU and a gondolin image store with
+      # alpine-base:latest pulled ahead of time (the senpi#4751 M0 readiness recipe). Provisioned here so E29 runs on CI
+      # instead of reporting SKIPPED(host-capability) (#5265). KVM is enabled when the runner exposes /dev/kvm; gondolin
+      # falls back to TCG otherwise.
+      - name: Enable KVM for the E29 micro-VM
+        if: env.EQ_CASES == ''
+        shell: bash
+        run: |
+          if [ -e /dev/kvm ]; then
+            echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+            sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          fi
+
+      - name: Install QEMU for E29
+        if: env.EQ_CASES == ''
+        shell: bash
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils
+
+      - name: Cache the gondolin image store for E29
+        if: env.EQ_CASES == ''
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/gondolin-images
+          key: gondolin-images-alpine-base-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+
+      - name: Pull alpine-base into the gondolin image store and smoke-test a VM
+        if: env.EQ_CASES == ''
+        shell: bash
+        env:
+          GONDOLIN_IMAGE_STORE: ${{ runner.temp }}/gondolin-images
+        run: |
+          set -euo pipefail
+          gondolin=node_modules/@earendil-works/gondolin/dist/bin/gondolin.js
+          node "$gondolin" image pull alpine-base:latest --arch x86_64
+          timeout 900 node "$gondolin" exec -- /bin/sh -c 'uname -m; echo VM_OK' | tee gondolin-smoke.log
+          grep -q '^VM_OK' gondolin-smoke.log
+          echo "EQ_GONDOLIN_IMAGE_STORE=$GONDOLIN_IMAGE_STORE" >> "$GITHUB_ENV"
+
+      - name: EQ compare against the B0 goldens
+        timeout-minutes: 10
+        shell: bash
+        run: node .agents/skills/senpi-qa/scripts/scenarios/fused-equivalence-qa.mjs --compare --placement fused ${EQ_CASES:+--cases "$EQ_CASES"} --evidence eq-ci
+
+      - name: Z1.n Node smoke (node vs bun)
+        timeout-minutes: 10
+        run: node .agents/skills/senpi-qa/scripts/scenarios/node-smoke-qa.mjs --compare --runtimes node,bun --evidence node-smoke
+
+      - name: Check OS temp after tests
+        if: always() && steps.test_temp_snapshot.outcome == 'success'
+        shell: bash
+        run: node scripts/test-temp-guard.mjs check local-ignore/test-temp-before.json
