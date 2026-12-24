@@ -108,12 +108,19 @@ export function bindingServesScopeSession(binding: McpScopedBinding, sessionId: 
 }
 
 /**
- * The scope a call belongs to while its binding serves several. A binding serving its own context alone resolves to
- * none, and its requests carry no scope: the single-session path is unchanged.
+ * The scope a call belongs to: a form its server sends opens there, never in the session that started a turn last. A
+ * binding that serves one session is that scope itself, also while no other session is live, because one can join
+ * while the call runs (senpi#3001). One that serves several looks the caller up.
  */
 function callerScope(binding: McpScopedBinding, caller: McpCaller | undefined) {
+	if (binding.scopes.size === 0)
+		return {
+			key: binding.context.sessionManager ?? binding,
+			presentation: binding.presentation,
+			ui: binding.ui,
+		};
 	const key = caller?.sessionManager;
-	if (binding.scopes.size === 0 || key === undefined) return undefined;
+	if (key === undefined) return undefined;
 	const joined = binding.scopes.get(key);
 	if (joined !== undefined) return { key, presentation: joined.presentation, ui: joined.ui };
 	return key === binding.context.sessionManager

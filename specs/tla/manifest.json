@@ -568,6 +568,16 @@
         "packages/coding-agent/src/core/retry-fallback/settings.ts"
       ],
       "description": "A session with a designated retry-fallback profile compacts only on its session model or a chain rung and fails typed otherwise; unpinned sessions keep today's fallback (#6175)"
+    },
+    {
+      "id": "shell-path-question",
+      "spec": "specs/tla/shell-path-question.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/extensions/builtin/permission-system/bash-command-segments.ts",
+        "packages/coding-agent/src/core/extensions/builtin/permission-system/shell-path-words.ts",
+        "packages/coding-agent/src/core/extensions/builtin/permission-system/external-dir.ts"
+      ],
+      "description": "Every path outside the folder that a shell command can open has its answer before the command runs, and nothing else is asked"
     }
   ]
 }

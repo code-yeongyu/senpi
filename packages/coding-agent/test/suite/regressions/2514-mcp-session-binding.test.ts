@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ENV_AGENT_DIR } from "../../../src/config.ts";
 import { getMcpCatalogCachePath } from "../../../src/core/extensions/builtin/mcp/catalog-cache.ts";
 import mcpExtension from "../../../src/core/extensions/builtin/mcp/index.ts";
+import { McpManagerView } from "../../../src/core/extensions/builtin/mcp/manager-view.ts";
 import { injectMcpInstructions } from "../../../src/core/extensions/builtin/mcp/instructions.ts";
 import { getMcpService, resetMcpServiceForTests } from "../../../src/core/extensions/builtin/mcp/service.ts";
 import { parseSkillMcpDeclarations, type SkillLike } from "../../../src/core/extensions/builtin/mcp/skills.ts";
@@ -21,7 +22,10 @@ import { DefaultResourceLoader, type ResourceLoader } from "../../../src/core/re
 import { createAgentSession } from "../../../src/core/sdk.ts";
 import { SessionManager } from "../../../src/core/session-manager.ts";
 import { SettingsManager } from "../../../src/core/settings-manager.ts";
+import { KeybindingsManager } from "../../../src/core/keybindings.ts";
+import type { ExtensionUIContext } from "../../../src/core/extensions/types.ts";
 import type { ExtensionAPI, LoadExtensionsResult } from "../../../src/index.ts";
+import { initTheme, theme } from "../../../src/modes/interactive/theme/theme.ts";
 import { type CapturingPi, capturingPi, registeredTool } from "../../mcp/fixtures/register-call.ts";
 import {
 	assertAlive,
@@ -37,7 +41,7 @@ import {
 import { sharingHttpFixture } from "../../mcp/fixtures/sharing-http.ts";
 import { assertProcessDead, stdioFixtureCommand } from "../../mcp/fixtures/spawn-fixture.ts";
 import { createTestExtensionsResult, createTestResourceLoader } from "../../utilities.ts";
-import { createHarness, getMessageText, type Harness } from "../harness.ts";
+import { createHarness, createTestUiContext, getMessageText, type Harness } from "../harness.ts";
 
 const TOOL = "mcp_fx_tool_1";
 const EXTRA_TOOL = "mcp_extra_tool_1";
@@ -102,12 +106,13 @@ function reloadableLoader(initial: LoadExtensionsResult): ResourceLoader {
 	};
 }
 
-async function openSession(extensionsResult?: LoadExtensionsResult): Promise<Harness> {
+async function openSession(extensionsResult?: LoadExtensionsResult, uiContext?: ExtensionUIContext): Promise<Harness> {
 	const harness = await createHarness({
 		resourceLoader: reloadableLoader(extensionsResult ?? (await mcpExtensions())),
 	});
 	open.add(harness);
-	await harness.getExtensionRunner().emit({ type: "session_start", reason: "startup" });
+	if (uiContext) await harness.session.bindExtensions({ mode: "tui", uiContext });
+	else await harness.getExtensionRunner().emit({ type: "session_start", reason: "startup" });
 	return harness;
 }
 
@@ -162,6 +167,50 @@ async function callMcpTool(harness: Harness, value: string, tool = TOOL): Promis
 		.findLast((message) => message.role === "toolResult" && message.toolName === tool);
 	if (result === undefined) throw new Error(`no ${tool} result in session ${harness.session.sessionId}`);
 	return getMessageText(result);
+}
+
+function mcpCommand(harness: Harness, args: string, mode: "tui" | "rpc", ui: object): Promise<void> {
+	const runner = harness.getExtensionRunner();
+	const command = runner.getCommand("mcp");
+	if (command === undefined) throw new Error("the session has no /mcp command");
+	const ctx = Object.create(runner.createCommandContext(), {
+		mode: { value: mode },
+		hasUI: { value: true },
+		ui: { value: ui },
+	});
+	return command.handler(args, ctx);
+}
+
+/** Runs `/mcp <args>` in a session and returns everything it told the user. */
+async function runMcp(harness: Harness, args: string): Promise<string> {
+	const notices: string[] = [];
+	await mcpCommand(harness, args, "rpc", { notify: (text: string) => notices.push(text) });
+	return notices.join("\n");
+}
+
+/** Opens the `/mcp` manager in a session, reads the server names of its first screen and closes it. */
+async function managerRows(harness: Harness): Promise<string[]> {
+	let rows: string[] | undefined;
+	initTheme("dark");
+	const menu = vi.spyOn(McpManagerView.prototype, "menu").mockImplementation(async (read) => {
+		rows = (await read()).items.map(({ value }) => value);
+		return undefined;
+	});
+	try {
+		await mcpCommand(harness, "", "tui", {
+			notify: (text: string) => {
+				throw new Error(text);
+			},
+			custom: (open: (tui: unknown, theme: unknown, keys: unknown, done: (value: unknown) => void) => unknown) =>
+				new Promise((resolve) => {
+					open({ requestRender: () => {}, terminal: { rows: 36 } }, theme, new KeybindingsManager(), resolve);
+				}),
+		});
+	} finally {
+		menu.mockRestore();
+	}
+	if (rows === undefined) throw new Error("the manager showed no screen");
+	return rows;
 }
 
 beforeEach(() => {
@@ -1132,6 +1181,63 @@ describe("senpi#2597: a session's MCP status and the service's teardown follow t
 		expect(bravo.servers.map((server) => server.name)).toEqual(["fx"]);
 		expect(getMcpService().getConnection("extra")).toBeDefined();
 	});
+
+	it("shows and changes only a session's own servers with /mcp and its manager (senpi#3001)", async () => {
+		configureServer();
+		const first = await openSession();
+		const second = await openSession(await mcpExtensions(registerExtraServer));
+		await Promise.all([untilToolRegistered(first, TOOL), untilToolRegistered(second, EXTRA_TOOL)]);
+
+		expect(await managerRows(first)).toEqual(["fx"]);
+		expect(await managerRows(second)).toEqual(["extra", "fx"]);
+		expect(await runMcp(first, "status")).not.toContain("extra");
+		expect(await runMcp(second, "status")).toContain("extra");
+		for (const command of ["test", "logs", "reconnect", "disable", "auth", "auth-start", "logout"]) {
+			expect(await runMcp(first, `${command} extra`), command).toContain("Unknown MCP server: extra");
+			expect(await runMcp(first, `${command} extra`), command).not.toContain("Known MCP servers: extra");
+		}
+		expect(await runMcp(second, "test extra")).toContain("MCP test extra ok");
+		expect(await callMcpTool(second, "still-mine", EXTRA_TOOL)).toContain("still-mine");
+	});
+
+	it.each(["before", "after"])(
+		"asks the user of the session that called the tool, when another session joined %s the call and spoke last (senpi#3001)",
+		async (joined) => {
+			const fixture = await sharingHttpFixture();
+			cleanupTasks.push(() => fixture.close());
+			fixture.setTools("elicit");
+			setConfig(root, {
+				fx: { type: "http", url: fixture.url, auth: false, lifecycle: "eager", exposure: "search" },
+			});
+			const tool = "mcp_fx_elicit";
+			const asked: string[] = [];
+			const openAs = async (name: string) => {
+				const screen = createTestUiContext({
+					select: async (_title, options) => {
+						asked.push(name);
+						return options[0];
+					},
+					input: async () => `${name}'s answer`,
+				});
+				const harness = await openSession(undefined, screen);
+				await untilToolRegistered(harness, tool);
+				return harness;
+			};
+			const first = await openAs("first");
+			let second = joined === "before" ? await openAs("second") : undefined;
+
+			const entered = fixture.holdCalls(1);
+			const called = callMcpTool(first, "ask", tool);
+			await entered;
+			second ??= await openAs("second");
+			second.setResponses([fauxAssistantMessage("hello")]);
+			await second.session.prompt("a turn of the other session");
+			fixture.releaseCalls();
+
+			expect(await called).toContain("first's answer");
+			expect([...new Set(asked)]).toEqual(["first"]);
+		},
+	);
 
 	it("drops a quit session's MCP status snapshot and keeps the live session's", async () => {
 		// Given: two sessions with their own session ids, each with a captured MCP status.

@@ -361,7 +361,8 @@ describe("bash spill final updates", () => {
 
 			const result = await bash.execute("small-output", { command: "small" });
 
-			expect(result.details).toBeUndefined();
+			// The details now carry the command's duration; a small output still adds no truncation and no spill path.
+			expect(result.details).toEqual({ durationMs: expect.any(Number) });
 			expect(spillState.tempFilePaths).toEqual([]);
 		} finally {
 			vi.unstubAllEnvs();
