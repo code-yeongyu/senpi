@@ -883,24 +883,35 @@ export class McpService {
 	}
 
 	/**
-	 * The lifecycle-only server snapshots. Without a session id these still list the merged config of all live
-	 * sessions, as the /mcp command and the manager TUI expect. With one, only the servers that session declares
-	 * (senpi#3001): a caller that can name its session gets no peer data.
+	 * The lifecycle-only server snapshots. With a session id, only the servers that session declares (senpi#3001): a
+	 * caller that can name its session gets no peer data. Without one, the merged config of all live sessions.
 	 */
 	getServerSnapshots(sessionId?: string): McpServerSnapshot[] {
-		if (sessionId !== undefined) {
-			const owner = this.#statusOwner(sessionId);
-			if (owner === undefined) return [];
-			const names = new Set<string>(Object.keys(owner.config.servers));
-			return [...names]
-				.sort()
-				.map((name) => this.#serverSnapshot(name, owner.config.servers[name], this.#entryForName(name)));
-		}
+		if (sessionId !== undefined) return this.#serversOf(this.#statusOwner(sessionId));
 		const names = new Set<string>(Object.keys(this.#config?.servers ?? {}));
 		for (const entry of this.#connections.values()) names.add(entry.name);
 		return [...names]
 			.sort()
 			.map((name) => this.#serverSnapshot(name, this.#config?.servers[name], this.#entryForName(name)));
+	}
+
+	/** What `/mcp` and its manager show and act on: the servers the session of `pi` declares, never a peer's (senpi#3001). */
+	getOwnServerSnapshots(pi: object): McpServerSnapshot[] {
+		const binding = this.#bindings.get(pi);
+		if (binding !== undefined) return this.#serversOf(binding);
+		return this.#servesPeers() ? [] : this.getServerSnapshots();
+	}
+
+	/** More than one session is live: a caller without a binding gets no server, since each could be a peer's (#6169). */
+	#servesPeers(): boolean {
+		return this.#liveBindings().length > 1;
+	}
+
+	#serversOf(owner: McpConfigOwner | undefined): McpServerSnapshot[] {
+		if (owner === undefined) return [];
+		return Object.keys(owner.config.servers)
+			.sort()
+			.map((name) => this.#serverSnapshot(name, owner.config.servers[name], this.#entryForName(name)));
 	}
 
 	getLogLines(name: string, maxLines: number): string[] {
@@ -1535,7 +1546,11 @@ export class McpService {
 		return this.#pendingAuth;
 	}
 
-	getAuthTarget(name: string):
+	/** With `pi`, the server as that session declares it, and nothing for a peer's (senpi#3001). */
+	getAuthTarget(
+		name: string,
+		pi?: object,
+	):
 		| {
 				config: McpServerDeclaredConfig;
 				agentDir?: string;
@@ -1543,7 +1558,9 @@ export class McpService {
 				callbackUrl?: string;
 		  }
 		| undefined {
-		const server = this.#config?.servers[name];
+		const own = pi === undefined ? undefined : this.#bindings.get(pi)?.config;
+		const config = own ?? (pi !== undefined && this.#servesPeers() ? undefined : this.#config);
+		const server = config?.servers[name];
 		if (server?.config === undefined) return undefined;
 		const credentials = this.#credentialOptions(name);
 		return {
