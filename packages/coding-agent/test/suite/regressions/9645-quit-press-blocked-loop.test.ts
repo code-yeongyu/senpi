@@ -9,7 +9,7 @@ type QuitContext = {
 const handleCtrlC = Reflect.get(InteractiveMode.prototype, "handleCtrlC") as (this: QuitContext) => void;
 
 function createQuitContext() {
-	return { lastSigintTime: 0, clearEditor: vi.fn(), shutdown: vi.fn(async () => {}) };
+	return { clearEditor: vi.fn(), shutdown: vi.fn(async () => {}) };
 }
 
 describe("InteractiveMode Ctrl+C twice", () => {
