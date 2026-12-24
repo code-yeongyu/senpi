@@ -1,3 +1,21 @@
+## 2026-12-24 - A finished foreground command carries its duration in the result details (senpi#9577)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/terminal/tools/bash.ts`: `runForeground` sets `details.durationMs` on every result that reached an exit code, zero or not, as the shared shell core does. The text the model reads does not change. A failed command without a trust annotation now has `details`; it had none.
+
+### Why
+
+- Interactive sessions run this `bash`, not the one built from the shared shell core. Its live card painted `Took` from its own clock, a replayed card had no row, and a run with a bash call never went dormant.
+
+### Why an extension could not handle it
+
+- This is the built-in terminal extension.
+
+### Expected merge conflict zones
+
+- LOW: the end of `runForeground` in `tools/bash.ts`.
+
 ## 2026-12-23 - kill_bash reports a stopped monitor as killed when its state dir cannot be removed (senpi#2883)
 
 ### What changed

@@ -1,5 +1,24 @@
 # changes — senpi-monorepo root
 
+## 2026-12-24 - Terminal sessions started together no longer fail at the session cap (senpi#9595)
+
+### What changed
+
+- `packages/pty/src/registry.ts`, `packages/pty/src/registry-types.ts`: `enforceCapacityForCreate` recounts after every wait. Each create claims an exited entry that no one evicts yet, waits when running evictions already cover the need, and refuses only when neither is left. `evict()` runs the cleanup of an entry once for every create and `sweepExited({ remove: true })` that wants its slot; a failed run can be tried again. `pruneExitedUntilAtMost` is folded into it.
+- `specs/tla/pty-registry-lifecycle.tla.ts`: two slots, live, exited and evicting entries, concurrent creates and a sweep. New invariants: `admittedCreateIsNeverRefused` and `liveNeverOvercommitted`.
+
+### Why
+
+- Each `create()` fixed how far it would prune before it waited for a cleanup. A second `create()` that reserved a slot during that wait made the first one's last check fail, so it was refused although every slot held an exited session.
+
+### Why an extension could not handle it
+
+- `SessionRegistry` owns the slots and the order of the prune.
+
+### Expected merge conflict zones
+
+- LOW: `enforceCapacityForCreate`, `evict` and `sweepExited` in `packages/pty/src/registry.ts`.
+
 ## 2026-12-22 - The Windows stop test opens ping without Get-Process (senpi#9486)
 
 ### What changed
