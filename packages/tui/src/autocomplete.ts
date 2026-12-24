@@ -883,7 +883,8 @@ export class CombinedAutocompleteProvider implements AutocompleteProvider {
 	}
 
 	/**
-	 * Matches at any depth, shallow ones first. When the walks take long, `onPartial` gets what they found so far, once.
+	 * Matches at any depth, shallow ones first. When the walks take long, `onPartial` gets what they found so far, and
+	 * again with each further find until it returns true: it had something to show.
 	 * Typing on after a complete walk narrows its entries instead of walking again.
 	 */
 	private async getRecursiveEntries(
@@ -891,7 +892,7 @@ export class CombinedAutocompleteProvider implements AutocompleteProvider {
 		baseDir: string,
 		query: string,
 		signal: AbortSignal,
-		onPartial?: (entries: WalkEntry[]) => void,
+		onPartial?: (entries: WalkEntry[]) => boolean,
 	): Promise<WalkEntry[]> {
 		const reusable = REUSABLE_QUERY.test(query);
 		const last = this.lastCompleteWalk;
@@ -906,12 +907,12 @@ export class CombinedAutocompleteProvider implements AutocompleteProvider {
 
 		const at = performance.now();
 		const found: WalkEntry[] = [];
-		let offered: WalkEntry[] = [];
+		let offered: WalkEntry[] | undefined;
 		let due = false;
 		const offer = () => {
-			if (!onPartial || !due || offered.length > 0 || found.length === 0 || signal.aborted) return;
-			offered = [...found];
-			onPartial(offered);
+			if (!onPartial || !due || offered || signal.aborted) return;
+			const entries = [...found];
+			if (onPartial(entries)) offered = entries;
 		};
 		const timer = setTimeout(() => {
 			due = true;
@@ -935,7 +936,7 @@ export class CombinedAutocompleteProvider implements AutocompleteProvider {
 				this.lastCompleteWalk = { baseDir, query, entries: deep.entries, at };
 			}
 			// A walk that fails lists nothing; what was already offered stays.
-			return [...shallow.entries, ...deep.entries, ...offered];
+			return [...shallow.entries, ...deep.entries, ...(offered ?? [])];
 		} finally {
 			clearTimeout(timer);
 		}
@@ -974,7 +975,12 @@ export class CombinedAutocompleteProvider implements AutocompleteProvider {
 				fdBaseDir,
 				fdQuery,
 				options.signal,
-				onPartial && ((entries) => onPartial(suggest(entries))),
+				onPartial &&
+					((entries) => {
+						const items = suggest(entries);
+						if (items.length > 0) onPartial(items);
+						return items.length > 0;
+					}),
 			);
 			return options.signal.aborted ? [] : suggest(recursiveEntries);
 		} catch {

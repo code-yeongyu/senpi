@@ -571,10 +571,10 @@ describe("CombinedAutocompleteProvider", () => {
 			rmSync(rootDir, { recursive: true, force: true });
 		});
 
-		/** An fd that lists nothing one level deep, runs `shallowScript` 4 levels deep and `walkScript` without a depth limit. */
-		const fakeFd = (walkScript: string, shallowScript = ""): string => {
+		/** An fd that runs `topScript` one level deep, `shallowScript` 4 levels deep and `walkScript` without a depth limit. */
+		const fakeFd = (walkScript: string, shallowScript = "", topScript = ""): string => {
 			const path = join(rootDir, "fd");
-			const script = `#!/bin/sh\ncase " $* " in *" --max-depth 1 "*) exit 0;; *" --max-depth 4 "*) ${shallowScript}\nexit 0;; esac\necho walk >> '${callLog}'\n${walkScript}\n`;
+			const script = `#!/bin/sh\ncase " $* " in *" --max-depth 1 "*) ${topScript}\nexit 0;; *" --max-depth 4 "*) ${shallowScript}\nexit 0;; esac\necho walk >> '${callLog}'\n${walkScript}\n`;
 			writeFileSync(path, script, { mode: 0o755 });
 			return path;
 		};
@@ -596,13 +596,13 @@ describe("CombinedAutocompleteProvider", () => {
 		};
 
 		/** A deep walk that lists one more of `paths` after each `step()`. `started` settles once it waits for the first. */
-		const steppedFd = (paths: string[], shallowScript = "") => {
+		const steppedFd = (paths: string[], shallowScript = "", topScript = "") => {
 			const started = join(rootDir, "started");
 			const steps = join(rootDir, "steps");
 			assert.strictEqual(spawnSync("mkfifo", [started, steps]).status, 0);
 			const list = paths.map((path) => `read _ <&3\necho '${path}'`).join("\n");
 			return {
-				path: fakeFd(`exec 3<> '${steps}'\necho ready > '${started}'\n${list}`, shallowScript),
+				path: fakeFd(`exec 3<> '${steps}'\necho ready > '${started}'\n${list}`, shallowScript, topScript),
 				started: readFile(started),
 				// Opened both ways, so a walk that is already gone fails the test instead of blocking it.
 				step: () => writeFile(steps, "\n", { flag: "r+" }),
@@ -615,59 +615,76 @@ describe("CombinedAutocompleteProvider", () => {
 		};
 
 		// https://github.com/code-yeongyu/senpi/issues/9571
-		test("offers what a long walk found so far, then every match", async (t) => {
-			const controller = new AbortController();
-			t.after(() => controller.abort());
-			t.mock.timers.enable({ apis: ["setTimeout"] });
-			const fd = steppedFd(["deep/alpha.ts"], "echo near/alpha.ts");
-			const provider = new CombinedAutocompleteProvider([], baseDir, fd.path);
-			const partials: string[][] = [];
+		for (const { name, path, shallowScript, topScript } of [
+			{ name: "the first levels", path: "near/alpha.ts", shallowScript: "echo near/alpha.ts", topScript: "" },
+			{ name: "the start folder", path: "root-alpha.ts", shallowScript: "", topScript: "echo root-alpha.ts" },
+		]) {
+			test(`offers what a long walk found in ${name}, then every match`, async (t) => {
+				const controller = new AbortController();
+				t.after(() => controller.abort());
+				t.mock.timers.enable({ apis: ["setTimeout"] });
+				const fd = steppedFd(["deep/alpha.ts"], shallowScript, topScript);
+				const provider = new CombinedAutocompleteProvider([], baseDir, fd.path);
+				const partials: string[][] = [];
 
-			const pending = provider.getSuggestions(["@alp"], 0, 4, {
-				signal: controller.signal,
-				onPartial: ({ items }) => partials.push(items.map((item) => item.value)),
-			});
-			await fd.started;
-			assert.deepStrictEqual(partials, []);
-			t.mock.timers.tick(60_000);
-			assert.deepStrictEqual(partials, [["@near/alpha.ts"]]);
-
-			await fd.step();
-			const result = await pending;
-			assert.deepStrictEqual(
-				result?.items.map((item) => item.value),
-				["@deep/alpha.ts", "@near/alpha.ts"],
-			);
-			assert.strictEqual(partials.length, 1);
-		});
-
-		test("offers the first match of a long walk that had found nothing", async (t) => {
-			const controller = new AbortController();
-			t.after(() => controller.abort());
-			t.mock.timers.enable({ apis: ["setTimeout"] });
-			const fd = steppedFd(["deep/alpha-one.ts", "deep/alpha-two.ts"]);
-			const provider = new CombinedAutocompleteProvider([], baseDir, fd.path);
-
-			let pending: ReturnType<typeof provider.getSuggestions> | undefined;
-			const partial = new Promise<string[]>((resolve, reject) => {
-				pending = provider.getSuggestions(["@alp"], 0, 4, {
+				const pending = provider.getSuggestions(["@alp"], 0, 4, {
 					signal: controller.signal,
-					onPartial: ({ items }) => resolve(items.map((item) => item.value)),
+					onPartial: ({ items }) => partials.push(items.map((item) => item.value)),
 				});
-				pending.then(() => reject(new Error("the search ended without a partial list")), reject);
-			});
-			await fd.started;
-			t.mock.timers.tick(60_000);
-			await fd.step();
-			assert.deepStrictEqual(await partial, ["@deep/alpha-one.ts"]);
+				await fd.started;
+				assert.deepStrictEqual(partials, []);
+				t.mock.timers.tick(60_000);
+				assert.deepStrictEqual(partials, [[`@${path}`]]);
 
-			await fd.step();
-			const result = await pending;
-			assert.deepStrictEqual(
-				result?.items.map((item) => item.value),
-				["@deep/alpha-one.ts", "@deep/alpha-two.ts"],
-			);
-		});
+				await fd.step();
+				const result = await pending;
+				assert.deepStrictEqual(
+					result?.items.map((item) => item.value),
+					["@deep/alpha.ts", `@${path}`],
+				);
+				assert.strictEqual(partials.length, 1);
+			});
+		}
+
+		// fd reads the query as a regex, so for `a.ts` it also lists `near/parts.js`, which the ranking drops.
+		for (const { name, shallowScript } of [
+			{ name: "nothing", shallowScript: "" },
+			{ name: "only paths the ranking drops", shallowScript: "echo near/parts.js" },
+		]) {
+			test(`offers the first match of a long walk that had found ${name}`, async (t) => {
+				const controller = new AbortController();
+				t.after(() => controller.abort());
+				t.mock.timers.enable({ apis: ["setTimeout"] });
+				const fd = steppedFd(["deep/a.ts", "deep/data.ts"], shallowScript);
+				const provider = new CombinedAutocompleteProvider([], baseDir, fd.path);
+				const partials: string[][] = [];
+
+				let pending: ReturnType<typeof provider.getSuggestions> | undefined;
+				const offered = new Promise<void>((resolve, reject) => {
+					pending = provider.getSuggestions(["@a.ts"], 0, 5, {
+						signal: controller.signal,
+						onPartial: ({ items }) => {
+							partials.push(items.map((item) => item.value));
+							resolve();
+						},
+					});
+					pending.then(() => reject(new Error("the search ended without a partial list")), reject);
+				});
+				await fd.started;
+				t.mock.timers.tick(60_000);
+				await fd.step();
+				await offered;
+				assert.deepStrictEqual(partials, [["@deep/a.ts"]]);
+
+				await fd.step();
+				const result = await pending;
+				assert.deepStrictEqual(
+					result?.items.map((item) => item.value),
+					["@deep/a.ts", "@deep/data.ts"],
+				);
+				assert.strictEqual(partials.length, 1);
+			});
+		}
 
 		test("leaves no fd behind when the request is aborted", async (t) => {
 			const controller = new AbortController();
