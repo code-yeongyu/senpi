@@ -11610,6 +11610,10 @@
       "class": "constant",
       "reason": "builtin module function, bound process method or require handle; holds no mutable state"
     },
+    "packages/pty/src/quarantine.ts#unmarkedFiles": {
+      "class": "per-copy-safe",
+      "reason": "lazy load or memo of a module, native binding or probe result; each copy loads its own, a split only repeats the load"
+    },
     "packages/pty/src/screen.ts#XtermTerminal": {
       "class": "constant",
       "reason": "value computed or aliased at load; never written after load"
