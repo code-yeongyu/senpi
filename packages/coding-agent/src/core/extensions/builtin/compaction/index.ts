@@ -1,7 +1,7 @@
 import type { Tool } from "@earendil-works/pi-ai";
 import type { CompactionResult } from "../../../compaction/index.ts";
 import { beginDeliveryOperation } from "../../../delivery-timing.ts";
-import { isWarmSummaryAnchorValid, type WarmAnchorSnapshot } from "../../../compaction/warm-anchor.ts";
+import { isWarmSummaryAnchorValid } from "../../../compaction/warm-anchor.ts";
 import { formatCompactionFailure } from "../../../compaction-failure-text.ts";
 import { AccountUsageLimitError } from "../../../retry-fallback/usage-limit.ts";
 import type { SessionEntry } from "../../../session-manager.ts";
@@ -363,7 +363,7 @@ export default function compactionExtension(
 		if (!job.anchor || !isWarmSummaryAnchorValid(job.anchor, branchEntries)) {
 			return undefined;
 		}
-		if (!isWarmCutUsable(event, ctx, job, job.anchor, branchEntries)) return undefined;
+		if (!isWarmCutUsable(event, ctx, job, branchEntries, job.result)) return undefined;
 		speculativeJob = undefined;
 		return job;
 	}
@@ -372,33 +372,35 @@ export default function compactionExtension(
 	 * A run moves core's cut on while its summary is made. At core's own limit the earlier cut stays usable: it only
 	 * keeps more entries verbatim, as long as they fit. A cut before the summary's own would drop entries core wants to
 	 * keep. A person who asks for a compaction gets the deepest cut, and so does a provider overflow, which has just
-	 * proved the size estimate behind the fit wrong.
+	 * proved the size estimate behind the fit wrong. A summary still being made counts as empty here, so its cut is
+	 * checked again with the finished text.
 	 */
 	function isWarmCutUsable(
 		event: SessionBeforeCompactEvent,
 		ctx: ExtensionContext,
 		job: SpeculativeJob,
-		anchor: WarmAnchorSnapshot,
 		branchEntries: SessionEntry[],
+		result: CompactionResult | undefined,
 	): boolean {
+		const { anchor } = job;
+		if (!anchor) return false;
 		const coreFirstKeptEntryId = event.preparation.firstKeptEntryId;
 		if (anchor.firstKeptEntryId === coreFirstKeptEntryId) return true;
 		if (event.reason !== "threshold" && event.reason !== "pre_prompt") return false;
 		const coreCutIndex = branchEntries.findIndex((entry) => entry.id === coreFirstKeptEntryId);
 		if (coreCutIndex < anchor.prefixEntryIds.length) return false;
 		const { model, contextWindow, preparation } = job.snapshot;
-		return assessWarmCandidateFit({
-			branchEntries,
-			compaction: job.result ?? {
-				summary: "",
-				firstKeptEntryId: anchor.firstKeptEntryId,
-				tokensBefore: preparation.tokensBefore,
-			},
-			model,
-			contextWindow,
-			settings: ctx.getCompactionSettings(),
-			lastYield: state.lastYield ?? undefined,
-		}).fits;
+		const settings = ctx.getCompactionSettings();
+		const compaction = result ?? {
+			summary: "",
+			firstKeptEntryId: anchor.firstKeptEntryId,
+			tokensBefore: preparation.tokensBefore,
+		};
+		const lastYield = state.lastYield ?? undefined;
+		return (
+			assessWarmCandidateFit({ branchEntries, compaction, model, contextWindow, settings, lastYield }).fits &&
+			!wouldCompactionOverflow(branchEntries, compaction, true, model, settings)
+		);
 	}
 
 	function invalidateSpeculativeCompaction(ctx: ExtensionContext): void {
@@ -970,7 +972,18 @@ export default function compactionExtension(
 					finishWait?.();
 					unlinkAbort();
 				}
-				if (warmFailure === undefined && warmCompaction && !event.signal.aborted) {
+				if (
+					warmFailure === undefined &&
+					warmCompaction &&
+					!event.signal.aborted &&
+					isWarmCutUsable(
+						event,
+						ctx,
+						claimedWarmJob,
+						event.branchEntries ?? (await ctx.sessionManager.getBranch()),
+						warmCompaction,
+					)
+				) {
 					getLogger(ctx).debug("warm_consumed", { generation: claimedWarmJob.generation, route: "core-route" });
 					warmJobConsumed = true;
 					return { compaction: withTokensBefore(warmCompaction, event.preparation.tokensBefore) };

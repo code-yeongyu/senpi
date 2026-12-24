@@ -61,7 +61,7 @@ The behaviours below are all on by default. Each has a switch, listed with its d
 
 When the context comes within the lead of the threshold, senpi starts writing the summary in the background while the turn goes on. Once the threshold is reached, the finished summary is applied, so the session does not stop to write one.
 
-A run that is already going is compacted only when it crosses the reserve limit. senpi therefore checks after each step that used tools, and starts the summary once the context is within two leads of that limit. At the limit the summary covers the conversation up to the point where it was started, and everything after that point is kept word for word. If that would leave the context too close to the threshold, senpi writes a new summary instead.
+A run that is already going is compacted only when it crosses the reserve limit. senpi therefore checks after each step that used tools, and starts the summary once the context is within two leads of that limit. At the limit the summary covers the conversation up to the point where it was started, and everything after that point is kept word for word. If that, with the finished summary counted, would leave the context too close to the threshold or over the limit, senpi writes a new summary instead.
 
 The lead is 12.5% of the threshold. `speculativeLeadTokens` replaces that figure. Either way the lead stays between 8192 and 32768 tokens.
 

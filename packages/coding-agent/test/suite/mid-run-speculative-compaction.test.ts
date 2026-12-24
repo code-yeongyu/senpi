@@ -313,6 +313,36 @@ describe("a summary made during the run is not used", () => {
 		expect(await compactions(run)).toEqual([expect.objectContaining({ summary: "summary 2" })]);
 	});
 
+	it.each([
+		["leave the context over the point where the next one starts", 35_000, {}],
+		["overflow the limit again", 65_000, {}],
+		// The new reserve puts the limit at 45,000, below the 51,808 that a compaction may leave otherwise.
+		["overflow a limit that a new setting lowers", 28_000, { reserveTokens: 55_000, reserveScalingEnabled: false }],
+	])("when the limit waited for it and its text would %s", async (_name, summaryTokens, newSettings) => {
+		const run = await createRun({ steps: STEPS_PAST_THE_LIMIT });
+		const limit = Promise.withResolvers<void>();
+		run.harness.session.subscribe((event) => {
+			if (event.type === "compaction_start") limit.resolve();
+		});
+		run.onRequest = async (request, index) => {
+			if (request.kind === "turn" && index === 17)
+				run.harness.settingsManager.applyOverrides({ compaction: newSettings });
+			if (request.kind !== "summary" || index !== 1) return undefined;
+			await limit.promise;
+			return fauxAssistantMessage(`<summary>summary 1 ${"word ".repeat((summaryTokens * 4) / 5)}</summary>`);
+		};
+
+		await run.harness.session.prompt("<prompt> read every part");
+
+		expect(
+			run.harness
+				.eventsOfType("compaction_end")
+				.map(({ result, errorMessage }) => ({ summary: result?.summary.slice(0, 9), errorMessage })),
+		).toEqual([{ summary: "summary 2", errorMessage: undefined }]);
+		expect(run.order).toMatch(/^t+St+CSt+$/);
+		expectNothingLostOrDoubled(run, summaryRequests(run)[1], resultMarkers(STEPS_PAST_THE_LIMIT));
+	});
+
 	it("when it replaces entries that a new setting keeps", async () => {
 		const run = await createRun({ steps: STEPS_PAST_THE_LIMIT });
 		run.onRequest = async (request, index) => {
