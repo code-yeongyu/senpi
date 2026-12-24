@@ -4452,7 +4452,8 @@ What the host does enforce are lifecycle windows, and they only ever return memo
   and its list entry without starting a runtime. The transcript stays on disk. A read naming it (`get_state`, `get_messages` and the other unattached reads) does not load
   it and answers `unknown_session`, so a poll over the listing never loads every parked session. An `attach_session`
   naming its `durableSessionId` with a handle from another generation loads it the same way and answers with the
-  session's `sessionId`. The load is an attended open. A session the restore has not reached yet is listed the same
+  session's `sessionId`. It joins a load another command has begun, and answers the same way when the session is
+  already loaded here (senpi#9597). The load is an attended open. A session the restore has not reached yet is listed the same
   way from the restarted host's first `list_sessions` on, and the restore's own reopen of it keeps the listed
   `sessionId`; a command that loads it continues it as the restore would have (senpi#7020), so a park the restore
   left parked releases the drain's hold when it loads (senpi#8551). Except for `close` and `unload`, the session CLI resumes a dormant row like any parked
@@ -5201,7 +5202,8 @@ only to the live session selected by both routing and durable identity. The answ
 connection now answers the run's prompts: with `answerKey`, the run's key from its `open_session` reply, the caller
 becomes an answerer (see "Designated answerer"); without it, or with a wrong key, `answerer` is `false`. A vanished or non-open target
 returns `unknown_session`; a recycled routing id or mismatching host instance returns
-`session_identity_mismatch`. A draining or shutting-down host refuses before admission with
+`session_identity_mismatch`. If this host has the durable session parked, loading or loaded under another handle, the
+attach reaches it there and answers with that `sessionId`. A draining or shutting-down host refuses before admission with
 `session_busy_lifecycle` and `errorData: { reason: "host_draining" }`; a caller without a connection
 receives `session_not_attached` with `errorData: { reason: "no_connection" }`. It never creates or resumes a runtime, and never applies a permission preset,
 prompt surface, or browser engine. Each success adds one attachment, connects the event stream, and publishes
