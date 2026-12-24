@@ -208,13 +208,14 @@ function toFastModeContext(pi: ExtensionAPI, ctx: ExtensionCommandContext): Fast
 
 export default function serviceTierExtension(pi: ExtensionAPI): void {
 	let settingsServiceTier: ServiceTier | undefined;
-	/** The `-fast` model the start swapped for its base model, until the first turn or a model pick. */
-	let swappedFast: Model<Api> | undefined;
+	/** The `-fast` model this session was started on, until a model is picked, and which of the pair it was last put on. */
+	let startedOnFast: { model: Model<Api>; putOn: string | undefined } | undefined;
 	let lastUltrafastWarningKey: string | undefined;
 
 	pi.on("session_start", async (_event, ctx) => {
 		const settingsManager = SettingsManager.create(ctx.cwd, ctx.agentDir, { projectTrusted: ctx.isProjectTrusted() });
 		settingsServiceTier = settingsManager.getOpenAIServiceTier();
+		startedOnFast = undefined;
 
 		const model = ctx.model;
 		if (model?.api !== OPENAI_CODEX_RESPONSES_API) {
@@ -238,7 +239,7 @@ export default function serviceTierExtension(pi: ExtensionAPI): void {
 		const baseModel = findBaseModel(ctx.modelRegistry, model);
 		if (baseModel) {
 			await pi.setSessionModel(baseModel);
-			swappedFast = model;
+			startedOnFast = { model, putOn: ctx.model?.id };
 			if (requestedThinkingLevel !== undefined) {
 				pi.setSessionThinkingLevel(requestedThinkingLevel);
 			}
@@ -253,22 +254,27 @@ export default function serviceTierExtension(pi: ExtensionAPI): void {
 	});
 
 	// On its base model the session cannot fall back to that model: the controller skips the standard tier as the rung in
-	// flight (senpi#9580). So a chain that names both tiers starts on the `-fast` model. This is decided once, before the
-	// first turn, because a single-session RPC client sends its chains (`set_retry_fallback`) after session_start.
+	// flight (senpi#9580). So a session started on a `-fast` model runs on it while its chain names both tiers, and on the
+	// base model in fast mode otherwise. Each turn asks the chains of that moment.
 	pi.on("before_agent_start", async (_event, ctx) => {
-		const fastModel = swappedFast;
-		swappedFast = undefined;
-		if (!fastModel || ctx.effectiveServiceTier !== PRIORITY_TIER) return;
+		if (!startedOnFast || ctx.sessionSettings.getFallbackStatus()) return;
+		// Picking the model a fallback had stopped on changes no model, so it sends no model_select.
+		if (ctx.model?.id !== startedOnFast.putOn) startedOnFast = undefined;
+		if (!startedOnFast || ctx.effectiveServiceTier !== PRIORITY_TIER) return;
+		const fastModel = startedOnFast.model;
 		const baseModel = findBaseModel(ctx.modelRegistry, fastModel);
+		if (!baseModel) return;
 		const thinkingLevel = pi.getThinkingLevel();
-		if (!baseModel || !fallsBackToBase(ctx, fastModel, baseModel, thinkingLevel)) return;
-		if (await pi.setSessionModel(fastModel)) pi.setSessionThinkingLevel(thinkingLevel);
+		const target = fallsBackToBase(ctx, fastModel, baseModel, thinkingLevel) ? fastModel : baseModel;
+		if (target.id === startedOnFast.putOn) return;
+		if (await pi.setSessionModel(target)) pi.setSessionThinkingLevel(thinkingLevel);
+		startedOnFast = { model: fastModel, putOn: ctx.model?.id };
 	});
 
 	pi.on("model_select", (event, ctx) => {
 		// A fallback keeps the user's choices: the session computes the tier of each rung from them.
 		if (event.source === "fallback" || event.source === "fallback-revert") return;
-		swappedFast = undefined;
+		startedOnFast = undefined;
 
 		// `service_tier` is an OpenAI-family request field, so picking a non-Codex model or an explicit Ultrafast one ends
 		// fast mode. Codex -> Codex keeps it (see service-tier-extension.test.ts "keeps session fast mode on across a

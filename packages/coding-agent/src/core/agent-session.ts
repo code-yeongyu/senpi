@@ -2431,6 +2431,8 @@ export class AgentSession {
 			emit: (event) => {
 				this._emit(event);
 				if (event.type === "retry_fallback_applied") this._settleFastModeAfterFallback();
+				// The return switched the model while the fallback still decided the tier.
+				if (event.type === "retry_fallback_reverted") this._emitServiceTierChangeIfNeeded();
 			},
 			getCurrentSelector: () => (this.model ? { model: this.model, thinkingLevel: this.thinkingLevel } : undefined),
 			isAuthAvailable: (provider) => this._modelRuntime.hasConfiguredAuth(provider),

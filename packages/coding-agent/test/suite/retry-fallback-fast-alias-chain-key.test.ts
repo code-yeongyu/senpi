@@ -274,6 +274,42 @@ describe("a chain keyed by a -fast alias governs the base model the session runs
 		expect(requests.map(([, , tier]) => tier)).toEqual(["priority", undefined, "priority"]);
 	});
 
+	it("#given chains that change between turns #when the next turn is refused #then the chains of that moment decide", async () => {
+		const harness = await startOnFastAlias({});
+		const setChains = (fallbackChains: Record<string, string[]>) =>
+			applyRetryFallbackProfile(harness.settingsManager, { modelFallback: true, fallbackChains });
+		const turn = async (...answers: ReturnType<typeof fauxAssistantMessage>[]) => {
+			const requests = script(harness, answers);
+			await harness.session.prompt("hello");
+			return requests.map(([, id, tier]) => [id, tier]);
+		};
+
+		expect(await turn(fauxAssistantMessage("fast answer"))).toEqual([[BASE_ID, "priority"]]);
+		setChains({ [FAST]: [BASE] });
+		expect(await turn(refused(), fauxAssistantMessage("standard answer"))).toEqual([
+			[FAST_ID, "priority"],
+			[BASE_ID, undefined],
+		]);
+		setChains({ [BASE]: [OTHER] });
+		now += 3_600_000;
+		expect(await turn(refused(), fauxAssistantMessage("other answer"))).toEqual([
+			[BASE_ID, "priority"],
+			[OTHER_ID, "priority"],
+		]);
+	});
+
+	it("#given a remembered /fast off #when the fallback ends #then the return to priority is reported once", async () => {
+		const harness = await startOnFastAlias({ [FAST]: [BASE] }, { [BASE]: "auto" });
+		script(harness, [refused(), fauxAssistantMessage("standard answer"), fauxAssistantMessage("fast answer")]);
+		await harness.session.prompt("hello");
+		const reported = harness.eventsOfType("service_tier_changed").length;
+
+		await harness.session.prompt("again");
+
+		const events = harness.eventsOfType("service_tier_changed").slice(reported);
+		expect(events.map((event) => [event.tier, event.fastMode])).toEqual([["priority", true]]);
+	});
+
 	it("#given a chain that is taken away after session_start #when the first turn runs #then the session is fast on the base model as without a chain", async () => {
 		const harness = await startOnFastAlias({ [FAST]: [BASE] });
 		applyRetryFallbackProfile(harness.settingsManager, { modelFallback: false, fallbackChains: {} });
