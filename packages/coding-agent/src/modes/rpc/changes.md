@@ -1,3 +1,22 @@
+## 2026-12-24 - An attach waits for any running load of its session (senpi#9599)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/session-router-dormant.ts`: `wakeByDurableId` waits for the running open of the session, whoever started it. The record of client loads added for senpi#9597 is gone.
+- `packages/coding-agent/src/modes/rpc/session-registry-attach.ts`: `openInProgressWaitMs` is exported.
+
+### Why
+
+- An attach that arrived while the host restored the session after a restart, or while an `open_session` was loading it, was refused with `unknown_session`; the same attach worked a moment later.
+
+### Why an extension could not handle it
+
+- The host routes attaches before any session exists.
+
+### Expected merge conflict zones
+
+- LOW: `wake` and `wakeByDurableId` in `packages/coding-agent/src/modes/rpc/session-router-dormant.ts`.
+
 ## 2026-12-24 - An attach finds a parked session that another attach has just loaded (senpi#9597)
 
 ### What changed

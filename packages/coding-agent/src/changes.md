@@ -1,3 +1,21 @@
+## 2026-12-24 - An attach waits for any running load of its session (senpi#9599)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-retirement.ts`: `afterRunningOpen()` waits behind the open of a durable session that this host is running, in the queue opens already use (senpi#9003).
+
+### Why
+
+- See the entry for `packages/coding-agent/src/modes/rpc/session-router-dormant.ts`.
+
+### Why an extension could not handle it
+
+- The host admits opens before any session exists.
+
+### Expected merge conflict zones
+
+- LOW: `queueOpen` in `packages/coding-agent/src/core/session-retirement.ts`.
+
 ## 2026-12-23 - `isBunBinary` moves out of `config.ts` (senpi#9554)
 
 ### What changed

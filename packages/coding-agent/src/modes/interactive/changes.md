@@ -1,3 +1,21 @@
+## 2026-12-23 - The pending region shows messages from other sessions (part of senpi#6425)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: `getPendingMessageRows` also draws waiting deliveries, which are not in the session's own queue list. The hint for editing queued messages appears only when one of them was typed here.
+
+### Why
+
+- A message another session sent looked delivered, or was not visible, while it waited.
+
+### Why an extension could not handle it
+
+- The pending region is a built-in part of the TUI.
+
+### Expected merge conflict zones
+
+- LOW: the row filter in `getPendingMessageRows`.
+
 ## 2026-12-23 - The interactive mode waits for its last output before it exits (senpi#9545)
 
 ### What changed
