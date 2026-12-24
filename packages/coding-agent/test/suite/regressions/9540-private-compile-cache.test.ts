@@ -85,13 +85,9 @@ describe("the engine's compile cache stays private (senpi#9540)", () => {
 	it.each([
 		{ launch: "in one process", nodeArgs: [] },
 		{ launch: "in a process of its own", nodeArgs: ["--max-old-space-size=4096"] },
-	])(
-		"gives no child a directory the user did not set, with the agent $launch",
-		async ({ nodeArgs }) => {
-			expect(await seenBy(nodeArgs)).toEqual({ shell: "undefined", extension: "undefined" });
-		},
-		60_000,
-	);
+	])("gives no child a directory the user did not set, with the agent $launch", async ({ nodeArgs }) => {
+		expect(await seenBy(nodeArgs)).toEqual({ shell: "undefined", extension: "undefined" });
+	});
 
 	it("passes on the directory the user set", async () => {
 		const own = join(root, "own-cache");
@@ -139,6 +135,5 @@ new Worker(new URL(${JSON.stringify(pathToFileURL(worker).href)}), workerCompile
 				shared: true,
 			});
 		},
-		30_000,
 	);
 });
