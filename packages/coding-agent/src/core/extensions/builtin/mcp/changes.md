@@ -1,3 +1,42 @@
+## 2026-12-25 - Cutting a large MCP result no longer blocks the session (senpi#9639)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/guard/output-guard.ts`: `trimBytes` starts at the first 256-character step that can fit the preview budget instead of building and measuring every longer one. The cut lands on the same step, so the preview text is unchanged.
+
+### Why
+
+- Each step copied and measured everything that was left. A one-line result of 9.48 MB blocked the event loop for 7 to 10 seconds, and the discarded copies raised the peak memory of cells that take many results.
+
+### Why an extension could not handle it
+
+- This is the builtin MCP extension's own output guard.
+
+### Expected merge conflict zones
+
+- LOW: `trimBytes` in `output-guard.ts`.
+
+## 2026-12-24 - `/mcp` and MCP forms stay with their own session (senpi#3001)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/commands.ts`, `manager.ts`, `auth/commands-auth-dispatch.ts`: `/mcp`, its subcommands and the manager list and change only the servers the calling session declares.
+- `packages/coding-agent/src/core/extensions/builtin/mcp/service.ts`: `getOwnServerSnapshots(pi)`; `getAuthTarget(name, pi)`. A caller without a binding sees the configuration only while at most one session is live, as for the wire status (#6169).
+- `packages/coding-agent/src/core/extensions/builtin/mcp/service-scopes.ts`: each tool call carries its session, so a form its server sends opens there, also when another session joins while the call runs.
+- Not covered: two sessions that declare one server name with different settings still share one connection of that name.
+
+### Why
+
+- In one process with two sessions, `/mcp` in the first showed the second's servers and could test, reconnect or sign out of them. A form for a tool call of the first session was put to the user of the session that had started a turn last.
+
+### Why an extension could not handle it
+
+- This is the builtin MCP extension and the service its sessions share.
+
+### Expected merge conflict zones
+
+- LOW: `getServerSnapshots`, `getAuthTarget` and `#requestOrigin` in `service.ts`; `callerScope` in `service-scopes.ts`.
+
 ## 2026-12-24 - A failed MCP connect leaves no server process behind (senpi#9568)
 
 ### What changed

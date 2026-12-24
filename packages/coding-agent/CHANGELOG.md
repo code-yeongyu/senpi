@@ -12,6 +12,85 @@
 
 ### Removed
 
+## [2026.12.24-10] - 2026-12-24
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- The end of a turn reads the session from disk once instead of once more for every `turn_end` handler ([#9575](https://github.com/code-yeongyu/senpi/issues/9575))
+- The goal builtin no longer reads the whole session from disk several times whenever a run ends ([#9607](https://github.com/code-yeongyu/senpi/issues/9607))
+- A command that prints more than 1 MB faster than the terminal screen can follow no longer holds the session for about a second per extra MB; the output it returns is unchanged ([#9579](https://github.com/code-yeongyu/senpi/issues/9579))
+- Messages sent just after an automatic compaction ends are answered at once and in order, instead of waiting for the next message ([#9618](https://github.com/code-yeongyu/senpi/issues/9618)).
+- Escape, Stop and an RPC abort now also stop a turn that was scheduled after a compaction or for a retry and has not started yet ([#9629](https://github.com/code-yeongyu/senpi/issues/9629)).
+- A large MCP result with long lines no longer freezes the session for seconds while its preview is cut ([#9639](https://github.com/code-yeongyu/senpi/issues/9639))
+
+### Removed
+
+## [2026.12.24-9] - 2026-12-24
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Permission rules for shell commands and the question about paths outside the project folder read a command with one reader, the way the shell does. If you use deny rules for shell commands, update
+- With a preset stricter than `full-access`, the question about paths outside the project folder covers every folder a command names, also after `cd` or in a variable. One "Allow always" per folder is enough, and saved rules stay as they are
+
+### Removed
+
+## [2026.12.24-8] - 2026-12-24
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- A long TUI session no longer keeps every tool card of the runs it showed live: runs above the main-screen window go dormant like resumed history, runs with `bash` calls included ([#9577](https://github.com/code-yeongyu/senpi/issues/9577))
+
+### Removed
+
+## [2026.12.24-7] - 2026-12-24
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- `/mcp` and its manager show and change only the servers of the session they are used in, and a question from an MCP server goes to the session whose tool call caused it. With several sessions in one process, such as subagents, they could be another session's ([#3001](https://github.com/code-yeongyu/senpi/issues/3001))
+- Commands, extensions and eval cells no longer inherit `NODE_COMPILE_CACHE` from the engine, which slowed Node test runs in fresh checkouts and filled the temp directory. A value you set yourself is passed on as before ([#9540](https://github.com/code-yeongyu/senpi/issues/9540))
+
+### Removed
+
+## [2026.12.24-6] - 2026-12-24
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- A message another session sends during a turn is shown as pending until a turn takes it ([#9507](https://github.com/code-yeongyu/senpi/pull/9507))
+- A client that reconnects while a restarted host is reopening its session, or while another client is opening it, waits for that and gets the session; it was refused ([#9599](https://github.com/code-yeongyu/senpi/issues/9599))
+- Terminal sessions started at the same time are no longer refused with "all 32 registry slots are live" when those slots hold only exited sessions ([#9602](https://github.com/code-yeongyu/senpi/pull/9602))
+
+### Removed
+
 ## [2026.12.24-5] - 2026-12-24
 
 ### Breaking Changes

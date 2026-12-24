@@ -713,6 +713,7 @@ describe("AgentSession actionable boundaries", () => {
 
 		expect(harness.faux.state.callCount).toBe(1);
 		expect(harness.session.pendingMessageCount).toBe(1);
+		expect(harness.events.filter((event) => event.type === "continuation_error")).toEqual([]);
 	});
 
 	it("commits pre-settlement drafts but suppresses continuation when aborted during the hook", async () => {

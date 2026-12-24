@@ -29,6 +29,7 @@ import type { HoldKind } from "./engine-turn-hold.ts";
 import { MAX_HELD_PEER_DELIVERIES } from "./engine-turn-hold-notices.ts";
 import type { EngineTurnCap } from "./engine-turn-limit.ts";
 import type { CustomMessage } from "./messages.ts";
+import type { QueuedDelivery } from "./pending-input-projection.ts";
 import { TurnEpochs, turnEpochArgument } from "./turn-epochs.ts";
 import { type InputTurnMark, markInputTurnOrigin } from "./turn-origin.ts";
 
@@ -123,6 +124,8 @@ type RetainedCarrier = SessionControlDeliveryMessage & {
 	details: SessionControlDeliveryMessage["details"] & { readonly ticketId: string };
 };
 
+type QueuedDeliveryListener = (delivery: QueuedDelivery, state: "queued" | "delivered" | "removed") => void;
+
 type Retain = (lane: ExternalDeliverAs | "start") => RetainedCarrier;
 
 export class ExternalAdmission {
@@ -135,6 +138,9 @@ export class ExternalAdmission {
 	private readonly failed = new Map<string, string>();
 	private fileTakesWrites = true;
 	private readonly emittedListeners = new Set<(deliveryId: string) => void>();
+	/** The deliveries in the agent's queues, oldest first, for the surfaces that show what waits (senpi#6425). */
+	private readonly queued = new Map<string, QueuedDelivery>();
+	private readonly queuedListeners = new Set<QueuedDeliveryListener>();
 	private readonly admittedListeners = new Set<(admitted: ExternalMessageAdmitted) => void>();
 	private editorSource: (() => EditorHoldState) | undefined;
 	private closedReason: string | undefined;
@@ -351,18 +357,42 @@ export class ExternalAdmission {
 		// joins a pending prompt start: the run takes the steering queue before its first provider request (omo#14972).
 		const startTurn = this.pendingStartTurn();
 		if (input.whenIdle !== "queue" && startTurn !== undefined) {
-			this.port.enqueue(retain("steer"), "steer");
+			this.enqueue(input, "steer", retain);
 			return { kind: "steered", turn_epoch: startTurn };
 		}
 		if (input.deliverAs === "steer" && this.isBusy()) {
 			if (input.expected_turn_id === undefined) return { kind: "turn_conflict", turn_epoch };
-			this.port.enqueue(retain("steer"), "steer");
+			this.enqueue(input, "steer", retain);
 			return { kind: "steered", turn_epoch };
 		}
 		// Mid-turn follow-up, or input an idle session holds for its next turn in the mode it was sent as.
 		const mode = this.isBusy() ? "followUp" : input.deliverAs;
-		this.port.enqueue(retain(mode), mode);
+		this.enqueue(input, mode, retain);
 		return { kind: "queued", turn_epoch, ...this.position(id) };
+	}
+
+	private enqueue(input: AdmitExternalMessageInput, mode: "steer" | "followUp", retain: Retain): void {
+		this.port.enqueue(retain(mode), mode);
+		const delivery = { deliveryId: input.delivery_id, text: input.text, mode };
+		this.queued.set(input.delivery_id, delivery);
+		for (const listener of this.queuedListeners) listener(delivery, "queued");
+	}
+
+	private leaveQueue(id: string, outcome: "delivered" | "removed"): void {
+		const delivery = this.queued.get(id);
+		if (delivery === undefined) return;
+		this.queued.delete(id);
+		for (const listener of this.queuedListeners) listener(delivery, outcome);
+	}
+
+	queuedDeliveries(): readonly QueuedDelivery[] {
+		return [...this.queued.values()];
+	}
+
+	/** Told when a delivery enters the agent's queue and once more when it leaves it. */
+	onQueuedDelivery(listener: QueuedDeliveryListener): () => void {
+		this.queuedListeners.add(listener);
+		return () => this.queuedListeners.delete(listener);
 	}
 
 	/**
@@ -404,6 +434,7 @@ export class ExternalAdmission {
 			if (this.emitted.has(id)) continue;
 			this.pending.delete(id);
 			this.emitted.add(id);
+			this.leaveQueue(id, "delivered");
 			for (const listener of this.emittedListeners) listener(id);
 		}
 	}
@@ -418,6 +449,7 @@ export class ExternalAdmission {
 			if (this.emitted.has(id)) continue;
 			this.pending.delete(id);
 			this.failed.set(id, error);
+			this.leaveQueue(id, "removed");
 		}
 	}
 
@@ -447,6 +479,7 @@ export class ExternalAdmission {
 	observeHandled(deliveryId: string): void {
 		if (!this.pending.delete(deliveryId)) return;
 		this.emitted.add(deliveryId);
+		this.leaveQueue(deliveryId, "delivered");
 		for (const listener of this.emittedListeners) listener(deliveryId);
 	}
 
@@ -457,7 +490,9 @@ export class ExternalAdmission {
 	dropQueued(): void {
 		this.releaseRestored();
 		for (const [id, lane] of this.pending) {
-			if (lane === "steer" || lane === "followUp") this.pending.delete(id);
+			if (lane !== "steer" && lane !== "followUp") continue;
+			this.pending.delete(id);
+			this.leaveQueue(id, "removed");
 		}
 	}
 
