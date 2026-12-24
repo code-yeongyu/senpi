@@ -8,6 +8,7 @@ import {
 	RESOLUTION_TIMED_OUT,
 	withResolutionDeadline,
 } from "../files/bounded-realpath.ts";
+import { answerOffPool } from "../files/off-pool-lookup.ts";
 import { realpathWithoutOpenStrictAsync } from "../files/realpath-without-open.ts";
 
 /** What a built-in file operation is about to do with a path. */
@@ -107,19 +108,20 @@ export async function resolveFilesystemPath(filePath: string): Promise<string> {
  * not mounted is resolved in a child process instead (`automount-realpath.ts`): a working automounter mounts it and the
  * policy sees where its symlinks really lead; one that does not answer leaves the path unknown, and it is refused.
  */
-export function canonicalizeFilesystemPath(filePath: string): Promise<string> {
-	return canonicalizeWithin(filePath, RESOLUTION_DEADLINE_MS);
-}
-
-/** {@link canonicalizeFilesystemPath} with another deadline for each walk. Separate, so that `paths.map(...)` cannot pass one. */
-export async function canonicalizeWithin(filePath: string, deadlineMs: number): Promise<string> {
+export async function canonicalizeFilesystemPath(filePath: string): Promise<string> {
 	const absolutePath = resolve(filePath);
 	if ((await automountTriggerPath(absolutePath)) !== undefined) return canonicalizeUnderAutomount(absolutePath);
-	const canonicalPath = await withResolutionDeadline(canonicalizeByOpening(absolutePath), deadlineMs);
+	// A busy pool is not a silent mount: a slow lookup is also asked of a helper process with a thread of its own.
+	const canonicalPath = await answerOffPool(
+		canonicalizeByOpening(absolutePath),
+		"canonical",
+		absolutePath,
+		RESOLUTION_DEADLINE_MS,
+	);
 	if (canonicalPath !== RESOLUTION_TIMED_OUT) return canonicalPath;
 	// The open(2)-free walk still lstats each component, which a wedged mount can hold just as long: it gets the same
 	// deadline, and a path that resolves within neither is unknown, so it is refused rather than waited on.
-	const walkedPath = await withResolutionDeadline(realpathWithoutOpenStrictAsync(absolutePath), deadlineMs);
+	const walkedPath = await withResolutionDeadline(realpathWithoutOpenStrictAsync(absolutePath));
 	if (walkedPath !== RESOLUTION_TIMED_OUT) return walkedPath;
 	throw new MachineOpError(
 		"policy_denied",

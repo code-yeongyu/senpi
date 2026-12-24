@@ -24,6 +24,12 @@ export interface SmallFile {
 	readonly text?: string;
 }
 
+/** The device and inode of a file, exact and as decimal text. */
+export interface FileIdentityText {
+	readonly dev: string;
+	readonly ino: string;
+}
+
 /** The answer each lookup gives. A failed one rejects with an error that carries the filesystem's own code. */
 export interface LookupAnswers {
 	canonical: string;
@@ -32,6 +38,7 @@ export interface LookupAnswers {
 	stat: FileFacts;
 	lstat: FileFacts;
 	read: SmallFile;
+	identity: FileIdentityText;
 }
 
 export interface LookupHelper {

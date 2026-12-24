@@ -109,6 +109,11 @@ const lookups = {
 	stat: (request) => facts(fs.statSync(request.path)),
 	lstat: (request) => facts(fs.lstatSync(request.path)),
 	read: (request) => read(request.path, request.maxBytes),
+	// As text: a JSON number would round a 64-bit inode.
+	identity: (request) => {
+		const { dev, ino } = fs.statSync(request.path, { bigint: true });
+		return { dev: String(dev), ino: String(ino) };
+	},
 };
 if (process.argv[1] !== undefined) {
 	let answer;
