@@ -15503,6 +15503,7 @@ export class AgentSession {
 			if (entry) previousActiveToolRegistrationIds.set(name, deriveExtensionRegistrationId(entry.sourceInfo, name));
 		}
 		let retired = false;
+		let closedMeanwhile = false;
 		let restoreRunningApiProviders: (() => void) | undefined;
 		let addedDefaultTools: string[];
 		let requestedActiveToolNamesBeforeRebuild: string[];
@@ -15564,8 +15565,10 @@ export class AgentSession {
 					await this.settingsManager.reload();
 					await this._resourceLoader.reload({ settingsAlreadyReloadedFor: this.settingsManager });
 				}
-				// A session closed meanwhile shut its extensions down itself, and starts no others.
-				if (this._disposed) return { cancelled: false };
+				// A session closed meanwhile starts no other extensions. Before the shutdown below it shut its own down itself;
+				// after it they went for the reload, not for good, and the clean-up at the end tells them.
+				closedMeanwhile = this._disposed;
+				if (closedMeanwhile && !retired) return { cancelled: false };
 				if (retired) break;
 				time("resources", "reload");
 				// The next extensions are loaded, so the running ones can go: a load that failed above left them untouched
@@ -15581,7 +15584,7 @@ export class AgentSession {
 				retired = true;
 				time("shutdown", "reload");
 			}
-			this.securityNotices.setResources(this._resourceLoader.getSkills().diagnostics);
+			if (!closedMeanwhile) this.securityNotices.setResources(this._resourceLoader.getSkills().diagnostics);
 		} catch (error) {
 			restoreRunningApiProviders?.();
 			// Only the load repeated after the shutdown can fail here with the old extensions already shut down.
@@ -15609,17 +15612,19 @@ export class AgentSession {
 			throw error;
 		}
 		try {
-			this._buildRuntime({
-				activeToolNames: requestedActiveToolNamesBeforeRebuild,
-				// Read from the CURRENT runner at the swap, not before the awaits above and not from the
-				// runner this reload started with: a flag set while this reload ran (an attach moving the
-				// session's permission preset) carries over, also when an overlapping reload installed
-				// another runner in the meantime and the attach wrote that one (senpi#2842).
-				flagValues: this._extensionRunner.getFlagValues(),
-				includeAllExtensionTools: true,
-				previousActiveToolRegistrationIds,
-				addedToolNames: addedDefaultTools,
-			});
+			if (!closedMeanwhile) {
+				this._buildRuntime({
+					activeToolNames: requestedActiveToolNamesBeforeRebuild,
+					// Read from the CURRENT runner at the swap, not before the awaits above and not from the
+					// runner this reload started with: a flag set while this reload ran (an attach moving the
+					// session's permission preset) carries over, also when an overlapping reload installed
+					// another runner in the meantime and the attach wrote that one (senpi#2842).
+					flagValues: this._extensionRunner.getFlagValues(),
+					includeAllExtensionTools: true,
+					previousActiveToolRegistrationIds,
+					addedToolNames: addedDefaultTools,
+				});
+			}
 		} finally {
 			// An extension removed by this reload must be told even if the rebuild throws
 			// (e.g. _refreshToolRegistry rejecting an extension's tool metadata): the new
@@ -15627,9 +15632,9 @@ export class AgentSession {
 			const newExtensionResolvedPaths = new Set(
 				this._extensionRunner.getExtensionIdentities().map((extension) => extension.resolvedPath),
 			);
-			const removed = oldExtensionIdentities.filter(
-				(extension) => !newExtensionResolvedPaths.has(extension.resolvedPath),
-			);
+			const removed = closedMeanwhile
+				? oldExtensionIdentities
+				: oldExtensionIdentities.filter((extension) => !newExtensionResolvedPaths.has(extension.resolvedPath));
 			try {
 				if (removed.length > 0) {
 					await oldExtensionRunner.emit({
@@ -15652,6 +15657,7 @@ export class AgentSession {
 			}
 			time("runtime", "reload");
 		}
+		if (closedMeanwhile) return { cancelled: false };
 
 		const hasBindings =
 			this._extensionUIContext ||
