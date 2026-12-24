@@ -532,7 +532,7 @@ import {
 	DEFAULT_EXTENSION_EVENT_HANDLER_WARN_MS,
 	DEFAULT_STREAM_START_TIMEOUT_MS,
 	DEFAULT_TOOL_NAMES,
-	SettingsManager,
+	type SettingsManager,
 	type SettingsSourceSelection,
 } from "./settings-manager.ts";
 import { BlockedSkillLinkError, readSkillFileChecked } from "./skill-access.ts";
@@ -6260,15 +6260,15 @@ export class AgentSession {
 	}
 
 	/** The tier of a model the session switches to: a remembered `/fast off` outranks a priority its catalog entry gives. */
-	private _resolveSwitchServiceTier(model: Model<Api>, explicit: ServiceTier | undefined): ServiceTier | undefined {
+	private async _resolveSwitchServiceTier(
+		model: Model<Api>,
+		explicit: ServiceTier | undefined,
+	): Promise<ServiceTier | undefined> {
 		const tier = this._resolveServiceTier(model, explicit);
 		if (explicit || tier !== "priority" || model.api !== CODEX_RESPONSES_API) return tier;
-		// `/fast` writes through its own settings manager, so read the file instead of this session's snapshot.
-		const settings = SettingsManager.create(this.cwd, this._agentDir, {
-			projectTrusted: this.settingsManager.isProjectTrusted(),
-		});
 		const remembered = resolveServiceTierMemoryModel(this._modelRegistry, model);
-		return settings.getModelServiceTier(remembered.provider, remembered.id) === "auto" ? undefined : tier;
+		const saved = await this.settingsManager.readModelServiceTier(remembered.provider, remembered.id);
+		return saved === "auto" ? undefined : tier;
 	}
 
 	/** Under a virtual selection, the physical model and thinking level of the latest successful response. */
@@ -11882,6 +11882,8 @@ export class AgentSession {
 			admittedFitCharge?: SwitchFitCharge;
 		},
 	): Promise<SystemPromptChangeEvent | undefined> {
+		const scopedMatch = this._scopedModels.find((sm) => modelsAreEqual(sm.model, model));
+		const nextTier = await this._resolveSwitchServiceTier(model, scopedMatch?.serviceTier);
 		const previousModel = this.model;
 		const duringTurn = this.isStreaming;
 		if (
@@ -11909,14 +11911,13 @@ export class AgentSession {
 		if (modelIdentityChanged || !supportsConfigurationUpdate(model)) {
 			this.agent.state.reasoningBaseline = undefined;
 		}
-		const scopedMatch = this._scopedModels.find((sm) => modelsAreEqual(sm.model, model));
 		const previousTier = this._currentServiceTier;
 		const previousThinkingLevel = this.agent.state.thinkingLevel;
 		const previousThinkingSelection = this.agent.state.thinkingSelection;
 		const previousThinkingLevelSource = this._thinkingLevelSource;
 		this.agent.abortServerSideFallback =
 			this.settingsManager.getAbortServerSideFallback() && this._retryFallback.hasConfiguredChain();
-		this._currentServiceTier = this._resolveSwitchServiceTier(model, scopedMatch?.serviceTier);
+		this._currentServiceTier = nextTier;
 
 		if (opts.ephemeralThinkingLevel !== undefined) {
 			this._applyEphemeralThinkingLevel(thinking.level);
@@ -12109,6 +12110,7 @@ export class AgentSession {
 			};
 		}
 		const next = favoriteModels[selectedIndex];
+		const nextTier = await this._resolveSwitchServiceTier(next.model, next.serviceTier);
 		const charge = this._getSwitchFitCharge(next.model);
 		// #1873: the cycle lands on a candidate one compaction would admit instead of
 		// refusing it. Nothing is mutated yet, so holding here needs no rollback.
@@ -12146,7 +12148,7 @@ export class AgentSession {
 		const previousThinkingSelection = this.agent.state.thinkingSelection;
 		const previousThinkingLevelSource = this._thinkingLevelSource;
 		const previousSystemPrompt = this.agent.state.systemPrompt;
-		this._currentServiceTier = this._resolveSwitchServiceTier(next.model, next.serviceTier);
+		this._currentServiceTier = nextTier;
 		const rollback = () => {
 			this.agent.state.model = currentModel;
 			this.agent.state.systemPrompt = previousSystemPrompt;
