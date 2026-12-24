@@ -1,3 +1,47 @@
+## 2026-12-24 - A session closed during its own reload tells its extensions they are gone (senpi#9582)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: when a session is disposed after its extensions shut down for a reload and before the next ones are installed, `_rebuildRuntimeNow` builds no next runtime and goes through the clean-up of a finished reload: the old extensions get `session_extensions_removed`, the old session control is retired and the old runner is invalidated.
+
+### Why
+
+- Those extensions only got `session_shutdown` with reason `reload`, so they kept what they hold for the next generation. The shared MCP service then stayed open after the last session quit.
+
+### Why an extension could not handle it
+
+- Only the session knows that a reload ended without a next generation.
+
+### Expected merge conflict zones
+
+- LOW: the `_disposed` check in the reload loop of `_rebuildRuntimeNow`, and the `closedMeanwhile` conditions around its `_buildRuntime` call and clean-up.
+
+## 2026-12-24 - The session computes the tier of each fallback rung (senpi#9580)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: `_sessionFastMode` holds only the user's fast-mode choice. `isFastModeActive` computes the tier from it on every read, and the choice does not apply to the rungs of a chain that names both tiers of a model. A model switch honors a remembered `/fast off` over a catalog priority. `service_tier_changed` compares with the last reported state. New getter `fallbackOriginalSelector`.
+- `packages/coding-agent/src/core/settings-manager.ts`: read the remembered model tier asynchronously before switching models.
+- `packages/coding-agent/src/core/retry-fallback/controller.ts`, `controller-types.ts`: `ActiveFallbackState.rungsNameTiers` marks an episode that left a `-fast` model whose chain names its base model. `askedModel` maps a response that names the request id back to the alias its request was prepared for (`noteRequested`); limit handling, `noteServed` and circuit-probe progress use it.
+- `packages/coding-agent/src/core/retry-fallback/chains.ts`: new `listsModel`, true when canonical chain entries name a model at any thinking level.
+
+### Why
+
+- The session and the service-tier extension each kept a fast-mode flag, and they drifted apart around a fallback: the standard rung was asked for `priority`, or fast mode was lost after it.
+- `/fast` and other sessions write through separate settings managers. A cached tier misses their changes, and loading all settings synchronously blocks the session.
+- A session on `x-fast` is answered as `x`, so a success closed the circuit of `x` and a model limit on `x-fast` ruled out `x`.
+
+### Why an extension could not handle it
+
+- The active fallback, the circuits and the tier the request path reads are session state.
+- The settings manager owns access to the session's storage backend.
+
+### Expected merge conflict zones
+
+- MEDIUM: `isFastModeActive`, `setSessionFastMode` and `_emitServiceTierChangeIfNeeded` in `agent-session.ts`.
+- LOW: model tier accessors in `settings-manager.ts`.
+- LOW: `limitScope` and `applyCandidate` in `controller.ts`; next to `siblingChainKey` in `chains.ts`.
+
 ## 2026-12-25 - An abort stops a continuation whose run has not started (senpi#9629)
 
 ### What changed
