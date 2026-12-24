@@ -1532,6 +1532,10 @@ export class InteractiveMode {
 			landed: (source) => {
 				if (source instanceof ReplaySegment) this.shiftLiveRun((source.children?.length ?? 1) - 1);
 			},
+			// A rebuild in the middle of a run (a compaction, `/tree`) drops the children the run's start counted.
+			cleared: () => {
+				this.liveRun = undefined;
+			},
 		});
 		this.transcript = transcript;
 		this.unregisterTranscriptFigures = registerTranscriptFigures(() => transcript.transcriptFigures());
@@ -7292,7 +7296,7 @@ export class InteractiveMode {
 	private settleLiveRun(): void {
 		const run = this.liveRun;
 		this.liveRun = undefined;
-		const children = run === undefined ? [] : this.chatContainer.children.slice(run.start);
+		const children = run === undefined || run.start < 0 ? [] : this.chatContainer.children.slice(run.start);
 		if (run === undefined || children.length === 0) return;
 		const first = children.find((child) => !(child instanceof Spacer));
 		const promptInside = first instanceof UserMessageComponent || first instanceof SkillInvocationMessageComponent;

@@ -395,6 +395,7 @@ export class ExplorationTranscriptContainer extends Container implements Transcr
 		this.restoreQueue = [];
 		this.settleAllLandings();
 		super.clear();
+		this.materializer?.cleared();
 	}
 
 	override detachAll(): void {
