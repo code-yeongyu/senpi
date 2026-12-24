@@ -274,6 +274,16 @@ describe("a chain keyed by a -fast alias governs the base model the session runs
 		expect(requests.map(([, , tier]) => tier)).toEqual(["priority", undefined, "priority"]);
 	});
 
+	it("#given a chain that arrives after session_start #when the next turn is previewed #then the prefix is built and the session keeps its model", async () => {
+		const harness = await startOnFastAlias({});
+		applyRetryFallbackProfile(harness.settingsManager, { modelFallback: true, fallbackChains: { [FAST]: [BASE] } });
+
+		const preview = await harness.getExtensionRunner().createContext().getPromptCachePrefixRequest?.();
+
+		expect(preview).toMatchObject({ status: "ready" });
+		expect(harness.session.model?.id).toBe(BASE_ID);
+	});
+
 	it("#given chains that change between turns #when the next turn is refused #then the chains of that moment decide", async () => {
 		const harness = await startOnFastAlias({});
 		const setChains = (fallbackChains: Record<string, string[]>) =>

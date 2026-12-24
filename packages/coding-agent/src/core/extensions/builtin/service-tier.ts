@@ -256,20 +256,26 @@ export default function serviceTierExtension(pi: ExtensionAPI): void {
 	// On its base model the session cannot fall back to that model: the controller skips the standard tier as the rung in
 	// flight (senpi#9580). So a session started on a `-fast` model runs on it while its chain names both tiers, and on the
 	// base model in fast mode otherwise. Each turn asks the chains of that moment.
-	pi.on("before_agent_start", async (_event, ctx) => {
-		if (!startedOnFast || ctx.sessionSettings.getFallbackStatus()) return;
-		// Picking the model a fallback had stopped on changes no model, so it sends no model_select.
-		if (ctx.model?.id !== startedOnFast.putOn) startedOnFast = undefined;
-		if (!startedOnFast || ctx.effectiveServiceTier !== PRIORITY_TIER) return;
-		const fastModel = startedOnFast.model;
-		const baseModel = findBaseModel(ctx.modelRegistry, fastModel);
-		if (!baseModel) return;
-		const thinkingLevel = pi.getThinkingLevel();
-		const target = fallsBackToBase(ctx, fastModel, baseModel, thinkingLevel) ? fastModel : baseModel;
-		if (target.id === startedOnFast.putOn) return;
-		if (await pi.setSessionModel(target)) pi.setSessionThinkingLevel(thinkingLevel);
-		startedOnFast = { model: fastModel, putOn: ctx.model?.id };
-	});
+	pi.on(
+		"before_agent_start",
+		async (event, ctx) => {
+			// A preview changes nothing, and both models of the pair send the same request.
+			if (event.preview === true) return;
+			if (!startedOnFast || ctx.sessionSettings.getFallbackStatus()) return;
+			// Picking the model a fallback had stopped on changes no model, so it sends no model_select.
+			if (ctx.model?.id !== startedOnFast.putOn) startedOnFast = undefined;
+			if (!startedOnFast || ctx.effectiveServiceTier !== PRIORITY_TIER) return;
+			const fastModel = startedOnFast.model;
+			const baseModel = findBaseModel(ctx.modelRegistry, fastModel);
+			if (!baseModel) return;
+			const thinkingLevel = pi.getThinkingLevel();
+			const target = fallsBackToBase(ctx, fastModel, baseModel, thinkingLevel) ? fastModel : baseModel;
+			if (target.id === startedOnFast.putOn) return;
+			if (await pi.setSessionModel(target)) pi.setSessionThinkingLevel(thinkingLevel);
+			startedOnFast = { model: fastModel, putOn: ctx.model?.id };
+		},
+		{ previewSafe: true },
+	);
 
 	pi.on("model_select", (event, ctx) => {
 		// A fallback keeps the user's choices: the session computes the tier of each rung from them.
