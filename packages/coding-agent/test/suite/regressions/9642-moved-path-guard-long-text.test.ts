@@ -2,9 +2,9 @@ import { syncBuiltinESMExports } from "node:module";
 import { homedir } from "node:os";
 import path, { dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { currentPathPlatform } from "../../src/core/extensions/builtin/moved-path-guard/path-match.ts";
-import { createMovedPathProbe } from "../../src/core/extensions/builtin/moved-path-guard/resolve-async.ts";
-import { type FirstMissing, movedPathWalk } from "../../src/core/extensions/builtin/moved-path-guard/walk.ts";
+import { currentPathPlatform } from "../../../src/core/extensions/builtin/moved-path-guard/path-match.ts";
+import { createMovedPathProbe } from "../../../src/core/extensions/builtin/moved-path-guard/resolve-async.ts";
+import { type FirstMissing, movedPathWalk } from "../../../src/core/extensions/builtin/moved-path-guard/walk.ts";
 
 // senpi#9642: a long quoted argument that starts with "/" is one path to the guard. The names below its first missing
 // folder must not each cost a path as long as the text before them.
