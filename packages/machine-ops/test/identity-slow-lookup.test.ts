@@ -1,6 +1,10 @@
 import { vi } from "vitest";
 
-const lookup = vi.hoisted(() => ({ slow: "", asked: undefined as (() => void) | undefined, answer: Promise.resolve() }));
+const lookup = vi.hoisted(() => ({
+	slow: "",
+	asked: undefined as (() => void) | undefined,
+	answer: Promise.resolve(),
+}));
 vi.mock("node:fs/promises", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("node:fs/promises")>();
 	let held = false;
