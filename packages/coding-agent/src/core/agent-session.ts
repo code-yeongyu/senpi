@@ -2503,7 +2503,7 @@ export class AgentSession {
 				config.serviceTier ?? scopedMatch?.serviceTier,
 			);
 		}
-		this._reportedServiceTier = { tier: this._currentServiceTier, fastMode: this.isFastModeActive() };
+		this._reportedServiceTier = { tier: this.effectiveServiceTier, fastMode: this.isFastModeActive() };
 
 		this._unsubscribeAgent = this.agent.subscribe(this._handleAgentEvent);
 		this._unsubscribeTransportSilence = this.agent.onTransportSilence(({ silentSince }) =>
@@ -6236,12 +6236,12 @@ export class AgentSession {
 	 */
 	private _emitServiceTierChangeIfNeeded(): void {
 		const fastMode = this.isFastModeActive();
-		const tier = this._currentServiceTier;
+		const tier = this.effectiveServiceTier;
 		if (this._reportedServiceTier?.tier === tier && this._reportedServiceTier?.fastMode === fastMode) return;
 		this._reportedServiceTier = { tier, fastMode };
 		this._emit({
 			type: "service_tier_changed",
-			tier: this.effectiveServiceTier,
+			tier,
 			fastMode,
 		});
 	}

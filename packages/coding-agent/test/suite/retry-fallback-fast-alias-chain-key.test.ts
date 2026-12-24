@@ -257,6 +257,22 @@ describe("a chain keyed by a -fast alias governs the base model the session runs
 		});
 	}
 
+	it("#given a late -fast chain #when the standard rung answers and reverts #then only effective tier changes are reported", async () => {
+		const harness = await startOnFastAlias({});
+		const reported = harness.eventsOfType("service_tier_changed").length;
+		applyRetryFallbackProfile(harness.settingsManager, { modelFallback: true, fallbackChains: { [FAST]: [BASE] } });
+		script(harness, [refused(), fauxAssistantMessage("standard answer"), fauxAssistantMessage("fast answer")]);
+
+		await harness.session.prompt("hello");
+		await harness.session.prompt("again");
+
+		const events = harness.eventsOfType("service_tier_changed").slice(reported);
+		expect(events.map((event) => [event.tier, event.fastMode])).toEqual([
+			[undefined, false],
+			["priority", true],
+		]);
+	});
+
 	it("#given a chain that arrives after session_start #when the fast tier is refused in the first turn #then the standard tier answers", async () => {
 		const harness = await startOnFastAlias({});
 		expect(harness.session.model?.id).toBe(BASE_ID);
