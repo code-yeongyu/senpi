@@ -4,7 +4,7 @@ import { basename, dirname, join } from "node:path";
 
 export const QUARANTINE_ATTRIBUTE = "com.apple.quarantine";
 
-/** Path -> identity of the file the last probe found unmarked. */
+/** Resolved path -> identity of the file the last probe found unmarked. */
 const unmarkedFiles = new Map<string, string>();
 
 /**
@@ -21,43 +21,53 @@ const unmarkedFiles = new Map<string, string>();
  *
  * The probe blocks the thread and every terminal session asks, so a file found
  * unmarked is not probed again until it changes. A mark and a failed probe are
- * never remembered; `xattr` exits 1 for a read error too, so only its message
- * proves that the attribute is absent. The identity is read before the probe: a
- * mark set while the probe runs leaves a stale identity behind, and the next call
- * probes again.
+ * never remembered. Links are resolved once: the file whose identity is remembered
+ * is the file that was probed, and it must look the same before and after.
  */
 export function isQuarantinedNativeFile(modulePath: string, platform: string = process.platform): boolean {
 	if (platform !== "darwin") return false;
 	if (!existsSync(modulePath)) return false;
-	const identity = fileIdentity(modulePath);
-	if (identity !== undefined && unmarkedFiles.get(modulePath) === identity) return false;
 
-	const probe = spawnSync("/usr/bin/xattr", ["-p", QUARANTINE_ATTRIBUTE, modulePath], {
+	const file = resolveLinks(modulePath);
+	if (file === undefined) return probeMark(modulePath) === "present";
+	const identity = fileIdentity(file);
+	if (identity !== undefined && unmarkedFiles.get(file) === identity) return false;
+
+	const mark = probeMark(file);
+	if (mark === "absent" && identity !== undefined && fileIdentity(file) === identity)
+		unmarkedFiles.set(file, identity);
+	return mark === "present";
+}
+
+/** `xattr` exits 1 for a read error too, so only its message proves that the attribute is absent. */
+function probeMark(filePath: string): "present" | "absent" | "unknown" {
+	const probe = spawnSync("/usr/bin/xattr", ["-p", QUARANTINE_ATTRIBUTE, filePath], {
 		encoding: "utf8",
 		stdio: ["ignore", "ignore", "pipe"],
 		timeout: 2000,
 	});
+	if (probe.error !== undefined) return "unknown";
+	if (probe.status === 0) return "present";
+	const absent = probe.status === 1 && probe.stderr.trimEnd().endsWith(`: No such xattr: ${QUARANTINE_ATTRIBUTE}`);
+	return absent ? "absent" : "unknown";
+}
 
-	if (
-		identity !== undefined &&
-		probe.status === 1 &&
-		probe.stderr.trimEnd().endsWith(`: No such xattr: ${QUARANTINE_ATTRIBUTE}`)
-	) {
-		unmarkedFiles.set(modulePath, identity);
+/** Only the native call resolves like `xattr`: Bun's `realpathSync()` drops `link/..` before it follows the link. */
+function resolveLinks(modulePath: string): string | undefined {
+	try {
+		return realpathSync.native(modulePath);
+	} catch {
+		return undefined;
 	}
-	return probe.error === undefined && probe.status === 0;
 }
 
 /**
  * Volumes without extended attributes (exFAT) keep them in a `._` file beside the original, so that file counts too.
- * `xattr` follows a link, so the link's target is the original. Only the native realpath always finds the same target:
- * Bun's `realpathSync()` drops `link/..` before it follows the link.
  * `undefined` when either file cannot be examined: such a file is probed and not remembered.
  */
-function fileIdentity(modulePath: string): string | undefined {
+function fileIdentity(filePath: string): string | undefined {
 	try {
-		const target = realpathSync.native(modulePath);
-		return `${fileStamp(target)}|${fileStamp(join(dirname(target), `._${basename(target)}`))}`;
+		return `${fileStamp(filePath)}|${fileStamp(join(dirname(filePath), `._${basename(filePath)}`))}`;
 	} catch {
 		return undefined;
 	}

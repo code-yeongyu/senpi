@@ -1,5 +1,5 @@
-import childProcess, { execFileSync, type SpawnSyncReturns } from "node:child_process";
-import fs, { appendFileSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import childProcess, { execFileSync, type SpawnSyncReturns, spawnSync } from "node:child_process";
+import fs, { appendFileSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -8,6 +8,7 @@ import { isQuarantinedNativeFile, QUARANTINE_ATTRIBUTE } from "../src/quarantine
 
 const MARKED = { status: 0 };
 const UNMARKED = { status: 1, stderr: `xattr: addon.node: No such xattr: ${QUARANTINE_ATTRIBUTE}\n` };
+const bunOnMac = process.platform === "darwin" && spawnSync("bun", ["--version"]).status === 0;
 
 let dir: string;
 let addon: string;
@@ -83,6 +84,27 @@ describe("isQuarantinedNativeFile", () => {
 		expect(check(link)).toBe(true);
 	});
 
+	it.skipIf(process.platform === "win32")("examines one file when a link moves during the probe", () => {
+		const other = path.join(dir, "other.node");
+		writeFileSync(other, "other");
+		const link = path.join(dir, "link.node");
+		const pointTo = (target: string) => {
+			rmSync(link, { force: true });
+			symlinkSync(target, link);
+		};
+		pointTo(addon);
+		const marked = realpathSync(addon);
+		vi.spyOn(childProcess, "spawnSync").mockImplementation(((_command: string, args: string[]) => {
+			pointTo(other);
+			const answer = realpathSync(args[2]) === marked ? MARKED : UNMARKED;
+			pointTo(addon);
+			return answer;
+		}) as unknown as typeof childProcess.spawnSync);
+		syncBuiltinESMExports();
+
+		expect([check(link), check(link)]).toEqual([true, true]);
+	});
+
 	it("probes again while the attribute file beside it cannot be examined", () => {
 		answerProbes(UNMARKED, MARKED);
 
@@ -101,6 +123,11 @@ describe("isQuarantinedNativeFile", () => {
 
 		expect([check(), check(), check()]).toEqual([true, true, false]);
 		expect(probe).toHaveBeenCalledTimes(3);
+	});
+
+	it.runIf(bunOnMac)("finds a new mark behind a linked folder and `..` under Bun", () => {
+		const fixture = path.join(import.meta.dirname, "fixtures", "quarantine-link-in-bun.mjs");
+		expect(execFileSync("bun", [fixture, dir], { encoding: "utf8" })).toBe("[false,true]");
 	});
 
 	it.runIf(process.platform === "darwin")("sees a mark that is added, cleared and added again", () => {
