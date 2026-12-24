@@ -6,6 +6,7 @@
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { BOOT_INSTANT_TOLERANCE_MS } from "../../../src/core/extensions/builtin/terminal/process-identity.ts";
+import { ProjectTrustStore } from "../../../src/core/trust-manager.ts";
 import { createHostDaemonPaths } from "../../../src/modes/rpc/host-daemon-paths.ts";
 import {
 	readHandoverParkedSessions,
@@ -27,7 +28,10 @@ import {
 	writeWaitingLoop,
 } from "./7609-park-work-support.ts";
 
-afterEach(cleanupParkHosts);
+afterEach(async () => {
+	vi.restoreAllMocks();
+	await cleanupParkHosts();
+});
 
 interface Resident {
 	readonly name: string;
@@ -257,32 +261,52 @@ it("loads a parked session once for every attach that names it, and still refuse
 	expect(unknown).toMatchObject({ success: false, error: "unknown_session" });
 });
 
-it("answers an attach that looks for the park only after another attach has loaded it", async () => {
-	const { dir, socket, daemonDir, paths } = await killedPredecessor();
-	const successor = await restore(dir, socket, daemonDir, "76090000-successor");
-	const index = RESIDENTS.findIndex((resident) => resident.name === "done");
-	const attach = { type: "attach_session", sessionId: "rpc-1", durableSessionId: durableId(index) } as const;
-	const firstAnswered = Promise.withResolvers<void>();
-	const askRoutes = PredecessorRoutes.prototype.attachByIdentity;
-	const routes = vi.spyOn(PredecessorRoutes.prototype, "attachByIdentity").mockImplementation(async function (
-		this: PredecessorRoutes,
-		command,
-		refusal,
-	) {
-		if (command.id === "late") await firstAnswered.promise;
-		return askRoutes.call(this, command, refusal);
-	});
+it.each(["is loading", "has loaded"])(
+	"answers an attach that looks for the park while another attach %s it",
+	async (stage) => {
+		const { dir, socket, daemonDir, paths } = await killedPredecessor();
+		const successor = await restore(dir, socket, daemonDir, "76090000-successor");
+		const index = RESIDENTS.findIndex((resident) => resident.name === "done");
+		const attach = { type: "attach_session", sessionId: "rpc-1", durableSessionId: durableId(index) } as const;
+		const reached = Promise.withResolvers<void>();
+		const lateRead = Promise.withResolvers<void>();
+		const askRoutes = PredecessorRoutes.prototype.attachByIdentity;
+		vi.spyOn(PredecessorRoutes.prototype, "attachByIdentity").mockImplementation(async function (
+			this: PredecessorRoutes,
+			command,
+			refusal,
+		) {
+			if (command.id === "late") await reached.promise;
+			return askRoutes.call(this, command, refusal);
+		});
+		if (stage === "is loading") {
+			// The runtime is built only once the late attach has listed the sessions and found this one still loading.
+			const trust = ProjectTrustStore.prototype.set;
+			vi.spyOn(ProjectTrustStore.prototype, "set").mockImplementation(async function (
+				this: ProjectTrustStore,
+				...args
+			) {
+				const list = successor.registry.list.bind(successor.registry);
+				vi.spyOn(successor.registry, "list").mockImplementation(() => {
+					lateRead.resolve();
+					return list();
+				});
+				reached.resolve();
+				await lateRead.promise;
+				return trust.apply(this, args);
+			});
+		}
 
-	const late = successor.send({ ...attach, id: "late" }, "second");
-	const first = await successor.send({ ...attach, id: "first" }, "first");
-	firstAnswered.resolve();
-	const second = await late;
-	routes.mockRestore();
+		const late = successor.send({ ...attach, id: "late" }, "second");
+		const first = await successor.send({ ...attach, id: "first" }, "first");
+		reached.resolve();
+		const second = await late;
 
-	const rows = successor.registry.list().filter((row) => row.sessionPath === paths[index]);
-	expect(rows).toHaveLength(1);
-	const attached = { success: true, data: { sessionId: rows[0]?.sessionId, attached: true } };
-	expect(first).toMatchObject(attached);
-	expect(second).toMatchObject(attached);
-	expect(successor.registry.peek(rows[0]?.sessionId ?? "")?.attachments).toBe(2);
-});
+		const rows = successor.registry.list().filter((row) => row.sessionPath === paths[index]);
+		expect(rows).toHaveLength(1);
+		const attached = { success: true, data: { sessionId: rows[0]?.sessionId, attached: true } };
+		expect(first).toMatchObject(attached);
+		expect(second).toMatchObject(attached);
+		expect(successor.registry.peek(rows[0]?.sessionId ?? "")?.attachments).toBe(2);
+	},
+);
