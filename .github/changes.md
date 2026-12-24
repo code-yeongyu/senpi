@@ -1,3 +1,23 @@
+## 2026-12-24 - CI and the native prebuilds use one exact Rust version (senpi#9621)
+
+### What changed
+
+- `rust-toolchain.toml`: `channel` is `1.100.1` instead of `stable`.
+- `.github/workflows/ci.yml`, `.github/workflows/native-prebuilds.yml`, `.github/workflows/pty-prebuild-refresh.yml`: the steps that installed `stable` install the version `rust-toolchain.toml` names.
+- `scripts/rust-toolchain-pin.test.mjs` (new): the version is exact, and no workflow installs a toolchain by a floating name.
+
+### Why
+
+- Rust 1.101.0 came out on 2026-12-24. Its rustfmt lays out one line differently, which failed the format check on `main`. Its compiler passes the linker an option for arm64 Linux that the pinned Zig does not know, which stopped the npm publish of v2026.12.24-7.
+
+### Why an extension could not handle it
+
+- This is the build and the CI.
+
+### Expected merge conflict zones
+
+- LOW: the `Setup Rust` steps.
+
 ## 2026-12-22 - CI opens a worker session in a binary compiled from the bundle
 
 ### What changed

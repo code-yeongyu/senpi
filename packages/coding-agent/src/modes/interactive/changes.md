@@ -1,3 +1,26 @@
+## 2026-12-24 - A run the TUI showed live goes dormant above the window (senpi#9577)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: `settleLiveRun` reads the run's entries from the session's branch structure, after the leaf recorded at `agent_start`. It no longer collects them from `entry_appended`. It drops the prompt echoed above the run even when hidden entries come before it. `liveRun.start` moves when a segment above the run goes dormant or lands again, and the live run is dropped when the transcript is cleared.
+- `packages/coding-agent/src/modes/interactive/components/progressive-transcript-container.ts`: `releaseAboveWindow` offers every child still mounted above the window each time the window's top moves forward.
+- `packages/coding-agent/src/modes/interactive/components/transcript-run.ts`, `packages/coding-agent/src/modes/interactive/components/exploration-transcript-container.ts`: `TranscriptMaterializer.landed` reports that a rebuilt run's children took its place, and `TranscriptMaterializer.cleared` reports that the transcript was cleared.
+
+### Why
+
+- A run the TUI showed live never went dormant, so a long session kept every tool card and its result for the life of the process.
+- The session publishes `entry_appended` to RPC clients only, so a TUI run never learned its entries and its replay never matched.
+- A segment the window's top cut in two was offered in two parts and was never released.
+- `liveRun.start` was an index taken at `agent_start`. It went stale when a segment above the run went dormant, and a rebuild in the middle of a run (a compaction, `/tree`) left it pointing into a transcript that no longer existed.
+
+### Why an extension could not handle it
+
+- Interactive mode and its transcript containers own which transcript children stay mounted.
+
+### Expected merge conflict zones
+
+- LOW: `openLiveRun`, `settleLiveRun` and the `setMaterializer` call in `interactive-mode.ts`; `releaseAboveWindow` in `progressive-transcript-container.ts`.
+
 ## 2026-12-23 - The pending region shows messages from other sessions (part of senpi#6425)
 
 ### What changed
