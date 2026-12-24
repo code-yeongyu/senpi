@@ -23,7 +23,6 @@ const ACTIVITY_STATUS_KEYS = [
 	"goal-wait",
 	"goal-wake",
 	PAUSE_STATUS_KEY,
-	"fallback",
 	"loop",
 	LIFECYCLE_STATUS_KEY,
 ] as const;
@@ -90,7 +89,7 @@ function lifecycleText(text: string): string {
 function activityColor(label: string, text: string): ThemeColor {
 	if (text.includes("\u00b7 Goal achieved")) return "success";
 	if (/blocked|failed/i.test(label)) return "error";
-	if (/paused|interrupted|waiting|held|stopped|fallback|cancelled|unavailable/i.test(label)) return "warning";
+	if (/paused|interrupted|waiting|held|stopped|cancelled|unavailable/i.test(label)) return "warning";
 	return "accent";
 }
 

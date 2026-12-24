@@ -16,6 +16,8 @@ import { type FooterSegment, pickUsageForm, planFooterLayout } from "./footer-la
 import { buildRightLabel, colorRightSide, type RightLabel, type RightLabelInput } from "./footer-right-label.ts";
 import { keyText } from "./keybinding-hints.ts";
 
+/** Names the model that answers instead of the chosen one. */
+export const FALLBACK_STATUS_KEY = "fallback";
 const FAST_MODE_INDICATOR = "\u26a1 ";
 const SECTION_SEPARATOR = " \u2022 ";
 /** Minimum gap between the left and the right block of a footer line. */
@@ -205,14 +207,18 @@ interface FooterMainLineInput {
 /**
  * Extension statuses sorted by key alphabetically. A status may bring its own styling, so its text is only tinted.
  * A key that starts with a space sorts first and is a badge: it is drawn in the full text color, not muted.
+ * A model fallback comes before everything else, so that a narrow terminal cuts the others and not the warning.
  */
 function statusSection(statuses: ReadonlyMap<string, string>): FooterSegment {
 	return joinSections(
 		Array.from(statuses.entries())
-			.sort(([a], [b]) => a.localeCompare(b))
+			.sort(
+				([a], [b]) => Number(b === FALLBACK_STATUS_KEY) - Number(a === FALLBACK_STATUS_KEY) || a.localeCompare(b),
+			)
 			.map(([key, text]) => {
 				const plain = sanitizeStatusText(text);
-				return { plain, colored: theme.fg(key.startsWith(" ") ? "text" : "muted", plain) };
+				const color = key === FALLBACK_STATUS_KEY ? "warning" : key.startsWith(" ") ? "text" : "muted";
+				return { plain, colored: theme.fg(color, plain) };
 			}),
 	);
 }

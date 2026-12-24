@@ -257,7 +257,7 @@ import { ExtensionEditorComponent } from "./components/extension-editor.ts";
 import { ExtensionInputComponent } from "./components/extension-input.ts";
 import { ExtensionSelectorComponent } from "./components/extension-selector.ts";
 import { FavoriteModelsSelectorComponent } from "./components/favorite-models-selector.ts";
-import { FooterComponent, formatTokens } from "./components/footer.ts";
+import { FALLBACK_STATUS_KEY, FooterComponent, formatTokens } from "./components/footer.ts";
 import { formatKeyText, keyDisplayText, keyHint, keyText, rawKeyHint } from "./components/keybinding-hints.ts";
 import { LoadedResourceSection } from "./components/loaded-resource-section.ts";
 import { LoginDialogComponent } from "./components/login-dialog.ts";
@@ -745,7 +745,6 @@ const LARGE_SESSION_WORKING_STATUS_MESSAGE_INTERVAL_MS = 1_000;
 // A hook gets a status row only once it has run this long, so the many hooks that finish in a few ms never add a
 // line for one frame and shift the transcript (senpi#8259).
 const TOOL_HOOK_STATUS_VISIBILITY_DELAY_MS = 400;
-const FALLBACK_STATUS_KEY = "fallback";
 const workingStatusShimmer = new WorkingStatusShimmer(theme);
 
 /** Styles of one working or hook status frame; without `sweep` the text rests. */

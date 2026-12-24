@@ -129,6 +129,23 @@ it("lets ultraworking stand for the working indicator, but not for a message tha
 	expect(renderPromptBorder(mode, 100)).toContain("Working");
 });
 
+it.each([44, 80, 130])("always shows at %i columns that the session runs on a fallback model", async (width) => {
+	const { mode, ui } = await createMode();
+	ui.setStatus("  omo-native", "OmO Native by Q Kim");
+	ui.setStatus("goal", "Pursuing goal (12m)");
+	invoke(mode, "showWorkingStatusIndicator");
+	cleanups.push(() => invoke(mode, "clearStatusIndicator"));
+	const handleEvent = Reflect.get(mode, "handleEvent") as (event: object) => Promise<void>;
+	await handleEvent.call(mode, {
+		type: "retry_fallback_applied",
+		from: "faux/faux-1",
+		to: "faux/faux-2",
+		reason: "overloaded",
+	});
+	expect(renderFooter(mode, width)).toContain("fallback: faux");
+	expect(renderPromptBorder(mode, width)).not.toContain("allback");
+});
+
 it("shows the activity in the footer while the prompt border cannot", async () => {
 	const { mode, ui } = await createMode();
 	ui.setStatus("goal", "Goal blocked: needs a token");
