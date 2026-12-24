@@ -99,7 +99,7 @@ function appendTurns(surface: Surface): void {
  * Runs one turn live, the way the interactive mode sees it: the prompt echoed above the run, then the run's events,
  * each entry appended to the session as the run produces it. `paint` draws a frame while the run is still writing.
  */
-async function liveTurn(surface: Surface, turn: number, paint: () => void): Promise<void> {
+async function liveTurn(surface: Surface, turn: number, paint: () => void | Promise<void>): Promise<void> {
 	const sessionManager = surface.harness.sessionManager;
 	const { prompt, call, step, result, answer } = turnMessages(turn, "read");
 	invoke(surface.mode, "addMessageToChat", prompt);
@@ -115,7 +115,7 @@ async function liveTurn(surface: Surface, turn: number, paint: () => void): Prom
 	sessionManager.appendMessage(step);
 	await runTool(surface, { id: call.id, toolName: call.name, args: call.arguments, output: `output ${turn}` });
 	sessionManager.appendMessage(result);
-	paint();
+	await paint();
 	await surface.event({ type: "message_start", message: answer });
 	await surface.event({ type: "message_end", message: answer });
 	sessionManager.appendMessage(answer);
@@ -266,25 +266,46 @@ describe("transcript history above the main-screen window", () => {
 });
 
 describe("a run the transcript showed live", () => {
+	/**
+	 * Two main screens that ran the same turns live, each turn painted while it ran and again once it had settled: one
+	 * with dormant history and one with every child kept built. `rebuiltDuring` is a turn that rebuilds the whole
+	 * transcript from the session while its run is still writing. Returns the bytes each terminal received.
+	 */
+	async function liveMainScreens(
+		lazy: Surface,
+		eager: Surface,
+		rebuiltDuring?: number,
+	): Promise<{ lazyOutput: string; eagerOutput: string }> {
+		Reflect.apply(Reflect.get(eager.chat, "setMaterializer"), eager.chat, [undefined]);
+		const screens = [
+			{ surface: lazy, frame: await paintMainScreen(lazy.chat), checked: liveRunChecks(lazy.mode) },
+			{ surface: eager, frame: await paintMainScreen(eager.chat), checked: liveRunChecks(eager.mode) },
+		] as const;
+		for (let turn = 0; turn < LIVE_TURNS; turn++) {
+			for (const { surface, frame, checked } of screens) {
+				await liveTurn(surface, turn, async () => {
+					if (turn === rebuiltDuring) {
+						await invoke(surface.mode, "renderInitialMessages", { clearChat: true });
+						frame.tui.renderNow();
+						await ticks(200);
+					}
+					frame.tui.renderNow();
+				});
+				await checked();
+				frame.tui.renderNow();
+			}
+		}
+		for (const { frame } of screens) frame.tui.stop();
+		return { lazyOutput: screens[0].frame.terminal.output, eagerOutput: screens[1].frame.terminal.output };
+	}
+
 	it("goes dormant above the main-screen window like resumed history, paints the same bytes, and rebuilds identical lines", async () => {
-		// Given: two main screens that run the same turns live, one with dormant history and one with every child kept built
+		// Given: the same turns run live on two main screens, with and without dormant history
 		const lazy = await explorationSurface();
 		const eager = await explorationSurface();
 		try {
-			Reflect.apply(Reflect.get(eager.chat, "setMaterializer"), eager.chat, [undefined]);
-			const screens = [
-				{ surface: lazy, frame: await paintMainScreen(lazy.chat), checked: liveRunChecks(lazy.mode) },
-				{ surface: eager, frame: await paintMainScreen(eager.chat), checked: liveRunChecks(eager.mode) },
-			];
-
-			// When: every turn is painted while it runs and again once it has settled
-			for (let turn = 0; turn < LIVE_TURNS; turn++) {
-				for (const { surface, frame, checked } of screens) {
-					await liveTurn(surface, turn, () => frame.tui.renderNow());
-					await checked();
-					frame.tui.renderNow();
-				}
-			}
+			// When: every turn has been painted
+			const { lazyOutput, eagerOutput } = await liveMainScreens(lazy, eager);
 
 			// Then: the runs above the kept window are dormant and took their tool cards with them, and the terminal
 			// received exactly the same bytes
@@ -292,14 +313,72 @@ describe("a run the transcript showed live", () => {
 			expect(dormant).toBeGreaterThan(LIVE_TURNS / 2);
 			expect(toolCards(lazy.chat)).toHaveLength(LIVE_TURNS - dormant);
 			expect(toolCards(eager.chat)).toHaveLength(LIVE_TURNS);
-			expect(screens[0]?.frame.terminal.output).toBe(screens[1]?.frame.terminal.output);
-			for (const { frame } of screens) frame.tui.stop();
+			expect(lazyOutput).toBe(eagerOutput);
 
 			// When: the whole document is needed again
 			const rebuilt = await wholeDocument(lazy.chat);
 
 			// Then: every dormant run was rebuilt from the session entries into exactly the lines the built history shows
 			expect(rebuilt).toBe(await wholeDocument(eager.chat));
+		} finally {
+			lazy.cleanup();
+			eager.cleanup();
+		}
+	});
+
+	it("keeps painting what the built history paints when the transcript is rebuilt while a run is still writing", async () => {
+		// Given: the same turns run live on two main screens, with and without dormant history
+		const lazy = await explorationSurface();
+		const eager = await explorationSurface();
+		try {
+			// When: the transcript is rebuilt in the middle of one run, and the turns go on after it
+			const { lazyOutput, eagerOutput } = await liveMainScreens(lazy, eager, LIVE_TURNS / 2);
+
+			// Then: history still goes dormant, the terminal received the same bytes, and nothing is lost or doubled
+			expect(dormantRuns(lazy.chat).length).toBeGreaterThan(0);
+			expect(lazyOutput).toBe(eagerOutput);
+			expect(await wholeDocument(lazy.chat)).toBe(await wholeDocument(eager.chat));
+		} finally {
+			lazy.cleanup();
+			eager.cleanup();
+		}
+	});
+
+	it("comes back for fullscreen and for expanded tool output", async () => {
+		// Given: live turns whose history went dormant on the main screen, and the same turns kept built
+		const lazy = await explorationSurface();
+		const eager = await explorationSurface();
+		try {
+			await liveMainScreens(lazy, eager);
+			const dormantOnMainScreen = dormantRuns(lazy.chat).length;
+
+			// When: fullscreen is chosen and both scroll to the top
+			await new Promise<void>((resolve) => {
+				invoke(lazy.mode, "switchWhenTranscriptReady", "fullscreen", resolve);
+			});
+			const lazyFullscreen = showFullscreen(lazy);
+			const lazyScreens = await switchAndScrollToTop(lazyFullscreen.tui);
+			const eagerFullscreen = showFullscreen(eager);
+			const eagerScreens = await switchAndScrollToTop(eagerFullscreen.tui);
+			lazyFullscreen.tui.stop();
+			eagerFullscreen.tui.stop();
+			lazyFullscreen.document.detachAll();
+			eagerFullscreen.document.detachAll();
+
+			// Then: nothing is dormant any more and every frame, down to the first question, shows what the built history shows
+			expect(dormantOnMainScreen).toBeGreaterThan(0);
+			expect(dormantRuns(lazy.chat)).toHaveLength(0);
+			expect(lazyScreens).toStrictEqual(eagerScreens);
+			expect(lazyScreens.at(-1)?.join("\n")).toContain("question 0");
+
+			// When: tool output is expanded
+			invoke(lazy.mode, "setToolsExpanded", true);
+			invoke(eager.mode, "setToolsExpanded", true);
+			const expanded = await wholeDocument(lazy.chat);
+
+			// Then: the cards that were dropped show their results again, the first one included
+			expect(expanded).toContain("output 0");
+			expect(expanded).toBe(await wholeDocument(eager.chat));
 		} finally {
 			lazy.cleanup();
 			eager.cleanup();
