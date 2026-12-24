@@ -212,6 +212,7 @@ import { getNewEntries, normalizeChangelogLinks, parseChangelog } from "../../ut
 import { signalSpawnedChild } from "../../utils/child-signal.ts";
 import { copyToClipboard, readClipboardFilePaths, readClipboardText } from "../../utils/clipboard.ts";
 import { readClipboardImage } from "../../utils/clipboard-image.ts";
+import { leaveWatchesToProcessExit } from "../../utils/fs-watch.ts";
 import { parseGitUrl } from "../../utils/git.ts";
 import { processImage } from "../../utils/image-process.ts";
 import { getCwdRelativePath } from "../../utils/paths.ts";
@@ -7700,6 +7701,7 @@ export class InteractiveMode {
 	private async shutdown(options?: { fromSignal?: boolean; exitCode?: number }): Promise<void> {
 		if (this.isShuttingDown) return;
 		this.isShuttingDown = true;
+		leaveWatchesToProcessExit();
 		this.mcpMrtrPresentationLifetime?.abort();
 		// Keep signal handlers registered until terminal cleanup has completed.
 		// `signal-exit` checks the listener list during the same SIGTERM/SIGHUP
