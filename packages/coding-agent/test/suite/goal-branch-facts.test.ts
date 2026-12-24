@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { makeTempDir } from "../../../../scripts/vitest-temp.ts";
-import { readGoalBranchFacts } from "../../src/core/extensions/builtin/goal/branch-facts.ts";
+import { forgetGoalBranchFacts, readGoalBranchFacts } from "../../src/core/extensions/builtin/goal/branch-facts.ts";
 import { SessionManager } from "../../src/core/session-manager.ts";
 import { TURN_DEADLINE_ENTRY_TYPE } from "../../src/core/turn-deadline.ts";
 
@@ -47,6 +47,18 @@ describe("readGoalBranchFacts", () => {
 	async function openTasks(session: SessionManager): Promise<string[]> {
 		const { todo: state } = await readGoalBranchFacts(session);
 		return state.phases.flatMap((phase) => phase.tasks.map((task) => task.content));
+	}
+
+	/** Holds the next branch read's real answer back until the returned function runs. */
+	function holdNextBranchRead(session: SessionManager): () => void {
+		const released = Promise.withResolvers<void>();
+		const getBranch = session.getBranch.bind(session);
+		vi.spyOn(session, "getBranch").mockImplementationOnce(async (...args) => {
+			const entries = await getBranch(...args);
+			await released.promise;
+			return entries;
+		});
+		return released.resolve;
 	}
 
 	it("follows appended entries without reading the branch again", async () => {
@@ -162,5 +174,44 @@ describe("readGoalBranchFacts", () => {
 		await Promise.all([early, late]);
 
 		expect(await openTasks(session)).toEqual(["after"]);
+	});
+
+	it("does not keep or return what a read found before the facts were forgotten", async () => {
+		const session = savedSession();
+		const planned = todo(session, "summarized away");
+		const kept = say(session, "next topic");
+		session.appendMessage(fauxAssistantMessage("sure"));
+		session.appendCompaction("summary", kept, 1000);
+		const leaf = session.appendMessage(fauxAssistantMessage("after the compaction"));
+		const release = holdNextBranchRead(session);
+		const overtaken = openTasks(session);
+
+		// Moving to a summarized entry and back shows the summarized entries again, at the same leaf.
+		for (const target of [planned, leaf]) {
+			session.branch(target);
+			forgetGoalBranchFacts(session);
+		}
+		release();
+
+		expect(JSON.stringify(await session.getBranch())).toContain("summarized away");
+		expect(await overtaken).toEqual(["summarized away"]);
+		expect(await openTasks(session)).toEqual(["summarized away"]);
+	});
+
+	it("answers for the present branch when an older read resolves last", async () => {
+		const session = savedSession();
+		todo(session, "before");
+		const release = holdNextBranchRead(session);
+		const older = readGoalBranchFacts(session);
+		todo(session, "after");
+		session.appendCustomEntry(TURN_DEADLINE_ENTRY_TYPE, DEADLINE_STOP);
+		const newer = await readGoalBranchFacts(session);
+		release();
+
+		expect(await older).toEqual(newer);
+		expect(newer.deadlineStop).toEqual(DEADLINE_STOP);
+		const entryReads = vi.spyOn(session, "getEntry");
+		expect(await readGoalBranchFacts(session)).toEqual(newer);
+		expect(entryReads).not.toHaveBeenCalled();
 	});
 });

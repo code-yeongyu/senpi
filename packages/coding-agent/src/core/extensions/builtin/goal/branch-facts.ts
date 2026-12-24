@@ -14,7 +14,13 @@ interface Position {
 	readonly entryCount: number;
 }
 
-const remembered = new WeakMap<ReadonlySessionManager, Position & { readonly facts: GoalBranchFacts }>();
+interface Memory {
+	/** Rises each time the facts are forgotten, so a read that was under way then can tell. */
+	readonly generation: number;
+	readonly known?: Position & { readonly facts: GoalBranchFacts };
+}
+
+const remembered = new WeakMap<ReadonlySessionManager, Memory>();
 
 function factsOf(entries: SessionEntry[], before?: GoalBranchFacts): GoalBranchFacts {
 	const userSpoke = entries.some((entry) => entry.type === "message" && entry.message.role === "user");
@@ -52,30 +58,54 @@ async function appendedSince(
  * reload keeps the session manager, so neither may trust what was remembered before it.
  */
 export function forgetGoalBranchFacts(session: ReadonlySessionManager): void {
-	remembered.delete(session);
+	remembered.set(session, { generation: generationOf(session) + 1 });
+}
+
+function generationOf(session: ReadonlySessionManager): number {
+	return remembered.get(session)?.generation ?? 0;
 }
 
 function positionOf(session: ReadonlySessionManager): Position {
 	return { sessionId: session.getSessionId(), leafId: session.getLeafId(), entryCount: session.getEntryCount() };
 }
 
+function isAt(session: ReadonlySessionManager, position: Position): boolean {
+	const now = positionOf(session);
+	return (
+		now.sessionId === position.sessionId && now.leafId === position.leafId && now.entryCount === position.entryCount
+	);
+}
+
 /**
  * The facts of the current branch as `getBranch()` shows it. That read parses every paged-out body from the session
  * file, so it runs once; later calls read only the entries appended since.
+ *
+ * The caller decides on the answer right away (continue a goal, complete it, nudge about todos), so a read the session
+ * overtook goes on until its answer is the present one. Only that answer is remembered.
  */
 export async function readGoalBranchFacts(session: ReadonlySessionManager): Promise<GoalBranchFacts> {
 	// A minimal session manager (test fakes, older hosts) offers only getBranch().
 	if (typeof session.getLeafId !== "function") return factsOf(await session.getBranch());
-	const before = remembered.get(session);
-	let position = positionOf(session);
-	const appended = before && (await appendedSince(session, before, position));
-	let facts: GoalBranchFacts;
-	if (before && appended) {
-		facts = factsOf(appended, before.facts);
-	} else {
-		position = positionOf(session);
-		facts = factsOf(await session.getBranch());
+	let before = remembered.get(session)?.known;
+	for (;;) {
+		const generation = generationOf(session);
+		let position = positionOf(session);
+		const appended = before && (await appendedSince(session, before, position));
+		let facts: GoalBranchFacts;
+		if (before && appended) {
+			facts = factsOf(appended, before.facts);
+		} else {
+			position = positionOf(session);
+			facts = factsOf(await session.getBranch());
+		}
+		if (generationOf(session) !== generation) {
+			before = remembered.get(session)?.known;
+			continue;
+		}
+		before = { ...position, facts };
+		if (isAt(session, position)) {
+			remembered.set(session, { generation, known: before });
+			return facts;
+		}
 	}
-	remembered.set(session, { ...position, facts });
-	return facts;
 }
