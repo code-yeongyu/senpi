@@ -146,6 +146,24 @@ describe("fullscreen render rate", { skip: !["arm64", "x64"].includes(process.ar
 		assert.strictEqual(await measureRenderIntervalMs((tui) => tui.setMaxRenderFps(30), fullscreen), 10);
 	});
 
+	it("takes the configured rate as an upper limit over SSH", async () => {
+		refreshRate = 100;
+		process.env.SSH_CONNECTION = "client";
+		try {
+			assert.strictEqual(await measureRenderIntervalMs((tui) => tui.setMaxRenderFps(30), fullscreen), 33);
+			// A change while it runs, after the lookup of the start has set the interval.
+			const changeLater = (tui: TUI) => process.nextTick(() => tui.setMaxRenderFps(30));
+			assert.strictEqual(await measureRenderIntervalMs(changeLater, fullscreen), 33);
+			const tui = new TuiAltScreen(new VirtualTerminal(80, 24));
+			tui.setMaxRenderFps(120);
+			assert.strictEqual(tui.maxRenderFps, 60);
+			tui.setMaxRenderFps(30);
+			assert.strictEqual(tui.maxRenderFps, 30);
+		} finally {
+			delete process.env.SSH_CONNECTION;
+		}
+	});
+
 	it("looks the display up again while keys arrive and on a resize, but not for the wheel or without the focus", async () => {
 		let now = 1_000;
 		mock.method(performance, "now", () => now);

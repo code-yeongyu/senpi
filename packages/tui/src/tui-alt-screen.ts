@@ -22,6 +22,7 @@ import {
 import { getLayoutNode } from "./layout-node.ts";
 import { decodeMouseButton, isMouseSequence, parseSgrMouseEvent, parseWheelEvent } from "./mouse-input.ts";
 import { type RegionScroll, scrollRegion } from "./scroll-region.ts";
+import { isSshSession } from "./ssh-session.ts";
 import {
 	reflowSelection,
 	selectionBounds,
@@ -262,7 +263,9 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	/** Cursor position sequence and visibility the last written frame left the terminal in; undefined when unknown. */
 	#cursorPosition: string | undefined;
 	#cursorVisible: boolean | undefined;
-	#maxRenderFps = DEFAULT_REFRESH_RATE;
+	#refreshRate = DEFAULT_REFRESH_RATE;
+	/** Applies only over SSH, where every frame crosses the network. */
+	#sshFpsLimit = Number.POSITIVE_INFINITY;
 	#refreshRateReadAt = 0;
 	/** The latest lookup; the result of an earlier one, or of one the focus left, is dropped. */
 	#refreshRateLookup = 0;
@@ -329,7 +332,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		options: TuiAltScreenOptions = {},
 	) {
 		super(terminal, showHardwareCursor, logDirectory);
-		this.setMinRenderInterval(1000 / this.#maxRenderFps);
+		this.setMinRenderInterval(1000 / this.maxRenderFps);
 		this.implicitDocument = {
 			render: (width) => super.render(width),
 			handleMouse: (event) => super.handleMouse(event),
@@ -360,9 +363,9 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		return this.getPrimaryScrollView().isFollowingEnd;
 	}
 
-	/** Frames per second this screen renders at most: the display's refresh rate. */
+	/** Frames per second this screen renders at most: the display's refresh rate, over SSH also the configured one. */
 	get maxRenderFps(): number {
-		return this.#maxRenderFps;
+		return isSshSession() ? Math.min(this.#refreshRate, this.#sshFpsLimit) : this.#refreshRate;
 	}
 
 	/** Every request but a {@link TRANSCRIPT_RENDER} means anything on the screen may have changed. */
@@ -378,8 +381,11 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 
 	private readonly requestScrollFrame = (): void => this.requestRender(false, TRANSCRIPT_RENDER);
 
-	/** Fullscreen follows the display, so a configured rate does not apply. */
-	override setMaxRenderFps(_fps: number): void {}
+	/** Fullscreen follows the display; over SSH the configured rate, at least 30fps, is an upper limit. */
+	override setMaxRenderFps(fps: number): void {
+		this.#sshFpsLimit = Math.max(30, fps);
+		this.setMinRenderInterval(1000 / this.maxRenderFps);
+	}
 
 	private async followDisplayRefreshRate(): Promise<void> {
 		if (!this.#focused) return;
@@ -387,8 +393,8 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		const lookup = ++this.#refreshRateLookup;
 		const refreshRate = (await displayRefreshRate()) ?? DEFAULT_REFRESH_RATE;
 		if (lookup !== this.#refreshRateLookup) return;
-		this.#maxRenderFps = refreshRate;
-		this.setMinRenderInterval(1000 / this.#maxRenderFps);
+		this.#refreshRate = refreshRate;
+		this.setMinRenderInterval(1000 / this.maxRenderFps);
 	}
 
 	setWheelScrollLines(lines: WheelScrollLines): void {

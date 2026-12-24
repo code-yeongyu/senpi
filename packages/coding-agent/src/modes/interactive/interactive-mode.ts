@@ -8880,13 +8880,12 @@ export class InteractiveMode {
 					},
 					onSmoothStreamingFpsChange: (fps) => {
 						this.settingsManager.setSmoothStreamingFps(fps);
+						// The reveals read the renderer's rate, so it changes first.
+						this.applySmoothStreamingRenderFps();
 						this.toolArgsReveal.refresh();
 						this.toolResultReveal.refresh();
-						if (this.settingsManager.getSmoothStreaming()) {
-							this.applySmoothStreamingRenderFps();
-							if (this.streamingMessage) {
-								this.streamingReveal.setTarget(this.streamingMessage);
-							}
+						if (this.settingsManager.getSmoothStreaming() && this.streamingMessage) {
+							this.streamingReveal.setTarget(this.streamingMessage);
 						}
 					},
 					onMermaidRenderingModeChange: (mode) => {
