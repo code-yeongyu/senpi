@@ -117,7 +117,7 @@ import { normalizeToolResultImages } from "../utils/tool-result-images.ts";
 import { AgentAbortProvenance, type AgentAbortSource } from "./agent-abort-provenance.ts";
 import { AgentBusyError } from "./agent-busy-error.ts";
 import { AgentRunContinuations, AgentSettlementInterruptedError } from "./agent-run-continuation.ts";
-import { AgentSettledDelivery, type DeferredAgentSettledAction, DeferredTurnClaim } from "./agent-settled-delivery.ts";
+import { AgentSettledDelivery, asksForTurn, type DeferredAgentSettledAction, DeferredTurnClaim } from "./agent-settled-delivery.ts";
 import { resolveAssistantUsageScope } from "./assistant-usage-scope.ts";
 import { formatNoApiKeyFoundMessage, formatNoModelSelectedMessage } from "./auth-guidance.ts";
 import { formatCompactionFailure } from "./compaction-failure-text.ts";
@@ -4182,6 +4182,14 @@ export class AgentSession {
 		// Input that arrived during the wait above has no other reader: the core is done with its queue (senpi#9618).
 		if (!interrupted && queueMayContinue?.()) return true;
 		this._isAgentRunActive = false;
+		// No later tool boundary writes a message this run accepted after its last one.
+		try {
+			this._flushPendingCustomMessages();
+		} catch (error) {
+			this._sessionLogger.warn("custom_message_write_failed", {
+				error: error instanceof Error ? error.message : String(error),
+			});
+		}
 		this._idleHolds.runSettled();
 		const kept = (this._resumeQueueAfterAbort && this._canRunKeptQueue()) || this._stopKeptPersonInput.hasKeptInput;
 		this._resumeQueueAfterAbort = false;
@@ -8879,6 +8887,7 @@ export class AgentSession {
 				: undefined;
 		const ticket = options?.ticket ?? engineTicket;
 		const generation = this._userAbortGeneration;
+		const stopped = (): boolean => asksForTurn(options) && generation !== this._userAbortGeneration;
 		// The same ticket admission as the held branch, before the payload is queued (senpi#3864).
 		const admission = ticket === undefined ? "admitted" : obligations.admission(ticket);
 		if (ticket !== undefined && admission !== "admitted") {
@@ -8934,7 +8943,7 @@ export class AgentSession {
 			} finally {
 				if (startsTurn) this._pendingCustomTurnHeaders--;
 			}
-			if (generation !== this._userAbortGeneration) {
+			if (stopped()) {
 				if (ticket && !obligations.externalTicket(ticket))
 					this._retireLifecycleDelivery(ticket, !this._isEngineDelivery(ticket));
 				deferredTurnClaim?.resolve("finished-without-start");
@@ -8948,7 +8957,7 @@ export class AgentSession {
 				releasedWake,
 				delivery,
 			);
-			if (ticket && generation !== this._userAbortGeneration) {
+			if (ticket && stopped()) {
 				const retainedForLater = [
 					...this.agent.peekQueuedMessages({ all: true }),
 					...this._pendingNextTurnMessages,
@@ -14888,7 +14897,7 @@ export class AgentSession {
 							...extensionFailureFields(err),
 						});
 					};
-					if (options?.triggerTurn === true) {
+					if (asksForTurn(options)) {
 						if (
 							this._agentSettledDelivery.deferTriggerTurn((claim) => {
 								this.sendCustomMessage(message, options, claim).catch(reportError);
