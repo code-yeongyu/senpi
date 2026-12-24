@@ -1,8 +1,8 @@
 import { mixColors } from "@earendil-works/pi-tui";
 import { type ThemeColor, theme } from "../theme/theme.ts";
 
-/** How much of the gauge color tints the filled part; more would cost the text on it its contrast. */
-const FILL_TINT = 0.35;
+/** How much of the gauge color tints the filled part; it stays faint so that the text on it comes first. */
+const FILL_TINT = 0.2;
 
 /** Draws a gauge behind single-width text: the background of the first `ratio` of the columns takes the tint. */
 export function paintGauge(

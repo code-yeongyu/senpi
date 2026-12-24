@@ -189,6 +189,16 @@ it("joins ultraworking and the goal time, sweeps nothing else, and leaves the li
 	expect(parts.map(stripAnsi)).toEqual(["⚡ <Ultraworking>", "• [Goal blocked]: x"]);
 });
 
+it("marks ultraworking with a bolt that takes the theme's color on a light theme", () => {
+	const statuses = new Map([["ulw-loop", "⚡ ultraworking"]]);
+	const same = (label: string) => label;
+	cleanups.push(() => initTheme("dark"));
+	initTheme("light");
+	expect(renderActivityStatuses(statuses, true, same, same).map(stripAnsi)).toEqual(["ϟ Ultraworking"]);
+	initTheme("dark");
+	expect(renderActivityStatuses(statuses, true, same, same).map(stripAnsi)).toEqual(["⚡ Ultraworking"]);
+});
+
 it("does not repeat why the goal is blocked", async () => {
 	const { harness, mode, base } = await createTuiLifecycle(cleanups);
 	const ui = invoke(mode, "createExtensionUIContext") as ExtensionUIContext;

@@ -122,7 +122,9 @@ function renderActivityStatus(text: string, styleLabel: (label: string) => strin
 	const rawLabel = labelEnd === -1 ? body : body.slice(0, labelEnd);
 	const label = rawLabel.charAt(0).toUpperCase() + rawLabel.slice(1);
 	const color = activityColor(label, body);
-	const marker = glyphs.trim() || "\u2022";
+	const glyph = glyphs.trim() || "\u2022";
+	// Terminals draw the high voltage sign as an emoji in its own color, which can be white; koppa takes the theme's.
+	const marker = glyph === "\u26a1" && theme.appearance === "light" ? "\u03df" : glyph;
 	const detail = body.slice(rawLabel.length);
 	const ratio = gaugeRatio(marker);
 	if (ratio !== undefined) {
