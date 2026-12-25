@@ -1,6 +1,6 @@
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { fauxAssistantMessage } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it } from "vitest";
 import { createScheduleExtension } from "../../../src/core/extensions/builtin/schedule/index.ts";
 import type { LiveTimerPort } from "../../../src/core/extensions/builtin/schedule/live-delivery.ts";
@@ -13,6 +13,7 @@ import { emitSessionShutdownEvent } from "../../../src/core/extensions/runner.ts
 import type { ExtensionAPI } from "../../../src/core/extensions/types.ts";
 import { SessionManager } from "../../../src/core/session-manager.ts";
 import { createHarness, createTestUiContext, type Harness } from "../harness.ts";
+import { settlesWithin } from "./issue-3811-resume-support.ts";
 
 const T0 = Date.parse("2026-10-23T08:00:00Z");
 const MARKER = "check the release";
@@ -47,6 +48,8 @@ describe("a scheduled prompt that comes due while a turn settles", () => {
 		readonly stop?: (harness: Harness) => Promise<unknown>;
 		readonly waits?: boolean;
 		readonly abortsRequest?: boolean;
+		/** Runs once the turn has ended, before the delivery is awaited. */
+		readonly beforeDelivered?: (harness: Harness) => Promise<unknown>;
 	}
 
 	/** Runs one turn whose end meets a due job and, in most cases, a person's stop. */
@@ -56,6 +59,7 @@ describe("a scheduled prompt that comes due while a turn settles", () => {
 		const claimed = Promise.withResolvers<void>();
 		const timer = new FakeTimer();
 		const requests: string[] = [];
+		const warnings: string[] = [];
 		let pass: Promise<void> | undefined;
 		let stopped: Promise<unknown> | undefined;
 		let aborted: Promise<void> | undefined;
@@ -103,7 +107,10 @@ describe("a scheduled prompt that comes due while a turn settles", () => {
 			},
 			T0,
 		);
-		await harness.session.bindExtensions({ mode: "tui", uiContext: createTestUiContext({}) });
+		await harness.session.bindExtensions({
+			mode: "tui",
+			uiContext: createTestUiContext({ notify: (message) => warnings.push(message) }),
+		});
 		harness.setResponses(
 			Array.from({ length: 4 }, () => (context: { messages: unknown[] }) => {
 				requests.push(JSON.stringify(context.messages));
@@ -115,13 +122,14 @@ describe("a scheduled prompt that comes due while a turn settles", () => {
 			}),
 		);
 		await harness.session.prompt("start");
+		await scenario.beforeDelivered?.(harness);
 		await Promise.all([pass, stopped, aborted]);
 		await harness.session.waitForIdle();
 		const fireAt = (ms: number) => {
 			now = ms;
 			return timer.fireNow();
 		};
-		return { harness, requests, dir, fireAt };
+		return { harness, requests, dir, fireAt, warnings };
 	}
 	const copies = (text: string | undefined) => (text ?? "").split(MARKER).length - 1;
 
@@ -202,6 +210,58 @@ describe("a scheduled prompt that comes due while a turn settles", () => {
 		expect(requests).toHaveLength(1);
 		const { jobs } = await listScheduledJobs(dir);
 		expect(jobs.map(({ state, job }) => [state, job.fireCount])).toEqual([["pending", 0]]);
+	});
+
+	it("does not hold a turn whose tool plans a schedule while the prompt is still being written", async () => {
+		const reached = Promise.withResolvers<void>();
+		const go = Promise.withResolvers<void>();
+		const { harness } = await settleWithDueJob({
+			stop: (h) => {
+				const manager = h.sessionManager;
+				const persist = manager.persistHeaderNow.bind(manager);
+				manager.persistHeaderNow = async () => {
+					manager.persistHeaderNow = persist;
+					reached.resolve();
+					await go.promise;
+					return persist();
+				};
+				return h.session.abort();
+			},
+			beforeDelivered: async (h) => {
+				await reached.promise;
+				h.setResponses([
+					() => {
+						go.resolve();
+						return fauxAssistantMessage(
+							fauxToolCall("schedule_prompt", { action: "create", prompt: "later", delaySeconds: 300 }),
+							{ stopReason: "toolUse" },
+						);
+					},
+					fauxAssistantMessage("ok"),
+				]);
+				await settlesWithin(h.session.prompt("next"), "the turn that plans a schedule");
+			},
+		});
+
+		expect(copies(JSON.stringify(harness.session.messages))).toBe(1);
+	});
+
+	it("tells the user when the session file refuses the prompt", async () => {
+		const { dir, warnings } = await settleWithDueJob({
+			stop: (h) => {
+				const manager = h.sessionManager;
+				const append = manager.appendCustomMessageEntry.bind(manager);
+				manager.appendCustomMessageEntry = (...args) => {
+					if (JSON.stringify(args[1]).includes(MARKER)) throw new Error("disk full");
+					return append(...args);
+				};
+				return h.session.abort();
+			},
+		});
+
+		expect(warnings.filter((warning) => warning.includes("could not be delivered: disk full"))).toHaveLength(1);
+		const { jobs } = await listScheduledJobs(dir);
+		expect(jobs.map(({ state }) => state)).toEqual(["failed"]);
 	});
 
 	it("starts one turn with the prompt when nobody stops the session", async () => {

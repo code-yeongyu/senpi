@@ -109,8 +109,8 @@ export interface LiveDeliveryDeps {
 export interface LiveDelivery {
 	/** Whether this process delivers the current session's jobs itself. */
 	isLive(): boolean;
-	/** Run a pass now and re-arm the timer; passes are serialized. */
-	replan(): Promise<void>;
+	/** Queue a pass and re-arm the timer; passes are serialized. A tool must not wait for one: it may wait for that tool's turn. */
+	replan(): void;
 }
 
 export function registerLiveDelivery(pi: ExtensionAPI, deps: LiveDeliveryDeps): LiveDelivery {
@@ -187,6 +187,11 @@ export function registerLiveDelivery(pi: ExtensionAPI, deps: LiveDeliveryDeps): 
 						session.notify(`Scheduled prompt ${event.id} could not be delivered: ${event.error}`);
 				}
 			}
+			for (const event of result.events) {
+				// A refused no-turn write ends the occurrence in `failed/`: it is not retried, so the user hears about each one.
+				if (event.event === "fired" && event.outcome === "failed")
+					session.notify(`Scheduled prompt ${event.id} could not be delivered: ${event.error}`);
+			}
 			session.warned = failing;
 		} catch (error) {
 			// The schedule directory could not be read or written: say so once, and try again later rather than drop the jobs.
@@ -255,6 +260,8 @@ export function registerLiveDelivery(pi: ExtensionAPI, deps: LiveDeliveryDeps): 
 
 	return {
 		isLive: () => live !== undefined,
-		replan: () => (live === undefined ? Promise.resolve() : replanFor(live)),
+		replan: () => {
+			if (live !== undefined) void replanFor(live);
+		},
 	};
 }
