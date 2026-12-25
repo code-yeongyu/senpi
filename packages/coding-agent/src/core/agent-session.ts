@@ -10475,7 +10475,8 @@ export class AgentSession {
 		inputOrigin: InputOrigin = "extension",
 		stopped = false,
 	): Promise<void> {
-		if (this._engineTurnHold.held && inputOrigin !== "person") {
+		// A stop starts no turn for a message it overtook, so that one is stored as a held message is.
+		if (stopped || (this._engineTurnHold.held && inputOrigin !== "person")) {
 			if (typeof content !== "string" && !content.every(part => part.type === "text" || part.type === "image")) {
 				deferredTurnClaim?.resolve("finished-without-start");
 				throw new Error("Cannot deliver extension media during a turn hold. Retry after resume.");
@@ -10488,7 +10489,7 @@ export class AgentSession {
 					// A held ask-user answer keeps its origin marker (senpi#3888 review).
 					...(options?.details === undefined ? {} : { details: options.details }),
 				},
-				{ triggerTurn: true, deliverAs: options?.deliverAs },
+				stopped ? { deliverAs: "steer" } : { triggerTurn: true, deliverAs: options?.deliverAs },
 				deferredTurnClaim,
 			);
 			return;
@@ -10534,20 +10535,10 @@ export class AgentSession {
 			throw error;
 		}
 
-		if (this._sizesOnlyStartup || stopped) {
-			// Size inspection makes no model call (#3483), and a person's stop starts none: queue the input instead of
-			// starting a turn. After a stop it is a steer, which the next turn's first request takes.
+		if (this._sizesOnlyStartup) {
+			// Size inspection makes no model call (#3483): queue the input instead of starting a turn.
 			try {
-				if (stopped)
-					await this._queueSteer(text, images, {
-						content: media,
-						textBlocks,
-						...(options?.ahead ? { ahead: true } : {}),
-						details: options?.details,
-						source: "extension",
-						inputOrigin,
-					});
-				else await this._queueFollowUp(text, images, { content: media, textBlocks, details: options?.details });
+				await this._queueFollowUp(text, images, { content: media, textBlocks, details: options?.details });
 			} finally {
 				deferredTurnClaim?.resolve("finished-without-start");
 				resolveBindingPromptReadiness?.();

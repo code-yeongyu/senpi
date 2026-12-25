@@ -220,8 +220,33 @@ describe("a wake notice that meets a person's stop", () => {
 		await settle(fixture);
 
 		expect(requestCount(fixture)).toBe(2);
+		fixture.h.session.clearQueue();
 		expect(await copiesInNextRequest(fixture, "[Answer to question q-1]")).toBe(1);
 		expect(requestCount(fixture)).toBe(3);
+	});
+
+	it("keeps two answers in the order they were given", async () => {
+		const { fixture } = await setup();
+		let halted: Promise<unknown> | undefined;
+		await runTurn(fixture, (ctx) => {
+			for (const requestId of ["q-1", "q-2"])
+				deliverAnswer(
+					fixture.api(),
+					ctx,
+					{ requestId, questions: [], waitForAnswer: false, timeoutMs: 1_000 },
+					{ status: "comment-submitted", answers: {}, unanswered: [], comment: "yes" },
+					"claude",
+				);
+			halted = fixture.h.session.abort();
+		});
+		await halted;
+		await settle(fixture);
+
+		const { messages } = await fixture.h.sessionManager.buildSessionContext();
+		expect(JSON.stringify(messages).match(/Answer to question q-\d/g)).toEqual([
+			"Answer to question q-1",
+			"Answer to question q-2",
+		]);
 	});
 
 	it("still drops an extension's own user message, which asks for a turn", async () => {
