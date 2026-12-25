@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -96,6 +97,57 @@ describe("remembered permission rules of a project (senpi#8870)", () => {
 		await host.runProbe("query_fixture", input, "run again");
 		expect(host.prompts()).toBe(1);
 		expect(await listRememberedPermissions(host.agentDir, host.cwd)).toEqual([]);
+	});
+
+	it("asks for a rule that was removed while the session was starting", async () => {
+		const first = await createLiveHost({ preset: "ask" });
+		await first.bind();
+		const run = (host: typeof first) => host.runProbe("shell_fixture", SHELL_FIXTURE_INPUT, "run shell");
+		const asked = run(first);
+		(await first.waitForPrompt()).resolve("Allow always");
+		await asked;
+
+		// The rules are read, and the removal lands before anything else of the start runs.
+		const store = approvedStorePath(first.agentDir, first.cwd);
+		const read = fs.readFileSync;
+		let removed = false;
+		fs.readFileSync = ((...args: Parameters<typeof read>) => {
+			const content = read(...args);
+			if (args[0] === store && !removed) {
+				removed = true;
+				writeFileSync(store, "");
+			}
+			return content;
+		}) as typeof read;
+		syncBuiltinESMExports();
+		const second = await createLiveHost({ preset: "ask", shareHostWith: first });
+		try {
+			await second.bind();
+		} finally {
+			fs.readFileSync = read;
+			syncBuiltinESMExports();
+		}
+		expect(removed).toBe(true);
+		const again = run(second);
+		(await second.waitForPrompt()).resolve("Deny");
+		await again;
+		expect(second.prompts()).toBe(1);
+	});
+
+	it("keeps an answer the store cannot hold across a preset change and another change of the store", async () => {
+		const host = await createLiveHost({ preset: "ask" });
+		await host.bind();
+		const input = { input: "first line\nsecond line" };
+		const asked = host.runProbe("query_fixture", input, "run");
+		(await host.waitForPrompt()).resolve("Allow always");
+		await asked;
+		for (const preset of ["accept-edits", "ask"]) {
+			host.setPreset(preset);
+			await host.runProbe("query_fixture", input, `run under ${preset}`);
+		}
+		appendApproved(host.agentDir, host.cwd, [rule("bash", "git *")]);
+		await host.runProbe("query_fixture", input, "run again");
+		expect(host.prompts()).toBe(1);
 	});
 
 	it("waits for another host's change to the store and keeps it", async () => {

@@ -27,7 +27,7 @@ import { showPermissionPrompt } from "./prompt.ts";
 import { PermissionService } from "./service.ts";
 import { loadPermissionSettings } from "./settings.ts";
 import { assertPermissionSettingsLoaded } from "./settings-load-guard.ts";
-import { appendApproved } from "./storage.ts";
+import { appendApproved, approvedFileVersion } from "./storage.ts";
 import { createWalkEntryPolicy } from "./walk-entry-policy.ts";
 import {
 	CorrectedError,
@@ -230,7 +230,7 @@ export default function permissionSystemExtension(pi: ExtensionAPI): void {
 		);
 		setupError = null;
 		try {
-			loadPermissionRules(ctx.cwd, [], ctx.agentDir);
+			loadPermissionRules(ctx.cwd, ctx.agentDir);
 		} catch (error) {
 			// The runner reports a throwing handler and keeps the session running, so a rules
 			// failure must block tool calls itself instead of leaving them unchecked (#2617).
@@ -243,8 +243,8 @@ export default function permissionSystemExtension(pi: ExtensionAPI): void {
 		retireAuthorizers.set(contextKey(ctx), registerDispatchAuthorizer(contextKey(ctx), dispatchAuthorizer, ctx));
 	};
 
-	// `sessionApproved` carries this session's "Always" answers, not yet written to disk, across a reload.
-	const loadPermissionRules = (cwd: string, sessionApproved: Ruleset = [], agentDir?: string): void => {
+	// `answered` is the service whose "Always" answers, those the store does not hold, carry over a reload.
+	const loadPermissionRules = (cwd: string, agentDir?: string, answered?: PermissionService): void => {
 		// The session's own agentDir scopes global settings; an ambient default would miss the
 		// settings a host session actually runs with (senpi#2465).
 		const settingsManager =
@@ -265,6 +265,7 @@ export default function permissionSystemExtension(pi: ExtensionAPI): void {
 		}
 
 		assertPermissionSettingsLoaded(settingsManager);
+		const loadedAt = agentDir === undefined ? undefined : { version: approvedFileVersion(agentDir, cwd) };
 		const loadedSettings = loadPermissionSettings(
 			settingsManager,
 			cliRuleset,
@@ -281,13 +282,15 @@ export default function permissionSystemExtension(pi: ExtensionAPI): void {
 		const previous = service;
 		service = new PermissionService(
 			staticRuleset,
-			[...approved, ...sessionApproved],
+			approved,
 			createEventEmitter(pi),
 			{ name: loadedSettings.preset, layer: loadedSettings.presetLayer },
 			cwd,
 			agentDir,
 			sharedPathIdentityResolver(),
+			loadedAt,
 		);
+		if (answered) service.carryAnswers(answered);
 		previous?.dispose();
 		if (cellSession) updateCellEnforcement(cellSession, staticRuleset, activePreset);
 	};
@@ -319,10 +322,9 @@ export default function permissionSystemExtension(pi: ExtensionAPI): void {
 		) {
 			return;
 		}
-		const sessionApproved = service ? service.getSessionApproved() : [];
 		setupError = null;
 		try {
-			loadPermissionRules(cwd, sessionApproved, agentDir);
+			loadPermissionRules(cwd, agentDir, service ?? undefined);
 		} catch (error) {
 			setupError = getReason(error);
 			if (cellSession) updateCellEnforcement(cellSession, staticRuleset, activePreset, true);
