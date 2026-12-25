@@ -469,9 +469,17 @@ export function elideOldImages(messages: Message[], options?: ElideOldImagesOpti
 	});
 }
 
+/**
+ * Convert a session's own conversation request, whose messages nothing shortens or drops afterwards. Requests that
+ * still cut the converted messages, such as a compaction summary, use {@link convertToLlmForTransport}.
+ */
+export function convertToLlmForRequest(messages: AgentMessage[], options: TransportConvertOptions): Message[] {
+	return projectRepeatedText(convertToLlmForTransport(messages, options));
+}
+
 /** Convert messages for the main provider transport and apply its image policy. */
 export function convertToLlmForTransport(messages: AgentMessage[], options: TransportConvertOptions): Message[] {
-	const converted = projectRepeatedText(convertToLlm(messages));
+	const converted = convertToLlm(messages);
 	if (!options.blockImages) return elideOldImages(converted, options);
 
 	return converted.map((message) => {

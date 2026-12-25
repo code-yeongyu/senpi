@@ -6,7 +6,8 @@ import type { AssistantMessage, Message } from "@earendil-works/pi-ai";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { serializeConversation } from "../../src/core/compaction/utils.ts";
 import { admitCursorHistory, CURSOR_TOOL_RESULT_MAX_CHARS } from "../../src/core/cursor-history-admission.ts";
-import { convertToLlm, convertToLlmForTransport } from "../../src/core/messages.ts";
+import { normalizeSummarizationTurnOrder } from "../../src/core/extensions/builtin/compaction/summarization-turn-order.ts";
+import { convertToLlm, convertToLlmForRequest, convertToLlmForTransport } from "../../src/core/messages.ts";
 import { SessionManager } from "../../src/core/session-manager.ts";
 
 const OUTPUT = Array.from({ length: 20 }, (_, row) => `row ${row} of the finished cell`).join("\n");
@@ -62,7 +63,7 @@ function notice(output = OUTPUT): AgentMessage {
 }
 
 function send(messages: AgentMessage[]): Message[] {
-	return convertToLlmForTransport(messages, { blockImages: false });
+	return convertToLlmForRequest(messages, { blockImages: false });
 }
 
 function textOf(message: Message | undefined): string {
@@ -189,12 +190,15 @@ describe("text two messages declare", () => {
 		expect(textOf(send(admission.messages ?? []).at(-1))).toContain(long);
 	});
 
-	it("stays whole in the text a compaction summarizes, which cuts tool results", () => {
+	// A summary request cuts tool results from its text, or drops the messages before the first user message.
+	it("stays whole in what a compaction summarizes, as text and as messages", () => {
 		const long = OUTPUT.repeat(10);
+		const instruction: AgentMessage = { role: "user", content: "Summarize the conversation.", timestamp: 4 };
+		const messages = [assistant("p1"), peek("p1", long), notice(long), instruction];
 
-		const source = serializeConversation(convertToLlm([assistant("p1"), peek("p1", long), notice(long)]));
-
-		expect(source).toContain(long);
+		expect(serializeConversation(convertToLlm(messages))).toContain(long);
+		const replayed = convertToLlmForTransport(messages, { blockImages: false });
+		expect(textOf(normalizeSummarizationTurnOrder(replayed)[0])).toContain(long);
 	});
 
 	it("is not projected again when a sent request is converted once more", () => {

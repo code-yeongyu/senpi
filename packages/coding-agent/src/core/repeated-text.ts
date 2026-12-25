@@ -18,7 +18,7 @@ type DeclaringMessage = Extract<Message, { role: "user" | "toolResult" }>;
  * earlier message in `messages` counts, so a request that lost the earlier message carries the later copy in full.
  *
  * Call it on the messages as they are sent. A step that shortens or drops messages afterwards (history admission,
- * summary serialization) could cut the earlier copy and leave the line without its text.
+ * a compaction summary) could cut the earlier copy and leave the line without its text.
  */
 export function projectRepeatedText(messages: Message[]): Message[] {
 	const shown = new Map<string, Set<string>>();
