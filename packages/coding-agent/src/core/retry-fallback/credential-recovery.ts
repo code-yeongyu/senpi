@@ -10,9 +10,8 @@ type RecoveryDeps = Pick<RetryFallbackControllerDeps, "recoveryRevision" | "cool
  * that account, so when the original provider's login id moved since the episode began, the
  * billing pin and the original's cooldown, unusable mark and circuit are released and the
  * existing revert path tries it once. A still-dead original falls back again and pins with the
- * fresh id. This step reads the store at a turn boundary only while a billing pin holds; the
- * other read is `applyCandidate` (controller.ts), once when an episode begins at its first
- * fallback switch, to record the starting id. A token refresh keeps the id or drops it to "", and
+ * fresh id. The caller reads the store at a turn boundary only while a billing pin holds, or while a
+ * hold keeps a return waiting; the other read records the starting id when an episode begins. A token refresh keeps the id or drops it to "", and
  * an id that is gone ("") is no sign-in, so neither releases (senpi#4099).
  */
 export async function releaseOnCredentialChange(
@@ -21,7 +20,7 @@ export async function releaseOnCredentialChange(
 	deps: RecoveryDeps,
 	unusable: UnusableEntries,
 ): Promise<void> {
-	if (!state.pinnedByBilling || state.recoveryRevision === undefined || !deps.recoveryRevision) return;
+	if (state.recoveryRevision === undefined || !deps.recoveryRevision) return;
 	const revision = await deps.recoveryRevision(original.provider);
 	if (!revision || revision === state.recoveryRevision) return;
 	state.recoveryRevision = revision;

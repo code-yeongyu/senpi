@@ -53,7 +53,6 @@ import {
 	contentText,
 	isToolCallRecoveryStreamFailure,
 	type JsonObject,
-	normalizeProviderId,
 	providerNotConfiguredMessage,
 	SERVER_FALLBACK_ABORTED_DIAGNOSTIC,
 	supportsAllowedToolChoice,
@@ -441,7 +440,7 @@ import {
 	followProviderAccountChanges,
 	RetryFallbackController,
 } from "./retry-fallback/controller.ts";
-import type { ModelProbeResult } from "./retry-fallback/controller-types.ts";
+import type { ModelProbeResult, WaitingPrompt } from "./retry-fallback/controller-types.ts";
 import { SelectorCooldowns } from "./retry-fallback/cooldown.ts";
 import {
 	classifyRateLimitedWait,
@@ -2457,8 +2456,11 @@ export class AgentSession {
 				});
 				this._modelSwitchMarkers.record({ from, to: `${model.provider}/${model.id}`, reason });
 			},
-			returnWouldCompact: (model, pendingPromptTokens) => this._wouldCompactOn(model, pendingPromptTokens),
-			probeModel: (model) => this._probeModel(model, AbortSignal.timeout(RETURN_PROBE_TIMEOUT_MS)),
+			returnWouldCompact: (model, promptTokens) => this._wouldCompactOn(model, promptTokens),
+			probeModel: (model, signal) => {
+				const bound = AbortSignal.timeout(RETURN_PROBE_TIMEOUT_MS);
+				return this._probeModel(model, signal ? AbortSignal.any([signal, bound]) : bound);
+			},
 			isCandidateRefusal: (error) => error instanceof ModelUsabilityBudgetError,
 			emit: (event) => {
 				this._emit(event);
@@ -7768,10 +7770,10 @@ export class AgentSession {
 		// Turn boundary: restore the primary model if the fallback cooldown expired.
 		if (!this.isStreaming) {
 			try {
-				await this._maybeRestoreFallbackPrimary(
-					"turn",
-					estimatePendingPromptTokens({ prompt: text, images: options?.images }),
-				);
+				await this._maybeRestoreFallbackPrimary("turn", {
+					tokens: estimatePendingPromptTokens({ prompt: text, images: options?.images }),
+					signal: options?.signal,
+				});
 				const guarded = this._guardAccountHolds(attributionOf(options));
 				claudeRecheckProvider = guarded instanceof Promise ? await guarded : guarded;
 			} catch (error) {
@@ -11541,10 +11543,10 @@ export class AgentSession {
 	}
 
 	/** Whether a prompt on `model` would first shorten the conversation: cut to fit, or compacted at its threshold. */
-	private _wouldCompactOn(model: Model<Api>, pendingPromptTokens = 0): boolean {
+	private _wouldCompactOn(model: Model<Api>, promptTokens = 0): boolean {
 		if (model.contextWindow <= 0) return false;
 		if (this._projectSwitchCut(model, this._getSwitchFitCharge(model))?.needed) return true;
-		const contextTokens = this._estimatePrePromptContextTokens(this._persistedContextMessages()) + pendingPromptTokens;
+		const contextTokens = this._estimatePrePromptContextTokens(this._persistedContextMessages()) + promptTokens;
 		const { atHardLimit, overProactiveThreshold } = this._compactionPressure(model, contextTokens);
 		return atHardLimit || overProactiveThreshold;
 	}
@@ -11566,22 +11568,9 @@ export class AgentSession {
 			if (error instanceof ModelUsabilityBudgetError) return;
 			throw error;
 		}
-		const lastFailure = (await this.sessionManager.getBranch()).findLast(
-			(entry) =>
-				entry.type === "message" &&
-				entry.message.role === "assistant" &&
-				entry.message.stopReason === "error" &&
-				normalizeProviderId(entry.message.provider) === original.provider &&
-				entry.message.model === original.id,
-		);
-		const limitedUntil =
-			lastFailure?.type === "message" && lastFailure.message.role === "assistant"
-				? limitResetAt(lastFailure.message, lastFailure.message.timestamp)
-				: undefined;
-		const thinking = this._retryFallback.resumeEpisode(
+		const thinking = await this._retryFallback.resumeEpisode(
 			{ model: original, thinkingLevel: this.thinkingLevel },
 			fallback,
-			limitedUntil,
 		);
 		if (thinking === undefined) return;
 		await this._switchActiveModel(fallback, {
@@ -12081,10 +12070,10 @@ export class AgentSession {
 
 	private async _maybeRestoreFallbackPrimary(
 		boundary: "turn" | "continuation" = "turn",
-		pendingPromptTokens = 0,
+		waiting?: WaitingPrompt,
 	): Promise<void> {
 		try {
-			await this._retryFallback.maybeRestorePrimary(boundary, pendingPromptTokens);
+			await this._retryFallback.maybeRestorePrimary(boundary, waiting);
 			await this._retryFallback.rerouteAroundOpenCircuit();
 		} catch (error) {
 			this._retryFallback.clear();

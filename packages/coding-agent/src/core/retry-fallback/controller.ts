@@ -20,6 +20,7 @@ import type {
 	FallbackReason,
 	FallbackRungRefusal,
 	RetryFallbackControllerDeps,
+	WaitingPrompt,
 } from "./controller-types.ts";
 import { releaseOnCredentialChange, releaseOnLimitReset } from "./credential-recovery.ts";
 import type { AccountLimits } from "../subscription-limits/limit-store.ts";
@@ -249,9 +250,13 @@ export class RetryFallbackController {
 	 * the circuit's 30-minute ceiling) is not restored before that hold ends (senpi#3347).
 	 * At a turn boundary, a changed credential on the original's provider first releases
 	 * its billing pin and parks (senpi#4099).
-	 * Under every policy, a return that would shorten the conversation waits until the original answers.
+	 * Under every policy, a return that would shorten the conversation waits until the original answers,
+	 * unless the fallback itself is known unusable.
 	 */
-	async maybeRestorePrimary(boundary: "turn" | "continuation" = "turn", pendingPromptTokens = 0): Promise<boolean> {
+	async maybeRestorePrimary(
+		boundary: "turn" | "continuation" = "turn",
+		waiting: WaitingPrompt = {},
+	): Promise<boolean> {
 		const revertPolicy = this.deps.getSettings().revertPolicy;
 		const heldForNetworkBlip = this.heldForNetworkBlip && boundary === "continuation";
 		if (boundary === "turn") this.heldForNetworkBlip = false;
@@ -261,21 +266,23 @@ export class RetryFallbackController {
 		const selector = parseFallbackSelector(state.originalSelector, this.deps.registry);
 		const model = selector && this.deps.registry.find(selector.provider, selector.id);
 		if (!model) return false;
+		const isStranded = () => this.unusable.isUnusable(current.model) && !this.unusable.isUnusable(model);
 		if (revertPolicy === "turn") {
 			if (boundary !== "turn" || !this.deps.isAuthAvailable(model.provider)) return false;
-			if (!(await this.canReturnTo(model, pendingPromptTokens))) return false;
+			if (!isStranded() && !(await this.canReturnTo(model, state, waiting))) return false;
 			return await this.revertTo(model, state, current, false);
 		}
-		if (boundary === "turn") await releaseOnCredentialChange(state, model, this.deps, this.unusable);
+		if (boundary === "turn" && state.pinnedByBilling)
+			await releaseOnCredentialChange(state, model, this.deps, this.unusable);
 		releaseOnLimitReset(state, model, this.deps, this.unusable);
 		if (state.pinned || !this.deps.isAuthAvailable(model.provider)) return false;
-		const stranded = this.unusable.isUnusable(current.model) && !this.unusable.isUnusable(model);
+		const stranded = isStranded();
 		if (
 			!stranded &&
 			(heldForNetworkBlip || this.unusable.isUnusable(model) || !this.originalRecovered(state, revertPolicy))
 		)
 			return false;
-		if (!(await this.canReturnTo(model, pendingPromptTokens))) return false;
+		if (!stranded && !(await this.canReturnTo(model, state, waiting))) return false;
 		return await this.revertTo(model, state, current, stranded);
 	}
 
@@ -284,26 +291,30 @@ export class RetryFallbackController {
 	 * the prompt when the original cannot write the summary, so it waits out a known hold and then needs one answer
 	 * from the original; a failed answer starts the next hold.
 	 */
-	private async canReturnTo(model: Model<Api>, pendingPromptTokens: number): Promise<boolean> {
-		if (!this.deps.probeModel || !this.deps.returnWouldCompact?.(model, pendingPromptTokens)) return true;
+	private async canReturnTo(model: Model<Api>, state: ActiveFallbackState, waiting: WaitingPrompt): Promise<boolean> {
+		if (!this.deps.probeModel || !this.deps.returnWouldCompact?.(model, waiting.tokens ?? 0)) return true;
 		const selector = formatSelector(model);
-		if (this.deps.cooldowns.isSuppressed(selector) || this.unusable.isUnusable(model)) return false;
+		const isHeld = () => this.deps.cooldowns.isSuppressed(selector) || this.unusable.isUnusable(model);
+		if (isHeld()) await releaseOnCredentialChange(state, model, this.deps, this.unusable);
+		if (isHeld()) return false;
 		// The recovery check may have claimed the circuit's single probe; this request takes it instead.
 		this.probes.release();
-		const { ok, errorMessage } = await this.deps.probeModel(model);
-		if (!ok && errorMessage !== undefined) this.deps.cooldowns.note(selector, { errorMessage });
+		const { ok, errorMessage } = await this.deps.probeModel(model, waiting.signal);
+		if (!ok && errorMessage !== undefined && !waiting.signal?.aborted)
+			this.deps.cooldowns.note(selector, { errorMessage });
 		return ok;
 	}
 
 	/**
 	 * Rebuilds the episode of a session that was closed on `fallback`, so a reopened session returns under the same
-	 * rules. Answers the fallback's thinking level, or undefined when the chain no longer leads there.
+	 * rules. No hold is restored: the login may have changed since, so the first turn asks the original, and a limit
+	 * that still stands answers with its reset. Answers the fallback's thinking level, or undefined when the chain no
+	 * longer leads there.
 	 */
-	resumeEpisode(
+	async resumeEpisode(
 		original: { model: Model<Api>; thinkingLevel: ThinkingLevel },
 		fallback: Model<Api>,
-		limitedUntil: number | undefined,
-	): ThinkingLevel | undefined {
+	): Promise<ThinkingLevel | undefined> {
 		const chainKey = this.managedChainKey(original);
 		if (!chainKey || !this.deps.isAuthAvailable(fallback.provider)) return undefined;
 		const rung = (this.canonicalChains()[chainKey] ?? [])
@@ -311,10 +322,10 @@ export class RetryFallbackController {
 			.find((entry) => entry?.provider === fallback.provider && entry.id === fallback.id);
 		if (!rung) return undefined;
 		const originalSelector = formatSelector(original.model);
-		const remainingMs = (limitedUntil ?? 0) - this.deps.cooldowns.wallClock();
-		if (remainingMs > 0) this.deps.cooldowns.note(originalSelector, { retryAfterMs: remainingMs });
 		const thinking = this.selectThinking(rung, fallback, original.thinkingLevel);
+		const recoveryRevision = await this.deps.recoveryRevision?.(original.model.provider);
 		this.state = {
+			...(recoveryRevision === undefined ? {} : { recoveryRevision }),
 			chainKey,
 			originalSelector,
 			originalThinkingLevel: original.thinkingLevel,
