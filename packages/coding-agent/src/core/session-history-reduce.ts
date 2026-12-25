@@ -169,8 +169,11 @@ export function foldBranchAtLoad<S, T>(spec: {
 /** The registered folds for one load; `seed` hands their states to the loaded session's reductions. */
 export class LoadFolds {
 	private readonly folds = loadFoldFactories.map((create) => create());
+	/** The entries the load parsed, bodies included, by id: the branch an opened session projects without reading again. */
+	readonly bodies = new Map<string, SessionEntry>();
 
 	add(entry: SessionEntry, reference = entry, line?: string): void {
+		this.bodies.set(entry.id, entry);
 		for (let i = this.folds.length - 1; i >= 0; i--) {
 			try {
 				this.folds[i]?.add(entry, reference, line);

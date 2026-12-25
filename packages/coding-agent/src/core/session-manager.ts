@@ -1439,6 +1439,18 @@ export class SessionManager {
 	private residentStore = new ResidentStringStore();
 	// The opened file's line index (senpi#3968, senpi#7775): the loaded entries' skeletons name it.
 	private pages: SessionFilePages | undefined;
+	// The leaf path as the last load parsed it, bodies included (see _captureLoadedBranch): answers the branch and
+	// context reads that follow an open without reading the file again. Appends on the same leaf extend it; any
+	// other change to the history, or the idle release, drops it.
+	private loadedBranch:
+		| {
+				readonly entries: SessionEntry[];
+				generation: number;
+				count: number;
+				leafId: string | null;
+				mutationCount: number;
+		  }
+		| undefined;
 	// Aborted by dispose(): every read and stream pending then rejects with SessionDisposedError and closes its handle.
 	// dispose() then arms a new one, so a manager its runtime keeps (an in-memory fork) answers later reads.
 	private disposal = new AbortController();
@@ -1747,6 +1759,73 @@ export class SessionManager {
 		this.mutationCount++;
 		this.flushed = true;
 		this.ownedHeaderFile = undefined;
+		this._captureLoadedBranch();
+	}
+
+	/**
+	 * Keeps the leaf path the load just parsed, bodies included, for the reads that follow an open (the runtime's
+	 * context, the session_start readers): the load had every body at hand before its skeletons replaced it, so those
+	 * reads cost no second pass over the file. The rows are the materialised entries a read of the mirror's path
+	 * returns. A mutation (append, branch, edit, compaction), a reload or `dropMaterializedCaches` makes it stale.
+	 */
+	private _captureLoadedBranch(): void {
+		const folds = this.pages?.folds;
+		const bodies = folds?.bodies;
+		this.loadedBranch = undefined;
+		if (bodies === undefined || bodies.size === 0) return;
+		const entries = this._structuralBranch().map((skeleton) => {
+			const body = bodies.get(skeleton.id);
+			if (body === undefined) return this.callKeys.strip(skeleton);
+			return this.callKeys.strip(overlaySkeleton(skeleton, body, skeletonLine(skeleton)?.token ?? ""));
+		});
+		this.loadedBranch = {
+			entries,
+			generation: this.historyGeneration,
+			count: this.fullEntryCount,
+			leafId: this.leafId,
+			mutationCount: this.mutationCount,
+		};
+		folds?.bodies.clear();
+	}
+
+	/** An append on the cached leaf extends the loaded branch with the new entry, materialised; anything else drops it. */
+	private _extendLoadedBranch(entry: SessionEntry): void {
+		const loaded = this.loadedBranch;
+		if (
+			loaded === undefined ||
+			loaded.generation !== this.historyGeneration ||
+			loaded.count !== this.fullEntryCount ||
+			loaded.leafId !== entry.parentId
+		) {
+			this.loadedBranch = undefined;
+			return;
+		}
+		loaded.entries.push(this.residentStore.materialize(entry));
+		loaded.leafId = entry.id;
+		loaded.count += 1;
+		loaded.mutationCount = this.mutationCount + 1;
+	}
+
+	/** The loaded entry with that id, while the loaded branch still is the session's leaf path. */
+	private _loadedEntryIfCurrent(id: string | null): SessionEntry | undefined {
+		if (id === null) return undefined;
+		return this._loadedBranchIfCurrent()?.find((entry) => entry.id === id);
+	}
+
+	/** The loaded branch while it still is the session's leaf path as the last load left it. */
+	private _loadedBranchIfCurrent(): readonly SessionEntry[] | undefined {
+		const loaded = this.loadedBranch;
+		if (loaded === undefined) return undefined;
+		if (
+			loaded.generation !== this.historyGeneration ||
+			loaded.count !== this.fullEntryCount ||
+			loaded.leafId !== this.leafId ||
+			loaded.mutationCount !== this.mutationCount
+		) {
+			this.loadedBranch = undefined;
+			return undefined;
+		}
+		return loaded.entries;
 	}
 
 	/**
@@ -2782,6 +2861,7 @@ export class SessionManager {
 	}
 
 	private _commitEntry(residentEntry: SessionEntry): void {
+		this._extendLoadedBranch(residentEntry);
 		this.fileEntries.push(residentEntry);
 		this.entryOrdersById.set(residentEntry.id, this.fileEntries.length - 1);
 		this.leafId = residentEntry.id;
@@ -3180,6 +3260,7 @@ export class SessionManager {
 	}
 
 	private _trimMirrorAfterCompaction(compaction: CompactionEntry): void {
+		this.loadedBranch = undefined;
 		// Until the first flush finishes, this array is the only copy, including the header writer's buffer.
 		if (!this.persist || !this.flushed) return;
 		const firstKeptIndex = this.fileEntries.findIndex((entry) => entry.id === compaction.firstKeptEntryId);
@@ -3379,6 +3460,8 @@ export class SessionManager {
 
 	/** The leaf entry with its bodies, read from the session file (senpi#3968). */
 	async getLeafEntry(options?: ReadOptions): Promise<SessionEntry | undefined> {
+		const cached = options?.signal?.aborted === true ? undefined : this._loadedEntryIfCurrent(this.leafId);
+		if (cached !== undefined) return cached;
 		const entry = this.leafId ? this.byId.get(this.leafId) : undefined;
 		if (entry === undefined) return undefined;
 		const [materialized] = await this._read(options, (reader) => reader.materialize([entry]));
@@ -3387,6 +3470,8 @@ export class SessionManager {
 
 	/** The entry with its bodies; an entry a compaction trimmed from the mirror is found in the whole history. */
 	async getEntry(id: string, options?: ReadOptions): Promise<SessionEntry | undefined> {
+		const cached = options?.signal?.aborted === true ? undefined : this._loadedEntryIfCurrent(id);
+		if (cached !== undefined) return cached;
 		const resident = this.byId.get(id);
 		const trimmed = resident === undefined && this.mirrorTrimmed && this.sessionFile !== undefined;
 		const history = trimmed ? this._historySnapshot(undefined, this.fullEntryCount) : undefined;
@@ -3458,6 +3543,10 @@ export class SessionManager {
 		fromId?: string,
 		options?: ReadOptions & { readonly forCompaction?: boolean; readonly warmAnchor?: WarmAnchorSnapshot },
 	): Promise<SessionEntry[]> {
+		if (fromId === undefined && options === undefined) {
+			const loaded = this._loadedBranchIfCurrent();
+			if (loaded !== undefined) return [...loaded];
+		}
 		// An explicit start the mirror does not hold is looked up in the whole history of a trimmed mirror.
 		if (fromId !== undefined && !this.byId.has(fromId) && this.mirrorTrimmed && this.sessionFile) {
 			return this._fullBranch(fromId, options);
@@ -3589,6 +3678,11 @@ export class SessionManager {
 
 	/** The current leaf's path, read with its bodies (senpi#3968), then projected: the projection never sees a token. */
 	private async _projectCurrent(options: ReadOptions | undefined): Promise<ReturnType<typeof projectSession>> {
+		const loaded = options?.signal?.aborted === true ? undefined : this._loadedBranchIfCurrent();
+		if (loaded !== undefined) {
+			const branch = [...loaded];
+			return projectSession(branch, this.leafId, undefined, branch);
+		}
 		const path = this._structuralBranch();
 		const leafId = this.leafId;
 		const materialized = await this._read(options, (reader) => reader.materialize(path));
@@ -3887,6 +3981,7 @@ export class SessionManager {
 	dropMaterializedCaches(): void {
 		this.compactEntriesCache = null;
 		this.pagedHistory = null;
+		this.loadedBranch = undefined;
 	}
 
 	/** Whether a trimmed mirror's whole history is held. */
@@ -3977,6 +4072,7 @@ export class SessionManager {
 			throw new Error(`Entry ${branchFromId} not found`);
 		}
 		const from = this.transcriptJournal && this._structuralProjection().entries;
+		this.loadedBranch = undefined;
 		this.leafId = branchFromId;
 		this.mutationCount++;
 		this.transcriptJournal?.record({ kind: "leaf", leafId: branchFromId, ...this._branchFlow(from) });
@@ -3989,6 +4085,7 @@ export class SessionManager {
 	 */
 	resetLeaf(): void {
 		const from = this.transcriptJournal && this._structuralProjection().entries;
+		this.loadedBranch = undefined;
 		this.leafId = null;
 		this.mutationCount++;
 		this.transcriptJournal?.record({ kind: "leaf", leafId: null, ...this._branchFlow(from) });
