@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { deliverAnswer } from "../../../src/core/extensions/builtin/ask-user/tool.ts";
-import type { ExtensionContext } from "../../../src/core/extensions/types.ts";
+import type { ExtensionContext, QuestionResponse } from "../../../src/core/extensions/types.ts";
 import { type ResumeFixture, resumeFixture, settle } from "./issue-3811-resume-support.ts";
 
 const NOTICE = "the watched command finished";
@@ -193,7 +193,17 @@ describe("a wake notice that meets a person's stop", () => {
 		expect(await copiesInNextRequest(fixture)).toBe(1);
 	});
 
-	it.each(["abort", "stop"] as const)("keeps a person's answer when %s() lands in agent_settled", async (halt) => {
+	const OUTCOMES: readonly QuestionResponse[] = [
+		{ status: "comment-submitted", answers: {}, unanswered: [], comment: "use the blue one" },
+		{ status: "cancelled", cancelOrigin: "user", answers: { q1: { selected: ["A"] } }, unanswered: ["q2"] },
+		{ status: "timed_out", answers: {}, unanswered: ["q1"] },
+	];
+	it.each(
+		OUTCOMES.flatMap((response) => [
+			{ response, status: response.status, halt: "abort" } as const,
+			{ response, status: response.status, halt: "stop" } as const,
+		]),
+	)("keeps a $status question's outcome when $halt() lands in agent_settled", async ({ response, halt }) => {
 		const { fixture } = await setup();
 		let halted: Promise<unknown> | undefined;
 		await runTurn(fixture, (ctx) => {
@@ -201,7 +211,7 @@ describe("a wake notice that meets a person's stop", () => {
 				fixture.api(),
 				ctx,
 				{ requestId: "q-1", questions: [], waitForAnswer: false, timeoutMs: 1_000 },
-				{ status: "comment-submitted", answers: {}, unanswered: [], comment: "use the blue one" },
+				response,
 				"claude",
 			);
 			halted = fixture.h.session[halt]();
@@ -210,7 +220,7 @@ describe("a wake notice that meets a person's stop", () => {
 		await settle(fixture);
 
 		expect(requestCount(fixture)).toBe(2);
-		expect(await copiesInNextRequest(fixture, "use the blue one")).toBe(1);
+		expect(await copiesInNextRequest(fixture, "[Answer to question q-1]")).toBe(1);
 	});
 
 	it("still drops an extension's own user message, which asks for a turn", async () => {

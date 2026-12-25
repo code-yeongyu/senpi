@@ -232,7 +232,7 @@ import { reportExtensionHandlerStall } from "./extension-handler-stall-report.ts
 import { ANTHROPIC_SUBSCRIPTION_PROVIDER_ID } from "./extensions/builtin/anthropic-subscription/account-management.ts";
 import { TOOL_CALL_WORK_SETTLE_MS, type ToolCallWork } from "./extensions/tool-call-work.ts";
 import { isSignInAgainError } from "./extensions/builtin/anthropic-subscription/sign-in-again.ts";
-import { askUserAnswerDisplayText } from "./extensions/builtin/ask-user/format.ts";
+import { askUserAnswerDisplayText, isAskUserAnswer } from "./extensions/builtin/ask-user/format.ts";
 import { hasBlockingQuestion } from "./extensions/builtin/ask-user/registry.ts";
 import { getPromptCachePrewarmUsage } from "./extensions/builtin/cache-keepalive/prewarm-entry.ts";
 import {
@@ -2092,7 +2092,7 @@ export class AgentSession {
 	private _deadlineTracker!: AgentDeadlineTracker;
 	private readonly _agentSettledDelivery = new AgentSettledDelivery();
 	/**
-	 * Sends the settle window deferred that a stop must not lose: itemized batches, reports and a person's answers. One
+	 * Sends the settle window deferred that a stop must not lose: itemized batches, reports and question outcomes. One
 	 * left after the window was dropped by a stop, so it is still to be kept.
 	 */
 	private readonly _keptSettleSends = new Set<(claim?: DeferredTurnClaim, stopped?: boolean) => void>();
@@ -8795,27 +8795,6 @@ export class AgentSession {
 		else admit();
 	}
 
-	/**
-	 * A wake that reports something that already happened. Nobody sends it again, so one a person's stop overtakes is
-	 * decided again as an itemized batch is: it starts no turn, and the next turn sees it.
-	 */
-	private _sendReport<T>(
-		message: Pick<CustomMessage<T>, "customType" | "content" | "display" | "details">,
-		options: SendMessageOptions,
-		reportError: (error: unknown) => void,
-	): void {
-		const send = (claim?: DeferredTurnClaim, stopped = false): void => {
-			const delivery = stopped ? { ...options, triggerTurn: undefined } : options;
-			// No receipts to answer: a refused write is emitted as `transcript_write_failed`, and a cleared queue is a person's.
-			this.sendCustomMessage(message, delivery, claim, undefined, {
-				persisted: () => {},
-				failed: () => {},
-				droppedByAbort: () => send(undefined, true),
-			}).catch(reportError);
-		};
-		this._sendKeptThroughStop(send);
-	}
-
 	/** An itemized batch, admitted where a plain `sendMessage` is, answering one receipt per item (design 4.5). */
 	private _sendItemizedMessage<T>(
 		message: Pick<CustomMessage<T>, "customType" | "content" | "display" | "details">,
@@ -9382,7 +9361,7 @@ export class AgentSession {
 					// The lifecycle restore awaited above can find the previous run interrupted (senpi#4683). A released
 					// wake is still in notice custody, so only a fresh send becomes a notice.
 					if (this._wakeGateApplies(message.customType, options) && this._holdForInterruptedRun(options)) {
-						if (itemized !== undefined) {
+						if (itemized?.itemIds !== undefined) {
 							if (options.ticket) this._retireLifecycleDelivery(options.ticket, !this._isEngineDelivery(options.ticket));
 							this._persistWatchers.delete(appMessage);
 							itemized.droppedByAbort();
@@ -15019,23 +14998,26 @@ export class AgentSession {
 							...extensionFailureFields(err),
 						});
 					};
-					if (options !== undefined && asksForTurn(options)) {
-						// A ticket is its producer's own custody, which already outlives a stop.
-						if (options.ticket === undefined && reportsPastEvent(message.customType)) {
-							this._sendReport(message, options, reportError);
-							return;
-						}
-						if (
-							this._agentSettledDelivery.deferTriggerTurn((claim) => {
-								this.sendCustomMessage(message, options, claim).catch(reportError);
-							})
-						) {
-							return;
-						}
+					// Nobody sends a report again, so one a person's stop overtakes is decided again as an itemized batch is: it
+					// starts no turn, and the next turn sees it. A ticket is its producer's own custody, which outlives a stop.
+					const kept =
+						asksForTurn(options) && options?.ticket === undefined && reportsPastEvent(message.customType);
+					const send = (claim?: DeferredTurnClaim, stopped = false): void => {
+						const delivery = stopped ? { ...options, triggerTurn: undefined } : options;
+						// No receipts to answer: a refused write is emitted as `transcript_write_failed`.
+						const admission = kept
+							? { persisted: () => {}, failed: () => {}, droppedByAbort: () => send(undefined, true) }
+							: undefined;
+						this.sendCustomMessage(message, delivery, claim, undefined, admission).catch(reportError);
+					};
+					if (kept) {
+						this._sendKeptThroughStop(send);
+						return;
 					}
-					const send = () => this.sendCustomMessage(message, options).catch(reportError);
-					if (this._agentSettledDelivery.defer(send)) return;
-					send();
+					const deferred = asksForTurn(options)
+						? this._agentSettledDelivery.deferTriggerTurn(send)
+						: this._agentSettledDelivery.defer(send);
+					if (!deferred) send();
 				},
 				sendItemizedMessage: (message, options) => this._sendItemizedMessage(message, options),
 				sendUserMessage: (content, options, inputOrigin: InputOrigin = "extension") => {
@@ -15050,8 +15032,8 @@ export class AgentSession {
 							...extensionFailureFields(err),
 						});
 					};
-					if (inputOrigin === "person") {
-						// A person's answer is recorded as given before it is sent, so nobody sends a dropped one again.
+					if (isAskUserAnswer(options?.details)) {
+						// A question's outcome is recorded as settled before it is sent, so nobody sends a dropped one again.
 						this._sendKeptThroughStop((claim, stopped) => {
 							this.sendUserMessage(content, options, claim, inputOrigin, stopped).catch(reportError);
 						});

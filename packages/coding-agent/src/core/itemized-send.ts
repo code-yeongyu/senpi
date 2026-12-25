@@ -11,7 +11,10 @@ export interface ItemizedAdmission {
 	readonly persisted: (entryId: string) => void;
 	readonly failed: (error: unknown) => void;
 	readonly droppedByAbort: () => void;
-	/** The batch's item ids, so a re-send of a queued ticket can be checked against what will be written (senpi#4106). */
+	/**
+	 * The batch's item ids, so a re-send of a queued ticket can be checked against what will be written (senpi#4106).
+	 * Absent for a plain report, which only needs `droppedByAbort` and answers no receipts.
+	 */
 	readonly itemIds?: readonly string[];
 }
 
