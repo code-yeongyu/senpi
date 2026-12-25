@@ -61,6 +61,12 @@ interface Pending {
 	reissuedAt?: number;
 }
 
+/** One outcome the receiver took: `inWindow` once the transport took its ack frame into the send window. */
+interface TakenAck {
+	readonly executionId: string;
+	inWindow: boolean;
+}
+
 /**
  * The session's end of the link to a hand (S27a, S40): every waiting call and file operation by execution ID, their
  * replies and acks, a forwarded abort, and the hand's `hello`. The only re-send is on a `hello` that says `durable`: a
@@ -91,8 +97,28 @@ export function createHandLink(
 	const at = (acked: number | undefined): { readonly epoch?: number } => (acked === undefined ? {} : { epoch: acked });
 	/** Messages handed to the transport: a hand's `hello` re-sends only these, never one still waiting on its floor. */
 	const sent = new Set<string>();
-	/** Outcomes the receiver took (`ack` called): a replay of one of them is acknowledged again, never kept. */
-	const taken = new Set<string>();
+	/**
+	 * Outcomes the receiver took (`ack` called), per lane, in the order their ack frames were sent: a replay of one
+	 * whose ack the transport has not confirmed is acknowledged again. When an id is added, the oldest acks of the lane
+	 * beyond the transport's `inFlight` window (and acks whose `send` has not resolved) stay; the rest are confirmed.
+	 */
+	const taken = new Map<string, TakenAck[]>();
+	const rememberTaken = (lane: string, executionId: string): TakenAck => {
+		const kept: TakenAck[] = [];
+		let window = transport.inFlight(lane);
+		for (const entry of (taken.get(lane) ?? []).reverse()) {
+			if (!entry.inWindow) kept.push(entry);
+			else if (window > 0) {
+				window -= 1;
+				kept.push(entry);
+			}
+		}
+		const added: TakenAck = { executionId, inWindow: false };
+		taken.set(lane, [...kept.reverse().filter((entry) => entry.executionId !== executionId), added]);
+		return added;
+	};
+	const takenOn = (lane: string, executionId: string): boolean =>
+		taken.get(lane)?.some((entry) => entry.executionId === executionId) === true;
 	// Nested requests (S31) are admitted only while their parent CALL is live on its lane. A pending file operation
 	// (S40) hosts only the planes in `filePlanes` (a two-sided extension's forwarded tool events, S29); every other
 	// plane under it is refused as if it had no live parent. An abort names no plane and reaches what was admitted.
@@ -124,6 +150,17 @@ export function createHandLink(
 	/** Sends `message` stamped with `acked`, the epoch whose floor the hand acked on its lane. */
 	const transmit = (message: RemoteInvoke | RemoteFile, acked: number | undefined): Promise<void> =>
 		send(message.scope.id, { ...message, ...at(acked) });
+	/** Acknowledges `executionId` on `lane`: the id stays taken until the transport confirms the ack frame. */
+	const acknowledge = (lane: string, executionId: string): void => {
+		if (closed) return;
+		const entry = rememberTaken(lane, executionId);
+		void send(lane, { kind: "ack", executionId, ...stamp(lane) }).then(
+			() => {
+				entry.inWindow = true;
+			},
+			() => undefined,
+		);
+	};
 	/** Transmits a waiting message; a send the transport refuses ends it `unreachable`. */
 	const deliver = (message: RemoteInvoke | RemoteFile, acked: number | undefined): void =>
 		void transmit(message, acked).catch((error: unknown) => {
@@ -195,8 +232,6 @@ export function createHandLink(
 		} catch {
 			return;
 		}
-		const ack = (executionId: string): void =>
-			void send(frame.lane, { kind: "ack", executionId, ...stamp(frame.lane) }).catch(() => undefined);
 		if (message.kind === "hello") {
 			announced = message;
 			for (const waiter of [...helloWaiters]) waiter(message);
@@ -219,12 +254,11 @@ export function createHandLink(
 				// A replay of an outcome this link already took (its ack was lost, say to a hand restart) is acknowledged
 				// again. Any other outcome nobody here waits for was never taken, and no waiter is not consumption: the hand
 				// keeps it for a later dispatch of the same call or a later session to recover.
-				if (taken.has(executionId)) ack(executionId);
+				if (takenOn(frame.lane, executionId)) acknowledge(frame.lane, executionId);
 				return;
 			}
 			const accepted = (): void => {
-				taken.add(executionId);
-				if (!closed) ack(executionId);
+				acknowledge(frame.lane, executionId);
 			};
 			settle(
 				executionId,

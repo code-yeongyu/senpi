@@ -691,6 +691,11 @@ faults["written-files-index"] = [
 	],
 ];
 
+faults["remote-call-forget"] = [
+	["\tsettled = true;\n}", "\tsettled = true;\n\tseen = false;\n}", "callRunsAtMostOnce", "invokeDuplicate"],
+	["\tackSent = true;\n\ttaken = true;\n}", "\tackSent = true;\n}", "unrecordedReplayIsAcknowledged", "replayOutcome"],
+];
+
 assert.deepEqual(
 	models.map(({ id }) => id).sort(),
 	Object.keys(faults).sort(),

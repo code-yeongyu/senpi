@@ -66,7 +66,7 @@ export interface RemoteExecutorOptions {
 	/**
 	 * The hand's durable record of its calls. With it, a call is recorded as dispatched before it runs, a restarted hand
 	 * answers its interrupted calls `hand_restarted` without running them again, and a re-delivered invoke gets the
-	 * recorded outcome. Without it, the hand remembers execution IDs only while it lives.
+	 * recorded outcome. Without it, the hand remembers an execution ID until the session acknowledges its outcome.
 	 */
 	readonly ledger?: HandLedger;
 	/**
@@ -90,8 +90,6 @@ export interface RemoteExecutorOptions {
 }
 
 export interface RemoteExecutor {
-	/** Execution IDs this hand has accepted, in arrival order (each runs at most once). */
-	readonly accepted: () => readonly string[];
 	/** Settles once a restarted hand has recovered its record and re-sent the outcomes the session has not acknowledged. */
 	readonly ready: Promise<void>;
 	close(): Promise<void>;
@@ -107,8 +105,9 @@ interface ScopeState {
 /**
  * The hand's side of remote tool execution (brain/hand split, S27a). Each scope keeps its own state, opened lazily and
  * bound to the root it was opened with: a later call naming the same scope with another root is refused, as is any
- * execution ID the hand has already accepted (dispatch at most once). The session reference a call carries is never
- * passed on: the hand keys on the scope and does not know the session (R16).
+ * execution ID the hand took on that the session has not acknowledged yet (dispatch at most once; a ledger answers
+ * duplicates when present). The session reference a call carries is never passed on: the hand keys on the scope and
+ * does not know the session (R16).
  */
 export function createRemoteExecutor(options: RemoteExecutorOptions): RemoteExecutor {
 	const { transport, openScope, ledger, authority, fence } = options;
@@ -116,7 +115,11 @@ export function createRemoteExecutor(options: RemoteExecutorOptions): RemoteExec
 	const admits = (lane: string, epoch: number | undefined): boolean =>
 		fence === undefined || fence.admits(lane, epoch, sender);
 	const scopes = new Map<string, ScopeState>();
-	const accepted: string[] = [];
+	/**
+	 * Execution IDs this hand took on that the session has not acknowledged yet (`ack`), for a hand without a ledger:
+	 * a duplicate is refused while one is here. A call the session aborted is never acknowledged ("no waiter is not
+	 * consumption"), so its id stays here until the link closes.
+	 */
 	const seen = new Set<string>();
 	const running = new Map<string, { readonly controller: AbortController; readonly root: string }>();
 	/** Calls this executor runs, until their outcome was sent on this link: a join on this link gets that reply. */
@@ -153,15 +156,20 @@ export function createRemoteExecutor(options: RemoteExecutorOptions): RemoteExec
 		const verdict = authorize(authority, call.scope.root);
 		if (!verdict.ok) return refuse(lane, call.executionId, verdict.reason);
 		if (!admits(lane, call.epoch)) return reply(lane, fencedRefusal(fence, lane, call));
-		if (ledger === undefined && seen.has(call.executionId))
-			return refuse(lane, call.executionId, "duplicate_execution");
-		seen.add(call.executionId);
+		if (ledger === undefined) {
+			if (seen.has(call.executionId)) return refuse(lane, call.executionId, "duplicate_execution");
+			seen.add(call.executionId);
+		}
 		const state = stateOf({ id: call.scope.id, root: verdict.root });
-		if (typeof state === "string") return refuse(lane, call.executionId, state);
+		if (typeof state === "string") {
+			seen.delete(call.executionId);
+			return refuse(lane, call.executionId, state);
+		}
 		let scope: HandScope;
 		try {
 			scope = await state.opened;
 		} catch (error) {
+			seen.delete(call.executionId);
 			const reason = error instanceof Error ? error.message : String(error);
 			return refuse(lane, call.executionId, `scope_unavailable: ${reason}`);
 		}
@@ -179,7 +187,6 @@ export function createRemoteExecutor(options: RemoteExecutorOptions): RemoteExec
 			admission = await ledger?.admit(call, () => admits(lane, call.epoch));
 		}
 		if (ledger !== undefined) replying.add(call.executionId);
-		accepted.push(call.executionId);
 		const controller = new AbortController();
 		running.set(call.executionId, { controller, root: verdict.root });
 		const sequential = file !== undefined || scope.isSequential(call.name);
@@ -298,15 +305,16 @@ export function createRemoteExecutor(options: RemoteExecutorOptions): RemoteExec
 			else if ((message.kind === "abort" || message.kind === "ack") && !admits(frame.lane, message.epoch)) return;
 			else if (message.kind === "file") await invoke(frame.lane, fileCall(message), { op: message.op });
 			else if (message.kind === "abort") running.get(message.executionId)?.controller.abort();
-			else if (message.kind === "ack")
+			else if (message.kind === "ack") {
+				seen.delete(message.executionId);
 				await ledger?.ack(message.executionId, () => admits(frame.lane, message.epoch));
+			}
 		} catch (error) {
 			options.onFault(error);
 		}
 	});
 
 	return {
-		accepted: () => [...accepted],
 		ready,
 		async close() {
 			closed = true;

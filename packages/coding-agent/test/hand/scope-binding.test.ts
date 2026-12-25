@@ -97,7 +97,7 @@ describe("execution scope binding on a hand (S27a, ENG-SCOPE.g)", () => {
 	it("runs an execution ID at most once, refusing a repeat", async () => {
 		const link = openLink();
 		const opened = new Map<string, Opened>();
-		const executor = startHandOn(link, countingScopes(opened));
+		startHandOn(link, countingScopes(opened));
 		const session = rawSession(link);
 		const scope = { id: "scope", root: "/work/one" };
 
@@ -108,6 +108,5 @@ describe("execution scope binding on a hand (S27a, ENG-SCOPE.g)", () => {
 
 		expect(session.replies[1]).toEqual({ kind: "refused", executionId: "e1", reason: "duplicate_execution" });
 		expect(opened.get("scope")?.ran).toEqual(["c1"]);
-		expect(executor.accepted()).toEqual(["e1"]);
 	});
 });

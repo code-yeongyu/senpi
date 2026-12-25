@@ -645,6 +645,16 @@
         "packages/coding-agent/src/modes/rpc/tool-child/admission.ts"
       ],
       "description": "A host call queued behind a running call of the same job is answered at once when the job ends, even while the handler ignores abort"
+    },
+    {
+      "id": "remote-call-forget",
+      "spec": "specs/tla/remote-call-forget.tla.ts",
+      "watch": [
+        "packages/agent/src/execution/remote-executor.ts",
+        "packages/agent/src/execution/remote-link.ts",
+        "packages/agent/src/transport/reliable-transport.ts"
+      ],
+      "description": "A remote call's execution id stays on a ledgerless hand until the session's ack and on the session until the transport confirms its ack frame, so a duplicate before the ack is refused and an unrecorded replay is acknowledged (#9743)"
     }
   ]
 }
