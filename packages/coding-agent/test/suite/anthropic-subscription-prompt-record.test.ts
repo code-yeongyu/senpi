@@ -1,6 +1,7 @@
 import { tmpdir } from "node:os";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Options, SDKUserMessage } from "../../src/core/extensions/builtin/anthropic-subscription/sdk-boundary.ts";
+import { storedBindingFromEntry } from "../../src/core/extensions/builtin/anthropic-subscription/session-binding.ts";
 import {
 	answeredPromptRecord,
 	newPromptRecord,
@@ -42,6 +43,25 @@ describe("the record Claude Code keeps of a conversation's tools", () => {
 		expect(await notice(removed)).toContain("no longer available. Do not call them: gone");
 		expect(await notice(retried)).toContain("no longer available. Do not call them: gone");
 		expect(await notice(nextPromptRecord(answeredPromptRecord(retried), false, { kept: "1" }))).toBeUndefined();
+	});
+
+	it("stores what the committed answer's turn told, also before that turn counts as answered", async () => {
+		const removed = nextPromptRecord(newPromptRecord(options, { kept: "1", gone: "1" }), false, { kept: "1" });
+		const entry = {
+			sdkSessionId: "sdk",
+			accountName: "account",
+			modelId: "claude-test",
+			systemPromptHash: "p",
+			toolsetHash: "t",
+			promptRecord: removed,
+			assistantUuidByIndex: new Map([[1, "assistant"]]),
+		};
+		const anchor = { sessionPath: "/s", sessionId: SESSION_ID, markerEntryId: "m", assistantContentHash: "a" };
+		const { promptRecord } = storedBindingFromEntry(entry, ["hash"], anchor);
+
+		expect(await notice(nextPromptRecord(promptRecord, false, { kept: "1" }))).toBeUndefined();
+		const returned = nextPromptRecord(promptRecord, false, { kept: "1", gone: "1" });
+		expect(await notice(returned)).toContain("available again: gone");
 	});
 
 	// The next request goes back to the account that served the session, on the transcript the failed attempt wrote to.

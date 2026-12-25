@@ -2,7 +2,7 @@ import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { GOAL_CONTINUATION_MESSAGE_TYPE } from "../../../messages.ts";
 import type { StoredBinding } from "./session-binding-store.ts";
 import { assistantContentHash } from "./session-commit-boundary.ts";
-import type { PromptRecord } from "./session-prompt-record.ts";
+import { answeredPromptRecord, type PromptRecord } from "./session-prompt-record.ts";
 import type { ContinuityBinding } from "./session-reattach.ts";
 import { sentHashPrefixDigest } from "./session-sync.ts";
 
@@ -68,7 +68,8 @@ export function storedBindingFromEntry(
 		modelId: entry.modelId,
 		systemPromptHash: entry.systemPromptHash,
 		toolsetHash: entry.toolsetHash,
-		promptRecord: entry.promptRecord,
+		// Only a committed answer is stored, and it may be stored before the attempt itself counts its turn as answered.
+		promptRecord: answeredPromptRecord(entry.promptRecord),
 	};
 }
 
