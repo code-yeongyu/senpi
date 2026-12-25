@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { catalogModel } from "../../../../ai/test/catalog-model.ts";
 import { AgentSession } from "../../../src/core/agent-session.ts";
 import { AuthStorage } from "../../../src/core/auth-storage.ts";
-import { cjkExtraChars } from "../../../src/core/compaction/overflow-retry.ts";
+import { cjkExtraChars } from "../../../src/core/compaction/wire-tokens.ts";
 import { SessionManager } from "../../../src/core/session-manager.ts";
 import { SettingsManager } from "../../../src/core/settings-manager.ts";
 import { buildRpcSessionState } from "../../../src/modes/rpc/rpc-session-state.ts";

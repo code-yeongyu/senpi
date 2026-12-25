@@ -43,7 +43,7 @@ describe("ResidentStringStore", () => {
 				expect(inspect(history.details)).toEqual(leaf);
 				await store.spillResidentAsync(ids);
 				expect(store.size().entries).toBe(0);
-				store.materializeInPlace(copy);
+				store.materializeInPlace([copy]);
 				expect(inspect(copy.details)).toEqual(leaf);
 				expect(inspect(original.details)).toBe(leaf);
 				history = copy;
@@ -62,7 +62,7 @@ describe("ResidentStringStore", () => {
 		for (let i = 0; i < 65_536; i++) root = { child: root };
 		const cycle: unknown[] = [];
 		cycle.push(cycle, root);
-		store.materializeInPlace(cycle);
+		store.materializeInPlace([cycle]);
 		expect(cycle[0] === cycle).toBe(true);
 		expect(leaf.text).toBe(text);
 	});
@@ -328,7 +328,7 @@ describe("ResidentStringStore", () => {
 			expect(JSON.stringify(tokenized)).toContain(RESIDENT_STRING_PREFIX.slice(1, 20));
 			expect(state.messages[0].content[0].text).toBe(large);
 
-			store.materializeInPlace(tokenized);
+			store.materializeInPlace([tokenized]);
 			expect(tokenized.messages[0]?.content[0]?.text).toBe(large);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
@@ -352,7 +352,7 @@ describe("ResidentStringStore", () => {
 			// The released string went to its blob; the string it never tokenized stays resident.
 			expect(store.size().entries).toBe(1);
 			expect(readdirSync(blobs).filter((file) => file.endsWith(".blob"))).toHaveLength(1);
-			store.materializeInPlace(tokenized);
+			store.materializeInPlace([tokenized]);
 			expect(tokenized.text).toBe(released);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });

@@ -4,7 +4,7 @@
  * 4x so the shared chars/4 heuristic stays conservative for them; otherwise a
  * 1 MB inline screenshot estimates at ~256K tokens while providers count ~1M.
  */
-export const MIN_BASE64_RUN = 512;
+const MIN_BASE64_RUN = 512;
 const BASE64_CHAR_WEIGHT = 4;
 
 export interface ResidentStringMetrics {

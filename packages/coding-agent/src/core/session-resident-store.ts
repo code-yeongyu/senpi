@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { mkdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { messageEdited } from "./message-facts.ts";
 import type { SessionEntryPager } from "./session-entry-file.ts";
 import { transformJson } from "./session-resident-json.ts";
 import { ResidentSizeAccounting, type ResidentStoreSize } from "./session-resident-store-size.ts";
@@ -304,27 +305,27 @@ export class ResidentStringStore {
 	}
 
 	/**
-	 * Hydrate resident tokens reachable from `value` in place, such as the copies `externalizeCopy` made. Returns the ids
-	 * whose string is neither in memory nor in the blob directory: their tokens stay in `value`, which must then not reach
-	 * a consumer. Another process that opens the session removes the directory under a live one (senpi#1631).
+	 * Hydrate resident tokens reachable from `messages` in place, such as the copies `externalizeCopy` made, and declare
+	 * each message that got a string back as edited. Returns the ids whose string is neither in memory nor in the blob
+	 * directory: their tokens stay in the message, which must then not reach a consumer. Another process that opens the
+	 * session removes the directory under a live one (senpi#1631).
 	 */
-	materializeInPlace(value: unknown): ReadonlySet<string> {
+	materializeInPlace(messages: readonly object[]): ReadonlySet<string> {
 		const missing = new Set<string>();
-		if (typeof value === "object" && value !== null)
-			walkStrings(value, "hydrate", (text) =>
-				this.materializeString(text, (id) => {
-					if (id.startsWith(PAGE_ID_MARK)) throw new Error(PAGED_BODY_READ_ERROR);
-					missing.add(id);
-					return undefined;
-				}),
-			);
+		this._hydrateInPlace(messages, (text) =>
+			this.materializeString(text, (id) => {
+				if (id.startsWith(PAGE_ID_MARK)) throw new Error(PAGED_BODY_READ_ERROR);
+				missing.add(id);
+				return undefined;
+			}),
+		);
 		return missing;
 	}
 
 	/** `materializeInPlace` for strings that are back in memory: it reads no blob. Returns the ids still missing. */
-	hydrateFromMemory(value: object): ReadonlySet<string> {
+	hydrateFromMemory(messages: readonly object[]): ReadonlySet<string> {
 		const missing = new Set<string>();
-		walkStrings(value, "hydrate", (text) => {
+		this._hydrateInPlace(messages, (text) => {
 			if (!text.startsWith(RESIDENT_STRING_PREFIX)) return text;
 			const id = text.slice(RESIDENT_STRING_PREFIX.length);
 			const resident = this.strings.get(id);
@@ -332,6 +333,16 @@ export class ResidentStringStore {
 			return resident ?? text;
 		});
 		return missing;
+	}
+
+	private _hydrateInPlace(messages: readonly object[], hydrate: (text: string) => string): void {
+		for (const message of messages) {
+			walkStrings(message, "hydrate", (text) => {
+				const hydrated = hydrate(text);
+				if (hydrated !== text) messageEdited(message);
+				return hydrated;
+			});
+		}
 	}
 
 	/** A copy of `value` with `replacement` in place of every token; `value` itself when it holds none. */

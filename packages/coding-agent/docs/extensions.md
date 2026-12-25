@@ -1086,6 +1086,8 @@ pi.on("context", (event, ctx) => {
 
 `mutatesMessages: false` is an opt-in performance declaration: the handler may return a new list and new message objects, but must never assign to a property of a message it received, or of anything nested in one. When every `context` and `context_with_system` handler about to run declares it, senpi shares the live transcript instead of cloning the whole context each turn; while any handler has not declared it, the deep copy stays for everyone.
 
+Outside `context`, `context_with_system` and `message_end` handlers, treat a message of the session as read-only and return or append a new object instead: senpi reads a message once and keeps what it learned, such as its token estimate, for as long as the object lives.
+
 #### context_with_system
 
 Runs after `context` handlers on the full transcript, including system messages, and sends the result verbatim. Use it only when a request-local transformation must own the complete transcript, and keep a system message at index zero.

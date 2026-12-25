@@ -1,9 +1,11 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { describe, expect, it } from "vitest";
-import { markTransientMessage } from "../../src/core/compaction/estimate-cache-key.ts";
-import { estimateTokens } from "../../src/core/compaction/index.ts";
+import { estimateProjectedContextTokens, estimateTokens } from "../../src/core/compaction/index.ts";
 import { estimateTotalTokens } from "../../src/core/compaction/overflow-retry.ts";
+import { messageEdited } from "../../src/core/message-facts.ts";
+import { estimateTokens as extensionEstimateTokens } from "../../src/index.ts";
+import { buildSessionProjection } from "../../src/core/session-manager.ts";
 import { ResidentStringStore } from "../../src/core/session-resident-store.ts";
 
 function textMessage(text: string): AgentMessage {
@@ -25,7 +27,8 @@ function cjk(chars: number): string {
 	return "\u6f22\u5b57".repeat(Math.ceil(chars / 2)).slice(0, chars);
 }
 
-describe("per-message token estimate cache (senpi#2525)", () => {
+// An in-place edit is declared where it is made, and the next estimate reads the message again (senpi#9703).
+describe("per-message token estimate (senpi#2525)", () => {
 	it("returns the same estimate for an unchanged message, and for a fresh equal copy", () => {
 		const message = fauxAssistantMessage(
 			[fauxToolCall("read", { path: "/src/a.ts", content: prose(400) }, { id: "call-1" })],
@@ -44,6 +47,7 @@ describe("per-message token estimate cache (senpi#2525)", () => {
 		expect(estimateTokens(message)).toBe(1000);
 
 		firstBlock(message).text = prose(1000);
+		messageEdited(message);
 
 		expect(estimateTokens(message)).toBe(250);
 	});
@@ -56,6 +60,7 @@ describe("per-message token estimate cache (senpi#2525)", () => {
 		const plainEstimate = estimateTokens(message);
 
 		firstBlock(message).text = base64Run;
+		messageEdited(message);
 
 		expect(estimateTokens(message)).toBe(estimateTokens(textMessage(base64Run)));
 		expect(estimateTokens(message)).not.toBe(plainEstimate);
@@ -70,6 +75,7 @@ describe("per-message token estimate cache (senpi#2525)", () => {
 		if (call?.type !== "toolCall") throw new Error("expected a tool call");
 
 		call.arguments = { ...call.arguments, offset: 7_000_000_000 };
+		messageEdited(message);
 
 		expect(estimateTokens(message)).toBe(estimateTokens(structuredClone(message)));
 	});
@@ -79,6 +85,7 @@ describe("per-message token estimate cache (senpi#2525)", () => {
 		const before = estimateTotalTokens([message]);
 
 		firstBlock(message).text = cjk(4000);
+		messageEdited(message);
 
 		expect(estimateTotalTokens([message])).toBe(estimateTotalTokens([textMessage(cjk(4000))]));
 		expect(estimateTotalTokens([message])).toBeGreaterThan(before);
@@ -92,21 +99,32 @@ describe("per-message token estimate cache (senpi#2525)", () => {
 
 		if (message.role !== "user") throw new Error("expected a user message");
 		message.content = store.externalizeCopy(message.content);
+		messageEdited(message);
 		const tokenized = estimateTokens(message);
 		expect(tokenized).toBeLessThan(baseline);
 
-		store.materializeInPlace(message);
+		store.materializeInPlace([message]);
 		expect(estimateTokens(message)).toBe(baseline);
 	});
 
-	it("estimates a per-turn clone correctly, including after an in-place change (the uncached M1 path)", () => {
-		const message = markTransientMessage(textMessage(prose(4000)));
-		expect(estimateTokens(message)).toBe(1000);
-		expect(estimateTotalTokens([message])).toBe(1000);
+	it("prices released strings of an edited context by what they stand for", () => {
+		const store = new ResidentStringStore();
+		const message = textMessage(prose(40_000));
+		if (message.role !== "user") throw new Error("expected a user message");
+		message.content = store.externalizeCopy(message.content);
+		const projection = { ...buildSessionProjection([], null), messages: [message] };
+
+		const estimate = estimateProjectedContextTokens(projection, [], undefined, (text) => store.stringMetrics(text));
+
+		expect(estimate.tokens).toBe(10_000);
+	});
+
+	it("lets an extension edit its own message between two estimates without declaring it", () => {
+		const message = textMessage(prose(4000));
+		expect(extensionEstimateTokens(message)).toBe(1000);
 
 		firstBlock(message).text = prose(2000);
 
-		expect(estimateTokens(message)).toBe(500);
-		expect(estimateTotalTokens([message])).toBe(500);
+		expect(extensionEstimateTokens(message)).toBe(500);
 	});
 });

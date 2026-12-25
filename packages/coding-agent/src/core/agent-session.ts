@@ -509,6 +509,7 @@ import type { ChildLifecycleReport, LifecycleApi, SessionLifecycleEvent } from "
 import { createSessionLogger, type SessionLogger } from "./session-log.ts";
 import { compactionReplyLanguageFields } from "./compaction-reply-language.ts";
 import type { BranchSummaryEntry, CompactionEntry, SessionEntry, SessionProjection } from "./session-manager.ts";
+import { messageEdited } from "./message-facts.ts";
 import { withoutResidentTokens } from "./session-resident-tokens.ts";
 import {
 	buildSessionContext,
@@ -1600,6 +1601,22 @@ export function bindInvocationSignals(
 	}
 	Object.defineProperty(context, "steeringSignal", { value: controller.signal, enumerable: true });
 	return { context, dispose };
+}
+
+/** Every message `event` carries. */
+function messagesOfEvent(event: AgentEvent): readonly AgentMessage[] {
+	switch (event.type) {
+		case "agent_end":
+			return event.messages;
+		case "turn_end":
+			return [event.message, ...event.toolResults];
+		case "message_start":
+		case "message_update":
+		case "message_end":
+			return [event.message];
+		default:
+			return [];
+	}
 }
 
 function estimateMessagesTokens(messages: AgentMessage[]): number {
@@ -4344,6 +4361,7 @@ export class AgentSession {
 				this.sessionManager.adoptReleasedValue(message, key, current, next, release);
 				if (cloneOnWrite && target === message) target = { ...message };
 				Reflect.set(target, key, next);
+				messageEdited(target);
 				released = true;
 			}
 			if (target !== message) messages[index] = target;
@@ -4510,7 +4528,9 @@ export class AgentSession {
 	private _handleAgentEvent = (event: AgentEvent, signal: AbortSignal): void => {
 		redactAssistantErrorText(event);
 		// Before any listener, the transcript or agent state reads it: the event's message is the state's own object.
-		this._secretScrub.inPlace(event);
+		if (this._secretScrub.inPlace(event)) {
+			for (const message of messagesOfEvent(event)) this.sessionManager.noteMessageEdited(message);
+		}
 		let queuedEvent: AgentEvent = event;
 		let pendingMessage: AgentMessage | undefined;
 		// Lifecycle events this event raises are delivered just before it, in the same queue (LifecycleEventSequencer).
@@ -5851,6 +5871,7 @@ export class AgentSession {
 			Reflect.deleteProperty(target, key);
 		}
 		Object.assign(target, replacement);
+		messageEdited(target);
 	}
 
 	/** Emit extension events based on agent events */

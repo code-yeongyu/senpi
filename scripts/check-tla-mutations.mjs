@@ -37,6 +37,16 @@ const faults = {
 		],
 	],
 	"log-rotation-lock": [["if (guard !== \"none\") return;", "if (false) return;", "atMostOneRotator", "procCAcquiresAfterCleanup"]],
+	"message-facts": [
+		["  text++\n  known = nothing\n}\n\nexport function messageEnd", "  text++\n}\n\nexport function messageEnd", "totalUsesTheTextItPrices", "totalOfMessage"],
+		["  phase = \"ending\"\n  known = nothing\n", "  phase = \"ending\"\n", "totalUsesTheTextItPrices", "totalOfMessage"],
+		["  released = true\n  known = nothing\n", "  released = true\n", "nothingKeptWhileReleased", "bodyReleased"],
+		["  released = false\n  known = nothing\n", "  released = false\n", "totalUsesTheTextItPrices", "totalOfMessage"],
+		["released || text >= 5) return\n  text++\n  known = nothing\n", "released || text >= 5) return\n  text++\n", "totalUsesTheTextItPrices", "totalOfMessage"],
+		["  text++\n  known = nothing\n  mirrorKnown = nothing\n", "  text++\n  known = nothing\n", "totalUsesTheTextItPrices", "totalOfMirror"],
+		["  cloneText = held()\n  cloneKnown = nothing\n", "  cloneText = held()\n", "totalUsesTheTextItPrices", "totalOfClone"],
+		["  cloneBusy = false\n  cloneKnown = nothing\n", "  cloneBusy = false\n", "totalUsesTheTextItPrices", "totalOfClone"],
+	],
 	"prune-prefix": [["cut < 3", "cut < 4", "keepRequest", "advance"]],
 	"responses-stream-parse": [["parsed = raw", "parsed = raw.slice(0, -1)", "parsedMatchesPrefix", "append"]],
 	"queue-admission": [

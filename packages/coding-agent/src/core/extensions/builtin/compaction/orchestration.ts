@@ -1,6 +1,7 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import { markTransientMessage } from "../../../compaction/estimate-cache-key.ts";
+import type { ToolResultMessage } from "@earendil-works/pi-ai";
 import { type CompactionPreparation, estimateTokens } from "../../../compaction/index.ts";
+import { messageFact } from "../../../message-facts.ts";
 import { inheritSessionContextEntryId } from "../../../session-manager.ts";
 import { type IdleCompactionDecision, shouldWarmAtIdle } from "./idle.ts";
 import * as policy from "./policy.ts";
@@ -77,6 +78,13 @@ export function admitContextToolResult(text: string, contextWindow: number): { t
 	return { text: result.text, admitted: result.projected };
 }
 
+/** What each text part of a tool result weighs on its own; other parts are not admission's to cut. */
+const textPartTokens = messageFact((message: ToolResultMessage): readonly number[] =>
+	message.content.map((part) =>
+		part.type === "text" ? estimateTokens({ role: "user", content: part.text, timestamp: 0 }) : 0,
+	),
+);
+
 export function admitContextToolResults(
 	messages: AgentMessage[],
 	contextWindow: number,
@@ -92,11 +100,7 @@ export function admitContextToolResults(
 				: message;
 		}
 
-		const textTokens = message.content.map((part) =>
-			part.type === "text"
-				? estimateTokens(markTransientMessage({ role: "user", content: part.text, timestamp: 0 }))
-				: 0,
-		);
+		const textTokens = textPartTokens(message);
 		const totalTextTokens = textTokens.reduce((total, tokens) => total + tokens, 0);
 		const capTokens = resolveToolResultAdmissionCapTokens(contextWindow);
 		if (totalTextTokens <= capTokens) return message;
@@ -115,9 +119,7 @@ export function admitContextToolResults(
 			const budget = Math.floor((remainingBudget * partTokens) / Math.max(1, remainingOversizedTokens));
 			const admitted = admitToolResultWithinBudget(part.text, budget);
 			remainingOversizedTokens -= partTokens;
-			remainingBudget -= estimateTokens(
-				markTransientMessage({ role: "user", content: admitted.text, timestamp: 0 }),
-			);
+			remainingBudget -= estimateTokens({ role: "user", content: admitted.text, timestamp: 0 });
 			if (!admitted.projected) return part;
 			projected = true;
 			return { ...part, text: admitted.text };

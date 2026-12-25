@@ -16,8 +16,8 @@ import type { EmergencyPruneLatch } from "./emergency-prune.ts";
 import { getPromptContextWindow } from "./extension-wiring.ts";
 import { isOpenAiRemoteCompactionModel } from "./openai-remote-model.ts";
 import { resolveCompactionGeometry } from "./orchestration.ts";
-import { estimateTotalTokens } from "../../../compaction/overflow-retry.ts";
 import { computeEffectiveThreshold } from "./policy.ts";
+import { createRequestOverhead } from "./request-overhead.ts";
 import type { CompactionYieldSnapshot } from "./state.ts";
 
 export function registerContextReductionLifecycle(
@@ -41,6 +41,7 @@ export function registerContextReductionLifecycle(
 	let pending: (ContextReductionRequest & { leaf: string | null }) | undefined;
 	// A navigation retires a restore still reading the branch it left.
 	let resets = 0;
+	const requestOverhead = createRequestOverhead();
 	const handoff = createReductionHandoff(pi, options.emergencyInstructions);
 	const reset = () => {
 		state = createContextReductionState();
@@ -111,9 +112,7 @@ export function registerContextReductionLifecycle(
 		const contextWindow = usage?.contextWindow ?? ctx.model?.contextWindow ?? 200_000;
 		const settings = ctx.getCompactionSettings();
 		const policy = options.getPolicy(ctx);
-		const overheadTokens = estimateTotalTokens([
-			{ role: "user", content: `${ctx.getSystemPrompt()}\n${JSON.stringify(options.getTools())}`, timestamp: 0 },
-		]);
+		const overheadTokens = requestOverhead(ctx.getSystemPrompt(), options.getTools());
 		const promptContextWindow = getPromptContextWindow(contextWindow, ctx.model?.maxTokens);
 		const { thresholdTokens, reserveTokens } = resolveCompactionGeometry({
 			contextWindow,

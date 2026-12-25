@@ -103,9 +103,11 @@ export class FilledSecretScrub {
 	 * Rewrites every string key and string value in a graph in place, so the object agent state keeps, the transcript
 	 * persists and every listener reads is the scrubbed one. Only an image block's `data` bytes are left as they are.
 	 * A node that cannot be rewritten throws {@link FilledSecretScrubError} instead of letting the value through.
+	 * Returns whether anything was rewritten.
 	 */
-	inPlace(root: unknown): void {
-		if (!this.active || typeof root !== "object" || root === null) return;
+	inPlace(root: unknown): boolean {
+		if (!this.active || typeof root !== "object" || root === null) return false;
+		let rewritten = false;
 		const seen = new WeakSet<object>();
 		const pending: object[] = [root];
 		for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
@@ -128,15 +130,19 @@ export class FilledSecretScrub {
 						throw new FilledSecretScrubError();
 					}
 					target = scrubbedKey;
+					rewritten = true;
 				}
 				if (typeof child === "string") {
 					if (isImageBytes(node, key)) continue;
 					const scrubbed = this.text(child);
-					if (scrubbed !== child && !Reflect.set(node, target, scrubbed)) throw new FilledSecretScrubError();
+					if (scrubbed === child) continue;
+					if (!Reflect.set(node, target, scrubbed)) throw new FilledSecretScrubError();
+					rewritten = true;
 				} else if (typeof child === "object" && child !== null) {
 					pending.push(child);
 				}
 			}
 		}
+		return rewritten;
 	}
 }

@@ -104,6 +104,7 @@ import { branchFlow, compactionFlow, contextEditFlow, ownedFlowMessage } from ".
 import { TranscriptFile } from "./session-transcript-file.ts";
 import type { SessionOwnership } from "./session-move/ownership.ts";
 import { SessionWriteGuard } from "./session-move/write-guard.ts";
+import { messageEdited } from "./message-facts.ts";
 import { type ResidentStoreStats, ResidentStringStore } from "./session-resident-store.ts";
 import { OwnedAppend, prepareAdoption } from "./session-owned-append.ts";
 import { discardUnchangedTranscript } from "./session-discard.ts";
@@ -2881,8 +2882,17 @@ export class SessionManager {
 			const next = own === current ? released : release(own);
 			if (next === own) return;
 			Reflect.set(stored, key, next);
+			messageEdited(stored);
 		}
 		this.residentStore.forgetTokenFree(entry);
+	}
+
+	/** `message` was edited in place, and with it the mirror's copy, which shares its content (senpi#2537). */
+	noteMessageEdited(message: AgentMessage): void {
+		messageEdited(message);
+		const position = this.messageEntryPositions.get(message);
+		const entry = position === undefined ? undefined : this.byId.get(position.entryId);
+		if (entry?.type === "message") messageEdited(entry.message);
 	}
 
 	/** The mirror's size for the memory report: entries it holds and ids its index maps to them. */

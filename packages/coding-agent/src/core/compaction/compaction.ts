@@ -33,14 +33,15 @@ import { estimateContextTokens as estimateProviderContextTokens } from "@earendi
 import {
 	allowOverflowRetry,
 	boundSummarizationInput,
-	cjkExtraChars,
 	estimateSerializedTokens,
 	SummarizationOverflowExhaustedError,
 	shrinkSummarizationInputForOverflowRetry,
 } from "./overflow-retry.ts";
+import { estimateWireTokens } from "./wire-tokens.ts";
 import { serializeSummarizationInput } from "./summarization-input-text.ts";
 import { resolveEffectiveReserveTokens } from "../extensions/builtin/compaction/policy.ts";
 import { withoutServerSearch } from "../extensions/builtin/server-search-fallback.ts";
+import { messageFact } from "../message-facts.ts";
 import { convertToLlm, isContextExcludedCustomMessage } from "../messages.ts";
 import {
 	buildSessionProjection,
@@ -51,9 +52,8 @@ import {
 	sessionEntryToContextMessages,
 } from "../session-manager.ts";
 import { findSessionBrief } from "../session-brief.ts";
-import { MIN_BASE64_RUN, type StringMetricsResolver, weightedChars } from "../string-token-weight.ts";
+import { type StringMetricsResolver, weightedChars } from "../string-token-weight.ts";
 import type { CompactionSettings as BaseCompactionSettings } from "./compaction-settings.ts";
-import { estimateCacheKey, isTransientMessage, serializeForEstimate } from "./estimate-cache-key.ts";
 import { adoptLegacySummary, readChunkLog, type ChunkLog } from "./chunks/chunk-log.ts";
 import { truncateUtf8 } from "./chunks/chunk-core.ts";
 
@@ -412,7 +412,7 @@ export function estimateProjectedContextTokens(
 			: 0;
 	// Count what the next provider request carries: failed assistant turns are dropped (see estimateContextTokens).
 	for (const message of dropFailedAssistantTurns(projection.messages)) {
-		if (message.role !== "system") tokens += estimateTokens(message);
+		if (message.role !== "system") tokens += estimateTokensWithMetrics(message, stringMetrics);
 	}
 	return { tokens, usageTokens: 0, trailingTokens: tokens, lastUsageIndex: null };
 }
@@ -467,23 +467,6 @@ function resolvedJsonChars(value: unknown, weighted: boolean, stringMetrics?: St
 	return total;
 }
 
-/**
- * Token estimate used only by the cut-point walks (`findCutPoint` and
- * `findProjectedCutPoint`, via `keepBudgetTokens`): the shared chars/4
- * estimate plus the CJK correction over the message's serialized form, so
- * every content field counts, exactly as the summarizer input sizing does.
- * Deliberately not `estimateTokens` itself: context usage and compaction
- * thresholds keep the established heuristic, and only the keep budget —
- * the quantity the issue shows diverging from wire tokens — gets the
- * correction.
- */
-function estimateCutPointTokens(message: AgentMessage): number {
-	const base = estimateTokens(message);
-	const serialized = serializeForEstimate(message);
-	if (serialized === undefined) return base;
-	return base + Math.ceil(cjkExtraChars(serialized) / 4);
-}
-
 function estimateTextAndImageContentChars(
 	content: string | readonly InputContent[],
 	stringMetrics?: StringMetricsResolver,
@@ -503,58 +486,25 @@ function estimateTextAndImageContentChars(
 	return chars;
 }
 
-/** These base estimates need only string lengths or a constant. Wire and cut-point estimates still scan for CJK. */
-function hasConstantEstimateCost(message: AgentMessage): boolean {
-	switch (message.role) {
-		case "user":
-		case "custom":
-			return typeof message.content === "string" && message.content.length < MIN_BASE64_RUN;
-		case "branchSummary":
-		case "compactionSummary":
-		case "configurationUpdate":
-			return true;
-		default:
-			return false;
-	}
-}
-
 /**
- * Estimate token count for a message using chars/4 heuristic.
- * This is conservative (overestimates tokens).
- *
- * Scan results are cached per message object (senpi#2525). Unchanged JSON returns the memoized
- * value instead of re-scanning every content block. Reuse is validated by the message's JSON text,
- * never by identity alone, so any in-place change (including the resident store's token/text swaps)
- * re-estimates.
+ * `estimateTokens` for a message whose long strings may be resident tokens: with `stringMetrics` it counts the strings
+ * the tokens stand for and keeps nothing, since the message's own text is not the text it prices.
  */
 export function estimateTokensWithMetrics(message: AgentMessage, stringMetrics?: StringMetricsResolver): number {
 	if (stringMetrics !== undefined) return computeEstimateTokens(message, stringMetrics);
 	return estimateTokens(message);
 }
 
-export function estimateTokens(message: AgentMessage): number {
-	if (isTransientMessage(message)) return computeEstimateTokens(message);
-	if (hasConstantEstimateCost(message)) {
-		// The resident store can replace a large payload in place. Drop its previous key (senpi#8979).
-		tokenEstimateCache.delete(message);
-		return computeEstimateTokens(message);
-	}
-	const serialized = serializeForEstimate(message);
-	if (serialized === undefined) return computeEstimateTokens(message);
-	const key = estimateCacheKey(serialized);
-	const cached = tokenEstimateCache.get(message);
-	if (cached !== undefined && cached.key === key) return cached.tokens;
-	const tokens = computeEstimateTokens(message);
-	tokenEstimateCache.set(message, { key, tokens });
-	return tokens;
-}
+/**
+ * Estimate token count for a message using chars/4 heuristic. This is conservative (overestimates tokens).
+ * A fact about the message: read once, and again only after a declared in-place edit (senpi#9703).
+ */
+export const estimateTokens = messageFact((message: AgentMessage): number => computeEstimateTokens(message));
 
-interface TokenEstimateCacheEntry {
-	readonly key: string;
-	readonly tokens: number;
+/** `estimateTokens` read afresh on every call, for extensions, which may edit their own messages in place. */
+export function estimateTokensAfresh(message: AgentMessage): number {
+	return computeEstimateTokens(message);
 }
-
-const tokenEstimateCache = new WeakMap<AgentMessage, TokenEstimateCacheEntry>();
 
 function computeEstimateTokens(message: AgentMessage, stringMetrics?: StringMetricsResolver): number {
 	let chars = 0;
@@ -635,8 +585,9 @@ function keepBudgetWeighted(messages: readonly AgentMessage[]): Set<AgentMessage
 	return new Set(dropFailedAssistantTurns(messages));
 }
 
+/** The keep budget is compared with what the messages weigh on the wire, so it carries the CJK correction too. */
 function keepBudgetTokens(messages: readonly AgentMessage[], weighted: ReadonlySet<AgentMessage>): number {
-	return messages.reduce((sum, message) => (weighted.has(message) ? sum + estimateCutPointTokens(message) : sum), 0);
+	return messages.reduce((sum, message) => (weighted.has(message) ? sum + estimateWireTokens(message) : sum), 0);
 }
 
 /** What a context weighs in the unit of a keep budget, which counts CJK text higher than `estimateTokens` does. */
