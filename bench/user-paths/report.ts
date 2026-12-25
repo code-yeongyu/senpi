@@ -2,11 +2,17 @@ import { percentile } from "../../packages/ai/bench/_meta.ts";
 import type { Measurement, PathDefinition } from "./path.ts";
 import type { Mode } from "./terminal.ts";
 
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
 export type SampleRow =
-	| ({ readonly variant: string; readonly run: number; readonly ok: true } & Measurement)
-	| { readonly variant: string; readonly run: number; readonly ok: false; readonly error: string };
+	| ({ readonly variant: string; readonly run: number; readonly side?: string; readonly ok: true } & Measurement)
+	| {
+			readonly variant: string;
+			readonly run: number;
+			readonly side?: string;
+			readonly ok: false;
+			readonly error: string;
+	  };
 
 /** Percentiles are nearest-rank, so with fewer than 20 values p95 is the largest one. */
 export interface Summary {
@@ -16,10 +22,15 @@ export interface Summary {
 	readonly p95: number;
 }
 
-export interface VariantReport {
+export interface VariantSummary {
 	readonly samples: number;
 	readonly failures: number;
 	readonly metrics: Readonly<Record<string, Summary>>;
+}
+
+export interface VariantReport extends VariantSummary {
+	/** The same summary for each side of an interleaved run; absent when the run had no sides. */
+	readonly sides?: Readonly<Record<string, VariantSummary>>;
 }
 
 export interface PathReport extends Pick<PathDefinition, "id" | "rank" | "action"> {
@@ -32,6 +43,10 @@ export interface Report {
 	readonly mode: Mode;
 	readonly startedAt: string;
 	readonly runs: number;
+	/** Warm-up runs before the counted ones; their samples are not in the report. */
+	readonly seed: number;
+	/** The side each counted run takes, repeating (for example "ABBA"); null when runs had no sides. */
+	readonly sides: string | null;
 	readonly commits: { readonly senpi: string | null; readonly omo: string | null };
 	/** The senpi release this omo runs. It is the installed package, not the senpi checkout of the driver. */
 	readonly omoEngine: string | null;
@@ -41,7 +56,7 @@ export interface Report {
 	readonly paths: readonly PathReport[];
 }
 
-function summarizeVariant(rows: readonly SampleRow[]): VariantReport {
+function summarizeMetrics(rows: readonly SampleRow[]): Readonly<Record<string, Summary>> {
 	const values = new Map<string, number[]>();
 	for (const row of rows) {
 		if (!row.ok) continue;
@@ -49,15 +64,26 @@ function summarizeVariant(rows: readonly SampleRow[]): VariantReport {
 			values.set(metric, [...(values.get(metric) ?? []), ...measured]);
 		}
 	}
-	const metrics = [...values].map(([metric, all]): [string, Summary] => [
-		metric,
-		{ n: all.length, min: Math.min(...all), p50: percentile(all, 50), p95: percentile(all, 95) },
+	return Object.fromEntries(
+		[...values].map(([metric, all]): [string, Summary] => [
+			metric,
+			{ n: all.length, min: Math.min(...all), p50: percentile(all, 50), p95: percentile(all, 95) },
+		]),
+	);
+}
+
+function summarizeRows(rows: readonly SampleRow[]): VariantSummary {
+	return { samples: rows.length, failures: rows.filter((row) => !row.ok).length, metrics: summarizeMetrics(rows) };
+}
+
+function summarizeVariant(rows: readonly SampleRow[]): VariantReport {
+	const sides = [...new Set(rows.flatMap((row) => (row.side === undefined ? [] : [row.side])))].sort();
+	if (sides.length === 0) return summarizeRows(rows);
+	const bySide = sides.map((side): [string, VariantSummary] => [
+		side,
+		summarizeRows(rows.filter((row) => row.side === side)),
 	]);
-	return {
-		samples: rows.length,
-		failures: rows.filter((row) => !row.ok).length,
-		metrics: Object.fromEntries(metrics),
-	};
+	return { ...summarizeRows(rows), sides: Object.fromEntries(bySide) };
 }
 
 export function reportPath(path: PathDefinition, samples: readonly SampleRow[]): PathReport {
@@ -72,10 +98,15 @@ const round = (value: number): string => String(Math.round(value * 100) / 100);
 
 /** The report as lines for a person at a terminal. */
 export function* describe(report: PathReport): Generator<string> {
-	for (const [variant, { samples, failures, metrics }] of Object.entries(report.variants)) {
+	for (const [variant, { samples, failures, metrics, sides }] of Object.entries(report.variants)) {
 		yield `${report.id} / ${variant}: ${samples} samples, ${failures} failed`;
 		for (const [metric, { n, min, p50, p95 }] of Object.entries(metrics)) {
 			yield `  ${metric.padEnd(16)} n=${n} min=${round(min)} p50=${round(p50)} p95=${round(p95)}`;
+		}
+		for (const [side, own] of Object.entries(sides ?? {})) {
+			const wall = own.metrics.wallMs;
+			const median = wall === undefined ? "" : `, wallMs p50=${round(wall.p50)}`;
+			yield `  side ${side}: ${own.samples} samples, ${own.failures} failed${median}`;
 		}
 	}
 	for (const row of report.samples) if (!row.ok) yield `  FAILED ${row.variant} run ${row.run}: ${row.error}`;

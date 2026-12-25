@@ -29,6 +29,7 @@ export class BenchSession implements PathSession {
 	readonly rows: SampleRow[] = [];
 	readonly #target: BenchTarget;
 	#run = 0;
+	#side: string | undefined;
 	#deadline = 0;
 
 	constructor(target: BenchTarget) {
@@ -36,13 +37,18 @@ export class BenchSession implements PathSession {
 	}
 
 	/** Begins run number `run`; samples that `limitMs` leaves no time for become failed rows. */
-	startRun(run: number, limitMs: number): void {
+	startRun(run: number, limitMs: number, side?: string): void {
 		this.#run = run;
+		this.#side = side;
 		this.#deadline = performance.now() + limitMs;
 	}
 
 	async sample(options: SampleOptions, body: (sample: Sample) => Promise<Measurement>): Promise<void> {
-		const row = { variant: options.variant, run: this.#run };
+		const row = {
+			variant: options.variant,
+			run: this.#run,
+			...(this.#side === undefined ? {} : { side: this.#side }),
+		};
 		try {
 			if (performance.now() > this.#deadline) throw new BenchError("not started: this run used up its time limit");
 			this.rows.push({ ...row, ok: true, ...(await this.#take(options, body)) });

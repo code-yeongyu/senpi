@@ -1,8 +1,10 @@
 // Measures what single user actions cost in omo, on a real terminal against a local fake model. Linux only.
 //
-// bun bench/user-paths/run.ts --omo <root> --paths <ids|all> --runs <n> --out <file.json> [--counts]
+// bun bench/user-paths/run.ts --omo <root> --paths <ids|all> --runs <n> --out <file.json> [--seed <n>] [--sides ABBA] [--counts]
 //
 // <root> is an omo checkout with its native payload staged (bun run build:omo-native).
+// With --sides every counted run takes the next side of the pattern (A/B interleaved, e.g. ABBA ABBA);
+// --seed runs warm up before the counted runs and their samples are not in the report.
 // Exit code: 0 all samples succeeded, 1 a sample failed, 2 the command line is wrong or the driver itself broke.
 import { existsSync, mkdirSync, realpathSync } from "node:fs";
 import { cpus, loadavg, release } from "node:os";
@@ -11,6 +13,7 @@ import { parseArgs } from "node:util";
 import { installCleanupHooks, repoRoot } from "../../.agents/skills/senpi-qa/scripts/lib/common.mjs";
 import { errorText, UsageError } from "./errors.ts";
 import type { PathDefinition } from "./path.ts";
+import { sideOfRun } from "./repeatability.ts";
 import { describe, type PathReport, type Report, reportPath, SCHEMA_VERSION } from "./report.ts";
 import { type BenchTarget, BenchSession } from "./session.ts";
 import type { Mode } from "./terminal.ts";
@@ -24,6 +27,9 @@ interface Options {
 	readonly omoRoot: string;
 	readonly paths: string;
 	readonly runs: number;
+	readonly seed: number;
+	/** The side order of the counted runs, repeating; undefined when there are no sides. */
+	readonly sides: string | undefined;
 	readonly out: string;
 	readonly mode: Mode;
 }
@@ -35,16 +41,26 @@ function readOptions(args: readonly string[]): Options {
 			omo: { type: "string" },
 			paths: { type: "string", default: "all" },
 			runs: { type: "string", default: "5" },
+			seed: { type: "string", default: "0" },
+			sides: { type: "string" },
 			out: { type: "string" },
 			counts: { type: "boolean", default: false },
 		},
 	});
 	const runs = Number(values.runs);
+	const seed = Number(values.seed);
 	if (values.omo === undefined || values.out === undefined) throw new UsageError("--omo and --out are required");
 	if (!Number.isInteger(runs) || runs < 1) throw new UsageError("--runs must be a whole number above 0");
+	if (!Number.isInteger(seed) || seed < 0) throw new UsageError("--seed must be a whole number of 0 or more");
+	let sides: string | undefined;
+	if (values.sides !== undefined) {
+		if (!/^[A-Z]+$/.test(values.sides)) throw new UsageError("--sides must be side letters, for example ABBA");
+		if (new Set(values.sides).size < 2) throw new UsageError("--sides needs at least two different sides");
+		sides = values.sides;
+	}
 	if (values.counts && Bun.which("strace") === null) throw new UsageError("--counts needs strace on PATH");
 	const mode = values.counts ? "counts" : "timing";
-	return { omoRoot: resolve(values.omo), paths: values.paths, runs, out: resolve(values.out), mode };
+	return { omoRoot: resolve(values.omo), paths: values.paths, runs, seed, sides, out: resolve(values.out), mode };
 }
 
 function isPathDefinition(value: unknown): value is PathDefinition {
@@ -95,13 +111,23 @@ async function engineOf(omoRoot: string): Promise<string | null> {
 	return typeof parsed.version === "string" ? parsed.version : null;
 }
 
-async function measurePath(path: PathDefinition, target: BenchTarget, runs: number): Promise<PathReport> {
+async function measurePath(
+	path: PathDefinition,
+	target: BenchTarget,
+	runs: number,
+	seed: number,
+	sides: string | undefined,
+): Promise<PathReport> {
 	const session = new BenchSession(target);
-	for (let run = 1; run <= runs; run++) {
-		session.startRun(run, RUN_LIMIT_MS);
+	// Seed runs are numbered 0 and below, so the counted runs are 1..runs and can be told apart in the rows.
+	for (let run = 1 - seed; run <= runs; run++) {
+		session.startRun(run, RUN_LIMIT_MS, sideOfRun(sides, run));
 		await path.run(session);
 	}
-	return reportPath(path, session.rows);
+	return reportPath(
+		path,
+		session.rows.filter((row) => row.run >= 1),
+	);
 }
 
 function isolateEnvironment(): void {
@@ -123,7 +149,13 @@ async function main(): Promise<number> {
 	const before = loadavg();
 	const reports: PathReport[] = [];
 	for (const path of paths) {
-		const report = await measurePath(path, { launcher, mode: options.mode }, options.runs);
+		const report = await measurePath(
+			path,
+			{ launcher, mode: options.mode },
+			options.runs,
+			options.seed,
+			options.sides,
+		);
 		for (const line of describe(report)) console.log(line);
 		reports.push(report);
 	}
@@ -132,6 +164,8 @@ async function main(): Promise<number> {
 		mode: options.mode,
 		startedAt,
 		runs: options.runs,
+		seed: options.seed,
+		sides: options.sides ?? null,
 		commits: { senpi: commitOf(repoRoot()), omo: commitOf(options.omoRoot) },
 		omoEngine: await engineOf(options.omoRoot),
 		runtimes: { bun: Bun.version, node: outputOf(["node", "--version"]) },
