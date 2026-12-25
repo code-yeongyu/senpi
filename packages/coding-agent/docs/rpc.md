@@ -7589,6 +7589,33 @@ It is bounded: a host holding more than 20,000 session files answers `find_sessi
 
 After a `found`, open the session with `open_session { sessionPath, cwd }` and compare the answer's `state.sessionId` with the durable id before binding to it: the id is the proof, the path only a hint.
 
+#### list_remembered_permissions
+
+A project's remembered "Always allow" rules, for a client that shows them to the person who gave them. Capability
+`remembered_permissions`. The request names the project's absolute folder; no session needs to be open there.
+
+```json
+{"type":"list_remembered_permissions","cwd":"/abs/project"}
+```
+
+`data` is `{"rules":[{"permission":"bash","pattern":"git *"}]}`: each rule once, in the order the answers were given. A
+store that cannot be read, or that is a link, is refused with `remembered_permissions_unavailable`. It is never answered
+with an empty list, so "none" always means none.
+
+#### remove_remembered_permission
+
+Forgets one rule, or every rule of the project with `all`.
+
+```json
+{"type":"remove_remembered_permission","cwd":"/abs/project","permission":"bash","pattern":"git *"}
+{"type":"remove_remembered_permission","cwd":"/abs/project","all":true}
+```
+
+`data` is `{"removed":1}`; a rule that is not there answers `0`. Every open session of that project on this machine asks
+again on its next matching call, the session that gave the answer included. A call that already runs is not stopped. A
+request that names neither a rule nor `all`, or both, is `invalid_argument`. Both commands need `device_admin` on a
+delegated connection.
+
 #### detach_connection
 
 Multi-session hosts that advertise the `detach_connection` capability only. Meant as a connection's last request before it closes: the host releases every session attachment this connection holds and answers only after that, so another connection's next `list_sessions` no longer counts it. Closing the socket afterwards releases nothing more. The host does not refuse later requests on the connection; a later `open_session` attaches as usual.

@@ -16,8 +16,11 @@ function hashableConfig(config: McpServerDeclaredConfig): string {
 	// catalog-shape input. Excluding it from the identity hash keeps the catalog
 	// cache valid across upgrades (configs written before the field existed hash
 	// identically) and avoids a needless reconnect when only the window changes.
+	// A shipped seedCatalog is also not a connection input: shipping a newer list
+	// must not re-key the server or discard its saved catalog.
 	const hashable: Record<string, unknown> = { ...config };
 	delete hashable.startupTimeoutMs;
+	delete hashable.seedCatalog;
 	return stableStringify(hashable);
 }
 

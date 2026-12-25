@@ -2,6 +2,7 @@ import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import type { AssistantMessage, Context } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it } from "vitest";
 import anthropicSubscriptionExtension from "../src/core/extensions/builtin/anthropic-subscription/index.ts";
+import { builtinExtensions } from "../src/core/extensions/builtin/index.ts";
 import type { SdkQueryHandle } from "../src/core/extensions/builtin/anthropic-subscription/sdk-boundary.ts";
 import { decideNativeContinuity } from "../src/core/extensions/builtin/anthropic-subscription/session-continuity.ts";
 import {
@@ -336,16 +337,21 @@ describe("Claude SDK OAuth session registry lifecycle wiring", () => {
 		},
 	);
 
-	it("closes a session when the extension is removed idempotently", async () => {
+	it.each([
+		{ loadedBy: "the builtin list", pathOf: (id: string | undefined) => `<builtin:${id}>` },
+		{ loadedBy: "-e builtin:<id>", pathOf: (id: string | undefined) => `builtin:${id}` },
+	])("closes a session when its own extension, loaded by $loadedBy, is removed", async ({ pathOf }) => {
 		let closes = 0;
 		const extension = fakeExtension();
 		registerSessionRegistry(extension.api);
 		createEntry("removed-session", () => closes++);
+		const id = builtinExtensions.find((builtin) => builtin.factory === anthropicSubscriptionExtension)?.id;
+		const path = pathOf(id);
 
 		await emitTwice(
 			extension,
 			"session_extensions_removed",
-			{ type: "session_extensions_removed", reason: "reload", removed: [] },
+			{ type: "session_extensions_removed", reason: "reload", removed: [{ path, resolvedPath: path }] },
 			"removed-session",
 		);
 

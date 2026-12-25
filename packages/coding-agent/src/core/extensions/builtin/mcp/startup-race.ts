@@ -172,6 +172,7 @@ async function refreshConnectedMcpCatalog(
 			return;
 		}
 		entry.cachedCatalog = catalog;
+		entry.confirmedCatalog = catalog;
 		entry.catalogGeneration = generation;
 		entry.cacheRefreshedAfterConnect = true;
 		return;
@@ -189,6 +190,7 @@ async function refreshConnectedMcpCatalog(
 			return;
 		}
 		entry.cachedCatalog = catalog;
+		entry.confirmedCatalog = catalog;
 		entry.catalogGeneration = generation;
 		entry.cacheRefreshedAfterConnect = true;
 		await writeMcpCachedServer(entry.agentDir, entry.name, catalog, ownsCatalog);
