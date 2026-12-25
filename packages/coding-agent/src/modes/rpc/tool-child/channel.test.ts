@@ -4,7 +4,7 @@ import { mkdtemp, rm, stat } from "node:fs/promises";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { readSocketSecret, resolveSocketTransportAddress, sendSocketHandshake } from "../socket-transport.ts";
 import {
 	channelEnvPresent,
@@ -116,6 +116,38 @@ describe("tool-child channel", () => {
 		expect(seen.map((message) => message.type)).toEqual(["hello", "pong"]);
 		child.close();
 		await listener.close();
+	});
+
+	it("keeps the channel open when a message listener throws and still reaches the listeners after it", async () => {
+		const listener = await openChannelListener({ dir: await scratch(), generation: 6 });
+		const child = await connectChannel(listener.env);
+		const server = await listener.accepted;
+		const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+		try {
+			server.onMessage(() => {
+				throw new Error("listener boom");
+			});
+			const seen: ToolChildMessage[] = [];
+			const both = new Promise<void>((resolve) =>
+				server.onMessage((message) => {
+					seen.push(message);
+					if (seen.length === 2) resolve();
+				}),
+			);
+			child.send({ type: "ping", seq: 1 });
+			child.send({ type: "ping", seq: 2 });
+			const outcome = await Promise.race([
+				both.then(() => "delivered"),
+				server.closed.then((reason) => `closed:${reason.kind}`),
+			]);
+			expect(outcome).toBe("delivered");
+			expect(seen.map((message) => (message.type === "ping" ? message.seq : -1))).toEqual([1, 2]);
+			expect(stderr.mock.calls.map((call) => String(call[0])).join("")).toContain("listener boom");
+		} finally {
+			stderr.mockRestore();
+			child.close();
+			await listener.close();
+		}
 	});
 
 	it("reports whether the environment names a channel", () => {
