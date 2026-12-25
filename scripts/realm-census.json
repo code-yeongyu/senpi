@@ -4037,6 +4037,10 @@
       "class": "per-copy-safe",
       "reason": "state keyed by account and sign-in end, written and read by the copy that serves the turn; a split only repeats one warning"
     },
+    "packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/system-prompt.ts#HOST_TOOL_HANDOFF_NOTE": {
+      "class": "constant",
+      "reason": "value computed or aliased at load; never written after load"
+    },
     "packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/tool-watch.ts#toolWatch": {
       "class": "per-copy-safe",
       "reason": "stateful instance used only through this copy's module API; holds no A1-A3 asset"
