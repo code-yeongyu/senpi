@@ -10,6 +10,7 @@ One persistent goal per thread, ported from standalone `pi-goal`. Registers `cre
 - **Continuation runtime**: `monitor-continuation.ts` (timers, wake sources, direct-input holds, recovery), `agent-end-continuation.ts`, `continuation-recovery.ts`, `provider-retry.ts`, `terminal-provider-error.ts`, `direct-input-lifecycle.ts`.
 - **Session open and stop**: `session-start-continuation.ts`, `reload-reengagement.ts`, `parked-wait.ts`, `stop-pause.ts`.
 - **Prompts and gates**: `prompt.ts`, `todo-gate.ts`, `todo-owed-backstop.ts`.
+- **Repeated instructions**: a continuation declares its fixed parts in `details.repeatableText` (`repeatableContinuationText` in `prompt.ts`), and the Claude subscription lane sends them once per request (`core/repeated-text.ts`). The stored message stays whole. The declared name is new in each process and after a change of the objective or the todo list, so that continuation goes out whole.
 - **Branch reads**: `branch-facts.ts` answers the latest todo state and the pending deadline stop. Ask it instead of `getBranch()`, which reads the whole branch from the session file (senpi#9607).
 - **Turn-end reporting and UI**: `turn-end-liveness.ts`, `ui.ts`, `elapsed-ticker.ts`, `wait-ticker.ts`, `cache-warm.ts`, `renderers.ts`.
 
