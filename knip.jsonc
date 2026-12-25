@@ -746,21 +746,9 @@
       "ignore": ["dist/**"],
       "ignoreFiles": [
         // pre-existing at origin main aceb1cc1d9: a file nothing imports or runs
-        "src/experimental/coordinator-entry.ts",
-        // pre-existing at origin main aceb1cc1d9: a file nothing imports or runs
-        "src/experimental/session-catalog.ts",
-        // pre-existing at origin main aceb1cc1d9: a file nothing imports or runs
-        "src/utils/deprecation.ts",
-        // pre-existing at origin main aceb1cc1d9: a file nothing imports or runs
-        "src/utils/zip.ts",
-        // pre-existing at origin main aceb1cc1d9: a file nothing imports or runs
-        "src/core/session-export.ts",
-        // pre-existing at origin main aceb1cc1d9: a file nothing imports or runs
         "src/experimental/micro/main.ts",
         // pre-existing at origin main aceb1cc1d9: a file nothing imports or runs
         "src/experimental/micro/tui.ts",
-        // pre-existing at origin main aceb1cc1d9: a file nothing imports or runs
-        "src/core/extensions/jiti-loader.ts",
         // pre-existing at origin main aceb1cc1d9: a file nothing imports or runs
         "src/core/extensions/virtual-modules.ts",
         // pre-existing at origin main aceb1cc1d9: a file nothing imports or runs
