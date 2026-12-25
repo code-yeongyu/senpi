@@ -862,18 +862,13 @@ function getSessionContextSettings(
 interface FallbackWindow {
 	readonly original: { readonly provider: string; readonly modelId: string };
 	readonly current: { readonly provider: string; readonly modelId: string };
-	/** The failed answer that made the session leave its original. */
-	readonly failureId: string | undefined;
 	readonly originalLoginId: string | undefined;
 }
 
 /** The fallback `path` ends in, when no return, manual switch or later answer from the original closed it. */
 export function trailingFallbackWindow(path: readonly SessionEntry[]): FallbackWindow | undefined {
 	let window: FallbackWindow | undefined;
-	let failureId: string | undefined;
 	for (const entry of path) {
-		if (entry.type === "message" && entry.message.role === "assistant" && entry.message.stopReason === "error")
-			failureId = entry.id;
 		if (window && entry.type === "message" && entry.message.role === "assistant") {
 			const { stopReason, model } = entry.message;
 			const provider = normalizeProviderId(entry.message.provider);
@@ -897,7 +892,6 @@ export function trailingFallbackWindow(path: readonly SessionEntry[]): FallbackW
 				modelId: entry.originalModelId ?? "",
 			},
 			current: { provider: normalizeProviderId(entry.provider), modelId: entry.modelId },
-			failureId: window ? window.failureId : failureId,
 			originalLoginId: window ? window.originalLoginId : entry.originalLoginId,
 		};
 	}

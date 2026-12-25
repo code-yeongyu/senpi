@@ -53,7 +53,6 @@ import {
 	contentText,
 	isToolCallRecoveryStreamFailure,
 	type JsonObject,
-	normalizeProviderId,
 	providerNotConfiguredMessage,
 	SERVER_FALLBACK_ABORTED_DIAGNOSTIC,
 	supportsAllowedToolChoice,
@@ -475,7 +474,7 @@ import {
 	usageLimitScope,
 } from "./retry-fallback/usage-limit.ts";
 import { type FallbackRungFailure, recordRungFailure } from "./retry-fallback/exhaustion.ts";
-import { limitResetAt } from "./retry-fallback/limit-reset.ts";
+import { limitAfterFailure, limitedUntil, limitResetAt } from "./retry-fallback/limit-reset.ts";
 import { validateFallbackChains } from "./retry-fallback/validate.ts";
 import { nextRetryWait, type RetryWait } from "./retry-wait.ts";
 import {
@@ -5737,6 +5736,7 @@ export class AgentSession {
 			onCleared: (sel: string) => {
 				this._selectorCooldowns.clear(sel);
 				this._fallbackCircuits.close(sel);
+				this._retryFallback.noteLimitLifted(sel);
 			},
 			emit: (event) => {
 				if (event.type === "retry_probe_scheduled") {
@@ -11548,10 +11548,24 @@ export class AgentSession {
 		return atHardLimit || overProactiveThreshold;
 	}
 
+	/** Until when the answers `branch` records leave `selector` limited, by the rules an open session follows. */
+	private _recordedLimit(selector: string, branch: readonly SessionEntry[]): number | undefined {
+		let until: number | undefined;
+		for (const entry of branch) {
+			if (entry.type !== "message" || entry.message.role !== "assistant") continue;
+			const { message } = entry;
+			if (baseSelector(this._retryFallback.askedModel(message)) !== selector) continue;
+			if (message.stopReason === "error")
+				until = limitAfterFailure(until, limitedUntil(message, message.timestamp), message.timestamp);
+			else if (message.stopReason !== "aborted") until = undefined;
+		}
+		return until;
+	}
+
 	/**
 	 * Continue a session that was closed on its fallback there, when the original would have to shorten the conversation.
-	 * The return then follows the same rules as in a session that stayed open. A fallback that cannot hold the
-	 * conversation either leaves the session on its original.
+	 * The return then follows the same rules as in a session that stayed open. An original that is not limited,
+	 * or a fallback that cannot hold the conversation either, leaves the session on its original.
 	 */
 	async resumeOnFallback(): Promise<void> {
 		const original = this.model;
@@ -11566,18 +11580,14 @@ export class AgentSession {
 			if (error instanceof ModelUsabilityBudgetError) return;
 			throw error;
 		}
-		const failure = (await this.sessionManager.getBranch()).find((entry) => entry.id === window.failureId);
-		const limitedUntil =
-			failure?.type === "message" &&
-			failure.message.role === "assistant" &&
-			normalizeProviderId(failure.message.provider) === original.provider
-				? limitResetAt(failure.message, failure.message.timestamp)
-				: undefined;
-		if (limitedUntil !== undefined && this._fallbackWallNow() >= limitedUntil) return;
+		// Credits answers recorded under a shared request id to the original, not to its alias sibling (senpi#9580).
+		this._retryFallback.noteRequested(original);
+		const limited = this._recordedLimit(formatSelector(original), await this.sessionManager.getBranch());
+		if (limited === undefined || this._fallbackWallNow() >= limited) return;
 		const thinking = await this._retryFallback.resumeEpisode(
 			{ model: original, thinkingLevel: this.thinkingLevel },
 			fallback,
-			limitedUntil,
+			limited,
 			window.originalLoginId,
 		);
 		if (thinking === undefined) return;
@@ -16202,7 +16212,7 @@ export class AgentSession {
 				const switched = await this._retryFallback.tryFallback(reason, {
 					...failure,
 					errorCause: message.errorCause,
-					resetAt: limitResetAt(message, this._fallbackWallNow()),
+					limitedUntil: limitedUntil(message, this._fallbackWallNow()),
 				});
 				if (switched) this._resetSameModelAttemptTime();
 				return switched;

@@ -9,9 +9,11 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentSession } from "../../../src/core/agent-session.ts";
 import { emitProviderAccountsChanged } from "../../../src/core/extensions/builtin/anthropic-subscription/account-events.ts";
+import { ModelRegistry } from "../../../src/core/model-registry.ts";
 import type { InitialModelProvenance } from "../../../src/core/model-resolver.ts";
 import { RetryFallbackController } from "../../../src/core/retry-fallback/controller.ts";
 import { SelectorCooldowns } from "../../../src/core/retry-fallback/cooldown.ts";
+import { ProbeBackScheduler } from "../../../src/core/retry-fallback/probe-scheduler.ts";
 import { createAgentSession } from "../../../src/core/sdk.ts";
 import { SessionManager, trailingFallbackWindow } from "../../../src/core/session-manager.ts";
 import { getModelRuntime } from "../../model-runtime-test-utils.ts";
@@ -37,6 +39,7 @@ describe("returning to a smaller original model after a fallback", () => {
 	});
 
 	afterEach(() => {
+		vi.restoreAllMocks();
 		for (const session of reopened.splice(0)) session.dispose();
 		while (harnesses.length) harnesses.pop()?.cleanup();
 		vi.useRealTimers();
@@ -227,7 +230,7 @@ describe("returning to a smaller original model after a fallback", () => {
 		expect(requests().at(-1)).toBe("faux-1");
 	});
 
-	it("keeps a stated reset over the account guard and a later failure without one, until it has passed", async () => {
+	it("waits for the latest stated reset, over a later failure without one, and for nothing after an answer", async () => {
 		const model = (id: string): Model<Api> => ({
 			id,
 			name: id,
@@ -259,26 +262,31 @@ describe("returning to a smaller original model after a fallback", () => {
 			isAuthAvailable: () => true,
 			returnWouldCompact: () => wouldCompact,
 		});
-		await controller.tryFallback("transient", { errorMessage: "usage limit reached", resetAt: 120 * MINUTE });
-		await controller.maybeRestorePrimary();
-		expect(current?.id).toBe("original");
+		const fail = async (limitedUntil: number | undefined, observed = true): Promise<void> => {
+			wouldCompact = false;
+			await controller.maybeRestorePrimary();
+			controller.resetTurn();
+			await controller.tryFallback("transient", { errorMessage: "failed", limitedUntil }, observed);
+			wouldCompact = true;
+		};
+		const returnsAt = async (minute: number): Promise<boolean> => {
+			now = minute * MINUTE;
+			return await controller.maybeRestorePrimary();
+		};
 
-		controller.resetTurn();
-		await controller.tryFallback("transient", { errorMessage: "usage limit reached" }, false);
-		await controller.maybeRestorePrimary();
-		controller.resetTurn();
-		now = 60 * MINUTE;
-		await controller.tryFallback("transient", { errorMessage: "overloaded" });
-		wouldCompact = true;
-		now = 119 * MINUTE;
-		expect(await controller.maybeRestorePrimary()).toBe(false);
-		now = 120 * MINUTE;
-		expect(await controller.maybeRestorePrimary()).toBe(true);
+		await fail(120 * MINUTE);
+		await fail(undefined, false);
+		await fail(Number.POSITIVE_INFINITY);
+		expect(await returnsAt(119)).toBe(false);
+		expect(await returnsAt(120)).toBe(true);
 
-		controller.resetTurn();
-		await controller.tryFallback("transient", { errorMessage: "overloaded" });
-		now = 1_000 * MINUTE;
-		expect(await controller.maybeRestorePrimary()).toBe(false);
+		await fail(undefined);
+		expect(await returnsAt(121)).toBe(true);
+
+		await fail(Number.POSITIVE_INFINITY);
+		expect(await returnsAt(10_000)).toBe(false);
+		controller.noteServed("original/original");
+		expect(await returnsAt(10_001)).toBe(true);
 	});
 
 	it("returns on the next turn after its account changed in this process", async () => {
@@ -287,6 +295,92 @@ describe("returning to a smaller original model after a fallback", () => {
 		original.limited = false;
 		emitProviderAccountsChanged("faux", "login");
 		await harness.session.prompt("signed in");
+
+		expect(requests()).toEqual(["faux-1"]);
+	});
+
+	it.each(["overloaded_error", "terminated: other side closed"])(
+		"returns at the next turn after an outage that is no limit (%s)",
+		async (outage) => {
+			const { harness, original, requests } = await onFallback("turn", outage);
+			original.limited = false;
+
+			await harness.session.prompt("next");
+
+			expect(requests()).toEqual(["faux-1"]);
+		},
+	);
+
+	it("reopens on the original after an outage that is no limit", async () => {
+		const { harness } = await onFallback("turn", "overloaded_error");
+
+		const session = await reopen(harness);
+
+		expect(session.model?.id).toBe("faux-1");
+	});
+
+	it("reopens on the original when it answered after its limit and then failed for another reason", async () => {
+		let failure = NO_RESET;
+		const { harness, original } = await onFallback("turn", () => limited(failure), 1);
+		original.limited = false;
+		await harness.session.prompt("answered by the original");
+		original.limited = true;
+		failure = "overloaded_error";
+		await harness.session.prompt("falls back again");
+		expect(harness.session.model?.id).toBe("faux-2");
+		await grow(harness, ROUNDS_OVER_THE_ORIGINAL_WINDOW);
+
+		const session = await reopen(harness);
+
+		expect(session.model?.id).toBe("faux-1");
+	});
+
+	it("reads a limit recorded under the request id an alias original shares with its base model", async () => {
+		const { harness } = await onFallback("turn", "overloaded_error");
+		vi.spyOn(ModelRegistry.prototype, "getUpstreamModelId").mockImplementation((model) =>
+			model.id === "faux-1" ? "faux-base" : undefined,
+		);
+		harness.sessionManager.appendMessage({
+			...limited(NO_RESET),
+			api: harness.getModel().api,
+			provider: "faux",
+			model: "faux-base",
+		});
+
+		const session = await reopen(harness);
+
+		expect(session.model?.id).toBe("faux-2");
+	});
+
+	it("keeps an earlier stated reset over a reopen when the last failure stated none", async () => {
+		let failure = STATED_RESET;
+		const { harness, original, requests } = await onFallback("turn", () => limited(failure), 1);
+		failure = NO_RESET;
+		await harness.session.prompt("small enough to ask the original again");
+		await grow(harness, ROUNDS_OVER_THE_ORIGINAL_WINDOW);
+		requests();
+
+		const session = await reopen(harness);
+		await session.prompt("still limited");
+		original.limited = false;
+		vi.advanceTimersByTime(121 * MINUTE);
+		await session.prompt("recovered");
+
+		const asked = requests();
+		expect(asked[0]).toBe("faux-2");
+		expect(asked.at(-1)).toBe("faux-1");
+	});
+
+	it("returns once a probe of the original succeeded before its reset", async () => {
+		const { harness, original, requests } = await onFallback("turn", STATED_RESET);
+		const arm = vi.spyOn(ProbeBackScheduler.prototype, "arm").mockImplementation(() => {});
+		const armProbe: unknown = Reflect.get(harness.session, "_armProbeBackForDemotedSelector");
+		if (typeof armProbe !== "function") throw new Error("expected AgentSession._armProbeBackForDemotedSelector");
+		armProbe.call(harness.session, "faux/faux-1", 120 * MINUTE);
+
+		original.limited = false;
+		arm.mock.calls[0]?.[0].onCleared("faux/faux-1");
+		await harness.session.prompt("the probe answered");
 
 		expect(requests()).toEqual(["faux-1"]);
 	});

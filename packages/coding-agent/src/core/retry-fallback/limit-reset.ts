@@ -1,7 +1,11 @@
 import type { AssistantMessage } from "@earendil-works/pi-ai";
+import { stripProviderRequestIds } from "@earendil-works/pi-ai/utils/retry";
 import { extract429RetryAfterMs, parseRetryAfterMsMarker } from "@earendil-works/pi-ai/utils/retry-hint";
 import { usageLimitResetMs } from "../credential-pool/reset-time.ts";
 import { fallbackClassificationText } from "./classification-text.ts";
+import { usageLimitScope } from "./usage-limit.ts";
+
+const RATE_LIMIT_PATTERN = /\b429\b|rate[- _]?limit|too many requests/i;
 
 /**
  * The wall-clock moment (epoch ms) a failed request's limit lifts, when the failure names one:
@@ -26,4 +30,33 @@ export function limitResetAt(
 	const resetMs =
 		usageLimitResetMs(text, wallNow) ?? parseRetryAfterMsMarker(text) ?? extract429RetryAfterMs({ bodyText: text });
 	return resetMs !== undefined && Number.isFinite(resetMs) && resetMs > 0 ? wallNow + resetMs : undefined;
+}
+
+/**
+ * Until when a failed request's limit holds the model: the reset it named, `Infinity` for a limit that named none, and
+ * undefined when the failure is no limit (a dropped connection, an overload, a server error).
+ */
+export function limitedUntil(
+	message: Pick<AssistantMessage, "errorMessage" | "errorCause" | "providerDiagnostic">,
+	wallNow: number,
+): number | undefined {
+	const resetAt = limitResetAt(message, wallNow);
+	if (resetAt !== undefined) return resetAt;
+	const category = message.providerDiagnostic?.category;
+	const isLimit =
+		category === "quota" ||
+		category === "rate_limit" ||
+		usageLimitScope(message) !== undefined ||
+		RATE_LIMIT_PATTERN.test(stripProviderRequestIds(fallbackClassificationText(message.errorMessage) ?? ""));
+	return isLimit ? Number.POSITIVE_INFINITY : undefined;
+}
+
+/** The limit known after another failure: one that names no reset does not replace a reset still ahead. */
+export function limitAfterFailure(
+	known: number | undefined,
+	failed: number | undefined,
+	wallNow: number,
+): number | undefined {
+	if (failed === undefined) return known;
+	return failed === Number.POSITIVE_INFINITY && known !== undefined && known > wallNow ? known : failed;
 }

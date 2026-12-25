@@ -31,8 +31,8 @@ export type FallbackScope = "turn" | "session";
 export type FallbackRevertCause = "fallback-unusable";
 export type CircuitFailure = Pick<AssistantMessage, "errorMessage" | "errorCause"> & {
 	retryAfterMs?: number;
-	/** Wall-clock reset the failed answer stated. */
-	resetAt?: number;
+	/** Until when the failed answer's limit holds the model (`limitedUntil`); absent when it is no limit. */
+	limitedUntil?: number;
 };
 /** A rung the switch refused during a fallback walk: its selector and the guard's message. */
 export interface FallbackRungRefusal {

@@ -23,6 +23,7 @@ import type {
 } from "./controller-types.ts";
 import { releaseOnCredentialChange, releaseOnLimitReset } from "./credential-recovery.ts";
 import type { AccountLimits } from "../subscription-limits/limit-store.ts";
+import { limitAfterFailure } from "./limit-reset.ts";
 import { pinAfterSwitch } from "./pin.ts";
 import type { FallbackRevertPolicy } from "./settings.ts";
 import { permitsSessionFallback } from "./session-reasons.ts";
@@ -48,8 +49,8 @@ export class RetryFallbackController {
 	// (senpi#8557). Another thinking level of a model the route does not serve fails the same way.
 	private configFailedModel: string | undefined;
 	/**
-	 * Wall-clock reset a model's failures stated, by selector; 0 once its account is known to serve again. It outlives an
-	 * episode: the account guard starts the next one without a new failure. A failure that states none drops only a past one.
+	 * Models known to be limited, by selector, and until when; `Infinity` for a limit that named no reset. It outlives an
+	 * episode: the account guard starts the next one without a new failure.
 	 */
 	private readonly limitedUntil = new Map<string, number>();
 	private returning: Promise<true> | undefined;
@@ -291,8 +292,8 @@ export class RetryFallbackController {
 
 	/**
 	 * A return that keeps the conversation costs nothing to try. One that shortens it loses context for good, or fails
-	 * the prompt when the limited original cannot write the summary, so it needs a stated reset that has passed or a new
-	 * sign-in. A failure that stated no reset says nothing about when the original serves again.
+	 * the prompt when the limited original cannot write the summary, so a limited original must have its stated reset
+	 * behind it, a new sign-in, or an answer since. An outage that is no limit does not wait.
 	 */
 	private async canReturnTo(model: Model<Api>, state: ActiveFallbackState, promptTokens: number): Promise<boolean> {
 		if (!this.deps.returnWouldCompact?.(model, promptTokens)) return true;
@@ -301,19 +302,23 @@ export class RetryFallbackController {
 
 	private limitHasLifted(selector: string): boolean {
 		const until = this.limitedUntil.get(selector);
-		return until !== undefined && this.deps.cooldowns.wallClock() >= until;
+		return until === undefined || this.deps.cooldowns.wallClock() >= until;
 	}
 
 	private async releaseOnSignIn(state: ActiveFallbackState, original: Model<Api>): Promise<boolean> {
 		const released = await releaseOnCredentialChange(state, original, this.deps, this.unusable);
-		if (released) this.noteServesAgain(original.provider);
+		if (released) this.noteProviderLimitsLifted(original.provider);
 		return released;
 	}
 
-	/** `provider` is known to serve again, so a reset its model stated earlier no longer holds the return. */
-	private noteServesAgain(provider: string): void {
-		const original = this.state?.originalSelector;
-		if (original?.startsWith(`${provider}/`)) this.limitedUntil.set(original, 0);
+	/** `selector` is known to serve again, so its limit no longer holds a return. */
+	noteLimitLifted(selector: string): void {
+		this.limitedUntil.delete(selector);
+	}
+
+	private noteProviderLimitsLifted(provider: string): void {
+		for (const selector of this.limitedUntil.keys())
+			if (selector.startsWith(`${provider}/`)) this.noteLimitLifted(selector);
 	}
 
 	/**
@@ -323,7 +328,7 @@ export class RetryFallbackController {
 	async resumeEpisode(
 		original: { model: Model<Api>; thinkingLevel: ThinkingLevel },
 		fallback: Model<Api>,
-		originalLimitedUntil: number | undefined,
+		originalLimitedUntil: number,
 		originalLoginId: string | undefined,
 	): Promise<ThinkingLevel | undefined> {
 		const chainKey = this.managedChainKey(original);
@@ -335,7 +340,7 @@ export class RetryFallbackController {
 		const originalSelector = formatSelector(original.model);
 		const thinking = this.selectThinking(rung, fallback, original.thinkingLevel);
 		const recoveryRevision = originalLoginId ?? (await this.deps.recoveryRevision?.(original.model.provider));
-		if (originalLimitedUntil !== undefined) this.limitedUntil.set(originalSelector, originalLimitedUntil);
+		this.limitedUntil.set(originalSelector, originalLimitedUntil);
 		this.state = {
 			...(recoveryRevision === undefined ? {} : { recoveryRevision }),
 			chainKey,
@@ -434,7 +439,7 @@ export class RetryFallbackController {
 	 */
 	noteProviderAccountsChanged(provider: string): void {
 		this.unusable.clearProvider(provider, this.deps.registry.getAll());
-		this.noteServesAgain(provider);
+		this.noteProviderLimitsLifted(provider);
 	}
 
 	/**
@@ -443,6 +448,7 @@ export class RetryFallbackController {
 	 */
 	noteServed(selector: string): void {
 		this.ownFailures.delete(selector);
+		this.noteLimitLifted(selector);
 		this.probes.accept(selector);
 		const slash = selector.indexOf("/");
 		if (slash > 0)
@@ -534,8 +540,9 @@ export class RetryFallbackController {
 		this.configFailedModel = failure.modelConfig && current ? formatSelector(current.model) : undefined;
 		if (current) {
 			const selector = formatSelector(current.model);
-			if (failure.resetAt !== undefined) this.limitedUntil.set(selector, failure.resetAt);
-			else if (this.limitHasLifted(selector)) this.limitedUntil.delete(selector);
+			const known = this.limitedUntil.get(selector);
+			const until = limitAfterFailure(known, failure.limitedUntil, this.deps.cooldowns.wallClock());
+			if (until !== undefined) this.limitedUntil.set(selector, until);
 		}
 		try {
 			return await this.walkFallback(reason, failure, failureObserved);
