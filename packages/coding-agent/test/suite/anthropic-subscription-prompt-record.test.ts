@@ -45,6 +45,16 @@ describe("the record Claude Code keeps of a conversation's tools", () => {
 		expect(await notice(nextPromptRecord(answeredPromptRecord(retried), false, { kept: "1" }))).toBeUndefined();
 	});
 
+	it("tells the model that a tool is back also after a changed prompt turned the record off", async () => {
+		const removed = nextPromptRecord(newPromptRecord(options, { kept: "1", gone: "1" }), false, { kept: "1" });
+		const off = nextPromptRecord(answeredPromptRecord(removed), true, { kept: "1" });
+		const returned = nextPromptRecord(answeredPromptRecord(off), false, { kept: "1", gone: "1" });
+
+		expect(returned?.inUse).toBe(false);
+		expect(await notice(off)).toBeUndefined();
+		expect(await notice(returned)).toContain("available again: gone");
+	});
+
 	it("stores what the committed answer's turn told, also before that turn counts as answered", async () => {
 		const removed = nextPromptRecord(newPromptRecord(options, { kept: "1", gone: "1" }), false, { kept: "1" });
 		const entry = {
