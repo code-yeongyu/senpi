@@ -5,9 +5,9 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
 	appendApproved,
 	approvedStorePath,
-	listRememberedPermissions,
-	removeRememberedPermissions,
+	loadApproved,
 } from "../../src/core/extensions/builtin/permission-system/storage.ts";
+import { listRememberedPermissions, removeRememberedPermissions } from "../../src/modes/rpc/remembered-permissions.ts";
 import { closeLiveHosts, createLiveHost, SHELL_FIXTURE_INPUT } from "./live-permission-host.ts";
 
 const roots: string[] = [];
@@ -28,38 +28,59 @@ function project() {
 const rule = (permission: string, pattern: string) => ({ permission, pattern, action: "allow" as const });
 
 describe("remembered permission rules of a project (senpi#8870)", () => {
-	it("lists each rule once in the order it was given, and removes one, an absent one and all", () => {
+	it("lists each rule once in the order it was given, and removes one, an absent one and all", async () => {
 		const { agentDir, cwd, store } = project();
-		expect(listRememberedPermissions(agentDir, cwd)).toEqual([]);
-		expect(removeRememberedPermissions(agentDir, cwd, "all")).toBe(0);
+		expect(await listRememberedPermissions(agentDir, cwd)).toEqual([]);
+		expect(await removeRememberedPermissions(agentDir, cwd, "all")).toBe(0);
 		expect(existsSync(store)).toBe(false);
 
 		appendApproved(agentDir, cwd, [rule("bash", "git *"), rule("edit", "src/*"), rule("bash", "git *")]);
-		expect(listRememberedPermissions(agentDir, cwd)).toEqual([
+		expect(await listRememberedPermissions(agentDir, cwd)).toEqual([
 			{ permission: "bash", pattern: "git *" },
 			{ permission: "edit", pattern: "src/*" },
 		]);
-		expect(removeRememberedPermissions(agentDir, cwd, { permission: "bash", pattern: "ls *" })).toBe(0);
-		expect(removeRememberedPermissions(agentDir, cwd, { permission: "bash", pattern: "git *" })).toBe(1);
+		expect(await removeRememberedPermissions(agentDir, cwd, { permission: "bash", pattern: "ls *" })).toBe(0);
+		expect(await removeRememberedPermissions(agentDir, cwd, { permission: "bash", pattern: "git *" })).toBe(1);
 		expect(readFileSync(store, "utf8")).not.toContain("git *");
-		expect(listRememberedPermissions(agentDir, cwd)).toEqual([{ permission: "edit", pattern: "src/*" }]);
-		expect(removeRememberedPermissions(agentDir, cwd, "all")).toBe(1);
-		expect(listRememberedPermissions(agentDir, cwd)).toEqual([]);
+		expect(await listRememberedPermissions(agentDir, cwd)).toEqual([{ permission: "edit", pattern: "src/*" }]);
+		expect(await removeRememberedPermissions(agentDir, cwd, "all")).toBe(1);
+		expect(await listRememberedPermissions(agentDir, cwd)).toEqual([]);
 	});
 
-	it("reports a store it may not read instead of an empty list, and leaves a link's target alone", () => {
+	it("reports a store it may not read instead of an empty list, and leaves a link's target alone", async () => {
 		const { agentDir, cwd, store } = project();
 		mkdirSync(store, { recursive: true });
-		expect(() => listRememberedPermissions(agentDir, cwd)).toThrow();
-		expect(() => removeRememberedPermissions(agentDir, cwd, "all")).toThrow();
+		await expect(listRememberedPermissions(agentDir, cwd)).rejects.toThrow();
+		await expect(removeRememberedPermissions(agentDir, cwd, "all")).rejects.toThrow();
 		rmSync(store, { recursive: true });
 
 		const target = join(dirname(cwd), "elsewhere.jsonl");
 		writeFileSync(target, "keep me\n");
 		symlinkSync(target, store);
-		expect(() => listRememberedPermissions(agentDir, cwd)).toThrow(/link/);
-		expect(() => removeRememberedPermissions(agentDir, cwd, "all")).toThrow(/link/);
+		await expect(listRememberedPermissions(agentDir, cwd)).rejects.toThrow(/link/);
+		await expect(removeRememberedPermissions(agentDir, cwd, "all")).rejects.toThrow(/link/);
 		expect(readFileSync(target, "utf8")).toBe("keep me\n");
+	});
+
+	it("keeps every removal when several arrive at once", async () => {
+		const { agentDir, cwd } = project();
+		const rules = Array.from({ length: 12 }, (_, index) => rule("bash", `tool-${index} *`));
+		appendApproved(agentDir, cwd, rules);
+		const removed = await Promise.all(rules.slice(1).map((one) => removeRememberedPermissions(agentDir, cwd, one)));
+		expect(removed).toEqual(rules.slice(1).map(() => 1));
+		expect(await listRememberedPermissions(agentDir, cwd)).toEqual([{ permission: "bash", pattern: "tool-0 *" }]);
+	});
+
+	it("shows rules a project still keeps in its old file, and a removed one does not come back from there", async () => {
+		const { agentDir, cwd } = project();
+		mkdirSync(join(cwd, ".senpi"));
+		writeFileSync(
+			join(cwd, ".senpi", "permissions-approved.jsonl"),
+			[rule("bash", "git *"), rule("edit", "src/*")].map((one) => `${JSON.stringify(one)}\n`).join(""),
+		);
+		expect(await listRememberedPermissions(agentDir, cwd)).toHaveLength(2);
+		expect(await removeRememberedPermissions(agentDir, cwd, { permission: "bash", pattern: "git *" })).toBe(1);
+		expect(loadApproved(agentDir, cwd)).toEqual([rule("edit", "src/*")]);
 	});
 
 	it("asks again in the session that gave the answer and in another open one", async () => {
@@ -75,7 +96,7 @@ describe("remembered permission rules of a project (senpi#8870)", () => {
 		await run(second);
 		expect([first.prompts(), second.prompts()]).toEqual([1, 0]);
 
-		expect(removeRememberedPermissions(first.agentDir, first.cwd, "all")).toBeGreaterThan(0);
+		expect(await removeRememberedPermissions(first.agentDir, first.cwd, "all")).toBeGreaterThan(0);
 		for (const host of [first, second]) {
 			const before = host.prompts();
 			const again = run(host);
@@ -83,6 +104,6 @@ describe("remembered permission rules of a project (senpi#8870)", () => {
 			await again;
 			expect(host.prompts()).toBe(before + 1);
 		}
-		expect(listRememberedPermissions(first.agentDir, first.cwd)).toEqual([]);
+		expect(await listRememberedPermissions(first.agentDir, first.cwd)).toEqual([]);
 	});
 });

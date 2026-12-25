@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { refuseUnmountedAutomountPath } from "@code-yeongyu/senpi-machine-ops";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -15,7 +15,7 @@ const MIGRATED_MARKER = ".migrated";
  */
 const USER_ANSWER_SOURCE = "user-answer";
 
-function getLegacyPermissionsPath(projectDir: string): string {
+export function getLegacyPermissionsPath(projectDir: string): string {
 	return path.join(projectDir, CONFIG_DIR_NAME, PERMISSIONS_FILE);
 }
 
@@ -29,9 +29,19 @@ function canonicalProjectDir(projectDir: string): string {
 	}
 }
 
+/** Present once the project's legacy approvals file was dealt with. */
+export function migratedMarkerPath(storePath: string): string {
+	return `${storePath}${MIGRATED_MARKER}`;
+}
+
 /** The per-user store for one project: out of the workspace, keyed by the project's real path. */
 export function approvedStorePath(agentDir: string, projectDir: string): string {
-	const hash = createHash("sha256").update(canonicalProjectDir(projectDir)).digest("hex").slice(0, 16);
+	return approvedStorePathOf(agentDir, canonicalProjectDir(projectDir));
+}
+
+/** `approvedStorePath` for a project folder whose real path the caller already has. */
+export function approvedStorePathOf(agentDir: string, canonicalDir: string): string {
+	const hash = createHash("sha256").update(canonicalDir).digest("hex").slice(0, 16);
 	return path.join(agentDir, "permissions", "approved", `${hash}.jsonl`);
 }
 
@@ -83,7 +93,11 @@ function readRules(filePath: string, requireSource = true): Ruleset {
 	} catch {
 		return [];
 	}
-	const content = fs.readFileSync(filePath, "utf-8");
+	return parseApprovedRules(fs.readFileSync(filePath, "utf-8"), requireSource);
+}
+
+/** The well-formed rules of a store's (or, without the source marker, a legacy file's) text, in order. */
+export function parseApprovedRules(content: string, requireSource = true): Ruleset {
 	const lines = content.split("\n").filter((line) => line.trim() !== "");
 	const rules: Rule[] = [];
 	for (const line of lines) {
@@ -106,7 +120,7 @@ function readRules(filePath: string, requireSource = true): Ruleset {
 export function loadApproved(agentDir: string, projectDir: string): Ruleset {
 	const storePath = approvedStorePath(agentDir, projectDir);
 	const legacyPath = getLegacyPermissionsPath(projectDir);
-	const migratedMarker = `${storePath}${MIGRATED_MARKER}`;
+	const migratedMarker = migratedMarkerPath(storePath);
 	const alreadyMigrated = fs.existsSync(migratedMarker) || fs.existsSync(storePath);
 
 	if (!alreadyMigrated && fs.existsSync(legacyPath)) {
@@ -162,53 +176,9 @@ export function appendApproved(agentDir: string, projectDir: string, rules: Rule
 	return true;
 }
 
-export interface RememberedPermission {
-	readonly permission: string;
-	readonly pattern: string;
-}
-
-/**
- * The project's remembered "Always" rules, each once, in store order. Unlike `loadApproved`, which drops what it cannot
- * read because fewer rules only means more questions, this throws: a person must not be shown "none" for a store that
- * could not be read (senpi#8870).
- */
-export function listRememberedPermissions(agentDir: string, projectDir: string): RememberedPermission[] {
-	const storePath = approvedStorePath(agentDir, projectDir);
-	const stat = fs.lstatSync(storePath, { throwIfNoEntry: false });
-	if (stat?.isSymbolicLink()) throw new Error("The remembered permissions file is a link; it is not read or changed.");
-	if (stat) fs.accessSync(storePath, fs.constants.R_OK);
-	if (stat && !stat.isFile()) throw new Error("The remembered permissions path is not a file.");
-	const unique = new Map<string, RememberedPermission>();
-	for (const { permission, pattern } of loadApproved(agentDir, projectDir))
-		unique.set(JSON.stringify([permission, pattern]), { permission, pattern });
-	return [...unique.values()];
-}
-
-/**
- * Removes one remembered rule, or all, and returns how many there were. Every open session of the project re-reads the
- * store on its next decision, so the removed rule asks again there too.
- */
-export function removeRememberedPermissions(
-	agentDir: string,
-	projectDir: string,
-	remove: RememberedPermission | "all",
-): number {
-	const rules = listRememberedPermissions(agentDir, projectDir);
-	const kept =
-		remove === "all"
-			? []
-			: rules.filter((rule) => rule.permission !== remove.permission || rule.pattern !== remove.pattern);
-	if (kept.length === rules.length) return 0;
-	const storePath = approvedStorePath(agentDir, projectDir);
-	const temp = `${storePath}.${randomUUID()}.tmp`;
-	try {
-		const lines = kept.map((rule) => `${JSON.stringify({ ...rule, action: "allow", source: USER_ANSWER_SOURCE })}\n`);
-		fs.writeFileSync(temp, lines.join(""), { mode: 0o600 });
-		fs.renameSync(temp, storePath);
-	} finally {
-		fs.rmSync(temp, { force: true });
-	}
-	return rules.length - kept.length;
+/** The store text of these rules, one stamped line each. */
+export function approvedStoreText(rules: readonly Rule[]): string {
+	return rules.map((rule) => `${JSON.stringify({ ...rule, source: USER_ANSWER_SOURCE })}\n`).join("");
 }
 
 export function clearApproved(agentDir: string, projectDir: string): void {
