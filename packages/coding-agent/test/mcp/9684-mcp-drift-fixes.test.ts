@@ -362,7 +362,9 @@ describe("9684 review 2: a tool list that cannot be read", () => {
 				fauxAssistantMessage(fauxToolCall("mcp_fx_lookup", { value: "first" }), { stopReason: "toolUse" }),
 				() => {
 					fixture.failToolsList(false);
-					return fauxAssistantMessage(fauxToolCall("mcp_fx_lookup", { value: "second" }), { stopReason: "toolUse" });
+					return fauxAssistantMessage(fauxToolCall("mcp_fx_lookup", { value: "second" }), {
+						stopReason: "toolUse",
+					});
 				},
 				fauxAssistantMessage("done"),
 			]);
