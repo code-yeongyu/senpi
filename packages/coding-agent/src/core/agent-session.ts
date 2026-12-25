@@ -8954,8 +8954,10 @@ export class AgentSession {
 						itemIds: itemized.itemIds,
 					};
 		try {
-			// Custody holds the batch from here on, so a restart during the wait can still re-send it.
-			const meetsStoppedTurn = itemized !== undefined && this._isUserAbortedTurnEnding();
+			// Custody holds the batch from here on, so a restart during the wait can still re-send it. A re-send of a queued
+			// ticket does not wait: it joins that message, which the next turn takes.
+			const meetsStoppedTurn =
+				itemized !== undefined && queuedCarrier === undefined && this._isUserAbortedTurnEnding();
 			if (meetsStoppedTurn) await this.waitForIdle();
 			else {
 				// The turn that runs now can end during the wait, so an abort must see a waiting itemized send even then.

@@ -387,6 +387,37 @@ describe("itemized sendMessage with a delivery ticket", () => {
 		);
 	});
 
+	it("settles a re-send made while an aborted turn is still ending with the queued message's receipts", async () => {
+		// Given a ticketed batch queued behind a turn a person has aborted whose tool has not returned yet
+		const fixture = await resumeFixture();
+		fixtures.push(fixture);
+		const ticket = openTicket(fixture, "result:abort-then-re-send");
+		const toolStarted = fixture.toolStarted();
+		const running = fixture.h.session.prompt("start");
+		await toolStarted;
+		const ended = deliveryEnded(fixture, ticket);
+		const first = Promise.resolve(sendWithTicket(fixture, ticket));
+		await ended;
+		const aborted = fixture.h.session.abort();
+
+		// When the producer re-sends the batch, the turn ends and the person prompts again
+		const again = Promise.resolve(sendWithTicket(fixture, ticket));
+		const receipts = Promise.all([first, again]);
+		receipts.catch(() => undefined);
+		fixture.releaseTool();
+		await Promise.all([running, aborted]);
+		await settle(fixture);
+		await fixture.h.session.prompt("next");
+		await settle(fixture);
+
+		// Then both sends name the one entry the queued message was written to
+		const [sent, resent] = await settlesWithin(receipts, "receipts of both sends", 2_000);
+		expect(sent?.map((receipt) => receipt.disposition)).toEqual(["message_persisted", "message_persisted"]);
+		expect(resent).toEqual(sent);
+		const written = JSON.stringify(fixture.h.session.messages).split("Task A finished").length - 1;
+		expect(written).toBe(1);
+	});
+
 	it("rejects a re-send whose queued carrier a clear removed while it waited, instead of writing the retired ticket", async () => {
 		// Given a running turn, a ticketed batch queued behind it, and a re-send held while its header is persisted
 		const fixture = await resumeFixture();
