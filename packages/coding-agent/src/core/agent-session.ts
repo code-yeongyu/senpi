@@ -8956,20 +8956,23 @@ export class AgentSession {
 		try {
 			// Custody holds the batch from here on, so a restart during the wait can still re-send it. A re-send of a queued
 			// ticket does not wait: it joins that message, which the next turn takes.
-			const meetsStoppedTurn =
-				itemized !== undefined && queuedCarrier === undefined && this._isUserAbortedTurnEnding();
-			if (meetsStoppedTurn) await this.waitForIdle();
-			else {
-				// The turn that runs now can end during the wait, so an abort must see a waiting itemized send even then.
-				const startsTurn = options?.triggerTurn === true && (!this.isStreaming || itemized !== undefined);
-				if (startsTurn) this._pendingCustomTurnHeaders++;
-				try {
-					await this.sessionManager.persistHeaderNow();
-				} finally {
-					if (startsTurn) this._pendingCustomTurnHeaders--;
-				}
+			if (itemized !== undefined && queuedCarrier === undefined && this._isUserAbortedTurnEnding()) {
+				await this.waitForIdle();
+				if (ticket && !obligations.externalTicket(ticket))
+					this._retireLifecycleDelivery(ticket, !this._isEngineDelivery(ticket));
+				deferredTurnClaim?.resolve("finished-without-start");
+				readmit = true;
+				return;
 			}
-			if (meetsStoppedTurn || generation !== this._userAbortGeneration) {
+			// The turn that runs now can end during the wait, so an abort must see a waiting itemized send even then.
+			const startsTurn = options?.triggerTurn === true && (!this.isStreaming || itemized !== undefined);
+			if (startsTurn) this._pendingCustomTurnHeaders++;
+			try {
+				await this.sessionManager.persistHeaderNow();
+			} finally {
+				if (startsTurn) this._pendingCustomTurnHeaders--;
+			}
+			if (generation !== this._userAbortGeneration) {
 				if (ticket && !obligations.externalTicket(ticket))
 					this._retireLifecycleDelivery(ticket, !this._isEngineDelivery(ticket));
 				deferredTurnClaim?.resolve("finished-without-start");
