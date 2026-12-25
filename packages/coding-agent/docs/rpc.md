@@ -2383,6 +2383,11 @@ The request needs no signal and is the same on every platform:
    the host right after the answer therefore cuts sessions that already carry the hold, so their runs continue at the
    next open.
 
+A host child's last act, on any shutdown, is `generations/<instanceId>/host-finished.json` `{ pid, exitCode, nonce }`. Node
+waits for its file operations when a process exits, so one that never returns would keep a finished host alive. Its
+supervisor therefore ends a host that is still there 5 seconds after that report, and counts it as the exit the host
+reported.
+
 A generation only a flat record proves is asked through the drain request of the instance its endpoint answers as.
 A generation without the marker - one from before the request existed - is drained by SIGUSR1 as before, and only
 on POSIX, when the endpoint advertises `generation_handoff` AND answers as the named instance; otherwise the
@@ -3977,6 +3982,24 @@ Hosts advertising `session_replaced_origin` include the previous durable ID and,
 
 The command response reports only `{ cancelled }`, so this event is the only push channel carrying the new identity. The identity is `durableSessionId`, never `sessionId`: top-level `sessionId` is reserved for the per-connection routing handle that multi-session hosts tag every record with, and that tag is applied last, so reusing the key would overwrite the identity the event exists to deliver. Classic mode emits the event untagged.
 
+#### The session a record expects (`expected_durable_session_v1`)
+
+A routing `sessionId` stays valid while the session behind it is replaced, so a record written for the first session can arrive when the second one is there. Every record a client sends, answers to dialogs and questions included, may carry `expectedDurableSessionId`:
+
+```json
+{"type":"prompt","id":"7","sessionId":"rpc-1","expectedDurableSessionId":"session-uuid","message":"continue"}
+```
+
+When another session is behind the routing id, the record does nothing and is answered `errorCode: "session_identity_mismatch"`, with `errorData.reason`:
+
+| Reason | Meaning |
+| --- | --- |
+| `another_session` | The routing id now belongs to another session, or the value is not a session id. The answer does not name that session. |
+| `record_names_no_session` | The record carries no routing `sessionId` on a multi-session host, so there is nothing to compare. |
+| `predecessor_cannot_check` | The session still runs on an older host generation that does not know the field, so the record was not sent there. |
+
+The comparison is made right before the record starts to run. A record that replaces the session (`new_session`, `switch_session`, `fork`, `clone`, `import_jsonl`) is compared once more after the extensions were asked, right before it starts to replace. Replacements run one at a time from there on, so it never replaces a session that another one, a client's or an extension's, has installed meanwhile. A record without the field runs as before. An older host ignores the field, so rely on it only when `get_protocol_info.capabilities` lists `expected_durable_session_v1`.
+
 A replacement first stops the session's running turn. That turn's `agent_end` (`aborted: true`) arrives before `session_replaced` and names the cause, so a client that did not ask for the abort can tell it apart from a failure:
 
 ```json
@@ -4758,6 +4781,9 @@ file and the durable id of the session that was sealed, read from that session i
   route, for that request; without it the client does not send the field, does not assume the release compared
   anything, and never reads the absence of `session_mismatch` as a match. With it, the client sends the durable id
   its last state read named, never the handle and never an empty string.
+- `expectedDurableSessionId`, which every record may carry (see "The session a record expects"), is compared first and
+  answers `session_identity_mismatch`. `expectSessionId` keeps its own answers; new clients need only the general field.
+  A release that a replacement crosses after that comparison still answers `session_mismatch`.
 - A hand-over that fails after it began - the header or the `session_released` entry cannot be written
   (`EACCES`, `ENOSPC`, a removed directory), or the teardown throws - answers `release_failed` with
   `errorData { detail }` (the error message), plus `interrupted: true`, `dropped` and `taken_from` after an interrupt. When
@@ -5408,7 +5434,7 @@ codes or code prefixes in `error`:
 - `turn_active` (`release_session` while a turn runs or is about to start - a prompt in preflight, an admitted delivery not yet written - without `interrupt: true`; `errorData { attachments, busy }`)
 - `session_busy` (`release_session` while other session work runs - bash, compaction, barrier-held work, another request for the session - without `interrupt: true`; `errorData { attachments, busy }`)
 - `attached` (`release_session` while OTHER connections are attached, without `force: true`; `errorData { attachments }` counts their holds)
-- `session_identity_mismatch` (`attach_session` or `reclaim_session` selected a different durable identity or host instance)
+- `session_identity_mismatch` (`attach_session` or `reclaim_session` selected a different durable identity or host instance, or a record's `expectedDurableSessionId` is not the session behind its routing id)
 - `session_busy_lifecycle` (`reclaim_session` found an opening or closing target, or `attach_session` / `reclaim_session` reached a draining or shutting-down host: then `errorData.reason` is `host_draining`)
 - `attached_elsewhere` (`reclaim_session` found another connection's holds; `errorData.attachments` counts them)
 - `takeover_unsupported` (`attach_session { takeover: true }` on a host that is not a headless engine with a takeover ledger)

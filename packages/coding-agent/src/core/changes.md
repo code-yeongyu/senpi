@@ -1,3 +1,77 @@
+## 2026-12-25 - Every summary call of a compaction writes a usage row (senpi#7686)
+
+### What changed
+
+- `agent-session.ts`: the extension action `recordUsage` appends a usage row and publishes it as `entry_appended`.
+
+### Why
+
+- The calls behind a compaction left no usage in the session file, so session statistics missed them.
+
+### Why an extension could not handle it
+
+- Extensions could append custom entries only, which no usage total counts.
+
+### Expected merge conflict zones
+
+- LOW: the context action list in `agent-session.ts`.
+
+## 2026-12-25 - A stop no longer loses an itemized send, and starts no turn for it
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: `_sendItemizedMessage` remembers the batches the `agent_settled` window deferred, and `_emitAgentSettled` admits the ones a user abort dropped or a failed settle left. `_admitItemized` takes `overtaken`: a batch an abort overtook, in that window or during its own admission, or one sent while the aborted turn is still ending, waits for that turn's end. It is then written without a turn, held as notices under a Stop, or joins a turn a person has started by then. The batch is in ticket custody while it waits. `_recordUserAbort` records which turn was aborted, and `_beginActiveRun` clears the suppression an abort of an idle session left, so the next turn still retries and compacts.
+
+### Why
+
+- A child task's result sent while a turn settled was lost when a person stopped the session at that moment, and the sender's receipts never settled. A batch an abort overtook during admission started a turn after the stop.
+
+### Why an extension could not handle it
+
+- The settle window, the abort generation and the receipts are internal to the session, and the sender hears nothing when a batch is dropped.
+
+### Expected merge conflict zones
+
+- LOW: `_sendItemizedMessage`, `_admitItemized` and the end of `_emitAgentSettled` in `packages/coding-agent/src/core/agent-session.ts`.
+
+## 2026-12-25 - A stop no longer drops a custom message that asks for no turn
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: `sendCustomMessage` gives up after a user abort only for a message that asks for a turn. A run that settles writes the custom messages it still holds, so one sent from `agent_end` reaches the next request. When the session file refuses one of the held messages, that one is reported and leaves the context, and the ones after it are still written.
+- `packages/coding-agent/src/core/agent-settled-delivery.ts`: when a user abort lands while `agent_settled` handlers run, only the deferred actions that start a turn are dropped. `asksForTurn()` is the one test for both places.
+
+### Why
+
+- `sendMessage(..., { triggerTurn: false })` and `deliverAs: "nextTurn"` only add context, but a stop at the wrong moment removed them without a trace. A message sent from `agent_end` missed the next request even without a stop.
+
+### Why an extension could not handle it
+
+- The abort generation, the settle window and the held messages are internal to the session, and the send reports nothing when it is dropped.
+
+### Expected merge conflict zones
+
+- LOW: the start of `_emitAgentSettled`, the abort checks in `sendCustomMessage` and the `sendMessage` action in `packages/coding-agent/src/core/agent-session.ts`.
+
+## 2026-12-25 - File watches stay open when a quit ends the process (senpi#9646)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-holder-republish.ts`: `stopKeepingHolderRecord` closes its watches through `closeWatcher`.
+- `packages/coding-agent/src/core/extensions/builtin/schedule/live-delivery.ts`: `stop` closes the `pending/` watch through `closeWatcher`.
+
+### Why
+
+- On macOS a watch closed right before `process.exit` makes Bun's exit wait for fseventsd, so the shell prompt came back seconds after the resume line.
+
+### Why an extension could not handle it
+
+- The session hold is core lifecycle and is released outside any extension.
+
+### Expected merge conflict zones
+
+- LOW: `stopKeepingHolderRecord` in `session-holder-republish.ts`.
+
 ## 2026-12-25 - The usage poller tells how far the readings are (senpi#9661)
 
 ### What changed

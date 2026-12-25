@@ -1,3 +1,21 @@
+## 2026-12-25 - Every summary call of a compaction writes a usage row (senpi#7686)
+
+### What changed
+
+- `types.ts`, `runner.ts`: `ctx.recordUsage(kind, model, usage)`.
+
+### Why
+
+- The calls behind a compaction left no usage in the session file, so session statistics missed them.
+
+### Why an extension could not handle it
+
+- Extensions could append custom entries only, which no usage total counts.
+
+### Expected merge conflict zones
+
+- LOW: the context action lists in `types.ts` and `runner.ts`.
+
 ## 2026-12-23 - `ctx.compact({ continuesRun })` (senpi#9528)
 
 ### What changed

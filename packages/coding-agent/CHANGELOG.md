@@ -12,6 +12,30 @@
 
 ### Removed
 
+## [2026.12.25-2] - 2026-12-25
+
+### Breaking Changes
+
+### Added
+
+- Extensions can record what a model call of their own used with `ctx.recordUsage(kind, model, usage)` ([#9672](https://github.com/code-yeongyu/senpi/pull/9672))
+
+### Changed
+
+### Fixed
+
+- Pressing Ctrl+C twice quits also when the session was busy between the presses ([#9645](https://github.com/code-yeongyu/senpi/issues/9645))
+- On macOS the shell prompt comes back right after a quit when the file event service is busy ([#9646](https://github.com/code-yeongyu/senpi/issues/9646))
+- A `bash` command with long quoted arguments full of slashes no longer costs hundreds of megabytes of memory before it runs ([#9650](https://github.com/code-yeongyu/senpi/pull/9650))
+- The moved-path guard no longer builds a path for each name below a missing folder in a long quoted `bash` argument; names before a later `..` still cost one each ([#9651](https://github.com/code-yeongyu/senpi/pull/9651))
+- A conversation on a Claude subscription follows changed instructions and tool descriptions (an edited `AGENTS.md`, an extension or an MCP server that adds or drops prompt text) from its next message. It kept sending the instructions it had started with until a compaction or a new session ([#9641](https://github.com/code-yeongyu/senpi/issues/9641))
+- A message an extension adds without asking for a turn is no longer lost when the turn is stopped, and one sent from `agent_end` reaches the next request.
+- A child task's result that arrives just as a turn is stopped is no longer lost: its sender is answered, no turn starts, and the next turn sees it ([#9659](https://github.com/code-yeongyu/senpi/pull/9659)).
+- Fixed a lazy remote MCP server declared by an extension connecting again in every new folder ([#9670](https://github.com/code-yeongyu/senpi/issues/9670)).
+- Session statistics count the model calls behind a compaction, including repeated, cancelled and never applied summaries ([#9672](https://github.com/code-yeongyu/senpi/pull/9672))
+
+### Removed
+
 ## [2026.12.25] - 2026-12-25
 
 ### Breaking Changes

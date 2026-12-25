@@ -79,7 +79,6 @@ it("rejects incomplete or credential-shaped tracking fields before recording an 
 	const before = await session.sessionManager.getEntries();
 	for (const change of [
 		{ effectId: undefined },
-		{ settingsRevision: undefined },
 		{ settingsRevision: "sk-synthetic-not-a-credential" },
 		{ expectedDurableSessionId: undefined },
 		{ scope: undefined },

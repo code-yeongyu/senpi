@@ -1,3 +1,22 @@
+## 2026-12-25 - The moved-path guard skips the names below a missing folder (senpi#9642)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/walk.ts`: `movedPathWalk` takes an optional `firstMissing` and starts above that folder, unless the home lies below it.
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/resolve-async.ts`: the probe passes the missing folder it already knows, and `locationOfGuess` joins the names after the last `..` once.
+
+### Why
+
+- The probe already answered every breadcrumb below a missing folder without a lookup, but it still built one path per name for it.
+
+### Why an extension could not handle it
+
+- This is the built-in guard.
+
+### Expected merge conflict zones
+
+- LOW: `movedOnce` in `walk.ts`, `whereMoved` and `locationOfGuess` in `resolve-async.ts`.
+
 ## 2026-12-24 - service-tier keeps no fast-mode state of its own (senpi#9580)
 
 ### What changed

@@ -414,7 +414,11 @@ export type RpcCommand = (
 			type: "claim_session";
 			cwd: string;
 	  })
-) & { readonly admissionId?: string };
+) & {
+	readonly admissionId?: string;
+	/** The session the sender means; another one behind `sessionId` refuses the record `session_identity_mismatch`. */
+	readonly expectedDurableSessionId?: string;
+};
 
 /** Stdin records: session/host commands plus extension-UI replies and progress, and host-request answers. */
 export type RpcInboundRecord =

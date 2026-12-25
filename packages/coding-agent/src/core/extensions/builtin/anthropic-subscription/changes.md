@@ -1,3 +1,25 @@
+## 2026-12-25 - A resumed Claude Code session sends the current system prompt (senpi#9641)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/session-registry.ts`: every resident query passes its `systemPrompt` with `snapshot: false`.
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/AGENTS.md`: the rule is written down under the prompt invariants.
+
+### Why
+
+- Claude Code records a conversation's first system prompt and tool descriptions in its transcript and, by default, sends that record on every resume and ignores other ones. A session resumed with reason `system_prompt_changed` (oh-my-openagent#7884) kept sending the old instructions until a compaction or a new session.
+- The opt-out is on every query, not only on one that resumes on a changed prompt. With the default on the next resume, the old record is sent again.
+- The fingerprint still hashes the prompt itself, so stored bindings stay valid across the update. An unchanged prompt gives the same request bytes as before.
+- A prompt or tool description that did change now costs one write of the cached conversation, because both come before the messages in the request.
+
+### Why an extension could not handle it
+
+- This is the builtin extension that owns the Claude Code query options.
+
+### Expected merge conflict zones
+
+- LOW: fork-only directory. `session-registry.ts`, the options of the query in `getOrCreate`.
+
 ## 2026-12-23 - The subscription route reads a streamed tool argument once (senpi#9550)
 
 ### What changed
