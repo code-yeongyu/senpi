@@ -1,4 +1,7 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { findEnvKeys, getEnvApiKey } from "../src/env-api-keys.ts";
 
 const originalCopilotGitHubToken = process.env.COPILOT_GITHUB_TOKEN;
@@ -140,5 +143,47 @@ describe("environment API keys", () => {
 		process.env.ANTHROPIC_API_KEY = "api-key";
 
 		expect(getEnvApiKey("anthropic")).toBe("api-key");
+	});
+
+	it("re-checks Vertex ADC credentials after the credentials file appears or disappears", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "senpi-vertex-adc-"));
+		const explicitPath = join(dir, "explicit.json");
+		const ambientPath = join(dir, "ambient.json");
+		const saved = {
+			GOOGLE_APPLICATION_CREDENTIALS: process.env.GOOGLE_APPLICATION_CREDENTIALS,
+			GOOGLE_CLOUD_API_KEY: process.env.GOOGLE_CLOUD_API_KEY,
+			GOOGLE_CLOUD_PROJECT: process.env.GOOGLE_CLOUD_PROJECT,
+			GCLOUD_PROJECT: process.env.GCLOUD_PROJECT,
+			GOOGLE_CLOUD_LOCATION: process.env.GOOGLE_CLOUD_LOCATION,
+		};
+		const restore = (name: keyof typeof saved) => {
+			if (saved[name] === undefined) delete process.env[name];
+			else process.env[name] = saved[name];
+		};
+		try {
+			delete process.env.GOOGLE_CLOUD_API_KEY;
+			delete process.env.GOOGLE_CLOUD_PROJECT;
+			delete process.env.GCLOUD_PROJECT;
+			delete process.env.GOOGLE_CLOUD_LOCATION;
+			const env = { GOOGLE_CLOUD_PROJECT: "project", GOOGLE_CLOUD_LOCATION: "us-central1" };
+			// Wait for the lazy fs binding to load so the absent-file lookup really reaches the check.
+			writeFileSync(explicitPath, "{}");
+			process.env.GOOGLE_APPLICATION_CREDENTIALS = explicitPath;
+			await vi.waitFor(() => {
+				expect(getEnvApiKey("google-vertex", { ...env, GOOGLE_APPLICATION_CREDENTIALS: explicitPath })).toBe(
+					"<authenticated>",
+				);
+			});
+
+			process.env.GOOGLE_APPLICATION_CREDENTIALS = ambientPath;
+			expect(getEnvApiKey("google-vertex", env)).toBeUndefined();
+			writeFileSync(ambientPath, "{}");
+			expect(getEnvApiKey("google-vertex", env)).toBe("<authenticated>");
+			rmSync(ambientPath);
+			expect(getEnvApiKey("google-vertex", env)).toBeUndefined();
+		} finally {
+			for (const name of Object.keys(saved) as Array<keyof typeof saved>) restore(name);
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 });
