@@ -64,7 +64,10 @@ function admitted(host: RouterContext, command: RpcCommand, end?: DormantEnd): P
 	if (routed) return routed;
 	if ("sessionId" in command && command.sessionId !== undefined && host.registry.peek(command.sessionId)?.speculative)
 		return Promise.resolve(error(command.id, command.type, "unknown_session"));
-	if (command.type === "park_session") return parkSession(host, command);
+	if (command.type === "park_session") {
+		const refused = identityGate(host, command, undefined);
+		return refused ? Promise.resolve(refused) : parkSession(host, command);
+	}
 	// Only a park has no attachment to release. An open that took the handle meanwhile gets the normal gates.
 	if (end && "sessionId" in command && command.sessionId && host.registry.peek(command.sessionId)) end = undefined;
 	const refusal =

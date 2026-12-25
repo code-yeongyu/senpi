@@ -3,6 +3,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { createRpcConnectionHandler } from "../../src/modes/rpc/connection-handler.ts";
+import { serializeJsonLine } from "../../src/modes/rpc/jsonl.ts";
+import type { RpcCommand } from "../../src/modes/rpc/rpc-types.ts";
+import type { RpcSessionEntry } from "../../src/modes/rpc/session-registry-types.ts";
+import { unloadSession } from "../../src/modes/rpc/session-unload.ts";
+import { createHarness } from "./harness.ts";
 import { makeHarness, makeSink } from "./rpc-connection-harness.ts";
 import {
 	answer,
@@ -89,13 +94,37 @@ it.each(["in-process", "worker"] as const)(
 				expect(
 					await caller.request({ type: "abort", sessionId, expectedDurableSessionId: expected }),
 				).toMatchObject({ success: false, errorCode: "session_identity_mismatch" });
-			expect(await caller.request({ type: "list_sessions", expectedDurableSessionId: first })).toMatchObject({
-				success: false,
-				errorCode: "session_identity_mismatch",
-			});
+			for (const record of [{ type: "list_sessions" }, { type: "park_session", cwd: host.cwd }])
+				expect(await caller.request({ ...record, expectedDurableSessionId: first })).toMatchObject({
+					success: false,
+					errorCode: "session_identity_mismatch",
+				});
 			expect(
 				await caller.request({ type: "close_session", sessionId, expectedDurableSessionId: second.sessionId }),
 			).toMatchObject({ success: true });
+		} finally {
+			await host.dispose();
+		}
+	},
+);
+
+it.each(["in-process", "worker"] as const)(
+	"lets only one of two replacements that name the same session run on a %s host",
+	async (sessionRuntime) => {
+		const host = await startWorkerHost(undefined, { socket: true, sessionRuntime });
+		try {
+			const caller = await host.connect();
+			const opened = await caller.request({ type: "open_session", cwd: host.cwd });
+			const sessionId = opened.data?.sessionId;
+			const first = opened.data?.state?.sessionId;
+			// Either may reach the session first; the other one then names a session that is being replaced.
+			const replace = { type: "new_session", sessionId, expectedDurableSessionId: first };
+			const answers = await Promise.all([caller.request(replace), caller.request(replace)]);
+			expect(answers.filter((answer) => answer.success)).toHaveLength(1);
+			expect(answers.find((answer) => !answer.success)).toMatchObject({ errorCode: "session_identity_mismatch" });
+			const { data } = await caller.request({ type: "get_state", sessionId });
+			const replacements = caller.records.filter((record) => record.type === "session_replaced");
+			expect(replacements).toMatchObject([{ replacedSessionId: first, durableSessionId: data?.sessionId }]);
 		} finally {
 			await host.dispose();
 		}
@@ -197,5 +226,81 @@ it("compares again in the session's own handler", async () => {
 		await handler.dispose();
 		harness.cleanup();
 		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+it.skipIf(process.platform === "win32")("passes on a predecessor's refusal of a dialog answer", async () => {
+	const host = await successorWithPredecessorClaim(cleanups);
+	await host.predecessorHolds();
+	await fakePredecessor(
+		cleanups,
+		host,
+		{
+			list_sessions: (stream, request) => answer(stream, request, { sessions: [] }),
+			open_session: (stream, request) => answer(stream, request, { sessionId: "upstream-1" }),
+			extension_ui_response: (stream, { id, type, sessionId }) =>
+				stream.write(
+					serializeJsonLine({
+						type: "response",
+						id,
+						command: type,
+						success: false,
+						errorCode: "session_identity_mismatch",
+						sessionId,
+					}),
+				),
+		},
+		["expected_durable_session_v1"],
+	);
+	const opened = await host.send({ type: "open_session", id: "open", sessionPath: host.heldPath });
+	const { sessionId } = (opened as { data: { sessionId: string } }).data;
+	const refused = Promise.withResolvers<unknown>();
+	const enqueue = host.writer.enqueueControl.bind(host.writer);
+	vi.spyOn(host.writer, "enqueueControl").mockImplementation((record, ...rest) => {
+		if (Reflect.get(record, "id") === "dialog-answer") refused.resolve(record);
+		return enqueue(record, ...rest);
+	});
+	await host.send({
+		type: "extension_ui_response",
+		id: "dialog-answer",
+		sessionId,
+		value: "yes",
+		expectedDurableSessionId: "durable-1",
+	} as unknown as RpcCommand & { id: string });
+
+	expect(await refused.promise).toMatchObject({ sessionId, errorCode: "session_identity_mismatch" });
+	vi.restoreAllMocks();
+});
+
+it("compares again when an unload looks its session up a second time", async () => {
+	const [expected, next] = [
+		await createHarness({ persistSession: true }),
+		await createHarness({ persistSession: true }),
+	];
+	const entries = [expected, next].map(
+		({ session }) => ({ state: "open", runtime: { session }, sessionPath: "/s.jsonl" }) as unknown as RpcSessionEntry,
+	);
+	const tearDown = vi.fn(async () => true);
+	try {
+		const answered = await unloadSession(
+			{
+				draining: () => false,
+				by: { connectionId: "test-client" },
+				lookup: () => entries.shift() as RpcSessionEntry,
+				code: String,
+				otherRequests: () => 0,
+				otherRequestsSettled: async () => {},
+				pendingPrompts: () => [],
+				otherAttachments: () => 0,
+				openChildSessions: () => [],
+				tearDown,
+			},
+			{ type: "unload_session", sessionId: "routing", expectedDurableSessionId: expected.session.sessionId },
+		);
+		expect(answered).toMatchObject({ success: false, errorCode: "session_identity_mismatch" });
+		expect(tearDown).not.toHaveBeenCalled();
+	} finally {
+		expected.cleanup();
+		next.cleanup();
 	}
 });

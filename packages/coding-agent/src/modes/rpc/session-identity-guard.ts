@@ -23,7 +23,12 @@ export function namesExpectedSession(record: object): boolean {
 }
 
 /** The refusal of a record that expects another session than `current`; any value that is not that id is refused. */
-export function identityRefusal(record: object, current: string | undefined, reason: string): RpcResponse | undefined {
+export function identityRefusal(
+	record: object,
+	current: string | undefined,
+	reason: string,
+	data: Readonly<Record<string, unknown>> = {},
+): RpcResponse | undefined {
 	const expected: unknown = Reflect.get(record, "expectedDurableSessionId");
 	if (expected === undefined || (expected === current && expected !== "")) return undefined;
 	const id: unknown = Reflect.get(record, "id");
@@ -31,7 +36,7 @@ export function identityRefusal(record: object, current: string | undefined, rea
 		typeof id === "string" ? id : undefined,
 		String(Reflect.get(record, "type")),
 		RPC_ERROR_SESSION_IDENTITY_MISMATCH,
-		{ reason },
+		{ reason, ...data },
 	);
 }
 

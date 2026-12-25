@@ -106,7 +106,7 @@ import { admitInputChain } from "./chain-admission.ts";
 import { handleClientInput } from "./client-input-handler.ts";
 import { ConnectionQuestionBridge, degradeQuestion, sessionQuestionBridges } from "./connection-question-bridge.ts";
 import { refusePromptAtMovedLeaf } from "./prompt-expected-leaf.ts";
-import { EXPECTED_SESSION_CAPABILITY, identityRefusal } from "./session-identity-guard.ts";
+import { EXPECTED_SESSION_CAPABILITY, identityRefusal, namesExpectedSession } from "./session-identity-guard.ts";
 import { type PromptPreflight, PromptPreflights } from "./prompt-preflights.ts";
 import { remoteOriginDeclaration, remoteOriginField } from "./remote-origin.ts";
 import { advertisedCompactCapabilities, sessionDeclaration } from "./compact-negotiation.ts";
@@ -1459,6 +1459,27 @@ export function createRpcConnectionHandler(
 		setSessionFastMode: (enabled) => session.setSessionFastMode(enabled),
 	});
 
+	/** The session replacements this handler is running. */
+	const replacing = new Set<Promise<unknown>>();
+	/**
+	 * Runs a command that replaces the session. While another replacement runs, `session` is still the outgoing one, so a
+	 * command that names its session waits for that one to end and is compared again before it starts its own.
+	 */
+	const replaceSession = async (command: RpcCommand, run: () => Promise<RpcResponse>): Promise<RpcResponse> => {
+		if (namesExpectedSession(command)) {
+			while (replacing.size > 0) await Promise.allSettled(replacing);
+			const replaced = identityRefusal(command, session.sessionId, "another_session");
+			if (replaced !== undefined) return replaced;
+		}
+		const work = run();
+		replacing.add(work);
+		try {
+			return await work;
+		} finally {
+			replacing.delete(work);
+		}
+	};
+
 	// Handle a single command
 	const handleCommand = async (
 		command: RpcCommand,
@@ -1838,13 +1859,14 @@ export function createRpcConnectionHandler(
 				return success(id, command.type, answer.data);
 			}
 
-			case "new_session": {
-				const options = command.parentSession ? { parentSession: command.parentSession } : undefined;
-				const result = await runtimeHost.newSession(options);
-				if (routingSessionId === undefined && !result.cancelled && session !== runtimeHost.session)
-					await rebindAfterLocalReplacement();
-				return success(id, "new_session", result);
-			}
+			case "new_session":
+				return replaceSession(command, async () => {
+					const options = command.parentSession ? { parentSession: command.parentSession } : undefined;
+					const result = await runtimeHost.newSession(options);
+					if (routingSessionId === undefined && !result.cancelled && session !== runtimeHost.session)
+						await rebindAfterLocalReplacement();
+					return success(id, "new_session", result);
+				});
 
 			// =================================================================
 			// State
@@ -2236,19 +2258,23 @@ export function createRpcConnectionHandler(
 				return success(id, "export_jsonl", { path: await session.exportToJsonl(command.outputPath) });
 			}
 
-			case "switch_session": {
-				const result = await runtimeHost.switchSession(command.sessionPath, { cwdOverride: command.cwdOverride });
-				if (routingSessionId === undefined && !result.cancelled && session !== runtimeHost.session)
-					await rebindAfterLocalReplacement();
-				return success(id, "switch_session", result);
-			}
+			case "switch_session":
+				return replaceSession(command, async () => {
+					const result = await runtimeHost.switchSession(command.sessionPath, {
+						cwdOverride: command.cwdOverride,
+					});
+					if (routingSessionId === undefined && !result.cancelled && session !== runtimeHost.session)
+						await rebindAfterLocalReplacement();
+					return success(id, "switch_session", result);
+				});
 
-			case "fork": {
-				const result = await runtimeHost.fork(command.entryId, { position: command.position });
-				if (routingSessionId === undefined && !result.cancelled && session !== runtimeHost.session)
-					await rebindAfterLocalReplacement();
-				return success(id, "fork", { text: result.selectedText, cancelled: result.cancelled });
-			}
+			case "fork":
+				return replaceSession(command, async () => {
+					const result = await runtimeHost.fork(command.entryId, { position: command.position });
+					if (routingSessionId === undefined && !result.cancelled && session !== runtimeHost.session)
+						await rebindAfterLocalReplacement();
+					return success(id, "fork", { text: result.selectedText, cancelled: result.cancelled });
+				});
 
 			case "edit_assistant_message": {
 				if (
@@ -2340,16 +2366,17 @@ export function createRpcConnectionHandler(
 				}
 			}
 
-			case "clone": {
-				const leafId = session.sessionManager.getLeafId();
-				if (!leafId) {
-					return error(id, "clone", "Cannot clone session: no current entry selected");
-				}
-				const result = await runtimeHost.fork(leafId, { position: "at" });
-				if (routingSessionId === undefined && !result.cancelled && session !== runtimeHost.session)
-					await rebindAfterLocalReplacement();
-				return success(id, "clone", { cancelled: result.cancelled });
-			}
+			case "clone":
+				return replaceSession(command, async () => {
+					const leafId = session.sessionManager.getLeafId();
+					if (!leafId) {
+						return error(id, "clone", "Cannot clone session: no current entry selected");
+					}
+					const result = await runtimeHost.fork(leafId, { position: "at" });
+					if (routingSessionId === undefined && !result.cancelled && session !== runtimeHost.session)
+						await rebindAfterLocalReplacement();
+					return success(id, "clone", { cancelled: result.cancelled });
+				});
 
 			case "get_fork_messages": {
 				const messages = await session.getUserMessagesForForking();
@@ -2377,12 +2404,13 @@ export function createRpcConnectionHandler(
 				return success(id, "get_last_assistant_text", { text });
 			}
 
-			case "import_jsonl": {
-				const result = await runtimeHost.importFromJsonl(command.inputPath, command.cwdOverride);
-				if (routingSessionId === undefined && !result.cancelled && session !== runtimeHost.session)
-					await rebindAfterLocalReplacement();
-				return success(id, "import_jsonl", result);
-			}
+			case "import_jsonl":
+				return replaceSession(command, async () => {
+					const result = await runtimeHost.importFromJsonl(command.inputPath, command.cwdOverride);
+					if (routingSessionId === undefined && !result.cancelled && session !== runtimeHost.session)
+						await rebindAfterLocalReplacement();
+					return success(id, "import_jsonl", result);
+				});
 
 			case "set_session_name": {
 				const name = command.name.trim();
