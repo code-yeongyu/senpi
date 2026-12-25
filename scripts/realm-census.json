@@ -8677,10 +8677,6 @@
       "class": "constant",
       "reason": "lookup data literal; never written after load"
     },
-    "packages/coding-agent/src/experimental/coordinator-entry.ts#role": {
-      "class": "constant",
-      "reason": "process argv or environment snapshot taken once at load"
-    },
     "packages/coding-agent/src/experimental/coordinator.ts#CoordinatorMessageSchema": {
       "class": "constant",
       "reason": "process argv or environment snapshot taken once at load"
@@ -11337,10 +11333,6 @@
     "packages/coding-agent/src/utils/changelog.ts#INLINE_MARKDOWN_LINK_RE": {
       "class": "per-copy-safe",
       "reason": "g/y regex; lastIndex is reset or consumed by this copy's own callers only"
-    },
-    "packages/coding-agent/src/utils/deprecation.ts#emittedDeprecationWarnings": {
-      "class": "per-copy-safe",
-      "reason": "warn-once or report-once dedupe; a split only repeats a diagnostic"
     },
     "packages/coding-agent/src/utils/fs-watch.ts#processExiting": {
       "class": "per-copy-safe",

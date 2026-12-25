@@ -438,8 +438,6 @@
       // pre-existing at origin main aceb1cc1d9: unused exports IMPORTED_GRANTS_FIELD
       // pre-existing at origin main aceb1cc1d9: unused exports getProviderLoginHelp
       "packages/coding-agent/src/core/auth-guidance.ts": ["getProviderLoginHelp"],
-      // pre-existing at origin main aceb1cc1d9: unused exports readCrashLog, recordCrash, takeUnnotifiedCrash, clearCrashLog
-      "packages/coding-agent/src/core/crash-log.ts": ["clearCrashLog", "readCrashLog", "recordCrash", "takeUnnotifiedCrash"],
       // pre-existing at origin main aceb1cc1d9: unused exports THINKING_LEVEL_OPTIONS
       "packages/coding-agent/src/core/defaults.ts": ["THINKING_LEVEL_OPTIONS"],
       // pre-existing at origin main aceb1cc1d9: unused exports ansiToHtml
@@ -746,21 +744,9 @@
       "ignore": ["dist/**"],
       "ignoreFiles": [
         // pre-existing at origin main aceb1cc1d9: a file nothing imports or runs
-        "src/experimental/coordinator-entry.ts",
-        // pre-existing at origin main aceb1cc1d9: a file nothing imports or runs
-        "src/experimental/session-catalog.ts",
-        // pre-existing at origin main aceb1cc1d9: a file nothing imports or runs
-        "src/utils/deprecation.ts",
-        // pre-existing at origin main aceb1cc1d9: a file nothing imports or runs
-        "src/utils/zip.ts",
-        // pre-existing at origin main aceb1cc1d9: a file nothing imports or runs
-        "src/core/session-export.ts",
-        // pre-existing at origin main aceb1cc1d9: a file nothing imports or runs
         "src/experimental/micro/main.ts",
         // pre-existing at origin main aceb1cc1d9: a file nothing imports or runs
         "src/experimental/micro/tui.ts",
-        // pre-existing at origin main aceb1cc1d9: a file nothing imports or runs
-        "src/core/extensions/jiti-loader.ts",
         // pre-existing at origin main aceb1cc1d9: a file nothing imports or runs
         "src/core/extensions/virtual-modules.ts",
         // pre-existing at origin main aceb1cc1d9: a file nothing imports or runs
