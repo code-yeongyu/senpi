@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Api, Context, Model } from "@earendil-works/pi-ai";
+import { Type } from "typebox";
 import { afterEach, describe, expect, it } from "vitest";
 import { claudeCodeMaxContextTokens } from "../src/core/extensions/builtin/anthropic-subscription/context-window.ts";
 import { resetPresetAppendDeprecation } from "../src/core/extensions/builtin/anthropic-subscription/guidance.ts";
@@ -13,6 +14,7 @@ import {
 	loadAnthropicSubscriptionProviderSettings,
 	resolveSystemPromptMode,
 } from "../src/core/extensions/builtin/anthropic-subscription/settings.ts";
+import { HOST_TOOL_HANDOFF_NOTE } from "../src/core/extensions/builtin/anthropic-subscription/system-prompt.ts";
 import { InMemorySettingsStorage, type Settings, SettingsManager } from "../src/core/settings-manager.ts";
 
 const temporaryDirectories: string[] = [];
@@ -310,9 +312,17 @@ describe("Claude SDK OAuth query options", () => {
 		const promptFile = join(cwd, "override.md");
 		const overridePrompt = "override static\nCurrent date: per turn";
 		writeFileSync(promptFile, overridePrompt);
-		const queryOptions = optionsFor({ systemPromptMode: "override", systemPromptFile: promptFile }, "ambient", cwd);
+		const providerSettings = { systemPromptMode: "override", systemPromptFile: promptFile } as const;
+		const queryOptions = optionsFor(providerSettings, "ambient", cwd);
+		const withTool = buildAnthropicSubscriptionQueryOptions({
+			model: model(),
+			context: { ...context(), tools: [{ name: "a_tool", description: "A tool", parameters: Type.Object({}) }] },
+			cwd,
+			providerSettings,
+		});
 
 		expect(queryOptions.systemPrompt).toBe(overridePrompt);
+		expect(withTool.systemPrompt).toBe(`${overridePrompt}\n\n${HOST_TOOL_HANDOFF_NOTE}`);
 		expect(typeof queryOptions.systemPrompt).toBe("string");
 		expectNoDynamicBoundarySentinel(queryOptions.systemPrompt);
 	});
