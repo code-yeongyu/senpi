@@ -363,6 +363,8 @@ faults["windows-stop-report"] = [
 	['    stop = "forced"\n    shell = "ended"\n', '    stop = "forced"\n', "forcedStopEndsShellAtOnce", "graceEnds"],
 	['if (stop === "normal" && shell === "running") {', "if (false) {", "answeredStopEndedShell", "graceEnds"],
 	['  cutOff = true\n  answer = "mayStillRun"\n  stop = "done"', "  cutOff = true", "answerComesWithinTheGraces", "graceEnds"],
+	['  stop = "timeout"\n  startLookup()', '  stop = "timeout"\n  lookup = "ended"\n  shell = "ended"', "endedMeansListedAndHandedOver", "reportLookup"],
+	['    answer = "stillStopping"', '    cutOff = true\n    answer = "mayStillRun"', "answeredStopEndedShell", "graceEnds"],
 ];
 
 faults["eval-turn-hold"] = [

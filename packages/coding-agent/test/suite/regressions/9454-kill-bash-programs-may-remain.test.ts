@@ -8,6 +8,8 @@ import process from "node:process";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeTempDir } from "../../../../../scripts/vitest-temp.ts";
 import { TerminalManager } from "../../../src/core/extensions/builtin/terminal/manager.ts";
+import { KILLED_SESSION_EXIT_GRACE_MS } from "../../../src/core/extensions/builtin/terminal/shared.ts";
+import { createPtyBashTool } from "../../../src/core/extensions/builtin/terminal/tools/bash.ts";
 import type { TerminalToolContext } from "../../../src/core/extensions/builtin/terminal/tools/context.ts";
 import { createKillBashTool } from "../../../src/core/extensions/builtin/terminal/tools/kill-bash.ts";
 import { spawnCommandSession } from "../../../src/core/extensions/builtin/terminal/tools/spawn.ts";
@@ -16,6 +18,7 @@ import { DEFAULT_SESSION_SHUTDOWN_HANDLER_TIMEOUT_MS } from "../../../src/core/s
 // senpi#9454: on the Windows pipe fallback a stop finds the programs of a session through PowerShell and ends them
 // through taskkill. When that failed, kill_bash still answered a bare "Killed bash_1.".
 // senpi#9474: the answer names the step that failed and its error or time limit.
+// senpi#9691: a command that reached its timeout ended only the shell, and its result did not say so.
 
 type Step = "identity" | "listing" | "taskkill";
 type Outcome = "works" | "fails" | "cut off" | "exits 1" | "held";
@@ -57,6 +60,7 @@ class FakeShell extends EventEmitter {
 /** The three Windows programs and the shells, by process id; each shell started one program. */
 class FakeWindowsHost {
 	readonly shells: FakeShell[] = [];
+	readonly shellStarted = Promise.withResolvers<void>();
 	readonly outcomes: Record<Step, Outcome> = { identity: "works", listing: "works", taskkill: "works" };
 	/** Switched off by policy: cscript.exe exits at once and PowerShell is asked instead. */
 	scriptHostOff = false;
@@ -117,6 +121,7 @@ class FakeWindowsHost {
 		if (!file.endsWith("taskkill.exe")) {
 			const shell = new FakeShell(FIRST_SHELL_PID + this.shells.length);
 			this.shells.push(shell);
+			this.shellStarted.resolve();
 			return shell;
 		}
 		const taskkill = new EventEmitter();
@@ -337,5 +342,62 @@ describe("kill_bash on the Windows pipe fallback (#9454)", () => {
 		expect(doubts[0]).toContain(failed);
 		const reason = "reading the shell's start time failed: query failed; query failed";
 		expectDoubt(doubts[0] ?? "", host.shell(2), "npm run failed", reason);
+	});
+});
+
+describe("bash timeout on the Windows pipe fallback (#9691)", () => {
+	const TIMEOUT_S = 2;
+
+	/** Runs `npm run dev` until its timeout fires and every answer that is due then has arrived. */
+	async function runPastTimeout(): Promise<{ text: () => string | undefined; done: Promise<string> }> {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+		let text: string | undefined;
+		const done = createPtyBashTool(toolContext())
+			.execute("bash", { command: "npm run dev", timeout: TIMEOUT_S })
+			.then((result) => {
+				text = result.content.map((part) => (part.type === "text" ? part.text : "")).join("\n");
+				return text;
+			});
+		await host.shellStarted.promise;
+		await settle();
+		await vi.advanceTimersByTimeAsync(TIMEOUT_S * 1000);
+		await settle();
+		return { text: () => text, done };
+	}
+
+	it("ends the programs the command started and answers only that it timed out", async () => {
+		const { done } = await runPastTimeout();
+
+		expect(await done).toBe("Command timed out after 2 seconds");
+		expect(host.endedPids).toEqual([String(host.shell().pid + 1000)]);
+		expect(host.shell().running).toBe(false);
+	});
+
+	it("says that programs may still run when they could not be looked for", async () => {
+		host.outcomes.listing = "fails";
+		const { done } = await runPastTimeout();
+
+		const text = await done;
+
+		expect(text).toContain("Command timed out after 2 seconds");
+		const reason = "listing the running programs failed: query failed; query failed";
+		expectDoubt(text, host.shell(), "npm run dev", reason);
+		expect(host.shell().running).toBe(false);
+	});
+
+	it("answers within its grace while the lookup still runs, and the stop goes on to end the shell", async () => {
+		host.outcomes.identity = "held";
+		const { text, done } = await runPastTimeout();
+		await vi.advanceTimersByTimeAsync(KILLED_SESSION_EXIT_GRACE_MS - 1);
+		expect(text()).toBeUndefined();
+
+		await vi.advanceTimersByTimeAsync(1);
+
+		expect(await done).toContain("Command timed out after 2 seconds");
+		expect(await done).toContain("may still be running");
+		expect(await done).toContain(`process id ${host.shell().pid}`);
+		expect(host.shell().running).toBe(true);
+		await vi.advanceTimersByTimeAsync(STOP_GRACE_MS);
+		expect(host.shell().running).toBe(false);
 	});
 });
