@@ -136,7 +136,7 @@ describe("standalone eval bindings", () => {
 		}
 	});
 
-	it("dispatches only within the owning session and fences pending and captured calls on retirement", async () => {
+	it("dispatches only within the owning session, and on retirement aborts pending calls and refuses new ones", async () => {
 		const pending = Promise.withResolvers<string>();
 		const dispatch = vi.fn<EvalBinding["dispatch"]>(async (input, scope) =>
 			input === "hold" ? pending.promise : scope.cellId,
@@ -172,8 +172,52 @@ describe("standalone eval bindings", () => {
 			harness.getExtensionRunner().invalidate();
 			expect(dispatch.mock.calls.at(-1)?.[1].signal.aborted).toBe(true);
 			pending.resolve("late");
-			await expect(held).rejects.toMatchObject({ name: "AbortError" });
+			// The handler finished: its outcome is what happened, even though the session no longer takes calls (senpi#9693).
+			await expect(held).resolves.toBe("late");
 			await expect(call("read")).rejects.toBeInstanceOf(StaleExtensionContextError);
+		} finally {
+			harness.cleanup();
+		}
+	});
+
+	// senpi#9693: the handler had already acted, but the caller was told the call was aborted.
+	it("returns the outcome a handler settled while its call was being aborted", async () => {
+		const cell = new AbortController();
+		const outcome = { disposition: "delivered" };
+		const acted: string[] = [];
+		let host: ExtensionAPI;
+		const harness = await createHarness({
+			extensionFactories: [
+				(api) => {
+					host = api;
+				},
+				(api) =>
+					api.registerEvalBinding({
+						...fixture,
+						dispatch: async (input) => {
+							acted.push(String(input));
+							cell.abort();
+							if (input === "refuse") throw new Error("the window refused the input");
+							return outcome;
+						},
+					}),
+			],
+		});
+		try {
+			const call = (input: string, signal: AbortSignal) =>
+				host.dispatchEvalBinding("sample", input, {
+					sessionId: harness.sessionManager.getSessionId(),
+					generation: 1,
+					cellId: "cell",
+					turnIndex: 0,
+					scopeId: "scope",
+					signal,
+				});
+
+			await expect(call("press", cell.signal)).resolves.toEqual(outcome);
+			await expect(call("refuse", new AbortController().signal)).rejects.toThrow("the window refused the input");
+			await expect(call("again", cell.signal)).rejects.toMatchObject({ name: "AbortError" });
+			expect(acted).toEqual(["press", "refuse"]);
 		} finally {
 			harness.cleanup();
 		}
