@@ -1056,6 +1056,16 @@ jobs:
         run: node ../../scripts/run-tests.mjs vitest run test/suite/regressions/6246-project-settings-real-home.test.ts test/suite/regressions/4753-agent-directory-command.test.ts
         working-directory: packages/coding-agent
 
+      # senpi#5350: a subscription account whose sign-in was refused stays listed and asks for a new sign-in. The first
+      # report of a vanished account came from Windows; the Linux shards run the same files.
+      - name: Expired account sign-in tests
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.terminal_test_temp_snapshot.outcome == 'success' }}
+        id: expired_sign_in
+        timeout-minutes: 2
+        shell: bash
+        run: node ../../scripts/run-tests.mjs vitest run test/suite/regressions/5350-login-expired-recovery.test.ts test/suite/regressions/5350-login-expired-lane.test.ts test/suite/regressions/5350-login-expired-notice.test.ts --reporter=verbose
+        working-directory: packages/coding-agent
+
       - name: Check OS temp after tests
         if: always() && steps.terminal_test_temp_snapshot.outcome == 'success'
         shell: bash
