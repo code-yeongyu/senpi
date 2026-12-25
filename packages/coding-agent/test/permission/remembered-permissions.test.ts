@@ -4,10 +4,13 @@ import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
 	appendApproved,
+	approvedStoreLock,
 	approvedStorePath,
+	approvedStoreText,
 	loadApproved,
 } from "../../src/core/extensions/builtin/permission-system/storage.ts";
 import { listRememberedPermissions, removeRememberedPermissions } from "../../src/modes/rpc/remembered-permissions.ts";
+import { lockWithLossHandling } from "../../src/core/file-lock.ts";
 import { closeLiveHosts, createLiveHost, SHELL_FIXTURE_INPUT } from "./live-permission-host.ts";
 
 const roots: string[] = [];
@@ -81,6 +84,32 @@ describe("remembered permission rules of a project (senpi#8870)", () => {
 		expect(await listRememberedPermissions(agentDir, cwd)).toHaveLength(2);
 		expect(await removeRememberedPermissions(agentDir, cwd, { permission: "bash", pattern: "git *" })).toBe(1);
 		expect(loadApproved(agentDir, cwd)).toEqual([rule("edit", "src/*")]);
+	});
+
+	it("does not ask again for an answer the store cannot hold", async () => {
+		const host = await createLiveHost({ preset: "ask" });
+		await host.bind();
+		const input = { input: "first line\nsecond line" };
+		const asked = host.runProbe("query_fixture", input, "run");
+		(await host.waitForPrompt()).resolve("Allow always");
+		await asked;
+		await host.runProbe("query_fixture", input, "run again");
+		expect(host.prompts()).toBe(1);
+		expect(await listRememberedPermissions(host.agentDir, host.cwd)).toEqual([]);
+	});
+
+	it("waits for another host's change to the store and keeps it", async () => {
+		const { agentDir, cwd, store } = project();
+		const rules = ["git *", "ls *", "cat *"].map((pattern) => rule("bash", pattern));
+		appendApproved(agentDir, cwd, rules);
+		const other = await lockWithLossHandling(store, approvedStoreLock(store));
+		const removal = removeRememberedPermissions(agentDir, cwd, { permission: "bash", pattern: "git *" });
+		// While the other host holds the store, an answer given here is not written; its session keeps it.
+		expect(() => appendApproved(agentDir, cwd, [rule("bash", "pwd *")])).toThrow();
+		writeFileSync(store, approvedStoreText(rules.slice(0, 2)));
+		await other.release();
+		expect(await removal).toBe(1);
+		expect(await listRememberedPermissions(agentDir, cwd)).toEqual([{ permission: "bash", pattern: "ls *" }]);
 	});
 
 	it("asks again in the session that gave the answer and in another open one", async () => {

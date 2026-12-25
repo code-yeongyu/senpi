@@ -7,12 +7,14 @@ import { access, mkdir, realpath } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { automountTriggerPath } from "@code-yeongyu/senpi-machine-ops";
 import {
+	approvedStoreLock,
 	approvedStorePathOf,
 	approvedStoreText,
 	getLegacyPermissionsPath,
 	migratedMarkerPath,
 	parseApprovedRules,
 } from "../../core/extensions/builtin/permission-system/storage.ts";
+import { type HeldFileLock, lockWithLossHandling } from "../../core/file-lock.ts";
 import type { Rule } from "../../core/extensions/builtin/permission-system/types.ts";
 import { readStored, replaceAtomically, serializeWrite } from "./project-file-store.ts";
 import { RPC_ERROR_INVALID_ARGUMENT } from "./rpc-error-types.ts";
@@ -26,6 +28,8 @@ export interface RememberedPermission {
 }
 
 const RPC_ERROR_REMEMBERED_PERMISSIONS_UNAVAILABLE = "remembered_permissions_unavailable";
+/** About three seconds; a change of the store takes milliseconds. */
+const LOCK_RETRIES = { retries: 30, factor: 1, minTimeout: 100, maxTimeout: 100 };
 
 async function storeOf(agentDir: string, projectDir: string): Promise<string> {
 	// The same key `approvedStorePath` finds: the real path, or the spelling when that cannot be asked.
@@ -64,7 +68,10 @@ export async function listRememberedPermissions(agentDir: string, projectDir: st
 	return rules.map(({ permission, pattern }) => ({ permission, pattern }));
 }
 
-/** Removes one rule, or all, and returns how many went. One removal at a time, so none brings back another's rule. */
+/**
+ * Removes one rule, or all, and returns how many went. The store is read, filtered and replaced under the lock every
+ * writer takes, so neither another host's removal nor an answer given meanwhile is undone.
+ */
 export async function removeRememberedPermissions(
 	agentDir: string,
 	projectDir: string,
@@ -72,17 +79,34 @@ export async function removeRememberedPermissions(
 ): Promise<number> {
 	const store = await storeOf(agentDir, projectDir);
 	return serializeWrite(store, async () => {
-		const rules = await rulesOf(store, projectDir);
-		const kept =
-			remove === "all"
-				? []
-				: rules.filter((rule) => rule.permission !== remove.permission || rule.pattern !== remove.pattern);
-		if (kept.length === rules.length) return 0;
+		if ((await rulesOf(store, projectDir)).length === 0) return 0;
 		await mkdir(dirname(store), { recursive: true });
-		// Writing the store also settles the legacy file: it is never imported once the store exists.
-		await replaceAtomically(join(await realpath(dirname(store)), basename(store)), approvedStoreText(kept), 0o600);
-		return rules.length - kept.length;
+		const lock = await lockWithLossHandling(store, { ...approvedStoreLock(store), retries: LOCK_RETRIES });
+		try {
+			return await removeLocked(lock, store, projectDir, remove);
+		} finally {
+			await lock.release();
+		}
 	});
+}
+
+async function removeLocked(
+	lock: HeldFileLock,
+	store: string,
+	projectDir: string,
+	remove: RememberedPermission | "all",
+): Promise<number> {
+	const rules = await rulesOf(store, projectDir);
+	const kept =
+		remove === "all"
+			? []
+			: rules.filter((rule) => rule.permission !== remove.permission || rule.pattern !== remove.pattern);
+	if (kept.length === rules.length) return 0;
+	// Writing the store also settles the legacy file: it is never imported once the store exists.
+	const target = join(await realpath(dirname(store)), basename(store));
+	lock.assertHeld();
+	await replaceAtomically(target, approvedStoreText(kept), 0o600);
+	return rules.length - kept.length;
 }
 
 function refusal(command: Command, errorCode: string, error: string): RpcResponse {

@@ -3,6 +3,7 @@ import { refuseUnmountedAutomountPath } from "@code-yeongyu/senpi-machine-ops";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { CONFIG_DIR_NAME } from "../../../../config.ts";
+import { lockStoreSync } from "../../../file-lock.ts";
 import type { Rule, Ruleset } from "./types.ts";
 
 const PERMISSIONS_FILE = "permissions-approved.jsonl";
@@ -125,6 +126,7 @@ export function loadApproved(agentDir: string, projectDir: string): Ruleset {
 
 	if (!alreadyMigrated && fs.existsSync(legacyPath)) {
 		const imported = readRules(legacyPath, false);
+		let release: (() => void) | undefined;
 		const legacyLines = fs
 			.readFileSync(legacyPath, "utf-8")
 			.split("\n")
@@ -132,6 +134,9 @@ export function loadApproved(agentDir: string, projectDir: string): Ruleset {
 		try {
 			const dir = path.dirname(storePath);
 			if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+			release = lockStoreSync(storePath, approvedStoreLock(storePath));
+			// Another process settled the old file first, perhaps without a rule a person just removed.
+			if (fs.existsSync(migratedMarker) || fs.existsSync(storePath)) return readRules(storePath);
 			const lines = imported.map((rule) => JSON.stringify({ ...rule, source: USER_ANSWER_SOURCE })).join("\n");
 			fs.writeFileSync(storePath, lines ? `${lines}\n` : "", { flag: "w" });
 			fs.writeFileSync(migratedMarker, "");
@@ -139,12 +144,17 @@ export function loadApproved(agentDir: string, projectDir: string): Ruleset {
 			// refused stays on disk for the user to see, and the marker keeps it from ever being read.
 			if (imported.length === legacyLines) fs.rmSync(legacyPath, { force: true });
 		} catch (error) {
-			// Undo a partial import, so "already migrated" stays false and the next load retries it.
-			fs.rmSync(storePath, { force: true });
-			fs.rmSync(migratedMarker, { force: true });
+			// Undo a partial import, so "already migrated" stays false and the next load retries it. Without the lock
+			// nothing was written here, and the store may be another process's.
+			if (release !== undefined) {
+				fs.rmSync(storePath, { force: true });
+				fs.rmSync(migratedMarker, { force: true });
+			}
 			console.error(
 				`permission: importing the legacy approvals file failed; retrying on the next load (${String(error)})`,
 			);
+		} finally {
+			release?.();
 		}
 		return imported;
 	}
@@ -163,22 +173,36 @@ export function approvedFileVersion(agentDir: string, projectDir: string): strin
 	}
 }
 
-/** Appends user-answer rules to the store, each stamped with the source marker; false when the store took none. */
-export function appendApproved(agentDir: string, projectDir: string, rules: Rule[]): boolean {
-	if (rules.length === 0) return false;
+/**
+ * Appends user-answer rules to the store, each stamped with the source marker, and returns the ones it now holds. A rule
+ * that would not load again is not written: the session that got the answer is its only place. Throws while another
+ * process changes the store.
+ */
+export function appendApproved(agentDir: string, projectDir: string, rules: Rule[]): Rule[] {
+	const loadable = rules.filter((rule) => toApprovedRule({ ...rule, source: USER_ANSWER_SOURCE }, true) !== undefined);
+	if (loadable.length === 0) return [];
 	const filePath = approvedStorePath(agentDir, projectDir);
 	const dir = path.dirname(filePath);
 	if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-	// Never write through a symlink at the store path: an attacker-chosen target must stay untouched.
-	if (fs.existsSync(filePath) && fs.lstatSync(filePath).isSymbolicLink()) return false;
-	const lines = `${rules.map((rule) => JSON.stringify({ ...rule, source: USER_ANSWER_SOURCE })).join("\n")}\n`;
-	fs.appendFileSync(filePath, lines, { flag: "a" });
-	return true;
+	const release = lockStoreSync(filePath, approvedStoreLock(filePath));
+	try {
+		// Never write through a symlink at the store path: an attacker-chosen target must stay untouched.
+		if (fs.existsSync(filePath) && fs.lstatSync(filePath).isSymbolicLink()) return [];
+		fs.appendFileSync(filePath, approvedStoreText(loadable), { flag: "a" });
+		return loadable;
+	} finally {
+		release();
+	}
 }
 
 /** The store text of these rules, one stamped line each. */
 export function approvedStoreText(rules: readonly Rule[]): string {
 	return rules.map((rule) => `${JSON.stringify({ ...rule, source: USER_ANSWER_SOURCE })}\n`).join("");
+}
+
+/** The one lock every writer of a project's store takes, in every process. */
+export function approvedStoreLock(storePath: string): { realpath: false; lockfilePath: string; stale: number } {
+	return { realpath: false, lockfilePath: `${storePath}.lock`, stale: 10_000 };
 }
 
 export function clearApproved(agentDir: string, projectDir: string): void {

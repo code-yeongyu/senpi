@@ -100,10 +100,10 @@ function persistAlways(agentDir: string, cwd: string, request: Request, service:
 		action: "allow" as const,
 	}));
 	if (rules.length === 0) return;
-	// MEDIUM 4: a failed write (EACCES/ENOSPC) must not abort the tool call after the ask resolved;
+	// MEDIUM 4: a failed write (EACCES/ENOSPC, or the store is being changed right now) must not abort the tool call after the ask resolved;
 	// the service keeps the rule, so the shutdown append retries it.
 	try {
-		if (appendApproved(agentDir, cwd, rules)) service.answersStored(rules);
+		service.answersStored(appendApproved(agentDir, cwd, rules));
 	} catch (error) {
 		console.error(
 			`permission: failed to persist an Always answer; it will be retried at shutdown (${getReason(error)})`,
