@@ -1,3 +1,21 @@
+## 2026-12-25 - A remote server from an extension has one identity in every folder (senpi#9670)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/config-extension.ts`: `resolveExtensionMcpServer` defaults `cwd` to the registration folder for a stdio server only.
+
+### Why
+
+- The folder was part of a remote server's `configHash`, so its saved tool catalog matched in one folder and a lazy server connected in every other one.
+
+### Why an extension could not handle it
+
+- The hash and the catalog cache are private to this builtin.
+
+### Expected merge conflict zones
+
+- LOW: the body of `resolveExtensionMcpServer`.
+
 ## 2026-12-24 - A peer that quits during a session's reload no longer disposes the shared MCP service (senpi#9582)
 
 ### What changed
