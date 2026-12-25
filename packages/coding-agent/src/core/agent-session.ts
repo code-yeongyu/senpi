@@ -15229,6 +15229,8 @@ export class AgentSession {
 				endCompaction: (options) => this._endExtensionCompactionFeedback(options),
 				getMessageRevision: () => this.getMessageRevision(),
 				applyCompaction: (precomputed, options) => this.applyCompaction(precomputed, options),
+				recordUsage: (kind, model, usage) =>
+					this._emitEntryAppended(this.sessionManager.appendUsage(kind, model.provider, model.id, usage).id),
 				getSystemPrompt: () => this.systemPrompt,
 				getSystemPromptStablePrefix: () => this.systemPromptStablePrefix,
 				getLoadedHookSources: () =>

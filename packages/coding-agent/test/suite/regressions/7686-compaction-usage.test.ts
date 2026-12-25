@@ -1,0 +1,116 @@
+import { fauxAssistantMessage } from "@earendil-works/pi-ai";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import compactionExtension from "../../../src/core/extensions/builtin/compaction/index.ts";
+import { recordSummaryUsage } from "../../../src/core/extensions/builtin/compaction/summary-usage.ts";
+import { createHarness, type Harness, type HarnessOptions } from "../harness.ts";
+
+const harnesses: Harness[] = [];
+afterEach(() => {
+	for (const harness of harnesses.splice(0)) harness.cleanup();
+});
+
+async function sessionToCompact(options: HarnessOptions, fetchImpl?: typeof fetch): Promise<Harness> {
+	const harness = await createHarness({
+		settings: { compaction: { enabled: true, keepRecentTokens: 1 } },
+		extensionFactories: [(pi) => compactionExtension(pi, fetchImpl ? { fetch: fetchImpl } : undefined)],
+		...options,
+	});
+	harnesses.push(harness);
+	await harness.session.bindExtensions({});
+	const model = harness.getModel();
+	const user = (text: string, timestamp: number) =>
+		harness.sessionManager.appendMessage({ role: "user", content: [{ type: "text", text }], timestamp });
+	user("refactor the parser", 1);
+	harness.sessionManager.appendMessage({
+		...fauxAssistantMessage("done"),
+		api: model.api,
+		provider: model.provider,
+		model: model.id,
+		timestamp: 2,
+	});
+	user("keep this turn", 3);
+	harness.session.agent.state.messages = (await harness.sessionManager.buildSessionContext()).messages;
+	return harness;
+}
+
+async function rows(harness: Harness) {
+	return (await harness.sessionManager.getEntries()).filter((entry) => entry.type === "usage");
+}
+
+describe("a compaction's model calls are recorded (senpi#7686)", () => {
+	it("writes one row for the call, before the compaction it made", async () => {
+		const harness = await sessionToCompact({});
+		harness.setResponses([fauxAssistantMessage("the summary")]);
+		await harness.session.compact();
+
+		const { provider, id } = harness.getModel();
+		expect(await rows(harness)).toEqual([expect.objectContaining({ kind: "compaction", provider, model: id })]);
+		expect((await rows(harness))[0]?.usage.totalTokens).toBeGreaterThan(0);
+		const types = (await harness.sessionManager.getEntries()).map((entry) => entry.type);
+		expect(types.indexOf("usage")).toBeLessThan(types.indexOf("compaction"));
+	});
+
+	it("writes a row for every call of a summary that is asked for again", async () => {
+		const harness = await sessionToCompact({
+			api: "anthropic-messages",
+			models: [{ id: "thinker", reasoning: true }],
+		});
+		harness.setResponses([fauxAssistantMessage(""), fauxAssistantMessage("the summary")]);
+		await harness.session.compact();
+		expect(harness.faux.state.callCount).toBe(2);
+		expect(await rows(harness)).toHaveLength(2);
+	});
+
+	it("writes a row for a summary that never becomes a compaction", async () => {
+		const harness = await sessionToCompact({});
+		const compaction = harness.session.compact();
+		harness.setResponses([
+			() => {
+				harness.session.abortCompaction();
+				return fauxAssistantMessage("too late");
+			},
+		]);
+		await expect(compaction).rejects.toThrow();
+		await vi.waitFor(async () => expect(await rows(harness)).toHaveLength(1));
+		expect((await harness.sessionManager.getEntries()).some((entry) => entry.type === "compaction")).toBe(false);
+	});
+
+	it("reads and prices the usage of OpenAI's compact endpoint, cached tokens apart", async () => {
+		const answer = {
+			id: "resp",
+			created_at: 1,
+			object: "response.compaction",
+			output: [{ type: "compaction", encrypted_content: "x" }],
+			usage: { input_tokens: 1_000_000, input_tokens_details: { cached_tokens: 400_000 }, output_tokens: 100_000 },
+		};
+		const harness = await sessionToCompact(
+			{
+				api: "openai-responses",
+				provider: "openai",
+				models: [{ id: "gpt-5.4", cost: { input: 2, output: 10, cacheRead: 1, cacheWrite: 0 } }],
+			},
+			async () => new Response(JSON.stringify(answer), { headers: { "content-type": "application/json" } }),
+		);
+		await harness.session.compact();
+		const [row] = await rows(harness);
+		expect(row).toMatchObject({
+			provider: "openai",
+			model: "gpt-5.4",
+			usage: { input: 600_000, cacheRead: 400_000, output: 100_000, totalTokens: 1_100_000 },
+		});
+		expect(row?.usage.cost.total).toBeCloseTo(1.2 + 0.4 + 1);
+	});
+
+	it("writes nothing for a provider that reports none, and survives a closed session", () => {
+		const model = { provider: "p", id: "m" };
+		const cost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 };
+		const none = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost };
+		const recordUsage = vi.fn(() => {
+			throw new Error("stale extension generation");
+		});
+		recordSummaryUsage({ recordUsage }, model, none);
+		expect(recordUsage).not.toHaveBeenCalled();
+		recordSummaryUsage({ recordUsage }, model, { ...none, input: 1, totalTokens: 1 });
+		expect(recordUsage).toHaveBeenCalledOnce();
+	});
+});

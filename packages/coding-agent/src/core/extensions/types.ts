@@ -868,6 +868,8 @@ export interface ExtensionContext {
 	getMessageRevision(): number;
 	/** Apply a precomputed compaction result if the optional expected revision is still current. */
 	applyCompaction(precomputed: CompactionResult, options: ApplyCompactionOptions): Promise<ApplyCompactionResult>;
+	/** Record what a model call outside the conversation used, as a session entry the model never sees. */
+	recordUsage?(kind: string, model: Pick<Model<Api>, "provider" | "id">, usage: Usage): void;
 	/** Get the current effective system prompt. */
 	getSystemPrompt(): string;
 	/**
@@ -4369,6 +4371,7 @@ export interface ExtensionContextActions {
 	endCompaction?: (options: EndCompactionOptions) => void;
 	getMessageRevision: () => number;
 	applyCompaction: (precomputed: CompactionResult, options: ApplyCompactionOptions) => Promise<ApplyCompactionResult>;
+	recordUsage?: (kind: string, model: Pick<Model<Api>, "provider" | "id">, usage: Usage) => void;
 	getSystemPrompt: () => string;
 	getSystemPromptStablePrefix?: () => string | undefined;
 	getLoadedHookSources: () => LoadedHookSources;
