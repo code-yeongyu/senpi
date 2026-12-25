@@ -3,9 +3,12 @@ import { join } from "node:path";
 import { makeSandbox } from "../../.agents/skills/senpi-qa/scripts/lib/common.mjs";
 import { startFakeModelServer } from "../../.agents/skills/senpi-qa/scripts/lib/fake-model-server.mjs";
 import { writeMockModelsJson } from "../../.agents/skills/senpi-qa/scripts/lib/mock-loop-support.mjs";
+import { readCellRuns } from "./cell-runs.ts";
 import { BenchError, errorText } from "./errors.ts";
-import type { Measurement, PathSession, Sample, SampleOptions } from "./path.ts";
+import type { Measurement, ModelTurn, PathSession, Sample, SampleOptions } from "./path.ts";
+import { runAsRoot } from "./privileged.ts";
 import type { SampleRow } from "./report.ts";
+import { RequestLog } from "./request-log.ts";
 import { writeSession } from "./seed-session.ts";
 import { type Mode, OmoTerminal } from "./terminal.ts";
 
@@ -17,12 +20,8 @@ export interface BenchTarget {
 	readonly mode: Mode;
 }
 
-function dropPageCache(): void {
-	const shell = ["sh", "-c", DROP_PAGE_CACHE];
-	const result = Bun.spawnSync(process.getuid?.() === 0 ? shell : ["sudo", "-n", ...shell]);
-	if (!result.success) {
-		throw new BenchError(`a cold sample needs root or passwordless sudo to empty the page cache: ${result.stderr}`);
-	}
+function scripted(turns: readonly ModelTurn[]) {
+	return turns.map((turn) => ({ ...turn, toolCalls: [...(turn.toolCalls ?? [])] }));
 }
 
 /** Collects the rows of one path over all its runs. */
@@ -56,9 +55,10 @@ export class BenchSession implements PathSession {
 		await using cleanup = new AsyncDisposableStack();
 		const box = cleanup.adopt(makeSandbox("user-path"), (used) => used.cleanup());
 		const server = cleanup.adopt(
-			await startFakeModelServer({ turns: [...(options.turns ?? [{ text: "OK" }])] }),
+			await startFakeModelServer({ turns: scripted(options.turns ?? [{ text: "OK" }]) }),
 			(used) => used.stop(),
 		);
+		const requests = cleanup.use(new RequestLog(server));
 		writeMockModelsJson(box.agentDir, server, "openai-completions");
 		const temporary = join(box.dir, "tmp");
 		mkdirSync(temporary);
@@ -66,7 +66,11 @@ export class BenchSession implements PathSession {
 		let opened = 0;
 		// Awaited here: returning the promise would dispose of omo before the body has used it.
 		return await body({
-			dropPageCache,
+			cwd,
+			cellRuns: () => readCellRuns(box.dir),
+			dropPageCache: () => {
+				runAsRoot("emptying the page cache for a cold sample", DROP_PAGE_CACHE);
+			},
 			seedSession: (messages) => writeSession(box.sessionDir, cwd, messages),
 			open: (sessionFile) => {
 				const session = sessionFile === undefined ? [] : ["--session", sessionFile];
@@ -85,6 +89,7 @@ export class BenchSession implements PathSession {
 						cwd,
 						env: { ...box.env, TMPDIR: temporary, TERM: "xterm-256color", COLORTERM: "truecolor" },
 						home: box.dir,
+						requests,
 						mode: this.#target.mode,
 						traceDir: join(box.dir, `trace-${opened++}`),
 						deadline: this.#deadline,

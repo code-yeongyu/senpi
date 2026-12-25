@@ -22,18 +22,53 @@ export interface SampleOptions {
 	readonly turns?: readonly ModelTurn[];
 }
 
+/** Give a turn text, tool calls, or both; the tool calls come after the text. */
 export interface ModelTurn {
-	readonly text: string;
+	readonly text?: string;
 	/** Split the text into this many stream chunks, `chunkDelayMs` apart. */
 	readonly chunks?: number;
 	readonly chunkDelayMs?: number;
+	readonly toolCalls?: readonly ToolCall[];
+}
+
+export interface ToolCall {
+	readonly id: string;
+	/** A tool that omo offers the model. omo has no bash tool of its own: an `eval` cell calls `tool.bash`. */
+	readonly name: string;
+	readonly args: object;
+}
+
+/** One agent turn as the fake model server saw it. Times are performance.now() values of the driver. */
+export interface ModelRequest {
+	/** The last byte of the request had arrived. */
+	readonly receivedAt: number;
+	/** Resolves with the moment the last byte of the answer was handed to the operating system. */
+	readonly answeredAt: Promise<number>;
+	readonly messages: readonly ModelMessage[];
+}
+
+export interface ModelMessage {
+	readonly role: string;
+	readonly text: string;
+}
+
+/** What omo recorded in its session file about one finished `eval` cell. */
+export interface CellRun {
+	readonly callId: string;
+	readonly wallMs: number;
+	/** Run time of each tool the cell called. */
+	readonly toolMs: readonly number[];
 }
 
 export interface Sample {
+	/** The directory omo works in. */
+	readonly cwd: string;
 	/** Starts omo in a new pseudo-terminal, optionally on a session file from `seedSession`. */
 	open(sessionFile?: string): OmoTerminal;
 	/** Writes a session with this many messages into the sample's home and returns its file. */
 	seedSession(messages: number): string;
+	/** The `eval` cells recorded so far, oldest first. omo records no run time for its other tools. */
+	cellRuns(): readonly CellRun[];
 	/** Empties the OS page cache. Throws where the driver may not do that. */
 	dropPageCache(): void;
 }

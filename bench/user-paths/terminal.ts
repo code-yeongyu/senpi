@@ -5,8 +5,9 @@ import {
 	waitForStartupComplete,
 } from "../../.agents/skills/senpi-qa/scripts/lib/tui-resume-screen.mjs";
 import { BenchError, errorText } from "./errors.ts";
-import type { Measurement } from "./path.ts";
+import type { Measurement, ModelRequest } from "./path.ts";
 import { ProcessTree, type TreeReading } from "./process-tree.ts";
+import type { RequestLog } from "./request-log.ts";
 import { readTrace, traceCommand } from "./syscall-trace.ts";
 
 const COLS = 120;
@@ -18,9 +19,6 @@ const WAIT_LIMIT_MS = 20_000;
  * that throttle. Output silent for longer than this means the next action meets an idle screen, as a person's does.
  */
 const QUIET_MS = 40;
-/** omo keeps working after startup is complete. It counts as idle once it uses at most one CPU tick in this long. */
-const IDLE_WINDOW_MS = 250;
-const IDLE_CPU_MS = 10;
 
 export type Screen = ReturnType<typeof createResumeScreen>;
 
@@ -33,6 +31,7 @@ export interface OmoLaunch {
 	readonly home: string;
 	readonly mode: Mode;
 	readonly traceDir: string;
+	readonly requests: RequestLog;
 	/** performance.now() value after which every wait fails. */
 	readonly deadline: number;
 }
@@ -148,16 +147,22 @@ export class OmoTerminal implements AsyncDisposable {
 		}
 	}
 
-	/** Resolves when omo has stopped using CPU, so work left over from startup is not charged to an action. */
-	async idle(): Promise<void> {
-		const giveUpAt = performance.now() + this.#remaining();
-		for (let before = this.#tree.read().cpuMs; ;) {
-			await Bun.sleep(IDLE_WINDOW_MS);
-			const now = this.#tree.read().cpuMs;
-			if (now - before <= IDLE_CPU_MS) return;
-			if (performance.now() > giveUpAt) throw this.#failure("idle process", undefined);
-			before = now;
-		}
+	/** Resolves when omo has stopped using CPU, with the moment it did so, which is never before this call. */
+	async idle(): Promise<number> {
+		const since = await this.#tree.idleSince(performance.now() + this.#remaining());
+		if (since === undefined) throw this.#failure("idle process", undefined);
+		return since;
+	}
+
+	/** Resolves with agent turn number `turn` of the sample, counted from 1, once omo has sent its request. */
+	request(turn: number): Promise<ModelRequest> {
+		return this.#until(`model request ${turn}`, this.#launch.requests.turn(turn));
+	}
+
+	/** Resolves with the moment the last byte of the answer to that request was sent. */
+	async answered(turn: number): Promise<number> {
+		const { answeredAt } = await this.request(turn);
+		return this.#until(`the end of answer ${turn}`, answeredAt);
 	}
 
 	/** Starts a measurement that leaves out everything before now. */
@@ -166,14 +171,14 @@ export class OmoTerminal implements AsyncDisposable {
 		return { epochMs: Date.now(), tree: this.#tree.read() };
 	}
 
-	/** Ends a measurement: `wallMs` holds the time of each action since `from`. */
-	measure(from: Mark, wallMs: readonly number[]): Measurement {
+	/** Ends a measurement: `wallMs` holds the time of each action since `from`, `otherMs` further times by name. */
+	measure(from: Mark, wallMs: readonly number[], otherMs: Measurement["metrics"] = {}): Measurement {
 		const actions = wallMs.length;
 		const now = this.#tree.read();
 		const perAction = (total: number): readonly number[] => [total / actions];
 		if (this.#launch.mode === "timing") {
 			const cpuMs = perAction(now.cpuMs - from.tree.cpuMs);
-			return { actions, metrics: { wallMs, cpuMs, peakRssMb: [now.peakRssMb] } };
+			return { actions, metrics: { wallMs, ...otherMs, cpuMs, peakRssMb: [now.peakRssMb] } };
 		}
 		const trace = readTrace(this.#launch.traceDir, from.epochMs);
 		return {
@@ -191,13 +196,7 @@ export class OmoTerminal implements AsyncDisposable {
 	/** Leaves omo as a person does, with Ctrl+D at the empty composer, and waits until it has ended. */
 	async quit(): Promise<void> {
 		this.type("\x04");
-		const limit = Promise.withResolvers<never>();
-		const timer = setTimeout(() => limit.reject(this.#failure("exit after Ctrl+D", undefined)), this.#remaining());
-		try {
-			await Promise.race([this.#process.exited, limit.promise]);
-		} finally {
-			clearTimeout(timer);
-		}
+		await this.#until("exit after Ctrl+D", this.#process.exited);
 	}
 
 	async [Symbol.asyncDispose](): Promise<void> {
@@ -206,6 +205,24 @@ export class OmoTerminal implements AsyncDisposable {
 		} finally {
 			this.#pty.close();
 			this.#screen.dispose();
+		}
+	}
+
+	/** Waits for something other than output, but no longer than omo runs or the time limit allows. */
+	async #until<T>(label: string, awaited: Promise<T>): Promise<T> {
+		const limit = Promise.withResolvers<never>();
+		const giveUp = (): void => limit.reject(this.#failure(label, undefined));
+		const timer = setTimeout(giveUp, this.#remaining());
+		const onChange = (): void => {
+			if (this.#stream.exit !== null) giveUp();
+		};
+		this.#stream.listeners.add(onChange);
+		onChange();
+		try {
+			return await Promise.race([awaited, limit.promise]);
+		} finally {
+			clearTimeout(timer);
+			this.#stream.listeners.delete(onChange);
 		}
 	}
 

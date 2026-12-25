@@ -1,9 +1,8 @@
-import type { Measurement, PathDefinition, Sample } from "../path.ts";
-import { lastAnswer } from "../seed-session.ts";
+import type { Measurement, PathDefinition } from "../path.ts";
+import { openLongSession } from "../steps.ts";
 import type { OmoTerminal } from "../terminal.ts";
 
 const KEYS = "abcdefghij".repeat(5);
-const LONG_SESSION = 2_000;
 
 async function typeKeys(omo: OmoTerminal): Promise<Measurement> {
 	await omo.ready();
@@ -16,15 +15,6 @@ async function typeKeys(omo: OmoTerminal): Promise<Measurement> {
 		wallMs.push((await omo.composerShows(KEYS.slice(0, index + 1))) - sentAt);
 	}
 	return omo.measure(from, wallMs);
-}
-
-async function openLongSession(sample: Sample): Promise<OmoTerminal> {
-	const omo = sample.open(sample.seedSession(LONG_SESSION));
-	const answer = lastAnswer(LONG_SESSION);
-	await omo.waitFor(`the seeded history (${answer})`, (screen) =>
-		screen.rows().some((row: string) => row.includes(answer)),
-	);
-	return omo;
 }
 
 export const path: PathDefinition = {
