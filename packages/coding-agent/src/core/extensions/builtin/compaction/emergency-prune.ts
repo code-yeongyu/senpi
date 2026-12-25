@@ -34,7 +34,7 @@ export function shortenOldestToolResults(messages: AgentMessage[], targetTokens:
 	let total = estimateTotalTokens(messages);
 	if (total <= targetTokens) return messages;
 	const shortened = [...messages];
-	for (const shorten of truncation.RESULT_SHORTENING_STEPS) {
+	for (const shorten of [truncation.cutToHeadAndTail, truncation.reduceMarkedTextToMarker]) {
 		for (const [index, message] of shortened.entries()) {
 			if (message.role !== "toolResult") continue;
 			const { content } = shorten({ content: message.content, details: undefined });

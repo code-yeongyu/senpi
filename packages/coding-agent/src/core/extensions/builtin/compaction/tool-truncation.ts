@@ -62,7 +62,7 @@ function applyHeadTailTruncation(
 	return { ...result, content: newContent };
 }
 
-function reduceMarkedTextToMarker(result: AgentToolResult<unknown>): AgentToolResult<unknown> {
+export function reduceMarkedTextToMarker(result: AgentToolResult<unknown>): AgentToolResult<unknown> {
 	let modified = false;
 	const newContent = result.content.map((block) => {
 		if (block.type !== "text") return block;
@@ -77,15 +77,13 @@ function reduceMarkedTextToMarker(result: AgentToolResult<unknown>): AgentToolRe
 	return { ...result, content: newContent };
 }
 
-export function truncateOversizedToolResults(results: AgentToolResult<unknown>[]): AgentToolResult<unknown>[] {
-	return results.map((result) => applyHeadTailTruncation(result, TRUNCATION_HEAD_CHARS, TRUNCATION_TAIL_CHARS));
+export function cutToHeadAndTail(result: AgentToolResult<unknown>): AgentToolResult<unknown> {
+	return applyHeadTailTruncation(result, TRUNCATION_HEAD_CHARS, TRUNCATION_TAIL_CHARS);
 }
 
-/** The two steps in which a result gets shorter: to its head and tail, then to its marker. */
-export const RESULT_SHORTENING_STEPS: readonly ((result: AgentToolResult<unknown>) => AgentToolResult<unknown>)[] = [
-	(result) => applyHeadTailTruncation(result, TRUNCATION_HEAD_CHARS, TRUNCATION_TAIL_CHARS),
-	reduceMarkedTextToMarker,
-];
+export function truncateOversizedToolResults(results: AgentToolResult<unknown>[]): AgentToolResult<unknown>[] {
+	return results.map(cutToHeadAndTail);
+}
 
 export function prePruneToolOutputsToBudget(
 	results: AgentToolResult<unknown>[],
