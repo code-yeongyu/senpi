@@ -23,9 +23,11 @@ import { recordSummaryUsage } from "./summary-usage.ts";
 const OPENING_CHARACTERS = 200;
 
 /** What a session remembers and reports about its summaries asked on top of the conversation. */
+const MAX_WASTED_ATTEMPTS = 2;
+
 export interface ConversationSummaryState {
-	/** Models that answered with no usable summary; asking them again would pay for two requests each time. */
-	readonly unusableModels: Set<string>;
+	/** Per model, how many paid attempts in a row gave no summary. Each of them made its compaction pay for two requests. */
+	readonly wastedAttempts: Map<string, number>;
 	/** Told why the attempt gave no summary. Whatever it reported as progress is void. */
 	onUnused?(reason: string): void;
 }
@@ -178,7 +180,8 @@ export async function summarizeOnConversation(options: {
 		return undefined;
 	if (promptVariant === "append-only" || promptVariant === "branch") return undefined;
 	const modelKey = `${model.provider}/${model.id}`;
-	if (options.state.unusableModels.has(modelKey)) return undefined;
+	const wasted = options.state.wastedAttempts.get(modelKey) ?? 0;
+	if (wasted >= MAX_WASTED_ATTEMPTS) return undefined;
 	const conversationTokens = context.getContextUsage()?.tokens;
 	if (
 		typeof conversationTokens !== "number" ||
@@ -193,7 +196,17 @@ export async function summarizeOnConversation(options: {
 	const controller = new AbortController();
 	const requestSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
 	let stream: AssistantMessageEventStream | undefined;
-	const question = (sent: readonly Message[]) => questionFor(snapshot, options.instruction, sent);
+	// A refusal costs nothing: the provider reports no start for it.
+	let answering = false;
+	const failed = (reason: string, paid: boolean): undefined => {
+		if (paid && !signal?.aborted) options.state.wastedAttempts.set(modelKey, wasted + 1);
+		return unused(reason);
+	};
+	const question = (sent: readonly Message[]) => {
+		if (context.model?.provider !== model.provider || context.model.id !== model.id)
+			throw new Error("the model changed");
+		return questionFor(snapshot, options.instruction, sent);
+	};
 	const opened = context.streamConversationFork(question, { signal: requestSignal }).then((started) => {
 		stream = started;
 		void started.result().then(
@@ -211,24 +224,32 @@ export async function summarizeOnConversation(options: {
 			abort: () => controller.abort(),
 			signal,
 			onEvent: (event) => {
+				answering = true;
 				if (event.type === "text_delta" && event.delta) options.onProgress?.(event.delta);
 			},
 			settle: async () => await stream?.result(),
 		});
 	} catch (error) {
-		return unused(error instanceof Error ? error.message : String(error));
+		return failed(error instanceof Error ? error.message : String(error), stream !== undefined);
 	} finally {
 		finishTiming?.();
 	}
 	if (!answer) return undefined;
-	if (answer.stopReason === "error" || answer.stopReason === "aborted")
-		return unused(answer.errorMessage ?? answer.stopReason);
-	const summary = getSummaryText(answer);
 	// Some servers end an answer that calls a tool with "stop", and so does a search the provider runs itself.
 	const callsTool = answer.content.some(
 		(block) => block.type === "toolCall" || (block.type === "providerNative" && block.subtype.endsWith("tool_use")),
 	);
-	if (summary && !callsTool && answer.stopReason === "stop") return summary;
-	options.state.unusableModels.add(modelKey);
-	return unused(callsTool ? "the answer called a tool" : `the answer ended with ${answer.stopReason}`);
+	if (callsTool) {
+		options.state.wastedAttempts.set(modelKey, MAX_WASTED_ATTEMPTS);
+		return unused("the answer called a tool");
+	}
+	if (answer.stopReason !== "stop")
+		return failed(answer.errorMessage ?? `the answer ended with ${answer.stopReason}`, answering);
+	const summary = getSummaryText(answer);
+	if (summary) {
+		options.state.wastedAttempts.delete(modelKey);
+		return summary;
+	}
+	options.state.wastedAttempts.set(modelKey, MAX_WASTED_ATTEMPTS);
+	return unused("the answer was empty");
 }

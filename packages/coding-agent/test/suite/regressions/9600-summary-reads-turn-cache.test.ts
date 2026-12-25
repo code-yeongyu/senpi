@@ -8,12 +8,14 @@ import {
 	getCurrentTools,
 	type SimpleStreamOptions,
 	type TranscriptContext,
+	createAssistantMessageEventStream,
 } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import compactionExtension from "../../../src/core/extensions/builtin/compaction/index.ts";
 import type { ExtensionFactory } from "../../../src/core/extensions/types.ts";
 import { elideOldImages, IMAGE_ELISION_PLACEHOLDER } from "../../../src/core/messages.ts";
+import { summarizationTotalBudgetMs } from "../../../src/core/compaction/stream-watchdog.ts";
 import { SESSION_CONTEXT_ENTRY_ID } from "../../../src/core/session-manager.ts";
 import { createHarness, type Harness } from "../harness.ts";
 
@@ -24,6 +26,7 @@ afterEach(() => {
 	for (const harness of harnesses.splice(0)) harness.cleanup();
 	handlersMutate = false;
 	vi.restoreAllMocks();
+	vi.useRealTimers();
 });
 
 /** A short message senpi adds between turns; the summary's own source messages do not carry it. */
@@ -242,6 +245,51 @@ describe("a compaction summary reads the conversation's prompt cache (senpi#9600
 		const later = await compact(summary());
 		expect(later).toHaveLength(1);
 		expectRepeats(later[0], turn);
+	});
+
+	it("stops asking on the conversation after two paid attempts in a row gave nothing", async () => {
+		const { ask, compact } = await openSession("openai-completions");
+		const cutOff = () =>
+			fauxAssistantMessage("half an ans", { stopReason: "error", errorMessage: "the connection was lost" });
+		const attempts: number[] = [];
+		const round = async (...answers: AssistantMessage[]) => {
+			await ask(`question ${attempts.length} a`);
+			await ask(`question ${attempts.length} b`);
+			const requests = await compact(...answers);
+			attempts.push(requests.filter((request) => toolNames(request).includes("lookup")).length);
+		};
+		await round(cutOff(), summary());
+		await round(summary());
+		await round(cutOff(), summary());
+		await round(cutOff(), summary());
+		await round(summary());
+		await round(summary());
+		expect(attempts).toEqual([1, 1, 1, 1, 0, 0]);
+	});
+
+	it("gives an attempt that never ends half of the time, and the separate request still answers", async () => {
+		const { harness, ask, compact } = await openSession("openai-completions");
+		harness.settingsManager.applyOverrides({ compaction: { summarizationMaxDurationMs: 600_000 } });
+		await ask("first question");
+		await ask("second question");
+		const { agent } = harness.session;
+		const endless = createAssistantMessageEventStream();
+		const asked = Promise.withResolvers<AbortSignal | undefined>();
+		agent.streamFunction = (_model, _context, options) => {
+			asked.resolve(options?.signal);
+			return endless;
+		};
+		vi.useFakeTimers();
+		const compacted = compact(summary());
+		const signal = await asked.promise;
+		const from = Date.now();
+		while (!signal?.aborted && Date.now() - from < 600_000) {
+			endless.push({ type: "text_delta", contentIndex: 0, delta: "more ", partial: fauxAssistantMessage("more") });
+			await vi.advanceTimersByTimeAsync(10_000);
+		}
+		expect(Date.now() - from).toBe(summarizationTotalBudgetMs(600_000) / 2);
+		const requests = await compacted;
+		expect(requests.map(toolNames)).toEqual([[]]);
 	});
 
 	it("shows the question to context handlers as a projection, not as a turn", async () => {

@@ -285,7 +285,7 @@ export async function runExtensionCompaction(
 	snapshot: SpeculativeCompactionSnapshot,
 	signal?: AbortSignal,
 	onProgress?: CompactionProgressCallback,
-	conversationSummaries: ConversationSummaryState = { unusableModels: new Set() },
+	conversationSummaries: ConversationSummaryState = { wastedAttempts: new Map() },
 ): Promise<CompactionResult | undefined> {
 	if (signal?.aborted) return undefined;
 	// A provider is authenticated for summarization by a resolved key, a credential

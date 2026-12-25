@@ -127,7 +127,7 @@ export default function compactionExtension(
 	let speculativeJob: SpeculativeJob | undefined;
 	let reusedLoggedGeneration: number | undefined;
 	let warmRegenerations = 0;
-	const conversationSummaryUnusableModels = new Set<string>();
+	const wastedConversationSummaries = new Map<string, number>();
 	const pendingMetadata = new Map<string, PendingCompactionMetadata>();
 	let logger: CompactionLogger | undefined;
 	const getLogger = (ctx: ExtensionContext): CompactionLogger =>
@@ -503,7 +503,7 @@ export default function compactionExtension(
 		onProgress?: (progress: { delta: string } | { text: string }) => void,
 	): Promise<CompactionResult | undefined> {
 		const compaction = await runExtensionCompaction(ctx, snapshot, signal, (delta) => onProgress?.({ delta }), {
-			unusableModels: conversationSummaryUnusableModels,
+			wastedAttempts: wastedConversationSummaries,
 			onUnused: (reason) => {
 				getLogger(ctx).debug("fork_summary_unused", { reason, origin: snapshot.origin });
 				onProgress?.({ text: "" });
