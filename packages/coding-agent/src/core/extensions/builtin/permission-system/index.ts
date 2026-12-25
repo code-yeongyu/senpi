@@ -90,10 +90,10 @@ function denyReason(
 
 /**
  * An "Always" answer takes effect for other open sessions at once: it is appended to the approved
- * store now, not at session shutdown (senpi#2465). The shutdown append then skips the rules this
- * session already persisted, so the JSONL contract keeps one line per rule.
+ * store now, not at session shutdown (senpi#2465). The service then drops its own copies, so the shutdown append
+ * finds only answers the store did not take, and the JSONL contract keeps one line per rule.
  */
-function persistAlways(agentDir: string, cwd: string, request: Request, persisted: Set<string>): void {
+function persistAlways(agentDir: string, cwd: string, request: Request, service: PermissionService): void {
 	const rules = request.always.map((pattern) => ({
 		permission: request.permission,
 		pattern,
@@ -101,16 +101,14 @@ function persistAlways(agentDir: string, cwd: string, request: Request, persiste
 	}));
 	if (rules.length === 0) return;
 	// MEDIUM 4: a failed write (EACCES/ENOSPC) must not abort the tool call after the ask resolved;
-	// the rule is left unmarked so the shutdown append retries it.
+	// the service keeps the rule, so the shutdown append retries it.
 	try {
-		appendApproved(agentDir, cwd, rules);
+		if (appendApproved(agentDir, cwd, rules)) service.answersStored(rules);
 	} catch (error) {
 		console.error(
 			`permission: failed to persist an Always answer; it will be retried at shutdown (${getReason(error)})`,
 		);
-		return;
 	}
-	for (const rule of rules) persisted.add(`${rule.permission}:${rule.pattern}`);
 }
 
 function createRequestMetadata(toolName: string, input: Record<string, unknown>): Record<string, unknown> {
@@ -158,8 +156,6 @@ export default function permissionSystemExtension(pi: ExtensionAPI): void {
 
 	const labelled = refusesApprovals(pi.sessionContext);
 	const nextRequestID = createRequestIDFactory();
-	// Rules this session already persisted at answer time; shutdown skips re-appending them.
-	const persistedAtAnswer = new Set<string>();
 
 	let walkCwd: string | undefined;
 	pi.registerFilesystemPolicy(createWalkEntryPolicy({ service: () => service, cwd: () => walkCwd }));
@@ -478,7 +474,7 @@ export default function permissionSystemExtension(pi: ExtensionAPI): void {
 				activeService.reply(reply);
 				if (reply.reply === "always") {
 					const answered = reply.always ? { ...request, always: reply.always } : request;
-					persistAlways(ctx.agentDir, ctx.cwd, answered, persistedAtAnswer);
+					persistAlways(ctx.agentDir, ctx.cwd, answered, activeService);
 				}
 			} else {
 				activeService.reply(noUI());
@@ -519,9 +515,7 @@ export default function permissionSystemExtension(pi: ExtensionAPI): void {
 		// The shared resolver outlives this extension generation, so its hold on the service is released
 		// whatever persisting the answers or rejecting the open requests does.
 		try {
-			const approved = service
-				.getSessionApproved()
-				.filter((rule) => !persistedAtAnswer.has(`${rule.permission}:${rule.pattern}`));
+			const approved = service.getSessionApproved();
 			if (approved.length > 0) {
 				appendApproved(ctx.agentDir, ctx.cwd, approved);
 			}

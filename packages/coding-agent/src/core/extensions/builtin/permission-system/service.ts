@@ -131,6 +131,19 @@ export class PermissionService {
 		else this.answers.set(scope, [rule]);
 	}
 
+	/**
+	 * These answers are in the project's store now, which every decision re-reads. Their copies here go, so that a rule
+	 * a person removes from the store asks again in the session that gave the answer, too (senpi#8870).
+	 */
+	answersStored(rules: readonly Rule[]): void {
+		const stored = new Set(rules.map((rule) => JSON.stringify([rule.permission, rule.pattern])));
+		for (const [scope, answers] of this.answers)
+			this.answers.set(
+				scope,
+				answers.filter((rule) => !stored.has(JSON.stringify([rule.permission, rule.pattern]))),
+			);
+	}
+
 	/** The shared approved rules, then the given session's answers; with no session, every session's answers. */
 	private approvedFor(scope?: string): Rule[] {
 		const answers = scope === undefined ? [...this.answers.values()].flat() : (this.answers.get(scope) ?? []);

@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { refuseUnmountedAutomountPath } from "@code-yeongyu/senpi-machine-ops";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -149,16 +149,66 @@ export function approvedFileVersion(agentDir: string, projectDir: string): strin
 	}
 }
 
-/** Appends user-answer rules to the store, each stamped with the source marker. */
-export function appendApproved(agentDir: string, projectDir: string, rules: Rule[]): void {
-	if (rules.length === 0) return;
+/** Appends user-answer rules to the store, each stamped with the source marker; false when the store took none. */
+export function appendApproved(agentDir: string, projectDir: string, rules: Rule[]): boolean {
+	if (rules.length === 0) return false;
 	const filePath = approvedStorePath(agentDir, projectDir);
 	const dir = path.dirname(filePath);
 	if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
 	// Never write through a symlink at the store path: an attacker-chosen target must stay untouched.
-	if (fs.existsSync(filePath) && fs.lstatSync(filePath).isSymbolicLink()) return;
+	if (fs.existsSync(filePath) && fs.lstatSync(filePath).isSymbolicLink()) return false;
 	const lines = `${rules.map((rule) => JSON.stringify({ ...rule, source: USER_ANSWER_SOURCE })).join("\n")}\n`;
 	fs.appendFileSync(filePath, lines, { flag: "a" });
+	return true;
+}
+
+export interface RememberedPermission {
+	readonly permission: string;
+	readonly pattern: string;
+}
+
+/**
+ * The project's remembered "Always" rules, each once, in store order. Unlike `loadApproved`, which drops what it cannot
+ * read because fewer rules only means more questions, this throws: a person must not be shown "none" for a store that
+ * could not be read (senpi#8870).
+ */
+export function listRememberedPermissions(agentDir: string, projectDir: string): RememberedPermission[] {
+	const storePath = approvedStorePath(agentDir, projectDir);
+	const stat = fs.lstatSync(storePath, { throwIfNoEntry: false });
+	if (stat?.isSymbolicLink()) throw new Error("The remembered permissions file is a link; it is not read or changed.");
+	if (stat) fs.accessSync(storePath, fs.constants.R_OK);
+	if (stat && !stat.isFile()) throw new Error("The remembered permissions path is not a file.");
+	const unique = new Map<string, RememberedPermission>();
+	for (const { permission, pattern } of loadApproved(agentDir, projectDir))
+		unique.set(JSON.stringify([permission, pattern]), { permission, pattern });
+	return [...unique.values()];
+}
+
+/**
+ * Removes one remembered rule, or all, and returns how many there were. Every open session of the project re-reads the
+ * store on its next decision, so the removed rule asks again there too.
+ */
+export function removeRememberedPermissions(
+	agentDir: string,
+	projectDir: string,
+	remove: RememberedPermission | "all",
+): number {
+	const rules = listRememberedPermissions(agentDir, projectDir);
+	const kept =
+		remove === "all"
+			? []
+			: rules.filter((rule) => rule.permission !== remove.permission || rule.pattern !== remove.pattern);
+	if (kept.length === rules.length) return 0;
+	const storePath = approvedStorePath(agentDir, projectDir);
+	const temp = `${storePath}.${randomUUID()}.tmp`;
+	try {
+		const lines = kept.map((rule) => `${JSON.stringify({ ...rule, action: "allow", source: USER_ANSWER_SOURCE })}\n`);
+		fs.writeFileSync(temp, lines.join(""), { mode: 0o600 });
+		fs.renameSync(temp, storePath);
+	} finally {
+		fs.rmSync(temp, { force: true });
+	}
+	return rules.length - kept.length;
 }
 
 export function clearApproved(agentDir: string, projectDir: string): void {
