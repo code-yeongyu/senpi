@@ -229,3 +229,79 @@ describe("the brain's answer to an echoed refusal (senpi#6034)", () => {
 		}
 	});
 });
+
+// senpi#9743: a call that waited at its dispatch point on a hand without a ledger is fenced when the floor rises.
+// It never ran, so the hand forgets its execution id with the refusal and the session's same-id re-issue runs once.
+describe("a ledgerless call fenced at its dispatch point (senpi#9743)", () => {
+	it("runs once after the session re-issues it at the new epoch", async () => {
+		const epoch = { current: 1 };
+		const w = wire();
+		const fence = createHandEpochFence({ ownerOf: () => HAND_SELF_SENDER });
+		const releaseFirst = Promise.withResolvers<void>();
+		const runs: string[] = [];
+		const executor = createRemoteExecutor({
+			authority: { kind: "self" },
+			transport: w.hand,
+			fence,
+			openScope: async () => ({
+				run: async (call) => {
+					runs.push(call.toolCallId);
+					if (call.toolCallId === "c1") await releaseFirst.promise;
+					return { content: [{ type: "text", text: `ran:${call.toolCallId}` }], details: {} };
+				},
+				isSequential: () => true,
+				dispose: async () => {},
+			}),
+			onFault: (error) => {
+				throw error;
+			},
+		});
+		const host = createRemoteToolHost({ transport: w.brain, placement: "cross-machine", epoch: () => epoch.current });
+		await executor.ready;
+		await w.pump();
+
+		const state = captured(
+			host.execute(
+				{
+					scope: SCOPE,
+					calls: [
+						{ type: "toolCall", id: "c1", name: "probe", arguments: {} },
+						{ type: "toolCall", id: "c2", name: "probe", arguments: {} },
+					],
+					mode: "parallel",
+					turn: "1:resp-1",
+				},
+				{ emit: () => {} },
+			),
+		);
+		await w.pump();
+
+		// The hand runs c1 and holds c2 behind it at its dispatch point; the session reclaims the scope at epoch 2.
+		epoch.current = 2;
+		const opened = host.openScope(SCOPE.id);
+		await w.pump();
+		expect(await opened).toEqual({ kind: "open" });
+		releaseFirst.resolve();
+		await w.pump();
+		for (let turn = 0; turn < 8 && state.value === undefined; turn++) await w.pump();
+
+		const invokes = w.brainSent.filter((message): message is RemoteInvoke => message.kind === "invoke");
+		const handed = invokes.filter((invoke) => invoke.toolCallId === "c2");
+		const id = handed[0]?.executionId;
+		expect({
+			runs,
+			c2Epochs: handed.map((invoke) => invoke.epoch),
+			c2SameId: new Set(handed.map((invoke) => invoke.executionId)).size,
+			c2Refusals: w.handSent.flatMap((message) =>
+				message.kind === "refused" && message.executionId === id ? [message.reason] : [],
+			),
+			texts: state.value === undefined ? state : texts(state.value),
+		}).toEqual({
+			runs: ["c1", "c2"],
+			c2Epochs: [1, 2],
+			c2SameId: 1,
+			c2Refusals: ["epoch_fenced"],
+			texts: ["ran:c1", "ran:c2"],
+		});
+	});
+});

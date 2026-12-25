@@ -194,6 +194,8 @@ export function createRemoteExecutor(options: RemoteExecutorOptions): RemoteExec
 			// earlier calls fences it here. With a ledger, the guarded `dispatch` step already decided it atomically.
 			if (ledger === undefined && !admits(lane, call.epoch)) {
 				running.delete(call.executionId);
+				// The call never ran: forget its id with the refusal, so the session's same-id re-issue at the new epoch runs it.
+				seen.delete(call.executionId);
 				return reply(lane, fencedRefusal(fence, lane, call));
 			}
 			let result: AgentToolResult<unknown>;
