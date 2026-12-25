@@ -49,6 +49,7 @@ Provider that runs turns through the `@anthropic-ai/claude-agent-sdk` subprocess
 - Bump `HOST_TOOL_POLICY_FINGERPRINT` in `tools.ts` when tool-denial copy or hooks change, so resident sessions do not keep the old reason.
 - senpi tools are exposed as an SDK MCP server but always denied on the SDK side; senpi executes them.
 - `full` (default) and `override` prompt modes load no Claude setting sources, so CLAUDE.md is not injected twice. The CLI still prepends its own preamble: `full` means senpi's prompt arrives intact, not alone. `preset-append` is deprecated.
+- Every resident query passes `systemPrompt` with `snapshot: false`. By default Claude Code records the first prompt and tool descriptions in its transcript and ignores different ones on resume, so a change would never go out.
 - `prompt-directive-dedupe.ts` collapses repeated `<ultrawork-mode>` blocks in re-sent history and never mutates `context.messages`.
 
 ## ACCOUNTS, ENVIRONMENT AND PROCESSES
