@@ -18,7 +18,7 @@ import { describeReplayHistory, describeReplayText } from "@earendil-works/pi-ai
 import { ENVIRONMENT_CONTEXT_MESSAGE_TYPE, foldEnvironmentContextIntoNextUserMessage } from "./environment-context.ts";
 import { replaceElidedImages } from "./image-elision-placeholder.ts";
 import { omitProviderRejectedImages } from "./provider-rejected-images.ts";
-import { projectRepeatedText } from "./repeated-text.ts";
+import { declaredRepeatableText, projectRepeatedText } from "./repeated-text.ts";
 import { projectTodoResult } from "./todo-model-result.ts";
 import { appendToolResultUserWords } from "./tool-result-user-words.ts";
 import { insertReplyLanguageNotes, replyLanguageNote } from "./user-language.ts";
@@ -206,7 +206,7 @@ export function convertToLlm(messages: AgentMessage[]): Message[] {
 	// previous request verbatim to keep the provider's cache prefix valid.
 	const environmentMessages = new Set<Message>();
 	// omo#11527: a reply-language note follows long stretches of tool output.
-	const converted = insertReplyLanguageNotes(projectRepeatedText(messages))
+	const converted = insertReplyLanguageNotes(messages)
 		.map((m): Message | undefined => {
 			switch (m.role) {
 				case "bashExecution":
@@ -225,9 +225,11 @@ export function convertToLlm(messages: AgentMessage[]): Message[] {
 					}
 
 					const content = typeof m.content === "string" ? [{ type: "text" as const, text: m.content }] : m.content;
+					const repeatableText = declaredRepeatableText(m.details);
 					const converted = withContextProvenance(m, {
 						role: "user" as const,
 						content,
+						...(repeatableText.length === 0 ? {} : { details: { repeatableText } }),
 						timestamp: m.timestamp,
 					});
 					if (m.customType === ENVIRONMENT_CONTEXT_MESSAGE_TYPE) environmentMessages.add(converted);
@@ -469,7 +471,7 @@ export function elideOldImages(messages: Message[], options?: ElideOldImagesOpti
 
 /** Convert messages for the main provider transport and apply its image policy. */
 export function convertToLlmForTransport(messages: AgentMessage[], options: TransportConvertOptions): Message[] {
-	const converted = convertToLlm(messages);
+	const converted = projectRepeatedText(convertToLlm(messages));
 	if (!options.blockImages) return elideOldImages(converted, options);
 
 	return converted.map((message) => {

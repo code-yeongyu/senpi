@@ -4,7 +4,9 @@ import { join } from "node:path";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { AssistantMessage, Message } from "@earendil-works/pi-ai";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { convertToLlm } from "../../src/core/messages.ts";
+import { serializeConversation } from "../../src/core/compaction/utils.ts";
+import { admitCursorHistory, CURSOR_TOOL_RESULT_MAX_CHARS } from "../../src/core/cursor-history-admission.ts";
+import { convertToLlm, convertToLlmForTransport } from "../../src/core/messages.ts";
 import { SessionManager } from "../../src/core/session-manager.ts";
 
 const OUTPUT = Array.from({ length: 20 }, (_, row) => `row ${row} of the finished cell`).join("\n");
@@ -59,6 +61,10 @@ function notice(output = OUTPUT): AgentMessage {
 	};
 }
 
+function send(messages: AgentMessage[]): Message[] {
+	return convertToLlmForTransport(messages, { blockImages: false });
+}
+
 function textOf(message: Message | undefined): string {
 	if (message === undefined) return "";
 	if (typeof message.content === "string") return message.content;
@@ -91,7 +97,7 @@ describe("a peeked cell's notice in a session file", () => {
 	}
 
 	async function copiesSent(session: SessionManager): Promise<{ peek: number; notice: number }> {
-		const texts = convertToLlm((await session.buildSessionContext()).messages).map(textOf);
+		const texts = send((await session.buildSessionContext()).messages).map(textOf);
 		const copies = (heading: string) =>
 			texts.filter((text) => text.includes(heading) && text.includes(OUTPUT)).length;
 		return { peek: copies(PEEK_HEADING), notice: copies(NOTICE_HEADING) };
@@ -136,7 +142,7 @@ describe("a peeked cell's notice in a session file", () => {
 
 describe("text two messages declare", () => {
 	it("reaches the model once when the notice follows the peek, with the notice's own lines kept", () => {
-		const sent = convertToLlm([assistant("p1"), peek("p1"), notice()]).map(textOf);
+		const sent = send([assistant("p1"), peek("p1"), notice()]).map(textOf);
 
 		expect(sent[1]).toBe(`${PEEK_HEADING}\n${OUTPUT}`);
 		expect(sent[2]).not.toContain("row 3 of the finished cell");
@@ -146,7 +152,7 @@ describe("text two messages declare", () => {
 	});
 
 	it("reaches the model once when the peek follows the notice", () => {
-		const sent = convertToLlm([notice(), assistant("p1"), peek("p1")]).map(textOf);
+		const sent = send([notice(), assistant("p1"), peek("p1")]).map(textOf);
 
 		expect(sent[0]).toContain(OUTPUT);
 		expect(sent[2]).not.toContain("row 3 of the finished cell");
@@ -161,15 +167,48 @@ describe("text two messages declare", () => {
 			earlier: [assistant("p1"), { ...peek("p1"), content: [{ type: "text", text: "[cleared]" }] } as AgentMessage],
 		},
 	])("stays whole when the earlier copy $name", ({ earlier }) => {
-		expect(textOf(convertToLlm([...earlier, notice()]).at(-1))).toContain(OUTPUT);
+		expect(textOf(send([...earlier, notice()]).at(-1))).toContain(OUTPUT);
+	});
+
+	// A context handler hands the request on already converted, and extensions may copy its messages.
+	it("reaches the model once when the messages were converted and copied before they are sent", () => {
+		const converted = structuredClone(convertToLlm([assistant("p1"), peek("p1"), notice()]));
+
+		const sent = send(converted).map(textOf);
+
+		expect(sent[1]).toContain(OUTPUT);
+		expect(sent[2]).not.toContain("row 3 of the finished cell");
+	});
+
+	it("stays whole in the notice when Cursor admission cuts the peek of a converted history", () => {
+		const long = OUTPUT.repeat(Math.ceil((2 * CURSOR_TOOL_RESULT_MAX_CHARS) / OUTPUT.length));
+		const messages = convertToLlm([assistant("p1"), peek("p1", long), notice(long)]);
+
+		const admission = admitCursorHistory({ messages, budgetBytes: Number.POSITIVE_INFINITY, convert: send });
+
+		expect(textOf(send(admission.messages ?? []).at(-1))).toContain(long);
+	});
+
+	it("stays whole in the text a compaction summarizes, which cuts tool results", () => {
+		const long = OUTPUT.repeat(10);
+
+		const source = serializeConversation(convertToLlm([assistant("p1"), peek("p1", long), notice(long)]));
+
+		expect(source).toContain(long);
+	});
+
+	it("is not projected again when a sent request is converted once more", () => {
+		const sent = send([assistant("p1"), peek("p1"), notice(), assistant("p2"), peek("p2")]);
+
+		expect(send(sent)).toEqual(sent);
 	});
 
 	it("keeps every request a prefix of the next one", () => {
 		const history = [assistant("p1"), peek("p1"), notice(), assistant("p2"), peek("p2")];
-		const whole = convertToLlm(history);
+		const whole = send(history);
 
 		for (let count = 1; count < history.length; count++) {
-			expect(convertToLlm(history.slice(0, count))).toEqual(whole.slice(0, count));
+			expect(send(history.slice(0, count))).toEqual(whole.slice(0, count));
 		}
 	});
 });

@@ -1,5 +1,4 @@
-import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import { copyContextProvenance, dropFailedAssistantTurns, type InputContent } from "@earendil-works/pi-ai";
+import type { InputContent, JsonValue, Message } from "@earendil-works/pi-ai";
 
 /**
  * A stretch of a message's first text block that another message may carry as well. A tool result or custom message
@@ -12,36 +11,36 @@ export interface RepeatableText {
 	readonly length: number;
 }
 
-type DeclaringMessage = Extract<AgentMessage, { role: "custom" | "toolResult" }>;
+type DeclaringMessage = Extract<Message, { role: "user" | "toolResult" }>;
 
 /**
- * Send a declared text once per request: a later copy becomes a line naming its source. The session keeps every copy,
- * and only an identical text of an earlier message in `messages` counts, so a request that lost the earlier message
- * (compaction, another branch, a dropped failed turn, a cleared result) carries the later copy in full.
+ * Send a declared text once per request: a later copy becomes a line naming its source. Only an identical text of an
+ * earlier message in `messages` counts, so a request that lost the earlier message carries the later copy in full.
+ *
+ * Call it on the messages as they are sent. A step that shortens or drops messages afterwards (history admission,
+ * summary serialization) could cut the earlier copy and leave the line without its text.
  */
-export function projectRepeatedText(messages: AgentMessage[]): AgentMessage[] {
-	if (!someSourceDeclaredTwice(messages)) return messages;
-	const sent = new Set(dropFailedAssistantTurns(messages));
+export function projectRepeatedText(messages: Message[]): Message[] {
 	const shown = new Map<string, Set<string>>();
-	return messages.map((message) => (sent.has(message) ? projectMessage(message, shown) : message));
+	return messages.map((message) =>
+		message.role === "user" || message.role === "toolResult" ? projectMessage(message, shown) : message,
+	);
 }
 
-function someSourceDeclaredTwice(messages: readonly AgentMessage[]): boolean {
-	const sources = new Set<string>();
-	for (const message of messages) {
-		for (const { source } of declaredTexts(message)) {
-			if (sources.has(source)) return true;
-			sources.add(source);
-		}
-	}
-	return false;
+/** The declarations in a message's `details`, which come back from the session file and are checked here. */
+export function declaredRepeatableText(details: unknown): readonly RepeatableText[] {
+	if (typeof details !== "object" || details === null || !("repeatableText" in details)) return [];
+	return Array.isArray(details.repeatableText) ? details.repeatableText.filter(isRepeatableText) : [];
 }
 
-function projectMessage(message: AgentMessage, shown: Map<string, Set<string>>): AgentMessage {
-	const declared = declaredTexts(message);
-	if (declared.length === 0 || !isDeclaring(message)) return message;
+function projectMessage(message: DeclaringMessage, shown: Map<string, Set<string>>): Message {
+	const declared = declaredRepeatableText(message.details);
+	if (declared.length === 0) return message;
+	// The offsets hold for the unprojected text only.
+	const others = Object.entries<JsonValue>(Object(message.details)).filter(([name]) => name !== "repeatableText");
+	const sent = { ...message, details: others.length === 0 ? undefined : Object.fromEntries(others) };
 	const text = firstText(message);
-	if (text === undefined) return message;
+	if (text === undefined) return sent;
 	let projected = "";
 	let copied = 0;
 	for (const { source, start, length } of declared) {
@@ -57,19 +56,7 @@ function projectMessage(message: AgentMessage, shown: Map<string, Set<string>>):
 		}
 		earlier.add(stretch);
 	}
-	return copied === 0 ? message : withFirstText(message, projected + text.slice(copied));
-}
-
-function isDeclaring(message: AgentMessage): message is DeclaringMessage {
-	return message.role === "custom" || message.role === "toolResult";
-}
-
-/** `details` comes back from the session file, so its shape is checked here. */
-function declaredTexts(message: AgentMessage): readonly RepeatableText[] {
-	if (!isDeclaring(message)) return [];
-	const details: unknown = message.details;
-	if (typeof details !== "object" || details === null || !("repeatableText" in details)) return [];
-	return Array.isArray(details.repeatableText) ? details.repeatableText.filter(isRepeatableText) : [];
+	return copied === 0 ? sent : { ...sent, content: withFirstText(message.content, projected + text.slice(copied)) };
 }
 
 function isRepeatableText(value: unknown): value is RepeatableText {
@@ -82,18 +69,12 @@ function isOffset(value: unknown): boolean {
 	return Number.isInteger(value) && Number(value) >= 0;
 }
 
-function firstText(message: DeclaringMessage): string | undefined {
-	if (typeof message.content === "string") return message.content;
-	const block = message.content[0];
-	return block?.type === "text" ? block.text : undefined;
+function firstText({ content }: DeclaringMessage): string | undefined {
+	if (typeof content === "string") return content;
+	return content[0]?.type === "text" ? content[0].text : undefined;
 }
 
-function withFirstText(message: DeclaringMessage, text: string): AgentMessage {
-	const replaced = <T extends InputContent>(content: readonly T[]): T[] =>
-		content.map((block, index) => (index === 0 && block.type === "text" ? { ...block, text } : block));
-	if (message.role === "toolResult") {
-		return copyContextProvenance(message, { ...message, content: replaced(message.content) });
-	}
-	const content = typeof message.content === "string" ? text : replaced(message.content);
-	return copyContextProvenance(message, { ...message, content });
+function withFirstText(content: string | InputContent[], text: string): InputContent[] {
+	if (typeof content === "string") return [{ type: "text", text }];
+	return content.map((block, index) => (index === 0 && block.type === "text" ? { ...block, text } : block));
 }
