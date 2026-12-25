@@ -70,6 +70,8 @@ export class PermissionService {
 		projectDir?: string,
 		agentDir?: string,
 		resolver?: PathIdentityResolver,
+		/** The store's version from before `approved` was read, so a change since then is seen (senpi#8870). */
+		loadedAt?: { readonly version: string | undefined },
 	) {
 		this.staticRuleset = [...staticRuleset];
 		this.approved = [...approved];
@@ -88,8 +90,9 @@ export class PermissionService {
 		this.agentDir = agentDir;
 		this.protectedStorePath =
 			agentDir !== undefined && projectDir !== undefined ? approvedStoreRealPath(agentDir, projectDir) : undefined;
-		this.approvedVersion =
-			agentDir === undefined || projectDir === undefined ? undefined : approvedFileVersion(agentDir, projectDir);
+		if (loadedAt !== undefined) this.approvedVersion = loadedAt.version;
+		else if (agentDir !== undefined && projectDir !== undefined)
+			this.approvedVersion = approvedFileVersion(agentDir, projectDir);
 		// The resolver is shared by every session of the process and outlives this service, so the
 		// subscription is released by dispose(); an unreleased one keeps the service's emitter and
 		// its extension generation reachable across every reload. It is taken last: a constructor that
@@ -129,6 +132,24 @@ export class PermissionService {
 		const answers = this.answers.get(scope);
 		if (answers) answers.push(rule);
 		else this.answers.set(scope, [rule]);
+	}
+
+	/** Takes over the answers the service before this one still holds; a re-read of the store leaves them alone. */
+	carryAnswers(previous: PermissionService): void {
+		for (const [scope, answers] of previous.answers) this.answers.set(scope, [...answers]);
+	}
+
+	/**
+	 * These answers are in the project's store now, which every decision re-reads. Their copies here go, so that a rule
+	 * a person removes from the store asks again in the session that gave the answer, too (senpi#8870).
+	 */
+	answersStored(rules: readonly Rule[]): void {
+		const stored = new Set(rules.map((rule) => JSON.stringify([rule.permission, rule.pattern])));
+		for (const [scope, answers] of this.answers)
+			this.answers.set(
+				scope,
+				answers.filter((rule) => !stored.has(JSON.stringify([rule.permission, rule.pattern]))),
+			);
 	}
 
 	/** The shared approved rules, then the given session's answers; with no session, every session's answers. */

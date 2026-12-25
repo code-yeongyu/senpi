@@ -1,3 +1,41 @@
+## 2026-12-25 - The host handoff text goes out once per tool call and is explained once (senpi#9710)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/tools.ts`: the deny hook sets a short `stopReason` (`HOST_TOOL_STOP_REASON`), and `TOOL_EXECUTION_DENIED_MESSAGE` is a short marker that still opens with "Not an error". `HOST_TOOL_POLICY_FINGERPRINT` is `host-tool-denial-v6`, so resident sessions reattach with the new texts.
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/system-prompt.ts`: `HOST_TOOL_HANDOFF_NOTE` explains both texts and where the real result arrives.
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/options.ts`: every request that offers tools carries the note at the end of its system prompt, in all three prompt modes. Requests without tools are unchanged.
+
+### Why
+
+- Without a `stopReason`, Claude Code repeats the whole deny reason in its "hook stopped continuation" note, so each tool call left the same sentence in the conversation twice, and every later request sent it again. An empty `stopReason` and `suppressOutput` do not stop the repeat.
+
+### Why an extension could not handle it
+
+- The deny hook, its reason and the SDK query options belong to this builtin provider.
+
+### Expected merge conflict zones
+
+- LOW: the denial constants and the hook output in `tools.ts`; the `systemPrompt` and `tools` lines in `options.ts`.
+
+## 2026-12-25 - A reload that drops another extension keeps the Claude session (senpi#9634)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/session-registry-wiring.ts`: the `session_extensions_removed` handler closes the resident session and deletes its binding only when this extension itself is among the removed ones, as the `mcp` builtin does.
+
+### Why
+
+- It did so for any removed extension, so the next turn sent the whole conversation again, and a turn that was running ended with an error. A prompt or tool that went away with another extension is found by `configFingerprint` on the next request, which compares both by content; the plain reload has relied on that since senpi#5577.
+
+### Why an extension could not handle it
+
+- This is the builtin extension that owns the Claude Code session.
+
+### Expected merge conflict zones
+
+- LOW: the `session_extensions_removed` handler in `session-registry-wiring.ts`.
+
 ## 2026-12-25 - anthropic-subscription rows carry the anthropic release date (senpi#9674)
 
 ### What changed
