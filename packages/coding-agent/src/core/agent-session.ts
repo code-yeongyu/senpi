@@ -514,12 +514,17 @@ import { messageEdited } from "./message-facts.ts";
 import { withoutResidentTokens } from "./session-resident-tokens.ts";
 import {
 	copyContextMessage,
+	applyContextEditMessages,
+	assertContextEditReplacement,
 	buildSessionContext,
 	buildSessionProjection,
+	contextEditReplacement,
 	CURRENT_SESSION_VERSION,
+	finalizeProjectedEntries,
 	getLatestCompactionEntry,
 	getSessionContextEntryId,
 	inheritSessionContextEntryId,
+	type ProjectedSessionEntry,
 	type SessionHeader,
 	SessionManager,
 	type SessionRecoveryCause,
@@ -1698,6 +1703,15 @@ type HeldBoundaryRead = {
 		llmMessages: Message[];
 	};
 };
+
+/** A fresh entry id for a boundary draft's simulated entry, unique among the preview's entries. */
+function previewDraftId(used: ReadonlySet<string>): string {
+	for (let i = 0; i < 100; i++) {
+		const id = randomUUID().slice(0, 8);
+		if (!used.has(id)) return id;
+	}
+	return randomUUID();
+}
 
 /** Whether two batches carry the same items, in any order; duplicate ids count, so [a, a] is not [a, b]. */
 function sameItems(a: readonly string[], b: readonly string[]): boolean {
@@ -3440,8 +3454,12 @@ export class AgentSession {
 	 * Rebuild agent messages from the canonical session projection, keeping the exact messages still
 	 * awaiting persistence (the fork restore path), and map projected messages to their entries.
 	 */
-	private async _refreshFinalizedContext(): Promise<void> {
-		const projection = await this.sessionManager.buildSessionProjection();
+	private async _refreshFinalizedContext(drafts: readonly SessionBoundaryDraft[] = []): Promise<void> {
+		const materialized =
+			drafts.some((draft) => draft.type === "compaction" || (draft.type === "context_edit" && draft.replacement !== null))
+				? undefined
+				: this._previewProjectionInMemory([]);
+		const projection = materialized ?? (await this.sessionManager.buildSessionProjection());
 		for (const entry of projection.entries) {
 			for (const message of entry.messages) this._entryIdsByMessage.set(message, entry.sourceEntry.id);
 		}
@@ -3449,7 +3467,10 @@ export class AgentSession {
 		this._incrementMessageRevision();
 	}
 
-	private async _applyBoundaryDrafts(manager: SessionManager, drafts: SessionBoundaryDraft[]): Promise<SessionEntry[]> {
+	private async _applyBoundaryDrafts(
+		manager: SessionManager,
+		drafts: readonly SessionBoundaryDraft[],
+	): Promise<SessionEntry[]> {
 		const appended: SessionEntry[] = [];
 		for (const draft of drafts) {
 			let entryId: string;
@@ -3492,12 +3513,110 @@ export class AgentSession {
 		return appended;
 	}
 
-	private async _createBoundaryPreviewManager(drafts: SessionBoundaryDraft[]): Promise<SessionManager> {
+	private async _createBoundaryPreviewManager(drafts: readonly SessionBoundaryDraft[]): Promise<SessionManager> {
 		const header = this.sessionManager.getHeader();
 		if (!header) throw new Error("Session header is missing");
 		const manager = SessionManager.inMemory(this._cwd, undefined, [header, ...(await this.sessionManager.getBranch())]);
 		await this._applyBoundaryDrafts(manager, drafts);
 		return manager;
+	}
+
+	/**
+	 * The session's projection with every body from the runtime's held messages, without reading the file: the
+	 * structural branch projected as a fresh read projects it, each loaded message replaced by the runtime's copy of
+	 * the same entry message. Boundary drafts are appended to the path before the projection when every one is a
+	 * custom, custom_message or context_edit entry. Undefined when a body is only in the file or a compaction draft
+	 * has to be simulated: the caller then reads the branch.
+	 */
+	private _previewProjectionInMemory(drafts: readonly SessionBoundaryDraft[]): SessionProjection | undefined {
+		if (drafts.some((draft) => draft.type === "compaction")) return undefined;
+		const path = this.sessionManager.getBranchStructure();
+		const projection = buildSessionProjection(path, this.sessionManager.getLeafId());
+		const withBodies = this._withBodiesInMemory(projection.entries.flatMap((entry) => entry.messages));
+		if (withBodies === undefined) return undefined;
+		let at = 0;
+		const entries: ProjectedSessionEntry[] = projection.entries.map((entry) => {
+			const messages = withBodies.slice(at, at + entry.messages.length);
+			at += entry.messages.length;
+			return { sourceEntry: entry.sourceEntry, messages };
+		});
+		if (drafts.length === 0) return { ...projection, entries, messages: withBodies };
+		const drafted = this._appendDraftEntries(entries, path, drafts);
+		return drafted === undefined
+			? undefined
+			: { ...projection, entries: drafted.entries, messages: drafted.entries.flatMap((entry) => entry.messages) };
+	}
+
+	/**
+	 * The preview's entries and path with boundary drafts appended as the entries the session would append, projected
+	 * onto the entries: a custom entry and a context_edit contribute no message of their own, a custom_message
+	 * contributes its message, and an edit replaces its target's projected messages in place.
+	 */
+	private _appendDraftEntries(
+		entries: readonly ProjectedSessionEntry[],
+		path: SessionEntry[],
+		drafts: readonly SessionBoundaryDraft[],
+	): { entries: ProjectedSessionEntry[]; path: SessionEntry[] } | undefined {
+		const projected = entries.map((entry) => ({ sourceEntry: entry.sourceEntry, messages: entry.messages }));
+		const byId = new Map(projected.map((entry) => [entry.sourceEntry.id, entry]));
+		const used = new Set([...path.map((entry) => entry.id), ...byId.keys()]);
+		const appended: SessionEntry[] = [];
+		const add = (sourceEntry: SessionEntry, messages: AgentMessage[]) => {
+			const entry: ProjectedSessionEntry = { sourceEntry, messages };
+			projected.push(entry);
+			byId.set(sourceEntry.id, entry);
+		};
+		let parentId = this.sessionManager.getLeafId();
+		for (const draft of drafts) {
+			const id = previewDraftId(used);
+			used.add(id);
+			const timestamp = new Date().toISOString();
+			if (draft.type === "custom") {
+				const entry: SessionEntry = { type: "custom", customType: draft.customType, data: draft.data, id, parentId, timestamp };
+				appended.push(entry);
+				add(entry, []);
+			} else if (draft.type === "custom_message") {
+				const entry: SessionEntry = {
+					type: "custom_message",
+					customType: draft.customType,
+					content: draft.content,
+					display: draft.display,
+					details: draft.details,
+					id,
+					parentId,
+					timestamp,
+				};
+				appended.push(entry);
+				add(entry, sessionEntryToContextMessages(entry));
+			} else if (draft.type === "context_edit") {
+				assertContextEditReplacement(draft.replacement);
+				const target = byId.get(draft.targetId);
+				if (target === undefined) throw new Error(`Entry ${draft.targetId} not found`);
+				const replacement = contextEditReplacement(target.sourceEntry, draft.replacement);
+				// An earlier edit already replaced the target's messages (an empty projection); only a fresh
+				// projection of the entry brings them back for this edit to replace again.
+				if (replacement !== null && target.messages.length === 0) return undefined;
+				const entry: SessionEntry = { type: "context_edit", id, parentId, timestamp, targetId: draft.targetId, replacement };
+				appended.push(entry);
+				add(entry, []);
+				target.messages = applyContextEditMessages(draft.targetId, target.messages, replacement);
+			} else {
+				return undefined;
+			}
+			parentId = id;
+		}
+		const draftedPath = [...path, ...appended];
+		finalizeProjectedEntries(projected, draftedPath);
+		return { entries: projected, path: draftedPath };
+	}
+
+	/** The boundary's projection: in memory (with its drafts) when every body is held, else a read of the branch. */
+	private async _boundaryProjection(drafts: readonly SessionBoundaryDraft[]): Promise<SessionProjection> {
+		const inMemory = this._previewProjectionInMemory(drafts);
+		if (inMemory !== undefined) return inMemory;
+		return drafts.length === 0
+			? await this.sessionManager.buildSessionProjection()
+			: await (await this._createBoundaryPreviewManager(drafts)).buildSessionProjection();
 	}
 
 	private _getPendingBoundaryMessages(): AgentMessage[] {
@@ -3506,10 +3625,11 @@ export class AgentSession {
 
 	/**
 	 * The context of one boundary call. The runner asks for it before the first handler and again after every handler.
-	 * Projecting the session reads every body it paged out, so a session without drafts is read once per dispatch and
-	 * that read is reused from `held` until the session's leaf or entry count moves; drafts are always projected again.
-	 * Every call returns its own frame: new arrays and new entry objects over the same messages, as two reads of bodies
-	 * held in memory already gave, with the pending messages and the continue verdict as of that call.
+	 * A projection built from the branch structure and the runtime's held messages reads no body; only a session whose
+	 * runtime no longer holds a body (or a compaction draft, which is simulated by reading) is projected from its file,
+	 * and that read is reused from `held` until the session's leaf or entry count moves. Every call returns its own
+	 * frame: new arrays and new entry objects over the same messages, as two reads of bodies held in memory already
+	 * gave, with the pending messages and the continue verdict as of that call.
 	 */
 	private async _buildBoundaryContext(
 		drafts: SessionBoundaryDraft[],
@@ -3523,12 +3643,7 @@ export class AgentSession {
 			held.read?.manager === manager && held.read.leafId === leafId && held.read.entryCount === entryCount;
 		let read = drafts.length === 0 && unchanged ? held.read : undefined;
 		if (read === undefined) {
-			// With no drafts the preview is the session itself; cloning the branch into a new manager
-			// re-indexed and re-copied every entry twice per turn.
-			const projection =
-				drafts.length === 0
-					? await manager.buildSessionProjection()
-					: await (await this._createBoundaryPreviewManager(drafts)).buildSessionProjection();
+			const projection = await this._boundaryProjection(drafts);
 			read = { manager, leafId, entryCount, projection, llmMessages: convertToLlm(projection.messages) };
 			if (drafts.length === 0) held.read = read;
 		}
@@ -3578,7 +3693,7 @@ export class AgentSession {
 		try {
 			appended = await this._applyBoundaryDrafts(this.sessionManager, drafts);
 		} finally {
-			await this._refreshFinalizedContext();
+			await this._refreshFinalizedContext(drafts);
 		}
 		for (const entry of appended) this._emitEntryAppended(entry.id);
 	}

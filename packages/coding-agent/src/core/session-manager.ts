@@ -970,12 +970,45 @@ function contextEntriesOfPath(path: SessionEntry[]): SessionEntry[] {
 	return contextEntries;
 }
 
-function projectContextEntry(entry: SessionEntry, edit: ContextEditEntry | undefined): AgentMessage[] {
-	const messages = sessionEntryToContextMessages(entry);
-	if (!edit) return messages;
-	const replacement = edit.replacement;
-	if (replacement === null) return [];
+/** Checks a context edit's replacement shape before its target is looked up (appendContextEdit, boundary previews). */
+export function assertContextEditReplacement(replacement: ContextEditEntry["replacement"]): void {
+	if (
+		replacement !== null &&
+		(typeof replacement !== "object" ||
+			!("content" in replacement) ||
+			(typeof replacement.content !== "string" && !Array.isArray(replacement.content)))
+	) {
+		throw new Error("Context edit replacement must be null or contain string/array content");
+	}
+}
 
+/** The replacement a context edit to `target` stores, normalized like the entry the session file holds. */
+export function contextEditReplacement(
+	target: SessionEntry,
+	replacement: ContextEditEntry["replacement"],
+): ContextEditEntry["replacement"] {
+	const editable =
+		target.type === "custom_message" ||
+		(target.type === "message" &&
+			(target.message.role === "user" ||
+				target.message.role === "assistant" ||
+				target.message.role === "toolResult"));
+	if (!editable) throw new Error(`Entry ${target.id} does not contribute editable model content`);
+	const targetRole = target.type === "message" ? target.message.role : "custom";
+	return replacement !== null &&
+		(targetRole === "assistant" || targetRole === "toolResult") &&
+		typeof replacement.content === "string"
+		? { content: [{ type: "text" as const, text: replacement.content }] }
+		: replacement;
+}
+
+/** An entry's model-visible messages after a context edit replaces their content. */
+export function applyContextEditMessages(
+	entryId: string,
+	messages: readonly AgentMessage[],
+	replacement: ContextEditEntry["replacement"],
+): AgentMessage[] {
+	if (replacement === null) return [];
 	return messages.map((message) => {
 		if (
 			message.role !== "user" &&
@@ -990,8 +1023,13 @@ function projectContextEntry(entry: SessionEntry, edit: ContextEditEntry | undef
 				? [{ type: "text" as const, text: replacement.content }]
 				: replacement.content;
 		// The edited copy keeps the entry identity of the message it replaces.
-		return withContextEntryId(entry.id, { ...message, content } as AgentMessage);
+		return withContextEntryId(entryId, { ...message, content } as AgentMessage);
 	});
+}
+
+function projectContextEntry(entry: SessionEntry, edit: ContextEditEntry | undefined): AgentMessage[] {
+	const messages = sessionEntryToContextMessages(entry);
+	return edit === undefined ? messages : applyContextEditMessages(entry.id, messages, edit.replacement);
 }
 
 /**
@@ -1008,6 +1046,24 @@ function annotateRetainedAnswers(projectedEntries: ProjectedSessionEntry[], path
 	for (const message of head.messages) {
 		if (message.role === "compactionSummary") message.retainedAnswers = retained.filter(reportsContextUsage).length;
 	}
+}
+
+/**
+ * The passes a projection runs over its whole path once its messages exist: a policy-refused turn never reaches the
+ * model again (senpi#7989), also in sessions recorded before it was marked, and the summary learns how many retained
+ * answers follow it. A boundary preview that simulates appended drafts runs the same passes.
+ */
+export function finalizeProjectedEntries(projectedEntries: ProjectedSessionEntry[], path: SessionEntry[]): void {
+	const refused = refusedTurnIndexes(projectedEntries.flatMap((entry) => entry.messages));
+	if (refused.size > 0) {
+		let messageIndex = 0;
+		for (const entry of projectedEntries) {
+			const firstIndex = messageIndex;
+			messageIndex += entry.messages.length;
+			entry.messages = entry.messages.filter((_, offset) => !refused.has(firstIndex + offset));
+		}
+	}
+	annotateRetainedAnswers(projectedEntries, path);
 }
 
 /** One pass over the path: the projection plus the fork's full context settings. */
@@ -1056,17 +1112,7 @@ function projectSession(
 			entry.messages = entry.messages.map(() => withContextEntryId(entry.sourceEntry.id, repaired[index++]));
 		}
 	}
-	// A policy-refused turn never reaches the model again, also in sessions recorded before it was marked (senpi#7989).
-	const refused = refusedTurnIndexes(projectedEntries.flatMap((entry) => entry.messages));
-	if (refused.size > 0) {
-		let messageIndex = 0;
-		for (const entry of projectedEntries) {
-			const firstIndex = messageIndex;
-			messageIndex += entry.messages.length;
-			entry.messages = entry.messages.filter((_, offset) => !refused.has(firstIndex + offset));
-		}
-	}
-	annotateRetainedAnswers(projectedEntries, path);
+	finalizeProjectedEntries(projectedEntries, path);
 	return {
 		projection: {
 			entries: projectedEntries,
@@ -3264,33 +3310,13 @@ export class SessionManager {
 
 	/** Append a branch-local edit to an earlier model-visible entry. */
 	appendContextEdit(targetId: string, replacement: ContextEditEntry["replacement"]): string {
-		if (
-			replacement !== null &&
-			(typeof replacement !== "object" ||
-				!("content" in replacement) ||
-				(typeof replacement.content !== "string" && !Array.isArray(replacement.content)))
-		) {
-			throw new Error("Context edit replacement must be null or contain string/array content");
-		}
+		assertContextEditReplacement(replacement);
 		const target = this.byId.get(targetId);
 		if (!target) throw new Error(`Entry ${targetId} not found`);
 		if (!this._structuralBranch().some((entry) => entry.id === targetId)) {
 			throw new Error(`Entry ${targetId} is not on the active branch`);
 		}
-		const editable =
-			target.type === "custom_message" ||
-			(target.type === "message" &&
-				(target.message.role === "user" ||
-					target.message.role === "assistant" ||
-					target.message.role === "toolResult"));
-		if (!editable) throw new Error(`Entry ${targetId} does not contribute editable model content`);
-		const targetRole = target.type === "message" ? target.message.role : "custom";
-		const normalizedReplacement =
-			replacement !== null &&
-			(targetRole === "assistant" || targetRole === "toolResult") &&
-			typeof replacement.content === "string"
-				? { content: [{ type: "text" as const, text: replacement.content }] }
-				: replacement;
+		const normalizedReplacement = contextEditReplacement(target, replacement);
 		const entry: ContextEditEntry = {
 			type: "context_edit",
 			id: generateId(this.idsInUse),
