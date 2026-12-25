@@ -1,5 +1,5 @@
-import { deadlineStopPendingSinceLastTurn } from "../../../turn-deadline.ts";
 import type { ExtensionContext } from "../../types.ts";
+import { readGoalBranchFacts } from "./branch-facts.ts";
 import { GOAL_CONTINUATION_CAP } from "./continuation.ts";
 import type { MonitorAwareGoalContinuation } from "./monitor-continuation.ts";
 import type { TrailingGoalContinuations } from "./session-start-continuation.ts";
@@ -37,7 +37,7 @@ export async function reengageGoalAfterReload(options: {
 	const { ctx, goal, monitor } = options;
 	if (goal.status !== "active" || goal.continuationStoppedAt !== undefined) return "skipped-inactive";
 	// A deadline stop stays held across reload: re-engagement resumes only on admitted input.
-	if (deadlineStopPendingSinceLastTurn(await ctx.sessionManager.getBranch()) !== undefined) {
+	if ((await readGoalBranchFacts(ctx.sessionManager)).deadlineStop !== undefined) {
 		return "skipped-inactive";
 	}
 	if (monitor.hasActiveWakeSources()) {

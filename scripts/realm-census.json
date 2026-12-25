@@ -4389,6 +4389,10 @@
       "class": "per-copy-safe",
       "reason": "derived-value cache; a split only recomputes or misses"
     },
+    "packages/coding-agent/src/core/extensions/builtin/goal/branch-facts.ts#remembered": {
+      "class": "per-copy-safe",
+      "reason": "side table keyed by session manager; a copy that does not hold a manager's facts reads its branch once"
+    },
     "packages/coding-agent/src/core/extensions/builtin/goal/cache-warm-renderer.ts#renderGoalCacheWarmupEntry": {
       "class": "constant",
       "reason": "schema or descriptor built once at load; never written after load"
@@ -11306,6 +11310,10 @@
       "class": "per-copy-safe",
       "reason": "warn-once or report-once dedupe; a split only repeats a diagnostic"
     },
+    "packages/coding-agent/src/utils/fs-watch.ts#processExiting": {
+      "class": "per-copy-safe",
+      "reason": "set once when this copy's quit begins; only this copy's own watchers read it"
+    },
     "packages/coding-agent/src/utils/image-mime.ts#PNG_SIGNATURE": {
       "class": "constant",
       "reason": "lookup data literal; never written after load"
@@ -11605,6 +11613,10 @@
     "packages/pty/src/loader.ts#cjsRequire": {
       "class": "constant",
       "reason": "builtin module function, bound process method or require handle; holds no mutable state"
+    },
+    "packages/pty/src/quarantine.ts#unmarkedFiles": {
+      "class": "per-copy-safe",
+      "reason": "lazy load or memo of a module, native binding or probe result; each copy loads its own, a split only repeats the load"
     },
     "packages/pty/src/screen.ts#XtermTerminal": {
       "class": "constant",

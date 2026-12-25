@@ -39,7 +39,7 @@ import type { BudgetConfig, Chunk, Slots } from "../../../compaction/chunks/chun
 import { serializeConversation } from "../../../compaction/utils.ts";
 import type { ModelRegistry, ResolvedRequestAuth } from "../../../model-registry.ts";
 import type { ReadonlySessionManager, SessionEntry } from "../../../session-manager.ts";
-import type { ApplyCompactionResult, ContextUsage, ProviderRequestPreparation } from "../../types.ts";
+import type { ApplyCompactionResult, ContextUsage, ExtensionContext, ProviderRequestPreparation } from "../../types.ts";
 import { pruneToolResults } from "./emergency-prune.ts";
 import {
 	allowOverflowRetry,
@@ -90,6 +90,7 @@ export interface SpeculativeCompactionContext {
 	getSystemPromptStablePrefix?(): string | undefined;
 	prepareProviderRequest?(messages: AgentMessage[]): Promise<ProviderRequestPreparation>;
 	isIdle?(): boolean;
+	recordUsage?: ExtensionContext["recordUsage"];
 	applyCompaction(
 		precomputed: CompactionResult,
 		options: {

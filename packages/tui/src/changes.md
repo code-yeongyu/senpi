@@ -1,3 +1,23 @@
+## 2026-12-24 - A slow `@` file search shows what it found, then every match (senpi#9571)
+
+### What changed
+
+- `packages/tui/src/autocomplete.ts`: the recursive `fd` walks behind `@` suggestions are no longer stopped after 800 ms. After `PARTIAL_RESULTS_AFTER_MS` (800 ms) the matches found so far go to the new optional `onPartial` callback of `AutocompleteProvider.getSuggestions`, once, and the walks go on; the returned suggestions hold every match, as before #9536. `RECURSIVE_WALK_LIMIT_MS` is gone. Ranking moved from `getFuzzyFileSuggestions` into `rankFileSuggestions`, unchanged, so both lists use it.
+- `packages/tui/src/components/editor.ts`: a typed request shows the partial list and replaces it when the search ends. The row the user moved to stays selected, and stays listed if the whole list ranks it out. An explicit Tab, or an accept on an outdated list, passes no `onPartial` and waits for every match.
+
+### Why
+
+- Since #9536, `@name` could miss a file more than 4 levels deep in a tree too large to read in 800 ms.
+
+### Why an extension could not handle it
+
+- The walk is a private step of the built-in `CombinedAutocompleteProvider`, and replacing a shown list is private to the editor component.
+
+### Expected merge conflict zones
+
+- MEDIUM: `walkDirectoryWithFd`, `getRecursiveEntries` and `getFuzzyFileSuggestions` in `packages/tui/src/autocomplete.ts`.
+- LOW: `runAutocompleteRequest` and `applyAutocompleteSuggestions` in `packages/tui/src/components/editor.ts`.
+
 ## 2026-12-23 - The recursive `@` file walk is bounded, reads shallow folders first and is reused while typing (senpi#2740)
 
 ### What changed

@@ -4,6 +4,7 @@ import { attachJsonlLineReader, MAX_RPC_LINE_CHARACTERS, serializeJsonLine } fro
 import { connectAuthenticatedRpcSocket, RpcAuthenticationClosedError } from "./rpc-auth-client.ts";
 import { DEFAULT_LOOP_LAG_ERROR_MS } from "./loop-lag-threshold.ts";
 import { authRecord } from "./rpc-auth-proof.ts";
+import { EXPECTED_SESSION_CAPABILITY } from "./session-identity-guard.ts";
 
 export type RouteRecord = Readonly<Record<string, unknown>>;
 export class RouteDisconnected extends Error {
@@ -50,9 +51,18 @@ export class PredecessorPeer {
 	private readonly pending = new Map<string, ReturnType<typeof Promise.withResolvers<RouteRecord>>>();
 	private readonly socket: Socket;
 	readonly generation: number;
-	private constructor(socket: Socket, generation: number, onRecord: (record: RouteRecord) => void, onEnd: () => void) {
+	/** Whether the predecessor itself refuses a record that expects another session. */
+	readonly checksExpectedSession: boolean;
+	private constructor(
+		socket: Socket,
+		data: RouteRecord & { readonly generation: number },
+		onRecord: (record: RouteRecord) => void,
+		onEnd: () => void,
+	) {
 		this.socket = socket;
-		this.generation = generation;
+		this.generation = data.generation;
+		this.checksExpectedSession =
+			Array.isArray(data.capabilities) && data.capabilities.includes(EXPECTED_SESSION_CAPABILITY);
 		let handedOff = false;
 		const detach = attachJsonlLineReader(
 			socket,
@@ -94,7 +104,7 @@ export class PredecessorPeer {
 			socket.destroy();
 			throw new Error("predecessor_identity_mismatch");
 		}
-		return new PredecessorPeer(socket, data.generation, onRecord, onEnd);
+		return new PredecessorPeer(socket, { ...data, generation: data.generation }, onRecord, onEnd);
 	}
 	/**
 	 * Every request is bounded. `deadlineMs` is a fixed limit; without it the request waits while the predecessor stays

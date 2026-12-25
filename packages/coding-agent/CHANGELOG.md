@@ -12,6 +12,95 @@
 
 ### Removed
 
+## [2026.12.25-2] - 2026-12-25
+
+### Breaking Changes
+
+### Added
+
+- Extensions can record what a model call of their own used with `ctx.recordUsage(kind, model, usage)` ([#9672](https://github.com/code-yeongyu/senpi/pull/9672))
+
+### Changed
+
+### Fixed
+
+- Pressing Ctrl+C twice quits also when the session was busy between the presses ([#9645](https://github.com/code-yeongyu/senpi/issues/9645))
+- On macOS the shell prompt comes back right after a quit when the file event service is busy ([#9646](https://github.com/code-yeongyu/senpi/issues/9646))
+- A `bash` command with long quoted arguments full of slashes no longer costs hundreds of megabytes of memory before it runs ([#9650](https://github.com/code-yeongyu/senpi/pull/9650))
+- The moved-path guard no longer builds a path for each name below a missing folder in a long quoted `bash` argument; names before a later `..` still cost one each ([#9651](https://github.com/code-yeongyu/senpi/pull/9651))
+- A conversation on a Claude subscription follows changed instructions and tool descriptions (an edited `AGENTS.md`, an extension or an MCP server that adds or drops prompt text) from its next message. It kept sending the instructions it had started with until a compaction or a new session ([#9641](https://github.com/code-yeongyu/senpi/issues/9641))
+- A message an extension adds without asking for a turn is no longer lost when the turn is stopped, and one sent from `agent_end` reaches the next request.
+- A child task's result that arrives just as a turn is stopped is no longer lost: its sender is answered, no turn starts, and the next turn sees it ([#9659](https://github.com/code-yeongyu/senpi/pull/9659)).
+- Fixed a lazy remote MCP server declared by an extension connecting again in every new folder ([#9670](https://github.com/code-yeongyu/senpi/issues/9670)).
+- Session statistics count the model calls behind a compaction, including repeated, cancelled and never applied summaries ([#9672](https://github.com/code-yeongyu/senpi/pull/9672))
+
+### Removed
+
+## [2026.12.25] - 2026-12-25
+
+### Breaking Changes
+
+### Added
+
+- `get_subscription_limits` also answers `readings`: whether the accounts are still being read, and why an account has no reading ([#9663](https://github.com/code-yeongyu/senpi/pull/9663))
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.24-12] - 2026-12-24
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- A session started on a `-fast` model now falls back to the same model at the standard tier when its fallback chain lists it, instead of skipping it ([#9584](https://github.com/code-yeongyu/senpi/pull/9584))
+- A successful answer on a model alias such as `x-fast` now closes that alias's fallback circuit, not the one of the model it is served as ([#9584](https://github.com/code-yeongyu/senpi/pull/9584))
+- MCP tools no longer disappear from a session when another session in the same process, such as a finished subagent, ends during its config reload ([#9586](https://github.com/code-yeongyu/senpi/pull/9586))
+
+### Removed
+
+## [2026.12.24-11] - 2026-12-24
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- File reads, writes and searches are no longer refused because the thread pool of a busy process answers late; a refusal about a protected identity file now names the file it refuses ([#9604](https://github.com/code-yeongyu/senpi/pull/9604))
+- On macOS, starting a shell command no longer waits for a repeated quarantine check of the terminal library ([#9610](https://github.com/code-yeongyu/senpi/pull/9610))
+- A busy file thread pool no longer causes the moved-path guard to refuse an ordinary command when its helper can complete the check ([senpi#9608](https://github.com/code-yeongyu/senpi/issues/9608)).
+
+### Removed
+
+## [2026.12.24-10] - 2026-12-24
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- The end of a turn reads the session from disk once instead of once more for every `turn_end` handler ([#9575](https://github.com/code-yeongyu/senpi/issues/9575))
+- The goal builtin no longer reads the whole session from disk several times whenever a run ends ([#9607](https://github.com/code-yeongyu/senpi/issues/9607))
+- A command that prints more than 1 MB faster than the terminal screen can follow no longer holds the session for about a second per extra MB; the output it returns is unchanged ([#9579](https://github.com/code-yeongyu/senpi/issues/9579))
+- Messages sent just after an automatic compaction ends are answered at once and in order, instead of waiting for the next message ([#9618](https://github.com/code-yeongyu/senpi/issues/9618)).
+- Escape, Stop and an RPC abort now also stop a turn that was scheduled after a compaction or for a retry and has not started yet ([#9629](https://github.com/code-yeongyu/senpi/issues/9629)).
+- A large MCP result with long lines no longer freezes the session for seconds while its preview is cut ([#9639](https://github.com/code-yeongyu/senpi/issues/9639))
+
+### Removed
+
 ## [2026.12.24-9] - 2026-12-24
 
 ### Breaking Changes

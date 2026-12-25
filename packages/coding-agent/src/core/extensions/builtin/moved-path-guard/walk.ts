@@ -1,5 +1,5 @@
 import { homedir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { parseMovedBreadcrumb } from "./breadcrumb.ts";
 import {
 	breadcrumbFile,
@@ -55,6 +55,12 @@ function* homeSpellings(): Walk<string[]> {
 type Walk<T> = Generator<ResolverStep, T, unknown>;
 
 /**
+ * The first folder on the way to a canonical path that is known not to exist, if any. No breadcrumb lies in or below it,
+ * so the walk starts above it: a long text can have thousands of names there, each as long as the text before it.
+ */
+export type FirstMissing = (canonical: string) => string | undefined;
+
+/**
  * The old root `dir` as the walk's caller spelled it, for the text fallback (sixth review MEDIUM-1): `path` without the
  * segments `canonical` has below `dir`, when `path` ends in the same segment names, and only when that is a legacy
  * data root under one of the user's home spellings (`~/.t3`, `~/.omo-app`), the one place a symlink (`~/.t3` itself
@@ -78,10 +84,13 @@ function calledSpelling(
 	return isLegacyRoot(called, homes, platform) ? called : undefined;
 }
 
-function* movedOnce(path: string, platform: PathPlatform): Walk<MovedPath | undefined> {
+function* movedOnce(path: string, platform: PathPlatform, firstMissing: FirstMissing): Walk<MovedPath | undefined> {
 	const canonical = ((yield { op: "canonical", path }) as string | undefined) ?? resolve(path);
 	const stop = dirname(homedir());
-	for (let dir = dirname(canonical); ; dir = dirname(dir)) {
+	const missing = firstMissing(canonical);
+	// A home below the missing folder is where the walk has to stop, so it goes through every name then.
+	const start = missing === undefined || (stop + sep).startsWith(missing + sep) ? canonical : missing;
+	for (let dir = dirname(start); ; dir = dirname(dir)) {
 		const read = (yield { op: "json", file: breadcrumbFile(dir) }) as TrustedJson | undefined;
 		const breadcrumb = parsedBreadcrumb(dir, read?.value);
 		// The listed-prefix match comes first: a breadcrumb that lists nothing this path is under never makes the
@@ -136,10 +145,14 @@ function* movedOnce(path: string, platform: PathPlatform): Walk<MovedPath | unde
  * listing it, trust that breadcrumb only when its home's marker matches, and follow up to `MAX_HOPS` moves. Every I/O
  * is a yielded step, so the sync and async resolvers cannot disagree on the order. They differ on a failure, see `failedReply`.
  */
-export function* movedPathWalk(path: string, platform: PathPlatform): Walk<MovedPath | undefined> {
+export function* movedPathWalk(
+	path: string,
+	platform: PathPlatform,
+	firstMissing: FirstMissing = () => undefined,
+): Walk<MovedPath | undefined> {
 	let found: MovedPath | undefined;
 	for (let hop = 0; hop < MAX_HOPS; hop++) {
-		const next = yield* movedOnce(found?.mappedPath ?? path, platform);
+		const next = yield* movedOnce(found?.mappedPath ?? path, platform, firstMissing);
 		if (!next) break;
 		found = found ? { ...next, oldRoot: found.oldRoot } : next;
 	}

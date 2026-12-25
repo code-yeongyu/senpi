@@ -170,6 +170,8 @@ export class McpService {
 	#deferredDisposeReason: McpDisposeReason | undefined;
 	// Releases waiting for the attaches that deferred their dispose: they settle once the last one does.
 	readonly #deferredDisposeWaiters: Array<() => void> = [];
+	/** Sessions released by a reload that attach again next, by the extension API of the generation that left. */
+	readonly #reloadingSessions = new Map<object, string | undefined>();
 	readonly #skillServerWarnings = new Set<string>();
 	#attachQueue: Promise<void> = Promise.resolve();
 	readonly #deferredAttach = new McpDeferredAttach();
@@ -230,10 +232,12 @@ export class McpService {
 			if (this.#disposed) {
 				throw new Error("The MCP service is disposed; attach the session to a live service instead.");
 			}
+			const sessionId = ctx.sessionManager?.getSessionId?.();
+			if (sessionId !== undefined || event.reason === "reload") this.#endReload(sessionId);
 			// A session that quit while this attach was queued is gone: it binds nothing, and adopting its config would
 			// replace the servers its live peers use, with no re-sync to follow. A deferred dispose still runs after it.
 			if (_pi !== undefined && this.#releasedSessions.has(_pi)) return;
-			this.#inventoryTarget = { mode: ctx.mode, sessionId: ctx.sessionManager?.getSessionId?.() };
+			this.#inventoryTarget = { mode: ctx.mode, sessionId };
 			this.#skillServerWarnings.clear();
 			this.#sessionStartCount += 1;
 			this.#lastSessionStartReason = event.reason;
@@ -330,7 +334,7 @@ export class McpService {
 		if (reason === undefined || this.#pendingSyncs > 0) return;
 		this.#deferredDisposeReason = undefined;
 		// A session that attached meanwhile keeps the service; otherwise the deferred dispose runs now.
-		if (this.#liveBindings().length === 0) await this.dispose(reason);
+		if (this.#isUnused()) await this.dispose(reason);
 		for (const settle of this.#deferredDisposeWaiters.splice(0)) settle();
 	}
 
@@ -408,6 +412,20 @@ export class McpService {
 		return getToolSearchServiceForExtension(binding.pi) ?? binding.fallbackToolSearch;
 	}
 
+	/** The session is through its reload. Sessions without an id cannot be told apart, so one ends one such reload. */
+	#endReload(sessionId: string | undefined): void {
+		for (const [pi, reloading] of this.#reloadingSessions) {
+			if (reloading !== sessionId) continue;
+			this.#reloadingSessions.delete(pi);
+			return;
+		}
+	}
+
+	/** No session is bound, and none is between the two halves of its reload. */
+	#isUnused(): boolean {
+		return this.#liveBindings().length === 0 && this.#reloadingSessions.size === 0;
+	}
+
 	#liveBindings(): McpSessionBinding[] {
 		for (const [pi, binding] of this.#bindings) {
 			// A disposed session retires its own tool-search service; its binding goes with it.
@@ -427,10 +445,21 @@ export class McpService {
 	/**
 	 * Release the binding of the session that owns `pi` (#2514). The shared connections keep
 	 * serving every other live session; once none is left, `disposeReason` disposes the service
-	 * the way that last session's own exit would.
+	 * the way that last session's own exit would. A `reloading` session attaches again next, through extensions that
+	 * already hold this service, so a peer that quits in between must not dispose it.
 	 */
-	async releaseSession(pi: object, disposeReason?: McpDisposeReason): Promise<void> {
+	async releaseSession(
+		pi: object,
+		disposeReason?: McpDisposeReason,
+		options: { readonly sessionId?: string; readonly reloading?: boolean } = {},
+	): Promise<void> {
 		const released = this.#bindings.get(pi);
+		if (options.reloading && released !== undefined) this.#reloadingSessions.set(pi, released.sessionId);
+		else {
+			this.#reloadingSessions.delete(pi);
+			// A reload that built its next extensions can end before they attach: they quit without a binding of their own.
+			if (options.sessionId !== undefined) this.#endReload(options.sessionId);
+		}
 		released?.lifetime.abort();
 		this.#bindings.delete(pi);
 		if (disposeReason !== undefined) this.#releasedSessions.add(pi);
@@ -465,7 +494,7 @@ export class McpService {
 		// A session whose attach is still queued has not bound yet but will use this service.
 		if (disposeReason === undefined) return;
 		if (this.#pendingSyncs === 0) {
-			await this.dispose(disposeReason);
+			if (this.#isUnused()) await this.dispose(disposeReason);
 			return;
 		}
 		// The release settles only once the pending attaches and re-syncs have, so a caller that awaits it
@@ -491,7 +520,7 @@ export class McpService {
 			timeoutMs: deadlineMs,
 			reason: disposeReason,
 		});
-		if (this.#liveBindings().length === 0) await this.dispose(disposeReason);
+		if (this.#isUnused()) await this.dispose(disposeReason);
 		for (const settle of this.#deferredDisposeWaiters.splice(0)) settle();
 	}
 
@@ -775,6 +804,7 @@ export class McpService {
 		this.#lastDisposeReason = reason;
 		for (const binding of this.#bindings.values()) binding.lifetime.abort();
 		this.#bindings.clear();
+		this.#reloadingSessions.clear();
 		this.#inventoryTarget = null;
 		this.#config = null;
 		this.setMcpElicitationUiProvider(undefined);

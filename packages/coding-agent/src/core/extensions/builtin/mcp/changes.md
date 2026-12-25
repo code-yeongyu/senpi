@@ -1,3 +1,58 @@
+## 2026-12-25 - A remote server from an extension has one identity in every folder (senpi#9670)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/config-extension.ts`: `resolveExtensionMcpServer` defaults `cwd` to the registration folder for a stdio server only.
+
+### Why
+
+- The folder was part of a remote server's `configHash`, so its saved tool catalog matched in one folder and a lazy server connected in every other one.
+
+### Why an extension could not handle it
+
+- The hash and the catalog cache are private to this builtin.
+
+### Expected merge conflict zones
+
+- LOW: the body of `resolveExtensionMcpServer`.
+
+## 2026-12-24 - A peer that quits during a session's reload no longer disposes the shared MCP service (senpi#9582)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/service.ts`: `releaseSession` takes `{ sessionId, reloading }`. A session released by a reload is remembered until it attaches again or is released for good, also when its next extensions quit before they attach. The service is not disposed while one is remembered. Sessions without an id are ended one at a time, and only by an attach after a reload.
+- `packages/coding-agent/src/core/extensions/builtin/mcp/index.ts`: `session_shutdown` passes the session id, and `reloading: true` for reason `reload`.
+
+### Why
+
+- A reload loads the next extensions, which pick the shared service, before the running ones release it. A peer that quit in between saw no bound session and disposed the service, so the reloaded session lost its MCP tools.
+
+### Why an extension could not handle it
+
+- The shared service and its lifetime are private to this builtin.
+
+### Expected merge conflict zones
+
+- LOW: `releaseSession` and the first lines of `#attachQueued` in `service.ts`, and the `session_shutdown` handler in `index.ts`.
+
+## 2026-12-25 - Cutting a large MCP result no longer blocks the session (senpi#9639)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/guard/output-guard.ts`: `trimBytes` starts at the first 256-character step that can fit the preview budget instead of building and measuring every longer one. The cut lands on the same step, so the preview text is unchanged.
+
+### Why
+
+- Each step copied and measured everything that was left. A one-line result of 9.48 MB blocked the event loop for 7 to 10 seconds, and the discarded copies raised the peak memory of cells that take many results.
+
+### Why an extension could not handle it
+
+- This is the builtin MCP extension's own output guard.
+
+### Expected merge conflict zones
+
+- LOW: `trimBytes` in `output-guard.ts`.
+
 ## 2026-12-24 - `/mcp` and MCP forms stay with their own session (senpi#3001)
 
 ### What changed

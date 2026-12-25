@@ -1,3 +1,22 @@
+## 2026-12-25 - Every summary call of a compaction writes a usage row (senpi#7686)
+
+### What changed
+
+- `summary-usage.ts`: one `usage` row of kind `compaction` per answered call; none when the provider reports no usage.
+- `speculative-summary.ts`, `openai-remote.ts`: the summary stream, OpenAI's Responses stream and the compact endpoint record through it. The endpoint's usage is read and priced here.
+
+### Why
+
+- The calls behind a compaction left no usage in the session file, so session statistics missed them.
+
+### Why an extension could not handle it
+
+- Extensions could append custom entries only, which no usage total counts.
+
+### Expected merge conflict zones
+
+- LOW: the stream runner in `openai-remote.ts`.
+
 ## 2026-12-23 - The context reduction says that it goes on with the run (senpi#9528)
 
 ### What changed

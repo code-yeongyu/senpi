@@ -120,7 +120,7 @@ import { askUserRenderers } from "../../core/extensions/builtin/ask-user/render.
 import type {
 	AutocompleteProviderFactory,
 	EditorFactory,
-	ExtensionCommandContext,
+	ExtensionCommandContextActions,
 	ExtensionContext,
 	ExtensionRunner,
 	ExtensionUIContext,
@@ -212,6 +212,7 @@ import { getNewEntries, normalizeChangelogLinks, parseChangelog } from "../../ut
 import { signalSpawnedChild } from "../../utils/child-signal.ts";
 import { copyToClipboard, readClipboardFilePaths, readClipboardText } from "../../utils/clipboard.ts";
 import { readClipboardImage } from "../../utils/clipboard-image.ts";
+import { leaveWatchesToProcessExit } from "../../utils/fs-watch.ts";
 import { parseGitUrl } from "../../utils/git.ts";
 import { processImage } from "../../utils/image-process.ts";
 import { getCwdRelativePath } from "../../utils/paths.ts";
@@ -1286,7 +1287,8 @@ export class InteractiveMode {
 	private programStatusClosed = false;
 	private programResume: ProgramResumeReporter | undefined;
 
-	private lastSigintTime = 0;
+	/** Set while another Ctrl+C quits. */
+	private quitPressTimer: NodeJS.Timeout | undefined;
 	private lastEscapeTime = 0;
 	/** The last refused unknown-command text; submitting it again unchanged sends it as a message. */
 	private refusedUnknownCommandText: string | undefined;
@@ -3345,6 +3347,7 @@ export class InteractiveMode {
 		if (extensionHint) {
 			this.chatContainer.addChild(new ThemedText(() => theme.fg("warning", extensionHint), this.outputPad, 0));
 		}
+		leaveWatchesToProcessExit();
 		stopThemeWatcher();
 		this.stop("transcript");
 		process.exit(1);
@@ -7676,13 +7679,20 @@ export class InteractiveMode {
 	// =========================================================================
 
 	private handleCtrlC(): void {
-		const now = Date.now();
-		if (now - this.lastSigintTime < 500) {
+		// The first press emptied the editor, so input in it now came between the presses: this press clears it.
+		if (this.quitPressTimer !== undefined && this.editor.getText() === "") {
 			void this.shutdown();
-		} else {
-			this.clearEditor();
-			this.lastSigintTime = now;
+			return;
 		}
+		clearTimeout(this.quitPressTimer);
+		this.clearEditor();
+		// Timers close the window, not the clock: a second press made while the event loop was blocked is read late and
+		// still quits. The overdue first timer can run before that press is read, so a short second one closes the window.
+		this.quitPressTimer = setTimeout(() => {
+			this.quitPressTimer = setTimeout(() => {
+				this.quitPressTimer = undefined;
+			}, 50);
+		}, 500);
 	}
 
 	private handleCtrlD(): void {
@@ -7700,6 +7710,7 @@ export class InteractiveMode {
 	private async shutdown(options?: { fromSignal?: boolean; exitCode?: number }): Promise<void> {
 		if (this.isShuttingDown) return;
 		this.isShuttingDown = true;
+		leaveWatchesToProcessExit();
 		this.mcpMrtrPresentationLifetime?.abort();
 		// Keep signal handlers registered until terminal cleanup has completed.
 		// `signal-exit` checks the listener list during the same SIGTERM/SIGHUP
@@ -9940,8 +9951,10 @@ export class InteractiveMode {
 
 	private async handleResumeSession(
 		sessionPath: string,
-		options?: Parameters<ExtensionCommandContext["switchSession"]>[1],
+		options?: Parameters<ExtensionCommandContextActions["switchSession"]>[1],
 	): Promise<{ cancelled: boolean }> {
+		// Before the target is claimed and a question about its holder is shown: this switch would be cancelled anyway.
+		if (this.runtimeHost.isReplacing(options?.startedBy)) return { cancelled: true };
 		this.clearStatusIndicator();
 		// A session another live process holds must not get a second writer here (senpi#5744): the restored
 		// lifecycle would read that process's live run as interrupted and the next input would run it again. The check
@@ -9957,7 +9970,7 @@ export class InteractiveMode {
 	private async resumeAdmittedSession(
 		sessionPath: string,
 		admission: SessionAdmission,
-		options?: Parameters<ExtensionCommandContext["switchSession"]>[1],
+		options?: Parameters<ExtensionCommandContextActions["switchSession"]>[1],
 	): Promise<{ cancelled: boolean }> {
 		const holderCheck = admission.check;
 		const stillOpen = "Not resumed: the session is still open in another process; quit it there, then /resume again.";
@@ -9995,6 +10008,7 @@ export class InteractiveMode {
 		try {
 			const result = await this.runtimeHost.switchSession(sessionPath, {
 				withSession: options?.withSession,
+				startedBy: options?.startedBy,
 				projectTrustContextFactory: (cwd) => this.createProjectTrustContext(cwd),
 			});
 			if (result.cancelled) {
@@ -10020,6 +10034,7 @@ export class InteractiveMode {
 				const result = await this.runtimeHost.switchSession(sessionPath, {
 					cwdOverride: selectedCwd,
 					withSession: options?.withSession,
+					startedBy: options?.startedBy,
 					projectTrustContextFactory: (cwd) => this.createProjectTrustContext(cwd),
 				});
 				if (result.cancelled) {

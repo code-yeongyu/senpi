@@ -1,10 +1,10 @@
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
-import { expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
 import { resumeFixture, settlesWithin } from "./issue-3811-resume-support.ts";
 
-// senpi#4420: settlement must not strand a ticket re-admitted after Esc during header persistence.
-it("retains re-admitted delivery custody through settled handlers and closes it at agent_idle", async () => {
-	// Given an Esc during header persistence and a handler that holds the subsequent settle.
+// senpi#4420: settlement must not strand the ticket of a batch its run consumed.
+it("retains delivery custody through settled handlers and closes it at agent_idle", async () => {
+	// Given a handler that holds the settle of the batch's run.
 	const fixture = await resumeFixture();
 	const session = fixture.h.session;
 	const held = Promise.withResolvers<void>();
@@ -18,15 +18,9 @@ it("retains re-admitted delivery custody through settled handlers and closes it 
 		await held.promise;
 	});
 	fixture.h.setResponses([fauxAssistantMessage("delivered")]);
-	const ticket = fixture.api().lifecycle.obligations.open("result:abort-window", "children").ticket();
-	const manager = fixture.h.sessionManager;
-	const persist = manager.persistHeaderNow.bind(manager);
-	const persistSpy = vi.spyOn(manager, "persistHeaderNow").mockImplementationOnce(async () => {
-		await session.abort();
-		return persist();
-	});
+	const ticket = fixture.api().lifecycle.obligations.open("result:settle-window", "children").ticket();
 	try {
-		// When the re-admitted batch runs, the early settle is observable while its handler remains held.
+		// When the batch runs, the early settle is observable while its handler remains held.
 		const receipts = await fixture.api().sendMessage(
 			{ customType: "omo-senpi:wake", content: "batch result", display: false },
 			{
@@ -55,7 +49,6 @@ it("retains re-admitted delivery custody through settled handlers and closes it 
 	} finally {
 		held.resolve();
 		unsubscribe();
-		persistSpy.mockRestore();
 		await session.waitForSettledSessionWork();
 		await session.abort();
 		fixture.h.cleanup();

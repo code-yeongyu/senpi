@@ -58,6 +58,7 @@ type SessionLifecycleEvent = (typeof SESSION_LIFECYCLE_EVENTS)[number];
 
 type CodemodeEvent =
 	| SessionLifecycleEvent
+	| "session_before_reload"
 	| "session_stop"
 	| "model_select"
 	| "turn_start"
@@ -357,6 +358,16 @@ export default function senpiCodemode(pi: CodemodeExtensionAPI, options: SenpiCo
 		registerEvalForRuntime(runtime, activeModelId, cellManager, handles);
 	};
 	pi.on("session_start", async (event, ctx) => await recovery.runStart(event, ctx));
+	// A reload disposes every kernel, so it would cut a running cell between two of its side effects.
+	pi.on("session_before_reload", () => {
+		const cells = activeCells?.unfinishedCells() ?? [];
+		if (cells.length === 0) return undefined;
+		const names = cells.map((cell) => `${cell.cellId} (${cell.language})`).join(", ");
+		return {
+			cancel: true,
+			reason: `${cells.length} eval cell(s) not finished: ${names} - wait for them to finish or stop them (eval action "stop") before reloading.`,
+		};
+	});
 	pi.on("session_shutdown", async (event) => {
 		if (isReloadShutdownEvent(event)) recovery.sessionReloadShutdown();
 		else recovery.sessionEnded();
