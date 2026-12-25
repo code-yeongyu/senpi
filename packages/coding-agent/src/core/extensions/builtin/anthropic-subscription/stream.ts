@@ -264,6 +264,7 @@ export function streamAnthropicSubscription(
 			const forkedMessages = async function* (auth: AuthenticatedAttemptInput): AsyncGenerator<SDKMessage> {
 				const query = forkSessionQuery({
 					sessionId: options?.sessionId,
+					resumeAllowed: providerSettings.resumeMode !== "off",
 					modelId: model.id,
 					context,
 					auth,

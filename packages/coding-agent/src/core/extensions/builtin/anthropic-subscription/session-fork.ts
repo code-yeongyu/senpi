@@ -54,6 +54,7 @@ async function* untilAnswered(query: SdkQueryHandle): AsyncGenerator<SDKMessage>
  */
 export function forkSessionQuery(input: {
 	readonly sessionId: string | undefined;
+	readonly resumeAllowed: boolean;
 	readonly modelId: string;
 	readonly context: Context;
 	readonly auth: AuthenticatedAttemptInput;
@@ -61,6 +62,7 @@ export function forkSessionQuery(input: {
 	readonly query: SdkQuery;
 }): SdkQueryHandle {
 	const { auth, context } = input;
+	if (!input.resumeAllowed) throw new SessionForkUnavailableError("resuming is switched off");
 	const lineage = input.sessionId === undefined ? undefined : lineageOf(input.sessionId);
 	if (!lineage?.lastAssistantUuid || lineage.sdkSessionIdConfirmed === false)
 		throw new SessionForkUnavailableError("no answered turn");

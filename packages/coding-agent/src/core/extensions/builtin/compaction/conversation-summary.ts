@@ -22,9 +22,9 @@ import { recordSummaryUsage } from "./summary-usage.ts";
 
 const OPENING_CHARACTERS = 200;
 
-/** What a session remembers and reports about its summaries asked on top of the conversation. */
 const MAX_WASTED_ATTEMPTS = 2;
 
+/** What a session remembers and reports about its summaries asked on top of the conversation. */
 export interface ConversationSummaryState {
 	/** Per model, how many paid attempts in a row gave no summary. Each of them made its compaction pay for two requests. */
 	readonly wastedAttempts: Map<string, number>;
@@ -101,6 +101,9 @@ function hasBlock({ content }: Message, matches: (block: { type: string; text?: 
 	return typeof content !== "string" && content.some(matches);
 }
 
+const picturesOf = ({ content }: Message): string[] =>
+	typeof content === "string" ? [] : content.flatMap((block) => (block.type === "image" ? [block.data] : []));
+
 const lostImage = (message: Message) =>
 	hasBlock(message, (block) => block.text?.startsWith(IMAGE_ELISION_PLACEHOLDER) === true);
 
@@ -123,6 +126,7 @@ function holdsWhole(
 		),
 	);
 	const userTexts = sent.flatMap((message) => (message.role === "user" ? [textOf(message)] : []));
+	const userPictures = new Set(sent.flatMap((message) => (message.role === "user" ? picturesOf(message) : [])));
 	const carried = convertToLlm(
 		admitContextToolResults(range.slice(), contextWindow, preparation.settings.toolAdmissionEnabled !== false),
 	);
@@ -131,8 +135,11 @@ function holdsWhole(
 		const text = textOf(message);
 		const same = held.get(keyOf(message));
 		if (hasBlock(message, (block) => block.type === "image") && same?.some(lostImage)) return false;
-		// A live custom message and its session entry differ by a few milliseconds, so its text identifies it, too.
-		if (message.role === "user") return same !== undefined || userTexts.some((other) => other.includes(text));
+		// By content: a live custom message and its session entry differ by a few milliseconds, and others share one.
+		if (message.role === "user")
+			return text !== ""
+				? userTexts.some((other) => other.includes(text))
+				: picturesOf(message).every((picture) => userPictures.has(picture));
 		return same?.some((other) => textOf(other).includes(text)) === true;
 	});
 }

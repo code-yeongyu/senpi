@@ -1,6 +1,6 @@
 import type { Api, AssistantMessage, Context, Model, Tool } from "@earendil-works/pi-ai";
 import { InMemoryCredentialStore } from "@earendil-works/pi-ai";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { overrideAuthLaneBoundary } from "../src/core/extensions/builtin/anthropic-subscription/auth-lane.ts";
 import {
 	type Options,
@@ -125,6 +125,7 @@ beforeEach(() => {
 afterEach(() => {
 	closeSession(SESSION_ID, "test_cleanup");
 	resetScriptedSdk();
+	vi.unstubAllEnvs();
 });
 
 const base = { cwd: process.cwd(), sessionId: SESSION_ID, reasoning: "medium" as const };
@@ -207,6 +208,14 @@ describe("a forked question on the Claude subscription lane (senpi#9600)", () =>
 		const result = await askFork([...conversation, user("summarize", 5)]);
 		expect(result.errorMessage).toBe(NATIVE_COMPACTION_WHILE_SENPI_OWNS);
 		expect(getBinding(SESSION_ID)).toEqual(binding);
+	});
+
+	it("sends nothing when resuming is switched off", async () => {
+		await twoTurns();
+		vi.stubEnv("SENPI_CLAUDE_SDK_OAUTH_RESUME", "off");
+		const result = await askFork([...conversation, user("summarize", 5)]);
+		expect(result.errorMessage).toContain("No Claude Code session to fork");
+		expect(forks).toHaveLength(0);
 	});
 
 	it("ends at the answer when the forked process stays", async () => {

@@ -529,6 +529,25 @@ describe("a compaction summary reads the conversation's prompt cache (senpi#9600
 		expect(passedIds.at(-1)?.slice(0, turn.length)).toEqual(turn);
 	});
 
+	it("asks the separate way when the turn's request has lost a message that is only a picture", async () => {
+		const { harness, ask, compact } = await openSession("openai-completions");
+		await ask("first question");
+		const picture = { type: "image" as const, mimeType: "image/png", data: "cGljdHVyZQ==" };
+		await harness.session.sendCustomMessage({
+			customType: "picture",
+			content: [picture],
+			display: false,
+			details: undefined,
+		});
+		const { agent } = harness.session;
+		const convert = agent.convertToLlm;
+		agent.convertToLlm = async (messages) =>
+			(await convert(messages)).filter((message) => !JSON.stringify(message.content).includes(picture.data));
+		await ask("second question");
+		await ask("third question");
+		expect((await compact(summary())).map(toolNames)).toEqual([[]]);
+	});
+
 	it("takes the text of a dropped answer out of the progress preview", async () => {
 		const { harness, ask, compact } = await openSession("openai-completions");
 		await ask("first question");
