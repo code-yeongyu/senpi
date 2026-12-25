@@ -23,7 +23,7 @@ senpi's compaction policy: when to compact, what survives, and how failures degr
 
 ## PIPELINE
 
-1. **`before_agent_start`**: at the hard limit, blocking compaction runs. Over the proactive threshold it also blocks, unless the grace band defers it to a job already in flight. Below the threshold but within the lead, a speculative summary starts in parallel with the turn.
+1. **`before_agent_start`**: at the hard limit, blocking compaction runs. Over the proactive threshold it also blocks, unless the grace band defers it to a job already in flight. Below the threshold but within the lead, a speculative summary starts in parallel with the turn. During a run, `turn_end` starts it two leads before the hard limit, and core's compaction at that limit uses it although the cut point has moved on.
 2. **`context`**: oversized tool results are capped first, whatever the context level. Near the limit, deterministic reductions run, then the emergency prune. Orphaned tool pairs are repaired last.
 3. **Provider overflow**: `core/agent-session.ts` detects it and recovers through blocking compaction and a bounded retry.
 4. **`agent_end`**: in `tui` and `rpc` modes a summary warms while the session is idle and is applied at once if the session is still idle and every guard still holds. A stale or refused apply keeps the warm summary for the next prompt.
