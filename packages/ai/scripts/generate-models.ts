@@ -892,15 +892,32 @@ function modelsDevReleaseDate(data: ModelsDevCatalog, provider: string, id: stri
 	return undefined;
 }
 
+// Hand-listed rows that serve another vendor's models under the same id.
+const MODELS_DEV_VENDOR_PROVIDERS: Readonly<Record<string, string>> = {
+	"chatgpt-subscription": "openai",
+	deepseek: "deepseek",
+};
+
+function modelsDevVendorReleaseDate(data: ModelsDevCatalog, provider: string, id: string): string | undefined {
+	const vendor = MODELS_DEV_VENDOR_PROVIDERS[provider];
+	if (vendor === undefined) return undefined;
+	const value = data[vendor]?.models?.[id]?.release_date;
+	return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
 function applyModelsDevReleaseDateMetadata(
 	data: ModelsDevCatalog,
 	models: readonly Model<Api>[],
+	modelsDevBuiltModels: ReadonlySet<object>,
 	nvidiaNimModelIds: ReadonlyMap<string, string>,
 ): void {
 	for (const model of models) {
-		let releaseDate = modelsDevReleaseDate(data, model.provider, model.id);
+		const builtFromModelsDev = modelsDevBuiltModels.has(model);
+		let releaseDate = builtFromModelsDev
+			? modelsDevReleaseDate(data, model.provider, model.id)
+			: modelsDevVendorReleaseDate(data, model.provider, model.id);
 		// NVIDIA emits the live NIM id, which can differ from the models.dev key.
-		if (releaseDate === undefined && model.provider === "nvidia") {
+		if (releaseDate === undefined && builtFromModelsDev && model.provider === "nvidia") {
 			for (const [sourceId, source] of Object.entries(data.nvidia?.models ?? {})) {
 				const liveId =
 					nvidiaNimModelIds.get(sourceId) ?? nvidiaNimModelIds.get(normalizeNvidiaModelId(sourceId));
@@ -2318,7 +2335,13 @@ function processFireworksModels(provider: ModelsDevProvider | undefined): Model<
 	return models;
 }
 
-async function loadModelsDevData(): Promise<Model<any>[]> {
+interface LoadedModelsDevData {
+	models: Model<any>[];
+	data: ModelsDevCatalog;
+	nvidiaNimModelIds: Map<string, string>;
+}
+
+async function loadModelsDevData(): Promise<LoadedModelsDevData> {
 	try {
 		console.log("Fetching models from models.dev API...");
 		const response = await fetch("https://models.dev/api.json");
@@ -3370,13 +3393,12 @@ async function loadModelsDevData(): Promise<Model<any>[]> {
 			}
 		}
 
-		applyModelsDevReleaseDateMetadata(data, models, nvidiaNimModelIds);
 		console.log(`Loaded ${models.length} tool-capable models from models.dev`);
-		return models;
+		return { models, data, nvidiaNimModelIds };
 	} catch (error) {
 		console.error("Failed to load models.dev data:", error);
 		if (generatorOptions.strict) throw error;
-		return [];
+		return { models: [], data: {}, nvidiaNimModelIds: new Map<string, string>() };
 	}
 }
 
@@ -3546,7 +3568,7 @@ async function generateModels() {
 	// AI Gateway: OpenAI-compatible catalog with tool-capable models
 	// Radius: its unauthenticated public catalog; authenticated clients overlay it at runtime
 	// OpenGateway: the fork's gateway catalog (generate-models-opengateway.ts)
-	const modelsDevModels = await loadModelsDevData();
+	const { models: modelsDevModels, data: modelsDevData, nvidiaNimModelIds } = await loadModelsDevData();
 	const modelsDevClassifierModels = await loadModelsDevClassifierModels();
 	const openRouterCatalog = await fetchOpenRouterModels();
 	const aiGatewayCatalog = await fetchAiGatewayModels();
@@ -4482,6 +4504,8 @@ async function generateModels() {
 			maxTokens: 30000,
 		});
 	}
+
+	applyModelsDevReleaseDateMetadata(modelsDevData, allModels, new Set<object>(modelsDevModels), nvidiaNimModelIds);
 
 	// Azure Foundry deploys these with larger context windows than OpenAI's own short-tier defaults.
 	// See models-sold-directly-by-azure docs.

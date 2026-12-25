@@ -270,6 +270,28 @@ describe("strict model generation", () => {
 		expect(models["dated-release-model"]).toMatchObject({ releaseDate: "2026-10-07" });
 		expect(models["undated-release-model"]).toBeDefined();
 		expect(models["undated-release-model"]).not.toHaveProperty("releaseDate");
+
+		const chatgptModels = generateFromModelsDev({
+			provider: "chatgpt-subscription",
+			modelsDev: {
+				openai: {
+					models: {
+						"gpt-5.6-sol": {
+							id: "gpt-5.6-sol",
+							name: "GPT-5.6 Sol",
+							tool_call: true,
+							release_date: "2026-07-09",
+						},
+					},
+				},
+			},
+			shipped: {},
+		});
+
+		expect(chatgptModels["gpt-5.6-sol"]).toMatchObject({ releaseDate: "2026-07-09" });
+		expect(chatgptModels["gpt-5.6-sol-fast"]).toMatchObject({ releaseDate: "2026-07-09" });
+		expect(chatgptModels["gpt-5.3-codex-spark"]).toBeDefined();
+		expect(chatgptModels["gpt-5.3-codex-spark"]).not.toHaveProperty("releaseDate");
 	});
 
 	it("fails before mutating generated data when an Individual model loses tool support", () => {
