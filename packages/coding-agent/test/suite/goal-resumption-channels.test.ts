@@ -174,8 +174,6 @@ describe("goal continuation resumption channels", () => {
 
 		await endTurn(monitor, ctx, goal);
 
-		expect(status.updates.at(-1)?.text).toContain("2 wake sources on duty");
-		expect(status.updates.at(-1)?.text).not.toContain("4 wake sources");
 		expect(channelEvents(events, GOAL_CONTINUATION_SCHEDULED_EVENT)[0]).toMatchObject({
 			activeMonitorCount: 2,
 			wakeSources: { "terminal-monitors": 2 },

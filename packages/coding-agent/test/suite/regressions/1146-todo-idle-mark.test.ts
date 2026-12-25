@@ -1,7 +1,9 @@
+import type { TUI } from "@earendil-works/pi-tui";
 import { afterEach, describe, expect, it } from "vitest";
 import type { TodoPhase } from "../../../src/core/extensions/builtin/todotools/state.ts";
 import { getTodoWidgetModel } from "../../../src/core/extensions/builtin/todotools/todo-widget.ts";
-import { type LiveHarness, liveHarness, shipPhases } from "../todo-liveness-harness.ts";
+import { TodoWidgetComponent } from "../../../src/core/extensions/builtin/todotools/todo-widget-component.ts";
+import { type LiveHarness, liveHarness, plainTheme, shipPhases } from "../todo-liveness-harness.ts";
 
 // senpi#1146 case 1: an idle session must not draw a todo item as in progress.
 
@@ -20,25 +22,23 @@ function shipAndLaterPhases(): TodoPhase[] {
 }
 
 function activeRows(model: ReturnType<typeof getTodoWidgetModel>): string[] {
-	return (model?.rows ?? []).flatMap((row) =>
-		row.kind === "task" && row.task.status === "in_progress" ? [row.task.content] : [],
-	);
+	return (model?.tasks ?? []).filter((task) => task.status === "in_progress").map((task) => task.content);
 }
 
 function titleOf(model: ReturnType<typeof getTodoWidgetModel>): string | undefined {
-	const title = model?.rows[0];
-	return title?.kind === "label" ? title.text : undefined;
+	if (!model) return undefined;
+	return new TodoWidgetComponent({ requestRender: () => {} } as unknown as TUI, plainTheme, model, []).render(120)[0];
 }
 
 describe("todo widget model under session liveness (senpi#1146)", () => {
-	it("draws no active item and a paused title counting the open items of every phase while idle", () => {
+	it("draws no active item and a paused title counting the items of every phase while idle", () => {
 		const phases = shipAndLaterPhases();
 		const model = getTodoWidgetModel(phases, { working: false });
 
 		expect(activeRows(model)).toEqual([]);
-		// Two open items in the drawn phase plus two in a later one: the count covers the whole list.
+		// One item is closed in the drawn phase and one in a later phase: the count covers the whole list.
 		expect(titleOf(model)).toMatch(/paused/);
-		expect(titleOf(model)?.match(/\d+/g)).toEqual(["4"]);
+		expect(titleOf(model)?.match(/\d+/g)).toEqual(["2", "6"]);
 		// Drawing only: the stored list keeps its in-progress item.
 		expect(phases[0]?.tasks[1]?.status).toBe("in_progress");
 	});
@@ -63,22 +63,22 @@ describe("todo widget re-sync on liveness changes (senpi#1146)", () => {
 		harnesses.push(harness);
 
 		const started = await harness.resynced(() => harness.emit("session_start"));
-		expect(started).toContain("[ ] Open the pull request");
-		expect(started).not.toContain("[•]");
+		expect(started).toContain("todo  Open the pull request");
+		expect(started).not.toContain("now   Open");
 		expect(started?.split("\n")[0]).toMatch(/paused/);
 
 		harness.setIdle(false);
 		const working = await harness.resynced(() => harness.emit("agent_start"));
-		expect(working).toContain("[•] Open the pull request");
+		expect(working).toContain("now   Open the pull request");
 		expect(working?.split("\n")[0]).not.toMatch(/paused/);
 
 		harness.setIdle(true);
-		expect(await harness.resynced(() => harness.emit("agent_settled"))).not.toContain("[•]");
+		expect(await harness.resynced(() => harness.emit("agent_settled"))).not.toContain("now   Open");
 
-		expect(await harness.resynced(harness.wake("senpi-task", 1))).toContain("[•] Open the pull request");
-		expect(await harness.resynced(harness.wake("senpi-task", 0))).not.toContain("[•]");
+		expect(await harness.resynced(harness.wake("senpi-task", 1))).toContain("now   Open the pull request");
+		expect(await harness.resynced(harness.wake("senpi-task", 0))).not.toContain("now   Open");
 
-		expect(await harness.resynced(harness.wake("omo-dag", 1))).toContain("[•] Open the pull request");
-		expect(await harness.resynced(harness.wake("omo-dag", 0))).not.toContain("[•]");
+		expect(await harness.resynced(harness.wake("omo-dag", 1))).toContain("now   Open the pull request");
+		expect(await harness.resynced(harness.wake("omo-dag", 0))).not.toContain("now   Open");
 	});
 });

@@ -10,7 +10,11 @@ import {
 	visibleWidth,
 } from "@earendil-works/pi-tui";
 import type { AppKeybinding, KeybindingsManager } from "../../../core/keybindings.ts";
+import { centerInBorder, joinBorderStatus } from "./activity-status.ts";
 import type { StatusIndicator } from "./status-indicator.ts";
+
+/** Below this many columns beside a scroll label, only the indicator's spinner is drawn. */
+const MIN_STATUS_COLUMNS = 12;
 
 export type CustomEditorOptions = EditorOptions & {
 	/** Render working, compaction, summarization, and retry status in the editor's top border. */
@@ -29,7 +33,9 @@ export class CustomEditor extends Editor {
 	private configuredPaddingX: number;
 	private promptPaddingX: number;
 	private workingStatusIndicator: StatusIndicator | undefined;
+	private activityStatus: (() => readonly string[]) | undefined;
 	private replyLabel: string | undefined;
+	private scrolledDown = false;
 	public readonly embedWorkingStatus: boolean;
 	public actionHandlers: Map<AppKeybinding, () => void> = new Map();
 
@@ -62,7 +68,7 @@ export class CustomEditor extends Editor {
 
 	override render(width: number): string[] {
 		const lines = super.render(width);
-		if (width < 5 || lines[0]?.includes("↑")) return lines;
+		if (width < 5 || this.scrolledDown) return lines;
 		return lines.map((line, index) =>
 			index === 1 ? `${this.borderColor("❯")} ${line.slice(this.promptPaddingX)}` : line,
 		);
@@ -72,11 +78,22 @@ export class CustomEditor extends Editor {
 		this.workingStatusIndicator = indicator;
 	}
 
+	/** Statuses drawn after the indicator, or alone while none is active; read on every render. */
+	setActivityStatus(render: () => readonly string[]): void {
+		this.activityStatus = render;
+	}
+
+	/** Whether the top border has room for the activity statuses: a bound reply label takes it over. */
+	showsActivityStatus(): boolean {
+		return this.embedWorkingStatus && this.activityStatus !== undefined && !this.replyLabel;
+	}
+
 	setReplyLabel(label: string | undefined): void {
 		this.replyLabel = label;
 	}
 
 	protected override renderTopBorder(width: number, hiddenLineCount: number): string {
+		this.scrolledDown = hiddenLineCount > 0;
 		if (this.replyLabel && width >= 5) {
 			const label = truncateToWidth(this.replyLabel, width - 4, "…");
 			return (
@@ -85,47 +102,28 @@ export class CustomEditor extends Editor {
 				this.borderColor(` ${"─".repeat(Math.max(0, width - visibleWidth(label) - 4))}`)
 			);
 		}
-		if (!this.embedWorkingStatus || !this.workingStatusIndicator || width <= 0) {
-			return super.renderTopBorder(width, hiddenLineCount);
+		if (!this.embedWorkingStatus || width <= 0) return super.renderTopBorder(width, hiddenLineCount);
+
+		// The status keeps the middle of the border; the scroll label moves to its start.
+		const indicator = this.workingStatusIndicator;
+		const scrollLabel = hiddenLineCount > 0 ? `── ↑ ${hiddenLineCount} more ` : "";
+		const maxWidth = width - 2 - 2 * Math.max(2, visibleWidth(scrollLabel) + 1);
+		if (maxWidth >= (scrollLabel ? MIN_STATUS_COLUMNS : 1)) {
+			const working = indicator?.renderInBorder(maxWidth);
+			const parts = [...(working ? [working] : []), ...(this.activityStatus?.() ?? [])];
+			const status = joinBorderStatus(maxWidth, parts);
+			if (status) return centerInBorder(width, status, this.borderColor, scrollLabel);
 		}
+		if (!indicator) return super.renderTopBorder(width, hiddenLineCount);
 
-		let status = this.workingStatusIndicator.renderInBorder(Math.max(1, width - 5));
-		let statusWidth = visibleWidth(status);
-		if (statusWidth === 0) return super.renderTopBorder(width, hiddenLineCount);
-
-		const overflowLabel = hiddenLineCount > 0 ? ` ↑ ${hiddenLineCount} more ` : undefined;
-		const overflowLabelWidth = overflowLabel ? visibleWidth(overflowLabel) : 0;
-		const overflowStart = Math.floor((width - overflowLabelWidth) / 2);
-		const canFitOverflow = () =>
-			overflowLabel !== undefined && overflowLabelWidth + 2 <= width && overflowStart - (3 + statusWidth + 1) >= 1;
-
-		if (overflowLabel && !canFitOverflow()) {
-			status = this.workingStatusIndicator.renderSpinnerInBorder(width);
-			statusWidth = visibleWidth(status);
-		}
-
-		if (canFitOverflow()) {
-			const leftBlockWidth = 3 + statusWidth + 1;
-			return (
-				this.borderColor("── ") +
-				status +
-				this.borderColor(
-					` ${"─".repeat(overflowStart - leftBlockWidth)}${overflowLabel}${"─".repeat(width - overflowStart - overflowLabelWidth)}`,
-				)
-			);
-		}
-
-		if (width >= statusWidth + 5) {
-			return this.borderColor("── ") + status + this.borderColor(` ${"─".repeat(width - statusWidth - 4)}`);
-		}
-
-		status = this.workingStatusIndicator.renderSpinnerInBorder(width);
-		statusWidth = visibleWidth(status);
-		const prefixWidth = Math.min(3, Math.max(0, width - statusWidth));
+		const spinner = indicator.renderSpinnerInBorder(width);
+		const rule = Math.max(0, width - visibleWidth(spinner));
+		const left = Math.floor(rule / 2);
+		const lead = visibleWidth(scrollLabel) <= left ? scrollLabel : "";
 		return (
-			this.borderColor("─".repeat(prefixWidth)) +
-			status +
-			this.borderColor("─".repeat(Math.max(0, width - prefixWidth - statusWidth)))
+			this.borderColor(lead + "─".repeat(left - visibleWidth(lead))) +
+			spinner +
+			this.borderColor("─".repeat(rule - left))
 		);
 	}
 

@@ -17,6 +17,7 @@ interface FooterFixture {
 	width: number;
 	autoCompact: boolean;
 	compactionDelegated: boolean;
+	throughput?: number;
 }
 
 function createFixture(options: Partial<FooterSessionOptions> = {}): FooterFixture {
@@ -43,6 +44,7 @@ function renderFresh(fixture: FooterFixture): string[] {
 	const footer = new FooterComponent(fixture.session, fixture.data);
 	footer.setAutoCompactEnabled(fixture.autoCompact);
 	footer.setCompactionDelegated(fixture.compactionDelegated);
+	footer.setThroughput(fixture.throughput);
 	return footer.render(fixture.width);
 }
 
@@ -177,8 +179,16 @@ const INPUT_CHANGES: InputChange[] = [
 		},
 	},
 	{
+		name: "throughput",
+		apply: (fixture) => {
+			fixture.throughput = 52.4;
+			fixture.footer.setThroughput(52.4);
+		},
+	},
+	{
 		name: "session",
 		apply: (fixture) => {
+			fixture.throughput = undefined;
 			fixture.session = createFooterSession({ sessionName: "other session", modelId: "other-model" });
 			fixture.footer.setSession(fixture.session);
 		},
@@ -251,12 +261,12 @@ describe("FooterComponent render memo", () => {
 		Object.assign(fixture.data, {
 			getExtensionStatuses: () => new Map([["build", "compiling every package of the workspace"]]),
 		});
-		fixture.width = 24;
+		fixture.width = 48;
 		const changes: Array<[string, () => void]> = [
 			[
 				"width",
 				() => {
-					fixture.width = 16;
+					fixture.width = 44;
 				},
 			],
 			["theme", () => initTheme("light", false)],

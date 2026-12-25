@@ -29,9 +29,9 @@ describe("liveness watcher under builtin selection (senpi#1146)", () => {
 		const session = await loaderSession({ enabledBuiltinExtensions: ["todowrite"] });
 
 		await session.emit("session_start");
-		expect(session.todo()).not.toContain("[•]");
+		expect(session.todo()).not.toContain("now   Open");
 		await session.emit("agent_start");
-		expect(session.todo()).toContain("[•] Open the pull request");
+		expect(session.todo()).toContain("now   Open the pull request");
 	});
 
 	it.each([[["herdr", "todowrite"]], [["todowrite", "herdr"]]])(
@@ -82,10 +82,10 @@ describe("liveness watcher under builtin selection (senpi#1146)", () => {
 	it("keeps both consumers working when a denylist names the watcher's id", async () => {
 		const session = await loaderSession({ disabledBuiltinExtensions: ["session-liveness"] });
 		await session.emit("session_start");
-		expect(session.todo()).not.toContain("[•]");
+		expect(session.todo()).not.toContain("now   Open");
 
 		await session.emit("agent_start");
 		expect(session.pane()).toBe("working");
-		expect(session.todo()).toContain("[•] Open the pull request");
+		expect(session.todo()).toContain("now   Open the pull request");
 	});
 });

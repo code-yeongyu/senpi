@@ -233,7 +233,7 @@ export class WorkingStatusShimmer {
 	}
 }
 
-function formatWorkingStatusTextFrame(
+export function formatWorkingStatusTextFrame(
 	statusMessage: string,
 	animationElapsedMs: number,
 	style: WorkingStatusTextFrameStyle,

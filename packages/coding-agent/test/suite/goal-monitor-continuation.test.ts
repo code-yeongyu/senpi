@@ -734,7 +734,7 @@ describe("goal continuation while a monitor is active", () => {
 
 		const countdownStarted = waitForGoalStatus(
 			status,
-			(update) => update.key === GOAL_WAIT_STATUS_KEY && update.text?.includes("goal resumes in 10s") === true,
+			(update) => update.key === GOAL_WAIT_STATUS_KEY && update.text?.includes("goal resumes in 0:10") === true,
 		);
 		await runUserInitiatedTurn(handlers, ctx);
 		await countdownStarted;
@@ -742,7 +742,7 @@ describe("goal continuation while a monitor is active", () => {
 
 		const countdownAdvanced = waitForGoalStatus(
 			status,
-			(update) => update.key === GOAL_WAIT_STATUS_KEY && update.text?.includes("goal resumes in 5s") === true,
+			(update) => update.key === GOAL_WAIT_STATUS_KEY && update.text?.includes("goal resumes in 0:05") === true,
 		);
 		await vi.advanceTimersByTimeAsync(GOAL_USER_GRACE_DELAY_MS / 2);
 		await countdownAdvanced;
@@ -776,7 +776,7 @@ describe("goal continuation while a monitor is active", () => {
 
 		const countdownStarted = waitForGoalStatus(
 			status,
-			(update) => update.key === GOAL_WAIT_STATUS_KEY && update.text?.includes("goal resumes in 10s") === true,
+			(update) => update.key === GOAL_WAIT_STATUS_KEY && update.text?.includes("goal resumes in 0:10") === true,
 		);
 		await runUserInitiatedTurn(handlers, ctx);
 		await countdownStarted;

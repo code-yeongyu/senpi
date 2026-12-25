@@ -4469,6 +4469,10 @@
       "class": "constant",
       "reason": "lookup data literal; never written after load"
     },
+    "packages/coding-agent/src/core/extensions/builtin/goal/wait-progress.ts#SHOWN_ELSEWHERE": {
+      "class": "constant",
+      "reason": "lookup data literal; never written after load"
+    },
     "packages/coding-agent/src/core/extensions/builtin/gpt-account.ts#STILL_BLOCKED_REASON": {
       "class": "constant",
       "reason": "lookup data literal; never written after load"
@@ -6254,6 +6258,10 @@
       "reason": "lookup data literal; never written after load"
     },
     "packages/coding-agent/src/core/extensions/builtin/todotools/todo-format.ts#HANDOFF_CUES": {
+      "class": "constant",
+      "reason": "lookup data literal; never written after load"
+    },
+    "packages/coding-agent/src/core/extensions/builtin/todotools/todo-widget-component.ts#BADGES": {
       "class": "constant",
       "reason": "lookup data literal; never written after load"
     },
@@ -9042,6 +9050,14 @@
       "reason": "lookup collection filled at load; never written after load"
     },
     "packages/coding-agent/src/modes/interactive/account-failover-notice.ts#ACCOUNT_FAILOVER_REASONS": {
+      "class": "constant",
+      "reason": "lookup data literal; never written after load"
+    },
+    "packages/coding-agent/src/modes/interactive/components/activity-status.ts#ACTIVITY_STATUS_KEYS": {
+      "class": "constant",
+      "reason": "lookup data literal; never written after load"
+    },
+    "packages/coding-agent/src/modes/interactive/components/activity-status.ts#LIFECYCLE_LABELS": {
       "class": "constant",
       "reason": "lookup data literal; never written after load"
     },

@@ -7,23 +7,17 @@ import { getTodoMarker, isIncompleteTodo, sanitizeTodoText } from "./todo-format
 import { nextActionableTask } from "./todo-query.ts";
 import type { TodoItem, TodoPhase } from "./todo-types.ts";
 
-const TODO_WIDGET_MAX_LINES = 10;
-const TODO_WIDGET_HEADER_LINES = 2;
-const TODO_WIDGET_RECENT_TASKS = 2;
-
-export type TodoWidgetRow =
-	| {
-			readonly kind: "label";
-			readonly text: string;
-	  }
-	| {
-			readonly kind: "task";
-			readonly task: TodoItem;
-	  };
+/** The widget sits right above the prompt, so it shows only the tasks around the active one. */
+const TODO_WIDGET_MAX_TASKS = 3;
 
 export type TodoWidgetModel = {
 	readonly phaseName: string;
-	readonly rows: readonly TodoWidgetRow[];
+	/** The active task with its neighbors, in list order. */
+	readonly tasks: readonly TodoItem[];
+	/** Tasks of every phase, and how many of them are no longer open. */
+	readonly total: number;
+	readonly closed: number;
+	readonly paused: boolean;
 };
 
 /** Whether the session is working or has live background work; only then is an item drawn as active. */
@@ -35,78 +29,41 @@ function getActivePhase(phases: readonly TodoPhase[]): TodoPhase | undefined {
 	return phases.find((phase) => phase.tasks.includes(activeTask));
 }
 
-function formatOmittedTasks(count: number, direction: "earlier" | "later"): string {
-	return `... (${count} ${direction} task${count === 1 ? "" : "s"})`;
-}
-
 function formatTask(todo: TodoItem): string {
 	return `${getTodoMarker(todo.status)} ${sanitizeTodoText(todo.content)}`;
 }
 
-function label(text: string): TodoWidgetRow {
-	return { kind: "label", text };
-}
-
-function taskRow(task: TodoItem): TodoWidgetRow {
-	return { kind: "task", task };
-}
-
-function pausedRow(row: TodoWidgetRow): TodoWidgetRow {
-	return row.kind === "task" && row.task.status === "in_progress" ? taskRow({ ...row.task, status: "pending" }) : row;
+function pausedTask(task: TodoItem): TodoItem {
+	return task.status === "in_progress" ? { ...task, status: "pending" } : task;
 }
 
 export function getTodoWidgetModel(
 	phases: readonly TodoPhase[],
 	liveness: TodoWidgetLiveness,
 ): TodoWidgetModel | undefined {
-	const window = getActivePhaseWindow(phases);
-	if (!window) return undefined;
-	if (liveness.working) return window;
-	// Not working: no row carries the active mark and the title says so (senpi#1146).
-	const openCount = phases.reduce((count, phase) => count + phase.tasks.filter(isIncompleteTodo).length, 0);
-	const [, ...body] = window.rows;
+	const phase = getActivePhase(phases);
+	if (!phase) return undefined;
+	const visible = getTasksAroundActive(phase);
+	const tasks = phases.flatMap((each) => each.tasks);
 	return {
-		phaseName: window.phaseName,
-		rows: [label(`Todo · paused · ${openCount} open`), ...body.map(pausedRow)],
+		phaseName: phase.name,
+		// Not working: no task carries the active mark and the title says so (senpi#1146).
+		tasks: liveness.working ? visible : visible.map(pausedTask),
+		total: tasks.length,
+		closed: tasks.filter((task) => !isIncompleteTodo(task)).length,
+		paused: !liveness.working,
 	};
 }
 
-function getActivePhaseWindow(phases: readonly TodoPhase[]): TodoWidgetModel | undefined {
-	const activePhase = getActivePhase(phases);
-	if (!activePhase) return undefined;
-	const header = [label("Todo"), label(sanitizeTodoText(activePhase.name))];
-	const taskRows = activePhase.tasks.map(taskRow);
-	if (header.length + taskRows.length <= TODO_WIDGET_MAX_LINES) {
-		return {
-			phaseName: activePhase.name,
-			rows: [...header, ...taskRows],
-		};
-	}
-
-	const activeTask = nextActionableTask([activePhase]);
-	if (!activeTask) return undefined;
-	const activeIndex = activePhase.tasks.indexOf(activeTask);
-	const firstVisibleTask = Math.max(0, activeIndex - TODO_WIDGET_RECENT_TASKS);
-	const earlierOmitted = firstVisibleTask;
-	const bodyBudget = TODO_WIDGET_MAX_LINES - TODO_WIDGET_HEADER_LINES;
-	const recentAndActive = activePhase.tasks.slice(firstVisibleTask, activeIndex + 1).map(taskRow);
-	const earlierMarkerRows = earlierOmitted > 0 ? 1 : 0;
-	const pendingAfterActive = activePhase.tasks.slice(activeIndex + 1).filter((todo) => todo.status === "pending");
-	const upcomingBudget = bodyBudget - recentAndActive.length - earlierMarkerRows;
-	const visibleUpcomingCount =
-		pendingAfterActive.length > upcomingBudget ? Math.max(0, upcomingBudget - 1) : pendingAfterActive.length;
-	const laterOmitted = pendingAfterActive.length - visibleUpcomingCount;
-
-	return {
-		phaseName: activePhase.name,
-		rows: [
-			...header,
-			...(earlierOmitted > 0 ? [label(formatOmittedTasks(earlierOmitted, "earlier"))] : []),
-			...recentAndActive,
-			...pendingAfterActive.slice(0, visibleUpcomingCount).map(taskRow),
-			...(laterOmitted > 0 ? [label(formatOmittedTasks(laterOmitted, "later"))] : []),
-		],
-	};
+/** The task before the active one, the active one and the next pending one; at either end of the list, more from the other side. */
+function getTasksAroundActive(phase: TodoPhase): readonly TodoItem[] {
+	const activeTask = nextActionableTask([phase]);
+	if (phase.tasks.length <= TODO_WIDGET_MAX_TASKS || !activeTask) return phase.tasks;
+	const activeIndex = phase.tasks.indexOf(activeTask);
+	const upcoming = phase.tasks.slice(activeIndex + 1).filter((task) => task.status === "pending");
+	const candidates = [...phase.tasks.slice(0, activeIndex + 1), ...upcoming];
+	const start = Math.max(0, Math.min(activeIndex - 1, candidates.length - TODO_WIDGET_MAX_TASKS));
+	return candidates.slice(start, start + TODO_WIDGET_MAX_TASKS);
 }
 
 export function getTodoWidgetLines(
@@ -115,5 +72,9 @@ export function getTodoWidgetLines(
 ): string[] | undefined {
 	const model = getTodoWidgetModel(phases, liveness);
 	if (!model) return undefined;
-	return model.rows.map((row) => (row.kind === "label" ? row.text : formatTask(row.task)));
+	return [
+		model.paused ? `Todo · paused · ${model.total - model.closed} open` : "Todo",
+		sanitizeTodoText(model.phaseName),
+		...model.tasks.map(formatTask),
+	];
 }

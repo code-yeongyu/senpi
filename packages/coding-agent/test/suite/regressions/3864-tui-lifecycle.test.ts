@@ -19,10 +19,11 @@ afterEach(async () => {
 
 const terminal = (h?: Harness) => createTuiLifecycle(cleanups, h);
 
-it("renders initial lifecycle status and live named child/background waits from the real bus, matching RPC content", async () => {
+it("renders initial lifecycle status and counts live child/background waits from the real bus, while RPC names them", async () => {
 	const { h, publish } = await createLifecycleHarness();
 	const { mode } = await terminal(h);
-	expect(render(mode)).toContain(h.session.lifecycle.state);
+	expect(h.session.lifecycle.state).toBe("done");
+	expect(render(mode)).not.toContain("Done");
 	const records: object[] = [];
 	cleanups.push(subscribeSessionRecords(h.session, (record) => records.push(record)));
 	publish("wake_source_state", {
@@ -43,30 +44,31 @@ it("renders initial lifecycle status and live named child/background waits from 
 		lifecycle: { ...lifecycle, observedAt: expect.any(String) },
 	});
 	const output = render(mode);
-	expect(output).toContain("waiting_children");
-	expect(output).toContain("children: 2");
-	for (const source of [...(lifecycle.waitingOn?.childSources ?? []), ...(lifecycle.waitingOn?.background ?? [])])
-		for (const item of source.items ?? []) expect(output).toContain(item.label ?? item.id);
+	expect(output).toContain("Waiting for 2 subagents · 1 terminal");
+	for (const name of ["Compile parser", "Watch build"]) expect(JSON.stringify(lifecycle.waitingOn)).toContain(name);
 	render(mode, 40);
 });
 
 it.each([
 	{
 		state: "waiting_children" as const,
+		label: "Waiting for 1 subagent",
 		lastStop: { cause: "deadline" as const, deadline: "max_runtime" as const },
 		text: "deadline: max_runtime",
 	},
 	{
 		state: "waiting_human" as const,
+		label: "Waiting for you",
 		lastStop: { cause: "goal_guard" as const, guard: "cap" },
 		text: "goal_guard: cap",
 	},
 	{
 		state: "waiting_human" as const,
+		label: "Waiting for you",
 		lastStop: { cause: "todo_guard" as const, todo: "cap" as const },
 		text: "todo_guard: cap",
 	},
-])("renders $text independently of the coarse state", async ({ state, lastStop, text }) => {
+])("renders $text independently of the coarse state", async ({ state, label, lastStop, text }) => {
 	const { harness, mode, base } = await terminal();
 	emit(harness.session, {
 		...base,
@@ -86,15 +88,15 @@ it.each([
 			],
 		},
 	});
-	expect(render(mode)).toContain(state);
+	expect(render(mode)).toContain(label);
 	expect(render(mode)).toContain(text);
 	expect(render(mode)).toContain("goal_blocked");
 });
 
-it("renders a lost child failure and named child reports without inventing model activity", async () => {
+it("renders a lost child failure and a reported child without inventing model activity", async () => {
 	const { harness, mode, base } = await terminal();
 	emit(harness.session, { ...base, state: "failed", failure: { reason: "lost", taskId: "lost-task", runEpoch: 2 } });
-	expect(render(mode)).toContain("failed");
+	expect(render(mode)).toContain("Failed");
 	expect(render(mode)).toContain("lost");
 	expect(render(mode)).toContain("lost-task");
 	emit(harness.session, {
@@ -116,7 +118,7 @@ it("renders a lost child failure and named child reports without inventing model
 			],
 		},
 	});
-	expect(render(mode)).toContain("Review schema");
+	expect(render(mode)).toContain("Waiting for 1 subagent");
 	expect(render(mode)).not.toContain("activity: model");
 });
 
@@ -154,7 +156,7 @@ it("renders same-seq outstanding counts 1,2,1 and rejects replays, older seq, fo
 	expect(renderEffect).not.toHaveBeenCalled();
 	// Equal-seq content must not replace ordinary state or replay its render effects.
 	emit(harness.session, { ...update(4, 2), state: "failed", failure: { reason: "lost" } });
-	expect(render(mode)).toContain("running");
+	expect(render(mode)).toContain("Running");
 	expect(render(mode)).not.toContain("lost");
 	emit(harness.session, { ...base, seq: 101, state: "done", completionId: "once" });
 	const completed = render(mode);
@@ -188,7 +190,7 @@ it("synchronizes a new activity owner only from the current authoritative snapsh
 	expect(render(mode)).toBe(current);
 	// A newer legacy state keeps its ordinary semantics; equal legacy state is not an activity tombstone.
 	emit(harness.session, { ...base, seq: 101, state: "waiting_background", activityRevision: undefined });
-	expect(render(mode)).toContain("waiting_background");
+	expect(render(mode)).toContain("Waiting for background work");
 	expect(render(mode)).not.toContain("activity: model");
 });
 
@@ -242,7 +244,7 @@ it("retains same-owner high water, fences replacement at equal seq and detaches 
 		failure: { reason: "lost" },
 		activityRevision: { instanceId: "unknown", revision: 1 },
 	});
-	expect(render(mode)).toContain("failed");
+	expect(render(mode)).toContain("Failed");
 	expect(render(mode)).not.toContain("activity: model");
 	Reflect.set(mode, "isInitialized", false);
 	mode.stop({ restoreStderr: false });
@@ -265,7 +267,8 @@ it("keeps rendered compaction and retry detail when versioned activity clears", 
 		emit(harness.session, { ...base, seq: kind === "retry" ? 101 : 100, activity: undefined });
 		expect(stripVTControlCharacters(status.render(80).join("\n"))).toContain(`${kind} progress`);
 		expect(detail.dispose).not.toHaveBeenCalled();
-		expect(render(mode)).toContain("running");
+		// The indicator already says the session is busy, so the coarse state is not repeated beside it.
+		expect(render(mode)).not.toContain("Running");
 		expect(render(mode)).not.toContain("activity: model");
 	}
 });

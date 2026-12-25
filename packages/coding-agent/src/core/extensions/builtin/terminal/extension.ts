@@ -127,8 +127,6 @@ function bindNotifiers(pi: ExtensionAPI, state: TerminalExtensionState): void {
 }
 
 export function registerTerminalExtension(pi: ExtensionAPI): void {
-	let reducedMotion = false;
-	let agentBusy = false;
 	let stopReplay: (() => void) | undefined;
 	const state: TerminalExtensionState = {
 		bundle: null,
@@ -140,14 +138,9 @@ export function registerTerminalExtension(pi: ExtensionAPI): void {
 				const ctx = state.ctx;
 				ctx?.ui.setStatus(
 					MONITOR_STATUS_KEY,
-					status === undefined || ctx.mode !== "tui"
-						? status
-						: ctx.ui.theme.bg("selectedBg", ctx.ui.theme.fg("text", status)),
+					status === undefined || ctx.mode !== "tui" ? status : ctx.ui.theme.fg("dim", status),
 				);
 			},
-			// Pulse only in the TUI while the agent idles on its monitors; a busy turn already has
-			// the working spinner, and non-TUI hosts would just receive extra status events.
-			animate: () => !reducedMotion && !agentBusy && state.ctx?.mode === "tui",
 		}),
 		ctx: undefined,
 		shellPath: undefined,
@@ -197,8 +190,6 @@ export function registerTerminalExtension(pi: ExtensionAPI): void {
 		const settingsManager = SettingsManager.create(ctx.cwd, ctx.agentDir, { projectTrusted: ctx.isProjectTrusted() });
 		state.settings = loadTerminalSettings(settingsManager);
 		state.shellPath = settingsManager.getShellPath();
-		reducedMotion = settingsManager.getReducedMotion();
-		agentBusy = false;
 		bindNotifiers(pi, state);
 		const sessionKey = sessionKeyOf(ctx);
 		if (event.reason === "reload") {
@@ -243,14 +234,6 @@ export function registerTerminalExtension(pi: ExtensionAPI): void {
 			await startPersistence({ pi, state, toolCtx, sessionKey });
 		}
 		syncToolset(pi, state);
-	});
-
-	pi.on("agent_start", () => {
-		agentBusy = true;
-	});
-
-	pi.on("agent_end", () => {
-		agentBusy = false;
 	});
 
 	pi.on("session_parked", () => {

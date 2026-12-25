@@ -1,7 +1,23 @@
 import { sanitizeTerminalLabel } from "@earendil-works/pi-tui";
-import type { SessionLifecycle } from "../../core/session-lifecycle-types.ts";
+import { hiddenWork } from "../../core/extensions/builtin/goal/wait-progress.ts";
+import type { LifecycleWaits, SessionLifecycle } from "../../core/session-lifecycle-types.ts";
 
 export const LIFECYCLE_STATUS_KEY = "session-lifecycle";
+
+/** Background sources the footer's `watching` status or the goal countdown already shows. */
+const MONITOR_SOURCE = /^(?:terminal-monitors|goal-monitor)$/;
+
+/** What a waiting session waits for, as counts: the names are in the rows below the prompt and in the RPC record. */
+function waitingWork(state: SessionLifecycle["state"], waits: LifecycleWaits): string[] {
+	if (state !== "waiting_children" && state !== "waiting_background") return [];
+	const counts: Record<string, number> = {};
+	for (const { source, activeCount } of waits.background) counts[source] = (counts[source] ?? 0) + activeCount;
+	return [
+		...(waits.children > 0 ? [waits.children === 1 ? "1 subagent" : `${waits.children} subagents`] : []),
+		...hiddenWork(counts),
+		...(waits.backgroundOmitted ? [`+${waits.backgroundOmitted} background sources`] : []),
+	];
+}
 
 /** Coarse state and activity have different high-water marks. Only a bound snapshot can change owners. */
 export class LifecycleStatus {
@@ -58,21 +74,14 @@ export class LifecycleStatus {
 		}
 	}
 
+	/** The state and its reasons; undefined when the session only watches monitors that have their own status. */
 	text(): string | undefined {
 		const snapshot = this.snapshot;
 		if (!snapshot) return undefined;
 		const parts: string[] = [snapshot.state];
 		const waits = snapshot.waitingOn;
 		if (waits) {
-			if (waits.children > 0) parts.push(`children: ${waits.children}`);
-			for (const source of [...(waits.childSources ?? []), ...waits.background]) {
-				parts.push(`${source.source}: ${source.activeCount}`);
-				for (const item of source.items ?? []) parts.push(item.label ?? item.id);
-				if (source.omittedItems) parts.push(`+${source.omittedItems} named items`);
-			}
-			if (waits.backgroundOmitted) parts.push(`+${waits.backgroundOmitted} background sources`);
-			for (const child of waits.childReports ?? []) parts.push(`${child.label ?? child.taskId}: ${child.state}`);
-			if (waits.childReportsOmitted) parts.push(`+${waits.childReportsOmitted} child reports`);
+			parts.push(...waitingWork(snapshot.state, waits));
 			for (const wait of waits.human) parts.push(wait.childLabel ? `${wait.kind}: ${wait.childLabel}` : wait.kind);
 		}
 		const stop = snapshot.lastStop;
@@ -86,6 +95,9 @@ export class LifecycleStatus {
 		if (activity?.kind === "tool")
 			parts.push(`activity: ${activity.toolName} (outstanding: ${activity.outstanding})`);
 		else if (activity?.kind === "model") parts.push("activity: model");
+		const monitors = snapshot.state === "waiting_background" ? (waits?.background ?? []) : [];
+		if (parts.length === 1 && monitors.length > 0 && monitors.every(({ source }) => MONITOR_SOURCE.test(source)))
+			return undefined;
 		return sanitizeTerminalLabel(parts.join(" · "));
 	}
 }

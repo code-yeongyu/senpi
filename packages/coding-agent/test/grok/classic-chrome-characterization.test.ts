@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
-import { Container, setCapabilities, TUI, visibleWidth } from "@earendil-works/pi-tui";
+import { mixColors, Container, setCapabilities, TUI, visibleWidth } from "@earendil-works/pi-tui";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { VirtualTerminal } from "../../../tui/test/virtual-terminal.ts";
 import type { AgentSession } from "../../src/core/agent-session.ts";
@@ -12,7 +12,7 @@ import { FooterComponent } from "../../src/modes/interactive/components/footer.t
 import { WorkingStatusIndicator } from "../../src/modes/interactive/components/status-indicator.ts";
 import { ToolExecutionComponent } from "../../src/modes/interactive/components/tool-execution.ts";
 import { InteractiveMode } from "../../src/modes/interactive/interactive-mode.ts";
-import { getResolvedThemeColors, initTheme } from "../../src/modes/interactive/theme/theme.ts";
+import { getResolvedThemeColors, initTheme, theme } from "../../src/modes/interactive/theme/theme.ts";
 
 type HeaderFixture = {
 	isInitialized: boolean;
@@ -285,11 +285,19 @@ describe("classic chrome characterization", () => {
 		const footer = new FooterComponent(createFooterSession(), footerData);
 		const rendered = footer.render(80).join("\n");
 		const expected =
-			fg(tokenRgb("accent"), "/tmp/project") +
-			fg(tokenRgb("borderMuted"), " • ") +
-			fg(tokenRgb("muted"), "25K/200K (12.3%) (auto)") +
-			" ".repeat(36) +
-			fg(tokenRgb("accent"), "faux-1");
+			fg(tokenRgb("muted"), "/tmp/") +
+			theme.bold(fg(tokenRgb("accent"), "project")) +
+			" ".repeat(62) +
+			theme.bold(fg(tokenRgb("accent"), "faux-1")) +
+			"\n" +
+			" ".repeat(56) +
+			theme.style(" 2", {
+				fg: "text",
+				bg: mixColors(theme.colors.selectedBg, theme.colors.success, 0.2, "srgb"),
+			}) +
+			theme.style("5K/200K ", { fg: "text", bg: "selectedBg" }) +
+			theme.style("(12.3%) ", { fg: "text", bg: "selectedBg", bold: true }) +
+			fg(tokenRgb("dim"), "(auto)");
 		expect(rendered).toBe(expected);
 	});
 
