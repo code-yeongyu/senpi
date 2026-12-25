@@ -1,7 +1,7 @@
 import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import goalExtension from "../../src/core/extensions/builtin/goal/index.ts";
 import { createGoal, readGoal } from "../../src/core/extensions/builtin/goal/store.ts";
 import { goalStoreRef } from "../../src/core/extensions/builtin/goal/store-ref.ts";
@@ -12,11 +12,13 @@ import {
 } from "../../src/core/extensions/builtin/session-liveness/connect.ts";
 import sessionLivenessExtension from "../../src/core/extensions/builtin/session-liveness/index.ts";
 import registerTerminalExtension from "../../src/core/extensions/builtin/terminal/index.ts";
+import { TerminalManager } from "../../src/core/extensions/builtin/terminal/manager.ts";
+import { TERMINAL_NOTIFICATION_CUSTOM_TYPE } from "../../src/core/extensions/builtin/terminal/notify.ts";
 import { whenRestoreDecided } from "../../src/core/extensions/builtin/terminal/restore-session.ts";
 import { emitSessionShutdownEvent } from "../../src/core/extensions/runner.ts";
 import type { ExtensionAPI, ExtensionFactory, SessionStopReport } from "../../src/core/extensions/types.ts";
 import { SessionManager } from "../../src/core/session-manager.ts";
-import { createHarness, type Harness } from "./harness.ts";
+import { createHarness, getMessageText, type Harness } from "./harness.ts";
 
 // oh-my-openagent#14390: one stop ends everything the session owns, and a restart brings none of it back.
 
@@ -63,6 +65,7 @@ function extensions(stopped: string[]) {
 
 const harnesses: Harness[] = [];
 afterEach(async () => {
+	vi.restoreAllMocks();
 	for (const harness of harnesses.splice(0).reverse()) {
 		await harness.session.executeTool("kill_bash", { all: true }).catch(() => undefined);
 		harness.cleanup();
@@ -122,6 +125,23 @@ function blockStateDirRemoval(harness: Harness): void {
 	const stateRoot = join(harness.sessionManager.getSessionDir(), "extensions", "terminal", "state");
 	rmSync(stateRoot, { recursive: true, force: true });
 	writeFileSync(stateRoot, "");
+}
+
+const LOOKUP_FAILED = "listing the running programs failed: query failed";
+
+/** The lookup of the programs these commands started fails, as it can on the Windows pipe fallback (senpi#9454). */
+function failLookupFor(...commands: string[]): void {
+	const create = TerminalManager.prototype.create;
+	vi.spyOn(TerminalManager.prototype, "create").mockImplementation(async function (
+		this: TerminalManager,
+		shell,
+		options,
+	) {
+		const created = await create.call(this, shell, options);
+		if (commands.includes(created.runtime.requestedCommand))
+			vi.spyOn(created.runtime.session, "programsMayRemain", "get").mockReturnValue(LOOKUP_FAILED);
+		return created;
+	});
 }
 
 /** The model obeys "then stop" inside a turn: it calls `stop_session` by name, and the report comes back as the result. */
@@ -315,5 +335,47 @@ describe("session stop (oh-my-openagent#14390)", () => {
 				.flatMap((owner) => owner.stopped),
 		).toEqual([]);
 		expect(report.owners.flatMap((owner) => owner.failed)).toEqual([]);
+	});
+
+	it("reports the shell and the monitor whose programs may still run, and still stops both", async () => {
+		const watched = "while true; do echo tick; sleep 30; done";
+		failLookupFor("sleep 300", watched);
+		const first = await open([]);
+		await armEverything(first);
+
+		const report = await modelStops(first);
+
+		const terminal = report.owners.find((owner) => owner.extensionPath === "<builtin:terminal>");
+		expect(terminal?.stopped.map((item) => item.kind).sort()).toEqual(["background_shell", "monitor"]);
+		expect(terminal?.failed).toEqual([
+			expect.objectContaining({ kind: "monitor", label: "release watch" }),
+			expect.objectContaining({ kind: "background_shell", label: "long build" }),
+		]);
+		for (const [index, command] of [watched, "sleep 300"].entries()) {
+			expect(terminal?.failed[index]?.reason).toContain("Programs it started may still be running");
+			expect(terminal?.failed[index]?.reason).toContain(LOOKUP_FAILED);
+			expect(terminal?.failed[index]?.reason).toContain(command);
+		}
+		expect(stopText(first)).toContain(LOOKUP_FAILED);
+	});
+
+	it("the exit notice of a killed background shell says that its programs may still run", async () => {
+		failLookupFor("sleep 300");
+		const harness = await createHarness({ extensionFactories: [registerTerminalExtension] });
+		harnesses.push(harness);
+		await harness.session.bindExtensions({ mode: "tui" });
+		const notified = new Promise<string>((resolve) => {
+			harness.session.subscribe((event) => {
+				if (event.type !== "message_end" || event.message.role !== "custom") return;
+				if (event.message.customType === TERMINAL_NOTIFICATION_CUSTOM_TYPE) resolve(getMessageText(event.message));
+			});
+		});
+		await harness.session.executeTool("bash", { command: "sleep 300", run_in_background: true });
+
+		await harness.session.executeTool("kill_bash", { all: true });
+
+		const notice = await notified;
+		expect(notice).toContain("Programs it started may still be running");
+		expect(notice).toContain(LOOKUP_FAILED);
 	});
 });

@@ -79,6 +79,11 @@ export interface TerminalExitView {
 	 * turn that started it; absent when the stop took the session's whole background set (senpi#7862).
 	 */
 	readonly stoppedByInterrupt?: { readonly turnId?: string };
+	/**
+	 * What the stop that ended the session could not account for (`StoppedSession`); undefined when it accounted for all,
+	 * or nothing stopped it. Required, so that a view cannot leave it out unnoticed.
+	 */
+	readonly programsWarning: string | undefined;
 	fullOutput(): string;
 }
 

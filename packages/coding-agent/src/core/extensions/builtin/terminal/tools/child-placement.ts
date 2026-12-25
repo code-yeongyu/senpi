@@ -57,6 +57,7 @@ export type TerminalBackgroundWake =
 			readonly exit: TerminalExitView["exitResult"];
 			readonly output: string;
 			readonly autoReapedAfterMinutes?: number;
+			readonly programsWarning: string | undefined;
 	  }
 	| {
 			readonly event: "background_reap_failed";
@@ -100,27 +101,17 @@ function parseBackgroundWake(value: unknown): TerminalBackgroundWake | undefined
 		const exit: unknown = Reflect.get(value, "exit");
 		if (typeof output !== "string" || (exit !== null && typeof exit !== "object")) return undefined;
 		const autoReapedAfterMinutes = optionalMinutes(Reflect.get(value, "autoReapedAfterMinutes"));
+		const programsWarning: unknown = Reflect.get(value, "programsWarning");
 		return {
 			event,
 			id,
 			exit: exit as TerminalExitView["exitResult"],
 			output,
 			...(autoReapedAfterMinutes === undefined ? {} : { autoReapedAfterMinutes }),
+			programsWarning: typeof programsWarning === "string" ? programsWarning : undefined,
 		};
 	}
 	return undefined;
-}
-
-function exitView(
-	exit: TerminalExitView["exitResult"],
-	output: string,
-	autoReapedAfterMinutes?: number,
-): TerminalExitView {
-	return {
-		exitResult: exit,
-		fullOutput: () => output,
-		...(autoReapedAfterMinutes === undefined ? {} : { autoReapedAfterMinutes }),
-	};
 }
 
 function bashIdOf(value: unknown): string | undefined {
@@ -206,19 +197,25 @@ function backgroundRelay(ctx: TerminalToolContext): Pick<ToolChildJob, "wake" | 
 				return;
 			}
 			running.delete(wake.id);
-			ctx.onBackgroundExit?.(wake.id, exitView(wake.exit, wake.output, wake.autoReapedAfterMinutes));
+			ctx.onBackgroundExit?.(wake.id, {
+				exitResult: wake.exit,
+				fullOutput: () => wake.output,
+				...(wake.autoReapedAfterMinutes === undefined
+					? {}
+					: { autoReapedAfterMinutes: wake.autoReapedAfterMinutes }),
+				programsWarning: wake.programsWarning,
+			});
 		},
 		childExited: (generation) => {
 			for (const [id, startedOn] of running) {
 				if (startedOn !== generation) continue;
 				running.delete(id);
-				ctx.onBackgroundExit?.(
-					id,
-					exitView(
-						{ exitCode: null, signal: null, timedOut: false, cancelled: true },
+				ctx.onBackgroundExit?.(id, {
+					exitResult: { exitCode: null, signal: null, timedOut: false, cancelled: true },
+					fullOutput: () =>
 						`The session's tool child (generation ${generation}) exited, which ended this session and every process it started.`,
-					),
-				);
+					programsWarning: undefined,
+				});
 			}
 		},
 	};

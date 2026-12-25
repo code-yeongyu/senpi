@@ -15,6 +15,7 @@ import {
 	KILLED_SESSION_EXIT_GRACE_MS,
 	TERMINAL_BASH_TOOL,
 } from "../shared.ts";
+import { looksForPrograms, settledSession } from "../stop-result.ts";
 import {
 	errorResult,
 	noticedResult,
@@ -25,7 +26,6 @@ import {
 import { backgroundStart, trackBackgroundSession } from "./background-auto-reap.ts";
 import { createForegroundDetachGate } from "./foreground-detach.ts";
 import { resolveForegroundWindowSeconds, SLEEP_WAIT_WINDOW_SECONDS } from "./foreground-window.ts";
-import { programsMayRemainText } from "./kill-bash.ts";
 import { classifySleepWait, type SleepWaitClassification } from "./sleep-wait.ts";
 import { describeExit, type SpawnRequest, spawnCommandSession } from "./spawn.ts";
 
@@ -258,11 +258,16 @@ function raceExitWithKillGrace(
  * `answerDueAt` even while the stop goes on: a caller such as an eval cell gives up shortly after that.
  */
 async function timedOutPrograms(runtime: TerminalRuntimeSession, answerDueAt: number): Promise<string | undefined> {
-	if (runtime.session.stopLookupMs === undefined) return undefined;
-	if (!runtime.exited)
-		return `Its shell (process id ${runtime.session.pid}) and the programs it started may still be running: senpi was still stopping them when this answer was due. The command was: ${runtime.requestedCommand}`;
-	await runtime.session.settlePrograms(Math.max(1, answerDueAt - Date.now()));
-	return runtime.programsMayRemain === undefined ? undefined : programsMayRemainText(runtime, "was ended");
+	const stopped = await settledSession(runtime, Math.max(1, answerDueAt - Date.now()));
+	switch (stopped.kind) {
+		case "ended":
+			return undefined;
+		case "programs_may_remain":
+			return stopped.warning;
+		case "still_running":
+			if (!looksForPrograms(runtime)) return undefined;
+			return `Its shell (process id ${runtime.session.pid}) and the programs it started may still be running: senpi was still stopping them when this answer was due. The command was: ${runtime.requestedCommand}`;
+	}
 }
 
 /**
@@ -311,6 +316,7 @@ function scheduleDetachedSweep(
 	}
 	timer = setTimeout(() => {
 		clearSweep();
+		// The session's exit report says how this stop went (`trackBackgroundSession`).
 		if (!runtime.exited) void ctx.manager.stop(id).catch(() => {});
 	}, remainingMs);
 }
