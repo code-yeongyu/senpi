@@ -51,6 +51,18 @@ export function engineWakeSource(customType: string): string {
 	return customType;
 }
 
+/**
+ * Whether a wake reports something that already happened (a watched line, an ended command or cell), not a request that
+ * the current run goes on. Its sender counts it as delivered, so a person's stop must not lose it.
+ */
+export function reportsPastEvent(customType: string): boolean {
+	return (
+		customType.startsWith("senpi-monitor:") ||
+		customType.startsWith("senpi-terminal:") ||
+		customType.startsWith("senpi-codemode:")
+	);
+}
+
 /** One session-scoped hold ledger, independent of the transcript leaf. */
 export class EngineTurnHold {
 	private records = new Map<string, SessionHold>();

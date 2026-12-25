@@ -196,6 +196,7 @@ import {
 	engineTurnHoldHistory,
 	engineWakeSource,
 	type HoldKind,
+	reportsPastEvent,
 	type SessionHoldEvent,
 } from "./engine-turn-hold.ts";
 import { EngineTurnInput } from "./engine-turn-input.ts";
@@ -2090,8 +2091,11 @@ export class AgentSession {
 	private readonly _abortProvenance = new AgentAbortProvenance();
 	private _deadlineTracker!: AgentDeadlineTracker;
 	private readonly _agentSettledDelivery = new AgentSettledDelivery();
-	/** Itemized sends the settle window deferred. One left after the window was dropped by a stop and still owes an answer. */
-	private readonly _itemizedSettleSends = new Set<(claim?: DeferredTurnClaim, stopped?: boolean) => void>();
+	/**
+	 * Sends the settle window deferred that a stop must not lose: itemized batches, reports and a person's answers. One
+	 * left after the window was dropped by a stop, so it is still to be kept.
+	 */
+	private readonly _keptSettleSends = new Set<(claim?: DeferredTurnClaim, stopped?: boolean) => void>();
 	/** Resolved when a person's input moves on while this settle's agent_settled handlers still run (omo#11419). */
 	private _settledHandlersYield: PromiseWithResolvers<void> | undefined;
 	private _suppressQueuedContinuationAfterUserAbort = false;
@@ -4261,14 +4265,14 @@ export class AgentSession {
 		} finally {
 			const windowFailed = this._agentSettledDelivery.active;
 			this._agentSettledDelivery.cancel();
-			if (windowFailed) this._keepDroppedItemizedSends();
+			if (windowFailed) this._keepDroppedSends();
 			delivery.resolve();
 			this._settledHandlersYield = undefined;
 			this._abortProvenance.closeAgentEndBoundary();
 			this._resolveIdleWaitIfIdle();
 		}
 		for (const action of deferredActions) action();
-		this._keepDroppedItemizedSends();
+		this._keepDroppedSends();
 		queueMicrotask(() => {
 			void this._emitAgentIdleAfterDeferredTurns(settlementEpoch, deferredTurnClaims, toolCallWork);
 		});
@@ -8781,6 +8785,37 @@ export class AgentSession {
 		);
 	}
 
+	/** Defers a send past the settle window, or runs it now. A stop in that window calls it again with `stopped`. */
+	private _sendKeptThroughStop(send: (claim?: DeferredTurnClaim, stopped?: boolean) => void): void {
+		const admit = (claim?: DeferredTurnClaim, stopped?: boolean): void => {
+			this._keptSettleSends.delete(admit);
+			send(claim, stopped);
+		};
+		if (this._agentSettledDelivery.deferTriggerTurn(admit)) this._keptSettleSends.add(admit);
+		else admit();
+	}
+
+	/**
+	 * A wake that reports something that already happened. Nobody sends it again, so one a person's stop overtakes is
+	 * decided again as an itemized batch is: it starts no turn, and the next turn sees it.
+	 */
+	private _sendReport<T>(
+		message: Pick<CustomMessage<T>, "customType" | "content" | "display" | "details">,
+		options: SendMessageOptions,
+		reportError: (error: unknown) => void,
+	): void {
+		const send = (claim?: DeferredTurnClaim, stopped = false): void => {
+			const delivery = stopped ? { ...options, triggerTurn: undefined } : options;
+			// No receipts to answer: a refused write is emitted as `transcript_write_failed`, and a cleared queue is a person's.
+			this.sendCustomMessage(message, delivery, claim, undefined, {
+				persisted: () => {},
+				failed: () => {},
+				droppedByAbort: () => send(undefined, true),
+			}).catch(reportError);
+		};
+		this._sendKeptThroughStop(send);
+	}
+
 	/** An itemized batch, admitted where a plain `sendMessage` is, answering one receipt per item (design 4.5). */
 	private _sendItemizedMessage<T>(
 		message: Pick<CustomMessage<T>, "customType" | "content" | "display" | "details">,
@@ -8788,7 +8823,7 @@ export class AgentSession {
 	): Promise<readonly SendMessageReceipt[]> {
 		const receipts = Promise.withResolvers<readonly SendMessageReceipt[]>();
 		const admit = (claim?: DeferredTurnClaim, stopped = false): void => {
-			this._itemizedSettleSends.delete(admit);
+			this._keptSettleSends.delete(admit);
 			this._admitItemized(message, options, claim, stopped).then(receipts.resolve, (error: unknown) => {
 				if (error instanceof ModelNotReadyError) this._noticeProviderRequired(error.message);
 				receipts.reject(error);
@@ -8798,14 +8833,14 @@ export class AgentSession {
 			options.triggerTurn === true
 				? this._agentSettledDelivery.deferTriggerTurn((claim) => admit(claim))
 				: this._agentSettledDelivery.defer(() => admit());
-		if (deferred) this._itemizedSettleSends.add(admit);
+		if (deferred) this._keptSettleSends.add(admit);
 		else admit();
 		return receipts.promise;
 	}
 
-	/** Answers the itemized sends the settle window deferred and never admitted; they start no turn. */
-	private _keepDroppedItemizedSends(): void {
-		for (const dropped of this._itemizedSettleSends) dropped(undefined, true);
+	/** Keeps the sends the settle window deferred and never admitted; they start no turn. */
+	private _keepDroppedSends(): void {
+		for (const dropped of this._keptSettleSends) dropped(undefined, true);
 	}
 
 	/** Whether the running turn is the one a person stopped and it has not ended yet. */
@@ -10459,6 +10494,7 @@ export class AgentSession {
 		},
 		deferredTurnClaim?: DeferredTurnClaim,
 		inputOrigin: InputOrigin = "extension",
+		stopped = false,
 	): Promise<void> {
 		if (this._engineTurnHold.held && inputOrigin !== "person") {
 			if (typeof content !== "string" && !content.every(part => part.type === "text" || part.type === "image")) {
@@ -10519,10 +10555,16 @@ export class AgentSession {
 			throw error;
 		}
 
-		if (this._sizesOnlyStartup) {
-			// Size inspection makes no model call (#3483): queue the input instead of starting a turn.
+		if (this._sizesOnlyStartup || stopped) {
+			// Size inspection makes no model call (#3483), and a person's stop starts none: queue the input instead of
+			// starting a turn.
 			try {
-				await this._queueFollowUp(text, images, { content: media, textBlocks, details: options?.details });
+				await this._queueFollowUp(text, images, {
+					content: media,
+					textBlocks,
+					details: options?.details,
+					...(stopped ? { source: "extension", inputOrigin, ...(options?.ahead ? { ahead: true } : {}) } : {}),
+				});
 			} finally {
 				deferredTurnClaim?.resolve("finished-without-start");
 				resolveBindingPromptReadiness?.();
@@ -14977,7 +15019,12 @@ export class AgentSession {
 							...extensionFailureFields(err),
 						});
 					};
-					if (asksForTurn(options)) {
+					if (options !== undefined && asksForTurn(options)) {
+						// A ticket is its producer's own custody, which already outlives a stop.
+						if (options.ticket === undefined && reportsPastEvent(message.customType)) {
+							this._sendReport(message, options, reportError);
+							return;
+						}
 						if (
 							this._agentSettledDelivery.deferTriggerTurn((claim) => {
 								this.sendCustomMessage(message, options, claim).catch(reportError);
@@ -15003,6 +15050,13 @@ export class AgentSession {
 							...extensionFailureFields(err),
 						});
 					};
+					if (inputOrigin === "person") {
+						// A person's answer is recorded as given before it is sent, so nobody sends a dropped one again.
+						this._sendKeptThroughStop((claim, stopped) => {
+							this.sendUserMessage(content, options, claim, inputOrigin, stopped).catch(reportError);
+						});
+						return;
+					}
 					// sendUserMessage always triggers a turn; register a settlement-deferred
 					// turn claim so agent_idle is not emitted before its deferred agent_start.
 					if (

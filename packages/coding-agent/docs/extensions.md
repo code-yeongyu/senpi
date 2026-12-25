@@ -2437,6 +2437,9 @@ pi.sendMessage({
   - `"followUp"` - Waits for agent to finish. Delivered only when agent has no more tool calls.
   - `"nextTurn"` - Queued for next user prompt. Does not interrupt or trigger anything.
 - `triggerTurn: true` - If agent is idle, trigger an LLM response immediately. Only applies to `"steer"` and `"followUp"` modes (ignored for `"nextTurn"`). Requested from a `session_start` handler, the turn starts once every extension's `session_start` handler has returned.
+  A user abort (Esc or Stop) that overtakes the message before its turn starts drops it. The built-in monitor, terminal
+  and `eval` reports are kept instead: they start no turn, and the next turn sees them. To keep your own message, send it
+  with `items`, or without `triggerTurn`.
 - `ticket` - A delivery ticket from `pi.lifecycle.obligations`. Returning from
   `sendMessage` does not acknowledge model consumption.
   With `items`, the ticket covers the whole batch. It is admitted before anything is written: an unknown,
