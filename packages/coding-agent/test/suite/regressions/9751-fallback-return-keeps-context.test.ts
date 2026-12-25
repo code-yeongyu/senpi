@@ -79,6 +79,7 @@ describe("returning to a smaller original model after a fallback", () => {
 				{ id: "faux-1", contextWindow: 100_000, maxTokens: originalMaxTokens },
 				{ id: "faux-2", ...fallbackModel },
 				{ id: "faux-3", contextWindow: 1_000_000, maxTokens: 2_048 },
+				{ id: "faux-4", contextWindow: 100_000, maxTokens: 2_048 },
 			],
 			persistSession: true,
 			settings: {
@@ -93,7 +94,7 @@ describe("returning to a smaller original model after a fallback", () => {
 			},
 		});
 		harnesses.push(harness);
-		registerFallbackModels(harness, "other-faux", ["faux-2", "faux-3"]);
+		registerFallbackModels(harness, "other-faux", ["faux-2", "faux-3", "faux-4"]);
 		const original = { limited: true };
 		const fallback: { limited: boolean; answer?: () => AssistantMessage } = { limited: false };
 		const respond: FauxResponseFactory = (_context, _options, _state, model) => {
@@ -463,6 +464,60 @@ describe("returning to a smaller original model after a fallback", () => {
 		expect(requests().at(-1)).toBe("faux-1");
 	});
 
+	it.each(["turn", "cooldown-expiry", "never"] as const)(
+		"keeps a pick that waits for its compaction, also after the original's reset (%s)",
+		async (policy) => {
+			const { harness, original, requests } = await onFallback(policy, STATED_RESET);
+			await harness.session.setModel(smallPick(harness));
+
+			await harness.session.prompt("lands the pick");
+			await harness.session.prompt("still limited");
+			original.limited = false;
+			vi.advanceTimersByTime(121 * MINUTE);
+			await harness.session.prompt("the original recovered");
+
+			expect(requests().slice(-3)).toEqual(["faux-4", "faux-4", "faux-4"]);
+			expect(harness.eventsOfType("retry_fallback_reverted")).toEqual([]);
+		},
+	);
+
+	it("lands a waiting pick instead of returning when the reset passes first", async () => {
+		const { harness, original, requests } = await onFallback("turn", STATED_RESET);
+		await harness.session.setModel(smallPick(harness));
+		original.limited = false;
+		vi.advanceTimersByTime(121 * MINUTE);
+
+		await harness.session.prompt("lands the pick");
+
+		expect(requests().at(-1)).toBe("faux-4");
+		expect(harness.eventsOfType("retry_fallback_reverted")).toEqual([]);
+	});
+
+	it("keeps a waiting pick made in a reopened session", async () => {
+		const { harness, requests } = await onFallback("turn", STATED_RESET);
+		const session = await reopen(harness);
+		await session.setModel(smallPick(harness));
+
+		for (const turn of ["lands the pick", "two", "three"]) await session.prompt(turn);
+
+		expect(requests().slice(-3)).toEqual(["faux-4", "faux-4", "faux-4"]);
+	});
+
+	it("starts a new episode when the original is picked by hand and is still limited", async () => {
+		const { harness, original, requests } = await onFallback("turn", STATED_RESET);
+		await harness.session.setModel(harness.getModel());
+
+		await harness.session.prompt("lands the pick, which is still limited");
+		expect(requests().slice(-2)).toEqual(["faux-1", "faux-2"]);
+		expect(harness.eventsOfType("retry_fallback_applied")).toHaveLength(2);
+		expect(harness.eventsOfType("retry_fallback_reverted")).toEqual([]);
+
+		original.limited = false;
+		vi.advanceTimersByTime(121 * MINUTE);
+		await harness.session.prompt("recovered");
+		expect(requests()).toEqual(["faux-1"]);
+	});
+
 	it("keeps a model picked by hand while a starting turn reads the sign-in", async () => {
 		const { harness, requests } = await onFallback("turn", STATED_RESET);
 		const pick = harness.modelRegistry.find("other-faux", "faux-3");
@@ -576,6 +631,13 @@ describe("returning to a smaller original model after a fallback", () => {
 		expect(trailingFallbackWindow(sessionManager.getBranchStructure())).toBeUndefined();
 	});
 });
+
+/** A model whose window needs a compaction first, so the session holds the switch until the next turn. */
+function smallPick(harness: Harness): Model<Api> {
+	const model = harness.modelRegistry.find("other-faux", "faux-4");
+	if (!model) throw new Error("expected the picked model");
+	return model;
+}
 
 async function compactions(manager: SessionManager): Promise<number> {
 	return (await manager.getEntries()).filter((entry) => entry.type === "compaction").length;

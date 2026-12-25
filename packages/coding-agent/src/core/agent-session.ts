@@ -11763,6 +11763,9 @@ export class AgentSession {
 		}
 		this._pendingModelSwitch = undefined;
 
+		// As in `_setModel`: a model picked by hand abandons any active fallback window, also when it had to wait.
+		this._probeBackScheduler.cancel("manual-model-change");
+		this._retryFallback.clearForManualModelChange(pending.model);
 		try {
 			await this._switchActiveModel(pending.model, {
 				persistDefault: pending.persistDefault,
@@ -12095,7 +12098,8 @@ export class AgentSession {
 		promptTokens = 0,
 	): Promise<void> {
 		try {
-			await this._retryFallback.maybeRestorePrimary(boundary, promptTokens);
+			// A model picked by hand waits for this turn's compaction, and a return would discard it.
+			if (!this._pendingModelSwitch) await this._retryFallback.maybeRestorePrimary(boundary, promptTokens);
 			await this._retryFallback.rerouteAroundOpenCircuit();
 		} catch (error) {
 			this._retryFallback.clear();
