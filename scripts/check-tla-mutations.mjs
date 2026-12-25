@@ -513,6 +513,15 @@ faults["cut-run-continuation"] = [
 	['if (phase === "down" || !drainHold) return', 'if (phase === "down") return', "acknowledgedDrainContinues", "reopen"],
 ];
 
+faults["usage-refresh-join"] = [
+	[
+		"if (!asked || ownPassStarted || pass !== \"idle\") return",
+		"if (!asked || ownPassStarted) { refreshed = true; return }",
+		"answeredAfterOwnPass",
+		"ownPassStarts",
+	],
+];
+
 const { models } = JSON.parse(readFileSync("specs/tla/manifest.json", "utf8"));
 assert.ok(models.length > 0, "No models registered");
 faults["turn-start-open-circuit"] = [

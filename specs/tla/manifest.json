@@ -628,6 +628,14 @@
         "packages/senpi-codemode/src/written-files/written-files.ts"
       ],
       "description": "The private index copy keeps raciness, a refresh wait never strikes or saves an over_budget verdict, and closing a session ends its refresh (#9700)"
+    },
+    {
+      "id": "usage-refresh-join",
+      "spec": "specs/tla/usage-refresh-join.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/subscription-limits/usage-poller.ts"
+      ],
+      "description": "A forced usage refresh that overlaps a running poll pass waits for it and runs its own pass, so its caller reads the store after a pass that saw the request"
     }
   ]
 }

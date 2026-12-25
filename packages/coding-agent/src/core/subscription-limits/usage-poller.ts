@@ -101,7 +101,16 @@ export class UsagePoller {
 		signal: AbortSignal = new AbortController().signal,
 		refresh?: { readonly provider: UsageProvider; readonly blankOnly?: true },
 	): Promise<void> {
-		if (this.#pass !== undefined) return;
+		while (this.#pass !== undefined) {
+			// A scheduled tick can coalesce into a pass under way; a forced refresh must not, because its caller reads
+			// the store as soon as it returns and the pass under way may have decided its due set before this ask.
+			if (refresh === undefined) return;
+			try {
+				await this.#pass;
+			} catch {
+				// The caller of that pass reports its failure; this refresh runs a pass of its own.
+			}
+		}
 		this.#pass = this.#poll(signal, refresh);
 		try {
 			await this.#pass;
@@ -150,7 +159,6 @@ export class UsagePoller {
 	 * Answers false while a sibling process is still asking.
 	 */
 	async fill(provider: UsageProvider, signal?: AbortSignal): Promise<boolean> {
-		await this.#pass;
 		await this.pollOnce(signal, { provider, blankOnly: true });
 		const cache = readUsageCache(this.#deps.cachePath);
 		const now = this.#deps.now();
