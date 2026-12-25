@@ -12,6 +12,20 @@
 
 ### Removed
 
+## [2026.12.25] - 2026-12-25
+
+### Breaking Changes
+
+### Added
+
+- `get_subscription_limits` also answers `readings`: whether the accounts are still being read, and why an account has no reading ([#9663](https://github.com/code-yeongyu/senpi/pull/9663))
+
+### Changed
+
+### Fixed
+
+### Removed
+
 ## [2026.12.24-12] - 2026-12-24
 
 ### Breaking Changes
