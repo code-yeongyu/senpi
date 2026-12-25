@@ -151,6 +151,7 @@ interface ModelsDevModel {
 	structured_output?: boolean;
 	reasoning?: boolean;
 	reasoning_options?: ModelsDevReasoningOption[];
+	release_date?: string;
 	status?: string;
 	limit?: {
 		context?: number;
@@ -854,6 +855,79 @@ function applyDeprecatedUpstreamMetadata(model: Model<Api>): void {
 function recordModelsDevReasoningOptions(provider: string, id: string, sourceModel: ModelsDevModel): void {
 	if (sourceModel.reasoning_options !== undefined) {
 		modelsDevReasoningOptions.set(`${provider}:${id}`, sourceModel.reasoning_options);
+	}
+}
+
+const MODELS_DEV_SOURCE_PROVIDERS: Readonly<Record<string, readonly string[]>> = {
+	fireworks: ["fireworks-ai"],
+	"kimi-coding": ["kimi-for-coding"],
+	"qwen-token-plan": ["alibaba-token-plan"],
+	"qwen-token-plan-cn": ["alibaba-token-plan-cn"],
+	"qwen-token-plan-individual": ["alibaba-token-plan"],
+	together: ["together", "togetherai", "together-ai"],
+	zai: ["zai-coding-plan"],
+	"zai-coding-cn": ["zhipuai-coding-plan"],
+};
+
+function modelsDevReleaseDate(data: ModelsDevCatalog, provider: string, id: string): string | undefined {
+	const releaseDate = (providerId: string, modelId: string): string | undefined => {
+		const value = data[providerId]?.models?.[modelId]?.release_date;
+		return typeof value === "string" && value.length > 0 ? value : undefined;
+	};
+	for (const sourceProvider of MODELS_DEV_SOURCE_PROVIDERS[provider] ?? [provider]) {
+		const value = releaseDate(sourceProvider, id);
+		if (value !== undefined) return value;
+	}
+	// Cloudflare AI Gateway strips the OpenAI/Anthropic source prefix from passthrough rows
+	// and mirrors Workers AI rows under the `workers-ai/` prefix.
+	if (provider === "cloudflare-ai-gateway") {
+		for (const prefix of ["openai/", "anthropic/"]) {
+			const value = releaseDate("cloudflare-ai-gateway", `${prefix}${id}`);
+			if (value !== undefined) return value;
+		}
+		if (id.startsWith("workers-ai/")) {
+			return releaseDate("cloudflare-workers-ai", id.slice("workers-ai/".length));
+		}
+	}
+	return undefined;
+}
+
+// Hand-listed rows that serve another vendor's models under the same id.
+const MODELS_DEV_VENDOR_PROVIDERS: Readonly<Record<string, string>> = {
+	"chatgpt-subscription": "openai",
+	deepseek: "deepseek",
+};
+
+function modelsDevVendorReleaseDate(data: ModelsDevCatalog, provider: string, id: string): string | undefined {
+	const vendor = MODELS_DEV_VENDOR_PROVIDERS[provider];
+	if (vendor === undefined) return undefined;
+	const value = data[vendor]?.models?.[id]?.release_date;
+	return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
+function applyModelsDevReleaseDateMetadata(
+	data: ModelsDevCatalog,
+	models: readonly Model<Api>[],
+	modelsDevBuiltModels: ReadonlySet<object>,
+	nvidiaNimModelIds: ReadonlyMap<string, string>,
+): void {
+	for (const model of models) {
+		const builtFromModelsDev = modelsDevBuiltModels.has(model);
+		let releaseDate = builtFromModelsDev
+			? modelsDevReleaseDate(data, model.provider, model.id)
+			: modelsDevVendorReleaseDate(data, model.provider, model.id);
+		// NVIDIA emits the live NIM id, which can differ from the models.dev key.
+		if (releaseDate === undefined && builtFromModelsDev && model.provider === "nvidia") {
+			for (const [sourceId, source] of Object.entries(data.nvidia?.models ?? {})) {
+				const liveId =
+					nvidiaNimModelIds.get(sourceId) ?? nvidiaNimModelIds.get(normalizeNvidiaModelId(sourceId));
+				if (liveId === model.id) {
+					releaseDate = source.release_date;
+					break;
+				}
+			}
+		}
+		if (releaseDate !== undefined && releaseDate.length > 0) model.releaseDate = releaseDate;
 	}
 }
 
@@ -2261,7 +2335,13 @@ function processFireworksModels(provider: ModelsDevProvider | undefined): Model<
 	return models;
 }
 
-async function loadModelsDevData(): Promise<Model<any>[]> {
+interface LoadedModelsDevData {
+	models: Model<any>[];
+	data: ModelsDevCatalog;
+	nvidiaNimModelIds: Map<string, string>;
+}
+
+async function loadModelsDevData(): Promise<LoadedModelsDevData> {
 	try {
 		console.log("Fetching models from models.dev API...");
 		const response = await fetch("https://models.dev/api.json");
@@ -3314,11 +3394,11 @@ async function loadModelsDevData(): Promise<Model<any>[]> {
 		}
 
 		console.log(`Loaded ${models.length} tool-capable models from models.dev`);
-		return models;
+		return { models, data, nvidiaNimModelIds };
 	} catch (error) {
 		console.error("Failed to load models.dev data:", error);
 		if (generatorOptions.strict) throw error;
-		return [];
+		return { models: [], data: {}, nvidiaNimModelIds: new Map<string, string>() };
 	}
 }
 
@@ -3488,7 +3568,7 @@ async function generateModels() {
 	// AI Gateway: OpenAI-compatible catalog with tool-capable models
 	// Radius: its unauthenticated public catalog; authenticated clients overlay it at runtime
 	// OpenGateway: the fork's gateway catalog (generate-models-opengateway.ts)
-	const modelsDevModels = await loadModelsDevData();
+	const { models: modelsDevModels, data: modelsDevData, nvidiaNimModelIds } = await loadModelsDevData();
 	const modelsDevClassifierModels = await loadModelsDevClassifierModels();
 	const openRouterCatalog = await fetchOpenRouterModels();
 	const aiGatewayCatalog = await fetchAiGatewayModels();
@@ -4424,6 +4504,8 @@ async function generateModels() {
 			maxTokens: 30000,
 		});
 	}
+
+	applyModelsDevReleaseDateMetadata(modelsDevData, allModels, new Set<object>(modelsDevModels), nvidiaNimModelIds);
 
 	// Azure Foundry deploys these with larger context windows than OpenAI's own short-tier defaults.
 	// See models-sold-directly-by-azure docs.
