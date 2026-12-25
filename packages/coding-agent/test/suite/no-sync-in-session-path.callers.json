@@ -1,6 +1,9 @@
 {
 	"documentation": "Frozen, shrink-only ledger for test/suite/no-sync-callers-in-session-path.test.ts. Every call on the RPC session path into a function that runs synchronous fs, crypto or zlib work or a blocking primitive (itself or through what it calls), keyed `<callee file> <callee symbol> <- <caller file> <caller symbol>`, with the number of call sites. The call-site ledger and baseline cannot see a new caller of a function that already does sync work; this one can. A new key or a higher count fails (make the new call asynchronous, or pass in what it would read); a key that no longer occurs, or a lower count, fails until it is lowered or deleted here. An entry added after the freeze names its reason under `reasons`.",
 	"reasons": {
+		"src/core/file-lock.ts lockWithLossHandling <- src/modes/rpc/remembered-permissions.ts removeRememberedPermissions": "senpi#8870: a removal takes the one lock every writer of the store takes; the helper itself is asynchronous and only its log line and ownership check are not. Once per removal a person asks for.",
+		"src/modes/rpc/remembered-permissions.ts removeRememberedPermissions <- src/modes/rpc/remembered-permissions.ts answerRememberedPermissions": "senpi#8870: the command's own call into that removal, once per request.",
+		"src/modes/rpc/remembered-permissions.ts answerRememberedPermissions <- src/modes/rpc/session-router-routing.ts dispatch": "senpi#8870: the host command itself, sent by a settings screen, never per turn.",
 		"src/core/agent-session.ts _emitEntryAppended <- src/core/agent-session.ts recordUsage": "senpi#7686: one usage row per answered summary call of a compaction, through the append every session entry takes; the session manager has no asynchronous append, and the row is a few hundred bytes.",
 		"src/core/session-manager.ts appendUsage <- src/core/agent-session.ts recordUsage": "senpi#7686: one usage row per answered summary call of a compaction, through the append every session entry takes; the session manager has no asynchronous append, and the row is a few hundred bytes.",
 		"src/core/agent-session.ts _settleFastModeAfterFallback <- src/core/agent-session.ts emit": "senpi#9584: once per applied fallback, settle the session flag against the newly installed rung. Only the existing event dispatcher reaches synchronous work.",
@@ -1125,6 +1128,7 @@
 		"src/core/file-lock.ts lockWithLossHandling <- src/core/credential-pool/state-file.ts lockFileBefore": 1,
 		"src/core/file-lock.ts lockWithLossHandling <- src/core/session-move/move-ledger-lock.ts acquireMoveRecordLock": 1,
 		"src/core/file-lock.ts lockWithLossHandling <- src/core/settings-manager.ts acquireLockWithRetry": 1,
+		"src/core/file-lock.ts lockWithLossHandling <- src/modes/rpc/remembered-permissions.ts removeRememberedPermissions": 1,
 		"src/core/file-lock.ts logLockEvent <- src/core/file-lock.ts lockWithLossHandling": 1,
 		"src/core/file-lock.ts logLockEvent <- src/core/file-lock.ts onCompromised": 2,
 		"src/core/file-lock.ts ownerCheckedFs <- src/core/file-lock.ts lockWithLossHandling": 1,
@@ -2274,6 +2278,8 @@
 		"src/modes/rpc/protocol-identity.ts protocolIdentity <- src/modes/rpc/connection-handler.ts handleCommand": 1,
 		"src/modes/rpc/protocol-identity.ts protocolIdentity <- src/modes/rpc/session-router-host-reads.ts answerProtocolInfo": 1,
 		"src/modes/rpc/realtime.ts handle <- src/modes/rpc/connection-handler.ts handleCommand": 1,
+		"src/modes/rpc/remembered-permissions.ts answerRememberedPermissions <- src/modes/rpc/session-router-routing.ts dispatch": 1,
+		"src/modes/rpc/remembered-permissions.ts removeRememberedPermissions <- src/modes/rpc/remembered-permissions.ts answerRememberedPermissions": 1,
 		"src/modes/rpc/retire-session.ts retireSessionById <- src/modes/rpc/session-router-routing.ts dispatch": 1,
 		"src/modes/rpc/rpc-auth-client.ts connectAuthenticatedRpcSocket <- src/modes/rpc/predecessor-peer.ts connect": 1,
 		"src/modes/rpc/rpc-auth-client.ts rpcKeyRoot <- src/modes/rpc/rpc-auth-client.ts connectAuthenticatedRpcSocket": 1,

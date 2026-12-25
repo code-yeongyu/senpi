@@ -112,6 +112,9 @@ const RESOLVE_PATH_CAPABILITY = "resolve_path";
 /** `find_session`: which session file of this host carries a durable id, read-only (senpi#6429). */
 const FIND_SESSION_CAPABILITY = "find_session";
 
+/** `list_remembered_permissions` and `remove_remembered_permission` (senpi#8870). */
+const REMEMBERED_PERMISSIONS_CAPABILITY = "remembered_permissions";
+
 /** `set_permission_preset`: a live session's approval mode can be set and is echoed back (classic and multi-session). */
 export const SET_PERMISSION_PRESET_CAPABILITY = "set_permission_preset_v1";
 
@@ -153,6 +156,7 @@ export function multiSessionHostCapabilities(options: {
 			// Every multi-session host keeps the agent directory whose session files this looks in, whichever runtime its
 			// sessions use: the router reads the host's own directory when the session registry carries none.
 			FIND_SESSION_CAPABILITY,
+			REMEMBERED_PERMISSIONS_CAPABILITY,
 			STEER_WHEN_IDLE_CAPABILITY,
 			CONTINUE_FROM_LEAF_CAPABILITY,
 			ABORT_KEEP_QUEUED_CAPABILITY,
