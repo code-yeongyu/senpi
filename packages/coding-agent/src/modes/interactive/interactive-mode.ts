@@ -1286,7 +1286,8 @@ export class InteractiveMode {
 	private programStatusClosed = false;
 	private programResume: ProgramResumeReporter | undefined;
 
-	private lastSigintTime = 0;
+	/** Set while another Ctrl+C quits. */
+	private quitPressTimer: NodeJS.Timeout | undefined;
 	private lastEscapeTime = 0;
 	/** The last refused unknown-command text; submitting it again unchanged sends it as a message. */
 	private refusedUnknownCommandText: string | undefined;
@@ -7676,13 +7677,20 @@ export class InteractiveMode {
 	// =========================================================================
 
 	private handleCtrlC(): void {
-		const now = Date.now();
-		if (now - this.lastSigintTime < 500) {
+		// The first press emptied the editor, so input in it now came between the presses: this press clears it.
+		if (this.quitPressTimer !== undefined && this.editor.getText() === "") {
 			void this.shutdown();
-		} else {
-			this.clearEditor();
-			this.lastSigintTime = now;
+			return;
 		}
+		clearTimeout(this.quitPressTimer);
+		this.clearEditor();
+		// Timers close the window, not the clock: a second press made while the event loop was blocked is read late and
+		// still quits. The overdue first timer can run before that press is read, so a short second one closes the window.
+		this.quitPressTimer = setTimeout(() => {
+			this.quitPressTimer = setTimeout(() => {
+				this.quitPressTimer = undefined;
+			}, 50);
+		}, 500);
 	}
 
 	private handleCtrlD(): void {
