@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -170,6 +170,33 @@ describe.skipIf(process.platform === "win32")("PTY bash tool model-facing output
 		}
 	});
 
+	it.each([
+		["a launcher that cannot start", "#!/nonexistent/interpreter\n", 1],
+		["a launcher that ran and failed", "#!/bin/sh\nexit 1\n", 0],
+		["a launcher that ran", "#!/bin/sh\nexit 0\n", 0],
+	])("the exit of %s names the bundled shell only when the start failed", async (_name, script, times) => {
+		vi.stubEnv("SENPI_PTY_FORCE_PIPE", "1");
+		const launcher = join(testDir, "bash.exe");
+		writeFileSync(launcher, script, { mode: 0o755 });
+		const hint = "The WSL launcher failed. Set SENPI_WINDOWS_SHELL=bundled to use the bundled shell.";
+		const spy = vi
+			.spyOn(shellModule, "getShellConfig")
+			.mockReturnValue({ shell: launcher, args: ["-c"], failureHint: hint, kind: "bash" });
+		try {
+			const { runtime } = await spawnCommandSession(ctx, { command: "echo x", cols: 80, rows: 24 });
+			await withTimeout(runtime.session.waitExit(), 30000, "launcher exit");
+
+			const message = runtime.exitResult?.error?.message ?? "";
+			expect(message.split(hint)).toHaveLength(times + 1);
+			expect(message.includes("ENOENT")).toBe(times === 1);
+			// A second reader sees the same text.
+			expect(runtime.exitResult?.error?.message ?? "").toBe(message);
+		} finally {
+			spy.mockRestore();
+			vi.unstubAllEnvs();
+		}
+	});
+
 	it("names the bundled shell in the spawn error when the WSL launcher cannot start", async () => {
 		const hint = "The WSL launcher failed. Set SENPI_WINDOWS_SHELL=bundled to use the bundled shell.";
 		const spy = vi.spyOn(shellModule, "getShellConfig").mockReturnValue({
@@ -182,7 +209,7 @@ describe.skipIf(process.platform === "win32")("PTY bash tool model-facing output
 		const createSpy = vi.spyOn(ctx.manager, "create").mockRejectedValue(new Error("spawn EACCES"));
 		try {
 			await expect(spawnCommandSession(ctx, { command: "echo x", cols: 80, rows: 24 })).rejects.toThrow(
-				/SENPI_WINDOWS_SHELL=bundled/,
+				new Error(`spawn EACCES\n${hint}`),
 			);
 			expect(createSpy).toHaveBeenCalledTimes(1);
 		} finally {

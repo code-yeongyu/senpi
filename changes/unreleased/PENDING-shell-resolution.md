@@ -49,7 +49,7 @@
 
 ### What changed
 
-- `packages/coding-agent/src/core/extensions/builtin/terminal/runtime-session.ts`, `tools/spawn.ts` and `tools/bash.ts`: a terminal session keeps the resolver's `failureHint` for a kept WSL launcher. The bash tool names it on a nonzero exit only when `wslLauncherFailed` says the launcher itself failed, and `spawnCommandSession` names it when the shell cannot start.
+- `packages/coding-agent/src/core/extensions/builtin/terminal/runtime-session.ts`, `tools/spawn.ts` and `tools/bash.ts`: a terminal session keeps the resolver's `failureHint` for a kept WSL launcher. The bash tool names it on a nonzero exit only when `wslLauncherFailed` says the launcher itself failed, `spawnCommandSession` names it when the session cannot be created, and `exitResult.error` of a session whose shell did not start carries it in its message.
 
 ### Why
 
@@ -61,7 +61,7 @@
 
 ### Expected merge conflict zones
 
-- LOW: session create options in `spawn.ts` and the nonzero-exit text in `tools/bash.ts`.
+- LOW: session create options in `spawn.ts`, the nonzero-exit text in `tools/bash.ts` and the `exitResult` getter in `runtime-session.ts`.
 
 <!-- changes-log: packages/coding-agent/CHANGELOG.md -->
 ### Fixed

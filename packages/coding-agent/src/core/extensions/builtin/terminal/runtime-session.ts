@@ -164,8 +164,11 @@ export class TerminalRuntimeSession {
 		return this.session.exited;
 	}
 
+	/** How the session ended. The error of a shell that did not start also names the way out, for every reader. */
 	get exitResult(): TerminalSessionExit | null {
-		return this.session.exitResult;
+		const exit = this.session.exitResult;
+		if (exit?.error === undefined || this.failureHint === undefined) return exit;
+		return { ...exit, error: { ...exit.error, message: `${exit.error.message}. ${this.failureHint}` } };
 	}
 
 	/** After a stop: why senpi could not account for every program the command started (Windows pipe fallback). */
