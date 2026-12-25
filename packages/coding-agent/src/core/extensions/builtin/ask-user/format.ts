@@ -278,6 +278,13 @@ export function askUserAnswerDetails(requestId: string): { origin: "ask-user-ans
 	return { origin: "ask-user-answer", requestId };
 }
 
+/** Whether a user message's details mark it as a question's outcome. */
+export function isAskUserAnswer(details: unknown): boolean {
+	return (
+		typeof details === "object" && details !== null && "origin" in details && details.origin === "ask-user-answer"
+	);
+}
+
 export function formatUserMessage(
 	response: QuestionResponse,
 	requestId: string,
