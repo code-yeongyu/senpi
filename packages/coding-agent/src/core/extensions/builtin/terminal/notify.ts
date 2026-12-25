@@ -5,7 +5,7 @@ import { withTerminalContext } from "./context-lifetime.ts";
 import { sanitizeTerminalOutput } from "./output-format.ts";
 import type { NotifyMode } from "./settings.ts";
 import type { TerminalExitView } from "./tools/context.ts";
-import { describeExit } from "./tools/spawn.ts";
+import { describeExitInFull } from "./tools/spawn.ts";
 
 /** Modes that never wake the agent: one-shot, non-interactive runs. */
 export const NON_INTERACTIVE_MODES = new Set(["print", "json"]);
@@ -93,9 +93,7 @@ function buildNotice(id: string, runtime: TerminalExitView, trustText: string | 
 			? ""
 			: ` It was stopped automatically after ${minutes(reaped)} (auto-reap: the auto_reap_minutes parameter or the terminal.backgroundAutoReapMinutes setting).`;
 	const warningText = runtime.programsWarning === undefined ? "" : ` ${runtime.programsWarning}`;
-	const status = describeExit(runtime) ?? "exited";
-	const code = runtime.exitResult?.exitCode;
-	const codeText = code === null || code === undefined ? "" : ` (exit code ${code})`;
+	const status = describeExitInFull(runtime);
 	const tail = sanitizeTerminalOutput(runtime.fullOutput()).trimEnd();
 	let tailSection = "";
 	if (tail.length > 0) {
@@ -110,10 +108,10 @@ function buildNotice(id: string, runtime: TerminalExitView, trustText: string | 
 	const interrupted = runtime.stoppedByInterrupt;
 	const ended =
 		interrupted === undefined
-			? `finished: ${status}${codeText}.`
+			? `finished: ${status}.`
 			: interrupted.turnId === undefined
-				? `was stopped by a background stop (${status}${codeText}).`
-				: `was stopped when turn ${interrupted.turnId} was interrupted (${status}${codeText}).`;
+				? `was stopped by a background stop (${status}).`
+				: `was stopped when turn ${interrupted.turnId} was interrupted (${status}).`;
 	return `<system-reminder>Background terminal session ${id} ${ended}${reapText}${warningText}${tailSection}${trustSection}</system-reminder>`;
 }
 

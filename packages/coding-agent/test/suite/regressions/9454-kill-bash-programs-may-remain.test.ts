@@ -74,6 +74,8 @@ class FakeShell extends EventEmitter {
 class FakeWindowsHost {
 	readonly shells: FakeShell[] = [];
 	readonly shellStarted = Promise.withResolvers<void>();
+	/** Why the next shells cannot be started. */
+	startError: string | undefined;
 	readonly outcomes: Record<Step, Outcome> = { identity: "works", listing: "works", taskkill: "works" };
 	/** Switched off by policy: cscript.exe exits at once and PowerShell is asked instead. */
 	scriptHostOff = false;
@@ -132,6 +134,15 @@ class FakeWindowsHost {
 
 	readonly spawn = (file: string, args: readonly string[]): EventEmitter => {
 		if (!file.endsWith("taskkill.exe")) {
+			if (this.startError !== undefined) {
+				const failed = Object.assign(new EventEmitter(), { exitCode: null, signalCode: null, kill: () => false });
+				const error = new Error(this.startError);
+				queueMicrotask(() => {
+					failed.emit("error", error);
+					failed.emit("close", -4058, null);
+				});
+				return failed;
+			}
 			const shell = new FakeShell(FIRST_SHELL_PID + this.shells.length);
 			this.shells.push(shell);
 			this.shellStarted.resolve();
@@ -575,3 +586,16 @@ describe("a monitor on the Windows pipe fallback", () => {
 		expect(ended.map((event) => event.reason)).toEqual(["disposed"]);
 	});
 });
+
+it.each(["spawn bash.exe ENOENT", "the supervisor ended, so the command may have started and was ended with its job"])(
+	"a bash command whose start failed or is uncertain on Windows is an error that says why: %s",
+	async (reason) => {
+		host.startError = reason;
+
+		const result = await createPtyBashTool(toolContext()).execute("bash", { command: "npm run deploy" });
+
+		expect(result.isError).toBe(true);
+		expect(result.details).toMatchObject({ status: "start_error" });
+		expect(result.content.map((part) => (part.type === "text" ? part.text : "")).join("\n")).toContain(reason);
+	},
+);

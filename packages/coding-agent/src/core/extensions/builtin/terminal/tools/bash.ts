@@ -261,6 +261,7 @@ async function remainingPrograms(runtime: TerminalRuntimeSession, answerDueAt: n
 	const stopped = await settledSession(runtime, Math.max(1, answerDueAt - Date.now()));
 	switch (stopped.kind) {
 		case "ended":
+		case "start_error":
 			return undefined;
 		case "programs_may_remain":
 			return stopped.warning;
@@ -470,6 +471,10 @@ async function runForeground(
 	const status = describeExit(runtime);
 	// The shell card paints `Took` from this, so a card replayed from the session shows the row the live card showed.
 	const durationMs = Date.now() - startedAt;
+	if (exit?.error) {
+		const text = `${output ? `${output}\n\n` : ""}${exit.error.message}`;
+		return textResult(text, { details: { status, durationMs }, isError: true });
+	}
 	if (exit && exit.exitCode !== 0 && exit.exitCode !== null) {
 		const text = `${output ? `${output}\n\n` : ""}Command exited with code ${exit.exitCode}`;
 		const annotation = annotateShellTrust({ exitCode: exit.exitCode, output: runtime.fullOutput() });
@@ -512,6 +517,11 @@ async function runBackground(
 	// Capture any output the command emits within a short grace window (or its exit).
 	await Promise.race([delay(BACKGROUND_START_GRACE_MS), runtime.session.waitExit()]);
 	const early = formatTerminalToolOutput(runtime.readDelta().text).text;
+	const startError = runtime.exitResult?.error;
+	if (startError) {
+		const text = `${early ? `${early}\n\n` : ""}${startError.message}`;
+		return textResult(text, { details: { bash_id: id, status: describeExit(runtime) }, isError: true });
+	}
 	const header = `Command running in background with ID: ${id}`;
 	const backendNote =
 		runtime.backend === "pipe-fallback"

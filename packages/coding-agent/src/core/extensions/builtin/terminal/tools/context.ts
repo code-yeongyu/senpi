@@ -73,7 +73,7 @@ export interface TerminalToolContext {
 
 /** What a background exit notice reads: on the tool child it is a summary the child sent, not the live session. */
 export interface TerminalExitView {
-	readonly exitResult: Pick<TerminalSessionExit, "exitCode" | "signal" | "cancelled" | "timedOut"> | null;
+	readonly exitResult: Pick<TerminalSessionExit, "exitCode" | "signal" | "cancelled" | "timedOut" | "error"> | null;
 	/** Set when the opt-in auto-reap stopped the session at this age (senpi#6201). */
 	readonly autoReapedAfterMinutes?: number;
 	/**

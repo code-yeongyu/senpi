@@ -125,6 +125,7 @@ export class TerminalSessionBundle {
 		const stopped = await this.manager.stop(id);
 		switch (stopped.kind) {
 			case "ended":
+			case "start_error":
 			case "programs_may_remain":
 				// The session itself ended; its exit notice, which the next turn reads, carries any warning.
 				return;

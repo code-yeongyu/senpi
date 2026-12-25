@@ -53,6 +53,8 @@ export function createKillBashTool(ctx: TerminalToolContext) {
 					return errorResult(`Could not confirm that ${input.bash_id} ended: ${stopped.warning}`);
 				case "programs_may_remain":
 					return killedResult(`Killed ${input.bash_id}. ${stopped.warning}`, monitorId);
+				case "start_error":
+					return killedResult(`Nothing to kill in ${input.bash_id}: ${stopped.message}`, monitorId);
 				case "ended":
 					return killedResult(`Killed ${input.bash_id}.`, monitorId);
 			}

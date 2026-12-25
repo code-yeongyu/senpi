@@ -67,6 +67,7 @@ function exitView(
 function reapFailure(id: string, stopped: TerminalStopResult): string | undefined {
 	switch (stopped.kind) {
 		case "ended":
+		case "start_error":
 		case "programs_may_remain":
 			return undefined;
 		case "not_found":

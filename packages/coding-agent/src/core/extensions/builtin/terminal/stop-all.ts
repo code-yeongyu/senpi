@@ -28,6 +28,7 @@ export function sessionStopResult(work: StoppedTerminalWork): SessionStopResult 
 	for (const { item, outcome } of work.items) {
 		switch (outcome.kind) {
 			case "ended":
+			case "start_error":
 				stopped.push(item);
 				break;
 			case "programs_may_remain":

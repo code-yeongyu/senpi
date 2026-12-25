@@ -106,10 +106,20 @@ export async function spawnCommandSession(
 export function describeExit(runtime: Pick<TerminalExitView, "exitResult">): string | null {
 	const exit = runtime.exitResult;
 	if (!exit) return null;
+	// Its shell could not be started, or senpi cannot tell whether it was: never an ordinary exit.
+	if (exit.error) return "start_error";
 	if (exit.timedOut) return "timed_out";
 	if (exit.cancelled) return "killed";
 	if (exit.exitCode === 0) return "completed";
 	if (exit.exitCode !== null) return `exited_${exit.exitCode}`;
 	if (exit.signal) return `signal_${exit.signal}`;
 	return "exited";
+}
+
+/** The same with what a report adds to it: why the start failed, or the exit code. */
+export function describeExitInFull(runtime: Pick<TerminalExitView, "exitResult">): string {
+	const status = describeExit(runtime) ?? "exited";
+	const exit = runtime.exitResult;
+	if (exit?.error) return `${status}: ${exit.error.message}`;
+	return exit?.exitCode == null ? status : `${status} (exit code ${exit.exitCode})`;
 }

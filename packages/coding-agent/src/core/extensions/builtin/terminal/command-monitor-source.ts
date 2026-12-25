@@ -16,7 +16,7 @@ import type { TerminalRuntimeSession } from "./runtime-session.ts";
 import { FIRE_BUDGET_WINDOW_MS, runawayPauseSummary } from "./shared.ts";
 import type { MonitorDurabilityClass } from "./terminal-manifest.ts";
 import { type StoppedSession, stopWarning, whenStopKnown } from "./stop-result.ts";
-import { describeExit } from "./tools/spawn.ts";
+import { describeExit, describeExitInFull } from "./tools/spawn.ts";
 
 export interface RegisterMonitorOptions {
 	readonly id: string;
@@ -222,9 +222,6 @@ export class CommandMonitorSource {
 		this.#records.delete(record.id);
 		this.#host.changed();
 		const exit = record.runtime.exitResult;
-		const status = describeExit(record.runtime) ?? "exited";
-		const code = exit?.exitCode;
-		const codeText = code === null || code === undefined ? "" : ` (exit code ${code})`;
 		const warning = stopWarning(outcome);
 		const warningText = warning === undefined ? "" : `. ${warning}`;
 		this.#host.emit(record, {
@@ -235,9 +232,13 @@ export class CommandMonitorSource {
 			// passive "timed_out" that reads like a mere observation. The exit code is
 			// deliberately omitted in this branch: a killed child's code is noise, and
 			// "killed at deadline" names the cause instead.
-			summary: `${exit?.timedOut ? `watcher killed at deadline (${status})` : `watcher ${status}${codeText}`}${warningText}`,
+			summary: `${exit?.timedOut ? `watcher killed at deadline (${describeExit(record.runtime)})` : `watcher ${describeExitInFull(record.runtime)}`}${warningText}`,
 		});
-		this.#host.ended(record, exit?.timedOut ? "timeout" : exit?.cancelled ? "killed" : "exit", code ?? null);
+		this.#host.ended(
+			record,
+			exit?.timedOut ? "timeout" : exit?.cancelled ? "killed" : "exit",
+			exit?.exitCode ?? null,
+		);
 	}
 
 	#disposeRecord(record: MonitorRecord): void {

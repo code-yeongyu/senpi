@@ -7,6 +7,8 @@ import { KILLED_SESSION_EXIT_GRACE_MS } from "./shared.ts";
  */
 export type StoppedSession =
 	| { readonly kind: "ended" }
+	/** There was nothing to stop: its shell could not be started, or senpi cannot tell whether it was. */
+	| { readonly kind: "start_error"; readonly message: string }
 	/** Its shell ended, but senpi could not account for the programs it started (Windows pipe fallback only). */
 	| { readonly kind: "programs_may_remain"; readonly warning: string }
 	| { readonly kind: "still_running"; readonly warning: string };
@@ -23,7 +25,10 @@ export function stoppedSession(
 			kind: "still_running",
 			warning: `its shell (process id ${runtime.session.pid}) did not report an exit after a forced stop.`,
 		};
-	if (runtime.programsMayRemain === undefined) return { kind: "ended" };
+	if (runtime.programsMayRemain === undefined) {
+		const error = runtime.exitResult?.error;
+		return error === undefined ? { kind: "ended" } : { kind: "start_error", message: error.message };
+	}
 	return {
 		kind: "programs_may_remain",
 		warning: `Programs it started may still be running: its shell (process id ${runtime.session.pid}) ${shell}, but senpi could not look for the programs that shell started, or could not end them (${runtime.programsMayRemain}). The command was: ${runtime.requestedCommand}`,
@@ -35,10 +40,11 @@ export function looksForPrograms(runtime: TerminalRuntimeSession): boolean {
 	return runtime.session.stopLookupMs !== undefined;
 }
 
-/** What a report of a stop has to say about it; undefined when nothing is left of the session. */
+/** What a report of a stop has to say about what is left of the session; undefined when nothing is. */
 export function stopWarning(stopped: TerminalStopResult): string | undefined {
 	switch (stopped.kind) {
 		case "ended":
+		case "start_error":
 		case "not_found":
 			return undefined;
 		case "programs_may_remain":
