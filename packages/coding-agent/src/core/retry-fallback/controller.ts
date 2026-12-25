@@ -249,8 +249,9 @@ export class RetryFallbackController {
 	 * the circuit's 30-minute ceiling) is not restored before that hold ends (senpi#3347).
 	 * At a turn boundary, a changed credential on the original's provider first releases
 	 * its billing pin and parks (senpi#4099).
+	 * Under every policy, a return that would shorten the conversation waits until the original answers.
 	 */
-	async maybeRestorePrimary(boundary: "turn" | "continuation" = "turn"): Promise<boolean> {
+	async maybeRestorePrimary(boundary: "turn" | "continuation" = "turn", pendingPromptTokens = 0): Promise<boolean> {
 		const revertPolicy = this.deps.getSettings().revertPolicy;
 		const heldForNetworkBlip = this.heldForNetworkBlip && boundary === "continuation";
 		if (boundary === "turn") this.heldForNetworkBlip = false;
@@ -262,6 +263,7 @@ export class RetryFallbackController {
 		if (!model) return false;
 		if (revertPolicy === "turn") {
 			if (boundary !== "turn" || !this.deps.isAuthAvailable(model.provider)) return false;
+			if (!(await this.canReturnTo(model, pendingPromptTokens))) return false;
 			return await this.revertTo(model, state, current, false);
 		}
 		if (boundary === "turn") await releaseOnCredentialChange(state, model, this.deps, this.unusable);
@@ -273,7 +275,56 @@ export class RetryFallbackController {
 			(heldForNetworkBlip || this.unusable.isUnusable(model) || !this.originalRecovered(state, revertPolicy))
 		)
 			return false;
+		if (!(await this.canReturnTo(model, pendingPromptTokens))) return false;
 		return await this.revertTo(model, state, current, stranded);
+	}
+
+	/**
+	 * A return that keeps the conversation costs nothing to try. One that shortens it loses context for good, or fails
+	 * the prompt when the original cannot write the summary, so it waits out a known hold and then needs one answer
+	 * from the original; a failed answer starts the next hold.
+	 */
+	private async canReturnTo(model: Model<Api>, pendingPromptTokens: number): Promise<boolean> {
+		if (!this.deps.probeModel || !this.deps.returnWouldCompact?.(model, pendingPromptTokens)) return true;
+		const selector = formatSelector(model);
+		if (this.deps.cooldowns.isSuppressed(selector) || this.unusable.isUnusable(model)) return false;
+		// The recovery check may have claimed the circuit's single probe; this request takes it instead.
+		this.probes.release();
+		const { ok, errorMessage } = await this.deps.probeModel(model);
+		if (!ok && errorMessage !== undefined) this.deps.cooldowns.note(selector, { errorMessage });
+		return ok;
+	}
+
+	/**
+	 * Rebuilds the episode of a session that was closed on `fallback`, so a reopened session returns under the same
+	 * rules. Answers the fallback's thinking level, or undefined when the chain no longer leads there.
+	 */
+	resumeEpisode(
+		original: { model: Model<Api>; thinkingLevel: ThinkingLevel },
+		fallback: Model<Api>,
+		limitedUntil: number | undefined,
+	): ThinkingLevel | undefined {
+		const chainKey = this.managedChainKey(original);
+		if (!chainKey || !this.deps.isAuthAvailable(fallback.provider)) return undefined;
+		const rung = (this.canonicalChains()[chainKey] ?? [])
+			.map((entry) => parseFallbackSelector(entry, this.deps.registry))
+			.find((entry) => entry?.provider === fallback.provider && entry.id === fallback.id);
+		if (!rung) return undefined;
+		const originalSelector = formatSelector(original.model);
+		const remainingMs = (limitedUntil ?? 0) - this.deps.cooldowns.wallClock();
+		if (remainingMs > 0) this.deps.cooldowns.note(originalSelector, { retryAfterMs: remainingMs });
+		const thinking = this.selectThinking(rung, fallback, original.thinkingLevel);
+		this.state = {
+			chainKey,
+			originalSelector,
+			originalThinkingLevel: original.thinkingLevel,
+			lastAppliedThinkingLevel: thinking,
+			rungsNameTiers: this.namesBothTiers(original.model, chainKey),
+			pinnedByBilling: false,
+			pinned: false,
+		};
+		this.deps.logger.info("fallback_resumed", { from: originalSelector, to: formatSelector(fallback), chainKey });
+		return thinking;
 	}
 
 	private async revertTo(
@@ -346,6 +397,10 @@ export class RetryFallbackController {
 	 */
 	noteProviderAccountsChanged(provider: string): void {
 		this.unusable.clearProvider(provider, this.deps.registry.getAll());
+		const original = this.state?.originalSelector;
+		if (!original?.startsWith(`${provider}/`)) return;
+		this.deps.cooldowns.clearModel(original);
+		this.deps.circuits?.close(original);
 	}
 
 	/**

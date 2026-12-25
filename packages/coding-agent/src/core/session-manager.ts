@@ -857,6 +857,32 @@ function getSessionContextSettings(
 	return { thinkingLevel, thinkingSelection, configurationUpdate, model };
 }
 
+interface FallbackWindow {
+	readonly original: { readonly provider: string; readonly modelId: string };
+	readonly current: { readonly provider: string; readonly modelId: string };
+}
+
+/** The fallback `path` ends in, when no return or manual switch closed it. */
+export function trailingFallbackWindow(path: readonly SessionEntry[]): FallbackWindow | undefined {
+	let window: FallbackWindow | undefined;
+	for (const entry of path) {
+		if (entry.type !== "model_change") continue;
+		if (entry.reason !== "fallback") {
+			window = undefined;
+			continue;
+		}
+		if (!window && !(entry.originalProvider && entry.originalModelId)) continue;
+		window = {
+			original: window?.original ?? {
+				provider: normalizeProviderId(entry.originalProvider ?? ""),
+				modelId: entry.originalModelId ?? "",
+			},
+			current: { provider: normalizeProviderId(entry.provider), modelId: entry.modelId },
+		};
+	}
+	return window;
+}
+
 /**
  * Project one selected session entry into LLM/runtime messages.
  * Plain custom entries are display/state entries and do not participate in context.

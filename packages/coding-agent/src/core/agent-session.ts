@@ -53,6 +53,7 @@ import {
 	contentText,
 	isToolCallRecoveryStreamFailure,
 	type JsonObject,
+	normalizeProviderId,
 	providerNotConfiguredMessage,
 	SERVER_FALLBACK_ABORTED_DIAGNOSTIC,
 	supportsAllowedToolChoice,
@@ -240,6 +241,7 @@ import {
 	type ModelUsabilityBudgetProjection,
 	projectModelUsabilityBudget,
 } from "./extensions/builtin/compaction/model-usability-budget.ts";
+import { estimatePendingPromptTokens } from "./extensions/builtin/compaction/extension-wiring.ts";
 import { resolveEffectiveReserveTokens, shouldTriggerCompaction } from "./extensions/builtin/compaction/policy.ts";
 import {
 	isAutomaticCompactionBlocked,
@@ -439,6 +441,7 @@ import {
 	followProviderAccountChanges,
 	RetryFallbackController,
 } from "./retry-fallback/controller.ts";
+import type { ModelProbeResult } from "./retry-fallback/controller-types.ts";
 import { SelectorCooldowns } from "./retry-fallback/cooldown.ts";
 import {
 	classifyRateLimitedWait,
@@ -519,6 +522,7 @@ import {
 	SessionManager,
 	type SessionRecoveryCause,
 	sessionEntryToContextMessages,
+	trailingFallbackWindow,
 } from "./session-manager.ts";
 import { findSessionBrief } from "./session-brief.ts";
 import { PAGE_ID_MARK, RESIDENT_STRING_PREFIX } from "./session-resident-store.ts";
@@ -642,6 +646,8 @@ function evalHelperCall(name: string): string {
 const OVERFLOW_RECOVERY_RUNGS = 2;
 /** Bounds how often a required compaction reruns after state changes cancel it, so a flapping tool set cannot loop. */
 const MAX_INVALIDATED_COMPACTION_RERUNS = 2;
+/** A prompt waits for this answer, so a silent original counts as not recovered. */
+const RETURN_PROBE_TIMEOUT_MS = 15_000;
 const OVERFLOW_RECOVERY_EXHAUSTED_MESSAGE =
 	"Context overflow recovery failed after two compact-and-retry attempts. Try reducing context or switching to a larger-context model.";
 const DEFERRED_RETRY_QUEUE_OWNERS = new WeakSet<object>();
@@ -2451,6 +2457,8 @@ export class AgentSession {
 				});
 				this._modelSwitchMarkers.record({ from, to: `${model.provider}/${model.id}`, reason });
 			},
+			returnWouldCompact: (model, pendingPromptTokens) => this._wouldCompactOn(model, pendingPromptTokens),
+			probeModel: (model) => this._probeModel(model, AbortSignal.timeout(RETURN_PROBE_TIMEOUT_MS)),
 			isCandidateRefusal: (error) => error instanceof ModelUsabilityBudgetError,
 			emit: (event) => {
 				this._emit(event);
@@ -5696,39 +5704,7 @@ export class AgentSession {
 			firstAtMs: schedule.firstAtMs,
 			deadlineMs: schedule.deadlineMs,
 			authAvailable: () => this._modelRuntime.hasConfiguredAuth(provider),
-			runProbe: async (signal: AbortSignal): Promise<boolean> => {
-				// The shared circuit gates probe-back like any other request: no probe
-				// before the provider's Retry-After or the cooldown elapses, and none
-				// while another session holds the circuit's single probe.
-				const admission = this._fallbackCircuits.admit(selector, `probe-back:${++this._probeBackLaneSeq}`);
-				if (admission.kind === "open") return false;
-				try {
-					const result = await this._modelRuntime.completeSimple(
-						demotedModel,
-						{
-							systemPrompt: "Reply with OK.",
-							messages: [
-								{
-									role: "user",
-									content: [{ type: "text", text: "OK" }],
-									timestamp: now,
-								},
-							],
-						},
-						// A policy that refuses the provider refuses its probe too (senpi#8465).
-						{ maxTokens: 1, signal, cwd: this._cwd, onPayload: this.agent.onPayload },
-					);
-					const ok = result.stopReason !== "error" && result.stopReason !== "aborted";
-					if (!ok && result.stopReason === "error" && admission.kind === "probe") {
-						this._fallbackCircuits.noteFailure(selector, { errorMessage: result.errorMessage });
-					}
-					return ok;
-				} catch {
-					return false;
-				} finally {
-					if (admission.kind === "probe") this._fallbackCircuits.release(admission.token);
-				}
-			},
+			runProbe: async (signal: AbortSignal): Promise<boolean> => (await this._probeModel(demotedModel, signal)).ok,
 			onCleared: (sel: string) => {
 				this._selectorCooldowns.clear(sel);
 				this._fallbackCircuits.close(sel);
@@ -5751,6 +5727,38 @@ export class AgentSession {
 				}
 			},
 		});
+	}
+
+	/** Asks `model` for one token, without the conversation. */
+	private async _probeModel(model: Model<Api>, signal: AbortSignal): Promise<ModelProbeResult> {
+		const selector = formatSelector(model);
+		// The shared circuit gates a probe like any other request: none before the provider's
+		// Retry-After or the cooldown elapses, and none while another session holds the
+		// circuit's single probe.
+		const admission = this._fallbackCircuits.admit(selector, `probe-back:${++this._probeBackLaneSeq}`);
+		if (admission.kind === "open") return { ok: false };
+		try {
+			const result = await this._modelRuntime.completeSimple(
+				model,
+				{
+					systemPrompt: "Reply with OK.",
+					messages: [
+						{ role: "user", content: [{ type: "text", text: "OK" }], timestamp: this._fallbackWallNow() },
+					],
+				},
+				// A policy that refuses the provider refuses its probe too (senpi#8465).
+				{ maxTokens: 1, signal, cwd: this._cwd, onPayload: this.agent.onPayload },
+			);
+			if (result.stopReason !== "error" && result.stopReason !== "aborted") return { ok: true };
+			if (result.stopReason === "error" && admission.kind === "probe") {
+				this._fallbackCircuits.noteFailure(selector, { errorMessage: result.errorMessage });
+			}
+			return { ok: false, errorMessage: result.errorMessage ?? result.stopReason };
+		} catch (error) {
+			return { ok: false, errorMessage: error instanceof Error ? error.message : String(error) };
+		} finally {
+			if (admission.kind === "probe") this._fallbackCircuits.release(admission.token);
+		}
 	}
 
 	private _findPersistedMessageEntryId(message: AgentMessage): string | undefined {
@@ -7760,7 +7768,10 @@ export class AgentSession {
 		// Turn boundary: restore the primary model if the fallback cooldown expired.
 		if (!this.isStreaming) {
 			try {
-				await this._maybeRestoreFallbackPrimary();
+				await this._maybeRestoreFallbackPrimary(
+					"turn",
+					estimatePendingPromptTokens({ prompt: text, images: options?.images }),
+				);
 				const guarded = this._guardAccountHolds(attributionOf(options));
 				claudeRecheckProvider = guarded instanceof Promise ? await guarded : guarded;
 			} catch (error) {
@@ -11474,22 +11485,115 @@ export class AgentSession {
 	 * transcript stays intact in the session file.
 	 */
 	private async _reduceForSwitchTarget(model: Model<Api>, charge: SwitchFitCharge): Promise<SwitchFitCharge> {
-		if (!this._getCompactionSettings(model).enabled) return charge;
-		// senpi#3447: on a downswitch the repair decision, the slice and the guard
-		// charge one measure, so the figure handed to the guard is the one the decision
-		// used. A rung that is not a downswitch carries no fit charge; it is still
-		// repaired on the plain estimate, and the guard is still handed no charge.
-		const tokenScale = charge.downswitch ? this._switchTokenScale(charge.liveContextTokens) : 1;
+		const cut = this._projectSwitchCut(model, charge);
+		if (!cut) return charge;
+		const { projection, tokenScale } = cut;
 		const charged = (figure: number): SwitchFitCharge =>
 			charge.downswitch ? { downswitch: true, liveContextTokens: figure } : charge;
-		const projection = this._projectSwitchFit(model, tokenScale);
-		if (projection.usable || projection.verdict !== "fits-after-compaction")
-			return charged(projection.liveContextTokens);
+		if (!cut.needed) return charged(projection.liveContextTokens);
 		const source = await this.sessionManager.getBranch(undefined, { forCompaction: true });
 		const plan = planResumeSlice({ entries: source, projection, tokenScale });
 		if (!plan) return charged(projection.liveContextTokens);
 		await this.applyResumeSlice(plan, source);
 		return charged(this._projectSwitchFit(model, tokenScale).liveContextTokens);
+	}
+
+	/** Whether the transcript must be cut before `model` can hold it; undefined when compaction is off for it. */
+	private _projectSwitchCut(
+		model: Model<Api>,
+		charge: SwitchFitCharge,
+	): { projection: ModelUsabilityBudgetProjection; tokenScale: number; needed: boolean } | undefined {
+		if (!this._getCompactionSettings(model).enabled) return undefined;
+		// senpi#3447: on a downswitch the repair decision, the slice and the guard
+		// charge one measure, so the figure handed to the guard is the one the decision
+		// used. A rung that is not a downswitch carries no fit charge; it is still
+		// repaired on the plain estimate, and the guard is still handed no charge.
+		const tokenScale = charge.downswitch ? this._switchTokenScale(charge.liveContextTokens) : 1;
+		const projection = this._projectSwitchFit(model, tokenScale);
+		return { projection, tokenScale, needed: !projection.usable && projection.verdict === "fits-after-compaction" };
+	}
+
+	/**
+	 * An explicit user prompt passes the proactive policy in the compaction
+	 * extension's before_agent_start, which automatic continuations never emit.
+	 * Sampling the same predicate here makes both routes compact at the same
+	 * usage instead of letting a continuation ride past the threshold up to the
+	 * hard valve (#7921 case 4).
+	 */
+	private _compactionPressure(
+		model: Model<Api>,
+		contextTokens: number,
+	): { atHardLimit: boolean; overProactiveThreshold: boolean } {
+		const { contextWindow } = model;
+		const settings = this._getCompactionSettings(model);
+		return {
+			atHardLimit: shouldCompact(contextTokens, contextWindow, settings),
+			overProactiveThreshold: shouldTriggerCompaction(
+				{
+					tokens: contextTokens,
+					contextWindow,
+					percent: contextWindow > 0 ? (contextTokens / contextWindow) * 100 : 0,
+				},
+				contextWindow,
+				settings,
+			),
+		};
+	}
+
+	/** Whether a prompt on `model` would first shorten the conversation: cut to fit, or compacted at its threshold. */
+	private _wouldCompactOn(model: Model<Api>, pendingPromptTokens = 0): boolean {
+		if (model.contextWindow <= 0) return false;
+		if (this._projectSwitchCut(model, this._getSwitchFitCharge(model))?.needed) return true;
+		const contextTokens = this._estimatePrePromptContextTokens(this._persistedContextMessages()) + pendingPromptTokens;
+		const { atHardLimit, overProactiveThreshold } = this._compactionPressure(model, contextTokens);
+		return atHardLimit || overProactiveThreshold;
+	}
+
+	/**
+	 * Continue a session that was closed on its fallback there, when the original would have to shorten the conversation.
+	 * The return then follows the same rules as in a session that stayed open.
+	 */
+	async resumeOnFallback(liveContextTokens: number): Promise<void> {
+		const original = this.model;
+		const window = trailingFallbackWindow(this.sessionManager.getBranchStructure());
+		if (!original || !window) return;
+		if (original.provider !== window.original.provider || original.id !== window.original.modelId) return;
+		const fallback = this._modelRuntime.getModel(window.current.provider, window.current.modelId);
+		if (!fallback || !this._wouldCompactOn(original)) return;
+		try {
+			this.assertModelUsable(fallback, liveContextTokens, { includeSpeculationLead: false, admission: "resume" });
+		} catch (error) {
+			if (error instanceof ModelUsabilityBudgetError) return;
+			throw error;
+		}
+		const lastFailure = (await this.sessionManager.getBranch()).findLast(
+			(entry) =>
+				entry.type === "message" &&
+				entry.message.role === "assistant" &&
+				entry.message.stopReason === "error" &&
+				normalizeProviderId(entry.message.provider) === original.provider &&
+				entry.message.model === original.id,
+		);
+		const limitedUntil =
+			lastFailure?.type === "message" && lastFailure.message.role === "assistant"
+				? limitResetAt(lastFailure.message, lastFailure.message.timestamp)
+				: undefined;
+		const thinking = this._retryFallback.resumeEpisode(
+			{ model: original, thinkingLevel: this.thinkingLevel },
+			fallback,
+			limitedUntil,
+		);
+		if (thinking === undefined) return;
+		await this._switchActiveModel(fallback, {
+			persistDefault: false,
+			appendSessionEntry: false,
+			origin: { source: "fallback" },
+			emitModelSelect: false,
+			modelSelectSource: "fallback",
+			invalidateCompaction: true,
+			ephemeralThinkingLevel: thinking,
+			allowDeferral: false,
+		});
 	}
 
 	/**
@@ -11975,9 +12079,12 @@ export class AgentSession {
 		}
 	}
 
-	private async _maybeRestoreFallbackPrimary(boundary: "turn" | "continuation" = "turn"): Promise<void> {
+	private async _maybeRestoreFallbackPrimary(
+		boundary: "turn" | "continuation" = "turn",
+		pendingPromptTokens = 0,
+	): Promise<void> {
 		try {
-			await this._retryFallback.maybeRestorePrimary(boundary);
+			await this._retryFallback.maybeRestorePrimary(boundary, pendingPromptTokens);
 			await this._retryFallback.rerouteAroundOpenCircuit();
 		} catch (error) {
 			this._retryFallback.clear();
@@ -14251,21 +14358,7 @@ export class AgentSession {
 		const contextTokens = this._estimatePrePromptContextTokens(
 			this._persistedContextInMemory() ?? (await this._readPersistedContext()),
 		);
-		// An explicit user prompt passes the proactive policy in the compaction
-		// extension's before_agent_start, which automatic continuations never emit.
-		// Sampling the same predicate here makes both routes compact at the same
-		// usage instead of letting a continuation ride past the threshold up to the
-		// hard valve (#7921 case 4).
-		const atHardLimit = shouldCompact(contextTokens, model.contextWindow, settings);
-		const overProactiveThreshold = shouldTriggerCompaction(
-			{
-				tokens: contextTokens,
-				contextWindow: model.contextWindow,
-				percent: model.contextWindow > 0 ? (contextTokens / model.contextWindow) * 100 : 0,
-			},
-			model.contextWindow,
-			settings,
-		);
+		const { atHardLimit, overProactiveThreshold } = this._compactionPressure(model, contextTokens);
 		if (!atHardLimit && !overProactiveThreshold) return false;
 
 		const compacted = await this._runPrePromptCompaction(this._findLastAssistantMessage(), true, "pre_prompt");

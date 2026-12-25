@@ -30,6 +30,10 @@ export type FallbackScope = "turn" | "session";
 /** Absent: the original recovered after its cooldown. `fallback-unusable`: the fallback itself could not serve. */
 export type FallbackRevertCause = "fallback-unusable";
 export type CircuitFailure = Pick<AssistantMessage, "errorMessage" | "errorCause"> & { retryAfterMs?: number };
+export interface ModelProbeResult {
+	readonly ok: boolean;
+	readonly errorMessage?: string;
+}
 /** A rung the switch refused during a fallback walk: its selector and the guard's message. */
 export interface FallbackRungRefusal {
 	readonly model: string;
@@ -63,6 +67,10 @@ export interface RetryFallbackControllerDeps {
 	circuits?: FallbackCircuitAccess;
 	logger: FallbackLogger;
 	switchModel(model: Model<Api>, thinking: ThinkingLevel, reason: "fallback" | "fallback-revert"): Promise<void>;
+	/** Whether going back to `model` would first shorten the conversation, the waiting prompt included. */
+	returnWouldCompact?(model: Model<Api>, pendingPromptTokens: number): boolean;
+	/** Sends `model` one minimal request, without the conversation. No `errorMessage` when it was not asked. */
+	probeModel?(model: Model<Api>): Promise<ModelProbeResult>;
 	/** True when `switchModel` refused this candidate itself (e.g. its window cannot hold the session), so the next rung may still fit. */
 	isCandidateRefusal?(error: unknown): boolean;
 	emit(

@@ -1,0 +1,301 @@
+import { join } from "node:path";
+import { fauxAssistantMessage, type FauxResponseFactory } from "@earendil-works/pi-ai";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { AgentSession } from "../../../src/core/agent-session.ts";
+import { emitProviderAccountsChanged } from "../../../src/core/extensions/builtin/anthropic-subscription/account-events.ts";
+import type { InitialModelProvenance } from "../../../src/core/model-resolver.ts";
+import { createAgentSession } from "../../../src/core/sdk.ts";
+import { SessionManager } from "../../../src/core/session-manager.ts";
+import { getModelRuntime } from "../../model-runtime-test-utils.ts";
+import { registerFallbackModels } from "../fallback-provider-fixture.ts";
+import { createHarness, type Harness } from "../harness.ts";
+
+type RevertPolicy = "turn" | "cooldown-expiry" | "never";
+
+const MINUTE = 60_000;
+const STATED_RESET = "You have hit your ChatGPT usage limit. Try again in 120 min.";
+const NO_RESET = "429 Too Many Requests: rate_limit_exceeded";
+const ROUNDS_OVER_THE_ORIGINAL_WINDOW = 14;
+const ROUNDS_OVER_THE_ORIGINAL_THRESHOLD = 8;
+const ROUND_TEXT = Array.from({ length: 4_000 }, (_, index) => `word${index}`).join(" ");
+
+describe("returning to a smaller original model after a fallback", () => {
+	const harnesses: Harness[] = [];
+	const reopened: AgentSession[] = [];
+
+	beforeEach(() => {
+		vi.useFakeTimers({ toFake: ["Date", "performance"] });
+	});
+
+	afterEach(() => {
+		for (const session of reopened.splice(0)) session.dispose();
+		while (harnesses.length) harnesses.pop()?.cleanup();
+		vi.useRealTimers();
+	});
+
+	async function onFallback(
+		policy: RevertPolicy,
+		errorMessage: string,
+		rounds = ROUNDS_OVER_THE_ORIGINAL_WINDOW,
+		originalMaxTokens = 2_048,
+	): Promise<{ harness: Harness; original: { limited: boolean }; requests: () => string[] }> {
+		const harness = await createHarness({
+			models: [
+				{ id: "faux-1", contextWindow: 100_000, maxTokens: originalMaxTokens },
+				{ id: "faux-2", contextWindow: 1_000_000, maxTokens: 2_048 },
+			],
+			persistSession: true,
+			settings: {
+				compaction: { enabled: true, reserveTokens: 5_000, speculativeEnabled: false },
+				retry: {
+					enabled: true,
+					baseDelayMs: 1,
+					maxRetries: 0,
+					fallbackRevertPolicy: policy,
+					fallbackChains: { "faux/faux-1": ["other-faux/faux-2"] },
+				},
+			},
+		});
+		harnesses.push(harness);
+		registerFallbackModels(harness, "other-faux", ["faux-2"]);
+		const original = { limited: true };
+		const respond: FauxResponseFactory = (_context, _options, _state, model) => {
+			if (model.id !== "faux-1") return fauxAssistantMessage("fallback answer");
+			return original.limited
+				? fauxAssistantMessage("", { stopReason: "error", errorMessage })
+				: fauxAssistantMessage("original answer");
+		};
+		harness.setResponses(Array.from({ length: 60 }, () => respond));
+		await harness.session.prompt("first");
+		expect(harness.session.model?.id).toBe("faux-2");
+
+		for (let round = 0; round < rounds; round++) {
+			harness.sessionManager.appendMessage({
+				role: "user",
+				content: [{ type: "text", text: ROUND_TEXT }],
+				timestamp: Date.now(),
+			});
+			harness.sessionManager.appendMessage({
+				...fauxAssistantMessage(`noted ${round}`),
+				api: harness.getModel().api,
+				provider: "other-faux",
+				model: "faux-2",
+			});
+		}
+		harness.session.agent.state.messages = (await harness.sessionManager.buildSessionContext()).messages;
+
+		let seen = harness.faux.getCallLog().length;
+		return {
+			harness,
+			original,
+			requests: () => {
+				const calls = harness.faux.getCallLog().slice(seen);
+				seen += calls.length;
+				return calls.map((call) => {
+					const request = JSON.stringify(call.context);
+					if (request.includes("Reply with OK.")) return `${call.modelId} check`;
+					return request.includes("</custom-instructions>") ? `${call.modelId} summary` : call.modelId;
+				});
+			},
+		};
+	}
+
+	async function reopen(
+		harness: Harness,
+		named?: { initialModelProvenance?: InitialModelProvenance },
+	): Promise<AgentSession> {
+		const file = harness.sessionManager.getSessionFile();
+		if (!file) throw new Error("expected a persisted session");
+		harness.session.dispose();
+		const { session } = await createAgentSession({
+			cwd: harness.tempDir,
+			agentDir: join(harness.tempDir, "reopened-agent"),
+			modelRuntime: getModelRuntime(harness.modelRegistry),
+			settingsManager: harness.settingsManager,
+			sessionManager: await SessionManager.open(file),
+			autoTitleSessions: false,
+			...(named ? { model: harness.getModel(), ...named } : {}),
+		});
+		reopened.push(session);
+		return session;
+	}
+
+	it.each(["turn", "cooldown-expiry", "never"] as const)(
+		"keeps the whole conversation through three turns while the original is limited (%s)",
+		async (policy) => {
+			const { harness, requests } = await onFallback(policy, STATED_RESET);
+
+			for (const turn of ["one", "two", "three"]) {
+				await harness.session.prompt(turn);
+				vi.advanceTimersByTime(10 * MINUTE);
+			}
+
+			expect(await compactions(harness.sessionManager)).toBe(0);
+			expect(requests()).toEqual(["faux-2", "faux-2", "faux-2"]);
+			expect(harness.eventsOfType("retry_fallback_reverted")).toHaveLength(0);
+		},
+	);
+
+	it.each(["turn", "cooldown-expiry"] as const)(
+		"returns once, on the first turn after the original recovers (%s)",
+		async (policy) => {
+			const { harness, original, requests } = await onFallback(policy, STATED_RESET);
+			await harness.session.prompt("still limited");
+			requests();
+
+			original.limited = false;
+			vi.advanceTimersByTime(121 * MINUTE);
+			await harness.session.prompt("recovered");
+			await harness.session.prompt("after the return");
+
+			expect(requests()).toEqual(["faux-1 check", "faux-1", "faux-1"]);
+			expect(harness.eventsOfType("retry_fallback_reverted")).toHaveLength(1);
+			expect(await compactions(harness.sessionManager)).toBe(1);
+			expect(harness.session.model?.id).toBe("faux-1");
+		},
+	);
+
+	it("stays on the fallback after the original recovers when the policy is never", async () => {
+		const { harness, original, requests } = await onFallback("never", STATED_RESET);
+
+		original.limited = false;
+		vi.advanceTimersByTime(121 * MINUTE);
+		await harness.session.prompt("recovered");
+
+		expect(requests()).toEqual(["faux-2"]);
+		expect(await compactions(harness.sessionManager)).toBe(0);
+	});
+
+	it("asks a limit that stated no reset again only after its cooldown, without sending the conversation", async () => {
+		const { harness, requests } = await onFallback("turn", NO_RESET);
+
+		await harness.session.prompt("inside the cooldown");
+		expect(requests()).toEqual(["faux-2"]);
+
+		vi.advanceTimersByTime(60 * MINUTE);
+		await harness.session.prompt("after the cooldown");
+		expect(requests()).toEqual(["faux-1 check", "faux-2"]);
+
+		await harness.session.prompt("the failed check started a new cooldown");
+		expect(requests()).toEqual(["faux-2"]);
+		expect(await compactions(harness.sessionManager)).toBe(0);
+	});
+
+	it("stays while limited when the conversation fits the original but is over its compaction threshold", async () => {
+		const { harness, requests } = await onFallback("turn", STATED_RESET, ROUNDS_OVER_THE_ORIGINAL_THRESHOLD);
+
+		await harness.session.prompt("still limited");
+		expect(requests()).toEqual(["faux-2"]);
+
+		const session = await reopen(harness);
+		await session.prompt("still limited after reopening");
+		expect(requests()).toEqual(["faux-2"]);
+		expect(await compactions(session.sessionManager)).toBe(0);
+	});
+
+	it("stays while limited when only the original's output reserve leaves no room for the conversation", async () => {
+		const { harness, requests } = await onFallback("turn", STATED_RESET, 5, 60_000);
+
+		await harness.session.prompt("still limited");
+
+		expect(requests()).toEqual(["faux-2"]);
+		expect(await compactions(harness.sessionManager)).toBe(0);
+	});
+
+	it("asks a limited original once, not on every turn, after reopening without a stated reset", async () => {
+		const { harness, requests } = await onFallback("turn", NO_RESET);
+
+		const session = await reopen(harness);
+		await session.prompt("one");
+		await session.prompt("two");
+
+		expect(requests()).toEqual(["faux-1 check", "faux-2", "faux-2"]);
+		expect(await compactions(session.sessionManager)).toBe(0);
+	});
+
+	it("answers a prompt too large for the limited original on the fallback", async () => {
+		const { harness, requests } = await onFallback("turn", STATED_RESET, 1);
+
+		await harness.session.prompt(Array.from({ length: ROUNDS_OVER_THE_ORIGINAL_WINDOW }, () => ROUND_TEXT).join(" "));
+
+		expect(requests()).toEqual(["faux-2"]);
+		expect(await compactions(harness.sessionManager)).toBe(0);
+	});
+
+	it("returns on the next turn without a check when the conversation fits the original", async () => {
+		const { harness, original, requests } = await onFallback("turn", STATED_RESET, 1);
+
+		original.limited = false;
+		await harness.session.prompt("next");
+
+		expect(requests()).toEqual(["faux-1"]);
+		expect(await compactions(harness.sessionManager)).toBe(0);
+	});
+
+	it("follows a model the user picks by hand without a check", async () => {
+		const { harness, original, requests } = await onFallback("turn", STATED_RESET);
+
+		original.limited = false;
+		await harness.session.setModel(harness.getModel());
+		await harness.session.prompt("on my pick");
+
+		expect(requests()).not.toContain("faux-1 check");
+		expect(harness.session.model?.id).toBe("faux-1");
+	});
+
+	it("checks the original again right after its account signs in", async () => {
+		const { harness, original, requests } = await onFallback("turn", STATED_RESET);
+		await harness.session.prompt("still limited");
+		requests();
+
+		original.limited = false;
+		emitProviderAccountsChanged("faux", "login");
+		await harness.session.prompt("signed in");
+
+		expect(requests()).toEqual(["faux-1 check", "faux-1"]);
+	});
+
+	it.each(["turn", "cooldown-expiry"] as const)(
+		"a session reopened on its fallback keeps its conversation until the stated reset (%s)",
+		async (policy) => {
+			const { harness, original, requests } = await onFallback(policy, STATED_RESET);
+			const before = harness.session.agent.state.messages.length;
+
+			const session = await reopen(harness);
+			expect(session.model?.id).toBe("faux-2");
+			expect(session.agent.state.messages).toHaveLength(before);
+			await session.prompt("one");
+			await session.prompt("two");
+			expect(requests()).toEqual(["faux-2", "faux-2"]);
+			expect(await compactions(session.sessionManager)).toBe(0);
+
+			original.limited = false;
+			vi.advanceTimersByTime(121 * MINUTE);
+			await session.prompt("recovered");
+			expect(requests()).toEqual(["faux-1 check", "faux-1 summary", "faux-1"]);
+			expect(session.model?.id).toBe("faux-1");
+		},
+	);
+
+	it("a task child reopened with the model its parent named keeps its conversation while limited", async () => {
+		const { harness, requests } = await onFallback("turn", STATED_RESET);
+
+		const session = await reopen(harness, {});
+		await session.prompt("next assignment");
+
+		expect(requests()).toEqual(["faux-2"]);
+		expect(await compactions(session.sessionManager)).toBe(0);
+	});
+
+	it("opens on the original when the command line named it", async () => {
+		const { harness } = await onFallback("turn", STATED_RESET);
+
+		const session = await reopen(harness, { initialModelProvenance: "cli" });
+
+		expect(session.model?.id).toBe("faux-1");
+	});
+});
+
+async function compactions(manager: SessionManager): Promise<number> {
+	return (await manager.getEntries()).filter((entry) => entry.type === "compaction").length;
+}

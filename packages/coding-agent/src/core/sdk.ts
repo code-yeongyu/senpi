@@ -680,6 +680,8 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 		? existingSession.messages.reduce((total, message) => total + estimateTokens(message), 0)
 		: 0;
 	try {
+		// A model named on the command line is the user's pick, so the session opens on it.
+		if (hasExistingSession && initialModelProvenance !== "cli") await session.resumeOnFallback(liveContextTokens);
 		try {
 			session.assertModelUsable(
 				undefined,
