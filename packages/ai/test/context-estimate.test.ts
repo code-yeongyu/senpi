@@ -116,6 +116,10 @@ describe("context token estimation", () => {
 		] satisfies TranscriptContext["messages"];
 
 		expect(estimateContextTokens(normalizeContext({ messages: retained })).lastUsageIndex).toBeNull();
+		expect(
+			estimateContextTokens(normalizeContext({ messages: [createAssistant(100, 9_500), ...retained] }))
+				.lastUsageIndex,
+		).toBeNull();
 		expect(estimateContextTokens(normalizeContext({ messages: [...retained, createAssistant(400, 2_000)] }))).toEqual(
 			{ tokens: 2_000, usageTokens: 2_000, trailingTokens: 0, lastUsageIndex: 3 },
 		);
