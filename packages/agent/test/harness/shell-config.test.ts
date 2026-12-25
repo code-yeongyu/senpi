@@ -10,10 +10,12 @@ import {
 	getBashShellConfig,
 	isWslLauncherPath,
 	mayHaveWslDistribution,
+	wslLauncherFailureHint,
 } from "../../src/harness/env/windows-bash.ts";
 import {
 	BUNDLED_BASH,
 	BUNDLED_DIR,
+	brokenWslAnswers,
 	bundledShellIn,
 	mayAskWsl,
 	modelAnswers,
@@ -68,7 +70,7 @@ const found = (bash: string) => ({
 it("answers as the shell-resolve model for all 864 machines (senpi#9395)", async () => {
 	const git = "C:\\Program Files\\Git\\bin\\bash.exe";
 	const launcher = "C:\\Windows\\System32\\bash.exe";
-	const onPath = { real: "C:\\msys\\bash.exe", wsl: launcher, "wsl-empty": launcher };
+	const onPath = { real: "C:\\msys\\bash.exe", wsl: launcher, "wsl-empty": launcher, "wsl-broken": launcher };
 	const mayHaveDistribution = vi.mocked(mayHaveWslDistribution);
 	const names = new Map([
 		["settings", "custom"],
@@ -306,6 +308,45 @@ it("takes the first where match that is not the WSL launcher", async () => {
 	expect(result.ok && result.value.shell).toBe(msys);
 });
 
+it("answers as the model for a registered but broken WSL and names the bundled shell only when it fails beside a usable one", async () => {
+	const machines = brokenWslAnswers("harness");
+	const names = new Map([
+		[WSL_LAUNCHER, "wsl-bash"],
+		[MSYS, "path-bash"],
+		[BUNDLED_BASH, "bundled"],
+		[GIT, "git-bash"],
+	]);
+	const mayHaveDistribution = vi.mocked(mayHaveWslDistribution);
+	const wrong = [];
+	for (const { facts, expected, wayOut } of machines) {
+		const present = new Set([WSL_LAUNCHER, ...(facts.gitBash === "yes" ? [GIT] : [])]);
+		mayHaveDistribution.mockReset().mockReturnValue(true);
+		vi.stubEnv("SENPI_WINDOWS_SHELL", facts.mode);
+		vi.stubEnv("SENPI_GIT_BASH_PATH", undefined);
+		const result = await getShellConfig(
+			async (command, args) =>
+				command === "where" && args[0] === "bash.exe"
+					? { stdout: `${WSL_LAUNCHER}\r\n`, status: 0 }
+					: { stdout: "", status: 1 },
+			undefined,
+			async (path) => present.has(path),
+			() => bundledShellIn(facts.bundled),
+		);
+		const answer = result.ok ? names.get(result.value.shell) : "error";
+		const hint = result.ok ? result.value.failureHint : undefined;
+		const asked = mayHaveDistribution.mock.calls.length;
+		if (
+			answer !== expected ||
+			(hint !== undefined) !== (wayOut === "bundled") ||
+			(hint !== undefined && !hint.includes("SENPI_WINDOWS_SHELL=bundled")) ||
+			asked > (mayAskWsl(facts, "harness") ? 1 : 0)
+		)
+			wrong.push({ ...facts, expected, answer, wayOut, hint, asked });
+	}
+	expect(machines).toHaveLength(12);
+	expect(wrong).toEqual([]);
+});
+
 it("treats the Store WindowsApps bash.exe alias as a WSL launcher with stdin transport", () => {
 	expect(isWslLauncherPath(STORE_ALIAS)).toBe(true);
 	expect(getBashShellConfig(STORE_ALIAS)).toEqual({
@@ -344,7 +385,12 @@ it("keeps the first launcher when PATH lists only the two WSL launchers (finding
 		async (path) => paths.includes(path),
 		() => bundledShellIn("ok"),
 	);
-	expect(result.ok && result.value).toEqual({ shell: WSL_LAUNCHER, args: ["-s"], commandTransport: "stdin" });
+	expect(result.ok && result.value).toEqual({
+		shell: WSL_LAUNCHER,
+		args: ["-s"],
+		commandTransport: "stdin",
+		failureHint: wslLauncherFailureHint(),
+	});
 });
 
 it("lists Git Bash and bundled paths when everything is unavailable", async () => {

@@ -56,23 +56,33 @@ export async function spawnCommandSession(
 	const attesting = process.platform === "linux" || process.platform === "darwin";
 	const gated = ctx.launchBarrier !== undefined || (request.sessionId !== undefined && attesting);
 	const goLine = gated ? `~senpi-go-${randomBytes(8).toString("hex")}` : undefined;
-	const created = await ctx.manager.create(shell.shell, {
-		command: gated ? "/bin/sh" : shell.shell,
-		args: gated ? ["-c", PTY_GO_SHIM, shell.shell, ...args] : args,
-		cwd: request.cwd ?? ctx.cwd,
-		env: { ...ctx.getEnv(), ...request.envOverrides } as Record<string, string | undefined>,
-		cols: request.cols,
-		rows: request.rows,
-		timeoutMs: request.timeoutMs,
-		requestedCommand: request.command,
-		redactSecretsInOutput: ctx.redactSecretsInOutput,
-		...(goLine === undefined ? {} : { goLine }),
-		onTreeKillFallback: ({ pid, signal }) =>
-			(ctx.sessionLogger ?? createSessionLogger(getAgentDir())).warn("bash_tree_kill_snapshot_unavailable", {
-				pid,
-				signal,
-			}),
-	});
+	let created: CreatedTerminalSession;
+	try {
+		created = await ctx.manager.create(shell.shell, {
+			command: gated ? "/bin/sh" : shell.shell,
+			args: gated ? ["-c", PTY_GO_SHIM, shell.shell, ...args] : args,
+			cwd: request.cwd ?? ctx.cwd,
+			env: { ...ctx.getEnv(), ...request.envOverrides } as Record<string, string | undefined>,
+			cols: request.cols,
+			rows: request.rows,
+			timeoutMs: request.timeoutMs,
+			requestedCommand: request.command,
+			redactSecretsInOutput: ctx.redactSecretsInOutput,
+			...(shell.failureHint === undefined ? {} : { failureHint: shell.failureHint }),
+			...(goLine === undefined ? {} : { goLine }),
+			onTreeKillFallback: ({ pid, signal }) =>
+				(ctx.sessionLogger ?? createSessionLogger(getAgentDir())).warn("bash_tree_kill_snapshot_unavailable", {
+					pid,
+					signal,
+				}),
+		});
+	} catch (error) {
+		// A create failure means the shell itself could not start; name the way out when the resolver had one.
+		if (shell.failureHint !== undefined && error instanceof Error && !error.message.includes(shell.failureHint)) {
+			throw new Error(`${error.message}\n${shell.failureHint}`, { cause: error });
+		}
+		throw error;
+	}
 
 	const session = created.runtime.session;
 	if (request.sessionId !== undefined && session.pid !== undefined) {

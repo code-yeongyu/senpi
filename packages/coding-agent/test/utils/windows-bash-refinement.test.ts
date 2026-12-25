@@ -8,6 +8,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
 	BUNDLED_BASH,
 	BUNDLED_DIR,
+	brokenWslAnswers,
 	bundledShellIn,
 	type MachineFacts,
 	mayAskWsl,
@@ -16,7 +17,11 @@ import {
 	type WhereMatchFacts,
 	whereMatchAnswers,
 } from "../../../agent/test/harness/shell-resolve-model.ts";
-import { bundledShellBlockedHint, mayHaveWslDistribution } from "../../../agent/src/harness/env/windows-bash.ts";
+import {
+	bundledShellBlockedHint,
+	mayHaveWslDistribution,
+	wslLauncherFailureHint,
+} from "../../../agent/src/harness/env/windows-bash.ts";
 import { runConfigCommand } from "../../src/core/resolve-config-command.ts";
 import * as bundledShell from "../../src/utils/bundled-shell.ts";
 import { getShellConfig } from "../../src/utils/shell.ts";
@@ -29,7 +34,7 @@ const OVERRIDE = "D:\\override\\bash.exe";
 const GIT = "C:\\Program Files\\Git\\bin\\bash.exe";
 const WSL = "C:\\Windows\\System32\\bash.exe";
 const WINDOWS_APPS = "C:\\Users\\Jane\\AppData\\Local\\Microsoft\\WindowsApps\\bash.exe";
-const ON_PATH = { real: "C:\\msys\\bash.exe", wsl: WSL, "wsl-empty": WSL };
+const ON_PATH = { real: "C:\\msys\\bash.exe", wsl: WSL, "wsl-empty": WSL, "wsl-broken": WSL };
 const NAMES = new Map([
 	[SETTINGS, "custom"],
 	[OVERRIDE, "override"],
@@ -197,6 +202,46 @@ it("a known-empty WSL launcher hides no recovery message behind a corrupt bundle
 	expect(() => getShellConfig()).toThrow(bundledShellBlockedHint(join(BUNDLED_DIR, "bash.exe")));
 });
 
+it.each<ModelCaller>(["tool", "config"])(
+	"caller %s answers as the model for a registered but broken WSL and names the bundled shell only on failure",
+	async (caller) => {
+		const machines = brokenWslAnswers(caller);
+		const mayHaveDistribution = vi.mocked(mayHaveWslDistribution);
+		const wrong = [];
+		for (const { facts, expected, wayOut } of machines) {
+			const presentPaths = new Set([WSL, ...(facts.gitBash === "yes" ? [GIT] : [])]);
+			Object.defineProperty(process, "platform", { configurable: true, value: "win32" });
+			vi.stubEnv("SENPI_WINDOWS_SHELL", facts.mode);
+			vi.stubEnv("SENPI_GIT_BASH_PATH", undefined);
+			bundled = facts.bundled;
+			vi.mocked(fs.existsSync).mockImplementation((path) => presentPaths.has(String(path)));
+			vi.mocked(childProcess.spawnSync).mockImplementation(() => {
+				const stdout = `${WSL}\r\n`;
+				return { pid: 1, status: 0, stdout, stderr: "", signal: null, output: [null, stdout, ""] } as never;
+			});
+			mayHaveDistribution.mockReset().mockReturnValue(true);
+			let shell: { shell: string; failureHint?: string } | undefined;
+			try {
+				shell = getShellConfig(undefined, caller === "config" ? { caller: "config" } : undefined);
+			} catch {
+				shell = undefined;
+			}
+			const answer = shell ? NAMES.get(shell.shell) : "error";
+			const hint = shell?.failureHint;
+			const asked = mayHaveDistribution.mock.calls.length;
+			if (
+				answer !== expected ||
+				(hint !== undefined) !== (wayOut === "bundled") ||
+				(hint !== undefined && !hint.includes("SENPI_WINDOWS_SHELL=bundled")) ||
+				asked > (mayAskWsl(facts, caller) ? 1 : 0)
+			)
+				wrong.push({ ...facts, expected, answer, wayOut, hint, asked });
+		}
+		expect(machines).toHaveLength(12);
+		expect(wrong).toEqual([]);
+	},
+);
+
 // Finding 9: `where` can list a real bash after the WSL launcher, and that one must be used.
 it("takes the first PATH bash that is not the WSL launcher", () => {
 	become({
@@ -254,7 +299,13 @@ it("keeps the first launcher when PATH lists only the two WSL launchers (finding
 		const stdout = `${WSL}\r\n${WINDOWS_APPS}\r\n`;
 		return { pid: 1, status: 0, stdout, stderr: "", signal: null, output: [null, stdout, ""] } as never;
 	});
-	expect(getShellConfig()).toEqual({ shell: WSL, args: ["-s"], commandTransport: "stdin", kind: "bash" });
+	expect(getShellConfig()).toEqual({
+		shell: WSL,
+		args: ["-s"],
+		commandTransport: "stdin",
+		kind: "bash",
+		failureHint: wslLauncherFailureHint(),
+	});
 });
 
 it("sends commands to the Store WSL alias over stdin", () => {

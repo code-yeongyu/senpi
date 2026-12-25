@@ -10,6 +10,7 @@ import {
 	gitBashCandidates,
 	mayHaveWslDistribution,
 	noBashShellMessage,
+	wslLauncherFailureHint,
 } from "./windows-bash.ts";
 
 type RunCommand = (
@@ -92,7 +93,9 @@ export async function getShellConfig(
 		if (installed && installed.commandTransport !== "stdin") return ok(installed);
 		const bundled = locateBundled();
 		// A WSL launcher known to have no distribution counts as no shell, so a corrupt bundle reaches its recovery message.
-		if (installed && mayHaveWslDistribution()) return ok(installed);
+		if (installed && mayHaveWslDistribution()) {
+			return ok(bundled.kind === "found" ? { ...installed, failureHint: wslLauncherFailureHint() } : installed);
+		}
 		if (bundled.kind === "found") return ok(getBashShellConfig(bundled.bash));
 		return err(new ExecutionError("shell_unavailable", noBashShellMessage({ gitBashSearched: candidates, bundled })));
 	}

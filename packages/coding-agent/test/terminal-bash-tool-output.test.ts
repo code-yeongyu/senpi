@@ -1,11 +1,13 @@
 import { mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TerminalManager } from "../src/core/extensions/builtin/terminal/manager.ts";
 import { TERMINAL_TOOL_MAX_BYTES } from "../src/core/extensions/builtin/terminal/output-format.ts";
 import { createPtyBashTool } from "../src/core/extensions/builtin/terminal/tools/bash.ts";
 import type { TerminalToolContext, TerminalToolResult } from "../src/core/extensions/builtin/terminal/tools/context.ts";
+import { spawnCommandSession } from "../src/core/extensions/builtin/terminal/tools/spawn.ts";
+import * as shellModule from "../src/utils/shell.ts";
 
 /**
  * Model-facing output of the PTY bash tool must be bounded and sanitized:
@@ -130,6 +132,63 @@ describe.skipIf(process.platform === "win32")("PTY bash tool model-facing output
 			"env probe",
 		);
 		expect(resultText(result)).toContain("1|dumb|cat|cat|cat|true|0");
+	});
+
+	it("names the bundled shell only when the WSL launcher itself fails", async () => {
+		const hint = "The WSL launcher failed. Set SENPI_WINDOWS_SHELL=bundled to use the bundled shell.";
+		const spy = vi.spyOn(shellModule, "getShellConfig");
+		try {
+			spy.mockReturnValue({
+				shell: "/bin/sh",
+				args: ["-c", "printf 'Error code: Wsl/Service/WSL_E_DISTRO_NOT_FOUND\\n' >&2; exit 1"],
+				failureHint: hint,
+				kind: "bash",
+			});
+			const tool = createPtyBashTool(ctx);
+			const failed = await withTimeout(
+				tool.execute("call-wsl-launcher-failed", { command: "true" }, undefined, undefined, undefined),
+				30000,
+				"WSL launcher failure",
+			);
+			expect(resultText(failed)).toContain("Command exited with code 1");
+			expect(resultText(failed)).toContain("SENPI_WINDOWS_SHELL=bundled");
+			spy.mockReturnValue({
+				shell: "/bin/sh",
+				args: ["-c", "printf 'no match\\n' >&2; exit 1"],
+				failureHint: hint,
+				kind: "bash",
+			});
+			const normal = await withTimeout(
+				tool.execute("call-wsl-normal-failure", { command: "true" }, undefined, undefined, undefined),
+				30000,
+				"normal failure",
+			);
+			expect(resultText(normal)).toContain("Command exited with code 1");
+			expect(resultText(normal)).not.toContain("SENPI_WINDOWS_SHELL=bundled");
+		} finally {
+			spy.mockRestore();
+		}
+	});
+
+	it("names the bundled shell in the spawn error when the WSL launcher cannot start", async () => {
+		const hint = "The WSL launcher failed. Set SENPI_WINDOWS_SHELL=bundled to use the bundled shell.";
+		const spy = vi.spyOn(shellModule, "getShellConfig").mockReturnValue({
+			shell: "C:\\Windows\\System32\\bash.exe",
+			args: ["-s"],
+			commandTransport: "stdin",
+			failureHint: hint,
+			kind: "bash",
+		});
+		const createSpy = vi.spyOn(ctx.manager, "create").mockRejectedValue(new Error("spawn EACCES"));
+		try {
+			await expect(spawnCommandSession(ctx, { command: "echo x", cols: 80, rows: 24 })).rejects.toThrow(
+				/SENPI_WINDOWS_SHELL=bundled/,
+			);
+			expect(createSpy).toHaveBeenCalledTimes(1);
+		} finally {
+			createSpy.mockRestore();
+			spy.mockRestore();
+		}
 	});
 
 	// senpi#8946: an explicit pager, including an empty string, takes precedence over the default.

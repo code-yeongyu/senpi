@@ -21,6 +21,27 @@ export interface BashShellConfig {
 	shell: string;
 	args: string[];
 	commandTransport?: "argv" | "stdin";
+	/** The way out named when this shell is the WSL launcher and it fails, beside a usable bundled shell. */
+	failureHint?: string;
+}
+
+/** The way out named when the WSL launcher itself fails and a usable bundled shell can replace it. */
+export function wslLauncherFailureHint(): string {
+	return `The WSL launcher failed. Set ${WINDOWS_SHELL_MODE_ENV}=bundled to use the bundled shell.`;
+}
+
+/**
+ * Whether a failed WSL command was the launcher itself failing rather than the command it ran. A Linux command exits
+ * with 0-255, so an exit code outside that range came from Windows or WSL. WSL prints its own diagnostics with
+ * `Wsl/Service/...` or `Error code: Wsl/` (sometimes as UTF-16, so NUL bytes are stripped first). A command that prints
+ * that exact signature is indistinguishable and is reported as the launcher: a deliberate heuristic, not a security
+ * boundary.
+ */
+export function wslLauncherFailed(exitCode: number | null, output: string): boolean {
+	if (exitCode === 0) return false;
+	const text = output.replace(/\0/g, "");
+	if (/Wsl\/Service\/|Error code:\s*Wsl\//i.test(text)) return true;
+	return exitCode !== null && (exitCode < 0 || exitCode > 255);
 }
 
 /**

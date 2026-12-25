@@ -23,6 +23,8 @@ export interface ShellConfig {
 	commandTransport?: "argv" | "stdin";
 	/** Detected shell family. Lets PTY callers pass the right command transport per shell. */
 	kind?: ShellKind;
+	/** The way out named when this WSL launcher fails, beside a usable bundled shell. */
+	failureHint?: string;
 }
 
 /** Who asks for a shell: a `!` config command never moves to the bundled Windows shell on its own. */

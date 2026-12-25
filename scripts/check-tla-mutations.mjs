@@ -399,9 +399,15 @@ faults["shell-resolve"].push(
 		"resolve",
 	],
 	[
-		'if (onPath === "wsl" && caller !== "kernel") return "wsl-bash"',
-		'if ((onPath === "wsl" || onPath === "wsl-empty") && caller !== "kernel") return "wsl-bash"',
+		'if ((onPath === "wsl" || onPath === "wsl-broken") && caller !== "kernel") return "wsl-bash"',
+		'if ((onPath === "wsl" || onPath === "wsl-broken" || onPath === "wsl-empty") && caller !== "kernel") return "wsl-bash"',
 		"emptyLauncherNeverRuns",
+		"resolve",
+	],
+	[
+		'return bundled === "ok" ? "bundled" : "none"',
+		'return "none"',
+		"brokenWslFailureNamesBundled",
 		"resolve",
 	],
 	[

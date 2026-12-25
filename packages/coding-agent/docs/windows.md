@@ -23,6 +23,8 @@ Windows can have `C:\Windows\System32\bash.exe` (or the Store alias in `%LOCALAP
 
 To find out, senpi reads the default distribution of your Windows user from the registry, once per process. This does not start WSL. If senpi cannot read the registry, it uses WSL. A WSL that is known to have no distribution counts as no shell: if the bundled shell cannot be used either, the command fails with the bundled shell recovery message. If you install your first distribution while senpi runs, restart senpi.
 
+Senpi keeps a registered WSL launcher first and does not probe it, since starting WSL starts its virtual machine. If the launcher itself fails and a usable bundled shell is installed, the error names `SENPI_WINDOWS_SHELL=bundled`; set it to use the bundled shell. A failing command inside a working WSL does not get that hint.
+
 ### Environment Variables
 
 | Variable | Value | Effect |

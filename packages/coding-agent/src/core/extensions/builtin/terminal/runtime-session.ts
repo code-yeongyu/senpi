@@ -23,6 +23,8 @@ export interface TerminalRuntimeOptions extends TerminalSessionOptions {
 	readonly goLine?: string;
 	/** What the caller asked to run; the session's own command is the shell that runs it. */
 	readonly requestedCommand?: string;
+	/** The way out named when the shell itself fails (an automatic Windows WSL launcher with a bundled shell). */
+	readonly failureHint?: string;
 	readonly onTreeKillFallback?: TerminalSessionDependencies["onTreeKillFallback"];
 }
 
@@ -52,6 +54,7 @@ export class TerminalRuntimeSession {
 	readonly session: TerminalSession;
 	readonly command: string;
 	readonly requestedCommand: string;
+	readonly failureHint?: string;
 	readonly startedAtMs: number;
 	private readonly argv: readonly string[];
 	private screen: TerminalScreen | null;
@@ -77,6 +80,7 @@ export class TerminalRuntimeSession {
 		this.goLineEcho = options.goLine === undefined ? undefined : new GoLineEchoFilter(options.goLine);
 		this.command = command;
 		this.requestedCommand = options.requestedCommand ?? command;
+		this.failureHint = options.failureHint;
 		this.argv = [options.command ?? command, ...(options.args ?? [])];
 		this.screen = new pty.TerminalScreen({
 			cols: options.cols,
