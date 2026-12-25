@@ -25,6 +25,29 @@ export function pruneToolResults(messages: AgentMessage[], contextWindow: number
 	});
 }
 
+/**
+ * Shortens tool results in a summary's input from the oldest on, and only until the whole input fits `targetTokens`, the
+ * budget `boundSummarizationInput` enforces next by dropping whole messages (senpi#9716). Not for live requests: there
+ * every new result would move the point up to which they are shortened, and with it rewrite the cached prompt.
+ */
+export function shortenOldestToolResults(messages: AgentMessage[], targetTokens: number): AgentMessage[] {
+	let total = estimateTotalTokens(messages);
+	if (total <= targetTokens) return messages;
+	const shortened = [...messages];
+	for (const shorten of truncation.RESULT_SHORTENING_STEPS) {
+		for (const [index, message] of shortened.entries()) {
+			if (message.role !== "toolResult") continue;
+			const { content } = shorten({ content: message.content, details: undefined });
+			if (content === message.content) continue;
+			const shorter = inheritSessionContextEntryId({ ...message, content }, message);
+			shortened[index] = shorter;
+			total += estimateTotalTokens([shorter]) - estimateTotalTokens([message]);
+			if (total <= targetTokens) return shortened;
+		}
+	}
+	return shortened;
+}
+
 function truncateContextMessages(messages: AgentMessage[]): AgentMessage[] {
 	const toolResults = messages
 		.filter((message) => message.role === "toolResult")

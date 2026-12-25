@@ -81,6 +81,12 @@ export function truncateOversizedToolResults(results: AgentToolResult<unknown>[]
 	return results.map((result) => applyHeadTailTruncation(result, TRUNCATION_HEAD_CHARS, TRUNCATION_TAIL_CHARS));
 }
 
+/** The two steps in which a result gets shorter: to its head and tail, then to its marker. */
+export const RESULT_SHORTENING_STEPS: readonly ((result: AgentToolResult<unknown>) => AgentToolResult<unknown>)[] = [
+	(result) => applyHeadTailTruncation(result, TRUNCATION_HEAD_CHARS, TRUNCATION_TAIL_CHARS),
+	reduceMarkedTextToMarker,
+];
+
 export function prePruneToolOutputsToBudget(
 	results: AgentToolResult<unknown>[],
 	targetTokens: number,

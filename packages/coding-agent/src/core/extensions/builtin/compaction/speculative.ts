@@ -40,11 +40,11 @@ import { serializeConversation } from "../../../compaction/utils.ts";
 import type { ModelRegistry, ResolvedRequestAuth } from "../../../model-registry.ts";
 import type { ReadonlySessionManager, SessionEntry } from "../../../session-manager.ts";
 import type { ApplyCompactionResult, ContextUsage, ExtensionContext, ProviderRequestPreparation } from "../../types.ts";
-import { pruneToolResults } from "./emergency-prune.ts";
+import { shortenOldestToolResults } from "./emergency-prune.ts";
 import {
 	allowOverflowRetry,
 	boundSummarizationInput,
-	SUMMARIZATION_INPUT_BUDGET_RATIO,
+	summarizationHistoryBudget,
 	SummarizationOverflowExhaustedError,
 	shrinkSummarizationInputForOverflowRetry,
 } from "../../../compaction/overflow-retry.ts";
@@ -334,7 +334,7 @@ export async function runExtensionCompaction(
 		...requestSnapshot.preparation.turnPrefixMessages,
 	];
 	let messages = boundSummarizationInput(
-		pruneToolResults(sourceMessages, requestSnapshot.contextWindow, SUMMARIZATION_INPUT_BUDGET_RATIO),
+		shortenOldestToolResults(sourceMessages, summarizationHistoryBudget(requestSnapshot.contextWindow, promptTokens)),
 		requestSnapshot.contextWindow,
 		promptTokens,
 	);
