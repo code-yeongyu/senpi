@@ -360,6 +360,7 @@ export {
 	type MessageHandoffBlock,
 } from "./core/handoff-block.ts";
 export { convertToLlm } from "./core/messages.ts";
+export type { RepeatableText } from "./core/repeated-text.ts";
 export { ModelRegistry } from "./core/model-registry.ts";
 export {
 	type ModelScopeDiagnostic,

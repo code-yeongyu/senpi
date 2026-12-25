@@ -18,6 +18,7 @@ import { describeReplayHistory, describeReplayText } from "@earendil-works/pi-ai
 import { ENVIRONMENT_CONTEXT_MESSAGE_TYPE, foldEnvironmentContextIntoNextUserMessage } from "./environment-context.ts";
 import { replaceElidedImages } from "./image-elision-placeholder.ts";
 import { omitProviderRejectedImages } from "./provider-rejected-images.ts";
+import { projectRepeatedText } from "./repeated-text.ts";
 import { projectTodoResult } from "./todo-model-result.ts";
 import { appendToolResultUserWords } from "./tool-result-user-words.ts";
 import { insertReplyLanguageNotes, replyLanguageNote } from "./user-language.ts";
@@ -205,7 +206,7 @@ export function convertToLlm(messages: AgentMessage[]): Message[] {
 	// previous request verbatim to keep the provider's cache prefix valid.
 	const environmentMessages = new Set<Message>();
 	// omo#11527: a reply-language note follows long stretches of tool output.
-	const converted = insertReplyLanguageNotes(messages)
+	const converted = insertReplyLanguageNotes(projectRepeatedText(messages))
 		.map((m): Message | undefined => {
 			switch (m.role) {
 				case "bashExecution":
