@@ -1534,10 +1534,6 @@
       "class": "per-copy-safe",
       "reason": "lazy load or memo of a module, native binding or probe result; each copy loads its own, a split only repeats the load"
     },
-    "packages/ai/src/env-api-keys.ts#cachedVertexAdcCredentialsExists": {
-      "class": "per-copy-safe",
-      "reason": "derived-value cache; a split only recomputes or misses"
-    },
     "packages/ai/src/google-thinking-generation.ts#GENERATION_4_THINKING_LEVEL_MAP": {
       "class": "constant",
       "reason": "lookup data literal; never written after load"
