@@ -132,6 +132,27 @@ function breakpointRefusal(request: WireRequest): string | undefined {
 	return undefined;
 }
 
+type FakeToolCall = { id: string; name: string; input: Record<string, unknown> };
+
+function toolCallSse(call: FakeToolCall): string {
+	const event = (name: string, data: unknown) => `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`;
+	const usage = { input_tokens: 1, output_tokens: 1 };
+	const message = { id: `msg_${call.id}`, type: "message", role: "assistant", model: model.id, content: [], usage };
+	const delta = { type: "input_json_delta", partial_json: JSON.stringify(call.input) };
+	return [
+		event("message_start", { type: "message_start", message }),
+		event("content_block_start", {
+			type: "content_block_start",
+			index: 0,
+			content_block: { type: "tool_use", id: call.id, name: call.name, input: {} },
+		}),
+		event("content_block_delta", { type: "content_block_delta", index: 0, delta }),
+		event("content_block_stop", { type: "content_block_stop", index: 0 }),
+		event("message_delta", { type: "message_delta", delta: { stop_reason: "tool_use" }, usage }),
+		event("message_stop", { type: "message_stop" }),
+	].join("");
+}
+
 function sse(text: string): string {
 	const event = (name: string, data: unknown) => `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`;
 	const usage = { input_tokens: 1, output_tokens: 1 };
@@ -153,6 +174,8 @@ function sse(text: string): string {
 export type FakeMessagesApiOptions = {
 	gatedMarker?: GatedMarker;
 	refuseAll?: boolean;
+	/** Tool calls the model makes, one per request in order; every later request is answered with text. */
+	toolCalls?: readonly FakeToolCall[];
 };
 
 const servers: Server[] = [];
@@ -162,6 +185,7 @@ const sessionIds: string[] = [];
 async function fakeMessagesApi(options: FakeMessagesApiOptions) {
 	const requests: WireRequest[] = [];
 	const refused: number[] = [];
+	const toolCalls = [...(options.toolCalls ?? [])];
 	const server = createServer((request, response) => {
 		let body = "";
 		request.on("data", (chunk: Buffer) => {
@@ -185,7 +209,10 @@ async function fakeMessagesApi(options: FakeMessagesApiOptions) {
 					.end(JSON.stringify({ type: "error", error }));
 				return;
 			}
-			response.writeHead(200, { "content-type": "text/event-stream" }).end(sse("ANSWER"));
+			const call = toolCalls.shift();
+			response
+				.writeHead(200, { "content-type": "text/event-stream" })
+				.end(call === undefined ? sse("ANSWER") : toolCallSse(call));
 		});
 	});
 	servers.push(server);
