@@ -18,7 +18,7 @@ import { describeReplayHistory, describeReplayText } from "@earendil-works/pi-ai
 import { ENVIRONMENT_CONTEXT_MESSAGE_TYPE, foldEnvironmentContextIntoNextUserMessage } from "./environment-context.ts";
 import { replaceElidedImages } from "./image-elision-placeholder.ts";
 import { omitProviderRejectedImages } from "./provider-rejected-images.ts";
-import { declaredRepeatableText, projectRepeatedText } from "./repeated-text.ts";
+import { declaredRepeatableText } from "./repeated-text.ts";
 import { projectTodoResult } from "./todo-model-result.ts";
 import { appendToolResultUserWords } from "./tool-result-user-words.ts";
 import { insertReplyLanguageNotes, replyLanguageNote } from "./user-language.ts";
@@ -467,14 +467,6 @@ export function elideOldImages(messages: Message[], options?: ElideOldImagesOpti
 			) as typeof message.content,
 		};
 	});
-}
-
-/**
- * Convert a session's own conversation request, whose messages nothing shortens or drops afterwards. Requests that
- * still cut the converted messages, such as a compaction summary, use {@link convertToLlmForTransport}.
- */
-export function convertToLlmForRequest(messages: AgentMessage[], options: TransportConvertOptions): Message[] {
-	return projectRepeatedText(convertToLlmForTransport(messages, options));
 }
 
 /** Convert messages for the main provider transport and apply its image policy. */

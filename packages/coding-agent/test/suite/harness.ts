@@ -25,7 +25,7 @@ import { settledFallbackLoggers } from "../../src/core/retry-fallback/log.ts";
 import { AuthStorage } from "../../src/core/auth-storage.ts";
 import type { ExtensionRunner, ExtensionUIContext } from "../../src/core/extensions/index.ts";
 import type { SessionStartEvent } from "../../src/core/extensions/types.ts";
-import { convertToLlmForRequest } from "../../src/core/messages.ts";
+import { convertToLlmForTransport } from "../../src/core/messages.ts";
 import type { ModelRegistry } from "../../src/core/model-registry.ts";
 import { SessionManager } from "../../src/core/session-manager.ts";
 import { type Settings, SettingsManager } from "../../src/core/settings-manager.ts";
@@ -286,7 +286,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
 			tools: [],
 		},
 		convertToLlm: (messages: AgentMessage[]) =>
-			convertToLlmForRequest(messages, {
+			convertToLlmForTransport(messages, {
 				blockImages: settingsManager.getBlockImages(),
 				...options.transportImageBudget,
 			}),

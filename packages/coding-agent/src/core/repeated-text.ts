@@ -1,4 +1,4 @@
-import { getContextProvenance, type InputContent, type JsonValue, type Message } from "@earendil-works/pi-ai";
+import type { InputContent, JsonValue, Message } from "@earendil-works/pi-ai";
 
 /**
  * A stretch of a message's first text block that another message may carry as well. A tool result or custom message
@@ -17,8 +17,9 @@ type DeclaringMessage = Extract<Message, { role: "user" | "toolResult" }>;
  * Send a declared text once per request: a later copy becomes a line naming its source. Only an identical text of an
  * earlier message in `messages` counts, so a request that lost the earlier message carries the later copy in full.
  *
- * Call it on the messages as they are sent. A step that shortens or drops messages afterwards (history admission,
- * a compaction summary) could cut the earlier copy and leave the line without its text.
+ * Only a provider lane may call it, on the messages it is about to send, and only a lane that forwards every tool
+ * result whole. Elsewhere a later step can cut or replace the earlier copy (history admission, a compaction summary,
+ * a remote-compaction checkpoint) and leave the line without its text.
  */
 export function projectRepeatedText(messages: Message[]): Message[] {
 	const shown = new Map<string, Set<string>>();
@@ -35,9 +36,7 @@ export function declaredRepeatableText(details: unknown): readonly RepeatableTex
 
 function projectMessage(message: DeclaringMessage, shown: Map<string, Set<string>>): Message {
 	const declared = declaredRepeatableText(message.details);
-	// A message with provenance belongs to a remote-compaction checkpoint. The payload rewrite replaces it with the
-	// checkpoint, and only while it is unchanged, so it neither shows a text nor may lose one.
-	if (declared.length === 0 || getContextProvenance(message) !== undefined) return message;
+	if (declared.length === 0) return message;
 	// The offsets hold for the unprojected text only.
 	const others = Object.entries<JsonValue>(Object(message.details)).filter(([name]) => name !== "repeatableText");
 	const sent = { ...message, details: others.length === 0 ? undefined : Object.fromEntries(others) };

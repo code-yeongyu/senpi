@@ -24,7 +24,7 @@ import { ModelUsabilityBudgetError } from "./extensions/builtin/compaction/model
 import { planResumeSlice } from "./extensions/builtin/compaction/resume-slice.ts";
 import { type ServiceTier, supportsServiceTier } from "./extensions/builtin/service-tier.ts";
 import type { ExtensionRunner, LoadExtensionsResult, SessionStartEvent, ToolDefinition } from "./extensions/index.ts";
-import { convertToLlmForRequest, TRANSPORT_IMAGE_BUDGET_BYTES } from "./messages.ts";
+import { convertToLlmForTransport, TRANSPORT_IMAGE_BUDGET_BYTES } from "./messages.ts";
 import { ModelRegistry } from "./model-registry.ts";
 import {
 	defaultModelPerProvider,
@@ -488,7 +488,7 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 
 	// Read blockImages per request so a mid-session settings change takes effect.
 	const convertToLlmWithBlockImages = (messages: AgentMessage[]): Message[] =>
-		convertToLlmForRequest(messages, {
+		convertToLlmForTransport(messages, {
 			blockImages: settingsManager.getBlockImages(),
 			budgetBytes: TRANSPORT_IMAGE_BUDGET_BYTES,
 			alwaysKeepNewest: 1,

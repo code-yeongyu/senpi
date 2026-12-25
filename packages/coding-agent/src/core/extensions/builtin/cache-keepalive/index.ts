@@ -11,7 +11,6 @@ import {
 	warmPromptCache,
 } from "@earendil-works/pi-ai";
 import { convertToLlm, filterContextExcludedMessages } from "../../../messages.ts";
-import { projectRepeatedText } from "../../../repeated-text.ts";
 import { noticeEntryRenderer } from "../../notice/index.ts";
 import type { EntryRenderer, ExtensionAPI, ExtensionContext, ExtensionFactory } from "../../types.ts";
 import { formatWarmTokenCount } from "../goal/cache-warm.ts";
@@ -211,7 +210,7 @@ export function createCacheKeepAliveExtension(
 						...(stablePrefix !== undefined && systemPrompt.startsWith(stablePrefix)
 							? { systemPromptStablePrefix: stablePrefix }
 							: {}),
-						messages: projectRepeatedText(convertToLlm(filterContextExcludedMessages(preparedMessages))),
+						messages: convertToLlm(filterContextExcludedMessages(preparedMessages)),
 						...(tools.length > 0 ? { tools } : {}),
 					},
 					{

@@ -3,7 +3,6 @@
 // proves its boundary and replaces the words along with the rest of the compacted history.
 
 import { zstdDecompressSync } from "node:zlib";
-import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { type AssistantMessage, convertResponsesMessages, type Model, normalizeContext } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_COMPACTION_SETTINGS } from "../../../src/core/compaction/index.ts";
@@ -12,7 +11,7 @@ import {
 	rewriteOpenAiPayloadWithRemoteCompaction,
 	runOpenAiRemoteCompaction,
 } from "../../../src/core/extensions/builtin/compaction/openai-remote.ts";
-import { convertToLlm, convertToLlmForRequest } from "../../../src/core/messages.ts";
+import { convertToLlm } from "../../../src/core/messages.ts";
 import { buildSessionContext, type SessionEntry, type SessionMessageEntry } from "../../../src/core/session-manager.ts";
 
 const MODEL = {
@@ -165,48 +164,10 @@ async function checkpointed(branch: SessionEntry[], firstKeptEntryId: string): P
 	];
 }
 
-const CELL_OUTPUT = Array.from({ length: 20 }, (_, row) => `row ${row} of the finished cell`).join("\n");
-
-function cellText(heading: string) {
-	return {
-		content: [{ type: "text" as const, text: `${heading}\n${CELL_OUTPUT}` }],
-		details: {
-			repeatableText: [{ source: "eval cell c1", start: heading.length + 1, length: CELL_OUTPUT.length }],
-		},
-	};
-}
-
-function cellNotice() {
-	return {
-		...cellText("Detached eval cell c1 (js) completed."),
-		customType: "senpi-codemode:notification",
-		display: false,
-	};
-}
-
-function peekedBranch(): SessionEntry[] {
-	return [
-		...answeredBranch(false).slice(0, 2),
-		entry("a1", "u1", assistant([{ type: "toolCall", id: "call_peek", name: "eval", arguments: {} }], "toolUse")),
-		entry("t1", "a1", {
-			...cellText("Eval cell c1 (js) is completed."),
-			role: "toolResult",
-			toolCallId: "call_peek",
-			toolName: "eval",
-			isError: false,
-			timestamp: 3,
-		}),
-	];
-}
-
-function replay(
-	branchEntries: SessionEntry[],
-	after: AgentMessage[] = [],
-): { input: unknown[] | undefined; actions: string[] } {
+function replay(branchEntries: SessionEntry[]): { input: unknown[] | undefined; actions: string[] } {
 	const marked = markOpenAiRemoteReplayBoundary(
 		[
 			...buildSessionContext(branchEntries).messages,
-			...after,
 			{ role: "user", content: [{ type: "text", text: "Continue after compaction." }], timestamp: 9 },
 		],
 		{ model: MODEL, branchEntries },
@@ -216,8 +177,7 @@ function replay(
 		model: MODEL.id,
 		input: convertResponsesMessages(
 			MODEL,
-			// The context handler converts the marked messages, then the session converts its request.
-			normalizeContext({ messages: convertToLlmForRequest(convertToLlm(marked), { blockImages: false }) }),
+			normalizeContext({ messages: convertToLlm(marked) }),
 			new Set([MODEL.provider]),
 			{
 				includeSystemPrompt: false,
@@ -238,32 +198,6 @@ function replay(
 
 afterEach(() => {
 	vi.unstubAllGlobals();
-});
-
-describe("repeated cell output around an OpenAI remote-compaction checkpoint", () => {
-	it("a checkpoint holding a peek and its notice still replays", async () => {
-		const notice: SessionEntry = {
-			...cellNotice(),
-			type: "custom_message",
-			id: "n1",
-			parentId: "t1",
-			timestamp: new Date(1_775_000_000_100).toISOString(),
-		};
-
-		const { input, actions } = replay(await checkpointed([...peekedBranch(), notice], "a1"));
-
-		expect(actions).toEqual(["remote_payload_rewritten"]);
-		expect(input).toContainEqual({ type: "compaction", id: "cmp_2920", encrypted_content: "encrypted-2920" });
-	});
-
-	it("a notice after the checkpoint keeps its output, because the checkpoint replaces the peek", async () => {
-		const notice: AgentMessage = { ...cellNotice(), role: "custom", timestamp: 8 };
-
-		const { input, actions } = replay(await checkpointed(peekedBranch(), "a1"), [notice]);
-
-		expect(actions).toEqual(["remote_payload_rewritten"]);
-		expect(JSON.stringify(input)).toContain("row 3 of the finished cell");
-	});
 });
 
 describe("senpi#2920 answer words inside an OpenAI remote-compaction checkpoint", () => {

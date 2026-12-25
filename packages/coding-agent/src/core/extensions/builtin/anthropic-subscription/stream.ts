@@ -8,6 +8,7 @@ import {
 	type SimpleStreamOptions,
 } from "@earendil-works/pi-ai";
 import { LONG_CONTEXT_FALLBACK_DIAGNOSTIC, LONG_CONTEXT_FALLBACK_NOTICE } from "../../../provider-notices.ts";
+import { projectRepeatedText } from "../../../repeated-text.ts";
 import { getSessionClaudeAccountPin } from "./account-command.ts";
 import { accountLabel } from "./account-context.ts";
 import { queryWithAuthLane } from "./auth-lane.ts";
@@ -64,10 +65,12 @@ export const NATIVE_COMPACTION_WHILE_SENPI_OWNS =
 
 export function streamAnthropicSubscription(
 	model: Model<Api>,
-	context: Context,
+	received: Context,
 	options?: SimpleStreamOptions,
 	recheckedAccounts?: Set<string>,
 ): AssistantMessageEventStream {
+	// The lane forwards every tool result whole, live and when it replays the history, so a repeated text can point back.
+	const context: Context = { ...received, messages: projectRepeatedText(received.messages) };
 	const stream = createAssistantMessageEventStream();
 	void (async () => {
 		const output = emptyOutput(model);

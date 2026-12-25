@@ -4,10 +4,8 @@ import { join } from "node:path";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { AssistantMessage, Message } from "@earendil-works/pi-ai";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { serializeConversation } from "../../src/core/compaction/utils.ts";
-import { admitCursorHistory, CURSOR_TOOL_RESULT_MAX_CHARS } from "../../src/core/cursor-history-admission.ts";
-import { normalizeSummarizationTurnOrder } from "../../src/core/extensions/builtin/compaction/summarization-turn-order.ts";
-import { convertToLlm, convertToLlmForRequest, convertToLlmForTransport } from "../../src/core/messages.ts";
+import { convertToLlm, convertToLlmForTransport } from "../../src/core/messages.ts";
+import { projectRepeatedText } from "../../src/core/repeated-text.ts";
 import { SessionManager } from "../../src/core/session-manager.ts";
 
 const OUTPUT = Array.from({ length: 20 }, (_, row) => `row ${row} of the finished cell`).join("\n");
@@ -63,7 +61,7 @@ function notice(output = OUTPUT): AgentMessage {
 }
 
 function send(messages: AgentMessage[]): Message[] {
-	return convertToLlmForRequest(messages, { blockImages: false });
+	return projectRepeatedText(convertToLlmForTransport(messages, { blockImages: false }));
 }
 
 function textOf(message: Message | undefined): string {
@@ -181,24 +179,13 @@ describe("text two messages declare", () => {
 		expect(sent[2]).not.toContain("row 3 of the finished cell");
 	});
 
-	it("stays whole in the notice when Cursor admission cuts the peek of a converted history", () => {
-		const long = OUTPUT.repeat(Math.ceil((2 * CURSOR_TOOL_RESULT_MAX_CHARS) / OUTPUT.length));
-		const messages = convertToLlm([assistant("p1"), peek("p1", long), notice(long)]);
+	// Other lanes, compaction summaries and side queries cut or drop messages after these conversions.
+	it("stays whole in both copies when the messages are only converted", () => {
+		const messages = [assistant("p1"), peek("p1"), notice()];
 
-		const admission = admitCursorHistory({ messages, budgetBytes: Number.POSITIVE_INFINITY, convert: send });
-
-		expect(textOf(send(admission.messages ?? []).at(-1))).toContain(long);
-	});
-
-	// A summary request cuts tool results from its text, or drops the messages before the first user message.
-	it("stays whole in what a compaction summarizes, as text and as messages", () => {
-		const long = OUTPUT.repeat(10);
-		const instruction: AgentMessage = { role: "user", content: "Summarize the conversation.", timestamp: 4 };
-		const messages = [assistant("p1"), peek("p1", long), notice(long), instruction];
-
-		expect(serializeConversation(convertToLlm(messages))).toContain(long);
-		const replayed = convertToLlmForTransport(messages, { blockImages: false });
-		expect(textOf(normalizeSummarizationTurnOrder(replayed)[0])).toContain(long);
+		for (const converted of [convertToLlm(messages), convertToLlmForTransport(messages, { blockImages: false })]) {
+			expect(converted.filter((message) => textOf(message).includes(OUTPUT))).toHaveLength(2);
+		}
 	});
 
 	it("is not projected again when a sent request is converted once more", () => {
