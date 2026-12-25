@@ -573,10 +573,12 @@ function resolveRemoteStreamRunner(
 		dependencies.streamRunner ??
 		((model, context, options) =>
 			runtime ? runtime.streamSimple(model, context, options) : streamSimple(model, context, options));
+	// Read now: when the call answers, the session may use another model, or this context may be retired and throw.
+	const sessionModel = ctx.model;
 	return (model, context, options) => {
 		const result = run(model, context, options).result();
 		void result.then(
-			(message) => recordSummaryUsage(ctx, ctx.model ?? model, message.usage),
+			(message) => recordSummaryUsage(ctx, sessionModel ?? model, message.usage),
 			() => {},
 		);
 		return { result: () => result };

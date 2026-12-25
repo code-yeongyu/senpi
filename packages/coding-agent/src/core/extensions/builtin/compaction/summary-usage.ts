@@ -14,6 +14,7 @@ export function recordSummaryUsage(
 	try {
 		context.recordUsage?.("compaction", model, usage);
 	} catch {
-		// The session was reloaded or closed while the call ran, so there is no entry list left to write to.
+		// The session was closed or reloaded while the call ran. After a reload it goes on, but this context may not write to
+		// it any more, so that one call stays unrecorded.
 	}
 }

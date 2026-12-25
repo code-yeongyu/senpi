@@ -1,18 +1,36 @@
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
+import { clearForcedToolChoiceRefusals } from "@earendil-works/pi-ai/utils/tool-choice-fallback";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import compactionExtension from "../../../src/core/extensions/builtin/compaction/index.ts";
 import { recordSummaryUsage } from "../../../src/core/extensions/builtin/compaction/summary-usage.ts";
 import { createHarness, type Harness, type HarnessOptions } from "../harness.ts";
+import {
+	createGatewaySession,
+	startGateway,
+	textChunk,
+	UPSTREAM_ERROR_EVENT,
+	writeSse,
+} from "./9386-forced-tool-choice-harness.ts";
 
+const none = {
+	input: 0,
+	output: 0,
+	cacheRead: 0,
+	cacheWrite: 0,
+	totalTokens: 0,
+	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+};
 const harnesses: Harness[] = [];
 afterEach(() => {
 	for (const harness of harnesses.splice(0)) harness.cleanup();
 });
 
-async function sessionToCompact(options: HarnessOptions, fetchImpl?: typeof fetch): Promise<Harness> {
+type Dependencies = Parameters<typeof compactionExtension>[1];
+
+async function sessionToCompact(options: HarnessOptions, dependencies?: Dependencies): Promise<Harness> {
 	const harness = await createHarness({
 		settings: { compaction: { enabled: true, keepRecentTokens: 1 } },
-		extensionFactories: [(pi) => compactionExtension(pi, fetchImpl ? { fetch: fetchImpl } : undefined)],
+		extensionFactories: [(pi) => compactionExtension(pi, dependencies)],
 		...options,
 	});
 	harnesses.push(harness);
@@ -89,7 +107,10 @@ describe("a compaction's model calls are recorded (senpi#7686)", () => {
 				provider: "openai",
 				models: [{ id: "gpt-5.4", cost: { input: 2, output: 10, cacheRead: 1, cacheWrite: 0 } }],
 			},
-			async () => new Response(JSON.stringify(answer), { headers: { "content-type": "application/json" } }),
+			{
+				fetch: async () =>
+					new Response(JSON.stringify(answer), { headers: { "content-type": "application/json" } }),
+			},
 		);
 		await harness.session.compact();
 		const [row] = await rows(harness);
@@ -101,10 +122,57 @@ describe("a compaction's model calls are recorded (senpi#7686)", () => {
 		expect(row?.usage.cost.total).toBeCloseTo(1.2 + 0.4 + 1);
 	});
 
+	it("names the model that was asked, although the session changed to another one meanwhile", async () => {
+		const usage = { ...none, input: 5, totalTokens: 5 };
+		const harness = await sessionToCompact(
+			{ api: "openai-responses", provider: "openai", models: [{ id: "gpt-5.4" }, { id: "gpt-5.5" }] },
+			{
+				streamRunner: () => ({
+					result: async () => {
+						await harness.session.setModel(other);
+						return { ...fauxAssistantMessage("no compaction in here"), usage };
+					},
+				}),
+				fetch: async () => new Response("no", { status: 500 }),
+			},
+		);
+		const other = harness.getModel("gpt-5.5");
+		if (!other) throw new Error("missing model");
+		for (const model of [harness.getModel(), other]) model.baseUrl = "https://api.openai.com/v1";
+		await harness.session.compact().catch(() => undefined);
+		expect((await rows(harness))[0]).toMatchObject({ provider: "openai", model: "gpt-5.4", usage });
+	});
+
+	it("does not keep a failed answer in the conversation when a row lands right after it", async () => {
+		const gateway = await startGateway((request, _index, response) =>
+			writeSse(
+				response,
+				request.toolChoice === undefined
+					? [textChunk("whole"), textChunk("", "stop"), "[DONE]"]
+					: [textChunk("half"), UPSTREAM_ERROR_EVENT],
+			),
+		);
+		try {
+			const harness = await createGatewaySession(harnesses, gateway.baseUrl, { withFallback: false });
+			const stop = harness.session.subscribe((event) => {
+				if (event.type !== "agent_end") return;
+				stop();
+				harness.sessionManager.appendUsage("compaction", "p", "m", { ...none, input: 5, totalTokens: 5 });
+			});
+			await harness.session.prompt("go");
+
+			const { messages } = await harness.sessionManager.buildSessionContext();
+			const answers = messages.flatMap((message) => (message.role === "assistant" ? [message.stopReason] : []));
+			expect(answers).toEqual(["stop"]);
+			expect(await rows(harness)).toHaveLength(1);
+		} finally {
+			clearForcedToolChoiceRefusals();
+			await gateway.close();
+		}
+	});
+
 	it("writes nothing for a provider that reports none, and survives a closed session", () => {
 		const model = { provider: "p", id: "m" };
-		const cost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 };
-		const none = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost };
 		const recordUsage = vi.fn(() => {
 			throw new Error("stale extension generation");
 		});

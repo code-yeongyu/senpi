@@ -5782,9 +5782,10 @@ export class AgentSession {
 	 */
 	private _retireFailedRetryAssistant(message: AssistantMessage): void {
 		const position = this.sessionManager.getMessageEntryPosition(message);
-		if (!position || this.sessionManager.getLeafId() !== position.entryId) return;
-		// Only the leaf's type and parent are read: structure, without IO (senpi#3968).
-		const entry = this.sessionManager.getBranchStructure().at(-1);
+		if (!position) return;
+		// Only the leaf's type and parent are read: structure, without IO (senpi#3968). A usage row of a summary call that
+		// answered meanwhile (senpi#7686) is no conversation and must not keep the failed answer in the context.
+		const entry = this.sessionManager.getBranchStructure().findLast((candidate) => candidate.type !== "usage");
 		if (entry?.id !== position.entryId || entry.type !== "message") return;
 
 		if (entry.parentId === null) {
