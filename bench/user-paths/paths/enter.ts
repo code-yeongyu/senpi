@@ -10,18 +10,6 @@ const WARM_UP = "warm up";
 const ANSWER = "Hello from the fake model.";
 
 /**
- * Answers one prompt before the measured one. The first prompt of a fresh session loads modules lazily and
- * compiles them, which cost 60 to 120 ms more in some fresh homes than in others; a later prompt does not.
- */
-async function warmUp(omo: OmoTerminal): Promise<void> {
-	await compose(omo, WARM_UP);
-	omo.type("\r");
-	await omo.request(1);
-	await omo.waitFor("the warm-up answer", shows(ANSWER));
-	await omo.idle();
-}
-
-/**
  * omo's memory reflection starts a model turn of its own once a long session settles after a turn, with the
  * same fake model the driver scripts; switching it off keeps that background turn out of the measured prompt.
  */
@@ -31,12 +19,26 @@ function disableReflection(sample: Sample): void {
 	writeFileSync(join(configDir, "omo.json"), JSON.stringify({ memory: { reflection: { enabled: false } } }));
 }
 
-async function pressEnter(omo: OmoTerminal, history: number): Promise<Measurement> {
-	await warmUp(omo);
+/** Opens the sample's session: an empty one, or the seeded LONG_SESSION-message one. */
+async function openSession(sample: Sample, history: number): Promise<OmoTerminal> {
+	return history === 0 ? sample.open() : openLongSession(sample);
+}
+
+/** Answers one prompt before the measured one, so the measured prompt is not the session's first. */
+async function warmUp(omo: OmoTerminal): Promise<void> {
+	await compose(omo, WARM_UP);
+	omo.type("\r");
+	await omo.request(1);
+	await omo.waitFor("the warm-up answer", shows(ANSWER));
+	await omo.idle();
+}
+
+/** Types PROMPT, presses Enter and times the Enter byte until the fake server has received request `turn`. */
+async function pressEnter(omo: OmoTerminal, history: number, turn: number): Promise<Measurement> {
 	await compose(omo, PROMPT);
 	const from = omo.mark();
 	const sentAt = omo.type("\r");
-	const request = await omo.request(2);
+	const request = await omo.request(turn);
 	const measured = omo.measure(from, [request.receivedAt - sentAt]);
 	const last = request.messages.at(-1);
 	if (last?.role !== "user" || !last.text.includes(PROMPT)) {
@@ -49,20 +51,33 @@ async function pressEnter(omo: OmoTerminal, history: number): Promise<Measuremen
 	return measured;
 }
 
+async function firstPrompt(sample: Sample, history: number): Promise<Measurement> {
+	return pressEnter(await openSession(sample, history), history, 1);
+}
+
+async function secondPrompt(sample: Sample, history: number): Promise<Measurement> {
+	disableReflection(sample);
+	const omo = await openSession(sample, history);
+	await warmUp(omo);
+	return pressEnter(omo, history, 2);
+}
+
 export const path: PathDefinition = {
 	id: "enter",
 	rank: 3,
 	action:
-		"Send a prompt after one answered prompt: Enter byte written until the fake server has received the full model request",
+		"Send a prompt: Enter byte written until the fake server has received the full model request. First prompt: default omo configuration (memory reflection as shipped, no warm-up). Second prompt, reflection off: the next prompt in the same session after one answered warm-up prompt, with memory.reflection.enabled=false in the sample's .omo/omo.json",
 	async run(session) {
 		const turns = [{ text: ANSWER }];
-		await session.sample({ variant: "empty", turns }, (sample) => {
-			disableReflection(sample);
-			return pressEnter(sample.open(), 0);
-		});
-		await session.sample({ variant: "2000-messages", turns }, async (sample) => {
-			disableReflection(sample);
-			return pressEnter(await openLongSession(sample), LONG_SESSION);
-		});
+		await session.sample({ variant: "empty, first prompt", turns }, (sample) => firstPrompt(sample, 0));
+		await session.sample({ variant: "2000-messages, first prompt", turns }, (sample) =>
+			firstPrompt(sample, LONG_SESSION),
+		);
+		await session.sample({ variant: "empty, second prompt, reflection off", turns }, (sample) =>
+			secondPrompt(sample, 0),
+		);
+		await session.sample({ variant: "2000-messages, second prompt, reflection off", turns }, (sample) =>
+			secondPrompt(sample, LONG_SESSION),
+		);
 	},
 };

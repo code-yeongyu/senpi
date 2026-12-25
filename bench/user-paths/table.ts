@@ -218,6 +218,20 @@ export function renderTable(runs: readonly (readonly TablePath[])[]): string {
 	if (outside.length > 0) {
 		lines.push(`Outside: ${outside.map((row) => `${row.cells[0]} / ${row.cells[1]}`).join(", ")}`);
 	}
+	const enterRows = rows.filter((row) => row.cells[0] === "enter");
+	if (enterRows.some((row) => (row.cells[1] ?? "").includes("second prompt, reflection off"))) {
+		lines.push(
+			"",
+			"## enter notes",
+			"- `enter / empty, second prompt, reflection off` and `enter / 2000-messages, second prompt, reflection off` measure the next prompt in the same session after one answered warm-up prompt, with `memory.reflection.enabled=false` in the sample's `.omo/omo.json`. They are not comparable with the earlier first-prompt numbers (about 278-284 ms for 2000-messages); only the `first prompt` rows measure the first prompt.",
+			"- `enter / empty, first prompt` and `enter / 2000-messages, first prompt` use the default configuration: memory reflection as shipped, no warm-up, no `.omo/omo.json`.",
+		);
+		for (const row of enterRows.filter((r) => r.cells.at(-1) === "outside")) {
+			lines.push(
+				`- Not repeatable: \`${row.cells[0] ?? "enter"} / ${row.cells[1] ?? ""}\` does the same work but takes longer in some samples; wall min ${row.cells[3] ?? "?"} ms, p50 ${row.cells[4] ?? "?"} ms, p95 ${row.cells[5] ?? "?"} ms; reasons and CPU profiles in report.md and enter-first-profile/.`,
+			);
+		}
+	}
 	return `${lines.join("\n")}\n`;
 }
 
