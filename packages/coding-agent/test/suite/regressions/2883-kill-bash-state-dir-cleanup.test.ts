@@ -8,6 +8,8 @@ import {
 	ensureMonitorStateDir,
 	removeMonitorStateDir,
 } from "../../../src/core/extensions/builtin/terminal/monitor-state-dir.ts";
+import type { TerminalRuntimeSession } from "../../../src/core/extensions/builtin/terminal/runtime-session.ts";
+import { stoppedSession } from "../../../src/core/extensions/builtin/terminal/stop-result.ts";
 import type { TerminalToolContext } from "../../../src/core/extensions/builtin/terminal/tools/context.ts";
 import { createKillBashTool } from "../../../src/core/extensions/builtin/terminal/tools/kill-bash.ts";
 
@@ -53,7 +55,7 @@ function killTool(watch: "file" | "command", outcome: StopOutcome = "exits") {
 	const stop = async () => {
 		if (outcome === "throws") throw new Error("stop failed");
 		runtime.exited = outcome === "exits";
-		return true;
+		return stoppedSession(runtime as unknown as TerminalRuntimeSession);
 	};
 	return createKillBashTool({
 		manager: { get: () => runtime, stop, monitorIdOf: () => MONITOR_ID },
