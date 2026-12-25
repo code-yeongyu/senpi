@@ -18,9 +18,9 @@ import { waitOutStalledChild } from "./host-lifecycle-stall-wait.ts";
 import {
 	CHILD_KILL_EXIT_TIMEOUT_MS,
 	CHILD_STOP_TIMEOUT_MS,
+	type HostChildFinished,
 	layeredSupervisorIntent,
 	readStopIntent,
-	watchHostChildFinished,
 	writeStopIntent,
 } from "./host-stop-intent.ts";
 import { describeSupervisorShutdown, publishHostShutdownReason } from "./host-shutdown-reason.ts";
@@ -151,31 +151,23 @@ export async function performShutdown(context: SupervisorShutdown, reason: strin
  * then, too: nobody waits for its result any more, but the file it writes may stay incomplete.
  */
 export function endFinishedChild(
-	context: Pick<SupervisorShutdown, "child" | "identity" | "generation" | "state">,
-): () => void {
-	const { child, identity, generation, state } = context;
-	let stopped = false;
-	const end = async (reported: number): Promise<void> => {
+	context: Pick<SupervisorShutdown, "child" | "identity" | "state">,
+	finished: HostChildFinished,
+): void {
+	const { child, identity, state } = context;
+	if (finished.pid !== child.pid) return;
+	const end = async (): Promise<void> => {
 		// A kill that could not be sent or has no effect yet is repeated, but rarely.
 		for (let waitMs = CHILD_STOP_TIMEOUT_MS; !(await waitForChildExit(child, waitMs));) {
-			if (stopped || state.childGone) return;
+			if (state.shuttingDown || state.childGone) return;
 			if (state.endedAfterFinish === undefined)
 				supervisorLog(`host child pid ${child.pid} finished its shutdown but did not exit; ending it`);
 			waitMs = CHILD_KILL_EXIT_TIMEOUT_MS;
-			state.endedAfterFinish = reported;
+			state.endedAfterFinish = finished.exitCode;
 			await signalProvenChild(child, identity, "SIGKILL");
 		}
 	};
-	const stop = watchHostChildFinished(generation.childFinishedFile, (finished) => {
-		if (finished.pid !== child.pid) return;
-		void end(finished.exitCode).catch((cause: unknown) =>
-			supervisorLog(`cannot end the finished host child: ${errorMessage(cause)}`),
-		);
-	});
-	return () => {
-		stopped = true;
-		stop();
-	};
+	void end().catch((cause: unknown) => supervisorLog(`cannot end the finished host child: ${errorMessage(cause)}`));
 }
 
 /**

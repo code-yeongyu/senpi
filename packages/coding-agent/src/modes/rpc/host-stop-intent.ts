@@ -182,51 +182,42 @@ export async function writeDrainRequest(
  * Calls `onRequest` for every distinct request that appears at `file`, including one already there
  * when the watch arms. The file's directory is watched, so a request is read when it lands; a poll every
  * `DRAIN_REQUEST_WATCHED_POLL_MS` backs the watch up, and every `DRAIN_REQUEST_POLL_MS` when the directory
- * cannot be watched. `pollMs` overrides the poll interval. Unref'd: a drain watch must never be the reason a
- * process stays up.
+ * cannot be watched. `pollMs` overrides the poll interval. `onFinished` hears the host child's last report from the same
+ * directory through the same watch: a supervisor holds one OS watch for both. Unref'd: a drain watch must never be the
+ * reason a process stays up.
  */
 export function watchDrainRequest(
 	file: string,
 	onRequest: (request: HostDrainRequest) => void,
-	options: { readonly pollMs?: number } = {},
-): () => void {
-	return watchRecord(file, () => readDrainRequest(file), onRequest, options);
-}
-
-/** The watch behind `watchDrainRequest`: every record `read` finds at `file`, once per nonce. */
-function watchRecord<T extends { readonly nonce: string }>(
-	file: string,
-	read: () => Promise<T | undefined>,
-	onRecord: (record: T) => void,
-	options: { readonly pollMs?: number } = {},
+	options: {
+		readonly pollMs?: number;
+		readonly finished?: { readonly file: string; readonly onFinished: (finished: HostChildFinished) => void };
+	} = {},
 ): () => void {
 	let stopped = false;
 	let timer: ReturnType<typeof setInterval> | undefined;
 	let watcher: FSWatcher | undefined;
-	let polling = false;
-	let lastNonce: string | undefined;
+	const readers = new Map([[basename(file), onceEach(() => readDrainRequest(file), onRequest)]]);
+	if (options.finished !== undefined) {
+		const { file: finishedFile, onFinished } = options.finished;
+		readers.set(
+			basename(finishedFile),
+			onceEach(() => readHostChildFinished(finishedFile), onFinished),
+		);
+	}
+	const isStopped = (): boolean => stopped;
 	const poll = (): void => {
-		if (stopped || polling) return;
-		polling = true;
-		void read()
-			.then((record) => {
-				if (stopped || record === undefined || record.nonce === lastNonce) return;
-				lastNonce = record.nonce;
-				onRecord(record);
-			}, ignore)
-			.finally(() => {
-				polling = false;
-			});
+		for (const read of readers.values()) read(isStopped);
 	};
 	const schedule = (intervalMs: number): void => {
 		if (timer !== undefined) clearInterval(timer);
 		timer = setInterval(poll, options.pollMs ?? intervalMs);
 		timer.unref?.();
 	};
-	const name = basename(file);
 	try {
 		watcher = watch(dirname(file), { persistent: false }, (_event, changed) => {
-			if (changed === null || changed === name) poll();
+			if (changed === null) poll();
+			else readers.get(changed)?.(isStopped);
 		});
 		watcher.on("error", () => {
 			watcher?.close();
@@ -242,6 +233,28 @@ function watchRecord<T extends { readonly nonce: string }>(
 		stopped = true;
 		if (timer !== undefined) clearInterval(timer);
 		watcher?.close();
+	};
+}
+
+/** Reads a record on every call, one read at a time, and delivers each nonce once. */
+function onceEach<T extends { readonly nonce: string }>(
+	read: () => Promise<T | undefined>,
+	deliver: (record: T) => void,
+): (stopped: () => boolean) => void {
+	let reading = false;
+	let lastNonce: string | undefined;
+	return (stopped) => {
+		if (stopped() || reading) return;
+		reading = true;
+		void read()
+			.then((record) => {
+				if (stopped() || record === undefined || record.nonce === lastNonce) return;
+				lastNonce = record.nonce;
+				deliver(record);
+			}, ignore)
+			.finally(() => {
+				reading = false;
+			});
 	};
 }
 
@@ -335,17 +348,11 @@ export function exitHostChild(exitCode: number): never {
 	process.exit(exitCode);
 }
 
-export function watchHostChildFinished(file: string, onFinished: (finished: HostChildFinished) => void): () => void {
-	return watchRecord(
-		file,
-		async () => {
-			const raw = await readJsonObject(file);
-			if (typeof raw?.pid !== "number" || typeof raw.exitCode !== "number" || typeof raw.nonce !== "string")
-				return undefined;
-			return { pid: raw.pid, exitCode: raw.exitCode, nonce: raw.nonce };
-		},
-		onFinished,
-	);
+async function readHostChildFinished(file: string): Promise<HostChildFinished | undefined> {
+	const raw = await readJsonObject(file);
+	if (typeof raw?.pid !== "number" || typeof raw.exitCode !== "number" || typeof raw.nonce !== "string")
+		return undefined;
+	return { pid: raw.pid, exitCode: raw.exitCode, nonce: raw.nonce };
 }
 
 async function readFileOrUndefined(file: string): Promise<string | undefined> {

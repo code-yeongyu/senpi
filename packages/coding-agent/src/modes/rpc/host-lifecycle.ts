@@ -212,7 +212,6 @@ export async function runHostSupervisor(launch: SupervisorLaunch): Promise<void>
 			},
 		}),
 	);
-	watchers.push(endFinishedChild({ child, identity, generation, state }));
 	// The CHILD's own identity, so a reader can tell "supervisor gone, child still running" apart, and `host status` can
 	// name the generation's host child from this spawn handle rather than from anything a process looks like.
 	if (child.pid !== undefined)
@@ -357,7 +356,11 @@ export async function runHostSupervisor(launch: SupervisorLaunch): Promise<void>
 					{ file: paths.pointerFile, instanceId },
 				),
 			);
-			watchers.push(await drain.acceptRequests(generation));
+			watchers.push(
+				await drain.acceptRequests(generation, (finished) =>
+					endFinishedChild({ child, identity, state }, finished),
+				),
+			);
 			watchers.push(watchChildHealth({ internalSocket, ...hop.transport }, admission));
 		})();
 		await state.startupComplete;
