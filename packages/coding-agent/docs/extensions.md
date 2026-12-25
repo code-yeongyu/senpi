@@ -369,6 +369,7 @@ user sends another prompt ◄─────────────────
 
 /new (new session) or /resume (switch session)
   ├─► session_before_switch (can cancel)
+  ├─► session_switch_failed (cancelled or failed: this session stays, nothing below follows)
   ├─► session_shutdown
   ├─► session_start { reason: "new" | "resume", previousSessionFile? }
   └─► resources_discover { reason: "startup" }
@@ -619,6 +620,21 @@ pi.on("session_before_switch", async (event, ctx) => {
 
 After a successful switch or new-session action, senpi emits `session_shutdown` for the old extension instance, reloads and rebinds extensions for the new session, then emits `session_start` with `reason: "new" | "resume"` and `previousSessionFile`.
 Do cleanup work in `session_shutdown`, then reestablish any in-memory state in `session_start`.
+
+#### session_switch_failed
+
+Closes a `session_before_switch` whose switch did not happen, on the session that stays open: a handler or the host refused it, or the target could not be opened (its folder is gone, another process holds it). Undo there what `session_before_switch` prepared. It is not sent when the session is going away anyway; `session_shutdown` ends it then.
+
+```typescript
+pi.on("session_switch_failed", async (event, ctx) => {
+  // event.reason - "new" or "resume", as announced
+  // event.targetSessionFile - as announced (only for "resume")
+  // event.cancelled - true when it was refused, false when it failed
+  // event.errorMessage - present when it failed
+});
+```
+
+Every announced switch that does not happen is closed once. When another replacement is running at that moment, the event follows after it, and only if the session is still open then.
 
 #### session_before_fork
 
