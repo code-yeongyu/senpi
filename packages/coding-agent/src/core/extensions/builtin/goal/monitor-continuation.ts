@@ -869,12 +869,12 @@ export class MonitorAwareGoalContinuation {
 		path: GoalContinuationPath,
 		messages: readonly AgentMessage[],
 	): Promise<GoalContinuationAdmission> {
+		const source = await this.#instructionsSource(ctx, goal);
 		const input = {
 			...(await this.#buildVerdictInput(ctx, goal, path, messages)),
 			...(path === "providerRecovery" && this.#limitWait ? { limitWait: true } : {}),
 		};
 		const verdict = evaluateGoalContinuation({ goal, ...input });
-		const source = await this.#instructionsSource(ctx, goal);
 		const admittedGoal = await admitAndQueueGoalContinuation(this.#pi, ctx, goal, {
 			input,
 			content: (continuationVerdict) => this.#buildContinuationContent(ctx, goal, continuationVerdict),
