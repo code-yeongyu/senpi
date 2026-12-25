@@ -1,9 +1,9 @@
 {
 	"methodClassesVersion": 1,
-	"methodClassesDigest": "28cb7c915edb654e82710ceca0eed27bc0b2eee6271e3ea9cf4227338da77573",
+	"methodClassesDigest": "4e51fc56f25e4d3f557069832169181ab80478dce419f0790c66e136d4a766c6",
 	"sampleId": "00000000-0000-7000-8000-000000000000",
 	"samplePathRoot": "/nonexistent/senpi-rpc-inbound-sample",
-	"methodCount": 144,
+	"methodCount": 145,
 	"methods": [
 		{
 			"method": "abort",
@@ -768,6 +768,16 @@
 			"connectionLocal": false,
 			"sample": {
 				"type": "list_hands"
+			}
+		},
+		{
+			"method": "list_session_spawns",
+			"class": "device_admin",
+			"sampleClass": "device_admin",
+			"connectionLocal": false,
+			"sample": {
+				"type": "list_session_spawns",
+				"sessionId": "00000000-0000-7000-8000-000000000000"
 			}
 		},
 		{

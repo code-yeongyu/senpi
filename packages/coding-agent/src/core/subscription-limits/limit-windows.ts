@@ -19,6 +19,17 @@ export interface LimitWindow {
 	readonly resetsAt?: string;
 }
 
+const SCOPED_WEEK = "claude:7d_";
+
+/** Even an unfamiliar weekly scope from the usage endpoint is not an account quota. */
+export function windowModel(window: LimitWindow): string | undefined {
+	return window.id.startsWith(SCOPED_WEEK) ? window.id.slice(SCOPED_WEEK.length) : undefined;
+}
+
+export function isAccountWindow(window: LimitWindow): boolean {
+	return windowModel(window) === undefined;
+}
+
 const CODEX_FAMILY = /^x-([a-z0-9-]+)-(?:primary|secondary)-used-percent$/;
 
 function number(value: string | undefined): number | undefined {
@@ -110,6 +121,9 @@ const SDK_WINDOWS: Readonly<Record<string, { readonly id: string; readonly label
 		seven_day: { id: "claude:7d", label: "7d", minutes: 10080 },
 		seven_day_opus: { id: "claude:7d_opus", label: "7d opus", minutes: 10080 },
 		seven_day_sonnet: { id: "claude:7d_sonnet", label: "7d sonnet", minutes: 10080 },
+		seven_day_fable: { id: "claude:7d_fable", label: "7d fable", minutes: 10080 },
+		seven_day_haiku: { id: "claude:7d_haiku", label: "7d haiku", minutes: 10080 },
+		seven_day_mythos: { id: "claude:7d_mythos", label: "7d mythos", minutes: 10080 },
 	};
 
 interface SdkReading {

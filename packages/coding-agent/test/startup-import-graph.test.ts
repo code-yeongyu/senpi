@@ -53,6 +53,17 @@ const DEFERRED_STARTUP_PACKAGES = [
 ] as const;
 
 describe("CLI startup import graph", () => {
+	it("keeps dist/modes/rpc/session-router-errors.js decoupled from session-registry.js (#9215)", async () => {
+		const routerErrorsGraph = await probeImportGraph(
+			repoRoot,
+			`${repoRoot}/packages/coding-agent/dist/modes/rpc/session-router-errors.js`,
+		);
+		const registryReached = routerErrorsGraph.entries.filter((entry) =>
+			/\/modes\/rpc\/session-registry\.js$/u.test(entry.url),
+		);
+		expect(registryReached.map((entry) => entry.url)).toEqual([]);
+	});
+
 	it("does not statically reach deferred heavy packages from dist/main.js", () => {
 		// Guards the probe itself: a graph this small means the walk failed, not
 		// that the CLI got lean, and every assertion below would pass vacuously.

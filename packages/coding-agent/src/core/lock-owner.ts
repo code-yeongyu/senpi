@@ -19,6 +19,7 @@
  * asynchronously by the transcript writer.
  */
 import { randomBytes } from "node:crypto";
+import { basename, dirname, join } from "node:path";
 import type * as fs from "node:fs";
 import {
 	BOOT_INSTANT_TOLERANCE_MS,
@@ -75,10 +76,13 @@ function* reclaimFile(lock: string, judged: LockIdentity): Steps<boolean> {
 	if (!gone) return false;
 	const aside = `${lock}.${process.pid}.${randomBytes(4).toString("hex")}.reclaim`;
 	if (!(yield* ask<boolean>({ kind: "rename", from: lock, to: aside }))) return true;
-	const moved = yield* ask<LockIdentity | undefined>({ kind: "stat", path: aside });
-	// Another contender reclaimed and retook it between the judgment and the move: put that holder's lock back.
-	if (moved?.dev !== judged.dev || moved.ino !== judged.ino) yield* ask({ kind: "link", from: aside, to: lock });
-	yield* ask({ kind: "unlink", path: aside });
+	try {
+		const moved = yield* ask<LockIdentity | undefined>({ kind: "stat", path: aside });
+		// Another contender reclaimed and retook it between the judgment and the move: put that holder's lock back.
+		if (moved?.dev !== judged.dev || moved.ino !== judged.ino) yield* ask({ kind: "link", from: aside, to: lock });
+	} finally {
+		yield* ask({ kind: "unlink", path: aside });
+	}
 	return true;
 }
 
@@ -117,8 +121,8 @@ function* reclaim(lock: string): Steps<boolean> {
 function* publish(lock: string): Steps<string | undefined> {
 	const record = lockOwnerRecord();
 	const temp = `${lock}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
-	yield* ask({ kind: "create", path: temp, content: record });
 	try {
+		yield* ask({ kind: "create", path: temp, content: record });
 		const linked = yield* ask<"linked" | "exists" | "unsupported">({ kind: "link", from: temp, to: lock });
 		if (linked === "linked") return record;
 		if (linked === "exists") return undefined;
@@ -129,9 +133,47 @@ function* publish(lock: string): Steps<string | undefined> {
 	}
 }
 
+const ORPHAN_TEMP_SUFFIX = /^\.(\d+)\.[0-9a-f]+\.(?:tmp|reclaim)$/;
+
+/**
+ * Removes orphan `<lock>.<pid>.<hex>.tmp` and `.reclaim` siblings left behind by
+ * crashed or interrupted lock contenders whose process is provably gone (senpi#9306).
+ */
+function* sweepOrphanLockTemps(lock: string): Steps<void> {
+	const dir = dirname(lock);
+	const prefix = basename(lock);
+	const names = yield* ask<string[]>({ kind: "readdir", path: dir });
+	for (const name of names) {
+		if (!name.startsWith(prefix)) continue;
+		const suffix = name.slice(prefix.length);
+		const match = ORPHAN_TEMP_SUFFIX.exec(suffix);
+		if (!match) continue;
+		const candidate = join(dir, name);
+		const raw = yield* ask<string | undefined>({ kind: "read", path: candidate });
+		if (raw === undefined) continue;
+		const owner = parseOwner(raw);
+		let gone = false;
+		if (owner !== undefined) {
+			gone = yield* ownerGone(owner);
+		} else {
+			const pid = Number(match[1]);
+			if (Number.isInteger(pid) && pid > 0 && pid !== process.pid) {
+				const started = yield* ask<number | null | undefined>({ kind: "start", pid });
+				gone = started === null;
+			}
+			if (!gone) {
+				const info = yield* ask<LockIdentity | undefined>({ kind: "stat", path: candidate });
+				if (info !== undefined) gone = yield* predatesBoot(info);
+			}
+		}
+		if (gone) yield* ask({ kind: "unlink", path: candidate });
+	}
+}
+
 function* take(lock: string): Steps<string> {
 	const taken = (yield* publish(lock)) ?? ((yield* reclaim(lock)) ? yield* publish(lock) : undefined);
 	if (taken === undefined) throw Object.assign(new Error("Session file is busy"), { code: "ELOCKED" });
+	yield* sweepOrphanLockTemps(lock);
 	return taken;
 }
 

@@ -35,8 +35,10 @@ export const TODAY: { readonly [M in RpcCommand["type"]]: string } = {
 		'{"sessionId":"$SID","reason":"takeover"} => ok{attachments,dropped,released,session_id,session_path}',
 	unload_session: '{"sessionId":"$SID"} => ok{outcome,sessionPath}',
 	detach_connection: "ok{deferred,deferredReasons}",
-	get_subscription_limits: "ok{accounts}",
+	get_subscription_limits: "ok{accounts,readings}",
 	list_sessions: "ok{sessions}",
+	list_session_spawns:
+		'{"sessionId":"$SID","watch":false} => ok{active,durableSessionId,exited,hostGeneration,hostInstanceId,omittedActive,omittedExited,seq,streamId}',
 	subscribe_sessions: "ok{hostGeneration,hostInstanceId,seq,snapshot,subscriptionId}",
 	unsubscribe_sessions:
 		'{"subscriptionId":"$NO"} => no:unknown_subscription:unknown_subscription: this connection holds no subscription with that id',

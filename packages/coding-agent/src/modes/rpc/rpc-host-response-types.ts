@@ -1,8 +1,10 @@
+import type { UsageReadings } from "../../core/subscription-limits/usage-poller.ts";
 import type { RpcUnloadAnswer } from "./rpc-effect-answer-types.ts";
 import type { RpcSubscriptionLimitsEvent } from "./rpc-host-lifecycle-types.ts";
 import type { RpcProtocolInfo } from "./rpc-protocol-info-types.ts";
 import type { RpcSessionState } from "./rpc-session-state-types.ts";
 import type { SessionStatusRecord } from "./session-status.ts";
+import type { RpcSessionSpawnSnapshot } from "./session-spawn-inventory.ts";
 
 /**
  * Whether the machines a session depends on are reachable (C2, K7; senpi#5652). Only a headless host built with a
@@ -166,7 +168,7 @@ export type RpcHostCommandResponse =
 			command: "get_subscription_limits";
 			success: true;
 			/** An account nothing has reported for is absent: unknown, never 0%. */
-			data: { accounts: ReadonlyArray<Omit<RpcSubscriptionLimitsEvent, "type">> };
+			data: { accounts: ReadonlyArray<Omit<RpcSubscriptionLimitsEvent, "type">>; readings: UsageReadings };
 	  }
 	| {
 			id?: string;
@@ -203,6 +205,13 @@ export type RpcHostCommandResponse =
 				 */
 				handover?: { pending: number; predecessor_draining: boolean };
 			};
+	  }
+	| {
+			id?: string;
+			type: "response";
+			command: "list_session_spawns";
+			success: true;
+			data: RpcSessionSpawnSnapshot;
 	  }
 	| {
 			id?: string;

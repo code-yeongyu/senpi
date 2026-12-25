@@ -1,5 +1,5 @@
 import { installCellOwnership } from "./cell-ownership.js";
-import { releaseCell, releasedCellError, runInCell } from "./cell-run-context.js";
+import { currentCell, releaseCell, releasedCellError, runInCell } from "./cell-run-context.js";
 import { kernelToolCallContext } from "./kernel-tools-context.js";
 import { kernelToolError } from "./kernel-tools-errors.js";
 import { createKernelToolPump } from "./kernel-tools-pump.js";
@@ -80,7 +80,13 @@ export function createWorkerCore(transport, options) {
 			killGuard = { ...killGuard, notice: undefined };
 		}
 		const release = Promise.withResolvers();
-		const cell = { cellId: message.cellId, interruption: null, released: false, release: release.reject };
+		const cell = {
+			cellId: message.cellId,
+			bridgeCellToken: message.bridgeCellToken,
+			interruption: null,
+			released: false,
+			release: release.reject,
+		};
 		activeCell = cell;
 		rejections.startCell(cell);
 		try {
@@ -130,7 +136,8 @@ export function createWorkerCore(transport, options) {
 		const bag = nested?.pendingTools ?? pendingTools;
 		const callId = `js-${crypto.randomUUID()}`;
 		const promise = new Promise((resolve, reject) => bag.set(callId, { resolve, reject }));
-		emit({ type: "tool-call", callId, toolName, args });
+		const cellToken = toolName === "__eval_binding__" ? currentCell()?.bridgeCellToken : undefined;
+		emit({ type: "tool-call", callId, toolName, args, ...(cellToken === undefined ? {} : { cellToken }) });
 		return await promise;
 	}
 

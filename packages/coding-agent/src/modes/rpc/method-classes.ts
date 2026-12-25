@@ -189,6 +189,7 @@ export const RPC_METHOD_CLASS = {
 	get_protocol_info: "observe",
 	get_subscription_limits: "observe",
 	list_sessions: "observe",
+	list_session_spawns: "device_admin",
 	list_hands: "observe",
 	get_state: "observe",
 	get_snapshot: "observe",

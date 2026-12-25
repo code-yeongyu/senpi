@@ -261,6 +261,8 @@ export function supervisorDrainRelayFile(supervisorDir: string): string {
 /** What a supervisor publishes once its watch is armed: the pid an asker must prove before asking. */
 export interface HostDrainWatch {
 	readonly pid: number;
+	/** The generation writes `drain-held.json` once a drain holds its sessions, so an asker can wait for it. */
+	readonly reportsHeld?: boolean;
 }
 
 export async function writeDrainWatch(file: string, watch: HostDrainWatch): Promise<void> {
@@ -274,7 +276,8 @@ export async function readDrainWatch(file: string): Promise<HostDrainWatch | und
 	try {
 		const parsed: unknown = JSON.parse(raw);
 		const pid = typeof parsed === "object" && parsed !== null ? Reflect.get(parsed, "pid") : undefined;
-		return typeof pid === "number" && Number.isInteger(pid) && pid > 0 ? { pid } : undefined;
+		if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) return undefined;
+		return { pid, reportsHeld: Reflect.get(Object(parsed), "reportsHeld") === true };
 	} catch {
 		return undefined;
 	}

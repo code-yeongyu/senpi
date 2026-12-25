@@ -176,8 +176,9 @@ async function createResidentAttempt(
 		from = decision.from;
 	} else if (decision.kind === "reattach" || decision.kind === "fork") {
 		const source = getBinding(sessionId) ?? (existing ? bindingFromEntry(existing, residentHashes) : undefined);
+		// The marker describes what the source lineage holds, so the lineage this request starts does not inherit it.
 		const binding = source
-			? (({ sentPrefixHash: _persistedPrefix, ...rest }) => ({
+			? (({ sentPrefixHash: _persistedPrefix, unansweredTurnDigest: _sourceLeftover, ...rest }) => ({
 					...rest,
 					sentCount: decision.from,
 					sentHashes: hashes.slice(0, decision.from),

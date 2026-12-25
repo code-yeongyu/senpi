@@ -1,3 +1,21 @@
+## 2026-12-20 - Prefer headroom for the requested model (senpi#9060)
+
+### What changed
+
+- `packages/coding-agent/src/core/credential-pool/selection-order.ts` compares shared usage and the requested model's own windows. `packages/coding-agent/src/core/credential-pool/session-slot.ts` carries the same options for held and remembered slots.
+
+### Why
+
+- A nearly spent window for one model could displace the session's preferred account for a different model.
+
+### Why an extension could not handle it
+
+- The pool orders slots before a provider starts the request. Only the pool knows the held account and tie-breaking preference.
+
+### Expected merge conflict zones
+
+- LOW: account ordering and session rotation options.
+
 ## 2026-12-08 - Rotation skips plan-usage-off accounts (senpi#8386)
 
 ### What changed

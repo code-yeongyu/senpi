@@ -13,10 +13,14 @@ export function excludedDirectories(): readonly string[] {
 }
 
 /** Whether a workspace-relative POSIX path can name a source file; a trailing slash is git's nested-repository entry. */
-export function isSourcePath(relativePath: string): boolean {
+export function isSourcePath(relativePath: string, extraExcluded: readonly string[] = []): boolean {
 	if (relativePath === "" || relativePath.endsWith("/")) return false;
 	const excluded = excludedDirectories();
-	return relativePath.split("/").every((segment) => segment !== ".." && !excluded.includes(segment));
+	if (!relativePath.split("/").every((segment) => segment !== ".." && !excluded.includes(segment))) return false;
+	for (const prefix of extraExcluded) {
+		if (relativePath === prefix || relativePath.startsWith(`${prefix}/`)) return false;
+	}
+	return true;
 }
 
 export function isSourceText(head: Uint8Array): boolean {

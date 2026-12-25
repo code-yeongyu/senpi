@@ -5,9 +5,9 @@
   // These executables are supplied by the OS, a language toolchain, or a test that expects a missing command;
   // session-of-pid is a senpi subcommand a test runs as `bun <cli> session-of-pid`, which knip reads as a binary.
   "ignoreBinaries": [
-    "cc", "hdiutil", "julia", "mkfifo", "mount", "ollama", "openssl", "perl", "pgrep", "python3.9", "rg", "ruby", "script",
+    "cc", "hdiutil", "julia", "mkfifo", "mount", "ollama", "openssl", "perl", "pgrep", "python3.9", "reg.exe", "rg", "ruby", "script",
     "senpi-deliberately-missing-probe-command", "session-of-pid", "systemd-run", "taskkill.exe", "tasklist", "trash", "vmmap", "where",
-    "xclip",
+    "where.exe", "xclip",
   ],
   // Findings marked "pre-existing at origin main aceb1cc1d9" were already present when this check was added. Each
   // ignore is scoped to one file or one dependency, so new dead code anywhere else still fails the check. Remove an
@@ -248,8 +248,8 @@
       "packages/ai/src/utils/pi-user-agent.ts": ["forcePiUserAgent"],
       // pre-existing at origin main aceb1cc1d9: unused exports TOOL_CALL_ID_MAX_LENGTH
       "packages/ai/src/utils/tool-call-id.ts": ["TOOL_CALL_ID_MAX_LENGTH"],
-      // pre-existing at origin main aceb1cc1d9: unused exports refusalNamesForcedTool, omitToolChoiceParam
-      "packages/ai/src/utils/tool-choice-fallback.ts": ["omitToolChoiceParam", "refusalNamesForcedTool"],
+      // pre-existing at origin main aceb1cc1d9: unused export refusalNamesForcedTool
+      "packages/ai/src/utils/tool-choice-fallback.ts": ["refusalNamesForcedTool"],
       // pre-existing at origin main aceb1cc1d9: unused exports foldToolName
       "packages/ai/src/utils/tool-name-match.ts": ["foldToolName"],
       // default export is the extension factory the loader imports by path, not an import (entry, newly export-checked)
@@ -333,7 +333,6 @@
       // default export is the extension factory the loader imports by path, not an import (entry, newly export-checked)
       "packages/coding-agent/examples/extensions/input-transform.ts": ["default"],
       // default export is the extension factory the loader imports by path, not an import (entry, newly export-checked)
-      "packages/coding-agent/examples/extensions/interactive-shell.ts": ["default"],
       // default export is the extension factory the loader imports by path, not an import (entry, newly export-checked)
       "packages/coding-agent/examples/extensions/mac-system-theme.ts": ["default"],
       // default export is the extension factory the loader imports by path, not an import (entry, newly export-checked)
@@ -473,10 +472,8 @@
       "packages/coding-agent/src/core/tools/truncate.ts": ["truncateMiddle"],
       // pre-existing at origin main aceb1cc1d9: unused exports VIRTUAL_MODEL_API
       "packages/coding-agent/src/core/virtual-models.ts": ["VIRTUAL_MODEL_API"],
-      // pre-existing at origin main aceb1cc1d9: unused exports defineService, Worker
-      "packages/coding-agent/src/experimental/mini/shared/protocol.ts": ["Worker", "defineService"],
-      // pre-existing at origin main aceb1cc1d9: unused exports jsonConnection, parentConnection
-      "packages/coding-agent/src/experimental/mini/shared/transport.ts": ["jsonConnection", "parentConnection"],
+      // pre-existing at origin main aceb1cc1d9: unused exports defineService
+      "packages/coding-agent/src/experimental/mini/shared/protocol.ts": ["defineService"],
       // pre-existing at origin main aceb1cc1d9: unused exports INTERNAL_PROCESS_ENV, getInternalProcessRole
       "packages/coding-agent/src/experimental/process.ts": ["INTERNAL_PROCESS_ENV", "getInternalProcessRole"],
       // pre-existing at origin main aceb1cc1d9: unused exports ENV_RADIUS_GATEWAY
@@ -488,7 +485,7 @@
       // pre-existing at origin main aceb1cc1d9: unused exports createModelsService
       "packages/coding-agent/src/experimental/services/models-provider.ts": ["createModelsService"],
       // pre-existing at origin main aceb1cc1d9: unused exports SessionWorkerMetadataSchema, SessionWorkerOptionsSchema, WorkerOperationScopeSchema, WorkerOperationRequestSchema, WorkerOperationResponseSchema, SessionWorkerCommandSchema (+3 more)
-      "packages/coding-agent/src/experimental/session-worker.ts": ["SESSION_WORKER_INITIAL_DEMAND_GRACE_ENV", "SESSION_WORKER_ORPHAN_DEMAND_GRACE_ENV", "SessionWorkerCommandSchema", "SessionWorkerMetadataSchema", "SessionWorkerOptionsSchema", "WorkerOperationRequestSchema", "WorkerOperationResponseSchema", "WorkerOperationScopeSchema", "runSessionWorkerProcess"],
+      "packages/coding-agent/src/experimental/session-worker.ts": ["SESSION_WORKER_INITIAL_DEMAND_GRACE_ENV", "SESSION_WORKER_ORPHAN_DEMAND_GRACE_ENV", "SessionWorkerCommandSchema", "SessionWorkerMetadataSchema", "SessionWorkerOptionsSchema", "WorkerOperationRequestSchema", "WorkerOperationResponseSchema", "WorkerOperationScopeSchema"],
       // pre-existing at origin main aceb1cc1d9: unused exports migrateAuthToAuthJson, migrateSessionsFromAgentRoot
       "packages/coding-agent/src/migrations.ts": ["migrateAuthToAuthJson", "migrateSessionsFromAgentRoot"],
       // pre-existing at origin main aceb1cc1d9: unused exports describeHostHolder
@@ -565,8 +562,6 @@
       "packages/tui/src/terminal.ts": ["parseKeyboardProtocolNegotiationSequence"],
       // pre-existing at origin main aceb1cc1d9: unused exports canReceiveKeys, visibleWidth, __viewportRenderStats
       "packages/tui/src/tui.ts": ["__viewportRenderStats", "canReceiveKeys", "visibleWidth"],
-      // pre-existing at origin main aceb1cc1d9: unused exports cjkPunctuationRegex
-      "packages/tui/src/utils.ts": ["cjkPunctuationRegex"],
       // pre-existing at origin main aceb1cc1d9: unused export agent (run-by-path entry, newly export-checked)
       "scripts/agent-treeshake-smoke-entry.ts": ["agent"],
       // pre-existing at origin main aceb1cc1d9: unused export collectExternalPackages (run-by-path entry, newly export-checked)
@@ -597,6 +592,9 @@
   "workspaces": {
     ".": {
       "project": ["scripts/**/*.{js,mjs,cjs,ts,mts}"],
+      // tla-ts is invoked by the checked-in spec/compaction/models/run-models.ts driver via bunx.
+      // It is intentionally not imported by the root scripts project.
+      "ignoreDependencies": ["tla"],
       "entry": [
         "scripts/ci/review-evidence.mjs",
         // Root scripts are run by path (package.json scripts, CI workflows, release docs).
@@ -645,6 +643,10 @@
         "benchmark/session/loaded-footprint.ts",
         "scripts/generate-telemetry-docs.ts",
         "scripts/pack-conformance-archive.ts",
+        "src/harness/compaction/chunks/chunk-core.js",
+        "src/harness/compaction/chunks/chunk-log.js",
+        "src/harness/compaction/chunks/chunk-schema.js",
+        "src/harness/compaction/chunks/node-shims-consumer.mjs",
       ],
       "includeEntryExports": true,
       "ignoreDependencies": [
@@ -857,6 +859,8 @@
       "includeEntryExports": true,
     },
     "packages/tui": {
+      // test/kitty-overlay-history.ts drives a real Kitty window and captures pixels with ImageMagick.
+      "ignoreBinaries": ["import", "kitty", "xdotool"],
       // Benchmarks run by path (run-pr530-benchmarks.mjs, perf-trend-local.sh).
       // Run by path from package.json scripts or CI workflow `run:` lines (scripts/knip-entry-exports.test.mjs fails when one is missing).
       "entry": ["bench/*.ts", "native/win32/build.mjs", "test/tui-main-screen-mouse.test.ts", "test/setup-multiplexer-env.mjs"],

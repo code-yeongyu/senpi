@@ -21,6 +21,7 @@ import {
 import { flushRawStdout, waitForRawStdoutBackpressure, writeRawStdout } from "../core/output-guard.ts";
 import { describeFallbackExhaustion } from "../core/retry-fallback/exhaustion.ts";
 import { usageLimitCause, usageLimitScope } from "../core/retry-fallback/usage-limit.ts";
+import { waitingUntilText } from "../core/retry-wait.ts";
 import { formatUsageLimitResetMarker, usageLimitResetsAt } from "../core/usage-limit-reset-marker.ts";
 import { killTrackedDetachedChildren } from "../utils/shell.ts";
 import { toJsonEvent } from "./json-event.ts";
@@ -159,6 +160,13 @@ export async function runPrintMode(runtimeHost: AgentSessionRuntime, options: Pr
 			} else if (event.type === "retry_fallback_reverted") {
 				const cause = event.cause === "fallback-unusable" ? ` (${event.from} cannot serve right now)` : "";
 				console.error(`Model fallback reverted: ${event.from} -> ${event.to}${cause}`);
+			} else if (event.type === "auto_retry_start") {
+				const waiting = waitingUntilText(event.delayMs);
+				if (waiting !== undefined) {
+					console.error(
+						`${waiting}, then retrying (${event.attempt}/${event.maxAttempts}): ${event.errorMessage}`,
+					);
+				}
 			}
 			if (mode === "json") {
 				writeRawStdout(`${JSON.stringify(toJsonEvent(event))}\n`);

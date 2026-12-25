@@ -753,6 +753,8 @@ An idle session with no work emits no abort. A running turn reports its interrup
 
 Fired before a started session runtime is torn down. Use this to clean up resources opened from `session_start` or other session-scoped hooks.
 
+On a reload it fires after the next extensions are loaded, so for a moment both sets exist. If loading fails, the running extensions keep running and receive neither `session_shutdown` nor `session_start`.
+
 ```typescript
 pi.on("session_shutdown", async (event, ctx) => {
   // event.reason - "quit" | "reload" | "new" | "resume" | "fork"
@@ -1437,6 +1439,8 @@ pi.on("input", async (event, ctx) => {
 - `transform` - modify text/images, then continue to expansion
 - `handled` - skip agent entirely (first handler to return this wins)
 
+The prompt waits for its `input` and `before_agent_start` handlers, so keep them short. A handler still running after `extensionEventHandlerWarnMs` (default 60000) is reported to the user and in `session.log`; from then on, a person's next message makes the prompt go on without that handler's result. At `extensionEventHandlerTimeoutMs` (default 1200000) the prompt goes on by itself and senpi reports an extension error. Both thresholds are settings; `0` disables either one.
+
 #### input_disposition
 
 Fired once the session has decided what happens to an input an `input` handler saw. `event.inputId` matches that `input` event; `event.disposition` is `"handled"` (a handler or command consumed it), `"rejected"`, `"started"` (it began a turn) or `"queued"` (it waits as a steer or follow-up). An input queued while a turn runs gets `"queued"` when it is queued and then `"started"` when its message is delivered into a turn, always in that order.
@@ -1678,7 +1682,7 @@ if (usage && usage.tokens > 100_000) {
 
 ### ctx.getCompactionModel()
 
-Optional on hosts that expose session-owned summarization routing. While the session account is usable, returns the configured `compaction.model` when it resolves to a model whose provider has credentials and whose account can serve, and the current session model otherwise (an override that cannot serve is logged as `compaction_model_fallback`, once per cause until the cause changes or the override is used; before credential availability is known, the override is kept and builtin summarization falls back to the session model if it has no credentials at request time). For a spent account, it tries the held switch target, the configured summary override, then an authenticated alternate with enough context capacity for the active transcript and reserved output. It does not change the active session selection and throws an account-limit error when no usable summary model is available.
+Optional on hosts that expose session-owned summarization routing. While the session account is usable, returns the configured `compaction.model` when it resolves to a model whose provider has credentials and whose account can serve, and the current session model otherwise (an override that cannot serve is logged as `compaction_model_fallback`, once per cause until the cause changes or the override is used; before credential availability is known, the override is kept and builtin summarization falls back to the session model if it has no credentials at request time). For a spent account, it tries the held switch target, the configured summary override, then an authenticated alternate with enough context capacity for the active transcript and reserved output. It does not change the active session selection and throws an account-limit error when no usable summary model is available. A session opened with its own fallback chain stays inside that chain: an override outside it is ignored, and when neither the session model, a held switch target nor a model of the chain can serve, it throws `AccountUsageLimitError`.
 
 ### ctx.compact()
 
@@ -1695,6 +1699,8 @@ ctx.compact({
   },
 });
 ```
+
+Compaction stops the active run. Set `continuesRun: true` when `onComplete` sends the message that goes on with that run. The session then records the run as interrupted until its next turn starts, so a host that ends in between does not lose it.
 
 ### ctx.getSystemPrompt()
 
@@ -2176,6 +2182,12 @@ Use `promptSnippet` to opt a custom tool into a one-line entry in `Available too
 **Important:** `promptGuidelines` bullets are appended flat to the `Guidelines` section with no tool name prefix. Each guideline must name the tool it refers to — avoid "Use this tool when..." because the LLM cannot tell which tool "this" means. Write "Use my_tool when..." instead.
 
 Use `kernelPrelude` to give the `eval` kernels globals that call your tool while it is active. It takes `javascript` and `python` statements, one `documentation` line for the eval prompt's helper list, and the `exports` those statements define. Each snippet runs before a cell only when one of its exports is missing, and a deactivated tool's exports are removed before the next cell. Exports must not shadow built-in kernel helpers such as `display` or `tool`.
+
+For a standalone global, call `registerEvalBinding({ name, documentation, javascript, python, dispatch })` during extension load. Both snippets must define the same `name`. The host rejects duplicate names, reserved helpers, and collisions with extension tools or their declared exports. Unlike `kernelPrelude`, the binding lasts for the extension runtime and has no tool schema, search entry, or `executeTool` route.
+
+`getEvalBindings()` returns bootstrap metadata without callbacks. A trusted host adapter can call `dispatchEvalBinding(name, input, scope)` with JSON input and an `EvalBindingScope` from the live cell. The adapter owns cell, generation, turn and scope validation; never accept scope fields from cell arguments. The host checks session identity and combines the cell signal with runtime retirement. The callback receives `(input, scope)` and returns a promise of JSON or image content. Registration alone does not install a kernel-to-host transport.
+
+Use matching Senpi and `@code-yeongyu/senpi-codemode` releases. On older hosts, check that `registerEvalBinding`, `getEvalBindings`, and `dispatchEvalBinding` are functions before registering. If any is missing, leave the feature disabled. Never substitute a tool, even an eval-only tool. Codemode needs both listing and dispatch to advertise or install standalone globals. If your binding requires resource lifetimes, reject calls without `scope.lifecycle` before acquiring resources; `scope.signal` covers only the current call.
 
 Use `permissionParser` to classify your tool's calls for the permission system. It receives the call input and the working directory and returns requests (`permission`, `patterns`, `always`), so a rule like `my_tool:read=allow` can grant one tier while another stays gated. Without it, every call is one request named after the tool. A built-in parser for the same tool name always wins.
 
@@ -2962,6 +2974,8 @@ pi.events.emit("my:event", { ... });
 ## Config reload
 
 Senpi's default-on `config-reload` builtin watches configured global surfaces and trusted project-local `.senpi` surfaces. A real content change requests the normal full session reload when the agent is idle; busy or compacting sessions defer it until a safe idle edge. When an extension vetoes the reload through `session_before_reload` (for example while subagents it owns are still running), the change also defers quietly: one `Hot-reload deferred: <reason>` notice per distinct veto reason, silent retries on later idle edges plus a periodic veto recheck, and the usual `Hot-reloading:`/`Hot-reloaded:` notifications only once the veto clears and the reload actually runs. Parseable built-in files (`settings.json`, `models.json`, and `keybindings.json`) are validated before reload, so a rejected edit keeps the running configuration active.
+
+On macOS, a watch target that names its entries (the JSON files, a missing `.senpi` directory, or a `config-watch:register` target with literal filters) is checked by a `stat` of those paths once per second instead of a directory watch, so a change to them is noticed up to a second later. macOS serves a directory watch every change in the whole tree below it, which made each session pay for every write in the project.
 
 > **Cost on a multi-session host:** the watcher runs per session. Each session's `config-reload` instance lazily spawns one
 > `node:worker_threads` Worker for recursive filesystem watching, so a host serving N sessions carries about N extra

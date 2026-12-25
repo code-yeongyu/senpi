@@ -1,8 +1,9 @@
 import { readFile } from "node:fs/promises";
+import { homedir } from "node:os";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { MachineOpError } from "../errors.ts";
 import { canonicalizeFilesystemPath } from "../policy/filesystem.ts";
-import { identityDirectories } from "./identity-access.ts";
+import { identityDirectories, identityFilesForNativeSearch } from "./identity-access.ts";
 
 const inside = (parent: string, path: string): boolean => {
 	const rest = relative(parent, path);
@@ -36,30 +37,65 @@ export function mountedIdentityAliases(roots: readonly string[], mountinfo: stri
 }
 
 export async function identityWalk(root: string) {
-	const originals = identityDirectories();
-	const canonical = await Promise.all(originals.map(canonicalizeFilesystemPath));
-	const dirs = [
-		...new Set([
-			...originals,
-			...canonical,
-			...(process.platform === "linux"
-				? mountedIdentityAliases(canonical, await readFile("/proc/self/mountinfo", "utf8"))
-				: []),
-		]),
-	];
+	return identityWalkWithMounts(
+		root,
+		process.platform === "linux" ? await readFile("/proc/self/mountinfo", "utf8") : "",
+	);
+}
+
+/** `mountinfo` is the Linux mount table; dedicated directories and identity files are both expanded into every
+ * bind-mount alias, the shared `$HOME/.omo` parent never is. */
+export async function identityWalkWithMounts(root: string, mountinfo: string) {
+	const expand = async (paths: string[]) => {
+		const canonical = await Promise.all(paths.map(canonicalizeFilesystemPath));
+		return [
+			...new Set([
+				...paths.map((path) => resolve(path)),
+				...canonical,
+				...mountedIdentityAliases(canonical, mountinfo),
+			]),
+		];
+	};
+	const sharedRoot = resolve(process.env.HOME || homedir(), ".omo");
+	const sharedCanonicalRoot = await canonicalizeFilesystemPath(sharedRoot);
+	const directoryPairs = await Promise.all(
+		identityDirectories().map(async (path) => ({
+			original: path,
+			canonical: await canonicalizeFilesystemPath(path),
+		})),
+	);
+	const dedicatedDirs = directoryPairs.filter(
+		({ original, canonical }) => resolve(original) !== sharedRoot && resolve(canonical) !== sharedCanonicalRoot,
+	);
+	const privateDirs = await expand(dedicatedDirs.flatMap(({ original, canonical }) => [original, canonical]));
 	const start = await canonicalizeFilesystemPath(root);
-	const denied = dirs.find((p) => inside(p, start));
+	const denied = privateDirs.find((p) => inside(p, start));
 	if (denied) throw new MachineOpError("policy_denied", `IDENTITY_FILE_REFUSED ${denied}`);
-	const hidden = (path: string) => dirs.some((p) => inside(p, path));
-	const globs = dirs
-		.filter((p) => inside(start, p))
-		.map(
-			(p) =>
-				"/" +
-				relative(start, p)
-					.split(sep)
-					.join("/")
-					.replace(/[\\*?[\]{}!]/g, "\\$&"),
-		);
-	return { start, dirs, hidden, globs };
+	const files = await expand(await identityFilesForNativeSearch());
+	const protectedFiles = new Set(files);
+	if (protectedFiles.has(start)) throw new MachineOpError("policy_denied", `IDENTITY_FILE_REFUSED ${start}`);
+	const hidden = (path: string) => privateDirs.some((p) => inside(p, path)) || protectedFiles.has(resolve(path));
+	const globs = [
+		...privateDirs
+			.filter((p) => inside(start, p))
+			.map(
+				(p) =>
+					"/" +
+					relative(start, p)
+						.split(sep)
+						.join("/")
+						.replace(/[\\*?[\]{}!]/g, "\\$&"),
+			),
+		...[...protectedFiles]
+			.filter((p) => inside(start, p))
+			.map(
+				(p) =>
+					"/" +
+					relative(start, p)
+						.split(sep)
+						.join("/")
+						.replace(/[\\*?[\]{}!]/g, "\\$&"),
+			),
+	];
+	return { start, dirs: privateDirs, files, hidden, globs };
 }

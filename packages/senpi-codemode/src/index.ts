@@ -1,4 +1,5 @@
-import type { ExtensionContext } from "@code-yeongyu/senpi";
+import type { ExtensionAPI, ExtensionContext } from "@code-yeongyu/senpi";
+import { BindingSession } from "./bridge/host-call-contract.ts";
 import type { AgentExecuteTool } from "./bridges/agent-bridge.ts";
 import type { EvalSchemaToolInfo } from "./bridges/schema-bridge.ts";
 import { type CompletionRequest, type CompletionResult, createCompletionHandler } from "./completion/handler.ts";
@@ -15,7 +16,12 @@ import { type EvalNotificationContent, EvalNotifier } from "./extension/eval-not
 import { EVAL_CELLS_STATUS_KEY } from "./extension/eval-status.ts";
 import { EvalStatusTicker } from "./extension/eval-status-ticker.ts";
 import { hostLine, modelIdFrom } from "./extension/host-facts.ts";
-import { activeKernelPreludes, evalDescriptionKey, promptKernelPreludes } from "./extension/kernel-preludes.ts";
+import {
+	activeKernelPreludes,
+	evalDescriptionKey,
+	promptKernelPreludes,
+	supportsEvalBindings,
+} from "./extension/kernel-preludes.ts";
 import { evalOnlyToolNames } from "./extension/reachable-tools.ts";
 import { registerRemovedToolHints } from "./extension/removed-tool-hints.ts";
 import {
@@ -41,6 +47,7 @@ import {
 import { createEvalTool } from "./tool/eval-tool.ts";
 import { renderEvalCall, renderEvalResult } from "./tool/render.ts";
 import type { NestedToolRenderers } from "./tool/tool-widgets.ts";
+import type { EvalLanguage } from "./tool/types.ts";
 import { observeModelWrites } from "./written-files/model-writes.ts";
 
 // session_before_switch / session_before_fork are veto points another extension can cancel, so they never
@@ -51,13 +58,16 @@ type SessionLifecycleEvent = (typeof SESSION_LIFECYCLE_EVENTS)[number];
 
 type CodemodeEvent =
 	| SessionLifecycleEvent
+	| "session_before_reload"
 	| "session_stop"
 	| "model_select"
 	| "turn_start"
+	| "turn_end"
+	| "session_compact"
 	| "tool_call_ready"
 	| "tool_execution_end";
 
-export interface CodemodeExtensionAPI {
+export interface CodemodeExtensionAPI extends Partial<Pick<ExtensionAPI, "getEvalBindings" | "dispatchEvalBinding">> {
 	registerTool(tool: ReturnType<typeof createEvalTool>): void;
 	registerRemovedToolHint(name: string, hint: string): void;
 	on(event: CodemodeEvent | "resources_discover", handler: (event: unknown, ctx: ExtensionContext) => unknown): void;
@@ -120,6 +130,7 @@ function monitorIsRegistered(pi: CodemodeExtensionAPI): boolean {
 
 export default function senpiCodemode(pi: CodemodeExtensionAPI, options: SenpiCodemodeOptions = {}): void {
 	const manager = new SessionManagerProxy();
+	const bindings = supportsEvalBindings(pi) ? new BindingSession(pi) : undefined;
 	const complete = options.complete ?? ((request, ctx) => createCompletionHandler()(ctx)(request));
 	const renderers = {
 		renderCall: renderEvalCall,
@@ -213,6 +224,7 @@ export default function senpiCodemode(pi: CodemodeExtensionAPI, options: SenpiCo
 			hostLine: hostLine(),
 			runtimes: runtime.runtimes,
 			kernelPreludes: () => activeKernelPreludes(pi),
+			...(bindings ? { bindings } : {}),
 			promptKernelPreludes: preludes,
 			evalOnlyTools,
 			...(bunSkillPath === undefined ? {} : { bunSkillPath }),
@@ -222,6 +234,7 @@ export default function senpiCodemode(pi: CodemodeExtensionAPI, options: SenpiCo
 		pi.registerTool(withStartRecovery(recovery, evalTool, () => latestEvalExecute ?? evalTool.execute));
 	};
 	const dropRuntime = async (): Promise<void> => {
+		bindings?.close();
 		const cells = activeCells;
 		const handles = activeHandles;
 		activeRuntime = undefined;
@@ -231,9 +244,13 @@ export default function senpiCodemode(pi: CodemodeExtensionAPI, options: SenpiCo
 		statusTicker.stop();
 		// Fail every saved handle closed before the kernels go: a late wait() must never reach a successor generation.
 		handles?.dispose();
-		await cells?.dispose();
-		activeContext = undefined;
-		await manager.dispose();
+		try {
+			await cells?.dispose();
+		} finally {
+			// Bare session disposal can invalidate the host before cells publish their last wake state.
+			activeContext = undefined;
+			await manager.dispose();
+		}
 	};
 	const startupExecuteTool = createExecuteTool(pi);
 	pi.registerTool(
@@ -279,6 +296,7 @@ export default function senpiCodemode(pi: CodemodeExtensionAPI, options: SenpiCo
 	);
 
 	const startSession = async (event: unknown, ctx: ExtensionContext): Promise<void> => {
+		bindings?.close();
 		const previousCells = activeCells;
 		const previousHandles = activeHandles;
 		activeCells = undefined;
@@ -287,12 +305,35 @@ export default function senpiCodemode(pi: CodemodeExtensionAPI, options: SenpiCo
 		await previousCells?.dispose();
 		const generation = manager.beginReplacement();
 		const handles = new HandleRegistry({ ownerSessionId: ctx.sessionManager.getSessionId() });
-		const runtime = await createRuntime(pi, ctx, event, complete, options, handles);
+		const runtime = await createRuntime(
+			pi,
+			ctx,
+			event,
+			complete,
+			{
+				...(options.createSessionManager === undefined
+					? {}
+					: { createSessionManager: options.createSessionManager }),
+				...(bindings === undefined
+					? {}
+					: {
+							onKernelStarted: (language: EvalLanguage) => {
+								if (language === "js" || language === "py") bindings.resetKernel(language);
+							},
+						}),
+			},
+			handles,
+		);
 		const replaced = await manager.replace(generation, runtime.manager);
 		if (!replaced) {
 			handles.dispose();
 			return;
 		}
+		bindings?.start(
+			ctx.sessionManager.getSessionId(),
+			generation,
+			ctx.sessionManager.getHeader?.()?.spawnedBy !== undefined,
+		);
 		notifier.reset();
 		activeContext = ctx;
 		const cellManager = new EvalDetachedCellManager({
@@ -317,14 +358,30 @@ export default function senpiCodemode(pi: CodemodeExtensionAPI, options: SenpiCo
 		registerEvalForRuntime(runtime, activeModelId, cellManager, handles);
 	};
 	pi.on("session_start", async (event, ctx) => await recovery.runStart(event, ctx));
+	// A reload disposes every kernel, so it would cut a running cell between two of its side effects.
+	pi.on("session_before_reload", () => {
+		const cells = activeCells?.unfinishedCells() ?? [];
+		if (cells.length === 0) return undefined;
+		const names = cells.map((cell) => `${cell.cellId} (${cell.language})`).join(", ");
+		return {
+			cancel: true,
+			reason: `${cells.length} eval cell(s) not finished: ${names} - wait for them to finish or stop them (eval action "stop") before reloading.`,
+		};
+	});
 	pi.on("session_shutdown", async (event) => {
 		if (isReloadShutdownEvent(event)) recovery.sessionReloadShutdown();
 		else recovery.sessionEnded();
 		await dropRuntime();
 	});
+	pi.on("turn_end", () => bindings?.endTurn());
+	pi.on("session_compact", (event) => {
+		if (typeof event === "object" && event !== null && "accepted" in event && event.accepted === true)
+			bindings?.compact();
+	});
 	// A full stop (oh-my-openagent#14390) ends every detached cell, so no background cell keeps spawning children or
 	// wakes the stopped session with its completion notice. The kernels stay: they hold state, not running work.
 	pi.on("session_stop", async () => {
+		bindings?.endTurn("interrupt");
 		const outcomes =
 			(await activeCells?.stopAllDetached("Session stopped; detached eval cell cancelled", { notice: "none" })) ??
 			[];
@@ -359,7 +416,16 @@ export default function senpiCodemode(pi: CodemodeExtensionAPI, options: SenpiCo
 		registerEvalForRuntime(runtime, modelId, cellManager, handles);
 	});
 	// Tool activation has no event of its own; the next turn re-documents a changed contribution or eval-only set.
-	pi.on("turn_start", async () => {
+	pi.on("turn_start", async (event) => {
+		if (
+			typeof event === "object" &&
+			event !== null &&
+			"turnIndex" in event &&
+			typeof event.turnIndex === "number" &&
+			Number.isSafeInteger(event.turnIndex) &&
+			event.turnIndex >= 0
+		)
+			bindings?.beginTurn(event.turnIndex);
 		const runtime = activeRuntime;
 		const cellManager = activeCells;
 		const handles = activeHandles;

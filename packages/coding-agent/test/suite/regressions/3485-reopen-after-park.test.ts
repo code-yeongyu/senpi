@@ -37,7 +37,7 @@ async function runtime(
 		session: {
 			...fakeSessionBase(options),
 			isFastModeActive: () => false,
-			agent: { state: {} },
+			agent: { state: { messages: [] } },
 			isStreaming: false,
 			getContextUsage: () => undefined,
 			favoriteModels: [],
