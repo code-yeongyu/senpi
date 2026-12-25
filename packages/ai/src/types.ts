@@ -1547,6 +1547,8 @@ export interface BaseModel<TApi extends string> {
 	inputLimits?: ModelInputLimits;
 	cost: ModelCost;
 	headers?: Record<string, string>;
+	/** Release date from models.dev, verbatim (for example "2026-10-07"). Absent when the source has none. */
+	releaseDate?: string;
 }
 
 export interface ImagesModelCost extends ModelCost {

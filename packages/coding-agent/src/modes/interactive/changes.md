@@ -1,3 +1,40 @@
+## 2026-12-25 - File watches stay open when a quit ends the process (senpi#9646)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: `shutdown` and the exit after a fatal runtime error call `leaveWatchesToProcessExit` first.
+
+### Why
+
+- On macOS a watch closed right before `process.exit` makes Bun's exit wait for fseventsd, so the shell prompt came back seconds after the resume line.
+
+### Why an extension could not handle it
+
+- Only interactive mode knows that its shutdown ends the process.
+
+### Expected merge conflict zones
+
+- LOW: the first lines of `shutdown` in `interactive-mode.ts`.
+
+## 2026-12-25 - A second Ctrl+C that waited for a blocked event loop quits (senpi#9645)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: `handleCtrlC` opens a window that two timers close (500 ms, then 50 ms) instead of comparing the clock when a press is handled. `quitPressTimer` replaces `lastSigintTime`. When the editor holds input at the second press, that press clears it and opens a new window instead of quitting.
+
+### Why
+
+- A press made while the event loop was blocked was handled late, counted as a first press and only cleared the editor, so the session stayed open.
+- The time between the presses is not known while the loop is blocked. The first press empties the editor, so input in it at the second press was entered in between and must not be lost to a quit.
+
+### Why an extension could not handle it
+
+- Interactive mode owns the Ctrl+C handler and the shutdown.
+
+### Expected merge conflict zones
+
+- LOW: `handleCtrlC` and the `quitPressTimer` field in `interactive-mode.ts`.
+
 ## 2026-12-25 - Escape interrupts a turn that is scheduled and has not started (senpi#9629)
 
 ### What changed
