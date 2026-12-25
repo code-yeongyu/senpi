@@ -2090,6 +2090,8 @@ export class AgentSession {
 	private readonly _abortProvenance = new AgentAbortProvenance();
 	private _deadlineTracker!: AgentDeadlineTracker;
 	private readonly _agentSettledDelivery = new AgentSettledDelivery();
+	/** Itemized sends the settle window deferred. One left after the window was dropped by a stop and still owes an answer. */
+	private readonly _itemizedSettleSends = new Set<(claim?: DeferredTurnClaim, stopped?: boolean) => void>();
 	/** Resolved when a person's input moves on while this settle's agent_settled handlers still run (omo#11419). */
 	private _settledHandlersYield: PromiseWithResolvers<void> | undefined;
 	private _suppressQueuedContinuationAfterUserAbort = false;
@@ -2097,6 +2099,8 @@ export class AgentSession {
 	/** A detached settlement handler can observe a later start. Keep the decision with its own end (#3900). */
 	private _pendingAgentEnd: { event: AgentEndEvent; retry: boolean } | undefined;
 	private _userAbortGeneration = 0;
+	/** The turn the last user abort was for; while that turn still runs, it is ending. */
+	private _userAbortedTurnEpoch: number | undefined;
 	/** Set when clearQueue({ abortWillFollow: true }) drains queues immediately before abort(). */
 	private _hadClearedQueuedMessages = false;
 	private _closedOnRequest = false;
@@ -4247,13 +4251,16 @@ export class AgentSession {
 				this._userAbortGeneration,
 			));
 		} finally {
+			const windowFailed = this._agentSettledDelivery.active;
 			this._agentSettledDelivery.cancel();
+			if (windowFailed) this._keepDroppedItemizedSends();
 			delivery.resolve();
 			this._settledHandlersYield = undefined;
 			this._abortProvenance.closeAgentEndBoundary();
 			this._resolveIdleWaitIfIdle();
 		}
 		for (const action of deferredActions) action();
+		this._keepDroppedItemizedSends();
 		queueMicrotask(() => {
 			void this._emitAgentIdleAfterDeferredTurns(settlementEpoch, deferredTurnClaims, toolCallWork);
 		});
@@ -8772,16 +8779,30 @@ export class AgentSession {
 		options: SendMessageOptions & { items: readonly SendMessageItem[] },
 	): Promise<readonly SendMessageReceipt[]> {
 		const receipts = Promise.withResolvers<readonly SendMessageReceipt[]>();
-		const admit = (claim?: DeferredTurnClaim): void => {
-			this._admitItemized(message, options, claim).then(receipts.resolve, (error: unknown) => {
+		const admit = (claim?: DeferredTurnClaim, stopped = false): void => {
+			this._itemizedSettleSends.delete(admit);
+			this._admitItemized(message, options, claim, stopped).then(receipts.resolve, (error: unknown) => {
 				if (error instanceof ModelNotReadyError) this._noticeProviderRequired(error.message);
 				receipts.reject(error);
 			});
 		};
-		if (options.triggerTurn === true && this._agentSettledDelivery.deferTriggerTurn((claim) => admit(claim)))
-			return receipts.promise;
-		if (!this._agentSettledDelivery.defer(() => admit())) admit();
+		const deferred =
+			options.triggerTurn === true
+				? this._agentSettledDelivery.deferTriggerTurn((claim) => admit(claim))
+				: this._agentSettledDelivery.defer(() => admit());
+		if (deferred) this._itemizedSettleSends.add(admit);
+		else admit();
 		return receipts.promise;
+	}
+
+	/** Answers the itemized sends the settle window deferred and never admitted; they start no turn. */
+	private _keepDroppedItemizedSends(): void {
+		for (const dropped of this._itemizedSettleSends) dropped(undefined, true);
+	}
+
+	/** Whether the running turn is the one a person stopped and it has not ended yet. */
+	private _isUserAbortedTurnEnding(): boolean {
+		return this.isStreaming && this.externalAdmission.turnEpoch === this._userAbortedTurnEpoch;
 	}
 
 	/**
@@ -8789,11 +8810,14 @@ export class AgentSession {
 	 * producer and run), every item becomes its own notice, all in one entry; otherwise the batch is delivered as one
 	 * message and every item's receipt names the entry that message was written to. Async so a failed write rejects
 	 * the receipts even on a deferred path; the held branch still decides custody before its first await.
+	 * A batch a person's stop overtook (`overtaken`), or one sent while the stopped turn is still ending, starts no turn:
+	 * it waits for that turn's end, then joins a turn the person has started by then, or is only written.
 	 */
 	private async _admitItemized<T>(
 		message: Pick<CustomMessage<T>, "customType" | "content" | "display" | "details">,
 		options: SendMessageOptions & { items: readonly SendMessageItem[] },
 		claim?: DeferredTurnClaim,
+		overtaken = false,
 	): Promise<readonly SendMessageReceipt[]> {
 		const { items } = options;
 		const held =
@@ -8822,14 +8846,17 @@ export class AgentSession {
 			return notices.map((notice) => ({ ...notice, disposition: "notice_persisted" as const }));
 		}
 		const outcome = Promise.withResolvers<readonly SendMessageReceipt[]>();
-		this.sendCustomMessage(message, options, claim, undefined, {
+		const admission: ItemizedAdmission = {
 			persisted: (entryId) => outcome.resolve(deliveredReceipts(items, entryId)),
 			failed: outcome.reject,
 			droppedByAbort: () => {
-				this._admitItemized(message, options).then(outcome.resolve, outcome.reject);
+				this._admitItemized(message, options, undefined, true).then(outcome.resolve, outcome.reject);
 			},
 			itemIds: items.map((item) => item.itemId),
-		}).catch(outcome.reject);
+		};
+		// Without `triggerTurn` the delivery reads, at the moment it writes, whether a turn runs that it can join.
+		const delivery = overtaken && options.triggerTurn === true ? { ...options, triggerTurn: undefined } : options;
+		this.sendCustomMessage(message, delivery, claim, undefined, admission).catch(outcome.reject);
 		return outcome.promise;
 	}
 
@@ -8965,7 +8992,18 @@ export class AgentSession {
 						itemIds: itemized.itemIds,
 					};
 		try {
-			const startsTurn = options?.triggerTurn === true && !this.isStreaming;
+			// Custody holds the batch from here on, so a restart during the wait can still re-send it. A re-send of a queued
+			// ticket does not wait: it joins that message, which the next turn takes.
+			if (itemized !== undefined && queuedCarrier === undefined && this._isUserAbortedTurnEnding()) {
+				await this.waitForIdle();
+				if (ticket && !obligations.externalTicket(ticket))
+					this._retireLifecycleDelivery(ticket, !this._isEngineDelivery(ticket));
+				deferredTurnClaim?.resolve("finished-without-start");
+				readmit = true;
+				return;
+			}
+			// The turn that runs now can end during the wait, so an abort must see a waiting itemized send even then.
+			const startsTurn = options?.triggerTurn === true && (!this.isStreaming || itemized !== undefined);
 			if (startsTurn) this._pendingCustomTurnHeaders++;
 			try {
 				await this.sessionManager.persistHeaderNow();
@@ -11243,6 +11281,8 @@ export class AgentSession {
 	 */
 	private _beginActiveRun(): boolean {
 		if (this._isAgentRunActive) return false;
+		// An abort of an idle session has no agent_end to consume what it recorded; this run is not the one it stopped.
+		this._suppressQueuedContinuationAfterUserAbort = false;
 		this.externalAdmission.beginTurn();
 		this._queuedInputAges.noteRunStarted();
 		this._isAgentRunActive = true;
@@ -12650,6 +12690,7 @@ export class AgentSession {
 	private _recordUserAbort(): void {
 		this._suppressQueuedContinuationAfterUserAbort = true;
 		this._userAbortGeneration += 1;
+		this._userAbortedTurnEpoch = this.externalAdmission.turnEpoch;
 	}
 
 	/** `reason` reaches the aborted run: a compaction passes `CompactionAbortError` so the turn reads as paused (senpi#4172). */
