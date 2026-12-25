@@ -5,12 +5,13 @@ import { Type } from "typebox";
 import { afterEach, describe, expect, it } from "vitest";
 import { estimateTokens } from "../../../src/core/compaction/index.ts";
 import { estimateTotalTokens } from "../../../src/core/compaction/overflow-retry.ts";
+import { convertToLlm } from "../../../src/core/messages.ts";
 import type { ExtensionAPI } from "../../../src/core/extensions/types.ts";
 import { createHarness, type Harness } from "../harness.ts";
 import { observeKeptFacts } from "../../../src/core/message-facts.ts";
 
-// senpi#9703: whatever a session does to its messages, a kept estimate equals one computed from scratch. The
-// suite-wide guard is off, so each declared edit has to hold on its own here.
+// senpi#9703, senpi#9704: whatever a session does to its messages, the kept estimates and the reply-language notes equal
+// ones computed from scratch. The suite-wide guard is off, so each declared edit has to hold on its own here.
 observeKeptFacts(undefined);
 
 const ORIGIN = "https://accounts.example.com";
@@ -34,10 +35,15 @@ const secretOf = (step: number) => `비밀번호-${step}-${"열쇠".repeat(60)}`
 
 function expectFresh(messages: readonly AgentMessage[], where: string): void {
 	const copies = messages.map((message) => ({ ...message }));
-	const kept = { wire: estimateTotalTokens([...messages]), base: messages.map((message) => estimateTokens(message)) };
+	const kept = {
+		wire: estimateTotalTokens([...messages]),
+		base: messages.map((message) => estimateTokens(message)),
+		request: convertToLlm([...messages]),
+	};
 	expect(kept, where).toEqual({
 		wire: estimateTotalTokens(copies),
 		base: copies.map((message) => estimateTokens(message)),
+		request: convertToLlm(copies),
 	});
 }
 

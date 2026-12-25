@@ -2,13 +2,10 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { AssistantMessage, Message, ToolResultMessage } from "@earendil-works/pi-ai";
 import { describe, expect, it } from "vitest";
 import { compactionReplyLanguageFields } from "../../../src/core/compaction-reply-language.ts";
+import { messageEdited } from "../../../src/core/message-facts.ts";
 import { convertToLlm } from "../../../src/core/messages.ts";
 import { SessionManager } from "../../../src/core/session-manager.ts";
-import {
-	REPLY_LANGUAGE_NOTE_MIN_CHARS,
-	replyLanguageNote,
-	replyLanguageReadingCount,
-} from "../../../src/core/user-language.ts";
+import { REPLY_LANGUAGE_NOTE_MIN_CHARS, replyLanguageNote } from "../../../src/core/user-language.ts";
 import { assistantMsg, userMsg } from "../../utilities.ts";
 
 // omo#11527: a Korean-speaking user got English replies after compactions and tool-heavy turns.
@@ -180,7 +177,7 @@ describe("omo#11527 reply language after compaction and long tool output", () =>
 		expect(roles.some((role, index) => role === "user" && roles[index + 1] === "user")).toBe(false);
 	});
 
-	it("reads each user message once across conversions, and again after an in-place edit", () => {
+	it("reads a user message again after a declared in-place edit", () => {
 		// given
 		const message = {
 			role: "user" as const,
@@ -188,35 +185,26 @@ describe("omo#11527 reply language after compaction and long tool output", () =>
 			timestamp: 1,
 		};
 		const messages: AgentMessage[] = [message, toolCall("call-1"), toolResult("call-1", LONG_ENGLISH_OUTPUT)];
-		const before = replyLanguageReadingCount();
-
-		// when the history is converted three times
-		for (let round = 0; round < 3; round++) convertToLlm(messages);
-
-		// then
-		expect(replyLanguageReadingCount() - before).toBe(1);
 		expect(notes(convertToLlm(messages))).toEqual([KOREAN_NOTE]);
 
 		// when a hook edits the same content array in place
 		message.content.splice(0, 1, { type: "text", text: "reply in English" });
+		messageEdited(message);
 
 		// then the reading is redone and follows the edit
 		expect(notes(convertToLlm(messages))).toEqual([ENGLISH_REQUESTED_NOTE]);
-		expect(replyLanguageReadingCount() - before).toBe(2);
 	});
 
 	it("reads a message again after an in-place edit that keeps every length", () => {
 		// given
 		const block = { type: "text" as const, text: "영어로 답해줘" };
-		const messages: AgentMessage[] = [
-			{ role: "user", content: [block], timestamp: 1 },
-			toolCall("call-1"),
-			toolResult("call-1", LONG_ENGLISH_OUTPUT),
-		];
+		const message: AgentMessage = { role: "user", content: [block], timestamp: 1 };
+		const messages: AgentMessage[] = [message, toolCall("call-1"), toolResult("call-1", LONG_ENGLISH_OUTPUT)];
 		expect(notes(convertToLlm(messages))).toEqual([ENGLISH_REQUESTED_NOTE]);
 
 		// when the same block's text is replaced by a different text of the same length
 		block.text = "불어로 답해줘";
+		messageEdited(message);
 		expect(block.text.length).toBe("영어로 답해줘".length);
 
 		// then

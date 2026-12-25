@@ -33,6 +33,7 @@
       "spec": "specs/tla/message-facts.tla.ts",
       "watch": [
         "packages/coding-agent/src/core/message-facts.ts",
+        "packages/coding-agent/src/core/user-language.ts",
         "packages/coding-agent/src/core/session-resident-store.ts",
         "packages/coding-agent/src/core/extensions/context-dispatch.ts"
       ],
