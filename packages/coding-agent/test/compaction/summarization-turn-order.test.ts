@@ -113,6 +113,30 @@ describe("compaction summarization request turn order (Gemini function-call rule
 		}
 	});
 
+	// After a compaction inside a run, what it kept starts with an assistant message; the next one summarizes that part.
+	it.each([
+		{ label: "and a later user message", rest: [textMessage("user", "thanks", 5)] },
+		{ label: "and no user message at all", rest: [] },
+	])(
+		"Given a history that starts with a tool call $label When compaction runs Then the summary request holds its result",
+		async ({ rest }) => {
+			const history = [
+				toolCallingAssistant("reading the file", "call-1", 1),
+				{ ...toolResultMessage("call-1", 2), content: [{ type: "text" as const, text: "the port is 4711" }] },
+				textMessage("assistant", "noted", 3),
+				...rest,
+			];
+			const { registration, context, snapshot } = createModelContext(history);
+			registration.setResponses([() => fauxAssistantMessage("A compact summary.")]);
+
+			expect(await runExtensionCompaction(context, snapshot)).toBeDefined();
+
+			const sent = registration.getCallLog()[0]?.context.messages;
+			expect(JSON.stringify(sent)).toContain("the port is 4711");
+			expect(requestRoles(registration, 0).slice(0, 3)).toEqual(["user", "assistant", "toolResult"]);
+		},
+	);
+
 	it("Given an overflow retry whose shrink drops the leading user message When compaction runs Then every attempt still starts with a user message", async () => {
 		const history = Array.from({ length: 40 }, (_, index) =>
 			textMessage(index % 2 === 0 ? "user" : "assistant", `entry-${index} ${"y".repeat(1_200)}`, index),
