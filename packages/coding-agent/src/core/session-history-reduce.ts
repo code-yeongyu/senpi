@@ -171,9 +171,25 @@ export class LoadFolds {
 	private readonly folds = loadFoldFactories.map((create) => create());
 	/** The entries the load parsed, bodies included, by id: the branch an opened session projects without reading again. */
 	readonly bodies = new Map<string, SessionEntry>();
+	/** Every custom entry of the file in append order: whole-history facts without a second read. */
+	readonly customEntries: SessionEntry[] = [];
+	/** The append-order position among all entries of the newest custom entry of each custom type. */
+	readonly customLastPosition = new Map<string, number>();
+	/** Earliest entry timestamp seen by the load, in milliseconds. */
+	earliestMs: number | undefined;
+	private position = 0;
 
 	add(entry: SessionEntry, reference = entry, line?: string): void {
 		this.bodies.set(entry.id, entry);
+		const stamp: unknown = Reflect.get(entry, "timestamp");
+		const ms = typeof stamp === "string" ? Date.parse(stamp) : typeof stamp === "number" ? stamp : Number.NaN;
+		if (Number.isFinite(ms) && (this.earliestMs === undefined || ms < this.earliestMs)) this.earliestMs = ms;
+		if (entry.type === "custom") {
+			this.customEntries.push(entry);
+			const customType: unknown = Reflect.get(entry, "customType");
+			if (typeof customType === "string") this.customLastPosition.set(customType, this.position);
+		}
+		this.position++;
 		for (let i = this.folds.length - 1; i >= 0; i--) {
 			try {
 				this.folds[i]?.add(entry, reference, line);

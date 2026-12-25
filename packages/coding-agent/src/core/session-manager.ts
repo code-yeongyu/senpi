@@ -1288,6 +1288,15 @@ function openLocation(
 }
 
 /** Exported for testing */
+function stampMs(value: unknown): number | undefined {
+	const ms = typeof value === "string" ? Date.parse(value) : typeof value === "number" ? value : Number.NaN;
+	return Number.isFinite(ms) ? ms : undefined;
+}
+
+function earliestMs(a: number | undefined, b: number | undefined): number | undefined {
+	return a === undefined ? b : b === undefined ? a : Math.min(a, b);
+}
+
 export function findMostRecentSession(sessionDir: string, cwd?: string): string | null {
 	const resolvedSessionDir = normalizePath(sessionDir);
 	const matchesCwd = cwd ? sessionCwdMatcher(resolvePath(cwd)) : undefined;
@@ -1451,6 +1460,11 @@ export class SessionManager {
 				mutationCount: number;
 		  }
 		| undefined;
+	// Every custom entry of the whole file in append order (all branches, before any trim) and the earliest header or
+	// entry timestamp: the whole-history facts extensions read without a second pass over the file.
+	private historyCustomEntries: SessionEntry[] = [];
+	private historyCustomPositions = new Map<string, number>();
+	private historyStartTime: number | undefined;
 	// Aborted by dispose(): every read and stream pending then rejects with SessionDisposedError and closes its handle.
 	// dispose() then arms a new one, so a manager its runtime keeps (an in-memory fork) answers later reads.
 	private disposal = new AbortController();
@@ -1788,6 +1802,50 @@ export class SessionManager {
 		folds?.bodies.clear();
 	}
 
+	/** Every custom entry of the whole history in append order (all branches, before any compaction trim), no IO. */
+	getCustomHistory(): readonly SessionEntry[] {
+		return this.historyCustomEntries;
+	}
+
+	/** The append-order position among all entries of the newest custom entry of that type, or -1 while none exists. */
+	getCustomPosition(customType: string): number {
+		return this.historyCustomPositions.get(customType) ?? -1;
+	}
+
+	/** The earliest header or entry timestamp of the whole history, in milliseconds, or undefined when none has one. */
+	getHistoryStart(): number | undefined {
+		return this.historyStartTime;
+	}
+
+	/**
+	 * Keeps the whole-history custom entries and earliest timestamp the load parsed (all branches, before any trim):
+	 * the session-start facts that fold the whole history answer without a second read, and appends keep them current.
+	 */
+	private _captureHistoryFacts(folds: LoadFolds | undefined, entries?: readonly FileEntry[]): void {
+		const header = (entries ?? this.fileEntries).find((entry) => entry.type === "session");
+		let earliest = stampMs(header?.timestamp);
+		this.historyCustomEntries = [];
+		this.historyCustomPositions = new Map();
+		if (folds !== undefined) {
+			this.historyCustomEntries = [...folds.customEntries];
+			this.historyCustomPositions = new Map(folds.customLastPosition);
+			earliest = earliestMs(earliest, folds.earliestMs);
+		} else if (entries !== undefined) {
+			let position = 0;
+			for (const entry of entries) {
+				if (entry.type === "session") continue;
+				earliest = earliestMs(earliest, stampMs(Reflect.get(entry, "timestamp")));
+				if (entry.type === "custom") {
+					this.historyCustomEntries.push(entry);
+					const customType: unknown = Reflect.get(entry, "customType");
+					if (typeof customType === "string") this.historyCustomPositions.set(customType, position);
+				}
+				position++;
+			}
+		}
+		this.historyStartTime = earliest;
+	}
+
 	/** An append on the cached leaf extends the loaded branch with the new entry, materialised; anything else drops it. */
 	private _extendLoadedBranch(entry: SessionEntry): void {
 		const loaded = this.loadedBranch;
@@ -1837,15 +1895,20 @@ export class SessionManager {
 		const generation = this.historyGeneration;
 		const count = this.fullEntryCount;
 		if (this.pages?.paging) {
+			this._captureHistoryFacts(this.pages.folds);
 			this.pages.folds?.seed(this.historyReductions, generation, count);
 			return;
 		}
-		if (loadedHistory === undefined) return;
+		if (loadedHistory === undefined) {
+			this._captureHistoryFacts(undefined);
+			return;
+		}
 		const folds = new LoadFolds();
 		for (const entry of loadedHistory) {
 			if (slicer?.due) yield;
 			folds.add(entry);
 		}
+		this._captureHistoryFacts(folds);
 		folds.seed(this.historyReductions, generation, count);
 	}
 
@@ -1886,6 +1949,7 @@ export class SessionManager {
 		};
 		this.deferredMigration = undefined;
 		this.fileEntries = [header];
+		this._captureHistoryFacts(undefined);
 		this.writeGuard.reset();
 		this.compactEntriesCache = null;
 		this.callKeys.clear();
@@ -1939,6 +2003,7 @@ export class SessionManager {
 			this.fileEntries = this.fileEntries.concat(entries);
 		}
 
+		this._captureHistoryFacts(undefined, this.fileEntries);
 		// Ingested entries join the same resident-string store as file-loaded ones, so large
 		// payloads stay out-of-line and every reader materializes through the one path.
 		this.fileEntries = this.fileEntries.map((entry) => this.residentStore.externalize(entry));
@@ -2862,6 +2927,12 @@ export class SessionManager {
 
 	private _commitEntry(residentEntry: SessionEntry): void {
 		this._extendLoadedBranch(residentEntry);
+		if (residentEntry.type === "custom") {
+			this.historyCustomEntries.push(this.residentStore.materialize(residentEntry));
+			const customType: unknown = Reflect.get(residentEntry, "customType");
+			if (typeof customType === "string") this.historyCustomPositions.set(customType, this.fullEntryCount);
+		}
+		this.historyStartTime = earliestMs(this.historyStartTime, stampMs(Reflect.get(residentEntry, "timestamp")));
 		this.fileEntries.push(residentEntry);
 		this.entryOrdersById.set(residentEntry.id, this.fileEntries.length - 1);
 		this.leafId = residentEntry.id;
@@ -4231,6 +4302,7 @@ export class SessionManager {
 			// The path was read with its bodies before the store is cleared: re-externalizing tokenized entries after
 			// clear() would bake sentinel tokens into the new branched JSONL.
 			const branchedEntries = [...pathWithoutLabels, ...labelEntries];
+			this._captureHistoryFacts(undefined, [header, ...branchedEntries]);
 			const previousBlobsDir = this.residentStore.resolvedBlobsDir();
 			this.residentStore.clear();
 			if (previousBlobsDir) {
@@ -4277,6 +4349,7 @@ export class SessionManager {
 			parentId = labelEntry.id;
 		}
 		const branchedEntries = [...pathWithoutLabels, ...labelEntries];
+		this._captureHistoryFacts(undefined, [header, ...branchedEntries]);
 		this.residentStore.clear();
 		this.fileEntries = [header, ...branchedEntries.map((entry) => this.residentStore.externalize(entry))];
 		this.sessionId = newSessionId;
