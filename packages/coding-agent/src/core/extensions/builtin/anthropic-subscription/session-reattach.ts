@@ -2,6 +2,7 @@ import type { AnthropicSubscriptionAuthLane } from "./options.ts";
 import type { Options, SessionMessage } from "./sdk-boundary.ts";
 import { getSdkBoundary, loadClaudeAgentSdk } from "./sdk-boundary.ts";
 import { logContinuityEvent } from "./session-observability.ts";
+import { type PromptRecord, toldPromptRecord, withGoneToolsNotice } from "./session-prompt-record.ts";
 import {
 	type AnthropicSubscriptionSessionEntry,
 	closeSession,
@@ -26,6 +27,7 @@ export type ContinuityBinding = {
 	modelId: string;
 	systemPromptHash: string;
 	toolsetHash: string;
+	promptRecord?: PromptRecord;
 	/** Assistant boundaries kept as entries so a later fork still has a resume point. */
 	assistantUuidByIndex?: readonly (readonly [number, string])[];
 	/**
@@ -121,6 +123,7 @@ export function bindingFromEntry(
 		| "modelId"
 		| "systemPromptHash"
 		| "toolsetHash"
+		| "promptRecord"
 		| "assistantUuidByIndex"
 		| "sdkSessionIdConfirmed"
 	>,
@@ -138,6 +141,7 @@ export function bindingFromEntry(
 		modelId: entry.modelId,
 		systemPromptHash: entry.systemPromptHash,
 		toolsetHash: entry.toolsetHash,
+		promptRecord: entry.promptRecord,
 	};
 }
 
@@ -246,7 +250,8 @@ export async function reattachSession(input: ReattachInput): Promise<AnthropicSu
 		modelId: binding.modelId,
 		systemPromptHash: binding.systemPromptHash,
 		toolsetHash: binding.toolsetHash,
-		options: input.options,
+		promptRecord: toldPromptRecord(binding.promptRecord),
+		options: withGoneToolsNotice(input.options, binding.promptRecord, atUuid !== undefined),
 		resume: atUuid ? { sdkSessionId: binding.sdkSessionId, atUuid } : { sdkSessionId: binding.sdkSessionId },
 	});
 

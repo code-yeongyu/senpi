@@ -2,6 +2,7 @@ import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { GOAL_CONTINUATION_MESSAGE_TYPE } from "../../../messages.ts";
 import type { StoredBinding } from "./session-binding-store.ts";
 import { assistantContentHash } from "./session-commit-boundary.ts";
+import type { PromptRecord } from "./session-prompt-record.ts";
 import type { ContinuityBinding } from "./session-reattach.ts";
 import { sentHashPrefixDigest } from "./session-sync.ts";
 
@@ -37,6 +38,7 @@ export type BindingEntryState = {
 	readonly modelId: string;
 	readonly systemPromptHash: string;
 	readonly toolsetHash: string;
+	readonly promptRecord?: PromptRecord;
 	readonly assistantUuidByIndex: ReadonlyMap<number, string>;
 };
 
@@ -66,6 +68,7 @@ export function storedBindingFromEntry(
 		modelId: entry.modelId,
 		systemPromptHash: entry.systemPromptHash,
 		toolsetHash: entry.toolsetHash,
+		promptRecord: entry.promptRecord,
 	};
 }
 
@@ -95,6 +98,7 @@ export function storedBindingFromBinding(
 		modelId: binding.modelId,
 		systemPromptHash: binding.systemPromptHash,
 		toolsetHash: binding.toolsetHash,
+		promptRecord: binding.promptRecord,
 	};
 }
 
@@ -231,5 +235,6 @@ function bindingFromStored(stored: StoredBinding): ContinuityBinding {
 		modelId: stored.modelId,
 		systemPromptHash: stored.systemPromptHash,
 		toolsetHash: stored.toolsetHash,
+		promptRecord: stored.promptRecord,
 	};
 }

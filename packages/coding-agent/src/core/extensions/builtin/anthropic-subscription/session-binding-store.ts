@@ -5,7 +5,8 @@ import { basename, dirname, join, resolve } from "node:path";
 import { z } from "zod";
 
 const SHA256_HEX = /^[0-9a-f]{64}$/;
-const MAX_RECORD_BYTES = 16 * 1024;
+/** Holds a digest per tool, so it leaves room for far more tools than one request can carry. */
+const MAX_RECORD_BYTES = 128 * 1024;
 
 const storedBindingSchema = z.strictObject({
 	schemaVersion: z.literal(1),
@@ -21,6 +22,16 @@ const storedBindingSchema = z.strictObject({
 	modelId: z.string().min(1).max(256),
 	systemPromptHash: z.string().regex(SHA256_HEX),
 	toolsetHash: z.string().regex(SHA256_HEX),
+	/** Absent from a sidecar an older version wrote: its record is unknown, so later queries ignore it. */
+	promptRecord: z
+		.strictObject({
+			inUse: z.boolean(),
+			tools: z.record(z.string(), z.string()),
+			announcedTools: z.record(z.string(), z.string()),
+			goneTools: z.array(z.string()).readonly(),
+			toldTools: z.record(z.string(), z.boolean()),
+		})
+		.optional(),
 });
 
 export type StoredBinding = Readonly<z.infer<typeof storedBindingSchema>>;
