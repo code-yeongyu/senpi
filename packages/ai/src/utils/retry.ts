@@ -96,6 +96,15 @@ const QUOTA_EXHAUSTION_PATTERNS = [
 	"credits_required",
 	"credits are required",
 
+	// Anthropic Console spend limits: 400 invalid_request_error when an account
+	// or workspace hits its configured limit, and 429 rate_limit_error carrying
+	// details.error_code enforced_spend_limit_reached when the org hits its tier
+	// spend cap. Same-model retries cannot recover until the limit resets or is
+	// raised (senpi#3637).
+	"enforced_spend_limit_reached",
+	"reached your specified (?:workspace )?API usage limits",
+	"reached your API usage limits",
+
 	// OpenAI hard account-quota exhaustion (senpi#1969): the 429 body carries
 	// `usage_limit_reached` / "The usage limit has been reached", and the account
 	// stays dead until its quota resets — every same-account retry is guaranteed

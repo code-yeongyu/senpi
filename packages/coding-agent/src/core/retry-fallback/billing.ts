@@ -20,6 +20,10 @@ const BILLING_ERROR_PATTERN = new RegExp(
 		"purchase credits",
 		"credits[-_ ]required",
 		"credits are required",
+		// Anthropic Console spend limits (senpi#3637).
+		"enforced_spend_limit_reached",
+		"reached your specified (?:workspace )?API usage limits",
+		"reached your API usage limits",
 		// OpenAI hard-quota exhaustion (senpi#1969). Inlined to keep this module
 		// independent of the provider retry rules; the single source of truth is USAGE_LIMIT_EXHAUSTION in
 		// @earendil-works/pi-ai utils/retry.ts.
@@ -43,6 +47,9 @@ const STRONG_BILLING_ERROR_PATTERN = new RegExp(
 		"purchase credits",
 		"credits[-_ ]required",
 		"credits are required",
+		"enforced_spend_limit_reached",
+		"reached your specified (?:workspace )?API usage limits",
+		"reached your API usage limits",
 		"usage_limit_reached",
 		"usage_not_included",
 		"usage limit has been reached",
