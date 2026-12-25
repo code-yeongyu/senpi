@@ -65,6 +65,12 @@ describe("results page limits", () => {
 		expect(details.error).toContain("nested deeper than 512 levels");
 	});
 
+	it("refuses an engine's JSON response that is too large", async () => {
+		vi.stubGlobal("fetch", async () => new Response(`{"results":[]${" ".repeat(5 * 1024 * 1024)}}`));
+		const details = await performSearch(singleEngine("tavily", { apiKey: "test-key" }), REQUEST);
+		expect(details.error).toContain("larger than 5 MB");
+	});
+
 	it("refuses a page that is too large", async () => {
 		const details = await search(`${fixture("mojeek-results.html")}${" ".repeat(5 * 1024 * 1024)}`);
 		expect(details.results).toEqual([]);
