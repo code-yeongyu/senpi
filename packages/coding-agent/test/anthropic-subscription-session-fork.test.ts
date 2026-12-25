@@ -14,6 +14,7 @@ import {
 	getSession,
 	overrideSessionRegistryBoundary,
 } from "../src/core/extensions/builtin/anthropic-subscription/session-registry.ts";
+import { registerSessionRegistry } from "../src/core/extensions/builtin/anthropic-subscription/session-registry-wiring.ts";
 import {
 	NATIVE_COMPACTION_WHILE_SENPI_OWNS,
 	streamAnthropicSubscription,
@@ -155,6 +156,18 @@ const askFork = (
 		},
 	).result();
 
+/** Moves the session to another branch the way `/tree` does, and returns how to send it a further session event. */
+async function moveToOtherBranch(): Promise<(event: string) => Promise<void>> {
+	const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
+	registerSessionRegistry({ on: (name: string, handler: never) => handlers.set(name, handler) } as never);
+	const sessionManager = { getSessionId: () => SESSION_ID, getSessionFile: () => undefined };
+	const send = async (name: string, event: object = {}) => {
+		await handlers.get(name)?.(event, { sessionManager });
+	};
+	await send("session_tree", { oldLeafId: "answered-again", newLeafId: "first-answer" });
+	return send;
+}
+
 describe("a forked question on the Claude subscription lane (senpi#9600)", () => {
 	it("resumes the resident transcript at its last answer with the turn's options and sends only the question", async () => {
 		await twoTurns();
@@ -181,6 +194,41 @@ describe("a forked question on the Claude subscription lane (senpi#9600)", () =>
 		});
 		expect(fork?.prompt).toContain("summarize");
 		expect(fork?.prompt).not.toContain("two");
+	});
+
+	it.each(["stays open", "is closed by a new thinking level"])(
+		"does not summarize an answer the user went back from when the process %s",
+		async (process) => {
+			await twoTurns();
+			const send = await moveToOtherBranch();
+			if (process !== "stays open") {
+				await send("thinking_level_select");
+				expect(getSession(SESSION_ID)).toBeUndefined();
+				expect(getBinding(SESSION_ID)).toBeDefined();
+			}
+			// The transcript holds the other answer to "two", and only answers tell the branches apart.
+			const chosen = [...conversation.slice(0, 3), assistant("the first answer", 4)];
+			const result = await askFork([...chosen, user("summarize", 5)]);
+			expect(result.errorMessage).toContain("No Claude Code session to fork");
+			expect(forks).toEqual([]);
+		},
+	);
+
+	it("sends the prompt and tools as the turn does after a tool was added", async () => {
+		const added: Tool = { name: "late", description: "Added later", parameters: { type: "object", properties: {} } };
+		await streamAnthropicSubscription(model, context(conversation.slice(0, 1)), {
+			...base,
+			streamKind: "main",
+		}).result();
+		const grown = { tools: [...tools, added] };
+		await streamAnthropicSubscription(
+			model,
+			{ ...context(conversation.slice(0, 3)), ...grown },
+			{ ...base, streamKind: "main" },
+		).result();
+		await askFork([...conversation, user("summarize", 5)], {}, { context: grown });
+		expect(forks).toHaveLength(1);
+		expect(forks[0]?.options.systemPrompt).toEqual(resident.at(-1)?.systemPrompt);
 	});
 
 	it("leaves the resident session as it was", async () => {

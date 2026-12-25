@@ -2,8 +2,8 @@ import type { Context } from "@earendil-works/pi-ai";
 import type { AuthenticatedAttemptInput } from "./auth-attempt.ts";
 import { buildDeferredPromptStream } from "./prompt-bridge.ts";
 import type { SDKMessage, SdkQuery, SdkQueryHandle } from "./sdk-boundary.ts";
-import { bindingFromEntry, type ContinuityBinding, getBinding } from "./session-reattach.ts";
-import { getSession, unrecordedSystemPrompt } from "./session-registry.ts";
+import { bindingFromEntry, bindingInvalidationReason, type ContinuityBinding, getBinding } from "./session-reattach.ts";
+import { getSession, systemPromptWithRecord } from "./session-registry.ts";
 import {
 	buildDeltaPromptBlocks,
 	configFingerprint,
@@ -24,8 +24,10 @@ class SessionForkUnavailableError extends Error {
 
 function lineageOf(sessionId: string): ContinuityBinding | undefined {
 	const entry = getSession(sessionId);
-	if (!entry) return getBinding(sessionId);
-	if (entry.pendingForkReason !== null || entry.taintedReason !== null) return undefined;
+	// After a move to another branch the transcript may end in the answer the user left. Closing the process drops the
+	// entry's note of it, but not the reason its binding was invalidated.
+	if (!entry) return bindingInvalidationReason(sessionId) === undefined ? getBinding(sessionId) : undefined;
+	if (entry.pendingForkReason !== null || entry.taintedReason !== null || entry.branchInfo !== null) return undefined;
 	return bindingFromEntry(entry, sentHashesForEntry(entry) ?? []);
 }
 
@@ -85,7 +87,7 @@ export function forkSessionQuery(input: {
 		),
 		options: {
 			...auth.options,
-			systemPrompt: unrecordedSystemPrompt(auth.options.systemPrompt),
+			systemPrompt: systemPromptWithRecord(auth.options.systemPrompt, lineage.promptRecord),
 			resume: lineage.sdkSessionId,
 			resumeSessionAt: lineage.lastAssistantUuid,
 			forkSession: true,
