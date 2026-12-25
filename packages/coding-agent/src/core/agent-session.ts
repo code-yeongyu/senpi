@@ -440,7 +440,6 @@ import {
 	followProviderAccountChanges,
 	RetryFallbackController,
 } from "./retry-fallback/controller.ts";
-import type { ModelProbeResult, WaitingPrompt } from "./retry-fallback/controller-types.ts";
 import { SelectorCooldowns } from "./retry-fallback/cooldown.ts";
 import {
 	classifyRateLimitedWait,
@@ -645,15 +644,6 @@ function evalHelperCall(name: string): string {
 const OVERFLOW_RECOVERY_RUNGS = 2;
 /** Bounds how often a required compaction reruns after state changes cancel it, so a flapping tool set cannot loop. */
 const MAX_INVALIDATED_COMPACTION_RERUNS = 2;
-
-function promptCancelledError(): Error {
-	const error = new Error("Prompt cancelled before acceptance");
-	error.name = "AbortError";
-	return error;
-}
-
-/** A prompt waits for this answer, so a silent original counts as not recovered. */
-const RETURN_PROBE_TIMEOUT_MS = 15_000;
 const OVERFLOW_RECOVERY_EXHAUSTED_MESSAGE =
 	"Context overflow recovery failed after two compact-and-retry attempts. Try reducing context or switching to a larger-context model.";
 const DEFERRED_RETRY_QUEUE_OWNERS = new WeakSet<object>();
@@ -2201,9 +2191,6 @@ export class AgentSession {
 	private readonly _fallbackCircuits: FallbackCircuitAccess;
 	private readonly _fallbackCircuitsLease: ReturnType<typeof acquireFallbackCircuits>;
 	private _probeBackLaneSeq = 0;
-	private _originalCheck: AbortController | undefined;
-	private _originalChecksStopped = 0;
-	private _finishOriginalCheckWork: (() => void) | undefined;
 	private _circuitProbeWatchdog: ReturnType<typeof setTimeout> | undefined;
 	private readonly _probeBackScheduler: ProbeBackScheduler;
 	private readonly _fallbackNow: () => number;
@@ -2450,12 +2437,13 @@ export class AgentSession {
 			cooldowns: this._selectorCooldowns,
 			circuits: this._fallbackCircuits,
 			logger: fallbackLogger,
-			switchModel: async (model, thinking, reason) => {
+			switchModel: async (model, thinking, reason, originalLoginId) => {
 				const from = this.model ? `${this.model.provider}/${this.model.id}` : undefined;
 				await this._switchActiveModel(model, {
 					persistDefault: false,
 					appendSessionEntry: true,
 					entryReason: reason,
+					originalLoginId,
 					origin: { source: reason },
 					emitModelSelect: true,
 					modelSelectSource: reason,
@@ -2467,7 +2455,6 @@ export class AgentSession {
 				this._modelSwitchMarkers.record({ from, to: `${model.provider}/${model.id}`, reason });
 			},
 			returnWouldCompact: (model, promptTokens) => this._wouldCompactOn(model, promptTokens),
-			probeModel: (model, signal) => this._checkOriginal(model, signal),
 			isCandidateRefusal: (error) => error instanceof ModelUsabilityBudgetError,
 			emit: (event) => {
 				this._emit(event);
@@ -5713,7 +5700,39 @@ export class AgentSession {
 			firstAtMs: schedule.firstAtMs,
 			deadlineMs: schedule.deadlineMs,
 			authAvailable: () => this._modelRuntime.hasConfiguredAuth(provider),
-			runProbe: async (signal: AbortSignal): Promise<boolean> => (await this._probeModel(demotedModel, signal)).ok,
+			runProbe: async (signal: AbortSignal): Promise<boolean> => {
+				// The shared circuit gates probe-back like any other request: no probe
+				// before the provider's Retry-After or the cooldown elapses, and none
+				// while another session holds the circuit's single probe.
+				const admission = this._fallbackCircuits.admit(selector, `probe-back:${++this._probeBackLaneSeq}`);
+				if (admission.kind === "open") return false;
+				try {
+					const result = await this._modelRuntime.completeSimple(
+						demotedModel,
+						{
+							systemPrompt: "Reply with OK.",
+							messages: [
+								{
+									role: "user",
+									content: [{ type: "text", text: "OK" }],
+									timestamp: now,
+								},
+							],
+						},
+						// A policy that refuses the provider refuses its probe too (senpi#8465).
+						{ maxTokens: 1, signal, cwd: this._cwd, onPayload: this.agent.onPayload },
+					);
+					const ok = result.stopReason !== "error" && result.stopReason !== "aborted";
+					if (!ok && result.stopReason === "error" && admission.kind === "probe") {
+						this._fallbackCircuits.noteFailure(selector, { errorMessage: result.errorMessage });
+					}
+					return ok;
+				} catch {
+					return false;
+				} finally {
+					if (admission.kind === "probe") this._fallbackCircuits.release(admission.token);
+				}
+			},
 			onCleared: (sel: string) => {
 				this._selectorCooldowns.clear(sel);
 				this._fallbackCircuits.close(sel);
@@ -5736,64 +5755,6 @@ export class AgentSession {
 				}
 			},
 		});
-	}
-
-	/** Whether a starting turn waits for its original model to show that it answers again; `abort()` ends the wait. */
-	get isCheckingOriginalModel(): boolean {
-		return this._originalCheck !== undefined;
-	}
-
-	private async _checkOriginal(model: Model<Api>, signal: AbortSignal | undefined): Promise<ModelProbeResult> {
-		// Until the return is decided and applied, no other prompt or wake may start a turn on the fallback.
-		this._finishOriginalCheckWork = this._beginSessionWork("original_check");
-		const check = new AbortController();
-		this._originalCheck = check;
-		try {
-			const cancelled = AbortSignal.any(signal ? [check.signal, signal] : [check.signal]);
-			const bound = AbortSignal.timeout(RETURN_PROBE_TIMEOUT_MS);
-			const result = await this._probeModel(model, AbortSignal.any([cancelled, bound]));
-			return cancelled.aborted ? { ok: false } : result;
-		} finally {
-			this._originalCheck = undefined;
-		}
-	}
-
-	private _stopOriginalCheck(): void {
-		if (!this._originalCheck) return;
-		this._originalChecksStopped++;
-		this._originalCheck.abort();
-	}
-
-	/** Asks `model` for one token, without the conversation. */
-	private async _probeModel(model: Model<Api>, signal: AbortSignal): Promise<ModelProbeResult> {
-		const selector = formatSelector(model);
-		// The shared circuit gates a probe like any other request: none before the provider's
-		// Retry-After or the cooldown elapses, and none while another session holds the
-		// circuit's single probe.
-		const admission = this._fallbackCircuits.admit(selector, `probe-back:${++this._probeBackLaneSeq}`);
-		if (admission.kind === "open") return { ok: false };
-		try {
-			const result = await this._modelRuntime.completeSimple(
-				model,
-				{
-					systemPrompt: "Reply with OK.",
-					messages: [
-						{ role: "user", content: [{ type: "text", text: "OK" }], timestamp: this._fallbackWallNow() },
-					],
-				},
-				// A policy that refuses the provider refuses its probe too (senpi#8465).
-				{ maxTokens: 1, signal, cwd: this._cwd, onPayload: this.agent.onPayload },
-			);
-			if (result.stopReason !== "error" && result.stopReason !== "aborted") return { ok: true };
-			if (result.stopReason === "error" && admission.kind === "probe") {
-				this._fallbackCircuits.noteFailure(selector, { errorMessage: result.errorMessage });
-			}
-			return { ok: false, errorMessage: result.errorMessage ?? result.stopReason };
-		} catch (error) {
-			return { ok: false, errorMessage: error instanceof Error ? error.message : String(error) };
-		} finally {
-			if (admission.kind === "probe") this._fallbackCircuits.release(admission.token);
-		}
 	}
 
 	private _findPersistedMessageEntryId(message: AgentMessage): string | undefined {
@@ -6109,7 +6070,6 @@ export class AgentSession {
 		for (const dispose of this._toolContextDisposers) dispose();
 		try {
 			this._probeBackScheduler.cancel("dispose");
-			this._stopOriginalCheck();
 			this._clearCircuitProbeWatchdog();
 			this._retryFallback.probes.releaseAll();
 			this._fallbackCircuitsLease.release();
@@ -7613,7 +7573,11 @@ export class AgentSession {
 	 * commands, skills and templates run when it is delivered. The child's own Stop goes only once the input is held.
 	 */
 	private _holdForRun(text: string, options: PromptOptions | undefined): void {
-		if (options?.signal?.aborted) throw promptCancelledError();
+		if (options?.signal?.aborted) {
+			const error = new Error("Prompt cancelled before acceptance");
+			error.name = "AbortError";
+			throw error;
+		}
 		emitUserActivity(this, "prompt");
 		const images = options?.images;
 		const held = this._heldInputs.hold({
@@ -7651,7 +7615,10 @@ export class AgentSession {
 	private async _prompt(text: string, options: PromptOptions): Promise<void> {
 		let claudeRecheckProvider: string | undefined;
 		const throwIfCancelled = (): void => {
-			if (options?.signal?.aborted) throw promptCancelledError();
+			if (!options?.signal?.aborted) return;
+			const error = new Error("Prompt cancelled before acceptance");
+			error.name = "AbortError";
+			throw error;
 		};
 		throwIfCancelled();
 		const userAbortPromise = this._userAbortPromise;
@@ -7797,20 +7764,10 @@ export class AgentSession {
 		// Turn boundary: restore the primary model if the fallback cooldown expired.
 		if (!this.isStreaming) {
 			try {
-				// Input that joins a starting turn leaves the return to that turn, which may be checking the original now.
-				if (!canQueueWhileStreaming) {
-					const checksStopped = this._originalChecksStopped;
-					await this._maybeRestoreFallbackPrimary("turn", {
-						tokens: estimatePendingPromptTokens({ prompt: text, images: options?.images }),
-						signal: options?.signal,
-					});
-					throwIfCancelled();
-					if (this._originalChecksStopped !== checksStopped) {
-						// Input that joined this start stays queued, as after any other abort.
-						if (this._promptStartClaim) this._promptStartClaim.joined = false;
-						throw promptCancelledError();
-					}
-				}
+				await this._maybeRestoreFallbackPrimary(
+					"turn",
+					estimatePendingPromptTokens({ prompt: text, images: options?.images }),
+				);
 				const guarded = this._guardAccountHolds(attributionOf(options));
 				claudeRecheckProvider = guarded instanceof Promise ? await guarded : guarded;
 			} catch (error) {
@@ -10890,7 +10847,7 @@ export class AgentSession {
 	 */
 	private async _queuedInputUsageHold(): Promise<AccountUsageLimitError | undefined> {
 		try {
-			await this._maybeRestoreFallbackPrimary("turn", { midRun: true });
+			await this._maybeRestoreFallbackPrimary();
 			await this._guardAccountHolds("agent");
 			return undefined;
 		} catch (error) {
@@ -11144,7 +11101,6 @@ export class AgentSession {
 	}): Promise<void> {
 		const hostShutdown = options?.cause?.kind === "host_shutdown" ? options.cause : undefined;
 		if (hostShutdown && this.isStreaming) return this.abortForHostShutdown();
-		this._stopOriginalCheck();
 		// The first named cause wins until the `agent_end` it explains is emitted (or a new run starts):
 		// a plain abort racing a replacement's teardown never erases the replacement's cause.
 		if (options?.cause !== undefined && this._abortCause === undefined) this._abortCause = options.cause;
@@ -11609,9 +11565,17 @@ export class AgentSession {
 			if (error instanceof ModelUsabilityBudgetError) return;
 			throw error;
 		}
+		const failure = (await this.sessionManager.getBranch()).find((entry) => entry.id === window.failureId);
+		const limitedUntil =
+			failure?.type === "message" && failure.message.role === "assistant"
+				? limitResetAt(failure.message, failure.message.timestamp)
+				: undefined;
+		if (limitedUntil !== undefined && this._fallbackWallNow() >= limitedUntil) return;
 		const thinking = await this._retryFallback.resumeEpisode(
 			{ model: original, thinkingLevel: this.thinkingLevel },
 			fallback,
+			limitedUntil,
+			window.originalLoginId,
 		);
 		if (thinking === undefined) return;
 		await this._switchActiveModel(fallback, {
@@ -12115,17 +12079,14 @@ export class AgentSession {
 
 	private async _maybeRestoreFallbackPrimary(
 		boundary: "turn" | "continuation" = "turn",
-		waiting?: WaitingPrompt,
+		promptTokens = 0,
 	): Promise<void> {
 		try {
-			await this._retryFallback.maybeRestorePrimary(boundary, waiting);
+			await this._retryFallback.maybeRestorePrimary(boundary, promptTokens);
 			await this._retryFallback.rerouteAroundOpenCircuit();
 		} catch (error) {
 			this._retryFallback.clear();
 			console.error("fallback revert failed; cleared fallback state", error);
-		} finally {
-			this._finishOriginalCheckWork?.();
-			this._finishOriginalCheckWork = undefined;
 		}
 	}
 
@@ -12135,6 +12096,7 @@ export class AgentSession {
 			persistDefault: boolean;
 			appendSessionEntry: boolean;
 			entryReason?: "fallback" | "fallback-revert";
+			originalLoginId?: string;
 			/** Recorded on the `model_change` entry, the event and the session log (senpi#2870). */
 			origin: ModelChangeOrigin;
 			emitModelSelect: boolean;
@@ -12245,7 +12207,7 @@ export class AgentSession {
 					opts.entryReason,
 					previousModel?.provider,
 					previousModel?.id,
-					{ origin: opts.origin, duringTurn },
+					{ origin: opts.origin, duringTurn, originalLoginId: opts.originalLoginId },
 				);
 			}
 			if (opts.persistDefault) this.settingsManager.setDefaultModelAndProvider(model.provider, model.id);
@@ -14434,7 +14396,7 @@ export class AgentSession {
 			// when nothing is pending) precedes the admission revalidation below so that check
 			// samples the restored model's context window - the same ordering the
 			// retry-continuation restore uses.
-			await this._maybeRestoreFallbackPrimary("continuation", { midRun: true });
+			await this._maybeRestoreFallbackPrimary("continuation");
 
 			const recompacted = await this._revalidateScheduledContinuationAdmission();
 			if (this.agent.state.isStreaming) return "taken-over";
@@ -16237,6 +16199,7 @@ export class AgentSession {
 				const switched = await this._retryFallback.tryFallback(reason, {
 					...failure,
 					errorCause: message.errorCause,
+					resetAt: limitResetAt(message, this._fallbackWallNow()),
 				});
 				if (switched) this._resetSameModelAttemptTime();
 				return switched;
@@ -16674,7 +16637,7 @@ export class AgentSession {
 
 		// Turn boundary: a suppression that expired during the backoff sleep lets
 		// the retry continue on the restored primary instead of the fallback model.
-		await this._maybeRestoreFallbackPrimary("continuation", { midRun: true });
+		await this._maybeRestoreFallbackPrimary("continuation");
 
 		// Model fallback (or reversion) can select a smaller context window after
 		// the prior retry checks. Revalidate canonical session context immediately

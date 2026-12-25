@@ -2311,7 +2311,8 @@ export class InteractiveMode {
 					sessionTitlePrompt: initialTitlePrompt ?? false,
 				});
 			} catch (error: unknown) {
-				InteractiveMode.reportPromptFailure(this, error, initialMessage);
+				const errorMessage = error instanceof Error ? error.message : "Unknown error occurred";
+				this.showError(errorMessage);
 			}
 		}
 
@@ -2320,7 +2321,8 @@ export class InteractiveMode {
 				try {
 					await this.session.prompt(message);
 				} catch (error: unknown) {
-					InteractiveMode.reportPromptFailure(this, error, message);
+					const errorMessage = error instanceof Error ? error.message : "Unknown error occurred";
+					this.showError(errorMessage);
 				}
 			}
 		}
@@ -2339,18 +2341,12 @@ export class InteractiveMode {
 				this.clearStatusIndicator("working");
 				if (error instanceof UnknownCommandError && this.reportUnknownCommandRejection(error, userInput.text))
 					continue;
-				InteractiveMode.reportPromptFailure(this, error, userInput.text);
+				const errorMessage = error instanceof Error ? error.message : "Unknown error occurred";
+				this.showError(errorMessage);
 			} finally {
 				userInput.ticket?.release();
 			}
 		}
-	}
-
-	/** A prompt cancelled before it was accepted goes back into an empty editor. */
-	private static reportPromptFailure(mode: InteractiveMode, error: unknown, text: string): void {
-		if (error instanceof Error && error.name === "AbortError" && !mode.editor.getText().trim())
-			mode.editor.setText(text);
-		mode.showError(error instanceof Error ? error.message : "Unknown error occurred");
 	}
 
 	private static showStartupAuthNotices(mode: InteractiveMode): void {
@@ -5072,12 +5068,7 @@ export class InteractiveMode {
 		// so they work correctly regardless of which editor is active
 		this.defaultEditor.onEscape = () => {
 			this.refusedUnknownCommandText = undefined;
-			if (
-				this.session.isStreaming ||
-				this.session.retryAttempt > 0 ||
-				this.session.hasScheduledContinuation ||
-				this.session.isCheckingOriginalModel
-			) {
+			if (this.session.isStreaming || this.session.retryAttempt > 0 || this.session.hasScheduledContinuation) {
 				void this.abortAndFireQueuedMessages().catch((error) =>
 					this.showError(error instanceof Error ? error.message : String(error)),
 				);

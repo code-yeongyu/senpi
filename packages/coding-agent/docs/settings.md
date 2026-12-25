@@ -438,7 +438,7 @@ Billing-class failures — Anthropic's 400 *credit balance is too low*, OpenAI's
 
 `retry.fallbackRevertPolicy` decides when a fallback ends. `"turn"` (the default) ends it with its turn. `"cooldown-expiry"` opts into staying until the primary's cooldown expires (billing pins hold until a sign-in or the stated reset), and `"never"` keeps the fallback until you change models. Every `retry_fallback_applied` event carries `reason` and `scope` (`"turn"` or `"session"`).
 
-A return waits under any policy when the primary could continue the conversation only after a compaction. Senpi stays on the fallback until the primary's cooldown or stated reset has passed and the primary has answered a one-token request that does not carry the conversation. A session closed on such a fallback also reopens on it, unless you name a model on the command line.
+A return waits under any policy when the primary could continue the conversation only after a compaction. Senpi stays on the fallback until the reset the primary's failure stated has passed, or until you sign in to its provider again. A failure that stated no reset does not end the wait; pick the model by hand to go back earlier. A session closed on such a fallback also reopens on it, unless you name a model on the command line.
 
 #### Policy refusals
 

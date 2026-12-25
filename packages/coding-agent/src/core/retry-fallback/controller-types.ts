@@ -21,6 +21,8 @@ export interface ActiveFallbackState {
 	recoveryRevision?: string;
 	/** Wall-clock reset the usage limit behind a billing pin stated; the pin releases once it passes (senpi#4085). */
 	pinnedUntil?: number;
+	/** Wall-clock end of the original's limit, when its failure or its hold stated one; in the past once a sign-in lifted it. */
+	originalLimitedUntil?: number;
 }
 
 /** Outage classes only: a provider policy refusal never falls back (senpi#7989). */
@@ -29,18 +31,11 @@ export type FallbackReason = "transient" | "hard-error" | "billing";
 export type FallbackScope = "turn" | "session";
 /** Absent: the original recovered after its cooldown. `fallback-unusable`: the fallback itself could not serve. */
 export type FallbackRevertCause = "fallback-unusable";
-export type CircuitFailure = Pick<AssistantMessage, "errorMessage" | "errorCause"> & { retryAfterMs?: number };
-/** What waits for the restore: the prompt of a starting turn, or a run already under way. */
-export interface WaitingPrompt {
-	/** A retry or a continuation of the current run, which must not wait for a check of the original. */
-	readonly midRun?: true;
-	readonly tokens?: number;
-	readonly signal?: AbortSignal;
-}
-export interface ModelProbeResult {
-	readonly ok: boolean;
-	readonly errorMessage?: string;
-}
+export type CircuitFailure = Pick<AssistantMessage, "errorMessage" | "errorCause"> & {
+	retryAfterMs?: number;
+	/** Wall-clock reset the failed answer stated. */
+	resetAt?: number;
+};
 /** A rung the switch refused during a fallback walk: its selector and the guard's message. */
 export interface FallbackRungRefusal {
 	readonly model: string;
@@ -70,14 +65,18 @@ export interface RetryFallbackControllerDeps {
 		getServiceTier?(model: Model<Api>): string | undefined;
 	};
 	cooldowns: SelectorCooldowns;
+	/** Whether going back to `model` would first shorten the conversation, the waiting prompt included. */
+	returnWouldCompact?(model: Model<Api>, promptTokens: number): boolean;
 	/** Chain-entry circuits shared with every session in the process on the same agent dir. */
 	circuits?: FallbackCircuitAccess;
 	logger: FallbackLogger;
-	switchModel(model: Model<Api>, thinking: ThinkingLevel, reason: "fallback" | "fallback-revert"): Promise<void>;
-	/** Whether going back to `model` would first shorten the conversation, the waiting prompt included. */
-	returnWouldCompact?(model: Model<Api>, promptTokens: number): boolean;
-	/** Sends `model` one minimal request, without the conversation. No `errorMessage` when it was not asked or the wait was cancelled. */
-	probeModel?(model: Model<Api>, signal: AbortSignal | undefined): Promise<ModelProbeResult>;
+	/** `originalLoginId`: the original provider's login id when the episode began, kept for a reopened session. */
+	switchModel(
+		model: Model<Api>,
+		thinking: ThinkingLevel,
+		reason: "fallback" | "fallback-revert",
+		originalLoginId?: string,
+	): Promise<void>;
 	/** True when `switchModel` refused this candidate itself (e.g. its window cannot hold the session), so the next rung may still fit. */
 	isCandidateRefusal?(error: unknown): boolean;
 	emit(
