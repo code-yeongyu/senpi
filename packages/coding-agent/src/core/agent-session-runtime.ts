@@ -14,6 +14,7 @@ import type {
 	SessionKind,
 	SessionShutdownEvent,
 	SessionStartEvent,
+	SessionSwitchFailedEvent,
 } from "./extensions/index.ts";
 import { type ExtensionRunner, emitSessionShutdownEvent } from "./extensions/runner.ts";
 import { recordOpenerRefusal, refusesApprovals, replacementLaunchProfile } from "./opener-approvals.ts";
@@ -500,6 +501,43 @@ export class AgentSessionRuntime {
 		return { cancelled: result?.cancel === true };
 	}
 
+	/**
+	 * Announces a switch and runs it in its turn. One that leaves the current session in place is closed with
+	 * `session_switch_failed`, so an extension can undo what it prepared (senpi#9725). A session that is going away
+	 * anyway is told nothing here: its `session_shutdown` is that end.
+	 */
+	private async announcedSwitch(
+		reason: "new" | "resume",
+		targetSessionFile: string | undefined,
+		origin: ReplacementOrigin,
+		replace: () => Promise<void>,
+	): Promise<{ cancelled: boolean }> {
+		const runner = this.session.extensionRunner;
+		const close = async (outcome: Pick<SessionSwitchFailedEvent, "cancelled" | "errorMessage">): Promise<void> => {
+			// How a replacement that holds the turn ends decides whether this session stays. That one is not waited for:
+			// it may be waiting for the very handler this switch came from.
+			const closed = this.replacement.then(async () => {
+				if (!runner.isActive) return;
+				await runner.emit({
+					type: "session_switch_failed",
+					reason,
+					...(targetSessionFile === undefined ? {} : { targetSessionFile }),
+					...outcome,
+				});
+			});
+			if (this.replacementsInTurn === 0) await closed;
+		};
+		try {
+			const { cancelled } = await this.emitBeforeSwitch(reason, targetSessionFile);
+			if (!cancelled && (await this.replaceInTurn(origin, replace)) !== undefined) return { cancelled: false };
+		} catch (error) {
+			await close({ cancelled: false, errorMessage: error instanceof Error ? error.message : String(error) });
+			throw error;
+		}
+		await close({ cancelled: true });
+		return { cancelled: true };
+	}
+
 	private async emitBeforeFork(
 		entryId: string,
 		options: { position: "before" | "at" },
@@ -677,13 +715,8 @@ export class AgentSessionRuntime {
 	): Promise<{ cancelled: boolean }> {
 		assertSessionPersistable(this._launchProfile, "switch to a session file");
 		resetTimings("switch");
-		const beforeResult = await this.emitBeforeSwitch("resume", sessionPath);
-		if (beforeResult.cancelled) {
-			return beforeResult;
-		}
-		time("beforeSwitch", "switch");
-
-		const replaced = await this.replaceInTurn(options ?? {}, async () => {
+		const result = await this.announcedSwitch("resume", sessionPath, options ?? {}, async () => {
+			time("beforeSwitch", "switch");
 			const previousSessionFile = this.session.sessionFile;
 			const sessionManager = SessionManager.open(sessionPath, undefined, options?.cwdOverride);
 			await sessionManager.adoptHomeSessionDir();
@@ -713,11 +746,11 @@ export class AgentSessionRuntime {
 				throw error;
 			}
 		});
-		if (replaced === undefined) return { cancelled: true };
+		if (result.cancelled) return result;
 		time("apply", "switch");
 		await this.finishSessionReplacement(options?.withSession);
 		time("rebind", "switch");
-		return { cancelled: false };
+		return result;
 	}
 
 	async newSession(
@@ -727,12 +760,7 @@ export class AgentSessionRuntime {
 			withSession?: (ctx: ReplacedSessionContext) => Promise<void>;
 		} & ReplacementOrigin,
 	): Promise<{ cancelled: boolean }> {
-		const beforeResult = await this.emitBeforeSwitch("new");
-		if (beforeResult.cancelled) {
-			return beforeResult;
-		}
-
-		const replaced = await this.replaceInTurn(options ?? {}, async () => {
+		const result = await this.announcedSwitch("new", undefined, options ?? {}, async () => {
 			const previousSessionFile = this.session.sessionFile;
 			const sessionDir = this.session.sessionManager.getHomeSessionDir();
 			const sessionManager = this.session.sessionManager.isPersisted()
@@ -753,13 +781,13 @@ export class AgentSessionRuntime {
 				}),
 			);
 		});
-		if (replaced === undefined) return { cancelled: true };
+		if (result.cancelled) return result;
 		if (options?.setup) {
 			await options.setup(this.session.sessionManager);
 			await this.session.refreshContext();
 		}
 		await this.finishSessionReplacement(options?.withSession);
-		return { cancelled: false };
+		return result;
 	}
 
 	async fork(
@@ -894,12 +922,7 @@ export class AgentSessionRuntime {
 				destinationPath = join(sessionDir, `${name}-${suffix++}${ext}`);
 			}
 		}
-		const beforeResult = await this.emitBeforeSwitch("resume", destinationPath);
-		if (beforeResult.cancelled) {
-			return beforeResult;
-		}
-
-		await this.replaceInTurn({ expectedSessionId }, async () => {
+		const result = await this.announcedSwitch("resume", destinationPath, { expectedSessionId }, async () => {
 			const previousSessionFile = this.session.sessionFile;
 			reserveSessionWrite(destinationPath);
 			if (!sourceAlreadyStored) {
@@ -919,8 +942,9 @@ export class AgentSessionRuntime {
 				}),
 			);
 		});
+		if (result.cancelled) return result;
 		await this.finishSessionReplacement();
-		return { cancelled: false };
+		return result;
 	}
 
 	/**

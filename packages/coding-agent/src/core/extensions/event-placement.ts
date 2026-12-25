@@ -19,6 +19,7 @@ export const EXTENSION_EVENT_PLACEMENT = {
 	session_parked: "split",
 	session_resumed: "split",
 	session_before_switch: "loop",
+	session_switch_failed: "loop",
 	session_before_fork: "loop",
 	session_before_reload: "runtime",
 	session_before_compact: "loop",
