@@ -153,6 +153,7 @@ export class TerminalSessionBundle {
 		const subject = this.#ages.remove(id);
 		this.#parkedAges.delete(id);
 		this.#parkedReapFailed.delete(id);
+		this.unseenAgeIds.delete(id);
 		if (subject && runtime.autoReapedAfterMinutes !== undefined) {
 			const reaped = { ...subject, autoReapMinutes: runtime.autoReapedAfterMinutes };
 			this.#dispatchAge(backgroundAgeEvent("reaped", reaped, Date.now()));

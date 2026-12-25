@@ -217,12 +217,12 @@ export function registerTerminalExtension(pi: ExtensionAPI): void {
 		}
 		state.bundle ??= createBundle(state);
 		state.bundle.monitors.setRunawayGuard(state.settings.monitorRunaway);
-		state.bundle.bind(bundleSinks(pi, state));
 		stopGoalTimer?.();
 		state.goalTimerArmed = false;
 		stopGoalTimer = pi.events?.on("goal_continuation_timer_state", (data) => {
 			state.goalTimerArmed = typeof data === "object" && data !== null && "armed" in data && data.armed === true;
 		});
+		state.bundle.bind(bundleSinks(pi, state));
 		stopReplay?.();
 		stopReplay = pi.events?.on(EXTENSION_RPC_SUBSCRIBED_CHANNEL, (reply) => {
 			if (typeof reply === "function" && state.bundle)

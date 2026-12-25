@@ -6,6 +6,7 @@ import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall, type TranscriptContext } from "@earendil-works/pi-ai";
+import { Type } from "typebox";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { registerTerminalExtension } from "../../src/core/extensions/builtin/terminal/extension.ts";
 import type { ExtensionAPI } from "../../src/core/extensions/types.ts";
@@ -60,6 +61,16 @@ async function idleSession(bash: Record<string, unknown> = {}) {
 			registerTerminalExtension,
 			(api) => {
 				pi = api;
+				api.registerTool({
+					name: "ten_minutes",
+					label: "Ten minutes",
+					description: "Runs for ten minutes",
+					parameters: Type.Object({}),
+					execute: async () => {
+						await vi.advanceTimersByTimeAsync(10 * MINUTE);
+						return { content: [{ type: "text", text: "done" }], details: {} };
+					},
+				});
 			},
 		],
 	});
@@ -91,6 +102,7 @@ async function idleSession(bash: Record<string, unknown> = {}) {
 	return {
 		dir,
 		harness,
+		answer,
 		requests,
 		emit: (name: string, data: unknown) => pi?.events?.emit(name, data),
 		advance: async (minutes: number) => {
@@ -152,6 +164,23 @@ describe.skipIf(process.platform === "win32")("background age notice and the tur
 
 		await advance(30);
 		expect(notices().at(-1)).toContain("has been running for 40 minutes");
+		expect(requests).toHaveLength(1);
+	});
+
+	it("reaches the next request of a turn that is already running, and the notice after it starts no turn", async () => {
+		const { harness, answer, advance, requests, notices } = await idleSession();
+		await watch(harness, "tail -f /dev/null");
+		harness.setResponses([
+			fauxAssistantMessage(fauxToolCall("ten_minutes", {}), { stopReason: "toolUse" }),
+			answer,
+			answer,
+		]);
+		await harness.session.prompt("work for a while");
+		expect(requests).toHaveLength(1);
+		expect(requests[0]).toContain(JSON.stringify(AGE_10));
+
+		await advance(30);
+		expect(notices()).toHaveLength(2);
 		expect(requests).toHaveLength(1);
 	});
 
