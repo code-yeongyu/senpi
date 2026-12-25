@@ -5,7 +5,7 @@ Any senpi session can schedule a prompt to run later: a reminder, a follow-up ch
 There are three parts:
 
 - The model schedules a prompt with the `schedule_prompt` tool. The tool only writes a job file under `<agent dir>/schedule/` and returns.
-- While the session is open in an interactive (TUI) or RPC process, that process delivers the session's own due prompts itself. A prompt that comes due while the agent is working is steered into the running turn, so the agent reads it at its next step; when the agent is idle it starts a turn. No runner is needed for this.
+- While the session is open in an interactive (TUI) or RPC process, that process delivers the session's own due prompts itself. A prompt that comes due while the agent is working is steered into the running turn, so the agent reads it at its next step; when the agent is idle it starts a turn. A prompt that was already due when you stop the session (Esc or Stop) as a turn ends starts no turn: it is written into the session, and the next turn sees it. No runner is needed for this.
 - A separate `senpi schedule run` process fires due prompts of sessions that are not open. Run it once (for example from cron), or keep it running with `--watch` (for example under launchd or systemd).
 
 `/loop` is different: it repeats a prompt inside one interactive session with in-process timers, and it stops when that process exits.

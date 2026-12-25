@@ -24,6 +24,7 @@ export interface LiveTimerPort {
 }
 
 const MAX_TIMER_DELAY_MS = 2 ** 31 - 1;
+const SCHEDULED_PROMPT_CUSTOM_TYPE = "senpi-schedule:prompt";
 const NON_LIVE_MODES = new Set(["print", "json"]);
 
 export function createNodeLiveTimer(): LiveTimerPort {
@@ -115,11 +116,50 @@ export interface LiveDelivery {
 export function registerLiveDelivery(pi: ExtensionAPI, deps: LiveDeliveryDeps): LiveDelivery {
 	let live: LiveSession | undefined;
 	let tail: Promise<void> = Promise.resolve();
+	/** Open from a turn's end until its settle is over: a stop in that time drops a user message sent in it. */
+	let settling: PromiseWithResolvers<void> | undefined;
+	/** When a person stopped the session, until its next turn starts. */
+	let stoppedAt: number | undefined;
+
+	const endSettling = () => {
+		settling?.resolve();
+		settling = undefined;
+	};
 
 	const deliver: Delivery = async (event) => {
+		if (settling !== undefined) {
+			await settling.promise;
+			// Nothing was sent, so the job goes back to `pending/` for the next session or runner.
+			if (live === undefined)
+				return { ok: false, sessionHeld: true, error: "the session closed before its turn settled" };
+		}
+		if (stoppedAt !== undefined && event.dueAt <= stoppedAt) {
+			// Already due when the person stopped: it starts no turn. It is written now, and the next turn sees it.
+			await pi.sendMessage(
+				{ customType: SCHEDULED_PROMPT_CUSTOM_TYPE, content: event.message, display: true },
+				{ triggerTurn: false, items: [{ itemId: event.id, producer: "schedule" }] },
+			);
+			return { ok: true };
+		}
 		pi.sendUserMessage(event.message, { deliverAs: "steer" });
 		return { ok: true };
 	};
+
+	pi.on("agent_start", () => {
+		stoppedAt = undefined;
+		endSettling();
+	});
+	pi.on("agent_end", (event) => {
+		if (event.abortSource === "user") stoppedAt = deps.now();
+		settling ??= Promise.withResolvers<void>();
+	});
+	pi.on("session_abort", (event) => {
+		if (event.abortSource === undefined) stoppedAt = deps.now();
+	});
+	pi.on("agent_settled", (event) => {
+		if (event.deliveryDone === undefined) endSettling();
+		else void event.deliveryDone.then(endSettling);
+	});
 
 	async function pass(session: LiveSession): Promise<void> {
 		if (session.stopped) return;
@@ -174,6 +214,7 @@ export function registerLiveDelivery(pi: ExtensionAPI, deps: LiveDeliveryDeps): 
 		session.stopped = true;
 		session.timer.cancel();
 		closeWatcher(session.watcher);
+		endSettling();
 		// Settle a pass still in flight first: once the lease is gone an outside runner may treat its claim as abandoned.
 		await tail;
 		await session.release();
