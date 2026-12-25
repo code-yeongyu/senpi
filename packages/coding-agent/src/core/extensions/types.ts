@@ -684,7 +684,7 @@ export interface ExtensionContext {
 	 * Facts about the session this context belongs to. `grants` is the session's policy (`open_session.persona.grants`,
 	 * senpi#7944): `undefined` is unrestricted; a set holds exactly the grants the opener gave, verbatim. The engine
 	 * enforces `context.files`, `skills`, `prompt_templates` and `extensions.prompt`; an extension enforces its own
-	 * (`grants === undefined || grants.has("memory.read")`). Optional for contexts built outside a runner; every
+	 * (`grants === undefined || grants.has("<name>")`). Optional for contexts built outside a runner; every
 	 * runner-built context has it.
 	 */
 	readonly session?: ExtensionSessionFacts;
