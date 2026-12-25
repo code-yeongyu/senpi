@@ -25,6 +25,7 @@ import { type CursorCliAttemptOptions, type CursorCliFailoverNotice, runCursorCl
 import {
 	applyCursorCliDenyConfig,
 	CursorCliExecutionRefusalError,
+	type CursorCliGuardrailSession,
 	createCursorCliGuardrailSession,
 	resolveCursorCliExecutionPolicy,
 } from "./guardrails.ts";
@@ -63,6 +64,8 @@ export type CursorCliStreamDeps = {
 	readonly store?: CredentialStore;
 	readonly settings?: CursorCliOauthProviderSettings;
 	readonly router?: CursorCliSessionRouter;
+	/** Shared across a registration's turns so one-time warnings stay one-time. */
+	readonly guardrails?: CursorCliGuardrailSession;
 	readonly oauth?: Pick<CursorCliOauthConfig, "refreshToken">;
 	readonly now?: () => number;
 	/** Credential-home log line sink; receives byte lengths only, never token material. */
@@ -464,7 +467,8 @@ export function streamCursorCliOauth(
 			// Guardrails decide before any spawn: an unacknowledged force attempt is
 			// the turn's error outcome, and only the policy's force/plan/sandbox
 			// verdict reaches the argv. Warnings surface as turn notices.
-			const guardrailSession = createCursorCliGuardrailSession();
+			const guardrailSession = deps.guardrails ?? createCursorCliGuardrailSession();
+			const warningsBefore = guardrailSession.warnings.length;
 			const policy = resolveCursorCliExecutionPolicy(
 				{
 					forceExecution: settings.forceExecution,
@@ -476,7 +480,7 @@ export function streamCursorCliOauth(
 				settings.denyCommands ?? [],
 			);
 			if (policy.status === "refused") throw new CursorCliExecutionRefusalError(policy.refusal);
-			for (const warning of policy.warnings) appendNotice(mapper, warning.message);
+			for (const warning of policy.warnings.slice(warningsBefore)) appendNotice(mapper, warning.message);
 			const stored = await store.read(CURSOR_CLI_OAUTH_PROVIDER_ID);
 			const storedAccounts = stored?.type === "oauth" ? listAccounts(stored as CursorCliOauthCredential) : [];
 			if (!isCursorCliOauthLaneEnabled(settings, storedAccounts.length)) throw new Error(DISABLED_MESSAGE);
