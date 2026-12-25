@@ -23,6 +23,9 @@ interface PendingCall {
 	readonly reject: (error: Error) => void;
 	/** On the wire: from here its ref (if any) is the server's to ack or nack. */
 	sent: boolean;
+	/** The signal this call listens on, and the listener its settlement must release. */
+	readonly signal: AbortSignal;
+	readonly onAbort: () => void;
 }
 
 export class ChildHostCalls {
@@ -72,17 +75,14 @@ export class ChildHostCalls {
 				reject(new ToolChildJobError(decision.frame.code, `${label}: host call ${callId} refused`));
 				return;
 			}
-			const pending: PendingCall = { frame, resolve, reject, sent: false };
+			const onAbort = (): void =>
+				this.#settle(callId, (call) => {
+					if (!call.sent) this.#releaseUnsent(call.frame);
+					call.reject(new ToolChildJobError("tool_child_cancelled", `${label}: job cancelled`));
+				});
+			const pending: PendingCall = { frame, resolve, reject, sent: false, signal, onAbort };
 			this.#pending.set(callId, pending);
-			signal.addEventListener(
-				"abort",
-				() =>
-					this.#settle(callId, (call) => {
-						if (!call.sent) this.#releaseUnsent(call.frame);
-						call.reject(new ToolChildJobError("tool_child_cancelled", `${label}: job cancelled`));
-					}),
-				{ once: true },
-			);
+			signal.addEventListener("abort", onAbort, { once: true });
 			if (decision.state === "active") this.#send(pending);
 		});
 	}
@@ -149,6 +149,7 @@ export class ChildHostCalls {
 		const call = this.#pending.get(callId);
 		if (call === undefined) return;
 		this.#pending.delete(callId);
+		call.signal.removeEventListener("abort", call.onAbort);
 		const { jobId } = call.frame;
 		const promoted = this.#admissions.get(jobId)?.settle(callId);
 		this.#forgetIdle(jobId);
