@@ -153,6 +153,11 @@ export class ProcessTree {
 		}
 	}
 
+	/** The pids of every process now in the tree, for reading their counters. */
+	pids(): readonly number[] {
+		return this.#members().map((row) => row.pid);
+	}
+
 	#cpuMs(): number {
 		return this.#measured().reduce((sum, row) => sum + row.cpuMs, 0);
 	}

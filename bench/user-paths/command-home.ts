@@ -1,10 +1,10 @@
-import { mkdirSync, realpathSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, readFileSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { makeSandbox, track } from "../../.agents/skills/senpi-qa/scripts/lib/common.mjs";
 import { startFakeModelServer } from "../../.agents/skills/senpi-qa/scripts/lib/fake-model-server.mjs";
 import { writeMockModelsJson } from "../../.agents/skills/senpi-qa/scripts/lib/mock-loop-support.mjs";
-import { withTimeout } from "../../.agents/skills/senpi-qa/scripts/lib/with-timeout.mjs";
+import { actionCounts, countMetrics, procCountersAvailable, readProcessCounters, snapshotTree } from "./counts.ts";
 import { BenchError } from "./errors.ts";
 import type { Measurement, PathSession } from "./path.ts";
 import { ProcessTree } from "./process-tree.ts";
@@ -30,6 +30,28 @@ export interface FinishedCommand {
 export interface HomeOptions {
 	/** The fake model answers its only turn with this many stream chunks of `text`. */
 	readonly answer?: { readonly text: string; readonly chunks: number };
+}
+
+/**
+ * Waits until `pid` is a zombie and returns the moment it was seen. Reading /proc without yielding keeps the event
+ * loop from reaping the command, so a command that ends during its action still has its /proc counters readable.
+ */
+function waitForZombie(pid: number, startedAt: number): { readonly at: number; readonly zombie: boolean } {
+	const pause = new Int32Array(new SharedArrayBuffer(4));
+	for (;;) {
+		let stat: string;
+		try {
+			stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+		} catch (error) {
+			if (error instanceof Error && "code" in error && (error.code === "ENOENT" || error.code === "ESRCH")) {
+				return { at: performance.now(), zombie: false };
+			}
+			throw error;
+		}
+		if (stat.slice(stat.lastIndexOf(")") + 2).split(" ")[0] === "Z") return { at: performance.now(), zombie: true };
+		if (performance.now() - startedAt > EXIT_LIMIT_MS) throw new BenchError(`the exit of pid ${pid} never came`);
+		Atomics.wait(pause, 0, 0, 0.25);
+	}
 }
 
 /** A sample can only start the omo TUI and does not name the omo root or the mode, so they are read as run.ts does. */
@@ -111,24 +133,36 @@ export class CommandHome implements AsyncDisposable {
 	async run(command: readonly string[], input = ""): Promise<FinishedCommand> {
 		const traceDir = this.#nextTraceDir();
 		const prefix = this.#mode === "counts" ? traceCommand(traceDir) : [];
+		const outFile = `${traceDir}.stdout`;
+		const errFile = `${traceDir}.stderr`;
 		const epochMs = Date.now();
 		const startedAt = performance.now();
-		const child = Bun.spawn([...prefix, ...command], {
-			cwd: this.cwd,
-			env: this.#env,
-			stdin: new Blob([input]),
-			stdout: "pipe",
-			stderr: "pipe",
-		});
+		const spawnToFiles = (): ReturnType<typeof Bun.spawn> => {
+			const outFd = openSync(outFile, "w");
+			const errFd = openSync(errFile, "w");
+			try {
+				return Bun.spawn([...prefix, ...command], {
+					cwd: this.cwd,
+					env: this.#env,
+					stdin: new Blob([input]),
+					stdout: outFd,
+					stderr: errFd,
+				});
+			} finally {
+				closeSync(outFd);
+				closeSync(errFd);
+			}
+		};
+		const child = spawnToFiles();
 		track(child);
 		const tree = new ProcessTree(child.pid, this.dir);
 		this.#cleanup.defer(() => tree.kill());
-		const ended = child.exited.then((code) => ({ code, at: performance.now() }));
-		const [{ code, at }, output, errors] = await withTimeout(
-			Promise.all([ended, new Response(child.stdout).text(), new Response(child.stderr).text()]),
-			`the exit of ${command.join(" ")}`,
-			EXIT_LIMIT_MS,
-		);
+		const exit = waitForZombie(child.pid, startedAt);
+		const zombie =
+			this.#mode === "timing" && exit.zombie && procCountersAvailable() ? readProcessCounters(child.pid) : undefined;
+		const code = await child.exited;
+		const output = readFileSync(outFile, "utf8");
+		const errors = readFileSync(errFile, "utf8");
 		if (code !== 0) throw new BenchError(`${command.join(" ")} exited with code ${code}: ${errors}${output}`);
 		if (this.#mode === "counts") {
 			const { filesOpened, moduleLoads, processesSpawned } = readTrace(traceDir, epochMs);
@@ -141,7 +175,27 @@ export class CommandHome implements AsyncDisposable {
 		}
 		const usage = child.resourceUsage();
 		if (usage === undefined) throw new BenchError(`no resource usage for ${command.join(" ")}`);
-		const metrics = { wallMs: [at - startedAt], cpuMs: [Number(usage.cpuTime.total) / 1000] };
+		const metrics: Record<string, readonly number[]> = {
+			wallMs: [exit.at - startedAt],
+			cpuMs: [Number(usage.cpuTime.total) / 1000],
+		};
+		if (procCountersAvailable()) {
+			const switches = usage.contextSwitches;
+			const ended =
+				zombie === undefined
+					? []
+					: [
+							{
+								pid: child.pid,
+								counters: {
+									...zombie,
+									voluntarySwitches: switches.voluntary,
+									involuntarySwitches: switches.involuntary,
+								},
+							},
+						];
+			Object.assign(metrics, countMetrics(actionCounts(new Map(), snapshotTree(tree), ended), 1));
+		}
 		return { output, measured: { actions: 1, metrics } };
 	}
 

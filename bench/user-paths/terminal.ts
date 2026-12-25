@@ -4,6 +4,15 @@ import {
 	createResumeScreen,
 	waitForStartupComplete,
 } from "../../.agents/skills/senpi-qa/scripts/lib/tui-resume-screen.mjs";
+import {
+	actionCounts,
+	countMetrics,
+	countScreenPaints,
+	procCountersAvailable,
+	snapshotTree,
+	type EndedProcess,
+	type ProcessCounters,
+} from "./counts.ts";
 import { BenchError, errorText } from "./errors.ts";
 import type { Measurement, ModelRequest } from "./path.ts";
 import { ProcessTree, type TreeReading } from "./process-tree.ts";
@@ -40,6 +49,9 @@ export interface OmoLaunch {
 export interface Mark {
 	readonly epochMs: number;
 	readonly tree: Pick<TreeReading, "cpuMs" | "bytesRead" | "bytesWritten">;
+	/** Terminal bytes received so far, and how long the output read so far is. */
+	readonly terminalBytes: number;
+	readonly rawLength: number;
 }
 
 interface Chunk {
@@ -64,6 +76,8 @@ export class OmoTerminal implements AsyncDisposable {
 		listeners: new Set(),
 	};
 	readonly #unread: Chunk[] = [];
+	#terminalBytes = 0;
+	#countsBefore: ReadonlyMap<number, ProcessCounters> = new Map();
 	#parsing = false;
 	#shownAt = 0;
 	#arrivedAt = 0;
@@ -77,11 +91,17 @@ export class OmoTerminal implements AsyncDisposable {
 			rows: ROWS,
 			data: (_pty, data) => {
 				this.#arrivedAt = performance.now();
+				this.#terminalBytes += data.byteLength;
 				this.#unread.push({ text: this.#decoder.decode(data, { stream: true }), at: this.#arrivedAt });
 				this.#showNext();
 			},
 		});
-		this.start = { epochMs: Date.now(), tree: { cpuMs: 0, bytesRead: 0, bytesWritten: 0 } };
+		this.start = {
+			epochMs: Date.now(),
+			tree: { cpuMs: 0, bytesRead: 0, bytesWritten: 0 },
+			terminalBytes: 0,
+			rawLength: 0,
+		};
 		this.startedAt = performance.now();
 		this.#process = Bun.spawn([...prefix, ...launch.command], {
 			cwd: launch.cwd,
@@ -168,7 +188,13 @@ export class OmoTerminal implements AsyncDisposable {
 	/** Starts a measurement that leaves out everything before now. */
 	mark(): Mark {
 		this.#tree.resetPeaks();
-		return { epochMs: Date.now(), tree: this.#tree.read() };
+		this.#countsBefore = procCountersAvailable() ? snapshotTree(this.#tree) : new Map();
+		return {
+			epochMs: Date.now(),
+			tree: this.#tree.read(),
+			terminalBytes: this.#terminalBytes,
+			rawLength: this.#stream.raw.length,
+		};
 	}
 
 	/** Ends a measurement: `wallMs` holds the time of each action since `from`, `otherMs` further times by name. */
@@ -176,9 +202,17 @@ export class OmoTerminal implements AsyncDisposable {
 		const actions = wallMs.length;
 		const now = this.#tree.read();
 		const perAction = (total: number): readonly number[] => [total / actions];
+		const counts = procCountersAvailable()
+			? actionCounts(this.#countsBefore, snapshotTree(this.#tree), this.#endedProcesses())
+			: undefined;
+		const terminal = {
+			bytes: this.#terminalBytes - from.terminalBytes,
+			paints: countScreenPaints(this.#stream.raw, from.rawLength),
+		};
+		const counted = countMetrics(counts, actions, terminal);
 		if (this.#launch.mode === "timing") {
 			const cpuMs = perAction(now.cpuMs - from.tree.cpuMs);
-			return { actions, metrics: { wallMs, ...otherMs, cpuMs, peakRssMb: [now.peakRssMb] } };
+			return { actions, metrics: { wallMs, ...otherMs, cpuMs, peakRssMb: [now.peakRssMb], ...counted } };
 		}
 		const trace = readTrace(this.#launch.traceDir, from.epochMs);
 		return {
@@ -189,8 +223,23 @@ export class OmoTerminal implements AsyncDisposable {
 				processesSpawned: perAction(trace.processesSpawned),
 				bytesRead: perAction(now.bytesRead - from.tree.bytesRead),
 				bytesWritten: perAction(now.bytesWritten - from.tree.bytesWritten),
+				...counted,
 			},
 		};
+	}
+
+	/** The root's switches when it ended during the action: /proc is gone, Bun's resource usage is not. */
+	#endedProcesses(): readonly EndedProcess[] {
+		if (this.#stream.exit === null) return [];
+		const usage = this.#process.resourceUsage();
+		if (usage === undefined) return [];
+		const { voluntary, involuntary } = usage.contextSwitches;
+		return [
+			{
+				pid: this.#process.pid,
+				counters: { voluntarySwitches: voluntary, involuntarySwitches: involuntary },
+			},
+		];
 	}
 
 	/** Leaves omo as a person does, with Ctrl+D at the empty composer, and waits until it has ended. */
