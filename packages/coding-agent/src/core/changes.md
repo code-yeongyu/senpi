@@ -1,3 +1,22 @@
+## 2026-12-25 - The usage poller tells how far the readings are (senpi#9661)
+
+### What changed
+
+- `packages/coding-agent/src/core/subscription-limits/usage-poller.ts`: `UsagePoller.readings()` and `subscriptionUsageReadings()` tell, from what the latest pass knew, whether the readings are under way, finished or failed, and why a stored account has none.
+- `packages/coding-agent/src/core/subscription-limits/usage-accounts.ts`: `listUnaskableAccounts()` names the stored accounts `listPollAccounts()` leaves out; a ChatGPT account tells whether its token is past its expiry.
+
+### Why
+
+- An account without a reading is absent from the store, which does not say why.
+
+### Why an extension could not handle it
+
+- The poller, its cache and the stored accounts belong to the host process.
+
+### Expected merge conflict zones
+
+- LOW: `pollOnce` and `#poll` in `usage-poller.ts`; `claudeAccounts` and `chatgptAccounts` in `usage-accounts.ts`.
+
 ## 2026-12-24 - A session closed during its own reload tells its extensions they are gone (senpi#9582)
 
 ### What changed

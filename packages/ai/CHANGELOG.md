@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.25] - 2026-12-25
 
 ### Breaking Changes
 
@@ -9,6 +9,8 @@
 ### Changed
 
 ### Fixed
+
+- Pasting the address of an earlier attempt, or an incomplete one, no longer ends the ChatGPT sign-in: it says what is wrong and asks again, and the browser can still finish ([#9574](https://github.com/code-yeongyu/senpi/issues/9574))
 
 ### Removed
 
