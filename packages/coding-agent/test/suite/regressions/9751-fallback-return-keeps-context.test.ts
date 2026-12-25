@@ -268,6 +268,24 @@ describe("returning to a smaller original model after a fallback", () => {
 		},
 	);
 
+	it("runs one check for a starting turn and the input that joins it, and an abort ends that turn", async () => {
+		const { harness, original, requests } = await onFallback("turn", STATED_RESET);
+		vi.advanceTimersByTime(121 * MINUTE);
+		original.answer = async (signal) => {
+			await harness.session.prompt("joins", { streamingBehavior: "steer" });
+			expect(harness.session.isCheckingOriginalModel).toBe(true);
+			void harness.session.abort();
+			expect(signal?.aborted).toBe(true);
+			return fauxAssistantMessage("", { stopReason: "aborted", errorMessage: "cancelled" });
+		};
+
+		await expect(harness.session.prompt("starts")).rejects.toThrow("Prompt cancelled before acceptance");
+		await harness.session.waitForIdle();
+
+		expect(requests()).toEqual(["faux-1 check"]);
+		expect(harness.session.getQueuedInputs()).toHaveLength(1);
+	});
+
 	it("does not check the original inside a run, only at the next turn", async () => {
 		const { harness, original, fallback, requests } = await onFallback("cooldown-expiry", STATED_RESET);
 		original.limited = false;
@@ -343,6 +361,8 @@ describe("returning to a smaller original model after a fallback", () => {
 
 		expect(session.model?.id).toBe("faux-1");
 		expect(await compactions(session.sessionManager)).toBe(0);
+		const entries = await session.sessionManager.getEntries();
+		expect(entries.filter((entry) => entry.type === "model_change_rejected")).toEqual([]);
 	});
 
 	it("answers a prompt too large for the limited original on the fallback", async () => {

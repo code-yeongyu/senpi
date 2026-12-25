@@ -7794,13 +7794,20 @@ export class AgentSession {
 		// Turn boundary: restore the primary model if the fallback cooldown expired.
 		if (!this.isStreaming) {
 			try {
-				const checksStopped = this._originalChecksStopped;
-				await this._maybeRestoreFallbackPrimary("turn", {
-					tokens: estimatePendingPromptTokens({ prompt: text, images: options?.images }),
-					signal: options?.signal,
-				});
-				throwIfCancelled();
-				if (this._originalChecksStopped !== checksStopped) throw promptCancelledError();
+				// Input that joins a starting turn leaves the return to that turn, which may be checking the original now.
+				if (!canQueueWhileStreaming) {
+					const checksStopped = this._originalChecksStopped;
+					await this._maybeRestoreFallbackPrimary("turn", {
+						tokens: estimatePendingPromptTokens({ prompt: text, images: options?.images }),
+						signal: options?.signal,
+					});
+					throwIfCancelled();
+					if (this._originalChecksStopped !== checksStopped) {
+						// Input that joined this start stays queued, as after any other abort.
+						if (this._promptStartClaim) this._promptStartClaim.joined = false;
+						throw promptCancelledError();
+					}
+				}
 				const guarded = this._guardAccountHolds(attributionOf(options));
 				claudeRecheckProvider = guarded instanceof Promise ? await guarded : guarded;
 			} catch (error) {
@@ -11591,26 +11598,27 @@ export class AgentSession {
 		if (original.provider !== window.original.provider || original.id !== window.original.modelId) return;
 		const fallback = this._modelRuntime.getModel(window.current.provider, window.current.modelId);
 		if (!fallback || !this._wouldCompactOn(original)) return;
+		try {
+			this._assertSwitchFits(fallback, this._getSwitchFitCharge(fallback));
+		} catch (error) {
+			if (error instanceof ModelUsabilityBudgetError) return;
+			throw error;
+		}
 		const thinking = await this._retryFallback.resumeEpisode(
 			{ model: original, thinkingLevel: this.thinkingLevel },
 			fallback,
 		);
 		if (thinking === undefined) return;
-		try {
-			await this._switchActiveModel(fallback, {
-				persistDefault: false,
-				appendSessionEntry: false,
-				origin: { source: "fallback" },
-				emitModelSelect: false,
-				modelSelectSource: "fallback",
-				invalidateCompaction: true,
-				ephemeralThinkingLevel: thinking,
-				allowDeferral: false,
-			});
-		} catch (error) {
-			this._retryFallback.clear();
-			if (!(error instanceof ModelUsabilityBudgetError)) throw error;
-		}
+		await this._switchActiveModel(fallback, {
+			persistDefault: false,
+			appendSessionEntry: false,
+			origin: { source: "fallback" },
+			emitModelSelect: false,
+			modelSelectSource: "fallback",
+			invalidateCompaction: true,
+			ephemeralThinkingLevel: thinking,
+			allowDeferral: false,
+		});
 	}
 
 	/**
@@ -11979,22 +11987,26 @@ export class AgentSession {
 	 * observable on one path and invisible on its sibling.
 	 */
 	private _assertModelUsableForSwitch(model: Model<Api>, charge: SwitchFitCharge): void {
-		const admission = this._modelSwitchAdmission();
 		try {
-			// #1873: a live switch only has to fit the next single request. Speculation
-			// runs after the switch is admitted and cannot shrink a transcript it has not
-			// been admitted to yet - the reasoning #1339 applied to resume, which this
-			// extends to the switch path. The cold-start floor (`start`) keeps charging
-			// the lead, because there it is a property of the model, not of a transcript.
-			this.assertModelUsable(model, charge.liveContextTokens, {
-				admission,
-				includeSpeculationLead: admission === "start",
-				keptFirstMessageTokens: admission === "switch" ? this._switchKeptFirstMessageTokens(charge) : 0,
-			});
+			this._assertSwitchFits(model, charge);
 		} catch (error) {
 			this._recordRejectedModelChange(model, error);
 			throw error;
 		}
+	}
+
+	private _assertSwitchFits(model: Model<Api>, charge: SwitchFitCharge): void {
+		const admission = this._modelSwitchAdmission();
+		// #1873: a live switch only has to fit the next single request. Speculation
+		// runs after the switch is admitted and cannot shrink a transcript it has not
+		// been admitted to yet - the reasoning #1339 applied to resume, which this
+		// extends to the switch path. The cold-start floor (`start`) keeps charging
+		// the lead, because there it is a property of the model, not of a transcript.
+		this.assertModelUsable(model, charge.liveContextTokens, {
+			admission,
+			includeSpeculationLead: admission === "start",
+			keptFirstMessageTokens: admission === "switch" ? this._switchKeptFirstMessageTokens(charge) : 0,
+		});
 	}
 
 	private async _setModel(
