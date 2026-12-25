@@ -1,4 +1,5 @@
 import type { TextContent } from "@earendil-works/pi-ai";
+import { detailsWithRepeatableText, repeatableSections } from "../../../repeated-text.ts";
 import type { ExtensionAPI } from "../../types.ts";
 import { isReadToolResult } from "../../types.ts";
 import { injectDirectoryContext } from "./core/inject-directory-context.ts";
@@ -85,7 +86,18 @@ export default function nestedAgentsMd(pi: ExtensionAPI): void {
 			if (widgetVisible) updateWidget(ctx, true, [...metaMap.values()]);
 
 			const textBlock: TextContent = { type: "text", text: result.injectedText, audience: "model" };
-			return { content: [...event.content, textBlock] };
+			const declared = repeatableSections(
+				result.injectedText,
+				event.content.length,
+				result.injectedFiles.map(({ absolutePath }) => ({
+					heading: `[Directory Context: ${absolutePath}]\n`,
+					source: absolutePath,
+				})),
+			);
+			return {
+				content: [...event.content, textBlock],
+				details: detailsWithRepeatableText(event.details, declared),
+			};
 		},
 		{ tools: ["read"] },
 	);

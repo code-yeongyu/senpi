@@ -12,6 +12,7 @@ import type {
 	ExtensionHandler,
 } from "../../types.ts";
 
+import { detailsWithRepeatableText, repeatableSections } from "../../../repeated-text.ts";
 import { appendRuleActivation, registerRuleActivationRenderer } from "../rule-activation/index.ts";
 import { registerSlashCommands } from "./commands.ts";
 import { configFromEnvironment } from "./config.ts";
@@ -205,7 +206,16 @@ export default function piRulesExtension(pi: ExtensionAPI): void {
 			toolCallId: event.toolCallId,
 		});
 
-		return { content: [...event.content, { type: "text", text: block, audience: "model" }] };
+		// Another working copy of the repository, or nested-agents-md, may have sent the same text already.
+		const declared = repeatableSections(
+			block,
+			event.content.length,
+			rules.map((rule) => ({ heading: `Instructions from: ${rule.path}\n`, source: rule.path })),
+		);
+		return {
+			content: [...event.content, { type: "text", text: block, audience: "model" }],
+			details: detailsWithRepeatableText(event.details, declared),
+		};
 	});
 }
 

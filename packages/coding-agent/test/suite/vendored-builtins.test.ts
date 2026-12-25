@@ -94,15 +94,21 @@ describe("vendored pi-* builtins", () => {
 				},
 				{ cwd: root, hasUI: false },
 			);
+			const heading = `\n\n[Directory Context: ${agentsPath}]\n`;
 			expect(result).toEqual({
 				content: [
 					body,
 					{
 						type: "text",
-						text: `\n\n[Directory Context: ${agentsPath}]\n${ruleBody}`,
+						text: `${heading}${ruleBody}`,
 						audience: "model",
 					},
 				],
+				details: {
+					repeatableText: [
+						{ source: agentsPath, block: 1, start: heading.length, length: ruleBody.trim().length },
+					],
+				},
 			});
 			if (!result || typeof result !== "object" || !("content" in result) || !Array.isArray(result.content)) {
 				throw new Error("Nested injection did not return content");
