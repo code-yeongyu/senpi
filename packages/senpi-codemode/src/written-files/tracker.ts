@@ -195,7 +195,7 @@ export class WrittenFilesTracker {
 		if (this.#live === 0) return;
 		if (scan.kind === "skipped") {
 			this.#baseline = undefined;
-			this.#skip(scan.reason, scan.permanent === true);
+			this.#skip(scan.reason, scan.permanent === true, scan.refreshing !== true);
 			return;
 		}
 		this.#skips = 0;
@@ -229,7 +229,7 @@ export class WrittenFilesTracker {
 		const scan = await this.#safeScan(baseline, deadline);
 		if (scan.kind === "skipped") {
 			this.#baseline = undefined;
-			this.#skip(scan.reason, scan.permanent === true);
+			this.#skip(scan.reason, scan.permanent === true, scan.refreshing !== true);
 			if (recorded.size > 0) return await this.#settleRecorded(owner, select, taken, recorded);
 			return { kind: "unchecked", reason: scan.reason, disabled: this.#disabled };
 		}
@@ -245,8 +245,9 @@ export class WrittenFilesTracker {
 		return settled.change;
 	}
 
-	#skip(reason: ScanSkipReason, permanent = false): void {
+	#skip(reason: ScanSkipReason, permanent = false, counts = true): void {
 		this.#skipped = reason;
+		if (!counts) return;
 		this.#skips += 1;
 		if (reason !== "git_unavailable" && !permanent && this.#skips < SKIPS_BEFORE_OFF) return;
 		this.#disabled = true;
