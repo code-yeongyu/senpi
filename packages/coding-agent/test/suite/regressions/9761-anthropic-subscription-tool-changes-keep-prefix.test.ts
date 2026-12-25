@@ -192,7 +192,8 @@ describe.runIf(claudeCodeExecutable !== undefined)("tools that change during a C
 	// Claude Code writes the text of its built-in tools and its preset prompt itself, a different one for each model.
 	it.each([
 		["tool text", { systemPromptMode: "full" }, [tool("bash"), tool("first")]],
-		["preset prompt", { systemPromptMode: "preset-append" }, [tool("first")]],
+		// Without setting sources, as on an account senpi manages: those alone would turn the record off.
+		["preset prompt", { systemPromptMode: "preset-append", settingSources: [] }, [tool("first")]],
 	] as const)("send Claude Code's own %s for the model that runs", async (label, provider, tools) => {
 		const { turn } = await conversation(`own-text-${label}`, provider);
 		await turn([...tools]);
