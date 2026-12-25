@@ -130,6 +130,7 @@ export function registerTerminalExtension(pi: ExtensionAPI): void {
 	let reducedMotion = false;
 	let agentBusy = false;
 	let stopReplay: (() => void) | undefined;
+	let stopGoalTimer: (() => void) | undefined;
 	const state: TerminalExtensionState = {
 		bundle: null,
 		settings: TERMINAL_SETTINGS_DEFAULTS,
@@ -163,6 +164,8 @@ export function registerTerminalExtension(pi: ExtensionAPI): void {
 		restoreInFlight: Promise.resolve(),
 		onMonitorDurability: () => publishMonitorWakeState(pi, state),
 		parked: false,
+		goalTimerArmed: false,
+		unseenAgeIds: new Set(),
 	};
 	bindNotifiers(pi, state);
 	const toolCtx = buildToolContext(pi, state);
@@ -216,6 +219,11 @@ export function registerTerminalExtension(pi: ExtensionAPI): void {
 		state.bundle ??= createBundle(state);
 		state.bundle.monitors.setRunawayGuard(state.settings.monitorRunaway);
 		state.bundle.bind(bundleSinks(pi, state));
+		stopGoalTimer?.();
+		state.goalTimerArmed = false;
+		stopGoalTimer = pi.events?.on("goal_continuation_timer_state", (data) => {
+			state.goalTimerArmed = typeof data === "object" && data !== null && "armed" in data && data.armed === true;
+		});
 		stopReplay?.();
 		stopReplay = pi.events?.on(EXTENSION_RPC_SUBSCRIBED_CHANNEL, (reply) => {
 			if (typeof reply === "function" && state.bundle)
@@ -247,6 +255,7 @@ export function registerTerminalExtension(pi: ExtensionAPI): void {
 
 	pi.on("agent_start", () => {
 		agentBusy = true;
+		state.unseenAgeIds.clear();
 	});
 
 	pi.on("agent_end", () => {
@@ -302,6 +311,8 @@ export function registerTerminalExtension(pi: ExtensionAPI): void {
 	pi.on("session_shutdown", async (event, ctx) => {
 		stopReplay?.();
 		stopReplay = undefined;
+		stopGoalTimer?.();
+		stopGoalTimer = undefined;
 		state.monitorNotifier?.dispose();
 		state.monitorNotifier = null;
 		state.notifier = null;

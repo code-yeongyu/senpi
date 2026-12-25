@@ -209,6 +209,8 @@ describe("background age delivery through the extension sinks", () => {
 		const state = {
 			ctx,
 			parked: false,
+			goalTimerArmed: false,
+			unseenAgeIds: new Set<string>(),
 			manifestWriter: null,
 			ensurePersistence: null,
 			recordedBackgroundIds: new Set<string>(),
@@ -223,7 +225,7 @@ describe("background age delivery through the extension sinks", () => {
 		terminal.bind(bundleSinks(pi, state));
 		const ageEvents = () =>
 			emitted.filter((entry) => entry.name === TERMINAL_BACKGROUND_AGE_EVENT).map((entry) => entry.via);
-		return { terminal, emitted, messages, notices, ageEvents };
+		return { terminal, state, emitted, messages, notices, ageEvents };
 	}
 
 	it("tells the agent, the TUI and RPC drivers that a session is still running and how to stop it", () => {
@@ -242,6 +244,15 @@ describe("background age delivery through the extension sinks", () => {
 		expect(messages[0]?.options).toEqual({ triggerTurn: true, deliverAs: "steer" });
 		expect(notices).toHaveLength(1);
 		expect(notices[0]?.text).toContain("bash_7");
+	});
+
+	it("wakes at once for a failed auto-reap even while the goal timer would wake the session", () => {
+		const { terminal, state, messages } = harness();
+		state.goalTimerArmed = true;
+		terminal.notifyBackgroundStart("bash_9", "soak", Date.now(), { autoReapMinutes: 5 });
+		vi.advanceTimersByTime(5 * MINUTE);
+		terminal.notifyBackgroundReapFailed("bash_9", 5, "EPERM: operation not permitted");
+		expect(messages.map((message) => message.options)).toEqual([{ triggerTurn: true, deliverAs: "steer" }]);
 	});
 
 	it("says a session was stopped by auto-reap, in the completion notice and as a typed event", () => {

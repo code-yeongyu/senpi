@@ -27,7 +27,16 @@ export interface TerminalNotifierDeps {
 export const NOTICE_TAIL_MAX_CHARS = 2000;
 
 export interface TerminalNotificationDelivery {
-	readonly send: (content: string, options?: { readonly nextTurn?: boolean; readonly details?: unknown }) => void;
+	readonly send: (
+		content: string,
+		options?: {
+			/** Hold the notice for the next turn a person starts. */
+			readonly nextTurn?: boolean;
+			/** `false` records the notice in the history now, so any later turn carries it, and starts no turn for it. */
+			readonly startTurn?: boolean;
+			readonly details?: unknown;
+		},
+	) => void;
 }
 
 /** Shared terminal-notification guard and notify-mode mapping. */
@@ -52,7 +61,7 @@ export function getTerminalNotificationDelivery(
 				},
 				options?.nextTurn === true
 					? { triggerTurn: false, deliverAs: "nextTurn" }
-					: { triggerTurn: true, deliverAs: mode === "wake" ? "steer" : "followUp" },
+					: { triggerTurn: options?.startTurn !== false, deliverAs: mode === "wake" ? "steer" : "followUp" },
 			),
 	};
 }
@@ -139,14 +148,14 @@ export class TerminalNotifier {
 		);
 	}
 
-	/** A still-running session's age notice (senpi#6201), delivered like a completion notice. */
-	notifyAge(event: TerminalBackgroundAgeEvent): void {
+	/** A still-running session's age notice (senpi#6201), delivered like a completion notice unless `startTurn` is false. */
+	notifyAge(event: TerminalBackgroundAgeEvent, startTurn: boolean): void {
 		if (this.retired || this.notified.has(event.id)) return;
 		withTerminalContext(
 			() =>
 				getTerminalNotificationDelivery(this.deps)?.send(
 					`<system-reminder>${describeBackgroundAge(event)}</system-reminder>`,
-					{ details: { backgroundAge: event } },
+					{ startTurn, details: { backgroundAge: event } },
 				),
 			() => this.retire(),
 		);
