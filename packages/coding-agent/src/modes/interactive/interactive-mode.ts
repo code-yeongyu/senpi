@@ -7677,10 +7677,12 @@ export class InteractiveMode {
 	// =========================================================================
 
 	private handleCtrlC(): void {
-		if (this.quitPressTimer !== undefined) {
+		// The first press emptied the editor, so input in it now came between the presses: this press clears it.
+		if (this.quitPressTimer !== undefined && this.editor.getText() === "") {
 			void this.shutdown();
 			return;
 		}
+		clearTimeout(this.quitPressTimer);
 		this.clearEditor();
 		// Timers close the window, not the clock: a second press made while the event loop was blocked is read late and
 		// still quits. The overdue first timer can run before that press is read, so a short second one closes the window.
