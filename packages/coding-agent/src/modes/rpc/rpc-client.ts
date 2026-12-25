@@ -1522,8 +1522,16 @@ export class RpcClient {
 	// =========================================================================
 
 	private handleLine(line: string): void {
+		let parsed: unknown;
 		try {
-			const data = JSON.parse(line);
+			parsed = JSON.parse(line);
+		} catch {
+			// Ignore non-JSON lines
+			return;
+		}
+		if (typeof parsed !== "object" || parsed === null) return;
+		const data = parsed as Record<string, unknown>;
+		try {
 			if (handleRpcReply(data, this.pendingRequests, this.admissions, this.unawaitedReplies)) return;
 			this.admissions.receive(data);
 
@@ -1548,13 +1556,24 @@ export class RpcClient {
 				}
 				return;
 			}
-			// Iterate a snapshot so listeners that unsubscribe during dispatch
-			// do not cause later listeners to miss this event.
-			for (const listener of [...this.eventListeners]) {
-				listener(data as RpcClientEvent);
+		} catch (error) {
+			// A malformed record must not escape into the stream reader; report it instead of hiding it.
+			process.stderr.write(`senpi rpc client: handling a line failed: ${String(error)}\n`);
+			return;
+		}
+		this.dispatchEvent(data as RpcClientEvent);
+	}
+
+	private dispatchEvent(event: RpcClientEvent): void {
+		// Iterate a snapshot so listeners that unsubscribe during dispatch
+		// do not cause later listeners to miss this event. One listener's failure
+		// is reported and must not hide the event from the listeners after it.
+		for (const listener of [...this.eventListeners]) {
+			try {
+				listener(event);
+			} catch (error) {
+				process.stderr.write(`senpi rpc client: an event listener failed: ${String(error)}\n`);
 			}
-		} catch {
-			// Ignore non-JSON lines
 		}
 	}
 
@@ -1564,7 +1583,7 @@ export class RpcClient {
 		this.pendingSessionEventBytes = 0;
 		for (const { sessionId, event } of pending) {
 			if (sessionId !== this.sessionId) continue;
-			for (const listener of [...this.eventListeners]) listener(event);
+			this.dispatchEvent(event);
 		}
 	}
 
