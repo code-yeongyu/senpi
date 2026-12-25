@@ -2445,9 +2445,6 @@ export class InteractiveMode {
 		const source = resolveChangelogSource();
 		if (!source.version) return undefined;
 		const lastVersion = this.settingsManager.getChangelogSeen(source.id);
-		const changelogPath = source.path;
-		const entries = parseChangelog(changelogPath);
-
 		if (!lastVersion) {
 			// Fresh install - record the version, send telemetry, don't show changelog
 			this.settingsManager.setChangelogSeen(source.id, source.version);
@@ -2455,7 +2452,10 @@ export class InteractiveMode {
 			return undefined;
 		}
 
-		const newEntries = getNewEntries(entries, lastVersion, source.version);
+		// Nothing is newer than the version already seen, so an ordinary start never reads the whole changelog.
+		if (lastVersion === source.version) return undefined;
+
+		const newEntries = getNewEntries(parseChangelog(source.path), lastVersion, source.version);
 		if (newEntries.length > 0) {
 			this.settingsManager.setChangelogSeen(source.id, source.version);
 			this.reportInstallTelemetry(source.version);

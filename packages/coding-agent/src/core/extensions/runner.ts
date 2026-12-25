@@ -3,6 +3,7 @@
  */
 
 import { basename } from "node:path";
+import { EventLoopSlicer } from "../event-loop-slicer.ts";
 import { openTimingEnabled, startOpenTimer } from "../open-timing.ts";
 import { SecretInputUnavailableError } from "./secret-input.ts";
 import type { ExtensionRpcRequestContext } from "./rpc-context.ts";
@@ -2696,6 +2697,9 @@ export class ExtensionRunner {
 		let shutdownBudget: SessionShutdownBudget | undefined;
 		let quitDeadline: QuitDeadline | undefined;
 		const timer = event.type === "session_start" && openTimingEnabled() ? startOpenTimer("session_start") : undefined;
+		// The terminal accepts typing while a session starts: a key pressed meanwhile is handled between two handlers
+		// instead of after all of them.
+		const slicer = event.type === "session_start" ? new EventLoopSlicer() : undefined;
 
 		for (const { ext, handlers } of snapshotEventHandlers(this.extensions, event.type)) {
 			if (only !== undefined && !only(ext.path)) continue;
@@ -2746,6 +2750,7 @@ export class ExtensionRunner {
 						});
 					}
 				}
+				if (slicer?.due) await slicer.yield();
 			}
 		}
 
