@@ -3,6 +3,7 @@ import { type ContinuityTurnCost, continuityTurnCost } from "./continuity-turn-c
 import { sdkResultFailure } from "./errors.ts";
 import type { SDKMessage, SDKUserMessage } from "./sdk-boundary.ts";
 import { logContinuityEvent } from "./session-observability.ts";
+import { answeredPromptRecord } from "./session-prompt-record.ts";
 import {
 	bindingFromEntry,
 	type ContinuityBinding,
@@ -187,8 +188,13 @@ function rememberUnansweredAttempt(
 	servedLineage: ContinuityBinding | undefined,
 ): void {
 	if (isEndedEntry(entry)) return;
-	if (servedLineage !== undefined && servedLineage.accountName !== entry.accountName) rememberBinding(servedLineage);
-	else rememberRetryCheckpoint(entry, hashes);
+	if (servedLineage === undefined || servedLineage.accountName === entry.accountName) {
+		rememberRetryCheckpoint(entry, hashes);
+		return;
+	}
+	// An attempt that resumed the same transcript may have recorded a tool there before it failed.
+	const sameTranscript = servedLineage.sdkSessionId === entry.sdkSessionId;
+	rememberBinding(sameTranscript ? { ...servedLineage, promptRecord: entry.promptRecord } : servedLineage);
 }
 
 export function createSessionTurnAttempt(
@@ -251,6 +257,7 @@ export function createSessionTurnAttempt(
 				for await (const sdkMessage of queue) yield sdkMessage;
 				const turn = await completion;
 				if (!turn.aborted && successfulTurn(turn.messages)) {
+					entry.promptRecord = answeredPromptRecord(entry.promptRecord);
 					recordSyncedStream(entry, hashes);
 					publishBinding(entry, bindingFromEntry(entry, hashes));
 				} else if (isCurrentGeneration(entry.senpiSessionId, generation)) {

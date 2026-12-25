@@ -32,6 +32,13 @@ import {
 	sanitizeTerminalFailure,
 	stageContinuityDecision,
 } from "./session-observability.ts";
+import {
+	changedToolTextRemedy,
+	currentToolTexts,
+	newPromptRecord,
+	nextPromptRecord,
+	withGoneToolsNotice,
+} from "./session-prompt-record.ts";
 import { bindingFromEntry, bindingInvalidationReason, forgetBinding, getBinding } from "./session-reattach.ts";
 import {
 	type AnthropicSubscriptionSessionEntry,
@@ -135,6 +142,7 @@ async function createResidentAttempt(
 	);
 	const existing = getSession(sessionId);
 	const fingerprint = configFingerprint(auth.options, input.context, auth.authLane, auth.accountName);
+	const toolTexts = currentToolTexts(auth.options, input.context, input.model.id);
 	const residentHashes = existing ? (sentHashesForEntry(existing) ?? hashes) : hashes;
 	const servedLineage = getBinding(sessionId);
 	const lineageSeat = existing?.accountName ?? servedLineage?.accountName ?? binding?.accountName;
@@ -155,6 +163,7 @@ async function createResidentAttempt(
 		idleExpired: existing ? isIdleExpired(existing) : false,
 		invalidationReason: bindingInvalidationReason(sessionId),
 		credentialDigest: auth.credentialDigest,
+		changedToolTextRemedy: changedToolTextRemedy((existing ?? binding)?.promptRecord, toolTexts),
 	});
 	const firstTurn =
 		existing === undefined && getBinding(sessionId) === undefined && !contextHasPriorAssistantMessage(input.context);
@@ -187,6 +196,11 @@ async function createResidentAttempt(
 					modelId: input.model.id,
 					systemPromptHash: fingerprint.systemPromptHash,
 					toolsetHash: fingerprint.toolsetHash,
+					promptRecord: nextPromptRecord(
+						source.promptRecord,
+						source.systemPromptHash !== fingerprint.systemPromptHash,
+						toolTexts,
+					),
 					...(decision.kind === "fork" ? { lastAssistantUuid: decision.atUuid } : {}),
 				}))(source)
 			: undefined;
@@ -194,7 +208,7 @@ async function createResidentAttempt(
 			if (!binding) throw new Error("Anthropic Subscription continuity binding is unavailable");
 			({ entry, from } = await reattachRecoveringCheckpoint({
 				binding,
-				options: auth.options,
+				options: withGoneToolsNotice(auth.options, binding.promptRecord),
 				...(decision.kind === "fork" ? { atUuid: decision.atUuid } : {}),
 				...(input.streamOptions.signal ? { signal: input.streamOptions.signal } : {}),
 				currentHashes: hashes,
@@ -265,6 +279,7 @@ async function createResidentAttempt(
 		accountName: auth.accountName,
 		modelId: input.model.id,
 		...fingerprint,
+		promptRecord: newPromptRecord(auth.options, toolTexts),
 		options: auth.options,
 		...(framesSeed ? { resume: { sdkSessionId: framesSeed.sdkSessionId } } : {}),
 	});
