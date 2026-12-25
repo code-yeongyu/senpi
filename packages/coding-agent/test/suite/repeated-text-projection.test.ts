@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { convertToLlm, convertToLlmForTransport } from "../../src/core/messages.ts";
 import { projectRepeatedText } from "../../src/core/repeated-text.ts";
 import { SessionManager } from "../../src/core/session-manager.ts";
+import { sentByLane } from "../helpers/anthropic-subscription-sent-messages.ts";
 
 const OUTPUT = Array.from({ length: 20 }, (_, row) => `row ${row} of the finished cell`).join("\n");
 const PEEK_HEADING = "Eval cell c1 (js) is completed.";
@@ -70,7 +71,7 @@ function textOf(message: Message | undefined): string {
 	return message.content.map((block) => (block.type === "text" ? block.text : "")).join("");
 }
 
-describe("a peeked cell's notice in a session file", () => {
+describe("a peeked cell's notice in a session file, as the Claude subscription lane sends it", () => {
 	let dir: string;
 	beforeEach(() => {
 		dir = mkdtempSync(join(tmpdir(), "repeated-text-"));
@@ -96,7 +97,7 @@ describe("a peeked cell's notice in a session file", () => {
 	}
 
 	async function copiesSent(session: SessionManager): Promise<{ peek: number; notice: number }> {
-		const texts = send((await session.buildSessionContext()).messages).map(textOf);
+		const texts = (await sentByLane(convertToLlm((await session.buildSessionContext()).messages))).map(textOf);
 		const copies = (heading: string) =>
 			texts.filter((text) => text.includes(heading) && text.includes(OUTPUT)).length;
 		return { peek: copies(PEEK_HEADING), notice: copies(NOTICE_HEADING) };
@@ -112,6 +113,7 @@ describe("a peeked cell's notice in a session file", () => {
 
 	it("is whole once a compaction summarized the peek, live and reopened", async () => {
 		const { session, noticeId, file } = peekedSession();
+		expect(await copiesSent(session)).toEqual({ peek: 1, notice: 0 });
 
 		session.appendCompaction("the cell ran", noticeId, 1000);
 
@@ -121,6 +123,7 @@ describe("a peeked cell's notice in a session file", () => {
 
 	it("is whole on a branch that leaves the peek behind", async () => {
 		const { session, promptId } = peekedSession();
+		expect(await copiesSent(session)).toEqual({ peek: 1, notice: 0 });
 
 		session.branch(promptId);
 		addNotice(session);
@@ -129,7 +132,8 @@ describe("a peeked cell's notice in a session file", () => {
 	});
 
 	it("is whole in a child session that never held the peek", async () => {
-		const { file } = peekedSession();
+		const { session: parent, file } = peekedSession();
+		expect(await copiesSent(parent)).toEqual({ peek: 1, notice: 0 });
 		const child = SessionManager.create(dir, join(dir, "child"), { parentSession: file });
 		child.appendMessage({ role: "user", content: "child task", timestamp: 0 });
 
