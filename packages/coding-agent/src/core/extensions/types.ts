@@ -144,6 +144,7 @@ import type {
 } from "./session-control-types.ts";
 import type { SessionDialogApi } from "./session-dialog-api.ts";
 import type { UserActivityKind } from "./user-activity.ts";
+import type { ExtensionRunner } from "./runner.ts";
 import type { RunBackgroundJob } from "../run-background-jobs.ts";
 import type {
 	SecretFillRequest,
@@ -4410,10 +4411,15 @@ export interface ExtensionCommandContextActions {
 		parentSession?: string;
 		setup?: (sessionManager: SessionManager) => Promise<void>;
 		withSession?: (ctx: ReplacedSessionContext) => Promise<void>;
+		startedBy?: ExtensionRunner;
 	}) => Promise<{ cancelled: boolean }>;
 	fork: (
 		entryId: string,
-		options?: { position?: "before" | "at"; withSession?: (ctx: ReplacedSessionContext) => Promise<void> },
+		options?: {
+			position?: "before" | "at";
+			withSession?: (ctx: ReplacedSessionContext) => Promise<void>;
+			startedBy?: ExtensionRunner;
+		},
 	) => Promise<{ cancelled: boolean }>;
 	navigateTree: (targetId: string, options?: ExtensionTreeNavigationOptions) => Promise<{ cancelled: boolean }>;
 	editAssistantMessage: (
@@ -4424,7 +4430,7 @@ export interface ExtensionCommandContextActions {
 	editUserMessage: ExtensionCommandContext["editUserMessage"];
 	switchSession: (
 		sessionPath: string,
-		options?: { withSession?: (ctx: ReplacedSessionContext) => Promise<void> },
+		options?: { withSession?: (ctx: ReplacedSessionContext) => Promise<void>; startedBy?: ExtensionRunner },
 	) => Promise<{ cancelled: boolean }>;
 	reload: () => Promise<void>;
 }

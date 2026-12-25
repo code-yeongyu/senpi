@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -229,40 +229,121 @@ it("compares again in the session's own handler", async () => {
 	}
 });
 
-// The switch stays held until the client's record is in, so the record always meets a running replacement.
-const HELD_REPLACEMENT = `export default function (pi) {
-	let held;
-	pi.on("session_before_switch", (_event, ctx) => {
-		if (held) return;
-		held = Promise.withResolvers();
+// Holds a client's replacement in its before-handler; "/overtake" and "/release" then decide what happens meanwhile.
+const HOLDS_EACH_REPLACEMENT = `export default function (pi) {
+	const state = (globalThis.__overtaking ??= {});
+	const hold = (_event, ctx) => {
+		if (state.held) return;
+		state.held = Promise.withResolvers();
 		ctx.ui.notify("held");
-		return held.promise;
+		return state.held.promise;
+	};
+	pi.on("session_before_switch", hold);
+	pi.on("session_before_fork", hold);
+	pi.registerCommand("overtake", { description: "Replace the session", handler: (_args, ctx) => ctx.newSession() });
+	pi.registerCommand("release", { description: "Let the held one go on", handler: () => state.held.resolve() });
+	pi.registerCommand("arm", { description: "Hold the next one", handler: () => { state.held = undefined; } });
+}`;
+
+it.each(
+	(["in-process", "worker"] as const).flatMap((sessionRuntime) =>
+		["new_session", "switch_session", "fork", "import_jsonl"].map((type) => ({ sessionRuntime, type })),
+	),
+)(
+	"refuses a held $type whose session was replaced meanwhile on a $sessionRuntime host",
+	async ({ sessionRuntime, type }) => {
+		const host = await startWorkerHost(HOLDS_EACH_REPLACEMENT, { socket: true, sessionRuntime });
+		try {
+			const caller = await host.connect();
+			for (const overtaker of ["client", "extension"]) {
+				const [current, target] = ["current", "target"].map((name) => {
+					const path = join(host.cwd, `${overtaker}-${name}.jsonl`);
+					const timestamp = "2026-01-01T00:00:00.000Z";
+					const message = { role: "user", content: [{ type: "text", text: name }], timestamp: 1 };
+					const header = { type: "session", version: 3, id: `${overtaker}-${name}`, timestamp, cwd: host.cwd };
+					const entry = { type: "message", id: "aaaaaaaa", parentId: null, timestamp, message };
+					writeFileSync(path, `${JSON.stringify(header)}\n${JSON.stringify(entry)}\n`);
+					return path;
+				});
+				const opened = await caller.request({ type: "open_session", cwd: host.cwd, sessionPath: current });
+				const sessionId = opened.data?.sessionId;
+				await caller.request({ type: "prompt", message: "/arm", sessionId });
+				const held = caller.wait((record) => record.message === "held" && record.sessionId === sessionId);
+				const named = caller.request({
+					type,
+					sessionId,
+					expectedDurableSessionId: opened.data?.state?.sessionId,
+					...{ switch_session: { sessionPath: target }, import_jsonl: { inputPath: target } }[type],
+					...(type === "fork" ? { entryId: "aaaaaaaa" } : {}),
+				});
+				await held;
+				const overtaking =
+					overtaker === "client" ? { type: "new_session" } : { type: "prompt", message: "/overtake" };
+				expect(await caller.request({ ...overtaking, sessionId })).toMatchObject({ success: true });
+				const after = await caller.request({ type: "get_state", sessionId });
+				await caller.request({ type: "prompt", message: "/release", sessionId });
+
+				expect(await named, overtaker).toMatchObject({ success: false, errorCode: "session_identity_mismatch" });
+				const { data } = await caller.request({ type: "get_state", sessionId });
+				expect(data?.sessionId, overtaker).toBe(after.data?.sessionId);
+				await caller.request({ type: "close_session", sessionId });
+			}
+		} finally {
+			await host.dispose();
+		}
+	},
+);
+
+const faux = new URL("../../../ai/dist/providers/faux.js", import.meta.url).href;
+// Keeps a command's ctx and awaits a replacement of its own from the two handlers a replacement waits for.
+const REPLACES_WHILE_REPLACED = `import { appendFileSync } from "node:fs";
+import { fauxAssistantMessage, fauxProvider, fauxToolCall } from ${JSON.stringify(faux)};
+export default function (pi) {
+	const provider = fauxProvider({ api: "overlap", provider: "overlap" });
+	provider.setResponses([fauxAssistantMessage([fauxToolCall("wait", {})], { stopReason: "toolUse" })]);
+	pi.registerProvider(provider.provider);
+	pi.registerTool({
+		name: "wait",
+		label: "Wait",
+		description: "Waits until it is stopped",
+		parameters: { type: "object", properties: {} },
+		execute: (_id, _args, signal, _update, ctx) => {
+			ctx.ui.notify("working");
+			return new Promise((_resolve, reject) => signal.addEventListener("abort", () => reject(new Error("stopped"))));
+		},
 	});
-	pi.registerCommand("replace", { description: "Replace the session", handler: (_args, ctx) => ctx.newSession() });
-	pi.registerCommand("release", { description: "Let the replacement go on", handler: () => held.resolve() });
+	let kept;
+	pi.registerCommand("keep", { description: "Keep this ctx", handler: (_args, ctx) => { kept = ctx; } });
+	for (const event of ["agent_end", "session_shutdown"])
+		pi.on(event, async (_event, ctx) => {
+			if (kept) appendFileSync(ctx.cwd + "/own-replacements", event + " " + (await kept.newSession()).cancelled + "\\n");
+		});
 }`;
 
 it.each(["in-process", "worker"] as const)(
-	"refuses a replacement that names the session an extension is replacing on a %s host",
+	"cancels a replacement an extension starts while its session is replaced on a %s host",
 	async (sessionRuntime) => {
-		const host = await startWorkerHost(HELD_REPLACEMENT, { socket: true, sessionRuntime });
+		const host = await startWorkerHost(REPLACES_WHILE_REPLACED, { socket: true, node: true, sessionRuntime });
 		try {
 			const caller = await host.connect();
-			const opened = await caller.request({ type: "open_session", cwd: host.cwd });
+			const opened = await caller.request({
+				type: "open_session",
+				cwd: host.cwd,
+				provider: "overlap",
+				modelId: "faux-1",
+			});
+			expect(opened.success, opened.error).toBe(true);
 			const sessionId = opened.data?.sessionId;
-			const first = opened.data?.state?.sessionId;
-			const held = caller.wait((record) => record.message === "held");
-			const byExtension = caller.request({ type: "prompt", message: "/replace", sessionId });
-			await held;
-			const byClient = caller.request({ type: "new_session", sessionId, expectedDurableSessionId: first });
-			await caller.request({ type: "get_state", sessionId });
-			await caller.request({ type: "prompt", message: "/release", sessionId });
+			await caller.request({ type: "prompt", message: "/keep", sessionId });
+			const working = caller.wait((record) => record.message === "working");
+			await caller.request({ type: "prompt", message: "work", sessionId });
+			await working;
 
-			expect(await byClient).toMatchObject({ success: false, errorCode: "session_identity_mismatch" });
-			await byExtension;
-			const { data } = await caller.request({ type: "get_state", sessionId });
-			const replacements = caller.records.filter((record) => record.type === "session_replaced");
-			expect(replacements).toMatchObject([{ replacedSessionId: first, durableSessionId: data?.sessionId }]);
+			expect(await caller.request({ type: "new_session", sessionId })).toMatchObject({ success: true });
+			expect(readFileSync(join(host.cwd, "own-replacements"), "utf8")).toBe(
+				"agent_end true\nsession_shutdown true\n",
+			);
+			expect(caller.records.filter((record) => record.type === "session_replaced")).toHaveLength(1);
 		} finally {
 			await host.dispose();
 		}

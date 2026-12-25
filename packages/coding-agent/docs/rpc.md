@@ -3993,7 +3993,7 @@ When another session is behind the routing id, the record does nothing and is an
 | `record_names_no_session` | The record carries no routing `sessionId` on a multi-session host, so there is nothing to compare. |
 | `predecessor_cannot_check` | The session still runs on an older host generation that does not know the field, so the record was not sent there. |
 
-The comparison is made right before the record starts to run. A record that replaces the session (`new_session`, `switch_session`, `fork`, `clone`, `import_jsonl`) first waits for a replacement that is already running through the same host, and is then compared. A record without the field runs as before. An older host ignores the field, so rely on it only when `get_protocol_info.capabilities` lists `expected_durable_session_v1`.
+The comparison is made right before the record starts to run. A record that replaces the session (`new_session`, `switch_session`, `fork`, `clone`, `import_jsonl`) is compared once more after the extensions were asked, right before it starts to replace. Replacements run one at a time from there on, so it never replaces a session that another one, a client's or an extension's, has installed meanwhile. A record without the field runs as before. An older host ignores the field, so rely on it only when `get_protocol_info.capabilities` lists `expected_durable_session_v1`.
 
 A replacement first stops the session's running turn. That turn's `agent_end` (`aborted: true`) arrives before `session_replaced` and names the cause, so a client that did not ask for the abort can tell it apart from a failure:
 

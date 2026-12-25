@@ -44,7 +44,7 @@ import { APP_NAME, VERSION } from "../../config.ts";
 import type { AgentAbortSource } from "../../core/agent-abort-provenance.ts";
 import type { AgentSession } from "../../core/agent-session.ts";
 import type { KeptPersonInput } from "../../core/stop-kept-person-input.ts";
-import type { AgentSessionRuntime } from "../../core/agent-session-runtime.ts";
+import { type AgentSessionRuntime, ExpectedSessionReplacedError } from "../../core/agent-session-runtime.ts";
 import { authMethodStatus, buildLoginProviderInfos } from "../../core/auth-providers.ts";
 import { ContinueFromLeafError } from "../../core/continue-from-leaf.ts";
 import { listCredentialAccounts, orderCredentialAccounts } from "../../core/credential-account-order.ts";
@@ -106,7 +106,7 @@ import { admitInputChain } from "./chain-admission.ts";
 import { handleClientInput } from "./client-input-handler.ts";
 import { ConnectionQuestionBridge, degradeQuestion, sessionQuestionBridges } from "./connection-question-bridge.ts";
 import { refusePromptAtMovedLeaf } from "./prompt-expected-leaf.ts";
-import { EXPECTED_SESSION_CAPABILITY, identityRefusal, namesExpectedSession } from "./session-identity-guard.ts";
+import { EXPECTED_SESSION_CAPABILITY, identityRefusal } from "./session-identity-guard.ts";
 import { type PromptPreflight, PromptPreflights } from "./prompt-preflights.ts";
 import { remoteOriginDeclaration, remoteOriginField } from "./remote-origin.ts";
 import { advertisedCompactCapabilities, sessionDeclaration } from "./compact-negotiation.ts";
@@ -485,16 +485,6 @@ export function createRpcConnectionHandler(
 	// True only while THIS connection's own command drives a replacement; the issuer
 	// already learns the new identity from its command response.
 	let replacementIssuedHere = false;
-	/** The session replacements running through this handler: a client's and an extension's. */
-	const replacing = new Set<Promise<unknown>>();
-	const tracked = async <T>(work: Promise<T>): Promise<T> => {
-		replacing.add(work);
-		try {
-			return await work;
-		} finally {
-			replacing.delete(work);
-		}
-	};
 	let session = runtimeHost.session;
 	/** The bound session's identity, recorded when it was bound: what a replacement announces as the outgoing one. */
 	let boundIdentity: { readonly sessionId: string; readonly sessionFile: string | undefined } | undefined;
@@ -1228,9 +1218,9 @@ export function createRpcConnectionHandler(
 					mode: "rpc",
 					commandContextActions: {
 						waitForIdle: () => session.agent.waitForIdle(),
-						newSession: async (options) => tracked(runtimeHost.newSession(options)),
+						newSession: async (options) => runtimeHost.newSession(options),
 						fork: async (entryId, forkOptions) => {
-							const result = await tracked(runtimeHost.fork(entryId, forkOptions));
+							const result = await runtimeHost.fork(entryId, forkOptions);
 							return { cancelled: result.cancelled };
 						},
 						navigateTree: async (targetId, options) => {
@@ -1260,7 +1250,7 @@ export function createRpcConnectionHandler(
 							return { cancelled: result.cancelled, unchanged: result.unchanged, entryId: result.entryId };
 						},
 						switchSession: async (sessionPath, options) => {
-							return tracked(runtimeHost.switchSession(sessionPath, options));
+							return runtimeHost.switchSession(sessionPath, options);
 						},
 						reload: async () => {
 							await refreshLoadedSurfacesAfter(async () => {
@@ -1469,17 +1459,18 @@ export function createRpcConnectionHandler(
 		setSessionFastMode: (enabled) => session.setSessionFastMode(enabled),
 	});
 
-	/**
-	 * Runs a command that replaces the session. While another replacement runs, `session` is still the outgoing one, so a
-	 * command that names its session waits for that one to end and is compared again before it starts its own.
-	 */
+	/** Answers a replacement that named its session as every other record that names one, if another was live by then. */
 	const replaceSession = async (command: RpcCommand, run: () => Promise<RpcResponse>): Promise<RpcResponse> => {
-		if (namesExpectedSession(command)) {
-			while (replacing.size > 0) await Promise.allSettled(replacing);
-			const replaced = identityRefusal(command, session.sessionId, "another_session");
-			if (replaced !== undefined) return replaced;
+		try {
+			return await run();
+		} catch (cause) {
+			const refusal =
+				cause instanceof ExpectedSessionReplacedError
+					? identityRefusal(command, undefined, "another_session")
+					: undefined;
+			if (refusal === undefined) throw cause;
+			return refusal;
 		}
-		return tracked(run());
 	};
 
 	// Handle a single command
@@ -1863,8 +1854,10 @@ export function createRpcConnectionHandler(
 
 			case "new_session":
 				return replaceSession(command, async () => {
-					const options = command.parentSession ? { parentSession: command.parentSession } : undefined;
-					const result = await runtimeHost.newSession(options);
+					const result = await runtimeHost.newSession({
+						parentSession: command.parentSession,
+						expectedSessionId: command.expectedDurableSessionId,
+					});
 					if (routingSessionId === undefined && !result.cancelled && session !== runtimeHost.session)
 						await rebindAfterLocalReplacement();
 					return success(id, "new_session", result);
@@ -2264,6 +2257,7 @@ export function createRpcConnectionHandler(
 				return replaceSession(command, async () => {
 					const result = await runtimeHost.switchSession(command.sessionPath, {
 						cwdOverride: command.cwdOverride,
+						expectedSessionId: command.expectedDurableSessionId,
 					});
 					if (routingSessionId === undefined && !result.cancelled && session !== runtimeHost.session)
 						await rebindAfterLocalReplacement();
@@ -2272,7 +2266,10 @@ export function createRpcConnectionHandler(
 
 			case "fork":
 				return replaceSession(command, async () => {
-					const result = await runtimeHost.fork(command.entryId, { position: command.position });
+					const result = await runtimeHost.fork(command.entryId, {
+						position: command.position,
+						expectedSessionId: command.expectedDurableSessionId,
+					});
 					if (routingSessionId === undefined && !result.cancelled && session !== runtimeHost.session)
 						await rebindAfterLocalReplacement();
 					return success(id, "fork", { text: result.selectedText, cancelled: result.cancelled });
@@ -2374,7 +2371,10 @@ export function createRpcConnectionHandler(
 					if (!leafId) {
 						return error(id, "clone", "Cannot clone session: no current entry selected");
 					}
-					const result = await runtimeHost.fork(leafId, { position: "at" });
+					const result = await runtimeHost.fork(leafId, {
+						position: "at",
+						expectedSessionId: command.expectedDurableSessionId,
+					});
 					if (routingSessionId === undefined && !result.cancelled && session !== runtimeHost.session)
 						await rebindAfterLocalReplacement();
 					return success(id, "clone", { cancelled: result.cancelled });
@@ -2408,7 +2408,11 @@ export function createRpcConnectionHandler(
 
 			case "import_jsonl":
 				return replaceSession(command, async () => {
-					const result = await runtimeHost.importFromJsonl(command.inputPath, command.cwdOverride);
+					const result = await runtimeHost.importFromJsonl(
+						command.inputPath,
+						command.cwdOverride,
+						command.expectedDurableSessionId,
+					);
 					if (routingSessionId === undefined && !result.cancelled && session !== runtimeHost.session)
 						await rebindAfterLocalReplacement();
 					return success(id, "import_jsonl", result);
