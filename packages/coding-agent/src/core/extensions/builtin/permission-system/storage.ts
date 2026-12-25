@@ -204,19 +204,3 @@ export function approvedStoreText(rules: readonly Rule[]): string {
 export function approvedStoreLock(storePath: string): { realpath: false; lockfilePath: string; stale: number } {
 	return { realpath: false, lockfilePath: `${storePath}.lock`, stale: 10_000 };
 }
-
-export function clearApproved(agentDir: string, projectDir: string): void {
-	const filePath = approvedStorePath(agentDir, projectDir);
-	if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
-}
-
-export function compactApproved(agentDir: string, projectDir: string): void {
-	const filePath = approvedStorePath(agentDir, projectDir);
-	if (!fs.existsSync(filePath)) return;
-	const rules = loadApproved(agentDir, projectDir);
-	const seen = new Map<string, Rule>();
-	for (const rule of rules) seen.set(`${rule.permission}:${rule.pattern}`, rule);
-	const uniqueRules = Array.from(seen.values());
-	const lines = uniqueRules.map((rule) => JSON.stringify({ ...rule, source: USER_ANSWER_SOURCE })).join("\n");
-	fs.writeFileSync(filePath, lines ? `${lines}\n` : "", { flag: "w" });
-}
