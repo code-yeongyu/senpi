@@ -67,7 +67,7 @@ export class ServerConnection {
 	#stopFormReadiness: (() => void) | undefined;
 	#lastError: Error | undefined;
 	/** Outlives renew(): automatic reconnects of a crashing server share one diagnostic rerun. */
-	#diagnosticReruns: McpDiagnosticReruns = new Map();
+	#diagnosticReruns: McpDiagnosticReruns = {};
 	/** Outlives renew(): later connects skip the era probe while it holds (D-36). */
 	readonly #era = new McpEraMemory();
 	#skippedTools: ReadonlyMap<string, string> = new Map();
@@ -153,8 +153,8 @@ export class ServerConnection {
 
 	/** The next failure reruns the server for its message: after a connect, or when a person asks for the current reason. */
 	forgetDiagnosis(): void {
-		// A new map, so a rerun still in flight for a superseded attempt cannot fill it.
-		this.#diagnosticReruns = new Map();
+		// A new object, so a rerun still in flight for a superseded attempt cannot fill it.
+		this.#diagnosticReruns = {};
 	}
 
 	refreshCapturedDiagnostics(): void {
