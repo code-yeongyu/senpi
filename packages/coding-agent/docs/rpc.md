@@ -2383,6 +2383,11 @@ The request needs no signal and is the same on every platform:
    the host right after the answer therefore cuts sessions that already carry the hold, so their runs continue at the
    next open.
 
+A host child's last act, on any shutdown, is `generations/<instanceId>/host-finished.json` `{ pid, exitCode, nonce }`. Node
+waits for its file operations when a process exits, so one that never returns would keep a finished host alive. Its
+supervisor therefore ends a host that is still there 5 seconds after that report, and counts it as the exit the host
+reported.
+
 A generation only a flat record proves is asked through the drain request of the instance its endpoint answers as.
 A generation without the marker - one from before the request existed - is drained by SIGUSR1 as before, and only
 on POSIX, when the endpoint advertises `generation_handoff` AND answers as the named instance; otherwise the
