@@ -309,7 +309,7 @@ export function hostChildGeneration(env: NodeJS.ProcessEnv = process.env): HostG
 	return generationPaths(hostDaemonDirectoryPaths(daemonDir), instanceId);
 }
 
-/** The last act of a host child: its shutdown is done, and all that is left is that its process ends with `exitCode`. */
+/** The last act of a host child: all that is left is that its process ends with `exitCode`. */
 export interface HostChildFinished {
 	readonly pid: number;
 	readonly exitCode: number;

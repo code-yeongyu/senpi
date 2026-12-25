@@ -147,7 +147,8 @@ export async function performShutdown(context: SupervisorShutdown, reason: strin
 
 /**
  * A child that reported its shutdown done has `CHILD_STOP_TIMEOUT_MS` to leave by itself. After that only a blocked
- * thread holds it, and nothing it still owns can be lost: it is ended (senpi#8453).
+ * thread holds it, and it is ended (senpi#8453). A file operation of its thread pool that is slow but still moving is cut
+ * then, too: nobody waits for its result any more, but the file it writes may stay incomplete.
  */
 export function endFinishedChild(
 	context: Pick<SupervisorShutdown, "child" | "identity" | "generation" | "state">,
@@ -155,9 +156,12 @@ export function endFinishedChild(
 	const { child, identity, generation, state } = context;
 	let stopped = false;
 	const end = async (reported: number): Promise<void> => {
-		while (!(await waitForChildExit(child, CHILD_STOP_TIMEOUT_MS))) {
+		// A kill that could not be sent or has no effect yet is repeated, but rarely.
+		for (let waitMs = CHILD_STOP_TIMEOUT_MS; !(await waitForChildExit(child, waitMs));) {
 			if (stopped || state.childGone) return;
-			supervisorLog(`host child pid ${child.pid} finished its shutdown but did not exit; ending it`);
+			if (state.endedAfterFinish === undefined)
+				supervisorLog(`host child pid ${child.pid} finished its shutdown but did not exit; ending it`);
+			waitMs = CHILD_KILL_EXIT_TIMEOUT_MS;
 			state.endedAfterFinish = reported;
 			await signalProvenChild(child, identity, "SIGKILL");
 		}
