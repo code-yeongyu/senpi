@@ -37,6 +37,7 @@ const WIRE = [
 	"deferred",
 	"ephemeralSession",
 	"extraBody",
+	"forkSession",
 	"maxRetries",
 	"maxRetryDelayMs",
 	"maxTokens",

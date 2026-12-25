@@ -810,6 +810,7 @@ export class ExtensionRunner {
 	private getSystemPromptOptionsFn: () => BuildSystemPromptOptions = () => ({ cwd: this.cwd });
 	private readonly sessionlessBoundMembers = new Set<string>();
 	private getPromptCachePrefixRequestFn: ExtensionContextActions["getPromptCachePrefixRequest"] = undefined;
+	private streamConversationForkFn: ExtensionContextActions["streamConversationFork"] = undefined;
 	private onUserActivityFn: ExtensionContextActions["onUserActivity"];
 	private getAgentDirFn: () => string = () => getAgentDir();
 	private getInstructionScopeFn: (() => InstructionScope) | undefined;
@@ -1091,6 +1092,7 @@ export class ExtensionRunner {
 		this.getInstructionScopeFn = contextActions.getInstructionScope;
 		this.getSystemPromptOptionsFn = contextActions.getSystemPromptOptions ?? (() => ({ cwd: this.cwd }));
 		this.getPromptCachePrefixRequestFn = contextActions.getPromptCachePrefixRequest;
+		this.streamConversationForkFn = contextActions.streamConversationFork;
 		this.onUserActivityFn = contextActions.onUserActivity;
 		this.executeToolFn = contextActions.executeTool;
 		this.sessionToolFor = contextActions.executeSessionTool;
@@ -2261,6 +2263,10 @@ export class ExtensionRunner {
 				const build = runner.getPromptCachePrefixRequestFn;
 				if (build === undefined) return { status: "skipped", reason: "the host builds no prompt-cache prefix" };
 				return await build(options);
+			},
+			get streamConversationFork() {
+				runner.assertActive();
+				return runner.streamConversationForkFn;
 			},
 			beginCompaction: (options) => {
 				runner.assertActive();

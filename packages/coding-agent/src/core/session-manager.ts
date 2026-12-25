@@ -206,6 +206,12 @@ function withContextEntryId<T extends AgentMessage>(entryId: string, message: T)
 	return message;
 }
 
+/** A message object of its own that keeps the entry identity of `message`. */
+export function copyContextMessage<T extends AgentMessage>(message: T): T {
+	const entryId = contextMessageEntryIds.get(message);
+	return entryId === undefined ? { ...message } : withContextEntryId(entryId, { ...message });
+}
+
 /** Entry identity for a transient message projected from session history. */
 export function getSessionContextEntryId(message: AgentMessage): string | undefined {
 	return contextMessageEntryIds.get(message);

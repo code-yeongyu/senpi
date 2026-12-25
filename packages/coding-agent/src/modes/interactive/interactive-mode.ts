@@ -6162,7 +6162,7 @@ export class InteractiveMode {
 				if (this.activeStatusIndicator?.kind !== "compaction") break;
 				const nextText =
 					event.text !== undefined ? event.text : `${this.autoCompactionProgressText}${event.delta ?? ""}`;
-				if (!nextText) break;
+				if (!nextText && event.text === undefined) break;
 				this.autoCompactionProgressText = nextText;
 				const preview = nextText.length > 4_000 ? `...${nextText.slice(nextText.length - 4_000)}` : nextText;
 				this.activeStatusIndicator.setProgressText(sanitizeTerminalLabel(preview));

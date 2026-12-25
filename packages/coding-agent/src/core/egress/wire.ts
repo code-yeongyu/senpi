@@ -34,6 +34,7 @@ export const WIRE_STREAM_OPTION_KEYS = [
 	"deferred",
 	"ephemeralSession",
 	"extraBody",
+	"forkSession",
 	"maxRetries",
 	"maxRetryDelayMs",
 	"maxTokens",

@@ -48,6 +48,7 @@ import {
 	SummarizationOverflowExhaustedError,
 	shrinkSummarizationInputForOverflowRetry,
 } from "../../../compaction/overflow-retry.ts";
+import { type ConversationSummaryState, summarizeOnConversation } from "./conversation-summary.ts";
 import { computeEffectiveKeepRecentTokens, computeEffectiveThreshold } from "./policy.ts";
 import { buildPrompt, type MergedCompactionPromptVariant } from "./prompts.ts";
 import {
@@ -89,6 +90,7 @@ export interface SpeculativeCompactionContext {
 	getSystemPrompt?(): string;
 	getSystemPromptStablePrefix?(): string | undefined;
 	prepareProviderRequest?(messages: AgentMessage[]): Promise<ProviderRequestPreparation>;
+	streamConversationFork?: ExtensionContext["streamConversationFork"];
 	isIdle?(): boolean;
 	recordUsage?: ExtensionContext["recordUsage"];
 	applyCompaction(
@@ -283,6 +285,7 @@ export async function runExtensionCompaction(
 	snapshot: SpeculativeCompactionSnapshot,
 	signal?: AbortSignal,
 	onProgress?: CompactionProgressCallback,
+	conversationSummaries: ConversationSummaryState = { unusableModels: new Set() },
 ): Promise<CompactionResult | undefined> {
 	if (signal?.aborted) return undefined;
 	// A provider is authenticated for summarization by a resolved key, a credential
@@ -344,6 +347,24 @@ export async function runExtensionCompaction(
 	const deadline = createSummarizationDeadline(
 		summarizationTotalBudgetMs(requestSnapshot.preparation.settings.summarizationMaxDurationMs),
 	);
+	if (selectedModel === snapshot.model) {
+		const forkBudgetMs = summarizationMaxDurationMs(
+			context.getContextUsage()?.tokens ?? 0,
+			snapshot.preparation.settings.summarizationMaxDurationMs,
+		);
+		const summary = await summarizeOnConversation({
+			context,
+			snapshot: requestSnapshot,
+			instruction: prompt.user,
+			// At most half of what is left: the separate request must still have its time after a slow one.
+			maxDurationMs: Math.min(forkBudgetMs, deadline.remainingMs() / 2),
+			onProgress,
+			state: conversationSummaries,
+			signal,
+		});
+		if (signal?.aborted) return undefined;
+		if (summary) return createCompactionResult(snapshot, messages, summary);
+	}
 	const overflowRetryStartMs = Date.now();
 	let overflowAttempts = 0;
 	const reasoningOverrideOffered = hasSummarizationReasoningOverride(requestSnapshot.model);
@@ -587,30 +608,38 @@ export async function runExtensionCompaction(
 			};
 		}
 
-		const tokenEstimate = estimateContextTokens(convertToLlm(messages)).tokens + approxTokens(summary);
-		const parsedSummary = extractTaskIntent(summary);
-		const taskIntent = parsedSummary.taskIntent ?? resolveInheritedTaskIntent(snapshot.branchEntries ?? []);
-
-		return {
-			summary: parsedSummary.summaryText,
-			firstKeptEntryId: snapshot.preparation.firstKeptEntryId,
-			tokensBefore: snapshot.preparation.tokensBefore,
-			details: {
-				schema: SUMMARY_SCHEMA,
-				promptVariant: snapshot.promptVariant,
-				tokenEstimate,
-				structuralYield: computeStructuralYield({
-					previousSummary: snapshot.preparation.previousSummary ?? "",
-					messagesToSummarize: snapshot.preparation.messagesToSummarize,
-					turnPrefixMessages: snapshot.preparation.turnPrefixMessages,
-					summary: parsedSummary.summaryText,
-					tokensBefore: snapshot.preparation.tokensBefore,
-				}),
-				...(snapshot.origin ? { origin: snapshot.origin } : {}),
-				...(taskIntent ? { taskIntent } : {}),
-			},
-		};
+		return createCompactionResult(snapshot, messages, summary);
 	}
+}
+
+function createCompactionResult(
+	snapshot: SpeculativeCompactionSnapshot,
+	messages: AgentMessage[],
+	summary: string,
+): CompactionResult {
+	const tokenEstimate = estimateContextTokens(convertToLlm(messages)).tokens + approxTokens(summary);
+	const parsedSummary = extractTaskIntent(summary);
+	const taskIntent = parsedSummary.taskIntent ?? resolveInheritedTaskIntent(snapshot.branchEntries ?? []);
+
+	return {
+		summary: parsedSummary.summaryText,
+		firstKeptEntryId: snapshot.preparation.firstKeptEntryId,
+		tokensBefore: snapshot.preparation.tokensBefore,
+		details: {
+			schema: SUMMARY_SCHEMA,
+			promptVariant: snapshot.promptVariant,
+			tokenEstimate,
+			structuralYield: computeStructuralYield({
+				previousSummary: snapshot.preparation.previousSummary ?? "",
+				messagesToSummarize: snapshot.preparation.messagesToSummarize,
+				turnPrefixMessages: snapshot.preparation.turnPrefixMessages,
+				summary: parsedSummary.summaryText,
+				tokensBefore: snapshot.preparation.tokensBefore,
+			}),
+			...(snapshot.origin ? { origin: snapshot.origin } : {}),
+			...(taskIntent ? { taskIntent } : {}),
+		},
+	};
 }
 
 export async function applyGeneratedCompaction(

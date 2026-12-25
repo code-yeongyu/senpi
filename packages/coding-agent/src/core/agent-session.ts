@@ -404,6 +404,7 @@ import {
 import type { PendingInputProjection } from "./pending-input-projection.ts";
 import { recordedClientPreset } from "./permission-mode.ts";
 import { PROMPT_CACHE_SAFE_WAIT_ENV, resolvePromptCacheSafeWaitSeconds } from "./prompt-cache-budget.ts";
+import { streamConversationFork } from "./conversation-fork.ts";
 import { PromptCachePrefixBuilds } from "./prompt-cache-prefix-request.ts";
 import { requestThinkingLevel, withLiveConfigurationUpdate } from "./reasoning-baseline.ts";
 import type { PromptSizeInventory } from "./prompt-size-startup.ts";
@@ -509,6 +510,7 @@ import { compactionReplyLanguageFields } from "./compaction-reply-language.ts";
 import type { BranchSummaryEntry, CompactionEntry, SessionEntry, SessionProjection } from "./session-manager.ts";
 import { withoutResidentTokens } from "./session-resident-tokens.ts";
 import {
+	copyContextMessage,
 	buildSessionContext,
 	buildSessionProjection,
 	CURRENT_SESSION_VERSION,
@@ -3245,6 +3247,22 @@ export class AgentSession {
 		this._sessionLogger.info("cursor_context_window_observed", { modelId: model.id, previous, observed });
 	}
 
+	/** The messages a provider request carries, with `transform` as the extensions' `context` pass. */
+	private async _requestMessages(
+		messages: AgentMessage[],
+		transform: (messages: AgentMessage[]) => Promise<AgentMessage[]>,
+	): Promise<AgentMessage[]> {
+		// The idle path tokenizes agent.state.messages in place; every provider
+		// request re-hydrates here so tokens can never reach a model.
+		const missing = this.sessionManager.getResidentStore().materializeInPlace(messages);
+		const readable = missing.size === 0 ? messages : await this._restoreForRequest(messages, missing);
+		const shaped = this._requestShapeRecovery.apply(await transform(readable));
+		const model = this.model;
+		return model !== undefined && supportsConfigurationUpdate(model)
+			? withLiveConfigurationUpdate(shaped, this.agent.state.thinkingLevel, Date.now())
+			: shaped;
+	}
+
 	private _installAgentNextTurnRefresh(): void {
 		const previousPrepareNextTurnWithContext =
 			this.agent.prepareNextTurnWithContext ??
@@ -3258,18 +3276,10 @@ export class AgentSession {
 		};
 		const previousTransformContext = this.agent.transformContext;
 		this.agent.transformContext = async (messages, signal) => {
-			// The idle path tokenizes agent.state.messages in place; every provider
-			// request re-hydrates here so tokens can never reach a model.
-			const missing = this.sessionManager.getResidentStore().materializeInPlace(messages);
-			const readable = missing.size === 0 ? messages : await this._restoreForRequest(messages, missing);
-			const model = this.model;
-			const shaped = this._requestShapeRecovery.apply(
+			const transformed = await this._requestMessages(messages, async (readable) =>
 				previousTransformContext ? await previousTransformContext(readable, signal) : readable,
 			);
-			const transformed =
-				model !== undefined && supportsConfigurationUpdate(model)
-					? withLiveConfigurationUpdate(shaped, this.agent.state.thinkingLevel, Date.now())
-					: shaped;
+			const model = this.model;
 			if (model?.provider !== "cursor" && model?.provider !== "cursor-cli-oauth") return transformed;
 			this._applyObservedCursorContextWindow(model);
 			const budgetBytes = cursorAdmissionBudgetBytes(model.contextWindow);
@@ -15297,6 +15307,23 @@ export class AgentSession {
 						runtimeHookSourcePaths: [],
 					},
 				getSystemPromptOptions: () => this._baseSystemPromptOptions,
+				streamConversationFork: async (question, options) =>
+					await streamConversationFork(
+						{
+							agent: this.agent,
+							sessionId: this.sessionId,
+							systemPrompt: this.systemPrompt,
+							systemPromptStablePrefix: this.systemPromptStablePrefix,
+							// A projection: extensions must not take this pass for a turn of the conversation.
+							messages: await this._requestMessages(
+								// Copies: when the session goes idle it swaps long strings out of its own message objects.
+								this.agent.state.messages.map(copyContextMessage),
+								async (messages) => await this._extensionRunner.emitContext(messages, undefined, "projection"),
+							),
+						},
+						question,
+						options?.signal,
+					),
 				getPromptCachePrefixRequest: (options) =>
 					this._promptCachePrefixBuilds.build(
 						{

@@ -47,6 +47,7 @@ const EVENTS = new Set([
 	"emergency_prune",
 	"ineffective_counted",
 	"summary_failed",
+	"fork_summary_unused",
 	"remote_aborted",
 	"blocking_aborted",
 ]);
@@ -74,6 +75,7 @@ export type CompactionLoggerEvent =
 	| "idle_applied"
 	| "idle_apply_skipped"
 	| "summary_failed"
+	| "fork_summary_unused"
 	| "remote_aborted"
 	| "blocking_aborted";
 

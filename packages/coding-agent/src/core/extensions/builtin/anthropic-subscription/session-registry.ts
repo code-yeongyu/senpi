@@ -172,7 +172,7 @@ export function createSessionUuid(now = Date.now()): `${string}-${string}-${stri
  * ignores different ones passed on a later resume. Every resident query opts out, not only one that resumes on a
  * changed prompt: a query that records or reads the record brings the old text back.
  */
-function unrecordedSystemPrompt(systemPrompt: Options["systemPrompt"]): Options["systemPrompt"] {
+export function unrecordedSystemPrompt(systemPrompt: Options["systemPrompt"]): Options["systemPrompt"] {
 	if (systemPrompt === undefined) return undefined;
 	if (typeof systemPrompt === "string" || Array.isArray(systemPrompt))
 		return { type: "custom", prompt: systemPrompt, snapshot: false };

@@ -489,7 +489,7 @@ async function runLoop(
  * model such as Kimi K3.1 Pro) when a level is carried over from another model; that model rejects the
  * request, so it is raised to the model's lowest supported level instead (omo#12316).
  */
-function sendableReasoning(
+export function sendableReasoning(
 	model: AgentLoopConfig["model"],
 	reasoning: AgentLoopConfig["reasoning"],
 ): AgentLoopConfig["reasoning"] {
