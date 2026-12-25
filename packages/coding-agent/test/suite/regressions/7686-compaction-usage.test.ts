@@ -124,21 +124,24 @@ describe("a compaction's model calls are recorded (senpi#7686)", () => {
 
 	it("names the model that was asked, although the session changed to another one meanwhile", async () => {
 		const usage = { ...none, input: 5, totalTokens: 5 };
+		const target = (id: string) => {
+			const model = harness.getModel(id);
+			if (!model) throw new Error(`missing model ${id}`);
+			return model;
+		};
 		const harness = await sessionToCompact(
 			{ api: "openai-responses", provider: "openai", models: [{ id: "gpt-5.4" }, { id: "gpt-5.5" }] },
 			{
 				streamRunner: () => ({
 					result: async () => {
-						await harness.session.setModel(other);
+						await harness.session.setModel(target("gpt-5.5"));
 						return { ...fauxAssistantMessage("no compaction in here"), usage };
 					},
 				}),
 				fetch: async () => new Response("no", { status: 500 }),
 			},
 		);
-		const other = harness.getModel("gpt-5.5");
-		if (!other) throw new Error("missing model");
-		for (const model of [harness.getModel(), other]) model.baseUrl = "https://api.openai.com/v1";
+		for (const id of ["gpt-5.4", "gpt-5.5"]) target(id).baseUrl = "https://api.openai.com/v1";
 		await harness.session.compact().catch(() => undefined);
 		expect((await rows(harness))[0]).toMatchObject({ provider: "openai", model: "gpt-5.4", usage });
 	});
