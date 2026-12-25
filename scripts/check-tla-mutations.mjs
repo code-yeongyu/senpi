@@ -183,6 +183,26 @@ const faults = {
 		["replySeen = true", "replySeen = true; pending = true", "singleSettlement", "reply"],
 		["if (pending) settle()", "if (pending && expired) settle()", "pendingUntilTerminal", "exit"],
 	],
+	"host-call-endjob": [
+		[
+			"  // Aborts the running call; its handler ignores the abort.\n  answerQueued()",
+			"  // Aborts the running call; its handler ignores the abort.",
+			"endedLeavesNoWaitingCall",
+			"endJob",
+		],
+		[
+			"  refused2 = true\n  answered2 = true\n}",
+			"  refused2 = true\n  answered2 = false\n}",
+			"answeredOnce",
+			"endJob",
+		],
+		[
+			"  refused2 = true\n  answered2 = true\n}",
+			"  refused2 = true\n  started2 = true\n  answered2 = true\n}",
+			"refusedCallNeverRuns",
+			"endJob",
+		],
+	],
 	"streaming-reveal": [
 		["shown = paced < preview ? preview : paced", "shown = paced", "firstAnswer", "begin"],
 		["target(shared ? 0 : units)", "if (!shared) target(units)", "firstAnswer", "append"],

@@ -636,6 +636,15 @@
         "packages/coding-agent/src/core/subscription-limits/usage-poller.ts"
       ],
       "description": "A forced usage refresh that overlaps a running poll pass waits for it and runs its own pass, so its caller reads the store after a pass that saw the request"
+    },
+    {
+      "id": "host-call-endjob",
+      "spec": "specs/tla/host-call-endjob.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/modes/rpc/tool-child/host-calls-server.ts",
+        "packages/coding-agent/src/modes/rpc/tool-child/admission.ts"
+      ],
+      "description": "A host call queued behind a running call of the same job is answered at once when the job ends, even while the handler ignores abort"
     }
   ]
 }

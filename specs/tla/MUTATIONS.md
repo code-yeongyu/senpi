@@ -70,6 +70,7 @@ The checks establish that specific faults are observable, not that all invariant
 
 | `written-files-index` | One private index copy of a racily clean checkout across its first refresh, a killed holder's leftover lock, a cell budget ending during the refresh, a user index replacement and the session closing. Excludes git's own stat cache and the real process timing. | Overwrite a copy without its source mtime, count a strike while the refresh is in flight, leave the refresh running after the session closed, or skip removing a killed holder's lock so the refreshed copy is never saved. |
 | `usage-refresh-join` | One scheduled pass in flight and one forced refresh ask; a scheduled tick can start while the ask waits. End after the refresh's own pass finishes. | Answer "refreshed" while the earlier pass is still in flight, without a pass that saw the request. |
+| `host-call-endjob` | One active host call whose handler ignores abort and one queued call of the same job. Stop after the active call settles or is abandoned. Excludes other jobs, capacity refusals and args ref contents. | Answer the queued call late, drop its answer, or start its handler after the job ended. |
 
 ## Cross-reference (prepare-child lifetime, #9368 + #9369)
 

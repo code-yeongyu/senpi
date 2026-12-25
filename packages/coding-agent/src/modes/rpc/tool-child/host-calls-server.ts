@@ -59,6 +59,8 @@ export type HostCallContextOf = (jobId: string) => unknown;
 interface ServerCall {
 	readonly frame: ToolChildMessageOf<"host_call">;
 	readonly abort: AbortController;
+	/** An active call already entered the handler; a queued one has not and can still be answered directly. */
+	started: boolean;
 }
 
 /** Calls `run` now, in this turn; a synchronous throw becomes a rejection like an async one. */
@@ -109,14 +111,24 @@ export class ServerHostCalls {
 			this.#channel.send(decision.frame);
 			return true;
 		}
-		this.#calls.set(frame.callId, { frame, abort: new AbortController() });
+		this.#calls.set(frame.callId, { frame, abort: new AbortController(), started: false });
 		if (decision.state === "active") this.#run(frame.callId);
 		return true;
 	}
 
 	/** The job ended: its running calls are signalled, its queued calls are answered without running. */
 	endJob(jobId: string): void {
-		for (const call of this.#calls.values()) if (call.frame.jobId === jobId) call.abort.abort();
+		for (const call of [...this.#calls.values()]) {
+			if (call.frame.jobId !== jobId) continue;
+			call.abort.abort();
+			if (call.started) continue;
+			void this.#refuseArgs(call.frame);
+			this.#answer(call.frame.callId, {
+				type: "host_reply",
+				callId: call.frame.callId,
+				error: `${call.frame.name ?? call.frame.kind}: the job ended before this call ran`,
+			});
+		}
 	}
 
 	#admission(jobId: string): HostCallAdmission {
@@ -136,6 +148,7 @@ export class ServerHostCalls {
 	#run(callId: string): void {
 		const call = this.#calls.get(callId);
 		if (call === undefined) return;
+		call.started = true;
 		const { frame } = call;
 		const label = frame.name ?? frame.kind;
 		const invoke = (args: unknown) =>
