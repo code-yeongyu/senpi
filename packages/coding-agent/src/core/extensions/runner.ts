@@ -164,6 +164,7 @@ import {
 	twoSidedExtensions,
 } from "./two-sided-forwarding.ts";
 import { narrowSkillAllowList } from "../skill-allow-list.ts";
+import { contextForCall } from "./call-context.ts";
 import { combinedToolCallSignal } from "./tool-call-signal.ts";
 import { ToolCallWork } from "./tool-call-work.ts";
 import { toolResultHandlerTimeoutMs, waitForToolHook } from "./tool-hook-wait.ts";
@@ -190,6 +191,17 @@ const RUNTIME_CONTEXT_MEMBERS: ReadonlySet<string> = new Set<keyof ExtensionRunt
 	"extensionConnectsMcpServers",
 	"signal",
 ]);
+
+/** Members with state of the call they were made for: its extension's path, or the compaction it began. */
+type CallContextMembers = Pick<
+	ExtensionContext,
+	| "onUserActivity"
+	| "prepareProviderRequest"
+	| "beginCompaction"
+	| "updateCompaction"
+	| "endCompaction"
+	| "applyCompaction"
+>;
 
 /** Session identity a context of a runner without a session does not have; dispatchers treat its absence as context-free. */
 const SESSION_IDENTITY_MEMBERS = new Set(["sessionManager", "goalStoreFile"]);
@@ -241,7 +253,7 @@ function loopSideUnbound(member: string): Error {
  * Narrow a context of a runner without a session to its runtime members (senpi#5223), plus `boundMembers`: runtime
  * facts the runner's host bound itself (S27a), which a runner without a session would otherwise answer with defaults.
  */
-function withoutSession(context: ExtensionContext, boundMembers: ReadonlySet<string>): void {
+function withoutSession(context: object, boundMembers: ReadonlySet<string>): void {
 	for (const key of Reflect.ownKeys(context)) {
 		if (typeof key !== "string" || RUNTIME_CONTEXT_MEMBERS.has(key) || boundMembers.has(key)) continue;
 		if (SESSION_IDENTITY_MEMBERS.has(key)) {
@@ -811,6 +823,8 @@ export class ExtensionRunner {
 	});
 	private getSystemPromptOptionsFn: () => BuildSystemPromptOptions = () => ({ cwd: this.cwd });
 	private readonly sessionlessBoundMembers = new Set<string>();
+	/** What every context of this runner shares, made with the first one. */
+	private contextSurface: Omit<ExtensionContext, keyof CallContextMembers> | undefined;
 	private getPromptCachePrefixRequestFn: ExtensionContextActions["getPromptCachePrefixRequest"] = undefined;
 	private onUserActivityFn: ExtensionContextActions["onUserActivity"];
 	private getAgentDirFn: () => string = () => getAgentDir();
@@ -926,6 +940,8 @@ export class ExtensionRunner {
 		 */
 		readonly scopedModels?: () => readonly ScopedModel[] | undefined;
 	}): void {
+		// The surface refuses the members a runner without a session was not given; the ones bound here change that.
+		this.contextSurface = undefined;
 		this.runtime.getAllTools = facts.getAllTools;
 		if (facts.getAgentDir !== undefined) this.getAgentDirFn = facts.getAgentDir;
 		this.isProjectTrustedFn = facts.isProjectTrusted;
@@ -1821,8 +1837,9 @@ export class ExtensionRunner {
 		this.toolHookLifecycleObserver?.(event);
 	}
 
+	/** `context` must be fresh from createContext(): the run's status updater is set on it. */
 	private beginToolHookRun(
-		baseContext: ExtensionContext,
+		context: ExtensionContext,
 		run: {
 			hookName: ExtensionToolHookName;
 			toolName: string;
@@ -1845,9 +1862,6 @@ export class ExtensionRunner {
 		let statusMessage = this.getToolHookStatusMessage(run.extensionPath, run.hookName);
 		let ended = false;
 		this.emitToolHookLifecycleEvent({ ...base, phase: "start", statusMessage });
-		// Property descriptors keep the guarded getters from createContext() lazy; a
-		// spread would freeze their current values and bypass stale-instance checks.
-		const context = Object.defineProperties({}, Object.getOwnPropertyDescriptors(baseContext)) as ExtensionContext;
 		context.updateToolHookStatus = (update: string) => {
 			if (ended) return;
 			statusMessage = sanitizedToolHookStatusMessage(update);
@@ -1995,12 +2009,81 @@ export class ExtensionRunner {
 	 */
 	createContext(excludeBeforeProviderRequestExtensionPath?: string): ExtensionContext {
 		const runner = this;
-		const getModel = this.getModel;
-		const getServiceTier = this.getServiceTier;
-		const getEffectiveServiceTier = this.getEffectiveServiceTier;
-		const getScopedModels = this.getScopedModels;
+		this.contextSurface ??= this.createContextSurface();
 		let compactionSignal: AbortSignal | undefined;
-		const context: ExtensionContext = {
+		const own: CallContextMembers = {
+			onUserActivity: (listener) => {
+				runner.assertActive();
+				const unsubscribe = runner.onUserActivityFn?.((kind) => {
+					try {
+						listener(kind);
+					} catch (error) {
+						runner.emitError({
+							extensionPath: excludeBeforeProviderRequestExtensionPath ?? RUNTIME_EXTENSION_PATH,
+							event: "user_activity",
+							...extensionFailureFields(error),
+						});
+					}
+				});
+				return runner.runtime.trackEventBusSubscription(unsubscribe ?? (() => {}));
+			},
+			prepareProviderRequest: async (messages, options) => {
+				runner.assertActive();
+				return runner.prepareProviderRequest(messages, excludeBeforeProviderRequestExtensionPath, options);
+			},
+			beginCompaction: (options) => {
+				runner.assertActive();
+				compactionSignal = runner.beginCompactionFn?.(options);
+				return compactionSignal;
+			},
+			updateCompaction: (options) => {
+				runner.assertActive();
+				runner.updateCompactionFn?.({ ...options, signal: options.signal ?? compactionSignal });
+			},
+			endCompaction: (options) => {
+				runner.assertActive();
+				runner.endCompactionFn?.({ ...options, signal: options.signal ?? compactionSignal });
+			},
+			applyCompaction: (precomputed, options) => {
+				runner.assertActive();
+				return runner.applyCompactionFn(precomputed, { ...options, signal: options.signal ?? compactionSignal });
+			},
+		};
+		if (this.sessionManager === undefined) {
+			withoutSession(own, this.sessionlessBoundMembers);
+			const call = this.loopHookCallFn?.();
+			if (call !== undefined)
+				Object.defineProperties(own, {
+					sessionManager: { configurable: true, enumerable: true, value: call.sessionManager },
+					signal: { configurable: true, enumerable: true, value: call.signal },
+					isIdle: { configurable: true, enumerable: true, value: call.isIdle },
+					hasPendingMessages: { configurable: true, enumerable: true, value: call.hasPendingMessages },
+					ui: {
+						configurable: true,
+						enumerable: true,
+						value: withLoopNotices(this.contextSurface.ui, call.notify),
+					},
+				});
+		}
+		const context: ExtensionContext = contextForCall(own, this.contextSurface);
+		if (this.questionInput) {
+			bindQuestionInput(context, () => {
+				runner.assertActive();
+				// The answer's own sendUserMessage follows synchronously and takes this token at admission.
+				runner.personAnswerPending = true;
+				queueMicrotask(() => {
+					runner.personAnswerPending = false;
+				});
+				runner.questionInput?.();
+			});
+		}
+		return context;
+	}
+
+	/** The members every context of this runner shares. They read the runner when they are used, never when made. */
+	private createContextSurface(): Omit<ExtensionContext, keyof CallContextMembers> {
+		const runner = this;
+		const surface: Omit<ExtensionContext, keyof CallContextMembers> = {
 			offload: (id: string, args: unknown, options?: OffloadOptions) => {
 				runner.assertActive();
 				if (runner.offloadFn === undefined)
@@ -2069,19 +2152,19 @@ export class ExtensionRunner {
 			},
 			get model() {
 				runner.assertActive();
-				return getModel();
+				return runner.getModel();
 			},
 			get serviceTier() {
 				runner.assertActive();
-				return getServiceTier();
+				return runner.getServiceTier();
 			},
 			get effectiveServiceTier() {
 				runner.assertActive();
-				return getEffectiveServiceTier();
+				return runner.getEffectiveServiceTier();
 			},
 			get scopedModels() {
 				runner.assertActive();
-				return getScopedModels();
+				return runner.getScopedModels();
 			},
 			get thinkingLevel() {
 				runner.assertActive();
@@ -2215,21 +2298,6 @@ export class ExtensionRunner {
 				runner.assertActive();
 				return runner.getPromptCacheKeepAliveSettingsFn();
 			},
-			onUserActivity: (listener) => {
-				runner.assertActive();
-				const unsubscribe = runner.onUserActivityFn?.((kind) => {
-					try {
-						listener(kind);
-					} catch (error) {
-						runner.emitError({
-							extensionPath: excludeBeforeProviderRequestExtensionPath ?? RUNTIME_EXTENSION_PATH,
-							event: "user_activity",
-							...extensionFailureFields(error),
-						});
-					}
-				});
-				return runner.runtime.trackEventBusSubscription(unsubscribe ?? (() => {}));
-			},
 			getLookAtSettings: () => {
 				runner.assertActive();
 				return runner.getLookAtSettingsFn();
@@ -2254,28 +2322,11 @@ export class ExtensionRunner {
 				runner.assertActive();
 				runner.compactFn(options);
 			},
-			prepareProviderRequest: async (messages, options) => {
-				runner.assertActive();
-				return runner.prepareProviderRequest(messages, excludeBeforeProviderRequestExtensionPath, options);
-			},
 			getPromptCachePrefixRequest: async (options) => {
 				runner.assertActive();
 				const build = runner.getPromptCachePrefixRequestFn;
 				if (build === undefined) return { status: "skipped", reason: "the host builds no prompt-cache prefix" };
 				return await build(options);
-			},
-			beginCompaction: (options) => {
-				runner.assertActive();
-				compactionSignal = runner.beginCompactionFn?.(options);
-				return compactionSignal;
-			},
-			updateCompaction: (options) => {
-				runner.assertActive();
-				runner.updateCompactionFn?.({ ...options, signal: options.signal ?? compactionSignal });
-			},
-			endCompaction: (options) => {
-				runner.assertActive();
-				runner.endCompactionFn?.({ ...options, signal: options.signal ?? compactionSignal });
 			},
 			getMessageRevision: () => {
 				runner.assertActive();
@@ -2284,10 +2335,6 @@ export class ExtensionRunner {
 			recordUsage: (kind, model, usage) => {
 				runner.assertActive();
 				runner.recordUsageFn?.(kind, model, usage);
-			},
-			applyCompaction: (precomputed, options) => {
-				runner.assertActive();
-				return runner.applyCompactionFn(precomputed, { ...options, signal: options.signal ?? compactionSignal });
 			},
 			getSystemPrompt: () => {
 				runner.assertActive();
@@ -2314,30 +2361,8 @@ export class ExtensionRunner {
 				return runner.extensionConnectsMcpServers();
 			},
 		};
-		if (this.questionInput) {
-			bindQuestionInput(context, () => {
-				runner.assertActive();
-				// The answer's own sendUserMessage follows synchronously and takes this token at admission.
-				runner.personAnswerPending = true;
-				queueMicrotask(() => {
-					runner.personAnswerPending = false;
-				});
-				runner.questionInput?.();
-			});
-		}
-		if (this.sessionManager === undefined) {
-			withoutSession(context, this.sessionlessBoundMembers);
-			const call = this.loopHookCallFn?.();
-			if (call !== undefined)
-				Object.defineProperties(context, {
-					sessionManager: { configurable: true, enumerable: true, value: call.sessionManager },
-					signal: { configurable: true, enumerable: true, value: call.signal },
-					isIdle: { configurable: true, enumerable: true, value: call.isIdle },
-					hasPendingMessages: { configurable: true, enumerable: true, value: call.hasPendingMessages },
-					ui: { configurable: true, enumerable: true, value: withLoopNotices(context.ui, call.notify) },
-				});
-		}
-		return context;
+		if (this.sessionManager === undefined) withoutSession(surface, this.sessionlessBoundMembers);
+		return surface;
 	}
 
 	/**
@@ -2415,13 +2440,7 @@ export class ExtensionRunner {
 	}
 
 	createCommandContext(): ExtensionCommandContext {
-		// Use property descriptors instead of object spread so the guarded getters from
-		// createContext() stay lazy. A spread would eagerly read them once and freeze the
-		// old values into the returned object, bypassing stale-instance checks.
-		const context = Object.defineProperties(
-			{},
-			Object.getOwnPropertyDescriptors(this.createContext()),
-		) as ExtensionCommandContext;
+		const context = this.createContext() as ExtensionCommandContext;
 		context.waitForIdle = () => {
 			this.assertActive();
 			return this.waitForIdleFn();
@@ -3262,13 +3281,8 @@ export class ExtensionRunner {
 				halted: () => options.signal?.aborted === true,
 				start: (index) => {
 					const { ext, handler } = at(index);
-					// Keep guarded context getters lazy while giving each handler its
-					// own legacy omitted-signal ownership slot.
-					const ctx = Object.defineProperties(
-						{},
-						Object.getOwnPropertyDescriptors(this.createContext(ext.path)),
-					) as ExtensionContext;
-					// Defined, not assigned: on a runner without a session the copied member is a loop-side getter.
+					const ctx = this.createContext(ext.path);
+					// Defined, not assigned: on a runner without a session the member is a loop-side getter.
 					Object.defineProperty(ctx, "getSystemPrompt", {
 						configurable: true,
 						enumerable: true,
