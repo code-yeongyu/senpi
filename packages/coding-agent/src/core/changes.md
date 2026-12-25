@@ -1,3 +1,60 @@
+## 2026-12-25 - models.json accepts optional releaseDate (senpi#9674)
+
+### What changed
+
+- `packages/coding-agent/src/core/provider-composer.ts`: `modelFromJson()` copies `definition.releaseDate` (falling back to the catalog row), and `applyModelOverride()` preserves or overrides it.
+- `packages/coding-agent/src/core/egress/classify.ts`: `releaseDate` is a public field of a model and of an override.
+- `packages/coding-agent/src/core/remote-catalog-merge.ts`: a bundled row without a `releaseDate` takes the remote row's; a date it has is kept. A remote row whose `releaseDate` is not a string is refused like any other malformed row.
+
+### Why
+
+- A user model or override in models.json can carry the same date metadata the catalog now uses, and an override must not drop the catalog date.
+
+### Why an extension could not handle it
+
+- models.json model composition runs in core before extensions load.
+
+### Expected merge conflict zones
+
+- LOW: `applyModelOverride()` and `modelFromJson()`.
+
+## 2026-12-25 - Session replacements run one at a time (senpi#9665)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session-runtime.ts`: `newSession`, `switchSession`, `fork` and `importFromJsonl` take their turn after the before-handlers, and refuse when the session named in `expectedSessionId` is no longer live by then. A replacement from an extension whose session is being replaced is cancelled instead of queued.
+
+### Why
+
+- Another replacement can finish while the before-handlers of one run, so a comparison made before them can be out of date.
+
+### Why an extension could not handle it
+
+- The runtime owns the live session; an extension sees only its own replacement.
+
+### Expected merge conflict zones
+
+- MEDIUM: the bodies of the four methods are indented one level deeper.
+
+## 2026-12-25 - The projected summary counts its retained answers (senpi#9666)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-manager.ts`: `annotateRetainedAnswers` counts the usage-reporting answers a compaction retained, from the order of the selected branch, on every projection. Nothing new is stored.
+- `packages/coding-agent/src/core/messages.ts`: `convertToLlm` passes the number on.
+
+### Why
+
+- A backward clock step made the first request after a compaction fail as "context window exhausted".
+
+### Why an extension could not handle it
+
+- The projection and the conversion are core; a context hook sees the messages only after them.
+
+### Expected merge conflict zones
+
+- LOW: the end of `projectSession` and the `compactionSummary` case in `messages.ts`.
+
 ## 2026-12-25 - Every summary call of a compaction writes a usage row (senpi#7686)
 
 ### What changed

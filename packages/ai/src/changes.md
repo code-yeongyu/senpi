@@ -1,3 +1,39 @@
+## 2026-12-25 - Models carry an optional releaseDate (senpi#9674)
+
+### What changed
+
+- `packages/ai/src/types.ts`: `BaseModel` gains optional `releaseDate?: string`, kept verbatim from models.dev (for example `"2026-10-07"`).
+
+### Why
+
+- Clients such as desktop model pickers need the release date on engine-reported model rows; `get_available_models` spreads the model.
+
+### Why an extension could not handle it
+
+- The shared model shape is the package's provider contract.
+
+### Expected merge conflict zones
+
+- LOW: `BaseModel` in `packages/ai/src/types.ts`.
+
+## 2026-12-25 - `UserMessage.retainedAnswers` (senpi#9666)
+
+### What changed
+
+- `packages/ai/src/types.ts`: a request-only field on a compaction summary, holding how many of the usage-reporting answers after it are retained.
+
+### Why
+
+- The estimate sees only messages, and neither their order nor their times tell where the retained part ends.
+
+### Why an extension could not handle it
+
+- The message type belongs to the package.
+
+### Expected merge conflict zones
+
+- LOW: the `UserMessage` interface in `types.ts`.
+
 ## 2026-12-23 - The wait a server names is read on a 503 and in a stream error (senpi#9495)
 
 ### What changed
