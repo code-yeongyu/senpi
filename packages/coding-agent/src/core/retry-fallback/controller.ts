@@ -289,7 +289,7 @@ export class RetryFallbackController {
 	/**
 	 * A return that keeps the conversation costs nothing to try. One that shortens it loses context for good, or fails
 	 * the prompt when the original cannot write the summary, so it waits out a known hold and then needs one answer
-	 * from the original; a failed answer starts the next hold.
+	 * from the original; a failed answer starts the next hold. Inside a run it waits for the next turn.
 	 */
 	private async canReturnTo(model: Model<Api>, state: ActiveFallbackState, waiting: WaitingPrompt): Promise<boolean> {
 		if (!this.deps.probeModel || !this.deps.returnWouldCompact?.(model, waiting.tokens ?? 0)) return true;
@@ -298,7 +298,7 @@ export class RetryFallbackController {
 		// The recovery check may have claimed the circuit's single probe; the request below takes its own.
 		this.probes.release();
 		if (isHeld()) await releaseOnCredentialChange(state, model, this.deps, this.unusable);
-		if (isHeld()) return false;
+		if (isHeld() || waiting.midRun) return false;
 		const { ok, errorMessage } = await this.deps.probeModel(model, waiting.signal);
 		// A model picked by hand during the wait ended this episode.
 		if (this.state !== state) return false;

@@ -862,10 +862,21 @@ interface FallbackWindow {
 	readonly current: { readonly provider: string; readonly modelId: string };
 }
 
-/** The fallback `path` ends in, when no return or manual switch closed it. */
+/** The fallback `path` ends in, when no return, manual switch or later answer from the original closed it. */
 export function trailingFallbackWindow(path: readonly SessionEntry[]): FallbackWindow | undefined {
 	let window: FallbackWindow | undefined;
 	for (const entry of path) {
+		if (window && entry.type === "message" && entry.message.role === "assistant") {
+			const { stopReason, model } = entry.message;
+			const provider = normalizeProviderId(entry.message.provider);
+			const { original, current } = window;
+			// A provider may answer under another id than the catalog's: such an answer is the original's when only it fits.
+			const byOriginal =
+				provider === original.provider &&
+				(model === original.modelId || (provider !== current.provider && model !== current.modelId));
+			if (byOriginal && stopReason !== "error" && stopReason !== "aborted") window = undefined;
+			continue;
+		}
 		if (entry.type !== "model_change") continue;
 		if (entry.reason !== "fallback") {
 			window = undefined;

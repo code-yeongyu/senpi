@@ -14414,7 +14414,7 @@ export class AgentSession {
 			// when nothing is pending) precedes the admission revalidation below so that check
 			// samples the restored model's context window - the same ordering the
 			// retry-continuation restore uses.
-			await this._maybeRestoreFallbackPrimary("continuation");
+			await this._maybeRestoreFallbackPrimary("continuation", { midRun: true });
 
 			const recompacted = await this._revalidateScheduledContinuationAdmission();
 			if (this.agent.state.isStreaming) return "taken-over";
@@ -16654,7 +16654,7 @@ export class AgentSession {
 
 		// Turn boundary: a suppression that expired during the backoff sleep lets
 		// the retry continue on the restored primary instead of the fallback model.
-		await this._maybeRestoreFallbackPrimary("continuation");
+		await this._maybeRestoreFallbackPrimary("continuation", { midRun: true });
 
 		// Model fallback (or reversion) can select a smaller context window after
 		// the prior retry checks. Revalidate canonical session context immediately

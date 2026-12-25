@@ -30,8 +30,10 @@ export type FallbackScope = "turn" | "session";
 /** Absent: the original recovered after its cooldown. `fallback-unusable`: the fallback itself could not serve. */
 export type FallbackRevertCause = "fallback-unusable";
 export type CircuitFailure = Pick<AssistantMessage, "errorMessage" | "errorCause"> & { retryAfterMs?: number };
-/** The prompt a turn boundary was reached for. */
+/** What waits for the restore: the prompt of a starting turn, or a run already under way. */
 export interface WaitingPrompt {
+	/** A retry or a continuation of the current run, which must not wait for a check of the original. */
+	readonly midRun?: true;
 	readonly tokens?: number;
 	readonly signal?: AbortSignal;
 }

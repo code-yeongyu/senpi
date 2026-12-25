@@ -5,7 +5,7 @@ import type { AgentSession } from "../../../src/core/agent-session.ts";
 import { emitProviderAccountsChanged } from "../../../src/core/extensions/builtin/anthropic-subscription/account-events.ts";
 import type { InitialModelProvenance } from "../../../src/core/model-resolver.ts";
 import { createAgentSession } from "../../../src/core/sdk.ts";
-import { SessionManager } from "../../../src/core/session-manager.ts";
+import { SessionManager, trailingFallbackWindow } from "../../../src/core/session-manager.ts";
 import { InteractiveMode } from "../../../src/modes/interactive/interactive-mode.ts";
 import { getModelRuntime } from "../../model-runtime-test-utils.ts";
 import { registerFallbackModels } from "../fallback-provider-fixture.ts";
@@ -44,7 +44,7 @@ describe("returning to a smaller original model after a fallback", () => {
 	): Promise<{
 		harness: Harness;
 		original: Original;
-		fallback: { limited: boolean };
+		fallback: { limited: boolean; answer?: () => AssistantMessage };
 		requests: () => string[];
 	}> {
 		const harness = await createHarness({
@@ -59,7 +59,7 @@ describe("returning to a smaller original model after a fallback", () => {
 				retry: {
 					enabled: true,
 					baseDelayMs: 1,
-					maxRetries: 0,
+					maxRetries: 1,
 					fallbackRevertPolicy: policy,
 					fallbackChains: { "faux/faux-1": ["other-faux/faux-2"] },
 				},
@@ -68,9 +68,10 @@ describe("returning to a smaller original model after a fallback", () => {
 		harnesses.push(harness);
 		registerFallbackModels(harness, "other-faux", ["faux-2", "faux-3"]);
 		const original: Original = { limited: true };
-		const fallback = { limited: false };
+		const fallback: { limited: boolean; answer?: () => AssistantMessage } = { limited: false };
 		const respond: FauxResponseFactory = async (_context, options, _state, model) => {
 			if (model.id !== "faux-1") {
+				if (fallback.answer) return fallback.answer();
 				return fallback.limited
 					? fauxAssistantMessage("", { stopReason: "error", errorMessage: STATED_RESET })
 					: fauxAssistantMessage("fallback answer");
@@ -266,6 +267,54 @@ describe("returning to a smaller original model after a fallback", () => {
 			expect(requests()).toEqual(["faux-1 check", "faux-1"]);
 		},
 	);
+
+	it("does not check the original inside a run, only at the next turn", async () => {
+		const { harness, original, fallback, requests } = await onFallback("cooldown-expiry", STATED_RESET);
+		original.limited = false;
+		fallback.answer = () => {
+			fallback.answer = undefined;
+			return fauxAssistantMessage("", { stopReason: "error", errorMessage: "overloaded_error" });
+		};
+		harness.session.subscribe((event) => {
+			if (event.type === "auto_retry_start") vi.advanceTimersByTime(121 * MINUTE);
+		});
+
+		await harness.session.prompt("the reset passes while the fallback retries");
+		expect(requests()).toEqual(["faux-2", "faux-2"]);
+		expect(await compactions(harness.sessionManager)).toBe(0);
+
+		await harness.session.prompt("next");
+		expect(requests()).toEqual(["faux-1 check", "faux-1"]);
+	});
+
+	it("does not reopen on a fallback after the original has answered again", async () => {
+		const { harness } = await onFallback("turn", STATED_RESET, 0);
+		const { sessionManager } = harness;
+		expect(trailingFallbackWindow(sessionManager.getBranchStructure())).toEqual({
+			original: { provider: "faux", modelId: "faux-1" },
+			current: { provider: "other-faux", modelId: "faux-2" },
+		});
+
+		const { api, provider, id } = harness.getModel();
+		sessionManager.appendMessage({ ...fauxAssistantMessage("original answer"), api, provider, model: id });
+
+		expect(trailingFallbackWindow(sessionManager.getBranchStructure())).toBeUndefined();
+	});
+
+	it("puts a cancelled prompt back into an empty editor only", () => {
+		const cancelled = Object.assign(new Error("Prompt cancelled before acceptance"), { name: "AbortError" });
+		const after = (draft: string, error: Error): string => {
+			let text = draft;
+			const editor = { getText: () => text, setText: (next: string) => void (text = next) };
+			const report = Reflect.get(InteractiveMode.prototype, "reportPromptFailure");
+			Reflect.apply(report, { editor, showError: () => {} }, [error, "typed prompt"]);
+			return text;
+		};
+
+		expect(after("", cancelled)).toBe("typed prompt");
+		expect(after("new draft", cancelled)).toBe("new draft");
+		expect(after("", new Error("another failure"))).toBe("");
+	});
 
 	it("keeps a model picked by hand while the check is waiting", async () => {
 		const { harness, original, requests } = await onFallback("turn", STATED_RESET);
