@@ -8,7 +8,8 @@ import type { RawConfig, ResolvedMcpConfig, ResolvedMcpServer } from "./config-s
 /**
  * Resolve an extension-declared MCP server. Preserves the declared exposure,
  * directTools, filters, lifecycle, and enabled state. A stdio declaration
- * without an explicit `cwd` defaults to the extension's registration cwd.
+ * without an explicit `cwd` defaults to the extension's registration cwd; a
+ * remote one gets none, so its identity and saved catalog hold in every folder.
  */
 export function resolveExtensionMcpServer(
 	name: string,
@@ -17,8 +18,8 @@ export function resolveExtensionMcpServer(
 	registrationCwd: string,
 ): ResolvedMcpServer {
 	refuseMcpReferences(name, raw);
-	const withCwd = { ...raw, cwd: raw.cwd ?? registrationCwd };
-	const config = normalizeServer(withCwd);
+	const declared = normalizeServer(raw);
+	const config = declared.type === "http" ? declared : { ...declared, cwd: raw.cwd ?? registrationCwd };
 	return {
 		config,
 		configHash: hashConfig(config),
