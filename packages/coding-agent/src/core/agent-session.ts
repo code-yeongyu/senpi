@@ -10536,14 +10536,18 @@ export class AgentSession {
 
 		if (this._sizesOnlyStartup || stopped) {
 			// Size inspection makes no model call (#3483), and a person's stop starts none: queue the input instead of
-			// starting a turn.
+			// starting a turn. After a stop it is a steer, which the next turn's first request takes.
 			try {
-				await this._queueFollowUp(text, images, {
-					content: media,
-					textBlocks,
-					details: options?.details,
-					...(stopped ? { source: "extension", inputOrigin, ...(options?.ahead ? { ahead: true } : {}) } : {}),
-				});
+				if (stopped)
+					await this._queueSteer(text, images, {
+						content: media,
+						textBlocks,
+						...(options?.ahead ? { ahead: true } : {}),
+						details: options?.details,
+						source: "extension",
+						inputOrigin,
+					});
+				else await this._queueFollowUp(text, images, { content: media, textBlocks, details: options?.details });
 			} finally {
 				deferredTurnClaim?.resolve("finished-without-start");
 				resolveBindingPromptReadiness?.();

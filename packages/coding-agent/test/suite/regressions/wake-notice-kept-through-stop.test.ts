@@ -221,6 +221,7 @@ describe("a wake notice that meets a person's stop", () => {
 
 		expect(requestCount(fixture)).toBe(2);
 		expect(await copiesInNextRequest(fixture, "[Answer to question q-1]")).toBe(1);
+		expect(requestCount(fixture)).toBe(3);
 	});
 
 	it("still drops an extension's own user message, which asks for a turn", async () => {
