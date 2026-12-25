@@ -156,15 +156,19 @@ describe.skipIf(process.platform === "win32")("background age notice and the tur
 	});
 
 	it("starts no turn while the goal timer is armed, and wakes again once it is not", async () => {
-		const { emit, advance, requests, notices } = await idleSession();
+		const { harness, emit, advance, requests, notices } = await idleSession();
 		emit("goal_continuation_timer_state", { armed: true, kind: "monitor", dueAtMs: Date.now() + 15 * MINUTE });
 		await advance(10);
 		expect(notices()).toEqual([AGE_10]);
 		expect(requests).toHaveLength(0);
 
+		await harness.session.prompt("status?");
+		expect(requests).toHaveLength(1);
+		expect(requests[0]).toContain(JSON.stringify(AGE_10));
+
 		emit("goal_continuation_timer_state", { armed: false, kind: "monitor" });
 		await advance(30);
-		expect(requests).toHaveLength(1);
+		expect(requests).toHaveLength(2);
 	});
 
 	it("wakes at the next notice when a silent monitor let no turn start since the last one", async () => {
