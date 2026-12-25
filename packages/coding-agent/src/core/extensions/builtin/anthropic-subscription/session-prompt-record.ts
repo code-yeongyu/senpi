@@ -21,8 +21,8 @@ export type PromptRecord = {
 	readonly announcedTools: ToolTexts;
 	/** The tools of the first request that are gone, although the sent list still has them. */
 	readonly goneTools: readonly string[];
-	/** The gone tools the model knows of: those of the last answered turn. */
-	readonly toldGoneTools: readonly string[];
+	/** What an answered turn last told the model about a tool: true when it is gone, false when it is back. */
+	readonly toldTools: Readonly<Record<string, boolean>>;
 };
 
 const TOOL_TEXT_DIGEST_LENGTH = 16;
@@ -53,7 +53,7 @@ export function currentToolTexts(options: Options, context: Context, modelId: st
 /** A new lineage's record. In preset mode Claude Code writes the system prompt, where senpi cannot see it change. */
 export function newPromptRecord(options: Options, tools: ToolTexts): PromptRecord | undefined {
 	if (typeof options.systemPrompt !== "string") return undefined;
-	return { inUse: true, tools, announcedTools: {}, goneTools: [], toldGoneTools: [] };
+	return { inUse: true, tools, announcedTools: {}, goneTools: [], toldTools: {} };
 }
 
 /**
@@ -80,7 +80,7 @@ export function nextPromptRecord(
 	if (record === undefined) return undefined;
 	const isGone = (name: string) => current[name] === undefined;
 	if (!record.inUse || systemPromptChanged || changedToolTextRemedy(record, current) !== undefined)
-		return { ...record, inUse: false, goneTools: record.toldGoneTools.filter(isGone) };
+		return { ...record, inUse: false, goneTools: Object.keys(record.toldTools).filter(isGone) };
 	const announced = Object.entries(current).filter(([name]) => record.tools[name] === undefined);
 	return {
 		...record,
@@ -91,12 +91,15 @@ export function nextPromptRecord(
 
 /** An unanswered turn does not count: the retry forks before it, so the model has not seen what it was told there. */
 export function answeredPromptRecord(record: PromptRecord | undefined): PromptRecord | undefined {
-	return record && { ...record, toldGoneTools: record.goneTools };
+	if (record === undefined) return undefined;
+	const { goneTools, toldTools } = record;
+	const names = [...Object.keys(toldTools), ...goneTools];
+	return { ...record, toldTools: Object.fromEntries(names.map((name) => [name, goneTools.includes(name)])) };
 }
 
-function goneToolsNotice({ goneTools, toldGoneTools }: PromptRecord): string {
-	const gone = goneTools.filter((name) => !toldGoneTools.includes(name));
-	const back = toldGoneTools.filter((name) => !goneTools.includes(name));
+function goneToolsNotice({ goneTools, toldTools }: PromptRecord, forked: boolean): string {
+	const gone = goneTools.filter((name) => forked || toldTools[name] !== true);
+	const back = Object.keys(toldTools).filter((name) => !goneTools.includes(name) && (forked || toldTools[name]));
 	return [
 		...(gone.length > 0 ? [`These tools are no longer available. Do not call them: ${gone.join(", ")}`] : []),
 		...(back.length > 0 ? [`These tools are available again: ${back.join(", ")}`] : []),
@@ -105,10 +108,11 @@ function goneToolsNotice({ goneTools, toldGoneTools }: PromptRecord): string {
 
 /**
  * Tells the model which tools of the first request are gone. Claude Code tells it only about announced tools. The
- * context of a prompt hook goes to the end of the conversation, so the cached prefix stays.
+ * context of a prompt hook goes to the end of the conversation, so the cached prefix stays. A fork may have cut off
+ * the turn that told it, so a forked query says all of it again.
  */
-export function withGoneToolsNotice(options: Options, record: PromptRecord | undefined): Options {
-	let notice = record === undefined ? "" : goneToolsNotice(record);
+export function withGoneToolsNotice(options: Options, record: PromptRecord | undefined, forked: boolean): Options {
+	let notice = record === undefined ? "" : goneToolsNotice(record, forked);
 	if (notice === "") return options;
 	const tellOnce = async () => {
 		const additionalContext = notice;

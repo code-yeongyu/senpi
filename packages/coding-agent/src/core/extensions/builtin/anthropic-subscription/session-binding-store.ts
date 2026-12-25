@@ -29,7 +29,7 @@ const storedBindingSchema = z.strictObject({
 			tools: z.record(z.string(), z.string()),
 			announcedTools: z.record(z.string(), z.string()),
 			goneTools: z.array(z.string()).readonly(),
-			toldGoneTools: z.array(z.string()).readonly(),
+			toldTools: z.record(z.string(), z.boolean()),
 		})
 		.optional(),
 });

@@ -23,7 +23,7 @@ const SESSION_ID = "prompt-record";
 const options: Options = { cwd: tmpdir(), systemPrompt: "prompt" };
 
 async function notice(record: ReturnType<typeof newPromptRecord>): Promise<string | undefined> {
-	const hook = withGoneToolsNotice(options, record).hooks?.UserPromptSubmit?.[0]?.hooks[0];
+	const hook = withGoneToolsNotice(options, record, false).hooks?.UserPromptSubmit?.[0]?.hooks[0];
 	const output = await hook?.({} as never, undefined, { signal: new AbortController().signal });
 	return JSON.stringify(output);
 }

@@ -68,13 +68,20 @@ const front = (request: WireRequest) => [
 const messageTexts = (request: WireRequest) =>
 	request.messages.map((message) => uncached([message.role, blocks(message)]));
 
+const toldOfSecond = (request: WireRequest) =>
+	messageTexts(request).flatMap((text) => [
+		...(text.includes(`Do not call them: ${SDK_PREFIX}second`) ? ["gone"] : []),
+		...(text.includes(`available again: ${SDK_PREFIX}second`) ? ["back"] : []),
+	]);
+
 async function conversation(sessionId: string, provider: Record<string, unknown> = {}) {
 	const { requests, send, cwd, claudeConfigDir } = await lane(provider, { gatedMarker: "off", modelId: OPUS });
 	// The check of a restored transcript runs in this process, not in Claude Code.
 	vi.stubEnv("CLAUDE_CONFIG_DIR", claudeConfigDir);
 	const messages: Message[] = [];
+	let prompts = 0;
 	const turn = async (tools: Tool[], systemPrompt = "Rule one.", modelId = OPUS): Promise<WireRequest> => {
-		messages.push({ role: "user", content: `U${messages.length}`, timestamp: messages.length + 1 });
+		messages.push({ role: "user", content: `U${prompts++}`, timestamp: messages.length + 1 });
 		const answer = await send({ systemPrompt, messages: [...messages], tools }, sessionId, modelId);
 		expect(answer.errorMessage).toBeUndefined();
 		messages.push(answer);
@@ -111,7 +118,9 @@ async function conversation(sessionId: string, provider: Record<string, unknown>
 		if (restored === undefined) throw new Error("the stored binding was refused");
 		rememberBinding(restored);
 	};
-	return { turn, restart };
+	/** The user goes back to before the last prompt. */
+	const rewind = () => messages.splice(-2);
+	return { turn, restart, rewind };
 }
 
 afterEach(async () => {
@@ -135,10 +144,20 @@ describe.runIf(claudeCodeExecutable !== undefined)("tools that change during a C
 		expect(sentTool(sent[1] as WireRequest, `${SDK_PREFIX}added`)?.description).toBe(added.description);
 		expect(sentTool(sent[4] as WireRequest, `${SDK_PREFIX}later`)?.description).toBe(later.description);
 		// The list still has the removed tool, so the model is told once that it is gone and once that it is back.
-		const told = (request: WireRequest, text: string) =>
-			messageTexts(request).filter((message) => message.includes(`${text}: ${SDK_PREFIX}second`)).length;
-		expect(sent.map((request) => told(request, "Do not call them"))).toEqual([0, 0, 1, 1, 1]);
-		expect(sent.map((request) => told(request, "available again"))).toEqual([0, 0, 0, 0, 1]);
+		expect(sent.map(toldOfSecond)).toEqual([[], [], ["gone"], ["gone"], ["gone", "back"]]);
+	});
+
+	it("are told again after the user goes back to before the turn that told it", async () => {
+		const { turn, rewind } = await conversation("rewound");
+		const [first, second] = [tool("first"), tool("second")];
+		await turn([first, second]);
+		await turn([first, second]);
+		await turn([first]);
+		rewind();
+		expect(toldOfSecond(await turn([first]))).toEqual(["gone"]);
+		await turn([first, second]);
+		rewind();
+		expect(toldOfSecond(await turn([first, second]))).toEqual(["gone", "back"]);
 	});
 
 	const changes = [

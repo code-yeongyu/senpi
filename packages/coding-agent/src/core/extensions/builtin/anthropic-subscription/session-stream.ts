@@ -32,13 +32,7 @@ import {
 	sanitizeTerminalFailure,
 	stageContinuityDecision,
 } from "./session-observability.ts";
-import {
-	changedToolTextRemedy,
-	currentToolTexts,
-	newPromptRecord,
-	nextPromptRecord,
-	withGoneToolsNotice,
-} from "./session-prompt-record.ts";
+import { changedToolTextRemedy, currentToolTexts, newPromptRecord, nextPromptRecord } from "./session-prompt-record.ts";
 import { bindingFromEntry, bindingInvalidationReason, forgetBinding, getBinding } from "./session-reattach.ts";
 import {
 	type AnthropicSubscriptionSessionEntry,
@@ -208,7 +202,7 @@ async function createResidentAttempt(
 			if (!binding) throw new Error("Anthropic Subscription continuity binding is unavailable");
 			({ entry, from } = await reattachRecoveringCheckpoint({
 				binding,
-				options: withGoneToolsNotice(auth.options, binding.promptRecord),
+				options: auth.options,
 				...(decision.kind === "fork" ? { atUuid: decision.atUuid } : {}),
 				...(input.streamOptions.signal ? { signal: input.streamOptions.signal } : {}),
 				currentHashes: hashes,
