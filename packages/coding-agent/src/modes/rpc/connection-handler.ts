@@ -485,6 +485,16 @@ export function createRpcConnectionHandler(
 	// True only while THIS connection's own command drives a replacement; the issuer
 	// already learns the new identity from its command response.
 	let replacementIssuedHere = false;
+	/** The session replacements running through this handler: a client's and an extension's. */
+	const replacing = new Set<Promise<unknown>>();
+	const tracked = async <T>(work: Promise<T>): Promise<T> => {
+		replacing.add(work);
+		try {
+			return await work;
+		} finally {
+			replacing.delete(work);
+		}
+	};
 	let session = runtimeHost.session;
 	/** The bound session's identity, recorded when it was bound: what a replacement announces as the outgoing one. */
 	let boundIdentity: { readonly sessionId: string; readonly sessionFile: string | undefined } | undefined;
@@ -1218,9 +1228,9 @@ export function createRpcConnectionHandler(
 					mode: "rpc",
 					commandContextActions: {
 						waitForIdle: () => session.agent.waitForIdle(),
-						newSession: async (options) => runtimeHost.newSession(options),
+						newSession: async (options) => tracked(runtimeHost.newSession(options)),
 						fork: async (entryId, forkOptions) => {
-							const result = await runtimeHost.fork(entryId, forkOptions);
+							const result = await tracked(runtimeHost.fork(entryId, forkOptions));
 							return { cancelled: result.cancelled };
 						},
 						navigateTree: async (targetId, options) => {
@@ -1250,7 +1260,7 @@ export function createRpcConnectionHandler(
 							return { cancelled: result.cancelled, unchanged: result.unchanged, entryId: result.entryId };
 						},
 						switchSession: async (sessionPath, options) => {
-							return runtimeHost.switchSession(sessionPath, options);
+							return tracked(runtimeHost.switchSession(sessionPath, options));
 						},
 						reload: async () => {
 							await refreshLoadedSurfacesAfter(async () => {
@@ -1459,8 +1469,6 @@ export function createRpcConnectionHandler(
 		setSessionFastMode: (enabled) => session.setSessionFastMode(enabled),
 	});
 
-	/** The session replacements this handler is running. */
-	const replacing = new Set<Promise<unknown>>();
 	/**
 	 * Runs a command that replaces the session. While another replacement runs, `session` is still the outgoing one, so a
 	 * command that names its session waits for that one to end and is compared again before it starts its own.
@@ -1471,13 +1479,7 @@ export function createRpcConnectionHandler(
 			const replaced = identityRefusal(command, session.sessionId, "another_session");
 			if (replaced !== undefined) return replaced;
 		}
-		const work = run();
-		replacing.add(work);
-		try {
-			return await work;
-		} finally {
-			replacing.delete(work);
-		}
+		return tracked(run());
 	};
 
 	// Handle a single command

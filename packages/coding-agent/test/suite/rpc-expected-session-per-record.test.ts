@@ -229,6 +229,46 @@ it("compares again in the session's own handler", async () => {
 	}
 });
 
+// The switch stays held until the client's record is in, so the record always meets a running replacement.
+const HELD_REPLACEMENT = `export default function (pi) {
+	let held;
+	pi.on("session_before_switch", (_event, ctx) => {
+		if (held) return;
+		held = Promise.withResolvers();
+		ctx.ui.notify("held");
+		return held.promise;
+	});
+	pi.registerCommand("replace", { description: "Replace the session", handler: (_args, ctx) => ctx.newSession() });
+	pi.registerCommand("release", { description: "Let the replacement go on", handler: () => held.resolve() });
+}`;
+
+it.each(["in-process", "worker"] as const)(
+	"refuses a replacement that names the session an extension is replacing on a %s host",
+	async (sessionRuntime) => {
+		const host = await startWorkerHost(HELD_REPLACEMENT, { socket: true, sessionRuntime });
+		try {
+			const caller = await host.connect();
+			const opened = await caller.request({ type: "open_session", cwd: host.cwd });
+			const sessionId = opened.data?.sessionId;
+			const first = opened.data?.state?.sessionId;
+			const held = caller.wait((record) => record.message === "held");
+			const byExtension = caller.request({ type: "prompt", message: "/replace", sessionId });
+			await held;
+			const byClient = caller.request({ type: "new_session", sessionId, expectedDurableSessionId: first });
+			await caller.request({ type: "get_state", sessionId });
+			await caller.request({ type: "prompt", message: "/release", sessionId });
+
+			expect(await byClient).toMatchObject({ success: false, errorCode: "session_identity_mismatch" });
+			await byExtension;
+			const { data } = await caller.request({ type: "get_state", sessionId });
+			const replacements = caller.records.filter((record) => record.type === "session_replaced");
+			expect(replacements).toMatchObject([{ replacedSessionId: first, durableSessionId: data?.sessionId }]);
+		} finally {
+			await host.dispose();
+		}
+	},
+);
+
 it.skipIf(process.platform === "win32")("passes on a predecessor's refusal of a dialog answer", async () => {
 	const host = await successorWithPredecessorClaim(cleanups);
 	await host.predecessorHolds();
