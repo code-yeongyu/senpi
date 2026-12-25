@@ -149,6 +149,10 @@ describe.skipIf(process.platform === "win32")("background age notice and the tur
 		expect(requests[0]).toContain(JSON.stringify(AGE_10));
 		expect(requests[0]).toContain("DEPLOYED");
 		expect(getUserTexts(harness)).toEqual(["start the job"]);
+
+		await advance(30);
+		expect(notices().at(-1)).toContain("has been running for 40 minutes");
+		expect(requests).toHaveLength(1);
 	});
 
 	it("starts no turn while the goal timer is armed, and wakes again once it is not", async () => {

@@ -46,6 +46,10 @@ notice (subject to `notify`), shows in the TUI, and goes to RPC clients as the
 `terminal_background_age` event ([RPC](rpc.md#background-session-age)). A report that came
 due while the machine slept is sent once, not once per missed interval.
 
+While an unpaused monitor is live or the goal timer is armed, the report does not wake the
+agent by itself: it is recorded and becomes part of the next turn. If no turn has started
+by the session's next report, that one wakes the agent.
+
 Nothing is stopped automatically by default. To stop long sessions at a set age, opt in
 with the `terminal.backgroundAutoReapMinutes` setting, or per call with the `bash`
 parameter `auto_reap_minutes` (which wins over the setting; `0` turns it off for that

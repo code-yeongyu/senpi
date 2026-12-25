@@ -165,7 +165,6 @@ export function registerTerminalExtension(pi: ExtensionAPI): void {
 		onMonitorDurability: () => publishMonitorWakeState(pi, state),
 		parked: false,
 		goalTimerArmed: false,
-		unseenAgeIds: new Set(),
 	};
 	bindNotifiers(pi, state);
 	const toolCtx = buildToolContext(pi, state);
@@ -255,7 +254,10 @@ export function registerTerminalExtension(pi: ExtensionAPI): void {
 
 	pi.on("agent_start", () => {
 		agentBusy = true;
-		state.unseenAgeIds.clear();
+	});
+
+	pi.on("turn_start", () => {
+		state.bundle?.unseenAgeIds.clear();
 	});
 
 	pi.on("agent_end", () => {

@@ -34,8 +34,6 @@ export interface TerminalExtensionState extends PersistenceState {
 	noticeShown: boolean;
 	parked: boolean;
 	goalTimerArmed: boolean;
-	/** Background sessions whose age notice was recorded without a turn, and no turn has started since. */
-	unseenAgeIds: Set<string>;
 }
 
 /** Tests and SDK callers may hand partial contexts without a session manager. */
@@ -100,10 +98,10 @@ export function replayTerminalState(
  * Whether an age notice needs a turn of its own. A live monitor or an armed goal timer wakes the session soon, and that
  * turn carries the notice. A silent monitor may never fire, so a second notice with no turn in between does wake.
  */
-function ageNoticeStartsTurn(state: TerminalExtensionState, id: string): boolean {
-	if (state.unseenAgeIds.delete(id)) return true;
-	if (!state.goalTimerArmed && !state.bundle?.monitors.snapshot().some((monitor) => !monitor.paused)) return true;
-	state.unseenAgeIds.add(id);
+function ageNoticeStartsTurn({ bundle, goalTimerArmed }: TerminalExtensionState, id: string): boolean {
+	if (!bundle || bundle.unseenAgeIds.delete(id)) return true;
+	if (!goalTimerArmed && bundle.monitors.snapshot().every((monitor) => monitor.paused)) return true;
+	bundle.unseenAgeIds.add(id);
 	return false;
 }
 

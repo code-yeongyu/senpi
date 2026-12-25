@@ -33,6 +33,8 @@ const MAX_PARKED_EXITS = 32;
 export class TerminalSessionBundle {
 	readonly manager: TerminalManager;
 	readonly monitors: MonitorRegistry;
+	/** Background sessions whose age notice was recorded without a turn, and no turn has started since. */
+	readonly unseenAgeIds = new Set<string>();
 	#sinks: TerminalEventSinks | null = null;
 	#parkedMonitorEvents: MonitorEvent[] = [];
 	#parkedMonitorEndings: MonitorEndedEvent[] = [];

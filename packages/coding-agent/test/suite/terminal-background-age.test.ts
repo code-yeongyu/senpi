@@ -191,7 +191,7 @@ describe("background session age events", () => {
 });
 
 describe("background age delivery through the extension sinks", () => {
-	function harness() {
+	function harness(terminal = bundle()) {
 		const emitted: Array<{ via: "events" | "rpc"; name: string; data: unknown }> = [];
 		const messages: Array<{ content: string; options: unknown }> = [];
 		const notices: Array<{ text: string; level: string }> = [];
@@ -210,7 +210,7 @@ describe("background age delivery through the extension sinks", () => {
 			ctx,
 			parked: false,
 			goalTimerArmed: false,
-			unseenAgeIds: new Set<string>(),
+			bundle: terminal,
 			manifestWriter: null,
 			ensurePersistence: null,
 			recordedBackgroundIds: new Set<string>(),
@@ -221,7 +221,6 @@ describe("background age delivery through the extension sinks", () => {
 				getMode: () => "wake",
 			}),
 		} as unknown as TerminalExtensionState;
-		const terminal = bundle();
 		terminal.bind(bundleSinks(pi, state));
 		const ageEvents = () =>
 			emitted.filter((entry) => entry.name === TERMINAL_BACKGROUND_AGE_EVENT).map((entry) => entry.via);
@@ -253,6 +252,36 @@ describe("background age delivery through the extension sinks", () => {
 		vi.advanceTimersByTime(5 * MINUTE);
 		terminal.notifyBackgroundReapFailed("bash_9", 5, "EPERM: operation not permitted");
 		expect(messages.map((message) => message.options)).toEqual([{ triggerTurn: true, deliverAs: "steer" }]);
+	});
+
+	it("does not count a paused monitor as something that will wake the session", () => {
+		const { terminal, messages } = harness();
+		const entry = { id: "bash_2", description: "deploy", startedAtMs: T0 };
+		const snapshot = vi.spyOn(terminal.monitors, "snapshot");
+		terminal.notifyBackgroundStart("bash_1", "soak", Date.now());
+		snapshot.mockReturnValue([{ ...entry, paused: false }]);
+		vi.advanceTimersByTime(10 * MINUTE);
+		terminal.unseenAgeIds.clear();
+		snapshot.mockReturnValue([{ ...entry, paused: true }]);
+		vi.advanceTimersByTime(30 * MINUTE);
+		expect(messages.map((message) => message.options)).toEqual([
+			{ triggerTurn: false, deliverAs: "steer" },
+			{ triggerTurn: true, deliverAs: "steer" },
+		]);
+	});
+
+	it("wakes at the next notice when the extension was reloaded after one was recorded without a turn", () => {
+		const first = harness();
+		first.state.goalTimerArmed = true;
+		first.terminal.notifyBackgroundStart("bash_1", "soak", Date.now());
+		vi.advanceTimersByTime(10 * MINUTE);
+		expect(first.messages.map((message) => message.options)).toEqual([{ triggerTurn: false, deliverAs: "steer" }]);
+
+		first.terminal.park();
+		const reloaded = harness(first.terminal);
+		reloaded.state.goalTimerArmed = true;
+		vi.advanceTimersByTime(30 * MINUTE);
+		expect(reloaded.messages.map((message) => message.options)).toEqual([{ triggerTurn: true, deliverAs: "steer" }]);
 	});
 
 	it("says a session was stopped by auto-reap, in the completion notice and as a typed event", () => {
