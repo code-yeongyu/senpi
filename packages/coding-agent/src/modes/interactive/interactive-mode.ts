@@ -2311,7 +2311,7 @@ export class InteractiveMode {
 					sessionTitlePrompt: initialTitlePrompt ?? false,
 				});
 			} catch (error: unknown) {
-				this.reportPromptFailure(error, initialMessage);
+				InteractiveMode.reportPromptFailure(this, error, initialMessage);
 			}
 		}
 
@@ -2320,7 +2320,7 @@ export class InteractiveMode {
 				try {
 					await this.session.prompt(message);
 				} catch (error: unknown) {
-					this.reportPromptFailure(error, message);
+					InteractiveMode.reportPromptFailure(this, error, message);
 				}
 			}
 		}
@@ -2339,7 +2339,7 @@ export class InteractiveMode {
 				this.clearStatusIndicator("working");
 				if (error instanceof UnknownCommandError && this.reportUnknownCommandRejection(error, userInput.text))
 					continue;
-				this.reportPromptFailure(error, userInput.text);
+				InteractiveMode.reportPromptFailure(this, error, userInput.text);
 			} finally {
 				userInput.ticket?.release();
 			}
@@ -2347,10 +2347,10 @@ export class InteractiveMode {
 	}
 
 	/** A prompt cancelled before it was accepted goes back into an empty editor. */
-	private reportPromptFailure(error: unknown, text: string): void {
-		if (error instanceof Error && error.name === "AbortError" && !this.editor.getText().trim())
-			this.editor.setText(text);
-		this.showError(error instanceof Error ? error.message : "Unknown error occurred");
+	private static reportPromptFailure(mode: InteractiveMode, error: unknown, text: string): void {
+		if (error instanceof Error && error.name === "AbortError" && !mode.editor.getText().trim())
+			mode.editor.setText(text);
+		mode.showError(error instanceof Error ? error.message : "Unknown error occurred");
 	}
 
 	private static showStartupAuthNotices(mode: InteractiveMode): void {

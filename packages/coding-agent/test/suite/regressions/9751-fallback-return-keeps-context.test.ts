@@ -306,8 +306,8 @@ describe("returning to a smaller original model after a fallback", () => {
 		const after = (draft: string, error: Error): string => {
 			let text = draft;
 			const editor = { getText: () => text, setText: (next: string) => void (text = next) };
-			const report = Reflect.get(InteractiveMode.prototype, "reportPromptFailure");
-			Reflect.apply(report, { editor, showError: () => {} }, [error, "typed prompt"]);
+			const report = Reflect.get(InteractiveMode, "reportPromptFailure");
+			Reflect.apply(report, InteractiveMode, [{ editor, showError: () => {} }, error, "typed prompt"]);
 			return text;
 		};
 
