@@ -97,11 +97,12 @@ describe("MCP failure diagnosis", () => {
 		const error = await captureError(() => reconnectMcpNow(connection));
 
 		expect(error.message).toContain("no license");
-		expect(await starts()).toBe(5);
+		// A person's reconnect probes again: one start more than an automatic one.
+		expect(await starts()).toBe(6);
 	});
 
 	it("diagnoses again on a manual reconnect through a shared connection", async () => {
-		const { options, root, setReason } = await crashingServer("rerun-shared");
+		const { options, root, setReason, starts } = await crashingServer("rerun-shared");
 		const registry = new HostMcpRegistry();
 		cleanupTasks.push(() => registry.dispose());
 		const lease = registry.attachShared(
@@ -115,6 +116,7 @@ describe("MCP failure diagnosis", () => {
 		const error = await captureError(() => reconnectMcpNow(lease));
 
 		expect(error.message).toContain("no license");
+		expect(await starts()).toBe(6);
 	});
 
 	it("diagnoses again after the server has connected in between", async () => {

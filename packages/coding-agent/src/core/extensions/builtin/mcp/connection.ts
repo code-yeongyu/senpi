@@ -157,6 +157,11 @@ export class ServerConnection {
 		this.#diagnosticReruns = {};
 	}
 
+	/** The next connect probes again: a person asks for a fresh start. */
+	forgetEra(): void {
+		this.#era.forget();
+	}
+
 	refreshCapturedDiagnostics(): void {
 		const current = this.#lastError;
 		if (current === undefined) return;
