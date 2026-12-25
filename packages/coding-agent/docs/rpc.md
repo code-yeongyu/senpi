@@ -3814,8 +3814,8 @@ prompt appends no AGENTS.md without `context.files`.
 Every other grant means nothing to the engine and reaches the session's extensions verbatim as
 `ctx.session.grants` (a `ReadonlySet<string>`, `undefined` for an unrestricted session), on every event of that
 session including `session_start`. An extension enforces its own names with
-`grants === undefined || grants.has("<name>")`; the omo memory component honours `memory.read` and `memory.write`
-that way, and a gateway may send its own forms such as `chat.respond:room:<64 hex>`. A grant is any non-empty string
+`grants === undefined || grants.has("<name>")`, and a gateway may send its own forms such as
+`chat.respond:room:<64 hex>`. Such a grant has an effect only where an extension checks it. A grant is any non-empty string
 of at most 256 characters with no surrounding whitespace and no control character; at most 256 grants. A malformed
 list is refused with `invalid_launch_profile`. The grants are part of the persona: a session replace keeps them, a
 successor generation reopens a parked session with them, and an attach naming other grants (in any order, or none

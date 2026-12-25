@@ -12,6 +12,40 @@
 
 ### Removed
 
+## [2026.12.25-7] - 2026-12-25
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- On a Claude subscription, `--no-session` no longer sends extra requests with the conversation to name sessions nobody sees ([#9757](https://github.com/code-yeongyu/senpi/pull/9757))
+- On a Claude subscription, the first message of a session no longer reaches the model as already answered ([#9758](https://github.com/code-yeongyu/senpi/pull/9758))
+
+### Removed
+
+## [2026.12.25-6] - 2026-12-25
+
+### Breaking Changes
+
+### Added
+
+- RPC clients can list and remove a project's remembered "Always allow" rules with `list_remembered_permissions` and `remove_remembered_permission` ([#9731](https://github.com/code-yeongyu/senpi/pull/9731))
+
+### Changed
+
+- HTML parsing dependencies are refreshed; web search responses have a size limit of 5 MB, and pages that `web_search` and `web_fetch` read have a depth limit of 512 levels ([#9749](https://github.com/code-yeongyu/senpi/pull/9749))
+
+### Fixed
+
+- A long run no longer stops for about a minute at the context limit while its summary is written: the summary is now made in the background a little earlier ([#9643](https://github.com/code-yeongyu/senpi/issues/9643))
+- Tool results no longer vanish from a long run at its second compaction; results that are too long together are shortened from the oldest on ([#9729](https://github.com/code-yeongyu/senpi/pull/9729))
+
+### Removed
+
 ## [2026.12.25-5] - 2026-12-25
 
 ### Breaking Changes

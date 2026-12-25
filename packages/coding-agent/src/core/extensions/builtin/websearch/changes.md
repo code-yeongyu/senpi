@@ -1,3 +1,22 @@
+## 2026-12-25 - Search responses have a size limit and results pages a depth limit (senpi#9748)
+
+### What changed
+
+- `response-body.ts`, `search.ts`: an engine's response is read up to 5 MB.
+- `html-document.ts`: a results page is parsed up to 512 nested levels, by the check in `core/html-page-depth.ts` that `web_fetch` uses, too.
+
+### Why
+
+- Search responses had no limit of their own; `web_fetch` has a size limit.
+
+### Why an extension could not handle it
+
+- The builtin web search reads and parses these pages itself.
+
+### Expected merge conflict zones
+
+- LOW: the two places in `search.ts` that read a page's body.
+
 ## 2026-12-13 - Honor keyless engine cooldowns while queued (senpi#4178)
 
 ### What changed
