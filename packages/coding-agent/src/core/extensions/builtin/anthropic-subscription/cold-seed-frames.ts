@@ -5,6 +5,7 @@ import { appendSdkContentBlocks } from "./content-blocks.ts";
 import type { HistoryTranscript } from "./history-transcript.lazy.ts";
 import type { SeedTranscriptEntry } from "./history-transcript.ts";
 import { sdkFailure, visibleSdkMessage } from "./long-context-retry.ts";
+import { splitNewTurn } from "./new-turn.ts";
 import { CONTINUE_TURN_INSTRUCTION } from "./prompt-bridge.ts";
 import type { PromptCacheTtl } from "./prompt-cache-ttl.ts";
 import { serializedPayloadBytes } from "./prompt-directive-dedupe.ts";
@@ -39,7 +40,7 @@ export type ColdSeedFramesOptions = {
 export function framesApply(context: Context): boolean {
 	const final = context.messages.at(-1);
 	if (final?.role !== "user" && final?.role !== "toolResult") return false;
-	const history = final.role === "user" ? context.messages.slice(0, -1) : context.messages;
+	const history = context.messages.slice(0, splitNewTurn(context.messages).historyLength);
 	return history.some((message) => message.role !== "configurationUpdate" && message.role !== "system");
 }
 
@@ -87,7 +88,7 @@ function seededText(entries: readonly SeedTranscriptEntry[]): ContentBlockParam[
 
 /**
  * Builds a native-frame cold seed (senpi#1977). The history, with the frame image policy applied, becomes a seeded
- * transcript; the querying frame is the final user message, or `CONTINUE_TURN_INSTRUCTION` when the history ends on
+ * transcript; the querying frame is the new turn, or `CONTINUE_TURN_INSTRUCTION` when the history ends on
  * tool results (Claude Code inserts its own one-line assistant before it). The tool-watch note rides on that frame.
  */
 export function buildColdSeedFrames(
@@ -95,9 +96,7 @@ export function buildColdSeedFrames(
 	context: Context,
 	options: ColdSeedFramesOptions,
 ): ColdSeedFrames {
-	const final = context.messages.at(-1);
-	const finalUser = final?.role === "user" ? final : undefined;
-	const historyLength = finalUser ? context.messages.length - 1 : context.messages.length;
+	const { historyLength, newTurn } = splitNewTurn(context.messages);
 	const seed = historyTranscript.buildSeedTranscript(
 		{ ...context, messages: withFrameImages(context, historyLength, options.customToolNameToSdk) },
 		{
@@ -113,9 +112,10 @@ export function buildColdSeedFrames(
 		assistantUuidBySentCount.set(context.messages.slice(0, count).filter(isTransmittedMessage).length, uuid);
 	}
 	const prompt: ContentBlockParam[] = [];
-	if (finalUser === undefined) prompt.push({ type: "text", text: CONTINUE_TURN_INSTRUCTION });
-	else if (!appendSdkContentBlocks(prompt, finalUser.content))
-		prompt.push({ type: "text", text: "(see attached image)" });
+	if (newTurn.length === 0) prompt.push({ type: "text", text: CONTINUE_TURN_INSTRUCTION });
+	for (const message of newTurn) {
+		if (!appendSdkContentBlocks(prompt, message.content)) prompt.push({ type: "text", text: "(see attached image)" });
+	}
 	if (options.toolWatchNote?.trim()) {
 		prompt.push({
 			type: "text",
