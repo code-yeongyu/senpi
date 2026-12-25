@@ -2,7 +2,7 @@ import type { AnthropicSubscriptionAuthLane } from "./options.ts";
 import type { Options, SessionMessage } from "./sdk-boundary.ts";
 import { getSdkBoundary, loadClaudeAgentSdk } from "./sdk-boundary.ts";
 import { logContinuityEvent } from "./session-observability.ts";
-import { type PromptRecord, withGoneToolsNotice } from "./session-prompt-record.ts";
+import { type PromptRecord, toldPromptRecord, withGoneToolsNotice } from "./session-prompt-record.ts";
 import {
 	type AnthropicSubscriptionSessionEntry,
 	closeSession,
@@ -250,7 +250,7 @@ export async function reattachSession(input: ReattachInput): Promise<AnthropicSu
 		modelId: binding.modelId,
 		systemPromptHash: binding.systemPromptHash,
 		toolsetHash: binding.toolsetHash,
-		promptRecord: binding.promptRecord,
+		promptRecord: toldPromptRecord(binding.promptRecord),
 		options: withGoneToolsNotice(input.options, binding.promptRecord, atUuid !== undefined),
 		resume: atUuid ? { sdkSessionId: binding.sdkSessionId, atUuid } : { sdkSessionId: binding.sdkSessionId },
 	});

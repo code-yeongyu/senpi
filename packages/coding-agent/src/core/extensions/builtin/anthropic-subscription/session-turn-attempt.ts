@@ -3,7 +3,6 @@ import { type ContinuityTurnCost, continuityTurnCost } from "./continuity-turn-c
 import { sdkResultFailure } from "./errors.ts";
 import type { SDKMessage, SDKUserMessage } from "./sdk-boundary.ts";
 import { logContinuityEvent } from "./session-observability.ts";
-import { answeredPromptRecord } from "./session-prompt-record.ts";
 import {
 	bindingFromEntry,
 	type ContinuityBinding,
@@ -257,7 +256,6 @@ export function createSessionTurnAttempt(
 				for await (const sdkMessage of queue) yield sdkMessage;
 				const turn = await completion;
 				if (!turn.aborted && successfulTurn(turn.messages)) {
-					entry.promptRecord = answeredPromptRecord(entry.promptRecord);
 					recordSyncedStream(entry, hashes);
 					publishBinding(entry, bindingFromEntry(entry, hashes));
 				} else if (isCurrentGeneration(entry.senpiSessionId, generation)) {

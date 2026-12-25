@@ -21,7 +21,7 @@ export type PromptRecord = {
 	readonly announcedTools: ToolTexts;
 	/** The tools of the first request that are gone, although the sent list still has them. */
 	readonly goneTools: readonly string[];
-	/** What an answered turn last told the model about a tool: true when it is gone, false when it is back. */
+	/** What the model was last told about a tool: true when it is gone, false when it is back. */
 	readonly toldTools: Readonly<Record<string, boolean>>;
 };
 
@@ -89,8 +89,8 @@ export function nextPromptRecord(
 	};
 }
 
-/** An unanswered turn does not count: the retry forks before it, so the model has not seen what it was told there. */
-export function answeredPromptRecord(record: PromptRecord | undefined): PromptRecord | undefined {
+/** The record once the notice is out. It stays in the transcript, answered or not, and a fork says all of it again. */
+export function toldPromptRecord(record: PromptRecord | undefined): PromptRecord | undefined {
 	if (record === undefined) return undefined;
 	const { goneTools, toldTools } = record;
 	const names = [...Object.keys(toldTools), ...goneTools];
