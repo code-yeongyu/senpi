@@ -9,7 +9,7 @@ import * as truncation from "./tool-truncation.ts";
 
 const EMERGENCY_CONTEXT_TARGET_RATIO = 0.95;
 const EMERGENCY_CONTEXT_RELEASE_RATIO = 0.85;
-export function pruneToolResults(messages: AgentMessage[], contextWindow: number, budgetRatio: number): AgentMessage[] {
+function pruneToolResults(messages: AgentMessage[], contextWindow: number, budgetRatio: number): AgentMessage[] {
 	const toolResults = messages
 		.filter((message) => message.role === "toolResult")
 		.map((message) => ({ content: message.content, details: undefined }));
