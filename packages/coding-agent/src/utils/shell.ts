@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import {
+	chooseBashMatch,
 	listWindowsProcessRowsSync,
 	type WindowsProcessRow,
 	windowsTreeKillArgs,
@@ -73,10 +74,11 @@ function findExecutableOnPath(executable: string): string | null {
 				windowsHide: true,
 			});
 			if (result.status === 0 && result.stdout) {
-				const firstMatch = result.stdout.trim().split(/\r?\n/)[0];
-				if (firstMatch && existsSync(firstMatch)) {
-					return firstMatch;
-				}
+				const existing = result.stdout
+					.split(/\r?\n/)
+					.map((line) => line.trim())
+					.filter((match) => match.length > 0 && existsSync(match));
+				return chooseBashMatch(existing);
 			}
 		} catch {
 			// Ignore errors

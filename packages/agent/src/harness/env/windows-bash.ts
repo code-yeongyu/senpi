@@ -23,13 +23,38 @@ export interface BashShellConfig {
 	commandTransport?: "argv" | "stdin";
 }
 
-function isLegacyWslBashPath(path: string): boolean {
+/**
+ * Whether `path` is a bash.exe that starts WSL: Windows' launcher (`System32` or `Sysnative`) or the Store WSL app
+ * execution alias (`Microsoft\WindowsApps`). The alias runs the same legacy bash entry point (`BashMain` in WSL's
+ * `WslClient.cpp`), where `-s` reads the command from stdin, so it gets the same command transport.
+ */
+export function isWslLauncherPath(path: string): boolean {
 	const normalized = path.replace(/\//g, "\\").toLowerCase();
-	return /^[a-z]:\\windows\\(?:system32|sysnative)\\bash\.exe$/.test(normalized);
+	return (
+		/^[a-z]:\\windows\\(?:system32|sysnative)\\bash\.exe$/.test(normalized) ||
+		normalized.endsWith("\\microsoft\\windowsapps\\bash.exe")
+	);
+}
+
+/**
+ * The bash.exe a Windows PATH lookup runs. `where` can list several matches: the WSL launcher first, then the Store
+ * alias (another launcher) and a real bash later on PATH. The first match that is not a WSL launcher wins; with only
+ * launchers, the first one is the fallback.
+ */
+export function chooseBashMatch(matches: readonly string[]): string | null {
+	let launcher: string | null = null;
+	for (const match of matches) {
+		if (isWslLauncherPath(match)) {
+			launcher ??= match;
+			continue;
+		}
+		return match;
+	}
+	return launcher;
 }
 
 export function getBashShellConfig(shell: string): BashShellConfig {
-	return isLegacyWslBashPath(shell) ? { shell, args: ["-s"], commandTransport: "stdin" } : { shell, args: ["-c"] };
+	return isWslLauncherPath(shell) ? { shell, args: ["-s"], commandTransport: "stdin" } : { shell, args: ["-c"] };
 }
 
 type Host = "win32-x64" | "win32-arm64";

@@ -8,6 +8,7 @@ const FLAGS = ["yes", "no"] as const;
 const PATH_BASHES = ["none", "real", "wsl", "wsl-empty"] as const;
 const BUNDLED = ["absent", "ok", "corrupt"] as const;
 const MODES = ["auto", "bundled"] as const;
+const PATH_MORE = ["real", "alias", "alias-real"] as const;
 
 export type ModelCaller = "tool" | "harness" | "kernel" | "config";
 export interface MachineFacts {
@@ -18,6 +19,9 @@ export interface MachineFacts {
 	readonly pathBash: (typeof PATH_BASHES)[number];
 	readonly bundled: (typeof BUNDLED)[number];
 	readonly mode: (typeof MODES)[number];
+}
+export interface WhereMatchFacts extends MachineFacts {
+	readonly pathMore: (typeof PATH_MORE)[number];
 }
 
 interface ModelAnswer {
@@ -32,9 +36,12 @@ const modelNext = new Function(
 	"facts",
 	`${stripTypeScriptTypes(model.replace(/^export /gm, ""))}
 	;({ caller, platform, custom, override, gitBash, pathBash, bundled, mode } = facts);
+	pathMore = facts.pathMore ?? "none";
 	const expected = next();
 	return { expected, firstOption: firstOption(expected) };`,
-) as (facts: MachineFacts & { readonly caller: ModelCaller }) => ModelAnswer;
+) as (
+	facts: MachineFacts & { readonly caller: ModelCaller; readonly pathMore?: WhereMatchFacts["pathMore"] },
+) => ModelAnswer;
 
 /** Every machine the model covers, with the answer its next() gives this caller. */
 export function modelAnswers(caller: ModelCaller): (ModelAnswer & { readonly facts: MachineFacts })[] {
@@ -54,10 +61,55 @@ export function modelAnswers(caller: ModelCaller): (ModelAnswer & { readonly fac
 	return machines.map((facts) => ({ facts, ...modelNext({ ...facts, caller }) }));
 }
 
-/** Only a WSL launcher that no earlier shell beats, beside a usable bundled shell, is worth asking WSL about (senpi#9497). */
-export function mayAskWsl({ platform, gitBash, pathBash, bundled, mode }: MachineFacts): boolean {
-	const launcher = platform === "win32" && gitBash === "no" && (pathBash === "wsl" || pathBash === "wsl-empty");
-	return launcher && bundled === "ok" && mode === "auto";
+/**
+ * Windows machines whose PATH lookup lists several bash.exe matches: the WSL launcher first, then the Store's
+ * WindowsApps alias and/or a real bash later on PATH.
+ */
+export function whereMatchAnswers(caller: ModelCaller): (ModelAnswer & { readonly facts: WhereMatchFacts })[] {
+	const machines = FLAGS.flatMap((gitBash) =>
+		(["wsl", "wsl-empty"] as const).flatMap((pathBash) =>
+			PATH_MORE.flatMap((pathMore) =>
+				BUNDLED.flatMap((bundled) =>
+					MODES.map((mode) => ({
+						platform: "win32" as const,
+						custom: "unset" as const,
+						override: "unset" as const,
+						gitBash,
+						pathBash,
+						bundled,
+						mode,
+						pathMore,
+					})),
+				),
+			),
+		),
+	);
+	return machines.map((facts) => ({ facts, ...modelNext({ ...facts, caller }) }));
+}
+
+/**
+ * Whether the resolver reads the WSL distribution from the registry: only a WSL launcher that no earlier shell beats,
+ * in auto mode, for a caller that may use the bundled shell. A config command keeps the launcher without asking.
+ */
+export function mayAskWsl(
+	{
+		platform,
+		custom,
+		override,
+		gitBash,
+		pathBash,
+		mode,
+		pathMore = "none",
+	}: MachineFacts & {
+		readonly pathMore?: WhereMatchFacts["pathMore"] | "none";
+	},
+	caller: ModelCaller,
+): boolean {
+	if (platform !== "win32" || mode !== "auto" || gitBash === "yes") return false;
+	if (pathMore === "real" || pathMore === "alias-real") return false;
+	if (pathBash !== "wsl" && pathBash !== "wsl-empty") return false;
+	if (caller === "config" || caller === "kernel") return false;
+	return caller === "harness" ? custom === "unset" : custom === "unset" && override === "unset";
 }
 
 export const BUNDLED_DIR = String.raw`C:\senpi\native\shell\win32-x64`;

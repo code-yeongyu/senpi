@@ -28,7 +28,7 @@ describe("start probe (senpi#9395)", () => {
 		expect(createStartProbe(() => result)("bash.exe")).toEqual({ ok: true });
 	});
 
-	it("starts each path once, hidden and with a deadline, and keeps its answer", () => {
+	it("starts each path once, hidden and with a deadline, and keeps its good answer", () => {
 		const spawn = vi.fn((path: string) => (path === "a" ? failure("EACCES") : {}));
 		const probe = createStartProbe(spawn);
 		expect([probe("a"), probe("b"), probe("a"), probe("b")].map(({ ok }) => ok)).toEqual([false, true, false, true]);
@@ -36,7 +36,19 @@ describe("start probe (senpi#9395)", () => {
 		expect(spawn.mock.calls).toEqual([
 			["a", ["-c", "exit 0"], options],
 			["b", ["-c", "exit 0"], options],
+			["a", ["-c", "exit 0"], options],
 		]);
+	});
+
+	it("probes a refused start again on the next command and keeps only a good answer", () => {
+		let allowed = false;
+		const spawn = vi.fn((path: string) => (path === "a" && !allowed ? failure("EACCES") : {}));
+		const probe = createStartProbe(spawn);
+		expect(probe("a")).toEqual({ ok: false, code: "EACCES" });
+		allowed = true;
+		expect(probe("a")).toEqual({ ok: true });
+		expect(probe("a")).toEqual({ ok: true });
+		expect(spawn).toHaveBeenCalledTimes(2);
 	});
 });
 
@@ -77,7 +89,7 @@ describe("the production locator", () => {
 		},
 	);
 
-	it("reports a start the system refuses to every caller with the hint, after one probe", () => {
+	it("reports a start the system refuses to every caller with the hint, and uses the shell once it is allowed", () => {
 		root = mkdtempSync(join(tmpdir(), "bundled-shell-"));
 		const dir = join(root, "native", "shell", "win32-x64");
 		mkdirSync(join(dir, "tools"), { recursive: true });
@@ -115,7 +127,19 @@ describe("the production locator", () => {
 		});
 
 		expect(messages.map((message) => message.endsWith(bundledShellBlockedHint(bash)))).toEqual([true, true]);
-		expect(spawnSync.mock.calls.map(([file]) => file)).toEqual([bash]);
+		expect(spawnSync.mock.calls.map(([file]) => file)).toEqual([bash, bash]);
+		// Once the user allows the shell in their security software, the next command uses it.
+		spawnSync.mockImplementation(() => ({
+			pid: 1,
+			status: 0,
+			stdout: "",
+			stderr: "",
+			signal: null,
+			output: [],
+			error: undefined,
+		}));
+		expect(getShellConfig(undefined, { caller: "tool" }).shell).toBe(bash);
+		expect(spawnSync.mock.calls.map(([file]) => file)).toEqual([bash, bash, bash]);
 	});
 });
 
