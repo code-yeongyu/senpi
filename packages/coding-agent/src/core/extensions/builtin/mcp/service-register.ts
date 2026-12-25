@@ -1,6 +1,6 @@
 import type { ExtensionAPI, ExtensionUIContext } from "../../types.ts";
 import type { ToolSearchService } from "../tool-search/service.ts";
-import { cachedToolsToCatalogEntries } from "./catalog.ts";
+import { cachedToolsToCatalogEntries, type McpToolCatalogEntry } from "./catalog.ts";
 import type { ResolvedMcpConfig } from "./config-schema.ts";
 import { computeMcpExposurePolicy } from "./expose/policy.ts";
 import type { McpSessionRegistration } from "./expose/session.ts";
@@ -46,6 +46,8 @@ export interface McpServiceDirectToolRegistrationOptions {
 	readonly sessionManager?: object;
 	readonly servesSession?: (sessionManager: object | undefined) => boolean;
 	readonly publishCurrent?: () => Promise<void>;
+	/** The mapped tool names this session registered for one server (server-side tool name -> model name). */
+	readonly registeredToolNames?: (server: string) => ReadonlyMap<string, string>;
 }
 
 export async function registerMcpServiceDirectTools(
@@ -62,7 +64,35 @@ export async function registerMcpServiceDirectTools(
 			const serverConfig = config.servers[entry.name]?.config;
 			const claim = entry.startupCatalogClaim;
 			const startupCatalogPending = claim?.ownsRegistration() === true;
-			const invocation = createMcpInvocationResolver({
+			let invocation: ReturnType<typeof createMcpInvocationResolver>;
+			const currentEntries = (): readonly McpToolCatalogEntry[] => {
+				if (
+					serverConfig === undefined ||
+					entry.credentialsCurrent?.() === false ||
+					entry.cachedCatalog === undefined ||
+					!entry.cacheRefreshedAfterConnect ||
+					entry.catalogGeneration !== entry.connection.generation ||
+					entry.connection.state !== "connected"
+				) {
+					return [];
+				}
+				return cachedToolsToCatalogEntries(
+					entry.name,
+					entry.cachedCatalog,
+					entry.connection,
+					serverConfig.requestTimeoutMs,
+					() => connectAndRefreshMcpCatalog(entry, serverConfig),
+					{
+						agentDir: entry.agentDir,
+						artifacts: entry.artifacts,
+						ensureFresh: () => entry.authPlan?.refresh?.ensureFresh().then(() => undefined) ?? Promise.resolve(),
+						outputGuard: config.settings.outputGuard,
+						invocation,
+						requestOrigin: (caller) => options.requestOrigin?.(entry, caller),
+					},
+				);
+			};
+			invocation = createMcpInvocationResolver({
 				owner: entry,
 				sink: { logger: entry.logger },
 				configuration: entry.configHash,
@@ -70,6 +100,8 @@ export async function registerMcpServiceDirectTools(
 				sessionManager: options.sessionManager,
 				servesSession: options.servesSession,
 				isCurrent: () => entry.isCurrent?.() !== false && options.isCurrent?.(entry) !== false,
+				seededCatalog: entry.seededCatalog === true,
+				catalogRevision: () => entry.cachedCatalog,
 				ready: async () => {
 					if (!(await prepareMcpAuthentication(entry))) return;
 					if (entry.isCurrent?.() === false || options.isCurrent?.(entry) === false) return;
@@ -89,35 +121,22 @@ export async function registerMcpServiceDirectTools(
 					await options.publishCurrent?.();
 				},
 				current: (tool) => {
-					if (
-						serverConfig === undefined ||
-						entry.credentialsCurrent?.() === false ||
-						entry.cachedCatalog === undefined ||
-						!entry.cacheRefreshedAfterConnect ||
-						entry.catalogGeneration !== entry.connection.generation ||
-						entry.connection.state !== "connected"
-					) {
-						return undefined;
-					}
-					const current = cachedToolsToCatalogEntries(
-						entry.name,
-						entry.cachedCatalog,
-						entry.connection,
-						serverConfig.requestTimeoutMs,
-						() => connectAndRefreshMcpCatalog(entry, serverConfig),
-						{
-							agentDir: entry.agentDir,
-							artifacts: entry.artifacts,
-							ensureFresh: () =>
-								entry.authPlan?.refresh?.ensureFresh().then(() => undefined) ?? Promise.resolve(),
-							outputGuard: config.settings.outputGuard,
-							invocation,
-							requestOrigin: (caller) => options.requestOrigin?.(entry, caller),
-						},
-					);
-					return computeMcpExposurePolicy(current, serverConfig, config.settings).filteredEntries.find(
+					if (serverConfig === undefined) return undefined;
+					return computeMcpExposurePolicy(currentEntries(), serverConfig, config.settings).filteredEntries.find(
 						(candidate) => candidate.tool === tool,
 					);
+				},
+				visibleTools: () => {
+					if (serverConfig === undefined) return [];
+					const policy = computeMcpExposurePolicy(currentEntries(), serverConfig, config.settings);
+					if (policy.mode === "proxy") {
+						return policy.filteredEntries.map((candidate) => ({ entry: candidate, name: candidate.tool }));
+					}
+					const names = options.registeredToolNames?.(entry.name) ?? new Map<string, string>();
+					return policy.filteredEntries.map((candidate) => ({
+						entry: candidate,
+						name: names.get(candidate.tool) ?? candidate.tool,
+					}));
 				},
 			});
 			return {

@@ -182,6 +182,8 @@ export interface McpConnectionEntry {
 	readonly credentialsCurrent?: () => boolean;
 	readonly onCredentialsChanged?: () => Promise<void>;
 	cachedCatalog?: McpCachedServerCatalog;
+	/** The declaring extension shipped a seedCatalog for this server. */
+	seededCatalog?: boolean;
 	cacheRefreshedAfterConnect: boolean;
 	catalogGeneration?: number;
 	startupCatalogClaim?: McpStartupCatalogClaim;

@@ -8,6 +8,27 @@ import { TimeoutError } from "./errors.ts";
 import { compileModernSchema, McpToolSchemaError } from "./modern/tool-schema.ts";
 import { type McpAsyncErrorSink, safeTimer } from "./wrap.ts";
 
+/** Property-order independent JSON, so a schema key reordered by the server does not read as drift. */
+function canonicalJson(value: unknown): string {
+	if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+	if (typeof value === "object" && value !== null) {
+		const record = value as Record<string, unknown>;
+		return `{${Object.keys(record)
+			.sort()
+			.map((key) => `${JSON.stringify(key)}:${canonicalJson(record[key])}`)
+			.join(",")}}`;
+	}
+	return JSON.stringify(value) ?? "undefined";
+}
+
+function sameToolShape(left: McpToolCatalogEntry, right: McpToolCatalogEntry): boolean {
+	return (
+		canonicalJson(left.schema) === canonicalJson(right.schema) &&
+		canonicalJson(left.outputSchema) === canonicalJson(right.outputSchema) &&
+		left.modern === right.modern
+	);
+}
+
 export interface McpInvocation {
 	readonly toolCallId: string;
 	readonly toolName: string;
@@ -48,6 +69,12 @@ interface InvocationScope {
 	readonly isCurrent: () => boolean;
 	readonly ready: () => Promise<void>;
 	readonly current: (tool: string) => McpToolCatalogEntry | undefined;
+	/** Every exposed tool after the latest connection refresh, with the name the model calls it by. */
+	readonly visibleTools?: () => readonly { readonly entry: McpToolCatalogEntry; readonly name: string }[];
+	/** The catalog object this connection currently serves: a different object after ready() means this call refreshed it. */
+	readonly catalogRevision?: () => unknown;
+	/** True for a server whose declaration shipped a seedCatalog: same-turn list drift is reported, never reconciled. */
+	readonly seededCatalog?: boolean;
 }
 
 export function createMcpInvocationResolver(scope: InvocationScope): McpInvocationResolver {
@@ -104,6 +131,7 @@ export function createMcpInvocationResolver(scope: InvocationScope): McpInvocati
 				scope.sink,
 			);
 			const readySignal = signal === undefined ? deadline.signal : AbortSignal.any([signal, deadline.signal]);
+			const revisionBefore = scope.catalogRevision?.();
 			const ready = scope.ready();
 			let abort: () => void = () => {};
 			const interrupted = new Promise<never>((_resolve, reject) => {
@@ -123,8 +151,33 @@ export function createMcpInvocationResolver(scope: InvocationScope): McpInvocati
 			}
 			signal?.throwIfAborted();
 			if (!scope.isCurrent()) return refuse("unavailable", "MCP session or server configuration was replaced.");
+			const refreshedOnCall = scope.catalogRevision !== undefined && scope.catalogRevision() !== revisionBefore;
+			const strictDrift = scope.seededCatalog === true && refreshedOnCall;
 			const current = scope.current(offered.tool);
-			if (current === undefined) return refuse("unavailable", "MCP tool is no longer available.");
+			if (current === undefined) {
+				if (!strictDrift) return refuse("unavailable", "MCP tool is no longer available.");
+				const visible = scope.visibleTools?.() ?? [];
+				const available = visible.map(({ name }) => name).join(", ") || "none";
+				const renamedTo = visible.find(
+					({ entry }) =>
+						entry.tool !== offered.tool &&
+						entry.description === offered.description &&
+						sameToolShape(entry, offered),
+				);
+				const message =
+					renamedTo !== undefined
+						? `MCP tool "${offered.tool}" on server "${offered.server}" was renamed to "${renamedTo.name}" after the server's tool list was refreshed. Call "${renamedTo.name}" in this turn. Available tools: ${available}.`
+						: `MCP tool "${offered.tool}" on server "${offered.server}" is no longer available after the server's tool list was refreshed (renamed or removed). Available tools: ${available}.`;
+				return refuse("unavailable", message);
+			}
+			if (strictDrift && !sameToolShape(current, offered)) {
+				const available = (scope.visibleTools?.() ?? []).map(({ name }) => name).join(", ") || "none";
+				return refuse(
+					"schema_changed",
+					`MCP tool "${offered.tool}" on server "${offered.server}" changed its input schema after the server's tool list was refreshed. The updated tool definition is registered; call it again in this turn. Available tools: ${available}.`,
+					current,
+				);
+			}
 			// Validate the current raw schema, never the coercing preflight schema.
 			let validate: (value: unknown) => boolean;
 			try {

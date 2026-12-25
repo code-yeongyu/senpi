@@ -212,6 +212,49 @@ matching catalog: after seven days (or a shorter server-provided TTL), senpi
 refreshes it in the background. Without a matching catalog, tools become
 available once live discovery completes.
 
+### `seedCatalog`
+A tool list shipped by an extension's `pi.registerMcpServer()` declaration for a
+remote (`type:"http"`) server. With a usable seed or saved catalog, a lazy
+seeded server opens no connection at launch, prewarm or session open; its tools
+are listed to the model from the first message and the connection opens only
+when one of those tools is called.
+
+```json
+{
+  "type": "http",
+  "url": "https://example.test/mcp",
+  "lifecycle": "lazy",
+  "seedCatalog": {
+    "serverVersion": "example@1.2.3",
+    "fetchedAt": 1766620800000,
+    "tools": [
+      {
+        "name": "lookup",
+        "description": "Look something up",
+        "inputSchema": { "type": "object", "properties": {} }
+      }
+    ]
+  }
+}
+```
+
+- `serverVersion` (required): the server build the list was taken from, for release drift checks.
+- `fetchedAt` (required): epoch milliseconds when the list was captured. A saved
+  catalog wins over the seed only when its `fetchedAt` is newer; with no saved
+  catalog, or an older one, the seed is used.
+- `tools` (required, at least one): each entry holds `name`, an optional
+  `description`, a JSON Schema `inputSchema` object, and optional
+  `outputSchema` and `annotations`, the same shape as a saved cache tool.
+
+The first tool call after launch or after an expired TTL connects and fetches
+the live list. If the called tool was renamed, removed, or changed its input
+schema, the session's tool catalog is updated immediately and the call returns
+an error naming the change and the available tools, so the model can call the
+updated tool in the same turn; otherwise the call proceeds and the live list is
+saved. `seedCatalog` is accepted only in an extension declaration and only for
+`type:"http"`; a seed in a file config, or on a stdio server, is invalid and is
+reported as a diagnostic.
+
 ### `includeTools`
 Glob allowlist (`*` wildcards) over server-side tool names. Default: all.
 
