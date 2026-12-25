@@ -1,117 +1,32 @@
 import { execFile } from "node:child_process";
+import * as shared from "./windows-tree-kill-shared.mjs";
 
-// Host-side twin of windows-tree-kill.js (the worker imports that one; .ts files may not import .js). `taskkill /T`
-// adopts every process whose recorded ParentProcessId equals the root's pid, and Windows never rewrites that
-// field when a parent exits and reuses pids (senpi#2999). The tree is computed from one process listing instead: a process
-// belongs to it only when it started at or after the parent it names, and each pid is killed by name.
+export { windowsTreeKillArgs, windowsTreeKillPids } from "./windows-tree-kill-shared.mjs";
 
-const LISTING_TIMEOUT_MS = 5_000;
-const LISTING_MAX_BUFFER = 16 * 1024 * 1024;
+const run: shared.RunWindowsTool = (file, args, options, done) => execFile(file, [...args], options, done);
 
-const ROWS_SCRIPT = `Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID } | ForEach-Object {
-$created = if ($_.CreationDate) { $_.CreationDate.ToFileTimeUtc() } else { 0 }
-"{0} {1} {2} {3}" -f $_.ProcessId, $_.ParentProcessId, $created, $_.Name }`;
-
-const PROTECTED_IMAGES = new Set([
-	"system",
-	"smss.exe",
-	"csrss.exe",
-	"wininit.exe",
-	"winlogon.exe",
-	"services.exe",
-	"lsass.exe",
-	"lsaiso.exe",
-	"svchost.exe",
-]);
-
-export interface WindowsProcessRow {
-	readonly pid: number;
-	readonly parentPid: number;
-	readonly createdAt: bigint;
-	readonly name: string;
-}
-
-export function parseWindowsRows(stdout: string): WindowsProcessRow[] {
-	const rows: WindowsProcessRow[] = [];
-	for (const line of stdout.split(/\r?\n/u)) {
-		const [pidText, parentText, createdText, ...nameParts] = line.trim().split(/\s+/u);
-		const pid = Number(pidText);
-		const parentPid = Number(parentText);
-		if (!Number.isInteger(pid) || pid <= 0 || !Number.isInteger(parentPid) || !/^\d+$/u.test(createdText ?? ""))
-			continue;
-		rows.push({ pid, parentPid, createdAt: BigInt(createdText ?? "0"), name: nameParts.join(" ") });
+// Loaded only when something went wrong, so starting a kernel never pays for the host barrel (as in webview-host.ts).
+async function logProblem(reason: string): Promise<void> {
+	try {
+		const { createSessionLogger, getAgentDir } = await import("@code-yeongyu/senpi");
+		createSessionLogger(getAgentDir()).warn("codemode_windows_tree_kill_problem", { reason });
+	} catch (error) {
+		// The kill itself is over, so a log that cannot be reached must not fail it.
+		console.error(`[senpi-codemode] ${reason} (session log unavailable: ${String(error)})`);
 	}
-	return rows;
 }
 
-/** The root and its genuine descendants; any protected image or ancestor of `selfPid` in it shrinks the kill to the root. */
-export function windowsTreeKillPids(rows: readonly WindowsProcessRow[], rootPid: number, selfPid: number): number[] {
-	const byPid = new Map(rows.map((row) => [row.pid, row]));
-	if (!byPid.has(rootPid)) return [];
-	const tree = new Set<number>([rootPid]);
-	let grew = true;
-	while (grew) {
-		grew = false;
-		for (const row of rows) {
-			if (tree.has(row.pid) || !tree.has(row.parentPid)) continue;
-			const parent = byPid.get(row.parentPid);
-			if (parent === undefined || row.createdAt < parent.createdAt) continue;
-			tree.add(row.pid);
-			grew = true;
-		}
-	}
-	const ancestors = new Set<number>([selfPid]);
-	for (let current = byPid.get(selfPid); current !== undefined; ) {
-		const parent = byPid.get(current.parentPid);
-		if (parent === undefined || ancestors.has(parent.pid) || parent.createdAt > current.createdAt) break;
-		ancestors.add(parent.pid);
-		current = parent;
-	}
-	const refused = [...tree].some(
-		(pid) => PROTECTED_IMAGES.has((byPid.get(pid)?.name ?? "").toLowerCase()) || ancestors.has(pid),
-	);
-	if (!refused) return [...tree];
-	const rootRefused = PROTECTED_IMAGES.has((byPid.get(rootPid)?.name ?? "").toLowerCase()) || ancestors.has(rootPid);
-	return rootRefused ? [] : [rootPid];
+export function listWindowsRows(): Promise<shared.WindowsProcessRow[]> {
+	return shared.listWindowsRows(run);
 }
 
-/** `taskkill` arguments: the checked tree pid by pid, or `/T` on the root when no listing could be read. */
-export function windowsTreeKillArgs(
-	rootPid: number,
-	rows: readonly WindowsProcessRow[] | undefined,
-	selfPid: number = process.pid,
-): string[] {
-	if (rows === undefined) return ["/F", "/T", "/PID", String(rootPid)];
-	const pids = windowsTreeKillPids(rows, rootPid, selfPid);
-	if (pids.length === 0) return [];
-	return ["/F", ...pids.flatMap((pid) => ["/PID", String(pid)])];
-}
-
-export function listWindowsRows(): Promise<WindowsProcessRow[] | undefined> {
-	return new Promise((resolve) => {
-		execFile(
-			"powershell.exe",
-			["-NoProfile", "-NonInteractive", "-Command", ROWS_SCRIPT],
-			{ timeout: LISTING_TIMEOUT_MS, maxBuffer: LISTING_MAX_BUFFER, windowsHide: true },
-			(error, stdout) => {
-				const rows = error ? [] : parseWindowsRows(String(stdout ?? ""));
-				resolve(rows.length > 0 ? rows : undefined);
-			},
-		);
-	});
-}
-
-/**
- * Kills the checked process tree rooted at `pid`; resolves once taskkill has run (or nothing needed killing).
- * A batch passes one shared `listing` so every tree is planned from the same snapshot.
- */
+/** Host side of the tree kill: a problem goes to the session log, because the kernel that ran the program is gone. */
 export async function killWindowsTree(
 	pid: number,
-	listing: Promise<readonly WindowsProcessRow[] | undefined> = listWindowsRows(),
+	listing?: Promise<readonly shared.WindowsProcessRow[]>,
 ): Promise<void> {
-	const args = windowsTreeKillArgs(pid, await listing);
-	if (args.length === 0) return;
-	await new Promise<void>((resolve) => {
-		execFile("taskkill", args, { timeout: LISTING_TIMEOUT_MS, windowsHide: true }, () => resolve());
-	});
+	const problems: string[] = [];
+	const report = (message: string) => problems.push(message);
+	await shared.killWindowsTree(pid, { run, report, ...(listing === undefined ? {} : { listing }) });
+	for (const problem of problems) await logProblem(problem);
 }

@@ -542,6 +542,10 @@
       "class": "per-copy-safe",
       "reason": "closure over the answer already read from the registry; a split only reads it once more"
     },
+    "packages/agent/src/harness/env/windows-process-tree.ts#PROCESS_TREE_QUERY": {
+      "class": "constant",
+      "reason": "schema or descriptor built once at load; never written after load"
+    },
     "packages/agent/src/harness/env/windows-process-tree.ts#PROTECTED_IMAGES": {
       "class": "constant",
       "reason": "lookup collection filled at load; never written after load"
@@ -8441,6 +8445,10 @@
       "class": "constant",
       "reason": "lookup data literal; never written after load"
     },
+    "packages/coding-agent/src/core/webview/windows-chrome-tree.ts#CHROME_PROCESS_QUERY": {
+      "class": "constant",
+      "reason": "schema or descriptor built once at load; never written after load"
+    },
     "packages/coding-agent/src/core/webview/windows-chrome-tree.ts#PROTECTED_IMAGES": {
       "class": "constant",
       "reason": "lookup collection filled at load; never written after load"
@@ -12408,13 +12416,9 @@
       "class": "constant",
       "reason": "intrinsic constructor read at load; never written after load"
     },
-    "packages/senpi-codemode/src/kernels/js/windows-tree-kill-host.ts#PROTECTED_IMAGES": {
+    "packages/senpi-codemode/src/kernels/js/windows-tree-kill-shared.mjs#PROTECTED_IMAGES": {
       "class": "constant",
       "reason": "lookup collection filled at load; never written after load"
-    },
-    "packages/senpi-codemode/src/kernels/js/windows-tree-kill.js#PROTECTED_IMAGES": {
-      "class": "per-copy-safe",
-      "reason": "kernel-side module evaluated inside the JS kernel worker or child process, not in the engine realm"
     },
     "packages/senpi-codemode/src/kernels/js/windows-tree-kill.js#cleanupExecFile": {
       "class": "per-copy-safe",

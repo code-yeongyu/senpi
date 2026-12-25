@@ -8901,6 +8901,21 @@
 			],
 			"reason": "senpi#9581: a session reload waits for unfinished eval cells. Four contracts cover a detached cell that holds the reload, a cell that never ends and lets it through at its own deadline, a cell whose two writes each run once, and an ended cell whose result never settles. No prompt, schema, helper or import changes.",
 			"changes": []
+		},
+		"senpi#9446": {
+			"additions": [
+				"imports/extension/packages/senpi-codemode/src/kernels/js/windows-tree-kill-shared.mjs",
+				"imports/firstKernel/packages/senpi-codemode/src/kernels/js/windows-tree-kill-shared.mjs",
+				"legacyContracts/test/windows-tree-kill.test.ts/codemode Windows tree kill, system programs start by full path, and a clean kill reports nothing",
+				"legacyContracts/test/windows-tree-kill.test.ts/codemode Windows tree kill, system programs a failed listing is reported and only then falls back to /T",
+				"legacyContracts/test/windows-tree-kill.test.ts/codemode Windows tree kill, system programs a taskkill that cannot be started is reported unless nothing was left",
+				"legacyContracts/test/windows-tree-kill.test.ts/codemode Windows tree kill, system programs a taskkill that is refused is reported unless nothing was left",
+				"legacyContracts/test/windows-tree-kill.test.ts/codemode Windows tree kill, system programs a taskkill that finds the tree already gone is reported unless nothing was left",
+				"legacyContracts/test/windows-tree-kill.test.ts/codemode Windows tree kill, system programs the listing is refused with the reason, never answered as empty",
+				"legacyContracts/test/windows-tree-kill.test.ts/codemode Windows tree kill, system programs the host writes each problem to the session log"
+			],
+			"reason": "senpi#9446: the worker and the host copy of the Windows tree kill become one module that both import. It starts PowerShell and taskkill by full path and reports a list or a kill that failed. Seven contracts cover the paths, the reports and the case with nothing left. No prompt, schema, helper or invariant changes.",
+			"changes": []
 		}
 	}
 }
