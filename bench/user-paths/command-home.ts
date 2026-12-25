@@ -9,6 +9,7 @@ import { BenchError } from "./errors.ts";
 import type { Measurement, PathSession } from "./path.ts";
 import { ProcessTree } from "./process-tree.ts";
 import { RequestLog } from "./request-log.ts";
+import { removeRuntimeSnapshots } from "./runtime-snapshots.ts";
 import { readTrace, traceCommand } from "./syscall-trace.ts";
 import { type Mode, OmoTerminal } from "./terminal.ts";
 
@@ -100,7 +101,10 @@ export class CommandHome implements AsyncDisposable {
 	static async open({ answer }: HomeOptions = {}): Promise<CommandHome> {
 		const target = readTarget();
 		await using cleanup = new AsyncDisposableStack();
-		const box = cleanup.adopt(makeSandbox("user-path"), (used) => used.cleanup());
+		const box = cleanup.adopt(makeSandbox("user-path"), (used) => {
+			used.cleanup();
+			removeRuntimeSnapshots(target.omoRoot, used.agentDir);
+		});
 		mkdirSync(join(box.dir, "tmp"));
 		const server = cleanup.adopt(await startFakeModelServer({ turns: [answer ?? { text: "OK" }] }), (used) =>
 			used.stop(),

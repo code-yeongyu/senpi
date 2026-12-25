@@ -9,12 +9,15 @@ import type { Measurement, ModelTurn, PathSession, Sample, SampleOptions } from 
 import { runAsRoot } from "./privileged.ts";
 import type { SampleRow } from "./report.ts";
 import { RequestLog } from "./request-log.ts";
+import { removeRuntimeSnapshots } from "./runtime-snapshots.ts";
 import { writeSession } from "./seed-session.ts";
 import { type Mode, OmoTerminal } from "./terminal.ts";
 
 const DROP_PAGE_CACHE = "sync && echo 3 > /proc/sys/vm/drop_caches";
 
 export interface BenchTarget {
+	/** The omo checkout under test. */
+	readonly omoRoot: string;
 	/** The launcher script of the omo checkout under test. */
 	readonly launcher: string;
 	readonly mode: Mode;
@@ -59,7 +62,10 @@ export class BenchSession implements PathSession {
 
 	async #take(options: SampleOptions, body: (sample: Sample) => Promise<Measurement>): Promise<Measurement> {
 		await using cleanup = new AsyncDisposableStack();
-		const box = cleanup.adopt(makeSandbox("user-path"), (used) => used.cleanup());
+		const box = cleanup.adopt(makeSandbox("user-path"), (used) => {
+			used.cleanup();
+			removeRuntimeSnapshots(this.#target.omoRoot, used.agentDir);
+		});
 		const server = cleanup.adopt(
 			await startFakeModelServer({ turns: scripted(options.turns ?? [{ text: "OK" }]) }),
 			(used) => used.stop(),

@@ -193,7 +193,9 @@ const HEADER = [
 /** The table as Markdown, one row per path and variant, paths in rank order. */
 export function renderTable(runs: readonly (readonly TablePath[])[]): string {
 	const rows = runs
-		.flatMap((run) => run.flatMap((path) => Object.entries(path.variants).map(([variant, own]) => rowOf(path, variant, own))))
+		.flatMap((run) =>
+			run.flatMap((path) => Object.entries(path.variants).map(([variant, own]) => rowOf(path, variant, own))),
+		)
 		.sort((a, b) => a.rank - b.rank);
 	const lines = [
 		"# Baseline of the twenty omo user paths",
@@ -209,7 +211,10 @@ export function renderTable(runs: readonly (readonly TablePath[])[]): string {
 		...rows.map((row) => `| ${row.cells.join(" | ")} |`),
 	];
 	const outside = rows.filter((row) => row.cells.at(-1) === "outside");
-	lines.push("", `${rows.length} rows, ${rows.filter((row) => row.cells.at(-1) === "inside").length} inside the limit, ${outside.length} outside.`);
+	lines.push(
+		"",
+		`${rows.length} rows, ${rows.filter((row) => row.cells.at(-1) === "inside").length} inside the limit, ${outside.length} outside.`,
+	);
 	if (outside.length > 0) {
 		lines.push(`Outside: ${outside.map((row) => `${row.cells[0]} / ${row.cells[1]}`).join(", ")}`);
 	}

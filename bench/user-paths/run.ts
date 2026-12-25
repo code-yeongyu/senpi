@@ -151,7 +151,7 @@ async function main(): Promise<number> {
 	for (const path of paths) {
 		const report = await measurePath(
 			path,
-			{ launcher, mode: options.mode },
+			{ omoRoot: options.omoRoot, launcher, mode: options.mode },
 			options.runs,
 			options.seed,
 			options.sides,
