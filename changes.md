@@ -1,5 +1,23 @@
 # changes — senpi-monorepo root
 
+## 2026-12-25 - One version of each HTML parsing dependency (senpi#9748)
+
+### What changed
+
+- `package.json`, `package-lock.json`, `bun.lock`: overrides set `htmlparser2` to 12.0.0 and `domutils` to 4.1.2.
+
+### Why
+
+- The lockfiles held two versions of `domutils`.
+
+### Why an extension could not handle it
+
+- The root manifest decides the versions of the workspace.
+
+### Expected merge conflict zones
+
+- LOW: the `overrides` list and the lockfiles.
+
 ## 2026-12-24 - Share the slow lookup race with the moved-path guard (senpi#9608)
 
 ### What changed
