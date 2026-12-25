@@ -33,7 +33,8 @@ export interface TerminalExtensionState extends PersistenceState {
 	steppedAside: boolean;
 	noticeShown: boolean;
 	parked: boolean;
-	goalTimerArmed: boolean;
+	agentBusy: boolean;
+	lostWakeTimer: ReturnType<typeof setTimeout> | undefined;
 }
 
 /** Tests and SDK callers may hand partial contexts without a session manager. */
@@ -94,15 +95,38 @@ export function replayTerminalState(
 	reply({ name: WAKE_SOURCE_STATE_EVENT, data: backgroundWakeState(bundle.backgroundSnapshot()) });
 }
 
+/** How long past the monitor coalescing window a lost wake source gets to start a turn itself. */
+const LOST_WAKE_GRACE_MS = 1_000;
+
+function wakeIsComing(bundle: TerminalSessionBundle): boolean {
+	return bundle.goalTimerArmed || bundle.monitors.snapshot().some((monitor) => !monitor.paused);
+}
+
 /**
- * Whether an age notice needs a turn of its own. A live monitor or an armed goal timer wakes the session soon, and that
- * turn carries the notice. A silent monitor may never fire, so a second notice with no turn in between does wake.
+ * Whether an age notice is delivered with a turn, as a completion is. In an idle session a live monitor or an armed goal
+ * timer starts a turn soon, and that one carries the notice. A silent monitor may never fire, so a second notice with
+ * no turn in between does wake. A hand sees neither the loop's turns nor its goal timer, so it never waits.
  */
-function ageNoticeStartsTurn({ bundle, goalTimerArmed }: TerminalExtensionState, id: string): boolean {
-	if (!bundle || bundle.unseenAgeIds.delete(id)) return true;
-	if (!goalTimerArmed && bundle.monitors.snapshot().every((monitor) => monitor.paused)) return true;
+function ageNoticeStartsTurn(pi: ExtensionAPI, { bundle, agentBusy }: TerminalExtensionState, id: string): boolean {
+	if (!bundle || agentBusy || pi.isLoopRemote() || bundle.unseenAgeIds.delete(id) || !wakeIsComing(bundle))
+		return true;
 	bundle.unseenAgeIds.add(id);
 	return false;
+}
+
+/**
+ * Called when a monitor or the goal timer changed. If nothing is left to wake the session for a recorded age notice, wake
+ * it, but only after the change had time to start its own turn (the timer fired, or a monitor's end notice is due).
+ */
+export function wakeForLostSource(state: TerminalExtensionState): void {
+	clearTimeout(state.lostWakeTimer);
+	if (!state.bundle || state.bundle.unseenAgeIds.size === 0 || wakeIsComing(state.bundle)) return;
+	state.lostWakeTimer = setTimeout(() => {
+		if (!state.bundle || state.agentBusy || wakeIsComing(state.bundle)) return;
+		const event = state.bundle.unseenAge();
+		if (event) state.notifier?.notifyAge(event, true);
+	}, state.settings.monitor.coalesceWindowMs + LOST_WAKE_GRACE_MS);
+	state.lostWakeTimer.unref?.();
 }
 
 /** Sinks read the live instance state at call time, so notifier swaps need no re-bind. */
@@ -144,6 +168,7 @@ export function bundleSinks(pi: ExtensionAPI, state: TerminalExtensionState): Te
 			pi.rpc?.emit(TERMINAL_MONITOR_STATE_EVENT, payload);
 			if (!transition) return;
 			emitMonitorWakeState(pi, snapshot, monitorsDurable(state));
+			wakeForLostSource(state);
 			if (state.manifestWriter) void state.manifestWriter.observeMonitorState(snapshot);
 		},
 		onBackgroundState: (snapshot) => {
@@ -175,7 +200,7 @@ export function bundleSinks(pi: ExtensionAPI, state: TerminalExtensionState): Te
 			);
 			// A reap reaches the model through the session's completion notice, which names the reap.
 			if (event.kind === "reaped") return;
-			state.notifier?.notifyAge(event, event.kind === "reap_failed" || ageNoticeStartsTurn(state, event.id));
+			state.notifier?.notifyAge(event, event.kind === "reap_failed" || ageNoticeStartsTurn(pi, state, event.id));
 		},
 		onBackgroundExit: (id, runtime) => {
 			state.recordedBackgroundIds.delete(id);

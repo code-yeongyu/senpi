@@ -15,7 +15,7 @@ export interface TerminalNotifierDeps {
 	/** Deliver a model-visible notification without rendering synthetic user input. */
 	readonly sendMessage: (
 		message: { customType: string; content: string; display: boolean; details?: unknown },
-		options: { triggerTurn: boolean; deliverAs: "steer" | "followUp" | "nextTurn" },
+		options: { triggerTurn: boolean; deliverAs?: "steer" | "followUp" | "nextTurn" },
 	) => void;
 	readonly getContext: () => ExtensionContext | undefined;
 	readonly getMode: () => NotifyMode;
@@ -61,7 +61,9 @@ export function getTerminalNotificationDelivery(
 				},
 				options?.nextTurn === true
 					? { triggerTurn: false, deliverAs: "nextTurn" }
-					: { triggerTurn: options?.startTurn !== false, deliverAs: mode === "wake" ? "steer" : "followUp" },
+					: options?.startTurn === false
+						? { triggerTurn: false }
+						: { triggerTurn: true, deliverAs: mode === "wake" ? "steer" : "followUp" },
 			),
 	};
 }

@@ -61,6 +61,12 @@ async function idleSession(bash: Record<string, unknown> = {}) {
 			registerTerminalExtension,
 			(api) => {
 				pi = api;
+				api.events?.on("test:continue", () =>
+					api.sendMessage(
+						{ customType: "goal-continuation", content: "continue", display: false },
+						{ triggerTurn: true },
+					),
+				);
 				api.registerTool({
 					name: "ten_minutes",
 					label: "Ten minutes",
@@ -198,6 +204,51 @@ describe.skipIf(process.platform === "win32")("background age notice and the tur
 		emit("goal_continuation_timer_state", { armed: false, kind: "monitor" });
 		await advance(30);
 		expect(requests).toHaveLength(2);
+	});
+
+	it("wakes once when the goal timer is cancelled, and adds no second turn when it fires", async () => {
+		const { emit, advance, requests } = await idleSession();
+		const timer = (armed: boolean) => emit("goal_continuation_timer_state", { armed, kind: "monitor" });
+		timer(true);
+		await advance(10);
+		timer(false);
+		await advance(1);
+		expect(requests).toHaveLength(1);
+		expect(requests[0]).toContain(JSON.stringify(AGE_10));
+
+		timer(true);
+		await advance(29);
+		expect(requests).toHaveLength(1);
+		timer(false);
+		emit("test:continue", undefined);
+		await advance(1);
+		expect(requests).toHaveLength(2);
+		expect(requests[1]).toContain("has been running for 40 minutes");
+	});
+
+	it("starts one turn, not two, when the monitor that was live ends", async () => {
+		const { dir, harness, advance, requests } = await idleSession();
+		const script = join(dir, "ends.cjs");
+		writeFileSync(script, `${FIRES_ON_DEMAND}socket.on("data", () => socket.destroy());\n`);
+		const { port, connected } = await listen();
+		await watch(harness, `"${process.execPath}" "${script}" ${port}`);
+		const socket = await connected;
+		await advance(10);
+		expect(requests).toHaveLength(0);
+
+		const turnEnded = new Promise<void>((resolve) => {
+			const stop = harness.session.subscribe((event) => {
+				if (event.type !== "agent_end") return;
+				stop();
+				resolve();
+			});
+		});
+		socket.write("DEPLOYED");
+		await turnEnded;
+		await advance(1);
+		expect(requests).toHaveLength(1);
+		expect(requests[0]).toContain("DEPLOYED");
+		expect(requests[0]).toContain(JSON.stringify(AGE_10));
 	});
 
 	it("wakes at the next notice when a silent monitor let no turn start since the last one", async () => {

@@ -35,6 +35,8 @@ export class TerminalSessionBundle {
 	readonly monitors: MonitorRegistry;
 	/** Background sessions whose age notice was recorded without a turn, and no turn has started since. */
 	readonly unseenAgeIds = new Set<string>();
+	/** The goal's last word on its timer. A reload keeps it: the goal extension reports again only after this one started. */
+	goalTimerArmed = false;
 	#sinks: TerminalEventSinks | null = null;
 	#parkedMonitorEvents: MonitorEvent[] = [];
 	#parkedMonitorEndings: MonitorEndedEvent[] = [];
@@ -92,6 +94,15 @@ export class TerminalSessionBundle {
 
 	park(): void {
 		this.#sinks = null;
+	}
+
+	/** A current age event of one session whose recorded notice no turn has carried yet. */
+	unseenAge(): TerminalBackgroundAgeEvent | undefined {
+		for (const id of this.unseenAgeIds) {
+			const subject = this.#ages.get(id);
+			if (subject) return backgroundAgeEvent("running", subject, Date.now());
+		}
+		return undefined;
 	}
 
 	backgroundSnapshot(): readonly WakeSourceStateItem[] {
