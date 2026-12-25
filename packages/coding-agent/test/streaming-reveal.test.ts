@@ -274,20 +274,11 @@ describe("StreamingRevealController", () => {
 		controller.stop();
 	});
 
-	// Recorded from the controller as it was before setTarget reused one count for a previous head sharing the content.
-	test("#given heads sharing the live content array #when the stream grows in place #then each frame reveals the recorded units", () => {
-		const { units, renders } = revealedUnitsPerFrame(true);
-
-		expect(units).toEqual([
-			0, 0, 0, 0, 0, 0, 1, 2, 4, 5, 7, 8, 8, 8, 8, 11, 16, 20, 25, 29, 32, 36, 39, 42, 45, 47, 50, 52, 54, 55, 57,
-			59, 60, 62, 63, 64, 65, 66, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67,
-			67,
-		]);
-		expect(renders).toBe(30);
-	});
-
-	test("#given deep-copied heads #when the stream grows #then each frame reveals the recorded units", () => {
-		const { units, renders } = revealedUnitsPerFrame(false);
+	test.each([
+		["heads sharing the live content array", true],
+		["deep-copied heads", false],
+	])("#given %s #when the stream grows #then each frame reveals the recorded units", (_heads, sharedContent) => {
+		const { units, renders } = revealedUnitsPerFrame(sharedContent);
 
 		// #9209: frames 7–9 display the first glyph before pacing catches up at frame 10.
 		expect(units).toEqual([
