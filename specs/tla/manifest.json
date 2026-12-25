@@ -615,6 +615,19 @@
         "packages/coding-agent/src/core/extensions/builtin/permission-system/external-dir.ts"
       ],
       "description": "Every path outside the folder that a shell command can open has its answer before the command runs, and nothing else is asked"
+    },
+    {
+      "id": "written-files-index",
+      "spec": "specs/tla/written-files-index.tla.ts",
+      "watch": [
+        "packages/senpi-codemode/src/written-files/private-index.ts",
+        "packages/senpi-codemode/src/written-files/scan-mode.ts",
+        "packages/senpi-codemode/src/written-files/scan-command.ts",
+        "packages/senpi-codemode/src/written-files/workspace-scan.ts",
+        "packages/senpi-codemode/src/written-files/tracker.ts",
+        "packages/senpi-codemode/src/written-files/written-files.ts"
+      ],
+      "description": "The private index copy keeps raciness, a refresh wait never strikes or saves an over_budget verdict, and closing a session ends its refresh (#9700)"
     }
   ]
 }
