@@ -1,4 +1,4 @@
-import type { InputContent, JsonValue, Message } from "@earendil-works/pi-ai";
+import { getContextProvenance, type InputContent, type JsonValue, type Message } from "@earendil-works/pi-ai";
 
 /**
  * A stretch of a message's first text block that another message may carry as well. A tool result or custom message
@@ -35,7 +35,9 @@ export function declaredRepeatableText(details: unknown): readonly RepeatableTex
 
 function projectMessage(message: DeclaringMessage, shown: Map<string, Set<string>>): Message {
 	const declared = declaredRepeatableText(message.details);
-	if (declared.length === 0) return message;
+	// A message with provenance belongs to a remote-compaction checkpoint. The payload rewrite replaces it with the
+	// checkpoint, and only while it is unchanged, so it neither shows a text nor may lose one.
+	if (declared.length === 0 || getContextProvenance(message) !== undefined) return message;
 	// The offsets hold for the unprojected text only.
 	const others = Object.entries<JsonValue>(Object(message.details)).filter(([name]) => name !== "repeatableText");
 	const sent = { ...message, details: others.length === 0 ? undefined : Object.fromEntries(others) };
