@@ -2341,6 +2341,8 @@ export class InteractiveMode {
 				this.clearStatusIndicator("working");
 				if (error instanceof UnknownCommandError && this.reportUnknownCommandRejection(error, userInput.text))
 					continue;
+				if (error instanceof Error && error.name === "AbortError" && !this.editor.getText().trim())
+					this.editor.setText(userInput.text);
 				const errorMessage = error instanceof Error ? error.message : "Unknown error occurred";
 				this.showError(errorMessage);
 			} finally {
@@ -5068,7 +5070,12 @@ export class InteractiveMode {
 		// so they work correctly regardless of which editor is active
 		this.defaultEditor.onEscape = () => {
 			this.refusedUnknownCommandText = undefined;
-			if (this.session.isStreaming || this.session.retryAttempt > 0 || this.session.hasScheduledContinuation) {
+			if (
+				this.session.isStreaming ||
+				this.session.retryAttempt > 0 ||
+				this.session.hasScheduledContinuation ||
+				this.session.isCheckingOriginalModel
+			) {
 				void this.abortAndFireQueuedMessages().catch((error) =>
 					this.showError(error instanceof Error ? error.message : String(error)),
 				);

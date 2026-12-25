@@ -681,7 +681,7 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 		: 0;
 	try {
 		// A model named on the command line is the user's pick, so the session opens on it.
-		if (hasExistingSession && initialModelProvenance !== "cli") await session.resumeOnFallback(liveContextTokens);
+		if (hasExistingSession && initialModelProvenance !== "cli") await session.resumeOnFallback();
 		try {
 			session.assertModelUsable(
 				undefined,

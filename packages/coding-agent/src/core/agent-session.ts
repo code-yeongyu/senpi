@@ -645,6 +645,13 @@ function evalHelperCall(name: string): string {
 const OVERFLOW_RECOVERY_RUNGS = 2;
 /** Bounds how often a required compaction reruns after state changes cancel it, so a flapping tool set cannot loop. */
 const MAX_INVALIDATED_COMPACTION_RERUNS = 2;
+
+function promptCancelledError(): Error {
+	const error = new Error("Prompt cancelled before acceptance");
+	error.name = "AbortError";
+	return error;
+}
+
 /** A prompt waits for this answer, so a silent original counts as not recovered. */
 const RETURN_PROBE_TIMEOUT_MS = 15_000;
 const OVERFLOW_RECOVERY_EXHAUSTED_MESSAGE =
@@ -2194,6 +2201,8 @@ export class AgentSession {
 	private readonly _fallbackCircuits: FallbackCircuitAccess;
 	private readonly _fallbackCircuitsLease: ReturnType<typeof acquireFallbackCircuits>;
 	private _probeBackLaneSeq = 0;
+	private _originalCheck: AbortController | undefined;
+	private _originalChecksStopped = 0;
 	private _circuitProbeWatchdog: ReturnType<typeof setTimeout> | undefined;
 	private readonly _probeBackScheduler: ProbeBackScheduler;
 	private readonly _fallbackNow: () => number;
@@ -2457,10 +2466,7 @@ export class AgentSession {
 				this._modelSwitchMarkers.record({ from, to: `${model.provider}/${model.id}`, reason });
 			},
 			returnWouldCompact: (model, promptTokens) => this._wouldCompactOn(model, promptTokens),
-			probeModel: (model, signal) => {
-				const bound = AbortSignal.timeout(RETURN_PROBE_TIMEOUT_MS);
-				return this._probeModel(model, signal ? AbortSignal.any([signal, bound]) : bound);
-			},
+			probeModel: (model, signal) => this._checkOriginal(model, signal),
 			isCandidateRefusal: (error) => error instanceof ModelUsabilityBudgetError,
 			emit: (event) => {
 				this._emit(event);
@@ -5731,6 +5737,30 @@ export class AgentSession {
 		});
 	}
 
+	/** Whether a starting turn waits for its original model to show that it answers again; `abort()` ends the wait. */
+	get isCheckingOriginalModel(): boolean {
+		return this._originalCheck !== undefined;
+	}
+
+	private async _checkOriginal(model: Model<Api>, signal: AbortSignal | undefined): Promise<ModelProbeResult> {
+		const check = new AbortController();
+		this._originalCheck = check;
+		try {
+			const cancelled = AbortSignal.any(signal ? [check.signal, signal] : [check.signal]);
+			const bound = AbortSignal.timeout(RETURN_PROBE_TIMEOUT_MS);
+			const result = await this._probeModel(model, AbortSignal.any([cancelled, bound]));
+			return cancelled.aborted ? { ok: false } : result;
+		} finally {
+			this._originalCheck = undefined;
+		}
+	}
+
+	private _stopOriginalCheck(): void {
+		if (!this._originalCheck) return;
+		this._originalChecksStopped++;
+		this._originalCheck.abort();
+	}
+
 	/** Asks `model` for one token, without the conversation. */
 	private async _probeModel(model: Model<Api>, signal: AbortSignal): Promise<ModelProbeResult> {
 		const selector = formatSelector(model);
@@ -6076,6 +6106,7 @@ export class AgentSession {
 		for (const dispose of this._toolContextDisposers) dispose();
 		try {
 			this._probeBackScheduler.cancel("dispose");
+			this._stopOriginalCheck();
 			this._clearCircuitProbeWatchdog();
 			this._retryFallback.probes.releaseAll();
 			this._fallbackCircuitsLease.release();
@@ -7579,11 +7610,7 @@ export class AgentSession {
 	 * commands, skills and templates run when it is delivered. The child's own Stop goes only once the input is held.
 	 */
 	private _holdForRun(text: string, options: PromptOptions | undefined): void {
-		if (options?.signal?.aborted) {
-			const error = new Error("Prompt cancelled before acceptance");
-			error.name = "AbortError";
-			throw error;
-		}
+		if (options?.signal?.aborted) throw promptCancelledError();
 		emitUserActivity(this, "prompt");
 		const images = options?.images;
 		const held = this._heldInputs.hold({
@@ -7621,10 +7648,7 @@ export class AgentSession {
 	private async _prompt(text: string, options: PromptOptions): Promise<void> {
 		let claudeRecheckProvider: string | undefined;
 		const throwIfCancelled = (): void => {
-			if (!options?.signal?.aborted) return;
-			const error = new Error("Prompt cancelled before acceptance");
-			error.name = "AbortError";
-			throw error;
+			if (options?.signal?.aborted) throw promptCancelledError();
 		};
 		throwIfCancelled();
 		const userAbortPromise = this._userAbortPromise;
@@ -7770,10 +7794,13 @@ export class AgentSession {
 		// Turn boundary: restore the primary model if the fallback cooldown expired.
 		if (!this.isStreaming) {
 			try {
+				const checksStopped = this._originalChecksStopped;
 				await this._maybeRestoreFallbackPrimary("turn", {
 					tokens: estimatePendingPromptTokens({ prompt: text, images: options?.images }),
 					signal: options?.signal,
 				});
+				throwIfCancelled();
+				if (this._originalChecksStopped !== checksStopped) throw promptCancelledError();
 				const guarded = this._guardAccountHolds(attributionOf(options));
 				claudeRecheckProvider = guarded instanceof Promise ? await guarded : guarded;
 			} catch (error) {
@@ -11107,6 +11134,7 @@ export class AgentSession {
 	}): Promise<void> {
 		const hostShutdown = options?.cause?.kind === "host_shutdown" ? options.cause : undefined;
 		if (hostShutdown && this.isStreaming) return this.abortForHostShutdown();
+		this._stopOriginalCheck();
 		// The first named cause wins until the `agent_end` it explains is emitted (or a new run starts):
 		// a plain abort racing a replacement's teardown never erases the replacement's cause.
 		if (options?.cause !== undefined && this._abortCause === undefined) this._abortCause = options.cause;
@@ -11553,36 +11581,36 @@ export class AgentSession {
 
 	/**
 	 * Continue a session that was closed on its fallback there, when the original would have to shorten the conversation.
-	 * The return then follows the same rules as in a session that stayed open.
+	 * The return then follows the same rules as in a session that stayed open. A fallback that cannot hold the
+	 * conversation either leaves the session on its original.
 	 */
-	async resumeOnFallback(liveContextTokens: number): Promise<void> {
+	async resumeOnFallback(): Promise<void> {
 		const original = this.model;
 		const window = trailingFallbackWindow(this.sessionManager.getBranchStructure());
 		if (!original || !window) return;
 		if (original.provider !== window.original.provider || original.id !== window.original.modelId) return;
 		const fallback = this._modelRuntime.getModel(window.current.provider, window.current.modelId);
 		if (!fallback || !this._wouldCompactOn(original)) return;
-		try {
-			this.assertModelUsable(fallback, liveContextTokens, { includeSpeculationLead: false, admission: "resume" });
-		} catch (error) {
-			if (error instanceof ModelUsabilityBudgetError) return;
-			throw error;
-		}
 		const thinking = await this._retryFallback.resumeEpisode(
 			{ model: original, thinkingLevel: this.thinkingLevel },
 			fallback,
 		);
 		if (thinking === undefined) return;
-		await this._switchActiveModel(fallback, {
-			persistDefault: false,
-			appendSessionEntry: false,
-			origin: { source: "fallback" },
-			emitModelSelect: false,
-			modelSelectSource: "fallback",
-			invalidateCompaction: true,
-			ephemeralThinkingLevel: thinking,
-			allowDeferral: false,
-		});
+		try {
+			await this._switchActiveModel(fallback, {
+				persistDefault: false,
+				appendSessionEntry: false,
+				origin: { source: "fallback" },
+				emitModelSelect: false,
+				modelSelectSource: "fallback",
+				invalidateCompaction: true,
+				ephemeralThinkingLevel: thinking,
+				allowDeferral: false,
+			});
+		} catch (error) {
+			this._retryFallback.clear();
+			if (!(error instanceof ModelUsabilityBudgetError)) throw error;
+		}
 	}
 
 	/**

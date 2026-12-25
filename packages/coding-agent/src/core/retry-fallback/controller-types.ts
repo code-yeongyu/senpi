@@ -74,7 +74,7 @@ export interface RetryFallbackControllerDeps {
 	switchModel(model: Model<Api>, thinking: ThinkingLevel, reason: "fallback" | "fallback-revert"): Promise<void>;
 	/** Whether going back to `model` would first shorten the conversation, the waiting prompt included. */
 	returnWouldCompact?(model: Model<Api>, promptTokens: number): boolean;
-	/** Sends `model` one minimal request, without the conversation. No `errorMessage` when it was not asked. */
+	/** Sends `model` one minimal request, without the conversation. No `errorMessage` when it was not asked or the wait was cancelled. */
 	probeModel?(model: Model<Api>, signal: AbortSignal | undefined): Promise<ModelProbeResult>;
 	/** True when `switchModel` refused this candidate itself (e.g. its window cannot hold the session), so the next rung may still fit. */
 	isCandidateRefusal?(error: unknown): boolean;

@@ -270,7 +270,7 @@ export class RetryFallbackController {
 		if (revertPolicy === "turn") {
 			if (boundary !== "turn" || !this.deps.isAuthAvailable(model.provider)) return false;
 			if (!isStranded() && !(await this.canReturnTo(model, state, waiting))) return false;
-			return await this.revertTo(model, state, current, false);
+			return await this.revertTo(model, state, this.deps.getCurrentSelector() ?? current, false);
 		}
 		if (boundary === "turn" && state.pinnedByBilling)
 			await releaseOnCredentialChange(state, model, this.deps, this.unusable);
@@ -283,7 +283,7 @@ export class RetryFallbackController {
 		)
 			return false;
 		if (!stranded && !(await this.canReturnTo(model, state, waiting))) return false;
-		return await this.revertTo(model, state, current, stranded);
+		return await this.revertTo(model, state, this.deps.getCurrentSelector() ?? current, stranded);
 	}
 
 	/**
@@ -295,13 +295,14 @@ export class RetryFallbackController {
 		if (!this.deps.probeModel || !this.deps.returnWouldCompact?.(model, waiting.tokens ?? 0)) return true;
 		const selector = formatSelector(model);
 		const isHeld = () => this.deps.cooldowns.isSuppressed(selector) || this.unusable.isUnusable(model);
+		// The recovery check may have claimed the circuit's single probe; the request below takes its own.
+		this.probes.release();
 		if (isHeld()) await releaseOnCredentialChange(state, model, this.deps, this.unusable);
 		if (isHeld()) return false;
-		// The recovery check may have claimed the circuit's single probe; this request takes it instead.
-		this.probes.release();
 		const { ok, errorMessage } = await this.deps.probeModel(model, waiting.signal);
-		if (!ok && errorMessage !== undefined && !waiting.signal?.aborted)
-			this.deps.cooldowns.note(selector, { errorMessage });
+		// A model picked by hand during the wait ended this episode.
+		if (this.state !== state) return false;
+		if (!ok && errorMessage !== undefined) this.deps.cooldowns.note(selector, { errorMessage });
 		return ok;
 	}
 

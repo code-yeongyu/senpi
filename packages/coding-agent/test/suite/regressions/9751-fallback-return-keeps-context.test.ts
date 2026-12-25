@@ -1,16 +1,18 @@
 import { join } from "node:path";
-import { fauxAssistantMessage, type FauxResponseFactory } from "@earendil-works/pi-ai";
+import { type AssistantMessage, fauxAssistantMessage, type FauxResponseFactory } from "@earendil-works/pi-ai";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentSession } from "../../../src/core/agent-session.ts";
 import { emitProviderAccountsChanged } from "../../../src/core/extensions/builtin/anthropic-subscription/account-events.ts";
 import type { InitialModelProvenance } from "../../../src/core/model-resolver.ts";
 import { createAgentSession } from "../../../src/core/sdk.ts";
 import { SessionManager } from "../../../src/core/session-manager.ts";
+import { InteractiveMode } from "../../../src/modes/interactive/interactive-mode.ts";
 import { getModelRuntime } from "../../model-runtime-test-utils.ts";
 import { registerFallbackModels } from "../fallback-provider-fixture.ts";
 import { createHarness, type Harness } from "../harness.ts";
 
 type RevertPolicy = "turn" | "cooldown-expiry" | "never";
+type Original = { limited: boolean; answer?: (signal: AbortSignal | undefined) => Promise<AssistantMessage> };
 
 const MINUTE = 60_000;
 const STATED_RESET = "You have hit your ChatGPT usage limit. Try again in 120 min.";
@@ -38,16 +40,18 @@ describe("returning to a smaller original model after a fallback", () => {
 		errorMessage: string,
 		rounds = ROUNDS_OVER_THE_ORIGINAL_WINDOW,
 		originalMaxTokens = 2_048,
+		fallbackModel = { contextWindow: 1_000_000, maxTokens: 2_048 },
 	): Promise<{
 		harness: Harness;
-		original: { limited: boolean; onSilentRequest?: () => void };
+		original: Original;
 		fallback: { limited: boolean };
 		requests: () => string[];
 	}> {
 		const harness = await createHarness({
 			models: [
 				{ id: "faux-1", contextWindow: 100_000, maxTokens: originalMaxTokens },
-				{ id: "faux-2", contextWindow: 1_000_000, maxTokens: 2_048 },
+				{ id: "faux-2", ...fallbackModel },
+				{ id: "faux-3", contextWindow: 1_000_000, maxTokens: 2_048 },
 			],
 			persistSession: true,
 			settings: {
@@ -62,8 +66,8 @@ describe("returning to a smaller original model after a fallback", () => {
 			},
 		});
 		harnesses.push(harness);
-		registerFallbackModels(harness, "other-faux", ["faux-2"]);
-		const original: { limited: boolean; onSilentRequest?: () => void } = { limited: true };
+		registerFallbackModels(harness, "other-faux", ["faux-2", "faux-3"]);
+		const original: Original = { limited: true };
 		const fallback = { limited: false };
 		const respond: FauxResponseFactory = async (_context, options, _state, model) => {
 			if (model.id !== "faux-1") {
@@ -71,14 +75,7 @@ describe("returning to a smaller original model after a fallback", () => {
 					? fauxAssistantMessage("", { stopReason: "error", errorMessage: STATED_RESET })
 					: fauxAssistantMessage("fallback answer");
 			}
-			if (original.onSilentRequest) {
-				const cancelled = new Promise<void>((resolve) =>
-					options?.signal?.addEventListener("abort", () => resolve(), { once: true }),
-				);
-				original.onSilentRequest();
-				await cancelled;
-				return fauxAssistantMessage("", { stopReason: "aborted", errorMessage: "cancelled" });
-			}
+			if (original.answer) return original.answer(options?.signal);
 			return original.limited
 				? fauxAssistantMessage("", { stopReason: "error", errorMessage })
 				: fauxAssistantMessage("original answer");
@@ -237,19 +234,66 @@ describe("returning to a smaller original model after a fallback", () => {
 		},
 	);
 
-	it("cancels the check with the prompt and does not count it as a failure", async () => {
+	it.each(["prompt signal", "session abort", "Escape"] as const)(
+		"ends the check and the prompt on cancel (%s), and does not count it as a failure",
+		async (kind) => {
+			const { harness, original, requests } = await onFallback("turn", STATED_RESET);
+			vi.advanceTimersByTime(121 * MINUTE);
+			const promptSignal = new AbortController();
+			const stops: Promise<void>[] = [];
+			const cancel = {
+				"prompt signal": () => promptSignal.abort(),
+				"session abort": () => void stops.push(harness.session.abort()),
+				Escape: () => pressEscape(harness.session),
+			}[kind];
+			let cancelledAtOnce: boolean | undefined;
+			original.answer = async (signal) => {
+				cancel();
+				cancelledAtOnce = signal?.aborted;
+				return fauxAssistantMessage("", { stopReason: "aborted", errorMessage: "cancelled" });
+			};
+
+			await expect(harness.session.prompt("cancelled", { signal: promptSignal.signal })).rejects.toThrow(
+				"Prompt cancelled before acceptance",
+			);
+			await Promise.all(stops);
+			expect(cancelledAtOnce).toBe(true);
+			expect(requests()).toEqual(["faux-1 check"]);
+
+			original.answer = undefined;
+			original.limited = false;
+			await harness.session.prompt("next");
+			expect(requests()).toEqual(["faux-1 check", "faux-1"]);
+		},
+	);
+
+	it("keeps a model picked by hand while the check is waiting", async () => {
 		const { harness, original, requests } = await onFallback("turn", STATED_RESET);
 		vi.advanceTimersByTime(121 * MINUTE);
-		const cancel = new AbortController();
-		original.onSilentRequest = () => cancel.abort();
+		const pick = harness.modelRegistry.find("other-faux", "faux-3");
+		if (!pick) throw new Error("expected the picked model");
+		original.answer = async () => {
+			await harness.session.setModel(pick);
+			return fauxAssistantMessage("OK");
+		};
 
-		await expect(harness.session.prompt("cancelled", { signal: cancel.signal })).rejects.toThrow();
-		expect(requests()).toEqual(["faux-1 check"]);
+		await harness.session.prompt("on my pick");
 
-		original.onSilentRequest = undefined;
-		original.limited = false;
-		await harness.session.prompt("next");
-		expect(requests()).toEqual(["faux-1 check", "faux-1"]);
+		expect(requests()).toEqual(["faux-1 check", "faux-3"]);
+		expect(harness.session.model?.id).toBe("faux-3");
+		expect(await compactions(harness.sessionManager)).toBe(0);
+	});
+
+	it("opens on the original when the fallback cannot hold the conversation either", async () => {
+		const { harness } = await onFallback("turn", STATED_RESET, ROUNDS_OVER_THE_ORIGINAL_THRESHOLD, 2_048, {
+			contextWindow: 100_000,
+			maxTokens: 60_000,
+		});
+
+		const session = await reopen(harness);
+
+		expect(session.model?.id).toBe("faux-1");
+		expect(await compactions(session.sessionManager)).toBe(0);
 	});
 
 	it("answers a prompt too large for the limited original on the fallback", async () => {
@@ -357,6 +401,22 @@ describe("returning to a smaller original model after a fallback", () => {
 		expect(session.model?.id).toBe("faux-1");
 	});
 });
+
+function pressEscape(session: AgentSession): void {
+	const defaultEditor: { onEscape?: () => void; onAction: () => void } = { onAction: () => {} };
+	const mode = {
+		abortAndFireQueuedMessages: Reflect.get(InteractiveMode.prototype, "abortAndFireQueuedMessages"),
+		session,
+		defaultEditor,
+		ui: {},
+		clearAllQueues: () => ({ steering: [], followUp: [] }),
+		updatePendingMessagesDisplay: () => {},
+		subscribeImageMarkers: () => {},
+		hideShortcutOverlay: () => {},
+	};
+	Reflect.apply(Reflect.get(InteractiveMode.prototype, "setupKeyHandlers"), mode, []);
+	defaultEditor.onEscape?.();
+}
 
 async function compactions(manager: SessionManager): Promise<number> {
 	return (await manager.getEntries()).filter((entry) => entry.type === "compaction").length;
