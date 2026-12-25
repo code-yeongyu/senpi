@@ -1,3 +1,135 @@
+## 2026-12-25 - An extension's switch keeps its origin in the terminal (senpi#9665)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: `handleResumeSession` hands on which extension generation asked, also for the second try in another folder, and cancels at once when that session is being replaced.
+
+### Why
+
+- Without its origin the switch counted as a person's `/resume`: it waited for its turn and then replaced the session that had just started.
+
+### Why an extension could not handle it
+
+- The terminal's own resume path makes the call.
+
+### Expected merge conflict zones
+
+- LOW: the first lines of `handleResumeSession` and the two `switchSession` calls in `resumeAdmittedSession`.
+
+## 2026-12-25 - File watches stay open when a quit ends the process (senpi#9646)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: `shutdown` and the exit after a fatal runtime error call `leaveWatchesToProcessExit` first.
+
+### Why
+
+- On macOS a watch closed right before `process.exit` makes Bun's exit wait for fseventsd, so the shell prompt came back seconds after the resume line.
+
+### Why an extension could not handle it
+
+- Only interactive mode knows that its shutdown ends the process.
+
+### Expected merge conflict zones
+
+- LOW: the first lines of `shutdown` in `interactive-mode.ts`.
+
+## 2026-12-25 - A second Ctrl+C that waited for a blocked event loop quits (senpi#9645)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: `handleCtrlC` opens a window that two timers close (500 ms, then 50 ms) instead of comparing the clock when a press is handled. `quitPressTimer` replaces `lastSigintTime`. When the editor holds input at the second press, that press clears it and opens a new window instead of quitting.
+
+### Why
+
+- A press made while the event loop was blocked was handled late, counted as a first press and only cleared the editor, so the session stayed open.
+- The time between the presses is not known while the loop is blocked. The first press empties the editor, so input in it at the second press was entered in between and must not be lost to a quit.
+
+### Why an extension could not handle it
+
+- Interactive mode owns the Ctrl+C handler and the shutdown.
+
+### Expected merge conflict zones
+
+- LOW: `handleCtrlC` and the `quitPressTimer` field in `interactive-mode.ts`.
+
+## 2026-12-25 - Escape interrupts a turn that is scheduled and has not started (senpi#9629)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: the Escape handler also aborts while the session has a scheduled continuation.
+
+### Why
+
+- After a compaction of an idle session the session reports idle until that turn starts, so Escape did not reach the abort.
+
+### Why an extension could not handle it
+
+- The editor's Escape handler is internal to the TUI.
+
+### Expected merge conflict zones
+
+- LOW: the first condition of `defaultEditor.onEscape` in `setupKeyHandlers`.
+
+## 2026-12-24 - A run the TUI showed live goes dormant above the window (senpi#9577)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: `settleLiveRun` reads the run's entries from the session's branch structure, after the leaf recorded at `agent_start`. It no longer collects them from `entry_appended`. It drops the prompt echoed above the run even when hidden entries come before it. `liveRun.start` moves when a segment above the run goes dormant or lands again, and the live run is dropped when the transcript is cleared.
+- `packages/coding-agent/src/modes/interactive/components/progressive-transcript-container.ts`: `releaseAboveWindow` offers every child still mounted above the window each time the window's top moves forward.
+- `packages/coding-agent/src/modes/interactive/components/transcript-run.ts`, `packages/coding-agent/src/modes/interactive/components/exploration-transcript-container.ts`: `TranscriptMaterializer.landed` reports that a rebuilt run's children took its place, and `TranscriptMaterializer.cleared` reports that the transcript was cleared.
+
+### Why
+
+- A run the TUI showed live never went dormant, so a long session kept every tool card and its result for the life of the process.
+- The session publishes `entry_appended` to RPC clients only, so a TUI run never learned its entries and its replay never matched.
+- A segment the window's top cut in two was offered in two parts and was never released.
+- `liveRun.start` was an index taken at `agent_start`. It went stale when a segment above the run went dormant, and a rebuild in the middle of a run (a compaction, `/tree`) left it pointing into a transcript that no longer existed.
+
+### Why an extension could not handle it
+
+- Interactive mode and its transcript containers own which transcript children stay mounted.
+
+### Expected merge conflict zones
+
+- LOW: `openLiveRun`, `settleLiveRun` and the `setMaterializer` call in `interactive-mode.ts`; `releaseAboveWindow` in `progressive-transcript-container.ts`.
+
+## 2026-12-23 - The pending region shows messages from other sessions (part of senpi#6425)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: `getPendingMessageRows` also draws waiting deliveries, which are not in the session's own queue list. The hint for editing queued messages appears only when one of them was typed here.
+
+### Why
+
+- A message another session sent looked delivered, or was not visible, while it waited.
+
+### Why an extension could not handle it
+
+- The pending region is a built-in part of the TUI.
+
+### Expected merge conflict zones
+
+- LOW: the row filter in `getPendingMessageRows`.
+
+## 2026-12-23 - The interactive mode waits for its last output before it exits (senpi#9545)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: `shutdown` waits up to 1 s for the last write before both exits, and before the resume line. A terminal that does not read, or is gone, gets no resume line.
+
+### Why
+
+- With a terminal that did not keep up, the cursor stayed hidden and bracketed paste stayed on after senpi had exited.
+
+### Why an extension could not handle it
+
+- The mode ends the process itself.
+
+### Expected merge conflict zones
+
+- LOW: the two `process.exit` calls in `shutdown`.
+
 ## 2026-12-23 - The retry status names the time a long wait is over (senpi#9495)
 
 ### What changed

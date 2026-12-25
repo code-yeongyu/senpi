@@ -1,3 +1,63 @@
+## 2026-12-24 - A slow `@` file search shows what it found, then every match (senpi#9571)
+
+### What changed
+
+- `packages/tui/src/autocomplete.ts`: the recursive `fd` walks behind `@` suggestions are no longer stopped after 800 ms. After `PARTIAL_RESULTS_AFTER_MS` (800 ms) the matches found so far go to the new optional `onPartial` callback of `AutocompleteProvider.getSuggestions`, once, and the walks go on; the returned suggestions hold every match, as before #9536. `RECURSIVE_WALK_LIMIT_MS` is gone. Ranking moved from `getFuzzyFileSuggestions` into `rankFileSuggestions`, unchanged, so both lists use it.
+- `packages/tui/src/components/editor.ts`: a typed request shows the partial list and replaces it when the search ends. The row the user moved to stays selected, and stays listed if the whole list ranks it out. An explicit Tab, or an accept on an outdated list, passes no `onPartial` and waits for every match.
+
+### Why
+
+- Since #9536, `@name` could miss a file more than 4 levels deep in a tree too large to read in 800 ms.
+
+### Why an extension could not handle it
+
+- The walk is a private step of the built-in `CombinedAutocompleteProvider`, and replacing a shown list is private to the editor component.
+
+### Expected merge conflict zones
+
+- MEDIUM: `walkDirectoryWithFd`, `getRecursiveEntries` and `getFuzzyFileSuggestions` in `packages/tui/src/autocomplete.ts`.
+- LOW: `runAutocompleteRequest` and `applyAutocompleteSuggestions` in `packages/tui/src/components/editor.ts`.
+
+## 2026-12-23 - The recursive `@` file walk is bounded, reads shallow folders first and is reused while typing (senpi#2740)
+
+### What changed
+
+- In a tree too large to read in 800 ms, `@name` no longer finds every file deeper than 4 levels. `@folder/name` still finds them.
+- `packages/tui/src/autocomplete.ts`: the recursive `fd` walk behind `@` suggestions uses `RECURSIVE_WALK_THREADS` (3) threads instead of one per core. It reads `SHALLOW_WALK_DEPTH` (4) levels first, then every depth. Both walks share `RECURSIVE_WALK_LIMIT_MS` (800 ms); when it runs out, the paths already printed are offered. A walk that listed every match is kept for `WALK_REUSE_MS` (10 s); a longer query for the same folder narrows it in memory instead of starting `fd` again. The one-level walk still runs for every request.
+- `packages/tui/src/components/editor.ts`: after each key or click the editor drops a waiting (debounced or queued) or running autocomplete request whose text or cursor position no longer matches. Before, a space, a deletion or a cursor move left it to run while no list was shown.
+
+### Why
+
+- A query with fewer than 100 matches read the whole start folder, and every keystroke started that walk again.
+
+### Why an extension could not handle it
+
+- The walk is a private step of the built-in `CombinedAutocompleteProvider`, and the request lifecycle is private to the editor component.
+
+### Expected merge conflict zones
+
+- MEDIUM: `walkDirectoryWithFd` and `getFuzzyFileSuggestions` in `packages/tui/src/autocomplete.ts`.
+- LOW: the first lines of `handleInput` and the code above `cancelAutocompleteRequest` in `packages/tui/src/components/editor.ts`.
+
+## 2026-12-23 - A terminal can wait for its last write (senpi#9545)
+
+### What changed
+
+- `packages/tui/src/terminal.ts`: `waitForLastWrite(timeoutMs)` settles after `stop()` once everything written is out, or gives up after the bound.
+- `packages/tui/src/terminal-backpressure.ts`, `packages/tui/src/private-tty-writer.ts`: a disposed writer reports whether its queue got out or the terminal refused it.
+
+### Why
+
+- A process exit drops what is still queued, the sequences that restore the terminal included.
+
+### Why an extension could not handle it
+
+- The terminal's writers are below the extension API.
+
+### Expected merge conflict zones
+
+- LOW: `dispose` in both writers.
+
 ## 2026-12-23 - Native Windows Terminal sessions are recognized (senpi#8493)
 
 ### What changed

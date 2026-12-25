@@ -53,6 +53,10 @@ const faults = {
 		[' && otherStart !== "pending") deliver()', ") deliver()", "checkLeavesPendingStart", "checkQueue"],
 		["  deliveries++\n", "  deliveries += 2\n", "deliveredAtMostOnce", "lastLook"],
 	],
+	"shell-path-question": [
+		["approved = yes", "approved = false", "opensOnlyWhatWasAnswered", "answer"],
+		["phase = asks ?", "phase = false ?", "opensOnlyWhatWasAnswered", "finish"],
+	],
 	"extension-import-edits": [
 		["cursor = end", "cursor = start + replacement", "originalCoordinates", "edit"],
 		["length += replacement", "length += width", "positionPreserved", "publish"],
@@ -380,6 +384,44 @@ faults["shell-resolve"].push(
 	['  if (now === "error") {\n    reports++', '  if (now === "error") {\n    attempts++\n    reports++', "unavailableShellRunsNothing", "attempt"],
 	['    finished = "yes"\n    return', "    return", "unavailableShellReportedOnce", "attempt"], ...[["false", "emptyLauncherNeverHidesBundled"], ['pathBash !== "none"', "workingSetupsUnchanged"]].map(([condition, rule]) => ['pathBash === "wsl-empty" && withBundled', `${condition} && withBundled`, rule, "resolve"]),
 );
+
+faults["cut-run-continuation"] = [
+	["  interrupted = true\n  compacting = true\n  phase = \"pausing\"", "  phase = \"pausing\"", "answerOrNotice", "reopen"],
+	["if (!endedByPerson) interrupted = true", "", "answerOrNotice", "reopen"],
+	["if (!endedByPerson) interrupted = true", "interrupted = true", "stoppedStaysStopped", "reopen"],
+	[
+		"  runActive = false\n  interrupted = false\n  compacting = false\n  resumeNotice = false\n",
+		"  resumeNotice = false\n",
+		"stoppedStaysStopped",
+		"reopen",
+	],
+	["  resumeNotice = false\n  queued = false", "  queued = false", "stoppedStaysStopped", "reopen"],
+	["  queued = false\n  asksAgain = false\n  if (signalled()) return", "  asksAgain = false\n  if (signalled()) return", "stoppedStaysStopped", "reopen"],
+	["  resumeNotice = false\n  startRun()", "  startRun()", "answeredOnce", "reopen"],
+	["  if (cut) notice = true", "  if (cut) notice = true\n  if (cut) compacting = false", "answerOrNotice", "reopen"],
+	["else if (refused) endVisibly()", 'else if (refused) phase = "idle"', "answerOrNotice", "resumeSent"],
+	[
+		'if (phase !== "committed") return\n  if (endedByPerson) {',
+		'if (phase !== "committed") return\n  if (false) {',
+		"stoppedStaysStopped",
+		"reopen",
+	],
+	[
+		'if (phase !== "admitting") return\n  if (endedByPerson) {',
+		'if (phase !== "admitting") return\n  if (false) {',
+		"stoppedStaysStopped",
+		"admitted",
+	],
+	["const cut = !answered && (", "const cut = (", "answeredOnce", "reopen"],
+	['  asksAgain = false\n  tail = "input"\n  phase = "running"', '  asksAgain = false\n  progressed = true\n  tail = "input"\n  phase = "running"', "noLoopWithoutWork", "reopen"],
+	[
+		'if (phase !== "resumeHeld" || cuts === 3) return\n',
+		'if (phase !== "resumeHeld" || cuts === 3) return\n  interrupted = false\n  compacting = false\n  resumeNotice = false\n',
+		"answerOrNotice",
+		"reopen",
+	],
+	['if (phase === "down" || !drainHold) return', 'if (phase === "down") return', "acknowledgedDrainContinues", "reopen"],
+];
 
 const { models } = JSON.parse(readFileSync("specs/tla/manifest.json", "utf8"));
 assert.ok(models.length > 0, "No models registered");

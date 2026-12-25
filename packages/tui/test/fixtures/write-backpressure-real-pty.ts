@@ -78,15 +78,16 @@ if (scenario === "typing-and-drain") {
 	setImmediate(async () => {
 		tui.stop();
 		writeCtrl("EXIT_STOP_DONE");
-		const waitMs = 1500;
-		await new Promise<void>((resolve) => {
-			const timer = setTimeout(resolve, waitMs);
-			timer.unref();
-			process.stdout.once("drain", () => {
-				clearTimeout(timer);
-				resolve();
-			});
-		});
+		await terminal.waitForLastWrite(1500);
+		process.exit(0);
+	});
+} else if (scenario === "closed-while-waiting") {
+	// The hangup of the closed terminal is not what is tested; the write error that follows it is.
+	process.on("SIGHUP", () => {});
+	setImmediate(async () => {
+		tui.stop();
+		writeCtrl("EXIT_STOP_DONE");
+		writeCtrl(`LAST_WRITE=${await terminal.waitForLastWrite(5_000)}`);
 		process.exit(0);
 	});
 } else if (scenario === "never-drain") {
@@ -102,6 +103,7 @@ if (scenario === "typing-and-drain") {
 		const drained = await terminal.waitForWriteDrain(150);
 		writeCtrl(`NEVER_DRAIN_STATS rendersDelta=${rendersDelta} writableDelta=${writableDelta} drained=${drained}`);
 		tui.stop();
+		writeCtrl(`LAST_WRITE=${await terminal.waitForLastWrite(150)}`);
 		writeCtrl("NEVER_DRAIN_EXIT_OK");
 		process.exit(0);
 	});

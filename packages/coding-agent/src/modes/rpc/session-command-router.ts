@@ -6,6 +6,7 @@ import type { RpcCommand, RpcHostKernelMemory, RpcResponse } from "./rpc-types.t
 import { releaseConnection } from "./session-router-attachments.ts";
 import { dispose, tearDownReleased } from "./session-router-close.ts";
 import { RouterContext } from "./session-router-context.ts";
+import { holdDrainedTurns } from "./session-drain-hold.ts";
 import { beginDrain, sweepIdleSessions } from "./session-router-occupancy.ts";
 import { wakeForCommand } from "./session-router-dormant.ts";
 import { reopenParked } from "./session-router-reopen.ts";
@@ -75,6 +76,8 @@ export class SessionCommandRouter {
 			case "unsubscribe_sessions":
 			case "list_hands":
 			case "find_session":
+			case "list_remembered_permissions":
+			case "remove_remembered_permission":
 				return false;
 			default:
 				return (
@@ -86,6 +89,10 @@ export class SessionCommandRouter {
 					classifyRpcMethod(record) !== undefined
 				);
 		}
+	}
+	/** Holds every open session at once: a run this host's end cuts from here on is a planned cut (senpi#8500). */
+	holdForDrain(): void {
+		holdDrainedTurns(this.context);
 	}
 	beginDrain(): Promise<void> {
 		return beginDrain(this.context);

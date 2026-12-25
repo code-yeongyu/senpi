@@ -2068,6 +2068,43 @@
       "status": "completed"
      },
      {
+      "type": "entry_appended",
+      "entry": {
+       "type": "custom",
+       "customType": "session-lifecycle",
+       "data": {
+        "state": "running",
+        "seq": 2,
+        "epoch": 1,
+        "epochOrigin": "human",
+        "humanInputRevision": 1,
+        "selfSettleEligible": true,
+        "restoring": false,
+        "persisted": true,
+        "runPaused": false,
+        "since": "<ts:data.since:2>",
+        "role": "root",
+        "rootSessionId": "<uuid:16>",
+        "waitingOn": {
+         "children": 0,
+         "background": [],
+         "human": []
+        },
+        "holds": [],
+        "runId": "<uuid:17>",
+        "sessionId": "<uuid:16>",
+        "attentionSeq": 0,
+        "synthetic": [],
+        "epochSealed": false,
+        "runActive": false,
+        "interrupted": false
+       },
+       "id": "<id:10>",
+       "parentId": "<id:8>",
+       "timestamp": "<ts:entry.timestamp:5>"
+      }
+     },
+     {
       "type": "tool_hook_status",
       "hookRunId": "call_abort:PostToolUse:7",
       "hookName": "PostToolUse",
@@ -2143,7 +2180,7 @@
       "type": "session_lifecycle",
       "lifecycle": {
        "state": "running",
-       "seq": 1,
+       "seq": 2,
        "epoch": 1,
        "epochOrigin": "human",
        "humanInputRevision": 1,
@@ -2156,7 +2193,7 @@
        "rootSessionId": "<uuid:16>",
        "activityRevision": {
         "instanceId": "<uuid:18>",
-        "revision": 4
+        "revision": 1
        },
        "waitingOn": {
         "children": 0,
@@ -2221,9 +2258,9 @@
       "type": "entry_appended",
       "entry": {
        "type": "message",
-       "id": "<id:10>",
-       "parentId": "<id:8>",
-       "timestamp": "<ts:entry.timestamp:5>",
+       "id": "<id:11>",
+       "parentId": "<id:10>",
+       "timestamp": "<ts:entry.timestamp:6>",
        "message": {
         "role": "toolResult",
         "toolCallId": "<id:6>",
@@ -2310,11 +2347,11 @@
        "data": {
         "count": 0,
         "sessionId": "<uuid:16>",
-        "turnKey": "1:<id:10>"
+        "turnKey": "1:<id:11>"
        },
-       "id": "<id:11>",
-       "parentId": "<id:10>",
-       "timestamp": "<ts:entry.timestamp:6>"
+       "id": "<id:12>",
+       "parentId": "<id:11>",
+       "timestamp": "<ts:entry.timestamp:7>"
       }
      },
      {
@@ -2330,7 +2367,7 @@
        "customType": "session-lifecycle",
        "data": {
         "state": "running",
-        "seq": 2,
+        "seq": 3,
         "epoch": 1,
         "epochOrigin": "human",
         "humanInputRevision": 1,
@@ -2338,7 +2375,7 @@
         "restoring": false,
         "persisted": true,
         "runPaused": false,
-        "since": "<ts:data.since:2>",
+        "since": "<ts:data.since:3>",
         "role": "root",
         "rootSessionId": "<uuid:16>",
         "waitingOn": {
@@ -2359,7 +2396,7 @@
         "attentionSeq": 0,
         "synthetic": [],
         "epochSealed": false,
-        "runActive": true,
+        "runActive": false,
         "interrupted": false,
         "lastTurnEnd": {
          "endedBy": "user-abort",
@@ -2367,16 +2404,16 @@
          "deadlineStop": false
         }
        },
-       "id": "<id:12>",
-       "parentId": "<id:11>",
-       "timestamp": "<ts:entry.timestamp:7>"
+       "id": "<id:13>",
+       "parentId": "<id:12>",
+       "timestamp": "<ts:entry.timestamp:8>"
       }
      },
      {
       "type": "session_lifecycle",
       "lifecycle": {
        "state": "running",
-       "seq": 2,
+       "seq": 3,
        "epoch": 1,
        "epochOrigin": "human",
        "humanInputRevision": 1,
@@ -2517,7 +2554,7 @@
        "customType": "session-lifecycle",
        "data": {
         "state": "done",
-        "seq": 3,
+        "seq": 4,
         "epoch": 1,
         "epochOrigin": "human",
         "humanInputRevision": 1,
@@ -2525,7 +2562,7 @@
         "restoring": false,
         "persisted": true,
         "runPaused": false,
-        "since": "<ts:data.since:3>",
+        "since": "<ts:data.since:4>",
         "role": "root",
         "rootSessionId": "<uuid:16>",
         "waitingOn": {
@@ -2559,16 +2596,16 @@
          "deadlineStop": false
         }
        },
-       "id": "<id:13>",
-       "parentId": "<id:12>",
-       "timestamp": "<ts:entry.timestamp:8>"
+       "id": "<id:14>",
+       "parentId": "<id:13>",
+       "timestamp": "<ts:entry.timestamp:9>"
       }
      },
      {
       "type": "session_lifecycle",
       "lifecycle": {
        "state": "done",
-       "seq": 3,
+       "seq": 4,
        "epoch": 1,
        "epochOrigin": "human",
        "humanInputRevision": 1,
@@ -2740,9 +2777,9 @@
         "reason": "startup"
        },
        "startupBookkeeping": true,
-       "id": "<id:14>",
-       "parentId": "<id:13>",
-       "timestamp": "<ts:entry.timestamp:9>"
+       "id": "<id:15>",
+       "parentId": "<id:14>",
+       "timestamp": "<ts:entry.timestamp:10>"
       }
      },
      {
@@ -2770,13 +2807,13 @@
        "customType": "session-lifecycle",
        "data": {
         "state": "done",
-        "seq": 4,
+        "seq": 5,
         "epoch": 1,
         "epochOrigin": "human",
         "humanInputRevision": 1,
         "selfSettleEligible": true,
         "runPaused": false,
-        "since": "<ts:data.since:4>",
+        "since": "<ts:data.since:5>",
         "role": "root",
         "rootSessionId": "<uuid:16>",
         "restoring": false,
@@ -2812,9 +2849,9 @@
          "deadlineStop": false
         }
        },
-       "id": "<id:15>",
-       "parentId": "<id:14>",
-       "timestamp": "<ts:entry.timestamp:10>"
+       "id": "<id:16>",
+       "parentId": "<id:15>",
+       "timestamp": "<ts:entry.timestamp:11>"
       }
      },
      {
@@ -2883,7 +2920,7 @@
   ],
   "O7": {
    "nonEmpty": true,
-   "count": 15,
+   "count": 16,
    "durableIdStable": true,
    "entries": [
     {
@@ -3047,39 +3084,6 @@
      }
     },
     {
-     "type": "message",
-     "id": "<id:11>",
-     "parentId": "<id:8>",
-     "timestamp": "<ts:entries.timestamp:10>",
-     "message": {
-      "role": "toolResult",
-      "toolCallId": "<id:9>",
-      "toolName": "eq_write",
-      "content": [
-       {
-        "type": "text",
-        "text": "Tool execution aborted"
-       }
-      ],
-      "details": {},
-      "isError": true,
-      "timestamp": "<ts:message.timestamp:3>"
-     },
-     "runtimeItemKey": "blk:<uuid:3>:0"
-    },
-    {
-     "type": "custom",
-     "customType": "senpi.hooks.stop-state",
-     "data": {
-      "count": 0,
-      "sessionId": "<uuid:1>",
-      "turnKey": "1:<id:11>"
-     },
-     "id": "<id:12>",
-     "parentId": "<id:11>",
-     "timestamp": "<ts:entries.timestamp:11>"
-    },
-    {
      "type": "custom",
      "customType": "session-lifecycle",
      "data": {
@@ -3102,6 +3106,73 @@
       },
       "holds": [],
       "runId": "<uuid:2>",
+      "sessionId": "<uuid:1>",
+      "attentionSeq": 0,
+      "synthetic": [],
+      "epochSealed": false,
+      "runActive": false,
+      "interrupted": false
+     },
+     "id": "<id:11>",
+     "parentId": "<id:8>",
+     "timestamp": "<ts:entries.timestamp:10>"
+    },
+    {
+     "type": "message",
+     "id": "<id:12>",
+     "parentId": "<id:11>",
+     "timestamp": "<ts:entries.timestamp:11>",
+     "message": {
+      "role": "toolResult",
+      "toolCallId": "<id:9>",
+      "toolName": "eq_write",
+      "content": [
+       {
+        "type": "text",
+        "text": "Tool execution aborted"
+       }
+      ],
+      "details": {},
+      "isError": true,
+      "timestamp": "<ts:message.timestamp:3>"
+     },
+     "runtimeItemKey": "blk:<uuid:3>:0"
+    },
+    {
+     "type": "custom",
+     "customType": "senpi.hooks.stop-state",
+     "data": {
+      "count": 0,
+      "sessionId": "<uuid:1>",
+      "turnKey": "1:<id:12>"
+     },
+     "id": "<id:13>",
+     "parentId": "<id:12>",
+     "timestamp": "<ts:entries.timestamp:12>"
+    },
+    {
+     "type": "custom",
+     "customType": "session-lifecycle",
+     "data": {
+      "state": "running",
+      "seq": 3,
+      "epoch": 1,
+      "epochOrigin": "human",
+      "humanInputRevision": 1,
+      "selfSettleEligible": true,
+      "restoring": false,
+      "persisted": true,
+      "runPaused": false,
+      "since": "<ts:data.since:3>",
+      "role": "root",
+      "rootSessionId": "<uuid:1>",
+      "waitingOn": {
+       "children": 0,
+       "background": [],
+       "human": []
+      },
+      "holds": [],
+      "runId": "<uuid:2>",
       "lastStop": {
        "cause": "aborted",
        "abortSource": "user",
@@ -3113,7 +3184,7 @@
       "attentionSeq": 0,
       "synthetic": [],
       "epochSealed": false,
-      "runActive": true,
+      "runActive": false,
       "interrupted": false,
       "lastTurnEnd": {
        "endedBy": "user-abort",
@@ -3121,16 +3192,16 @@
        "deadlineStop": false
       }
      },
-     "id": "<id:13>",
-     "parentId": "<id:12>",
-     "timestamp": "<ts:entries.timestamp:12>"
+     "id": "<id:14>",
+     "parentId": "<id:13>",
+     "timestamp": "<ts:entries.timestamp:13>"
     },
     {
      "type": "custom",
      "customType": "session-lifecycle",
      "data": {
       "state": "done",
-      "seq": 3,
+      "seq": 4,
       "epoch": 1,
       "epochOrigin": "human",
       "humanInputRevision": 1,
@@ -3138,7 +3209,7 @@
       "restoring": false,
       "persisted": true,
       "runPaused": false,
-      "since": "<ts:data.since:3>",
+      "since": "<ts:data.since:4>",
       "role": "root",
       "rootSessionId": "<uuid:1>",
       "waitingOn": {
@@ -3172,9 +3243,9 @@
        "deadlineStop": false
       }
      },
-     "id": "<id:14>",
-     "parentId": "<id:13>",
-     "timestamp": "<ts:entries.timestamp:13>"
+     "id": "<id:15>",
+     "parentId": "<id:14>",
+     "timestamp": "<ts:entries.timestamp:14>"
     },
     {
      "type": "custom",
@@ -3184,22 +3255,22 @@
       "reason": "startup"
      },
      "startupBookkeeping": true,
-     "id": "<id:15>",
-     "parentId": "<id:14>",
-     "timestamp": "<ts:entries.timestamp:14>"
+     "id": "<id:16>",
+     "parentId": "<id:15>",
+     "timestamp": "<ts:entries.timestamp:15>"
     },
     {
      "type": "custom",
      "customType": "session-lifecycle",
      "data": {
       "state": "done",
-      "seq": 4,
+      "seq": 5,
       "epoch": 1,
       "epochOrigin": "human",
       "humanInputRevision": 1,
       "selfSettleEligible": true,
       "runPaused": false,
-      "since": "<ts:data.since:4>",
+      "since": "<ts:data.since:5>",
       "role": "root",
       "rootSessionId": "<uuid:1>",
       "restoring": false,
@@ -3235,9 +3306,9 @@
        "deadlineStop": false
       }
      },
-     "id": "<id:16>",
-     "parentId": "<id:15>",
-     "timestamp": "<ts:entries.timestamp:15>"
+     "id": "<id:17>",
+     "parentId": "<id:16>",
+     "timestamp": "<ts:entries.timestamp:16>"
     }
    ]
   },
@@ -3250,7 +3321,7 @@
      "holds": [],
      "lifecycle": {
       "state": "done",
-      "seq": 4,
+      "seq": 5,
       "epoch": 1,
       "epochOrigin": "human",
       "humanInputRevision": 1,
@@ -3367,7 +3438,7 @@
      "scopedModels": [],
      "quiescence": {
       "version": 1,
-      "seq": 4,
+      "seq": 5,
       "epoch": 1,
       "humanInputRevision": 1,
       "quiet": true,

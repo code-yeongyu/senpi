@@ -1,3 +1,23 @@
+## 2026-12-24 - The goal builtin reads the branch once and then follows it (senpi#9607)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/goal/branch-facts.ts` (new): `readGoalBranchFacts` returns the latest todo state and the pending deadline stop of the current branch. It remembers those two facts per session manager and extends them with the entries appended since. It reads the branch again when the session, a compaction or a move of the leaf makes the branch anything but a continuation. `forgetGoalBranchFacts` drops them on `session_start` (a reload keeps the session manager) and `session_tree`. A read that such a drop or a newer entry overtakes goes on until its answer is the present one, and only that answer is remembered.
+- `packages/coding-agent/src/core/extensions/builtin/goal/index.ts`, `todo-owed-backstop.ts`, `turn-end-liveness-report.ts`, `lifecycle-helpers.ts`, `monitor-continuation.ts`, `reload-reengagement.ts`, `tool-registration.ts`: ask `readGoalBranchFacts` instead of calling `getBranch()` for each question.
+- `packages/coding-agent/src/core/extensions/builtin/goal/todo-gate.ts`: `openTodoTaskContents` takes todo phases instead of branch entries.
+
+### Why
+
+- Each end of a run read every paged-out body of the branch up to five times to answer two small questions, also in a session without a goal.
+
+### Why an extension could not handle it
+
+- This is the goal builtin itself. No session core file changes.
+
+### Expected merge conflict zones
+
+- LOW: the converted call sites in the files above.
+
 ## 2026-12-20 - Complete goal-wake registration (senpi#9225)
 
 ### What changed

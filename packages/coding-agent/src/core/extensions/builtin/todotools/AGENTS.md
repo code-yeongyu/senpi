@@ -32,7 +32,7 @@ The `todowrite` builtin: the op-based phased `todo` tool ported from oh-my-pi, t
 - State persists as `senpi.todo-state` custom entries (schema `v2`: `phases` and an optional `ask`), and the latest entry on the branch wins. Every writer (tool, `/todo`, native mirror) must carry the current ask forward.
 - Tool errors are thrown, and the message keeps the header and the full list of remaining items.
 - Tasks are keyed by content; there are no generated ids.
-- `goal/todo-gate.ts` and `compaction/todo-bridge.ts` read todo state through `state.ts`, and a call that ran in another process is adopted from its `details`. Keep `details.op`, `details.phases` and the entry schema stable.
+- `goal/branch-facts.ts` and `compaction/todo-bridge.ts` read todo state through `state.ts`, and a call that ran in another process is adopted from its `details`. Keep `details.op`, `details.phases` and the entry schema stable.
 - The widget stays within its line budget (`TODO_WIDGET_MAX_LINES`).
 - While the session is not working the widget draws no active item and its title reads paused; stored state does not change. The answer comes from `../session-liveness/` and is read only where a UI exists.
 

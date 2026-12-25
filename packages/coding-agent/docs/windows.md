@@ -83,10 +83,7 @@ If a file is gone, the error names it, for example `Missing bash.exe; antivirus 
 Your antivirus software or Smart App Control may have blocked <path>\bash.exe; install Git for Windows or set shellPath to avoid the bundled shell.
 ```
 
-To get around it, do one of these:
-
-- Install [Git for Windows](https://git-scm.com/download/win). If `SENPI_WINDOWS_SHELL` is `bundled`, also remove that variable.
-- Set `shellPath` to another shell.
+The error lists the ways out for your kind of install. If you choose another Bash on PATH or Git for Windows while `SENPI_WINDOWS_SHELL` is `bundled`, also remove that variable.
 
 Senpi remembers a refusal until it exits. If you allow the program in your security software, restart senpi.
 

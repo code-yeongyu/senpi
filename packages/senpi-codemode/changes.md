@@ -1,5 +1,44 @@
 # senpi-codemode fork changes
 
+## 2026-12-24 - A session reload waits for running eval cells (senpi#9581)
+
+### What changed
+
+- `packages/senpi-codemode/src/index.ts`: codemode answers `session_before_reload`. While a cell is unfinished it cancels the reload and names the cells. The config reload keeps the change pending and applies it afterwards.
+- `packages/senpi-codemode/src/tool/detached-cell-manager.ts`: `unfinishedCells()` lists the cells that are queued or running, being interrupted, or ended with their completion notification not handed over yet, the last for at most 10 minutes.
+
+### Why
+
+- A detached cell leaves the session idle, so an automatic config reload replaced the kernels under it. The cell was cut between two of its side effects, and an agent that ran it again repeated the first one.
+- Each cell is still bounded by its hard limit, so a cell that never ends cannot hold a reload off forever.
+
+### Why an extension could not handle it
+
+- Codemode is the extension that owns the cells. It uses the existing `session_before_reload` event.
+
+### Expected merge conflict zones
+
+- LOW: the event handlers in `packages/senpi-codemode/src/index.ts`, and `#settle()` in `packages/senpi-codemode/src/tool/detached-cell-manager.ts`.
+
+## 2026-12-23 - Python cell calls to the host have no 60 second limit (senpi#9538)
+
+### What changed
+
+- `packages/senpi-codemode/src/kernels/py/prelude.py` (`bridge_post`): a call from a Python cell to the host no longer has a socket timeout of its own. `wait()` and `packages.install()` keep their explicit bounds.
+
+### Why
+
+- Every `tool.<name>()`, `agent()` and `completion()` call from a Python cell was cut after 60 seconds with `TimeoutError: timed out`, whatever timeout the tool had been given, while the host kept working on it. JavaScript cells had no such limit.
+- A call is still bounded: by the tool's own timeout, by a cancel or the cell's hard limit (SIGINT interrupts the read), and by the loopback connection closing when the host is gone.
+
+### Why an extension could not handle it
+
+- The limit was in the Python kernel's prelude.
+
+### Expected merge conflict zones
+
+- LOW: `packages/senpi-codemode/src/kernels/py/prelude.py` (`bridge_post`).
+
 ## 2026-12-23 - Stopping a Python cell stops the programs it started (senpi#9529)
 
 ### What changed

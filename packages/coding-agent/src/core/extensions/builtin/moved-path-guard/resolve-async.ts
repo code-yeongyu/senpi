@@ -1,7 +1,6 @@
 import { homedir } from "node:os";
 import { dirname, join, parse, relative, resolve, sep } from "node:path";
 import { MachineOpError } from "@code-yeongyu/senpi-machine-ops";
-import { RESOLUTION_TIMED_OUT, withResolutionDeadline } from "../../../tools/bounded-realpath.ts";
 import {
 	breadcrumbFile,
 	fileIdentityAsync,
@@ -16,9 +15,9 @@ import { networkPathProblem } from "./network-paths.ts";
 import { currentPathPlatform, type PathPlatform } from "./path-match.ts";
 import { networkRoot } from "../../../../utils/network-root.ts";
 import { offThisMachine } from "./resolve.ts";
-import { failedReply, movedFolderWalk, movedPathWalk, type ResolverStep } from "./walk.ts";
+import { failedReply, type FirstMissing, movedFolderWalk, movedPathWalk, type ResolverStep } from "./walk.ts";
 
-/** The one deadline of a tool call's check, whatever the number of paths it names. */
+/** How long opening a session waits to learn whether its file moved. */
 export const CALL_DEADLINE_MS = 2000;
 
 /** Whether `path` exists. Any failure other than "nothing there" is thrown: the question stays open. */
@@ -162,8 +161,6 @@ export interface MovedPathProbe {
 	exists(path: string): Promise<boolean>;
 	/** Whether this computer has a folder the desktop moved; a lookup that fails or runs out of time rejects. */
 	hasMovedFolder(): Promise<boolean>;
-	/** The path whose lookup the check waits for. */
-	waitsFor(): string | undefined;
 	/** Ends the check, and the helper process if it needed one. */
 	close(): void;
 }
@@ -176,20 +173,10 @@ export function createMovedPathProbe(
 	platform: PathPlatform = currentPathPlatform(),
 	lookups: CallLookups = createCallLookups(),
 ): MovedPathProbe {
-	const { ask, waitsFor, close } = lookups;
+	const { ask, close } = lookups;
 	let movedFolder: Promise<boolean> | undefined;
-	/** Whether this computer has a moved folder, read through the same lookups and bounded by the call's deadline. */
-	const hasMovedFolder = (): Promise<boolean> => {
-		movedFolder ??= withResolutionDeadline(hasMovedFolderOn(platform, ask), CALL_DEADLINE_MS).then((found) => {
-			if (found === RESOLUTION_TIMED_OUT)
-				throw new MachineOpError(
-					"policy_denied",
-					`the check for a folder that moved did not finish within ${CALL_DEADLINE_MS / 1000} seconds`,
-				);
-			return found;
-		});
-		return movedFolder;
-	};
+	/** Whether this computer has a moved folder, read through the same lookups, each of which has its own limit. */
+	const hasMovedFolder = (): Promise<boolean> => (movedFolder ??= hasMovedFolderOn(platform, ask));
 	const answers = new Map<string, Promise<unknown>>();
 	const shared = (step: ResolverStep): Promise<unknown> => {
 		const key = stepKey(step);
@@ -221,7 +208,13 @@ export function createMovedPathProbe(
 		const { root } = parse(path);
 		let at = root;
 		let missing: string | undefined;
-		for (const name of namesBelow(root, path)) {
+		const names = namesBelow(root, path);
+		const lastUp = names.lastIndexOf("..");
+		for (const [index, name] of names.entries()) {
+			if (missing !== undefined && index > lastUp) {
+				at = join(at, names.slice(index).join(sep));
+				break;
+			}
 			if (name === "..") {
 				if (missing === undefined) at = await followed(at + sep + name);
 				else {
@@ -244,11 +237,14 @@ export function createMovedPathProbe(
 		return { location: ((await shared({ op: "canonical", path: at })) as string | undefined) ?? at };
 	};
 	const whereMoved = async (
-		walk: ReturnType<typeof movedPathWalk>,
+		walkFrom: (firstMissing: FirstMissing) => ReturnType<typeof movedPathWalk>,
 		guess: boolean,
 	): Promise<MovedPath | undefined> => {
 		// Kept for this path only: the other paths of the call read their breadcrumbs themselves.
 		let missing: string | undefined;
+		const walk = walkFrom((canonical) =>
+			missing !== undefined && canonical.startsWith(missing + sep) ? missing : undefined,
+		);
 		const reply = async (step: ResolverStep): Promise<unknown> => {
 			const isMissing = (): boolean =>
 				step.op === "json" && missing !== undefined && step.file.startsWith(missing + sep);
@@ -274,14 +270,14 @@ export function createMovedPathProbe(
 			// Programs that tidy a path first see the folded text, the kernel sees the other: neither may have moved.
 			const asKernel = guess ? async (text: string) => (await locationOfGuess(text)).location : followed;
 			for (const reading of goesUp(path) ? [resolve, asKernel] : [resolve]) {
-				const moved = await whereMoved(movedPathWalk(await reading(path), platform), guess);
+				const location = await reading(path);
+				const moved = await whereMoved((firstMissing) => movedPathWalk(location, platform, firstMissing), guess);
 				if (moved) return moved;
 			}
 			return undefined;
 		},
 		exists: (path) => pathExists(path, ask).catch(() => false),
 		hasMovedFolder,
-		waitsFor,
 		close,
 	};
 }

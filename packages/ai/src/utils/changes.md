@@ -1,3 +1,21 @@
+## 2026-12-25 - Retained usage is told from new usage by order (senpi#9666)
+
+### What changed
+
+- `packages/ai/src/utils/estimate.ts`: after a summary with `retainedAnswers`, `estimateContextTokens` passes that many usage-reporting answers and ignores the times of the retained part. `reportsContextUsage` names what counts as such an answer.
+
+### Why
+
+- The clock can move back between a retained answer and the summary. Its usage from before the compaction then looked current, and the request was refused as too large.
+
+### Why an extension could not handle it
+
+- The estimate runs inside the provider layer, before the request.
+
+### Expected merge conflict zones
+
+- LOW: `getLastAssistantUsageInfo` in `estimate.ts`.
+
 ## 2026-12-22 - Claude 5.6 sampling, forced tool choice and retry rules (senpi#9393)
 
 ### What changed

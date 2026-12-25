@@ -1,3 +1,59 @@
+## 2026-12-25 - The harness summary counts its retained answers (senpi#9666)
+
+### What changed
+
+- `packages/agent/src/harness/session/context.ts`: a projected compaction summary carries `retainedAnswers`, counted from its retained tail.
+- `packages/agent/src/harness/messages.ts`: `convertToLlm` passes it on.
+
+### Why
+
+- The retained tail follows the summary here too, and only the record tells how much of it there is.
+
+### Why an extension could not handle it
+
+- The harness projects the session itself.
+
+### Expected merge conflict zones
+
+- LOW: the `compaction` case in `context.ts` and the `compactionSummary` case in `messages.ts`.
+
+## 2026-12-23 - The proxy stream reads a streamed tool argument once (senpi#9550)
+
+### What changed
+
+- `packages/agent/src/proxy.ts`: `streamProxy` owns a map of the open calls' parsers, passes it to `processProxyEvent`, and settles the open calls when the connection drops, fails or is aborted.
+- `packages/agent/src/proxy-event-reducer.ts`: `toolcall_delta` appends only the new piece, `message_tool_arguments_reset` replaces the parser's text, and `toolcall_end`, `done` and `error` take the arguments from one full parse.
+
+### Why
+
+- Every piece parsed all of the text so far.
+
+### Why an extension could not handle it
+
+- The proxy client rebuilds the message inside the agent package.
+
+### Expected merge conflict zones
+
+- LOW: the `processProxyEvent` call and the two failure paths in `proxy.ts`.
+
+## 2026-12-23 - The bundled shell error fits how the shell was installed (senpi#9554)
+
+### What changed
+
+- `packages/agent/src/harness/env/windows-bash.ts`: `locateBundledShell` takes `install` (`npm`, `unpacking` or `archive`) and records it on a failure; a shell found in its package is always `npm`. `noBashShellMessage` gives each kind its own way out: reinstall, delete the folder and restart, or extract the release archive again. The `npm` wording and the lookup order are unchanged.
+
+### Why
+
+- A binary has no optional dependencies, so the old advice could not restore its shell. Nothing unpacks a release archive again, so its user needs other advice than omo's.
+
+### Why an extension could not handle it
+
+- The harness resolves its shell below the extension API.
+
+### Expected merge conflict zones
+
+- LOW: `noBashShellMessage` and `BundledShellFailure` in `windows-bash.ts`.
+
 ## 2026-12-23 - A WSL launcher without a distribution no longer hides the bundled shell (senpi#9497)
 
 ### What changed

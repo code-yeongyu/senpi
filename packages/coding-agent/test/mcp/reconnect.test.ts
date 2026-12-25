@@ -138,9 +138,10 @@ describe("MCP auto reconnect", () => {
 		await waitFor(() => getMcpService().getConnection("fx")?.state === "suspended", 20_000);
 		await delay(500);
 
-		// Each attempt spawns twice: the child dies on the discovery probe, so the legacy handshake gets a fresh
-		// process (senpi#3304). The breaker bound is on attempts, asserted through reconnectCount below.
-		expect(readNumberFile(counterFile)).toBeLessThanOrEqual(12);
+		// The first attempt spawns twice: the child dies on the discovery probe, so the legacy handshake gets a fresh
+		// process (senpi#3304). Each reconnect spawns once, and one diagnostic rerun may follow when the child's stderr
+		// arrives late (senpi#4377). The breaker bound is on attempts, asserted through reconnectCount below.
+		expect(readNumberFile(counterFile)).toBeLessThanOrEqual(8);
 		expect(getMcpService().getServerSnapshots()).toMatchObject([
 			{
 				name: "fx",
