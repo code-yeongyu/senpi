@@ -1,5 +1,6 @@
 import { APIConnectionError, APIConnectionTimeoutError, InternalServerError, RateLimitError } from "@anthropic-ai/sdk";
 import { describe, expect, it } from "vitest";
+import { classifyKimiFailure } from "../src/utils/retry-profile/classifiers.ts";
 import { normalizeAnthropicRetryFailure } from "../src/utils/retry-profile/failure.ts";
 
 const ALLOWED_KEYS = [
@@ -75,6 +76,26 @@ describe("normalizeAnthropicRetryFailure", () => {
 		});
 
 		expect(normalizeAnthropicRetryFailure(error).kind).toBe("quota-exhausted");
+	});
+
+	it("429 with enforced_spend_limit_reached details.error_code -> quota-exhausted, providerCodes includes code, Kimi terminal", () => {
+		const body = {
+			type: "error",
+			error: {
+				type: "rate_limit_error",
+				message:
+					"You have reached your API usage limits: your organization has crossed its monthly API usage threshold.",
+				details: { error_code: "enforced_spend_limit_reached" },
+			},
+		};
+		const error = new RateLimitError(429, body, undefined, new Headers(), "rate_limit_error");
+
+		const failure = normalizeAnthropicRetryFailure(error);
+
+		expect(failure.kind).toBe("quota-exhausted");
+		expect(failure.statusCode).toBe(429);
+		expect(failure.providerCodes).toEqual(["rate_limit_error", "enforced_spend_limit_reached"]);
+		expect(classifyKimiFailure(failure)).toEqual({ verdict: "terminal" });
 	});
 
 	it("429 plain rate-limit throttle (no quota wording) -> http-status", () => {
