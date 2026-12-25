@@ -11302,6 +11302,10 @@
       "class": "per-copy-safe",
       "reason": "closure over the start answers already known per path; a split only starts the shell once more"
     },
+    "packages/coding-agent/src/utils/bundled-shell.ts#damagedFile": {
+      "class": "per-copy-safe",
+      "reason": "closure over the shell content answers of this process; a split only reads the files once more"
+    },
     "packages/coding-agent/src/utils/changelog.ts#INLINE_MARKDOWN_LINK_RE": {
       "class": "per-copy-safe",
       "reason": "g/y regex; lastIndex is reset or consumed by this copy's own callers only"

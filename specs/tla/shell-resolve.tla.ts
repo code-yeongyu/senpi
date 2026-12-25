@@ -3,8 +3,8 @@
 // kernel = packages/senpi-codemode/src/extension/kernel-path-env.ts resolveKernelBash,
 // config = packages/coding-agent/src/core/resolve-config-command.ts executeCommandOnce.
 // next() adds the bundled shell. Each setup step chooses a group of machine facts; resolve runs both.
-// "corrupt" is a bundled shell that is present but unusable: a wrong size, a missing file or a start the operating
-// system refused. An unknown SENPI_WINDOWS_SHELL value is an explicit choice nobody can serve, so it answers as mode
+// "corrupt" is a bundled shell that is present but unusable: a wrong size, content that does not match the pin, a missing
+// file or a start the operating system refused. An unknown SENPI_WINDOWS_SHELL value is an explicit choice nobody can serve, so it answers as mode
 // "bundled" with an unusable shell does. firstOption() is the way out that an error lists first (senpi#9159). It covers
 // neither that value, whose error lists no options, nor a host that no bundled shell is built for.
 // "wsl" is the WSL launcher when it has a distribution, or when nobody can tell; "wsl-empty" is one known to have none,

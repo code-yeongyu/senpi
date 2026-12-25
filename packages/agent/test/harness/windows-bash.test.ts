@@ -58,6 +58,18 @@ it("a size equal to the manifest but different from expected is invalid", () => 
 		reason: expect.stringContaining("12"),
 	});
 });
+it("a file whose content does not match the pin is invalid and nothing is started", () => {
+	const { beside, options } = fixture();
+	install(beside);
+	const canStart = () => {
+		throw new Error("unexpected start");
+	};
+	expect(locateBundledShell({ ...options, canStart, damagedFile: () => "tools/timeout.exe" })).toMatchObject({
+		kind: "invalid",
+		dir: beside,
+		reason: expect.stringMatching(/^tools\/timeout\.exe: .* pin 1\.0\.0$/),
+	});
+});
 it.each(["sh.exe", "tools/timeout.exe", "manifest.json"])("a missing %s is invalid", (name) => {
 	const { beside, options } = fixture();
 	install(beside);

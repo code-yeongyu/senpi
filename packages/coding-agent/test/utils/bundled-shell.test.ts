@@ -65,17 +65,22 @@ describe("the production locator", () => {
 		if (root) rmSync(root, { recursive: true, force: true });
 	});
 
+	// senpi#9560: every program started from an omo session inherits OMO_NATIVE; only omo's runtime folder has .provisioned.
 	it.each([
-		{ compiled: true, omo: "1", install: "unpacking" },
-		{ compiled: true, omo: undefined, install: "archive" },
-		{ compiled: false, omo: "1", install: "npm" },
-		{ compiled: false, omo: undefined, install: "npm" },
+		{ compiled: true, omo: "1", unpacked: true, install: "unpacking" },
+		{ compiled: true, omo: undefined, unpacked: true, install: "unpacking" },
+		{ compiled: true, omo: "1", unpacked: false, install: "archive" },
+		{ compiled: true, omo: undefined, unpacked: false, install: "archive" },
+		{ compiled: false, omo: "1", unpacked: false, install: "npm" },
+		{ compiled: false, omo: undefined, unpacked: false, install: "npm" },
 	])(
-		"reports a shell directory the system does not let it read as missing ($install: compiled $compiled, OMO_NATIVE $omo)",
-		({ compiled, omo, install }) => {
+		"reports a shell directory the system does not let it read as missing ($install: compiled $compiled, OMO_NATIVE $omo, unpacked by omo $unpacked)",
+		({ compiled, omo, unpacked, install }) => {
+			root = mkdtempSync(join(tmpdir(), "bundled-shell-"));
+			if (unpacked) writeFileSync(join(root, ".provisioned"), "manifest-sha\n");
 			vi.spyOn(bunBinary as { isBunBinary: boolean }, "isBunBinary", "get").mockReturnValue(compiled);
 			vi.stubEnv("OMO_NATIVE", omo);
-			for (const [key, value] of Object.entries({ platform: "win32", arch: "x64" }))
+			for (const [key, value] of Object.entries({ platform: "win32", arch: "x64", execPath: join(root, "omo.exe") }))
 				Object.defineProperty(process, key, { configurable: true, value });
 			vi.spyOn(pin as { BUNDLED_SHELL_PIN: unknown }, "BUNDLED_SHELL_PIN", "get").mockReturnValue({
 				version: "1.0.0",
