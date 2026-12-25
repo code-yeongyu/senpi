@@ -780,6 +780,11 @@ export interface UserMessage {
 	details?: Record<string, unknown>;
 	/** Request-only hint for adapters with explicit prompt-cache breakpoints. */
 	promptCacheBreakpoint?: true;
+	/**
+	 * Set on a compaction summary: how many of the usage-reporting answers after it are older than it.
+	 * Request-only hint for context estimation, which cannot tell this from times once the clock moved back.
+	 */
+	retainedAnswers?: number;
 }
 
 /** A durable Responses configuration change projected into the message stream. */
