@@ -1,5 +1,6 @@
 import { openingCallersVerdict, type TelemetryCallersVerdict, type TelemetryConsent } from "./telemetry-consent.ts";
 import { constants, copyFileSync, existsSync, mkdirSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { basename, join, parse, resolve } from "node:path";
 import { resolvePath } from "../utils/paths.ts";
 import type { AgentSession } from "./agent-session.ts";
@@ -929,8 +930,15 @@ export class AgentSessionRuntime {
 				copyFileSync(resolvedPath, destinationPath, constants.COPYFILE_EXCL);
 			}
 
-			const sessionManager = SessionManager.open(destinationPath, sessionDir, cwdOverride);
-			await assertSessionCwdExists(sessionManager, this.cwd);
+			let sessionManager: SessionManager;
+			try {
+				sessionManager = SessionManager.open(destinationPath, sessionDir, cwdOverride);
+				await assertSessionCwdExists(sessionManager, this.cwd);
+			} catch (error) {
+				// A session that cannot be opened here is not stored either, or every further try would add a copy.
+				if (!sourceAlreadyStored) await rm(destinationPath, { force: true });
+				throw error;
+			}
 			await this.teardownCurrent("resume", sessionManager.getSessionFile(), sessionManager.getSessionId());
 			await this.apply(
 				await this.createRuntime({
