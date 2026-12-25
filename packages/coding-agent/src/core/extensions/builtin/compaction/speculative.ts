@@ -44,6 +44,7 @@ import { shortenOldestToolResults } from "./emergency-prune.ts";
 import {
 	allowOverflowRetry,
 	boundSummarizationInput,
+	estimateTotalTokens,
 	summarizationHistoryBudget,
 	SummarizationOverflowExhaustedError,
 	shrinkSummarizationInputForOverflowRetry,
@@ -270,6 +271,18 @@ export async function createSpeculativeCompactionSnapshot(
 	};
 }
 
+/** For the retry after an overflow: old tool results are shortened first, whole messages go only when that is not enough. */
+function halveSummarizationInput(
+	messages: AgentMessage[],
+	contextWindow: number,
+	promptTokens: number,
+): AgentMessage[] | undefined {
+	const half = Math.floor(estimateTotalTokens(messages) / 2);
+	const shortened = shortenOldestToolResults(messages, half);
+	if (estimateTotalTokens(shortened) <= half) return shortened;
+	return shrinkSummarizationInputForOverflowRetry(shortened, contextWindow, promptTokens);
+}
+
 /**
  * Generate a compaction summary for the snapshot. Resolves `undefined` only
  * when the request was aborted (caller signal or an aborted stream); every
@@ -439,7 +452,7 @@ export async function runExtensionCompaction(
 			overflowAttempts++;
 			const elapsedMs = Date.now() - overflowRetryStartMs;
 			const retryMessages = allowOverflowRetry(overflowAttempts, elapsedMs)
-				? shrinkSummarizationInputForOverflowRetry(messages, requestSnapshot.contextWindow, promptTokens)
+				? halveSummarizationInput(messages, requestSnapshot.contextWindow, promptTokens)
 				: undefined;
 			if (!retryMessages) {
 				throw new SummarizationOverflowExhaustedError(overflowAttempts, elapsedMs);

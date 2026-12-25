@@ -140,6 +140,34 @@ describe("compaction summarization request turn order (Gemini function-call rule
 		},
 	);
 
+	it("Given a provider that refuses the summary request as too long When it is retried Then the results are shortened and none is missing", async () => {
+		const steps = ["a", "b", "c", "d", "e", "f"];
+		const history = [
+			textMessage("user", "read every part", 0),
+			...steps.flatMap((step, index) => [
+				toolCallingAssistant(`part ${step}`, step, index * 2 + 1),
+				{
+					...toolResultMessage(step, index * 2 + 2),
+					content: [{ type: "text" as const, text: `<${step}>${`${step}-word `.repeat(1_000)}</${step}>` }],
+				},
+			]),
+		];
+		const { registration, context, snapshot } = createModelContext(history, 20_000);
+		registration.setResponses([
+			() =>
+				fauxAssistantMessage("", {
+					stopReason: "error",
+					errorMessage: "prompt is too long: 21000 tokens > 20000 maximum",
+				}),
+			() => fauxAssistantMessage("A compact summary."),
+		]);
+
+		expect(await runExtensionCompaction(context, snapshot)).toBeDefined();
+
+		const sent = JSON.stringify(registration.getCallLog()[1]?.context.messages);
+		expect(steps.filter((step) => !sent.includes(`<${step}>`))).toEqual([]);
+	});
+
 	// About 15,000 tokens of results against an input budget of 60% of a 20,000 token window (senpi#9716).
 	it("Given results that are too large together When compaction runs Then the oldest are shortened, the newest stays whole and none is missing", async () => {
 		const steps = ["a", "b", "c", "d", "e"];
