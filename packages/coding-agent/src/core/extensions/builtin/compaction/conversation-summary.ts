@@ -196,7 +196,7 @@ export async function summarizeOnConversation(options: {
 	const controller = new AbortController();
 	const requestSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
 	let stream: AssistantMessageEventStream | undefined;
-	// A refusal costs nothing: the provider reports no start for it.
+	// A refusal costs nothing: its stream holds an error and nothing before it.
 	let answering = false;
 	const failed = (reason: string, paid: boolean): undefined => {
 		if (paid && !signal?.aborted) options.state.wastedAttempts.set(modelKey, wasted + 1);
@@ -224,7 +224,7 @@ export async function summarizeOnConversation(options: {
 			abort: () => controller.abort(),
 			signal,
 			onEvent: (event) => {
-				answering = true;
+				if (event.type !== "error") answering = true;
 				if (event.type === "text_delta" && event.delta) options.onProgress?.(event.delta);
 			},
 			settle: async () => await stream?.result(),

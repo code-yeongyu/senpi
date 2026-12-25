@@ -267,6 +267,32 @@ describe("a compaction summary reads the conversation's prompt cache (senpi#9600
 		expect(attempts).toEqual([1, 1, 1, 1, 0, 0]);
 	});
 
+	it("does not count an attempt that was refused before anything was sent", async () => {
+		const { harness, ask, compact } = await openSession("openai-completions");
+		const { agent } = harness.session;
+		const stream = agent.streamFunction;
+		const refuse: typeof stream = () => {
+			const refused = createAssistantMessageEventStream();
+			const error = fauxAssistantMessage("", {
+				stopReason: "error",
+				errorMessage: "No Claude Code session to fork",
+			});
+			refused.push({ type: "error", reason: "error", error });
+			return refused;
+		};
+		for (const round of [1, 2, 3]) {
+			await ask(`question ${round} a`);
+			await ask(`question ${round} b`);
+			agent.streamFunction = refuse;
+			expect((await compact(summary())).map(toolNames)).toEqual([[]]);
+			agent.streamFunction = stream;
+		}
+		await ask("question 4 a");
+		const turn = await ask("question 4 b");
+		const [request] = await compact(summary());
+		expectRepeats(request, turn);
+	});
+
 	it("gives an attempt that never ends half of the time, and the separate request still answers", async () => {
 		const { harness, ask, compact } = await openSession("openai-completions");
 		harness.settingsManager.applyOverrides({ compaction: { summarizationMaxDurationMs: 600_000 } });
