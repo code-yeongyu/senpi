@@ -286,6 +286,65 @@ describe("returning to a smaller original model after a fallback", () => {
 		expect(harness.session.getQueuedInputs()).toHaveLength(1);
 	});
 
+	it.each(["a second prompt", "a wake"] as const)("%s waits until the check and the return are over", async (kind) => {
+		const { harness, original, requests } = await onFallback("turn", STATED_RESET);
+		const { session } = harness;
+		vi.advanceTimersByTime(121 * MINUTE);
+		let other: Promise<unknown> | undefined;
+		let duringTheCheck: string[] | undefined;
+		original.answer = async () => {
+			original.answer = undefined;
+			original.limited = false;
+			other =
+				kind === "a wake"
+					? session.sendCustomMessage(
+							{ customType: "monitor", content: "wake", display: false },
+							{ triggerTurn: true },
+						)
+					: session.prompt("second");
+			other.catch(() => {});
+			for (let tick = 0; tick < 50; tick++) await new Promise((resolve) => setImmediate(resolve));
+			duringTheCheck = requests();
+			expect(session.isCheckingOriginalModel).toBe(true);
+			return fauxAssistantMessage("OK");
+		};
+
+		await session.prompt("first");
+		await Promise.allSettled([other]);
+		await session.waitForIdle();
+
+		expect(duringTheCheck).toEqual(["faux-1 check"]);
+		expect(requests()).not.toContain("faux-2");
+		expect(harness.eventsOfType("retry_fallback_reverted")).toHaveLength(1);
+	});
+
+	it("settles a failed run with queued input without checking the original", async () => {
+		const { harness, original, fallback, requests } = await onFallback("turn", STATED_RESET);
+		fallback.answer = () => {
+			fallback.answer = undefined;
+			void harness.session.steer("queued");
+			return fauxAssistantMessage("", {
+				stopReason: "error",
+				errorMessage: "provider rejected the request permanently",
+			});
+		};
+		const settleQueuedInput: unknown = Reflect.get(harness.session, "_queuedInputUsageHold");
+		if (typeof settleQueuedInput !== "function") throw new Error("expected AgentSession._queuedInputUsageHold");
+		let settled = 0;
+		Reflect.set(harness.session, "_queuedInputUsageHold", () => {
+			settled++;
+			original.limited = false;
+			vi.advanceTimersByTime(121 * MINUTE);
+			return settleQueuedInput.call(harness.session);
+		});
+
+		await harness.session.prompt("fails");
+		await harness.session.waitForIdle();
+
+		expect(settled).toBe(1);
+		expect(requests()).toEqual(["faux-2", "faux-2"]);
+	});
+
 	it("does not check the original inside a run, only at the next turn", async () => {
 		const { harness, original, fallback, requests } = await onFallback("cooldown-expiry", STATED_RESET);
 		original.limited = false;

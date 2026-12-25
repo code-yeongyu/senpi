@@ -5,6 +5,7 @@ export type IdleHoldKind =
 	| "custom_message"
 	| "user_message"
 	| "model_change"
+	| "original_check"
 	| "compaction"
 	| "continuation"
 	| "extension_binding"

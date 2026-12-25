@@ -2203,6 +2203,7 @@ export class AgentSession {
 	private _probeBackLaneSeq = 0;
 	private _originalCheck: AbortController | undefined;
 	private _originalChecksStopped = 0;
+	private _finishOriginalCheckWork: (() => void) | undefined;
 	private _circuitProbeWatchdog: ReturnType<typeof setTimeout> | undefined;
 	private readonly _probeBackScheduler: ProbeBackScheduler;
 	private readonly _fallbackNow: () => number;
@@ -5743,6 +5744,8 @@ export class AgentSession {
 	}
 
 	private async _checkOriginal(model: Model<Api>, signal: AbortSignal | undefined): Promise<ModelProbeResult> {
+		// Until the return is decided and applied, no other prompt or wake may start a turn on the fallback.
+		this._finishOriginalCheckWork = this._beginSessionWork("original_check");
 		const check = new AbortController();
 		this._originalCheck = check;
 		try {
@@ -10887,7 +10890,7 @@ export class AgentSession {
 	 */
 	private async _queuedInputUsageHold(): Promise<AccountUsageLimitError | undefined> {
 		try {
-			await this._maybeRestoreFallbackPrimary();
+			await this._maybeRestoreFallbackPrimary("turn", { midRun: true });
 			await this._guardAccountHolds("agent");
 			return undefined;
 		} catch (error) {
@@ -11581,7 +11584,9 @@ export class AgentSession {
 	private _wouldCompactOn(model: Model<Api>, promptTokens = 0): boolean {
 		if (model.contextWindow <= 0) return false;
 		if (this._projectSwitchCut(model, this._getSwitchFitCharge(model))?.needed) return true;
-		const contextTokens = this._estimatePrePromptContextTokens(this._persistedContextMessages()) + promptTokens;
+		const contextTokens =
+			this._estimatePrePromptContextTokens(this._persistedContextMessages(), this._pendingQueuedInputMessages()) +
+			promptTokens;
 		const { atHardLimit, overProactiveThreshold } = this._compactionPressure(model, contextTokens);
 		return atHardLimit || overProactiveThreshold;
 	}
@@ -12118,6 +12123,9 @@ export class AgentSession {
 		} catch (error) {
 			this._retryFallback.clear();
 			console.error("fallback revert failed; cleared fallback state", error);
+		} finally {
+			this._finishOriginalCheckWork?.();
+			this._finishOriginalCheckWork = undefined;
 		}
 	}
 
