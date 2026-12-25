@@ -337,13 +337,16 @@ describe("Claude SDK OAuth session registry lifecycle wiring", () => {
 		},
 	);
 
-	it("closes a session when its own extension is removed, under the path the builtin list loads it from", async () => {
+	it.each([
+		{ loadedBy: "the builtin list", pathOf: (id: string | undefined) => `<builtin:${id}>` },
+		{ loadedBy: "-e builtin:<id>", pathOf: (id: string | undefined) => `builtin:${id}` },
+	])("closes a session when its own extension, loaded by $loadedBy, is removed", async ({ pathOf }) => {
 		let closes = 0;
 		const extension = fakeExtension();
 		registerSessionRegistry(extension.api);
 		createEntry("removed-session", () => closes++);
 		const id = builtinExtensions.find((builtin) => builtin.factory === anthropicSubscriptionExtension)?.id;
-		const path = `<builtin:${id}>`;
+		const path = pathOf(id);
 
 		await emitTwice(
 			extension,
