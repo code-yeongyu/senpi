@@ -570,6 +570,7 @@ export type ReadonlySessionManager = Pick<
 	| "getUsageTotals"
 	| "getLeafId"
 	| "getLeafEntry"
+	| "isOnBranch"
 	| "getEntry"
 	| "getLabel"
 	| "getBranch"
@@ -3325,6 +3326,11 @@ export class SessionManager {
 	 */
 	getBranchStructure(): SessionEntry[] {
 		return this._structuralBranch();
+	}
+
+	/** Whether the entry is on the path from the current leaf to the root. Reads no body (senpi#9701). */
+	isOnBranch(entryId: string): boolean {
+		return this.hasBranchEntry((entry) => entry.id === entryId);
 	}
 
 	/** The leaf entry with its bodies, read from the session file (senpi#3968). */
