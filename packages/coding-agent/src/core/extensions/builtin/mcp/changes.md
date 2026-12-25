@@ -1,3 +1,23 @@
+## 2026-12-25 - A slow crashing server is started no more often than a fast one (senpi#4377)
+
+### What changed
+
+- `modern/stdio-probe.ts`: a restart without a probe is remembered also when the server exited after the probe window.
+- `modern/era-memory.ts`, `connection.ts`, `reconnect.ts`, `shared-lease.ts`: that memory is dropped when `initialize` is refused with any error, and when a person reconnects.
+- `diagnose.ts`: one diagnostic start per connection, however its failures are worded.
+
+### Why
+
+- One slow crashing server was started 13 times instead of 8 before senpi gave up.
+
+### Why an extension could not handle it
+
+- The builtin MCP client starts the servers itself.
+
+### Expected merge conflict zones
+
+- LOW: `unclean` in `stdio-probe.ts` and the rerun lookup in `diagnose.ts`.
+
 ## 2026-12-25 - A seeded remote MCP server connects only on a tool call (senpi#9684)
 
 ### What changed

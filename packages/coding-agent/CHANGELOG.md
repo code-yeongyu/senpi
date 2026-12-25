@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.25-5] - 2026-12-25
 
 ### Breaking Changes
 
@@ -8,7 +8,12 @@
 
 ### Changed
 
+- Claude subscription sessions send about 60% less fixed text per tool call: the host handoff is marked briefly on each call and explained once in the system prompt ([#9710](https://github.com/code-yeongyu/senpi/pull/9710))
+
 ### Fixed
+
+- On a Claude subscription, a config reload that no longer loads some extension keeps the running Claude session when the prompt and tools stay the same, instead of sending the whole conversation again, and no longer ends a running turn with an error ([#9634](https://github.com/code-yeongyu/senpi/issues/9634))
+- An MCP server that is slow and crashes is no longer started more often than a fast one ([#9730](https://github.com/code-yeongyu/senpi/pull/9730))
 
 ### Removed
 
