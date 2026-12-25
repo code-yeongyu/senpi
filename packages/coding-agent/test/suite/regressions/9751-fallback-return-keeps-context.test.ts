@@ -1,8 +1,17 @@
 import { join } from "node:path";
-import { type AssistantMessage, fauxAssistantMessage, type FauxResponseFactory } from "@earendil-works/pi-ai";
+import {
+	type Api,
+	type AssistantMessage,
+	fauxAssistantMessage,
+	type FauxResponseFactory,
+	type Model,
+} from "@earendil-works/pi-ai";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentSession } from "../../../src/core/agent-session.ts";
+import { emitProviderAccountsChanged } from "../../../src/core/extensions/builtin/anthropic-subscription/account-events.ts";
 import type { InitialModelProvenance } from "../../../src/core/model-resolver.ts";
+import { RetryFallbackController } from "../../../src/core/retry-fallback/controller.ts";
+import { SelectorCooldowns } from "../../../src/core/retry-fallback/cooldown.ts";
 import { createAgentSession } from "../../../src/core/sdk.ts";
 import { SessionManager, trailingFallbackWindow } from "../../../src/core/session-manager.ts";
 import { getModelRuntime } from "../../model-runtime-test-utils.ts";
@@ -32,6 +41,23 @@ describe("returning to a smaller original model after a fallback", () => {
 		while (harnesses.length) harnesses.pop()?.cleanup();
 		vi.useRealTimers();
 	});
+
+	async function grow(harness: Harness, rounds: number): Promise<void> {
+		for (let round = 0; round < rounds; round++) {
+			harness.sessionManager.appendMessage({
+				role: "user",
+				content: [{ type: "text", text: ROUND_TEXT }],
+				timestamp: Date.now(),
+			});
+			harness.sessionManager.appendMessage({
+				...fauxAssistantMessage(`noted ${round}`),
+				api: harness.getModel().api,
+				provider: "other-faux",
+				model: "faux-2",
+			});
+		}
+		harness.session.agent.state.messages = (await harness.sessionManager.buildSessionContext()).messages;
+	}
 
 	async function onFallback(
 		policy: RevertPolicy,
@@ -82,20 +108,7 @@ describe("returning to a smaller original model after a fallback", () => {
 		await harness.session.prompt("first");
 		expect(harness.session.model?.id).toBe("faux-2");
 
-		for (let round = 0; round < rounds; round++) {
-			harness.sessionManager.appendMessage({
-				role: "user",
-				content: [{ type: "text", text: ROUND_TEXT }],
-				timestamp: Date.now(),
-			});
-			harness.sessionManager.appendMessage({
-				...fauxAssistantMessage(`noted ${round}`),
-				api: harness.getModel().api,
-				provider: "other-faux",
-				model: "faux-2",
-			});
-		}
-		harness.session.agent.state.messages = (await harness.sessionManager.buildSessionContext()).messages;
+		await grow(harness, rounds);
 
 		let seen = harness.faux.getCallLog().length;
 		return {
@@ -178,6 +191,22 @@ describe("returning to a smaller original model after a fallback", () => {
 		expect(await compactions(harness.sessionManager)).toBe(0);
 	});
 
+	it("returns in an open session once the reset that only the structured diagnostic states has passed", async () => {
+		const resetsAt = Date.now() + 48 * 60 * MINUTE;
+		const { harness, original, requests } = await onFallback("turn", () => ({
+			...limited(NO_RESET),
+			providerDiagnostic: { category: "quota", evidence: "structured_status", resetsAt },
+		}));
+
+		vi.advanceTimersByTime(47 * 60 * MINUTE);
+		await harness.session.prompt("an hour before the reset");
+		original.limited = false;
+		vi.advanceTimersByTime(2 * 60 * MINUTE);
+		await harness.session.prompt("recovered");
+
+		expect(requests()).toEqual(["faux-2", "faux-1"]);
+	});
+
 	it("reads a reset that only the structured diagnostic states, in an open and in a reopened session", async () => {
 		const resetsAt = Date.now() + 48 * 60 * MINUTE;
 		const { harness, original, requests } = await onFallback("turn", () => ({
@@ -196,6 +225,70 @@ describe("returning to a smaller original model after a fallback", () => {
 		vi.advanceTimersByTime(48 * 60 * MINUTE);
 		await session.prompt("recovered");
 		expect(requests().at(-1)).toBe("faux-1");
+	});
+
+	it("keeps a stated reset over the account guard and a later failure without one, until it has passed", async () => {
+		const model = (id: string): Model<Api> => ({
+			id,
+			name: id,
+			api: "faux",
+			provider: id,
+			baseUrl: "http://localhost:0",
+			reasoning: false,
+			input: ["text"],
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			contextWindow: 100_000,
+			maxTokens: 2_048,
+		});
+		const models = [model("original"), model("fallback")];
+		let current = models[0];
+		let now = 0;
+		let wouldCompact = false;
+		const controller = new RetryFallbackController({
+			getSettings: () => ({
+				modelFallback: true,
+				revertPolicy: "turn",
+				chains: { "original/original": ["fallback/fallback"] },
+			}),
+			registry: { find: (provider) => models.find((entry) => entry.provider === provider), getAll: () => models },
+			cooldowns: new SelectorCooldowns(() => now),
+			logger: { debug: () => {}, info: () => {}, warn: () => {} },
+			switchModel: async (next) => void (current = next),
+			emit: () => {},
+			getCurrentSelector: () => current && { model: current },
+			isAuthAvailable: () => true,
+			returnWouldCompact: () => wouldCompact,
+		});
+		await controller.tryFallback("transient", { errorMessage: "usage limit reached", resetAt: 120 * MINUTE });
+		await controller.maybeRestorePrimary();
+		expect(current?.id).toBe("original");
+
+		controller.resetTurn();
+		await controller.tryFallback("transient", { errorMessage: "usage limit reached" }, false);
+		await controller.maybeRestorePrimary();
+		controller.resetTurn();
+		now = 60 * MINUTE;
+		await controller.tryFallback("transient", { errorMessage: "overloaded" });
+		wouldCompact = true;
+		now = 119 * MINUTE;
+		expect(await controller.maybeRestorePrimary()).toBe(false);
+		now = 120 * MINUTE;
+		expect(await controller.maybeRestorePrimary()).toBe(true);
+
+		controller.resetTurn();
+		await controller.tryFallback("transient", { errorMessage: "overloaded" });
+		now = 1_000 * MINUTE;
+		expect(await controller.maybeRestorePrimary()).toBe(false);
+	});
+
+	it("returns on the next turn after its account changed in this process", async () => {
+		const { harness, original, requests } = await onFallback("turn", STATED_RESET);
+
+		original.limited = false;
+		emitProviderAccountsChanged("faux", "login");
+		await harness.session.prompt("signed in");
+
+		expect(requests()).toEqual(["faux-1"]);
 	});
 
 	it("does not shorten the conversation for a limit that stated no reset, until its account signs in", async () => {

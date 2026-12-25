@@ -47,8 +47,11 @@ export class RetryFallbackController {
 	// The model a configuration error just failed on: none of its rungs is tried in that walk, rescans included
 	// (senpi#8557). Another thinking level of a model the route does not serve fails the same way.
 	private configFailedModel: string | undefined;
-	/** The reset the failure being handled stated. */
-	private failureResetAt: number | undefined;
+	/**
+	 * Wall-clock reset a model's failures stated, by selector; 0 once its account is known to serve again. It outlives an
+	 * episode: the account guard starts the next one without a new failure. A failure that states none drops only a past one.
+	 */
+	private readonly limitedUntil = new Map<string, number>();
 	private returning: Promise<true> | undefined;
 	// Entries this session itself saw fail out of a chain: only these (or an entry spent for everyone)
 	// may move the session off its model at a turn boundary (senpi#3467).
@@ -271,17 +274,18 @@ export class RetryFallbackController {
 			if (!isStranded() && !(await this.canReturnTo(model, state, promptTokens))) return false;
 			return await this.revertTo(model, state, current, false);
 		}
-		if (boundary === "turn" && state.pinnedByBilling)
-			await releaseOnCredentialChange(state, model, this.deps, this.unusable);
+		if (boundary === "turn" && state.pinnedByBilling) await this.releaseOnSignIn(state, model);
 		releaseOnLimitReset(state, model, this.deps, this.unusable);
 		if (state.pinned || !this.deps.isAuthAvailable(model.provider)) return false;
 		const stranded = isStranded();
 		if (
 			!stranded &&
-			(heldForNetworkBlip || this.unusable.isUnusable(model) || !this.originalRecovered(state, revertPolicy))
+			(heldForNetworkBlip ||
+				this.unusable.isUnusable(model) ||
+				!(await this.canReturnTo(model, state, promptTokens)) ||
+				!this.originalRecovered(state, revertPolicy))
 		)
 			return false;
-		if (!stranded && !(await this.canReturnTo(model, state, promptTokens))) return false;
 		return await this.revertTo(model, state, current, stranded);
 	}
 
@@ -292,11 +296,24 @@ export class RetryFallbackController {
 	 */
 	private async canReturnTo(model: Model<Api>, state: ActiveFallbackState, promptTokens: number): Promise<boolean> {
 		if (!this.deps.returnWouldCompact?.(model, promptTokens)) return true;
-		const lifted = () =>
-			state.originalLimitedUntil !== undefined && this.deps.cooldowns.wallClock() >= state.originalLimitedUntil;
-		if (lifted()) return true;
-		await releaseOnCredentialChange(state, model, this.deps, this.unusable);
-		return this.state === state && lifted();
+		return this.limitHasLifted(state.originalSelector) || (await this.releaseOnSignIn(state, model));
+	}
+
+	private limitHasLifted(selector: string): boolean {
+		const until = this.limitedUntil.get(selector);
+		return until !== undefined && this.deps.cooldowns.wallClock() >= until;
+	}
+
+	private async releaseOnSignIn(state: ActiveFallbackState, original: Model<Api>): Promise<boolean> {
+		const released = await releaseOnCredentialChange(state, original, this.deps, this.unusable);
+		if (released) this.noteServesAgain(original.provider);
+		return released;
+	}
+
+	/** `provider` is known to serve again, so a reset its model stated earlier no longer holds the return. */
+	private noteServesAgain(provider: string): void {
+		const original = this.state?.originalSelector;
+		if (original?.startsWith(`${provider}/`)) this.limitedUntil.set(original, 0);
 	}
 
 	/**
@@ -318,9 +335,9 @@ export class RetryFallbackController {
 		const originalSelector = formatSelector(original.model);
 		const thinking = this.selectThinking(rung, fallback, original.thinkingLevel);
 		const recoveryRevision = originalLoginId ?? (await this.deps.recoveryRevision?.(original.model.provider));
+		if (originalLimitedUntil !== undefined) this.limitedUntil.set(originalSelector, originalLimitedUntil);
 		this.state = {
 			...(recoveryRevision === undefined ? {} : { recoveryRevision }),
-			...(originalLimitedUntil === undefined ? {} : { originalLimitedUntil }),
 			chainKey,
 			originalSelector,
 			originalThinkingLevel: original.thinkingLevel,
@@ -333,7 +350,7 @@ export class RetryFallbackController {
 		return thinking;
 	}
 
-	/** Turns that start together share one return; the later one finds the episode over or joins the switch. */
+	/** Turns that start together share one return. An episode that ended meanwhile, by it or by a manual pick, has none. */
 	private async revertTo(
 		model: Model<Api>,
 		state: ActiveFallbackState,
@@ -417,6 +434,7 @@ export class RetryFallbackController {
 	 */
 	noteProviderAccountsChanged(provider: string): void {
 		this.unusable.clearProvider(provider, this.deps.registry.getAll());
+		this.noteServesAgain(provider);
 	}
 
 	/**
@@ -514,13 +532,16 @@ export class RetryFallbackController {
 		this.blipModel = blip && current ? formatSelector(current.model) : undefined;
 		if (this.blipModel) this.turnBlips.add(this.blipModel);
 		this.configFailedModel = failure.modelConfig && current ? formatSelector(current.model) : undefined;
-		this.failureResetAt = failure.resetAt;
+		if (current) {
+			const selector = formatSelector(current.model);
+			if (failure.resetAt !== undefined) this.limitedUntil.set(selector, failure.resetAt);
+			else if (this.limitHasLifted(selector)) this.limitedUntil.delete(selector);
+		}
 		try {
 			return await this.walkFallback(reason, failure, failureObserved);
 		} finally {
 			this.blipModel = undefined;
 			this.configFailedModel = undefined;
-			this.failureResetAt = undefined;
 		}
 	}
 
@@ -632,11 +653,6 @@ export class RetryFallbackController {
 			pin.pinnedByBilling && prior?.pinnedByBilling !== true
 				? (this.deps.cooldowns.statedResetAt(from) ?? this.unusable.accountResetAt(current.model.provider))
 				: prior?.pinnedUntil;
-		const originalLimitedUntil = prior
-			? prior.originalLimitedUntil
-			: (this.failureResetAt ??
-				this.deps.cooldowns.statedResetAt(from) ??
-				this.unusable.accountResetAt(current.model.provider));
 		this.state = {
 			...(recoveryRevision === undefined ? {} : { recoveryRevision }),
 			chainKey: candidate.chainKey,
@@ -645,7 +661,6 @@ export class RetryFallbackController {
 			...pin,
 			rungsNameTiers: prior?.rungsNameTiers ?? this.namesBothTiers(current.model, candidate.chainKey),
 			...(pinnedUntil === undefined ? {} : { pinnedUntil }),
-			...(originalLimitedUntil === undefined ? {} : { originalLimitedUntil }),
 		};
 		const scope = revertPolicy === "turn" ? "turn" : "session";
 		const limited = limit === undefined ? {} : { limit };

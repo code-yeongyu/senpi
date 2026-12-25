@@ -53,6 +53,7 @@ import {
 	contentText,
 	isToolCallRecoveryStreamFailure,
 	type JsonObject,
+	normalizeProviderId,
 	providerNotConfiguredMessage,
 	SERVER_FALLBACK_ABORTED_DIAGNOSTIC,
 	supportsAllowedToolChoice,
@@ -11567,7 +11568,9 @@ export class AgentSession {
 		}
 		const failure = (await this.sessionManager.getBranch()).find((entry) => entry.id === window.failureId);
 		const limitedUntil =
-			failure?.type === "message" && failure.message.role === "assistant"
+			failure?.type === "message" &&
+			failure.message.role === "assistant" &&
+			normalizeProviderId(failure.message.provider) === original.provider
 				? limitResetAt(failure.message, failure.message.timestamp)
 				: undefined;
 		if (limitedUntil !== undefined && this._fallbackWallNow() >= limitedUntil) return;

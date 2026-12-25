@@ -21,8 +21,6 @@ export interface ActiveFallbackState {
 	recoveryRevision?: string;
 	/** Wall-clock reset the usage limit behind a billing pin stated; the pin releases once it passes (senpi#4085). */
 	pinnedUntil?: number;
-	/** Wall-clock end of the original's limit, when its failure or its hold stated one; in the past once a sign-in lifted it. */
-	originalLimitedUntil?: number;
 }
 
 /** Outage classes only: a provider policy refusal never falls back (senpi#7989). */
