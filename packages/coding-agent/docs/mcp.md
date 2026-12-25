@@ -241,7 +241,8 @@ when one of those tools is called.
 - `serverVersion` (required): the server build the list was taken from, for release drift checks.
 - `fetchedAt` (required): epoch milliseconds when the list was captured. A saved
   catalog wins over the seed only when its `fetchedAt` is newer; with no saved
-  catalog, or an older one, the seed is used.
+  catalog, or an older one, the seed is used. A date after
+  now never wins over a saved catalog.
 - `tools` (required, at least one): each entry holds `name`, an optional
   `description`, a JSON Schema `inputSchema` object, and optional
   `outputSchema` and `annotations`, the same shape as a saved cache tool.

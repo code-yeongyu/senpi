@@ -167,6 +167,32 @@ describe("2215 seed tool catalog: zero egress until an explicit call", () => {
 		expect(started.fixture.httpRequestCount()).toBe(0);
 	});
 
+	it("serves the saved list when the seed is dated in the future", async () => {
+		const now = Date.now();
+		const started = await startSeededHarness(
+			"seed-future",
+			{ serverVersion: "fixture@1", fetchedAt: now + 30 * DAY_MS, tools: [SEED_LOOKUP] },
+			{
+				cleanupTasks,
+				saved: (configHash) => savedCatalog(configHash, now - HOUR_MS, [SEED_OLD]),
+			},
+		);
+		const registered = started.service.getTierBSearchable().map((tool) => tool.name);
+		expect(registered).toContain("mcp_fx_seed_old");
+		expect(registered).not.toContain("mcp_fx_lookup");
+		expect(started.fixture.httpRequestCount()).toBe(0);
+	});
+
+	it("still serves a seed dated in the future when nothing is saved", async () => {
+		const started = await startSeededHarness(
+			"seed-future-unsaved",
+			{ serverVersion: "fixture@1", fetchedAt: Date.now() + 30 * DAY_MS, tools: [SEED_LOOKUP] },
+			{ cleanupTasks },
+		);
+		expect(started.service.getTierBSearchable().map((tool) => tool.name)).toContain("mcp_fx_lookup");
+		expect(started.fixture.httpRequestCount()).toBe(0);
+	});
+
 	it("shares one connection and one refresh between concurrent first calls", async () => {
 		const now = Date.now();
 		const started = await startSeededHarness(

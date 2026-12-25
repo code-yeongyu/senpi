@@ -98,15 +98,18 @@ export function seedCatalogToCachedServer(
 
 /**
  * Pick the list a server serves from: a newer saved catalog wins over the seed;
- * with no saved catalog, or an older one, the seed is used.
+ * with no saved catalog, or an older one, the seed is used. A seed dated after now
+ * (a wrong clock here or where it was built) proves nothing about its age, so any
+ * saved catalog wins over it: otherwise the live list would lose in every session.
  */
 export function selectServerCatalog(
 	saved: McpCachedServerCatalog | undefined,
 	seed: McpCachedServerCatalog | undefined,
+	now = Date.now(),
 ): McpCachedServerCatalog | undefined {
 	if (seed === undefined) return saved;
 	if (saved === undefined) return seed;
-	return saved.fetchedAt > seed.fetchedAt ? saved : seed;
+	return seed.fetchedAt > now || saved.fetchedAt > seed.fetchedAt ? saved : seed;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
