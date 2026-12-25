@@ -1,3 +1,21 @@
+## 2026-12-25 - A command context's replacement names its generation (senpi#9665)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/runner.ts`, `packages/coding-agent/src/core/extensions/types.ts`: a command context's replacement says which extension generation asked (`startedBy`).
+
+### Why
+
+- The runtime has to tell an extension whose session is being replaced from a client: the extension's replacement is cancelled, a client's waits its turn.
+
+### Why an extension could not handle it
+
+- The runner hands the call on; an extension cannot know that its session is being replaced.
+
+### Expected merge conflict zones
+
+- LOW: the `newSession`, `fork` and `switchSession` lines in `createCommandContext`.
+
 ## 2026-12-25 - Every summary call of a compaction writes a usage row (senpi#7686)
 
 ### What changed

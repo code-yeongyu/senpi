@@ -1,3 +1,21 @@
+## 2026-12-25 - An extension's switch keeps its origin in the terminal (senpi#9665)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: `handleResumeSession` hands on which extension generation asked, also for the second try in another folder, and cancels at once when that session is being replaced.
+
+### Why
+
+- Without its origin the switch counted as a person's `/resume`: it waited for its turn and then replaced the session that had just started.
+
+### Why an extension could not handle it
+
+- The terminal's own resume path makes the call.
+
+### Expected merge conflict zones
+
+- LOW: the first lines of `handleResumeSession` and the two `switchSession` calls in `resumeAdmittedSession`.
+
 ## 2026-12-25 - File watches stay open when a quit ends the process (senpi#9646)
 
 ### What changed

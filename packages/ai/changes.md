@@ -1,3 +1,23 @@
+## 2026-12-25 - Model rows carry models.dev and vendor release dates (senpi#9674)
+
+### What changed
+
+- `packages/ai/scripts/generate-models.ts`: `ModelsDevModel` keeps `release_date`, and one `applyModelsDevReleaseDateMetadata()` pass copies it onto every models.dev-built model as optional `releaseDate`. It runs in `generateModels()` after hand-listed rows are assembled and before Azure clones and `-fast`/`-ultrafast` variants. A small explicit `MODELS_DEV_VENDOR_PROVIDERS` map (`chatgpt-subscription -> openai`, `deepseek -> deepseek`) applies exact-id vendor dates to hand-listed rows; derived variants inherit their base dates. Source-provider aliases, Cloudflare AI Gateway prefixes/mirrors and NVIDIA live ids are resolved in the same pass.
+
+- No generated data changes here: `packages/ai/src/providers/data/` gets the dates with the next catalog refresh, and the field stays empty until then.
+
+### Why
+
+- Models.dev publishes a release date for each model, but the generator dropped it, so the engine and desktop pickers had no date to sort by. Hand-listed subscription/DeepSeek rows are the same models under another provider and need their vendor's date.
+
+### Why an extension could not handle it
+
+- Built-in catalog generation and model metadata happen before extensions load.
+
+### Expected merge conflict zones
+
+- LOW: `ModelsDevModel`, the lookup helpers near `recordModelsDevReasoningOptions()`, `loadModelsDevData()`'s return shape, and the single pass call before the Azure clones in `generateModels()`.
+
 ## 2026-12-22 - Comments no longer name a deleted workflow (PR #9451)
 
 ### What changed

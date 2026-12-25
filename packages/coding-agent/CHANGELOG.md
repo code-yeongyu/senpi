@@ -12,6 +12,25 @@
 
 ### Removed
 
+## [2026.12.25-3] - 2026-12-25
+
+### Breaking Changes
+
+### Added
+
+- Every RPC record may carry `expectedDurableSessionId`; it is refused with `session_identity_mismatch` when another session is behind its routing id (capability `expected_durable_session_v1`) ([#9669](https://github.com/code-yeongyu/senpi/pull/9669))
+- `models.json` model definitions and overrides accept optional `releaseDate`, `get_available_models` rows include it, and `anthropic-subscription` rows keep the date from `anthropic` ([#9674](https://github.com/code-yeongyu/senpi/pull/9674))
+
+### Changed
+
+### Fixed
+
+- A run no longer stops with "Context window exhausted" right after a compaction when the system clock moved back ([#9667](https://github.com/code-yeongyu/senpi/pull/9667))
+- Two session replacements that overlap (`/new`, a switch, a fork or an import, from a client or an extension) run one after the other instead of tearing the same session down twice; an extension's replacement of a session that is already being replaced is cancelled ([#9669](https://github.com/code-yeongyu/senpi/pull/9669))
+- A background host no longer stays alive after its shutdown when a file operation never returns, for example on a dead network mount ([#9673](https://github.com/code-yeongyu/senpi/pull/9673))
+
+### Removed
+
 ## [2026.12.25-2] - 2026-12-25
 
 ### Breaking Changes

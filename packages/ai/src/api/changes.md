@@ -1,3 +1,21 @@
+## 2026-12-25 - `pi-messages` leaves out `retainedAnswers` (senpi#9666)
+
+### What changed
+
+- `packages/ai/src/api/pi-messages.ts`: `withoutRequestHints` removes `retainedAnswers` next to `promptCacheBreakpoint`.
+
+### Why
+
+- This adapter forwards messages as they are, and the hint is not part of the wire.
+
+### Why an extension could not handle it
+
+- The adapter builds the request body.
+
+### Expected merge conflict zones
+
+- LOW: `withoutRequestHints` and its call in `pi-messages.ts`.
+
 ## 2026-12-23 - The remaining providers read a streamed tool argument once (senpi#9550)
 
 ### What changed

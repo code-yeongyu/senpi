@@ -1,3 +1,68 @@
+## 2026-12-25 - get_available_models rows carry releaseDate (senpi#9674)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/rpc-client.ts`: `ModelInfo` gains optional `releaseDate?: string`, matching the row `availableModelsData()` already builds by spreading the model.
+
+### Why
+
+- RPC clients need the release date to sort available models.
+
+### Why an extension could not handle it
+
+- The command reply and client type belong to the host's RPC protocol.
+
+### Expected merge conflict zones
+
+- LOW: `ModelInfo` in `packages/coding-agent/src/modes/rpc/rpc-client.ts`.
+
+## 2026-12-25 - A host that has finished its shutdown ends (senpi#8453)
+
+### What changed
+
+- `host-stop-intent.ts`, `host-generation-paths.ts`, `multi-session-host.ts`: the socket host writes `host-finished.json` into its generation directory right before it exits.
+- `host-lifecycle-drain.ts`: the watch that hears drain requests hears this report too, so a supervisor opens no further OS watch.
+- `host-lifecycle-shutdown.ts`, `host-lifecycle.ts`: the supervisor ends a host that is still there 5 seconds after that report (and tries again every 30 seconds if that has no effect), and records the exit the host reported.
+
+### Why
+
+- `process.exit()` waits for Node's thread pool. One file operation that never returned kept a finished host and its supervisor alive.
+
+### Why an extension could not handle it
+
+- The host's exit and its supervisor are outside of what extensions can reach.
+
+### Expected merge conflict zones
+
+- LOW: the exit listener in `host-lifecycle.ts` and the end of `shutdown` in `multi-session-host.ts`.
+
+## 2026-12-25 - Every record can name the session it expects (senpi#9665)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/session-identity-guard.ts` (new): `expectedDurableSessionId` compared with the session behind the routing id, and the capability `expected_durable_session_v1`.
+- `packages/coding-agent/src/modes/rpc/host-capabilities.ts`: the host lists the capability.
+- `packages/coding-agent/src/modes/rpc/session-router-routing.ts`: the comparison for records the host answers itself.
+- `packages/coding-agent/src/modes/rpc/connection-handler.ts`: the comparison again, right before a session runs the record.
+- `packages/coding-agent/src/modes/rpc/session-registry-switch.ts`: such a switch does not enter the entry's queue.
+- `packages/coding-agent/src/modes/rpc/session-unload.ts`, `packages/coding-agent/src/modes/rpc/session-attachment-commands.ts`, `packages/coding-agent/src/modes/rpc/session-held.ts`: an unload compares again at its second look-up; the durable id is read in one place.
+- `packages/coding-agent/src/modes/rpc/predecessor-attach.ts`: a predecessor's refusal of a dialog answer is passed on.
+- `packages/coding-agent/src/modes/rpc/predecessor-routes.ts`, `packages/coding-agent/src/modes/rpc/predecessor-peer.ts`: such a record is not sent to an older generation that would ignore the field.
+- `packages/coding-agent/src/modes/rpc/method-classes-schema-fields.ts`, `packages/coding-agent/src/modes/rpc/method-classes-schema-session.ts`, `packages/coding-agent/src/modes/rpc/rpc-session-command-types.ts`, `packages/coding-agent/src/modes/rpc/method-classes-schema-host.ts`, `packages/coding-agent/src/modes/rpc/rpc-host-command-types.ts`, `packages/coding-agent/src/modes/rpc/rpc-question-types.ts`, `packages/coding-agent/src/modes/rpc/rpc-relocation-types.ts`, `packages/coding-agent/src/modes/rpc/host-conditional-drain.ts`: the field on every inbound record.
+- `packages/coding-agent/src/modes/rpc/handlers-model.ts`: `settingsRevision` alone selects the tracked `set_model`, because the expected session is now a field of every record.
+
+### Why
+
+- A routing id stays valid while its session is replaced. A client could check the session once when it attached, but not for each later record.
+
+### Why an extension could not handle it
+
+- The host routes and answers records before any extension sees them.
+
+### Expected merge conflict zones
+
+- LOW: the gate chain in `admitted` (`session-router-routing.ts`) and the start of `handleInputLine` (`connection-handler.ts`).
+
 ## 2026-12-25 - get_subscription_limits answers `readings` (senpi#9661)
 
 ### What changed

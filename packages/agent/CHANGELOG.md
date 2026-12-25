@@ -12,6 +12,20 @@
 
 ### Removed
 
+## [2026.12.25-3] - 2026-12-25
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- A session context tells how many answers its compaction summary retained, so a clock that moved back no longer makes their usage look current ([#9667](https://github.com/code-yeongyu/senpi/pull/9667))
+
+### Removed
+
 ## [2026.12.25-2] - 2026-12-25
 
 ### Breaking Changes

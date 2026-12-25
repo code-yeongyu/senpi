@@ -1,3 +1,21 @@
+## 2026-12-25 - anthropic-subscription rows carry the anthropic release date (senpi#9674)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/index.ts`: `anthropicSubscriptionModels()` copies `releaseDate` from the `getModels("anthropic")` row it maps.
+
+### Why
+
+- Its rows are the same models under the subscription provider and were dropping the catalog's `releaseDate`.
+
+### Why an extension could not handle it
+
+- This builtin extension owns the provider's row list.
+
+### Expected merge conflict zones
+
+- NONE: the directory is fork-only.
+
 ## 2026-12-25 - A resumed Claude Code session sends the current system prompt (senpi#9641)
 
 ### What changed

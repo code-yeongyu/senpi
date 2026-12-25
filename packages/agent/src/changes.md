@@ -1,3 +1,22 @@
+## 2026-12-25 - The harness summary counts its retained answers (senpi#9666)
+
+### What changed
+
+- `packages/agent/src/harness/session/context.ts`: a projected compaction summary carries `retainedAnswers`, counted from its retained tail.
+- `packages/agent/src/harness/messages.ts`: `convertToLlm` passes it on.
+
+### Why
+
+- The retained tail follows the summary here too, and only the record tells how much of it there is.
+
+### Why an extension could not handle it
+
+- The harness projects the session itself.
+
+### Expected merge conflict zones
+
+- LOW: the `compaction` case in `context.ts` and the `compactionSummary` case in `messages.ts`.
+
 ## 2026-12-23 - The proxy stream reads a streamed tool argument once (senpi#9550)
 
 ### What changed
