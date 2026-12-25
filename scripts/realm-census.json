@@ -8441,13 +8441,13 @@
       "class": "constant",
       "reason": "lookup data literal; never written after load"
     },
-    "packages/coding-agent/src/core/user-language.ts#readings": {
+    "packages/coding-agent/src/core/user-language.ts#harnessTextLength": {
       "class": "per-copy-safe",
-      "reason": "side table keyed by objects this copy creates and reads; a key from another copy is never presented to it"
+      "reason": "facts read from this copy's own message objects; a split only reads a message once more"
     },
-    "packages/coding-agent/src/core/user-language.ts#readingsComputed": {
+    "packages/coding-agent/src/core/user-language.ts#readUserMessage": {
       "class": "per-copy-safe",
-      "reason": "counter or id sequence for this copy's own objects; a split cannot collide across them"
+      "reason": "facts read from this copy's own message objects; a split only reads a message once more"
     },
     "packages/coding-agent/src/core/user-prose.ts#QUOTED_SPAN": {
       "class": "per-copy-safe",
