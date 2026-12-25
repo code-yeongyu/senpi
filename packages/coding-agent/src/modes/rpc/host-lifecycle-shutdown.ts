@@ -20,6 +20,7 @@ import {
 	CHILD_STOP_TIMEOUT_MS,
 	layeredSupervisorIntent,
 	readStopIntent,
+	watchHostChildFinished,
 	writeStopIntent,
 } from "./host-stop-intent.ts";
 import { describeSupervisorShutdown, publishHostShutdownReason } from "./host-shutdown-reason.ts";
@@ -42,6 +43,8 @@ export interface SupervisorState {
 	publicSocketIdentity: SocketFileIdentity | undefined;
 	/** Another generation's entry replaced the public socket this one bound: its registration is the replacer's now. */
 	endpointReplaced: boolean;
+	/** Set once this supervisor ended a child that had finished its shutdown: the exit code that child reported (senpi#8453). */
+	endedAfterFinish?: number;
 	/** The child's pid no longer names it although no exit was observed: it is never signalled again (senpi#7525). */
 	childGone: boolean;
 }
@@ -140,6 +143,35 @@ export async function performShutdown(context: SupervisorShutdown, reason: strin
 		// never leave the supervisor resident or the host orphaned.
 		process.exit(exitCode);
 	}
+}
+
+/**
+ * A child that reported its shutdown done has `CHILD_STOP_TIMEOUT_MS` to leave by itself. After that only a blocked
+ * thread holds it, and nothing it still owns can be lost: it is ended (senpi#8453).
+ */
+export function endFinishedChild(
+	context: Pick<SupervisorShutdown, "child" | "identity" | "generation" | "state">,
+): () => void {
+	const { child, identity, generation, state } = context;
+	let stopped = false;
+	const end = async (reported: number): Promise<void> => {
+		while (!(await waitForChildExit(child, CHILD_STOP_TIMEOUT_MS))) {
+			if (stopped || state.childGone) return;
+			supervisorLog(`host child pid ${child.pid} finished its shutdown but did not exit; ending it`);
+			state.endedAfterFinish = reported;
+			await signalProvenChild(child, identity, "SIGKILL");
+		}
+	};
+	const stop = watchHostChildFinished(generation.childFinishedFile, (finished) => {
+		if (finished.pid !== child.pid) return;
+		void end(finished.exitCode).catch((cause: unknown) =>
+			supervisorLog(`cannot end the finished host child: ${errorMessage(cause)}`),
+		);
+	});
+	return () => {
+		stopped = true;
+		stop();
+	};
 }
 
 /**

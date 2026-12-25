@@ -23,7 +23,7 @@
  * (test/supervisor-import-graph.test.ts).
  */
 import { randomUUID } from "node:crypto";
-import { type FSWatcher, watch } from "node:fs";
+import { type FSWatcher, renameSync, watch, writeFileSync } from "node:fs";
 import { readFile, rm } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import type { HostStopSender } from "./host-crash-record.ts";
@@ -190,6 +190,16 @@ export function watchDrainRequest(
 	onRequest: (request: HostDrainRequest) => void,
 	options: { readonly pollMs?: number } = {},
 ): () => void {
+	return watchRecord(file, () => readDrainRequest(file), onRequest, options);
+}
+
+/** The watch behind `watchDrainRequest`: every record `read` finds at `file`, once per nonce. */
+function watchRecord<T extends { readonly nonce: string }>(
+	file: string,
+	read: () => Promise<T | undefined>,
+	onRecord: (record: T) => void,
+	options: { readonly pollMs?: number } = {},
+): () => void {
 	let stopped = false;
 	let timer: ReturnType<typeof setInterval> | undefined;
 	let watcher: FSWatcher | undefined;
@@ -198,11 +208,11 @@ export function watchDrainRequest(
 	const poll = (): void => {
 		if (stopped || polling) return;
 		polling = true;
-		void readDrainRequest(file)
-			.then((request) => {
-				if (stopped || request === undefined || request.nonce === lastNonce) return;
-				lastNonce = request.nonce;
-				onRequest(request);
+		void read()
+			.then((record) => {
+				if (stopped || record === undefined || record.nonce === lastNonce) return;
+				lastNonce = record.nonce;
+				onRecord(record);
 			}, ignore)
 			.finally(() => {
 				polling = false;
@@ -297,6 +307,45 @@ export function hostChildGeneration(env: NodeJS.ProcessEnv = process.env): HostG
 	const instanceId = env[HOST_INSTANCE_ID_ENV];
 	if (!daemonDir || !instanceId) return undefined;
 	return generationPaths(hostDaemonDirectoryPaths(daemonDir), instanceId);
+}
+
+/** The last act of a host child: its shutdown is done, and all that is left is that its process ends with `exitCode`. */
+export interface HostChildFinished {
+	readonly pid: number;
+	readonly exitCode: number;
+	readonly nonce: string;
+}
+
+/**
+ * Ends this host process. `process.exit` waits for Node's thread pool, so a file operation that never returns would
+ * keep a finished host alive for ever: the supervisor is told first, and ends a host that is still there after a
+ * bounded time (senpi#8453). Synchronous, because nothing may run between the report and the exit.
+ */
+export function exitHostChild(exitCode: number): never {
+	const file = hostChildGeneration()?.childFinishedFile;
+	if (file !== undefined) {
+		const finished: HostChildFinished = { pid: process.pid, exitCode, nonce: randomUUID() };
+		try {
+			writeFileSync(`${file}.tmp`, JSON.stringify(finished), { mode: 0o600 });
+			renameSync(`${file}.tmp`, file);
+		} catch {
+			// The generation directory is gone or full: this host then ends as it did before the report existed.
+		}
+	}
+	process.exit(exitCode);
+}
+
+export function watchHostChildFinished(file: string, onFinished: (finished: HostChildFinished) => void): () => void {
+	return watchRecord(
+		file,
+		async () => {
+			const raw = await readJsonObject(file);
+			if (typeof raw?.pid !== "number" || typeof raw.exitCode !== "number" || typeof raw.nonce !== "string")
+				return undefined;
+			return { pid: raw.pid, exitCode: raw.exitCode, nonce: raw.nonce };
+		},
+		onFinished,
+	);
 }
 
 async function readFileOrUndefined(file: string): Promise<string | undefined> {

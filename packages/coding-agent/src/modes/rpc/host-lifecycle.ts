@@ -50,6 +50,7 @@ import {
 import { createPublicProxy, ensurePublicSocketSecret } from "./host-lifecycle-proxy.ts";
 import { readSettingsFile, recordChildPid } from "./host-lifecycle-scratch.ts";
 import {
+	endFinishedChild,
 	performShutdown,
 	registerSupervisorSignals,
 	type SupervisorShutdown,
@@ -194,20 +195,24 @@ export async function runHostSupervisor(launch: SupervisorLaunch): Promise<void>
 			settled: () => state.shuttingDown,
 			onGone: () => {
 				state.childGone = true;
+				const code = state.endedAfterFinish ?? null;
 				state.childExitRecorded = noteChildExit({
 					daemonDir: paths.dir,
 					generation,
 					instanceId,
-					code: null,
+					code,
 					signal: null,
 					childStartedAt,
 				});
-				void state.childExitRecorded.then(() =>
-					shutdown("rpc host child is gone and its exit was never observed", 1),
-				);
+				const verdict =
+					code === null
+						? { reason: "rpc host child is gone and its exit was never observed", exitCode: 1 }
+						: classifyChildExit(code, null);
+				void state.childExitRecorded.then(() => shutdown(verdict.reason, verdict.exitCode));
 			},
 		}),
 	);
+	watchers.push(endFinishedChild({ child, identity, generation, state }));
 	// The CHILD's own identity, so a reader can tell "supervisor gone, child still running" apart, and `host status` can
 	// name the generation's host child from this spawn handle rather than from anything a process looks like.
 	if (child.pid !== undefined)
@@ -217,7 +222,10 @@ export async function runHostSupervisor(launch: SupervisorLaunch): Promise<void>
 			() => child.exitCode === null && child.signalCode === null,
 			() => identity.osStart(),
 		);
-	child.once("exit", (code, signal) => {
+	child.once("exit", (observedCode, observedSignal) => {
+		// A child ended after it had finished its shutdown ended the way it reported (senpi#8453).
+		const code = state.endedAfterFinish ?? observedCode;
+		const signal = state.endedAfterFinish === undefined ? observedSignal : null;
 		// Recorded BEFORE any shutdown it triggers: `shutdown` ends in `process.exit`. A stop the
 		// supervisor is performing itself is recorded too, as the engine stop it is.
 		const reason = state.shutdownReason;
