@@ -69,6 +69,7 @@ The checks establish that specific faults are observable, not that all invariant
 | `pty-registry-lifecycle` | A registry at its cap of two exited sessions. Creates, sweeps, one failed cleanup and one teardown with one failed stop interleave for at most twelve steps. Excludes what a process does with a signal. | Exceed the cap, admit a create without counting those that wait for an eviction, finish an eviction that never started, refuse an admitted create, skip a shell after its detached cleanup failed, remove an entry before that cleanup, or finish the teardown without cleaning, killing or removing every entry. |
 
 | `written-files-index` | One private index copy of a racily clean checkout across its first refresh, a killed holder's leftover lock, a cell budget ending during the refresh, a user index replacement and the session closing. Excludes git's own stat cache and the real process timing. | Overwrite a copy without its source mtime, count a strike while the refresh is in flight, leave the refresh running after the session closed, or skip removing a killed holder's lock so the refreshed copy is never saved. |
+| `usage-refresh-join` | One scheduled pass in flight and one forced refresh ask; a scheduled tick can start while the ask waits. End after the refresh's own pass finishes. | Answer "refreshed" while the earlier pass is still in flight, without a pass that saw the request. |
 
 ## Cross-reference (prepare-child lifetime, #9368 + #9369)
 
