@@ -12,6 +12,86 @@
 
 ### Removed
 
+## [2026.12.25] - 2026-12-25
+
+### Breaking Changes
+
+### Added
+
+- `get_subscription_limits` also answers `readings`: whether the accounts are still being read, and why an account has no reading ([#9663](https://github.com/code-yeongyu/senpi/pull/9663))
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.24-12] - 2026-12-24
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- A session started on a `-fast` model now falls back to the same model at the standard tier when its fallback chain lists it, instead of skipping it ([#9584](https://github.com/code-yeongyu/senpi/pull/9584))
+- A successful answer on a model alias such as `x-fast` now closes that alias's fallback circuit, not the one of the model it is served as ([#9584](https://github.com/code-yeongyu/senpi/pull/9584))
+- MCP tools no longer disappear from a session when another session in the same process, such as a finished subagent, ends during its config reload ([#9586](https://github.com/code-yeongyu/senpi/pull/9586))
+
+### Removed
+
+## [2026.12.24-11] - 2026-12-24
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- File reads, writes and searches are no longer refused because the thread pool of a busy process answers late; a refusal about a protected identity file now names the file it refuses ([#9604](https://github.com/code-yeongyu/senpi/pull/9604))
+- On macOS, starting a shell command no longer waits for a repeated quarantine check of the terminal library ([#9610](https://github.com/code-yeongyu/senpi/pull/9610))
+- A busy file thread pool no longer causes the moved-path guard to refuse an ordinary command when its helper can complete the check ([senpi#9608](https://github.com/code-yeongyu/senpi/issues/9608)).
+
+### Removed
+
+## [2026.12.24-10] - 2026-12-24
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- The end of a turn reads the session from disk once instead of once more for every `turn_end` handler ([#9575](https://github.com/code-yeongyu/senpi/issues/9575))
+- The goal builtin no longer reads the whole session from disk several times whenever a run ends ([#9607](https://github.com/code-yeongyu/senpi/issues/9607))
+- A command that prints more than 1 MB faster than the terminal screen can follow no longer holds the session for about a second per extra MB; the output it returns is unchanged ([#9579](https://github.com/code-yeongyu/senpi/issues/9579))
+- Messages sent just after an automatic compaction ends are answered at once and in order, instead of waiting for the next message ([#9618](https://github.com/code-yeongyu/senpi/issues/9618)).
+- Escape, Stop and an RPC abort now also stop a turn that was scheduled after a compaction or for a retry and has not started yet ([#9629](https://github.com/code-yeongyu/senpi/issues/9629)).
+- A large MCP result with long lines no longer freezes the session for seconds while its preview is cut ([#9639](https://github.com/code-yeongyu/senpi/issues/9639))
+
+### Removed
+
+## [2026.12.24-9] - 2026-12-24
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Permission rules for shell commands and the question about paths outside the project folder read a command with one reader, the way the shell does. If you use deny rules for shell commands, update
+- With a preset stricter than `full-access`, the question about paths outside the project folder covers every folder a command names, also after `cd` or in a variable. One "Allow always" per folder is enough, and saved rules stay as they are
+
+### Removed
+
 ## [2026.12.24-8] - 2026-12-24
 
 ### Breaking Changes

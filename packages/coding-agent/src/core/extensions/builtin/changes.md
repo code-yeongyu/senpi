@@ -1,3 +1,57 @@
+## 2026-12-24 - service-tier keeps no fast-mode state of its own (senpi#9580)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/service-tier.ts`: the extension drops its copies of the fast-mode flag and of the remembered tier, and sends the tier the session computes. Before each turn, a session started on a `-fast` model runs on that model if its chain names the base model at that moment, else on the base model in fast mode. That also covers a chain sent with `set_retry_fallback` or edited later. Turning fast mode off while the base model answers as the fallback selects the base model. The handler does nothing in a preview and is registered `previewSafe`, so prompt sizes and the prompt-cache prewarm keep working.
+
+### Why
+
+- On the base model with fast mode on, the fallback controller took the base entry of the chain for the rung in flight and skipped the standard tier.
+
+### Why an extension could not handle it
+
+- This is the extension that owns the swap and `/fast`.
+
+### Expected merge conflict zones
+
+- MEDIUM: the `session_start`, `model_select` and `before_provider_request` handlers and `applyFastMode` in `service-tier.ts`.
+
+## 2026-12-24 - Check the first slow lookup off the file pool (senpi#9608)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/lookups.ts`: ask the gate's helper for the same lookup after 250 ms, within the original two seconds.
+
+### Why
+
+- A busy file pool delayed the first lookup even when the helper could answer it.
+
+### Why an extension could not handle it
+
+- The built-in guard owns the gate and the refusal decision.
+
+### Expected merge conflict zones
+
+- LOW: `createCallLookups`.
+
+## 2026-12-24 - The guard's lookups leave out the new identity lookup (senpi#9596)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/lookups.ts`: the type of its lookups excludes `identity`. No behaviour changes.
+
+### Why
+
+- The lookup helper answers one more question, which this guard does not ask.
+
+### Why an extension could not handle it
+
+- It is a type inside this builtin.
+
+### Expected merge conflict zones
+
+- LOW: the `Lookup` type and `HERE` in `lookups.ts`.
+
 ## 2026-12-24 - The moved-path guard limits each lookup, not the whole call (senpi#9549, senpi#9556)
 
 ### What changed

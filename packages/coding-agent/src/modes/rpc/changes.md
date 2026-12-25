@@ -1,3 +1,22 @@
+## 2026-12-25 - get_subscription_limits answers `readings` (senpi#9661)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/session-router-host-reads.ts`, `packages/coding-agent/src/modes/rpc/connection-handler.ts`: `get_subscription_limits` answers `readings` beside the unchanged `accounts`.
+- `packages/coding-agent/src/modes/rpc/rpc-host-response-types.ts`: the answer's type names it.
+
+### Why
+
+- A client could not tell an empty list that is still being read from one that is final.
+
+### Why an extension could not handle it
+
+- The command is part of the host's own protocol.
+
+### Expected merge conflict zones
+
+- LOW: the `get_subscription_limits` cases.
+
 ## 2026-12-24 - Session workers keep the compile cache without passing it on (senpi#9540)
 
 ### What changed

@@ -784,6 +784,7 @@ export class ExtensionRunner {
 	private updateCompactionFn: ExtensionContextActions["updateCompaction"] = undefined;
 	private endCompactionFn: ExtensionContextActions["endCompaction"] = undefined;
 	private getMessageRevisionFn: () => number = () => 0;
+	private recordUsageFn: ExtensionContextActions["recordUsage"] = undefined;
 	private applyCompactionFn: ExtensionContextActions["applyCompaction"] = async () => ({
 		applied: false,
 		reason: "rejected",
@@ -1077,6 +1078,7 @@ export class ExtensionRunner {
 		this.endCompactionFn = contextActions.endCompaction;
 		this.getMessageRevisionFn = contextActions.getMessageRevision;
 		this.applyCompactionFn = contextActions.applyCompaction;
+		this.recordUsageFn = contextActions.recordUsage;
 		this.getSystemPromptFn = contextActions.getSystemPrompt;
 		this.getSystemPromptStablePrefixFn = contextActions.getSystemPromptStablePrefix ?? (() => undefined);
 		this.getLoadedHookSourcesFn = contextActions.getLoadedHookSources;
@@ -2271,6 +2273,10 @@ export class ExtensionRunner {
 			getMessageRevision: () => {
 				runner.assertActive();
 				return runner.getMessageRevisionFn();
+			},
+			recordUsage: (kind, model, usage) => {
+				runner.assertActive();
+				runner.recordUsageFn?.(kind, model, usage);
 			},
 			applyCompaction: (precomputed, options) => {
 				runner.assertActive();

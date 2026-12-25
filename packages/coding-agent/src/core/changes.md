@@ -1,3 +1,121 @@
+## 2026-12-25 - The usage poller tells how far the readings are (senpi#9661)
+
+### What changed
+
+- `packages/coding-agent/src/core/subscription-limits/usage-poller.ts`: `UsagePoller.readings()` and `subscriptionUsageReadings()` tell, from what the latest pass knew, whether the readings are under way, finished or failed, and why a stored account has none.
+- `packages/coding-agent/src/core/subscription-limits/usage-accounts.ts`: `listUnaskableAccounts()` names the stored accounts `listPollAccounts()` leaves out; a ChatGPT account tells whether its token is past its expiry.
+
+### Why
+
+- An account without a reading is absent from the store, which does not say why.
+
+### Why an extension could not handle it
+
+- The poller, its cache and the stored accounts belong to the host process.
+
+### Expected merge conflict zones
+
+- LOW: `pollOnce` and `#poll` in `usage-poller.ts`; `claudeAccounts` and `chatgptAccounts` in `usage-accounts.ts`.
+
+## 2026-12-24 - A session closed during its own reload tells its extensions they are gone (senpi#9582)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: when a session is disposed after its extensions shut down for a reload and before the next ones are installed, `_rebuildRuntimeNow` builds no next runtime and goes through the clean-up of a finished reload: the old extensions get `session_extensions_removed`, the old session control is retired and the old runner is invalidated.
+
+### Why
+
+- Those extensions only got `session_shutdown` with reason `reload`, so they kept what they hold for the next generation. The shared MCP service then stayed open after the last session quit.
+
+### Why an extension could not handle it
+
+- Only the session knows that a reload ended without a next generation.
+
+### Expected merge conflict zones
+
+- LOW: the `_disposed` check in the reload loop of `_rebuildRuntimeNow`, and the `closedMeanwhile` conditions around its `_buildRuntime` call and clean-up.
+
+## 2026-12-24 - The session computes the tier of each fallback rung (senpi#9580)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: `_sessionFastMode` holds only the user's fast-mode choice. `isFastModeActive` computes the tier from it on every read, and the choice does not apply to the rungs of a chain that names both tiers of a model. A model switch honors a remembered `/fast off` over a catalog priority. `service_tier_changed` compares with the last reported state. New getter `fallbackOriginalSelector`.
+- `packages/coding-agent/src/core/settings-manager.ts`: read the remembered model tier asynchronously before switching models.
+- `packages/coding-agent/src/core/retry-fallback/controller.ts`, `controller-types.ts`: `ActiveFallbackState.rungsNameTiers` marks an episode that left a `-fast` model whose chain names its base model. `askedModel` maps a response that names the request id back to the alias its request was prepared for (`noteRequested`); limit handling, `noteServed` and circuit-probe progress use it.
+- `packages/coding-agent/src/core/retry-fallback/chains.ts`: new `listsModel`, true when canonical chain entries name a model at any thinking level.
+
+### Why
+
+- The session and the service-tier extension each kept a fast-mode flag, and they drifted apart around a fallback: the standard rung was asked for `priority`, or fast mode was lost after it.
+- `/fast` and other sessions write through separate settings managers. A cached tier misses their changes, and loading all settings synchronously blocks the session.
+- A session on `x-fast` is answered as `x`, so a success closed the circuit of `x` and a model limit on `x-fast` ruled out `x`.
+
+### Why an extension could not handle it
+
+- The active fallback, the circuits and the tier the request path reads are session state.
+- The settings manager owns access to the session's storage backend.
+
+### Expected merge conflict zones
+
+- MEDIUM: `isFastModeActive`, `setSessionFastMode` and `_emitServiceTierChangeIfNeeded` in `agent-session.ts`.
+- LOW: model tier accessors in `settings-manager.ts`.
+- LOW: `limitScope` and `applyCandidate` in `controller.ts`; next to `siblingChainKey` in `chains.ts`.
+
+## 2026-12-25 - An abort stops a continuation whose run has not started (senpi#9629)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: a scheduled continuation has a record until its run starts. An abort marks it stopped, the continuation checks the mark right before it starts, and a stopped one settles the run that was still open. `hasScheduledContinuation` tells the TUI that such a turn is on its way.
+- `packages/coding-agent/src/core/agent-abort-provenance.ts`: `endWithoutRun()` clears the source of an abort that no `agent_end` will carry.
+
+### Why
+
+- The core had no run to abort between the schedule and the start, so the turn went on after Escape, Stop or an RPC abort.
+
+### Why an extension could not handle it
+
+- The schedule, the admission and the settle are internal to the session.
+
+### Expected merge conflict zones
+
+- MEDIUM: `abort`, `_abortWithProvenance`, `_continueAgentAfterCurrentRun` and `_scheduleContinuationAfterCurrentEvent` in `packages/coding-agent/src/core/agent-session.ts`.
+
+## 2026-12-24 - Input queued after an auto-compaction read the queue is sent (senpi#9618)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: the response an accepted compaction summarized no longer reads as waiting for the post-compaction usage exemption. `agent_end` decides after the compaction whether queued input continues the run, through one function that the settle asks again once the core is idle. A user abort is read after every await there. A continuation whose queue was cleared before its run began settles the run instead of leaving it streaming.
+
+### Why
+
+- Such input stayed on the idle session until another prompt overtook it, and the prompt could be rejected as if the compaction had failed.
+
+### Why an extension could not handle it
+
+- The queue, the exemption and the settle are internal to the session.
+
+### Expected merge conflict zones
+
+- MEDIUM: the `agent_end` part of `_processAgentEvent`, the start of `_emitAgentSettled` and the end of `_continueAgentAfterCurrentRun` in `packages/coding-agent/src/core/agent-session.ts`.
+
+## 2026-12-24 - A boundary reads the session once for all of its handlers (senpi#9575)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: `_buildBoundaryContext` takes the read its dispatch holds. One `turn_end` or `agent_before_settle` dispatch projects a session without drafts once and reuses that read until the session's leaf or entry count moves. Drafts are projected on every call, as before. Every call returns new arrays and new entry objects, and reads the pending messages and the continue verdict again.
+
+### Why
+
+- `emitBoundary` asks for the context before the first handler and after every handler. Each ask read every paged-out body of the branch again: N + 1 reads of the whole branch for N handlers, each time an assistant message ends.
+
+### Why an extension could not handle it
+
+- The session core builds the context it hands to the boundary handlers.
+
+### Expected merge conflict zones
+
+- LOW: `_buildBoundaryContext` and its two callers in `agent-session.ts`.
+
 ## 2026-12-23 - A message from another session is a pending input while it waits (part of senpi#6425)
 
 ### What changed
