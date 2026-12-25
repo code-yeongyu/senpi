@@ -28,8 +28,6 @@ export interface RememberedPermission {
 }
 
 const RPC_ERROR_REMEMBERED_PERMISSIONS_UNAVAILABLE = "remembered_permissions_unavailable";
-/** About three seconds; a change of the store takes milliseconds. */
-const LOCK_RETRIES = { retries: 30, factor: 1, minTimeout: 100, maxTimeout: 100 };
 
 async function storeOf(agentDir: string, projectDir: string): Promise<string> {
 	// The same key `approvedStorePath` finds: the real path, or the spelling when that cannot be asked.
@@ -81,7 +79,9 @@ export async function removeRememberedPermissions(
 	return serializeWrite(store, async () => {
 		if ((await rulesOf(store, projectDir)).length === 0) return 0;
 		await mkdir(dirname(store), { recursive: true });
-		const lock = await lockWithLossHandling(store, { ...approvedStoreLock(store), retries: LOCK_RETRIES });
+		// About three seconds; a change of the store takes milliseconds.
+		const retries = { retries: 30, factor: 1, minTimeout: 100, maxTimeout: 100 };
+		const lock = await lockWithLossHandling(store, { ...approvedStoreLock(store), retries });
 		try {
 			return await removeLocked(lock, store, projectDir, remove);
 		} finally {
