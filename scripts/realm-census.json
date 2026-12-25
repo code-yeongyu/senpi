@@ -4969,6 +4969,14 @@
       "class": "constant",
       "reason": "schema or descriptor built once at load; never written after load"
     },
+    "packages/coding-agent/src/core/extensions/builtin/mcp/config-schema.ts#SeedCatalogSchema": {
+      "class": "constant",
+      "reason": "schema or descriptor built once at load; never written after load"
+    },
+    "packages/coding-agent/src/core/extensions/builtin/mcp/config-schema.ts#SeedToolSchema": {
+      "class": "constant",
+      "reason": "schema or descriptor built once at load; never written after load"
+    },
     "packages/coding-agent/src/core/extensions/builtin/mcp/config-schema.ts#ServerSchema": {
       "class": "constant",
       "reason": "schema or descriptor built once at load; never written after load"
