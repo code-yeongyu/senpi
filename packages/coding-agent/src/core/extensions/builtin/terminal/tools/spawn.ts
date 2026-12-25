@@ -5,6 +5,7 @@ import { commandForShell } from "../../../../tools/windows-nul-redirect.ts";
 import { createSessionLogger } from "../../../../session-log.ts";
 import { attestSessionSpawn } from "../../../../session-spawn-attestation.ts";
 import type { CreatedTerminalSession } from "../manager.ts";
+import { stopWarning } from "../stop-result.ts";
 import type { TerminalExitView, TerminalToolContext } from "./context.ts";
 
 export interface SpawnRequest {
@@ -88,8 +89,10 @@ export async function spawnCommandSession(
 			});
 		} catch (error) {
 			// The command never ran: its gated shim is stopped with the refusal (the exited entry stays listed until swept).
-			await ctx.manager.stop(created.id);
-			throw error;
+			const warning = stopWarning(await ctx.manager.stop(created.id));
+			if (warning === undefined) throw error;
+			const refusal = error instanceof Error ? error.message : String(error);
+			throw new Error(`${refusal}: ${warning}`, { cause: error });
 		}
 		session.write(`${goLine}\n`);
 	}

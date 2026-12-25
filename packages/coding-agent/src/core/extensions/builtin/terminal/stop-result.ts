@@ -1,4 +1,5 @@
 import type { TerminalRuntimeSession } from "./runtime-session.ts";
+import { KILLED_SESSION_EXIT_GRACE_MS } from "./shared.ts";
 
 /**
  * What is known about a session after it was stopped. `warning` is the sentence every report of that stop shows, so a
@@ -34,8 +35,31 @@ export function looksForPrograms(runtime: TerminalRuntimeSession): boolean {
 	return runtime.session.stopLookupMs !== undefined;
 }
 
-/** For a stop that did not go through the manager, such as a timeout: waits up to `graceMs` for what it found out. */
+/** What a report of a stop has to say about it; undefined when nothing is left of the session. */
+export function stopWarning(stopped: TerminalStopResult): string | undefined {
+	switch (stopped.kind) {
+		case "ended":
+		case "not_found":
+			return undefined;
+		case "programs_may_remain":
+		case "still_running":
+			return stopped.warning;
+	}
+}
+
+/** A stop can end the shell before it knows about its programs. A session that ended by itself was not stopped. */
+function stopStillLooks(runtime: TerminalRuntimeSession): boolean {
+	return runtime.exitResult?.cancelled === true && looksForPrograms(runtime);
+}
+
+/** For a stop that did not go through the manager (a timeout, an abort): waits up to `graceMs` for what it found out. */
 export async function settledSession(runtime: TerminalRuntimeSession, graceMs: number): Promise<StoppedSession> {
-	if (runtime.exited && looksForPrograms(runtime)) await runtime.session.settlePrograms(graceMs);
+	if (stopStillLooks(runtime)) await runtime.session.settlePrograms(graceMs);
 	return stoppedSession(runtime);
+}
+
+/** For an exit listener: reports how the session ended, at once unless its stop still looks for its programs. */
+export function whenStopKnown(runtime: TerminalRuntimeSession, report: (outcome: StoppedSession) => void): void {
+	if (stopStillLooks(runtime)) void settledSession(runtime, KILLED_SESSION_EXIT_GRACE_MS).then(report);
+	else report(stoppedSession(runtime));
 }

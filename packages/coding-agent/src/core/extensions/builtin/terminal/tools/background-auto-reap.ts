@@ -10,13 +10,12 @@
 import { getAgentDir } from "../../../../../config.ts";
 import { createSessionLogger } from "../../../../session-log.ts";
 import type { TerminalRuntimeSession } from "../runtime-session.ts";
-import { KILLED_SESSION_EXIT_GRACE_MS } from "../shared.ts";
 import {
-	looksForPrograms,
-	settledSession,
 	type StoppedSession,
 	stoppedSession,
+	stopWarning,
 	type TerminalStopResult,
+	whenStopKnown,
 } from "../stop-result.ts";
 import type { TerminalExitView, TerminalToolContext } from "./context.ts";
 
@@ -59,7 +58,7 @@ function exitView(
 	return {
 		exitResult: runtime.exitResult,
 		...(reapedAfterMinutes === undefined ? {} : { autoReapedAfterMinutes: reapedAfterMinutes }),
-		programsWarning: outcome.kind === "ended" ? undefined : outcome.warning,
+		programsWarning: stopWarning(outcome),
 		fullOutput: () => runtime.fullOutput(),
 	};
 }
@@ -126,10 +125,6 @@ export function trackBackgroundSession(
 		const report = (outcome: StoppedSession): void =>
 			ctx.onBackgroundExit?.(id, exitView(runtime, outcome, reapedAfterMinutes));
 		if (reaping !== undefined) void reaping.then(() => report(stoppedSession(runtime)));
-		// A stop (a kill or the command's own timeout) can end the shell before it knows about the programs. A session
-		// that ended by itself was not stopped, so there is nothing to wait for or to warn about.
-		else if (runtime.exitResult?.cancelled && looksForPrograms(runtime))
-			void settledSession(runtime, KILLED_SESSION_EXIT_GRACE_MS).then(report);
-		else report(stoppedSession(runtime));
+		else whenStopKnown(runtime, report);
 	});
 }

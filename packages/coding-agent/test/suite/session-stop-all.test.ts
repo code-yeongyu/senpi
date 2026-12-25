@@ -13,7 +13,10 @@ import {
 import sessionLivenessExtension from "../../src/core/extensions/builtin/session-liveness/index.ts";
 import registerTerminalExtension from "../../src/core/extensions/builtin/terminal/index.ts";
 import { TerminalManager } from "../../src/core/extensions/builtin/terminal/manager.ts";
-import { TERMINAL_NOTIFICATION_CUSTOM_TYPE } from "../../src/core/extensions/builtin/terminal/notify.ts";
+import {
+	TERMINAL_NOTIFICATION_CUSTOM_TYPE,
+	TerminalNotifier,
+} from "../../src/core/extensions/builtin/terminal/notify.ts";
 import { whenRestoreDecided } from "../../src/core/extensions/builtin/terminal/restore-session.ts";
 import { emitSessionShutdownEvent } from "../../src/core/extensions/runner.ts";
 import type { ExtensionAPI, ExtensionFactory, SessionStopReport } from "../../src/core/extensions/types.ts";
@@ -130,7 +133,8 @@ function blockStateDirRemoval(harness: Harness): void {
 const LOOKUP_FAILED = "listing the running programs failed: query failed";
 
 /** The lookup of the programs these commands started fails, as it can on the Windows pipe fallback (senpi#9454). */
-function failLookupFor(...commands: string[]): void {
+function failLookupFor(...commands: string[]): { readonly started: Promise<void> } {
+	const started = Promise.withResolvers<void>();
 	const create = TerminalManager.prototype.create;
 	vi.spyOn(TerminalManager.prototype, "create").mockImplementation(async function (
 		this: TerminalManager,
@@ -140,8 +144,10 @@ function failLookupFor(...commands: string[]): void {
 		const created = await create.call(this, shell, options);
 		if (commands.includes(created.runtime.requestedCommand))
 			vi.spyOn(created.runtime.session, "programsMayRemain", "get").mockReturnValue(LOOKUP_FAILED);
+		started.resolve();
 		return created;
 	});
+	return { started: started.promise };
 }
 
 /** The model obeys "then stop" inside a turn: it calls `stop_session` by name, and the report comes back as the result. */
@@ -377,5 +383,39 @@ describe("session stop (oh-my-openagent#14390)", () => {
 		const notice = await notified;
 		expect(notice).toContain("Programs it started may still be running");
 		expect(notice).toContain(LOOKUP_FAILED);
+	});
+
+	// The agent answers an aborted call itself ("Tool execution aborted"), so what bash found out has to come separately.
+	it("tells the next turn, without starting one, that an aborted command's programs may still run", async () => {
+		const { started } = failLookupFor("sleep 300");
+		const first = await open([]);
+		const noticed = Promise.withResolvers<void>();
+		const notify = TerminalNotifier.prototype.notifyAborted;
+		vi.spyOn(TerminalNotifier.prototype, "notifyAborted").mockImplementation(function (
+			this: TerminalNotifier,
+			...args
+		) {
+			notify.apply(this, args);
+			noticed.resolve();
+		});
+		first.setResponses([
+			fauxAssistantMessage([fauxToolCall("bash", { command: "sleep 300" })], { stopReason: "toolUse" }),
+			(context) => {
+				const sent = JSON.stringify(context.messages);
+				return fauxAssistantMessage(sent.includes(LOOKUP_FAILED) ? "warned" : "not warned");
+			},
+		]);
+		const turn = first.session.prompt("Run the build.");
+		await started;
+		await first.session.abort();
+		await turn;
+		await noticed.promise;
+		expect(first.session.isStreaming).toBe(false);
+		expect(first.getPendingResponseCount()).toBe(1);
+
+		await first.session.prompt("Go on.");
+
+		const answer = first.session.messages.at(-1);
+		expect(answer === undefined ? "" : getMessageText(answer)).toBe("warned");
 	});
 });

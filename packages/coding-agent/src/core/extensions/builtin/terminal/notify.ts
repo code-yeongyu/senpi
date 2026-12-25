@@ -154,6 +154,22 @@ export class TerminalNotifier {
 		);
 	}
 
+	/**
+	 * What a command aborted with its turn may have left running. The agent answers that call itself, before bash can, so
+	 * the next turn reads it here; it starts no turn, because the person just stopped one.
+	 */
+	notifyAborted(id: string, warning: string): void {
+		if (this.retired) return;
+		withTerminalContext(
+			() =>
+				getTerminalNotificationDelivery(this.deps)?.send(
+					`<system-reminder>The bash command in terminal session ${id} was aborted. ${warning}</system-reminder>`,
+					{ nextTurn: true },
+				),
+			() => this.retire(),
+		);
+	}
+
 	private retire(): void {
 		this.retired = true;
 		this.notified.clear();

@@ -254,10 +254,10 @@ function raceExitWithKillGrace(
 }
 
 /**
- * What a timed-out command may have left running (Windows pipe fallback only, senpi#9691). The answer is due by
- * `answerDueAt` even while the stop goes on: a caller such as an eval cell gives up shortly after that.
+ * What a timed-out or aborted command may have left running (Windows pipe fallback only, senpi#9691). The answer is due
+ * by `answerDueAt` even while the stop goes on: a caller such as an eval cell gives up shortly after that.
  */
-async function timedOutPrograms(runtime: TerminalRuntimeSession, answerDueAt: number): Promise<string | undefined> {
+async function remainingPrograms(runtime: TerminalRuntimeSession, answerDueAt: number): Promise<string | undefined> {
 	const stopped = await settledSession(runtime, Math.max(1, answerDueAt - Date.now()));
 	switch (stopped.kind) {
 		case "ended":
@@ -316,7 +316,8 @@ function scheduleDetachedSweep(
 	}
 	timer = setTimeout(() => {
 		clearSweep();
-		// The session's exit report says how this stop went (`trackBackgroundSession`).
+		// Discarded: the exit notice of `trackBackgroundSession` carries the warning, and the age notices of the session
+		// bundle keep reporting a session that survives even this stop.
 		if (!runtime.exited) void ctx.manager.stop(id).catch(() => {});
 	}, remainingMs);
 }
@@ -360,12 +361,16 @@ async function runForeground(
 	const sleepWait = classifySleepWait(input.command);
 	const detachDelayMs = resolveAutoDetachDelayMs(ctx, input, sleepWait);
 	let outcome: ForegroundWaitOutcome | "detached";
+	let abortedAt = startedAt;
 	if (detachDelayMs === undefined) {
 		// Interrupt means "stop now": SIGKILL the whole process group in one shot.
 		// kill() is one-shot idempotent, so a gentle SIGTERM first would block any
 		// escalation, and a SIGTERM-ignoring command would pin the agent forever. The tree kill also reaches
 		// descendants that left the group (`timeout`, `setsid`), within the kill grace (senpi#7863).
-		const onAbort = () => void runtime.session.killTree("SIGKILL");
+		const onAbort = () => {
+			abortedAt = Date.now();
+			void runtime.session.killTree("SIGKILL");
+		};
 		if (signal) {
 			if (signal.aborted) onAbort();
 			else signal.addEventListener("abort", onAbort, { once: true });
@@ -381,6 +386,7 @@ async function runForeground(
 	} else {
 		const abortGate = new AbortController();
 		const onAbort = () => {
+			abortedAt = Date.now();
 			void runtime.session.killTree("SIGKILL");
 			abortGate.abort();
 		};
@@ -437,7 +443,9 @@ async function runForeground(
 
 	if (outcome !== "exited") {
 		// Sweep the never-settling session: the bounded registry stop marks it
-		// `stopping`, so later /exit teardown cannot hang on its exit wait.
+		// `stopping`, so later /exit teardown cannot hang on its exit wait. Discarded: the answer is due now, and on
+		// the Windows pipe fallback, the only backend that can lose sight of programs, the "Command aborted" or "Command
+		// timed out" result below says that the stop still goes on (`remainingPrograms`).
 		void ctx.manager.stop(id).catch(() => {});
 	}
 	const formatted = formatTerminalToolOutput(runtime.fullOutput());
@@ -446,11 +454,16 @@ async function runForeground(
 	// settled normally or the kill grace released the wait. `outcome` matters
 	// beyond that only for the timeout grace, where exitResult is still null.
 	if (signal?.aborted) {
-		return errorResult(`${output ? `${output}\n\n` : ""}Command aborted`);
+		const programs = await remainingPrograms(runtime, abortedAt + KILLED_SESSION_EXIT_GRACE_MS);
+		const aborted = `${output ? `${output}\n\n` : ""}Command aborted`;
+		if (programs === undefined) return errorResult(aborted);
+		// When the turn itself was aborted the agent has already answered this call, so the next turn is told as well.
+		ctx.onAbortedProgramsRemain?.(id, programs);
+		return errorResult(`${aborted}\n\n${programs}`);
 	}
 	const exit = runtime.exitResult;
 	if (outcome === "timeout_grace" || exit?.timedOut) {
-		const programs = await timedOutPrograms(runtime, startedAt + (timeoutMs ?? 0) + KILLED_SESSION_EXIT_GRACE_MS);
+		const programs = await remainingPrograms(runtime, startedAt + (timeoutMs ?? 0) + KILLED_SESSION_EXIT_GRACE_MS);
 		const timedOut = `${output ? `${output}\n\n` : ""}Command timed out after ${input.timeout} seconds`;
 		return errorResult(programs === undefined ? timedOut : `${timedOut}\n\n${programs}`);
 	}

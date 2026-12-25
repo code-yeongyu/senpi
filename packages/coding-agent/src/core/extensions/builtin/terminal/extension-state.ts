@@ -196,7 +196,7 @@ function recordRunJob(
 /** What a tool context reads from the extension state besides its bundle. */
 type ToolContextState = Pick<
 	TerminalExtensionState,
-	"settings" | "ctx" | "shellPath" | "monitorNotifier" | "ensurePersistence"
+	"settings" | "ctx" | "shellPath" | "notifier" | "monitorNotifier" | "ensurePersistence"
 >;
 
 /** Which bundle a tool context drives, where its sessions start, and the session key its job widgets use. */
@@ -329,6 +329,7 @@ function toolContextOver(state: ToolContextState, route: BundleRoute): TerminalT
 		onBackgroundReapFailed: (id: string, autoReapMinutes: number, reason: string) => {
 			route.current()?.notifyBackgroundReapFailed(id, autoReapMinutes, reason);
 		},
+		onAbortedProgramsRemain: (id: string, warning: string) => state.notifier?.notifyAborted(id, warning),
 		onMonitorRearmed: (id: string) => state.monitorNotifier?.rearm(id),
 		onMonitorsResumed: (ids: readonly string[]) => state.monitorNotifier?.resume(ids),
 		ensurePersistence: () => state.ensurePersistence?.() ?? Promise.resolve(),

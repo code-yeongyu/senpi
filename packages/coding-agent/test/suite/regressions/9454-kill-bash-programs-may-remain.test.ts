@@ -8,6 +8,11 @@ import process from "node:process";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeTempDir } from "../../../../../scripts/vitest-temp.ts";
 import { TerminalManager } from "../../../src/core/extensions/builtin/terminal/manager.ts";
+import {
+	type MonitorEndedEvent,
+	type MonitorEvent,
+	MonitorRegistry,
+} from "../../../src/core/extensions/builtin/terminal/monitor-registry.ts";
 import { KILLED_SESSION_EXIT_GRACE_MS } from "../../../src/core/extensions/builtin/terminal/shared.ts";
 import { createPtyBashTool } from "../../../src/core/extensions/builtin/terminal/tools/bash.ts";
 import type {
@@ -15,6 +20,7 @@ import type {
 	TerminalToolContext,
 } from "../../../src/core/extensions/builtin/terminal/tools/context.ts";
 import { createKillBashTool } from "../../../src/core/extensions/builtin/terminal/tools/kill-bash.ts";
+import { createMonitorTool } from "../../../src/core/extensions/builtin/terminal/tools/monitor.ts";
 import { spawnCommandSession } from "../../../src/core/extensions/builtin/terminal/tools/spawn.ts";
 import { DEFAULT_SESSION_SHUTDOWN_HANDLER_TIMEOUT_MS } from "../../../src/core/settings-manager.ts";
 
@@ -470,5 +476,102 @@ describe("the exit report of a background session on the Windows pipe fallback",
 		host.shell().exitByItself();
 
 		expect((await exited).programsWarning).toBeUndefined();
+	});
+});
+
+const LISTING_FAILED = "listing the running programs failed: query failed; query failed";
+
+describe("an aborted bash command on the Windows pipe fallback", () => {
+	/** Aborts `npm run dev` once its shell runs; every answer that is due by then has arrived. */
+	async function abortRunning(): Promise<string> {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+		const controller = new AbortController();
+		const done = createPtyBashTool(toolContext())
+			.execute("bash", { command: "npm run dev" }, controller.signal)
+			.then((result) => result.content.map((part) => (part.type === "text" ? part.text : "")).join("\n"));
+		await host.shellStarted.promise;
+		await settle();
+		controller.abort();
+		await settle();
+		return done;
+	}
+
+	it("answers only that it was aborted once every program was handed to taskkill", async () => {
+		expect(await abortRunning()).toBe("Command aborted");
+		expect(host.endedPids).toEqual([String(host.shell().pid + 1000)]);
+	});
+
+	it("says that programs may still run when they could not be looked for", async () => {
+		host.outcomes.listing = "fails";
+
+		const text = await abortRunning();
+
+		expect(text).toContain("Command aborted");
+		expectDoubt(text, host.shell(), "npm run dev", LISTING_FAILED);
+	});
+});
+
+describe("a monitor on the Windows pipe fallback", () => {
+	const DEADLINE_MS = 60_000;
+
+	async function startMonitor() {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+		const events: MonitorEvent[] = [];
+		const ended: MonitorEndedEvent[] = [];
+		const monitorRegistry = new MonitorRegistry((event) => events.push(event), {
+			onEnded: (event) => ended.push(event),
+		});
+		const started = await createMonitorTool({ ...toolContext(), monitorRegistry }).execute("monitor", {
+			description: "ci watch",
+			command: "npm run watch",
+			timeout_ms: DEADLINE_MS,
+		});
+		expect(started.isError).toBeFalsy();
+		await settle();
+		const summaries = () => events.flatMap((event) => (event.type === "summary" ? [event.summary] : []));
+		return { monitorRegistry, ended, summaries };
+	}
+
+	async function passDeadline(): Promise<void> {
+		await vi.advanceTimersByTimeAsync(DEADLINE_MS);
+		await settle();
+	}
+
+	it("says only that it was killed at its deadline once every program was handed to taskkill", async () => {
+		const { summaries } = await startMonitor();
+
+		await passDeadline();
+
+		expect(summaries()).toEqual(["watcher killed at deadline (timed_out)"]);
+		expect(host.endedPids).toEqual([String(host.shell().pid + 1000)]);
+	});
+
+	it("names what its deadline could not end", async () => {
+		host.outcomes.listing = "fails";
+		const { summaries, ended } = await startMonitor();
+
+		await passDeadline();
+
+		expect(summaries()).toEqual([expect.stringContaining("watcher killed at deadline (timed_out)")]);
+		expectDoubt(summaries()[0] ?? "", host.shell(), "npm run watch", LISTING_FAILED);
+		expect(ended.map((event) => event.reason)).toEqual(["timeout"]);
+	});
+
+	it("stays listed until its stop is known, and a disposal meanwhile ends it once without a summary", async () => {
+		host.outcomes.taskkill = "held";
+		const { monitorRegistry, summaries, ended } = await startMonitor();
+		await passDeadline();
+		// The shell ends on its own while taskkill has not answered yet.
+		host.shell().exitByItself();
+		await settle();
+		expect(monitorRegistry.snapshot()).toHaveLength(1);
+		expect(summaries()).toEqual([]);
+
+		monitorRegistry.dispose();
+		host.release();
+		await settle();
+
+		expect(summaries()).toEqual([]);
+		expect(ended.map((event) => event.reason)).toEqual(["disposed"]);
 	});
 });
