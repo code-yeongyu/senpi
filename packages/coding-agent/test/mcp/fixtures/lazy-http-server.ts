@@ -35,6 +35,8 @@ export interface LazyHttpMcpServer {
 	httpRequestCount(): number;
 	count(method: string): number;
 	setTools(tools: readonly LazyFixtureTool[]): void;
+	/** While true, tools/list is answered with HTTP 500; every other request works. */
+	failToolsList(fail: boolean): void;
 	waitForMethod(method: string, count?: number): Promise<void>;
 	notifyToolsChanged(): Promise<void>;
 	holdInitialize(): void;
@@ -55,6 +57,7 @@ export async function startLazyHttpMcpServer(initialTools: readonly LazyFixtureT
 	const calls: { name: string; arguments: Record<string, unknown> }[] = [];
 	const waiters: { method: string; count: number; resolve: () => void }[] = [];
 	const sessions = new Map<string, FixtureSession>();
+	let toolsListFails = false;
 	let httpRequests = 0;
 	let initializeGate: Promise<void> | undefined;
 	let releaseGate: (() => void) | undefined;
@@ -130,6 +133,10 @@ export async function startLazyHttpMcpServer(initialTools: readonly LazyFixtureT
 					return;
 				}
 				record(body);
+				if (toolsListFails && (body as { method?: unknown }).method === "tools/list") {
+					writeJson(res, 500, { error: "lazy fixture cannot list its tools" });
+					return;
+				}
 				await session.transport.handleRequest(req, res, body);
 				return;
 			}
@@ -165,6 +172,9 @@ export async function startLazyHttpMcpServer(initialTools: readonly LazyFixtureT
 		count: (method) => requests.filter((request) => request.method === method).length,
 		setTools: (next) => {
 			tools = [...next];
+		},
+		failToolsList: (fail) => {
+			toolsListFails = fail;
 		},
 		waitForMethod: (method, count = 1) => {
 			if (requests.filter((request) => request.method === method).length >= count) return Promise.resolve();

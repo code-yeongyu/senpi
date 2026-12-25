@@ -114,6 +114,7 @@ export async function registerMcpServiceDirectTools(
 				servesSession: options.servesSession,
 				isCurrent: () => entry.isCurrent?.() !== false && options.isCurrent?.(entry) !== false,
 				seededCatalog: entry.seededCatalog === true,
+				listRead: () => entry.cacheRefreshedAfterConnect && entry.catalogGeneration === entry.connection.generation,
 				activateTools: options.activateTools,
 				ready: async () => {
 					if (!(await prepareMcpAuthentication(entry))) return;

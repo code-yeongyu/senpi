@@ -258,7 +258,8 @@ session's tool catalog is updated immediately and the call returns an error
 naming the change and the available tools. In `search` exposure the renamed or
 schema-changed tool is activated in this session so the model can call it in
 the same turn; available tools that are inactive are marked as needing a
-`tool_search` first. Once an offer was built from a live-confirmed list, a later
+`tool_search` first. If the server connects but its tool list cannot be read,
+the error says that, and the tool is not called. Once an offer was built from a live-confirmed list, a later
 `list_changed` notification keeps the usual reconciliation. Otherwise the call
 proceeds and the live list is saved. Schema comparison ignores the negotiated
 protocol revision (modern or legacy) and undefined-valued schema keys.

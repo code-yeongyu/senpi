@@ -348,6 +348,37 @@ describe("9684 review 1: sibling calls and shared connections", () => {
 	});
 });
 
+describe("9684 review 2: a tool list that cannot be read", () => {
+	for (const exposure of ["direct", "search"] as const) {
+		it(`says the list could not be read, not that the tool is gone, and recovers on the next call (${exposure})`, async () => {
+			const { fixture, harness } = await startSeededHarness(`list-unread-${exposure}`, seed([SEED_LOOKUP]), {
+				cleanupTasks,
+				tools: [LIVE_LOOKUP],
+				exposure,
+				withToolSearch: exposure === "search",
+			});
+			fixture.failToolsList(true);
+			harness.setResponses([
+				fauxAssistantMessage(fauxToolCall("mcp_fx_lookup", { value: "first" }), { stopReason: "toolUse" }),
+				() => {
+					fixture.failToolsList(false);
+					return fauxAssistantMessage(fauxToolCall("mcp_fx_lookup", { value: "second" }), { stopReason: "toolUse" });
+				},
+				fauxAssistantMessage("done"),
+			]);
+			await harness.session.prompt("look up twice");
+			const results = toolResultTexts(harness, "mcp_fx_lookup");
+			expect(results).toHaveLength(2);
+			const message = refusalMessage(results[0] ?? "");
+			expect(message).toContain("could not be read");
+			expect(message).not.toContain("renamed");
+			expect(message).not.toContain("Available");
+			expect(results[1]).toContain("lazy lookup");
+			expect(fixture.calls.map((call) => call.arguments.value)).toEqual(["second"]);
+		});
+	}
+});
+
 describe("9684 review 1: search mode recovery", () => {
 	it("activates the renamed tool so the next step in the same turn can call it", async () => {
 		const { fixture, harness } = await startSeededHarness("search-rename", seed([SEED_LOOKUP, SEED_OTHER]), {

@@ -95,6 +95,8 @@ interface InvocationScope {
 	readonly activateTools?: (names: readonly string[]) => void;
 	/** True for a server whose declaration shipped a seedCatalog: same-turn list drift is reported, never reconciled. */
 	readonly seededCatalog?: boolean;
+	/** False when the server is connected but this connection's tools/list has not been read: nothing is known of its tools. */
+	readonly listRead?: () => boolean;
 }
 
 export function createMcpInvocationResolver(scope: InvocationScope): McpInvocationResolver {
@@ -177,6 +179,11 @@ export function createMcpInvocationResolver(scope: InvocationScope): McpInvocati
 			const current = scope.current(offered.tool);
 			if (current === undefined) {
 				if (!strictDrift) return refuse("unavailable", "MCP tool is no longer available.");
+				if (scope.listRead?.() === false)
+					return refuse(
+						"unavailable",
+						`The tool list of MCP server "${offered.server}" could not be read, so "${offered.tool}" was not called. Try again.`,
+					);
 				const visible = scope.visibleTools?.() ?? [];
 				const renamedTo = visible.find(
 					({ entry }) =>
