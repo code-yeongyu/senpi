@@ -12,6 +12,7 @@ import type { RpcSessionEntry } from "./session-registry-types.ts";
 import { recordAttachment, releaseDisconnectAttachment, releaseOwnerAttachment } from "./session-router-attachments.ts";
 import { claimClose, finalizeClose } from "./session-router-close.ts";
 import type { RouterContext } from "./session-router-context.ts";
+import { hostedDurableId } from "./session-identity-guard.ts";
 import { code, detail, error } from "./session-router-errors.ts";
 import { connectionLeft, liveIncarnation } from "./session-router-relocation.ts";
 import {
@@ -28,12 +29,10 @@ function identityMatches(
 	durableSessionId: string,
 	expectedHostInstance?: string,
 ): boolean {
-	const durable =
-		entry.runtime?.session.sessionId ?? entry.worker?.snapshot?.state.sessionId ?? entry.durableSessionId;
 	return (
 		typeof durableSessionId === "string" &&
 		durableSessionId.length > 0 &&
-		durableSessionId === durable &&
+		durableSessionId === hostedDurableId(entry) &&
 		(expectedHostInstance === undefined ||
 			expectedHostInstance === (host.defaults.hostContext?.host_instance ?? hostInstanceId()))
 	);

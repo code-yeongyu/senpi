@@ -106,6 +106,7 @@ import { admitInputChain } from "./chain-admission.ts";
 import { handleClientInput } from "./client-input-handler.ts";
 import { ConnectionQuestionBridge, degradeQuestion, sessionQuestionBridges } from "./connection-question-bridge.ts";
 import { refusePromptAtMovedLeaf } from "./prompt-expected-leaf.ts";
+import { EXPECTED_SESSION_CAPABILITY, identityRefusal } from "./session-identity-guard.ts";
 import { type PromptPreflight, PromptPreflights } from "./prompt-preflights.ts";
 import { remoteOriginDeclaration, remoteOriginField } from "./remote-origin.ts";
 import { advertisedCompactCapabilities, sessionDeclaration } from "./compact-negotiation.ts";
@@ -1499,6 +1500,7 @@ export function createRpcConnectionHandler(
 								PROVIDER_ACCOUNT_TEST_CAPABILITY,
 								ACCOUNT_RESET_CAPABILITY,
 								QUEUED_MESSAGE_REVISION_CAPABILITY,
+								EXPECTED_SESSION_CAPABILITY,
 								TOOL_BARRIER_CAPABILITY,
 								USER_ACTIVITY_CAPABILITY,
 								SESSION_MODEL_SCOPE_CAPABILITY,
@@ -1547,6 +1549,9 @@ export function createRpcConnectionHandler(
 						? undefined
 						: await refusePromptAtMovedLeaf(session, command, automaticInputWouldBeHeld(session, person));
 				if (leafRefusal !== undefined) return error(id, "prompt", leafRefusal.message, leafRefusal.errorCode);
+				// Reading the leaf can wait, and the session can be replaced meanwhile.
+				const replaced = identityRefusal(command, session.sessionId, "another_session");
+				if (replaced !== undefined) return replaced;
 				const chain = admitInputChain(command.chainCount, session.settingsManager);
 				if (chain.kind === "refused")
 					return error(id, "prompt", chain.refusal.message, chain.refusal.errorCode, chain.refusal.errorData);
@@ -2838,6 +2843,13 @@ export function createRpcConnectionHandler(
 		const shapeError = rpcCommandShapeError(parsed);
 		if (shapeError) {
 			output(error(undefined, "parse", shapeError));
+			await waitForRpcBackpressure();
+			return;
+		}
+
+		const otherSession = identityRefusal(parsed as object, session.sessionId, "another_session");
+		if (otherSession) {
+			output(otherSession);
 			await waitForRpcBackpressure();
 			return;
 		}

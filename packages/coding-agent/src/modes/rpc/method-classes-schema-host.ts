@@ -41,6 +41,7 @@ const uiResponseFrame = {
 	uiRequestId: OptId,
 	answerId: OptId,
 	answerKey: OptStr,
+	expectedDurableSessionId: OptId,
 };
 
 const openProperties = {
@@ -213,11 +214,13 @@ export const HOST_RECORD_SCHEMAS = {
 		comment: OptStr,
 		sessionId: OptId,
 		answerKey: OptStr,
+		expectedDurableSessionId: OptId,
 	}),
 	host_response: Type.Object({
 		type: Type.Literal("host_response"),
 		id: Id,
 		sessionId: OptId,
+		expectedDurableSessionId: OptId,
 		data: Opt(Type.Unknown()),
 		error: OptStr,
 	}),

@@ -53,6 +53,7 @@ describe("multi-session RPC protocol info", () => {
 					"provider_account_test",
 					"account_reset",
 					"queued_message_revision",
+					"expected_durable_session_v1", // every record may name the session it expects behind its routing id.
 					"tool_barrier",
 					"user_activity",
 					"session_model_scope", // senpi#5933: set_model honours scope "session".

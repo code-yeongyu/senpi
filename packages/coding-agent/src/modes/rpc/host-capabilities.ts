@@ -68,6 +68,7 @@ import {
 	PARK_CLAIM_CAPABILITY,
 } from "./custom-capability.ts";
 import { EFFECT_LEDGER_CAPABILITY } from "./effect-record.ts";
+import { EXPECTED_SESSION_CAPABILITY } from "./session-identity-guard.ts";
 import { MACHINE_OP_CAPABILITY, MACHINE_OP_IDENTITY_GUARD_CAPABILITY } from "./machine-op/wire.ts";
 import { SESSION_MODEL_APPLY_CAPABILITY, SESSION_MODEL_SCOPE_CAPABILITY } from "./rpc-session-command-types.ts";
 import { STEER_WHEN_IDLE_CAPABILITY, USER_ACTIVITY_CAPABILITY } from "./rpc-types.ts";
@@ -163,6 +164,7 @@ export function multiSessionHostCapabilities(options: {
 			PROVIDER_ACCOUNT_TEST_CAPABILITY,
 			ACCOUNT_RESET_CAPABILITY,
 			QUEUED_MESSAGE_REVISION_CAPABILITY,
+			EXPECTED_SESSION_CAPABILITY,
 			TOOL_BARRIER_CAPABILITY,
 			USER_ACTIVITY_CAPABILITY,
 			SESSION_MODEL_SCOPE_CAPABILITY,
