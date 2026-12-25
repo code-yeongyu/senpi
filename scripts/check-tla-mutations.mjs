@@ -691,6 +691,11 @@ faults["written-files-index"] = [
 	],
 ];
 
+faults["remote-call-forget"] = [
+	["\tsettled = true;\n}", "\tsettled = true;\n\tseen = false;\n}", "callRunsAtMostOnce", "invokeDuplicate"],
+	["\tackSent = true;\n\ttaken = true;\n}", "\tackSent = true;\n}", "unrecordedReplayIsAcknowledged", "replayOutcome"],
+];
+
 faults["openai-ws-cache"] = [
 	["  if (!busy) {\n    open = false;", "  if (true) {\n    open = false;", "leasedSocketStaysOpen", "codexHintMismatch"],
 	["  if (busy) return;\n  open = false;", "  open = false;", "leasedSocketStaysOpen", "expireFirst"],

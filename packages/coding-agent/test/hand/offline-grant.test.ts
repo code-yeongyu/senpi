@@ -44,7 +44,6 @@ describe("a hand checks the sender's grant offline before a call runs (S27b)", (
 		expect(hand.admitted).toEqual([]);
 		expect(hand.opened).toEqual([]);
 		expect(hand.ran).toEqual([]);
-		expect(hand.executor.accepted()).toEqual([]);
 	});
 
 	it.each([

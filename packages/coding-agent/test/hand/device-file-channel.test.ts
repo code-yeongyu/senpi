@@ -159,12 +159,17 @@ describe("the hand file channel refuses what the design rules out (senpi#5645)",
 
 	it("answers unsupported for a hand that does not announce the channel, sending it nothing", async () => {
 		const seen: string[] = [];
+		const opened: string[] = [];
 		const dirs = await handDirs("s40-old-hand");
 		const link = openLink();
+		const scopes = createLooplessHandScopes(handConfiguration(dirs), { extensionFactories: [recorder(seen)] });
 		const executor = createRemoteExecutor({
 			transport: link.hand,
 			authority: { kind: "self" },
-			openScope: createLooplessHandScopes(handConfiguration(dirs), { extensionFactories: [recorder(seen)] }),
+			openScope: async (scope) => {
+				opened.push(scope.id);
+				return scopes(scope);
+			},
 			onFault: (error) => {
 				throw error;
 			},
@@ -174,7 +179,7 @@ describe("the hand file channel refuses what the design rules out (senpi#5645)",
 		const refused = await failure(files.read(join(dirs.cwd, "note.md")));
 
 		expect(refused.code).toBe("unsupported");
-		expect([seen, executor.accepted()]).toEqual([[], []]);
+		expect([seen, opened]).toEqual([[], []]);
 		await executor.close();
 	});
 

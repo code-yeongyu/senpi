@@ -5,7 +5,7 @@ import {
 } from "../../src/execution/remote-protocol.ts";
 import type { FrameHandler, Transport } from "../../src/transport/transport.ts";
 
-export function fakeHandLink() {
+export function fakeHandLink(options: { readonly inFlight?: (lane: string) => number } = {}) {
 	const sent: RemoteHandMessage[] = [];
 	const waiters: Array<{ readonly count: number; readonly resolve: () => void }> = [];
 	let handler: FrameHandler | undefined;
@@ -17,7 +17,7 @@ export function fakeHandLink() {
 		onFrame: (next) => {
 			handler = next;
 		},
-		inFlight: () => 0,
+		inFlight: (lane) => options.inFlight?.(lane) ?? 0,
 		close: () => {},
 	};
 	/** Delivers `message` on `lane` (an invoke defaults to its scope's lane) and settles when the hand's handler does. */
