@@ -1,5 +1,5 @@
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
-import type { HistoryReducer } from "../../../session-history-reduce.ts";
+import { foldAtLoad, type HistoryReducer } from "../../../session-history-reduce.ts";
 import type { BeforeAgentStartEventResult, ExtensionAPI, ExtensionContext } from "../../types.ts";
 import { POST_COMPACT_RESTORATION_CUSTOM_TYPE } from "./restoration-tracker.ts";
 
@@ -161,6 +161,8 @@ const latestCheckpoint: HistoryReducer<AgentCheckpoint | null> = {
 			? (parseCheckpoint(entry.data) ?? latest)
 			: latest,
 };
+
+foldAtLoad(latestCheckpoint);
 
 export function getLatestCheckpoint(ctx: ExtensionContext): Promise<AgentCheckpoint | null>;
 export function getLatestCheckpoint(source: LegacyCheckpointSource): AgentCheckpoint | undefined;

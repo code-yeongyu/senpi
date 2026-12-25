@@ -1,5 +1,5 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import type { HistoryReducer } from "../../../session-history-reduce.ts";
+import { foldAtLoad, type HistoryReducer } from "../../../session-history-reduce.ts";
 import type { ExtensionAPI, ExtensionContext } from "../../types.ts";
 import { diagnostic } from "./diagnostics.ts";
 import type { HookDispatchResult, HookDispatchSummary } from "./dispatcher.ts";
@@ -142,6 +142,8 @@ const latestStopStates: HistoryReducer<Map<string, StopState>> = {
 		return states;
 	},
 };
+
+foldAtLoad(latestStopStates);
 
 function stopStateKey(sessionId: string, turnKey: string): string {
 	return `${sessionId}\u0000${turnKey}`;
