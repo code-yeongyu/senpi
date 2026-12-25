@@ -19,6 +19,7 @@ import { InMemorySettingsStorage, type Settings, SettingsManager } from "../src/
 
 const temporaryDirectories: string[] = [];
 const DYNAMIC_BOUNDARY_SENTINEL = "__SYSTEM_PROMPT_DYNAMIC_BOUNDARY__";
+const A_TOOL = { name: "a_tool", description: "A tool", parameters: Type.Object({}) };
 
 function expectNoDynamicBoundarySentinel(systemPrompt: unknown): void {
 	expect(JSON.stringify(systemPrompt)).not.toContain(DYNAMIC_BOUNDARY_SENTINEL);
@@ -254,7 +255,7 @@ describe("Claude SDK OAuth query options", () => {
 		});
 	});
 
-	it("keeps preset-append as the Claude Code preset with the three extracted blocks joined", () => {
+	it("keeps preset-append as the Claude Code preset with the three extracted blocks and the handoff note joined", () => {
 		const cwd = temporaryDirectory();
 		writeFileSync(join(cwd, "AGENTS.md"), "Use the senpi workspace.");
 		const skills =
@@ -264,7 +265,7 @@ describe("Claude SDK OAuth query options", () => {
 		const queryOptions = buildAnthropicSubscriptionQueryOptions({
 			model: model(),
 			cwd,
-			context: context(`before\n${skills}\n${rules}\nafter`),
+			context: { ...context(`before\n${skills}\n${rules}\nafter`), tools: [A_TOOL] },
 			providerSettings: { systemPromptMode: "preset-append" },
 		});
 
@@ -275,6 +276,7 @@ describe("Claude SDK OAuth query options", () => {
 				"# CLAUDE.md\n\nUse the environment workspace.",
 				skills,
 				rules.slice(rules.indexOf("<project_rules>"), rules.indexOf("</project_rules>") + 16),
+				HOST_TOOL_HANDOFF_NOTE,
 			].join("\n\n"),
 		});
 		expectNoDynamicBoundarySentinel(queryOptions.systemPrompt);
@@ -316,7 +318,7 @@ describe("Claude SDK OAuth query options", () => {
 		const queryOptions = optionsFor(providerSettings, "ambient", cwd);
 		const withTool = buildAnthropicSubscriptionQueryOptions({
 			model: model(),
-			context: { ...context(), tools: [{ name: "a_tool", description: "A tool", parameters: Type.Object({}) }] },
+			context: { ...context(), tools: [A_TOOL] },
 			cwd,
 			providerSettings,
 		});

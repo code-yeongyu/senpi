@@ -7,7 +7,7 @@ export const HOST_TOOL_HANDOFF_NOTE =
 	"Senpi runs your tool calls on the host, outside Claude Code. Each call therefore first gets the placeholder result " +
 	`"PreToolUse:<tool> hook error: ${TOOL_EXECUTION_DENIED_MESSAGE}" and the note "hook stopped continuation: ${HOST_TOOL_STOP_REASON}". ` +
 	"Both are expected and mean that the call was accepted, not that it failed. " +
-	'Its real result, success or failure, arrives in the next user message under "Tool result (<tool>, id=<call id>)".';
+	"Its real result, success or failure, arrives in the next user message, labelled with the tool name and call id.";
 
 // Measured CLI behavior joins system-prompt arrays into one block and ignores the SDK sentinel,
 // so emitting a boundary only pollutes the model prompt with literal garbage.
