@@ -95,7 +95,9 @@ export async function runAuthCheck(
 				result = { status: "not_ready", provider: result.provider, reason: "credential_not_available" };
 			}
 		}
-	} catch {
+	} catch (error) {
+		// An unresolvable model or provider is an argument refusal the CLI reports with its message, not unreadable auth state.
+		if (error instanceof AuthCommandError) throw error;
 		result = { status: "invalid", provider: requested.provider ?? requested.model ?? "", reason: "invalid_state" };
 	}
 	let accounts: CredentialAccountSummary[] = [];

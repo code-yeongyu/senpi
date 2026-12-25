@@ -4,8 +4,13 @@ import { join } from "node:path";
 import { InMemoryModelsStore } from "@earendil-works/pi-ai";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { parseArgs } from "../src/cli/args.ts";
-import { checkProviderAuth, createAuthCheckModelRuntime, getProviderCredential } from "../src/cli/auth-check.ts";
-import { parseAuthCommand } from "../src/cli/auth-command.ts";
+import {
+	checkProviderAuth,
+	createAuthCheckModelRuntime,
+	getProviderCredential,
+	runAuthCheck,
+} from "../src/cli/auth-check.ts";
+import { AuthCommandError, parseAuthCommand } from "../src/cli/auth-command.ts";
 import { AuthStorage, ReadOnlyAuthStorage } from "../src/core/auth-storage.ts";
 import { ModelRuntime } from "../src/core/model-runtime.ts";
 
@@ -167,5 +172,15 @@ describe("auth check command", () => {
 	test("creates an auth-check runtime without catalog storage", async () => {
 		const runtime = await createAuthCheckModelRuntime(AuthStorage.inMemory());
 		expect(runtime.getProvider("openai")).toBeDefined();
+	});
+
+	test("reports an unresolvable --model as an argument error, not invalid_state", async () => {
+		await expect(
+			runAuthCheck(parseArgs(["--model", "no-such-provider/no-such-model"]), {
+				refresh: false,
+				json: false,
+				credential: false,
+			}),
+		).rejects.toBeInstanceOf(AuthCommandError);
 	});
 });
