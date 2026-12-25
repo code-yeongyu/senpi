@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.25-7] - 2026-12-25
 
 ### Breaking Changes
 
@@ -9,6 +9,9 @@
 ### Changed
 
 ### Fixed
+
+- On a Claude subscription, `--no-session` no longer sends extra requests with the conversation to name sessions nobody sees ([#9757](https://github.com/code-yeongyu/senpi/pull/9757))
+- On a Claude subscription, the first message of a session no longer reaches the model as already answered ([#9758](https://github.com/code-yeongyu/senpi/pull/9758))
 
 ### Removed
 

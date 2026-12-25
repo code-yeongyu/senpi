@@ -1,3 +1,40 @@
+## 2026-12-26 - The new turn is every user message after the last answer (senpi#9756)
+
+### What changed
+
+- `new-turn.ts`: `splitNewTurn` separates the history from the new turn; `history-transcript.ts`, `cold-seed-frames.ts` and `prompt-bridge.ts` use it.
+- `prompt-bridge.ts`: the sentence about the history above is left out when there is none.
+
+### Why
+
+- A request followed by a hidden message was seeded as history, and Claude Code answered it with "No response requested.".
+
+### Why an extension could not handle it
+
+- The builtin lane decides what is replayed as history.
+
+### Expected merge conflict zones
+
+- LOW: the first lines of `buildSeedTranscript`, `buildColdSeedFrames` and `buildPromptBlocks`.
+
+## 2026-12-26 - Claude Code names no session that keeps no transcript (senpi#9755)
+
+### What changed
+
+- `options.ts`: an ephemeral session sets `CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1` for its Claude Code process.
+
+### Why
+
+- Each of its queries is a new Claude Code session, and naming one sent the conversation again.
+
+### Why an extension could not handle it
+
+- The builtin lane builds the environment of its Claude Code process.
+
+### Expected merge conflict zones
+
+- LOW: the `ephemeralSession` block in `options.ts`.
+
 ## 2026-12-25 - The host handoff text goes out once per tool call and is explained once (senpi#9710)
 
 ### What changed
