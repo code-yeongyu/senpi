@@ -151,7 +151,7 @@
 		"src/core/agent-session-runtime.ts emitBeforeSwitch <- src/core/agent-session-runtime.ts newSession": 1,
 		"src/core/agent-session-runtime.ts emitBeforeSwitch <- src/core/agent-session-runtime.ts switchSession": 1,
 		"src/core/agent-session-runtime.ts endActiveRunWithinQuitBudget <- src/core/agent-session-runtime.ts dispose": 1,
-		"src/core/agent-session-runtime.ts finishSessionReplacement <- src/core/agent-session-runtime.ts fork": 3,
+		"src/core/agent-session-runtime.ts finishSessionReplacement <- src/core/agent-session-runtime.ts fork": 1,
 		"src/core/agent-session-runtime.ts finishSessionReplacement <- src/core/agent-session-runtime.ts importFromJsonl": 1,
 		"src/core/agent-session-runtime.ts finishSessionReplacement <- src/core/agent-session-runtime.ts newSession": 1,
 		"src/core/agent-session-runtime.ts finishSessionReplacement <- src/core/agent-session-runtime.ts switchSession": 1,
