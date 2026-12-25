@@ -22,6 +22,7 @@ import { identityGate } from "./session-identity-guard.ts";
 import { runWithSessionAttribution } from "./session-attribution.ts";
 import { dispatchSessionBinding } from "./session-held.ts";
 import { findSession } from "./find-session.ts";
+import { answerRememberedPermissions } from "./remembered-permissions.ts";
 import { retireSessionById } from "./retire-session.ts";
 import { routeMoveSession } from "./session-move-router.ts";
 import { releaseSession } from "./session-release.ts";
@@ -169,6 +170,8 @@ async function dispatch(
 			{ agentDir: host.registry.agentDir ?? host.defaults.agentDir, hosted: () => host.registry.list() },
 			command,
 		);
+	if (command.type === "list_remembered_permissions" || command.type === "remove_remembered_permission")
+		return answerRememberedPermissions(host.registry.agentDir ?? host.defaults.agentDir, command);
 	if (command.type === "retire_session") {
 		const retired = await retireSessionById(
 			{ agentDir: host.registry.agentDir ?? host.defaults.agentDir, hosted: () => host.registry.list() },

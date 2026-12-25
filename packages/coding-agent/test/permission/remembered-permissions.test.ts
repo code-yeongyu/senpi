@@ -84,5 +84,5 @@ describe("remembered permission rules of a project (senpi#8870)", () => {
 			expect(host.prompts()).toBe(before + 1);
 		}
 		expect(listRememberedPermissions(first.agentDir, first.cwd)).toEqual([]);
-	}, 30_000);
+	});
 });
