@@ -175,7 +175,7 @@ describe("auth status while a key file does not answer (senpi#9465)", () => {
 		poll("all");
 		await firstHangs;
 		await vi.advanceTimersByTimeAsync(FILE_STORAGE_SYNC_LOCK_BUDGET_MS);
-		expect(reasons("all", names)).toEqual(names.map(() => "timed-out"));
+		expect(reasons("all", names)).toEqual(["timed-out", "timed-out", "not-checked", "not-checked"]);
 		expect(started.length).toBeLessThanOrEqual(2);
 	});
 });
