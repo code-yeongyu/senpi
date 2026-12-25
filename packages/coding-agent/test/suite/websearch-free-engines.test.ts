@@ -45,6 +45,33 @@ afterEach(() => {
 	vi.unstubAllGlobals();
 });
 
+describe("results page limits", () => {
+	const search = (body: string) => {
+		vi.stubGlobal("fetch", async () => htmlResponse(body));
+		return performSearch(singleEngine("mojeek"), REQUEST);
+	};
+	const nested = (levels: number) =>
+		`${"<div>".repeat(levels)}${fixture("mojeek-results.html")}${"</div>".repeat(levels)}`;
+
+	it("reads a page of ordinary size and depth", async () => {
+		const flat = await search(nested(0));
+		expect(flat.results.length).toBeGreaterThan(0);
+		expect((await search(nested(400))).results).toEqual(flat.results);
+	});
+
+	it("refuses a page that is nested too deep", async () => {
+		const details = await search(nested(600));
+		expect(details.results).toEqual([]);
+		expect(details.error).toContain("nested deeper than 512 levels");
+	});
+
+	it("refuses a page that is too large", async () => {
+		const details = await search(`${fixture("mojeek-results.html")}${" ".repeat(5 * 1024 * 1024)}`);
+		expect(details.results).toEqual([]);
+		expect(details.error).toContain("larger than 5 MB");
+	});
+});
+
 describe("DuckDuckGo HTML engine", () => {
 	it("posts the no-JS search form with browser navigation headers", () => {
 		const built = buildSearchRequest(

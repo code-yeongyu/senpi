@@ -5,6 +5,7 @@ import {
 	type KeylessAdmission,
 	type KeylessOutcome,
 } from "./keyless-admission.ts";
+import { readPageBody } from "./page-body.ts";
 import { searchPublicWeb } from "./providers/public.ts";
 import type { FetchedPage } from "./providers/shared.ts";
 import {
@@ -271,13 +272,15 @@ async function performProviderSearch(
 	const abort = searchAbortSignal(signal, timeoutMsFor(config));
 	const max = request.maxResults;
 	const paginates = searchPaginates(config.provider);
+	const readBody = (response: Response) =>
+		searchResponseFormat(config.provider) === "html" ? readPageBody(response) : response.text();
 	const seenUrls = new Set<string>();
 	const results: SearchResultItem[] = [];
 	let payload: unknown;
 	try {
 		const prepared = await prepareSearchRequest(config, request, async (built) => {
 			const handshake = await fetch(built.url, requestInit(built, abort.signal));
-			return { status: handshake.status, url: handshake.url || built.url, body: await handshake.text() };
+			return { status: handshake.status, url: handshake.url || built.url, body: await readBody(handshake) };
 		});
 		if ("challenge" in prepared) return challengeFailure(prepared.challenge);
 		let built: BuiltSearchRequest = prepared;
@@ -286,7 +289,7 @@ async function performProviderSearch(
 			const page: FetchedPage = {
 				status: response.status,
 				url: response.url || built.url,
-				body: await response.text(),
+				body: await readBody(response),
 			};
 
 			const challenge = detectSearchChallenge(config.provider, page);
