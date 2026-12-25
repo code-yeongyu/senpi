@@ -210,7 +210,9 @@ configuration and credential identity match, its direct tools can be offered
 on the first request, including in `--print`. Age alone does not disqualify a
 matching catalog: after seven days (or a shorter server-provided TTL), senpi
 refreshes it in the background. Without a matching catalog, tools become
-available once live discovery completes.
+available once live discovery completes. For a lazy seeded server (see
+`seedCatalog` below), an aged saved list is renewed only by a tool call, never
+in the background.
 
 ### `seedCatalog`
 A tool list shipped by an extension's `pi.registerMcpServer()` declaration for a
@@ -248,13 +250,28 @@ when one of those tools is called.
   `outputSchema` and `annotations`, the same shape as a saved cache tool.
 
 The first tool call after launch or after an expired TTL connects and fetches
-the live list. If the called tool was renamed, removed, or changed its input
-schema, the session's tool catalog is updated immediately and the call returns
-an error naming the change and the available tools, so the model can call the
-updated tool in the same turn; otherwise the call proceeds and the live list is
-saved. `seedCatalog` is accepted only in an extension declaration and only for
-`type:"http"`; a seed in a file config, or on a stdio server, is invalid and is
-reported as a diagnostic.
+the live list. An aged saved list of such a server is renewed only by a tool
+call, never in the background. If the called tool was renamed, removed, or
+changed its input schema compared with the list the offered tool came from (a
+shipped seed or saved catalog not yet confirmed by a live connection), the
+session's tool catalog is updated immediately and the call returns an error
+naming the change and the available tools. In `search` exposure the renamed or
+schema-changed tool is activated in this session so the model can call it in
+the same turn; available tools that are inactive are marked as needing a
+`tool_search` first. Once an offer was built from a live-confirmed list, a later
+`list_changed` notification keeps the usual reconciliation. Otherwise the call
+proceeds and the live list is saved. Schema comparison ignores the negotiated
+protocol revision (modern or legacy) and undefined-valued schema keys.
+
+On a reload that ships a newer seed while the server has never connected, the
+offered list is updated to the new seed; once a connection has confirmed the
+live list, a reload leaves that live catalog alone. When several extensions
+declare the same server name, the declaration from the earliest extension in
+the session's extension order wins (its whole declaration, including
+`seedCatalog`), with a warning; a trusted file entry of the same name still
+wins over all extension declarations. `seedCatalog` is accepted only in an
+extension declaration and only for `type:"http"`; a seed in a file config, or on
+a stdio server, is invalid and is reported as a diagnostic.
 
 ### `includeTools`
 Glob allowlist (`*` wildcards) over server-side tool names. Default: all.
@@ -413,8 +430,11 @@ Servers are merged from these sources, in precedence order:
 
 A name collision resolves as follows: trusted user config (including an
 `enabled: false` entry) wins over extension declarations; an extension
-declaration replaces an untrusted placeholder and records a diagnostic.
-Extension-declared servers use bare names (no prefix).
+declaration replaces an untrusted placeholder and records a diagnostic; among
+extensions declaring the same name, the earliest extension in the session's
+extension order wins, regardless of registration order, so the winner's
+`seedCatalog` is deterministic. Extension-declared servers use bare names (no
+prefix).
 
 A project (or imported) entry with a `command`, `url` or `type` replaces the
 global entry of the same name. An entry with none of them overrides the global

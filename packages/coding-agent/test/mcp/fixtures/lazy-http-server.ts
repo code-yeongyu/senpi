@@ -36,6 +36,7 @@ export interface LazyHttpMcpServer {
 	count(method: string): number;
 	setTools(tools: readonly LazyFixtureTool[]): void;
 	waitForMethod(method: string, count?: number): Promise<void>;
+	notifyToolsChanged(): Promise<void>;
 	holdInitialize(): void;
 	releaseInitialize(): void;
 	close(): Promise<void>;
@@ -70,7 +71,10 @@ export async function startLazyHttpMcpServer(initialTools: readonly LazyFixtureT
 	};
 
 	const createSessionServer = (): Server => {
-		const server = new Server({ name: "lazy-http-fixture", version: "1.0.0" }, { capabilities: { tools: {} } });
+		const server = new Server(
+			{ name: "lazy-http-fixture", version: "1.0.0" },
+			{ capabilities: { tools: { listChanged: true } } },
+		);
 		server.setRequestHandler(PingRequestSchema, () => ({}));
 		server.setRequestHandler(ListToolsRequestSchema, () => ({
 			tools: tools.map((tool) => ({
@@ -167,6 +171,9 @@ export async function startLazyHttpMcpServer(initialTools: readonly LazyFixtureT
 			return new Promise<void>((resolve) => {
 				waiters.push({ method, count, resolve });
 			});
+		},
+		notifyToolsChanged: async () => {
+			for (const { server } of sessions.values()) await server.sendToolListChanged();
 		},
 		holdInitialize: () => {
 			initializeGate = new Promise<void>((resolve) => {

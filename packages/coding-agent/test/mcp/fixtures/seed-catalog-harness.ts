@@ -6,8 +6,9 @@ import {
 } from "../../../src/core/extensions/builtin/mcp/catalog-cache.ts";
 import { createMcpExtension } from "../../../src/core/extensions/builtin/mcp/index.ts";
 import { McpService } from "../../../src/core/extensions/builtin/mcp/service.ts";
+import toolSearchExtension from "../../../src/core/extensions/builtin/tool-search/index.ts";
 import { ENV_AGENT_DIR } from "../../../src/config.ts";
-import type { ExtensionAPI } from "../../../src/core/extensions/types.ts";
+import type { ExtensionAPI, ExtensionFactory } from "../../../src/core/extensions/types.ts";
 import { createHarness, getMessageText, type Harness } from "../../suite/harness.ts";
 import { startLazyHttpMcpServer, type LazyFixtureTool } from "./lazy-http-server.ts";
 import { makeRoot, type TestRoot } from "./service-lifecycle.ts";
@@ -29,6 +30,9 @@ export const LIVE_LOOKUP: LazyFixtureTool = {
 	inputSchema: LOOKUP_SCHEMA,
 };
 
+export type SeedExposure = "direct" | "search" | "auto" | "proxy";
+export type ExtensionFactoryEntry = ExtensionFactory | { readonly factory: ExtensionFactory; readonly path: string };
+
 export interface SeedToolDeclaration {
 	readonly name: string;
 	readonly description?: string;
@@ -49,18 +53,34 @@ export interface SeededHarness {
 	readonly declaration: McpServerDeclaration;
 }
 
+export interface SeededHarnessBaseOptions {
+	readonly cleanupTasks: Array<() => Promise<void>>;
+	readonly extraFactories?: readonly ExtensionFactoryEntry[];
+	readonly withToolSearch?: boolean;
+}
+
+export interface SeededHarnessOptions extends SeededHarnessBaseOptions {
+	readonly tools?: readonly LazyFixtureTool[];
+	readonly saved?: (configHash: string) => McpCachedServerCatalog;
+	readonly exposure?: SeedExposure;
+}
+
 export function useSeedRoot(slug: string, cleanupTasks: Array<() => Promise<void>>): TestRoot {
 	const root = makeRoot("2215-seed-" + slug, cleanupTasks);
 	process.env[ENV_AGENT_DIR] = root.agentDir;
 	return root;
 }
 
-export function seededDeclaration(url: string, seedCatalog: SeedDeclaration): McpServerDeclaration {
+export function seededDeclaration(
+	url: string,
+	seedCatalog: SeedDeclaration,
+	exposure: SeedExposure = "direct",
+): McpServerDeclaration {
 	return {
 		type: "http",
 		url,
 		auth: false,
-		exposure: "direct",
+		exposure,
 		lifecycle: "lazy",
 		seedCatalog,
 	} as McpServerDeclaration;
@@ -87,38 +107,47 @@ export function savedCatalog(
 	};
 }
 
+export async function startSeededHarnessWithDeclaration(
+	root: TestRoot,
+	declaration: McpServerDeclaration,
+	options: SeededHarnessBaseOptions,
+): Promise<{ readonly root: TestRoot; readonly service: McpService; readonly harness: Harness }> {
+	const { cleanupTasks } = options;
+	const service = new McpService();
+	cleanupTasks.push(() => service.dispose("quit"));
+	const extensionFactories: ExtensionFactoryEntry[] = [
+		(pi: ExtensionAPI) => {
+			pi.registerMcpServer("fx", declaration);
+		},
+		...(options.extraFactories ?? []),
+		...(options.withToolSearch === true
+			? [{ factory: toolSearchExtension as ExtensionFactory, path: "<builtin:tool-search>" }]
+			: []),
+		(pi: ExtensionAPI) => createMcpExtension(service)(pi),
+	];
+	const harness = await createHarness({ extensionFactories });
+	cleanupTasks.push(async () => harness.cleanup());
+	await harness.session.bindExtensions({ mode: "tui" });
+	if ((await service.whenAttachSettled(10_000)) !== "settled") throw new Error("MCP attach did not settle");
+	return { root, service, harness };
+}
+
 export async function startSeededHarness(
 	slug: string,
 	seedCatalog: SeedDeclaration,
-	options: {
-		readonly tools?: readonly LazyFixtureTool[];
-		readonly saved?: (configHash: string) => McpCachedServerCatalog;
-		readonly cleanupTasks: Array<() => Promise<void>>;
-	},
+	options: SeededHarnessOptions,
 ): Promise<SeededHarness> {
 	const { cleanupTasks } = options;
 	const root = useSeedRoot(slug, cleanupTasks);
 	const fixture = await startLazyHttpMcpServer(options.tools ?? [LIVE_LOOKUP]);
 	cleanupTasks.push(() => fixture.close());
-	const declaration = seededDeclaration(fixture.url, seedCatalog);
+	const declaration = seededDeclaration(fixture.url, seedCatalog, options.exposure);
 	if (options.saved !== undefined) {
 		const resolved = resolveExtensionMcpServer("fx", declaration, "<test-extension>", root.cwd);
 		if (resolved.configHash === undefined) throw new Error("missing extension config hash");
 		await writeMcpCachedServer(root.agentDir, "fx", options.saved(resolved.configHash));
 	}
-	const service = new McpService();
-	cleanupTasks.push(() => service.dispose("quit"));
-	const harness = await createHarness({
-		extensionFactories: [
-			(pi: ExtensionAPI) => {
-				pi.registerMcpServer("fx", declaration);
-			},
-			(pi: ExtensionAPI) => createMcpExtension(service)(pi),
-		],
-	});
-	cleanupTasks.push(async () => harness.cleanup());
-	await harness.session.bindExtensions({ mode: "tui" });
-	if ((await service.whenAttachSettled(10_000)) !== "settled") throw new Error("MCP attach did not settle");
+	const { service, harness } = await startSeededHarnessWithDeclaration(root, declaration, options);
 	return { root, fixture, service, harness, declaration };
 }
 

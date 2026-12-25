@@ -48,6 +48,12 @@ export interface McpServiceDirectToolRegistrationOptions {
 	readonly publishCurrent?: () => Promise<void>;
 	/** The mapped tool names this session registered for one server (server-side tool name -> model name). */
 	readonly registeredToolNames?: (server: string) => ReadonlyMap<string, string>;
+	/** Activate registered tools by name in this session (search mode promotions). */
+	readonly activateTools?: (names: readonly string[]) => void;
+	/** This session's active tool names, read now. */
+	readonly activeToolNames?: () => readonly string[];
+	/** The registered gateway tool name for a proxy-exposed server, when one is registered. */
+	readonly proxyGatewayName?: (server: string) => string | undefined;
 }
 
 export async function registerMcpServiceDirectTools(
@@ -64,6 +70,13 @@ export async function registerMcpServiceDirectTools(
 			const serverConfig = config.servers[entry.name]?.config;
 			const claim = entry.startupCatalogClaim;
 			const startupCatalogPending = claim?.ownsRegistration() === true;
+			const offeredCatalog =
+				entry.credentialsCurrent?.() === false
+					? undefined
+					: startupCatalogPending
+						? claim?.cachedCatalog
+						: entry.cachedCatalog;
+			const catalogUnconfirmed = offeredCatalog !== undefined && offeredCatalog !== entry.confirmedCatalog;
 			let invocation: ReturnType<typeof createMcpInvocationResolver>;
 			const currentEntries = (): readonly McpToolCatalogEntry[] => {
 				if (
@@ -101,7 +114,7 @@ export async function registerMcpServiceDirectTools(
 				servesSession: options.servesSession,
 				isCurrent: () => entry.isCurrent?.() !== false && options.isCurrent?.(entry) !== false,
 				seededCatalog: entry.seededCatalog === true,
-				catalogRevision: () => entry.cachedCatalog,
+				activateTools: options.activateTools,
 				ready: async () => {
 					if (!(await prepareMcpAuthentication(entry))) return;
 					if (entry.isCurrent?.() === false || options.isCurrent?.(entry) === false) return;
@@ -130,24 +143,27 @@ export async function registerMcpServiceDirectTools(
 					if (serverConfig === undefined) return [];
 					const policy = computeMcpExposurePolicy(currentEntries(), serverConfig, config.settings);
 					if (policy.mode === "proxy") {
-						return policy.filteredEntries.map((candidate) => ({ entry: candidate, name: candidate.tool }));
+						const gatewayTool = options.proxyGatewayName?.(entry.name);
+						return policy.filteredEntries.map((candidate) => ({
+							entry: candidate,
+							name: candidate.tool,
+							callableNow: true,
+							...(gatewayTool === undefined ? {} : { gatewayTool }),
+						}));
 					}
 					const names = options.registeredToolNames?.(entry.name) ?? new Map<string, string>();
-					return policy.filteredEntries.map((candidate) => ({
-						entry: candidate,
-						name: names.get(candidate.tool) ?? candidate.tool,
-					}));
+					const active = options.activeToolNames === undefined ? undefined : new Set(options.activeToolNames());
+					return policy.filteredEntries.map((candidate) => {
+						const name = names.get(candidate.tool) ?? candidate.tool;
+						return { entry: candidate, name, callableNow: active === undefined ? true : active.has(name) };
+					});
 				},
 			});
 			return {
 				agentDir: entry.agentDir,
 				artifacts: entry.artifacts,
-				cachedCatalog:
-					entry.credentialsCurrent?.() === false
-						? undefined
-						: startupCatalogPending
-							? claim?.cachedCatalog
-							: entry.cachedCatalog,
+				cachedCatalog: offeredCatalog,
+				catalogUnconfirmed,
 				startupCatalogPending,
 				localCatalogOnly: true,
 				invocation,

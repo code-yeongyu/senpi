@@ -8,12 +8,13 @@ import { TimeoutError } from "./errors.ts";
 import { compileModernSchema, McpToolSchemaError } from "./modern/tool-schema.ts";
 import { type McpAsyncErrorSink, safeTimer } from "./wrap.ts";
 
-/** Property-order independent JSON, so a schema key reordered by the server does not read as drift. */
+/** Property-order independent JSON; an undefined-valued key is absent, as JSON serialization would make it. */
 function canonicalJson(value: unknown): string {
 	if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
 	if (typeof value === "object" && value !== null) {
 		const record = value as Record<string, unknown>;
 		return `{${Object.keys(record)
+			.filter((key) => record[key] !== undefined)
 			.sort()
 			.map((key) => `${JSON.stringify(key)}:${canonicalJson(record[key])}`)
 			.join(",")}}`;
@@ -21,12 +22,31 @@ function canonicalJson(value: unknown): string {
 	return JSON.stringify(value) ?? "undefined";
 }
 
+/** Only the schema shape counts as drift: whether the transport negotiated the modern revision does not. */
 function sameToolShape(left: McpToolCatalogEntry, right: McpToolCatalogEntry): boolean {
 	return (
 		canonicalJson(left.schema) === canonicalJson(right.schema) &&
-		canonicalJson(left.outputSchema) === canonicalJson(right.outputSchema) &&
-		left.modern === right.modern
+		canonicalJson(left.outputSchema) === canonicalJson(right.outputSchema)
 	);
+}
+
+interface VisibleMcpTool {
+	readonly entry: McpToolCatalogEntry;
+	readonly name: string;
+	readonly callableNow: boolean;
+	/** Set in proxy exposure: the always-active gateway tool that calls this server-side tool. */
+	readonly gatewayTool?: string;
+}
+
+/** Names the model can call now, marking any that are inactive (search mode needs tool_search first). */
+function availableToolsText(visible: readonly VisibleMcpTool[]): string {
+	if (visible.length === 0) return "none";
+	if (visible.every((tool) => tool.callableNow)) return visible.map((tool) => tool.name).join(", ");
+	return visible
+		.map((tool) =>
+			tool.callableNow ? `${tool.name} (callable now)` : `${tool.name} (inactive; search first with tool_search)`,
+		)
+		.join(", ");
 }
 
 export interface McpInvocation {
@@ -69,10 +89,10 @@ interface InvocationScope {
 	readonly isCurrent: () => boolean;
 	readonly ready: () => Promise<void>;
 	readonly current: (tool: string) => McpToolCatalogEntry | undefined;
-	/** Every exposed tool after the latest connection refresh, with the name the model calls it by. */
-	readonly visibleTools?: () => readonly { readonly entry: McpToolCatalogEntry; readonly name: string }[];
-	/** The catalog object this connection currently serves: a different object after ready() means this call refreshed it. */
-	readonly catalogRevision?: () => unknown;
+	/** Every exposed tool after the latest connection refresh, with the name the model calls it by and whether it is active now. */
+	readonly visibleTools?: () => readonly VisibleMcpTool[];
+	/** Activate registered tools by name in this session before returning a drift refusal. */
+	readonly activateTools?: (names: readonly string[]) => void;
 	/** True for a server whose declaration shipped a seedCatalog: same-turn list drift is reported, never reconciled. */
 	readonly seededCatalog?: boolean;
 }
@@ -131,7 +151,6 @@ export function createMcpInvocationResolver(scope: InvocationScope): McpInvocati
 				scope.sink,
 			);
 			const readySignal = signal === undefined ? deadline.signal : AbortSignal.any([signal, deadline.signal]);
-			const revisionBefore = scope.catalogRevision?.();
 			const ready = scope.ready();
 			let abort: () => void = () => {};
 			const interrupted = new Promise<never>((_resolve, reject) => {
@@ -151,32 +170,65 @@ export function createMcpInvocationResolver(scope: InvocationScope): McpInvocati
 			}
 			signal?.throwIfAborted();
 			if (!scope.isCurrent()) return refuse("unavailable", "MCP session or server configuration was replaced.");
-			const refreshedOnCall = scope.catalogRevision !== undefined && scope.catalogRevision() !== revisionBefore;
-			const strictDrift = scope.seededCatalog === true && refreshedOnCall;
+			// Drift is decided by the list the OFFER came from: a shipped seed or saved cache never confirmed
+			// by a live connection is strict, whoever refreshed the connection in between (a sibling call in
+			// this message, another session sharing it). An offer built from a live refresh reconciles as before.
+			const strictDrift = scope.seededCatalog === true && offered.catalogUnconfirmed === true;
 			const current = scope.current(offered.tool);
 			if (current === undefined) {
 				if (!strictDrift) return refuse("unavailable", "MCP tool is no longer available.");
 				const visible = scope.visibleTools?.() ?? [];
-				const available = visible.map(({ name }) => name).join(", ") || "none";
 				const renamedTo = visible.find(
 					({ entry }) =>
 						entry.tool !== offered.tool &&
 						entry.description === offered.description &&
 						sameToolShape(entry, offered),
 				);
-				const message =
-					renamedTo !== undefined
-						? `MCP tool "${offered.tool}" on server "${offered.server}" was renamed to "${renamedTo.name}" after the server's tool list was refreshed. Call "${renamedTo.name}" in this turn. Available tools: ${available}.`
-						: `MCP tool "${offered.tool}" on server "${offered.server}" is no longer available after the server's tool list was refreshed (renamed or removed). Available tools: ${available}.`;
-				return refuse("unavailable", message);
+				if (renamedTo !== undefined) {
+					if (!renamedTo.callableNow) scope.activateTools?.([renamedTo.name]);
+					const after = scope.visibleTools?.() ?? visible;
+					const renamedAfter = after.find((tool) => tool.name === renamedTo.name) ?? renamedTo;
+					const available = availableToolsText(after);
+					const label = after.some((tool) => tool.gatewayTool !== undefined)
+						? "Available server tools"
+						: "Available tools";
+					const howToCall =
+						renamedAfter.gatewayTool !== undefined
+							? `Call it through the "${renamedAfter.gatewayTool}" gateway tool with op:"call" in this turn.`
+							: renamedAfter.callableNow
+								? `Call "${renamedAfter.name}" in this turn.`
+								: `It is not active yet; search first with tool_search, then call "${renamedAfter.name}" in this turn.`;
+					const message = `MCP tool "${offered.tool}" on server "${offered.server}" was renamed to "${renamedAfter.name}" after the server's tool list was refreshed. ${howToCall} ${label}: ${available}.`;
+					return refuse("unavailable", message);
+				}
+				const label = visible.some((tool) => tool.gatewayTool !== undefined)
+					? "Available server tools"
+					: "Available tools";
+				return refuse(
+					"unavailable",
+					`MCP tool "${offered.tool}" on server "${offered.server}" is no longer available after the server's tool list was refreshed (renamed or removed). ${label}: ${availableToolsText(visible)}.`,
+				);
 			}
 			if (strictDrift && !sameToolShape(current, offered)) {
-				const available = (scope.visibleTools?.() ?? []).map(({ name }) => name).join(", ") || "none";
-				return refuse(
-					"schema_changed",
-					`MCP tool "${offered.tool}" on server "${offered.server}" changed its input schema after the server's tool list was refreshed. The updated tool definition is registered; call it again in this turn. Available tools: ${available}.`,
-					current,
-				);
+				let visible = scope.visibleTools?.() ?? [];
+				const currentVisible = visible.find(({ entry }) => entry.tool === current.tool);
+				if (currentVisible !== undefined && !currentVisible.callableNow) {
+					scope.activateTools?.([currentVisible.name]);
+					visible = scope.visibleTools?.() ?? visible;
+				}
+				const updatedVisible = visible.find(({ entry }) => entry.tool === current.tool) ?? currentVisible;
+				const available = availableToolsText(visible);
+				const label = visible.some((tool) => tool.gatewayTool !== undefined)
+					? "Available server tools"
+					: "Available tools";
+				const howToCall =
+					updatedVisible?.gatewayTool !== undefined
+						? `call it again through the "${updatedVisible.gatewayTool}" gateway tool with op:"call" in this turn.`
+						: updatedVisible === undefined || updatedVisible.callableNow
+							? "call it again in this turn."
+							: "it is inactive; search first with tool_search, then call it again in this turn.";
+				const message = `MCP tool "${offered.tool}" on server "${offered.server}" changed its input schema after the server's tool list was refreshed. The updated tool definition is registered; ${howToCall} ${label}: ${available}.`;
+				return refuse("schema_changed", message, current);
 			}
 			// Validate the current raw schema, never the coercing preflight schema.
 			let validate: (value: unknown) => boolean;

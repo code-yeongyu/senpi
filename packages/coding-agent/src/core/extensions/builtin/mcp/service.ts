@@ -41,6 +41,7 @@ import type { McpRequestOrigin } from "./request-origin.ts";
 import { reconnectMcpNow } from "./reconnect.ts";
 import type { McpResourceServer } from "./resources.ts";
 import { createMcpSessionConnection, disposeEntryConnection } from "./service-connection.ts";
+import { catalogConfirmedByConnection } from "./service-types.ts";
 import { getMcpServiceExposureStatus } from "./service-exposure.ts";
 import { mcpRefreshTarget, registerMcpServiceDirectTools } from "./service-register.ts";
 import * as scopes from "./service-scopes.ts";
@@ -1076,7 +1077,6 @@ export class McpService {
 			const credentialIdentity = credentialIdentities.get(name);
 			const identity = mcpConnectionIdentity(server.configHash, generation.configHash);
 			const key = `${name}\0${identity}\0${credentialIdentity ?? "unknown"}`;
-			if (this.#connections.has(key)) continue;
 			const savedCatalog =
 				useCache && credentialIdentity !== undefined && cache !== undefined
 					? await adoptMcpCachedServer({
@@ -1090,6 +1090,36 @@ export class McpService {
 			const seedCatalog = seedCatalogFor(server, identity, credentialIdentity);
 			const cachedCatalog = selectServerCatalog(savedCatalog, seedCatalog);
 			if (this.#disposed) return;
+			const existing = this.#connections.get(key);
+			if (existing !== undefined) {
+				// An extension reload can ship a newer seed while this server has never connected: reselect the
+				// served list and let the attaching session's registration publish it. A live-confirmed entry
+				// (or one mid-connect) is left alone.
+				if (
+					catalogConfirmedByConnection(existing) ||
+					existing.connection.state !== "idle" ||
+					existing.startupCatalogClaim !== undefined
+				) {
+					continue;
+				}
+				if (cachedCatalog === undefined && existing.seededCatalog === true) {
+					// The seed is gone and no list is left to serve: drop the idle seeded entry so the normal
+					// non-seeded path below decides whether to connect.
+					this.#connections.delete(key);
+					this.#connectionKeysByName.delete(name);
+					await disposeEntryConnection(existing, this.#registry, this);
+					if (this.#disposed) return;
+				} else {
+					if (cachedCatalog !== undefined && cachedCatalog !== existing.cachedCatalog) {
+						existing.cachedCatalog = cachedCatalog;
+						existing.confirmedCatalog = undefined;
+						existing.seededCatalog = seedCatalog !== undefined;
+						existing.knownToolNames = undefined;
+						existing.lastListChangedDelta = undefined;
+					}
+					continue;
+				}
+			}
 			const connect = this.#startConnection({
 				name,
 				key,
@@ -1289,6 +1319,16 @@ export class McpService {
 				servesSession: (sessionManager) => scopes.bindingServesScope(binding, sessionManager),
 				requestOrigin: (entry, caller) => this.#requestOrigin(binding, entry, caller),
 				bindPresentation: (ui) => this.bindMcpMrtrPresentation(binding.pi, ui),
+				activateTools: (names) => {
+					if (this.#bindings.get(binding.pi) === binding) binding.registration?.activate(names);
+				},
+				activeToolNames: () => binding.pi.getActiveTools(),
+				proxyGatewayName: (server) => {
+					for (const [entries, name] of binding.registration?.gateways ?? []) {
+						if (entries[0]?.server === server) return name;
+					}
+					return undefined;
+				},
 				registeredToolNames: (server) =>
 					new Map(
 						(binding.registration?.searchable ?? [])
