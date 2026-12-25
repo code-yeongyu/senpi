@@ -6,7 +6,7 @@ import { toBuiltinProviderContext } from "../provider-context.ts";
 import { registerCursorCliAccountCommand } from "./account-command.ts";
 import { refreshCursorCliModelCatalogForLane } from "./catalog-refresh.ts";
 import { defaultCursorAgentExecutableDeps, resolveCursorAgentExecutable } from "./executable.ts";
-import { cursorCliForceRefusalPending } from "./guardrails.ts";
+import { createCursorCliGuardrailSession, cursorCliForceRefusalPending } from "./guardrails.ts";
 import { STATIC_CURSOR_CLI_MODELS } from "./models.ts";
 import type { CursorCliModelProbe } from "./models-probe.ts";
 import { createCursorCliOauthCredentialReader } from "./native-bootstrap.ts";
@@ -76,6 +76,8 @@ export function registerCursorCliOauthExtension(pi: ExtensionAPI, deps: CursorCl
 		deps.loadSettings ??
 		((cwd: string) => loadCursorCliOauthProviderSettingsFromDisk(cwd, projectTrustFor({ sessionId, cwd, agentDir })));
 	const resolveExecutable = deps.resolveExecutable ?? defaultResolveExecutable;
+	// One guardrail session per extension registration, so "once per session" warnings stay emitted once across turns.
+	const guardrails = createCursorCliGuardrailSession();
 
 	// Todo 21: /cursor-account command plus the reload/shutdown teardown for
 	// this extension generation (minimal additive wiring).
@@ -94,7 +96,12 @@ export function registerCursorCliOauthExtension(pi: ExtensionAPI, deps: CursorCl
 			// Settings, accounts, and the executable are re-resolved inside every
 			// turn; nothing captured here outlives a settings or credential change.
 			streamSimple: (model, context, options) =>
-				streamCursorCliOauth(model, toBuiltinProviderContext(context), options, { cwd, agentDir, store }),
+				streamCursorCliOauth(model, toBuiltinProviderContext(context), options, {
+					cwd,
+					agentDir,
+					store,
+					guardrails,
+				}),
 			// A kill-switched lane, or one whose unacknowledged --force gate
 			// guarantees a refusal, must not consume an implicit fallback-expansion
 			// slot it can never serve. Only deterministic settings-level states
