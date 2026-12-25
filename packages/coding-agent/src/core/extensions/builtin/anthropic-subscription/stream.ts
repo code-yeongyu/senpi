@@ -124,7 +124,8 @@ export function streamAnthropicSubscription(
 			const resolvedTools = resolveSdkTools(context);
 			const affinityKey = options?.affinitySessionId ?? options?.sessionId;
 			const sessionKey = options?.sessionId ? toolWatch.sessionKey(options.sessionId) : undefined;
-			if (sessionKey) toolWatch.reconcileWithContext(sessionKey, context);
+			// The watch can replay a result in a later request, which may no longer show the text a line points at.
+			if (sessionKey) toolWatch.reconcileWithContext(sessionKey, received);
 			const toolWatchNote = toolWatch.buildPromptNote(sessionKey, context, resolvedTools.customToolNameToSdk);
 			const projectTrusted = projectTrustFor({ sessionId: options?.sessionId, cwd });
 			const providerSettings = loadAnthropicSubscriptionProviderSettingsFromDisk(cwd, projectTrusted);
