@@ -189,8 +189,12 @@ export function buildAnthropicSubscriptionQueryOptions(input: AnthropicSubscript
 		undefined,
 		claudeAiConnectorsEnabled,
 	);
-	// A session that keeps no transcript leaves no Claude Code session record either (senpi#8850).
-	if (input.streamOptions?.ephemeralSession === true) queryOptions.persistSession = false;
+	// A session that keeps no transcript leaves no Claude Code session record either (senpi#8850), so Claude Code need
+	// not name it: each of its queries is a new session, and naming one sends the whole conversation again (senpi#9755).
+	if (input.streamOptions?.ephemeralSession === true) {
+		queryOptions.persistSession = false;
+		queryOptions.env.CLAUDE_CODE_DISABLE_TERMINAL_TITLE = "1";
+	}
 	if (input.pathToClaudeCodeExecutable) queryOptions.pathToClaudeCodeExecutable = input.pathToClaudeCodeExecutable;
 	if (toolLessRequest) queryOptions.maxTurns = 1;
 	if (strictMcpConfig) queryOptions.extraArgs = { "strict-mcp-config": null };
