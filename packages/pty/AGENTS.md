@@ -26,7 +26,7 @@ test/fixtures/*.mjs              Native-addon child processes for callback/worke
 ## INVARIANTS
 
 - The native ABI constant is intentionally independent of package CalVer. Keep it aligned with `crates/senpi-pty` exports.
-- macOS quarantine is probed via `xattr -p` before loading a prebuild. Detection must never clear the attribute; an unreadable attribute is non-rejecting.
+- macOS quarantine is probed via `xattr -p` before loading a prebuild. Detection must never clear the attribute; an unreadable attribute is non-rejecting. Only an unmarked result is remembered, and only while the file is unchanged (ctime, not mtime), has no `._` file beside it and did not change in the last 2 s.
 - Unsupported or missing native bindings select the pipe fallback with a diagnostic; fallback behavior must never be presented as a real PTY.
 - Exit notification settles exactly once across native exit, child exit, startup failure, kill, and disposal races.
 - `kill()` is idempotent per delivered signal but never blocks an escalation: a stronger signal (SIGKILL after SIGTERM) must still reach the backend. Stop paths (`TerminalSession.terminate()`, `SessionRegistry.stop()`/`teardown()`, detached-child cleanup) escalate TERM -> bounded grace -> KILL, and detached-child cleanup owns the full process tree.

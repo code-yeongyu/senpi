@@ -12,6 +12,325 @@
 
 ### Removed
 
+## [2026.12.25-5] - 2026-12-25
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- Claude subscription sessions send about 60% less fixed text per tool call: the host handoff is marked briefly on each call and explained once in the system prompt ([#9710](https://github.com/code-yeongyu/senpi/pull/9710))
+
+### Fixed
+
+- On a Claude subscription, a config reload that no longer loads some extension keeps the running Claude session when the prompt and tools stay the same, instead of sending the whole conversation again, and no longer ends a running turn with an error ([#9634](https://github.com/code-yeongyu/senpi/issues/9634))
+- An MCP server that is slow and crashes is no longer started more often than a fast one ([#9730](https://github.com/code-yeongyu/senpi/pull/9730))
+
+### Removed
+
+## [2026.12.25-4] - 2026-12-25
+
+### Breaking Changes
+
+### Added
+
+- Extension-declared remote MCP servers can ship a `seedCatalog` tool list; a lazy seeded server opens no connection at launch, prewarm or session open, refreshes on the first tool call, and reports a renamed, removed or schema-changed called tool so the agent recovers in the same turn ([#9684](https://github.com/code-yeongyu/senpi/pull/9684)).
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.25-3] - 2026-12-25
+
+### Breaking Changes
+
+### Added
+
+- Every RPC record may carry `expectedDurableSessionId`; it is refused with `session_identity_mismatch` when another session is behind its routing id (capability `expected_durable_session_v1`) ([#9669](https://github.com/code-yeongyu/senpi/pull/9669))
+- `models.json` model definitions and overrides accept optional `releaseDate`, `get_available_models` rows include it, and `anthropic-subscription` rows keep the date from `anthropic` ([#9674](https://github.com/code-yeongyu/senpi/pull/9674))
+
+### Changed
+
+### Fixed
+
+- A run no longer stops with "Context window exhausted" right after a compaction when the system clock moved back ([#9667](https://github.com/code-yeongyu/senpi/pull/9667))
+- Two session replacements that overlap (`/new`, a switch, a fork or an import, from a client or an extension) run one after the other instead of tearing the same session down twice; an extension's replacement of a session that is already being replaced is cancelled ([#9669](https://github.com/code-yeongyu/senpi/pull/9669))
+- A background host no longer stays alive after its shutdown when a file operation never returns, for example on a dead network mount ([#9673](https://github.com/code-yeongyu/senpi/pull/9673))
+
+### Removed
+
+## [2026.12.25-2] - 2026-12-25
+
+### Breaking Changes
+
+### Added
+
+- Extensions can record what a model call of their own used with `ctx.recordUsage(kind, model, usage)` ([#9672](https://github.com/code-yeongyu/senpi/pull/9672))
+
+### Changed
+
+### Fixed
+
+- Pressing Ctrl+C twice quits also when the session was busy between the presses ([#9645](https://github.com/code-yeongyu/senpi/issues/9645))
+- On macOS the shell prompt comes back right after a quit when the file event service is busy ([#9646](https://github.com/code-yeongyu/senpi/issues/9646))
+- A `bash` command with long quoted arguments full of slashes no longer costs hundreds of megabytes of memory before it runs ([#9650](https://github.com/code-yeongyu/senpi/pull/9650))
+- The moved-path guard no longer builds a path for each name below a missing folder in a long quoted `bash` argument; names before a later `..` still cost one each ([#9651](https://github.com/code-yeongyu/senpi/pull/9651))
+- A conversation on a Claude subscription follows changed instructions and tool descriptions (an edited `AGENTS.md`, an extension or an MCP server that adds or drops prompt text) from its next message. It kept sending the instructions it had started with until a compaction or a new session ([#9641](https://github.com/code-yeongyu/senpi/issues/9641))
+- A message an extension adds without asking for a turn is no longer lost when the turn is stopped, and one sent from `agent_end` reaches the next request.
+- A child task's result that arrives just as a turn is stopped is no longer lost: its sender is answered, no turn starts, and the next turn sees it ([#9659](https://github.com/code-yeongyu/senpi/pull/9659)).
+- Fixed a lazy remote MCP server declared by an extension connecting again in every new folder ([#9670](https://github.com/code-yeongyu/senpi/issues/9670)).
+- Session statistics count the model calls behind a compaction, including repeated, cancelled and never applied summaries ([#9672](https://github.com/code-yeongyu/senpi/pull/9672))
+
+### Removed
+
+## [2026.12.25] - 2026-12-25
+
+### Breaking Changes
+
+### Added
+
+- `get_subscription_limits` also answers `readings`: whether the accounts are still being read, and why an account has no reading ([#9663](https://github.com/code-yeongyu/senpi/pull/9663))
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.24-12] - 2026-12-24
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- A session started on a `-fast` model now falls back to the same model at the standard tier when its fallback chain lists it, instead of skipping it ([#9584](https://github.com/code-yeongyu/senpi/pull/9584))
+- A successful answer on a model alias such as `x-fast` now closes that alias's fallback circuit, not the one of the model it is served as ([#9584](https://github.com/code-yeongyu/senpi/pull/9584))
+- MCP tools no longer disappear from a session when another session in the same process, such as a finished subagent, ends during its config reload ([#9586](https://github.com/code-yeongyu/senpi/pull/9586))
+
+### Removed
+
+## [2026.12.24-11] - 2026-12-24
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- File reads, writes and searches are no longer refused because the thread pool of a busy process answers late; a refusal about a protected identity file now names the file it refuses ([#9604](https://github.com/code-yeongyu/senpi/pull/9604))
+- On macOS, starting a shell command no longer waits for a repeated quarantine check of the terminal library ([#9610](https://github.com/code-yeongyu/senpi/pull/9610))
+- A busy file thread pool no longer causes the moved-path guard to refuse an ordinary command when its helper can complete the check ([senpi#9608](https://github.com/code-yeongyu/senpi/issues/9608)).
+
+### Removed
+
+## [2026.12.24-10] - 2026-12-24
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- The end of a turn reads the session from disk once instead of once more for every `turn_end` handler ([#9575](https://github.com/code-yeongyu/senpi/issues/9575))
+- The goal builtin no longer reads the whole session from disk several times whenever a run ends ([#9607](https://github.com/code-yeongyu/senpi/issues/9607))
+- A command that prints more than 1 MB faster than the terminal screen can follow no longer holds the session for about a second per extra MB; the output it returns is unchanged ([#9579](https://github.com/code-yeongyu/senpi/issues/9579))
+- Messages sent just after an automatic compaction ends are answered at once and in order, instead of waiting for the next message ([#9618](https://github.com/code-yeongyu/senpi/issues/9618)).
+- Escape, Stop and an RPC abort now also stop a turn that was scheduled after a compaction or for a retry and has not started yet ([#9629](https://github.com/code-yeongyu/senpi/issues/9629)).
+- A large MCP result with long lines no longer freezes the session for seconds while its preview is cut ([#9639](https://github.com/code-yeongyu/senpi/issues/9639))
+
+### Removed
+
+## [2026.12.24-9] - 2026-12-24
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Permission rules for shell commands and the question about paths outside the project folder read a command with one reader, the way the shell does. If you use deny rules for shell commands, update
+- With a preset stricter than `full-access`, the question about paths outside the project folder covers every folder a command names, also after `cd` or in a variable. One "Allow always" per folder is enough, and saved rules stay as they are
+
+### Removed
+
+## [2026.12.24-8] - 2026-12-24
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- A long TUI session no longer keeps every tool card of the runs it showed live: runs above the main-screen window go dormant like resumed history, runs with `bash` calls included ([#9577](https://github.com/code-yeongyu/senpi/issues/9577))
+
+### Removed
+
+## [2026.12.24-7] - 2026-12-24
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- `/mcp` and its manager show and change only the servers of the session they are used in, and a question from an MCP server goes to the session whose tool call caused it. With several sessions in one process, such as subagents, they could be another session's ([#3001](https://github.com/code-yeongyu/senpi/issues/3001))
+- Commands, extensions and eval cells no longer inherit `NODE_COMPILE_CACHE` from the engine, which slowed Node test runs in fresh checkouts and filled the temp directory. A value you set yourself is passed on as before ([#9540](https://github.com/code-yeongyu/senpi/issues/9540))
+
+### Removed
+
+## [2026.12.24-6] - 2026-12-24
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- A message another session sends during a turn is shown as pending until a turn takes it ([#9507](https://github.com/code-yeongyu/senpi/pull/9507))
+- A client that reconnects while a restarted host is reopening its session, or while another client is opening it, waits for that and gets the session; it was refused ([#9599](https://github.com/code-yeongyu/senpi/issues/9599))
+- Terminal sessions started at the same time are no longer refused with "all 32 registry slots are live" when those slots hold only exited sessions ([#9602](https://github.com/code-yeongyu/senpi/pull/9602))
+
+### Removed
+
+## [2026.12.24-5] - 2026-12-24
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Slow-command reminders and loop-guard notices no longer break the prompt cache: they reach the model in the same turn instead of appearing inside earlier history in the next one ([#9590](https://github.com/code-yeongyu/senpi/issues/9590))
+
+### Removed
+
+## [2026.12.24-4] - 2026-12-24
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Two clients that open the same resting session at the same moment both get it; one could be refused. A client that comes back with an old handle also reaches a session that is already loaded ([#9597](https://github.com/code-yeongyu/senpi/issues/9597))
+
+### Removed
+
+## [2026.12.24-3] - 2026-12-24
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Writing a large file through an OpenAI-style endpoint or a Claude subscription no longer uses seconds of CPU while the arguments stream ([#9550](https://github.com/code-yeongyu/senpi/issues/9550))
+- An MCP server started through a launcher such as `npx` no longer keeps running after its connection fails ([#9568](https://github.com/code-yeongyu/senpi/issues/9568))
+
+### Removed
+
+## [2026.12.24-2] - 2026-12-24
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.24] - 2026-12-24
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- An MCP server that exits at startup without an error message is started 8 times instead of 13 before the reconnect breaker opens ([#4377](https://github.com/code-yeongyu/senpi/issues/4377))
+
+### Removed
+
+## [2026.12.23-12] - 2026-12-23
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- `/mcp` no longer shows "This extension ctx is stale" when the session was closed or replaced during a reconnect ([#9563](https://github.com/code-yeongyu/senpi/issues/9563))
+
+### Removed
+
+## [2026.12.23-11] - 2026-12-23
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Ordinary commands that name many paths are no longer refused on a slow disk; a lookup that does not answer still refuses the call ([#9549](https://github.com/code-yeongyu/senpi/issues/9549))
+- A command may name its own `/dev/stdin`, `/dev/stdout` and `/dev/stderr` on macOS ([#9556](https://github.com/code-yeongyu/senpi/issues/9556))
+
+### Removed
+
+## [2026.12.23-10] - 2026-12-23
+
+### Breaking Changes
+
+### Added
+
+- `ctx.compact({ continuesRun: true })` tells the session that the extension goes on with the stopped run once the compaction completes, so a host that ends meanwhile does not lose it ([#9537](https://github.com/code-yeongyu/senpi/pull/9537))
+
+### Changed
+
+### Fixed
+
+- A run cut by a planned restart while it compacts, or by SIGTERM, continues once at the next open instead of ending without an answer ([#9537](https://github.com/code-yeongyu/senpi/pull/9537))
+- A run a person aborted or stopped is not continued after a restart, also when the host ended before the abort was written or while a continuation was being admitted ([#9537](https://github.com/code-yeongyu/senpi/pull/9537))
+- A person's run whose provider failure was not reported before a crash waits for the person and names the failure ([#9537](https://github.com/code-yeongyu/senpi/pull/9537))
+- `host stop --drain` answers once the open sessions are held ([#9537](https://github.com/code-yeongyu/senpi/pull/9537))
+- Branch summaries and automatic session titles use the configured fallback models when the session's model fails
+- When the bundled Windows shell is missing, damaged or blocked, the error now fits the install. A binary that unpacks its shell at start says to allow `bash.exe` in the security software, delete the shell's folder and restart. The standalone archive says to extract the archive again. Only an npm install still asks for a reinstall with optional dependencies ([#9554](https://github.com/code-yeongyu/senpi/pull/9554))
+- Exiting while the terminal does not keep up no longer leaves the cursor hidden and bracketed paste on ([#9545](https://github.com/code-yeongyu/senpi/issues/9545))
+
+### Removed
+
 ## [2026.12.23-9] - 2026-12-23
 
 ### Breaking Changes

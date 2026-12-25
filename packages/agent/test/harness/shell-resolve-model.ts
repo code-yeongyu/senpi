@@ -65,9 +65,20 @@ export const BUNDLED_BASH = String.raw`${BUNDLED_DIR}\bash.exe`;
 
 /** What the shared locator reports for each bundled state; a refused start is the model's "corrupt". */
 export function bundledShellIn(state: MachineFacts["bundled"]): BundledShellResult {
-	if (state === "absent") return { kind: "missing", searched: [BUNDLED_DIR, "@code-yeongyu/senpi-shell-win32-x64"] };
+	if (state === "absent")
+		return {
+			kind: "missing",
+			searched: [BUNDLED_DIR, "@code-yeongyu/senpi-shell-win32-x64"],
+			install: "npm",
+		};
 	if (state === "corrupt")
-		return { kind: "invalid", dir: BUNDLED_DIR, reason: "refused to start (EACCES)", blocked: true };
+		return {
+			kind: "invalid",
+			dir: BUNDLED_DIR,
+			reason: "refused to start (EACCES)",
+			install: "unpacking",
+			blocked: true,
+		};
 	const files = { "bash.exe": { size: 1 }, "sh.exe": { size: 1 }, "tools/timeout.exe": { size: 1 } };
 	return {
 		kind: "found",

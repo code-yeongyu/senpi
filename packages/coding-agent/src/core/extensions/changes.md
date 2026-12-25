@@ -1,3 +1,57 @@
+## 2026-12-25 - A command context's replacement names its generation (senpi#9665)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/runner.ts`, `packages/coding-agent/src/core/extensions/types.ts`: a command context's replacement says which extension generation asked (`startedBy`).
+
+### Why
+
+- The runtime has to tell an extension whose session is being replaced from a client: the extension's replacement is cancelled, a client's waits its turn.
+
+### Why an extension could not handle it
+
+- The runner hands the call on; an extension cannot know that its session is being replaced.
+
+### Expected merge conflict zones
+
+- LOW: the `newSession`, `fork` and `switchSession` lines in `createCommandContext`.
+
+## 2026-12-25 - Every summary call of a compaction writes a usage row (senpi#7686)
+
+### What changed
+
+- `types.ts`, `runner.ts`: `ctx.recordUsage(kind, model, usage)`.
+
+### Why
+
+- The calls behind a compaction left no usage in the session file, so session statistics missed them.
+
+### Why an extension could not handle it
+
+- Extensions could append custom entries only, which no usage total counts.
+
+### Expected merge conflict zones
+
+- LOW: the context action lists in `types.ts` and `runner.ts`.
+
+## 2026-12-23 - `ctx.compact({ continuesRun })` (senpi#9528)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/types.ts`: `CompactOptions.continuesRun` says that the caller goes on with the stopped run in `onComplete`. The session records that run as cut until then.
+
+### Why
+
+- The session cannot know from the abort alone that a continuation is owed, so a host that ended meanwhile lost the run.
+
+### Why an extension could not handle it
+
+- Only the session core writes the lifecycle record a reopen reads.
+
+### Expected merge conflict zones
+
+- LOW: `CompactOptions`.
+
 ## 2026-12-22 - `getImageSettings` returns the historical image limit (senpi#9482)
 
 ### What changed

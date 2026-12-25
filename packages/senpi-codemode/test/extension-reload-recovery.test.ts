@@ -1,9 +1,13 @@
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { ExtensionContext, ExtensionToolContext } from "@code-yeongyu/senpi";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CodemodeSessionManager } from "../src/extension/session-manager.ts";
 import senpiCodemode, { type CodemodeExtensionAPI } from "../src/index.ts";
 import { EVAL_EXECUTION_EVENT } from "../src/tool/eval-execution-event.ts";
-import { FakeKernel, fakeExtensionContext } from "./eval/fakes.ts";
+import { WAKE_SOURCE_STATE_EVENT, type WakeSourceState } from "../src/extension/wake-source-state.ts";
+import { Deferred, FakeKernel, fakeExtensionContext } from "./eval/fakes.ts";
 
 interface RegisteredHandler {
 	readonly event: string;
@@ -132,6 +136,130 @@ describe("codemode start without the shell the user asked for (senpi#9395)", () 
 			expect(createSessionManager).not.toHaveBeenCalled();
 		},
 	);
+});
+
+describe("codemode reload veto while a cell runs", () => {
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	const askReload = async (pi: FakePi, ctx: ExtensionContext): Promise<unknown> =>
+		await pi.handlers
+			.find((entry) => entry.event === "session_before_reload")
+			?.handler({ type: "session_before_reload" }, ctx);
+
+	/** Settles once a detached cell was counted and no cell is counted any more: its completion notice was delivered. */
+	function cellsAnnounced(pi: FakePi): Promise<void> {
+		const announced = new Deferred<void>();
+		let counted = false;
+		pi.events.emit = (channel, data) => {
+			if (channel !== WAKE_SOURCE_STATE_EVENT) return;
+			const active = (data as WakeSourceState).activeCount > 0;
+			if (counted && !active) announced.resolve(undefined);
+			counted ||= active;
+		};
+		return announced.promise;
+	}
+
+	async function detachedCell(cellId: string) {
+		vi.useFakeTimers();
+		const pi = new FakePi();
+		const announced = cellsAnnounced(pi);
+		const kernel = new FakeKernel([]);
+		senpiCodemode(pi, { createSessionManager: () => ({ ...makeManager(), getKernel: async () => kernel }) });
+		const ctx = { ...sessionContext(), mode: "tui" as const };
+		await emit(pi, "session_start", { type: "session_start", reason: "startup" }, ctx);
+		expect(await askReload(pi, ctx)).toBeUndefined();
+
+		const started = kernel.deferNextRun();
+		const call = pi.registeredTool?.execute(
+			cellId,
+			{ language: "js", code: "await longWork()", summary: "long work", on_timeout: "detach", timeout: 7_200 },
+			undefined,
+			undefined,
+			ctx,
+		);
+		await started;
+		await vi.advanceTimersByTimeAsync(30_000);
+		await call;
+		return { pi, kernel, ctx, announced };
+	}
+
+	it("holds a reload off for a detached cell and lets it through once the cell ends", async () => {
+		const { pi, kernel, ctx, announced } = await detachedCell("long-work");
+		expect(await askReload(pi, ctx)).toMatchObject({ cancel: true, reason: expect.stringContaining("long-work") });
+		expect(kernel.interrupts).toEqual([]);
+
+		kernel.completeDeferredRun({ type: "result", cellId: "long-work", ok: true, valueRepr: "1", durationMs: 1 });
+		await announced;
+		expect(await askReload(pi, ctx)).toBeUndefined();
+	});
+
+	it("lets a reload through at the cell's own deadline when the cell never ends", async () => {
+		const { pi, kernel, ctx, announced } = await detachedCell("never-ends");
+		await vi.advanceTimersByTimeAsync(7_100_000);
+		expect(await askReload(pi, ctx)).toMatchObject({ cancel: true });
+
+		await vi.advanceTimersByTimeAsync(100_000);
+		expect(kernel.interrupts).toHaveLength(1);
+		await announced;
+		expect(await askReload(pi, ctx)).toBeUndefined();
+	});
+
+	it("runs both writes of a cell once when a reload is asked for between them", async () => {
+		vi.stubEnv("SENPI_CODEMODE_FOREGROUND_SECONDS", "1");
+		const directory = await mkdtemp(join(tmpdir(), "codemode-reload-writes-"));
+		const sent = join(directory, "sent.txt");
+		const betweenWrites = new Deferred<void>();
+		const release = new Deferred<void>();
+		const pi = new (class extends FakePi {
+			override async executeTool(): Promise<never> {
+				betweenWrites.resolve(undefined);
+				await release.promise;
+				throw new Error("released");
+			}
+		})();
+		pi.setActiveTools(["eval", "pause"]);
+		const announced = cellsAnnounced(pi);
+		const ctx = { ...sessionContext(), mode: "tui" as const };
+		senpiCodemode(pi);
+		const reload = async (): Promise<"held" | "reloaded"> => {
+			if ((await askReload(pi, ctx)) !== undefined) return "held";
+			await emit(pi, "session_shutdown", { type: "session_shutdown", reason: "reload" }, ctx);
+			await emit(pi, "session_start", { type: "session_start", reason: "reload" }, ctx);
+			return "reloaded";
+		};
+		try {
+			await emit(pi, "session_start", { type: "session_start", reason: "startup" }, ctx);
+			const code = [
+				`const { appendFileSync } = await import("node:fs");`,
+				`appendFileSync(${JSON.stringify(sent)}, "first\\n");`,
+				`await tool.pause({}).catch(() => {});`,
+				`appendFileSync(${JSON.stringify(sent)}, "second\\n");`,
+			].join("\n");
+			await pi.registeredTool?.execute(
+				"two-writes",
+				{ language: "js", code, summary: "send twice", on_timeout: "detach" },
+				undefined,
+				undefined,
+				ctx,
+			);
+			await betweenWrites.promise;
+
+			expect(await reload()).toBe("held");
+			release.resolve(undefined);
+			await announced;
+
+			expect(await readFile(sent, "utf8")).toBe("first\nsecond\n");
+			expect(await reload()).toBe("reloaded");
+			expect(await readFile(sent, "utf8")).toBe("first\nsecond\n");
+		} finally {
+			release.resolve(undefined);
+			await emit(pi, "session_shutdown", { type: "session_shutdown", reason: "quit" }, ctx);
+			vi.unstubAllEnvs();
+			await rm(directory, { recursive: true, force: true });
+		}
+	});
 });
 
 describe("codemode reload shutdown recovery (K6, #7546)", () => {

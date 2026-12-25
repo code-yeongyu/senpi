@@ -1,4 +1,5 @@
-import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { writeFileSync } from "node:fs";
+import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -6,7 +7,10 @@ import type { McpServerConfig } from "../../src/core/extensions/builtin/mcp/conf
 import { ServerConnection } from "../../src/core/extensions/builtin/mcp/connection.ts";
 import { SessionExpiredError } from "../../src/core/extensions/builtin/mcp/errors.ts";
 import { withMcpSessionExpiryRetry } from "../../src/core/extensions/builtin/mcp/health.ts";
+import { diagnoseMcpConnectFailure } from "../../src/core/extensions/builtin/mcp/diagnose.ts";
+import { HostMcpRegistry } from "../../src/core/extensions/builtin/mcp/host-registry.ts";
 import { createMcpLogger } from "../../src/core/extensions/builtin/mcp/log.ts";
+import { reconnectMcpNow } from "../../src/core/extensions/builtin/mcp/reconnect.ts";
 import { type HttpFixture, spawnHttpFixture, stdioFixtureCommand } from "./fixtures/spawn-fixture.ts";
 
 const cleanupTasks: Array<() => Promise<void>> = [];
@@ -58,6 +62,73 @@ describe("MCP failure diagnosis", () => {
 		expect(error.message).toContain("diagnostic rerun timed out after 5000ms");
 		expect(elapsedMs).toBeGreaterThanOrEqual(4800);
 		expect(elapsedMs).toBeLessThan(7000);
+	});
+
+	it("diagnoses a crashing command once and keeps its text across automatic reconnects", async () => {
+		const { connection, setReason, starts } = await crashingServer("rerun-once");
+
+		const first = await captureError(() => connection.connect());
+		// The discovery probe, the fresh process for the legacy handshake, and the diagnostic rerun.
+		expect(await starts()).toBe(3);
+		setReason("no license");
+		const second = await captureError(() => connection.renew());
+
+		expect(first.message).toContain("no database");
+		expect(second.message).toBe(first.message);
+		expect(await starts()).toBe(4);
+	});
+
+	it("diagnoses a crashing command once also when its failures are worded differently", async () => {
+		const { options, starts } = await crashingServer("rerun-wording");
+		const reruns = {};
+		for (const cause of ["timed out during connect after 1600ms", "MCP error -32000: Connection closed"]) {
+			const error = await diagnoseMcpConnectFailure({ ...options, cause: new Error(cause) }, reruns);
+			expect(error.message).toContain(cause);
+			expect(error.message).toContain("no database");
+		}
+		expect(await starts()).toBe(1);
+	});
+
+	it("diagnoses again on a manual reconnect", async () => {
+		const { connection, setReason, starts } = await crashingServer("rerun-manual");
+		await captureError(() => connection.connect());
+		setReason("no license");
+
+		const error = await captureError(() => reconnectMcpNow(connection));
+
+		expect(error.message).toContain("no license");
+		// A person's reconnect probes again: one start more than an automatic one.
+		expect(await starts()).toBe(6);
+	});
+
+	it("diagnoses again on a manual reconnect through a shared connection", async () => {
+		const { options, root, setReason, starts } = await crashingServer("rerun-shared");
+		const registry = new HostMcpRegistry();
+		cleanupTasks.push(() => registry.dispose());
+		const lease = registry.attachShared(
+			"rerun-shared",
+			{},
+			{ ...options, agentDir: root, configHash: "rerun-shared" },
+		);
+		await captureError(() => lease.connect());
+		setReason("no license");
+
+		const error = await captureError(() => reconnectMcpNow(lease));
+
+		expect(error.message).toContain("no license");
+		expect(await starts()).toBe(6);
+	});
+
+	it("diagnoses again after the server has connected in between", async () => {
+		const { connection, setReason } = await crashingServer("rerun-recovered");
+		await captureError(() => connection.connect());
+		setReason("");
+		await connection.renew();
+		setReason("no license");
+
+		const error = await captureError(() => connection.renew());
+
+		expect(error.message).toContain("no license");
 	});
 
 	it("explains missing stdio commands with cwd, PATH, and a repair suggestion", async () => {
@@ -141,6 +212,42 @@ async function tmpRoot(slug: string): Promise<string> {
 	const root = await mkdtemp(join(tmpdir(), `senpi-mcp-diagnose-${slug}-`));
 	cleanupTasks.push(() => rm(root, { recursive: true, force: true }));
 	return root;
+}
+
+/** A server that prints the current reason on stdout and exits, so only a diagnostic rerun can read it; it serves while the reason is empty. */
+async function crashingServer(slug: string) {
+	const root = await tmpRoot(slug);
+	const startsFile = join(root, "starts.txt");
+	const reasonFile = join(root, "reason.txt");
+	const script = join(root, "crashing-server.mjs");
+	const setReason = (reason: string) => writeFileSync(reasonFile, reason);
+	setReason("no database");
+	await writeFile(
+		script,
+		`
+import { appendFileSync, readFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+appendFileSync(${JSON.stringify(startsFile)}, "x");
+const reason = readFileSync(${JSON.stringify(reasonFile)}, "utf8");
+if (reason) process.stdout.write(reason + "\\n", () => process.exit(1));
+else createInterface({ input: process.stdin }).on("line", (line) => {
+	const { id, method } = JSON.parse(line);
+	if (id === undefined) return;
+	const answer = method === "initialize"
+		? { result: { protocolVersion: "2025-06-18", capabilities: {}, serverInfo: { name: "fx", version: "1" } } }
+		: { error: { code: -32601, message: "Method not found" } };
+	process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, ...answer }) + "\\n");
+});
+`,
+	);
+	const options = {
+		config: serverConfig({ command: process.execPath, args: [script], connectTimeoutMs: 15_000 }),
+		logger: createMcpLogger(slug, { logDir: root }),
+		serverName: slug,
+	};
+	const connection = new ServerConnection(options);
+	connections.push(connection);
+	return { connection, options, root, setReason, starts: async () => (await readFile(startsFile, "utf8")).length };
 }
 
 async function writeFirstExitThenWedgeWrapper(root: string): Promise<string> {

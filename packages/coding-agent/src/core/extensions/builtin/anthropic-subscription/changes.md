@@ -1,3 +1,101 @@
+## 2026-12-25 - The host handoff text goes out once per tool call and is explained once (senpi#9710)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/tools.ts`: the deny hook sets a short `stopReason` (`HOST_TOOL_STOP_REASON`), and `TOOL_EXECUTION_DENIED_MESSAGE` is a short marker that still opens with "Not an error". `HOST_TOOL_POLICY_FINGERPRINT` is `host-tool-denial-v6`, so resident sessions reattach with the new texts.
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/system-prompt.ts`: `HOST_TOOL_HANDOFF_NOTE` explains both texts and where the real result arrives.
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/options.ts`: every request that offers tools carries the note at the end of its system prompt, in all three prompt modes. Requests without tools are unchanged.
+
+### Why
+
+- Without a `stopReason`, Claude Code repeats the whole deny reason in its "hook stopped continuation" note, so each tool call left the same sentence in the conversation twice, and every later request sent it again. An empty `stopReason` and `suppressOutput` do not stop the repeat.
+
+### Why an extension could not handle it
+
+- The deny hook, its reason and the SDK query options belong to this builtin provider.
+
+### Expected merge conflict zones
+
+- LOW: the denial constants and the hook output in `tools.ts`; the `systemPrompt` and `tools` lines in `options.ts`.
+
+## 2026-12-25 - A reload that drops another extension keeps the Claude session (senpi#9634)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/session-registry-wiring.ts`: the `session_extensions_removed` handler closes the resident session and deletes its binding only when this extension itself is among the removed ones, as the `mcp` builtin does.
+
+### Why
+
+- It did so for any removed extension, so the next turn sent the whole conversation again, and a turn that was running ended with an error. A prompt or tool that went away with another extension is found by `configFingerprint` on the next request, which compares both by content; the plain reload has relied on that since senpi#5577.
+
+### Why an extension could not handle it
+
+- This is the builtin extension that owns the Claude Code session.
+
+### Expected merge conflict zones
+
+- LOW: the `session_extensions_removed` handler in `session-registry-wiring.ts`.
+
+## 2026-12-25 - anthropic-subscription rows carry the anthropic release date (senpi#9674)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/index.ts`: `anthropicSubscriptionModels()` copies `releaseDate` from the `getModels("anthropic")` row it maps.
+
+### Why
+
+- Its rows are the same models under the subscription provider and were dropping the catalog's `releaseDate`.
+
+### Why an extension could not handle it
+
+- This builtin extension owns the provider's row list.
+
+### Expected merge conflict zones
+
+- NONE: the directory is fork-only.
+
+## 2026-12-25 - A resumed Claude Code session sends the current system prompt (senpi#9641)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/session-registry.ts`: every resident query passes its `systemPrompt` with `snapshot: false`.
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/AGENTS.md`: the rule is written down under the prompt invariants.
+
+### Why
+
+- Claude Code records a conversation's first system prompt and tool descriptions in its transcript and, by default, sends that record on every resume and ignores other ones. A session resumed with reason `system_prompt_changed` (oh-my-openagent#7884) kept sending the old instructions until a compaction or a new session.
+- The opt-out is on every query, not only on one that resumes on a changed prompt. With the default on the next resume, the old record is sent again.
+- The fingerprint still hashes the prompt itself, so stored bindings stay valid across the update. An unchanged prompt gives the same request bytes as before.
+- A prompt or tool description that did change now costs one write of the cached conversation, because both come before the messages in the request.
+
+### Why an extension could not handle it
+
+- This is the builtin extension that owns the Claude Code query options.
+
+### Expected merge conflict zones
+
+- LOW: fork-only directory. `session-registry.ts`, the options of the query in `getOrCreate`.
+
+## 2026-12-23 - The subscription route reads a streamed tool argument once (senpi#9550)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/stream-events.ts`: `StreamEventContext` carries the parsers of the open calls, and an `input_json_delta` appends only the new piece.
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/stream.ts`: a query that ends with a call open takes that call's arguments from one full parse. When the turn still ends normally, one empty `toolcall_delta` publishes them.
+
+### Why
+
+- Every piece parsed all of the text so far.
+- `AssistantCommitBoundary` compares the last `message_update` with `message_end`. Without the empty update, a call left open with broken JSON looked rewritten and the next turn forked the session.
+
+### Why an extension could not handle it
+
+- This is the builtin extension that owns the provider.
+
+### Expected merge conflict zones
+
+- NONE: the directory is fork-only.
+
 ## 2026-12-23 - The request after a failed turn forks before it, whatever it carries (senpi#9533)
 
 ### What changed

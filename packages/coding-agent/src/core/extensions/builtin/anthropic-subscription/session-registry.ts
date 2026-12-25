@@ -167,6 +167,18 @@ export function createSessionUuid(now = Date.now()): `${string}-${string}-${stri
 	return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
 }
 
+/**
+ * By default Claude Code records a conversation's first system prompt and tool descriptions in its transcript and
+ * ignores different ones passed on a later resume. Every resident query opts out, not only one that resumes on a
+ * changed prompt: a query that records or reads the record brings the old text back.
+ */
+function unrecordedSystemPrompt(systemPrompt: Options["systemPrompt"]): Options["systemPrompt"] {
+	if (systemPrompt === undefined) return undefined;
+	if (typeof systemPrompt === "string" || Array.isArray(systemPrompt))
+		return { type: "custom", prompt: systemPrompt, snapshot: false };
+	return { ...systemPrompt, snapshot: false };
+}
+
 function evictable(entry: AnthropicSubscriptionSessionEntry): boolean {
 	return (entry.state === "IDLE_SYNCED" || entry.state === "TAINTED") && entry.activeTurn === null;
 }
@@ -237,6 +249,7 @@ export class AnthropicSubscriptionSessionRegistry {
 			prompt: inputController,
 			options: {
 				...input.options,
+				systemPrompt: unrecordedSystemPrompt(input.options.systemPrompt),
 				...lineageOptions,
 				extraArgs: { ...input.options.extraArgs, "replay-user-messages": "" },
 			},

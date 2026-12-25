@@ -20,6 +20,13 @@ export class DeferredTurnClaim {
 
 export type DeferredAgentSettledAction = () => void;
 
+/** Whether a custom message asks for a turn. A person's stop drops only those: any other one is still delivered. */
+export function asksForTurn(
+	options: { triggerTurn?: boolean; deliverAs?: "steer" | "followUp" | "nextTurn" } | undefined,
+): boolean {
+	return options?.triggerTurn === true && options.deliverAs !== "nextTurn";
+}
+
 export interface DeferredAgentSettledBatch {
 	actions: DeferredAgentSettledAction[];
 	turnClaims: DeferredTurnClaim[];
@@ -28,6 +35,7 @@ export interface DeferredAgentSettledBatch {
 export class AgentSettledDelivery {
 	#generation: number | undefined;
 	#actions: DeferredAgentSettledAction[] = [];
+	#turnActions = new Set<DeferredAgentSettledAction>();
 	#turnClaims: DeferredTurnClaim[] = [];
 
 	/** True while `agent_settled` handlers run: a turn they trigger is deferred until the window closes. */
@@ -36,9 +44,8 @@ export class AgentSettledDelivery {
 	}
 
 	begin(userAbortGeneration: number): void {
+		this.#reset();
 		this.#generation = userAbortGeneration;
-		this.#actions = [];
-		this.#turnClaims = [];
 	}
 
 	defer(action: DeferredAgentSettledAction): boolean {
@@ -51,25 +58,31 @@ export class AgentSettledDelivery {
 		if (this.#generation === undefined) return false;
 		const claim = new DeferredTurnClaim();
 		this.#turnClaims.push(claim);
-		this.#actions.push(() => action(claim));
+		const start = () => action(claim);
+		this.#turnActions.add(start);
+		this.#actions.push(start);
 		return true;
 	}
 
+	/** The deferred actions, in order. When a person stopped the session meanwhile, the ones that start a turn are dropped. */
 	finish(userAbortGeneration: number): DeferredAgentSettledBatch {
 		const batch =
 			this.#generation === userAbortGeneration
 				? { actions: this.#actions, turnClaims: this.#turnClaims }
-				: { actions: [], turnClaims: [] };
-		this.#generation = undefined;
-		this.#actions = [];
-		this.#turnClaims = [];
+				: { actions: this.#actions.filter((action) => !this.#turnActions.has(action)), turnClaims: [] };
+		this.#reset();
 		return batch;
 	}
 
 	cancel(): void {
 		for (const claim of this.#turnClaims) claim.resolve("finished-without-start");
+		this.#reset();
+	}
+
+	#reset(): void {
 		this.#generation = undefined;
 		this.#actions = [];
+		this.#turnActions.clear();
 		this.#turnClaims = [];
 	}
 }

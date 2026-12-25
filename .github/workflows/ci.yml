@@ -801,7 +801,7 @@ jobs:
     # a slow Windows runner stays inside it, while a hung suite fails within minutes. The job cap is the sum of the
     # suite step caps plus 10 minutes of shared setup, so one hung suite holds the runner only for its own budget
     # and the later suites still run (#7192).
-    timeout-minutes: 34
+    timeout-minutes: 36
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1054,6 +1054,16 @@ jobs:
         timeout-minutes: 2
         shell: bash
         run: node ../../scripts/run-tests.mjs vitest run test/suite/regressions/6246-project-settings-real-home.test.ts test/suite/regressions/4753-agent-directory-command.test.ts
+        working-directory: packages/coding-agent
+
+      # senpi#5350: a subscription account whose sign-in was refused stays listed and asks for a new sign-in. The first
+      # report of a vanished account came from Windows; the Linux shards run the same files.
+      - name: Expired account sign-in tests
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.terminal_test_temp_snapshot.outcome == 'success' }}
+        id: expired_sign_in
+        timeout-minutes: 2
+        shell: bash
+        run: node ../../scripts/run-tests.mjs vitest run test/suite/regressions/5350-login-expired-recovery.test.ts test/suite/regressions/5350-login-expired-lane.test.ts test/suite/regressions/5350-login-expired-notice.test.ts --reporter=verbose
         working-directory: packages/coding-agent
 
       - name: Check OS temp after tests
@@ -1410,8 +1420,9 @@ jobs:
       - name: Setup Rust
         shell: bash
         run: |
-          rustup toolchain install stable --profile minimal
-          rustup default stable
+          toolchain=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          rustup toolchain install "${toolchain:?rust-toolchain.toml names no channel}" --profile minimal
+          rustup default "$toolchain"
 
       - name: Cache Rust
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -1935,6 +1946,7 @@ jobs:
           node scripts/run-tests.mjs bun test scripts/node-bundle-reinstall.test.ts
           node scripts/run-tests.mjs bun test scripts/packed-global-default-extensions.test.ts
           node scripts/run-tests.mjs bun test scripts/bun-bundle-provider-coverage.test.ts
+          node scripts/run-tests.mjs bun test scripts/standalone-bundled-session-worker.test.ts
           node scripts/run-tests.mjs bun test scripts/compiled-provider-probe.test.ts
           node scripts/run-tests.mjs bun test scripts/compiled-global-default-extensions.test.ts
 

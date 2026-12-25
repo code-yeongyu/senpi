@@ -106,6 +106,8 @@ export interface CompactionSummaryMessage {
 	userLanguage?: string;
 	/** Whether the user explicitly asked for userLanguage, rather than writing in it. */
 	userLanguageRequested?: boolean;
+	/** How many of the usage-reporting answers projected after the summary are older than it. */
+	retainedAnswers?: number;
 }
 
 export interface ConfigurationUpdateMessage {
@@ -257,6 +259,7 @@ export function convertToLlm(messages: AgentMessage[]): Message[] {
 							},
 						],
 						...(isAppendOnlyChunkLog(m.details) ? { promptCacheBreakpoint: true as const } : {}),
+						...(m.retainedAnswers === undefined ? {} : { retainedAnswers: m.retainedAnswers }),
 						timestamp: m.timestamp,
 					});
 				case "configurationUpdate":

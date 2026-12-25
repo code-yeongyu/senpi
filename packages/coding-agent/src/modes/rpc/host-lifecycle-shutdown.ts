@@ -18,6 +18,7 @@ import { waitOutStalledChild } from "./host-lifecycle-stall-wait.ts";
 import {
 	CHILD_KILL_EXIT_TIMEOUT_MS,
 	CHILD_STOP_TIMEOUT_MS,
+	type HostChildFinished,
 	layeredSupervisorIntent,
 	readStopIntent,
 	writeStopIntent,
@@ -42,6 +43,8 @@ export interface SupervisorState {
 	publicSocketIdentity: SocketFileIdentity | undefined;
 	/** Another generation's entry replaced the public socket this one bound: its registration is the replacer's now. */
 	endpointReplaced: boolean;
+	/** Set once this supervisor ended a child that had finished its shutdown: the exit code that child reported (senpi#8453). */
+	endedAfterFinish?: number;
 	/** The child's pid no longer names it although no exit was observed: it is never signalled again (senpi#7525). */
 	childGone: boolean;
 }
@@ -140,6 +143,31 @@ export async function performShutdown(context: SupervisorShutdown, reason: strin
 		// never leave the supervisor resident or the host orphaned.
 		process.exit(exitCode);
 	}
+}
+
+/**
+ * A child that reported its shutdown done has `CHILD_STOP_TIMEOUT_MS` to leave by itself. After that only a blocked
+ * thread holds it, and it is ended (senpi#8453). A file operation of its thread pool that is slow but still moving is cut
+ * then, too: nobody waits for its result any more, but the file it writes may stay incomplete.
+ */
+export function endFinishedChild(
+	context: Pick<SupervisorShutdown, "child" | "identity" | "state">,
+	finished: HostChildFinished,
+): void {
+	const { child, identity, state } = context;
+	if (finished.pid !== child.pid) return;
+	const end = async (): Promise<void> => {
+		// A kill that could not be sent or has no effect yet is repeated, but rarely.
+		for (let waitMs = CHILD_STOP_TIMEOUT_MS; !(await waitForChildExit(child, waitMs));) {
+			if (state.shuttingDown || state.childGone) return;
+			if (state.endedAfterFinish === undefined)
+				supervisorLog(`host child pid ${child.pid} finished its shutdown but did not exit; ending it`);
+			waitMs = CHILD_KILL_EXIT_TIMEOUT_MS;
+			state.endedAfterFinish = finished.exitCode;
+			await signalProvenChild(child, identity, "SIGKILL");
+		}
+	};
+	void end().catch((cause: unknown) => supervisorLog(`cannot end the finished host child: ${errorMessage(cause)}`));
 }
 
 /**

@@ -144,6 +144,7 @@ import type {
 } from "./session-control-types.ts";
 import type { SessionDialogApi } from "./session-dialog-api.ts";
 import type { UserActivityKind } from "./user-activity.ts";
+import type { ExtensionRunner } from "./runner.ts";
 import type { RunBackgroundJob } from "../run-background-jobs.ts";
 import type {
 	SecretFillRequest,
@@ -550,6 +551,11 @@ export interface ContextUsage {
 
 export interface CompactOptions {
 	customInstructions?: string;
+	/**
+	 * The caller's `onComplete` continues the turn this compaction stops. Until that turn starts the run is recorded as
+	 * cut, so a host that ends meanwhile leaves it to be continued or reported.
+	 */
+	continuesRun?: boolean;
 	onComplete?: (result: CompactionResult) => void;
 	onError?: (error: Error) => void;
 }
@@ -863,6 +869,8 @@ export interface ExtensionContext {
 	getMessageRevision(): number;
 	/** Apply a precomputed compaction result if the optional expected revision is still current. */
 	applyCompaction(precomputed: CompactionResult, options: ApplyCompactionOptions): Promise<ApplyCompactionResult>;
+	/** Record what a model call outside the conversation used, as a session entry the model never sees. */
+	recordUsage?(kind: string, model: Pick<Model<Api>, "provider" | "id">, usage: Usage): void;
 	/** Get the current effective system prompt. */
 	getSystemPrompt(): string;
 	/**
@@ -4364,6 +4372,7 @@ export interface ExtensionContextActions {
 	endCompaction?: (options: EndCompactionOptions) => void;
 	getMessageRevision: () => number;
 	applyCompaction: (precomputed: CompactionResult, options: ApplyCompactionOptions) => Promise<ApplyCompactionResult>;
+	recordUsage?: (kind: string, model: Pick<Model<Api>, "provider" | "id">, usage: Usage) => void;
 	getSystemPrompt: () => string;
 	getSystemPromptStablePrefix?: () => string | undefined;
 	getLoadedHookSources: () => LoadedHookSources;
@@ -4405,10 +4414,15 @@ export interface ExtensionCommandContextActions {
 		parentSession?: string;
 		setup?: (sessionManager: SessionManager) => Promise<void>;
 		withSession?: (ctx: ReplacedSessionContext) => Promise<void>;
+		startedBy?: ExtensionRunner;
 	}) => Promise<{ cancelled: boolean }>;
 	fork: (
 		entryId: string,
-		options?: { position?: "before" | "at"; withSession?: (ctx: ReplacedSessionContext) => Promise<void> },
+		options?: {
+			position?: "before" | "at";
+			withSession?: (ctx: ReplacedSessionContext) => Promise<void>;
+			startedBy?: ExtensionRunner;
+		},
 	) => Promise<{ cancelled: boolean }>;
 	navigateTree: (targetId: string, options?: ExtensionTreeNavigationOptions) => Promise<{ cancelled: boolean }>;
 	editAssistantMessage: (
@@ -4419,7 +4433,7 @@ export interface ExtensionCommandContextActions {
 	editUserMessage: ExtensionCommandContext["editUserMessage"];
 	switchSession: (
 		sessionPath: string,
-		options?: { withSession?: (ctx: ReplacedSessionContext) => Promise<void> },
+		options?: { withSession?: (ctx: ReplacedSessionContext) => Promise<void>; startedBy?: ExtensionRunner },
 	) => Promise<{ cancelled: boolean }>;
 	reload: () => Promise<void>;
 }

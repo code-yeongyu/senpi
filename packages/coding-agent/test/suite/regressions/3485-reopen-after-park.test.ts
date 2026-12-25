@@ -24,8 +24,13 @@ import { fakeSessionBase } from "../../helpers/fake-session-base.ts";
 // a second open of a path whose first open was still taking its cross-generation claim was refused.
 
 const directories: string[] = [];
+const registries: RpcSessionRegistry[] = [];
 
 afterEach(async () => {
+	// An open session puts its holder record back when it goes missing, so it closes before its directory is removed.
+	for (const registry of registries.splice(0))
+		for (const { sessionId, attachments } of registry.list())
+			for (let left = attachments; left > 0; left -= 1) await registry.close(sessionId);
 	await Promise.all(directories.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
 });
 
@@ -84,6 +89,7 @@ async function registryRig(reservations: SessionPathReservations, closeGraceMs?:
 		pathReservations: reservations,
 		...(closeGraceMs === undefined ? {} : { closeGraceMs }),
 	});
+	registries.push(registry);
 	return { dir, registry, path: join(dir, "parked.jsonl") };
 }
 

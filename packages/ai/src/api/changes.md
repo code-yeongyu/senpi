@@ -1,3 +1,42 @@
+## 2026-12-25 - `pi-messages` leaves out `retainedAnswers` (senpi#9666)
+
+### What changed
+
+- `packages/ai/src/api/pi-messages.ts`: `withoutRequestHints` removes `retainedAnswers` next to `promptCacheBreakpoint`.
+
+### Why
+
+- This adapter forwards messages as they are, and the hint is not part of the wire.
+
+### Why an extension could not handle it
+
+- The adapter builds the request body.
+
+### Expected merge conflict zones
+
+- LOW: `withoutRequestHints` and its call in `pi-messages.ts`.
+
+## 2026-12-23 - The remaining providers read a streamed tool argument once (senpi#9550)
+
+### What changed
+
+- `packages/ai/src/api/openai-completions.ts`, `packages/ai/src/api/mistral-conversations.ts`, `packages/ai/src/api/google-interactions.ts`, `packages/ai/src/api/pi-messages.ts`, `packages/ai/src/api/devin-agent/stream-state.ts`: each open tool call keeps a `StreamingJsonAccumulator` beside its block and appends only the new piece, as Responses, Anthropic, Bedrock and Cursor already do.
+- `packages/ai/src/api/devin-agent.ts` and the four other adapters: when a call ends, and when the stream completes, fails or is aborted with a call open, its arguments come from one `parseStreamingJson` over the whole text.
+
+### Why
+
+- Every piece parsed all of the text so far, so the CPU cost grew with the square of the argument. A 400 KB `write` through `openai-completions` cost about 11 s of CPU and now costs about 0.3 s.
+- The accumulator recovers more of a broken string than a full parse does. The closing parse keeps the arguments a tool runs with unchanged.
+
+### Why an extension could not handle it
+
+- The adapters parse the provider stream before any extension event exists.
+
+### Expected merge conflict zones
+
+- MEDIUM: the tool-call scratch state and the catch block in `openai-completions.ts`; `consumeChatStream` in `mistral-conversations.ts`, which takes the parser map as a parameter.
+- LOW: `createEventConverter` in `pi-messages.ts`, `StepConverter` in `google-interactions.ts`, the Devin stream state.
+
 ## 2026-12-23 - A 503 passes on the wait in its headers (senpi#9495)
 
 ### What changed

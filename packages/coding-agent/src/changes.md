@@ -1,3 +1,58 @@
+## 2026-12-24 - The engine keeps its compile cache directory to itself (senpi#9540)
+
+### What changed
+
+- `packages/coding-agent/src/compile-cache.ts`: `enableStartupCompileCache()` no longer writes `NODE_COMPILE_CACHE` into `process.env`. `workerCompileCacheOptions()` and `dropWorkerCompileCacheEnv()` keep the heavy workers on the cache under Node.
+- `packages/coding-agent/src/cli.ts`, `packages/coding-agent/src/cli-main.ts`: comments only.
+
+### Why
+
+- Every shell command, extension and eval kernel inherited the directory, so the compiled code of the user's own projects was written there. A reporter counted about 290,000 files, and a Node test suite went from 25 s to 192 s.
+
+### Why an extension could not handle it
+
+- The directory is set before any extension loads.
+
+### Expected merge conflict zones
+
+- LOW: the end of `enableStartupCompileCache()` in `packages/coding-agent/src/compile-cache.ts`.
+
+## 2026-12-24 - An attach waits for any running load of its session (senpi#9599)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-retirement.ts`: `afterRunningOpen()` waits behind the open of a durable session that this host is running, in the queue opens already use (senpi#9003).
+
+### Why
+
+- See the entry for `packages/coding-agent/src/modes/rpc/session-router-dormant.ts`.
+
+### Why an extension could not handle it
+
+- The host admits opens before any session exists.
+
+### Expected merge conflict zones
+
+- LOW: `queueOpen` in `packages/coding-agent/src/core/session-retirement.ts`.
+
+## 2026-12-23 - `isBunBinary` moves out of `config.ts` (senpi#9554)
+
+### What changed
+
+- `packages/coding-agent/src/config.ts`: re-exports `isBunBinary` from `packages/coding-agent/src/bun-global-launcher.ts`. Its value and its importers are unchanged, and no module joins the graph of the RPC host supervisor.
+
+### Why
+
+- The bundled shell locator needs it. Every module the locator loads selects the Windows shell job, and `config.ts` loads many that do not affect the shell.
+
+### Why an extension could not handle it
+
+- The check runs while the program starts, before extensions load.
+
+### Expected merge conflict zones
+
+- LOW: the definition of `isBunBinary` near the top of `config.ts`.
+
 ## 2026-12-23 - Print mode names the time a long wait is over (senpi#9495)
 
 ### What changed

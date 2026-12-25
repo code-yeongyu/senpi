@@ -29,6 +29,7 @@ import { CLAUDE_SDK_OAUTH_API_ID } from "../anthropic-subscription/api-id.ts";
 import type { buildPrompt } from "./prompts.ts";
 import type { SpeculativeCompactionContext, SpeculativeCompactionSnapshot } from "./speculative.ts";
 import { normalizeSummarizationTurnOrder } from "./summarization-turn-order.ts";
+import { recordSummaryUsage } from "./summary-usage.ts";
 
 const SUMMARY_TOKEN_HEADROOM = 32_768;
 const SUMMARY_CONTEXT_WINDOW_RESERVE_RATIO = 0.5;
@@ -326,6 +327,10 @@ export async function generateSummaryMessage(options: {
 			...(replayTools?.length || model.api === CLAUDE_SDK_OAUTH_API_ID ? { toolChoice: "none" as const } : {}),
 			...(model.api === "openai-completions" ? { omitEmptyTools: true } : {}),
 		});
+		void responseStream.result().then(
+			(message) => recordSummaryUsage(options.context, model, message.usage),
+			() => {},
+		);
 		// Settlement rides inside the watchdog: a provider whose iterator ends
 		// without a terminal event used to park here with every timer cleared.
 		return await consumeStreamWithIdleTimeout(responseStream, {

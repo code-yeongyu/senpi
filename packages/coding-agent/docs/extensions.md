@@ -1700,6 +1700,8 @@ ctx.compact({
 });
 ```
 
+Compaction stops the active run. Set `continuesRun: true` when `onComplete` sends the message that goes on with that run. The session then records the run as interrupted until its next turn starts, so a host that ends in between does not lose it.
+
 ### ctx.getSystemPrompt()
 
 Returns senpi's current system prompt string.
@@ -2453,6 +2455,9 @@ pi.sendMessage({
   the batch is kept whole or not at all: if that write fails the promise rejects and no item is kept; otherwise the batch is
   delivered as one message and every receipt names that message's entry (`message_persisted`). A held item's notice
   is delivered on its own when the session resumes, and a later wake from the same producer never replaces it.
+  A batch that a user abort overtakes before it is admitted, or while `agent_settled` handlers run, and one sent while
+  the aborted turn is still ending, is still kept and answered, but starts no turn: the next turn sees it. Until that
+  turn has ended, the ticket of a batch sent in that time is in delivery, so a re-send of it is refused.
   A host without item custody (an embedder's runtime) delivers the batch as a plain message and the promise
   answers `undefined`, as an engine without `items` would. The itemized return type also admits `void`, so an
   `ExtensionAPI` implementation or test double written with a single `sendMessage(...): void` signature stays
