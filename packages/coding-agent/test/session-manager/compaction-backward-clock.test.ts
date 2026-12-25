@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AssistantMessage, Model } from "@earendil-works/pi-ai";
+import type { AssistantMessage, Model, UserMessage } from "@earendil-works/pi-ai";
 import { normalizeContext } from "@earendil-works/pi-ai";
 import { clampMaxTokensToContext } from "@earendil-works/pi-ai/api/context-room";
 import { estimateContextTokens } from "@earendil-works/pi-ai/utils/estimate";
@@ -115,6 +115,7 @@ function request(entries: SessionEntry[], leafId?: string) {
 const usedTokens = (entries: SessionEntry[], leafId?: string) =>
 	estimateContextTokens(request(entries, leafId)).usageTokens;
 
+// senpi#9666: a backward clock step made usage from before the compaction look current.
 describe("context size after a compaction when the clock moved back", () => {
 	it.each([0, ...BACKWARD_STEPS_MS])("admits the first request after the compaction (%i ms back)", (stepMs) => {
 		const context = request(compactedSession(stepMs));
@@ -184,6 +185,17 @@ describe("context size after a compaction when the clock moved back", () => {
 		for (const old of entries.slice(0, 3)) {
 			if (old.type === "message") Reflect.deleteProperty(old.message, "timestamp");
 		}
+
+		expect(usedTokens(entries)).toBe(AFTER_COMPACTION);
+	});
+
+	it("counts from the first answer when nothing was retained but the pinned first message looks newer", () => {
+		const message: UserMessage = { role: "user", content: "go on", timestamp: START };
+		const entries = [
+			entry("u1", null, message),
+			{ ...compaction("c1", "u1", START - 2_000, "c1"), firstUserMessage: { entryId: "u1", message } },
+			answer("a2", "c1", START - 1_800, AFTER_COMPACTION),
+		];
 
 		expect(usedTokens(entries)).toBe(AFTER_COMPACTION);
 	});

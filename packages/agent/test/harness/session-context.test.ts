@@ -265,7 +265,7 @@ describe("session context projection", () => {
 
 		expect(projectedIds).toEqual([syncCustom.id, asyncCustom.id]);
 		expect(messages).toEqual([
-			{ role: "compactionSummary", summary: "summary", tokensBefore: 100, timestamp: NOW },
+			{ role: "compactionSummary", summary: "summary", tokensBefore: 100, timestamp: NOW, retainedAnswers: 0 },
 			userMessage(`projected:${syncCustom.id}`),
 			userMessage(`projected:${asyncCustom.id}`),
 		]);

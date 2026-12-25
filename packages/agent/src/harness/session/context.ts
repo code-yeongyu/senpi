@@ -39,7 +39,7 @@ export function sessionEntryToContextMessages(entry: Entry): AgentMessage[] {
 				...(entry.firstUserMessage === undefined ? [] : [entry.firstUserMessage]),
 				{
 					...createCompactionSummaryMessage(entry.summary, entry.tokensBefore, entry.timestamp),
-					...(retained.length === 0 ? {} : { retainedAnswers: retained.filter(reportsContextUsage).length }),
+					retainedAnswers: retained.filter(reportsContextUsage).length,
 				},
 				...retained,
 			];

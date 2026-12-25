@@ -996,7 +996,6 @@ function annotateRetainedAnswers(projectedEntries: ProjectedSessionEntry[], path
 	const retained = projectedEntries
 		.slice(1, projectedEntries.length - recordedAfter)
 		.flatMap((entry) => entry.messages);
-	if (retained.length === 0) return;
 	for (const message of head.messages) {
 		if (message.role === "compactionSummary") message.retainedAnswers = retained.filter(reportsContextUsage).length;
 	}
