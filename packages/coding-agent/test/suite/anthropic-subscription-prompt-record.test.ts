@@ -44,7 +44,7 @@ const served: ContinuityBinding = {
 	sentCount: 1,
 	sentHashes: ["hash"],
 	lastAssistantUuid: "assistant",
-	promptRecord: newPromptRecord(options, { kept: "1", gone: "1" }),
+	promptRecord: newPromptRecord({ kept: "1", gone: "1" }),
 };
 
 beforeEach(() => {

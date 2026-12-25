@@ -53,9 +53,16 @@ export function currentToolTexts(options: Options, context: Context, modelId: st
 	]);
 }
 
-/** A new lineage's record. In preset mode Claude Code writes the system prompt, where senpi cannot see it change. */
-export function newPromptRecord(options: Options, tools: ToolTexts): PromptRecord | undefined {
-	if (typeof options.systemPrompt !== "string") return undefined;
+/**
+ * Whether senpi gives every text Claude Code would record, so that it sees each change. It does not see the system
+ * prompt of preset mode, nor the tools Claude Code loads itself: MCP servers of its setting sources, claude.ai connectors.
+ */
+export function givesEveryRecordedText({ systemPrompt, settings, settingSources }: Options): boolean {
+	const connectorsOff = typeof settings === "object" && settings.disableClaudeAiConnectors === true;
+	return typeof systemPrompt === "string" && settingSources?.length === 0 && connectorsOff;
+}
+
+export function newPromptRecord(tools: ToolTexts): PromptRecord {
 	return { inUse: true, tools, announcedTools: {}, goneTools: [], toldTools: {} };
 }
 
@@ -74,15 +81,18 @@ export function changedToolTextRemedy(
 	return record.inUse && changed(record.tools) ? "requery" : undefined;
 }
 
-/** The record as the next query on the same lineage leaves it. A lineage without one stays without one. */
+/**
+ * The record as the next query on the same lineage leaves it. A lineage without one stays without one.
+ * `otherTextChanged` says that the system prompt changed, or that senpi no longer sees every recorded text.
+ */
 export function nextPromptRecord(
 	record: PromptRecord | undefined,
-	systemPromptChanged: boolean,
+	otherTextChanged: boolean,
 	current: ToolTexts,
 ): PromptRecord | undefined {
 	if (record === undefined) return undefined;
 	const isGone = (name: string) => current[name] === undefined;
-	if (!record.inUse || systemPromptChanged || changedToolTextRemedy(record, current) !== undefined)
+	if (!record.inUse || otherTextChanged || changedToolTextRemedy(record, current) !== undefined)
 		return { ...record, inUse: false, goneTools: Object.keys(record.toldTools).filter(isGone) };
 	const announced = Object.entries(current).filter(([name]) => record.tools[name] === undefined);
 	return {

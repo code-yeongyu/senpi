@@ -32,7 +32,13 @@ import {
 	sanitizeTerminalFailure,
 	stageContinuityDecision,
 } from "./session-observability.ts";
-import { changedToolTextRemedy, currentToolTexts, newPromptRecord, nextPromptRecord } from "./session-prompt-record.ts";
+import {
+	changedToolTextRemedy,
+	currentToolTexts,
+	givesEveryRecordedText,
+	newPromptRecord,
+	nextPromptRecord,
+} from "./session-prompt-record.ts";
 import { bindingFromEntry, bindingInvalidationReason, forgetBinding, getBinding } from "./session-reattach.ts";
 import {
 	type AnthropicSubscriptionSessionEntry,
@@ -137,6 +143,7 @@ async function createResidentAttempt(
 	const existing = getSession(sessionId);
 	const fingerprint = configFingerprint(auth.options, input.context, auth.authLane, auth.accountName);
 	const toolTexts = currentToolTexts(auth.options, input.context, input.model.id);
+	const seesEveryText = givesEveryRecordedText(auth.options);
 	const residentHashes = existing ? (sentHashesForEntry(existing) ?? hashes) : hashes;
 	const servedLineage = getBinding(sessionId);
 	const lineageSeat = existing?.accountName ?? servedLineage?.accountName ?? binding?.accountName;
@@ -192,7 +199,7 @@ async function createResidentAttempt(
 					toolsetHash: fingerprint.toolsetHash,
 					promptRecord: nextPromptRecord(
 						source.promptRecord,
-						source.systemPromptHash !== fingerprint.systemPromptHash,
+						!seesEveryText || source.systemPromptHash !== fingerprint.systemPromptHash,
 						toolTexts,
 					),
 					...(decision.kind === "fork" ? { lastAssistantUuid: decision.atUuid } : {}),
@@ -273,7 +280,7 @@ async function createResidentAttempt(
 		accountName: auth.accountName,
 		modelId: input.model.id,
 		...fingerprint,
-		promptRecord: newPromptRecord(auth.options, toolTexts),
+		promptRecord: seesEveryText ? newPromptRecord(toolTexts) : undefined,
 		options: auth.options,
 		...(framesSeed ? { resume: { sdkSessionId: framesSeed.sdkSessionId } } : {}),
 	});
