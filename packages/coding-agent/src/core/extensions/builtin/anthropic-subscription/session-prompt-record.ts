@@ -17,7 +17,10 @@ export type PromptRecord = {
 	readonly inUse: boolean;
 	/** The tools of the first request. A query with `snapshot: false` sends the current ones instead. */
 	readonly tools: ToolTexts;
-	/** The tools announced later. Claude Code sends these as recorded even with `snapshot: false`. */
+	/**
+	 * The tools announced later. Claude Code sends these as recorded even with `snapshot: false`. A fork may have cut off
+	 * an announcement; the tool still counts here, which can only cost a new transcript, never send an old text.
+	 */
 	readonly announcedTools: ToolTexts;
 	/** The tools of the first request that are gone, although the sent list still has them. */
 	readonly goneTools: readonly string[];

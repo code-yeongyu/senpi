@@ -90,21 +90,26 @@ describe("the record Claude Code keeps of a conversation's tools", () => {
 	});
 
 	// The next request goes back to the account that served the session, on the transcript the failed attempt wrote to.
-	it("keeps a tool that an unanswered attempt on another account announced in the same transcript", () => {
-		const entry = getOrCreateSession({
-			...session,
-			senpiSessionId: SESSION_ID,
-			accountName: "other",
-			promptRecord: nextPromptRecord(served.promptRecord, false, { kept: "1", gone: "1", added: "1" }),
-			options,
-			resume: { sdkSessionId: "shared" },
-		});
-		const message = { role: "user", content: "second" } as SDKUserMessage["message"];
-		createSessionTurnAttempt(entry, message, ["hash", "next"], undefined, { emit: () => {} }, served).discard();
+	it.each([
+		["the same transcript", "shared", { added: "1" }],
+		["a forked transcript", "forked", {}],
+	])(
+		"after an unanswered attempt on another account, keeps what it announced in %s",
+		(_, sdkSessionId, announcedTools) => {
+			const entry = getOrCreateSession({
+				...session,
+				senpiSessionId: SESSION_ID,
+				accountName: "other",
+				promptRecord: nextPromptRecord(served.promptRecord, false, { kept: "1", gone: "1", added: "1" }),
+				options,
+				resume: { sdkSessionId },
+			});
+			const message = { role: "user", content: "second" } as SDKUserMessage["message"];
+			createSessionTurnAttempt(entry, message, ["hash", "next"], undefined, { emit: () => {} }, served).discard();
 
-		expect(getBinding(SESSION_ID)).toMatchObject({
-			accountName: "served",
-			promptRecord: { announcedTools: { added: "1" } },
-		});
-	});
+			const binding = getBinding(SESSION_ID);
+			expect(binding?.accountName).toBe("served");
+			expect(binding?.promptRecord?.announcedTools).toEqual(announcedTools);
+		},
+	);
 });
