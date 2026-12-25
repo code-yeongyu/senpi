@@ -1,6 +1,7 @@
 /**
  * A reload that drops an extension must not re-send the conversation to Claude Code when what senpi sends in front of
- * it (instructions and tools) is unchanged, and must never continue on the dropped extension's tools or instructions.
+ * it (instructions and tools) is unchanged, and must never continue on the dropped extension's tools or instructions
+ * (senpi#9634).
  *
  * Drives a real AgentSession through the real provider stream and resident registry against a scripted SDK that
  * records each spawned process with the options it was given.
@@ -29,6 +30,7 @@ import {
 	ScriptedResidentQuery,
 	sdkMessage,
 	streamEvent,
+	type TurnScript,
 } from "../../helpers/anthropic-subscription-scripted-sdk.ts";
 import { createTestExtensionsResult, createTestResourceLoader } from "../../utilities.ts";
 import { createHarness, type Harness } from "../harness.ts";
@@ -52,14 +54,39 @@ const answer = (sessionId: string, userUuid: string): SDKMessage[] => [
 	}),
 ];
 
-/** Keeps the first answer's last message back until the test releases it, so a reload can run inside the turn. */
-class HeldAnswer {
+const callsWaitingTool = (sessionId: string, userUuid: string): SDKMessage[] => [
+	streamEvent(sessionId, { type: "message_start", message: { usage: { input_tokens: 10 } } }),
+	streamEvent(sessionId, {
+		type: "content_block_start",
+		index: 0,
+		content_block: { type: "tool_use", id: "toolu_1", name: "mcp__custom-tools__waits", input: {} },
+	}),
+	streamEvent(sessionId, {
+		type: "content_block_delta",
+		index: 0,
+		delta: { type: "input_json_delta", partial_json: "{}" },
+	}),
+	streamEvent(sessionId, { type: "content_block_stop", index: 0 }),
+	streamEvent(sessionId, { type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 4 } }),
+	streamEvent(sessionId, { type: "message_stop" }),
+	sdkMessage({
+		type: "result",
+		subtype: "success",
+		result: "",
+		user_message_uuid: userUuid,
+		session_id: sessionId,
+		usage: { input_tokens: 10, output_tokens: 4 },
+	}),
+];
+
+/** Keeps one step of the first turn open until the test releases it, so a reload can run inside the turn. */
+class HeldStep {
 	readonly reached = Promise.withResolvers<void>();
 	readonly released = Promise.withResolvers<void>();
 }
 
 class HoldableQuery extends ScriptedResidentQuery {
-	held: HeldAnswer | undefined;
+	held: HeldStep | undefined;
 	private closed = false;
 
 	override async next(): Promise<IteratorResult<SDKMessage>> {
@@ -78,12 +105,15 @@ class HoldableQuery extends ScriptedResidentQuery {
 	}
 }
 
-function installSdk(held?: HeldAnswer): HoldableQuery[] {
+function installSdk({ held, first = answer }: { held?: HeldStep; first?: TurnScript } = {}): HoldableQuery[] {
 	const processes: HoldableQuery[] = [];
 	const query: SdkQuery = ({ prompt, options }) => {
 		if (typeof prompt === "string") throw new Error("Expected streaming input");
-		const process = new HoldableQuery(prompt, answer, options);
-		if (processes.length === 0) process.held = held;
+		const opening = processes.length === 0;
+		const script: TurnScript = (sessionId, userUuid, submission) =>
+			opening && submission === 1 ? first(sessionId, userUuid, submission) : answer(sessionId, userUuid);
+		const process = new HoldableQuery(prompt, script, options);
+		if (opening) process.held = held;
 		processes.push(process);
 		return process;
 	};
@@ -127,10 +157,13 @@ const streamFn: StreamFn = (model, context, options) =>
 const harnesses: Harness[] = [];
 
 /** A session whose next reload loads every extension again except `dropped`. */
-async function sessionDropping(dropped: ExtensionFactory): Promise<Harness> {
+async function sessionDropping(dropped: ExtensionFactory, stays: ExtensionFactory = givesNothing): Promise<Harness> {
 	await installSingleAccountLane();
-	const lane = { name: "lane", factory: (pi: Parameters<ExtensionFactory>[0]) => registerSessionRegistry(pi) };
-	let extensions = await createTestExtensionsResult([lane, { name: "dropped", factory: dropped }]);
+	const kept = [
+		{ name: "lane", factory: (pi: Parameters<ExtensionFactory>[0]) => registerSessionRegistry(pi) },
+		{ name: "stays", factory: stays },
+	];
+	let extensions = await createTestExtensionsResult([...kept, { name: "dropped", factory: dropped }]);
 	const harness = await createHarness({
 		api: CLAUDE_SDK_OAUTH_API_ID,
 		provider: SCRIPTED_PROVIDER,
@@ -139,7 +172,7 @@ async function sessionDropping(dropped: ExtensionFactory): Promise<Harness> {
 			...createTestResourceLoader(),
 			getExtensions: () => extensions,
 			reload: async () => {
-				extensions = await createTestExtensionsResult([lane]);
+				extensions = await createTestExtensionsResult(kept);
 			},
 		},
 	});
@@ -190,8 +223,8 @@ describe("anthropic-subscription across a reload that drops an extension", () =>
 		{ gave: "nothing", dropped: givesNothing, expected: [2] },
 		{ gave: "a tool", dropped: givesTool, expected: [1, 1] },
 	])("lets a running turn finish when the dropped extension gave $gave", async ({ dropped, expected }) => {
-		const held = new HeldAnswer();
-		const processes = installSdk(held);
+		const held = new HeldStep();
+		const processes = installSdk({ held });
 		const harness = await sessionDropping(dropped);
 		const running = harness.session.prompt("first");
 		await held.reached.promise;
@@ -209,4 +242,38 @@ describe("anthropic-subscription across a reload that drops an extension", () =>
 		expect(submissions(processes)).toEqual(expected);
 		expect(carries(processes.at(-1)?.options)).toEqual({ tool: false, instruction: false });
 	});
+
+	it.each([
+		{ gave: "nothing", dropped: givesNothing, expected: [3] },
+		{ gave: "a tool", dropped: givesTool, expected: [1, 2] },
+	])(
+		"continues the turn after its running tool when the dropped extension gave $gave",
+		async ({ dropped, expected }) => {
+			const held = new HeldStep();
+			const processes = installSdk({ first: callsWaitingTool });
+			const harness = await sessionDropping(dropped, (pi) => {
+				pi.registerTool({
+					name: "waits",
+					label: "waits",
+					description: "Waits for the test",
+					parameters: Type.Object({}),
+					execute: async () => {
+						held.reached.resolve();
+						await held.released.promise;
+						return { content: [{ type: "text", text: "ok" }], details: undefined };
+					},
+				});
+			});
+			const running = harness.session.prompt("first");
+			await held.reached.promise;
+
+			await harness.session.reload();
+			held.released.resolve();
+			await running;
+			await harness.session.prompt("second");
+
+			expect(submissions(processes)).toEqual(expected);
+			expect(carries(processes.at(-1)?.options)).toEqual({ tool: false, instruction: false });
+		},
+	);
 });
