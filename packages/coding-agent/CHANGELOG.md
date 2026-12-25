@@ -12,6 +12,20 @@
 
 ### Removed
 
+## [2026.12.25-4] - 2026-12-25
+
+### Breaking Changes
+
+### Added
+
+- Extension-declared remote MCP servers can ship a `seedCatalog` tool list; a lazy seeded server opens no connection at launch, prewarm or session open, refreshes on the first tool call, and reports a renamed, removed or schema-changed called tool so the agent recovers in the same turn ([#9684](https://github.com/code-yeongyu/senpi/pull/9684)).
+
+### Changed
+
+### Fixed
+
+### Removed
+
 ## [2026.12.25-3] - 2026-12-25
 
 ### Breaking Changes

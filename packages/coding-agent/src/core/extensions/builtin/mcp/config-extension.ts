@@ -1,5 +1,6 @@
 import { ConfigReferenceError } from "@earendil-works/pi-ai/utils/config-reference";
 import type { RegisteredMcpServerDeclaration } from "../../types.ts";
+import { McpSeedCatalogError, seedCatalogProblem } from "./catalog-seed.ts";
 import { hashConfig } from "./config-identity.ts";
 import { normalizeServer } from "./config-normalize.ts";
 import { refuseMcpReferences } from "./config-references.ts";
@@ -18,6 +19,8 @@ export function resolveExtensionMcpServer(
 	registrationCwd: string,
 ): ResolvedMcpServer {
 	refuseMcpReferences(name, raw);
+	const seedProblem = seedCatalogProblem(raw);
+	if (seedProblem !== undefined) throw new McpSeedCatalogError(seedProblem);
 	const declared = normalizeServer(raw);
 	const config = declared.type === "http" ? declared : { ...declared, cwd: raw.cwd ?? registrationCwd };
 	return {
@@ -61,7 +64,7 @@ export function mergeExtensionMcpServers(
 				decl.registrationCwd,
 			);
 		} catch (error) {
-			if (!(error instanceof ConfigReferenceError)) throw error;
+			if (!(error instanceof ConfigReferenceError) && !(error instanceof McpSeedCatalogError)) throw error;
 			result.diagnostics.push(
 				`Extension MCP server '${decl.name}' from ${decl.extensionPath} skipped: ${error.message}`,
 			);
