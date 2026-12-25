@@ -238,14 +238,16 @@ describe("switchTuiMode component lifecycle", () => {
 describe("handleReloadCommand extension UI lifecycle", () => {
 	function makeContext(session: unknown) {
 		const resetExtensionUI = vi.fn();
-		const editor = new Container();
+		const received: string[] = [];
+		const editor = Object.assign(new Container(), { handleInput: (data: string) => void received.push(data) });
 		const editorContainer = new Container();
 		editorContainer.addChild(editor);
+		const terminal = new VirtualTerminal(80, 24);
 		const ui = createInteractiveTui({
 			tuiMode: "regular",
 			showHardwareCursor: false,
 			logDirectory: "/tmp",
-			terminal: new VirtualTerminal(80, 24),
+			terminal,
 		});
 		ui.start();
 		const context = Object.assign(Object.create(InteractiveMode.prototype), {
@@ -261,7 +263,7 @@ describe("handleReloadCommand extension UI lifecycle", () => {
 			hideThinkingBlock: false,
 			outputPad: 0,
 		}) as unknown as InteractiveMode;
-		return { context, resetExtensionUI, ui };
+		return { context, received, resetExtensionUI, terminal, ui };
 	}
 	const proto = InteractiveMode.prototype as unknown as {
 		handleReloadCommand(this: InteractiveMode): Promise<void>;
@@ -312,6 +314,31 @@ describe("handleReloadCommand extension UI lifecycle", () => {
 		await proto.handleReloadCommand.call(context);
 
 		expect(resetExtensionUI).toHaveBeenCalledOnce();
+		ui.stop();
+	});
+
+	it("hands the composer what was typed while the reload ran", async () => {
+		initTheme("dark");
+		const started = Promise.withResolvers<void>();
+		const outcome = Promise.withResolvers<{ cancelled: boolean }>();
+		const { context, received, terminal, ui } = makeContext({
+			isCompacting: false,
+			settingsManager: { needsProjectTrustDecision: async () => false },
+			checkReloadVeto: async () => ({ cancelled: false }),
+			reload: () => {
+				started.resolve();
+				return outcome.promise;
+			},
+		});
+
+		const reload = proto.handleReloadCommand.call(context);
+		await started.promise;
+		for (const key of ["h", "i", "\r"]) terminal.sendInput(key);
+		expect(received).toEqual([]);
+		outcome.resolve({ cancelled: true });
+		await reload;
+
+		expect(received).toEqual(["h", "i", "\r"]);
 		ui.stop();
 	});
 });
