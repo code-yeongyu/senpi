@@ -1,6 +1,7 @@
 import type { AssistantMessage, Context } from "@earendil-works/pi-ai";
 import { replayHistoryImages } from "./cold-seed-images.ts";
 import { appendSdkContentBlocks, neutralizeToolResultText } from "./content-blocks.ts";
+import { splitNewTurn } from "./new-turn.ts";
 import type { PromptCacheTtl } from "./prompt-cache-ttl.ts";
 import type { ContentBlockParam, SDKUserMessage } from "./sdk-boundary.ts";
 import { mapPiToolNameToSdk } from "./tools.ts";
@@ -82,11 +83,10 @@ export function buildPromptBlocks(
 	const pushText = (text: string): void => {
 		blocks.push({ type: "text", text });
 	};
-	const finalMessage = context.messages.at(-1);
-	const finalUserMessage = finalMessage?.role === "user" ? finalMessage : undefined;
-	const history = finalUserMessage ? context.messages.slice(0, -1) : context.messages;
+	const { historyLength, newTurn } = splitNewTurn(context.messages);
+	const history = context.messages.slice(0, historyLength);
 	// No new user message and the history ends with tool results: a model switch or fallback inside a turn.
-	const continuesTurn = !finalUserMessage && history.at(-1)?.role === "toolResult";
+	const continuesTurn = newTurn.length === 0 && history.at(-1)?.role === "toolResult";
 
 	if (history.length > 0) {
 		const historyStart = blocks.length;
@@ -136,12 +136,11 @@ export function buildPromptBlocks(
 		pushText(toolWatchNote.trim());
 		pushText("\n</recovered_tool_results>");
 	}
-	pushText(
-		history.at(-1)?.role === "toolResult" && !finalUserMessage
-			? CONTINUE_TURN_INSTRUCTION
-			: RESPOND_TO_USER_INSTRUCTION,
-	);
-	if (finalUserMessage && !appendContentBlocks(blocks, finalUserMessage.content)) pushText("(see attached image)");
+	// Both sentences speak of what stands above them; a first message has nothing above it.
+	if (blocks.length > 0) pushText(continuesTurn ? CONTINUE_TURN_INSTRUCTION : RESPOND_TO_USER_INSTRUCTION);
+	for (const message of newTurn) {
+		if (!appendContentBlocks(blocks, message.content)) pushText("(see attached image)");
+	}
 	return blocks;
 }
 
