@@ -82,6 +82,7 @@ export const TODAY: { readonly [M in RpcCommand["type"]]: string } = {
 	clear_queue: "ok{followUp,ordered,steering}",
 	dequeue_message: '{"queuedId":"$NO"} => ok{action,queuedId,reason,status}',
 	edit_queued_message: '{"queuedId":"$NO","text":"Edited."} => ok{action,queuedId,reason,status}',
+	change_failed_input: '{"clientMessageId":"$NO","action":"remove"} => ok{clientMessageId,outcome}',
 	get_steering_messages: "ok{messages,ordered}",
 	get_follow_up_messages: "ok{messages,ordered}",
 	abort_branch_summary: "ok",

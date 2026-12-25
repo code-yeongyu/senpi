@@ -149,7 +149,9 @@ export function rpcCommandPayloadError(command: unknown): string | undefined {
 		return `text must be a non-empty string of at most ${MAX_RPC_MESSAGE_CHARACTERS} characters; dequeue_message removes an input.`;
 	}
 	if (
-		(value.type === "dequeue_message" || value.type === "edit_queued_message") &&
+		(value.type === "dequeue_message" ||
+			value.type === "edit_queued_message" ||
+			value.type === "change_failed_input") &&
 		value.expectedRevision !== undefined &&
 		!(Number.isSafeInteger(value.expectedRevision) && (value.expectedRevision as number) >= 1)
 	) {
@@ -199,6 +201,7 @@ export function rpcCommandPayloadError(command: unknown): string | undefined {
 		(value.type === "abort" ||
 			value.type === "set_model" ||
 			value.type === "set_thinking_level" ||
+			value.type === "change_failed_input" ||
 			value.type === "get_effect_status") &&
 		(value.effectId !== undefined || value.type === "get_effect_status") &&
 		!(typeof value.effectId === "string" && value.effectId.length > 0 && value.effectId.length <= 256)
@@ -216,6 +219,17 @@ export function rpcCommandPayloadError(command: unknown): string | undefined {
 		) {
 			return "knownClientMessageIds must be an array of at most 64 non-empty strings of at most 256 characters.";
 		}
+	}
+	if (value.type === "change_failed_input") {
+		if (
+			!(
+				typeof value.clientMessageId === "string" &&
+				value.clientMessageId.length > 0 &&
+				value.clientMessageId.length <= 256
+			)
+		)
+			return "clientMessageId must be a non-empty string of at most 256 characters; read it from get_pending_inputs.";
+		if (value.action !== "remove" && value.action !== "retry") return 'action must be "remove" or "retry".';
 	}
 	if (value.type === "get_effect_status" && value.sessionPath !== undefined && typeof value.sessionPath !== "string") {
 		return "sessionPath must be a string.";

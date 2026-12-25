@@ -10,6 +10,7 @@ import type { CompactionResult } from "../../core/compaction/index.ts";
 
 import type { ServiceTier } from "../../core/extensions/builtin/service-tier.ts";
 import type { SessionControlAdmission } from "../../core/extensions/types.ts";
+import type { PendingInputOperationResult } from "../../core/pending-input-types.ts";
 import type { PermissionModeReply } from "../../core/permission-mode.ts";
 
 import type { ApiKeyVerification } from "../../core/verify-api-key.ts";
@@ -104,6 +105,7 @@ export type RpcMutationResponse =
 			success: true;
 			data: InterruptOutcome & Partial<RpcStopKept>;
 	  }
+	| { id?: string; type: "response"; command: "change_failed_input"; success: true; data: PendingInputOperationResult }
 	| { id?: string; type: "response"; command: "abort_compaction"; success: true }
 	| { id?: string; type: "response"; command: "reload"; success: true; data: { cancelled: boolean; reason?: string } }
 	| {

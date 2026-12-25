@@ -185,6 +185,9 @@ export const REVIEWED_FIELDS = {
 			"type",
 		],
 	},
+	change_failed_input: {
+		fields: ["action", "admissionId", "clientMessageId", "effectId", "expectedRevision", "id", "sessionId", "type"],
+	},
 	hold_input: {
 		fields: [
 			"admissionId",
