@@ -12,15 +12,15 @@ const importNodeOnlyApi = (specifier: string): Promise<ProviderStreams> => {
 	return import(runtimeSpecifier);
 };
 
-let devinAgentModuleOverride: ProviderStreams | undefined;
+let loadRegisteredDevinAgentModule: (() => Promise<ProviderStreams>) | undefined;
 
-/** Installs the statically bundled implementation in a standalone Bun isolate. */
-export function setDevinAgentProviderModule(module: ProviderStreams): void {
-	devinAgentModuleOverride = module;
+/** Registers the implementation a standalone Bun binary bundles, or a loader of it that the first request runs. */
+export function setDevinAgentProviderModule(module: ProviderStreams | (() => Promise<ProviderStreams>)): void {
+	loadRegisteredDevinAgentModule = typeof module === "function" ? module : async () => module;
 }
 
 const loadDevinAgentModule = async (): Promise<ProviderStreams> =>
-	devinAgentModuleOverride ?? importNodeOnlyApi("./devin-agent.ts");
+	loadRegisteredDevinAgentModule ? loadRegisteredDevinAgentModule() : importNodeOnlyApi("./devin-agent.ts");
 
 export const devinAgentApi = () => lazyApi(loadDevinAgentModule);
 export { loadDevinAgentModule };

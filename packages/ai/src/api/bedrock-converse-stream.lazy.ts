@@ -12,19 +12,20 @@ const importNodeOnlyApi = (specifier: string): Promise<unknown> => {
 	return import(runtimeSpecifier);
 };
 
-let bedrockModuleOverride: ProviderStreams | undefined;
+let loadRegisteredBedrockModule: (() => Promise<ProviderStreams>) | undefined;
 
 /**
- * Overrides the dynamically imported bedrock implementation. Used by the Bun
- * binary build, where the variable-specifier import cannot be bundled; the
- * build registers a statically imported module instead.
+ * Registers the bedrock implementation, or a loader of it that the first request runs.
+ * The Bun binary build uses it: the variable-specifier import above cannot be
+ * bundled, so the build registers a literal import the bundler can follow.
  */
-export function setBedrockProviderModule(module: ProviderStreams): void {
-	bedrockModuleOverride = module;
+export function setBedrockProviderModule(module: ProviderStreams | (() => Promise<ProviderStreams>)): void {
+	loadRegisteredBedrockModule = typeof module === "function" ? module : async () => module;
 }
 
 export const bedrockConverseStreamApi = (): ProviderStreams =>
-	lazyApi(
-		async () =>
-			bedrockModuleOverride ?? ((await importNodeOnlyApi("./bedrock-converse-stream.ts")) as ProviderStreams),
+	lazyApi(async () =>
+		loadRegisteredBedrockModule
+			? loadRegisteredBedrockModule()
+			: ((await importNodeOnlyApi("./bedrock-converse-stream.ts")) as ProviderStreams),
 	);
