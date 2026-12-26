@@ -1,14 +1,11 @@
 import type { ReadonlySessionManager, SessionEntry } from "../../../session-manager.ts";
 import { type DeadlineStopData, deadlineStopPendingSinceLastTurn } from "../../../turn-deadline.ts";
-import { ANTHROPIC_SUBSCRIPTION_COMPACT_ENTRY_TYPE } from "../compaction/lane-policy.ts";
 import { getLatestTodoStateFromBranchEntries, type TodoState } from "../todotools/state.ts";
 
 /** What the goal builtin asks of the branch at every turn end; small, so remembering it holds no message body. */
 export interface GoalBranchFacts {
 	readonly todo: TodoState;
 	readonly deadlineStop: DeadlineStopData | undefined;
-	/** The entry of the last compaction Claude Code made of its own transcript, which no longer holds what came before. */
-	readonly claudeCompactionId: string | undefined;
 }
 
 interface Position {
@@ -30,10 +27,6 @@ function factsOf(entries: SessionEntry[], before?: GoalBranchFacts): GoalBranchF
 	return {
 		todo: getLatestTodoStateFromBranchEntries(entries, before?.todo),
 		deadlineStop: deadlineStopPendingSinceLastTurn(entries) ?? (userSpoke ? undefined : before?.deadlineStop),
-		claudeCompactionId:
-			entries.findLast(
-				(entry) => entry.type === "custom" && entry.customType === ANTHROPIC_SUBSCRIPTION_COMPACT_ENTRY_TYPE,
-			)?.id ?? before?.claudeCompactionId,
 	};
 }
 
