@@ -356,17 +356,46 @@ faults["shell-timeout"] = [
 ];
 
 faults["windows-stop-report"] = [
-	['  if (identity === "recorded") lookup = "listing"\n  else lookupFails()\n}\n\n// Nothing', '  if (identity === "recorded") lookup = "listing"\n  else {\n    lookup = "ended"\n    shell = "ended"\n  }\n}\n\n// Nothing', "endedMeansListedAndHandedOver", "reportLookup"],
-	['    lookupFails()\n    return\n  }\n  listingRead = true', '    lookup = "ended"\n    shell = "ended"\n    return\n  }\n  listingRead = true', "endedMeansListedAndHandedOver", "reportLookup"],
-	['    lookupFails()\n    return\n  }\n  handedOver = true', '    lookup = "ended"\n    return\n  }\n  handedOver = true', "endedMeansListedAndHandedOver", "reportLookup"],
-	['    stop = "done"\n    answer = "mayStillRun"\n    return', '    stop = "done"\n    answer = "ended"\n    return', "endedMeansListedAndHandedOver", "requestStop"],
+	['  shell = "ended"\n  lookup = "listing"', '  lookup = "listing"', "stoppedMeansGone", "reportLookup"],
+	['  if (grandchildKnown) grandchild = "ended"\n', '  if (grandchildKnown) grandchild = "ended"\n  if (childKnown) {\n    lookup = "ended"\n    return\n  }\n', "stoppedMeansGone", "reportLookup"],
+	['  lookup = grandchildNamed || strangerNamed ? "unattributed" : "ended"', '  lookup = strangerNamed ? "unattributed" : "ended"', "stoppedMeansGone", "reportLookup"],
+	['    taskkillFailed = true\n    lookup = "listing"', '    lookup = "ended"', "stoppedMeansGone", "reportLookup"],
+	['  if (child === "running") child = "ended"\n', "", "stoppedMeansGone", "reportOwned"],
+	['  if (stop === "normal") {\n    stop = "forced"\n    return\n  }\n  if (stop === "timeout") answer', '  if (stop === "timeout") answer', "ownedStopDoubtsOnlyASurvivor", "graceEnds"],
+	['  if (outcome === "failed") {\n    lookupFails()\n    return\n  }\n  if (taskkillFailed', '  if (outcome === "failed") {\n    lookupFails()\n    answer = "ended"\n    return\n  }\n  if (taskkillFailed', "failedLookupIsSaid", "listingAnswers"],
 	['  cutOff = true\n  answer = "mayStillRun"', '  cutOff = true\n  answer = "ended"', "failedLookupIsSaid", "graceEnds"],
 	['answer = lookup === "ended" ? "ended" : "mayStillRun"', 'answer = "mayStillRun"', "doubtHasAReason", "reportLookup"],
+	['  lookup = grandchildNamed || strangerNamed ? "unattributed" : "ended"', '  lookup = grandchildNamed || strangerNamed ? "unattributed" : "ended"\n  grandchildNamed = false', "unattributedIsNamed", "listingAnswers"],
+	['strangerNamed = stranger === "running" && strangerKind === "candidate"', 'strangerNamed = stranger === "running" && strangerKind !== "older"', "onlyCandidatesAreNamed", "listingAnswers"],
+	['strangerNamed = stranger === "running" && strangerKind === "candidate"', 'strangerNamed = stranger === "running" && strangerKind !== "otherSession"', "onlyCandidatesAreNamed", "listingAnswers"],
+	['  const linked = child === "running" || childKnown', '  const linked = child === "running"', "knownFamilyIsNeverDoubted", "listingAnswers"],
+	['    childKnown = childKnown || child === "running"\n', '    childKnown = childKnown || child === "running"\n    strangerListed = stranger === "running"\n', "strangerIsNeverEnded", "taskkillAnswers"],
 	['    stop = "forced"\n    shell = "ended"\n', '    stop = "forced"\n', "forcedStopEndsShellAtOnce", "graceEnds"],
 	['if (stop === "normal" && shell === "running") {', "if (false) {", "answeredStopEndedShell", "graceEnds"],
-	['  cutOff = true\n  answer = "mayStillRun"\n  stop = "done"', "  cutOff = true", "answerComesWithinTheGraces", "graceEnds"],
-	['  stop = "timeout"\n  startLookup()', '  stop = "timeout"\n  lookup = "ended"\n  shell = "ended"', "endedMeansListedAndHandedOver", "reportLookup"],
 	['    answer = "stillStopping"', '    cutOff = true\n    answer = "mayStillRun"', "answeredStopEndedShell", "graceEnds"],
+	['  cutOff = true\n  answer = "mayStillRun"\n  stop = "done"', "  cutOff = true", "answerComesWithinTheGraces", "graceEnds"],
+	['    cutOff = true\n    answer = "mayStillRun"\n  } else answer', '    answer = "ended"\n  } else answer', "stoppedMeansGone", "graceEnds"],
+	['  if (outcome === "notStarted") {\n    lookupFails()', '  if (outcome === "notStarted") {\n    lookup = "ended"', "stoppedMeansGone", "reportLookup"],
+];
+
+faults["windows-job-start"] = [
+	["  if (!messageSent) pipeEnded = true\n  decide()", '  if (!messageSent) pipeEnded = true\n  if (outcome === "none" && !sawStarted && !sawLaunchError && !stopped) startDirectly()\n  decide()', "commandRunsAtMostOnce", "senpiNoticesProcessGone"],
+	['  else if (sawSupervisorError || !messageSent) startDirectly()\n  else outcome = "mayHaveStarted"', "  else startDirectly()", "commandRunsAtMostOnce", "readingTimeRunsOut"],
+	['    report("started")\n    step = "watching"\n    return\n  }\n  report("lateError")', '    report("started")\n    step = "watching"\n    return\n  }\n  report("supervisorError")', "commandRunsAtMostOnce", "senpiReadsEndOfPipe"],
+	['    report("started")\n    step = "watching"\n    return\n  }\n  report("lateError")', '    report("started")\n    step = "watching"\n    return\n  }\n  report("launchError")', "startFailureMeansNothingRan", "senpiReadsEndOfPipe"],
+	['  report("launchError")\n  step = "gone"', '  report("exit")\n  step = "gone"', "exitMeansItRan", "senpiReadsReport"],
+	["  if (!messageSent) pipeEnded = true\n  decide()", "  if (!messageSent) pipeEnded = true", "everySessionSettles", "senpiNoticesProcessGone"],
+	['  if (!processGone || pipeEnded || outcome !== "none") return\n  pipeEnded = true\n  decide()', '  if (!processGone || pipeEnded || outcome !== "none") return\n  pipeEnded = true', "everySessionSettles", "readingTimeRunsOut"],
+	['  else if (sawLateError) outcome = "mayHaveStarted"\n  else if (sawStarted)', "  else if (sawLateError) startDirectly()\n  else if (sawStarted)", "commandRunsAtMostOnce", "senpiReadsEndOfPipe"],
+];
+
+faults["windows-session-quit"] = [
+	['  if (host === "gone") end()\n  else step = "watching"', '  step = "watching"', "quitLeavesNothingRunning", "everythingSettles"],
+	['  opened = host === "gone" ? "stranger" : "host"', '  opened = "stranger"', "quitLeavesNothingRunning", "everythingSettles"],
+	["  inJob = true\n", "", "nothingRunsUnowned", "supervisorStartsShell"],
+	['  if (program === "running" && inJob) program = "ended"\n', "", "nothingRunsUnowned", "hostEndsSupervisor"],
+	["  else exitReported = true", "  else {\n    exitReported = true\n    handleHeld = false\n  }", "leftoversStayReachable", "supervisorReportsExit"],
+	['!exitReported || program === "running") return', "!exitReported) return", "leftoversKeepRunning", "supervisorFindsJobEmpty"],
 ];
 
 faults["eval-turn-hold"] = [

@@ -53,5 +53,6 @@ export function toPipeFallbackOptions(options: TerminalSessionOptions): PipeFall
 		cwd: options.cwd,
 		env: childEnvironment(options.env),
 		timeoutMs: options.timeoutMs,
+		...(options.windowsJobSupervisor === undefined ? {} : { windowsJobSupervisor: options.windowsJobSupervisor }),
 	};
 }
