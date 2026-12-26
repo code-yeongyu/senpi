@@ -15,7 +15,7 @@ import {
 import { daemonEnvironment } from "../../src/modes/rpc/host-daemon-env.ts";
 import { createHostDaemonPaths } from "../../src/modes/rpc/host-daemon-paths.ts";
 import { initialHostEnvironment, successorHostEnvironment } from "../../src/modes/rpc/host-spawn-environment.ts";
-import { serverMarker } from "./engine-trust-fixtures.ts";
+import { emptyMarker, serverMarker } from "./engine-trust-fixtures.ts";
 
 describe("a host daemon and the engine trust generation", () => {
 	it("never inherits a marker or a hop from the spawner's environment", () => {
@@ -63,6 +63,16 @@ describe("a host daemon and the engine trust generation", () => {
 			expect(parseEngineTrustMarker(env.SENPI_ENGINE_TRUST ?? "")?.restore, kind).toEqual({});
 			expect(env.SENPI_ENGINE_TRUST_HOP, kind).toBeUndefined();
 			expect(env.SSL_CERT_FILE, kind).toBe(serverMarker.defaults?.file);
+		}
+
+		recordAdoptedEngineTrust(emptyMarker);
+		for (const [kind, spawn] of Object.entries(spawns)) {
+			const env = spawn();
+			expect(env.NODE_EXTRA_CA_CERTS, kind).toBeUndefined();
+			expect(classifyTrustArrival(env, process.platform), kind).toEqual({
+				hop: false,
+				marker: { kind: "addressed", marker: { ...emptyMarker, restore: {} } },
+			});
 		}
 	});
 });

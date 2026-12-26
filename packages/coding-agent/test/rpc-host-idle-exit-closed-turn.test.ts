@@ -151,3 +151,83 @@ describe.skipIf(process.platform === "win32")("idle exit after a session closed 
 		expect(observer.messages.filter((record) => record.type === "session_closed")).toEqual([]);
 	}, 120_000);
 });
+
+// oh-my-openagent#14272: a client whose sessions on the host have all closed stops counting, though it stays connected.
+describe.skipIf(process.platform === "win32")("idle exit under a connected client that holds no session", () => {
+	const sessionless = (record: WireRecord) =>
+		record.decision === "idle" && (record.activity as WireRecord).connections === 0;
+
+	it("exits one idle window after the client's last session closed, with the client still connected", async ({
+		signal,
+	}) => {
+		const { qa, client, message, advance, exited, stderr } = await clockHostWithHeldTurn("own", signal);
+		const sessionId = openedSessionId(
+			await client.request({ id: "open", type: "open_session", cwd: qa.cwd, kind: "worker" }),
+		);
+		expect(await advance(0)).toMatchObject({ shuttingDown: false, decision: "active" });
+		const idle = message("activity", sessionless);
+
+		await client.request({ id: "close", type: "close_session", sessionId });
+		await idle;
+
+		expect(await advance(IDLE_EXIT_MS - 1)).toMatchObject({ shuttingDown: false, decision: "idle" });
+		// #8645: this same socket now only observes. Its reads must not renew the released lease.
+		expect(await client.request({ id: "poll", type: "list_sessions", observe: true })).toMatchObject({
+			success: true,
+		});
+		expect(await client.request({ id: "barrier", type: "get_protocol_info", observe: true })).toMatchObject({
+			success: true,
+		});
+		expect(await advance(IDLE_EXIT_MS)).toMatchObject({ shuttingDown: true, decision: "exit" });
+		expect(await exited).toEqual([0, null]);
+		expect(stderr()).toContain("senpi rpc host supervisor: idle shutdown");
+		await client.waitForClose();
+	});
+
+	// #8645: the last close releases the session, not a remote viewer's explicit lease.
+	it("retains a viewer lease acquired before the worker opened", async ({ signal }) => {
+		const { qa, client, advance, message } = await clockHostWithHeldTurn("held", signal);
+		await client.request({ id: "hold", type: "get_protocol_info", observe: true, hold_host: true });
+		const sessionId = openedSessionId(
+			await client.request({ id: "open", type: "open_session", cwd: qa.cwd, kind: "worker" }),
+		);
+		await client.request({ id: "close", type: "close_session", sessionId });
+		await client.request({ id: "poll", type: "list_sessions", observe: true });
+		expect(await advance(IDLE_EXIT_MS * 2)).toMatchObject({ shuttingDown: false, decision: "active" });
+		const idle = message("activity", sessionless);
+		await client.request({ id: "release", type: "get_protocol_info", observe: true, hold_host: false });
+		await idle;
+		expect(await advance(IDLE_EXIT_MS * 3)).toMatchObject({ shuttingDown: true, decision: "exit" });
+	});
+
+	it("honors a viewer lease on a connection that has already closed a worker", async ({ signal }) => {
+		const { qa, client, message, advance } = await clockHostWithHeldTurn("lease", signal);
+		const sessionId = openedSessionId(
+			await client.request({ id: "open", type: "open_session", cwd: qa.cwd, kind: "worker" }),
+		);
+		expect(await advance(0)).toMatchObject({ decision: "active" });
+		const idle = message("activity", sessionless);
+		await client.request({ id: "close", type: "close_session", sessionId });
+		await idle;
+		const lease = (hold: boolean) =>
+			client.request({ id: `hold-${hold}`, type: "get_protocol_info", observe: true, hold_host: hold });
+		await lease(true);
+		await message("activity", (record) => record.decision === "active");
+		expect(await advance(IDLE_EXIT_MS * 2)).toMatchObject({ shuttingDown: false, decision: "active" });
+		await lease(false);
+		await message("activity", sessionless);
+		expect(await advance(IDLE_EXIT_MS * 3)).toMatchObject({ shuttingDown: true, decision: "exit" });
+	});
+
+	it("stays up past the window while the connected client still holds an idle session", async ({ signal }) => {
+		const { qa, client, advance } = await clockHostWithHeldTurn("hld", signal);
+		const sessionId = openedSessionId(
+			await client.request({ id: "open", type: "open_session", cwd: qa.cwd, kind: "worker" }),
+		);
+		// A round trip after the open: the host's occupancy report for it has reached the supervisor.
+		await client.request({ id: "state", type: "get_state", sessionId });
+
+		expect(await advance(0)).toMatchObject({ shuttingDown: false, decision: "active" });
+		expect(await advance(IDLE_EXIT_MS * 10)).toMatchObject({ shuttingDown: false, decision: "active" });
+	});
+});

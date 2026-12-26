@@ -5,6 +5,7 @@ import { updateMcpServerConfig } from "./config-edit.ts";
 import type { McpServerDeclaredConfig } from "./config-schema.ts";
 import { collectAllPages } from "./expose/pagination.ts";
 import { McpManagerView } from "./manager-view.ts";
+import { reattachSession } from "./reattach.ts";
 import type { McpService } from "./service.ts";
 import type { McpServerSnapshot } from "./service-types.ts";
 import { buildMcpStatusRows, formatMcpStatus } from "./status.ts";
@@ -50,7 +51,7 @@ async function manage(
 		let disconnect: Array<() => void> = [];
 		const bind = (): void => {
 			for (const stop of disconnect) stop();
-			disconnect = service.getServerSnapshots().flatMap((snapshot) => {
+			disconnect = service.getOwnServerSnapshots(pi).flatMap((snapshot) => {
 				const connection = service.getConnection(snapshot.name);
 				return connection ? [connection.onStateChange(listener)] : [];
 			});
@@ -67,7 +68,7 @@ async function manage(
 	};
 	for (;;) {
 		const name = await view.menu(async () => {
-			const rows = await buildMcpStatusRows(service.getServerSnapshots(), (server) =>
+			const rows = await buildMcpStatusRows(service.getOwnServerSnapshots(pi), (server) =>
 				service.getServerExposureStatus(server),
 			);
 			return {
@@ -81,7 +82,7 @@ async function manage(
 							snapshot.configState === "enabled" ? snapshot.lifecycleState : snapshot.configState,
 							`${exposure.toolCount ?? "?"} tools`,
 							...(resources ? [`${resources.resources.length} resources`] : []),
-							exposure.mode ?? service.getAuthTarget(snapshot.name)?.config.exposure ?? "auto",
+							exposure.mode ?? service.getAuthTarget(snapshot.name, pi)?.config.exposure ?? "auto",
 							snapshot.source ?? "unknown",
 						].join(" · "),
 					};
@@ -95,8 +96,8 @@ async function manage(
 		let message: string | undefined;
 		for (;;) {
 			const action = await view.menu(() => {
-				const snapshot = service.getServerSnapshots().find((server) => server.name === name);
-				const config = service.getAuthTarget(name)?.config;
+				const snapshot = service.getOwnServerSnapshots(pi).find((server) => server.name === name);
+				const config = service.getAuthTarget(name, pi)?.config;
 				return {
 					title: `MCP server ${name}`,
 					details: [snapshot?.lastError, message].filter(Boolean).join("\n") || undefined,
@@ -107,7 +108,7 @@ async function manage(
 				};
 			}, subscribe);
 			if (action === undefined) break;
-			const snapshot = service.getServerSnapshots().find((server) => server.name === name);
+			const snapshot = service.getOwnServerSnapshots(pi).find((server) => server.name === name);
 			if (!snapshot) break;
 			if (action === "auth" || action === "logout") return { command: action, name };
 			message = undefined;
@@ -140,7 +141,7 @@ async function manage(
 						const choice = await view.menu(() => ({
 							title: `Exposure of ${name}`,
 							items: EXPOSURES.map((value) => ({ value, label: value })),
-							selected: service.getAuthTarget(name)?.config.exposure,
+							selected: service.getAuthTarget(name, pi)?.config.exposure,
 							confirmLabel: "save",
 							cancelLabel: "back",
 						}));
@@ -154,7 +155,7 @@ async function manage(
 						continue;
 					}
 					view.status(`MCP server ${name}`, "Applying configuration...");
-					await service.attachSession({ type: "session_start", reason: "reload" }, ctx, pi);
+					await reattachSession(service, ctx, pi);
 					message = "Configuration saved.";
 				} else if (action === "test" || action === "reconnect") {
 					view.status(`MCP server ${name}`, action === "test" ? "Testing..." : "Reconnecting...");
@@ -170,7 +171,11 @@ async function manage(
 }
 
 function isWritable(snapshot: McpServerSnapshot): boolean {
-	return snapshot.configState !== "untrusted" && (snapshot.source === "global" || snapshot.source === "project");
+	return (
+		snapshot.configState !== "untrusted" &&
+		snapshot.configState !== "invalid" &&
+		(snapshot.source === "global" || snapshot.source === "project")
+	);
 }
 
 function serverActions(

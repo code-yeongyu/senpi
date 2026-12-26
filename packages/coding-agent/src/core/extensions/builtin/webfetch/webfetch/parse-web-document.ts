@@ -1,4 +1,5 @@
 import { parseHTML } from "linkedom";
+import { checkPageDepth } from "../../../../html-page-depth.ts";
 
 function resolveWebUrl(value: string, base: string): URL | undefined {
 	try {
@@ -11,6 +12,7 @@ function resolveWebUrl(value: string, base: string): URL | undefined {
 
 /** Parse inert HTML without installing globals, running scripts, or loading resources. */
 export function parseWebDocument(html: string, url: string): Document {
+	checkPageDepth(html);
 	const parsed = parseHTML(html).document;
 	const document =
 		parsed.documentElement?.localName === "html"

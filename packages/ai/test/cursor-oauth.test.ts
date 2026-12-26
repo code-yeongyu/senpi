@@ -2,11 +2,15 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cursorOAuth } from "../src/auth/oauth/cursor.ts";
 import type { AuthEvent, OAuthCredential } from "../src/auth/types.ts";
 import { builtinProviders } from "../src/providers/all.ts";
+import { classifyOAuthRefreshFailure, OAuthReauthorizationRequiredError } from "../src/utils/oauth-refresh-error.ts";
 
 const neverAbortedSignal = new AbortController().signal;
 
 const POLL_URL = "https://api2.cursor.sh/auth/poll";
+const TOKEN_URL = "https://api2.cursor.sh/oauth/token";
 const REFRESH_URL = "https://api2.cursor.sh/auth/exchange_user_api_key";
+/** The Cursor CLI's OAuth client: the official CLI renews this provider's login (redirectTarget=cli) with it. */
+const CURSOR_CLIENT_ID = "cli";
 
 function jsonResponse(body: unknown, status = 200): Response {
 	return new Response(JSON.stringify(body), {
@@ -60,27 +64,37 @@ function refreshCursorForTest(refreshToken: string): Promise<OAuthCredential> {
 	);
 }
 
-/**
- * Fakes only what the flow uses (`setTimeout`/`clearTimeout` for the poll
- * sleep, `Date` for expiry math) so `setImmediate` stays real and
- * {@link flushUntilPollScheduled} can yield genuine event-loop turns.
- */
+/** Fakes only what the flow uses: `setTimeout`/`clearTimeout` for the poll sleep, `Date` for expiry math. */
 function useCursorFakeTimers(): void {
 	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
 }
 
 /**
- * login() awaits real (threadpool) crypto for PKCE before scheduling its
- * first poll sleep; each real event-loop turn lets that crypto complete, so
- * subsequent fake-timer advances are deterministic even when the whole suite
- * runs in parallel.
+ * Starts a login and exposes when its first poll sleep is scheduled. login()
+ * awaits real (threadpool) PKCE crypto, then notifies `progress` and enters
+ * the poll loop in the same synchronous step, so the `progress` event
+ * (subscribed before login starts) marks the poll timer as armed however long
+ * the crypto took. A login that settles first fails the wait instead of hanging.
  */
-async function flushUntilPollScheduled(): Promise<void> {
-	for (let i = 0; i < 2000; i++) {
-		if (vi.getTimerCount() > 0) return;
-		await new Promise((resolve) => setImmediate(resolve));
-	}
-	throw new Error("Login never scheduled its first poll");
+function startCursorLogin(options?: { signal?: AbortSignal; onEvent?: (event: AuthEvent) => void }): {
+	login: Promise<OAuthCredential>;
+	firstPollScheduled: Promise<void>;
+} {
+	const progress = Promise.withResolvers<void>();
+	const login = loginCursorForTest({
+		signal: options?.signal,
+		onEvent: (event) => {
+			options?.onEvent?.(event);
+			if (event.type === "progress") progress.resolve();
+		},
+	});
+	const settledEarly = login.then(() => {
+		throw new Error("Login settled before scheduling its first poll");
+	});
+	const firstPollScheduled = Promise.race([progress.promise, settledEarly]).then(() => {
+		expect(vi.getTimerCount()).toBe(1);
+	});
+	return { login, firstPollScheduled };
 }
 
 describe("Cursor OAuth login", () => {
@@ -117,9 +131,9 @@ describe("Cursor OAuth login", () => {
 		);
 
 		const events: AuthEvent[] = [];
-		const loginPromise = loginCursorForTest({ onEvent: (event) => events.push(event) });
+		const { login: loginPromise, firstPollScheduled } = startCursorLogin({ onEvent: (event) => events.push(event) });
 
-		await flushUntilPollScheduled();
+		await firstPollScheduled;
 		const authUrlEvent = events.find((event) => event.type === "auth_url");
 		if (authUrlEvent?.type !== "auth_url") throw new Error("Expected an auth_url event");
 		const loginUrl = new URL(authUrlEvent.url);
@@ -168,11 +182,11 @@ describe("Cursor OAuth login", () => {
 		});
 		vi.stubGlobal("fetch", fetchMock);
 
-		const loginPromise = loginCursorForTest();
+		const { login: loginPromise, firstPollScheduled } = startCursorLogin();
 		const failure = expect(loginPromise).rejects.toThrow(
 			"Cursor login was rejected (HTTP 401: invalid_request: challenge mismatch)",
 		);
-		await flushUntilPollScheduled();
+		await firstPollScheduled;
 		await vi.advanceTimersByTimeAsync(1000);
 		await vi.advanceTimersByTimeAsync(1200);
 		await failure;
@@ -200,8 +214,8 @@ describe("Cursor OAuth login", () => {
 			}),
 		);
 
-		const loginPromise = loginCursorForTest();
-		await flushUntilPollScheduled();
+		const { login: loginPromise, firstPollScheduled } = startCursorLogin();
+		await firstPollScheduled;
 		for (let i = 0; i < 6; i++) {
 			await vi.advanceTimersByTimeAsync(10_000);
 		}
@@ -216,11 +230,11 @@ describe("Cursor OAuth login", () => {
 		});
 		vi.stubGlobal("fetch", fetchMock);
 
-		const loginPromise = loginCursorForTest();
+		const { login: loginPromise, firstPollScheduled } = startCursorLogin();
 		const failure = expect(loginPromise).rejects.toThrow(
 			"Cursor login polling failed after repeated network errors: socket hang up",
 		);
-		await flushUntilPollScheduled();
+		await firstPollScheduled;
 		for (let i = 0; i < 3; i++) {
 			await vi.advanceTimersByTimeAsync(10_000);
 		}
@@ -233,9 +247,9 @@ describe("Cursor OAuth login", () => {
 		const fetchMock = vi.fn(async () => jsonResponse({ message: "internal" }, 500));
 		vi.stubGlobal("fetch", fetchMock);
 
-		const loginPromise = loginCursorForTest();
+		const { login: loginPromise, firstPollScheduled } = startCursorLogin();
 		const failure = expect(loginPromise).rejects.toThrow("Cursor login polling failed (HTTP 500: internal)");
-		await flushUntilPollScheduled();
+		await firstPollScheduled;
 		for (let i = 0; i < 3; i++) {
 			await vi.advanceTimersByTimeAsync(10_000);
 		}
@@ -262,8 +276,8 @@ describe("Cursor OAuth login", () => {
 			}),
 		);
 
-		const loginPromise = loginCursorForTest();
-		await flushUntilPollScheduled();
+		const { login: loginPromise, firstPollScheduled } = startCursorLogin();
+		await firstPollScheduled;
 		for (let i = 0; i < 5; i++) {
 			await vi.advanceTimersByTimeAsync(10_000);
 		}
@@ -279,9 +293,9 @@ describe("Cursor OAuth login", () => {
 			vi.fn(async () => jsonResponse({ error: "not found" }, 404)),
 		);
 
-		const loginPromise = loginCursorForTest({ signal: controller.signal });
+		const { login: loginPromise, firstPollScheduled } = startCursorLogin({ signal: controller.signal });
 		const failure = expect(loginPromise).rejects.toThrow("Login cancelled");
-		await flushUntilPollScheduled();
+		await firstPollScheduled;
 		await vi.advanceTimersByTimeAsync(1000);
 		controller.abort();
 		await failure;
@@ -292,9 +306,9 @@ describe("Cursor OAuth login", () => {
 		const fetchMock = vi.fn(async () => jsonResponse({ error: "not found" }, 404));
 		vi.stubGlobal("fetch", fetchMock);
 
-		const loginPromise = loginCursorForTest();
+		const { login: loginPromise, firstPollScheduled } = startCursorLogin();
 		const failure = expect(loginPromise).rejects.toThrow("Cursor login timed out waiting for browser approval");
-		await flushUntilPollScheduled();
+		await firstPollScheduled;
 		await vi.runAllTimersAsync();
 		await failure;
 		expect(fetchMock).toHaveBeenCalledTimes(150);
@@ -307,9 +321,9 @@ describe("Cursor OAuth login", () => {
 			vi.fn(async () => jsonResponse({ accessToken: "only-access" })),
 		);
 
-		const loginPromise = loginCursorForTest();
+		const { login: loginPromise, firstPollScheduled } = startCursorLogin();
 		const failure = expect(loginPromise).rejects.toThrow("Invalid Cursor OAuth response field: refreshToken");
-		await flushUntilPollScheduled();
+		await firstPollScheduled;
 		await vi.advanceTimersByTimeAsync(1000);
 		await failure;
 	});
@@ -323,8 +337,8 @@ describe("Cursor OAuth login", () => {
 			vi.fn(async () => jsonResponse({ accessToken: "opaque-token", refreshToken: "refresh-1" })),
 		);
 
-		const loginPromise = loginCursorForTest();
-		await flushUntilPollScheduled();
+		const { login: loginPromise, firstPollScheduled } = startCursorLogin();
+		await firstPollScheduled;
 		await vi.advanceTimersByTimeAsync(1000);
 		const credential = await loginPromise;
 		expect(credential.expires).toBe(startTime.getTime() + 1000 + 3600_000 - 300_000);
@@ -338,23 +352,29 @@ describe("Cursor OAuth refresh", () => {
 		vi.useRealTimers();
 	});
 
-	it("exchanges the refresh token as a bearer and applies the rotated pair", async () => {
+	it("renews the session with the refresh grant and applies the rotated pair (senpi#2919)", async () => {
 		const now = Date.now();
 		const accessJwt = fakeJwt({ exp: Math.floor(now / 1000) + 7200 });
 		let capturedInit: RequestInit | undefined;
+		let capturedUrl: string | undefined;
 		vi.stubGlobal(
 			"fetch",
 			vi.fn(async (input: unknown, init?: RequestInit) => {
-				expect(requestUrl(input)).toBe(REFRESH_URL);
+				capturedUrl = requestUrl(input);
 				capturedInit = init;
-				return jsonResponse({ accessToken: accessJwt, refreshToken: "rotated-refresh" });
+				return jsonResponse({ access_token: accessJwt, refresh_token: "rotated-refresh" });
 			}),
 		);
 
 		const credential = await refreshCursorForTest("old-refresh");
+		expect(capturedUrl).toBe(TOKEN_URL);
 		expect(capturedInit?.method).toBe("POST");
-		expect(capturedInit?.body).toBe("{}");
-		expect(new Headers(capturedInit?.headers).get("authorization")).toBe("Bearer old-refresh");
+		expect(JSON.parse(String(capturedInit?.body))).toEqual({
+			grant_type: "refresh_token",
+			client_id: CURSOR_CLIENT_ID,
+			refresh_token: "old-refresh",
+		});
+		expect(new Headers(capturedInit?.headers).get("authorization")).toBeNull();
 		expect(credential.access).toBe(accessJwt);
 		expect(credential.refresh).toBe("rotated-refresh");
 		expect(credential.expires).toBeGreaterThan(now);
@@ -365,7 +385,7 @@ describe("Cursor OAuth refresh", () => {
 		for (const refreshField of [undefined, ""]) {
 			vi.stubGlobal(
 				"fetch",
-				vi.fn(async () => jsonResponse({ accessToken: accessJwt, refreshToken: refreshField })),
+				vi.fn(async () => jsonResponse({ access_token: accessJwt, refresh_token: refreshField })),
 			);
 			const credential = await refreshCursorForTest("old-refresh");
 			expect(credential.refresh).toBe("old-refresh");
@@ -405,12 +425,82 @@ describe("Cursor OAuth refresh", () => {
 	it("rejects a refresh response with a missing access token", async () => {
 		vi.stubGlobal(
 			"fetch",
-			vi.fn(async () => jsonResponse({ refreshToken: "rotated" })),
+			vi.fn(async () => jsonResponse({ refresh_token: "rotated" })),
 		);
 
 		await expect(refreshCursorForTest("old-refresh")).rejects.toThrow(
-			"Invalid Cursor OAuth response field: accessToken",
+			"Invalid Cursor OAuth response field: access_token",
 		);
+	});
+
+	it("maps shouldLogout to a permanent re-login failure (senpi#2919)", async () => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => jsonResponse({ access_token: "", shouldLogout: true })),
+		);
+
+		let caught: unknown;
+		try {
+			await refreshCursorForTest("old-refresh");
+		} catch (error) {
+			caught = error;
+		}
+		expect(caught).toBeInstanceOf(OAuthReauthorizationRequiredError);
+		expect((caught as OAuthReauthorizationRequiredError).code).toBe("invalid_grant");
+		expect(classifyOAuthRefreshFailure(caught)).toBe("permanent");
+	});
+
+	it("never sends a DPoP-bound session_rt_ refresh token through the plain grant", async () => {
+		const fetchMock = vi.fn(async () => jsonResponse({ access_token: "unused" }));
+		vi.stubGlobal("fetch", fetchMock);
+
+		let caught: unknown;
+		try {
+			await refreshCursorForTest("session_rt_dpop_bound");
+		} catch (error) {
+			caught = error;
+		}
+		expect(caught).toBeInstanceOf(OAuthReauthorizationRequiredError);
+		expect(classifyOAuthRefreshFailure(caught)).toBe("permanent");
+		expect(fetchMock).not.toHaveBeenCalled();
+	});
+
+	it("treats a 5xx refresh failure as transient (senpi#2919)", async () => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => jsonResponse({ error: "internal" }, 500)),
+		);
+
+		let caught: unknown;
+		try {
+			await refreshCursorForTest("old-refresh");
+		} catch (error) {
+			caught = error;
+		}
+		expect(caught).toBeDefined();
+		expect(classifyOAuthRefreshFailure(caught)).toBe("transient");
+	});
+
+	it("still exchanges a dashboard API key at the key exchange (senpi#2919)", async () => {
+		const now = Date.now();
+		const accessJwt = fakeJwt({ exp: Math.floor(now / 1000) + 7200 });
+		let capturedInit: RequestInit | undefined;
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async (input: unknown, init?: RequestInit) => {
+				expect(requestUrl(input)).toBe(REFRESH_URL);
+				capturedInit = init;
+				return jsonResponse({ accessToken: accessJwt, refreshToken: "rotated-refresh" });
+			}),
+		);
+
+		const credential = await refreshCursorForTest("crsr_dashboard_key");
+		expect(capturedInit?.method).toBe("POST");
+		expect(capturedInit?.body).toBe("{}");
+		expect(new Headers(capturedInit?.headers).get("authorization")).toBe("Bearer crsr_dashboard_key");
+		expect(credential.access).toBe(accessJwt);
+		expect(credential.refresh).toBe("rotated-refresh");
+		expect(credential.expires).toBeGreaterThan(now);
 	});
 });
 

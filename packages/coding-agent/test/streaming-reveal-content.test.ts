@@ -3,6 +3,17 @@ import { describe, expect, test } from "vitest";
 import { BlockUnitCounter, buildDisplayMessage, visibleUnits } from "../src/modes/interactive/streaming-reveal.ts";
 import { makeMessage, textAt, thinkingAt } from "./helpers/streaming-reveal.ts";
 
+// Window ends land inside emoji surrogate pairs, ZWJ sequences, combining runs, jamo and regional-indicator pairs.
+const MIXED_SCRIPTS =
+	"ab 中文 \u{1F468}\u200D\u{1F469}\u200D\u{1F467}\u200D\u{1F466}x e\u0301\u0323 \u1100\u1161\u11A8\uAC00\u11A8 🇰🇷🇯🇵🇺 \u0915\u094D\u0937\u093F 👍🏽👍🏽 1\uFE0F\u20E3 a\r\nb \u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F} 😀😀😀 ok";
+const MIXED_SCRIPT_PREFIXES = Array.from(MIXED_SCRIPTS).map((_, index, codePoints) =>
+	codePoints.slice(0, index + 1).join(""),
+);
+
+function clusterEnds(text: string): number[] {
+	return Array.from(getGraphemeSegmenter().segment(text), ({ index, segment }) => index + segment.length);
+}
+
 function fullSlice(text: string, units: number): string {
 	if (units <= 0) return "";
 	const segments = [...getGraphemeSegmenter().segment(text)];
@@ -16,6 +27,9 @@ describe("BlockUnitCounter", () => {
 		["CJK", ["中", "中文", "中文汉"]],
 		["emoji ZWJ", ["👨", "👨‍👩", "👨‍👩‍👧", "👨‍👩‍👧‍👦", "👨‍👩‍👧‍👦!"]],
 		["combining marks", ["e", "e\u0301", "e\u0301x", "e\u0301x\u0323"]],
+		["Hangul and astral", ["한", "한글", "한글\u{20000}", "한글\u{20000}\u{1F600}", "한글\u{20000}\u{1F600}!"]],
+		["fast path then joining", ["ab", "ab한", "ab한\u0301", "ab한\u0301\u{1F1F0}", "ab한\u0301\u{1F1F0}\u{1F1F7}"]],
+		["mixed scripts one code point at a time", MIXED_SCRIPT_PREFIXES],
 	] as const)(
 		"#given an append-only %s stream #when counting and slicing deltas #then matches a full grapheme recount",
 		(_name, sequence) => {
@@ -29,6 +43,21 @@ describe("BlockUnitCounter", () => {
 			}
 		},
 	);
+
+	test("#given every prefix of mixed scripts #when slicing from scratch and then further #then matches a full grapheme recount", () => {
+		for (const text of MIXED_SCRIPT_PREFIXES) {
+			const ends = clusterEnds(text);
+			const expected = (units: number): string =>
+				units <= 0 ? "" : units > ends.length ? text : text.slice(0, ends[units - 1]);
+			for (let units = 0; units <= ends.length + 1; units++) {
+				for (const step of [1, 2, 3, 5]) {
+					const counter = new BlockUnitCounter();
+					expect(counter.slice(0, text, units)).toBe(expected(units));
+					expect(counter.slice(0, text, units + step)).toBe(expected(units + step));
+				}
+			}
+		}
+	});
 
 	test("#given a cached short suffix #when text appends #then slices the new grapheme through the fast path", () => {
 		const counter = new BlockUnitCounter();

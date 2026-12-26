@@ -77,12 +77,12 @@ describe("session selector rename", () => {
 	});
 
 	it("enters rename mode on Ctrl+R and submits with Enter", async () => {
-		const sessions = [makeSession({ id: "a", name: "Old" })];
+		const session = makeSession({ id: "a", name: "Old" });
 		const renameSession = vi.fn(async () => {});
 
 		const keybindings = new KeybindingsManager();
 		const selector = new SessionSelectorComponent(
-			async () => sessions,
+			async () => [session],
 			async () => [],
 			() => {},
 			() => {},
@@ -100,12 +100,12 @@ describe("session selector rename", () => {
 		expect(output).toContain("Rename Session");
 		expect(output).not.toContain("Resume Session");
 
-		// Type and submit
+		// senpi#9131: typing continues the prefilled session name.
 		selector.handleInput("X");
 		selector.handleInput("\r");
 		await flushPromises();
 
 		expect(renameSession).toHaveBeenCalledTimes(1);
-		expect(renameSession).toHaveBeenCalledWith(sessions[0]!.path, "XOld");
+		expect(renameSession).toHaveBeenCalledWith(session.path, "OldX");
 	});
 });

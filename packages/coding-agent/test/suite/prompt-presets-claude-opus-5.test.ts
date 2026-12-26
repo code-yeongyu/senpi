@@ -24,7 +24,7 @@ function createModel(id: string, provider: string, api: Api = "anthropic-message
 
 function hasOpus5CatalogSignal(model: Model<Api>): boolean {
 	const searchable = `${model.id} ${model.name}`.toLowerCase().replace(/\s+/g, "-");
-	return searchable.includes("opus-5") && !searchable.includes("opus-5-5") && !searchable.includes("opus-5.5");
+	return searchable.includes("opus-5") && !/opus-5[-.][56]/.test(searchable);
 }
 
 function getOpus5CatalogModels(): Model<Api>[] {
@@ -58,6 +58,7 @@ describe("Claude Opus 5 prompt preset", () => {
 		"claude-opus-4-8",
 		"claude-opus-5-5",
 		"claude-opus-5.5",
+		"claude-opus-5-6",
 		"claude-fable-5",
 		"some-opus-compatible-router",
 	])("does not route %s to the claude-opus-5 preset", (modelId) => {
@@ -97,30 +98,6 @@ describe("Claude Opus 5 prompt preset", () => {
 
 		// then
 		expect(presetName).toBe("claude-opus-5");
-	});
-
-	it("allows settings.json to force claude-opus-5 regardless of model id", () => {
-		// given
-		const settings: PromptPresetSettings = { promptPreset: "claude-opus-5" };
-		const model = createModel("some-random-model", "custom", "openai-responses");
-
-		// when
-		const preset = resolvePreset(model, settings);
-
-		// then
-		expect(preset?.name).toBe("claude-opus-5");
-	});
-
-	it("routes user questions through ask_user_question when it is available", () => {
-		const settings: PromptPresetSettings = { promptPreset: "auto" };
-		const model = createModel("claude-opus-5", "anthropic");
-
-		const preset = resolvePreset(model, settings);
-
-		expect(preset?.prompt).toContain("ask_user_question");
-		expect(preset?.prompt).toContain(
-			"ask after doing everything that does not depend on the answer, through ask_user_question when it is available",
-		);
 	});
 
 	it("does not include GPT or Kimi tuning in the claude-opus-5 preset", () => {

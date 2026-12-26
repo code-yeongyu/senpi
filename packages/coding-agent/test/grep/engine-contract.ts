@@ -1,6 +1,6 @@
-import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -44,7 +44,7 @@ export function describeEngineContract(name: string, makeEngine: () => Promise<G
 		}
 		function trackSpawn() {
 			const calls: string[][] = [];
-			const children: ChildProcessWithoutNullStreams[] = [];
+			const children: ChildProcess[] = [];
 			const launch: NonNullable<RgEngineOptions["spawn"]> = (command, args, options) => {
 				calls.push(args);
 				const child = spawn(command, args, options);
@@ -139,12 +139,13 @@ export function describeEngineContract(name: string, makeEngine: () => Promise<G
 			for (const mode of ["content", "count", "files"] as const) {
 				const result = await search(root, { mode });
 				expect(result.filesSearched).toBe(14);
-				expect(result.skippedBinary).toBe(2);
+				// big-late-nul.txt holds its NUL past 4 MiB; full-file detection skips it (senpi#8025).
+				expect(result.skippedBinary).toBe(3);
 			}
 		});
 		it("files_searched_is_sorted_prefix_under_cap", async () => {
 			const root = await corpus();
-			expect((await search(root, { maxCount: 3, maxCountPerFile: 1 })).filesSearched).toBe(5);
+			expect((await search(root, { maxCount: 3, maxCountPerFile: 1 })).filesSearched).toBe(9);
 			// The satisfying file is inside a normal-size segment, not at its boundary.
 			const small = await tree({ "a.ts": "needle\n", "b.ts": "needle\n", "z.ts": "needle\n" });
 			for (const mode of ["content", "count", "files"] as const) {
@@ -162,19 +163,24 @@ export function describeEngineContract(name: string, makeEngine: () => Promise<G
 				expect(result.filesSearched).toBe(2);
 			}
 		});
-		it("stdin_prefix_nul_skips_file", async () => {
+		it("large_files_searched_in_full_nul_anywhere_is_binary", async () => {
+			// senpi#8025: a match after byte 4 MiB used to be dropped, and a NUL there went unseen.
 			const root = await tree({
 				"a-large.txt": large(3000000),
 				"big-late-nul.txt": large(4500000),
+				"big.txt": large(),
 				"no-line.txt": Buffer.alloc(5 * MiB, "a"),
 			});
 			for (const mode of ["content", "count", "files"] as const) {
 				const result = await search(root, { mode });
-				expect(result.skippedBinary).toBe(1);
-				expect(result.prefixSearched).toBe(1);
-				expect(result.skippedOversized).toBe(1);
-				expect(result.counts).toEqual({ matches: mode === "files" ? null : 1, files: 1, exact: true });
-				expect(mode === "content" ? result.matches[0].path : result.fileCounts[0].path).toBe("big-late-nul.txt");
+				expect(result.skippedBinary).toBe(2);
+				expect(result.counts).toEqual({ matches: mode === "files" ? null : 2, files: 1, exact: true });
+				if (mode === "content")
+					expect(result.matches.map((row) => [row.path, row.line])).toEqual([
+						["big.txt", 1],
+						["big.txt", 2],
+					]);
+				else expect(result.fileCounts.map((file) => file.path)).toEqual(["big.txt"]);
 			}
 		});
 		it("count_mode_counts_physical_lines", async () => {
@@ -303,7 +309,6 @@ export function describeEngineContract(name: string, makeEngine: () => Promise<G
 				const root = await tree({ "a-large": large(), "z-small": "needle\n" });
 				const result = await search(root, { maxCount: 1 });
 				expect(result.matches.map((row) => row.path)).toEqual(["a-large"]);
-				expect(result.prefixSearched).toBe(1);
 				expect(result.limitReached).toBe(true);
 			});
 			it("capped_search_stops_after_ordered_prefix", async () => {
@@ -323,7 +328,7 @@ export function describeEngineContract(name: string, makeEngine: () => Promise<G
 				expect(result.filesSearched).toBe(1);
 				const searches = tracked.calls.filter((args) => args.includes("--json"));
 				expect(searches).toHaveLength(1);
-				expect(searches[0].filter((arg) => arg.startsWith("/") && arg.endsWith(".ts"))).toHaveLength(200);
+				expect(searches[0].slice(-200)).toEqual(Array.from({ length: 200 }, (_, i) => `/dev/fd/${i + 3}`));
 				expect(result.counts).toEqual({ matches: 1, files: 1, exact: false });
 			});
 			it("json_in_every_mode", async () => {
@@ -358,6 +363,7 @@ export function describeEngineContract(name: string, makeEngine: () => Promise<G
 					now: () => clock,
 					spawn: (command, args, options) => {
 						const child = spawn(command, args, options);
+						if (!child.stdout) throw new Error("missing test output pipe");
 						if (args.includes("--json") && ++segments === 2)
 							child.stdout.once("data", () => {
 								clock = 101;
@@ -385,7 +391,7 @@ export function describeEngineContract(name: string, makeEngine: () => Promise<G
 			it("timeout_kills_and_awaits_child", async () => {
 				const root = await tree({ "a.ts": "needle\n" });
 				vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-				let child: ChildProcessWithoutNullStreams | undefined;
+				let child: ChildProcess | undefined;
 				const engine = createRgEngine({
 					now: () => 0,
 					spawn: (command, args, options) => {
@@ -398,6 +404,7 @@ export function describeEngineContract(name: string, makeEngine: () => Promise<G
 							],
 							options,
 						);
+						if (!child.stdout) throw new Error("missing test output pipe");
 						child.stdout.once("data", () => vi.advanceTimersByTime(100));
 						return child;
 					},
@@ -444,9 +451,9 @@ export function describeEngineContract(name: string, makeEngine: () => Promise<G
 				const tracked = trackSpawn();
 				await createRgEngine({ spawn: tracked.launch }).search({ ...request, pattern: "--pre=should-never-run" });
 				const args = tracked.calls.find((call) => call.includes("--pre=should-never-run"));
-				expect(args?.slice(args.indexOf("--") + 1)).toEqual(["--pre=should-never-run", await realpath(root)]);
+				expect(args?.slice(args.indexOf("--") + 1)).toEqual(["--pre=should-never-run", "/dev/fd/3"]);
 				const controller = new AbortController();
-				let child: ChildProcessWithoutNullStreams | undefined;
+				let child: ChildProcess | undefined;
 				const engine = createRgEngine({
 					spawn: (command, args, options) => {
 						if (!args.includes("--json")) return spawn(command, args, options);
@@ -458,6 +465,7 @@ export function describeEngineContract(name: string, makeEngine: () => Promise<G
 							],
 							options,
 						);
+						if (!child.stdout) throw new Error("missing test output pipe");
 						child.stdout.once("data", () => controller.abort());
 						return child;
 					},

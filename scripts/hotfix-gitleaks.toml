@@ -1,0 +1,11 @@
+# Scoped gitleaks config for hotfix release scans (senpi#8581).
+# Keeps every default gitleaks rule active; only exempts 64-hex SHA-256 checksums
+# inside the generated model catalog integrity manifest (validated by check:model-data).
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "SHA-256 digests in generated model catalog integrity manifest"
+paths = ['''^packages/ai/src/providers/data/\.manifest\.json$''']
+regexTarget = "secret"
+regexes = ['''^[0-9a-f]{64}$''']

@@ -39,7 +39,7 @@ Discovery rules:
 - In all skill locations, directories containing `SKILL.md` are discovered recursively
 - In `~/.agents/skills/` and project `.agents/skills/`, root `.md` files are ignored, but nested `.md` files in grouping folders are discovered when they declare skill frontmatter
 - Root Markdown files other than `SKILL.md` that do not look like skills are ignored silently
-- `.gitignore`, `.ignore` and `.fdignore` files inside a skill location hide the folders and files they list. A symlinked entry is not hidden by the ignore files above it: it belongs to another tree, so a skill linked in from its own repository loads even when the location's `.gitignore` lists the link. The linked tree's own ignore files still apply inside it. To keep git ignoring a link, list it in `.git/info/exclude`; to stop loading a linked skill on purpose, exclude it with the settings `skills` array (`!pattern` or `-path`, see [Settings](settings.md))
+- `.gitignore`, `.ignore` and `.fdignore` files inside a skill location hide the folders and files they list. A symlinked folder or root-level `.md` file is not hidden by the ignore files above it: it belongs to another tree, so a skill linked in from its own repository loads even when the location's `.gitignore` lists the link. The linked tree's own ignore files still apply inside it. A symlinked `SKILL.md` inside a skill folder is still subject to the ignore rules that apply there. To keep git ignoring a link, list it in `.git/info/exclude`; to stop loading a linked skill on purpose, exclude it with the settings `skills` array (`!pattern` or `-path`, see [Settings](settings.md))
 
 Disable discovery with `--no-skills` (explicit `--skill` paths still load).
 
@@ -241,6 +241,11 @@ Declared skills with missing descriptions are not loaded. Malformed `SKILL.md` f
 
 Name collisions (same name from different locations) warn and keep the first skill found.
 
+Clients displaying resource diagnostics can distinguish warnings by their optional `category`.
+`skill-ignored` means an ignore file hid a skill; `path` identifies its `SKILL.md`.
+It is distinct from `skill-link-blocked` (a link was not allowed) and `size-limit` (a resource exceeded a size limit).
+Warnings without a category can still be displayed using their `message`.
+
 ## Example
 
 ```
@@ -283,7 +288,7 @@ cd /path/to/brave-search && bun install
 
 Senpi contributes built-in skills conditionally based on available credentials and capabilities.
 
-**gpt-image-gen** is contributed by the `imagegen` builtin extension when image-generation credentials exist (stored OpenAI key, `OPENAI_API_KEY`, or an OpenAI-compatible gateway). It is the GPT Image 2.5 prompting guide: tool routing (native `image_generation` server tool vs. the client `generate_image` tool), model selection, a specificity policy (normalize specific requests, add concreteness only to generic ones), verbatim quoted text, reference roles and end-state edits, transparent assets, output formats, multi-turn refinement, and a result checklist. For `generate_image`, `model` selects `gpt-image-2.5-sunburst` (default, most capable), `gpt-image-2.5-flare` (speed), or `gpt-image-2`; `quality` accepts `auto`, `low`, `medium`, `high`, `xhigh`, or `max`; `size` accepts `auto`, presets, or validated custom dimensions; `background`, `output_format` (`png`/`jpeg`/`webp`), `output_compression` (jpeg/webp), and `moderation` shape the output, and the saved extension follows the delivered bytes. `reference_image_paths` supplies 1-5 local images; `mask_image_path` adds an alpha mask for local repaints. Only the native server tool returns a `revised_prompt`.
+**gpt-image-gen** is contributed by the `imagegen` builtin extension when image-generation credentials exist (stored OpenAI key, `OPENAI_API_KEY`, or an OpenAI-compatible gateway). It is the GPT Image 2.5 prompting guide: tool routing (native `image_generation` server tool vs. the client `generate_image` tool, which is eval-only like `bash`: hidden from the direct tool list whenever an `eval` tool exists and called as `tool.generate_image({ prompt: "..." })` inside a cell), model selection, a specificity policy (normalize specific requests, add concreteness only to generic ones), verbatim quoted text, reference roles and end-state edits, transparent assets, output formats, multi-turn refinement, and a result checklist. For `generate_image`, `model` selects `gpt-image-2.5-sunburst` (default, most capable), `gpt-image-2.5-flare` (speed), or `gpt-image-2`; `quality` accepts `auto`, `low`, `medium`, `high`, `xhigh`, or `max`; `size` accepts `auto`, presets, or validated custom dimensions; `background`, `output_format` (`png`/`jpeg`/`webp`), `output_compression` (jpeg/webp), and `moderation` shape the output, and the saved extension follows the delivered bytes. `reference_image_paths` supplies 1-5 local images; `mask_image_path` adds an alpha mask for local repaints. Only the native server tool returns a `revised_prompt`.
 
 Skill visibility refreshes at startup and on `/reload`. Mid-session credential changes (login, environment variable updates) take effect on the tool and injector immediately but are reflected in the skill list only after the next reload.
 

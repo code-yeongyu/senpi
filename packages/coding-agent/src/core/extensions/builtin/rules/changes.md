@@ -2,6 +2,66 @@
 
 Vendored from [`code-yeongyu/pi-rules`](https://github.com/code-yeongyu/pi-rules) (see `external-versions.json`).
 
+## 2026-10-22 - AGENTS.override.md replaces same-directory AGENTS.md / CLAUDE.md (senpi#3948)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/rules/rules/constants.ts`: `AGENTS.override.md` is a project single file ahead of `AGENTS.md` (source priority 6; `AGENTS.md`, `CLAUDE.md`, `CONTEXT.md` move to 7-9). New `OVERRIDDEN_SINGLE_FILES` names the files it replaces.
+- `packages/coding-agent/src/core/extensions/builtin/rules/rules/types.ts`: `RuleSource` gains `"AGENTS.override.md"`.
+- `packages/coding-agent/src/core/extensions/builtin/rules/rules/finder.ts`: when a walked directory has `AGENTS.override.md`, that directory's `AGENTS.md` and `CLAUDE.md` are not returned. Other directories, `CONTEXT.md`, `.github/copilot-instructions.md` and rule directories are unchanged.
+- `packages/coding-agent/test/suite/regressions/issue-3948-agents-override-read-injection.test.ts` covers the static block, the native-context dedup, nested reads and a directory without an override.
+
+### Why
+
+The native context loader already loads `AGENTS.override.md` instead of `AGENTS.md` / `CLAUDE.md` from the same directory. This builtin did not know the file: with a root override it still put the shadowed root `AGENTS.md` into the static block (the native dedup only skips paths the loader read), and nested reads injected a subdirectory's `AGENTS.md` / `CLAUDE.md` instead of its override.
+
+### Why an extension could not handle it
+
+Candidate discovery is private to this builtin; another extension cannot remove a file from its candidates or from the block it already appended.
+
+### Expected merge conflict zones
+
+- LOW in `rules/constants.ts` (`PROJECT_SINGLE_FILES`, `SOURCE_PRIORITY`), `rules/types.ts` (`RuleSource`), and the single-file loop plus `toProjectSingleFileSource` in `rules/finder.ts`. Propose upstream in `code-yeongyu/pi-rules`.
+
+## 2026-12-11 - Rule truncation notices name the path literally (senpi#8542)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/rules/rules/truncator.ts`: `truncationNotice` fills `{path}` through a replacer function.
+
+### Why
+
+- `String.prototype.replace` / `replaceAll` with a string value expands `$&`, `$'`, `` $` `` and `$$` (ECMAScript `GetSubstitution`), so text this code does not author was rewritten on insertion (senpi#8542).
+
+### Why an extension could not handle it
+
+- The substitution happens inside this module before any hook sees the result.
+
+### Expected merge conflict zones
+
+- LOW: the one changed call per file.
+
+## 2026-11-28 - Rules honour the instruction scope (omo#15455, #7665)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/rules/index.ts` and `packages/coding-agent/src/core/extensions/builtin/rules/commands.ts`: copy `ctx.instructionScope` into the engine config on every hook and command.
+- `packages/coding-agent/src/core/extensions/builtin/rules/rules/types.ts`: `PiRulesConfig.instructionScope?`.
+- `packages/coding-agent/src/core/extensions/builtin/rules/rules/engine.ts`: with `agentDirOnly`, discovery passes `skipUserHome`; project-root lookups and `widenToRepositoryRoot` receive the scope; the candidate cache key includes `skipUserHome`.
+- `packages/coding-agent/src/core/extensions/builtin/rules/rules/project-root.ts`: `findProjectRoot(startPath, { markers?, scope? })` (was a positional `markers`) and `widenToRepositoryRoot(projectRoot, scope?)` stop where the scope says.
+
+### Why
+
+- The user-home sources (`~/.claude/CLAUDE.md`, `~/.config/opencode/AGENTS.md`, the `~/.pi|.omo|.opencode|.claude` rules directories) reached every session regardless of `--no-context-files`; `~/.claude/CLAUDE.md` is often a link to `~/AGENTS.md` (omo#15455).
+
+### Why an extension could not handle it
+
+- This is the builtin itself.
+
+### Expected merge conflict zones
+
+- MEDIUM: `findProjectRoot` signature (upstream pi-rules positional `markers`); the engine's discovery call sites.
+
 ## 2026-09-24 - Sync with pi-rules 0.2.0 (senpi#2079)
 
 ### What changed

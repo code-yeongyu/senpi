@@ -1,3 +1,1039 @@
+## 2026-12-25 - The moved-path guard skips the names below a missing folder (senpi#9642)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/walk.ts`: `movedPathWalk` takes an optional `firstMissing` and starts above that folder, unless the home lies below it.
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/resolve-async.ts`: the probe passes the missing folder it already knows, and `locationOfGuess` joins the names after the last `..` once.
+
+### Why
+
+- The probe already answered every breadcrumb below a missing folder without a lookup, but it still built one path per name for it.
+
+### Why an extension could not handle it
+
+- This is the built-in guard.
+
+### Expected merge conflict zones
+
+- LOW: `movedOnce` in `walk.ts`, `whereMoved` and `locationOfGuess` in `resolve-async.ts`.
+
+## 2026-12-24 - service-tier keeps no fast-mode state of its own (senpi#9580)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/service-tier.ts`: the extension drops its copies of the fast-mode flag and of the remembered tier, and sends the tier the session computes. Before each turn, a session started on a `-fast` model runs on that model if its chain names the base model at that moment, else on the base model in fast mode. That also covers a chain sent with `set_retry_fallback` or edited later. Turning fast mode off while the base model answers as the fallback selects the base model. The handler does nothing in a preview and is registered `previewSafe`, so prompt sizes and the prompt-cache prewarm keep working.
+
+### Why
+
+- On the base model with fast mode on, the fallback controller took the base entry of the chain for the rung in flight and skipped the standard tier.
+
+### Why an extension could not handle it
+
+- This is the extension that owns the swap and `/fast`.
+
+### Expected merge conflict zones
+
+- MEDIUM: the `session_start`, `model_select` and `before_provider_request` handlers and `applyFastMode` in `service-tier.ts`.
+
+## 2026-12-24 - Check the first slow lookup off the file pool (senpi#9608)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/lookups.ts`: ask the gate's helper for the same lookup after 250 ms, within the original two seconds.
+
+### Why
+
+- A busy file pool delayed the first lookup even when the helper could answer it.
+
+### Why an extension could not handle it
+
+- The built-in guard owns the gate and the refusal decision.
+
+### Expected merge conflict zones
+
+- LOW: `createCallLookups`.
+
+## 2026-12-24 - The guard's lookups leave out the new identity lookup (senpi#9596)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/lookups.ts`: the type of its lookups excludes `identity`. No behaviour changes.
+
+### Why
+
+- The lookup helper answers one more question, which this guard does not ask.
+
+### Why an extension could not handle it
+
+- It is a type inside this builtin.
+
+### Expected merge conflict zones
+
+- LOW: the `Lookup` type and `HERE` in `lookups.ts`.
+
+## 2026-12-24 - The moved-path guard limits each lookup, not the whole call (senpi#9549, senpi#9556)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/lookups.ts`: every lookup in this process has 2 s. `waitsFor` is gone.
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/index.ts`, `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/resolve-async.ts`: a call has no deadline of its own. Its check ends when it is stopped and at the first lookup that fails, and starts no further file access then. The question whether a folder moved here has no shared deadline either.
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/lookup-gate.ts`: when a lookup ends, every one that waits looks again, so none waits behind another that hangs.
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/command-paths.ts`: a command's own standard streams are not looked up.
+- `packages/machine-ops/src/files/lookup-helper.ts`: the helper has 10 s to start, and one that ended between two lookups is replaced.
+
+### Why
+
+- On a slow disk or a busy machine ordinary commands were refused although every lookup answered.
+
+### Why an extension could not handle it
+
+- The guard is a built-in extension.
+
+### Expected merge conflict zones
+
+- LOW: `refusal` in `index.ts` and `createCallLookups` in `lookups.ts`.
+
+## 2026-11-09 - A required question answered only in part refuses the gated action (senpi#2966)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/ask-user/format.ts`: `formatBody` now routes a required call to the gated branch whenever any question is unanswered, including settlements of `answered` and `comment-submitted`. `formatGatedNoAnswer` renders the partial case as "The user answered only part of the question.", the answered lines as real answers, an `Unanswered:` line naming the unanswered questions, and the partial-specific refusal "The unanswered question still gates the action: do not take the action it gates until it is answered. Keep that action pending and end the turn.". A comment-only reply to a required question still gates, but its reason line says "The user left a comment without answering the question." and the comment itself survives in the rendering and in `words`, exactly as the non-gated `comment-submitted` branch renders it. A fully answered required call and all non-required renderings are unchanged. A typed message that answers a required question while it waits (`resolvedBy: "typed_message"`, senpi#3774) is the answer itself and is never gated.
+
+### Why
+
+- A required multi-question call that settled as `answered` with some questions still in `unanswered` read as an ordinary partial answer, with no instruction to hold the gated action, so the model could act on a question the user never answered (senpi#2966).
+
+### Why an extension could not handle it
+
+- The answer text is rendered by the ask-user builtin itself before the model sees the tool result; no extension hook rewrites tool-result text after formatting.
+
+### Expected merge conflict zones
+
+- LOW: the gated-branch condition in `formatBody` and the partial-answer branch in `formatGatedNoAnswer`.
+
+## 2026-12-23 - Account commands know stored accounts while auth.json is locked (senpi#9434, PR #9459)
+
+### What changed
+
+- `anthropic-subscription/account-command.ts`, `gpt-account.ts`, `account/index.ts`: read the store with `readWhileBusy()` before listing; `/claude-account` also before pin, unpin, remove and unblock.
+- `anthropic-subscription/account-list.ts`, `account-list-view.ts`: a blank account says why.
+
+### Why
+
+- Memory is empty when another process held the lock at startup, and "not loaded" was shown as "none".
+
+### Why an extension could not handle it
+
+- These are the built-in account extensions.
+
+### Expected merge conflict zones
+
+- LOW: `showAccounts()` in each command.
+
+## 2026-12-22 - The moved-path guard refuses every call it could not check to the end (senpi#9424, senpi#9430, senpi#9433, PR #9428)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/index.ts`: one rule. Every path a call names is checked, within one deadline of 2 seconds for the whole call. A path that is not finished, or whose lookup fails, refuses the call, and the refusal names the path and the reason. The limit of 64 paths, the deadline per step, the probe order and the text fallback for the rest are gone. A call of an unclassified tool with more than 4096 text values is refused instead of scanned in part.
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/resolve-async.ts`: a step that fails throws instead of answering "not moved". A missing breadcrumb or `.git` is an answer, a file where a folder would have to be too, and a folder that another user has closed: there the folder's own place decides. The paths of a call share the lookups of their common folders.
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/impossible-name.ts`: new; a name the file system itself calls too long is an answer too, after the folder before it was resolved. No length is hard-coded.
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/lookup-gate.ts`, `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/lookups.ts`: new; the guard has one lookup in flight per worker, so a mount that never answers takes one file thread and not all four. While it hangs, checks run in a helper process that names each folder before it touches it; a mount that does not answer within 1 second is refused as a whole, without another lookup, until the lookups on it have ended.
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/known-moves.ts`, `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/walk.ts`, `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/breadcrumb-trust.ts`: what the fallback needed is removed; trust files that fail to open for another reason than absence are errors.
+
+### Why
+
+- "I do not know" was treated as "not moved": after a slow lookup, for a symlink that was not resolved, and for every path after the 64th.
+
+### Why an extension could not handle it
+
+- This is the builtin extension that owns the check.
+
+### Expected merge conflict zones
+
+- LOW: fork-only files.
+
+## 2026-12-22 - Slow-command reminder and recommended model for Opus 5.6 (senpi#9393)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/slow-command-reminder/index.ts`: new; on Opus 5.6, a command over 15 seconds adds Anthropic's reminder, at most once a minute.
+- `packages/coding-agent/src/core/extensions/builtin/index.ts`: register it.
+- `packages/coding-agent/src/core/extensions/builtin/recommended-models/index.ts`: recommend `claude-opus-5-6` at medium first.
+
+### Why
+
+- Anthropic measured a larger time saving from the reminder after the command than from the same text in the system prompt.
+
+### Why an extension could not handle it
+
+- It is a built-in extension.
+
+### Expected merge conflict zones
+
+- LOW: one registration line in `packages/coding-agent/src/core/extensions/builtin/index.ts`.
+
+## 2026-12-21 - Add /redraw (senpi#9302)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/redraws.ts`: Register `/redraw`, which invalidates every component and forces a render from a cleared screen and scrollback. `/tui` shares the helper that borrows the running TUI.
+- `packages/coding-agent/src/core/extensions/builtin/command-names.ts`: List `redraw` among the builtin command names.
+
+### Why
+
+- A user had no way to repaint a screen left with stale cells short of resizing the terminal.
+
+### Why an extension could not handle it
+
+- It is an extension; it lives beside `/tui` in the `redraws` builtin.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/core/extensions/builtin/redraws.ts`, `packages/coding-agent/src/core/extensions/builtin/command-names.ts`.
+
+## 2026-12-20 - Ignore handoff events after shutdown (senpi#9235)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/handoff-hint/index.ts`: Prevent late events from restarting a retired hint timer.
+
+### Why
+
+- A pending event could rearm the timer after cleanup.
+
+### Why an extension could not handle it
+
+- The built-in hint owns the timer and its callbacks.
+
+### Expected merge conflict zones
+
+- Handoff hint shutdown and reload.
+
+## 2026-12-20 - Complete goal-wake registration (senpi#9225)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/command-names.ts`: Include goal-wake in the public list of reserved commands.
+
+### Why
+
+- The registered command could be shadowed because embedders did not see its name.
+
+### Why an extension could not handle it
+
+- The builtin owns its registration before external extensions run.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/core/extensions/builtin/command-names.ts`: builtin name inventory.
+
+## 2026-12-18 - Keep resume state across the compaction boundary (senpi#8934)
+
+### What changed
+
+- `handoff-hint/index.ts` obtains the first prompt usage, last reply time and dismissal on the selected branch.
+- `prompt-url-widget.ts` restores the last matching prompt URL across all branches and `repository-identity.ts` folds the latest valid repository record.
+
+### Why
+
+- Restoring these facts used to materialize the full conversation or walk every line.
+
+### Why an extension could not handle it
+
+- These builtin extensions own their restore rules. A separate extension cannot replace their startup handlers.
+
+### Expected merge conflict zones
+
+- Resume and session-start hooks in the three builtins.
+
+## 2026-12-18 - A recurring schedule waits for a usage-limit reset (senpi#8793)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/schedule/delivery-contract.ts`: a failed `DeliveryResult` may carry `usageLimitResetsAt`.
+- `packages/coding-agent/src/core/extensions/builtin/schedule/runner.ts`: a recurring occurrence that failed with a later `usageLimitResetsAt` re-arms the job at the reset; the `fired` event carries it.
+
+### Why
+
+- Every interval fired one more provider request into a usage limit whose reset was known.
+
+### Why an extension could not handle it
+
+- This is the schedule builtin's own runner.
+
+### Expected merge conflict zones
+
+- LOW: `deliverClaimed` in `runner.ts` and the failure variant of `DeliveryResult`.
+
+## 2026-12-18 - Log sinks say paused, not disabled; MCP notes an outage once (senpi#2981)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/config-reload/log.ts`: `ConfigReloadLogStatus.disabled` is renamed `paused`.
+- `packages/coding-agent/src/core/extensions/builtin/mcp/log.ts`: the file sink's failure note reads "paused after write failure; retrying" and is pushed once per outage.
+
+### Why
+
+- Since senpi#2977 a failed sink retries after `LOG_SINK_RETRY_MS`, so "disabled" was wrong, and the MCP ring filled with one note per retry window.
+
+### Why an extension could not handle it
+
+- These are the builtins' own log sinks.
+
+### Expected merge conflict zones
+
+- LOW: the status type in `config-reload/log.ts` and the catch branch in `FileMcpLogger`.
+
+## 2026-12-18 - moved-path-guard keeps the breadcrumb binding off the synchronous session path (senpi#8886)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/breadcrumb-trust.ts`: `FolderReply` gains `bound`; `trustedFolder` compares the breadcrumb identity only for a bound reply and keeps one `ignoreBreadcrumb` call site; `fileIdentitySync` is removed.
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/resolve.ts`: the synchronous folder step answers with its baselined `stat`/`lstat` and `bound: false`.
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/resolve-async.ts`: the async folder step reports `bound: true`; its step answerer is exported for the regression test.
+
+### Why
+
+- senpi#8880 added synchronous fs work and a new sync caller to the RPC session path through the synchronous resolver, which the frozen no-sync baselines forbid; main failed both guards.
+
+### Why an extension could not handle it
+
+- This is the moved-path-guard builtin's own resolver.
+
+### Expected merge conflict zones
+
+- LOW: `trustedFolder` and the folder step answers in both resolvers.
+
+## 2026-12-18 - moved-path-guard trusts a breadcrumb only from the folder that passed the check (senpi#2934)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/breadcrumb-trust.ts`: trusted JSON reads return their file identity; `trustedFolder` requires the breadcrumb in the checked folder's realpath to be that file.
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/resolve.ts`, `resolve-async.ts`: the `folder` step lstats the spelled folder, then examines its realpath and the breadcrumb there.
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/walk.ts`: passes the read's identity to `trustedFolder`.
+
+### Why
+
+- A symlink above the folder could be repointed between the breadcrumb read and the folder check, pairing one folder's content with another folder's trust.
+
+### Why an extension could not handle it
+
+- This is the moved-path-guard builtin's own trust decision.
+
+### Expected merge conflict zones
+
+- LOW: the `folder` step answers in both resolvers and `trustedFolder`.
+
+## 2026-12-17 - Native read_video results (#8834)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/video-in/index.ts` emits a video block.
+
+### Why
+
+- A video attachment must bypass image processing.
+
+### Why an extension could not handle it
+
+- The existing builtin constructs the result.
+
+### Expected merge conflict zones
+
+- Video attachment return type.
+
+## 2026-12-17 - Media in hooks (#8834)
+### What changed
+- `packages/coding-agent/src/core/extensions/builtin/ask-user/format.ts` and `packages/coding-agent/src/core/extensions/builtin/ask-user/user-words.ts` read text from mixed content.
+- `packages/coding-agent/src/core/extensions/builtin/hooks/tool-adapter.ts` and `packages/coding-agent/src/core/extensions/builtin/look-at/tool-result-images.ts` preserve media.
+### Why
+- Image descriptions must not replace video.
+### Why an extension could not handle it
+- The builtins themselves transform results.
+### Expected merge conflict zones
+- Hook validation and image selection.
+
+## 2026-12-14 - moved-path-guard imports the shared networkRoot (senpi#6509)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/resolve.ts`, `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/resolve-async.ts`: import `networkRoot()` from `src/utils/network-root.ts` instead of defining it locally; behavior unchanged.
+
+### Why
+
+- The permission system now judges network roots by text too (senpi#6509), so both guards share one classifier.
+
+### Why an extension could not handle it
+
+- Both are builtins sharing an internal helper.
+
+### Expected merge conflict zones
+
+- LOW: the import blocks of both files.
+
+## 2026-11-27 - moved-path-guard log redacts resolved reference values (senpi#6337, senpi#7551)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/guard-log.ts`: `logGuardEvent` runs every detail value through `redactLogText` before the JSON line is queued; the once-per-reason key is still computed from the details as given.
+
+### Why
+
+- The guard log wrote its JSON details (`file`, `reason`, ...) with no redaction at all, so a resolved reference value inside a path or reason reached `moved-path-guard.log`.
+
+### Why an extension could not handle it
+
+- The guard log is the builtin's own diagnostic sink; nothing else sees its lines before they are written.
+
+### Expected merge conflict zones
+
+- LOW: the import block and the line building `line` in `logGuardEvent`.
+
+## 2026-12-14 - Keep generated question timeout notices in English (senpi#8697)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/ask-user/format.ts` uses one English timeout sentence for optional and required questions. The two actions on no answer remain distinct.
+
+### Why
+
+- `packages/coding-agent/src/core/extensions/builtin/ask-user/format.ts` appended a Korean translation that could look like a language switch when a resumed question delivered the timeout as a user message.
+
+### Why an extension could not handle it
+
+- The ask-user builtin owns both delivery paths in `packages/coding-agent/src/core/extensions/builtin/ask-user/format.ts`. Filtering the resulting message elsewhere could also strip a real answer.
+
+### Expected merge conflict zones
+
+- LOW: `packages/coding-agent/src/core/extensions/builtin/ask-user/format.ts`, the timeout branches of `formatGatedNoAnswer` and `formatBody`.
+
+## 2026-12-12 - The hooks trust store releases its lock only while its owner token is its own (senpi#6431)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/hooks/trust-storage.ts`: the trust-state lock goes through `lockSyncOwnerChecked` (`core/file-lock.ts`) instead of `lockfile.lockSync`; options unchanged.
+
+### Why
+
+- A holder that was taken over after a stall past the stale bound deleted the next holder's lock on release (#6428 race).
+
+### Why an extension could not handle it
+
+- This is the hooks builtin's own persistence lock; the change is the lock call it makes.
+
+### Expected merge conflict zones
+
+- LOW: the lock call in `acquireHookStateLockSync` and the import block.
+
+## 2026-12-11 - Plugin-root and import-repro paths are inserted literally (senpi#8542)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/hooks/safety.ts`: the plugin root replaces its token through a replacer function.
+- `packages/coding-agent/src/core/extensions/builtin/import-repro.ts`: the rewrite target path is inserted through a replacer function.
+
+### Why
+
+- `String.prototype.replace` / `replaceAll` with a string value expands `$&`, `$'`, `` $` `` and `$$` (ECMAScript `GetSubstitution`), so text this code does not author was rewritten on insertion (senpi#8542).
+
+### Why an extension could not handle it
+
+- The substitution happens inside this module before any hook sees the result.
+
+### Expected merge conflict zones
+
+- LOW: the one changed call per file.
+
+## 2026-12-08 - Skipped project hooks in an untrusted project say why (senpi#8422)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/hooks/untrusted-project-notice.ts` (new): at `session_start`, when the project is not trusted and project hook sources declare handlers, the hooks builtin shows one warning that names the sources and says to use `/trust` or `--approve`.
+- `packages/coding-agent/src/core/extensions/builtin/hooks/index.ts`: calls it from the `session_start` handler.
+
+### Why
+
+- An untrusted project's hooks never run, and nothing said so: a skipped hook looked like a broken one.
+
+### Why an extension could not handle it
+
+- It is the hooks builtin's own behavior.
+
+### Expected merge conflict zones
+
+- LOW: the `session_start` handler in `hooks/index.ts`.
+
+## 2026-12-08 - /gpt-account rows and re-login messages (senpi#8386)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/gpt-account.ts`: rows with a state override keep the block, limit and `unused` detail; `add` of a saved account says it "signed in again" and does not ask for a display name.
+
+### Why
+
+- senpi#5107 (from #5080, #5081).
+
+### Why an extension could not handle it
+
+- This is the builtin command itself.
+
+### Expected merge conflict zones
+
+- LOW: `showAccounts` and the `addAccount` notice.
+
+## 2026-12-08 - /gpt-account try names a timed-out usage re-read (senpi#8341)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/gpt-account.ts`: a `timed_out` refresh keeps the block and the notice says the re-read got no answer in time.
+
+### Why
+
+- The notice must not claim the account is still at its limit when no reading arrived.
+
+### Why an extension could not handle it
+
+- This is the builtin extension's own command.
+
+### Expected merge conflict zones
+
+- LOW: the closing notices of `tryAccount`.
+
+## 2026-12-06 - A typed or messenger message answers a waiting blocking question (senpi#8229)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/ask-user/extension.ts`: an `input` handler settles a waiting blocking question with the submitted message (not for extension input, slash commands or `!`).
+- `packages/coding-agent/src/core/extensions/builtin/ask-user/typed-message.ts` (new): the `typed_message` resolver id, the image-only answer text, the abort reason a question UI receives, and the images side table.
+- `packages/coding-agent/src/core/extensions/builtin/ask-user/tool.ts`, `pending.ts`, `registry.ts`: `answerWithMessage` settles the pending question as `comment-submitted` with `resolvedBy: "typed_message"`, images ride in the tool result; `hasBlockingQuestion` reports whether one waits.
+- `packages/coding-agent/src/core/extensions/builtin/ask-user/format.ts`, `render.ts`: the tool result and the TUI card read "answered with your message" and list no part as unanswered.
+- `packages/coding-agent/src/core/extensions/builtin/handoff-hint/index.ts`, `packages/coding-agent/src/core/extensions/builtin/hooks/index.ts`: ignore `session_control` input, which is not a person's own prompt.
+
+### Why
+
+- While a blocking ask-user question waited, a message the user typed or sent through a messenger was queued as a steer behind the blocking tool, so the question waited for its 30-minute timeout and Stop dropped the message (#3774, #3786). Ported from #3777.
+
+### Why an extension could not handle it
+
+- The answer has to settle the builtin's own pending question and tool result, and the other builtins must tell a delivered message from a person's prompt.
+
+### Expected merge conflict zones
+
+- LOW: the ask-user `input` handler and the `comment-submitted` branch of `formatBody`.
+
+## 2026-10-27 - The repetitive-turns activation no longer says output was interrupted (senpi#4537)
+
+### What changed
+
+- `rule-activation/renderer.ts`: a `nudge` activation owned by `repetitive-turns` reads "Reply repeated the previous one; a corrective nudge was queued." Other stream rules keep "Output interrupted; a corrective nudge was queued."
+
+### Why
+
+- repetitive-turns now judges a completed reply and never cuts it off, so "Output interrupted" would be false (senpi#4537).
+
+### Why an extension could not handle it
+
+- The renderer belongs to the built-in rule-activation extension.
+
+### Expected merge conflict zones
+
+- LOW: `summaryLine` in `rule-activation/renderer.ts`.
+
+## 2026-12-05 - Turn-scoped mtime cache and single missing-trust warning for builtin hooks (senpi#8110)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/hooks/hook-state-cache.ts` (new), `packages/coding-agent/src/core/extensions/builtin/hooks/index.ts`: cache parsed hook config and trust state by `mtimeMs`/`size` checked once at `turn_start` so `tool_call` and `tool_result` perform zero synchronous filesystem calls within a turn; ignore trust entries whose source file no longer exists on disk and warn at most once per missing source path.
+
+### Why
+
+- senpi#8072 (Wave 2D: L12): eliminates synchronous filesystem sweeps on every `tool_call`/`tool_result` inside a turn and stops stale trust entries from repeatedly warning or polluting active trust state.
+
+### Why an extension could not handle it
+
+- This is the builtin hooks extension itself.
+
+### Expected merge conflict zones
+
+- LOW: handler registration and state-cache wiring in `packages/coding-agent/src/core/extensions/builtin/hooks/index.ts`.
+
+## 2026-11-19 - The stop builtin: /stop all and stop_session (oh-my-openagent#14390, senpi#7084)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/stop/index.ts` (new): registers `/stop all` (a person; ends a turn in flight first) and the search-exposed `stop_session` tool (the model). Both call `ctx.stopSession()` and print what each owner stopped, then what could not be stopped and why; an owner is named by its builtin id, its file name, or its folder for an `index` entry file.
+- `packages/coding-agent/src/core/extensions/builtin/index.ts`: registers the `stop` builtin.
+- `packages/coding-agent/src/core/extensions/builtin/command-names.ts`: reserves the `stop` command name.
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/tool-classes.ts`: classifies `stop_session` (it names no path).
+
+### Why
+
+A user who said "do this, then stop" had to know `/goal clear`, `kill_bash` per watch and `/tasks`; one command and one tool now stop everything a session owns.
+
+### Why an extension could not handle it
+
+This is a builtin extension: it adds a command and a tool through the public API and changes no core path.
+
+### Expected merge conflict zones
+
+- LOW: the import block and `builtinExtensions` array in `builtin/index.ts`; the name list in `command-names.ts`; the tool class table in `tool-classes.ts`.
+
+## 2026-11-23 - Job widget state goes to the new subscriber only (senpi#4669)
+
+### What changed
+- `packages/coding-agent/src/core/extensions/builtin/job-widgets/extension.ts` answers a new RPC subscriber through the subscription's reply with the current `job_widget_state`, instead of republishing to every subscriber.
+- `packages/coding-agent/src/core/extensions/builtin/job-widgets/session-host.ts` drops `resendJobWidgetState`, which only that republish used.
+
+### Why
+- A republish reached clients that already had the state and every in-process listener; a client that just attached needs it for itself.
+
+### Why an extension could not handle it
+- This is the builtin's own resend path.
+
+### Expected merge conflict zones
+- The job-widgets `session_start` subscription wiring.
+
+## 2026-11-22 - A text-only model is told about look_at, and tool-result images are described for it (senpi#7260)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/look-at/index.ts`: two handlers. Both act only while `look_at` is an active tool, the model has no image input and `images.blockImages` is off. The `tool_result` handler is registered only while `look_at` is active and the model has no image input, re-checked at `session_start`, `model_select` and after `/look-at`: every registered `tool_result` handler adds a PostToolUse `tool_hook_status` start and end to each tool call's event stream, even when it returns at once, so a session that cannot use the description keeps the event stream it had before.
+  - `context_with_system`, registered with `mutatesMessages: false`: replaces the images in user and tool-result messages with placeholders that name `look_at`, through `downgradeUnsupportedImages` in `packages/ai`. Only the request changes; the transcript keeps the images.
+  - `tool_result`: describes up to three images of a tool result through `runLookAt` (the same model chain, credentials, 10 MiB per-image limit, resize, 4096-token output cap and 120 s request deadline as the tool, aborted with the turn) and returns the content with each described image replaced by one text block, `[Image described by <provider/model> because this model cannot see images. For another question about it, call look_at with the file path.]` followed by the description. A call another tool made (`parentToolCallId`) is left alone. A failed description leaves its image in place, shows one warning, and never changes `isError`.
+- `packages/coding-agent/src/core/extensions/builtin/look-at/image-placeholder.ts` (new): the per-message replacement. A replaced message keeps its session entry identity (`inheritSessionContextEntryId`), like the compaction stages that derive messages.
+- `packages/coding-agent/src/core/extensions/builtin/look-at/tool-result-images.ts` (new): the per-result description and its three-image bound.
+- `packages/coding-agent/src/core/extensions/builtin/look-at/prompts.ts`: the goal sent to the vision model for such an image and the label of the description block.
+- `packages/coding-agent/test/suite/regressions/7233-non-vision-image-description.test.ts` (new), `packages/coding-agent/test/suite/look-at-image-placeholder.test.ts` (new).
+
+### Why
+
+- senpi#7233. In a multi-harness build comparison two runs on a text-only model read a screenshot of their own product and got only the placeholder. One guessed `look_at` and used it 12 times. The other never found it, checked the screenshot by pixel statistics and shipped a broken render.
+- The description replaces the image in the stored tool result, so it is requested once and the bytes are not kept in the transcript. After a switch to a model with image input, an earlier described result stays a description; reading the file again shows the pixels. An image that was not described stays in the transcript and such a model sees it.
+- With no image-capable model available `look_at` is not active (unchanged), so nothing is described and the placeholder names no tool.
+
+### Why an extension could not handle it
+
+- It is one. Both handlers use existing extension events, and nothing under `core/` outside this builtin changed.
+
+### Expected merge conflict zones
+
+- NONE upstream: look-at is fork-only. The placeholder handler depends on `downgradeUnsupportedImages` staying exported from `packages/ai/src/api/transform-messages.ts` (tracked in `packages/ai/src/api/changes.md`).
+
+## 2026-11-12 - The schedule runner awaits the boot instant (senpi#3152)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/schedule/runner-lease.ts`: the runner lease, the delivery lock and the orphaned-delivery check await `processBootAtMs()`, which is async now; the lease resolves it before its write.
+
+### Why
+
+- The boot instant is read asynchronously (senpi#3152).
+
+### Why an extension could not handle it
+
+- The builtin schedule extension owns these leases.
+
+### Expected merge conflict zones
+
+- LOW: `runner-lease.ts`.
+
+## 2026-11-19 - A regression test pins the over-budget sentence first for an older hand's result with no text part (senpi#7062)
+
+### What changed
+
+- `packages/coding-agent/test/headless/hand-page-budget.test.ts`: a new case where an older hand (no `details.resultText`) leaves its show_html_page result with only an image part. The over-budget page must come back as `[text, image]` with the over-budget sentence first and `imagesInlined: false`. Test only; no source change.
+
+### Why
+
+- senpi#6939 asked for this test. The behaviour itself already landed on main with senpi#6938 (`applied` in `html-render/hand-page-budget.ts`), so senpi#6943's code change was superseded; this keeps its test.
+
+### Why an extension could not handle it
+
+- It tests the brain-side page budget, which is this builtin's own code.
+
+### Expected merge conflict zones
+
+- LOW: the end of the senpi#6921 describe block in `test/headless/hand-page-budget.test.ts`.
+
+## 2026-11-18 - An older hand's page text is still replaced when its page goes over budget (senpi#6938)
+
+### What changed
+
+- `packages/coding-agent/src/extensions/html-render/hand-page-budget.ts`: when a hand's show_html_page result carries no `details.resultText` (a hand on a release from before senpi#6934), the over-budget downgrade replaces the first text part that names the page's saved copy, else the first text part. The `resultText` rule still decides when the marker is present.
+
+### Why
+
+- senpi#6937. Without the marker nothing was replaced, so the tool's own "Local images were inlined." stayed next to `imagesInlined: false` for every older hand.
+
+### Why an extension could not handle it
+
+- The brain-side page budget is this builtin's own code.
+
+### Expected merge conflict zones
+
+- LOW: `applied` and the new `olderHandOwnText` in `html-render/hand-page-budget.ts`.
+
+## 2026-11-19 - A hand page's own text is found by the resultText show_html_page emits (senpi#6936)
+
+### What changed
+
+- `packages/coding-agent/src/extensions/html-render/tool.ts`: `ShowHtmlPageDetails.resultText` carries the exact text part of the result. `writeHtmlPage` always sets it. The session's over-budget rewrite (`handHtmlPage`) rewrites it the same way as the text part, so it stays equal to that part. A routed host result may omit it, but a non-string value is not accepted as page details.
+- `packages/coding-agent/src/extensions/html-render/hand-page-budget.ts`: the brain-side over-budget downgrade replaces only the text part equal to `details.resultText` and leaves every other part. When no part equals it, nothing is replaced and the over-budget sentence is appended as its own part. A hand result with no `resultText` (a hand on an older version) keeps the first-text-part rule, so its "Local images were inlined." text is still replaced. The downgraded details carry the sentence as their `resultText`.
+
+### Why
+
+- senpi#6934. Matching by position (senpi#6933's first text part) replaced a note that a hand-side `tool_result` handler put in front of the page text. Matching by path (senpi#6931) missed a page text that a handler had rewritten. Either way, a stale "Local images were inlined." could stay next to `imagesInlined: false`.
+
+### Why an extension could not handle it
+
+- show_html_page and the brain-side page budget are this builtin's own code.
+
+### Expected merge conflict zones
+
+- LOW: `ShowHtmlPageDetails`, the end of `writeHtmlPage`, the over-budget `details` in `handHtmlPage` and `isShowHtmlPageDetails` in `html-render/tool.ts`; `applied` and `overBudget` in `html-render/hand-page-budget.ts`.
+
+## 2026-11-19 - The hand link's page ledger empties when a run ends; the page text is found structurally (senpi#6933)
+
+### What changed
+
+- `packages/coding-agent/src/extensions/html-render/hand-page-budget.ts`:
+  - `withHandPageBudget` takes the brain session's agent and empties its ledger of pages it let through on `agent_end`, as the extension's own ledger is emptied. Its new `close()` unsubscribes and closes the wrapped hand link; the hand selection keeps and closes the wrapper, so no listener outlives its link.
+  - An over-budget page replaces the result's first text part, the one text part show_html_page emits, instead of the part that names the saved copy.
+
+### Why
+
+- senpi#6932. Pages an aborted run reserved kept using the budget for the rest of the hand link's life. A page text that a hand-side handler rewrote stayed next to the over-budget sentence and could still claim "Local images were inlined.".
+
+### Why an extension could not handle it
+
+- The brain-side page budget is this builtin's own code.
+
+### Expected merge conflict zones
+
+- LOW: `withHandPageBudget` and `applied` in `html-render/hand-page-budget.ts`; `install` in `modes/headless/hand-selection.ts`.
+
+## 2026-11-18 - show_html_page on a hand: an over-budget page keeps the hand's additions (senpi#6931)
+
+### What changed
+
+- `packages/coding-agent/src/extensions/html-render/hand-page-budget.ts`: `withHandPageBudget` no longer replaces the whole content of an over-budget page's result. Only the page's own text part (the one naming its saved copy, `details.path`) becomes the over-budget sentence; every part a hand-side `tool_result` handler added stays in place, and a result whose page text is gone gets the sentence first. The downgrade is still decided once per call and is now applied to each copy's own content (`tool_execution_end`, the message events, the returned message).
+
+### Why
+
+- senpi#6928 L1. The brain-side downgrade dropped what a hand's `tool_result` handlers added, while a session running the tool itself keeps that output. (L2, the pending-page ledger owned by its session instead of the host, already landed with senpi#6925.)
+
+### Why an extension could not handle it
+
+- The brain-side page budget is this builtin's own code.
+
+### Expected merge conflict zones
+
+- LOW: `html-render/hand-page-budget.ts` (`budgeted`, `overBudget`).
+
+## 2026-11-18 - show_html_page on a hand: the brain's page budget and prompt surface (senpi#6925)
+
+### What changed
+
+- `packages/coding-agent/src/extensions/html-render/handed-pages.ts` (new): the session page-budget accounting (`reserveHandedPage` over a `PendingHandedPages` ledger) and the result text (`handedPageText`, `overSessionBudgetText`) move here from `tool.ts`, together with the per-page and per-session limits.
+- `packages/coding-agent/src/extensions/html-render/hand-page-budget.ts` (new): `withHandPageBudget` wraps a brain's ToolHost for a hand, with its own pending-page ledger. It applies the brain session's page budget to each page the hand hands back, and hands an over-budget page as written, consistently in its `tool_execution_end`, its message events and the returned message.
+- `packages/coding-agent/src/extensions/html-render/tool.ts`: reads the prompt surface from `ctx.promptSurface` (on a hand, the brain session's), and uses `handed-pages.ts` for the limits, the budget reservation and the result text.
+- `packages/coding-agent/src/extensions/html-render/index.ts`: imports `PendingHandedPages` from `handed-pages.ts`.
+
+### Why
+
+- senpi#6921. A hand cannot see the brain's transcript, so its pages skipped the session budget. Its result text came from the hand's own environment, so a desktop session heard "not displayed" for a page it rendered.
+
+### Why an extension could not handle it
+
+- `show_html_page` is this builtin's own code, and builtins are never forwarded between brain and hand.
+
+### Expected merge conflict zones
+
+- LOW: `html-render/tool.ts` (`hostRendersPage`, the end of `execute`); the two new files.
+
+## 2026-11-17 - show_html_page runs on a hand (senpi#6920)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/html-render/tool.ts`: on a runtime without a session (a hand in a brain/hand split), `show_html_page` no longer reads loop-side context members. The page is held to `MAX_HANDED_PAGE_CHARACTERS` alone, because the transcript it joins is the brain's, and the prompt surface comes from the environment.
+
+### Why
+
+- senpi#6919. Every `show_html_page` call on a real `--hand` failed with "getSystemPromptOptions is loop-side and not bound". Once a hand reported its calls as model-issued, the call would also have failed on the missing `ctx.sessionManager`.
+
+### Why an extension could not handle it
+
+- `show_html_page` is this builtin's own code.
+
+### Expected merge conflict zones
+
+- LOW: `hostRendersPage` and the `inTranscript` line of `execute` in `html-render/tool.ts`.
+
+## 2026-11-17 - show_html_page: images are read only from loading contexts, and only model-issued calls hold page budget (senpi#6917)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/html-render/image-references.ts` (new): `findLocalImages` moved here from `images.ts` and now tokenizes the page the way HTML does. `<!-->` and `<!--->` end a comment at once. A quote starts an attribute value only right after `=`. A tag the page never closes is dropped. A path counts as loaded only in `src`, `srcset`, `poster`, `href`/`xlink:href`, `data` and `background` attributes, in `url()` inside a `style` attribute or a `<style>` body, and as a quoted path in a `<script>` body or an `on*` handler. Other attributes, `<xmp>`/`<noscript>`/`<iframe>`/`<noembed>`/`<noframes>` bodies and CDATA sections only show a path.
+- `packages/coding-agent/src/core/extensions/builtin/html-render/images.ts`: imports `findLocalImages` and `IMAGE_MIME_TYPES` from `image-references.ts` and keeps the reading and inlining.
+- `packages/coding-agent/src/core/extensions/builtin/html-render/tool.ts`: the session's page budget is reserved and counted only when `ctx.issuedByModel` is true. That covers agent-loop calls and Cursor exec-frame calls. Calls from `ctx.executeTool()` and `pi.executeTool()` (`codemode-<uuid>`) no longer keep a reservation.
+- `image-references.ts` also reads only the first of a tag's repeated attribute names, as a browser does.
+
+### Why
+
+- senpi#6915 (review LOWs L4-L7 of senpi#6912), and the queue review of senpi#6917 (M1, L1, L2). A Cursor exec-frame call runs while its issuing message is still streaming, so a lookup in saved messages missed it, and the page skipped the session budget although its result joins the transcript. An empty comment hid the next image. An apostrophe in an unquoted value swallowed the rest of the page. A path only shown in `alt`, `title`, `<xmp>`, `<noscript>` or CDATA refused the whole page. Calls from `pi.executeTool()` held budget until the session shut down.
+
+### Why an extension could not handle it
+
+- `show_html_page` and its image inliner are this builtin's own code.
+
+### Expected merge conflict zones
+
+- LOW: `html-render/image-references.ts` (new), the imports of `html-render/images.ts`, and `issuedByModel`/`execute` in `html-render/tool.ts`.
+
+## 2026-10-30 - Remove unconditional host HTML registration (#5045)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/index.ts` no longer imports or registers `html-render`.
+- Its file-producing implementation now belongs to the standalone host's `src/extensions/html-render/`; the single-tool registration wrapper was removed.
+
+### Why
+
+- Host tools attach through the SDK rather than being unconditional engine builtins.
+
+### Why an extension could not handle it
+
+- Removing the unconditional catalog entry requires changing the builtin composition root.
+
+### Expected merge conflict zones
+
+- Import and registration entries in `packages/coding-agent/src/core/extensions/builtin/index.ts`.
+
+## 2026-11-17 - createShowHtmlPageTool requires its pending ledger (senpi#6930)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/html-render/tool.ts`: `createShowHtmlPageTool(pending)` no longer defaults `pending` to a new map; every caller passes its ledger.
+
+### Why
+
+- The default was used only by tests. A caller that omitted it would get a ledger nothing clears on `agent_end` or `session_shutdown` (senpi#6927).
+
+### Why an extension could not handle it
+
+- This is the builtin's own tool factory.
+
+### Expected merge conflict zones
+
+- LOW: the `createShowHtmlPageTool` signature in `html-render/tool.ts`.
+
+## 2026-11-17 - show_html_page keeps its pending handed-page ledger per session and clears it when a run ends (senpi#6926)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/html-render/tool.ts`: the module-level `handedNotYetRecorded` map is gone. `createShowHtmlPageTool(pending)` replaces the module-level `showHtmlPageTool` and takes the ledger of handed but not yet recorded pages, keyed by tool call id. `forgetHandedPages` (senpi#6912) is removed with the map; calls another tool makes through `ctx.executeTool()` still neither spend nor hold the budget.
+- `packages/coding-agent/src/core/extensions/builtin/html-render/index.ts`: each extension load creates its own ledger, registers the tool with it, and clears it on `agent_end` and `session_shutdown`.
+
+### Why
+
+- The module-level map never dropped a session's key, and a pending entry was pruned only by that session's next `show_html_page` call, so a long-lived multi-session host kept one small map per session until exit (senpi#6924).
+
+### Why an extension could not handle it
+
+- This is the builtin's own tool and its own lifecycle handlers.
+
+### Expected merge conflict zones
+
+- LOW: `inlinedPageCharacters` and the `createShowHtmlPageTool` wrapper in `html-render/tool.ts`; `html-render/index.ts`.
+
+## 2026-11-17 - show_html_page: nested calls hold no page budget, and images a script loads are inlined again (senpi#6912)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/html-render/tool.ts`: a call made through `ctx.executeTool()` (id `<parent>/<n>`) is held to `MAX_HANDED_PAGE_CHARACTERS` only. It neither reads nor reserves the session's `MAX_HANDED_PAGES_CHARACTERS` budget, because nested results never enter the transcript. A session's reservation map is dropped once its last reservation is recorded, and `forgetHandedPages` drops it on shutdown. The comment now states that only image-inlined pages count toward the session budget.
+- `packages/coding-agent/src/core/extensions/builtin/html-render/index.ts`: calls `forgetHandedPages` on `session_shutdown`.
+- `packages/coding-agent/src/core/extensions/builtin/html-render/images.ts`: `findLocalImages` takes a quoted path or `url()` as loaded when it sits inside a tag or a `<script>`/`<style>` body (`loadingSpans`). This replaces the attribute-name rule, so script data such as `{ src: "/abs/x.png" }` or a path array is inlined again. Text, `<code>`/`<pre>` samples, escaped tags, `<title>`/`<textarea>` bodies and comments are never read.
+
+### Why
+
+- senpi#6910. Nested calls kept a reservation for the rest of the process and starved the session's later pages. The rule from senpi#6908 left images a script loads uninlined and unreported, so they broke silently for a viewer on another machine.
+
+### Why an extension could not handle it
+
+- `show_html_page` and its image inliner are this builtin's own code.
+
+### Expected merge conflict zones
+
+- LOW: `execute` and the reservation helpers in `html-render/tool.ts`; `findLocalImages` in `html-render/images.ts`.
+
+## 2026-11-17 - show_html_page bounds a session's handed pages and inlines only loaded images (senpi#6908)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/html-render/tool.ts`: a page's images are inlined into `details.html` only while the session's inlined pages together, counted from `ctx.sessionManager.getEntries()` plus concurrent calls not yet recorded, stay within `MAX_HANDED_PAGES_CHARACTERS` (6 Mi), besides the per-page `MAX_HANDED_PAGE_CHARACTERS`. Past it the page is handed as written with `imagesInlined: false`, and the result says so.
+- `packages/coding-agent/src/core/extensions/builtin/html-render/images.ts`: `inlineLocalImages` only finds paths the page loads (an unquoted `url()`, or a quoted value after `src=`, `srcset=`, `poster=`, `href=` or `url(`); a path only mentioned in text or code is never read and stays as written.
+
+### Why
+
+- `get_messages`, `get_tree` and `agent_end` carry every handed page in one RPC record, so about eight image-heavy pages could pass `MAX_RPC_LINE_CHARACTERS` and drop the attach connection (senpi#6907). A mentioned-only path was replaced with a base64 blob, and a mentioned file over 10 MiB refused the whole page.
+
+### Why an extension could not handle it
+
+- `show_html_page` and its image inliner are this builtin's own code.
+
+### Expected merge conflict zones
+
+- LOW: the handed-page constants and `execute` in `html-render/tool.ts`; `findLocalImages` and the end of `inlineLocalImages` in `html-render/images.ts`.
+
+## 2026-11-17 - show_html_page hands the host a page with its local images inlined (senpi#6899)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/html-render/tool.ts`: `details.html` is the page with its absolute-path local images (`<img src>` and CSS `url()`) inlined as `data:` URIs by `inlineLocalImages`, not the page as written, while that page fits `MAX_HANDED_PAGE_CHARACTERS` (2 Mi characters, well under the 16 Mi RPC line limit with room for JSON escaping and the other fields). A larger page is handed as written, `details.imagesInlined` is false, and the result says a viewer on another machine will not see its images. A page loading a local image that cannot be read is refused with `HtmlRenderImagesNotFoundError` and nothing is written; the `missingImages` details field is removed.
+- `packages/coding-agent/src/core/extensions/builtin/html-render/images.ts`: `missing` lists only paths the page loads as images (an unquoted `url()`, or a quoted value after `src=`, `srcset=`, `poster=`, `href=` or `url(`); a path only named in text or code stays as written and is no error. The doc comment now says unreadable paths are returned, not thrown.
+
+### Why
+
+- A host publishes `details.html`. For a session on another machine the viewer got raw paths on the producing machine, which it cannot read and the page sandbox blocks, so those images stayed blank. A page with a broken image was also reported as shown although the desktop refuses to publish it.
+
+### Why an extension could not handle it
+
+- `show_html_page` is this builtin's own tool; its result details are defined here.
+
+### Expected merge conflict zones
+
+- LOW: the `execute` body and `ShowHtmlPageDetails` in `html-render/tool.ts`; `findLocalImages` and the end of `inlineLocalImages` in `html-render/images.ts`.
+
+## 2026-11-16 - `credential-proxy` builtin (senpi#6828)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/credential-proxy/index.ts`: activates the proxy at `session_start` from the global `credentialProxy` setting, reports problems as warnings and a start failure as an error (credentials stay withheld), and releases it at `session_shutdown`.
+- `packages/coding-agent/src/core/extensions/builtin/index.ts`: registers it right after `kill-guard`, before any tool-registering builtin.
+- `packages/coding-agent/src/core/extensions/builtin/hooks/command-runner.ts`: hook commands take their passthrough values from `withCredentialProxy(process.env)`, so a hook that passes a declared variable through gets the placeholder and can use its `baseUrlEnv` route (review L2). A hook that exits without reading its JSON input no longer raises an unhandled `EPIPE` from the stdin write; any other stdin write error is appended to the hook's stderr.
+
+### Why
+
+- senpi#6820.
+
+### Why an extension could not handle it
+
+- It is an extension; the registration line is the only edit to a shared file.
+
+### Expected merge conflict zones
+
+- LOW: one import and one array entry next to `kill-guard`.
+
+## 2026-11-15 - A held Stop with no leaf keys its stop state by the session captured at turn end (senpi#6794)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/hooks/stop-adapter.ts`: `createStopTurnTracker().turnKey(ctx, sessionId)` falls back to the given session id when there is no leaf; `StopTurn`'s doc says when each part is read.
+- `packages/coding-agent/src/core/extensions/builtin/hooks/stop-lifecycle.ts`: `dispatchStop` passes the session id the Stop captured at `agent_end`.
+
+### Why
+
+- #6795 review L1: on a hand the no-leaf fallback read the session id after the loop-hook call ended, where it throws, so the stop state was lost.
+
+### Why an extension could not handle it
+
+- The Stop lifecycle is the hooks builtin's own state.
+
+### Expected merge conflict zones
+
+- LOW: `createStopTurnTracker` and the `applyStopHookResult` call in `dispatchStop`.
+
+## 2026-11-15 - A held Stop reads its turn key when it dispatches again (senpi#6794)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/hooks/stop-lifecycle.ts`: `dispatchStop` reads the turn key (`turnTracker.turnKey(ctx)`) after the hook ran, as before #6751; a held Stop keeps only the session id it read at `agent_end` (`PendingStop.sessionId`, which replaces `turn`).
+
+### Why
+
+- senpi#6794: #6751 read the key at `agent_end`, so a Stop held for background work in a local session keyed its stop state and reentry count to the turn's end instead of the leaf when it dispatched. On a hand the held Stop dispatches in its call's own async context, where the carried leaf stays readable, so it still works there.
+
+### Why an extension could not handle it
+
+- The Stop lifecycle is the hooks builtin's own state.
+
+### Expected merge conflict zones
+
+- LOW: `PendingStop`, `dispatchStop` and the `agent_end` handler in `stop-lifecycle.ts`.
+
+## 2026-11-15 - A Stop held for background work reports its own turn, from its own context (senpi#5898)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/hooks/stop-lifecycle.ts`: an `agent_end` reads the ended turn (`StopTurn`: session id and turn key) and an `AsyncLocalStorage.snapshot()` when it builds the Stop. A held Stop runs inside that snapshot, so its writes go where the turn's own would, and with no signal: the drain dispatches only when the session is quiet, where a local session's `ctx.signal` is undefined.
+- `packages/coding-agent/src/core/extensions/builtin/hooks/stop-adapter.ts`: `applyStopHookResult` takes the `StopTurn` instead of a turn key, so it no longer reads the session id when the result arrives. The output-record and unsupported-field diagnostics moved unchanged to `packages/coding-agent/src/core/extensions/builtin/hooks/stop-output.ts` (the file was over the size ceiling).
+
+### Why
+
+- On a hand (senpi#5898) a held Stop runs after the loop-hook call that held it has ended: the drain fires from whatever work cleared the wake source, and the call's identity and signal are gone by then. Locally nothing changes: the turn key and session id are the same values read earlier, and an idle session's signal is undefined.
+
+### Why an extension could not handle it
+
+- The Stop lifecycle is the hooks builtin's own state.
+
+### Expected merge conflict zones
+
+- LOW: `PendingStop`, `dispatchStop` and the `agent_end` handler in `stop-lifecycle.ts`; the `applyStopHookResult` signature.
+
+## 2026-11-10 - show_html_page says what the host did with the page (senpi#6273)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/html-render/tool.ts`: the result text depends on the session's prompt surface (`ctx.getSystemPromptOptions().surface`, else `SENPI_PROMPT_SURFACE`). On `app`, the surface the OmO desktop opens every session it renders with, it says the page was shown to the reader inline above the reply and where the copy is saved. On every other surface (terminal, chat, none named) it says the page was written to the path and not displayed in this interface. The "Open it in the desktop to see it rendered with your theme" sentence is gone. The description says the same: inline in the OmO desktop thread, elsewhere only saved to a file, and the result says which.
+
+### Why
+
+- In a desktop thread the page renders inline, but the result told the model to open the file in the desktop, so the model reported that the page was not shown. The result stays in the thread, so later turns sometimes refused to call the tool at all (senpi#6273).
+
+### Why an extension could not handle it
+
+- `show_html_page` is this builtin's own tool; its result text is defined here. The host signal is the existing `promptSurface`, no new capability.
+
+### Expected merge conflict zones
+
+- LOW: the result `text` and the end of the description in `html-render/tool.ts`.
+
+## 2026-11-10 - Recommended Fable slot is Fable 5.2 (senpi#3893)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/recommended-models/index.ts`: the Fable slot of `RECOMMENDED_DEFAULT_MODELS` is `claude-fable-5-2` at `xhigh` on the same Claude lanes. The launch-flag lookup is removed.
+
+### Why
+
+- Fable 5.2 is the released Fable model.
+
+### Why an extension could not handle it
+
+- This is the builtin's own shipped list.
+
+### Expected merge conflict zones
+
+- LOW: the Fable row of `RECOMMENDED_DEFAULT_MODELS`.
+
+## 2026-11-09 - vertex-garden per-model thinking toggles (senpi#6270)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/vertex-model-garden/models.ts`: each garden model declares `thinkingFormat: "chat-template"` with its own flag (GLM 5.2 `enable_thinking`, DeepSeek V4.1 Flash `thinking`), a two-level `thinkingLevelMap` (off, medium), and its live-verified Vertex default (GLM `medium`, DeepSeek `off`).
+
+### Why
+
+- Live probes against the global OpenAPI endpoint (2026-11-09) showed the endpoint toggles thinking per model through `chat_template_kwargs` and silently ignores a wrong flag name, so the previous "accepts no thinking parameters" registration hid a control both models support and risked sending one model's flag to the other.
+
+### Why an extension could not handle it
+
+- It is the extension's own model registration; only the default-level declaration needed the `types.ts` companion entry above.
+
+### Expected merge conflict zones
+
+- LOW: the `garden()` helper and the two model entries; the `NO_THINKING_CONTROLS` block is replaced outright.
+
 ## 2026-11-08 - terminal_background_age event (senpi#6201)
 
 ### What changed

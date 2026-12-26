@@ -5,6 +5,7 @@ import { handleMcpAuthCommand } from "./auth/commands-auth-dispatch.ts";
 import { addGlobalMcpServer, setGlobalMcpServerEnabled } from "./config-edit.ts";
 import type { McpServerConfig } from "./config-schema.ts";
 import { showMcpManager } from "./manager.ts";
+import { isSessionGone, reattachSession } from "./reattach.ts";
 import { getMcpService } from "./service.ts";
 import { MCP_STARTUP_RACE_MS } from "./startup-race.ts";
 import { buildMcpStatusRows, formatMcpStatus } from "./status.ts";
@@ -18,12 +19,13 @@ const SUBCOMMANDS = [
 	"logs",
 	"reconnect",
 	"auth",
+	"login",
 	"auth-start",
 	"auth-complete",
 	"logout",
 ] as const;
 
-const AUTH_SUBCOMMANDS = new Set(["auth", "auth-start", "auth-complete", "logout"]);
+const AUTH_SUBCOMMANDS = new Set(["auth", "login", "auth-start", "auth-complete", "logout"]);
 type Notify = ExtensionCommandContext["ui"]["notify"];
 
 export function registerMcpCommands(
@@ -49,6 +51,8 @@ export function registerMcpCommands(
 				await pendingAttach();
 				await handleMcpCommand(splitCommandArgs(rawArgs), ctx, pi, service);
 			} catch (error) {
+				// The session was closed or replaced while the command ran, so there is nowhere left to report to.
+				if (isSessionGone(ctx)) return;
 				ctx.ui.notify(
 					redactResolvedReferenceValues(error instanceof Error ? error.message : String(error)),
 					"error",
@@ -68,7 +72,7 @@ async function handleMcpCommand(
 	const subcommand = args[0] ?? "";
 	if (subcommand === "") {
 		if (!ctx.hasUI || ctx.mode !== "tui") {
-			ctx.ui.notify(await renderStatus("MCP servers", service));
+			ctx.ui.notify(await renderStatus("MCP servers", pi, service));
 		} else {
 			await showMcpManager(ctx, pi, service, (command, name, commandCtx, commandNotify) =>
 				handleMcpCommand([command, name], commandCtx, pi, service, commandNotify),
@@ -81,7 +85,7 @@ async function handleMcpCommand(
 		return;
 	}
 	if (subcommand === "status") {
-		await notifyStatus(ctx, service);
+		await notifyStatus(ctx, pi, service);
 		return;
 	}
 	if (subcommand === "add") {
@@ -93,11 +97,11 @@ async function handleMcpCommand(
 		return;
 	}
 	if (subcommand === "test") {
-		await testServer(args[1] ?? "", ctx, service, notify);
+		await testServer(args[1] ?? "", ctx, pi, service, notify);
 		return;
 	}
 	if (subcommand === "logs") {
-		showLogs(args[1] ?? "", ctx, service);
+		showLogs(args[1] ?? "", ctx, pi, service);
 		return;
 	}
 	if (subcommand === "reconnect") {
@@ -109,12 +113,14 @@ async function handleMcpCommand(
 
 type McpCommandService = ReturnType<typeof getMcpService>;
 
-async function notifyStatus(ctx: ExtensionCommandContext, service: McpCommandService): Promise<void> {
-	ctx.ui.notify(await renderStatus("MCP status", service));
+async function notifyStatus(ctx: ExtensionCommandContext, pi: object, service: McpCommandService): Promise<void> {
+	ctx.ui.notify(await renderStatus("MCP status", pi, service));
 }
 
-async function renderStatus(title: string, service: McpCommandService): Promise<string> {
-	const rows = await buildMcpStatusRows(service.getServerSnapshots(), (name) => service.getServerExposureStatus(name));
+async function renderStatus(title: string, pi: object, service: McpCommandService): Promise<string> {
+	const rows = await buildMcpStatusRows(service.getOwnServerSnapshots(pi), (name) =>
+		service.getServerExposureStatus(name),
+	);
 	return formatMcpStatus(title, rows);
 }
 
@@ -140,7 +146,7 @@ async function addServer(
 		return;
 	}
 	addGlobalMcpServer(name, server);
-	await service.attachSession({ type: "session_start", reason: "reload" }, ctx, pi);
+	await reattachSession(service, ctx, pi);
 	ctx.ui.notify(`Added MCP server ${name}`);
 }
 
@@ -151,26 +157,33 @@ async function setServerEnabled(
 	name: string,
 	enabled: boolean,
 ): Promise<void> {
-	if (!ensureKnown(name, ctx, service)) return;
+	if (!ensureKnown(name, ctx, pi, service)) return;
+	const problem = service.getOwnServerSnapshots(pi).find((server) => server.name === name)?.problem;
+	if (enabled && problem) {
+		ctx.ui.notify(`MCP server ${name} is invalid: ${problem}`, "error");
+		return;
+	}
 	if (!setGlobalMcpServerEnabled(name, enabled)) {
 		ctx.ui.notify(`MCP server ${name} is not in the global config file`, "error");
 		return;
 	}
 	ctx.ui.notify(`MCP server ${name} connecting`);
-	await service.attachSession({ type: "session_start", reason: "reload" }, ctx, pi);
+	await reattachSession(service, ctx, pi);
 	ctx.ui.notify(`${enabled ? "Enabled" : "Disabled"} MCP server ${name}`);
 }
 
 async function testServer(
 	name: string,
 	ctx: ExtensionCommandContext,
+	pi: object,
 	service: McpCommandService,
 	notify: Notify = (text, type) => ctx.ui.notify(text, type),
 ): Promise<void> {
-	if (!ensureKnown(name, ctx, service, notify)) return;
+	if (!ensureKnown(name, ctx, pi, service, notify)) return;
 	const connection = service.getConnection(name);
 	if (connection === undefined) return;
 	const started = Date.now();
+	connection.forgetDiagnosis();
 	try {
 		await connection.connect();
 		const result = await connection.client.listTools({}, { timeout: 2000 });
@@ -185,8 +198,8 @@ async function testServer(
 	}
 }
 
-function showLogs(name: string, ctx: ExtensionCommandContext, service: McpCommandService): void {
-	if (!ensureKnown(name, ctx, service)) return;
+function showLogs(name: string, ctx: ExtensionCommandContext, pi: object, service: McpCommandService): void {
+	if (!ensureKnown(name, ctx, pi, service)) return;
 	const lines = service.getLogLines(name, 20);
 	ctx.ui.notify(lines.length === 0 ? `MCP logs for ${name}: (empty)` : lines.join("\n"));
 }
@@ -198,10 +211,10 @@ async function reconnectServer(
 	service: McpCommandService,
 	notify: Notify = (text, type) => ctx.ui.notify(text, type),
 ): Promise<void> {
-	if (!ensureKnown(name, ctx, service, notify)) return;
+	if (!ensureKnown(name, ctx, pi, service, notify)) return;
 	try {
 		await service.reconnectServer(name);
-		await service.attachSession({ type: "session_start", reason: "reload" }, ctx, pi);
+		await reattachSession(service, ctx, pi);
 		notify(`MCP reconnect ${name} connected`);
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
@@ -212,14 +225,13 @@ async function reconnectServer(
 function ensureKnown(
 	name: string,
 	ctx: ExtensionCommandContext,
+	pi: object,
 	service: McpCommandService,
 	notify: Notify = (text, type) => ctx.ui.notify(text, type),
 ): boolean {
-	if (name.length > 0 && service.getServerSnapshots().some((snapshot) => snapshot.name === name)) return true;
-	const known = service
-		.getServerSnapshots()
-		.map((snapshot) => snapshot.name)
-		.join(", ");
+	const servers = service.getOwnServerSnapshots(pi);
+	if (name.length > 0 && servers.some((snapshot) => snapshot.name === name)) return true;
+	const known = servers.map((snapshot) => snapshot.name).join(", ");
 	notify(`Unknown MCP server: ${name || "<missing>"}\nKnown MCP servers: ${known || "(none)"}`, "error");
 	return false;
 }

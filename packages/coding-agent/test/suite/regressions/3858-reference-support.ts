@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -12,16 +12,17 @@ export const ROTATED = "synthetic/3858 credential?+beta";
 export type Reference = { $file: string } | { $env: string } | { $concat: unknown[] };
 
 export function referenceRoot() {
-	// External macOS scratch volumes may have group-writable mount points.
-	// Successful file-read fixtures need a secure ancestor chain independently
-	// of the runtime's TMPDIR; mkdtemp creates an owner-only directory here.
-	const parent = process.platform === "darwin" ? "/Users/Shared" : tmpdir();
+	// The product refuses a file below a folder others may write, and the caller's TMPDIR may be one.
+	// These parents are sticky and owned by root, which it accepts; mkdtemp creates an owner-only directory.
+	const parent = { darwin: "/Users/Shared", win32: tmpdir() }[process.platform as string] ?? "/tmp";
 	const root = mkdtempSync(join(parent, "config-reference-3858-"));
 	return {
 		root,
 		file: (name: string, value: string | Uint8Array = SECRET, mode = 0o600) => {
 			const path = join(root, name);
 			writeFileSync(path, value, { mode });
+			// writeFileSync's mode is masked by the process umask (0077 leaves 0o644 at 0o600); set it exactly.
+			chmodSync(path, mode);
 			return path;
 		},
 		close: () => rmSync(root, { recursive: true, force: true }),

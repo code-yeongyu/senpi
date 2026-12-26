@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
 import { on, once } from "node:events";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { createInterface } from "node:readline";
@@ -9,6 +9,7 @@ import { pathToFileURL } from "node:url";
 import { z } from "zod";
 import { compiledLoaderProbeSource, extensionSource } from "./compiled-extension-fixtures.ts";
 import { compiledExtensionPlatform } from "./compiled-extension-platform.ts";
+import { registerCompiledProviderCases } from "./compiled-provider-probe-cases.ts";
 import { bunReleaseExternalFlags } from "./bun-release-externals.mjs";
 import { renameSyncRetry } from "./rename-sync-retry.mjs";
 
@@ -64,10 +65,29 @@ beforeAll(() => {
 	expect(graph.status, graph.stderr).toBe(0);
 }, 550_000);
 
+/** What is left in `scratch` and which processes run from it or were started with its path. */
+function whoHoldsScratch(): string {
+	const name = scratch.split(/[\\/]/).at(-1);
+	const query = `Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and "$($_.ExecutablePath) $($_.CommandLine)" -like '*${name}*' } | ForEach-Object { "$($_.ProcessId), parent $($_.ParentProcessId), since $($_.CreationDate): $($_.CommandLine)" }`;
+	const processes = spawnSync("powershell", ["-NoProfile", "-Command", query], { encoding: "utf8", timeout: 30_000 });
+	// A query that failed must not read as "nobody holds it".
+	const found = processes.error ? `the query failed: ${processes.error.message}` : processes.stdout || processes.stderr || "none";
+	const left = readdirSync(scratch, { recursive: true }).slice(0, 40);
+	return `Left in the folder:\n${left.join("\n")}\nProcesses that name it:\n${found}`;
+}
+
 afterAll(() => {
 	rmSync(probeEntry, { force: true });
-	rmSync(scratch, { recursive: true, force: true });
-});
+	try {
+		rmSync(scratch, { recursive: true, force: true });
+	} catch (error) {
+		// senpi#5704: a program of the tests outlived them. Name it, so that its owner can be made to end it.
+		throw process.platform === "win32" ? new Error(`${error}\n${whoHoldsScratch()}`, { cause: error }) : error;
+	}
+}, 60_000);
+
+// #1946: the Windows job has already built pi.exe. Exercise its lazy Devin loader in both RPC isolates.
+if (process.platform === "win32") registerCompiledProviderCases(binary, scratch, [2]);
 
 test("excludes jiti implementation bytes when using the release entry graph and optimization flags", () => {
 	// Given
@@ -147,9 +167,19 @@ for (const shared of [false, true]) {
 			expect(reloaded.dynamicIdentity).toBe(true);
 			console.log(JSON.stringify({ mode: shared ? "shared" : "classic", sentinel: reloaded.sentinel, helper: reloaded.value, dynamicIdentity: reloaded.dynamicIdentity }));
 		} finally {
-			child.kill("SIGKILL");
-			await exit;
-			lines.close();
+			// senpi#5704: end the session the way a client does. Closing stdin runs RPC mode's own shutdown, which
+			// disposes everything the binary started before it exits, so no process outlives the test holding a handle
+			// in `scratch` (SIGKILL ends only the direct child on Windows). SIGKILL stays for a session that never exits.
+			child.stdin.end();
+			try {
+				const [code, signal] = await exit;
+				expect({ code, signal }, stderr).toEqual({ code: 0, signal: null });
+			} catch (error) {
+				child.kill("SIGKILL");
+				throw error;
+			} finally {
+				lines.close();
+			}
 		}
 	}, 190_000);
 }

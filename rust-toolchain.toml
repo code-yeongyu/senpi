@@ -1,4 +1,6 @@
 [toolchain]
-channel = "stable"
+# An exact version, never "stable": a new Rust then arrives only through a pull request that changes this line (senpi#9621).
+# That pull request rebuilds every native prebuild, so all six targets and the format check are tried before the merge.
+channel = "1.100.1"
 components = ["rustfmt", "clippy"]
 profile = "minimal"

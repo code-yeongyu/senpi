@@ -7,7 +7,10 @@ import {
 } from "@earendil-works/pi-agent-core/node";
 import { spawnSync } from "child_process";
 import { getBinDir } from "../config.ts";
+import { withCredentialProxy } from "../core/credential-proxy/runtime.ts";
+import { agentChildEnvironmentOf } from "../core/engine-only-env.ts";
 import { withKillGuardRuntime } from "../core/kill-guard/runtime.ts";
+import { getBashShellConfig, resolveWindowsBashShell } from "./windows-bash-shell.ts";
 import { withBundledBunCommands } from "./bundled-bun.ts";
 
 /** Family of a resolved shell executable, used to pick invocation arguments. */
@@ -21,16 +24,11 @@ export interface ShellConfig {
 	kind?: ShellKind;
 }
 
+/** Who asks for a shell: a `!` config command never moves to the bundled Windows shell on its own. */
+export type ShellCaller = "tool" | "config";
+
 /** Environment variable that overrides shell resolution with an explicit bash path (Windows-first). */
 export const GIT_BASH_PATH_ENV = "SENPI_GIT_BASH_PATH";
-
-/**
- * Find bash executable on PATH (cross-platform)
- */
-function isLegacyWslBashPath(path: string): boolean {
-	const normalized = path.replace(/\//g, "\\").toLowerCase();
-	return /^[a-z]:\\windows\\(?:system32|sysnative)\\bash\.exe$/.test(normalized);
-}
 
 /** Classify a shell executable by its basename so non-bash shells get correct args. */
 export function resolveShellKind(shellPath: string): ShellKind {
@@ -44,12 +42,6 @@ export function resolveShellKind(shellPath: string): ShellKind {
 	if (base === "powershell" || base === "pwsh") return "powershell";
 	if (base === "sh") return "sh";
 	return "bash";
-}
-
-function getBashShellConfig(shell: string): ShellConfig {
-	return isLegacyWslBashPath(shell)
-		? { shell, args: ["-s"], commandTransport: "stdin", kind: "bash" }
-		: { shell, args: ["-c"], kind: "bash" };
 }
 
 /**
@@ -111,57 +103,30 @@ function findExecutableOnPath(executable: string): string | null {
  * Resolve shell configuration based on platform and an optional explicit shell path.
  * Resolution order:
  * 1. User-specified shellPath
- * 2. On Windows: Git Bash in known locations, then bash on PATH
+ * 2. On Windows: the shell SENPI_WINDOWS_SHELL names, else Git Bash in known locations, bash on PATH, the bundled shell
  * 3. On Unix: /bin/bash, then bash on PATH, then fallback to sh
  */
-export function getShellConfig(customShellPath?: string): ShellConfig {
+export function getShellConfig(customShellPath?: string, options: { caller?: ShellCaller } = {}): ShellConfig {
 	// 1. Check user-specified shell path
 	if (customShellPath) {
-		if (existsSync(customShellPath)) {
-			return getShellConfigForPath(customShellPath);
-		}
+		if (existsSync(customShellPath)) return getShellConfigForPath(customShellPath);
 		throw new Error(`Custom shell path not found: ${customShellPath}`);
 	}
 
 	// 2. SENPI_GIT_BASH_PATH override wins over platform probing.
 	const gitBashOverride = process.env[GIT_BASH_PATH_ENV];
 	if (gitBashOverride) {
-		if (existsSync(gitBashOverride)) {
-			return getShellConfigForPath(gitBashOverride);
-		}
+		if (existsSync(gitBashOverride)) return getShellConfigForPath(gitBashOverride);
 		throw new Error(`${GIT_BASH_PATH_ENV} points to a missing shell: ${gitBashOverride}`);
 	}
 
 	if (process.platform === "win32") {
-		// 3. Try Git Bash in known locations
-		const paths: string[] = [];
-		const programFiles = process.env.ProgramFiles;
-		if (programFiles) {
-			paths.push(`${programFiles}\\Git\\bin\\bash.exe`);
-		}
-		const programFilesX86 = process.env["ProgramFiles(x86)"];
-		if (programFilesX86) {
-			paths.push(`${programFilesX86}\\Git\\bin\\bash.exe`);
-		}
-
-		for (const path of paths) {
-			if (existsSync(path)) {
-				return getBashShellConfig(path);
-			}
-		}
-
-		// 3. Fallback: search bash.exe on PATH (Cygwin, MSYS2, WSL, etc.)
-		const bashOnPath = findExecutableOnPath("bash.exe");
-		if (bashOnPath) {
-			return getBashShellConfig(bashOnPath);
-		}
-
-		throw new Error(
-			`No bash shell found. Options:\n` +
-				`  1. Install Git for Windows: https://git-scm.com/download/win\n` +
-				`  2. Add your bash to PATH (Cygwin, MSYS2, etc.)\n` +
-				"  3. Set shellPath in settings.json\n\n" +
-				`Searched Git Bash in:\n${paths.map((p) => `  ${p}`).join("\n")}`,
+		// Inline callbacks keep both calls attributed to getShellConfig in the session-path audit.
+		return resolveWindowsBashShell(
+			process.env,
+			(path) => existsSync(path),
+			(name) => findExecutableOnPath(name),
+			options.caller ?? "tool",
 		);
 	}
 
@@ -194,10 +159,13 @@ export function getPowerShellConfig(): ShellConfig {
 	return { shell, args: [...POWERSHELL_ARGS] };
 }
 
-/** The environment agent-spawned shells get: the user's shell environment plus the kill guard's runtime layer. */
+/**
+ * The environment agent-spawned shells get: the user's shell environment with declared credentials withheld
+ * (senpi#6820), plus the kill guard's runtime layer.
+ */
 export function getShellEnv(): NodeJS.ProcessEnv {
 	// The kill guard's runtime shims go first on PATH while the host has them active (senpi#5349).
-	return withKillGuardRuntime(getUserShellEnv());
+	return withKillGuardRuntime(withCredentialProxy(getUserShellEnv()));
 }
 
 /**
@@ -212,8 +180,10 @@ export function getUserShellEnv(): NodeJS.ProcessEnv {
 	const hasBinDir = pathEntries.includes(binDir);
 	const updatedPath = hasBinDir ? currentPath : [binDir, currentPath].filter(Boolean).join(delimiter);
 
+	// An RPC host's supervisor hand-off stays in the host; the shell gets the origin attribution instead (senpi#5635).
+	// The launch's engine-only names stay in the engine too.
 	return withBundledBunCommands({
-		...process.env,
+		...agentChildEnvironmentOf(process.env),
 		[pathKey]: updatedPath,
 	});
 }

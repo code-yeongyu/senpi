@@ -145,20 +145,70 @@ describe("a replaceable kernel", () => {
 		const kernels = fleet();
 		const kernel = await ReplaceableKernel.create("jl", kernels.start);
 		kernels.startFailure = new Error("interpreter missing");
-		instance(kernels, 0).die();
-		await expect(kernel.run({ cellId: "lost", code: "" })).resolves.toMatchObject({ ok: false });
+		instance(kernels, 0).die("exit code 1");
+		// Submit the retry as soon as the failure reaches its caller.
+		expect(await kernel.run({ cellId: "lost", code: "" })).toMatchObject({ ok: false });
 
 		kernels.startFailure = undefined;
 		const opening = Promise.withResolvers<void>();
 		kernels.gate = opening.promise;
 		const cells = ["x", "y", "z"].map((cellId) => kernel.run({ cellId, code: "" }));
 		opening.resolve();
-		await expect.poll(() => kernels.instances.length).toBe(2);
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		expect(kernels.instances).toHaveLength(2);
 		for (const _cell of cells) instance(kernels, 1).finishActive("ok");
 		await Promise.all(cells);
 
 		expect(kernels.instances).toHaveLength(2);
 		expect(instance(kernels, 1).ran).toEqual(["x", "y", "z"]);
+	});
+
+	it("lets the first transferred cell cancel a later cell before it starts", async () => {
+		const kernels = fleet();
+		const kernel = await ReplaceableKernel.create("rb", kernels.start);
+		const stopped = Promise.withResolvers<boolean>();
+		const running = kernel.run({ cellId: "running", code: "" });
+		const first = kernel.run({
+			cellId: "first",
+			code: "",
+			onStarted: () => stopped.resolve(kernel.cancelQueued("later", "stopped")),
+		});
+		const later = kernel.run({ cellId: "later", code: "" });
+
+		instance(kernels, 0).die("exit code 1");
+		await expect(running).resolves.toMatchObject({ ok: false });
+		expect(await stopped.promise).toBe(true);
+		instance(kernels, 1).finishActive("ok");
+		await expect(first).resolves.toMatchObject({ ok: true });
+		await expect(later).resolves.toMatchObject({ ok: false, error: { message: "stopped" } });
+		expect(instance(kernels, 1).ran).toEqual(["first"]);
+	});
+
+	it("keeps submissions during and just after the first start behind earlier queued cells", async () => {
+		const kernels = fleet();
+		const kernel = await ReplaceableKernel.create("rb", kernels.start);
+		const started = Promise.withResolvers<void>();
+		instance(kernels, 0).die("exit code 1");
+		const submitted = Promise.withResolvers<EvalKernelResult>();
+		const first = kernel.run({
+			cellId: "first",
+			code: "",
+			onStarted() {
+				submitted.resolve(kernel.run({ cellId: "during", code: "" }));
+				started.resolve();
+			},
+		});
+		const queued = kernel.run({ cellId: "queued", code: "" });
+		await started.promise;
+		const later = kernel.run({ cellId: "later", code: "" });
+
+		const replacement = instance(kernels, 1);
+		expect(replacement.queueSnapshot().queuedCellIds).toEqual(["queued", "during", "later"]);
+		for (const cell of [first, queued, submitted.promise, later]) {
+			replacement.finishActive("done");
+			await expect(cell).resolves.toMatchObject({ ok: true });
+		}
+		expect(replacement.ran).toEqual(["first", "queued", "during", "later"]);
 	});
 
 	it("never submits a queued cell cancelled while the replacement starts", async () => {

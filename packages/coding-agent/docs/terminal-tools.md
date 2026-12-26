@@ -15,11 +15,25 @@ platform/runtime).
 | `monitor` | Watch a change and inject it as coalesced events, passing exactly one source - `command`, `path` or `target`: a long-running command (`description`, `command`, `filter?`, `timeout_ms?`, `persistent?`) injects matching PTY output lines, a file (`description`, `path`, `event?`, `persistent?`) fires once natively, and sessions (`type: "rpc"`, `target`, `events?`, `exclude?`, `filter?`, `persistent?`) report status changes, effect receipts and, opted in, content from every RPC host and terminal. Every call returns a stable `mon_` id (with the runtime `bash_N` handle as `details.bash_id`); either id addresses the watch. While watches are live, the interactive footer shows a brief `watching …` status (descriptions, count, paused markers). |
 | `bash_input` | Search-exposed: activates on its first call. Send stdin (`input`) or named keys (`keys: ["ctrl+c"]`, `["enter"]`, `["up"]`) to steer a REPL or interrupt a process. |
 | `bash_resize` | Search-exposed: activates on its first call. Resize a session's PTY (`cols`, `rows`) so full-screen TUIs reflow. |
-| `kill_bash` | Tree-kill one session (`bash_id`) or all (`all: true`), leaving no orphans. |
+| `kill_bash` | Tree-kill one session (`bash_id`) or all (`all: true`). When senpi cannot tell whether a session's programs ended, the answer says so ([below](#programs-that-may-still-be-running)). |
 
 Background sessions are NEVER killed by `timeout` (they live until they exit or you
 call `kill_bash`), even though the bash-timeout extension injects a default `timeout`
 into every `bash` call. Foreground calls behave like the classic `bash` tool.
+
+### Programs that may still be running
+
+On Windows without the native PTY module, senpi finds the programs a session started with
+PowerShell and ends them with `taskkill`. When one of those steps fails or does not answer in
+time, senpi still ends the shell, and `kill_bash` answers:
+
+```text
+Killed bash_1. Programs it started may still be running: its shell (process id 4242) was ended, but senpi could not look for the programs that shell started, or could not end them. The command was: npm run dev
+```
+
+It says `had already ended` when the shell was gone before the call: senpi does not look for its
+programs then. With `all: true` there is one such line per session that was still running; a
+session whose shell had already ended is not listed.
 
 ### Long-running background sessions
 
@@ -31,6 +45,11 @@ call that stops it (`kill_bash({ bash_id })`). It reaches the agent like a compl
 notice (subject to `notify`), shows in the TUI, and goes to RPC clients as the
 `terminal_background_age` event ([RPC](rpc.md#background-session-age)). A report that came
 due while the machine slept is sent once, not once per missed interval.
+
+While the agent is idle and an unpaused monitor is live or the goal timer is armed, the
+report does not wake the agent by itself: it is recorded and becomes part of the next turn.
+The agent is still woken if the last such monitor ends or is paused, or the goal timer is
+cancelled, and that starts no turn, and at the latest by the session's next report.
 
 Nothing is stopped automatically by default. To stop long sessions at a set age, opt in
 with the `terminal.backgroundAutoReapMinutes` setting, or per call with the `bash`
@@ -180,7 +199,8 @@ The result lists every matched session (`<label> <status> (<n> attached, model <
 status change arrives as `rpc <label> status <from> -> <to> (<cause>, by <by>) seq=<n>` and each effect
 receipt as `rpc <label> effect <kind> <id tail> <state> (<disposition|reason>)`. `target` is
 `"children"` (matched by the host, so children spawned after arming appear), `"all"` (every session of
-every host and terminal endpoint you run) or one session id, path or `st_` task id. `events` names any
+every host and terminal endpoint you run) or one session id, path or `st_` task id; a session on another
+device is `<device>/<session>` (e.g. `"laptop/abc123"`). `events` names any
 RPC record kinds (default `["session_status"]`, children add `"effect_status"`); `"all"` adds content,
 with streaming collapsed to `rpc <label> streaming +<n> deltas (last: "...")` per session per 2 s and
 `exclude` dropping kinds. Content is a `mirror` opt-in: the monitor never attaches, so the session's
@@ -189,7 +209,8 @@ detached (`changed while detached`, `closed (gone while detached)`, `host ... re
 
 A session on another device is `<device>/<session>` (or `<device>/*` for every session there) when an
 extension registered a remote source with `pi.registerRpcRemoteSource`; without one such a target is
-refused. Its lines read exactly like local ones. A lost device is said once
+refused. A relative or home path (`./s`, `../s`, `~/s`, `.omo/s`) and any `.jsonl` path stay local session
+paths. Its lines read exactly like local ones. A lost device is said once
 (`rpc device <device> unreachable (<reason>); re-watching`), the resync after the gap reports each change
 once, each settled turn the resync names is reported once (`rpc <label> turn <id> settled while detached`)
 while a live turn end is rendered as it arrives, and an
@@ -252,12 +273,10 @@ Configure the suite under `terminal` in `settings.json` (global
 
 ## Windows
 
-The PTY runs natively on Windows via ConPTY. Shell resolution:
+The PTY runs natively on Windows via ConPTY. Sessions use the same shell as
+the `bash` tool; [Windows Setup](windows.md#which-shell-runs) lists the order. Git for
+Windows is optional.
 
-- Set `SENPI_GIT_BASH_PATH` to point at a specific `bash.exe` — it wins over the
-  Git Bash auto-detection.
-- An explicit shell path (`shellPath` in settings, or `SENPI_GIT_BASH_PATH`) is
-  resolved by kind: `cmd.exe` uses `/c`, PowerShell/`pwsh` use `-NoProfile -Command`,
-  and bash/sh use `-c` (or WSL bash `-s` via stdin).
-
-No shell is bundled; install Git for Windows or point senpi at your shell.
+An explicit shell path (`shellPath` in settings, or `SENPI_GIT_BASH_PATH`) is
+resolved by kind: `cmd.exe` uses `/c`, PowerShell/`pwsh` use `-NoProfile -Command`,
+and bash/sh use `-c` (or WSL bash `-s` via stdin).

@@ -1,6 +1,9 @@
+import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import type { ExtensionContext, ExtensionToolContext } from "@code-yeongyu/senpi";
 import type { Api, Model } from "@earendil-works/pi-ai/compat";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
@@ -10,6 +13,7 @@ import senpiCodemode, { type CodemodeExtensionAPI } from "../src/index.ts";
 import type { EvalKernelResult, EvalKernelRunInput, KernelInterruptHandle } from "../src/tool/types.ts";
 import { fakeExtensionContext, result } from "./eval/fakes.ts";
 import { QueuedFakeKernel } from "./eval/queued-fake.ts";
+import { hasPython3 } from "./py-kernel/fixtures.ts";
 
 interface RegisteredHandler {
 	readonly event: string;
@@ -39,8 +43,9 @@ class FakePi {
 	getActiveTools(): string[] {
 		return [...this.activeTools];
 	}
-	getAllTools(): readonly { readonly name: string }[] {
-		return this.tools.map((name) => ({ name }));
+	readonly evalExposed = new Set<string>();
+	getAllTools(): readonly { readonly name: string; readonly exposure?: string }[] {
+		return this.tools.map((name) => (this.evalExposed.has(name) ? { name, exposure: "eval" } : { name }));
 	}
 	setActiveTools(toolNames: string[]): void {
 		this.activeTools.clear();
@@ -329,6 +334,37 @@ describe("senpi-codemode extension factory", () => {
 		}
 	});
 
+	it("keeps agent()/output() in the description when the task tool is eval-exposed and withheld from the model", async () => {
+		// Given a `task` tool registered with exposure "eval": the session hides it from the active list while eval exists
+		const cwd = await mkdtemp(join(tmpdir(), "senpi-codemode-evalspawns-"));
+		await mkdir(join(cwd, ".senpi"), { recursive: true });
+		await writeFile(
+			join(cwd, ".senpi", "codemode.json"),
+			JSON.stringify({ languages: { py: true, js: true, rb: false, jl: false } }),
+		);
+		const pi = new FakePi();
+		pi.tools.push("task");
+		pi.evalExposed.add("task");
+		const manager = new DisposableManager();
+		senpiCodemode(pi, { createSessionManager: () => manager });
+		const ctx = extensionContext(cwd);
+
+		try {
+			// When
+			await emit(pi, "session_start", { reason: "startup" }, ctx);
+
+			// Then the spawn helpers are still advertised: a cell reaches the withheld tool through executeTool
+			const tool = pi.registeredTool;
+			if (!tool) throw new Error("eval tool was not registered");
+			expect(pi.getActiveTools()).not.toContain("task");
+			expect(tool.description).toContain("agent(");
+			expect(tool.description).toContain("output(");
+		} finally {
+			await emit(pi, "session_shutdown", {}, ctx);
+			await rm(cwd, { recursive: true, force: true });
+		}
+	});
+
 	it("omits agent()/output()/<workflow> from the registered description when no task tool is active", async () => {
 		// Given a session with no `task` tool registered
 		const cwd = await mkdtemp(join(tmpdir(), "senpi-codemode-nospawns-"));
@@ -460,6 +496,41 @@ describe("senpi-codemode extension factory", () => {
 
 		expect(managers).toHaveLength(4);
 		expect(managers.map((manager) => manager.disposeCount)).toEqual([1, 1, 1, 1]);
+	});
+
+	it("disposes the manager once even when the final wake notification throws", async () => {
+		const rpc = { emit: vi.fn() };
+		const pi = Object.assign(new FakePi(), { rpc });
+		const manager = new DisposableManager();
+		const ctx = extensionContext();
+		senpiCodemode(pi, { createSessionManager: () => manager });
+		await emit(pi, "session_start", { reason: "startup" }, ctx);
+
+		const failure = new Error("wake publication failed");
+		rpc.emit.mockImplementation(() => {
+			throw failure;
+		});
+		await expect(emit(pi, "session_shutdown", { reason: "quit" }, ctx)).rejects.toBe(failure);
+		expect(manager.disposeCount).toBe(1);
+		await emit(pi, "session_shutdown", { reason: "quit" }, ctx);
+		expect(manager.disposeCount).toBe(1);
+	});
+
+	it("lets Node exit after bare AgentSession disposal with live eval kernels", async () => {
+		const cwd = await mkdtemp(join(tmpdir(), "senpi-bare-dispose-"));
+		try {
+			const fixture = fileURLToPath(new URL("./fixtures/bare-session-dispose.ts", import.meta.url));
+			const languages = (await hasPython3()) ? ["js", "py"] : ["js"];
+			const { stdout } = await promisify(execFile)(process.execPath, [fixture, ...languages], {
+				cwd,
+				env: { ...process.env, PI_OFFLINE: "1", SENPI_CODING_AGENT_DIR: join(cwd, "agent") },
+				// Reap a leaking child before Vitest's default deadline so cleanup can finish.
+				timeout: 25_000,
+			});
+			expect(stdout).toContain(`natural exit: ${languages.join(",")}`);
+		} finally {
+			await rm(cwd, { recursive: true, force: true });
+		}
 	});
 
 	it("disposes a delayed startup manager instead of publishing it after shutdown", async () => {

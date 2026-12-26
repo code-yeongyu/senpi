@@ -3,7 +3,7 @@ import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { describe, expect, it } from "vitest";
 import { markTransientMessage } from "../../src/core/compaction/estimate-cache-key.ts";
 import { estimateTokens } from "../../src/core/compaction/index.ts";
-import { estimateTotalTokens } from "../../src/core/extensions/builtin/compaction/overflow-retry.ts";
+import { estimateTotalTokens } from "../../src/core/compaction/overflow-retry.ts";
 import { ResidentStringStore } from "../../src/core/session-resident-store.ts";
 
 function textMessage(text: string): AgentMessage {
@@ -84,13 +84,14 @@ describe("per-message token estimate cache (senpi#2525)", () => {
 		expect(estimateTotalTokens([message])).toBeGreaterThan(before);
 	});
 
-	it("estimates correctly after tokenize and materialize swap strings in place", () => {
+	it("estimates correctly after the idle release swaps in a tokenized copy and hydrates it in place", () => {
 		const store = new ResidentStringStore();
 		const message = textMessage(prose(40_000));
 		const baseline = estimateTokens(message);
 		expect(baseline).toBe(10_000);
 
-		store.externalizeInPlace(message);
+		if (message.role !== "user") throw new Error("expected a user message");
+		message.content = store.externalizeCopy(message.content);
 		const tokenized = estimateTokens(message);
 		expect(tokenized).toBeLessThan(baseline);
 

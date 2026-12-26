@@ -272,6 +272,7 @@ describe("createEvalTool interrupt handling", () => {
 		expect(kernel.runs).toEqual([
 			{
 				cellId: "cell-timeout-status",
+				modelEnv: {},
 				code: "await tool.slow({})",
 				onStarted: expect.any(Function),
 				onMessage: expect.any(Function),

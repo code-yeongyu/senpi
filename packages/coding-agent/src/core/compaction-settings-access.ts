@@ -23,6 +23,10 @@ export interface CompactionSettings extends IdealCompactionSettings {
 	restorationMaxTotalTokens?: number; // default: 50000
 	restorationContextRatio?: number; // default: 0.15
 	idleCompactionEnabled?: boolean; // default: true
+	strategy?: "rewrite" | "append-only";
+	summaryCapRatio?: number;
+	idleCompactionAfterMs?: number;
+	idleCompactionMinTokens?: number;
 	/**
 	 * Optional override for one summarization attempt's wall-clock budget.
 	 * Default: size-adaptive (120s floor, 2ms per estimated input token, 30min
@@ -55,7 +59,7 @@ export function compactionEnabled(settings?: CompactionSettings): boolean {
  * then the built-in default. A configured-but-invalid value is an error rather than
  * a silent fallback, so a typo cannot quietly change the compaction budget.
  */
-export function compactionTokenSetting(
+function compactionTokenSetting(
 	settings: CompactionSettings | undefined,
 	field: keyof CompactionModelOverride,
 	forModel?: CompactionModelSelector,

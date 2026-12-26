@@ -6,9 +6,24 @@ import { isNativeModifierPressed } from "./native-modifiers.ts";
 import { getNativePlatformHelper } from "./native-platform.ts";
 import { observeProcessStderrWrites } from "./stderr-observer.ts";
 import { StdinBuffer } from "./stdin-buffer.ts";
+import { WriteBackpressureTracker } from "./terminal-backpressure.ts";
 import { queryTmuxCursorPosition } from "./tmux-cursor-query.ts";
 import type { TmuxExecFile } from "./tmux-image-probe.ts";
+import { readTmuxReflow, type TmuxReflow } from "./tmux-reflow.ts";
+import {
+	__stdinErrorDispatcherInstalledForTests,
+	__stdinErrorSubscriberCountForTests,
+	IO_ERROR_HANDLER_GRACE_MS,
+	isDeadTerminalError,
+	subscribeToStdinErrors,
+	subscribeToStdoutErrors,
+	unsubscribeFromStdinErrors,
+	unsubscribeFromStdoutErrors,
+	writeTerminalOutput,
+} from "./terminal-dead-io.ts";
 import { isWslSession } from "./wsl-session.ts";
+
+export { __stdinErrorDispatcherInstalledForTests, __stdinErrorSubscriberCountForTests };
 
 const TERMINAL_PROGRESS_KEEPALIVE_MS = 1000;
 const TERMINAL_PROGRESS_ACTIVE_SEQUENCE = "\x1b]9;4;3\x07";
@@ -16,17 +31,6 @@ const TERMINAL_PROGRESS_CLEAR_SEQUENCE = "\x1b]9;4;0\x07";
 const NATIVE_SHIFT_ENTER_SEQUENCE = "\x1b[13;2u";
 const APPLE_TERMINAL_ESCAPED_RETURN_SEQUENCE = "\x1b\r";
 const DESIRED_KITTY_KEYBOARD_PROTOCOL_FLAGS = 7;
-const DEAD_TERMINAL_ERROR_CODES = new Set(["EIO", "EPIPE", "ENOTCONN"]);
-// Bun's macOS tty shim can report synchronous ioctl EIO as raw positive errno 5 without a string code.
-const EIO_ERRNO = 5;
-// Bun's tty shim can also drop both properties and leave the errno only in the message text
-// (`new Error("setRawMode failed with errno: 5")` - no `code`, no `errno`), so the numeric
-// fallback has to read the message. Restricted to errno values that are stable across darwin
-// and linux: EIO (5) and EPIPE (32). ENOTCONN is deliberately excluded because its number
-// differs per platform (57 on darwin, 107 on linux) and a wrong guess would swallow a live error.
-const EPIPE_ERRNO = 32;
-const DEAD_TERMINAL_ERRNOS = new Set([EIO_ERRNO, EPIPE_ERRNO]);
-const ERRNO_IN_MESSAGE_PATTERN = /errno:\s*(\d+)/;
 const KEYBOARD_PROTOCOL_RESPONSE_FRAGMENT_TIMEOUT_MS = 150;
 const KITTY_KEYBOARD_PROTOCOL_QUERY = `\x1b[>${DESIRED_KITTY_KEYBOARD_PROTOCOL_FLAGS}u\x1b[?u\x1b[c`;
 
@@ -108,26 +112,58 @@ export function normalizeAppleTerminalInput(data: string, isAppleTerminal: boole
 	return normalizeNativeShiftEnterInput(data, isAppleTerminal, isShiftPressed);
 }
 
+function interopSocketExists(socketPath: string): boolean {
+	try {
+		return fs.statSync(socketPath).isSocket();
+	} catch {
+		return false;
+	}
+}
+
+/** No SSH or multiplexer between the terminal and senpi, so an inherited terminal marker describes this terminal. */
+function isDirectTerminalSession(env: NodeJS.ProcessEnv): boolean {
+	return !(isMultiplexerSession(env) || env.SSH_CONNECTION?.trim() || env.SSH_CLIENT?.trim() || env.SSH_TTY?.trim());
+}
+
+/**
+ * A terminal running directly on this WSL instance: Linux, no SSH or multiplexer between the terminal and
+ * senpi, and a validated WSL interop socket. Callers check their terminal marker first, so ordinary
+ * sessions never stat the socket.
+ */
+function isDirectWslInteropSession(
+	env: NodeJS.ProcessEnv,
+	platform: NodeJS.Platform,
+	socketExists: (socketPath: string) => boolean,
+): boolean {
+	if (platform !== "linux" || !isDirectTerminalSession(env)) return false;
+	const interopPath = env.WSL_INTEROP?.trim();
+	return interopPath !== undefined && /^\/run\/WSL\/\d+_interop$/.test(interopPath) && socketExists(interopPath);
+}
+
 export function isWarpWslSession(
 	env: NodeJS.ProcessEnv = process.env,
 	platform: NodeJS.Platform = process.platform,
-	socketExists: (socketPath: string) => boolean = (socketPath) => {
-		try {
-			return fs.statSync(socketPath).isSocket();
-		} catch {
-			return false;
-		}
-	},
+	socketExists: (socketPath: string) => boolean = interopSocketExists,
 ): boolean {
-	if (platform !== "linux") return false;
-	if (isMultiplexerSession(env) || env.SSH_CONNECTION?.trim() || env.SSH_CLIENT?.trim() || env.SSH_TTY?.trim()) {
-		return false;
-	}
 	const isWarp = Boolean(env.WARP_SESSION_ID?.trim() || env.WARP_TERMINAL_SESSION_UUID?.trim());
-	const interopPath = env.WSL_INTEROP?.trim();
-	const isWsl =
-		isWarp && interopPath !== undefined && /^\/run\/WSL\/\d+_interop$/.test(interopPath) && socketExists(interopPath);
-	return isWarp && isWsl;
+	return isWarp && isDirectWslInteropSession(env, platform, socketExists);
+}
+
+/** Windows Terminal (`WT_SESSION`) hosting this WSL instance directly, with the same boundaries as Warp. */
+export function isWindowsTerminalWslSession(
+	env: NodeJS.ProcessEnv = process.env,
+	platform: NodeJS.Platform = process.platform,
+	socketExists: (socketPath: string) => boolean = interopSocketExists,
+): boolean {
+	return Boolean(env.WT_SESSION?.trim()) && isDirectWslInteropSession(env, platform, socketExists);
+}
+
+/** Windows Terminal (`WT_SESSION`) hosting native Windows senpi directly. */
+export function isWindowsTerminalNativeSession(
+	env: NodeJS.ProcessEnv = process.env,
+	platform: NodeJS.Platform = process.platform,
+): boolean {
+	return platform === "win32" && Boolean(env.WT_SESSION?.trim()) && isDirectTerminalSession(env);
 }
 
 export function normalizeWarpWslShiftEnterInput(
@@ -145,70 +181,29 @@ export function keyboardEnhancementEnabled(): boolean {
 	return !["0", "false", "no", "off"].includes(value.toLowerCase());
 }
 
-function isDeadTerminalError(error: unknown): boolean {
-	if (!(error instanceof Error)) return false;
-	if ("code" in error && typeof error.code === "string") return DEAD_TERMINAL_ERROR_CODES.has(error.code);
-	if ("errno" in error && error.errno === EIO_ERRNO) return true;
-	const messageErrno = ERRNO_IN_MESSAGE_PATTERN.exec(error.message);
-	if (!messageErrno) return false;
-	return DEAD_TERMINAL_ERRNOS.has(Number.parseInt(messageErrno[1]!, 10));
-}
-
-const STDIN_ERROR_HANDLER_GRACE_MS = 250;
-const stdinErrorSubscribers = new Set<(err: Error) => void>();
-
-export function __stdinErrorSubscriberCountForTests(): number {
-	return stdinErrorSubscribers.size;
-}
-export function __stdinErrorDispatcherInstalledForTests(): boolean {
-	return process.stdin.listeners("error").includes(dispatchStdinError);
-}
-
 /**
- * A vanished or re-backgrounded controlling terminal fails the next stdin
- * read with EIO; that is the only stdin error this module owns. Node reports
- * it as code "EIO" (errno -5), Bun's macOS tty shim as a bare positive
- * errno 5 — both shapes classify. Any other stdin failure (EBADF, EPIPE, an
- * unexpected platform error) keeps its default EventEmitter propagation so it
- * stays observable instead of being downgraded to a silently ignored error.
+ * OSC 0 that sets the terminal window title. Control characters are stripped so a title cannot terminate the OSC
+ * early and leak the rest onto the screen.
  */
-function isTerminalDetachStdinError(err: Error): boolean {
-	if ((err as NodeJS.ErrnoException).code === "EIO") return true;
-	const errno = (err as NodeJS.ErrnoException).errno;
-	return errno === EIO_ERRNO || errno === -EIO_ERRNO;
-}
-
-const dispatchStdinError = (err: Error): void => {
-	if (!isTerminalDetachStdinError(err)) {
-		// Our listener must not be the reason a non-EIO error stops propagating.
-		// When no other "error" listener exists, EventEmitter would have thrown;
-		// rethrowing from inside emit() reproduces that exact contract.
-		const hasOtherListener = process.stdin.listeners("error").some((listener) => listener !== dispatchStdinError);
-		if (!hasOtherListener) throw err;
-		return;
-	}
-	for (const subscriber of stdinErrorSubscribers) subscriber(err);
-};
-
-function subscribeToStdinErrors(subscriber: (err: Error) => void): void {
-	if (stdinErrorSubscribers.size === 0) process.stdin.on("error", dispatchStdinError);
-	stdinErrorSubscribers.add(subscriber);
-}
-
-function unsubscribeFromStdinErrors(subscriber: (err: Error) => void): void {
-	stdinErrorSubscribers.delete(subscriber);
-	if (stdinErrorSubscribers.size === 0) process.stdin.removeListener("error", dispatchStdinError);
+export function terminalTitleSequence(title: string): string {
+	return `\x1b]0;${title.replace(/[\u0000-\u001f\u007f-\u009f]/g, "")}\x07`;
 }
 
 /**
  * Minimal terminal interface for TUI
  */
 export interface Terminal {
+	/** Accept keystrokes before the first fullscreen write. Screen-local protocols still belong to start(). */
+	enableRawInput?(): void;
+
 	// Start the terminal with input and resize handlers
 	start(onInput: (data: string) => void, onResize: () => void): void;
 
 	// Stop the terminal and restore state
 	stop(): void;
+
+	/** Synchronously restore owned protocols on process exit. Kitty must pop before the TUI leaves its screen. */
+	restoreOnExit?(before: string, after: string): void;
 
 	/**
 	 * Drain stdin before exiting to prevent Kitty key release events from
@@ -220,11 +215,27 @@ export interface Terminal {
 
 	/** Optional for virtual/custom terminals that cannot answer private DECXCPR. */
 	queryCursorPosition?(): Promise<CursorPosition | undefined>;
+	queryTmuxReflow?(): Promise<TmuxReflow | undefined> | undefined;
 	/** Observe external writes without changing their output policy. */
 	observeExternalWrites?(listener: () => void): () => void;
 
 	// Write output to terminal
 	write(data: string): void;
+
+	/** True when the underlying stdout stream returned false and has not yet emitted drain. */
+	isWriteBackpressured?(): boolean;
+
+	/** Subscribe once to the next stdout drain event; returns an unsubscribe function. */
+	onWriteDrain?(listener: () => void): () => void;
+
+	/** Wait up to `timeoutMs` for a backpressured stdout stream to drain; resolves false on timeout. */
+	waitForWriteDrain?(timeoutMs: number): Promise<boolean>;
+
+	/**
+	 * After stop(): wait up to `timeoutMs` until everything written is out; resolves false on timeout or when the terminal is gone. A process exit
+	 * drops what is still queued, the sequences that restore the terminal included (senpi#9545).
+	 */
+	waitForLastWrite?(timeoutMs: number): Promise<boolean>;
 
 	// Get terminal dimensions
 	get columns(): number;
@@ -314,11 +325,13 @@ export function resolveBurstWindowMs(env: NodeJS.ProcessEnv = process.env): numb
  * Real terminal using process.stdin/stdout
  */
 export class ProcessTerminal implements Terminal {
-	private wasRaw = false;
+	private wasRaw?: boolean;
+	private pasteActive = false;
 	private readonly tmuxExecFile?: TmuxExecFile;
 	private onExternalStdoutWrite?: (text: string) => void;
 	private originalStdoutWrite?: typeof process.stdout.write;
-	private rawStdoutWrite?: (data: string) => void;
+	private rawStdoutWrite?: (data: string) => boolean;
+	private readonly backpressure = new WriteBackpressureTracker(process.stdout);
 	private readonly observeExternalStderrWrites: (listener: () => void) => () => void;
 	private stopExternalStderrObservation?: () => void;
 	private readonly externalWriteObservers = new Set<() => void>();
@@ -347,6 +360,8 @@ export class ProcessTerminal implements Terminal {
 	private stdinDataHandler?: (data: string | Buffer) => void;
 	private stdinErrorHandler?: (err: Error) => void;
 	private stdinErrorHandlerCleanupTimer?: ReturnType<typeof setTimeout>;
+	private stdoutErrorHandler?: (err: Error) => void;
+	private stdoutErrorHandlerCleanupTimer?: ReturnType<typeof setTimeout>;
 	private progressInterval?: ReturnType<typeof setInterval>;
 	private writeLogPath = (() => {
 		const env = process.env.PI_TUI_WRITE_LOG || "";
@@ -371,6 +386,11 @@ export class ProcessTerminal implements Terminal {
 
 	get kittyProtocolActive(): boolean {
 		return this._kittyProtocolActive;
+	}
+
+	queryTmuxReflow(): Promise<TmuxReflow | undefined> | undefined {
+		const pane = process.env.TMUX_PANE;
+		return pane && /^%\d+$/.test(pane) ? readTmuxReflow(pane) : undefined;
 	}
 
 	queryCursorPosition(): Promise<CursorPosition | undefined> {
@@ -440,17 +460,62 @@ export class ProcessTerminal implements Terminal {
 		this.stopExternalStderrObservation = this.observeExternalStderrWrites(() => this.noteExternalWrite());
 	}
 
-	private rawWrite(data: string): void {
-		if (this.rawStdoutWrite) {
-			this.rawStdoutWrite(data);
-			return;
+	private armStdoutErrorHandler(ephemeral: boolean): void {
+		if (this.stdoutErrorHandlerCleanupTimer) {
+			clearTimeout(this.stdoutErrorHandlerCleanupTimer);
+			this.stdoutErrorHandlerCleanupTimer = undefined;
 		}
-		process.stdout.write(data);
+		if (!this.stdoutErrorHandler) {
+			this.stdoutErrorHandler = () => {};
+			subscribeToStdoutErrors(this.stdoutErrorHandler);
+		}
+		if (ephemeral) this.scheduleStdoutErrorHandlerCleanup();
+	}
+
+	private rawWrite(data: string): void {
+		const isStopped = this.inputHandler === undefined;
+		if (isStopped) this.armStdoutErrorHandler(true);
+		const fallback = this.rawStdoutWrite ?? ((chunk: string) => process.stdout.write(chunk));
+		this.backpressure.write(data, (chunk) => {
+			let accepted = true;
+			writeTerminalOutput((text) => {
+				accepted = fallback(text);
+			}, chunk);
+			return accepted;
+		});
+	}
+
+	isWriteBackpressured(): boolean {
+		return this.backpressure.isBackpressured();
+	}
+
+	onWriteDrain(listener: () => void): () => void {
+		return this.backpressure.onDrain(listener);
+	}
+
+	waitForWriteDrain(timeoutMs: number): Promise<boolean> {
+		return this.backpressure.waitForDrain(timeoutMs);
+	}
+
+	async waitForLastWrite(timeoutMs: number): Promise<boolean> {
+		// The terminal can close during the wait, which outlasts the handler stop() leaves behind.
+		this.armStdoutErrorHandler(false);
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const timeout = new Promise<boolean>((resolve) => {
+			timer = setTimeout(() => resolve(false), timeoutMs);
+		});
+		const written = await Promise.race([this.backpressure.lastWrite(), timeout]);
+		clearTimeout(timer);
+		this.scheduleStdoutErrorHandlerCleanup();
+		return written;
 	}
 
 	private installExternalStdoutGuard(): void {
 		const handler = this.onExternalStdoutWrite;
-		if ((!handler && this.externalWriteObservers.size === 0) || this.originalStdoutWrite) {
+		if (
+			(!handler && this.externalWriteObservers.size === 0 && !this.backpressure.hasPrivateStream()) ||
+			this.originalStdoutWrite
+		) {
 			return;
 		}
 		this.originalStdoutWrite = process.stdout.write;
@@ -466,11 +531,16 @@ export class ProcessTerminal implements Terminal {
 			const encoding = typeof encodingOrCallback === "string" ? encodingOrCallback : undefined;
 			const text = typeof chunk === "string" ? chunk : Buffer.from(chunk).toString(encoding);
 			if (/^\x1b]52;c;(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?\x07(?![\s\S])/.test(text)) {
-				return rawWrite(text, cb);
+				if (this.backpressure.hasPrivateStream()) {
+					return this.backpressure.writeWithCallback(text, cb);
+				}
+				const accepted = rawWrite(text, cb);
+				if (accepted === false) this.backpressure.recordWriteResult(false);
+				return accepted;
 			}
 			if (!handler || this.forwardingExternalWrite) {
 				this.noteExternalWrite();
-				rawWrite(text);
+				this.backpressure.write(text, (chunk) => rawWrite(chunk));
 				cb?.(null);
 				return true;
 			}
@@ -479,7 +549,7 @@ export class ProcessTerminal implements Terminal {
 				handler(text);
 			} catch {
 				this.noteExternalWrite();
-				rawWrite(text);
+				this.backpressure.write(text, (chunk) => rawWrite(chunk));
 			} finally {
 				this.forwardingExternalWrite = false;
 			}
@@ -501,7 +571,15 @@ export class ProcessTerminal implements Terminal {
 		return this._modifyOtherKeysActive;
 	}
 
+	enableRawInput(): void {
+		if (this.wasRaw !== undefined || !process.stdin.setRawMode) return;
+		const wasRaw = process.stdin.isRaw || false;
+		process.stdin.setRawMode(true);
+		this.wasRaw = wasRaw;
+	}
+
 	start(onInput: (data: string) => void, onResize: () => void): void {
+		this.backpressure.enableNonBlocking();
 		this.installExternalStdoutGuard();
 		this.installExternalStderrObserver();
 		this.keyboardNegotiationSettled = !keyboardEnhancementEnabled();
@@ -510,11 +588,7 @@ export class ProcessTerminal implements Terminal {
 		this.inputHandler = onInput;
 		this.resizeHandler = onResize;
 
-		// Save previous state and enable raw mode
-		this.wasRaw = process.stdin.isRaw || false;
-		if (process.stdin.setRawMode) {
-			process.stdin.setRawMode(true);
-		}
+		this.enableRawInput();
 		process.stdin.resume();
 
 		// stdin carries the same hazard as stdout: when the controlling PTY
@@ -532,9 +606,11 @@ export class ProcessTerminal implements Terminal {
 			this.stdinErrorHandler = () => {};
 			subscribeToStdinErrors(this.stdinErrorHandler);
 		}
+		this.armStdoutErrorHandler(false);
 
 		// Enable bracketed paste mode - terminal will wrap pastes in \x1b[200~ ... \x1b[201~
 		this.rawWrite("\x1b[?2004h");
+		this.pasteActive = true;
 
 		// Set up resize handler immediately
 		process.stdout.on("resize", this.resizeHandler);
@@ -805,6 +881,29 @@ export class ProcessTerminal implements Terminal {
 		}
 	}
 
+	private restoreRawMode(wasRaw: boolean): void {
+		if (!process.stdin.setRawMode) return;
+		try {
+			process.stdin.setRawMode(wasRaw);
+		} catch (error) {
+			if (!isDeadTerminalError(error)) throw error;
+		}
+	}
+
+	restoreOnExit(before: string, after: string): void {
+		let output = before;
+		if (this.progressInterval) output += TERMINAL_PROGRESS_CLEAR_SEQUENCE;
+		if (this.pasteActive) output += "\x1b[?2004l";
+		if (this.keyboardProtocolPushed) output += "\x1b[<u";
+		if (this._modifyOtherKeysActive) output += "\x1b[>4;0m";
+		try {
+			// Neither the stdout guard nor queued stream writes can deliver an exit handler's output reliably.
+			fs.writeSync(process.stdout.fd, output + after);
+		} finally {
+			if (this.wasRaw !== undefined) this.restoreRawMode(this.wasRaw);
+		}
+	}
+
 	stop(): void {
 		this.settleCursorQuery(undefined);
 		this.stopExternalStderrObservation?.();
@@ -815,6 +914,7 @@ export class ProcessTerminal implements Terminal {
 
 		// Disable bracketed paste mode
 		this.rawWrite("\x1b[?2004l");
+		this.pasteActive = false;
 
 		const shouldDisableKittyProtocol = this.keyboardProtocolPushed || this._kittyProtocolActive;
 		this.clearKeyboardProtocolNegotiationBuffer();
@@ -850,18 +950,36 @@ export class ProcessTerminal implements Terminal {
 		// where Ctrl+D could close the parent shell over SSH.
 		process.stdin.pause();
 
-		// Restore raw mode state
-		if (process.stdin.setRawMode) {
-			try {
-				process.stdin.setRawMode(this.wasRaw);
-			} catch (error) {
-				if (!isDeadTerminalError(error)) throw error;
+		// Restore raw mode state. On POSIX (notably macOS libuv and Bun), setRawMode(false)
+		// uses tcsetattr(TCSADRAIN/TCSAFLUSH), which blocks in the kernel until the PTY output
+		// queue empties. When stdout is currently backpressured, defer restoring raw mode until
+		// drain (or let process-exit TCSANOW reset it) so stop() cannot wedge on an unreadable terminal.
+		let deferredRawRestore: (() => void) | undefined;
+		if (this.wasRaw !== undefined && process.stdin.setRawMode) {
+			const targetRaw = this.wasRaw;
+			this.wasRaw = undefined;
+			if (this.backpressure.isBackpressured()) {
+				deferredRawRestore = () => {
+					try {
+						process.stdin.setRawMode?.(targetRaw);
+					} catch (error) {
+						if (!isDeadTerminalError(error)) throw error;
+					}
+				};
+			} else {
+				try {
+					process.stdin.setRawMode(targetRaw);
+				} catch (error) {
+					if (!isDeadTerminalError(error)) throw error;
+				}
 			}
 		}
 
 		this.removeExternalStdoutGuard();
+		this.backpressure.dispose(deferredRawRestore);
 
 		this.scheduleStdinErrorHandlerCleanup();
+		this.scheduleStdoutErrorHandlerCleanup();
 	}
 
 	private scheduleStdinErrorHandlerCleanup(): void {
@@ -875,8 +993,21 @@ export class ProcessTerminal implements Terminal {
 				this.stdinErrorHandler = undefined;
 				unsubscribeFromStdinErrors(handler);
 			}
-		}, STDIN_ERROR_HANDLER_GRACE_MS);
+		}, IO_ERROR_HANDLER_GRACE_MS);
 		this.stdinErrorHandlerCleanupTimer.unref();
+	}
+
+	private scheduleStdoutErrorHandlerCleanup(): void {
+		if (!this.stdoutErrorHandler || this.stdoutErrorHandlerCleanupTimer) return;
+		const handler = this.stdoutErrorHandler;
+		this.stdoutErrorHandlerCleanupTimer = setTimeout(() => {
+			this.stdoutErrorHandlerCleanupTimer = undefined;
+			if (this.stdoutErrorHandler === handler) {
+				this.stdoutErrorHandler = undefined;
+				unsubscribeFromStdoutErrors(handler);
+			}
+		}, IO_ERROR_HANDLER_GRACE_MS);
+		this.stdoutErrorHandlerCleanupTimer.unref();
 	}
 
 	write(data: string): void {
@@ -930,11 +1061,7 @@ export class ProcessTerminal implements Terminal {
 	}
 
 	setTitle(title: string): void {
-		// OSC 0;title BEL - set terminal window title. Control characters are
-		// stripped so a title cannot terminate the OSC early and leak the rest
-		// onto the screen.
-		const sanitizedTitle = title.replace(/[\u0000-\u001f\u007f-\u009f]/g, "");
-		this.rawWrite(`\x1b]0;${sanitizedTitle}\x07`);
+		this.rawWrite(terminalTitleSequence(title));
 	}
 
 	setProgress(active: boolean): void {

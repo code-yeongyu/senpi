@@ -3,10 +3,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { registerGoalCommand } from "../../../src/core/extensions/builtin/goal/command-registration.ts";
 import type { GoalContinuationInput } from "../../../src/core/extensions/builtin/goal/continuation.ts";
 import { goalLiveElapsedSeconds } from "../../../src/core/extensions/builtin/goal/elapsed-ticker.ts";
-import {
-	admitAndQueueGoalContinuation,
-	queueGoalContinuation,
-} from "../../../src/core/extensions/builtin/goal/lifecycle-helpers.ts";
+import { admitAndQueueGoalContinuation } from "../../../src/core/extensions/builtin/goal/lifecycle-helpers.ts";
+import { queueGoalContinuation } from "../../../src/core/extensions/builtin/goal/session-start-continuation.ts";
 import {
 	accountGoalUsage,
 	createGoal,
@@ -61,6 +59,7 @@ async function fixture() {
 		consecutiveLengthRecoveries: 0,
 		recentNormalizedOutputHashes: [],
 		toollessContinuationStreak: 0,
+		idleReplyStreak: 0,
 		continuationPending: false,
 		lastTurnStuckOnContextOverflow: false,
 	};
@@ -74,6 +73,17 @@ async function fixture() {
 }
 
 describe("senpi#3007 goal stop decisions", () => {
+	it("rejects an old monitor wake after a question has paused the stored goal (#5160)", async () => {
+		const f = await fixture();
+		const stopped = await f.deny(f.active, { path: "monitorDelayed", askUserWaitWakes: 3 });
+		expect(stopped?.continuationStoppedDetail?.reason).toBe("awaiting-input");
+
+		// A timer can already hold the active snapshot when the stop is persisted.
+		await f.deny(f.active, { path: "monitorDelayed" });
+		expect(f.harness.sent).toHaveLength(0);
+		expect(await readGoal(f.ref)).toEqual(stopped);
+	});
+
 	it("records stale once, closes elapsed accounting, and ignores eligibility and single-flight probes", async () => {
 		vi.spyOn(Date, "now").mockReturnValue(110_000);
 		const f = await fixture();
@@ -105,6 +115,7 @@ describe("senpi#3007 goal stop decisions", () => {
 		await queueGoalContinuation(f.pi, f.ctx, stopped, {
 			continuationPending: false,
 			markContinuationPending: () => {},
+			idleReplyStreak: 0,
 		});
 		expect(f.harness.sent).toEqual([]);
 		expect(goalLiveElapsedSeconds(stopped, 110_000, 900_000)).toBe(17);

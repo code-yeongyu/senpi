@@ -1,6 +1,9 @@
 import { execFile } from "node:child_process";
+import { readdirSync, realpathSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { getAgentDir } from "../../src/config.ts";
+import { rpcKeyRoot } from "../../src/modes/rpc/rpc-auth-client.ts";
 import { runHostSessionRequest } from "../../src/modes/rpc/host-session-runner.ts";
 import { readHostStatus } from "../../src/modes/rpc/host-status.ts";
 import { HeldAnthropicModel, JsonlPeer } from "../helpers/rpc-generation-support.ts";
@@ -10,6 +13,18 @@ afterEach(cleanupHostSessionRigs, 120_000);
 
 // #3073: callers distinguish refusal, caller error and broken transport without scraping prose.
 describe("host session runner", () => {
+	// omo#15197: the runner's client must prove the host it ensured from the root that host publishes under, or it is
+	// refused by its own host. With no SENPI_RPC_KEY_ROOT and no enclosing key root, both are the target's agent dir.
+	it("proves the host it ensured from the same key root that host publishes under", async () => {
+		expect(process.env.SENPI_RPC_KEY_ROOT).toBeUndefined();
+		const { qa, target } = await rig();
+		expect(realpathSync(getAgentDir())).not.toBe(realpathSync(target.agentDir));
+		const clientRoot = rpcKeyRoot({}, target.agentDir);
+		expect(realpathSync(clientRoot)).toBe(realpathSync(qa.agentDir));
+		expect(readdirSync(join(clientRoot, "rpc", "keys")).length).toBeGreaterThan(0);
+		expect(await runHostSessionRequest({ action: "list", target })).toMatchObject({ exitCode: 0 });
+	});
+
 	it("closes idle sessions and refuses a second close", async () => {
 		const { target, ref, client } = await rig();
 		expect(await runHostSessionRequest({ action: "close", target, ref })).toMatchObject({
@@ -116,7 +131,7 @@ describe("host session runner", () => {
 		});
 	}, 120_000);
 
-	it("reports busy prompts, queued steering and idle steering without starting a turn", async () => {
+	it("reports busy prompts, queued steering and an idle steer that starts its own turn", async () => {
 		const { client, opened, target, ref, fake } = await rig(true);
 		await client.openSession({ sessionPath: String(opened.payload.sessionPath) });
 		expect(await runHostSessionRequest({ action: "prompt", target, ref, text: "unique-1" })).toMatchObject({
@@ -134,19 +149,16 @@ describe("host session runner", () => {
 		const idle = nextEvent(client, "agent_idle");
 		if (fake instanceof HeldAnthropicModel) fake.release();
 		await idle;
-		expect(await runHostSessionRequest({ action: "steer", target, ref, text: "parked" })).toMatchObject({
+		const idleSteerAnswered = nextEvent(client, "agent_idle");
+		expect(await runHostSessionRequest({ action: "steer", target, ref, text: "idle steer" })).toMatchObject({
 			exitCode: 0,
-			payload: { disposition: "queued", streaming: false },
+			payload: { disposition: "started", streaming: false },
 		});
-		expect(await client.getSteeringMessages()).toEqual(["parked"]);
-		expect((await client.getState()).isStreaming).toBe(false);
-		// A parked steer is not idle: `idle` keeps waiting while `done` sees no running turn.
-		expect(await runHostSessionRequest({ action: "wait", target, ref, until: "idle", timeoutMs: 100 })).toMatchObject(
-			{ exitCode: 1, payload: { reason: "wait_timeout" } },
-		);
+		await idleSteerAnswered;
+		expect(await client.getSteeringMessages()).toEqual([]);
 		expect(
-			await runHostSessionRequest({ action: "wait", target, ref, until: "done", timeoutMs: 20_000 }),
-		).toMatchObject({ exitCode: 0, payload: { outcome: "already_idle" } });
+			await runHostSessionRequest({ action: "wait", target, ref, until: "idle", timeoutMs: 20_000 }),
+		).toMatchObject({ exitCode: 0 });
 	}, 120_000);
 
 	it("acknowledges aborts and changes models both mid-turn and idle", async () => {

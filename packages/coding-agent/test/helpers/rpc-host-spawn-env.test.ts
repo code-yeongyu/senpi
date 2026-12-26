@@ -7,6 +7,7 @@ import * as hostIdentityEnv from "../../src/modes/rpc/host-identity-env.ts";
 import * as hostLifetimeBinding from "../../src/modes/rpc/host-lifetime-binding.ts";
 import * as hostWatchdog from "../../src/modes/rpc/host-watchdog.ts";
 import * as socketTransport from "../../src/modes/rpc/socket-transport.ts";
+import * as runtimeExecArgv from "../../src/utils/runtime-exec-argv.ts";
 import { INTERNAL_HANDOFF_ENV_NAMES } from "./rpc-host-spawn-env.ts";
 
 /**
@@ -21,6 +22,7 @@ const ENV_CONSTANT_MODULES: readonly Record<string, unknown>[] = [
 	hostLifetimeBinding,
 	hostWatchdog,
 	socketTransport,
+	runtimeExecArgv,
 ];
 
 /** The value of an exported env-name constant, or `undefined` when no module exports that name. */

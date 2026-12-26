@@ -12,7 +12,9 @@ export function textOf(result: { content: ReadonlyArray<{ type: string; text?: s
 }
 
 export function stripVolatile(value: unknown): unknown {
-	return JSON.parse(JSON.stringify(value, (key, entry) => (key === "wall_time_seconds" ? 0 : entry)));
+	return JSON.parse(
+		JSON.stringify(value, (key, entry) => (key === "wall_time_seconds" || key === "durationMs" ? 0 : entry)),
+	);
 }
 
 export function fakeBashOperations(output: string): BashOperations & { commands: string[] } {

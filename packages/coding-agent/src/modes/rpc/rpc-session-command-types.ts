@@ -1,12 +1,16 @@
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { ImageContent } from "@earendil-works/pi-ai";
+import type { RealtimeInput } from "@earendil-works/pi-ai/api/openai-realtime";
+import type { PromptMedia } from "../../core/tools/media-file.ts";
 
 import type { SessionRetryFallbackProfile } from "../../core/agent-session-runtime.ts";
 import type { BashResult } from "../../core/bash-executor.ts";
 
 import type { ClientMessageIdentity } from "../../core/client-message-identity.ts";
 
+import type { RunHoldOwner } from "../../core/run-holds.ts";
 import type { SessionEntry } from "../../core/session-manager.ts";
+import type { ThreadSettledBy } from "../../core/session-settled.ts";
 import type { ToolBarrierSpec } from "../../core/tool-barrier.ts";
 
 import type { RpcAdmitExternalMessageCommand } from "./admit-external-message-wire.ts";
@@ -18,12 +22,16 @@ import type { RpcSessionModelEntry } from "./rpc-session-state-types.ts";
 // RPC Commands (stdin)
 // ============================================================================
 
+/** `origin: "person"` marks one input as a person's; honored only on a `person_inputs` or `interactive_user` connection. */
+export type RpcInputOrigin = "person";
+
 export type RpcSessionCommand =
 	// Prompting
 	| {
 			id?: string;
 			type: "prompt";
 			message: string;
+			content?: PromptMedia[];
 			images?: ImageContent[];
 			streamingBehavior?: "steer" | "followUp";
 			thinkingLevel?: ThinkingLevel;
@@ -37,10 +45,13 @@ export type RpcSessionCommand =
 			 * that names a turn which is not running is refused `turn_conflict` (senpi#5776).
 			 */
 			expectedTurnId?: string;
+			/** The session leaf the caller decided this prompt at; a moved leaf is refused `stale_leaf` and nothing is sent (senpi#6922). */
+			expectedLeafId?: string;
 			/** Arm the tool barrier for the turn this prompt starts (capability `tool_barrier`, senpi#3717). */
 			toolBarrier?: ToolBarrierSpec;
 			/** A thread call from another session: the hop count of its chain (decision K8); refused `chain_count_limit` past the user's `threads.chainCountLimit`. */
 			chainCount?: number;
+			origin?: RpcInputOrigin;
 	  }
 	/** Open the tool barrier armed under `barrierId`; an unknown or cleared id is a successful no-op. */
 	| { id?: string; type: "release_tool_barrier"; barrierId: string }
@@ -60,9 +71,11 @@ export type RpcSessionCommand =
 			id?: string;
 			type: "resume_session";
 			expectedSeq?: number;
-			mode?: "continue" | "release";
+			mode?: "continue" | "release" | "interrupted";
 			message?: string;
 			effectId?: string;
+			/** Answer `stopped` and resume nothing while a person's Stop or a parent's run hold is live (senpi#7016). */
+			unlessStopped?: boolean;
 	  }
 	| { id?: string; type: "append_user_message"; content: unknown }
 	| { id?: string; type: "append_session_entry"; entry: SessionEntry }
@@ -72,6 +85,7 @@ export type RpcSessionCommand =
 			message: string;
 			images?: ImageContent[];
 			enqueueOrder?: number;
+			origin?: RpcInputOrigin;
 			/** A thread call from another session: the hop count of its chain (decision K8); refused `chain_count_limit` past the user's `threads.chainCountLimit`. */
 			chainCount?: number;
 			/** `"start"` starts a turn with this message when the session is idle (capability `steer_when_idle`). */
@@ -85,6 +99,7 @@ export type RpcSessionCommand =
 			message: string;
 			images?: ImageContent[];
 			enqueueOrder?: number;
+			origin?: RpcInputOrigin;
 			/** A thread call from another session: the hop count of its chain (decision K8); refused `chain_count_limit` past the user's `threads.chainCountLimit`. */
 			chainCount?: number;
 			/** `"start"` starts a turn with this message when the session is idle (capability `steer_when_idle`). */
@@ -108,8 +123,22 @@ export type RpcSessionCommand =
 			graceMs?: number;
 			/** `stop` is a user Stop: the session is paused until human input or resume_session (senpi#3811). */
 			intent?: "stop" | "abort";
+			/**
+			 * Input queued behind the ended run and not yet delivered to it starts the next turn (capability
+			 * `abort_keep_queued`). With `intent: "stop"` only the person's queued input does, and the answer names it in
+			 * `keptClientMessageIds` (capability `stop_keep_person_queued`, senpi#7983).
+			 */
+			keepQueued?: boolean;
 	  }
-	| { id?: string; type: "interrupt"; turnId?: string; intent?: "stop" | "abort" }
+	| {
+			id?: string;
+			type: "interrupt";
+			turnId?: string;
+			intent?: "stop" | "abort";
+			background?: "stop";
+			/** As on `abort`; with `intent: "stop"` the person's queued input runs next (`stop_keep_person_queued`). */
+			keepQueued?: boolean;
+	  }
 	/** Human input held for a paused session, delivered when it resumes; idempotent by inputId (senpi#3811). */
 	| {
 			id?: string;
@@ -122,14 +151,9 @@ export type RpcSessionCommand =
 			origin?: "human";
 	  }
 	| { id?: string; type: "withdraw_held_input"; inputId: string }
-	/** Task-parent connections only: pause or resume this child for its parent's run (senpi#3811). */
-	| {
-			id?: string;
-			type: "pause_for_run";
-			parentSessionId: string;
-			parentPauseSeq: number;
-			runRef: { kind: "dag" | "task" | "workpool" | "team"; id: string };
-	  }
+	/** Task-parent connections only: pause, cancel or resume this child for its parent's run. */
+	| ({ id?: string; type: "pause_for_run" } & RunHoldOwner)
+	| ({ id?: string; type: "cancel_for_run" } & RunHoldOwner)
 	| {
 			id?: string;
 			type: "resume_for_run";
@@ -184,7 +208,16 @@ export type RpcSessionCommand =
 
 	// Model
 	/** `scope: "session"` switches only this session's model; without it the device's default model follows. */
-	| { id?: string; type: "set_model"; provider: string; modelId: string; scope?: "session"; effectId?: string }
+	| {
+			id?: string;
+			type: "set_model";
+			provider: string;
+			modelId: string;
+			scope?: "session";
+			effectId?: string;
+			/** Opt in to a tracked session-only selection; it must name its `expectedDurableSessionId`. */
+			settingsRevision?: string;
+	  }
 	| { id?: string; type: "set_favorite_models"; models: RpcSessionModelEntry[] }
 	| { id?: string; type: "set_scoped_models"; models: RpcSessionModelEntry[] }
 	| { id?: string; type: "cycle_model"; direction?: "forward" | "backward" }
@@ -215,6 +248,21 @@ export type RpcSessionCommand =
 	| { id?: string; type: "set_auto_retry"; enabled: boolean }
 	| { id?: string; type: "abort_retry" }
 	| { id?: string; type: "set_retry_fallback"; retryFallback: SessionRetryFallbackProfile }
+	| {
+			id?: string;
+			type: "realtime";
+			input:
+				| {
+						type: "start";
+						model?: string;
+						instructions?: string;
+						voice?: string;
+						manualTurn?: boolean;
+						transcriptionModel?: string;
+				  }
+				| RealtimeInput
+				| { type: "close" };
+	  }
 
 	// Bash
 	| {
@@ -313,6 +361,8 @@ export type RpcSessionCommand =
 	| RpcRecoveryCommand
 	| { id?: string; type: "get_last_assistant_text" }
 	| { id?: string; type: "set_session_name"; name: string }
+	| { id?: string; type: "set_session_archived"; archived: boolean }
+	| { id?: string; type: "set_session_settled"; settled: boolean; by?: ThreadSettledBy }
 	/** The user started typing a draft in this session's composer (senpi#3859). Only `draft` is accepted. */
 	| { id?: string; type: "record_user_activity"; kind: "draft" }
 	| { id?: string; type: "import_jsonl"; inputPath: string; cwdOverride?: string }
@@ -332,13 +382,53 @@ export type RpcSessionCommand =
 
 	// The session workspace's project trust and project-scope settings (senpi#6176)
 	| { id?: string; type: "get_project_trust" }
-	| { id?: string; type: "set_project_trust"; choice: "trust" | "trust_parent" | "do_not_trust" }
+	| {
+			id?: string;
+			type: "set_project_trust";
+			choice: "trust" | "trust_parent" | "do_not_trust" | "no_inherit";
+			expectedCwd?: string;
+	  }
 	| { id?: string; type: "get_project_settings" }
-	| { id?: string; type: "set_project_setting"; key: string; value: unknown }
+	| { id?: string; type: "set_project_setting"; key: string; value: unknown; expectedCwd?: string }
+	// The workspace's instruction files: AGENTS.md, CLAUDE.md, .omo/rules/**
+	| { id?: string; type: "read_project_file"; path: string }
+	| {
+			id?: string;
+			type: "write_project_file";
+			path: string;
+			content: string;
+			ifEtag: string | null;
+			expectedCwd?: string;
+	  }
+	| { id?: string; type: "get_project_mcp_servers" }
+	| {
+			id?: string;
+			type: "set_project_mcp_servers";
+			patch: Record<string, unknown>;
+			ifEtag: string | null;
+			expectedCwd?: string;
+	  }
+	| { id?: string; type: "read_project_skill_file"; skill: string }
+	| {
+			id?: string;
+			type: "write_project_skill_file";
+			skill: string;
+			content: string;
+			ifEtag: string | null;
+			expectedCwd?: string;
+	  }
+	| { id?: string; type: "read_user_skill_file"; skill: string }
+	| { id?: string; type: "write_user_skill_file"; skill: string; content: string; ifEtag: string | null }
 	| { id?: string; type: "extension_request"; name: string; data?: unknown }
+	/**
+	 * An observing read of extension state (senpi#7107): reaches only a handler registered with `observe`, never
+	 * attaches, and without `sessionId` is answered by the oldest loaded session.
+	 */
+	| { id?: string; type: "read_extension_state"; name: string; data?: unknown; observe?: boolean }
 	| { id?: string; type: "eval_cells.list" }
 	| { id?: string; type: "eval_cells.peek"; cellId: string; tailBytes?: number }
 	| { id?: string; type: "eval_cells.stop"; cellId: string }
+	| { id?: string; type: "list_background" }
 
 	// Auth (task 13) is additive. get_auth_providers, login_api_key and logout
 	// answer synchronously. login_start responds immediately (flow-started) and
@@ -348,9 +438,10 @@ export type RpcSessionCommand =
 	| { id?: string; type: "login_start"; provider: string; slotId?: string }
 	| { id?: string; type: "login_cancel"; provider: string }
 	| { id?: string; type: "login_api_key"; provider: string; key: string; region?: string }
-	| { id?: string; type: "logout"; provider: string; slotId?: string }
+	// `expectedLoginId` (a `get_auth_providers` row's `loginId`) signs out only that sign-in; else `stale_login` (senpi#7406).
+	| { id?: string; type: "logout"; provider: string; slotId?: string; expectedLoginId?: string }
 	// Checks a key with the provider's model list without storing it (desktop #2510).
-	| { id?: string; type: "verify_api_key"; provider: string; key: string }
+	| { id?: string; type: "verify_api_key"; provider: string; key: string; region?: string }
 
 	// Provider accounts (task 13) are additive. The desktop consumer contract
 	// lives in ../omo-desktop-app/packages/contracts/src/rpc.ts and is updated separately.
@@ -365,6 +456,12 @@ export type RpcSessionCommand =
 			type: "set_client_info";
 			width: number;
 			capabilities?: string[];
+			/**
+			 * Who this client is, the same on every connection it opens (senpi#6443): an opaque string of 1-256
+			 * characters, compared byte for byte and never shown to a model. Holds of connections that share it are
+			 * this caller's own, for the `attached` refusal and the unload dry run. Capability `client_identity`.
+			 */
+			client_id?: string;
 			/** Declared by a relay forwarder for the remote device this connection speaks for (senpi#5475). */
 			remoteOrigin?: RpcRemoteOrigin;
 	  };
@@ -380,3 +477,4 @@ export const USER_ACTIVITY_CAPABILITY = "user_activity";
 
 /** Capability: `set_model` honours `scope: "session"` and leaves the default model alone (senpi#5933). */
 export const SESSION_MODEL_SCOPE_CAPABILITY = "session_model_scope";
+export const SESSION_MODEL_APPLY_CAPABILITY = "session_model_apply_v1";

@@ -3,6 +3,7 @@ import { activeModelBlockUntil, pruneModelBlocks } from "../../../credential-poo
 import { roundRobinState } from "../../../credential-pool/round-robin-state.ts";
 import { type AccountStrategy, orderAccounts, preferHeadroom } from "../../../credential-pool/selection-order.ts";
 import { subscriptionLimits } from "../../../subscription-limits/limit-store.ts";
+import { usageShowsCapacity } from "../../../subscription-limits/usage-capacity.ts";
 import type { AccountSlot } from "./accounts.ts";
 
 export const DEFAULT_AFFINITY_KEY = "claude-sdk-oauth-default";
@@ -139,14 +140,35 @@ export function isBlockedFor(account: AccountSlot, now: number, model?: string):
 }
 
 /**
+ * A usage-limit block the account's own usage, read after the block was stored, contradicts: the provider lifted
+ * the limit before the reset it stated (senpi#6536). Auth, billing and organization blocks need the user, so only
+ * a rate-limit block lifts this way.
+ */
+export function isLimitLiftedEarly(
+	account: Pick<AccountSlot, "name" | "blockReason" | "blockedAt" | "blockedUntil">,
+	now: number,
+): boolean {
+	if (account.blockReason !== "rate_limit" || account.blockedAt === undefined) return false;
+	if (account.blockedUntil === undefined || account.blockedUntil <= now) return false;
+	const limits = subscriptionLimits
+		.snapshot()
+		.find((entry) => entry.provider === "anthropic-subscription" && entry.account === account.name);
+	return limits !== undefined && usageShowsCapacity(limits, account.blockedAt, now);
+}
+
+/**
  * Removes elapsed blocks, auth blocks included: an auth block lasts until its
  * re-probe time (senpi#3264), and one persisted before re-probe times existed
  * has no expiry and clears at once, so the next request probes the account.
+ * A limit block newer usage contradicts is removed too (senpi#6536).
  */
 export function clearExpiredBlocks(accounts: readonly AccountSlot[], now = Date.now()): AccountSlot[] {
 	return accounts.map((account) => {
 		let available = account;
-		if (account.blockReason !== undefined && (account.blockedUntil === undefined || account.blockedUntil <= now)) {
+		if (
+			(account.blockReason !== undefined && (account.blockedUntil === undefined || account.blockedUntil <= now)) ||
+			isLimitLiftedEarly(account, now)
+		) {
 			const {
 				blockedUntil: _blockedUntil,
 				blockReason: _blockReason,
@@ -185,7 +207,13 @@ function selectUnblocked(
 		options.accountStrategy,
 		roundRobinOffset,
 	).filter((account) => !isBlockedFor(account, now, options.model));
-	return preferHeadroom(usable, "anthropic-subscription", subscriptionLimits.snapshot(), now, preferred?.name)[0];
+	return preferHeadroom(usable, {
+		providerId: "anthropic-subscription",
+		limits: subscriptionLimits.snapshot(),
+		now,
+		held: preferred?.name,
+		model: options.model,
+	})[0];
 }
 
 function unblockAt(account: AccountSlot, now: number, model: string | undefined): number | undefined {
@@ -209,6 +237,11 @@ function soonestUnblockAt(
 
 /** Account blocks that need the user (top-up, organization access, a new login), not a wait. */
 const OUT_OF_POOL_REASONS: ReadonlySet<string> = new Set(["billing", "org_not_allowed", "auth_error"]);
+
+/** Whether a block needs the user to act: its deadline is a re-probe time, never when the account is back. */
+export function isUserActionBlock(reason: string): boolean {
+	return OUT_OF_POOL_REASONS.has(reason);
+}
 
 function poolRateLimitedUntil(
 	accounts: readonly AccountSlot[],
@@ -240,10 +273,15 @@ function limitedModel(accounts: readonly AccountSlot[], now: number, model: stri
 
 /** Selects a pinned, resident, or strategy-ranked account; only round-robin holds a distribution cursor. */
 export function selectAccount(accounts: readonly AccountSlot[], requestedOptions: AffinityOptions = {}): AccountSlot {
+	// A request without an affinity key takes a fresh turn, as on every lane; a pinned request or one with account
+	// fallback off reads the cursor without taking a turn (senpi#5100).
+	const turnKey = requestedOptions.affinityKey ?? requestedOptions.sessionId;
 	const roundRobin =
-		requestedOptions.accountStrategy === "round-robin"
-			? roundRobinState.session("anthropic-subscription", getAffinityKey(requestedOptions))
-			: undefined;
+		requestedOptions.accountStrategy !== "round-robin"
+			? undefined
+			: requestedOptions.pinnedAccount !== undefined || requestedOptions.accountFallback === false
+				? roundRobinState.peek("anthropic-subscription", turnKey)
+				: roundRobinState.session("anthropic-subscription", turnKey);
 	const options =
 		roundRobin?.account !== undefined && requestedOptions.preferredAccount === undefined
 			? { ...requestedOptions, preferredAccount: roundRobin.account }

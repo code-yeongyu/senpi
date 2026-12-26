@@ -6,22 +6,27 @@ import type {
 	OpenAICompletionsCompat,
 	ProviderEnv,
 } from "../types.ts";
+import { classifyOpenAIPromptCacheLane, type OpenAIPromptCacheLane } from "./openai-prompt-cache-lane.ts";
 import { getProviderEnvValue } from "./provider-env.ts";
+import { rejectsSamplingParams } from "./claude-sampling.ts";
 
 export const PROMPT_CACHE_TTL_SHORT_SECONDS = 300;
 export const PROMPT_CACHE_TTL_LONG_SECONDS = 3600;
 /**
- * OpenAI GPT-5.6 and later: `prompt_cache_options.ttl` accepts only `"30m"`, and the cache stays
- * eligible at least 30 minutes after the latest write or reuse.
+ * OpenAI GPT-5.6 and later: the default `prompt_cache_options.ttl: "30m"` keeps the cache eligible at least
+ * 30 minutes after the latest write or reuse.
  */
 export const PROMPT_CACHE_TTL_OPENAI_EXTENDED_SECONDS = 1800;
+/** OpenAI GPT-5.6 and later on the Responses API: `prompt_cache_options.ttl: "12h"`, a 12-hour minimum lifetime. */
+export const PROMPT_CACHE_TTL_OPENAI_LONG_SECONDS = 43_200;
 
 /**
  * How long a provider promises to keep a prompt prefix cached.
  *
  * - `ttl`: an explicit expiry contract; `ttlSeconds` is the conservative lifetime after the last write or reuse.
- * - `best-effort`: the provider caches automatically but promises no expiry (direct DeepSeek clears unused entries
- *   after hours to days), so nothing needs to wake or ping solely to preserve the cache.
+ * - `best-effort`: the provider caches automatically with no expiry senpi can schedule around (direct DeepSeek
+ *   clears unused entries after hours to days; signed-in ChatGPT keeps its cache with no expiry), so nothing needs
+ *   to wake or ping solely to preserve the cache.
  * - `none`: caching is disabled or the lane has no known cache contract.
  */
 export type PromptCacheLifetime =
@@ -35,6 +40,13 @@ const BEST_EFFORT_PROMPT_CACHE: PromptCacheLifetime = { kind: "best-effort" };
 function ttl(ttlSeconds: number): PromptCacheLifetime {
 	return { kind: "ttl", ttlSeconds };
 }
+
+const OPENAI_LANE_PROMPT_CACHE_LIFETIME: Readonly<Record<OpenAIPromptCacheLane, PromptCacheLifetime>> = {
+	"chatgpt-subscription": BEST_EFFORT_PROMPT_CACHE,
+	"api-long": ttl(PROMPT_CACHE_TTL_OPENAI_LONG_SECONDS),
+	"api-extended": ttl(PROMPT_CACHE_TTL_OPENAI_EXTENDED_SECONDS),
+	"api-short": ttl(PROMPT_CACHE_TTL_SHORT_SECONDS),
+};
 
 function hostnameOf(baseUrl: string): string | undefined {
 	try {
@@ -54,21 +66,26 @@ export function isAnthropicApiBaseUrl(baseUrl: string): boolean {
 
 /**
  * Families that reject forced tool use (`tool_choice` `any` / `tool` return 400): every Fable and
- * Mythos release, Claude Opus 5.5 and Claude Sonnet 5.5 (`claude-opus-5-5`, `claude-sonnet-5-5`;
+ * Mythos release, Claude Opus 5.5 / 5.6 and Claude Sonnet 5.5 / 5.6 (`claude-opus-5-6`, `claude-sonnet-5-6`;
  * gateways may spell them with a dot).
  */
-const FORCED_TOOL_CHOICE_REJECTING_MODEL_ID = /^claude-(?:(?:fable|mythos)(?:-|$)|(?:opus|sonnet)-5[.-]5(?:[.-]|$))/i;
+const FORCED_TOOL_CHOICE_REJECTING_MODEL_ID =
+	/^claude-(?:(?:fable|mythos)(?:-|$)|(?:opus|sonnet)-5[.-][56](?:[.-]|$))/i;
 
 /**
- * Default for `supportsToolReferences`: first-party Anthropic models except
+ * Default for `supportsToolReferences`: Anthropic models served from
+ * api.anthropic.com (provider id alone is not enough; a configured gateway can
+ * keep the `anthropic` id) except
  * Haiku (rejects client-side tool_reference blocks) and models that predate
  * tool search (Claude 3.x, Opus/Sonnet 4.0, Opus 4.1). Haiku 5.5 is listed in
  * Anthropic's tool-search table, as Haiku 4.5 is, but stays off until a live
  * probe confirms it (senpi#2914).
  */
 function defaultSupportsToolReferences(model: Model<"anthropic-messages">): boolean {
-	if (model.provider !== "anthropic" || model.id.includes("haiku")) return false;
-	const version = model.id.match(/^claude-(?:opus|sonnet|fable)-(\d+)(?:-(\d+))?(?:-|$)/);
+	if (model.provider !== "anthropic" || !isAnthropicApiBaseUrl(model.baseUrl) || model.id.includes("haiku"))
+		return false;
+	if (model.id === "claude-mythos-preview") return true;
+	const version = model.id.match(/^claude-(?:opus|sonnet|fable|mythos)-(\d+)(?:-(\d+))?(?:-|$)/);
 	if (!version) return false;
 	const major = Number(version[1]);
 	const minor = version[2] && version[2].length < 8 ? Number(version[2]) : 0;
@@ -225,6 +242,12 @@ function detectOpenAICompletionsCompat(model: Model<"openai-completions">): Reso
 	const isGrok = provider === "xai" || baseUrl.includes("api.x.ai");
 	const isOpenRouterDeveloperRoleModel =
 		isOpenRouter && (model.id.startsWith("anthropic/") || model.id.startsWith("openai/"));
+	// The empty-tools injection below exists for Anthropic-backed models routed
+	// through an OpenAI-compatible proxy: the Anthropic side requires `tools` to
+	// be present when the history holds tool calls. Every other OpenAI-compatible
+	// endpoint omits the field instead, because several of them reject `[]`.
+	const isAnthropicModel = provider === "anthropic" || model.id.startsWith("anthropic/") || /claude/i.test(model.id);
+	const isOpenAI = baseUrl.includes("api.openai.com");
 	const openRouterCacheControlPrefixes = ["anthropic/", "qwen/", "google/"];
 	const cacheControlModelId = model.id.startsWith("~") ? model.id.slice(1) : model.id;
 	const supportsOpenRouterCacheControl = openRouterCacheControlPrefixes.some((prefix) =>
@@ -235,6 +258,11 @@ function detectOpenAICompletionsCompat(model: Model<"openai-completions">): Reso
 	return {
 		supportsStore: !isNonStandard,
 		supportsDeveloperRole: isOpenRouterDeveloperRoleModel || (!isNonStandard && !isOpenRouter),
+		// Custom OpenAI-compatible endpoints (e.g. Z.AI, MiniMax, MiMo, Qwen)
+		// reject `tools: []` with a 400; real OpenAI accepts it, and
+		// Anthropic-backed models routed through a proxy keep it.
+		omitEmptyTools: !(isOpenAI || isAnthropicModel),
+		supportsSamplingParams: !rejectsSamplingParams(model.id),
 		supportsReasoningEffort:
 			!isGrok && !isZai && !isMoonshot && !isTogether && !isCloudflareAiGateway && !isNvidia && !isAntLing,
 		supportsUsageInStreaming: true,
@@ -296,6 +324,8 @@ export function getOpenAICompletionsCompat(model: Model<"openai-completions">): 
 		supportsWebSearch: model.compat.supportsWebSearch,
 		supportsStore: model.compat.supportsStore ?? detected.supportsStore,
 		supportsDeveloperRole: model.compat.supportsDeveloperRole ?? detected.supportsDeveloperRole,
+		omitEmptyTools: model.compat.omitEmptyTools ?? detected.omitEmptyTools,
+		supportsSamplingParams: model.compat.supportsSamplingParams ?? detected.supportsSamplingParams,
 		supportsReasoningEffort: model.compat.supportsReasoningEffort ?? detected.supportsReasoningEffort,
 		supportsUsageInStreaming: model.compat.supportsUsageInStreaming ?? detected.supportsUsageInStreaming,
 		supportsFinishReason: model.compat.supportsFinishReason ?? detected.supportsFinishReason,
@@ -437,23 +467,6 @@ function isDirectDeepSeekModel(model: Model<"openai-completions">): boolean {
 	return model.provider === "deepseek" || hostnameOf(model.baseUrl) === "api.deepseek.com";
 }
 
-/** GPT-5.6 and later (`gpt-5.6-*`, `gpt-5.10`, `gpt-6-*`, `gpt-7`, ...). */
-const OPENAI_EXTENDED_CACHE_MODEL_ID = /^gpt-(?:5\.(?:[6-9]|\d{2,})|(?:[6-9]|\d{2,})(?:\.\d+)?)(?:-|$)/i;
-
-/**
- * The OpenAI-operated Responses lanes (OpenAI API, Azure OpenAI, ChatGPT subscription) serving a GPT-5.6+
- * model, where OpenAI documents a cache lifetime of at least 30 minutes. Gateways that merely proxy the same
- * model ids keep the conservative short lifetime because their routing does not carry that contract.
- */
-function hasOpenAIExtendedPromptCache(model: Model<Api>): boolean {
-	if (model.api === "openai-responses") {
-		const responsesModel = model as Model<"openai-responses">;
-		if (responsesModel.compat?.supportsExplicitPromptCacheMode === true) return true;
-		if (responsesModel.provider !== "openai" && hostnameOf(responsesModel.baseUrl) !== "api.openai.com") return false;
-	}
-	return OPENAI_EXTENDED_CACHE_MODEL_ID.test(model.id);
-}
-
 /** Env that puts Claude Code on API-key, gateway or cloud billing, where it caches the main conversation for 5 minutes. */
 const CLAUDE_CODE_API_BILLING_ENV = [
 	"ANTHROPIC_API_KEY",
@@ -527,9 +540,7 @@ export function resolvePromptCacheLifetime(model: Model<Api>, env?: ProviderEnv)
 		case "azure-openai-responses": {
 			const retention = resolveOpenAIResponsesCacheRetention(model.cacheRetention, env);
 			if (retention === "none") return NO_PROMPT_CACHE;
-			return hasOpenAIExtendedPromptCache(model)
-				? ttl(PROMPT_CACHE_TTL_OPENAI_EXTENDED_SECONDS)
-				: ttl(PROMPT_CACHE_TTL_SHORT_SECONDS);
+			return OPENAI_LANE_PROMPT_CACHE_LIFETIME[classifyOpenAIPromptCacheLane(model, retention)];
 		}
 		default:
 			return NO_PROMPT_CACHE;

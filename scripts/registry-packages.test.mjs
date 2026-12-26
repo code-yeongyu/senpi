@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+	independentlyPublishedPackages,
+	isUnpublishedForkPackage,
+	registryPackageNames,
 	registrySourcePackageNames,
 	resolveRegistryPackages,
 } from "./registry-packages.mjs";
+import { SHELL_TARGETS, shellPackageName } from "./shell-pin.mjs";
 
 const completeSources = [...registrySourcePackageNames].map((name) => ({ name }));
 
@@ -25,4 +29,13 @@ test("rejects a duplicate registry package source", () => {
 		() => resolveRegistryPackages([...completeSources, completeSources[0]]),
 		/Duplicate registry package source/,
 	);
+});
+
+test("the shell packages are published on their own, outside the lockstep release", () => {
+	const names = SHELL_TARGETS.map(shellPackageName);
+	assert.deepEqual([...independentlyPublishedPackages], names);
+	const lockstep = [...registryPackageNames.values()];
+	assert.deepEqual(names.filter((name) => lockstep.includes(name)), []);
+	assert.deepEqual(names.filter(isUnpublishedForkPackage), []);
+	assert.equal(isUnpublishedForkPackage("@code-yeongyu/senpi-shell-linux-x64"), true);
 });

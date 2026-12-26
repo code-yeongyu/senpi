@@ -8,7 +8,6 @@ describe.each(["in-process", "worker"] as const)("attachment gate (%s)", (sessio
 		const host = await startWorkerHost(undefined, {
 			socket: true,
 			sessionRuntime,
-			preload: 'process.env.SENPI_RPC_REQUIRE_ATTACH = "1";',
 		});
 		try {
 			const owner = await host.connect();
@@ -16,6 +15,16 @@ describe.each(["in-process", "worker"] as const)("attachment gate (%s)", (sessio
 			const opened = await owner.request({ type: "open_session", cwd: host.cwd });
 			expect(opened.success).toBe(true);
 			const sessionId = opened.data?.sessionId;
+			// senpi#3529: a worker isolate cannot attest that the session has no subprocesses.
+			const info = await owner.request({ type: "get_protocol_info" });
+			const spawns = await owner.request({ type: "list_session_spawns", sessionId });
+			if (sessionRuntime === "worker") {
+				expect(info.data?.capabilities).not.toContain("session_spawns_v1");
+				expect(spawns).toMatchObject({ success: false, error: "session_spawns_unsupported" });
+			} else {
+				expect(info.data?.capabilities).toContain("session_spawns_v1");
+				expect(spawns).toMatchObject({ success: true, data: { seq: 0, active: [], exited: [] } });
+			}
 			const mutations = [
 				{ type: "append_user_message", content: "not admitted" },
 				{ type: "prompt", message: "not admitted" },
@@ -55,24 +64,33 @@ describe.each(["in-process", "worker"] as const)("attachment gate (%s)", (sessio
 				success: false,
 				errorCode: "session_not_attached",
 			});
-			expect(host.stderrText()).not.toContain("(refused from the next release)");
+			expect(host.stderrText()).not.toContain("(served: SENPI_RPC_ALLOW_UNATTACHED=1)");
 		} finally {
 			await host.dispose();
 		}
 	}, 60_000);
 
-	it("serves each unattached mutation in grace and logs exactly once per violation", async () => {
-		const host = await startWorkerHost(undefined, { socket: true, sessionRuntime });
+	it("serves each unattached mutation with the dated opt-out and logs exactly once per violation", async () => {
+		const host = await startWorkerHost(undefined, {
+			socket: true,
+			sessionRuntime,
+			preload: 'process.env.SENPI_RPC_ALLOW_UNATTACHED = "1";',
+		});
 		try {
 			const owner = await host.connect();
 			const stranger = await host.connect();
 			const opened = await owner.request({ type: "open_session", cwd: host.cwd });
 			const sessionId = opened.data?.sessionId;
 			expect(opened.success).toBe(true);
+			// senpi#3529: the temporary compatibility flag cannot create a subprocess observation grant.
+			expect(await stranger.request({ type: "list_session_spawns", sessionId, watch: true })).toMatchObject({
+				success: false,
+				errorCode: "session_not_attached",
+			});
 			for (const type of ["append_user_message", "abort"]) {
 				const logged = waitForStderr(
 					host.child,
-					`senpi rpc host: ${type} on ${sessionId} from a connection not attached to it (refused from the next release)`,
+					`senpi rpc host: ${type} on ${sessionId} from a connection not attached to it (served: SENPI_RPC_ALLOW_UNATTACHED=1)`,
 				);
 				expect(await stranger.request({ type, sessionId, content: "grace" })).toMatchObject({ success: true });
 				await logged;
@@ -81,10 +99,10 @@ describe.each(["in-process", "worker"] as const)("attachment gate (%s)", (sessio
 			const violations = host
 				.stderrText()
 				.split("\n")
-				.filter((line) => line.includes("(refused from the next release)"));
+				.filter((line) => line.includes("(served: SENPI_RPC_ALLOW_UNATTACHED=1)"));
 			expect(violations).toEqual([
-				`senpi rpc host: append_user_message on ${sessionId} from a connection not attached to it (refused from the next release)`,
-				`senpi rpc host: abort on ${sessionId} from a connection not attached to it (refused from the next release)`,
+				`senpi rpc host: append_user_message on ${sessionId} from a connection not attached to it (served: SENPI_RPC_ALLOW_UNATTACHED=1)`,
+				`senpi rpc host: abort on ${sessionId} from a connection not attached to it (served: SENPI_RPC_ALLOW_UNATTACHED=1)`,
 			]);
 		} finally {
 			await host.dispose();

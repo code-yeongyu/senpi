@@ -4,6 +4,7 @@ import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, r
 import { dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
+import { prepareCodemodeJudge } from "./prepare-codemode-judge.mjs";
 
 const [outputRootArgument, manifestPathArgument] = process.argv.slice(2);
 if (!outputRootArgument) {
@@ -17,16 +18,29 @@ const sourceRoot = dirname(manifestPath);
 const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
 // Parse the loader's table without importing its entire runtime graph during packaging.
 // Package roots include all virtual subpaths; host-only dependency trees are never walked.
-const loaderPath = join(repoRoot, "packages", "coding-agent", "src", "core", "extensions", "loader.ts");
-const virtualTable = readFileSync(loaderPath, "utf8").match(/const VIRTUAL_MODULES:[^{]+\{([\s\S]*?)\n\};/);
-if (!virtualTable) {
-	throw new Error(`Unable to read VIRTUAL_MODULES from ${loaderPath}`);
+const extensionsDirectory = join(repoRoot, "packages", "coding-agent", "src", "core", "extensions");
+// A table entry is `"specifier": binding` or `...TABLE`, a table another module of that directory exports under that
+// name (senpi#7657: SENPI_SUBPATH_MODULES), read the same way.
+function virtualSpecifiers(path, table) {
+	const source = readFileSync(path, "utf8");
+	const body = source.match(new RegExp(`const ${table}:[^{]+\\{([\\s\\S]*?)\\n\\};`));
+	if (!body) {
+		throw new Error(`Unable to read ${table} from ${path}`);
+	}
+	const specifiers = Array.from(body[1].matchAll(/^\s*(?:"([^"]+)"|([\w$]+)):\s*/gm), (match) => match[1] ?? match[2]);
+	for (const [, spread] of body[1].matchAll(/^\s*\.\.\.([\w$]+),?\s*$/gm)) {
+		const from = source.match(new RegExp(`import \\{[^}]*\\b${spread}\\b[^}]*\\} from "(\\.[^"]+)";`));
+		if (!from) {
+			throw new Error(`Unable to resolve the ${spread} table spread into ${table} in ${path}`);
+		}
+		specifiers.push(...virtualSpecifiers(join(dirname(path), from[1]), spread));
+	}
+	return specifiers;
 }
 const HOST_PROVIDED_MODULES = new Set(
-	Array.from(virtualTable[1].matchAll(/^\s*(?:"([^"]+)"|([\w$]+)):\s*/gm), (match) => {
-		const specifier = match[1] ?? match[2];
-		return specifier.split("/").slice(0, specifier.startsWith("@") ? 2 : 1).join("/");
-	}),
+	virtualSpecifiers(join(extensionsDirectory, "loader.ts"), "VIRTUAL_MODULES").map((specifier) =>
+		specifier.split("/").slice(0, specifier.startsWith("@") ? 2 : 1).join("/"),
+	),
 );
 const targetRoot = join(
 	resolve(outputRootArgument),
@@ -103,6 +117,11 @@ for (const entry of manifest.files) {
 		throw new Error(`Codemode package file does not exist: ${sourcePath}`);
 	}
 	cpSync(sourcePath, join(targetRoot, normalizedEntry), { recursive: true, dereference: true });
+}
+
+// Source checkouts need the judge staged here. A published codemode already carries its own.
+if (existsSync(join(targetRoot, "src/kernels/js/process-entry.js")) && !existsSync(join(targetRoot, "src/kernels/js/kill-guard.mjs"))) {
+	prepareCodemodeJudge(targetRoot);
 }
 
 const excludedPackage = process.env.SENPI_SIDECAR_EXCLUDE;

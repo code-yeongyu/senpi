@@ -1,8 +1,10 @@
+import type { UsageReadings } from "../../core/subscription-limits/usage-poller.ts";
 import type { RpcUnloadAnswer } from "./rpc-effect-answer-types.ts";
 import type { RpcSubscriptionLimitsEvent } from "./rpc-host-lifecycle-types.ts";
 import type { RpcProtocolInfo } from "./rpc-protocol-info-types.ts";
 import type { RpcSessionState } from "./rpc-session-state-types.ts";
 import type { SessionStatusRecord } from "./session-status.ts";
+import type { RpcSessionSpawnSnapshot } from "./session-spawn-inventory.ts";
 
 /**
  * Whether the machines a session depends on are reachable (C2, K7; senpi#5652). Only a headless host built with a
@@ -17,7 +19,29 @@ export interface RpcSessionPresence {
 	readonly held: number;
 }
 
+/**
+ * Why `detach_connection` still counts a session for the detaching connection (senpi#3283): `turn_running` releases
+ * when the session's running turn settles, `host_draining` when the drain releases it.
+ */
+export type RpcDetachDeferredReason = "turn_running" | "host_draining";
+
 export type RpcHostCommandResponse =
+	| {
+			id?: string;
+			type: "response";
+			command: "park_session";
+			success: true;
+			data: { state: "parked" | "already_parked" | "full" };
+	  }
+	| {
+			id?: string;
+			type: "response";
+			command: "claim_session";
+			success: true;
+			data:
+				| { claimed: false }
+				| { sessionId: string; state: RpcSessionState; attached?: boolean; presence?: RpcSessionPresence };
+	  }
 	| {
 			id?: string;
 			type: "response";
@@ -55,7 +79,20 @@ export type RpcHostCommandResponse =
 			type: "response";
 			command: "open_session";
 			success: true;
-			data: { sessionId: string; state: RpcSessionState; attached?: boolean; presence?: RpcSessionPresence };
+			data: {
+				sessionId: string;
+				/** The session's durable id (its file's header id), the id `session_opened`, `list_sessions` and a wake carry (omo#13600). */
+				durableSessionId: string;
+				state: RpcSessionState;
+				attached?: boolean;
+				presence?: RpcSessionPresence;
+				/** Whether this connection answers the run's prompts (senpi#7572, `prompt_answerer`). */
+				answerer?: boolean;
+				/** The new run's answer key, in this reply only: keep it in memory, never in a file or the environment. */
+				answerKey?: string;
+				/** Why nobody can answer the run: the host reopened it after a handover (close and reopen for a new key). */
+				answererUnavailable?: "host_handover";
+			};
 	  }
 	| { id?: string; type: "response"; command: "close_session"; success: true; data: Record<string, never> }
 	| {
@@ -78,7 +115,10 @@ export type RpcHostCommandResponse =
 			 */
 			data: {
 				released: true;
+				/** The file of the session that was sealed. */
 				session_path: string;
+				/** The durable id of the session that was sealed (the id its `session_released` entry records). */
+				session_id: string;
 				attachments: number;
 				dropped: { deliveries: readonly string[]; user_messages: readonly string[] };
 			};
@@ -94,13 +134,49 @@ export type RpcHostCommandResponse =
 	| {
 			id?: string;
 			type: "response";
+			command: "find_session";
+			success: true;
+			/**
+			 * Which session file of this host carries the durable id (senpi#6429). `open` says an engine holds it now.
+			 * `ambiguous` names no file: two of them carry that id. `unknown`: no session file of this host does.
+			 */
+			data: import("./find-session.ts").FindSessionAnswer;
+	  }
+	| {
+			id?: string;
+			type: "response";
+			command: "list_remembered_permissions";
+			success: true;
+			/** Each rule once, in the order the answers were given. */
+			data: { rules: { permission: string; pattern: string }[] };
+	  }
+	| {
+			id?: string;
+			type: "response";
+			command: "remove_remembered_permission";
+			success: true;
+			/** How many rules went; 0 when the named one was not there. */
+			data: { removed: number };
+	  }
+	| {
+			id?: string;
+			type: "response";
+			command: "retire_session";
+			success: true;
+			/** The session's retirement record; `alreadyRetired` when an earlier retirement is the one kept. */
+			data: { retirement: import("../../core/session-retirement.ts").SessionRetirement; alreadyRetired: boolean };
+	  }
+	| {
+			id?: string;
+			type: "response";
 			command: "detach_connection";
 			success: true;
 			/**
 			 * Sessions that still count this connection: releasing it would end a turn still running (it
 			 * releases when the turn settles), or the host is draining. Empty when every attachment is gone.
+			 * `deferredReasons` names why each of them still counts it.
 			 */
-			data: { deferred: string[] };
+			data: { deferred: string[]; deferredReasons: Record<string, RpcDetachDeferredReason> };
 	  }
 	| {
 			id?: string;
@@ -108,7 +184,7 @@ export type RpcHostCommandResponse =
 			command: "get_subscription_limits";
 			success: true;
 			/** An account nothing has reported for is absent: unknown, never 0%. */
-			data: { accounts: ReadonlyArray<Omit<RpcSubscriptionLimitsEvent, "type">> };
+			data: { accounts: ReadonlyArray<Omit<RpcSubscriptionLimitsEvent, "type">>; readings: UsageReadings };
 	  }
 	| {
 			id?: string;
@@ -118,22 +194,40 @@ export type RpcHostCommandResponse =
 			data: {
 				sessions: Array<{
 					sessionId: string;
+					/** The generation currently writing this session, not necessarily the one answering the listing. */
+					generation?: number;
+					hostInstanceId?: string;
 					durableSessionId?: string;
 					sessionPath?: string;
 					cwd: string;
+					worktree?: string;
+					branch?: string;
 					name?: string;
 					status: "opening" | "open" | "closing" | "closed";
 					/** Live client attachments; `0` is a retained session with no client attached. */
 					attachments: number;
 					/** The session outlives its last attachment; absent from hosts older than this field. */
 					retain_on_disconnect?: boolean;
+					retirement?: import("../../core/session-retirement.ts").SessionRetirement;
 					/** Milliseconds since the session's idle window was last refreshed. */
 					idleMs?: number;
 					/** The session's tool child (senpi#3566): `none` until its first job, then `live` or `exited`. */
 					tool_child?: { state: "none" | "live" | "exited"; generation?: number; pid?: number };
 					presence?: RpcSessionPresence;
 				}>;
+				/**
+				 * senpi#7020: present while this host is still taking over a predecessor's sessions after a handoff, so
+				 * `sessions` is not yet the whole set: `pending` parks not yet reopened, and whether the predecessor still runs.
+				 */
+				handover?: { pending: number; predecessor_draining: boolean };
 			};
+	  }
+	| {
+			id?: string;
+			type: "response";
+			command: "list_session_spawns";
+			success: true;
+			data: RpcSessionSpawnSnapshot;
 	  }
 	| {
 			id?: string;
@@ -155,4 +249,5 @@ export type RpcHostCommandResponse =
 			command: "set_session_context";
 			success: true;
 			data: { context: Readonly<Record<string, string | number | boolean>> };
-	  };
+	  }
+	| { id?: string; type: "response"; command: "set_telemetry_consent"; success: true };

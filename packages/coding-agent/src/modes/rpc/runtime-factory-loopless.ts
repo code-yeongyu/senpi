@@ -1,90 +1,37 @@
 import type { HandFileGuards } from "./hand-file-ops.ts";
 import { randomUUID } from "node:crypto";
-import type { NestedRequest, AgentToolResult } from "@earendil-works/pi-agent-core";
-import type { AgentSessionLaunchProfile } from "../../core/agent-session-runtime.ts";
 import { type AgentSessionRuntimeDiagnostic, createAgentSessionServices } from "../../core/agent-session-services.ts";
+import { lateLoopRoute, loopWakeRoute } from "../../core/execution/hand-wake-route.ts";
 import type { InlineExtension } from "../../core/extensions/types.ts";
 import { PresentationBroker } from "../../core/extensions/ui-presentation.ts";
-import { bootstrapRuntime, buildToolRegistry, type ToolDefinitionEntry } from "../../core/runtime/bootstrap.ts";
+import { bootstrapRuntime, buildToolRegistry } from "../../core/runtime/bootstrap.ts";
 import { SettingsManager } from "../../core/settings-manager.ts";
-import { toolInfoOf } from "../../core/tool-info.ts";
+import {
+	armedEvalOnlyToolNames,
+	registeredEvalOnlyToolNames,
+	resolveEvalOnlyToolNames,
+} from "../../core/runtime/active-tools.ts";
+import { toolInfosOf } from "../../core/tool-info.ts";
 import { childModuleRoots } from "../../core/tool-dispatch/offload.ts";
 import { createToolChildRuntime } from "../../core/tool-dispatch/tool-child-runtime.ts";
 import { builtInExtensions } from "../../extensions/index.ts";
 import type { CliRuntimeConfiguration } from "../../main.ts";
-import { looplessToolFilters, resolveCliPaths, resolveLooplessSettings } from "./loopless-runtime-settings.ts";
+import { looplessToolSelection, resolveCliPaths, resolveLooplessSettings } from "./loopless-runtime-settings.ts";
 import {
 	isLooplessExecuteGranted,
 	type LooplessExecuteGrant,
 	LooplessExecuteRefusedError,
 	looplessGrantRunsToolHandlers,
 } from "./loopless-execute-grant.ts";
+import { createBrainCalls } from "./loopless-brain-calls.ts";
+import { type LooplessRuntime, type LooplessRuntimeFactory, LooplessToolNotFoundError } from "./loopless-runtime.ts";
 import { runLooplessToolCall } from "./loopless-tool-call.ts";
-import {
-	createLoopHookCall,
-	extensionLoopHooks,
-	extensionToolHandlers,
-	type LooplessLoopHooks,
-	type TwoSidedHome,
-} from "./loopless-tool-handlers.ts";
+import { createLoopHookCall } from "./loop-hook-call.ts";
+import { extensionLoopHooks } from "./loopless-loop-hooks.ts";
+import { withToolCatalog } from "./hand-tool-catalog.ts";
+import { extensionToolHandlers, type TwoSidedHome } from "./loopless-tool-handlers.ts";
 import { toolChildModuleRoots } from "./tool-child/session-child.ts";
-
-/**
- * A session worker's runtime with the agent loop removed (brain/hand split, senpi#5413): the same
- * built-in and extension tools a full session serves, executed one call at a time, with no agent loop,
- * no model binding and no transcript. Its extension runtime is never bound to a loop, so an extension
- * that tries to drive one (`pi.sendUserMessage`, `pi.setModel`, ...) is refused.
- */
-export interface LooplessRuntime {
-	readonly cwd: string;
-	/** Every tool this runtime serves: built-ins first, then extension tools, a later name replacing an earlier one. */
-	readonly definitions: ReadonlyMap<string, ToolDefinitionEntry>;
-	/** What building the runtime reported: settings, extension load and `project_trust` handler diagnostics. */
-	readonly diagnostics: readonly AgentSessionRuntimeDiagnostic[];
-	/**
-	 * Runs one tool call: argument preparation and schema validation as the loop does, then the tool. An unknown
-	 * name is refused before anything runs; invalid arguments and a failing tool come back as an `isError` result.
-	 *
-	 * A runtime refuses every call unless it was built with a grant from the closed allowlist in
-	 * `loopless-execute-grant.ts`. With the remote tool executor's grant every call runs this runtime's extensions'
-	 * `tool_call` handlers (permission checks among them; a block or a throw stops the call) and `tool_result`
-	 * handlers; the in-process test harness's grant runs the tool alone.
-	 */
-	execute(
-		name: string,
-		toolCallId: string,
-		params: unknown,
-		signal?: AbortSignal,
-		nested?: NestedRequest,
-	): Promise<AgentToolResult<unknown>>;
-	/**
-	 * Runs this runtime's extensions' loop hooks for a loop that runs elsewhere, on the same runner as its tool calls
-	 * (S33). Refused unless the runtime was built as its extensions' home (`twoSidedHome: "hand"`).
-	 */
-	readonly runLoopHooks: LooplessLoopHooks;
-	/**
-	 * What a device file operation (S40) is checked against: this runtime's `tool_call` handlers and filesystem policy.
-	 * Present only when its grant runs the handlers, so no file operation can skip them.
-	 */
-	readonly fileGuards: HandFileGuards | undefined;
-	/** Marks its extension contexts stale, then closes the tool work and the tool child it still runs. */
-	dispose(): Promise<void>;
-}
-
-export interface LooplessRuntimeProfile {
-	cwd: string;
-	launchProfile?: Readonly<AgentSessionLaunchProfile>;
-}
-
-export type LooplessRuntimeFactory = (profile: LooplessRuntimeProfile) => Promise<LooplessRuntime>;
-
-export class LooplessToolNotFoundError extends Error {
-	readonly toolName: string;
-	constructor(toolName: string) {
-		super(`loopless_tool_not_found: ${toolName}`);
-		this.toolName = toolName;
-	}
-}
+import { startupProjectTrusted } from "../../core/project-trust.ts";
 
 /**
  * Builds loopless runtimes from the same launch configuration as `createCliRuntimeFactory`: the same
@@ -107,7 +54,10 @@ export function createLooplessRuntimeFactory(
 	const { parsed, agentDir, toolRuntime } = configuration;
 	const extensionFactories = local.extensionFactories ?? builtInExtensions;
 	const startupSettingsManager =
-		local.startupSettingsManager ?? SettingsManager.create(configuration.cwd, configuration.agentDir);
+		local.startupSettingsManager ??
+		SettingsManager.create(configuration.cwd, configuration.agentDir, {
+			projectTrusted: startupProjectTrusted(parsed.projectTrustOverride, configuration.cwd, configuration.agentDir),
+		});
 	return async (profile) => {
 		const { cwd } = profile;
 		const diagnostics: AgentSessionRuntimeDiagnostic[] = [];
@@ -127,6 +77,7 @@ export function createLooplessRuntimeFactory(
 			resourceLoaderOptions: {
 				sessionKind: profile.launchProfile?.sessionKind,
 				sessionContext: profile.launchProfile?.sessionContext,
+				placement: local.twoSidedHome === "hand" ? "hosted-hand" : "hand",
 				additionalExtensionPaths: resolveCliPaths(cwd, parsed.extensions),
 				additionalSkillPaths: resolveCliPaths(cwd, parsed.skills),
 				additionalPromptTemplatePaths: resolveCliPaths(cwd, parsed.promptTemplates),
@@ -183,34 +134,84 @@ export function createLooplessRuntimeFactory(
 			modelRegistry: services.modelRegistry,
 			toolDispatcher: dispatcher,
 		});
-		const registry = buildToolRegistry({
-			baseToolDefinitions: runtime.baseToolDefinitions,
-			runner: runtime.extensionRunner,
-			dispatcher,
-			...looplessToolFilters(parsed, services.settingsManager),
-		});
+		const toolSelection = looplessToolSelection(parsed, services.settingsManager);
+		const buildRegistry = () =>
+			buildToolRegistry({
+				baseToolDefinitions: runtime.baseToolDefinitions,
+				runner: runtime.extensionRunner,
+				dispatcher,
+				...toolSelection.filters,
+			});
+		// Rebuilt whenever an extension registers a tool after the build (an MCP server's tools attach at a context's
+		// first tool call), as a session's registry is (senpi#5747).
+		let registry = buildRegistry();
 		toolNames = () => [...registry.toolRegistry.keys()];
 		const getLoadedHookSources = services.resourceLoader.getLoadedHookSources?.bind(services.resourceLoader);
-		const loopHookCall = createLoopHookCall();
+		const { wake } = profile;
+		const loopWake = wake === undefined ? undefined : loopWakeRoute(wake);
+		const loopHookCall = createLoopHookCall(
+			lateLoopRoute(wake, (error) =>
+				runtime.extensionRunner.emitError({ extensionPath: "<loop-hook-call>", event: "late_effect", error }),
+			),
+		);
+		const brainCalls = createBrainCalls();
 		runtime.extensionRunner.bindSessionlessFacts({
-			getAllTools: () => Array.from(registry.definitions.values(), toolInfoOf),
+			isProjectTrusted: () => services.settingsManager.isProjectTrusted(),
+			refreshProjectTrust: () => services.settingsManager.refreshProjectTrust(),
+			refreshTools: () => {
+				registry = buildRegistry();
+			},
+			isModelIssuedToolCall: brainCalls.isModelIssuedToolCall,
+			promptSurfaceOf: brainCalls.promptSurfaceOf,
+			inlineHtmlOf: brainCalls.inlineHtmlOf,
+			scopedModels: brainCalls.scopedModels,
+			getAllTools: () =>
+				toolInfosOf(
+					registry.definitions,
+					registeredEvalOnlyToolNames(
+						armedEvalOnlyToolNames(
+							resolveEvalOnlyToolNames(registry.definitions, undefined),
+							registry.toolRegistry,
+						),
+						registry.toolRegistry,
+					),
+				),
 			loopHookCall: () => loopHookCall.current(),
 			loopHookSend: () => loopHookCall.sender(),
+			loopHookWrite: () => loopHookCall.writer(),
+			getAgentDir: () => agentDir,
+			...(loopWake === undefined ? {} : { loopWake }),
 			...(getLoadedHookSources ? { getLoadedHookSources } : {}),
 		});
-		// On a hand, a call's extension UI is presented by the loop that owns the call (S30).
-		const presentation = new PresentationBroker((error) =>
-			runtime.extensionRunner.emitError({
-				extensionPath: "<presentation-port>",
-				event: "ui_presentation",
-				error: `A presentation could not reach the attached client: ${error instanceof Error ? error.message : String(error)}`,
+		// A forwarded loop event's handlers are bounded as a session bounds them, by this runtime's own settings.
+		runtime.extensionRunner.setEventHandlerBudget(
+			() => ({
+				warnMs: services.settingsManager.getExtensionEventHandlerWarnMs(),
+				timeoutMs: services.settingsManager.getExtensionEventHandlerTimeoutMs(),
 			}),
+			(stall) => {
+				if (stall.stage === "warn")
+					console.warn(
+						`Extension ${stall.extensionPath} is still running its ${stall.event} handler after ${stall.elapsedMs}ms.`,
+					);
+			},
+		);
+		// On a hand, a call's extension UI is presented by the loop that owns the call (S30); a notice made outside any
+		// call, or after its call ended, goes to the loop as a wake (H3).
+		const presentation = new PresentationBroker(
+			(error) =>
+				runtime.extensionRunner.emitError({
+					extensionPath: "<presentation-port>",
+					event: "ui_presentation",
+					error: `A presentation could not reach the attached client: ${error instanceof Error ? error.message : String(error)}`,
+				}),
+			loopWake?.notify,
 		);
 		runtime.extensionRunner.setUiBroker(presentation);
 		const toolHandlers = looplessGrantRunsToolHandlers(local.executeGrant)
 			? extensionToolHandlers(runtime.extensionRunner, local.twoSidedHome)
 			: undefined;
-		execute = (name, toolCallId, params, signal, nested) => {
+		execute = (name, toolCallId, params, signal, nested, facts, planes) => {
 			if (!isLooplessExecuteGranted(local.executeGrant))
 				return Promise.reject(
 					new LooplessExecuteRefusedError(
@@ -219,16 +220,18 @@ export function createLooplessRuntimeFactory(
 				);
 			const tool = registry.toolRegistry.get(name);
 			if (tool === undefined) return Promise.reject(new LooplessToolNotFoundError(name));
-			return presentation.present(nested, () =>
-				runLooplessToolCall(
-					tool,
-					{
-						toolCallId,
-						params,
-						...(signal ? { signal } : {}),
-						...(nested ? { nested } : {}),
-					},
-					toolHandlers,
+			return brainCalls.run(toolCallId, facts, () =>
+				presentation.present(nested, planes ?? [], () =>
+					runLooplessToolCall(
+						tool,
+						{
+							toolCallId,
+							params,
+							...(signal ? { signal } : {}),
+							...(nested ? { nested } : {}),
+						},
+						toolHandlers,
+					),
 				),
 			);
 		};
@@ -239,7 +242,7 @@ export function createLooplessRuntimeFactory(
 						// requester. It reaches the attached client only when the brain lets file operations host the presentation
 						// plane (`filePlanes`); by default it does not, so the UI stays on the hand and the refusal is reported.
 						beforeToolCall: (toolName, toolCallId, input, nested) =>
-							presentation.present(nested, () =>
+							presentation.present(nested, [], () =>
 								toolHandlers.beforeToolCall({ toolName, toolCallId, input, ...(nested ? { nested } : {}) }),
 							),
 						filesystemPolicy: () => runtime.filesystemPolicy,
@@ -247,15 +250,23 @@ export function createLooplessRuntimeFactory(
 				: undefined;
 		return {
 			cwd: services.cwd,
-			definitions: registry.definitions,
+			get definitions() {
+				return registry.definitions;
+			},
 			diagnostics,
 			fileGuards,
-			execute: (name, toolCallId, params, signal, nested) => execute(name, toolCallId, params, signal, nested),
-			runLoopHooks: extensionLoopHooks(
-				runtime.extensionRunner,
-				local.twoSidedHome ?? "loop",
-				services.cwd,
-				loopHookCall,
+			execute: (name, toolCallId, params, signal, nested, facts, planes) =>
+				execute(name, toolCallId, params, signal, nested, facts, planes),
+			runLoopHooks: withToolCatalog(
+				extensionLoopHooks(runtime.extensionRunner, local.twoSidedHome ?? "loop", services.cwd, loopHookCall),
+				{
+					get registry() {
+						return registry;
+					},
+					initialActiveToolNames: toolSelection.initialActiveToolNames,
+					allowedToolNames: toolSelection.filters.allowedToolNames,
+					resources: services.resourceLoader,
+				},
 			),
 			dispose: async () => {
 				// Stale first, as a session disposes: a close that fails must not leave the contexts usable.

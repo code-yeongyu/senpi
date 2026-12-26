@@ -1,17 +1,7 @@
 import { rendezvousOrder, type SlotHasher } from "@earendil-works/pi-ai/auth/pool/select";
-import type { AccountLimits } from "../subscription-limits/limit-store.ts";
 import { attemptCandidates, noSlotsError } from "./failover.ts";
 import type { RotationSlot, RotationSources } from "./rotation-slots.ts";
-import { type AccountStrategy, orderAccounts, preferHeadroom } from "./selection-order.ts";
-
-/** Reported usage the pick prefers headroom from (omo#9234); a preference, never a block. */
-type SlotHeadroom = {
-	providerId: string;
-	limits: readonly AccountLimits[];
-	now: number;
-	/** The account an earlier headroom skip moved this session to. */
-	remembered?: string;
-};
+import { type AccountStrategy, orderAccounts, preferHeadroom, type SlotHeadroom } from "./selection-order.ts";
 
 export type SlotPickPolicy = {
 	affinityKey: string;
@@ -28,6 +18,8 @@ export type SlotPickPolicy = {
 
 /** Only headroom-induced moves are remembered; ordinary HRW membership changes keep their existing behavior. */
 const headroomAffinities = new WeakMap<RotationSources["repository"], Map<string, string>>();
+/** Sessions one repository remembers a headroom move for; the least recently moved one is forgotten first. */
+export const MAX_HEADROOM_SESSIONS = 256;
 
 /** The account a headroom skip moved this session to, so the stream and auxiliary requests read the same one. */
 export function rememberedHeadroomAccount(
@@ -45,7 +37,13 @@ export function rememberHeadroomAccount(
 	account: string,
 ): void {
 	const sessions = headroomAffinities.get(repository) ?? new Map<string, string>();
-	sessions.set(`${providerId}\0${affinityKey}`, account);
+	const key = `${providerId}\0${affinityKey}`;
+	sessions.delete(key);
+	sessions.set(key, account);
+	for (const oldest of sessions.keys()) {
+		if (sessions.size <= MAX_HEADROOM_SESSIONS) break;
+		sessions.delete(oldest);
+	}
 	headroomAffinities.set(repository, sessions);
 }
 
@@ -71,23 +69,24 @@ export function pickRotationSlot<TSlot extends RotationSlot>(
 	const ordered = orderRotationSlots(candidates, policy);
 	const headroom = policy.headroom;
 	if (!headroom) return ordered[0];
-	return preferHeadroom(ordered, headroom.providerId, headroom.limits, headroom.now, headroom.remembered)[0];
+	return preferHeadroom(ordered, headroom)[0];
 }
 
 /**
  * The account a session's next streamed request starts on, for callers that send a resolved key
  * outside the rotation stream (compaction, /btw, look-at, cache keepalive). It is the stream's own
- * first pick: the same candidates (unblocked accounts, else the rate-limited one due back first) and
- * the same order. When the stream would refuse, this throws the stream's refusal, so an auxiliary
- * request never authenticates as an account the stream would not use.
+ * first pick: the same candidates (unblocked accounts, else the rate-limited one due back first within
+ * the probe horizon) and the same order. When the stream would refuse, this throws the stream's refusal,
+ * so an auxiliary request never authenticates as an account the stream would not use.
  */
 export function selectSessionSlot<TSlot extends RotationSlot>(
 	slots: readonly TSlot[],
 	policy: SlotPickPolicy,
 	now: number,
+	providerId?: string,
 ): TSlot | undefined {
 	if (slots.length === 0) return undefined;
 	const candidates = attemptCandidates(slots, new Set(), now);
-	if (candidates.length === 0) throw noSlotsError(slots, now);
+	if (candidates.length === 0) throw noSlotsError(slots, now, providerId);
 	return pickRotationSlot(candidates, policy);
 }

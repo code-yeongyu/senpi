@@ -2,9 +2,11 @@ import type {
 	AgentToolResult,
 	AgentToolUpdateCallback,
 	ExtensionContext,
+	ExtensionToolContext,
 	KernelPreludeContribution,
 	ToolDefinition,
 } from "@code-yeongyu/senpi";
+import type { BindingSession } from "../bridge/host-call-contract.ts";
 import type { EvalSchemaToolInfo } from "../bridges/schema-bridge.ts";
 import type { CompletionRequest, CompletionResult } from "../completion/handler.ts";
 import type { ResolvedCodemodeSettings } from "../config/settings.ts";
@@ -12,6 +14,7 @@ import type { JsEnvironments } from "../environments/js-environments.ts";
 import type { PythonEnvironments } from "../environments/python-environments.ts";
 import type { EvalExecutionTracker } from "../extension/session-manager.ts";
 import type { HandleRegistry } from "../handles/handle-registry.ts";
+import type { WrittenFiles } from "../written-files/written-files.ts";
 import type { EvalTimeoutFactory } from "./cell-execution.ts";
 import type { EvalDetachedCellManager } from "./detached-cell-manager.ts";
 import type { EvalExecutionEventPayload } from "./eval-execution-event.ts";
@@ -28,6 +31,7 @@ import type {
 } from "./types.ts";
 
 export interface CreateEvalToolOptions {
+	readonly bindings?: BindingSession;
 	readonly enabledLanguages: EnabledEvalLanguages;
 	readonly kernelManager: EvalKernelManager;
 	/** Idle time an interactive (detach-behavior) call blocks the agent loop before the cell detaches. */
@@ -46,6 +50,7 @@ export interface CreateEvalToolOptions {
 	readonly runBudgetSeconds?: number;
 	readonly maxDetachedCells?: number;
 	readonly executeTool: ExecuteTool;
+	readonly executeToolFor?: (ctx: ExtensionToolContext) => ExecuteTool;
 	readonly listTools?: () => readonly EvalSchemaToolInfo[];
 	readonly complete?: (request: CompletionRequest, ctx: ExtensionContext) => Promise<CompletionResult>;
 	readonly settings?: ResolvedCodemodeSettings;
@@ -77,6 +82,10 @@ export interface CreateEvalToolOptions {
 	readonly jsEnvironments?: JsEnvironments;
 	/** Contributions whose documentation lines the description lists; snapshot taken when the tool is (re)registered. */
 	readonly promptKernelPreludes?: readonly KernelPreludeContribution[];
+	/** Tools the session reaches only through eval; the description names them. Snapshot taken at (re)registration. */
+	readonly evalOnlyTools?: readonly string[];
+	/** The session's written-files check; absent before session_start, and then cells report no written files. */
+	readonly writtenFiles?: WrittenFiles;
 }
 
 export interface EvalCellInvocation {
@@ -84,5 +93,5 @@ export interface EvalCellInvocation {
 	readonly input: EvalToolInput;
 	readonly signal: AbortSignal;
 	readonly onUpdate: AgentToolUpdateCallback<EvalToolDetails> | undefined;
-	readonly ctx: ExtensionContext;
+	readonly ctx: ExtensionToolContext;
 }

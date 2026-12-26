@@ -244,17 +244,33 @@ export function appendRetryAfterMsMarker(message: string, hintMs: number): strin
 	return `${message} (retry-after-ms: ${hintMs})`;
 }
 
+/**
+ * The wait a canonical marker names: at the end of the text, or at the end of a `message` field when the text carries
+ * the provider's JSON error (`503 {"error":{"message":"... (retry-after-ms: 5000)"}}`, senpi#9495).
+ */
 export function parseRetryAfterMsMarker(message: string): number | undefined {
-	const m = message.match(MARKER_RE);
-	if (!m) return undefined;
-	return Number.parseInt(m[1], 10);
+	const trailing = message.match(MARKER_RE);
+	if (trailing) return Number.parseInt(trailing[1], 10);
+	if (!message.includes("(retry-after-ms: ")) return undefined;
+	const json = tryParseJSON(message.slice(Math.max(0, message.indexOf("{"))));
+	let hintMs: number | undefined;
+	scanValue(json, (value, key) => {
+		const match = key === "message" && typeof value === "string" ? value.match(MARKER_RE) : null;
+		if (!match) return false;
+		hintMs = Number.parseInt(match[1], 10);
+		return true;
+	});
+	return hintMs;
 }
 
 /* ---------- wall-clock reset prose ---------- */
 
 // A reset written as a wall clock: "resets 12am (Asia/Seoul)", "resets Oct 2, 9am", "try again at 12:00 AM".
 // Shared with the credential pool (reset-time.ts) so both read the text the same way (senpi#1771). Milliseconds
-// from `nowMs` to the next such moment, or undefined; a time with no zone reads in the host's local zone.
+// from `nowMs` to the next such moment, or undefined.
+// Zone rule (senpi#5097): a time with no zone reads in the host's local zone, for every caller, as the user's own
+// clock. A reset in another zone is read correctly only when the text names it ("(UTC)", "(Asia/Seoul)"); a
+// zone-less time far from the truth only makes the hint long, and long hints already defer or fail over.
 const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 
 const CLOCK_RE =

@@ -1,5 +1,572 @@
 # changes
 
+## 2026-12-25 - File watches stay open when a quit ends the process (senpi#9646)
+
+### What changed
+
+- `packages/coding-agent/src/utils/fs-watch.ts`: `leaveWatchesToProcessExit` marks the process as exiting, `watchesEndWithProcess` reports it, and `closeWatcher` then leaves the watch open.
+
+### Why
+
+- On macOS a watch closed right before `process.exit` makes Bun's exit wait for fseventsd, so the shell prompt came back seconds after the resume line.
+
+### Why an extension could not handle it
+
+- The helper is shared by core, the builtin extensions and interactive mode.
+
+### Expected merge conflict zones
+
+- LOW: `closeWatcher` in `fs-watch.ts`.
+
+## 2026-12-23 - The bundled shell locator says how senpi was installed (senpi#9554)
+
+### What changed
+
+- `packages/coding-agent/src/utils/bundled-shell.ts`: `locateBundledWindowsShell` passes the install kind: `npm` outside a compiled binary, `unpacking` in one with `OMO_NATIVE=1`, `archive` in any other.
+
+### Why
+
+- When no bundled shell is found, only the caller knows what brings it back.
+
+### Why an extension could not handle it
+
+- The locator runs before any extension supplies a shell.
+
+### Expected merge conflict zones
+
+- LOW: the options of the `locateBundledShell` call.
+
+## 2026-12-23 - Programs started by the bundled Bun get the trust generation (senpi#5522)
+
+### What changed
+
+- `packages/coding-agent/src/utils/bundled-bun-shim.ts`: under an adopted generation, the POSIX and `.cmd` shims set `SSL_CERT_FILE` to the generation file instead of the empty file. `SSL_CERT_DIR` still names the empty directory. An empty generation keeps the empty file.
+
+### Why
+
+- Every program the bundled Bun starts inherits these names. With the empty file, an OpenSSL `curl` had no roots and failed on every HTTPS URL. Bun already loads the generation through `NODE_EXTRA_CA_CERTS`, so its own trust is unchanged.
+
+### Why an extension could not handle it
+
+- Senpi writes these shims for the agent shell before any extension hook sees the command.
+
+### Expected merge conflict zones
+
+- LOW: the closure lines in `posixShimFiles` and `cmdShimFiles`.
+
+## 2026-12-23 - A WSL launcher without a distribution no longer hides the bundled shell (senpi#9497)
+
+### What changed
+
+- `packages/coding-agent/src/utils/windows-bash-shell.ts`: the same rule for the bash tool, terminal sessions and `!` commands. Config commands keep the launcher, as before.
+
+### Why
+
+- Every command failed on Windows without Git Bash when the launcher was present and WSL had no distribution.
+
+### Why an extension could not handle it
+
+- Shell resolution is a core utility that the built-in tools import.
+
+### Expected merge conflict zones
+
+- LOW: the PATH step of `resolveWindowsBashShell`.
+
+## 2026-12-22 - The WSL launcher rule comes from the agent package (senpi#9159)
+
+### What changed
+
+- `packages/coding-agent/src/utils/windows-bash-shell.ts`: `getBashShellConfig` adds `kind` to the agent package's result; its copy of the WSL launcher rule is gone.
+
+### Why
+
+- Two copies of one rule could drift apart.
+
+### Why an extension could not handle it
+
+- Shell resolution is a core utility that the built-in tools import.
+
+### Expected merge conflict zones
+
+- LOW: `getBashShellConfig` in `windows-bash-shell.ts`.
+
+## 2026-12-22 - The relaunch marker's name is exported (senpi#9422, PR #9472)
+
+### What changed
+
+- `packages/coding-agent/src/utils/runtime-exec-argv.ts`: exports `ISOLATED_CHILD_ENV`.
+
+### Why
+
+- The CLI entry and the host supervisor must use the same name.
+
+### Why an extension could not handle it
+
+- The host starts its child before any extension is loaded.
+
+### Expected merge conflict zones
+
+- LOW: the new constant in `runtime-exec-argv.ts`.
+
+## 2026-12-22 - The bundled Windows shell is published and pinned (senpi#9103, PR #9426)
+
+### What changed
+
+- `packages/coding-agent/src/utils/bundled-shell-pin.generated.ts`: names shell version 1.0.0 and the digests of its programs for x64 and arm64.
+
+### Why
+
+- The resolver accepts a bundled shell only when it matches the pin, and the pin named none until the packages were on npm.
+
+### Why an extension could not handle it
+
+- The shell is chosen before any extension can supply one.
+
+### Expected merge conflict zones
+
+- LOW: the generated constant, rewritten by `scripts/shell-pin.mjs --write-constant`.
+
+## 2026-12-22 - One locator for the bundled Windows shell, with a start probe (senpi#9395)
+
+### What changed
+
+- `packages/coding-agent/src/utils/bundled-shell.ts`: new `locateBundledWindowsShell`, used by the bash tool, terminal sessions, `!` commands, the harness and eval kernels. It starts the shell once per path and process to learn whether the system refuses it; a slow start is not a refusal.
+- `packages/coding-agent/src/utils/windows-bash-shell.ts`: takes the caller, throws `BundledShellUnavailableError` when an explicit `SENPI_WINDOWS_SHELL` cannot be served, and no longer inspects the shell directory at module load.
+- `packages/coding-agent/src/utils/shell.ts`: `getShellConfig` accepts `{ caller: "config" }`.
+
+### Why
+
+- Three copies of the locator existed and none supplied the start probe, so a shell blocked by antivirus software or Smart App Control was reported as usable.
+
+### Why an extension could not handle it
+
+- Shell resolution runs below the tools and commands an extension can replace.
+
+### Expected merge conflict zones
+
+- LOW: the win32 branch of `getShellConfig` in `shell.ts`.
+
+## 2026-12-20 - Extract Windows Bash selection (senpi#9098)
+
+### What changed
+
+- `packages/coding-agent/src/utils/shell.ts` delegates its Windows branch to `packages/coding-agent/src/utils/windows-bash-shell.ts`. Callback wrappers keep both synchronous calls visible to the session-path audit.
+
+### Why
+
+- Keep explicit overrides, Git Bash precedence and WSL arguments unchanged while isolating Windows selection.
+
+### Why an extension could not handle it
+
+- Configuration commands use this resolver before extensions load.
+
+### Expected merge conflict zones
+
+- LOW: Windows branch of getShellConfig.
+
+## 2026-12-19 - Clear the extra CA path in empty-generation Bun shims (senpi#9036)
+
+### What changed
+
+- `packages/coding-agent/src/utils/bundled-bun-shim.ts` clears the inherited extra path for an empty generation in both POSIX and Windows command shims. The closure and the once-per-generation notice are unchanged.
+
+### Why
+
+- Both shim formats used to send a metadata-only file to Bun as an extra CA bundle.
+
+### Why an extension could not handle it
+
+- Senpi generates these launchers for the agent shell before running user commands.
+
+### Expected merge conflict zones
+
+- The POSIX and Windows shim writers.
+
+## 2026-12-17 - Image normalization (#8834)
+### What changed
+- `packages/coding-agent/src/utils/tool-result-images.ts` preserves audio and video during image resizing.
+### Why
+- Mixed results may include several media types.
+### Why an extension could not handle it
+- Normalization runs after hooks.
+### Expected merge conflict zones
+- Tool result content.
+
+## 2026-12-15 - Image sniff open is bounded by the filesystem answer deadline (senpi#6736)
+
+### What changed
+- `packages/coding-agent/src/utils/mime.ts`: `detectSupportedImageMimeTypeFromFile` opens through the machine-ops `openAnswered`. An open the filesystem does not answer within 5 s fails with `FilesystemNotAnsweringError`, and a handle that arrives late is closed.
+
+### Why
+- The read tool sniffs every file for an image type. An open the OS held (a macOS privacy-protected screenshot folder) kept the read pending until the OS answered (#6736).
+
+### Why an extension could not handle it
+- It is the read tool's own image detection.
+
+### Expected merge conflict zones
+- LOW: the open in `detectSupportedImageMimeTypeFromFile`.
+
+## 2026-12-15 - The open-free walk asks its I/O for the automount check and can answer a walk from a memo (senpi#8710)
+
+### What changed
+
+- `packages/coding-agent/src/utils/realpath-without-open.ts`: `OpenFreeWalkIo` gains `refuseUnmountedAutomountPath(path)`, which the walk calls before probing each component instead of calling the module function directly, and an optional `remember(absolutePath, walk)` that may answer a walk from an earlier one. `realpathWithoutOpen` and `realpathWithoutOpenStrict` pass the module's `refuseUnmountedAutomountPath`, so they behave as before. `OpenFreeResolution` is exported, and the walk body moves into `walkWithoutOpen`.
+
+### Why
+
+- A permission decision walks the same paths in every fact round. These two calls let it answer the automount check and a repeated walk from what the decision already worked out; see the `packages/coding-agent/src/core/extensions/builtin/permission-system/changes.md` entry of the same date.
+
+### Why an extension could not handle it
+
+- The walk is a core path utility that the permission system calls directly.
+
+### Expected merge conflict zones
+
+- LOW: the `OpenFreeWalkIo` interface, `resolveWithoutOpen` and the two default I/O objects in `realpath-without-open.ts`.
+
+## 2026-12-14 - networkRoot moves to a shared module (senpi#6509)
+
+### What changed
+
+- `packages/coding-agent/src/utils/network-root.ts` (new): `networkRoot()`, moved unchanged from the moved-path guard (senpi#3404).
+
+### Why
+
+- The moved-path guard and the permission system both classify Windows network roots by text without probing them.
+
+### Why an extension could not handle it
+
+- It is an internal helper shared by two builtins.
+
+### Expected merge conflict zones
+
+- LOW: none; new file.
+
+## 2026-12-13 - Read the macOS daemon owner from the kernel (#8593)
+
+### What changed
+
+- `packages/coding-agent/src/utils/process-identity.ts` uses proc_pidinfo for the current process and sysctl for other PIDs under Bun. Both return the PID, parent, state and UTC start time from one kernel record.
+
+### Why
+
+- Seatbelt refuses to run the setuid ps binary. A failed probe of a live process leaves its identity unknown.
+
+### Why an extension could not handle it
+
+- The daemon checks its identity before it loads extensions.
+
+### Expected merge conflict zones
+
+- LOW in the Darwin process reader and the pidfile identity probe.
+
+## 2026-12-11 - Changelog URL template takes the version literally (senpi#8542)
+
+### What changed
+
+- `packages/coding-agent/src/utils/version-check.ts`: `getReleaseChangelogUrl` fills `{version}` through a replacer function.
+
+### Why
+
+- `String.prototype.replace` / `replaceAll` with a string value expands `$&`, `$'`, `` $` `` and `$$` (ECMAScript `GetSubstitution`), so text this code does not author was rewritten on insertion (senpi#8542).
+
+### Why an extension could not handle it
+
+- The substitution happens inside this module before any hook sees the result.
+
+### Expected merge conflict zones
+
+- LOW: the one changed call per file.
+
+## 2026-12-11 - `foldAgentDirGuardCase` sits beside the guard's hook key (senpi#8526)
+
+### What changed
+
+- `packages/coding-agent/src/utils/paths.ts`: `foldAgentDirGuardCase(path)` lowercases on win32 and darwin and returns the path unchanged elsewhere. `config.ts` and `test/support/agent-dir-guard-path-forms.ts` both use it.
+
+### Why
+
+- Case folding is a string operation, so the guard can apply it without the preload's synchronous canonicalization. One definition keeps the product fallback and the test hook from drifting apart.
+
+### Why an extension could not handle it
+
+- It is a helper of the core test-run guard, and `config.ts` cannot take it from a module that imports `config.ts`.
+
+### Expected merge conflict zones
+
+- LOW: one new export after `AGENT_DIR_GUARD_PATH_FORMS_KEY`.
+
+## 2026-11-22 - Handle-inherit clearing caches a failed loader and rejects -2 (senpi#7310)
+
+### What changed
+
+- `packages/coding-agent/src/utils/private-fd-inherit.ts`: a failed native loader is cached as fail-closed, and `_get_osfhandle` results of -2 are rejected with the other invalid handles.
+
+### Why
+
+- A partial `dlopen` failure repeated both load attempts on every descriptor, and -2 reached `SetHandleInformation` (senpi#4873).
+
+### Why an extension could not handle it
+
+- Descriptor inheritance is cleared at the process receipt boundary before extensions load.
+
+### Expected merge conflict zones
+
+- LOW: `clearPrivateFdInherit` in `private-fd-inherit.ts`.
+
+## 2026-12-08 - Clipboard OSC 52 reaches the controlling terminal (senpi#4263)
+
+### What changed
+
+- `packages/coding-agent/src/utils/clipboard.ts`: delegate OSC 52 delivery to the shared TUI clipboard transport while retaining the encoded-size limit.
+
+### Why
+
+- `packages/coding-agent/src/utils/clipboard.ts`: ipmaru diagnosed and supplied a patch for clipboard escapes diverted into a log by stdout redirection and consumed by tmux without DCS passthrough.
+
+### Why an extension could not handle it
+
+- `packages/coding-agent/src/utils/clipboard.ts`: the clipboard utility owns the terminal write before callers report copy success.
+
+### Expected merge conflict zones
+
+- LOW: `packages/coding-agent/src/utils/clipboard.ts`: imports and the final write in `emitOsc52`.
+
+## 2026-12-06 - Reuse the path utility for the settings guard hook (#6246, #8213)
+
+### What changed
+
+- `paths.ts` owns `AGENT_DIR_GUARD_PATH_FORMS_KEY`, shared by config and the test preload. The standalone key module is removed.
+
+### Why
+
+- The extra module made the supervisor's measured base graph 56 modules against its unchanged 55-module ceiling. Reusing config's existing path dependency removes that load without moving synchronous canonicalization into production code or importing config before quarantine.
+
+### Why an extension could not handle it
+
+- The test preload installs the hook before extensions and config load.
+
+### Expected merge conflict zones
+
+- LOW: the exported key above the path helpers.
+
+## 2026-12-04 - processIsRunning reads a zombie state from the kernel instead of a ps child (oh-my-openagent#16191)
+
+### What changed
+
+- `packages/coding-agent/src/utils/process-identity.ts`: `processIsRunning` asks the kernel whether a live pid is an exited, unreaped process before it falls back to `ps -o stat=`: `/proc/<pid>/stat` field 3 on Linux, and libproc `proc_pidinfo(PROC_PIDTBSDINFO)` `pbi_status == SZOMB` through `bun:ffi` on macOS (bound once, `process.getBuiltinModule("bun:ffi")`, as `core/process-footprint.ts` does). `ps` runs only where neither answers (macOS under Node, other POSIX platforms).
+
+### Why
+
+- `processIsRunning` is synchronous and runs on the engine's main thread. A `ps` child started there blocks the event loop for as long as its spawn takes, and a spawn stuck in the kernel froze the whole engine (oh-my-openagent#16191). Linux and macOS can answer the same question in-process.
+
+### Why an extension could not handle it
+
+- `processIsRunning` is a core liveness helper used by the RPC host reservations and tool-child group ownership.
+
+### Expected merge conflict zones
+
+- LOW: `processIsRunning` and the new `kernelZombieState` / `loadDarwinStatus` helpers below it in `process-identity.ts`.
+
+## 2026-11-30 - The agent shell env withholds engine-only names (senpi#7901)
+
+### What changed
+
+- `packages/coding-agent/src/utils/shell.ts`: `getUserShellEnv()` (the base of `getShellEnv()`) spreads `agentChildEnvironmentOf(process.env)` instead of `childEnvironmentOf(process.env)`, so the bash tool, the PTY bash tool and its monitors, and user `!` commands never carry an engine-only name or the list variable.
+
+### Why
+
+- Model-run commands could read variables meant for the engine's extensions only.
+
+### Why an extension could not handle it
+
+- The shell environment is built here, in core, for every shell child.
+
+### Expected merge conflict zones
+
+- LOW: `packages/coding-agent/src/utils/shell.ts` (the import block and the `getUserShellEnv` spread).
+
+## 2026-11-30 - bundled bun shims are owner-only inside the agent dir
+
+### What changed
+
+- `packages/coding-agent/src/utils/bundled-bun.ts`: the shim directories are created 0700 (an existing one is narrowed off the session path), the `bun`/`bunx` shims are written 0700 and the `.generation` record 0600, explicitly and whatever the umask.
+
+### Why
+
+- The shims live inside the agent dir, which keeps its files private; they were written 0755 explicitly, so a Dori's profile showed group- and other-readable files.
+
+### Why an extension could not handle it
+
+- The shims are written by the engine's own shell setup.
+
+### Expected merge conflict zones
+
+- LOW: `writeIfChanged` and `materialize` in `bundled-bun.ts`.
+
+## 2026-11-30 - A POSIX process-identity read is bounded by default (senpi#7823)
+
+### What changed
+
+- `packages/coding-agent/src/utils/process-identity.ts`: `readProcessIdentity` bounds a POSIX `ps` read at `POSIX_IDENTITY_READ_TIMEOUT_MS` (5 s) when the caller names no budget, as it already bounded a Windows read at 1 s; a read that runs out resolves `{ kind: "error" }`.
+
+### Why
+
+- About eight callers passed no budget, several on an engine start's awaited path (`waitForStartTime`'s attempts in `startHost`, the supervisor's key publication); one `ps` that never returned held them forever (senpi#7823).
+
+### Why an extension could not handle it
+
+- The read is the engine's own process-ownership primitive, used by the RPC host lifecycle before any extension loads.
+
+### Expected merge conflict zones
+
+- LOW: the `effectiveTimeoutMs` line of `readProcessIdentity`.
+
+## 2026-11-26 - One transient-replace policy for every rename over a live file (senpi#3305)
+
+### What changed
+
+- `packages/coding-agent/src/utils/paths.ts`: exports `renameRetryingTransient` and `isTransientRenameError`: a rename Windows refuses for a moment (`EPERM`, `EBUSY`, `EACCES`) is retried after 10, 20, 40, 80 and 160 ms and the last refusal is thrown; any other error is thrown on the first attempt. The policy moved here from `core/credential-pool/state-file.ts`, which now imports it, and the RPC host's `writeJsonAtomic` uses it too.
+
+### Why
+
+- Host state files are now replaced by rename (senpi#3305), and on Windows another process (an antivirus, the indexer, a lock-free reader) can hold the target open for a moment. The credential pool already retried those refusals; the host writer needs the same, from one place. This module sits below `core/` and `modes/` and the RPC host supervisor already loads it, so neither direction nor the supervisor's module budget changes.
+
+### Why an extension could not handle it
+
+- Both writers run in the engine before any extension loads, and the RPC host supervisor loads no extensions at all.
+
+### Expected merge conflict zones
+
+- LOW: the end of `utils/paths.ts`, where the policy is appended.
+
+## 2026-11-29 - The open-free walk takes injected lstat/readlink (senpi#4565, senpi#7574)
+
+### What changed
+
+- `packages/coding-agent/src/utils/realpath-without-open.ts`: `realpathWithoutOpenWith` / `realpathWithoutOpenStrictWith` walk over an injected `OpenFreeWalkIo`; `realpathWithoutOpen` / `realpathWithoutOpenStrict` keep the synchronous calls inline in their own bodies, so the no-sync audits still see every caller that makes them. `canonicalizePath` in `utils/paths.ts` is unchanged: the lifecycle supervisor loads `paths.ts`, its module budget has no room for the automount gate, and its conversion is tracked in senpi#7561.
+
+### Why
+
+- The permission decision and the monitor registration resolve caller paths on the host thread; they now walk over facts fetched off it (senpi#4565).
+
+### Why an extension could not handle it
+
+- The walker is a shared utility called from core and builtin code.
+
+### Expected merge conflict zones
+
+- LOW: `realpath-without-open.ts`, `resolveWithoutOpen`'s signature.
+
+## 2026-11-27 - The open-free walk stops at an unmounted automount (senpi#4565, senpi#7557)
+
+### What changed
+
+- `packages/coding-agent/src/utils/paths.ts`: the open-free walk (`realpathWithoutOpen`, `realpathWithoutOpenStrict` and their helpers) moves unchanged into its own module, `utils/realpath-without-open.ts`, so `paths.ts` imports nothing from machine-ops: the lifecycle supervisor loads `paths.ts` through `config.ts` and its module budget (`test/supervisor-import-graph.test.ts`) has no room for the automount gate.
+- `packages/coding-agent/src/utils/realpath-without-open.ts`: the walk calls `refuseUnmountedAutomountPath` before each component's `lstat`. A component under an unmounted automount trigger ends the walk like a missing one (`EAUTOMOUNT` joins `ENOENT`/`ENOTDIR` as a tolerated code): the rest of the path is kept verbatim.
+
+### Why
+
+- The walk avoids `open(2)` but still `lstat`s every component on the host thread; under a macOS `/home` whose automounter does not answer that call can block for good (senpi#4565).
+
+### Why an extension could not handle it
+
+- The walker is a shared utility used by the permission system and the monitor registration on the host thread.
+
+### Expected merge conflict zones
+
+- MEDIUM: `paths.ts`, the removed walk block between `canonicalizePathStrict` and `getFileRevision`; any upstream edit there now belongs in `realpath-without-open.ts`.
+
+## 2026-11-19 - Agent children never inherit the RPC host's identity (senpi#7034)
+
+### What changed
+
+- `packages/coding-agent/src/utils/shell.ts`: `getUserShellEnv()` (the base of `getShellEnv()`) spreads `childEnvironmentOf(process.env)` instead of `process.env`, so the bash tool, PTY terminal, monitors and `!` commands never carry the host's hand-off and carry the origin attribution instead.
+
+### Why
+
+- Every process a session started through its shell inherited the RPC host's identity and launch-default client capabilities (senpi#7034).
+
+### Why an extension could not handle it
+
+- `getShellEnv()` is the environment the built-in shell tools spawn with, before any extension can intervene.
+
+### Expected merge conflict zones
+
+- LOW: the `return` of `getUserShellEnv()` and its new import.
+
+## 2026-11-16 - Agent shells never receive a declared credential (senpi#6828)
+
+### What changed
+
+- `packages/coding-agent/src/utils/shell.ts`: `getShellEnv()` passes the user shell environment through `withCredentialProxy()` before the kill guard's layer. Every variable named in the user's global `credentialProxy.credentials`, and any other variable carrying one of those values, is set to a fixed placeholder; a declared `baseUrlEnv` points at the credential's loopback proxy route. `getUserShellEnv()` (the user's own `!` commands) is unchanged.
+
+### Why
+
+- The bash tool, PTY bash, monitors and the tool child all spawn with `getShellEnv()`, which handed every engine credential to every agent command (senpi#6828). Step 1 of the agent vault design: a credential is used only through the injection proxy.
+
+### Why an extension could not handle it
+
+- The environment is built here before any extension sees a spawn; an extension cannot remove a value from it.
+
+### Expected merge conflict zones
+
+- LOW: `getShellEnv()` body and its import block.
+
+## 2026-11-06 - Process start-time probes read in UTC (senpi#3067 L1)
+
+### What changed
+
+- `packages/coding-agent/src/utils/process-identity.ts`: `readProcessStartTime` gains an optional `timeZone: "UTC" = "UTC"` parameter and passes it through to `readProcessIdentity`, so every live-process start-time probe reads in UTC by construction. Legacy local-format records are still parsed as local time by `processStartTimeMs`.
+
+### Why
+
+- senpi#3067 L1: `holderPids` probes the live process in local form while `host-child.pid` records a UTC-tagged start time. During a DST fall-back the local time `01:30` happens twice and `Date.parse` takes the earlier offset, so a child started in the repeated hour reads one hour off and stops counting as a holder of its sessions. The same mixed-format comparison existed in every other `readProcessStartTime` consumer (pidfile matching, published claims, `rpc-public-key` records); all direct `readProcessIdentity` call sites already passed `"UTC"`.
+
+### Why an extension could not handle it
+
+- Process identity is read in core RPC/host plumbing before any extension loads, and no extension hook runs between the OS probe and the holder comparison.
+
+### Expected merge conflict zones
+
+- LOW: `readProcessStartTime` in `packages/coding-agent/src/utils/process-identity.ts` and its call sites in `packages/coding-agent/src/modes/rpc/`.
+
+## 2026-11-15 - The image byte sniffer moves to a module without Node imports (senpi#6740)
+
+### What changed
+
+- `packages/coding-agent/src/utils/mime.ts`: `detectSupportedImageMimeType` and its helpers move to `image-mime.ts`, re-exported here; this module keeps `detectSupportedImageMimeTypeFromFile`.
+
+### Why
+
+- A host that runs the built-in tools in a Worker / non-Node host through an injected ToolMachine (senpi#6739) must offer the model the same bash, read, write and edit tools as a local session; their modules reached Node builtins (tools-manager, photon, the TUI renderers, cross-spawn, the temp-file spill), so they could not be bundled for such a host.
+
+### Why an extension could not handle it
+
+- The sniffer is a core utility the built-in read tool imports.
+
+### Expected merge conflict zones
+
+- LOW: `mime.ts` is now the file reader plus a re-export.
+
+## 2026-11-13 - Binary installs read the update version from the latest GitHub Release (senpi#6633)
+
+### What changed
+
+- `packages/coding-agent/src/utils/version-check.ts`: when the running install is a standalone binary (`detectInstallMethod() === "bun-binary"`) and no branded channel is set, `getLatestPiRelease` reads `https://api.github.com/repos/code-yeongyu/senpi/releases/latest` and takes the version from `tag_name` (`readLatestReleaseVersion`, which refuses drafts and prereleases). npm-based installs keep npm `latest`; branded channels keep their dist-tag. `getLatestPiRelease`, `getLatestPiVersion` and `checkForNewPiVersion` accept an optional `installMethod`.
+
+### Why
+
+- A binary can only be updated from a GitHub Release, but its notice came from npm `latest`. Since senpi#6627 npm can publish before the release exists, which told binary users about a version they could not download.
+
+### Why an extension could not handle it
+
+- The startup update notice and `senpi update` call this module directly; no extension hook decides where the installable version comes from.
+
+### Expected merge conflict zones
+
+- LOW: the request URL and headers in `getLatestPiRelease` and the `checkForNewPiVersion` signature in `version-check.ts`.
+
 ## 2026-11-06 - Copy reaches a remote viewer without SSH/Mosh markers (senpi#6108, PR #6109)
 
 ### What changed

@@ -9,7 +9,7 @@ import type {
 } from "@earendil-works/pi-ai/compat";
 import { registerImagesApiProvider, unregisterImagesApiProviders } from "@earendil-works/pi-ai/compat";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { setImageGenRegistry, setNativeBypass } from "../src/core/extensions/builtin/imagegen/state.ts";
+import { setImageGenRegistry } from "../src/core/extensions/builtin/imagegen/state.ts";
 import { type GenerateImageDetails, generateImageTool } from "../src/core/extensions/builtin/imagegen/tool.ts";
 import { createHarness, type Harness } from "./suite/harness.ts";
 
@@ -35,7 +35,6 @@ let harness: Harness;
 beforeEach(async () => {
 	vi.stubEnv("OPENAI_API_KEY", "");
 	vi.stubEnv("PI_IMAGE_GEN_PROVIDER", "");
-	setNativeBypass(false);
 	setImageGenRegistry({
 		authStorage: { get: () => ({ type: "api_key", key: "imagegen-test-key" }) },
 		getAll: () => [],
@@ -46,15 +45,14 @@ beforeEach(async () => {
 	registerImagesApiProvider({ api: "openai-images", generateImages: generate }, STUB_SOURCE_ID);
 	harness = await createHarness({ extensionFactories: [(pi) => pi.registerTool(generateImageTool)] });
 	await harness.session.bindExtensions({});
-	// generate_image is search-exposed: these tests exercise the tool body directly, so they opt
-	// into the same active set the by-name call would have produced.
+	// generate_image is eval-exposed and this harness registers no eval tool, so it is a direct tool;
+	// these tests exercise the tool body and keep it in the active set explicitly.
 	harness.session.setActiveToolsByName([...harness.session.getActiveToolNames(), "generate_image"]);
 });
 
 afterEach(() => {
 	harness?.cleanup();
 	setImageGenRegistry(undefined);
-	setNativeBypass(false);
 	unregisterImagesApiProviders(STUB_SOURCE_ID);
 	vi.unstubAllEnvs();
 });

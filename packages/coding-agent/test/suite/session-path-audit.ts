@@ -47,7 +47,11 @@ export const SESSION_PATH_ROOT_DIRECTORY = "src/core/tools";
  * rebind an import commits through. Nothing in these files may call synchronous I/O, and no ledger entry may name one.
  */
 export const MOVE_PATH_DIRECTORY = "src/core/session-move";
-export const MOVE_PATH_EXTRA_FILES = ["src/modes/rpc/session-move-commands.ts", "src/core/session-rebind.ts"] as const;
+export const MOVE_PATH_EXTRA_FILES = [
+	"src/modes/rpc/session-move-commands.ts",
+	"src/modes/rpc/session-move-import.ts",
+	"src/core/session-rebind.ts",
+] as const;
 
 export type { SessionPathFindingKind };
 
@@ -103,7 +107,7 @@ export function sessionPathRoots(packageRoot: string): string[] {
 	];
 }
 
-function createProgram(packageRoot: string, roots: readonly string[]): ts.Program {
+export function createProgram(packageRoot: string, roots: readonly string[]): ts.Program {
 	const configPath = resolve(packageRoot, "tsconfig.build.json");
 	const config = ts.readConfigFile(configPath, ts.sys.readFile);
 	const parsed = ts.parseJsonConfigFileContent(config.config, ts.sys, packageRoot);
@@ -130,7 +134,7 @@ function functionsOf(node: ts.Node): FunctionLike[] {
  * that most blocking work hides behind. For a source file only top-level statements
  * count - its functions are separate graph nodes.
  */
-function callsIn(node: ts.Node): (ts.CallExpression | ts.NewExpression)[] {
+export function callsIn(node: ts.Node): (ts.CallExpression | ts.NewExpression)[] {
 	const found: (ts.CallExpression | ts.NewExpression)[] = [];
 	const visit = (child: ts.Node): void => {
 		if (ts.isCallExpression(child) || ts.isNewExpression(child)) found.push(child);
@@ -145,7 +149,7 @@ function callsIn(node: ts.Node): (ts.CallExpression | ts.NewExpression)[] {
 }
 
 /** Call targets that are themselves source functions, so the walk can follow them. */
-function targetsOf(declaration: ts.Declaration): FunctionLike[] {
+export function targetsOf(declaration: ts.Declaration): FunctionLike[] {
 	if (isFunctionLike(declaration)) return [declaration];
 	if (ts.isClassDeclaration(declaration)) return functionsOf(declaration);
 	if (ts.isVariableDeclaration(declaration) && declaration.initializer && isFunctionLike(declaration.initializer))
@@ -153,7 +157,7 @@ function targetsOf(declaration: ts.Declaration): FunctionLike[] {
 	return [];
 }
 
-function reachableNodes(program: ts.Program, checker: ts.TypeChecker, roots: ReadonlySet<string>): Set<ts.Node> {
+export function reachableNodes(program: ts.Program, checker: ts.TypeChecker, roots: ReadonlySet<string>): Set<ts.Node> {
 	const sources = new Set(
 		program
 			.getSourceFiles()
@@ -185,7 +189,7 @@ function reachableNodes(program: ts.Program, checker: ts.TypeChecker, roots: Rea
 }
 
 /** Nearest enclosing function, method, or `<module>`; `<anonymous>` for an unnamed closure. */
-function enclosingSymbol(node: ts.Node): string {
+export function enclosingSymbol(node: ts.Node): string {
 	for (let current: ts.Node | undefined = node; current; current = current.parent) {
 		if (ts.isFunctionDeclaration(current) || ts.isMethodDeclaration(current))
 			return current.name?.getText() ?? "<anonymous>";

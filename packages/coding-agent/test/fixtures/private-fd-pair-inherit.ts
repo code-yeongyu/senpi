@@ -1,6 +1,10 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { loadKernel32Process, startInJobs } from "../../src/modes/rpc/tool-child/windows-breakaway.ts";
+import { windowsCommandLine } from "../../src/modes/rpc/tool-child/windows-command-line.ts";
 import { preparePrivateFdSpawn } from "../../src/private-fd-spawn.ts";
 import { takePrivateDescriptors } from "../../src/private-fds.ts";
 
@@ -58,18 +62,27 @@ process.stdout.write(
 	`parent:${JSON.stringify({ inheritable: handles.map(inheritable), names: handles.map(pipeName) })}\n`,
 );
 
-// An ordinary child: inherited stdio, no table, no descriptor slots.
-const probe = spawn(
-	process.execPath,
-	[join(import.meta.dirname, "private-fd-handle-probe.ts"), ...handles.map(String)],
-	{
-		stdio: "inherit",
-	},
-);
-const [probeCode] = await once(probe, "exit");
-kernel.symbols.CloseHandle(control);
-kernel.symbols.CloseHandle(self);
-if (probeCode !== 0) process.exit(3);
+// Bun 1.5 filters even the inheritable duplicate. Also run the same probe with ordinary Win32
+// inheritance so the positive control can distinguish private handles from a filtered launch.
+const args = [join(import.meta.dirname, "private-fd-handle-probe.ts"), ...handles.map(String)];
+const root = mkdtempSync(join(tmpdir(), "pair-probe-"));
+try {
+	const win32 = loadKernel32Process();
+	if (!win32) throw new Error("Windows process API unavailable");
+	const result = join(root, "native.json");
+	const command = windowsCommandLine([process.execPath, ...args]);
+	const native = startInJobs(win32, command, { ...process.env, PAIR_PROBE_REPORT: result }, []);
+	if (native.wait() !== 0) throw new Error("native inheritance probe failed");
+	process.stdout.write(`native:${readFileSync(result, "utf8")}\n`);
+
+	const probe = spawn(process.execPath, args, { stdio: "inherit" });
+	const [probeCode] = await once(probe, "exit");
+	if (probeCode !== 0) throw new Error("Bun inheritance probe failed");
+} finally {
+	kernel.symbols.CloseHandle(control);
+	kernel.symbols.CloseHandle(self);
+	rmSync(root, { recursive: true, force: true });
+}
 
 // The explicit hop must still receive both halves and round-trip through them.
 const transfer = preparePrivateFdSpawn({ stdio: ["ignore", "inherit", "inherit"] }, {}, forward);

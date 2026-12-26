@@ -23,6 +23,7 @@
     "**/node_modules/**",
     "**/test-sessions.ts",
     "**/models.generated.ts",
+    "**/bundled-shell-pin.generated.ts",
     "**/api/cursor-agent/gen/**",
     "**/*.models.ts",
     "packages/mom/data/**",
@@ -108,7 +109,6 @@
     "packages/telemetry/src/index.ts",
     "packages/tui/src/index.ts",
     "packages/tui/test/native-platform.test.ts",
-    "packages/coding-agent/src/core/agent-session.ts",
-    "packages/coding-agent/test/suite/recommended-models-fable55-launch.test.ts"
+    "packages/coding-agent/src/core/agent-session.ts"
   ]
 }

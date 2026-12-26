@@ -35,6 +35,7 @@ export type TodoState = {
 };
 
 export type TodoToolDetails = {
+	todoReceipt?: import("../../../todo-model-result.ts").TodoReceipt;
 	op?: TodoOperation;
 	phases: TodoPhase[];
 	storage: "session" | "memory";
@@ -53,16 +54,3 @@ export const TODO_STATE_ENTRY_TYPE = "senpi.todo-state";
 /** Hidden custom message the compaction bridge sends to rebuild a lost list (`compaction/todo-bridge.ts`). */
 export const TODO_RESTORE_REQUEST_TYPE = "compaction.todo-restore-request";
 export const DEFAULT_INIT_PHASE = "Tasks";
-
-type TodoPhaseInput = {
-	phase: string;
-	items: string[];
-};
-
-export type TodoOpEntry = {
-	op: TodoOperation;
-	list?: TodoPhaseInput[];
-	task?: string;
-	phase?: string;
-	items?: string[];
-};

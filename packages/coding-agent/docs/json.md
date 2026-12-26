@@ -19,7 +19,7 @@ type AgentSessionEvent =
   | { type: "queue_update"; steering: readonly string[]; followUp: readonly string[] }
   | { type: "compaction_start"; reason: "manual" | "threshold" | "overflow" }
   | { type: "compaction_progress"; reason: "manual" | "threshold" | "overflow"; delta?: string; text?: string }
-  | { type: "compaction_end"; reason: "manual" | "threshold" | "overflow"; result: CompactionResult | undefined; aborted: boolean; willRetry: boolean; requestId?: string; accepted?: boolean; rejectionCause?: "cancelled-by-extension" | "external-owner" | "would-overflow" | "circuit-breaker" | "per-turn-cap"; errorMessage?: string }
+  | { type: "compaction_end"; reason: "manual" | "threshold" | "overflow"; result: CompactionResult | undefined; aborted: boolean; willRetry: boolean; requestId?: string; accepted?: boolean; rejectionCause?: "cancelled-by-extension" | "external-owner" | "would-overflow" | "circuit-breaker" | "per-turn-cap" | "stale-revision" | "transient-failure"; errorMessage?: string }
   | { type: "session_info_changed"; name: string | undefined }
   | { type: "thinking_level_changed"; level: "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" }
   | { type: "thinking_level_clamped"; provider: string; modelId: string; requestedLevel: "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"; appliedLevel: "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"; reason: "model-not-reasoning" | "level-unsupported" }
@@ -27,6 +27,7 @@ type AgentSessionEvent =
   | ExtensionToolHookLifecycleEvent   // type: "tool_hook_status"
   | { type: "auto_retry_start"; attempt: number; maxAttempts: number; delayMs: number; errorMessage: string }
   | { type: "auto_retry_end"; success: boolean; attempt: number; finalError?: string }
+  | { type: "provider_wait"; silentSince: number | undefined }
   | { type: "summarization_retry_scheduled"; attempt: number; maxAttempts: number; delayMs: number; errorMessage: string }
   | { type: "summarization_retry_attempt_start"; source: "branchSummary" }
   | { type: "summarization_retry_attempt_start"; source: "compaction"; reason: "manual" | "threshold" | "overflow" }
@@ -119,7 +120,7 @@ usage at completion. Use `contentIndex` and `delta` to assemble live text, think
 arguments if needed. A `toolcall_start` event also includes the constant-sized `id` and `toolName`
 fields. `toolcall_start` and `toolcall_end` records carry a top-level `resolvedToolName`: the tool
 the call will run. It differs from the requested name when senpi resolves a gateway-namespaced or
-recased name (`mcp__<id>__Edit` runs `edit`), and equals it otherwise, including when nothing resolves. `message_end` contains the final authoritative message.
+recased name (`mcp__<id>__Edit` runs `edit`), and equals it otherwise, including when nothing resolves. `message_end` contains the final authoritative message. An assistant `message_end` whose reply holds the agent's handoff block also carries `handoffs`, one object per block with its typed slots and the `contentIndex` of the text part that holds it; the record shape is described under `message_start / message_end` in [rpc.md](rpc.md).
 
 ## Example
 

@@ -1,6 +1,6 @@
 import type { AgentToolResult, ToolDefinition } from "@code-yeongyu/senpi";
 import type { TUnsafe } from "typebox";
-import { resolveAdvertiseHelpers, resolveSandbox } from "../config/feature-settings.ts";
+import { resolveAdvertiseHelpers, resolveJsCells, resolveSandbox } from "../config/feature-settings.ts";
 import {
 	DEFAULT_FOREGROUND_WINDOW_SECONDS,
 	defaultCodemodeSettings,
@@ -23,6 +23,7 @@ import {
 	createEvalInputSchema,
 	defaultEvalDeadlineSeconds,
 	type EvalInputSchema,
+	type EvalLanguage,
 	type EvalListDetails,
 	type EvalListInput,
 	type EvalResultDetails,
@@ -54,6 +55,7 @@ export function createEvalTool(options: CreateEvalToolOptions) {
 		hardLimitSeconds: options.hardLimitSeconds ?? defaultEvalDeadlineSeconds.hardLimitSeconds,
 	};
 	const sandbox = resolveSandbox(options.settings ?? defaultCodemodeSettings).enabled;
+	const jsCells = resolveJsCells(options.settings ?? defaultCodemodeSettings);
 	const parameters = createEvalInputSchema(options.enabledLanguages, deadlines, { sandbox });
 	const prompt = buildEvalPrompt(options.enabledLanguages, {
 		spawns: options.spawns ?? false,
@@ -67,9 +69,12 @@ export function createEvalTool(options: CreateEvalToolOptions) {
 		...(options.runtimes?.js === undefined ? {} : { jsRuntime: options.runtimes.js }),
 		...(options.bunSkillPath === undefined ? {} : { bunSkillPath: options.bunSkillPath }),
 		...(options.promptKernelPreludes === undefined ? {} : { kernelPreludes: options.promptKernelPreludes }),
+		...(options.evalOnlyTools === undefined ? {} : { evalOnlyTools: options.evalOnlyTools }),
+		...(jsCells.typescript || jsCells.scope ? { jsCells } : {}),
 	});
 	const languages = enabledLanguageList(options.enabledLanguages);
-	registerEvalArgumentValidator(parameters, languages);
+	const startedLanguages = (): readonly EvalLanguage[] => options.kernelManager.startedLanguages?.() ?? [];
+	registerEvalArgumentValidator(parameters, languages, startedLanguages);
 	const cellManager =
 		options.cellManager ??
 		new EvalDetachedCellManager({
@@ -87,11 +92,11 @@ export function createEvalTool(options: CreateEvalToolOptions) {
 	async function execute(
 		...[toolCallId, params, signal, onUpdate, ctx]: EvalExecuteArgs<EvalToolRequest>
 	): Promise<AgentToolResult<EvalResultDetails>> {
-		const request = parseEvalRequest(params, languages, { sandbox });
+		const request = parseEvalRequest(params, languages, { sandbox, startedLanguages: startedLanguages() });
 		if (isEvalControlRequest(request)) return await executeEvalControl(cellManager, request);
 		const output = await executeRun(request, toolCallId, signal, onUpdate, ctx);
 		if (request.language_inferred === undefined) return output;
-		// The model sees that its omitted language was filled, and how, so it passes language next time (senpi#5154).
+		// The model sees which language its omitted one was filled with, and why (senpi#5154).
 		const note = evalLanguageInferredNote(request.language, request.language_inferred);
 		return { ...output, content: [{ type: "text", text: note }, ...output.content] };
 	}

@@ -1,6 +1,14 @@
 import { spawn } from "node:child_process";
+import { WINDOWS_STOP_LOOKUP_MS } from "../runtime/windows-process-tree.mjs";
 import type { NativePtyLoadResult } from "./native-loader.ts";
-import { LeftoverProcessGroup, terminateChildTree, terminateWindowsTree } from "./process-tree.ts";
+import {
+	LeftoverProcessGroup,
+	recordWindowsRootIdentity,
+	terminateChildTree,
+	terminateWindowsTree,
+	type WindowsTreeStop,
+} from "./process-tree.ts";
+import { settledWithin } from "./session-exit.ts";
 
 export { terminateChildTree } from "./process-tree.ts";
 
@@ -92,6 +100,10 @@ export class PipeFallbackSession {
 	private timeoutHandle: NodeJS.Timeout | undefined;
 	private drainHandle: NodeJS.Timeout | undefined;
 	private readonly leftover = new LeftoverProcessGroup();
+	/** Windows only: the root's creation time, read at start while its handle is held (see recordWindowsRootIdentity). */
+	private windowsRootIdentity: Promise<bigint> | undefined;
+	/** Windows only: the last kill of a shell that was still running. */
+	private windowsStop: WindowsTreeStop | undefined;
 	private readonly dataHandlers = new Set<DataHandler>();
 	private readonly exitHandlers = new Set<ExitHandler>();
 
@@ -134,6 +146,9 @@ export class PipeFallbackSession {
 				windowsHide: true,
 			});
 			this.child = child;
+			if (process.platform === "win32" && child.pid !== undefined) {
+				this.windowsRootIdentity = recordWindowsRootIdentity(child, child.pid);
+			}
 			child.stdout?.on("data", (chunk: string | Buffer) => this.emitData(toBuffer(chunk)));
 			child.stderr?.on("data", (chunk: string | Buffer) => this.emitData(toBuffer(chunk)));
 			child.stdin?.on("error", () => {});
@@ -243,8 +258,10 @@ export class PipeFallbackSession {
 		}
 		const child = this.child;
 		const pid = child.pid;
-		if (process.platform === "win32" && pid !== undefined)
-			return { ok: true, note: terminateWindowsTree(child, pid, signal) };
+		if (this.windowsRootIdentity !== undefined && pid !== undefined) {
+			this.windowsStop = terminateWindowsTree(child, pid, signal, this.windowsRootIdentity);
+			return { ok: true, note: `Requested termination of child_process pipe fallback process tree (pid ${pid}).` };
+		}
 		const route = terminateChildTree(this.child, signal);
 		if (route === "none") {
 			return {
@@ -261,6 +278,22 @@ export class PipeFallbackSession {
 
 	waitExit(): Promise<PipeFallbackSessionExit> {
 		return this.exitPromise;
+	}
+
+	/** See TerminalSessionHandle.stopLookupMs. */
+	get stopLookupMs(): number | undefined {
+		return this.windowsRootIdentity === undefined ? undefined : WINDOWS_STOP_LOOKUP_MS;
+	}
+
+	/** See TerminalSessionHandle.programsUnaccounted. */
+	async programsUnaccounted(graceMs: number): Promise<string | undefined> {
+		if (this.windowsRootIdentity === undefined) return undefined;
+		const stop = this.windowsStop;
+		if (stop === undefined) return "the shell ended before the stop, so nothing was looked up";
+		const failure = await settledWithin(stop.failure, graceMs);
+		return failure === null
+			? `${stop.step} was not finished when the stop's last wait (${graceMs} ms) ended`
+			: failure;
 	}
 
 	/** After the settle, whether processes the command started are still in its process group (senpi#6201). */

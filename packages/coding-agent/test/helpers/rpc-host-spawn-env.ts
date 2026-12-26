@@ -18,7 +18,7 @@ import {
 	HOST_GENERATION_ENV,
 	HOST_INSTANCE_ID_ENV,
 	HOST_STARTUP_EVENTS_ENV,
-	INTERNAL_KEY_STDIN_ENV,
+	INTERNAL_KEY_FD_ENV,
 } from "../../src/modes/rpc/host-identity-env.ts";
 import {
 	HOST_CLEANUP_PATHS_ENV,
@@ -31,10 +31,11 @@ import {
 	HOST_WATCH_PSTART_TICKS_ENV,
 } from "../../src/modes/rpc/host-watchdog.ts";
 import { SOCKET_SECRET_FILE_ENV } from "../../src/modes/rpc/socket-transport.ts";
+import { ISOLATED_CHILD_ENV } from "../../src/utils/runtime-exec-argv.ts";
 
 /** Every variable through which a supervisor hands its own host child a private lane. */
 export const INTERNAL_HANDOFF_ENV_NAMES: readonly string[] = [
-	INTERNAL_KEY_STDIN_ENV,
+	INTERNAL_KEY_FD_ENV,
 	HOST_DAEMON_DIR_ENV,
 	HOST_GENERATION_ENV,
 	HOST_INSTANCE_ID_ENV,
@@ -48,6 +49,7 @@ export const INTERNAL_HANDOFF_ENV_NAMES: readonly string[] = [
 	HOST_WATCH_PSTART_ENV,
 	HOST_WATCH_PSTART_TICKS_ENV,
 	SOCKET_SECRET_FILE_ENV,
+	ISOLATED_CHILD_ENV,
 ];
 
 /**

@@ -1,3 +1,333 @@
+## 2026-12-22 - `auth check` names a refused key reference (senpi#9465)
+
+### What changed
+
+- `packages/coding-agent/src/cli/auth-check.ts`: `checkProviderAuth` asks `ModelRuntime.apiKeyReferenceRefusal` first and answers `invalid` / `invalid_state` with `configReferenceReason`, `timed-out` when the file does not answer in `AUTH_CHECK_FILE_WAIT_MS` (10 s).
+
+### Why
+
+- A key read through a `$file` reference was reported as ready while the engine would refuse the file; a client learned of it only from the failed turn's text.
+
+### Why an extension could not handle it
+
+- `auth check` is a core command that loads no extension.
+
+### Expected merge conflict zones
+
+- LOW: `checkProviderAuth` and `AuthCheckResult` in `packages/coding-agent/src/cli/auth-check.ts`.
+
+## 2026-12-21 - Flush inherited Bun compile cache before CLI stdout and exit (senpi#9380)
+
+### What changed
+
+- `packages/coding-agent/src/cli/print-then-exit.ts`: call `flushStartupCompileCache()` inside `exitAfterOutput()` before delivering stdout.
+- `packages/coding-agent/src/cli/host-emit.ts` and `packages/coding-agent/src/cli/host-command.ts`: route synchronous host stdout writes (`emit` and `shard-path`) through `writeStdoutSync()`, which calls `flushStartupCompileCache()` before writing to fd 1.
+- `packages/coding-agent/src/modes/rpc/host-ensure-start.ts`: overlap `flushStartupCompileCache()` with newly spawned host daemon boot in production `startHost()` calls.
+- `specs/tla/startup-prepare-lifecycle.tla.ts`, `specs/tla/manifest.json`, `specs/tla/MUTATIONS.md`, `scripts/check-tla-mutations.mjs`: model `oneShotOutput` + inherited `NODE_COMPILE_CACHE` and prove `bunNeverFlushesAfterOutput` (3,840 distinct states, 6/6 mutations killed).
+
+### Why
+
+- Under Bun 1.5.0 with an explicitly inherited `NODE_COMPILE_CACHE`, `senpi host session open` and other one-shot CLI commands flushed the entire loaded module graph at `process.exit(0)` *after* writing stdout (~2.6 s wall, ~3.6 s CPU, +98 MiB RSS; fixes senpi#9252).
+
+### Why an extension could not handle it
+
+- Host CLI dispatch and `exitAfterOutput` run in the core coding-agent entry boundary without loading extensions.
+
+### Expected merge conflict zones
+
+- LOW: `packages/coding-agent/src/cli/print-then-exit.ts`, `packages/coding-agent/src/cli/host-emit.ts`, `packages/coding-agent/src/cli/host-command.ts`, `packages/coding-agent/src/modes/rpc/host-ensure-start.ts`, `specs/tla/startup-prepare-lifecycle.tla.ts`.
+
+## 2026-12-21 - CLI argument parsing stops importing the pi-ai package root (senpi#9150)
+
+### What changed
+
+- `packages/coding-agent/src/cli/args.ts`: load `legacyProviderIdRejection` from `@earendil-works/pi-ai/legacy-provider-ids` instead of the `@earendil-works/pi-ai` package root, so parsing CLI arguments (including `--help`) no longer evaluates the root index and its provider/API graph.
+
+### Why
+
+- The help fast path (`dist/cli/help-fast-path.js`) imports argument parsing before the engine; the root import pulled 157 pi-ai JS modules into every help launch. Paired benchmark on the built bundle: `--help --no-extensions` wall p50 71.47 -> 36.95 ms, peak RSS p50 69.00 -> 42.25 MiB.
+
+### Why an extension could not handle it
+
+- CLI argument parsing runs before extensions are discovered or loaded; `legacyProviderIdRejection` is a core argument-validation boundary.
+
+### Expected merge conflict zones
+
+- LOW: the `legacyProviderIdRejection` import and its `--provider` branch in `packages/coding-agent/src/cli/args.ts`.
+
+## 2026-12-17 - Media file references (#8841)
+### What changed
+- `packages/coding-agent/src/cli/file-processor.ts` reads audio and video as binary. `packages/coding-agent/src/cli/held-session-attach.ts` carries those parts into an attached session.
+### Why
+UTF-8 replacement corrupts binary inputs.
+### Why an extension could not handle it
+File arguments are processed before extensions receive the turn.
+### Expected merge conflict zones
+File processing and attach startup.
+
+## 2026-12-17 - Persistent CLI option (#8840)
+### What changed
+- `packages/coding-agent/src/cli/args.ts` recognizes persistent.
+### Why
+CLI selection needs the new spelling.
+### Why an extension could not handle it
+Parsing precedes extensions.
+### Expected merge conflict zones
+Argument validation.
+
+## 2026-12-15 - setupCli awaits the dispatcher step (senpi#8711)
+
+### What changed
+
+- `packages/coding-agent/src/cli/setup.ts`: `setupCli()` is async and awaits `prepareHttpDispatcher()` from `packages/coding-agent/src/core/undici.lazy.ts` instead of calling `configureHttpDispatcher()`. Its one caller, the experimental CLI, awaits it.
+
+### Why
+
+- Under Bun undici now loads on first use unless the environment names a proxy, and under Node the step loads it before any request; see the `packages/coding-agent/src/core/changes.md` entry of the same date.
+
+### Why an extension could not handle it
+
+- `setupCli` runs before any extension loads.
+
+### Expected merge conflict zones
+
+- LOW: the import and the `setupCli` signature and body in `setup.ts`.
+
+## 2026-12-15 - Accept a tracked host model command (senpi#8714)
+
+### What changed
+
+- `packages/coding-agent/src/cli/host-session-command.ts`: parse the request and revision together and require both for receipt-only reads.
+
+### Why
+
+- An incomplete identity must never silently select a global default.
+
+### Why an extension could not handle it
+
+- Arguments are parsed before the host connection is opened.
+
+### Expected merge conflict zones
+
+- Host session options.
+
+## 2026-11-22 - The prompt-size report and help say SessionStart command hooks are not named (senpi#4104)
+
+### What changed
+
+- `packages/coding-agent/src/cli/args.ts`: the `--print-prompt-sizes` help line says trusted SessionStart command hooks still run and are not named.
+
+### Why
+
+- Trusted SessionStart command hooks run during `--print-prompt-sizes` but never appear in the report's named list, which the text claimed they did.
+
+### Why an extension could not handle it
+
+- The text is the CLI's own help and report wording.
+
+### Expected merge conflict zones
+
+- LOW: the one changed string.
+
+## 2026-11-25 - auth check body shared with engine.auth.check (senpi#7451)
+
+### What changed
+
+- `packages/coding-agent/src/cli/auth-check.ts`: `runAuthCheck` holds the body of `auth check` (store choice by refresh, the readiness check, the optional credential for the CLI's own print, the account summary under `--json`), moved unchanged from `main.ts`.
+
+### Why
+
+- `engine.auth.check` and `auth check` must answer from one core (senpi#7451).
+
+### Why an extension could not handle it
+
+- `auth check` is a built-in command dispatched before any extension loads.
+
+### Expected merge conflict zones
+
+- LOW: one added function and its imports.
+
+## 2026-11-30 - list-models renders from the model registry (senpi#7891)
+
+### What changed
+
+- `packages/coding-agent/src/cli/list-models.ts`: `listModels` takes the `ModelRegistry` and hands it to the engine's `listModelsOf`; the printed table is unchanged.
+
+### Why
+
+- `listModelsOf` now reads model availability from the registry (senpi#7891), so the CLI renderer passes the registry instead of the bare runtime.
+
+### Why an extension could not handle it
+
+- The renderer is a thin view over the engine's shared listing core; its argument follows that core's signature.
+
+### Expected merge conflict zones
+
+- LOW: the `listModels` signature and its `listModelsOf` call in `cli/list-models.ts`.
+
+## 2026-11-16 - Parse the conditional named-drain flag (senpi#6819)
+
+### What changed
+
+- `host stop --drain --instance <id> --if-idle [--wait-ms <n>]` passes the conditional request to the host runner. Missing drain or instance arguments remain usage errors with exit 2.
+
+### Why
+
+- Updaters need a stable CLI contract that distinguishes a successful drain from a typed refusal and an older unsupported CLI.
+
+### Why an extension could not handle it
+
+- Host CLI argument parsing runs before extensions and is part of the process contract.
+
+### Expected merge conflict zones
+
+- LOW: host stop argument parsing, dispatch, and help text.
+
+## 2026-11-30 - host stop --immediate (senpi#7811)
+
+### What changed
+
+- `packages/coding-agent/src/cli/host-command-args.ts`, `host-command.ts`: `senpi host stop --immediate`, refused with `--drain`.
+
+### Why
+
+- The owner's stop from a client (the desktop's Stop) needs a way to say "end it now".
+
+### Why an extension could not handle it
+
+- Host CLI flags are parsed before any extension loads.
+
+### Expected merge conflict zones
+
+- LOW: the stop flag branch of `parseHostArgs`.
+
+## 2026-11-22 - Help flags cache catches same-tick edits (senpi#7306)
+
+### What changed
+
+- `packages/coding-agent/src/cli/help-flags-cache.ts`: input stamps carry inode and ctime, and an input changed within 2 s of the cache write also stores a content digest that the read verifies.
+
+### Why
+
+- On coarse-timestamp filesystems a same-size edit or a new extension within the cached tick left `--help` showing stale extension flags (senpi#4561).
+
+### Why an extension could not handle it
+
+- The help fast path runs before extensions load.
+
+### Expected merge conflict zones
+
+- LOW: `stamp`, `readHelpFlagsCache` and `writeHelpFlagsCache` in `help-flags-cache.ts`.
+
+## 2026-11-25 - Engine-forwarded CLI commands render engine functions (senpi#7450)
+
+### What changed
+
+- `packages/coding-agent/src/cli/list-models.ts`: the listing (filter, sort, load error) comes from `listModelsOf` in `src/engine/models.ts`; the table and messages are unchanged.
+
+### Why
+
+- `engine.models.list` and `--list-models` must answer from one core (senpi#7450).
+
+### Why an extension could not handle it
+
+- `--list-models` is a built-in root flag handled before a session exists.
+
+### Expected merge conflict zones
+
+- LOW: the body of `listModels` before the column-width code.
+
+## 2026-11-20 - An attaching start does not refuse the distribution's own extension (#7118, oh-my-openagent#14465)
+
+### What changed
+
+- `packages/coding-agent/src/cli/held-session-attach.ts`: the `--extension` row of `UNAPPLIED_FLAGS` counts only the paths the brand profile does not name as the distribution's own (`userExtensions`, compared after `path.resolve`). A user-given `--extension` beside them still refuses the start.
+
+### Why
+
+- oh-my-openagent#14465: omo's launchers prepend `--extension <install>/plugin` to every chat start, so since #6914 every `omo --session <id>` on a host-held session exited 1 naming a flag the user never gave. The host runs that plugin already.
+
+### Why an extension could not handle it
+
+- The attach plan runs in `main.ts` before any extension loads.
+
+### Expected merge conflict zones
+
+- LOW: the `--extension` row of `UNAPPLIED_FLAGS` and the imports in `held-session-attach.ts` (fork-only file).
+
+## 2026-11-20 - Preserve prompts after boolean extension flags (#7116)
+
+### What changed
+
+- `args.ts` leaves the following positional argument untouched when the extension declares its option as boolean.
+
+### Why
+
+- The initial parse treated a positional prompt as the option's value and left the session with no first request.
+
+### Why an extension could not handle it
+
+- Extensions declare option types after the CLI first reads argv.
+
+### Expected merge conflict zones
+
+- The extension-option branch of `parseArgs`.
+
+## 2026-11-19 - `senpi host handoff --allow-downgrade` (senpi#7018)
+
+### What changed
+
+- `packages/coding-agent/src/cli/host-command-args.ts`: `handoff` accepts `--allow-downgrade` (`ParsedHostArgs.allowDowngrade`, also set on the idle-handover terms).
+- `packages/coding-agent/src/cli/host-command.ts`: the handoff request carries it; the usage text names it and the `older_engine` refusal.
+
+### Why
+
+- A handoff onto a newer-engine host is now refused `older_engine`; the flag is the explicit way to downgrade on purpose.
+
+### Why an extension could not handle it
+
+- `senpi host` argument parsing runs before any extension loads.
+
+### Expected merge conflict zones
+
+- LOW: `host-command-args.ts` flag loop and return literal; `host-command.ts` `USAGE` and `hostRequest`.
+
+## 2026-11-18 - A terminal that attaches to a host-held session applies its command line (senpi#6914)
+
+### What changed
+
+- `packages/coding-agent/src/cli/held-session-attach.ts` (new): `heldSessionAttachPlan(parsed, { autoResizeImages })` turns the command line of an attaching start into an `AttachStartup`. The first prompt carries the `@file` text and images before the first message, and the other messages follow. `--provider/--model` or `--model <provider>/<id>[:<thinking>]` becomes the model, and `--thinking` the level. A model pattern, or a model without a provider, refuses the start. So does every flag that configures the process running a session (`UNAPPLIED_FLAGS`: `--system-prompt`, `--append-system-prompt`, `--api-key`, `--models`, the tool flags, `--tool-runtime`, the extension, skill, prompt-template, theme and context-file flags, `--name`, `--offline`, `--approve`/`--no-approve`, `--verbose`, `--grok-neo`, `-` (stdin)), plus any unknown or extension flag. The refusal names each one, since the host already runs the session with its own configuration.
+
+### Why
+
+- senpi#6911 L1: the attach path of senpi#6909 dropped the prompts, `--model`, `--thinking`, `--use-theme` and `--tui-mode` without a word.
+
+### Why an extension could not handle it
+
+- Startup admission runs before any extension loads.
+
+### Expected merge conflict zones
+
+- None: new file.
+
+## 2026-11-17 - A session the machine's multi-session host holds opens attached there (senpi#6909)
+
+### What changed
+
+- `packages/coding-agent/src/cli/session-opening.ts`: `StartupAdmission` gains `{ attach: HostAttachTarget }`. An interactive start (`canAsk`) that may attach (`canAttach`) of a session whose holders are all one multi-session host with a published `host_socket` is admitted as an attach to that socket and the session's durable id, instead of being refused. Everything else keeps the senpi#5756 admission unchanged.
+
+### Why
+
+- The OmO desktop runs its sessions on such a host. Refusing them in a terminal meant a running app and a terminal could never share a session live in either direction.
+
+### Why an extension could not handle it
+
+- Startup admission runs before any extension loads, and decides whether the in-process runtime opens the file at all.
+
+### Expected merge conflict zones
+
+- LOW: `admitStartupSession` and the `StartupAdmission` type.
+
 ## 2026-11-07 - The headless project_trust context lives apart from the startup UI (senpi#6185)
 
 ### What changed

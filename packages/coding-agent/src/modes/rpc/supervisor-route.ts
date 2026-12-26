@@ -27,9 +27,12 @@ export const INTERNAL_SUPERVISOR_ROUTE_FLAG = "--internal-rpc-host-supervisor";
  */
 export async function dispatchInternalSupervisor(args: readonly string[]): Promise<boolean> {
 	if (!args.includes(INTERNAL_SUPERVISOR_ROUTE_FLAG)) return false;
-	const { findInternalSupervisorArgs, parseSupervisorArgs, runHostSupervisor } = await import("./host-lifecycle.ts");
+	const { findInternalSupervisorArgs, parseSupervisorArgs, reportEngineAndExit, runHostSupervisor } =
+		await import("./host-lifecycle.ts");
 	const supervisorArgs = findInternalSupervisorArgs(args);
 	if (!supervisorArgs) return false;
+	// A handoff asking which engine this binary runs (senpi#7044): it exits once the answer is written.
+	if (reportEngineAndExit(supervisorArgs)) return true;
 	const launch = parseSupervisorArgs(supervisorArgs);
 	if (!launch) {
 		// Fail closed: an internal protocol fault must never fall through to the

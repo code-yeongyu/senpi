@@ -2,7 +2,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Api, Context, Model } from "@earendil-works/pi-ai";
+import { Type } from "typebox";
 import { afterEach, describe, expect, it } from "vitest";
+import { claudeCodeMaxContextTokens } from "../src/core/extensions/builtin/anthropic-subscription/context-window.ts";
 import { resetPresetAppendDeprecation } from "../src/core/extensions/builtin/anthropic-subscription/guidance.ts";
 import {
 	type AnthropicSubscriptionAuthLane,
@@ -12,10 +14,12 @@ import {
 	loadAnthropicSubscriptionProviderSettings,
 	resolveSystemPromptMode,
 } from "../src/core/extensions/builtin/anthropic-subscription/settings.ts";
+import { HOST_TOOL_HANDOFF_NOTE } from "../src/core/extensions/builtin/anthropic-subscription/system-prompt.ts";
 import { InMemorySettingsStorage, type Settings, SettingsManager } from "../src/core/settings-manager.ts";
 
 const temporaryDirectories: string[] = [];
 const DYNAMIC_BOUNDARY_SENTINEL = "__SYSTEM_PROMPT_DYNAMIC_BOUNDARY__";
+const A_TOOL = { name: "a_tool", description: "A tool", parameters: Type.Object({}) };
 
 function expectNoDynamicBoundarySentinel(systemPrompt: unknown): void {
 	expect(JSON.stringify(systemPrompt)).not.toContain(DYNAMIC_BOUNDARY_SENTINEL);
@@ -64,7 +68,7 @@ function layeredSettings(global: unknown = {}, project: unknown = {}): SettingsM
 	const storage = new InMemorySettingsStorage();
 	storage.withLock("global", () => JSON.stringify({ claudeSdkOauthProvider: global }));
 	storage.withLock("project", () => JSON.stringify({ claudeSdkOauthProvider: project }));
-	return SettingsManager.fromStorage(storage);
+	return SettingsManager.fromStorage(storage, { projectTrusted: true });
 }
 
 afterEach(() => {
@@ -109,9 +113,10 @@ describe("Claude SDK OAuth provider settings", () => {
 		["settingSources", "SENPI_CLAUDE_SDK_OAUTH_SETTING_SOURCES", ["user"], ["project"], "local,user", "bad"],
 		["pinnedAccount", "SENPI_CLAUDE_SDK_OAUTH_PINNED_ACCOUNT", "global", "project", "env", ""],
 		["compactionOwner", "SENPI_CLAUDE_SDK_OAUTH_COMPACTION_OWNER", "sdk", "senpi", "sdk", "bad"],
+		["claudeAiConnectors", "SENPI_CLAUDE_SDK_OAUTH_CLAUDEAI_CONNECTORS", true, false, "true", "bad"],
 	] as const)("applies env > project > global > default for %s", (key, envName, global, project, env, invalid) => {
 		const manager = layeredSettings({ [key]: global }, { [key]: project });
-		const expectedEnv = key === "settingSources" ? ["local", "user"] : env;
+		const expectedEnv = key === "settingSources" ? ["local", "user"] : key === "claudeAiConnectors" ? true : env;
 		expect(loadAnthropicSubscriptionProviderSettings(manager, { [envName]: env })[key]).toEqual(expectedEnv);
 		expect(loadAnthropicSubscriptionProviderSettings(manager, { [envName]: invalid })[key]).toEqual(project);
 		expect(loadAnthropicSubscriptionProviderSettings(manager, {})[key]).toEqual(project);
@@ -220,22 +225,37 @@ describe("Claude SDK OAuth query options", () => {
 	// One compaction owner per session: senpi owns by default, so native auto-compact is pinned off
 	// (overriding the user's global Claude Code preference) and back on only for the `sdk` opt-out.
 	it("pins native auto-compaction off by default and on for the sdk compaction owner", () => {
-		expect(optionsFor({}).settings).toEqual({ autoCompactEnabled: false });
-		expect(optionsFor({ compactionOwner: "senpi" }).settings).toEqual({ autoCompactEnabled: false });
-		expect(optionsFor({ compactionOwner: "sdk" }).settings).toEqual({ autoCompactEnabled: true });
+		expect(optionsFor({}).settings).toEqual({ autoCompactEnabled: false, disableClaudeAiConnectors: true });
+		expect(optionsFor({ compactionOwner: "senpi" }).settings).toEqual({
+			autoCompactEnabled: false,
+			disableClaudeAiConnectors: true,
+		});
+		expect(optionsFor({ compactionOwner: "sdk" }).settings).toEqual({
+			autoCompactEnabled: true,
+			disableClaudeAiConnectors: true,
+		});
+		expect(optionsFor({ claudeAiConnectors: true }).settings).toEqual({ autoCompactEnabled: false });
 	});
 
 	// Claude Code's per-turn token reminder rewrites the prompt each turn and defeats prompt-cache reuse.
 	it("turns Claude Code's total-tokens reminder and compaction off, at senpi's window, only while senpi owns compaction", () => {
 		expect(optionsFor({}).env).toEqual({
+			CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH: "16384",
+			ENABLE_CLAUDEAI_MCP_SERVERS: "false",
 			CLAUDE_CODE_TOTAL_TOKENS_REMINDER: "off",
-			CLAUDE_CODE_MAX_CONTEXT_TOKENS: String(model().contextWindow),
+			CLAUDE_CODE_MAX_CONTEXT_TOKENS: String(claudeCodeMaxContextTokens(model().contextWindow)),
 			DISABLE_COMPACT: "1",
 		});
-		expect(optionsFor({ compactionOwner: "sdk" }).env).toBeUndefined();
+		expect(optionsFor({ compactionOwner: "sdk" }).env).toEqual({
+			CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH: "16384",
+			ENABLE_CLAUDEAI_MCP_SERVERS: "false",
+		});
+		expect(optionsFor({ compactionOwner: "sdk", claudeAiConnectors: true }).env).toEqual({
+			CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH: "16384",
+		});
 	});
 
-	it("keeps preset-append as the Claude Code preset with the three extracted blocks joined", () => {
+	it("keeps preset-append as the Claude Code preset with the three extracted blocks and the handoff note joined", () => {
 		const cwd = temporaryDirectory();
 		writeFileSync(join(cwd, "AGENTS.md"), "Use the senpi workspace.");
 		const skills =
@@ -245,7 +265,7 @@ describe("Claude SDK OAuth query options", () => {
 		const queryOptions = buildAnthropicSubscriptionQueryOptions({
 			model: model(),
 			cwd,
-			context: context(`before\n${skills}\n${rules}\nafter`),
+			context: { ...context(`before\n${skills}\n${rules}\nafter`), tools: [A_TOOL] },
 			providerSettings: { systemPromptMode: "preset-append" },
 		});
 
@@ -256,6 +276,7 @@ describe("Claude SDK OAuth query options", () => {
 				"# CLAUDE.md\n\nUse the environment workspace.",
 				skills,
 				rules.slice(rules.indexOf("<project_rules>"), rules.indexOf("</project_rules>") + 16),
+				HOST_TOOL_HANDOFF_NOTE,
 			].join("\n\n"),
 		});
 		expectNoDynamicBoundarySentinel(queryOptions.systemPrompt);
@@ -293,9 +314,17 @@ describe("Claude SDK OAuth query options", () => {
 		const promptFile = join(cwd, "override.md");
 		const overridePrompt = "override static\nCurrent date: per turn";
 		writeFileSync(promptFile, overridePrompt);
-		const queryOptions = optionsFor({ systemPromptMode: "override", systemPromptFile: promptFile }, "ambient", cwd);
+		const providerSettings = { systemPromptMode: "override", systemPromptFile: promptFile } as const;
+		const queryOptions = optionsFor(providerSettings, "ambient", cwd);
+		const withTool = buildAnthropicSubscriptionQueryOptions({
+			model: model(),
+			context: { ...context(), tools: [A_TOOL] },
+			cwd,
+			providerSettings,
+		});
 
 		expect(queryOptions.systemPrompt).toBe(overridePrompt);
+		expect(withTool.systemPrompt).toBe(`${overridePrompt}\n\n${HOST_TOOL_HANDOFF_NOTE}`);
 		expect(typeof queryOptions.systemPrompt).toBe("string");
 		expectNoDynamicBoundarySentinel(queryOptions.systemPrompt);
 	});
@@ -395,7 +424,9 @@ describe("Claude SDK OAuth query options", () => {
 				tokenInjection: "unmanaged",
 			},
 		};
-		const providerSettings = loadAnthropicSubscriptionProviderSettings(SettingsManager.inMemory(malformed));
+		const providerSettings = loadAnthropicSubscriptionProviderSettings(
+			SettingsManager.inMemory(malformed, { projectTrusted: true }),
+		);
 		const queryOptions = optionsFor(providerSettings);
 
 		expect(providerSettings).toEqual({});

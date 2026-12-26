@@ -1,6 +1,8 @@
-import type { Api, Model } from "../types.ts";
+import type { Api, AssistantMessage, Model } from "../types.ts";
+import { appendAssistantMessageDiagnostic } from "./diagnostics.ts";
 
-/** The wire identity a forced tool_choice refusal is remembered under. */
+export const FORCED_TOOL_CHOICE_STREAM_ERROR_DIAGNOSTIC = "forced_tool_choice_stream_error";
+
 export type ForcedToolChoiceTarget = Pick<Model<Api>, "api" | "provider" | "baseUrl" | "id">;
 
 /**
@@ -92,6 +94,12 @@ export async function primeStreamUntilContent<T>(
 			if (hasContent(next.value)) break;
 		}
 	} catch (error) {
+		// Close the acquired iterator so its request is aborted before a fallback sends another.
+		try {
+			await iterator.return?.();
+		} catch {
+			// A cleanup failure never replaces the error that ended priming.
+		}
 		throw markInBandBeforeContent(error);
 	}
 	return {
@@ -191,9 +199,67 @@ function refusalKey(target: ForcedToolChoiceTarget): string {
 	return JSON.stringify([target.api, target.provider, target.baseUrl, target.id]);
 }
 
-/** Whether `target` refused a forced tool_choice earlier in this process. */
 export function hasRefusedForcedToolChoice(target: ForcedToolChoiceTarget): boolean {
 	return forcedToolChoiceRefusals.has(refusalKey(target));
+}
+
+export function rememberForcedToolChoiceRefusal(target: ForcedToolChoiceTarget): void {
+	forcedToolChoiceRefusals.add(refusalKey(target));
+}
+
+export function hasForcedToolChoiceStreamError(message: Pick<AssistantMessage, "diagnostics">): boolean {
+	return (
+		message.diagnostics?.some((diagnostic) => diagnostic.type === FORCED_TOOL_CHOICE_STREAM_ERROR_DIAGNOSTIC) === true
+	);
+}
+
+export async function* observeStreamErrors<T>(
+	source: AsyncIterable<T>,
+	onError: (error: unknown) => void,
+): AsyncGenerator<T> {
+	try {
+		yield* source;
+	} catch (error) {
+		onError(error);
+		throw error;
+	}
+}
+
+const NON_FORCED_TOOL_CHOICE_ERROR_TOKEN =
+	/^(?:rate_limit_(?:error|exceeded)|usage_limit_(?:error|reached)|usage_not_included|insufficient_quota|exceeded_current_quota_error|authentication_error|invalid_api_key|permission_error|billing_error|context_length_exceeded)$/;
+
+function hasNonForcedToolChoiceErrorToken(error: unknown): boolean {
+	if (!isRecord(error)) return false;
+	const nested = isRecord(error.error) ? error.error : undefined;
+	return [error.type, error.code, nested?.type, nested?.code].some(
+		(candidate) => typeof candidate === "string" && NON_FORCED_TOOL_CHOICE_ERROR_TOKEN.test(candidate),
+	);
+}
+
+export function recordForcedToolChoiceStreamError(
+	output: Pick<AssistantMessage, "stopReason" | "content" | "providerDiagnostic" | "diagnostics">,
+	sentForcedToolChoice: boolean,
+	error?: unknown,
+): void {
+	if (!sentForcedToolChoice || output.stopReason !== "error") return;
+	const category = output.providerDiagnostic?.category;
+	if (
+		category === "network" ||
+		category === "auth" ||
+		category === "quota" ||
+		category === "rate_limit" ||
+		category === "context_limit"
+	) {
+		return;
+	}
+	if (hasNonForcedToolChoiceErrorToken(error)) return;
+	const hasNonToolOutput = output.content.some((block) => block.type === "text" || block.type === "thinking");
+	const hasToolCall = output.content.some((block) => block.type === "toolCall");
+	if (!hasNonToolOutput || hasToolCall) return;
+	appendAssistantMessageDiagnostic(output, {
+		type: FORCED_TOOL_CHOICE_STREAM_ERROR_DIAGNOSTIC,
+		timestamp: Date.now(),
+	});
 }
 
 /** Forgets every remembered refusal; tests isolate their models with it. */
@@ -208,12 +274,19 @@ export type ForcedToolChoiceRequest<TParams extends { tool_choice?: unknown }, T
 	readonly acceptsForcedToolChoice: boolean;
 	readonly isForced: (toolChoice: TParams["tool_choice"]) => boolean;
 	readonly send: (params: TParams) => Promise<TResult>;
+	/**
+	 * Reads a sent forced request's response up to its first content (through `primeStreamUntilContent`
+	 * or the adapter's equivalent), so a refusal a keepalive gateway sends in-band after answering 200
+	 * is raised while the request can still be retried (senpi#2801, senpi#8636). Applied only while the
+	 * request still forces a choice. Every adapter supplies it, so none can skip the in-band path.
+	 */
+	readonly prime: (result: TResult) => Promise<TResult>;
 };
 
 /**
  * Sends a request whose `tool_choice` may force a tool. A model declared or remembered as refusing
  * forced choices gets the request without `tool_choice` up front. Otherwise a 400 refusing the forced
- * choice is retried once without it, and the model is remembered once that retry is accepted, unless
+ * choice, or the same refusal sent in-band before any content (read by `prime`), is retried once without it, and the model is remembered once that retry is accepted, unless
  * the refusal blamed thinking; a retry that fails too surfaces its own error and records nothing.
  */
 export async function sendWithForcedToolChoiceFallback<TParams extends { tool_choice?: unknown }, TResult>(
@@ -225,7 +298,8 @@ export async function sendWithForcedToolChoiceFallback<TParams extends { tool_ch
 		return { params, result: await request.send(params) };
 	}
 	try {
-		return { params: request.params, result: await request.send(request.params) };
+		const sent = await request.send(request.params);
+		return { params: request.params, result: forced ? await request.prime(sent) : sent };
 	} catch (error) {
 		if (
 			!isForcedToolChoiceUnsupportedError(error, forced) &&

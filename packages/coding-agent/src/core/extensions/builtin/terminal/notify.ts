@@ -15,17 +15,28 @@ export interface TerminalNotifierDeps {
 	/** Deliver a model-visible notification without rendering synthetic user input. */
 	readonly sendMessage: (
 		message: { customType: string; content: string; display: boolean; details?: unknown },
-		options: { triggerTurn: boolean; deliverAs: "steer" | "followUp" },
+		options: { triggerTurn: boolean; deliverAs?: "steer" | "followUp" | "nextTurn" },
 	) => void;
 	readonly getContext: () => ExtensionContext | undefined;
 	readonly getMode: () => NotifyMode;
+	/** On a hand (`pi.isLoopRemote()`), the loop that receives a notice applies the session guards, not this side. */
+	readonly loopRemote?: () => boolean;
 }
 
 /** Max chars of sanitized final output embedded in a completion notification. */
 export const NOTICE_TAIL_MAX_CHARS = 2000;
 
 export interface TerminalNotificationDelivery {
-	readonly send: (content: string, options?: { readonly forceWake?: boolean; readonly details?: unknown }) => void;
+	readonly send: (
+		content: string,
+		options?: {
+			/** Hold the notice for the next turn a person starts. */
+			readonly nextTurn?: boolean;
+			/** `false` records the notice in the history now, so any later turn carries it, and starts no turn for it. */
+			readonly startTurn?: boolean;
+			readonly details?: unknown;
+		},
+	) => void;
 }
 
 /** Shared terminal-notification guard and notify-mode mapping. */
@@ -35,8 +46,10 @@ export function getTerminalNotificationDelivery(
 ): TerminalNotificationDelivery | undefined {
 	const mode = deps.getMode();
 	if (mode === "off") return undefined;
-	const ctx = deps.getContext();
-	if (!ctx || NON_INTERACTIVE_MODES.has(ctx.mode) || !ctx.model) return undefined;
+	if (deps.loopRemote?.() !== true) {
+		const ctx = deps.getContext();
+		if (!ctx || NON_INTERACTIVE_MODES.has(ctx.mode) || !ctx.model) return undefined;
+	}
 	return {
 		send: (content, options) =>
 			deps.sendMessage(
@@ -46,10 +59,11 @@ export function getTerminalNotificationDelivery(
 					display: false,
 					...(options?.details === undefined ? {} : { details: options.details }),
 				},
-				{
-					triggerTurn: true,
-					deliverAs: mode === "wake" || options?.forceWake === true ? "steer" : "followUp",
-				},
+				options?.nextTurn === true
+					? { triggerTurn: false, deliverAs: "nextTurn" }
+					: options?.startTurn === false
+						? { triggerTurn: false }
+						: { triggerTurn: true, deliverAs: mode === "wake" ? "steer" : "followUp" },
 			),
 	};
 }
@@ -102,7 +116,14 @@ function buildNotice(id: string, runtime: TerminalExitView, trustText: string | 
 		tailSection = `\nFinal output:\n${shown}${note}`;
 	}
 	const trustSection = trustText === undefined ? "" : `\n${trustText}`;
-	return `<system-reminder>Background terminal session ${id} finished: ${status}${codeText}.${reapText}${tailSection}${trustSection}</system-reminder>`;
+	const interrupted = runtime.stoppedByInterrupt;
+	const ended =
+		interrupted === undefined
+			? `finished: ${status}${codeText}.`
+			: interrupted.turnId === undefined
+				? `was stopped by a background stop (${status}${codeText}).`
+				: `was stopped when turn ${interrupted.turnId} was interrupted (${status}${codeText}).`;
+	return `<system-reminder>Background terminal session ${id} ${ended}${reapText}${tailSection}${trustSection}</system-reminder>`;
 }
 
 /**
@@ -129,14 +150,14 @@ export class TerminalNotifier {
 		);
 	}
 
-	/** A still-running session's age notice (senpi#6201), delivered like a completion notice. */
-	notifyAge(event: TerminalBackgroundAgeEvent): void {
+	/** A still-running session's age notice (senpi#6201), delivered like a completion notice unless `startTurn` is false. */
+	notifyAge(event: TerminalBackgroundAgeEvent, startTurn: boolean): void {
 		if (this.retired || this.notified.has(event.id)) return;
 		withTerminalContext(
 			() =>
 				getTerminalNotificationDelivery(this.deps)?.send(
 					`<system-reminder>${describeBackgroundAge(event)}</system-reminder>`,
-					{ details: { backgroundAge: event } },
+					{ startTurn, details: { backgroundAge: event } },
 				),
 			() => this.retire(),
 		);
@@ -156,9 +177,9 @@ export class TerminalNotifier {
 			exitCode: runtime.exitResult?.exitCode ?? null,
 			output: runtime.fullOutput(),
 		});
-		delivery.send(
-			buildNotice(id, runtime, annotation?.text),
-			annotation === undefined ? undefined : { details: { trust: annotation.trust } },
-		);
+		delivery.send(buildNotice(id, runtime, annotation?.text), {
+			...(runtime.stoppedByInterrupt === undefined ? {} : { nextTurn: true }),
+			...(annotation === undefined ? {} : { details: { trust: annotation.trust } }),
+		});
 	}
 }

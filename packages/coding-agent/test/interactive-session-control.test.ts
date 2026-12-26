@@ -25,7 +25,7 @@ async function endpoint(options: Parameters<typeof startEndpoint>[0] = {}): Prom
 describe("TUI session control endpoint", () => {
 	it("registers as a routable tui endpoint and removes its directory on dispose", async () => {
 		const fixture = await endpoint();
-		expect(fixture.socket).toMatch(/\/(rpc|senpi-rpc-[0-9a-f]{8})\/tui\/t-[0-9a-f]{16}\.sock$/);
+		expect(fixture.socket).toMatch(/\/(rpc\/tui|senpi-rpc-[0-9a-f]{8})\/t-[0-9a-f]{16}\.sock$/);
 		expect(statSync(fixture.socket).mode & 0o777).toBe(0o600);
 		expect(statSync(socketSecretPath(fixture.socket)).mode & 0o777).toBe(0o600);
 		expect(statSync(dirname(fixture.socket)).mode & 0o777).toBe(0o700);
@@ -54,8 +54,10 @@ describe("TUI session control endpoint", () => {
 				"tui_observer",
 				"observe_reads",
 				"entries_tail",
+				"stream_start_timeout_state",
 				"snapshot_cursor",
 				"ui_answer_ledger",
+				"unload_graceful",
 			],
 			mode: "tui",
 			endpoint_kind: "tui",
@@ -86,7 +88,7 @@ describe("TUI session control endpoint", () => {
 			compacting: false,
 			editor_has_draft: false,
 		});
-		fixture.setDraft("draft");
+		fixture.setDraft(true);
 		expect(await controlData(fixture.socket, { type: "get_state" })).toMatchObject({ editor_has_draft: true });
 		expect(await controlData(fixture.socket, { type: "set_session_name", name: "tui-one" })).toBeUndefined();
 		expect(fixture.harness.session.sessionName).toBe("tui-one");

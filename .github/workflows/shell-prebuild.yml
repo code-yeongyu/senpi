@@ -1,0 +1,234 @@
+name: Shell prebuild
+
+on:
+  workflow_dispatch:
+    inputs:
+      windows_runner:
+        description: Windows runner override for x64 (empty uses SENPI_WINDOWS_RUNNER)
+        required: false
+        type: string
+        default: ''
+  push:
+    branches: [main]
+    paths:
+      - native/shell/**
+      - scripts/shell-pin.mjs
+      - scripts/shell-notices-check.mjs
+      - scripts/shell-conformance-summary.mjs
+      - .github/workflows/shell-prebuild.yml
+      - .github/workflows/shell-conformance.yml
+      - packages/coding-agent/test/shell-conformance/**
+
+concurrency:
+  group: shell-prebuild-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  build:
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            host: win32-x64
+            machine: x64
+            artifact: senpi-shell-win32-x64
+          - runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            host: win32-arm64
+            machine: ARM64
+            artifact: senpi-shell-win32-arm64
+    runs-on: ${{ matrix.runner == 'windows-latest' && (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && (github.event.inputs.windows_runner || vars.SENPI_WINDOWS_RUNNER || matrix.runner) || matrix.runner }}
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      TARGET: ${{ matrix.target }}
+      HOST: ${{ matrix.host }}
+      MACHINE: ${{ matrix.machine }}
+      OUT: out/${{ matrix.host }}
+    steps:
+      - name: Checkout senpi
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Validate pin
+        run: node scripts/shell-pin.mjs --check
+      - name: Resolve pinned upstream commit
+        id: resolve
+        run: |
+          $target = node scripts/shell-pin.mjs --build-target
+          if ($LASTEXITCODE -ne 0 -or $target -notmatch '^[0-9a-f]{40}$') { throw 'Invalid build commit' }
+          Add-Content $env:GITHUB_OUTPUT "commit=$target"
+      - name: Checkout pinned upstream
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: can1357/oh-my-pi
+          ref: ${{ steps.resolve.outputs.commit }}
+          path: upstream
+          persist-credentials: false
+      - name: Assert upstream checkout
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          node scripts/shell-pin.mjs --assert-checkout upstream
+          git -C upstream rev-parse HEAD
+      - name: Cache Cargo and upstream target
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            upstream/target
+          key: shell-${{ runner.os }}-${{ matrix.target }}-${{ steps.resolve.outputs.commit }}-${{ hashFiles('native/shell/pin.json', 'native/shell/overlay/**') }}
+      - name: Ensure Ninja
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if (Get-Command ninja -ErrorAction SilentlyContinue) {
+            $version = ninja --version
+          } else {
+            $zip = Join-Path $env:RUNNER_TEMP 'ninja.zip'
+            if ($env:RUNNER_ARCH -eq 'ARM64') {
+              $asset = 'ninja-winarm64.zip'
+              $expected = 'e52f0bdef9dfb1003229dbd6508a508c4073fd017247002adc66e5e806cb0391'
+            } else {
+              $asset = 'ninja-win.zip'
+              $expected = '07fc8261b42b20e71d1720b39068c2e14ffcee6396b76fb7a795fb460b78dc65'
+            }
+            Invoke-WebRequest "https://github.com/ninja-build/ninja/releases/download/v1.13.2/$asset" -OutFile $zip
+            if ((Get-FileHash $zip -Algorithm SHA256).Hash.ToLower() -ne $expected) { throw 'Ninja checksum mismatch' }
+            Expand-Archive $zip -DestinationPath (Join-Path $env:RUNNER_TEMP 'ninja') -Force
+            Add-Content $env:GITHUB_PATH (Join-Path $env:RUNNER_TEMP 'ninja')
+            $version = & (Join-Path $env:RUNNER_TEMP 'ninja/ninja.exe') --version
+          }
+          "NINJA $version"
+      - name: Copy overlay programs
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($name in 'senpi-bash','senpi-sh','senpi-timeout') {
+            New-Item -ItemType Directory "upstream/crates/shell/src/bin/$name" | Out-Null
+            Copy-Item "native/shell/overlay/$name/main.rs" "upstream/crates/shell/src/bin/$name/main.rs"
+          }
+      - name: Build and test shell
+        working-directory: upstream
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $vswhere = "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe"
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          Import-Module "$vs/Common7/Tools/Microsoft.VisualStudio.DevShell.dll"
+          $arch = if ($env:TARGET -eq 'aarch64-pc-windows-msvc') { 'arm64' } else { 'x64' }
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments "-arch=$arch -host_arch=x64"
+          Add-Content $env:GITHUB_PATH (Split-Path (Get-Command dumpbin.exe).Source)
+          rustup show active-toolchain
+          cargo test --locked --profile ci -p omp-shell --bin senpi-timeout --target $env:TARGET
+          cargo build --locked --profile ci -p omp-shell --bin senpi-bash --bin senpi-sh --bin senpi-timeout --target $env:TARGET
+      - name: Stage executables
+        run: |
+          New-Item -ItemType Directory -Force "$env:OUT/tools" | Out-Null
+          Copy-Item "upstream/target/$env:TARGET/ci/senpi-bash.exe" "$env:OUT/bash.exe"
+          Copy-Item "upstream/target/$env:TARGET/ci/senpi-sh.exe" "$env:OUT/sh.exe"
+          Copy-Item "upstream/target/$env:TARGET/ci/senpi-timeout.exe" "$env:OUT/tools/timeout.exe"
+      - name: Inspect PE files
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          foreach ($file in "$env:OUT/bash.exe","$env:OUT/sh.exe","$env:OUT/tools/timeout.exe") {
+            $headers = dumpbin /headers $file
+            $machine = $headers -match 'machine \('
+            $machine
+            if (-not ($machine -match "machine \($env:MACHINE\)")) { throw "wrong machine for $file" }
+            $deps = dumpbin /dependents $file
+            $deps
+            if ($deps -match 'VCRUNTIME|MSVCP|api-ms-win-crt') { throw "dynamic CRT import in $file" }
+          }
+      - name: Smoke shell
+        run: |
+          $version = & "$env:OUT/bash.exe" -c 'echo ${BASH_VERSINFO[0]}.${BASH_VERSINFO[1]}'
+          $version
+          if ($LASTEXITCODE -ne 0 -or "$version" -ne '5.3') { throw "unexpected bash version: $version" }
+          $PSNativeCommandUseErrorActionPreference = $false
+          & "$env:OUT/sh.exe" -c 'exit 23'
+          if ($LASTEXITCODE -ne 23) { throw "sh status $LASTEXITCODE" }
+          exit 0
+      - name: Write manifest
+        run: node scripts/shell-pin.mjs --write-manifest --dir $env:OUT --target $env:HOST
+      - name: Install cargo-about
+        run: cargo install cargo-about --version 0.8.2 --locked
+      - name: Generate and verify notices
+        working-directory: upstream
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $outDir = Join-Path $env:GITHUB_WORKSPACE $env:OUT
+          $notices = Join-Path $outDir 'THIRD-PARTY-NOTICES.txt'
+          $tree = Join-Path $env:RUNNER_TEMP 'cargo-tree.txt'
+          cargo about generate --manifest-path crates/shell/Cargo.toml --target $env:TARGET -c about.toml ../native/shell/notices.hbs -o $notices
+          foreach ($path in 'LICENSE','crates/shell/LICENSE','crates/shell/NOTICE','crates/builtins/LICENSE') {
+            [IO.File]::AppendAllText($notices, "`n## upstream/$path`n" + [IO.File]::ReadAllText((Resolve-Path $path).Path))
+          }
+          Copy-Item LICENSE "$outDir/LICENSE"
+          cargo tree --locked -p omp-shell --edges normal,build --target $env:TARGET --format "{p}" --prefix none > $tree
+          node ../scripts/shell-notices-check.mjs --tree $tree --notices $notices
+      # The update and the scan are separate facts: a failed update is recorded and the scan runs on the signatures the
+      # runner has. MpCmdRun exits 0 for "remediated" and 2 for a scan error too, so clean also needs its own words.
+      - name: Defender scan
+        run: |
+          $update = 'ok'
+          try { Update-MpSignature -ErrorAction Stop } catch { $update = "failed ($($_.Exception.Message.Trim()))" }
+          "DEFENDER update=$update"
+          $PSNativeCommandUseErrorActionPreference = $false
+          & "$env:ProgramFiles\Windows Defender\MpCmdRun.exe" -Scan -ScanType 3 -File (Resolve-Path $env:OUT).Path -DisableRemediation | Tee-Object -Variable output
+          $code = $LASTEXITCODE
+          "DEFENDER exit=$code"
+          if ($output -match 'found \d+ threats?') { throw 'Defender detected a threat' }
+          if ($code -ne 0 -or -not ($output -match 'found no threats')) { throw 'Defender scan did not complete' }
+          $status = Get-MpComputerStatus -ErrorAction Stop
+          $facts = "engine=$($status.AMEngineVersion) signature=$($status.AntivirusSignatureVersion) age_days=$($status.AntivirusSignatureAge)"
+          if ($facts -notmatch '^engine=[1-9][\d.]* signature=[1-9][\d.]* age_days=\d{1,5}$') { throw "Defender engine or signature unknown: $facts" }
+          "DEFENDER scan=clean $facts"
+          Add-Content $env:GITHUB_STEP_SUMMARY "Defender: clean, $facts, update $update"
+      - name: Upload shell artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ env.OUT }}
+          if-no-files-found: error
+      - name: Summarize build
+        if: always()
+        run: Add-Content $env:GITHUB_STEP_SUMMARY "$env:TARGET ${{ steps.resolve.outputs.commit }} — ${{ job.status }}"
+
+  conformance:
+    name: shell conformance (${{ matrix.host }} / ${{ matrix.leg }})
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-latest
+            host: x64
+            artifact: senpi-shell-win32-x64
+            leg: oracle
+          - runner: windows-latest
+            host: x64
+            artifact: senpi-shell-win32-x64
+            leg: git-free
+          - runner: windows-11-arm
+            host: arm64
+            artifact: senpi-shell-win32-arm64
+            leg: oracle
+          - runner: windows-11-arm
+            host: arm64
+            artifact: senpi-shell-win32-arm64
+            leg: git-free
+    uses: ./.github/workflows/shell-conformance.yml
+    with:
+      artifact: ${{ matrix.artifact }}
+      runner: ${{ matrix.runner }}
+      leg: ${{ matrix.leg }}
+    permissions:
+      contents: read

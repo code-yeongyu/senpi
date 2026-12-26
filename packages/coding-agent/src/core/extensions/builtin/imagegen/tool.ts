@@ -33,20 +33,10 @@ export const generateImageTool = defineTool<typeof Params, GenerateImageDetails>
 		"Generate or edit an image with OpenAI gpt-image-2.6 (Sunburst by default, the most capable; Flare when speed matters more than quality; an endpoint without 2.6 falls back to 2.5) and save it as a png, jpeg, or webp file, optionally with a transparent background. Pass reference_image_paths to edit or reference existing images. Generate directly when the request is clear instead of asking for confirmation. Returns the saved file paths.",
 	promptSnippet:
 		"Generate or edit images from prompts and optional reference images, saving them as png/jpeg/webp files.",
-	// Deferred: the schema costs ~1K prompt tokens on every request and the bundled imagegen skill
-	// names the tool, so a by-name call activates it on first use instead of shipping it resident.
-	exposure: "search",
-	searchGroup: "imagegen",
-	searchKeywords: [
-		"generate image",
-		"image generation",
-		"edit image",
-		"create a picture",
-		"illustration",
-		"mockup",
-		"gpt-image",
-		"transparent png",
-	],
+	// Eval-only, like bash (senpi#6269): whenever an eval tool is registered the model never sees
+	// this ~1K-token schema and calls `tool.generate_image({ prompt: "..." })` inside a cell instead;
+	// without an eval tool it is an ordinary direct tool. The bundled imagegen skill explains the call.
+	exposure: "eval",
 	parameters: Params,
 	async execute(toolCallId, params, signal, _onUpdate, ctx: ExtensionContext) {
 		const size = params.size ?? "auto";
@@ -61,7 +51,7 @@ export const generateImageTool = defineTool<typeof Params, GenerateImageDetails>
 		if (prompt.length === 0) {
 			return failure("Error: prompt must contain non-whitespace text.", "invalid_params", context);
 		}
-		if (isNativeBypass()) {
+		if (isNativeBypass(ctx.sessionManager)) {
 			return failure(NATIVE_BYPASS_MESSAGE, "provider_native_bypass", context);
 		}
 		if (params.complexity !== undefined && !supportsComplexity(modelId)) {
@@ -73,11 +63,12 @@ export const generateImageTool = defineTool<typeof Params, GenerateImageDetails>
 		}
 
 		const modelRegistry = imageGenRegistryOverride() ?? ctx.modelRegistry;
-		const candidates = imageGenCandidates({ modelRegistry });
+		const sessionId = ctx.sessionManager.getSessionId();
+		const candidates = imageGenCandidates({ modelRegistry, sessionId });
 		const firstCandidate = await candidates.next();
 		if (firstCandidate.done) {
 			// A configured source whose credential did not resolve (a failing key command) is not "not configured" (senpi#5707).
-			const configured = await imageGenAvailability({ modelRegistry });
+			const configured = await imageGenAvailability({ modelRegistry, sessionId });
 			if (configured.kind !== "none") {
 				return failure(
 					`Error: image generation is configured through ${configured.providerId ?? "OPENAI_API_KEY"}, but its credential could not be resolved (a key command failed or returned nothing, or the key is a placeholder). Fix that credential and retry.`,
@@ -85,7 +76,7 @@ export const generateImageTool = defineTool<typeof Params, GenerateImageDetails>
 					context,
 				);
 			}
-			const unsupported = await unsupportedImageGateways({ modelRegistry });
+			const unsupported = await unsupportedImageGateways({ modelRegistry, sessionId });
 			const result = failure(setupReason(unsupported), "missing_config", context);
 			if (unsupported.length === 0) return result;
 			return { ...result, details: { ...result.details, unsupportedProviders: unsupported } };

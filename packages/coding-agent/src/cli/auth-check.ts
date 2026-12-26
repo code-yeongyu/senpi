@@ -1,7 +1,11 @@
 import type { CredentialStore } from "@earendil-works/pi-ai";
+import type { KeyReferenceProblem } from "../core/api-key-reference-refusal.ts";
+import { AuthStorage, ReadOnlyAuthStorage } from "../core/auth-storage.ts";
+import { type CredentialAccountSummary, summarizeCredentialAccounts } from "../core/credential-accounts.ts";
 import { resolveCliModel } from "../core/model-resolver.ts";
 import { ModelRuntime } from "../core/model-runtime.ts";
 import { InMemoryCodingAgentModelsStore } from "../core/models-store.ts";
+import { AUTH_CHECK_FILE_WAIT_MS } from "../core/status-reference-reader.ts";
 import type { Args } from "./args.ts";
 import { AuthCommandError, getAuthCredential, validateAuthCommandArgs } from "./auth-command.ts";
 
@@ -17,6 +21,8 @@ export interface AuthCheckResult {
 	provider: string;
 	reason?: AuthCheckReason;
 	authType?: "api_key" | "oauth";
+	/** With `invalid_state`: why the config reference that holds the API key is not usable (senpi#9465). */
+	configReferenceReason?: KeyReferenceProblem;
 }
 
 export async function checkProviderAuth(
@@ -41,6 +47,12 @@ export async function checkProviderAuth(
 		return { status: "not_ready", provider, reason: "provider_not_found" };
 	}
 	try {
+		const configReferenceReason = await modelRuntime.apiKeyReferenceRefusal(provider, {
+			fileWaitMs: AUTH_CHECK_FILE_WAIT_MS,
+		});
+		if (configReferenceReason) {
+			return { status: "invalid", provider, reason: "invalid_state", configReferenceReason };
+		}
 		const auth = await modelRuntime.checkAuth(provider);
 		if (!auth) return { status: "not_ready", provider, reason: "credentials_not_configured" };
 		if (options.refresh && !(await modelRuntime.getAuth(provider))) {
@@ -50,6 +62,56 @@ export async function checkProviderAuth(
 	} catch {
 		return { status: "invalid", provider, reason: "invalid_state" };
 	}
+}
+
+export interface AuthCheckOutcome {
+	readonly result: AuthCheckResult;
+	/** Present only under `json`. */
+	readonly accounts?: CredentialAccountSummary[];
+	/** Present only when `credential` was asked and the provider is ready; never leaves the CLI's own print. */
+	readonly credential?: string;
+}
+
+/**
+ * `auth check`: the one core the command and `engine.auth.check` share. A refusal of the arguments throws
+ * `AuthCommandError`; an unreadable auth state answers `invalid`.
+ */
+export async function runAuthCheck(
+	parsed: Args,
+	options: { readonly refresh: boolean; readonly json: boolean; readonly credential: boolean },
+): Promise<AuthCheckOutcome> {
+	const requested = validateAuthCommandArgs(parsed, "check");
+	let result: AuthCheckResult;
+	let credential: string | undefined;
+	try {
+		const credentials = options.refresh ? AuthStorage.create() : new ReadOnlyAuthStorage();
+		const modelRuntime = await createAuthCheckModelRuntime(credentials);
+		result = await checkProviderAuth(parsed, modelRuntime, { refresh: options.refresh });
+		if (options.credential && result.status === "ready") {
+			credential = await getProviderCredential(result.provider, modelRuntime, credentials, {
+				refresh: options.refresh,
+			});
+			if (!credential) {
+				result = { status: "not_ready", provider: result.provider, reason: "credential_not_available" };
+			}
+		}
+	} catch {
+		result = { status: "invalid", provider: requested.provider ?? requested.model ?? "", reason: "invalid_state" };
+	}
+	let accounts: CredentialAccountSummary[] = [];
+	if (options.json && result.status !== "invalid") {
+		try {
+			const credentials = options.refresh ? AuthStorage.create() : new ReadOnlyAuthStorage();
+			accounts = await summarizeCredentialAccounts(result.provider, await credentials.read(result.provider));
+		} catch {
+			// Account enrichment must never turn a readable auth state into a failure.
+		}
+	}
+	return {
+		result,
+		...(options.json ? { accounts } : {}),
+		...(credential === undefined ? {} : { credential }),
+	};
 }
 
 export async function getProviderCredential(
