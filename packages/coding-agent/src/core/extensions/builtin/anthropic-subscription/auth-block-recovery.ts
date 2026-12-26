@@ -24,6 +24,7 @@ export type AuthBlockRecoveryInput = {
 	 * (senpi#5350), and anything else keeps the timed block.
 	 */
 	readonly claudeCliStatus?: (slot: ClaudeCliAccountSlot) => Promise<ClaudeCliAuthStatus["state"]>;
+	readonly claudeCliLoginRevision?: (slot: ClaudeCliAccountSlot) => Promise<string | undefined>;
 };
 
 /** The re-probe time passed (or the block predates re-probe times): the next request probes this account. */
@@ -36,12 +37,11 @@ function isProbeDue(slot: AccountSlot, now: number): boolean {
  * That cadence survives `/claude-account unblock` only because `unblockProviderAccount` skips `auth_error` blocks
  * (account-management.ts:114); if unblock ever lifts them, a `login_expired` slot is never re-probed again.
  */
-function isClaudeCliProbeDue(slot: AccountSlot, now: number): slot is ClaudeCliAccountSlot {
+function isClaudeCliAuthBlocked(slot: AccountSlot): slot is ClaudeCliAccountSlot {
 	return (
 		slot.store === "claude-cli" &&
 		slot.blockReason === "auth_error" &&
-		(slot.signInRequired === undefined || slot.signInRequired === "login_expired") &&
-		isProbeDue(slot, now)
+		(slot.signInRequired === undefined || slot.signInRequired === "login_expired")
 	);
 }
 
@@ -66,7 +66,7 @@ function probedSlot(stored: ClaudeCliAccountSlot, state: ClaudeCliAuthStatus["st
 		blockedUntil: now + AUTH_BLOCK_REPROBE_MS,
 		blockedAt: now,
 		// The verdict names the sign-in it is about, so a block another engine writes is told apart (senpi#5623).
-		authVerdict: { dirId: stored.dirId, at: now },
+		authVerdict: { ...stored.authVerdict, dirId: stored.dirId, at: now },
 	};
 }
 
@@ -81,7 +81,19 @@ async function probeClaudeCliSlot(
 	slot: ClaudeCliAccountSlot,
 	status: NonNullable<AuthBlockRecoveryInput["claudeCliStatus"]>,
 ): Promise<void> {
+	const readRevision = input.claudeCliLoginRevision;
+	const due = isProbeDue(slot, input.now);
+	const rejectedRevision = slot.authVerdict?.loginRevision;
+	let newRevision: string | undefined;
+	if (!due) {
+		if (readRevision === undefined || rejectedRevision === undefined) return;
+		newRevision = await readRevision(slot);
+		if (newRevision === undefined || newRevision === rejectedRevision) return;
+	}
 	const state = await status(slot);
+	// A local status can also say signed_in for the rejected token. Early recovery requires a
+	// different readable login, and the status must have been taken while that revision was current.
+	if (!due && (state !== "signed_in" || (await readRevision?.(slot)) !== newRevision)) return;
 	input.signal.throwIfAborted();
 	let transition: LoginTransition | undefined;
 	await input.store.modify(input.providerId, async (current) => {
@@ -89,7 +101,15 @@ async function probeClaudeCliSlot(
 		if (current?.type !== "oauth") return current;
 		const credential = current as AnthropicSubscriptionCredential;
 		const stored = credential.accounts?.find((candidate) => candidate.name === slot.name);
-		if (!stored || !isClaudeCliProbeDue(stored, input.now)) return current;
+		if (
+			!stored ||
+			!isClaudeCliAuthBlocked(stored) ||
+			stored.dirId !== slot.dirId ||
+			stored.blockedAt !== slot.blockedAt ||
+			stored.blockedUntil !== slot.blockedUntil ||
+			stored.authVerdict?.loginRevision !== rejectedRevision
+		)
+			return current;
 		transition = transitionOf(stored, state);
 		const next = probedSlot(stored, state, input.now);
 		return {
@@ -102,12 +122,20 @@ async function probeClaudeCliSlot(
 }
 
 /**
- * Re-probes before a turn: a claude CLI account whose auth block is due for its re-probe (senpi#3264) asks
- * `claude auth status`; a login clears the block and a confirmed sign-out marks the login expired (senpi#5350).
+ * Re-probes before a turn. A new login revision can lift its own auth block before the normal re-probe
+ * deadline; otherwise the existing cadence and signed-out handling apply (senpi#3264, senpi#5350).
  */
 export async function recoverAuthBlockedSlots(input: AuthBlockRecoveryInput): Promise<AccountSlot[]> {
 	const status = input.claudeCliStatus;
-	const probes = status === undefined ? [] : input.accounts.filter((slot) => isClaudeCliProbeDue(slot, input.now));
+	const probes =
+		status === undefined
+			? []
+			: input.accounts.filter(
+					(slot): slot is ClaudeCliAccountSlot =>
+						isClaudeCliAuthBlocked(slot) &&
+						(isProbeDue(slot, input.now) ||
+							(input.claudeCliLoginRevision !== undefined && slot.authVerdict?.loginRevision !== undefined)),
+				);
 	if (probes.length === 0) return [...input.accounts];
 	let transientFailure: unknown;
 	for (const probe of probes) {
