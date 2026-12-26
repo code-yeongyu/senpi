@@ -1,5 +1,6 @@
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { convertToLlm } from "../../../messages.ts";
+import { projectRepeatedText } from "../../../repeated-text.ts";
 import { BUILTIN_PATH_PREFIX } from "../../../source-info.ts";
 import type { ExtensionAPI, ExtensionContext } from "../../types.ts";
 import { ANTHROPIC_SUBSCRIPTION_PROVIDER_ID } from "./account-management.ts";
@@ -184,7 +185,8 @@ export function registerSessionRegistry(
 		const sessionFile = ctx.sessionManager.getSessionFile?.();
 		if (!sessionFile || !pi.appendEntry) return;
 		const context = await ctx.sessionManager.buildSessionContext();
-		const hashes = sentMessageHashes(sentMessages({ ...context, messages: convertToLlm(context.messages) }));
+		const sent = projectRepeatedText(convertToLlm(context.messages));
+		const hashes = sentMessageHashes(sentMessages({ ...context, messages: sent }));
 		const committedAssistantHash = assistantContentHash(event.message);
 		const recordFor = (markerEntryId: string) => {
 			const anchor = {
