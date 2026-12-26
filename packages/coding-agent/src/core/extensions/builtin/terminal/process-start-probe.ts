@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { processStartTimeMs } from "../../../../utils/process-identity.ts";
+import { WINDOWS_PROCESS_ABSENT, windowsProcessStartCommand } from "../../../../utils/windows-process-query.ts";
 
 const LINUX_CLOCK_TICKS_PER_SECOND = 100;
 
@@ -50,8 +51,9 @@ export async function darwinProcessStartMs(pid: number, exec: ExecText = execTex
 }
 
 async function windowsProcessStartMs(pid: number): Promise<number | undefined> {
-	const script = `(Get-Process -Id ${pid} -ErrorAction Stop).StartTime.ToUniversalTime().ToString('o')`;
+	const script = windowsProcessStartCommand(pid);
 	const text = (await execText("powershell", ["-NoProfile", "-NonInteractive", "-Command", script])).trim();
+	if (text === WINDOWS_PROCESS_ABSENT) return undefined;
 	return processStartTimeMs(text);
 }
 

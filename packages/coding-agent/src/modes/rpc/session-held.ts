@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { readProcessStartMs } from "../../core/extensions/builtin/terminal/process-start-probe.ts";
 import { foreignSessionHolders } from "../../core/foreign-session-holders.ts";
 import { processStartTimeMs } from "../../utils/process-identity.ts";
+import { WINDOWS_PROCESS_STARTS_COMMAND } from "../../utils/windows-process-query.ts";
 import { holderGenerationEnded } from "./host-stalled-evidence.ts";
 import type { RpcInboundRecord } from "./rpc-types.ts";
 import { RPC_ERROR_SESSION_HELD } from "./rpc-types.ts";
@@ -77,12 +78,7 @@ export async function readProcessStarts(
 	const windows = process.platform === "win32";
 	const command = windows ? "powershell.exe" : "ps";
 	const args = windows
-		? [
-				"-NoProfile",
-				"-NonInteractive",
-				"-Command",
-				'Get-CimInstance Win32_Process -ErrorAction Stop | ForEach-Object { if ($null -ne $_.CreationDate) { "{0} {1}" -f $_.ProcessId, $_.CreationDate.ToUniversalTime().ToString("o") } }',
-			]
+		? ["-NoProfile", "-NonInteractive", "-Command", WINDOWS_PROCESS_STARTS_COMMAND]
 		: ["-axo", "pid=,lstart="];
 	const stdout = await run(command, args, {
 		timeout: windows ? 5_000 : 1_000,

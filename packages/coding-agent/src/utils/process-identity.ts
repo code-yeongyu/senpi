@@ -1,5 +1,6 @@
 import { execFile, execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { WINDOWS_PROCESS_ABSENT, windowsProcessStartCommand } from "./windows-process-query.ts";
 
 const WINDOWS_FILETIME_EPOCH = 116444736000000000n;
 export const PROCESS_START_TOLERANCE_MS = 3_000;
@@ -186,12 +187,7 @@ export async function readProcessIdentity(
 		platform === "win32"
 			? {
 					executable: "powershell.exe",
-					args: [
-						"-NoProfile",
-						"-NonInteractive",
-						"-Command",
-						`$process = Get-CimInstance Win32_Process -Filter "ProcessId=${String(pid)}" -ErrorAction Stop; if ($null -eq $process) { Write-Output '__SENPI_ABSENT__'; exit 0 }; $process.CreationDate.ToFileTimeUtc().ToString("D", [Globalization.CultureInfo]::InvariantCulture)`,
-					],
+					args: ["-NoProfile", "-NonInteractive", "-Command", windowsProcessStartCommand(pid)],
 				}
 			: // State and start time from ONE snapshot: an exited, unreaped process (state Z) keeps its start
 				// time but runs nothing, so it has no identity to match (senpi#4119).
@@ -220,7 +216,7 @@ export async function readProcessIdentity(
 					return;
 				}
 				const snapshot = stdout.trim();
-				if (snapshot === "__SENPI_ABSENT__") return resolve({ kind: "absent" });
+				if (snapshot === WINDOWS_PROCESS_ABSENT) return resolve({ kind: "absent" });
 				const state = platform === "win32" ? "" : (snapshot.split(/\s+/, 1)[0] ?? "");
 				if (state.startsWith("Z")) return resolve({ kind: "absent" });
 				const output = platform === "win32" ? snapshot : snapshot.slice(state.length).trim();

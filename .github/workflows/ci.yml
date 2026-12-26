@@ -1325,7 +1325,7 @@ jobs:
         if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.rpc_test_temp_snapshot.outcome == 'success' }}
         id: rpc_lifecycle
         timeout-minutes: 4
-        run: node ../../scripts/run-tests.mjs vitest run test/rpc-host-lifecycle.test.ts --reporter=verbose
+        run: node ../../scripts/run-tests.mjs vitest run test/rpc-host-lifecycle.test.ts test/windows-process-query.win32.test.ts --reporter=verbose
         working-directory: packages/coding-agent
 
       - name: Run RPC socket transport tests

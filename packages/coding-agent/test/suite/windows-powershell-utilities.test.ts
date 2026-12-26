@@ -18,8 +18,8 @@ import { ensureTool } from "../../src/utils/tools-manager.ts";
 
 // senpi#9159: PowerShell stays where it is the Windows process listing or the powershell tool itself; none of these is
 // a stand-in for bash. A script takes the place of powershell.exe, so the real call has to reach it by name.
-const START = "2026-12-22T01:02:03.0000000Z";
 const START_MS = Date.UTC(2026, 11, 22, 1, 2, 3);
+const FILETIME = String(BigInt(START_MS) * 10_000n + 116444736000000000n);
 const TREE_ROW = { pid: 70, parentPid: 4, createdAt: 100n, name: "my app.exe" };
 // Built from path parts, as in senpi-codemode's windows-tree-kill test: knip would count a literal URL as a use of every export.
 const workerTreeKill = pathToFileURL(
@@ -61,8 +61,8 @@ describe.skipIf(process.platform === "win32")("PowerShell on Windows", () => {
 			},
 			[TREE_ROW],
 		],
-		["session holder snapshot", `70 ${START}`, () => readProcessStarts(), new Map([[70, START_MS]])],
-		["process start time", START, () => readProcessStartMs(70), START_MS],
+		["session holder snapshot", `70 ${FILETIME}`, () => readProcessStarts(), new Map([[70, START_MS]])],
+		["process start time", FILETIME, () => readProcessStartMs(70), START_MS],
 		[
 			"process identity",
 			"134110000000000000",
@@ -71,7 +71,7 @@ describe.skipIf(process.platform === "win32")("PowerShell on Windows", () => {
 		],
 		[
 			"terminal owner evidence",
-			`${START}|node watcher`,
+			`${FILETIME}|node watcher`,
 			() =>
 				confirmOwner({ pid: 70, startedAtMs: START_MS, bootAtMs: 1, argv: ["node", "watcher"] }, undefined, {
 					isProcessAlive: () => true,
