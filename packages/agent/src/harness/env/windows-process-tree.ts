@@ -1,4 +1,6 @@
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 
 // senpi#2999 (follow-up of #2353): `taskkill /T` adopts every process whose recorded ParentProcessId
 // equals the root's pid. Windows never rewrites that field when a parent exits and reuses pids, so an
@@ -13,10 +15,74 @@ export interface WindowsProcessRow {
 	readonly name: string;
 }
 
-/** One `pid parentPid createdFileTime name` line per process; the listing's own PowerShell is left out. */
-const WINDOWS_PROCESS_TREE_ROWS = `Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID } | ForEach-Object {
-$created = if ($_.CreationDate) { $_.CreationDate.ToFileTimeUtc() } else { 0 }
-"{0} {1} {2} {3}" -f $_.ProcessId, $_.ParentProcessId, $created, $_.Name }`;
+const TOOL_MAX_BUFFER = 16 * 1024 * 1024;
+
+/**
+ * A Windows program by its full path, because PATH may lack its directory (senpi#9446); its bare name when that file does
+ * not exist. A worker's copy of process.env is case-sensitive, and Git Bash exports SYSTEMROOT.
+ */
+export function windowsSystemTool(name: "powershell.exe" | "taskkill.exe" | "tasklist.exe"): string {
+	const directory = name === "powershell.exe" ? join("System32", "WindowsPowerShell", "v1.0") : "System32";
+	for (const root of [process.env.SystemRoot, process.env.SYSTEMROOT, process.env.windir]) {
+		if (root && existsSync(join(root, directory, name))) return join(root, directory, name);
+	}
+	return name;
+}
+
+/** What a Windows program printed; rejects with its time limit, exit code or start error, never with an empty answer. */
+export function runWindowsTool(
+	name: Parameters<typeof windowsSystemTool>[0],
+	args: readonly string[],
+	timeoutMs: number,
+): Promise<string> {
+	return new Promise((resolve, reject) => {
+		const options = { timeout: timeoutMs, maxBuffer: TOOL_MAX_BUFFER, windowsHide: true };
+		execFile(windowsSystemTool(name), [...args], options, (error, stdout, stderr) => {
+			if (!error) resolve(stdout);
+			else if (error.killed) reject(new Error(`${name} was stopped at its ${timeoutMs} ms limit`));
+			// execFile's own message for an exit code repeats the whole command.
+			else if (typeof error.code !== "number")
+				reject(new Error(`${name} could not run: ${error.code ?? error.message}`));
+			else {
+				const detail = stderr.trim().split(/\r?\n/u)[0].slice(0, 200);
+				reject(new Error(`${name} exited with code ${error.code}${detail && `: ${detail}`}`));
+			}
+		});
+	});
+}
+
+export interface WindowsProcessQuery<Row> {
+	/** Win32_Process columns to read, CreationDate and ProcessId among them. */
+	readonly columns: string;
+	/** PowerShell that prints one line for the process in `$_`; `$created` holds its UTC FILETIME, 0 when unreadable. */
+	readonly printRow: string;
+	readonly parse: (stdout: string) => Row[];
+}
+
+// [wmisearcher], not Get-CimInstance: that cmdlet's module took 22 to 37 s to load on Windows arm64 (senpi#9446).
+// CreationDate is local time plus its UTC offset in minutes; ManagementDateTimeConverter was off by the time zone. The
+// listing's own PowerShell is left out.
+function processQueryArgs({ columns, printRow }: WindowsProcessQuery<unknown>): string[] {
+	const script = `([wmisearcher]'SELECT ${columns} FROM Win32_Process').Get() |
+Where-Object { $_['ProcessId'] -ne $PID } | ForEach-Object {
+$created = if ($d = $_['CreationDate']) { [DateTime]::SpecifyKind([DateTime]::ParseExact($d.Substring(0, 21), 'yyyyMMddHHmmss.ffffff', [Globalization.CultureInfo]::InvariantCulture).AddMinutes(-[int]$d.Substring(21)), 'Utc').ToFileTimeUtc() } else { 0 }
+${printRow} }`;
+	return ["-NoProfile", "-NonInteractive", "-Command", script];
+}
+
+/** Every process on this Windows host; rejects with the reason when there is no list, so it is never taken for "none". */
+export async function listWindowsProcesses<Row>(query: WindowsProcessQuery<Row>, timeoutMs: number): Promise<Row[]> {
+	const rows = query.parse(await runWindowsTool("powershell.exe", processQueryArgs(query), timeoutMs));
+	if (rows.length === 0) throw new Error("powershell.exe listed no process");
+	return rows;
+}
+
+/** One `pid parentPid createdFileTime name` line per process. */
+const PROCESS_TREE_QUERY: WindowsProcessQuery<WindowsProcessRow> = {
+	columns: "ProcessId, ParentProcessId, CreationDate, Name",
+	printRow: "'{0} {1} {2} {3}' -f $_['ProcessId'], $_['ParentProcessId'], $created, $_['Name']",
+	parse: parseWindowsProcessTreeRows,
+};
 
 export function parseWindowsProcessTreeRows(stdout: string): WindowsProcessRow[] {
 	const rows: WindowsProcessRow[] = [];
@@ -90,18 +156,14 @@ export function windowsTreeKillPlan(
 	return { kill: rootRefused ? [] : [rootPid], refused };
 }
 
-/** Bounded synchronous CIM listing; undefined when it cannot run or does not finish in time. */
+/** Bounded synchronous listing; undefined when it cannot run or does not finish in time. */
 export function listWindowsProcessRowsSync(timeoutMs: number): WindowsProcessRow[] | undefined {
-	const result = spawnSync(
-		"powershell.exe",
-		["-NoProfile", "-NonInteractive", "-Command", WINDOWS_PROCESS_TREE_ROWS],
-		{
-			encoding: "utf8",
-			windowsHide: true,
-			timeout: timeoutMs,
-			maxBuffer: 16 * 1024 * 1024,
-		},
-	);
+	const result = spawnSync(windowsSystemTool("powershell.exe"), processQueryArgs(PROCESS_TREE_QUERY), {
+		encoding: "utf8",
+		windowsHide: true,
+		timeout: timeoutMs,
+		maxBuffer: TOOL_MAX_BUFFER,
+	});
 	if (result.error !== undefined || result.status !== 0 || typeof result.stdout !== "string") return undefined;
 	const rows = parseWindowsProcessTreeRows(result.stdout);
 	return rows.length > 0 ? rows : undefined;
