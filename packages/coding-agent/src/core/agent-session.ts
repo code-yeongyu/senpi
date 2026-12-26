@@ -15193,12 +15193,15 @@ export class AgentSession {
 					},
 				},
 				compact: (options) => {
+					void (async () => {
+					for (let invalidatedReruns = 0; ; invalidatedReruns++) {
+					this._compactionInvalidated = false;
 					const admission = this._claimPendingCompactionAdmission();
 					const controller = admission.controller;
 					const requestId = randomUUID();
-					void (async () => {
 						let outcome: "completed" | "failed" | "aborted" = "failed";
 						let compactionCompleted = false;
+						let rerun = false;
 						// Delivered once, after the operation settles: a throwing callback is the caller's own failure, never
 						// a second terminal callback or a compaction failure (senpi#7482 review).
 						let terminal:
@@ -15273,6 +15276,30 @@ export class AgentSession {
 								}
 							}
 						}
+						// A model change cancelled the summary a paused run waits for: it is made again on the new model, or the
+						// run would end without an answer (senpi#9649). The caller hears of the last attempt only.
+						if (
+							options?.continuesRun &&
+							outcome === "aborted" &&
+							this._compactionInvalidated &&
+							this._pendingCompactionAdmission === admission &&
+							invalidatedReruns < MAX_INVALIDATED_COMPACTION_RERUNS &&
+							!ledger.endedByPerson &&
+							!this._disposed
+						) {
+							this._sessionLogger.info("compaction_rerun_after_invalidation", {
+								reason: "extension",
+								rerun: invalidatedReruns + 1,
+							});
+							rerun = true;
+							continue;
+						}
+						if (options?.continuesRun && outcome === "aborted" && this._compactionInvalidated && !ledger.endedByPerson)
+							this._emit({
+								type: "continuation_error",
+								errorMessage:
+									"The model changed again while the conversation was being summarized, so your last message was not answered. Send it again.",
+							});
 						// Aborted after the summary was written: the caller must not go on with the run.
 						if (options?.continuesRun && terminal?.kind === "complete" && ledger.endedByPerson)
 							terminal = { kind: "error", error: new CompactionAbortError() };
@@ -15291,8 +15318,10 @@ export class AgentSession {
 							}
 							this._releasePendingCompactionAdmission(admission, outcome);
 							if (compactionCompleted) this._resumeQueuedMessagesAfterCompaction();
-							if (options?.continuesRun) this._settleCompactedRun();
+							if (options?.continuesRun && !rerun) this._settleCompactedRun();
 						}
+						return;
+					}
 					})();
 				},
 				beginCompaction: (options) => this._beginExtensionCompactionFeedback(options.reason),
