@@ -8,6 +8,7 @@ import {
 	oauthErrorCode,
 } from "./oauth-errors.ts";
 import { oauthFetch } from "./oauth-fetch.ts";
+import { normalizeGrantedScope } from "./oauth-grant.ts";
 import { validatedAuthorizationServerIssuer } from "./oauth-issuer.ts";
 import type { McpOAuthProvider } from "./oauth-provider.ts";
 import { assertS256Supported } from "./oauth-refresh.ts";
