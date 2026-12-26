@@ -72,6 +72,7 @@ describe("returning to a smaller original model after a fallback", () => {
 		rounds = ROUNDS_OVER_THE_ORIGINAL_WINDOW,
 		originalMaxTokens = 2_048,
 		fallbackModel = { contextWindow: 1_000_000, maxTokens: 2_048 },
+		sibling?: () => AssistantMessage,
 	): Promise<{
 		harness: Harness;
 		original: { limited: boolean };
@@ -93,7 +94,7 @@ describe("returning to a smaller original model after a fallback", () => {
 					baseDelayMs: 1,
 					maxRetries: 1,
 					fallbackRevertPolicy: policy,
-					fallbackChains: { "faux/faux-1": ["other-faux/faux-2"] },
+					fallbackChains: { "faux/faux-1": [...(sibling ? ["faux/faux-3"] : []), "other-faux/faux-2"] },
 				},
 			},
 		});
@@ -103,6 +104,7 @@ describe("returning to a smaller original model after a fallback", () => {
 		const fallback: { limited: boolean; answer?: () => AssistantMessage } = { limited: false };
 		const respond: FauxResponseFactory = (_context, _options, _state, model) => {
 			if (model.id !== "faux-1") {
+				if (sibling && model.provider === "faux") return sibling();
 				if (fallback.answer) return fallback.answer();
 				return fallback.limited ? limited(STATED_RESET) : fauxAssistantMessage("fallback answer");
 			}
@@ -415,6 +417,30 @@ describe("returning to a smaller original model after a fallback", () => {
 		expect(session.model?.id).toBe("faux-2");
 	});
 
+	it("stays while the account is limited, also when another model of the original's provider met the limit", async () => {
+		const { harness, requests } = await onFallback("turn", "overloaded_error", undefined, undefined, undefined, () =>
+			limited(STATED_RESET),
+		);
+
+		await harness.session.prompt("still limited");
+		const session = await reopen(harness);
+		await session.prompt("still limited after reopening");
+
+		expect(requests()).toEqual(["faux-2", "faux-2"]);
+		expect(await compactions(session.sessionManager)).toBe(0);
+	});
+
+	it("does not go back before the reset when the fallback of a reopened session fails", async () => {
+		const { harness, fallback, requests } = await onFallback("turn", STATED_RESET);
+		const session = await reopen(harness);
+		fallback.answer = () => limited("overloaded_error");
+
+		await session.prompt("the fallback fails");
+
+		expect(new Set(requests())).toEqual(new Set(["faux-2"]));
+		expect(await compactions(session.sessionManager)).toBe(0);
+	});
+
 	it("keeps an earlier stated reset over a reopen when the last failure stated none", async () => {
 		let failure = STATED_RESET;
 		const { harness, original, requests } = await onFallback("turn", () => limited(failure), 1);
@@ -677,6 +703,17 @@ describe("returning to a smaller original model after a fallback", () => {
 		expect(await compactions(session.sessionManager)).toBe(0);
 		const entries = await session.sessionManager.getEntries();
 		expect(entries.filter((entry) => entry.type === "model_change_rejected")).toEqual([]);
+	});
+
+	it("reads the login the latest fallback recorded", async () => {
+		const { harness } = await onFallback("turn", STATED_RESET, 0);
+		const branch = harness.sessionManager.getBranchStructure();
+		const applied = branch.findLast((entry) => entry.type === "model_change");
+		if (!applied) throw new Error("expected the fallback's entry");
+
+		const window = trailingFallbackWindow([...branch, { ...applied, originalLoginId: "signed-in-since" }]);
+
+		expect(window?.originalLoginId).toBe("signed-in-since");
 	});
 
 	it("does not reopen on a fallback after the original has answered again", async () => {

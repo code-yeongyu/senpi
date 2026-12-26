@@ -892,7 +892,7 @@ export function trailingFallbackWindow(path: readonly SessionEntry[]): FallbackW
 				modelId: entry.originalModelId ?? "",
 			},
 			current: { provider: normalizeProviderId(entry.provider), modelId: entry.modelId },
-			originalLoginId: window ? window.originalLoginId : entry.originalLoginId,
+			originalLoginId: entry.originalLoginId ?? window?.originalLoginId,
 		};
 	}
 	return window;

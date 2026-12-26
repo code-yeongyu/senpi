@@ -11554,8 +11554,12 @@ export class AgentSession {
 		for (const entry of branch) {
 			if (entry.type !== "message" || entry.message.role !== "assistant") continue;
 			const { message } = entry;
-			if (baseSelector(this._retryFallback.askedModel(message)) !== selector) continue;
-			if (message.stopReason === "error")
+			const asked = this._retryFallback.askedModel(message);
+			const failed = message.stopReason === "error";
+			const spentAccount =
+				failed && selector.startsWith(`${asked.provider}/`) && usageLimitScope(message) === "account";
+			if (baseSelector(asked) !== selector && !spentAccount) continue;
+			if (failed)
 				until = limitAfterFailure(until, limitedUntil(message, message.timestamp), message.timestamp);
 			else if (message.stopReason !== "aborted") until = undefined;
 		}

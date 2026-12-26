@@ -311,6 +311,11 @@ export class RetryFallbackController {
 		return released;
 	}
 
+	private noteLimit(selector: string, failedUntil: number | undefined): void {
+		const until = limitAfterFailure(this.limitedUntil.get(selector), failedUntil, this.deps.cooldowns.wallClock());
+		if (until !== undefined) this.limitedUntil.set(selector, until);
+	}
+
 	/** `selector` is known to serve again, so its limit no longer holds a return. */
 	noteLimitLifted(selector: string): void {
 		this.limitedUntil.delete(selector);
@@ -341,6 +346,11 @@ export class RetryFallbackController {
 		const thinking = this.selectThinking(rung, fallback, original.thinkingLevel);
 		const recoveryRevision = originalLoginId ?? (await this.deps.recoveryRevision?.(original.model.provider));
 		this.limitedUntil.set(originalSelector, originalLimitedUntil);
+		// The cooldown its failure left in the closed session, so a failing fallback does not wrap to it before the reset.
+		if (Number.isFinite(originalLimitedUntil))
+			this.deps.cooldowns.note(originalSelector, {
+				retryAfterMs: originalLimitedUntil - this.deps.cooldowns.wallClock(),
+			});
 		this.state = {
 			...(recoveryRevision === undefined ? {} : { recoveryRevision }),
 			chainKey,
@@ -539,10 +549,14 @@ export class RetryFallbackController {
 		if (this.blipModel) this.turnBlips.add(this.blipModel);
 		this.configFailedModel = failure.modelConfig && current ? formatSelector(current.model) : undefined;
 		if (current) {
-			const selector = formatSelector(current.model);
-			const known = this.limitedUntil.get(selector);
-			const until = limitAfterFailure(known, failure.limitedUntil, this.deps.cooldowns.wallClock());
-			if (until !== undefined) this.limitedUntil.set(selector, until);
+			this.noteLimit(formatSelector(current.model), failure.limitedUntil);
+			// A spent account refuses the original too, whichever of its models found out.
+			const original = this.state?.originalSelector;
+			if (
+				original?.startsWith(`${current.model.provider}/`) &&
+				this.unusable.scope(current.model, failure) === "account"
+			)
+				this.noteLimit(original, failure.limitedUntil);
 		}
 		try {
 			return await this.walkFallback(reason, failure, failureObserved);
