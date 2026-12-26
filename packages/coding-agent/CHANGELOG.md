@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.26-10] - 2026-12-26
 
 ### Breaking Changes
 
@@ -9,6 +9,8 @@
 ### Changed
 
 ### Fixed
+
+- On Amazon Bedrock, a Claude session goes on after its system prompt, tools or earlier messages change, instead of failing every turn with "bound to a different conversation" ([#9830](https://github.com/code-yeongyu/senpi/pull/9830))
 
 ### Removed
 

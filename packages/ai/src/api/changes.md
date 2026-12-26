@@ -1,3 +1,22 @@
+## 2026-12-27 - Claude on Bedrock drops or recovers from thinking bound elsewhere (senpi#9829)
+
+### What changed
+
+- `bedrock-converse-stream.ts`: requests that replay signed thinking send `block_binding` and its beta; a refusal is retried once through `ThinkingBindingRecovery`.
+- `anthropic-thinking-binding.ts`: `isThinkingBindingControlRefusedText` for errors without a `status`; the beta's name moved here from `anthropic-messages.ts`.
+
+### Why
+
+- senpi#5587 was cured for `anthropic-messages` only.
+
+### Why an extension could not handle it
+
+- An extension can add the setting, but not the retry inside the provider's request.
+
+### Expected merge conflict zones
+
+- MEDIUM: the request loop and `buildAdditionalModelRequestFields` in `bedrock-converse-stream.ts`.
+
 ## 2026-12-26 - A failed Responses reply keeps its reported usage (senpi#7686)
 
 ### What changed
