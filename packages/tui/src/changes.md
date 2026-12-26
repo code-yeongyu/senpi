@@ -1,3 +1,21 @@
+## 2026-12-26 - Top-edge Kitty image crop keeps offset scroll boxes visible (code-yeongyu/oh-my-openagent#14609)
+
+### What changed
+
+- `packages/tui/src/layout.ts`: the top-edge crop for a Kitty image whose first rows scrolled above a scroll box now composites the cropped line into the target row when the box does not span the full terminal width. Only a full-width box on an untouched row keeps the direct write.
+
+### Why
+
+- With a side panel enabled, the transcript box has a nonzero `rect.x` and a narrower `rect.width`, so the cropped line was never painted and the image went blank once it scrolled past the top edge.
+
+### Why an extension could not handle it
+
+- The crop happens inside the private `paintBox` layout pass, below the extension API.
+
+### Expected merge conflict zones
+
+- LOW: the top-edge crop block at the end of `paintBox` in `packages/tui/src/layout.ts`.
+
 ## 2026-12-24 - A slow `@` file search shows what it found, then every match (senpi#9571)
 
 ### What changed

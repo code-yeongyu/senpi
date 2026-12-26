@@ -384,7 +384,17 @@ function paintBox(box: LayoutBox, screen: string[], totalWidth: number): void {
 				if (hiddenRows < metadata.rows) {
 					const visibleRows = Math.min(box.rect.height, metadata.rows - hiddenRows);
 					const cropped = cropKittyImageLine(imageLine, hiddenRows, visibleRows);
-					if (box.rect.x === 0 && box.rect.width >= totalWidth) screen[box.rect.y] = cropped;
+					if (box.rect.x === 0 && box.rect.width >= totalWidth && !screen[box.rect.y]) {
+						screen[box.rect.y] = cropped;
+					} else {
+						screen[box.rect.y] = compositeTuiLine(
+							screen[box.rect.y] ?? "",
+							cropped,
+							box.rect.x,
+							box.rect.width,
+							totalWidth,
+						);
+					}
 				}
 				break;
 			}
