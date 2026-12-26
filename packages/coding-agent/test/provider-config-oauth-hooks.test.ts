@@ -66,17 +66,21 @@ describe("ProviderConfig.oauth check and resolveAmbient hooks (#9786)", () => {
 		};
 
 		// Public ProviderConfig.oauth must satisfy internal ExtensionOAuthConfig with no casts.
-		const asExtensionOAuth = config.oauth! satisfies ExtensionOAuthConfig;
-		expect(asExtensionOAuth.check).toBe(config.oauth!.check);
-		expect(asExtensionOAuth.resolveAmbient).toBe(config.oauth!.resolveAmbient);
+		const oauth = config.oauth;
+		if (!oauth) throw new Error("expected config.oauth");
+		const asExtensionOAuth = oauth satisfies ExtensionOAuthConfig;
+		expect(asExtensionOAuth.check).toBe(oauth.check);
+		expect(asExtensionOAuth.resolveAmbient).toBe(oauth.resolveAmbient);
 
 		const wrapped = withProviderLoginStart("hooked", config, async (event) => {
 			loginEvents.push(event.provider);
 		});
-		expect(wrapped.oauth?.check).toBe(config.oauth?.check);
-		expect(wrapped.oauth?.resolveAmbient).toBe(config.oauth?.resolveAmbient);
+		const wrappedOAuth = wrapped.oauth;
+		if (!wrappedOAuth) throw new Error("expected wrapped.oauth");
+		expect(wrappedOAuth.check).toBe(oauth.check);
+		expect(wrappedOAuth.resolveAmbient).toBe(oauth.resolveAmbient);
 
-		const loginResult = await wrapped.oauth!.login({
+		const loginResult = await wrappedOAuth.login({
 			onAuth: () => {},
 			onDeviceCode: () => {},
 			onPrompt: async () => "",
@@ -97,9 +101,10 @@ describe("ProviderConfig.oauth check and resolveAmbient hooks (#9786)", () => {
 		expect(checkCalls).toEqual([{ ctx, credential: storedCredential, signal: controller.signal }]);
 
 		const composedApiKey = composeApiKeyAuth("hooked", undefined, undefined, wrapped);
-		expect(composedApiKey?.ambientOnly).toBe(true);
+		if (!composedApiKey) throw new Error("expected composed API key auth");
+		expect(composedApiKey.ambientOnly).toBe(true);
 
-		const resolved = await composedApiKey!.resolve({
+		const resolved = await composedApiKey.resolve({
 			ctx,
 			credential: { type: "api_key", key: "ambient-sentinel", env: { REQUEST_FLAG: "yes" } },
 			signal: controller.signal,
@@ -112,7 +117,7 @@ describe("ProviderConfig.oauth check and resolveAmbient hooks (#9786)", () => {
 		expect(ambientCalls).toEqual([{ ctx, env: { REQUEST_FLAG: "yes" }, signal: controller.signal }]);
 
 		// Unrelated explicit keys stay outside an OAuth-only provider's ambient resolver.
-		const rejected = await composedApiKey!.resolve({
+		const rejected = await composedApiKey.resolve({
 			ctx,
 			credential: { type: "api_key", key: "unrelated-key" },
 			signal: controller.signal,
@@ -137,9 +142,10 @@ describe("ProviderConfig.oauth check and resolveAmbient hooks (#9786)", () => {
 			},
 		};
 		const apiKey = composeApiKeyAuth("declining", undefined, undefined, config);
-		expect(apiKey?.ambientOnly).toBe(true);
+		if (!apiKey) throw new Error("expected composed API key auth");
+		expect(apiKey.ambientOnly).toBe(true);
 		expect(
-			await apiKey!.check?.({
+			await apiKey.check?.({
 				ctx: fakeAuthContext(),
 				signal: new AbortController().signal,
 			}),
