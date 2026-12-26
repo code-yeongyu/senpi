@@ -24,7 +24,7 @@ export async function sentByLane(messages: Message[]): Promise<Message[]> {
 		sent = (payload as { messages: Message[] }).messages;
 		throw new Error("captured");
 	};
-	await streamAnthropicSubscription(TEST_MODEL, { messages }, { onPayload }).result();
+	await streamAnthropicSubscription(TEST_MODEL, { messages }, { cwd: process.cwd(), onPayload }).result();
 	if (sent === undefined) throw new Error("the lane showed no request");
 	return sent;
 }

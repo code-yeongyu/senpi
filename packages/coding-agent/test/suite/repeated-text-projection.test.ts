@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { AssistantMessage, Message } from "@earendil-works/pi-ai";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { ENVIRONMENT_CONTEXT_MESSAGE_TYPE } from "../../src/core/environment-context.ts";
 import { convertToLlm, convertToLlmForTransport } from "../../src/core/messages.ts";
 import { projectRepeatedText } from "../../src/core/repeated-text.ts";
 import { SessionManager } from "../../src/core/session-manager.ts";
@@ -174,6 +175,25 @@ describe("text two messages declare", () => {
 	});
 
 	// A context handler hands the request on already converted, and extensions may copy its messages.
+	it("reaches the model once when an environment message leads the notice, before or after the peek", () => {
+		const environment: AgentMessage = {
+			role: "custom",
+			customType: ENVIRONMENT_CONTEXT_MESSAGE_TYPE,
+			content: "Today is another day.",
+			display: false,
+			timestamp: 3,
+		};
+
+		const before = send([environment, notice(), assistant("p1"), peek("p1")]).map(textOf);
+		const after = send([assistant("p1"), peek("p1"), environment, notice()]).map(textOf);
+
+		for (const texts of [before, after]) {
+			expect(texts.filter((text) => text.includes("row 3 of"))).toHaveLength(1);
+			expect(texts.filter((text) => text.includes("not repeated"))).toHaveLength(1);
+			expect(texts.filter((text) => text.includes("Today is another day."))).toHaveLength(1);
+		}
+	});
+
 	it("reaches the model once when the messages were converted and copied before they are sent", () => {
 		const converted = structuredClone(convertToLlm([assistant("p1"), peek("p1"), notice()]));
 

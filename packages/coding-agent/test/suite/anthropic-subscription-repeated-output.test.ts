@@ -1,5 +1,5 @@
 import type { Message } from "@earendil-works/pi-ai";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { readStoredBinding } from "../../src/core/extensions/builtin/anthropic-subscription/session-binding-store.ts";
 import {
 	overrideSdkBoundary,
@@ -38,13 +38,18 @@ function carrying(heading: string) {
 }
 
 afterEach(() => {
+	vi.unstubAllEnvs();
 	cleanupRestartFixture();
 	resetSdkBoundary();
 	toolWatch.deleteSession(WATCH_KEY);
 });
 
 describe("a peeked cell's notice on the Claude subscription lane", () => {
-	it("sends the output once and stores the hashes of what it sent for a restart", async () => {
+	it.each([
+		["once", "senpi", 1],
+		["with both messages when Claude Code compacts its own transcript", "sdk", 2],
+	] as const)("sends the output %s and stores the hashes of what it sent for a restart", async (_, owner, copies) => {
+		vi.stubEnv("SENPI_CLAUDE_SDK_OAUTH_COMPACTION_OWNER", owner);
 		const { sessionFile, branch } = sessionFixture();
 		const call = { ...assistant(), content: [{ type: "toolCall", id: "p1", name: "eval", arguments: {} }] };
 		const peek = {
@@ -70,7 +75,7 @@ describe("a peeked cell's notice on the Claude subscription lane", () => {
 		const sent = await sentByLane(converted);
 
 		expect(converted.filter((message) => JSON.stringify(message.content).includes("row 3 of"))).toHaveLength(2);
-		expect(sent.filter((message) => JSON.stringify(message.content).includes("row 3 of"))).toHaveLength(1);
+		expect(sent.filter((message) => JSON.stringify(message.content).includes("row 3 of"))).toHaveLength(copies);
 
 		const extension = fakeExtension(branch);
 		registerSessionRegistry(extension.api);

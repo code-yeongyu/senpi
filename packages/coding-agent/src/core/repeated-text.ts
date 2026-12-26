@@ -1,14 +1,16 @@
 import type { InputContent, JsonValue, Message } from "@earendil-works/pi-ai";
 
 /**
- * A stretch of a message's first text block that another message may carry as well. A tool result or custom message
- * lists its stretches in ascending order under `details.repeatableText`.
+ * A stretch of one of a message's text blocks that another message may carry as well. A tool result or custom message
+ * lists its stretches, all of one block, in ascending order under `details.repeatableText`.
  */
 export interface RepeatableText {
 	/** Names what the text came from, in words the model can match to the earlier message: "eval cell abc". */
 	readonly source: string;
 	readonly start: number;
 	readonly length: number;
+	/** Index of the content block; the first when absent. */
+	readonly block?: number;
 }
 
 type DeclaringMessage = Extract<Message, { role: "user" | "toolResult" }>;
@@ -34,13 +36,21 @@ export function declaredRepeatableText(details: unknown): readonly RepeatableTex
 	return Array.isArray(details.repeatableText) ? details.repeatableText.filter(isRepeatableText) : [];
 }
 
+/** A message's `details` once `added` content blocks go in front of its own: its declarations move with their text. */
+export function shiftRepeatableText(details: Record<string, unknown> | undefined, added: number) {
+	const declared = declaredRepeatableText(details);
+	if (declared.length === 0) return details;
+	return { ...details, repeatableText: declared.map((text) => ({ ...text, block: (text.block ?? 0) + added })) };
+}
+
 function projectMessage(message: DeclaringMessage, shown: Map<string, Set<string>>): Message {
 	const declared = declaredRepeatableText(message.details);
 	if (declared.length === 0) return message;
 	// The offsets hold for the unprojected text only.
 	const others = Object.entries<JsonValue>(Object(message.details)).filter(([name]) => name !== "repeatableText");
 	const sent = { ...message, details: others.length === 0 ? undefined : Object.fromEntries(others) };
-	const text = firstText(message);
+	const block = declared[0]?.block ?? 0;
+	const text = textOfBlock(message, block);
 	if (text === undefined) return sent;
 	let projected = "";
 	let copied = 0;
@@ -57,12 +67,15 @@ function projectMessage(message: DeclaringMessage, shown: Map<string, Set<string
 		}
 		earlier.add(stretch);
 	}
-	return copied === 0 ? sent : { ...sent, content: withFirstText(message.content, projected + text.slice(copied)) };
+	return copied === 0
+		? sent
+		: { ...sent, content: withTextOfBlock(message.content, block, projected + text.slice(copied)) };
 }
 
 function isRepeatableText(value: unknown): value is RepeatableText {
 	if (typeof value !== "object" || value === null) return false;
 	if (!("source" in value && "start" in value && "length" in value)) return false;
+	if ("block" in value && !isOffset(value.block)) return false;
 	return typeof value.source === "string" && isOffset(value.start) && isOffset(value.length);
 }
 
@@ -70,12 +83,13 @@ function isOffset(value: unknown): boolean {
 	return Number.isInteger(value) && Number(value) >= 0;
 }
 
-function firstText({ content }: DeclaringMessage): string | undefined {
+function textOfBlock({ content }: DeclaringMessage, index: number): string | undefined {
 	if (typeof content === "string") return content;
-	return content[0]?.type === "text" ? content[0].text : undefined;
+	const block = content[index];
+	return block?.type === "text" ? block.text : undefined;
 }
 
-function withFirstText(content: string | InputContent[], text: string): InputContent[] {
+function withTextOfBlock(content: string | InputContent[], at: number, text: string): InputContent[] {
 	if (typeof content === "string") return [{ type: "text", text }];
-	return content.map((block, index) => (index === 0 && block.type === "text" ? { ...block, text } : block));
+	return content.map((block, index) => (index === at && block.type === "text" ? { ...block, text } : block));
 }

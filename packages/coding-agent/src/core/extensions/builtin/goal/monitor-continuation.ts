@@ -901,11 +901,11 @@ export class MonitorAwareGoalContinuation {
 
 	/**
 	 * Names the goal instructions a request may send once. The name is new, so the next continuation goes out whole,
-	 * in a new process, whenever the objective or the todo list changed, and after Claude Code compacted its transcript.
+	 * in a new process and whenever the objective or the todo list changed.
 	 */
 	async repeatableInstructions(ctx: ExtensionContext, goal: Goal): Promise<(content: string) => RepeatableText[]> {
-		const { todo, claudeCompactionId } = await readGoalBranchFacts(ctx.sessionManager);
-		const state = JSON.stringify([goal.id, goal.objective, todo.phases, claudeCompactionId]);
+		const { todo } = await readGoalBranchFacts(ctx.sessionManager);
+		const state = JSON.stringify([goal.id, goal.objective, todo.phases]);
 		if (this.#instructions?.state !== state) {
 			this.#instructions = { state, source: `the goal instructions (copy ${randomUUID().slice(0, 8)})` };
 		}

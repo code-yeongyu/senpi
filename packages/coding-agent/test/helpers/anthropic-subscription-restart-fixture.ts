@@ -117,6 +117,7 @@ function contextEntries(branch: BranchEntry[]): SessionEntry[] {
 export function context(sessionFile: string, branch: BranchEntry[]): ExtensionContext {
 	const entries = (): SessionEntry[] => contextEntries(branch);
 	return {
+		cwd: process.cwd(),
 		sessionManager: {
 			getSessionId: () => SESSION_ID,
 			getSessionFile: () => sessionFile,

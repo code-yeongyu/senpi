@@ -8,7 +8,6 @@ import {
 	type SimpleStreamOptions,
 } from "@earendil-works/pi-ai";
 import { LONG_CONTEXT_FALLBACK_DIAGNOSTIC, LONG_CONTEXT_FALLBACK_NOTICE } from "../../../provider-notices.ts";
-import { projectRepeatedText } from "../../../repeated-text.ts";
 import { getSessionClaudeAccountPin } from "./account-command.ts";
 import { accountLabel } from "./account-context.ts";
 import { queryWithAuthLane } from "./auth-lane.ts";
@@ -27,6 +26,7 @@ import { resolveQuerySettingsEnv } from "./claude-settings-env.ts";
 import { sdkAssistantFailure, sdkResultFailure, sdkResultFailureUsage } from "./errors.ts";
 import { type ClaudeCodeRun, defaultExecutableDeps, resolveClaudeCodeRun } from "./executable.ts";
 import { loadHistoryTranscript } from "./history-transcript.lazy.ts";
+import { projectLaneRepeats } from "./lane-repeats.ts";
 import { estimateLongContextFallbackTokens } from "./long-context-budget.ts";
 import { buildAnthropicSubscriptionQueryOptions } from "./options.ts";
 import { buildDeferredPromptStream, buildPromptBlocks } from "./prompt-bridge.ts";
@@ -71,8 +71,6 @@ export function streamAnthropicSubscription(
 	options?: SimpleStreamOptions,
 	recheckedAccounts?: Set<string>,
 ): AssistantMessageEventStream {
-	// The lane forwards every tool result whole, live and when it replays the history, so a repeated text can point back.
-	const context: Context = { ...received, messages: projectRepeatedText(received.messages) };
 	const stream = createAssistantMessageEventStream();
 	void (async () => {
 		const output = emptyOutput(model);
@@ -113,6 +111,12 @@ export function streamAnthropicSubscription(
 		let nativeCompactionStopped = false;
 
 		try {
+			// The lane forwards every tool result whole, live and when it replays the history, so a repeated text can
+			// point back.
+			const context: Context = {
+				...received,
+				messages: projectLaneRepeats(received.messages, options?.cwd, options?.sessionId),
+			};
 			// The lane sends through the Claude Code subprocess, not an HTTP payload, so the request hook sees the turn's
 			// context (read-only) before anything starts and can refuse it (senpi#8465).
 			await options?.onPayload?.(
