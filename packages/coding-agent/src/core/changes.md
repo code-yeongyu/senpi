@@ -1,3 +1,21 @@
+## 2026-12-25 - Extension grants are described without examples
+
+### What changed
+
+- `session-grants.ts`: two unused constants and named examples are gone.
+
+### Why
+
+- A grant the engine does not enforce has an effect only where an extension checks it.
+
+### Why an extension could not handle it
+
+- The text and the constants are the engine's own.
+
+### Expected merge conflict zones
+
+- LOW: the changed comment.
+
 ## 2026-12-25 - models.json accepts optional releaseDate (senpi#9674)
 
 ### What changed

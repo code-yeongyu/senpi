@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.26] - 2026-12-26
 
 ### Breaking Changes
 
@@ -8,7 +8,13 @@
 
 ### Changed
 
+- The docs say that a session grant the engine does not enforce has an effect only where an extension checks it ([#9690](https://github.com/code-yeongyu/senpi/pull/9690))
+- The notice that a background command is still running no longer starts a turn of its own in an idle session while a monitor or the goal timer is about to wake it; it is part of the next turn instead ([#9760](https://github.com/code-yeongyu/senpi/pull/9760))
+- Web search reads DuckDuckGo's results page like those of the other engines, and keeps only web links to other sites ([#9764](https://github.com/code-yeongyu/senpi/pull/9764))
+
 ### Fixed
+
+- On a Claude subscription, adding or removing a tool during a session no longer makes the next request write the whole conversation to the prompt cache again, as long as the tool does not change the system prompt ([#9761](https://github.com/code-yeongyu/senpi/issues/9761))
 
 ### Removed
 

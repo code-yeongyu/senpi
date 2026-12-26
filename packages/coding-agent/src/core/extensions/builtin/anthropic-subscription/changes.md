@@ -1,3 +1,27 @@
+## 2026-12-26 - An added or removed tool keeps the cached conversation (senpi#9761)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/session-prompt-record.ts` (new): what Claude Code's record of a lineage holds (a digest per tool text, which tools were announced later, which are gone), and what a changed text needs.
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/session-registry.ts`: a query passes `snapshot: false` only when its lineage has no record in use. senpi#9641 passed it on every query.
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/session-continuity.ts`: a changed text of a tool that was added mid-conversation re-seeds the session (`flatten`, `toolset_changed`). A built-in tool text that a live model switch changed reattaches.
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/session-observability.ts`: that re-seed is an expected rebuild, not lost continuity.
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/session-stream.ts`, `session-reattach.ts`, `session-turn-attempt.ts`, `session-binding.ts`, `session-binding-store.ts`: carry the record from query to query and in the restart sidecar. The sidecar may be 128 KB instead of 16 KB.
+
+### Why
+
+- Since senpi#9641 Claude Code ignored its record on every request, so it could not announce an added tool at the end of the conversation. Each added or removed tool changed the tool list in front of the messages, and the whole conversation was written to the prompt cache again.
+- The record may be used only while senpi gives every text in it and each one is current. Preset mode, setting sources and claude.ai connectors bring texts that senpi does not see, so they keep `snapshot: false`. `snapshot: false` does not replace the text of a tool that was announced later, so that case needs a new transcript.
+- Claude Code tells the model when an announced tool is gone, but not when a tool of the first request is. senpi adds that line.
+
+### Why an extension could not handle it
+
+- This is the builtin extension that owns the Claude Code session.
+
+### Expected merge conflict zones
+
+- LOW: the query options in `session-registry.ts` and the reattach block in `session-stream.ts`.
+
 ## 2026-12-26 - The new turn is every user message after the last answer (senpi#9756)
 
 ### What changed
