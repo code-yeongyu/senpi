@@ -163,6 +163,18 @@ export class TerminalNotifier {
 		);
 	}
 
+	/** Starts the turn that carries age notices already in the history, without repeating them. */
+	wakeForRecordedAges(ids: readonly string[]): void {
+		if (this.retired) return;
+		withTerminalContext(
+			() =>
+				getTerminalNotificationDelivery(this.deps)?.send(
+					`<system-reminder>Still running in the background: ${ids.join(", ")} (see the notice above). No monitor or goal timer is left to wake this session.</system-reminder>`,
+				),
+			() => this.retire(),
+		);
+	}
+
 	private retire(): void {
 		this.retired = true;
 		this.notified.clear();

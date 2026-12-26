@@ -253,6 +253,11 @@ export function registerTerminalExtension(pi: ExtensionAPI): void {
 			await startPersistence({ pi, state, toolCtx, sessionKey });
 		}
 		syncToolset(pi, state);
+		if (event.reason === "reload" && state.bundle) {
+			// The reload ended the goal's timer unheard. A goal that goes on starts after this extension and arms it again.
+			state.bundle.goalTimerArmed = false;
+			wakeForLostSource(state);
+		}
 	});
 
 	pi.on("agent_start", () => {
