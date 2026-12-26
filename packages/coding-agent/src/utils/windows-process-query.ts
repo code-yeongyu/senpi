@@ -22,4 +22,6 @@ export function windowsProcessCommandLineCommand(pid: number): string {
 }
 
 /** Prints `<pid> <FILETIME>` for every process whose start Windows names. */
-export const WINDOWS_PROCESS_STARTS_COMMAND = `$ErrorActionPreference = 'Stop'; ([wmisearcher]'SELECT ProcessId, CreationDate FROM Win32_Process').Get() | ForEach-Object { if ($null -ne $_.CreationDate) { ${PRINT}(('{0} {1}' -f $_.ProcessId, ${CREATED}($_.CreationDate).ToFileTimeUtc())) } }`;
+export function windowsProcessStartsCommand(): string {
+	return `$ErrorActionPreference = 'Stop'; ([wmisearcher]'SELECT ProcessId, CreationDate FROM Win32_Process').Get() | ForEach-Object { if ($null -ne $_.CreationDate) { ${PRINT}(('{0} {1}' -f $_.ProcessId, ${CREATED}($_.CreationDate).ToFileTimeUtc())) } }`;
+}
