@@ -70,8 +70,8 @@ function runCli(args: readonly string[], nodeOptionsPrefix = ""): RunResult {
 	// and every module of this repository is erasable syntax. A tsx loader would esbuild-transform the
 	// whole engine graph inside EVERY process launched here - and the `--inspect` case launches two -
 	// which is what pushed both cases past the 30 s budget on loaded containers (#4624, same cost class
-	// as #4554). Node's own transform is per-process cheap and `NODE_COMPILE_CACHE`, published by the
-	// launcher, carries across to the spawned child.
+	// as #4554). Node's own transform is per-process cheap, and the spawned child uses
+	// the launcher's compile cache.
 	const nodeOptions = `${nodeOptionsPrefix} --import=${pathToFileURL(hookPath).href}`.trim();
 	const result = spawnSync(process.execPath, [CLI_PATH, ...args], {
 		encoding: "utf8",

@@ -201,6 +201,7 @@ function createSettingsManagerStub() {
 		getOutputPad: () => 0,
 		getAutocompleteMaxVisible: () => 10,
 		getQuietStartup: () => false,
+		getTipsEnabled: () => true,
 		getClearOnShrink: () => false,
 		getTerminalMouse: () => "whilePending",
 		getShowTerminalProgress: () => false,

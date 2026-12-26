@@ -20,6 +20,7 @@ const syntheticModels = [
 		contextWindow: 200_000,
 		maxTokens: 8192,
 		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+		releaseDate: "2026-10-07",
 	},
 	{
 		id: "test-non-reasoning-model",
@@ -111,6 +112,17 @@ describe("get_available_models supported thinking levels", () => {
 	afterAll(async () => {
 		await cleanup?.();
 		cleanup = undefined;
+	});
+
+	test("returns each model's releaseDate and omits it when absent", async () => {
+		const models = await client.getAvailableModels();
+
+		expect(models.find((candidate) => candidate.id === "test-reasoning-model")).toMatchObject({
+			releaseDate: "2026-10-07",
+		});
+		const undated = models.find((candidate) => candidate.id === "test-non-reasoning-model");
+		expect(undated).toBeDefined();
+		expect(undated).not.toHaveProperty("releaseDate");
 	});
 
 	test.each([

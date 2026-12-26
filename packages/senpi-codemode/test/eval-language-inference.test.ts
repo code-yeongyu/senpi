@@ -3,29 +3,50 @@ import { describe, expect, it, vi } from "vitest";
 import { classifyEvalCode, inferEvalLanguage } from "../src/tool/eval-language-inference.ts";
 import { parseEvalRequest } from "../src/tool/eval-request.ts";
 import { createEvalTool } from "../src/tool/eval-tool.ts";
-import type { EnabledEvalLanguages } from "../src/tool/types.ts";
+import type { EnabledEvalLanguages, EvalLanguage } from "../src/tool/types.ts";
 import { FakeKernel, FakeManager, fakeExtensionContext, result } from "./eval/fakes.ts";
 
 const TWO_LANGUAGE_TEACHING_ERROR = 'eval run requires language: one of "js", "py"';
 
-function buildTool(enabledLanguages: EnabledEvalLanguages) {
-	return createEvalTool({
+type EvalTool = ReturnType<typeof createEvalTool>;
+
+// `started` is what the session's kernel manager reports: the languages a cell has asked a kernel for so far.
+function buildSession(enabledLanguages: EnabledEvalLanguages, started: readonly EvalLanguage[] = []) {
+	const kernels = {
+		js: new FakeKernel([result("cell-1", "1", 1)]),
+		py: new FakeKernel([result("cell-1", "1", 1)]),
+	};
+	const tool = createEvalTool({
 		enabledLanguages,
-		kernelManager: new FakeManager([
-			["js", new FakeKernel([result("cell-1", "1", 1)])],
-			["py", new FakeKernel([result("cell-1", "1", 1)])],
-		]),
+		kernelManager: Object.assign(new FakeManager(Object.entries(kernels)), { startedLanguages: () => started }),
 		cellTimeoutSeconds: 30,
 		executeTool: vi.fn(),
 	});
+	return { tool, kernels };
 }
 
-function validate(enabledLanguages: EnabledEvalLanguages, args: JsonObject): unknown {
-	const tool = buildTool(enabledLanguages);
+function buildTool(enabledLanguages: EnabledEvalLanguages): EvalTool {
+	return buildSession(enabledLanguages).tool;
+}
+
+function validateWith(tool: EvalTool, args: JsonObject): JsonObject {
 	return validateToolArguments(
 		{ name: "eval", description: "eval", parameters: tool.parameters },
 		{ type: "toolCall", id: "call-1", name: "eval", arguments: args },
 	);
+}
+
+function validate(enabledLanguages: EnabledEvalLanguages, args: JsonObject): unknown {
+	return validateWith(buildTool(enabledLanguages), args);
+}
+
+// The agent loop validates a call and then executes a copy of the validated arguments (the prepared pipeline freezes
+// them), so a fact recorded on the validated object itself never reaches the tool (senpi#9333).
+async function runAsTheLoopDoes(tool: EvalTool, args: JsonObject): Promise<string> {
+	const frozen = structuredClone(validateWith(tool, args));
+	const output = await tool.execute("cell-1", frozen, undefined, undefined, fakeExtensionContext());
+	const [first] = output.content;
+	return first?.type === "text" ? first.text : "";
 }
 
 const JS_AND_PY: EnabledEvalLanguages = { js: true, py: true, rb: false, jl: false };
@@ -92,6 +113,31 @@ describe("inferEvalLanguage", () => {
 		expect(inferEvalLanguage("import os", ["js", "py", "rb"])).toBeUndefined();
 		expect(inferEvalLanguage(undefined, ["js", "py"])).toBeUndefined();
 	});
+
+	// senpi#9338: a cell with no sign of the other language runs where the session's state lives.
+	it.each([
+		["1 + 1", "js"],
+		["print(result)", "py"],
+		["total += 1;", "js"],
+	] as const)("fills %j as the session's only language, %s", (code, started) => {
+		expect(inferEvalLanguage(code, ["js", "py"], [started])).toEqual({
+			language: started,
+			basis: "session-language",
+		});
+	});
+
+	it.each([
+		["no language has run yet", "1 + 1", []],
+		["both languages have run", "1 + 1", ["js", "py"]],
+		["the code shows a Python sign in a js session", "x = None", ["js"]],
+		["the code shows a JS sign in a py session", "total += 1;", ["py"]],
+	] as const)("leaves an ambiguous cell unfilled when %s", (_label, code, started) => {
+		expect(inferEvalLanguage(code, ["js", "py"], started)).toBeUndefined();
+	});
+
+	it("prefers the code markers over the session language", () => {
+		expect(inferEvalLanguage("import os", ["js", "py"], ["js"])).toEqual({ language: "py", basis: "code-markers" });
+	});
 });
 
 describe("parseEvalRequest language inference", () => {
@@ -124,38 +170,51 @@ describe("parseEvalRequest language inference", () => {
 		const request = parseEvalRequest({ language: "js", code: "def f():\n    pass", summary: "Run" }, ["js", "py"]);
 		expect(request).toEqual({ language: "js", code: "def f():\n    pass", summary: "Run" });
 	});
-});
 
-describe("eval argument validation language inference", () => {
-	it("fills the only enabled language before the missing-language check", () => {
-		expect(validate(PY_ONLY, { code: "1 + 1", summary: "Add" })).toMatchObject({
-			language: "py",
-			language_inferred: "only-enabled-language",
-		});
+	it("fills an ambiguous cell with the session's only language and says so", () => {
+		const request = parseEvalRequest({ code: "1 + 1", summary: "Add" }, ["js", "py"], { startedLanguages: ["py"] });
+		expect(request).toEqual({ language: "py", code: "1 + 1", summary: "Add", language_inferred: "session-language" });
 	});
 
-	it.each([
-		["from os import path\npath.sep", "py"],
-		["const sep = '/'\nsep", "js"],
-	] as const)("fills %j as %s when js and py are enabled", (code, language) => {
-		expect(validate(JS_AND_PY, { action: "run", code, summary: "Run" })).toMatchObject({
-			language,
-			language_inferred: "code-markers",
-		});
+	it("ignores an inference marker the caller sent", () => {
+		const request = parseEvalRequest(
+			{ language: "js", code: "1", summary: "One", language_inferred: "code-markers" },
+			["js", "py"],
+		);
+		expect(request).toEqual({ language: "js", code: "1", summary: "One" });
+	});
+});
+
+// Validation only decides whether the call may run. It leaves an inferable language absent, so execution infers it
+// from whatever copy of the arguments it receives and reports it (senpi#9333).
+describe("eval argument validation language inference", () => {
+	it("accepts a run that omits the only enabled language and leaves the language to execution", () => {
+		expect(validate(PY_ONLY, { code: "1 + 1", summary: "Add" })).toEqual({ code: "1 + 1", summary: "Add" });
+	});
+
+	it.each(["from os import path\npath.sep", "const sep = '/'\nsep"])(
+		"accepts %j, whose markers decide the language, and leaves the language to execution",
+		(code) => {
+			const args = { action: "run", code, summary: "Run" };
+			expect(validate(JS_AND_PY, args)).toEqual(args);
+		},
+	);
+
+	it("accepts an ambiguous run only while the session has run one language", () => {
+		const args = { code: "1 + 1", summary: "Add" };
+		expect(validateWith(buildSession(JS_AND_PY, ["js"]).tool, args)).toEqual(args);
+		for (const started of [[], ["js", "py"]] as const) {
+			expect(() => validateWith(buildSession(JS_AND_PY, started).tool, args)).toThrow(TWO_LANGUAGE_TEACHING_ERROR);
+		}
 	});
 
 	it("reports the missing language when the markers conflict", () => {
 		expect(() => validate(JS_AND_PY, { code: "let s = None", summary: "Run" })).toThrow(TWO_LANGUAGE_TEACHING_ERROR);
 	});
 
-	it("never changes an explicit language and drops a caller-sent inference marker", () => {
-		const validated = validate(JS_AND_PY, {
-			language: "js",
-			code: "import os",
-			summary: "Run",
-			language_inferred: "code-markers",
-		});
-		expect(validated).toEqual({ language: "js", code: "import os", summary: "Run" });
+	it("never changes an explicit language", () => {
+		const args = { language: "js", code: "import os", summary: "Run" };
+		expect(validate(JS_AND_PY, args)).toEqual(args);
 	});
 
 	it("reports the caller's own arguments when a filled call still fails validation", () => {
@@ -174,56 +233,36 @@ describe("eval argument validation language inference", () => {
 	});
 });
 
+// The line names the language that ran and why; its wording is free, these two facts are what a model acts on.
 describe("eval tool reports an inferred language", () => {
-	it("leads the result with a machine-readable inference line", async () => {
-		const tool = buildTool(JS_ONLY);
-		const output = await tool.execute(
-			"cell-1",
-			{ code: "1", summary: "One" },
-			undefined,
-			undefined,
-			fakeExtensionContext(),
+	it("leads the result with the inference line when the only enabled language was omitted", async () => {
+		expect(await runAsTheLoopDoes(buildTool(JS_ONLY), { code: "1", summary: "One" })).toMatch(
+			/RAN AS JS \(ONLY ENABLED\)/u,
 		);
-		expect(output.content[0]).toEqual({
-			type: "text",
-			text: "language_inferred: js (only-enabled-language). This eval run omitted language; pass language explicitly.",
-		});
 	});
 
-	it("ignores an inference marker that argument validation did not set", async () => {
-		const tool = buildTool(JS_ONLY);
-		const output = await tool.execute(
-			"cell-1",
+	// senpi#9333: the line was lost whenever the tool ran a copy of the validated arguments, as the agent loop does.
+	it("leads the result with the inference line when the code markers decided the language", async () => {
+		expect(await runAsTheLoopDoes(buildTool(JS_AND_PY), { code: "const one = 1\none", summary: "One" })).toMatch(
+			/RAN AS JS \(CODE MARKERS\)/u,
+		);
+	});
+
+	// senpi#9338
+	it("runs an ambiguous cell in the session's only language and leads the result with the inference line", async () => {
+		const { tool, kernels } = buildSession(JS_AND_PY, ["py"]);
+		expect(await runAsTheLoopDoes(tool, { code: "1 + 1", summary: "Add" })).toMatch(/RAN AS PY \(SESSION\)/u);
+		expect(kernels.py.runs.map((run) => run.code)).toEqual(["1 + 1"]);
+		expect(kernels.js.runs).toEqual([]);
+	});
+
+	it.each([
+		["the language was given", { language: "js", code: "1", summary: "One" }],
+		[
+			"the caller sent its own inference marker",
 			{ language: "js", code: "1", summary: "One", language_inferred: "code-markers" },
-			undefined,
-			undefined,
-			fakeExtensionContext(),
-		);
-		expect(JSON.stringify(output.content)).not.toContain("language_inferred");
-	});
-
-	it("keeps the inference line for arguments the validator filled", async () => {
-		const tool = buildTool(JS_ONLY);
-		const validated = validateToolArguments(
-			{ name: "eval", description: "eval", parameters: tool.parameters },
-			{ type: "toolCall", id: "call-1", name: "eval", arguments: { code: "1", summary: "One" } },
-		);
-		const output = await tool.execute("cell-1", validated, undefined, undefined, fakeExtensionContext());
-		expect(output.content[0]).toEqual({
-			type: "text",
-			text: "language_inferred: js (only-enabled-language). This eval run omitted language; pass language explicitly.",
-		});
-	});
-
-	it("adds no inference line when the language was given", async () => {
-		const tool = buildTool(JS_ONLY);
-		const output = await tool.execute(
-			"cell-1",
-			{ language: "js", code: "1", summary: "One" },
-			undefined,
-			undefined,
-			fakeExtensionContext(),
-		);
-		expect(JSON.stringify(output.content)).not.toContain("language_inferred");
+		],
+	])("adds no inference line when %s", async (_label, args) => {
+		expect(await runAsTheLoopDoes(buildTool(JS_AND_PY), args)).not.toContain("RAN AS");
 	});
 });

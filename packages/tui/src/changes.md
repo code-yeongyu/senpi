@@ -1,3 +1,253 @@
+## 2026-12-24 - A slow `@` file search shows what it found, then every match (senpi#9571)
+
+### What changed
+
+- `packages/tui/src/autocomplete.ts`: the recursive `fd` walks behind `@` suggestions are no longer stopped after 800 ms. After `PARTIAL_RESULTS_AFTER_MS` (800 ms) the matches found so far go to the new optional `onPartial` callback of `AutocompleteProvider.getSuggestions`, once, and the walks go on; the returned suggestions hold every match, as before #9536. `RECURSIVE_WALK_LIMIT_MS` is gone. Ranking moved from `getFuzzyFileSuggestions` into `rankFileSuggestions`, unchanged, so both lists use it.
+- `packages/tui/src/components/editor.ts`: a typed request shows the partial list and replaces it when the search ends. The row the user moved to stays selected, and stays listed if the whole list ranks it out. An explicit Tab, or an accept on an outdated list, passes no `onPartial` and waits for every match.
+
+### Why
+
+- Since #9536, `@name` could miss a file more than 4 levels deep in a tree too large to read in 800 ms.
+
+### Why an extension could not handle it
+
+- The walk is a private step of the built-in `CombinedAutocompleteProvider`, and replacing a shown list is private to the editor component.
+
+### Expected merge conflict zones
+
+- MEDIUM: `walkDirectoryWithFd`, `getRecursiveEntries` and `getFuzzyFileSuggestions` in `packages/tui/src/autocomplete.ts`.
+- LOW: `runAutocompleteRequest` and `applyAutocompleteSuggestions` in `packages/tui/src/components/editor.ts`.
+
+## 2026-12-23 - The recursive `@` file walk is bounded, reads shallow folders first and is reused while typing (senpi#2740)
+
+### What changed
+
+- In a tree too large to read in 800 ms, `@name` no longer finds every file deeper than 4 levels. `@folder/name` still finds them.
+- `packages/tui/src/autocomplete.ts`: the recursive `fd` walk behind `@` suggestions uses `RECURSIVE_WALK_THREADS` (3) threads instead of one per core. It reads `SHALLOW_WALK_DEPTH` (4) levels first, then every depth. Both walks share `RECURSIVE_WALK_LIMIT_MS` (800 ms); when it runs out, the paths already printed are offered. A walk that listed every match is kept for `WALK_REUSE_MS` (10 s); a longer query for the same folder narrows it in memory instead of starting `fd` again. The one-level walk still runs for every request.
+- `packages/tui/src/components/editor.ts`: after each key or click the editor drops a waiting (debounced or queued) or running autocomplete request whose text or cursor position no longer matches. Before, a space, a deletion or a cursor move left it to run while no list was shown.
+
+### Why
+
+- A query with fewer than 100 matches read the whole start folder, and every keystroke started that walk again.
+
+### Why an extension could not handle it
+
+- The walk is a private step of the built-in `CombinedAutocompleteProvider`, and the request lifecycle is private to the editor component.
+
+### Expected merge conflict zones
+
+- MEDIUM: `walkDirectoryWithFd` and `getFuzzyFileSuggestions` in `packages/tui/src/autocomplete.ts`.
+- LOW: the first lines of `handleInput` and the code above `cancelAutocompleteRequest` in `packages/tui/src/components/editor.ts`.
+
+## 2026-12-23 - A terminal can wait for its last write (senpi#9545)
+
+### What changed
+
+- `packages/tui/src/terminal.ts`: `waitForLastWrite(timeoutMs)` settles after `stop()` once everything written is out, or gives up after the bound.
+- `packages/tui/src/terminal-backpressure.ts`, `packages/tui/src/private-tty-writer.ts`: a disposed writer reports whether its queue got out or the terminal refused it.
+
+### Why
+
+- A process exit drops what is still queued, the sequences that restore the terminal included.
+
+### Why an extension could not handle it
+
+- The terminal's writers are below the extension API.
+
+### Expected merge conflict zones
+
+- LOW: `dispose` in both writers.
+
+## 2026-12-23 - Native Windows Terminal sessions are recognized (senpi#8493)
+
+### What changed
+
+- `packages/tui/src/terminal.ts`: new `isWindowsTerminalNativeSession` holds on `win32` with a non-blank `WT_SESSION` and no SSH or multiplexer. The SSH and multiplexer check moved out of `isDirectWslInteropSession` into a private `isDirectTerminalSession` that both use.
+- `packages/tui/src/index.ts`: exports `isWindowsTerminalNativeSession`.
+
+### Why
+
+- Windows Terminal sends an empty bracketed paste for Ctrl+V on an image-only clipboard on native Windows too, and nothing could tell that session apart.
+
+### Why an extension could not handle it
+
+- Terminal detection is part of `packages/tui`, and the editor needs it before extensions see the input.
+
+### Expected merge conflict zones
+
+- LOW: next to `isDirectWslInteropSession` and `isWindowsTerminalWslSession` in `packages/tui/src/terminal.ts`.
+
+## 2026-12-22 - Coalesce scheduled TUI frames under stdout write backpressure (senpi#3926, PR #9405)
+
+### What changed
+
+- `packages/tui/src/terminal-backpressure.ts`: added `WriteBackpressureTracker` to record `false` returns from terminal writes, wait for a single `drain` event, and clean up on `dispose()`.
+- `packages/tui/src/private-tty-writer.ts`: new; on Bun/POSIX it writes to its own descriptor of the terminal behind fd 1 without blocking and hands the rest to an async `fs.write` once the terminal is full. If the terminal cannot be reopened, the ordinary blocking path stays.
+- `packages/tui/src/stdout-tty.ts`: new; finds and reopens that terminal and checks it by `st_rdev`. macOS derives `/dev/ttysNNN` from the device number. No process is started; when the path does not match, the ordinary blocking path stays.
+- `packages/tui/src/terminal.ts`: added optional `isWriteBackpressured()`, `onWriteDrain()` and `waitForWriteDrain()` to `Terminal`, wired `WriteBackpressureTracker` into `ProcessTerminal.rawWrite()`, the external stdout guard and `stop()`. `stop()` restores raw mode only after the drain while output is blocked, because `setRawMode()` waits for the output queue.
+- `packages/tui/src/tui.ts`: deferred `scheduleRender()` and `commitExpeditedRender()` while stdout is backpressured and flushed one coalesced frame on `drain`; cancelled pending drain waits in `stop()`.
+
+### Why
+
+- After #7353 removed `ESC[3J` from Windows catch-up replay, `ProcessTerminal.rawWrite()` still discarded `process.stdout.write() === false`, letting streaming updates queue unbounded superseded frames into a stalled stdout/ConPTY stream.
+
+### Why an extension could not handle it
+
+- Frame scheduling and stdout write backpressure live inside `ProcessTerminal` and `TuiBase`.
+
+### Expected merge conflict zones
+
+- LOW: `packages/tui/src/terminal.ts` around `rawWrite` and `stop`; `packages/tui/src/tui.ts` around `scheduleRender`, `commitExpeditedRender`, and `stop`.
+
+## 2026-12-22 - Reuse uploaded Kitty image data during main-screen scrollback replay (senpi#8496, PR #9404)
+
+### What changed
+
+- `packages/tui/src/terminal-image.ts`: added `deleteKittyImagePlacement(imageId)` (`a=d,d=i`) to remove visible Kitty placements without freeing uploaded image data.
+- `packages/tui/src/main-screen-kitty-cache.ts`: added `MainScreenKittyCache` to track uploaded `(imageId, transmissionGeneration)` entries on the main screen and emit placement-only `a=p` commands for retained images during scrollback replay while freeing removed images with `a=d,d=I`.
+- `packages/tui/src/tui.ts`: wired `MainScreenKittyCache` into `renderScrollbackReplay()`, `fullRender()`, `deleteKittyImages()`, `resetForcedRenderState()`, and `stop()`.
+
+### Why
+
+- `renderScrollbackReplay()` unconditionally emitted `a=d,d=I` and retransmitted every image's full base64 `a=T` payload, amplifying image-heavy session replays to ~208 MB per replay.
+
+### Why an extension could not handle it
+
+- Scrollback replay and Kitty image lifecycle commands are assembled inside `TuiBase`.
+
+### Expected merge conflict zones
+
+- LOW: `packages/tui/src/tui.ts` around `renderScrollbackReplay`, `deleteKittyImages`, `fullRender`, and `stop`; `packages/tui/src/terminal-image.ts` next to `deleteKittyImage`.
+
+## 2026-12-22 - Repaint only the viewport on non-mux Windows terminal resize (senpi#3405, PR #9402)
+
+### What changed
+
+- `packages/tui/src/mux.ts`: added `shouldPreserveScrollbackOnResize(preserveMuxScrollback, platform)` returning `true` for multiplexer sessions and `win32`.
+- `packages/tui/src/tui.ts`: width-change and height-change branches in `doRender()` use `shouldPreserveScrollbackOnResize(preserveMuxScrollback)` so non-multiplexer Windows resizes take `renderMuxViewportRepaint` instead of `fullRender`.
+
+### Why
+
+- Because `fullRender` skips `ESC[3J` on `win32`, every width or height resize in bare Windows Terminal emitted `ESC[2J ESC[H` followed by the entire transcript, appending another full copy to scrollback on every resize.
+
+### Why an extension could not handle it
+
+- Resize handling is internal to `TuiBase.doRender()` and is not exposed to extensions.
+
+### Expected merge conflict zones
+
+- LOW: `packages/tui/src/tui.ts` width-change and height-change branches of `doRender()`, and `packages/tui/src/mux.ts`.
+
+## 2026-12-22 - Recognize herdr and Herdr.app panes as multiplexer sessions (senpi#6247, PR #9401)
+
+### What changed
+
+- `packages/tui/src/mux.ts`: `isMultiplexerSession()` now returns `true` when `HERDR_PANE_ID`, `HC_TERMINAL_ID`, or `HERDR_ENV === "1"` is set, routing herdr and Herdr.app resizes through viewport repaint instead of full screen/scrollback clear.
+
+### Why
+
+- Resizing a split or side panel in herdr or Herdr.app triggered `fullRender(true, true)` (`ESC[2J` + `ESC[3J`), causing visible flicker and wiping scrollback.
+
+### Why an extension could not handle it
+
+- Multiplexer detection runs inside `@earendil-works/pi-tui`'s core render loop before extension hooks.
+
+### Expected merge conflict zones
+
+- LOW: `packages/tui/src/mux.ts` (`isMultiplexerSession`).
+
+## 2026-12-22 - Guard dead-terminal stdout writes during shutdown and setTitle (senpi#8006, PR #9400)
+
+### What changed
+
+- `packages/tui/src/terminal-dead-io.ts`: extracted dead-terminal error classification (`EIO`, `EPIPE`, `ENOTCONN`, numeric errnos 5/32, and Bun message fallback), ref-counted stdin/stdout dead-terminal error dispatchers, and `writeTerminalOutput()`.
+- `packages/tui/src/terminal.ts`: routed `ProcessTerminal.rawWrite()` through `writeTerminalOutput()` and armed the ref-counted `process.stdout` dead-terminal error dispatcher across `start()`, the post-`stop()` grace window, and post-`stop()` writes (`setTitle()`), while keeping non-dead errors (`EBADF`, `EINVAL`) propagating; guarded `restoreOnExit()` raw-mode restoration.
+
+### Why
+
+- Closing a controlling PTY (for example a VS Code terminal or tmux pane) during shutdown/dispose caused `setTitle()` -> `rawWrite()` -> `process.stdout.write()` to raise an unhandled `EIO` (`uncaughtException` on Node, `unhandledRejection` on Bun) after `InteractiveMode.stop()` had already unregistered its stdio error handler.
+
+### Why an extension could not handle it
+
+- `ProcessTerminal.rawWrite()` and stream error dispatchers live inside the core terminal transport; extensions cannot intercept or wrap internal terminal writes.
+
+### Expected merge conflict zones
+
+- LOW: `packages/tui/src/terminal.ts` around `rawWrite`, `start`, `stop`, and `restoreOnExit`.
+
+## 2026-12-19 - Keep the cursor marker inside text with the hardware cursor shown (senpi#9016)
+
+### What changed
+
+- `packages/tui/src/components/editor-line-render.ts`: `renderEditorLine()` makes the cursor grapheme its own fragment whenever the cursor is inside the text, so `cursor.marker` is emitted there with or without a fake cursor; reverse video is applied only when a fake cursor is drawn.
+
+### Why
+
+- With `showHardwareCursor: true` the editor passes `drawFakeCursor: false`, an interior cursor position was not a cut point, no marker was written and the frame hid the hardware cursor (#6890). Terminals that place the IME window at the hardware cursor lost that position too.
+
+### Why an extension could not handle it
+
+- Row composition and cursor-marker placement happen inside the `Editor` render path in `packages/tui`; extensions only see the rendered rows.
+
+### Expected merge conflict zones
+
+- LOW: `packages/tui/src/components/editor-line-render.ts` is fork-only and only `renderEditorLine()` changed.
+
+## 2026-11-19 - Preserve fullscreen Kitty images on redraw (senpi#6968)
+
+### What changed
+
+- `packages/tui/src/tui-alt-screen.ts`: redraw Kitty placements after text and invalidate images when a covered row changes. Split complete cursor-stationary physical placements from safely measurable row text, including composed OSC 8 hyperlinks, preserving their anchor and contiguous transfer chunks.
+
+### Why
+
+- `packages/tui/src/tui-alt-screen.ts`: later row writes, including text after a stationary placement on its own row, could erase parts of a Kitty image.
+
+### Why an extension could not handle it
+
+- `packages/tui/src/tui-alt-screen.ts`: fullscreen frame ordering and image invalidation are owned by the renderer.
+
+### Expected merge conflict zones
+
+- `packages/tui/src/tui-alt-screen.ts`: fullscreen image redraw detection and frame output.
+
+## 2026-12-21 - Cut Intl.Segmenter and rescan overhead from visibleWidth and wrapTextWithAnsi (senpi#9360)
+
+### What changed
+
+- `packages/tui/src/utils.ts`: delegate grapheme-window width measurement to `grapheme-width-cache.ts`, add a single-pass printable-ASCII wrap fast path (`wrap-ascii.ts`), replace string-slicing tokenization with index-based `tokenizeLineWithAnsi` (`wrap-tokens.ts`) so each wrapped row slices once without building intermediate word ropes, cache `AnsiCodeTracker.getActiveCodes()`, parse SGR parameters without regex allocations, and remove intermediate segment arrays in `breakLongWord`.
+- `packages/tui/src/grapheme-width-cache.ts`, `packages/tui/src/wrap-ascii.ts`, `packages/tui/src/wrap-tokens.ts`: cohesive fast-path helpers extracted from `utils.ts` for bounded BMP/astral width, joining, and CJK-break caches, single-pass printable-ASCII wrapping, and allocation-free ANSI token indexing.
+
+### Why
+
+- `visibleWidth` and `wrapTextWithAnsi` accounted for ~40% of CPU samples on 5,000-line mixed transcripts due to per-character `Intl.Segmenter` calls, character-by-character token concatenation, and repeated width rescans.
+
+### Why an extension could not handle it
+
+- Width measurement and ANSI-aware line wrapping are core TUI layout primitives executed on every transcript frame and resize.
+
+### Expected merge conflict zones
+
+- LOW: `packages/tui/src/utils.ts` (net -13 pure LOC vs base; new fast-path helpers live in dedicated fork modules) and its parity tests.
+
+## 2026-12-21 - Bound rendered image lines in a shared BoundedCache and release on dispose (senpi#9313)
+
+### What changed
+
+- `packages/tui/src/components/image.ts`: move per-instance `cachedLines` into a shared `BoundedCache` (`image.rendered-lines`, 8 MiB / 16 entries) charged to `boundedCacheTotals()` and add `dispose()` to release cached lines and `base64Data`.
+
+### Why
+
+- Multi-day TUI sessions with frequent screenshot tool results retained unbounded Kitty/iTerm2 encoded escape sequences per `Image` instance.
+
+### Why an extension could not handle it
+
+- `Image` is a core `@earendil-works/pi-tui` rendering component.
+
+### Expected merge conflict zones
+
+- LOW: `packages/tui/src/components/image.ts`.
+
 ## 2026-12-20 - Keep Kitty images in history when a panel covers their visible tail (senpi#9211)
 
 ### What changed

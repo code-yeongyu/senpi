@@ -1,3 +1,113 @@
+## 2026-12-23 - A failed summary carries the provider's own message
+
+### What changed
+
+- `packages/coding-agent/src/core/compaction/compaction.ts`, `packages/coding-agent/src/core/compaction/compaction-execution.ts`: the error of a failed summary has the provider's message as its `cause`.
+- `packages/coding-agent/src/core/compaction/branch-summarization.ts`: `BranchSummaryResult.providerError` holds it.
+
+### Why
+
+- The error text starts with a label such as "Summarization failed:", which hides the status from the rule that decides whether a session may change models.
+
+### Why an extension could not handle it
+
+- The summaries are requested below the extension API.
+
+### Expected merge conflict zones
+
+- LOW: the two `getSummarizationFailure` call sites and `BranchSummaryResult`.
+
+## 2026-12-22 - A refused cache-friendly summary continues as text (senpi#9482)
+
+### What changed
+
+- `packages/coding-agent/src/core/compaction/compaction.ts` and `packages/coding-agent/src/core/compaction/compaction-execution.ts`: when the provider refuses a summary that replays the native context as too large, the source context is dropped and the bounded text summary, which carries no images, is sent. The text source is prepared only when it is used.
+
+### Why
+
+- The bounded overflow retry covered only the text request, so a 413 on the native one failed the compaction.
+
+### Why an extension could not handle it
+
+- The core summary requests are built and retried inside `compact()`.
+
+### Expected merge conflict zones
+
+- MEDIUM: `generateSummaryWithUsage` in `packages/coding-agent/src/core/compaction/compaction.ts` and `generateTurnPrefixSummary` in `packages/coding-agent/src/core/compaction/compaction-execution.ts`.
+
+## 2026-12-21 - Cache wire token estimates structurally and prune old tool groups in one pass (senpi#9336)
+
+### What changed
+
+- `packages/coding-agent/src/core/compaction/overflow-retry.ts`: validate the per-message wire-token cache against a structural snapshot of the provider-visible fields instead of the JSON-text digest, count CJK over that snapshot while skipping base64 image `data`, compute the base estimate through the transient path so `estimateTokens` does not serialize the message for its cache key, and remove old tool groups and last-turn tool steps in a single linear pass over the history.
+
+### Why
+
+- The summarization budget prune blocked the event loop for ~938 ms synchronously on a large session because every pass re-serialized all messages (including ~49 MB of base64 image payloads) to JSON for cache validation and the CJK scan, and each removed pair rescanned and filtered the whole history (O(N^2)).
+
+### Why an extension could not handle it
+
+- `pruneOldMessagesToBudget`, `boundSummarizationInput`, and the wire-token estimator are core compaction mechanics in `packages/coding-agent/src/core/compaction/`.
+
+### Expected merge conflict zones
+
+- LOW: `estimateWireTokens`, `pruneOldMessagesToBudget`, and `pruneSummarizationInputToBudget` in `overflow-retry.ts`.
+
+## 2026-12-21 - Make cjkExtraChars iterative with ASCII fast-path (senpi#9335)
+
+### What changed
+
+- `packages/coding-agent/src/core/compaction/overflow-retry.ts`: replace `CJK_RUN_RE.matchAll()` in `cjkExtraChars()` with an iterative `charCodeAt` scan skipping ASCII characters in one comparison.
+
+### Why
+
+- Eliminates Unicode regex overhead over large ASCII/base64 payloads and prevents V8 regex stack overflows on 10 MB+ strings during compaction pruning.
+
+### Why an extension could not handle it
+
+- `cjkExtraChars()` is part of core compaction overflow pruning.
+
+### Expected merge conflict zones
+
+- LOW: `cjkExtraChars()` in `overflow-retry.ts`.
+
+## 2026-12-21 - Add append-only structured compaction chunks (senpi#9268)
+
+### What changed
+
+- `packages/coding-agent/src/core/compaction/`: added append-only chunk generation, validation retry, rollups and cap enforcement.
+- `packages/coding-agent/tsconfig.build.json`: resolves the shared chunk declarations emitted by `packages/agent`.
+
+### Why
+
+- Keep earlier chunks byte-stable across compaction cycles.
+
+### Why an extension could not handle it
+
+- Core owns compaction mechanics and must enforce persistence invariants before policy extensions run.
+
+### Expected merge conflict zones
+
+- MEDIUM: `compaction.ts`, `compaction-execution.ts` and compaction settings.
+
+## 2026-12-21 - Share single estimateTokens implementation with ResidentStringMetrics resolver (senpi#9312)
+
+### What changed
+
+- `packages/coding-agent/src/core/compaction/compaction.ts`: accept an optional `StringMetricsResolver` in `estimateTokens()`, `estimateContextTokens()`, and `estimateProjectedContextTokens()` backed by shared `weightedChars()` so spilled messages use the single canonical token estimator across all roles without disk re-hydration.
+
+### Why
+
+- Keeping token estimation in one canonical implementation avoids drift between spilled and rehydrated context usage accounting across message roles.
+
+### Why an extension could not handle it
+
+- Token estimation in `compaction.ts` is invoked directly by core compaction and context usage accounting.
+
+### Expected merge conflict zones
+
+- LOW: `estimateTokens()`, `estimateContextTokens()`, `estimateProjectedContextTokens()`.
+
 ## 2026-12-20 - Remove plain history in one pass (senpi#9089)
 
 ### What changed

@@ -103,6 +103,9 @@ export function createHandoffHintExtension(
 	const acceptances = createReplacementRelay<HandoffHintEvent>();
 	return (pi: ExtensionAPI) => {
 		let ctx: ExtensionContext | undefined;
+		// A turn can settle while other shutdown handlers are still draining.
+		// Only a failed reload restarts this same extension instance.
+		let lifetime: "live" | "reloading" | "closed" = "live";
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		let lastRequestAtMs: number | undefined;
 		let humanStartedTurn = false;
@@ -274,6 +277,8 @@ export function createHandoffHintExtension(
 		});
 
 		pi.on("session_start", async (event, next) => {
+			if (lifetime !== "live" && !(lifetime === "reloading" && event.reason === "reload")) return;
+			lifetime = "live";
 			ctx = next;
 			const accepted = event.reason === "new" ? acceptances.take(event.previousSessionFile) : undefined;
 			if (accepted !== undefined) pi.events?.emit(HANDOFF_HINT_EVENT, accepted);
@@ -281,6 +286,7 @@ export function createHandoffHintExtension(
 			visible = undefined;
 			shownThisCrossing = false;
 			const history = await readHintHistory(next);
+			if (ctx !== next) return;
 			dismissed = history.dismissed;
 			// A session opened with history (a resume, `--continue`, a reload) belongs to whoever opened it, and its
 			// cache aged from the last reply. Arm from there, so reopening a big session the next day warns before
@@ -302,10 +308,12 @@ export function createHandoffHintExtension(
 			hide(ctx);
 		});
 		pi.on("agent_end", (_event, next) => {
+			if (lifetime !== "live") return;
 			ctx = next;
 			lastRequestAtMs = now();
 		});
 		pi.on("agent_settled", (_event, next) => {
+			if (lifetime !== "live") return;
 			ctx = next;
 			arm();
 		});
@@ -314,6 +322,7 @@ export function createHandoffHintExtension(
 			arm();
 		});
 		pi.on("model_select", (_event, next) => {
+			if (lifetime !== "live") return;
 			ctx = next;
 			arm();
 		});
@@ -321,9 +330,11 @@ export function createHandoffHintExtension(
 			lastRequestAtMs = now();
 			if (timer !== undefined) arm();
 		});
-		pi.on("session_shutdown", () => {
+		pi.on("session_shutdown", (event) => {
+			lifetime = event.reason === "reload" ? "reloading" : "closed";
 			disarm();
 			ctx = undefined;
+			visible = undefined;
 		});
 	};
 }

@@ -95,6 +95,12 @@ function parseEntry(name: string, raw: unknown, options: ParseOptions, diagnosti
 	const aliased = applyPiServerAliases(name, raw as Raw);
 	diagnostics.push(...aliased.diagnostics);
 	const server = withoutUnknownKeys(name, aliased.server, diagnostics);
+	if (server.seedCatalog !== undefined) {
+		return {
+			kind: "invalid",
+			problem: `mcpServers.${name}.seedCatalog: only an extension's registerMcpServer declaration may ship a seedCatalog`,
+		};
+	}
 	if (
 		options.source !== "global" &&
 		server.command === undefined &&

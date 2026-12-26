@@ -28,7 +28,7 @@ describe("build-binaries.yml release recovery wiring (senpi#4173, senpi#6851)", 
 		assert.ok(job["timeout-minutes"] <= 15, `publish-npm timeout ${job["timeout-minutes"]}`);
 		assert.ok(job.steps.every((s) => !/gh run watch|await-dispatched-run|run view/.test(s.run ?? "")), "publish-npm still polls the publish run");
 		const dispatch = job.steps.find((s) => s.id === "dispatch");
-		assert.match(dispatch.run, /gh workflow run publish-npm\.yml -f version="\$\{VERSION\}" -f publish-only=true -f build_run_id="\$\{BUILD_RUN_ID\}"/);
+		assert.match(dispatch.run, /gh workflow run publish-npm\.yml --ref "\$\{RELEASE_TAG\}" -f version="\$\{VERSION\}" -f publish-only=true -f build_run_id="\$\{BUILD_RUN_ID\}"/);
 		assert.equal(dispatch.env.BUILD_RUN_ID, "${{ github.run_id }}");
 		assert.equal(publishWorkflow.on.workflow_dispatch.inputs.build_run_id.default, "");
 	});

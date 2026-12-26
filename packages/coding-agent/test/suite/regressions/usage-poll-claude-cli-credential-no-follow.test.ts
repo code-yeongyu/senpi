@@ -27,7 +27,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 	};
 });
 
-const { readClaudeCliAccessToken } =
+const { readClaudeCliLogin } =
 	await import("../../../src/core/extensions/builtin/anthropic-subscription/claude-cli-account-dir.ts");
 
 const NOW = 1_800_000_000_000;
@@ -55,7 +55,7 @@ describe("reading the claude CLI credential file", () => {
 		swap.target = file;
 		swap.outside = outside;
 
-		expect(await readClaudeCliAccessToken(accountDir, NOW)).toBeUndefined();
+		expect(await readClaudeCliLogin(accountDir, NOW)).toEqual({ kind: "unreadable" });
 	});
 
 	it("still reads an ordinary credential file", async () => {
@@ -65,6 +65,6 @@ describe("reading the claude CLI credential file", () => {
 		mkdirSync(accountDir);
 		writeFileSync(join(accountDir, ".credentials.json"), credentials("dummy-account-token"));
 
-		expect(await readClaudeCliAccessToken(accountDir, NOW)).toBe("dummy-account-token");
+		expect(await readClaudeCliLogin(accountDir, NOW)).toEqual({ kind: "token", accessToken: "dummy-account-token" });
 	});
 });

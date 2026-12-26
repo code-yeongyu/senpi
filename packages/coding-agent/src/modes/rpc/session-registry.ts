@@ -275,4 +275,14 @@ export class RpcSessionRegistry {
 			}
 		}
 	}
+	/** Releases settled in-memory caches and resident strings across open sessions (senpi#7966). */
+	releaseSettledMemory(): number {
+		let released = 0;
+		for (const entry of this.entries.values()) {
+			if (entry.state !== "open" || entry.speculative || !entry.runtime) continue;
+			entry.runtime.session.releaseSettledSessionMemory({ aggressive: true });
+			released++;
+		}
+		return released;
+	}
 }

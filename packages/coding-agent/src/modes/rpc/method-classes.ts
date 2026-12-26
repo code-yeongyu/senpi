@@ -297,6 +297,9 @@ export const RPC_METHOD_CLASS = {
 	resolve_path: "device_admin",
 	// Answers a session file's path and its folder, which is what makes a path-naming open_session device_admin.
 	find_session: "device_admin",
+	// Both name a host path; one tells what the agent may do without asking, the other changes it.
+	list_remembered_permissions: "device_admin",
+	remove_remembered_permission: "device_admin",
 	login_start: "device_admin",
 	login_cancel: "device_admin",
 	login_api_key: "device_admin",

@@ -124,6 +124,7 @@ export interface ModelInfo {
 	id: string;
 	contextWindow: number;
 	reasoning: boolean;
+	releaseDate?: string;
 	supportedThinkingLevels?: ThinkingLevel[];
 }
 

@@ -84,7 +84,7 @@ const WINDOWS_HIDE_SPAWNS: readonly SpawnSite[] = [
 	},
 	{
 		file: "packages/coding-agent/src/core/extensions/builtin/mcp/diagnose.ts",
-		anchor: 'killSignal: "SIGKILL",',
+		anchor: "maxBuffer: Number.POSITIVE_INFINITY,",
 		windowLines: 6,
 	},
 	{

@@ -1,4 +1,4 @@
-import type { Component, Container, Text } from "@earendil-works/pi-tui";
+import type { Component, Container } from "@earendil-works/pi-tui";
 import { Spacer } from "@earendil-works/pi-tui";
 import { appendTipLine } from "./tip-line.ts";
 
@@ -12,12 +12,12 @@ export function appendStartupHeader(
 	container: Container,
 	header: Component,
 	tipLine: string | undefined,
-): Text | undefined {
+): ((visible: boolean) => void) | undefined {
 	container.addChild(new Spacer(1));
 	container.addChild(header);
 
-	const tipComponent = tipLine ? appendTipLine(container, tipLine) : undefined;
+	const setTipVisible = tipLine ? appendTipLine(container, tipLine) : undefined;
 
 	container.addChild(new Spacer(1));
-	return tipComponent;
+	return setTipVisible;
 }

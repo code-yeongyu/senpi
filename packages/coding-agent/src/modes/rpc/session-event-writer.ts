@@ -201,7 +201,7 @@ export class SessionEventWriter extends SessionEventWriterDestinations {
 	 * about the host. If the connection is gone the record is dropped rather than queued - a
 	 * position is worthless to a client that already left.
 	 */
-	sendOpenQueued(connection: string, record: RpcOpenQueuedEvent): void {
+	sendOpenQueued(connection: string | undefined, record: RpcOpenQueuedEvent): void {
 		// Reconstruct so desktop `refresh-senpi-events.ts` sees a literal `type:` site in this file.
 		const wire: RpcRecord = {
 			type: "queued",
@@ -209,7 +209,15 @@ export class SessionEventWriter extends SessionEventWriterDestinations {
 			position: record.position,
 			in_flight: record.in_flight,
 		};
-		const target = this.fanout.get(connection);
+		const target = connection === undefined ? undefined : this.fanout.get(connection);
+		if (connection === undefined && this.fanout.isEmpty()) {
+			const line = serializeJsonLine(wire);
+			if (this.exceedsStdioCapacity(line)) return;
+			this.records.append(this.controlQueue, wire);
+			this.markReady(this.controlQueue);
+			this.requestFlush();
+			return;
+		}
 		if (target === undefined) return;
 		target.actor.enqueue(serializeJsonLine(wire));
 		this.requestFlush();

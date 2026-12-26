@@ -1,10 +1,6 @@
 # Senpi Repository Guide
 
-Generated: 2026-08-24
-Commit: `baf15a54d`
-Branch: `initdeep-refresh-20260824`
-
-Senpi is an extension-first coding-agent monorepo. Keep changes scoped, preserve upstream mergeability, and read the nearest `AGENTS.md` plus every applicable `changes.md` before editing.
+Senpi is an extension-first coding-agent monorepo. Keep changes scoped, preserve upstream mergeability, and read the nearest `AGENTS.md` plus every applicable `changes.md` before editing. The nested `AGENTS.md` files hold the file-level maps and package rules that this file leaves out.
 
 ## MANDATORY EXECUTION PROTOCOLS — NON-NEGOTIABLE
 
@@ -35,7 +31,7 @@ Senpi is an extension-first coding-agent monorepo. Keep changes scoped, preserve
 | Area | Purpose |
 |---|---|
 | `packages/ai/` | Provider-neutral streaming, models, auth, API implementations |
-| `packages/agent/` | Browser-safe agent loop plus optional Node harness |
+| `packages/agent/` | Browser-safe agent loop, tool execution, durable harness and sessions, transport and conformance contracts |
 | `packages/coding-agent/` | `senpi` CLI, sessions, extensions, RPC, interactive mode |
 | `packages/tui/` | Differential terminal renderer and editor primitives |
 | [packages/chord/](packages/chord/AGENTS.md), `packages/protocol/`, `packages/server/`, `packages/client/` | Chord composes facets and services. The server and client exchange service payloads through framed CBOR envelopes. |
@@ -45,7 +41,12 @@ Senpi is an extension-first coding-agent monorepo. Keep changes scoped, preserve
 | `packages/evals/` | Model-backed eval suites over real `AgentSession`; spends tokens by design |
 | `packages/pty/` | TypeScript PTY loader, sessions, registry, vendored prebuilds, pipe fallback |
 | `packages/senpi-codemode/` | Source-only persistent-kernel `eval` extension (js/py/rb/jl kernels) |
+| `packages/machine-ops/` | Engine-free file and process operations shared by built-in tools and remote executors |
 | `crates/senpi-pty/` | Rust/N-API native PTY implementation and ABI owner |
+| `crates/senpi-grep/`, `crates/senpi-socket-secret/` | Rust/N-API native grep, and the Windows adapter for the RPC socket secret |
+| `native/shell/` | Pin, notices and overlay for the bundled Windows shell |
+| `changes/unreleased/` | One change fragment per pull request |
+| `specs/tla/`, `spec/compaction/` | TLA models of lifecycle contracts, and the compaction design |
 | `scripts/` | Build, validation, release, lock and environment tooling |
 | `bench/` | Benchmark baselines and improvement ledger (data only; run via `scripts/run-pr530-benchmarks.mjs`) |
 | `.github/` | CI/release/issue automation plus committed merge and release agent drivers |
@@ -57,37 +58,34 @@ Senpi is an extension-first coding-agent monorepo. Keep changes scoped, preserve
 | Task | Start here |
 |---|---|
 | Add a feature to the CLI | `packages/coding-agent/src/core/extensions/builtin/` |
-| Change provider/API behavior | `packages/ai/src/api/` then `packages/ai/src/providers/` |
+| Change CLI modes, RPC, tests or examples | the maps in [packages/coding-agent/AGENTS.md](packages/coding-agent/AGENTS.md) |
+| Change provider/API behavior | `packages/ai/src/api/` then `packages/ai/src/providers/`; user docs in `packages/coding-agent/docs/providers.md` |
 | Change Cursor transport or exec bridging | `packages/ai/src/api/cursor-agent/`, `packages/coding-agent/src/core/cursor-exec-bridge.ts` |
 | Change agent-loop semantics or the harness | `packages/agent/src/agent-loop.ts`, `packages/agent/src/harness/` |
 | Change interactive rendering | `packages/coding-agent/src/modes/interactive/` and `packages/tui/src/` |
-| Change RPC | `packages/coding-agent/src/modes/rpc/` |
-| Add or change coding-agent tests or examples | `packages/coding-agent/test/`, `packages/coding-agent/examples/` |
 | Change PTY behavior | `packages/pty/` and, for native behavior, `crates/senpi-pty/` |
-| Change model/provider runtime or docs | `packages/ai/src/{models.ts,auth,providers}`, `packages/coding-agent/docs/providers.md` |
 | Change compaction | mechanics in `packages/coding-agent/src/core/compaction/`; policy in `packages/coding-agent/src/core/extensions/builtin/compaction/` |
 | Change wire protocol or remote sessions | Chord service payloads in `packages/chord/src/services/`; framing and envelopes in [packages/protocol/](packages/protocol/AGENTS.md); consumers in `packages/server/` and [packages/client/](packages/client/AGENTS.md) |
-| Change eval prompt/rendering | `packages/senpi-codemode/src/{prompt,tool,kernels}/` |
 | Audit changelogs or prepare a release | `.github/agent/commands/cl.md`, `scripts/release.mjs`, `scripts/release-packages.mjs` |
 
 ## CODE MAP
 
 Runtime flow: `packages/ai` (models/auth -> providers -> API) feeds `packages/agent/src/agent-loop.ts`, driven by `packages/coding-agent/src/core` into interactive | print | RPC; `packages/tui` renders, `packages/pty` -> `crates/senpi-pty` runs terminals, and `packages/protocol` (framed CBOR) links `packages/server` and `packages/client`.
 
-| Symbol / file | Role | Notes |
-|---|---|---|
-| `packages/coding-agent/src/core/agent-session.ts` | Session runtime core | Highest-risk file in the repo |
-| `packages/coding-agent/src/modes/interactive/interactive-mode.ts` | Interactive loop | Components under `packages/coding-agent/src/modes/interactive/components/` |
-| `packages/agent/src/agent-loop.ts` | Browser-safe agent loop | Reached via `packages/coding-agent/src/core/sdk.ts` |
-| `packages/coding-agent/src/core/extensions/builtin/index.ts` | `builtinExtensions` order | The only authority on registration order; do not copy a number from prose |
-| `packages/ai/src/api/cursor-agent/gen/agent_pb.ts` | Generated protobuf-es | Regenerate, never hand-edit |
-| `packages/tui/src/index.ts` | Renderer barrel | Consumer coupling point for coding-agent and senpi-codemode |
-
 ## COMMANDS
 
-- Install dependencies: `bun install --ignore-scripts`. After an approved dependency change, `bun run refresh-lock` (lockfile + registry metadata + install-lock).
-- Full static validation after code changes: `bun run check` (oxlint, `bun fmt` with `.oxfmtrc.json`, the lint ratchet, pinned-deps/ts-imports/install-lock checks, `check:claude-sdk-platform-lock`, `bun check` (the pinned Bun type checker), browser-smoke). It runs no tests; CI runs the same commands, so keep them in sync. Broad validation: `bun run test` runs `test:scripts`, then `scripts/run-workspaces.mjs` runs every workspace `test` script with the package manager you invoked, so `bun run test`, `npm run test`, and `pnpm run test` run the same suites the same way. `packages/coding-agent` runs alongside the other workspaces (which keep path order, one at a time) when `os.availableParallelism()` is at least 8 (`RUN_WORKSPACES_PARALLELISM` overrides the count); below that the run is fully sequential. `bun run test:serial` is the same suite strictly sequential in path order, the reference a concurrent run must match test for test.
-- Narrow tests run from the package root using that package's test command (`bun run --cwd packages/<pkg> test -- <args>`), or from the repository root through the runner (`bun run test --workspace packages/<pkg> -- <args>`, which runs the scripts tests first). Runners differ: Vitest for `ai`, `coding-agent`, `senpi-codemode`, `session-backends/sqlite-node`; `bun test --isolate` for `server`, `telemetry`, `session-backends/sqlite-bun`; `node --test --import tsx` for `tui`; `node --test` for `scripts/` (`bun run test:scripts`) and `.agents/skills/senpi-qa/scripts/lib/`.
+- Install dependencies: `bun install --ignore-scripts`. After an approved dependency change, run `bun run refresh-lock`. It does not refresh the platform locks; `scripts/AGENTS.md` names their generators.
+- Full static validation after code changes: `bun run check`. The root `check` script in `package.json` is the list of gates: lint, format, types, dependency pins, locks, import rules, entry graphs, browser smoke and the realm census. It runs no tests.
+- The CI `Static checks` job runs the same script, so keep them in sync. It also runs `bun run knip:check` (unused files, exports and dependencies) and `cargo fmt --all --check`, which `check` does not include.
+- Broad validation: `bun run test` runs `test:scripts`, then every workspace `test` script with the package manager you invoked. It may run `packages/coding-agent` next to the other workspaces; `bun run test:serial` is the strictly sequential reference that a concurrent run must match test for test. `scripts/AGENTS.md` describes the runner.
+- Narrow tests run from the package root using that package's test command (`bun run --cwd packages/<pkg> test -- <args>`), or from the repository root through the runner (`bun run test --workspace packages/<pkg> -- <args>`, which runs the scripts tests first).
+  - The Vitest `test` scripts are already in run mode, so do not pass `--run` again.
+  - The `test` scripts of `tui`, `pty`, `machine-ops` and `senpi-codemode` already select the whole suite, so an added path does not narrow them. From the package, run `node ../../scripts/run-tests.mjs vitest run <path>` for the three Vitest ones, and `node ../../scripts/run-tests.mjs node --test --import tsx --import ./test/setup-multiplexer-env.mjs <path>` for `tui`. Keep the `run-tests.mjs` wrapper: it isolates the temp and agent directories.
+- Runners differ:
+  - `bun test --isolate`: `server`, `telemetry`, `session-backends/sqlite-bun`.
+  - `node --test --import tsx`: `tui`.
+  - `node --test`: `scripts/` (`bun run test:scripts`) and `.agents/skills/senpi-qa/scripts/lib/`.
+  - Vitest: every other package. `client` and `protocol` run it under Bun, the rest under Node.
 - Model catalog data: `bun run hydrate:model-data`, verified by `check:model-data`, from the repository root.
 - Never run `bun run dev` in this repository.
 
@@ -97,7 +95,12 @@ Runtime flow: `packages/ai` (models/auth -> providers -> API) feeds `packages/ag
 - TypeScript under `packages/*/src`, `packages/*/test`, and `packages/coding-agent/examples` must use erasable syntax. Avoid `any` and verify external types in `node_modules`.
 - Imports are top-level by default. Inline or dynamic imports are forbidden except existing documented lazy/browser-safe boundaries such as `packages/ai/src/api/*.lazy.ts` and credential probes.
 - Do not hardcode TUI keys; add defaults to `packages/tui/src/keybindings.ts` or `packages/coding-agent/src/core/keybindings.ts`.
-- Never hand-edit generated sources: `packages/ai/src/models.generated.ts`, generated provider shards and `packages/ai/src/providers/data/*.json` (regenerate via `packages/ai/scripts/generate-models.ts`), `packages/ai/src/api/cursor-agent/gen/agent_pb.ts` (`buf generate` + `scripts/transform-cursor-agent-proto.mjs`), `crates/senpi-pty/index.{js,d.ts}` (napi-rs), and `packages/coding-agent/install-lock/*`. Builtin extension registration order is authoritative only in `builtin/index.ts` — never quote a registration number from prose.
+- Never hand-edit generated sources; regenerate them:
+  - `packages/ai/src/models.generated.ts`, the generated `packages/ai/src/providers/*.models.ts` shards, `packages/ai/src/providers/data/*.json`, `packages/ai/src/api/cursor-agent/gen/agent_pb.ts` and `packages/ai/src/api/devin-agent/gen/cascade_pb.ts`: commands in `packages/ai/scripts/AGENTS.md`.
+  - `crates/senpi-pty/index.{js,d.ts}` and `crates/senpi-grep/index.{js,d.ts}`: commands in each crate's `AGENTS.md`.
+  - `packages/coding-agent/install-lock/*`: `bun run install-lock:coding-agent`.
+  - `packages/coding-agent/src/utils/bundled-shell-pin.generated.ts`: `node scripts/shell-pin.mjs --write-constant`.
+- Several copies of the engine can share one JavaScript realm. Classify every new module-scope binding that can hold state in `scripts/realm-census.json`, or `bun run check` fails. State that one copy writes and another reads goes through `packages/realm-registry`.
 - Root `package.json` scripts reach workspaces only through `node scripts/run-workspaces.mjs`; never `npm run --workspaces`, `npm --workspace=<name> run`, `npm --prefix <dir> run`, or `cd <dir> && npm run` (`scripts/root-workspace-scripts.test.mjs` fails the manifest). Those shapes hardcode npm, and under bun the flag-after-name form re-entered the root script forever.
 - Ask before removing intentional functionality; backward compatibility is opt-in, not automatic.
 - Changing fork-specific source behavior means reading the nearest `changes.md` first and writing its entry in the same verified increment, not in a follow-up. Merges resolve tracker files to `ours`, so a stale entry misleads the next upstream sync.
@@ -107,7 +110,7 @@ Runtime flow: `packages/ai` (models/auth -> providers -> API) feeds `packages/ag
 ## CHANGES.MD TRACKER POLICY
 
 - Upstream ownership is pinned by `.github/upstream.json` (`badlogic/pi-mono` tag + sha): a production path in that pinned tree is upstream-owned; a path absent from it (and not a rename destination) is fork-only and exempt.
-- Production scope is every changed path except: `changes.md` trackers and `.github/upstream.json`; lockfiles (`package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `Cargo.lock`, `*.lock`, `*.lock.json`); non-production metadata (`.gitignore`, `LICENSE`, `test.sh`); test/fixture/example/doc trees (`__tests__`, `tests`, `fixtures`, `examples`, `docs`) plus `*.test.*`/`*.spec.*`; `.md`/`.mdx`; and `*.generated.{ts,mts,cts,js}` sources.
+- Production scope is every changed path except: `changes.md` trackers and `.github/upstream.json`; lockfiles (`package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `Cargo.lock`, `*.lock`, `*.lock.json`); non-production metadata (`.gitignore`, `LICENSE`, `test.sh`); test/fixture/example/doc trees (`__tests__`, `test`, `tests`, `fixture`, `fixtures`, `examples`, `doc`, `docs`) plus `*.test.*`/`*.spec.*`; `.md`/`.mdx`; and `*.generated.*` JavaScript and TypeScript sources.
 - Every upstream-owned production path must be covered in its exact nearest ancestor `changes.md` (a fragment block for that tracker counts) — never a farther tracker — by an entry naming that exact repo-relative path under all four canonical headings: `What changed`, `Why`, `Why an extension could not handle it`, `Expected merge conflict zones`.
 - Tracker coverage is independent of the release changelog: `no-changelog` waives only the CHANGELOG.md entry, never changes.md, and coverage never substitutes for a required CHANGELOG.md entry.
 - A pin-sync PR — one that edits `.github/upstream.json` — exempts upstream-owned paths that exactly match the new pinned tree, but paths still divergent from the new pin are integration repairs and must gain coverage from tracker entries in the same PR.
@@ -115,12 +118,13 @@ Runtime flow: `packages/ai` (models/auth -> providers -> API) feeds `packages/ag
 
 ## QUALITY GATES
 
-- Any runtime change under `packages/{ai,agent,coding-agent,tui,pty,senpi-codemode}` (the release-managed set) plus `crates/senpi-pty` requires scoped tests, `bun run check`, and real CLI QA through `.agents/skills/senpi-qa/`.
-- Save QA receipts under `local-ignore/qa-evidence/<YYYYMMDD>-<slug>/`; no evidence means no commit or push. The receipts stay local: summarize them in the PR body (decisive excerpt plus a `sha256sum` line per file) and never `git add -f` them; `scripts/tracked-harness-artifacts-audit.test.mjs` fails when any path under `.omo/`, `local-ignore/`, `.qa-evidence/` or `qa-evidence/` is tracked. Evidence, logs, comments, and PR bodies must never contain tokens, credentials, auth headers, cookies, or raw environment dumps.
+- Any runtime change under `packages/{ai,agent,coding-agent,tui,pty,senpi-codemode}` (the packages whose `src/` the changelog gate treats as runtime source) plus `crates/senpi-pty` requires scoped tests, `bun run check`, and real CLI QA through `.agents/skills/senpi-qa/`.
+- Save QA receipts under `local-ignore/qa-evidence/<YYYYMMDD>-<slug>/`; no evidence means no commit or push. The receipts stay local: summarize them in the PR body (decisive excerpt plus a `sha256sum` line per file) and never `git add -f` them; `scripts/tracked-harness-artifacts-audit.test.mjs` fails when any path under `.omo/` (except `.omo/init-deep.json`), `local-ignore/`, `.qa-evidence/` or `qa-evidence/` is tracked. Evidence, logs, comments, and PR bodies must never contain tokens, credentials, auth headers, cookies, or raw environment dumps.
 - Default/unit tests must not spend tokens or require real credentials; coding-agent tests use the faux provider and `packages/coding-agent/test/suite/harness.ts` (the legacy `test/test-harness.ts` must not be extended).
 - Tests added or changed run directly until green. New coding-agent lifecycle tests go in `test/suite/`; when a regression test fixes a GitHub issue, add a comment with the issue number next to the test; the flat `test/*.test.ts` root cluster is legacy placement and must not grow.
-- Test quarantine is a safety boundary: `test/setup.ts` forces `SENPI_CODING_AGENT_DIR` into a temp dir and always wins over an inherited value. Never reintroduce an `if (!process.env.SENPI_CODING_AGENT_DIR)` short-circuit — that once deleted a real user agent dir.
-- Live/credentialed surfaces are opt-in only: `packages/ai/test/live-api-gates.ts` (`PI_ENABLE_*`), `packages/coding-agent/test/integration/` (`PI_RUN_INTEGRATION=1`), `packages/evals` (`bun run eval --provider X --model Y`). `packages/evals/.eval/` artifacts hold prompts and responses — treat as sensitive.
+- Test quarantine is a safety boundary: `packages/coding-agent/test/setup.ts` forces `SENPI_CODING_AGENT_DIR` into a temp dir and always wins over an inherited value. Never reintroduce an `if (!process.env.SENPI_CODING_AGENT_DIR)` short-circuit: that once deleted a real user agent dir. `packages/coding-agent/test/AGENTS.md` has the full contract.
+- Live/credentialed surfaces are opt-in only: `packages/ai/test/live-api-gates.ts` (`PI_ENABLE_*`), `packages/coding-agent/test/integration/` (`PI_RUN_INTEGRATION=1`), `packages/evals` (`PI_PROVIDER=X PI_MODEL=Y bun run eval`; `--provider`/`--model` flags on the root script reach only its documentation half). `packages/evals/.eval/` artifacts hold prompts and responses, so treat them as sensitive.
+- Unset provider API keys before a full test run: some older `packages/ai` and `packages/coding-agent` suites still activate on a key alone and make paid calls.
 - Async tests subscribe before triggering, with bounded deadlines or fake timers; fixed sleeps survive only at genuine OS boundaries and must not be copied from legacy tests.
 - Documentation-only changes use focused validators and `git diff --check`, not runtime QA — but `packages/coding-agent/docs/` ships in the tarball and is test-asserted, so doc edits there can fail CI.
 - For manual checks of the interactive TUI in a controlled tmux terminal, load and follow `.senpi/skills/interactive-testing.md`.
@@ -139,6 +143,7 @@ Method source: openclaw test-audit skill.
 ## DEPENDENCIES AND INFRA
 
 - Treat dependency and lockfile diffs as code: pin direct external dependencies exactly, use `--ignore-scripts` for install/lock refreshes. The pre-commit hook allows workspace-metadata-only refreshes; other lockfile changes require explicit `PI_ALLOW_LOCKFILE_CHANGE=1` approval.
+- Node floors differ. The root, `ai`, `agent`, `tui`, `pty`, `machine-ops`, `senpi-codemode` and `coding-agent` require Node 24. `chord`, `client`, `protocol`, `server`, `telemetry`, `realm-registry` and `session-backends/sqlite-node` declare `>=22.19.0`, so keep their code working there.
 - Keep shared environment surfaces synchronized: dependency, Node, provider/env, QA-channel, build-command, and forwarded-port changes must update `scripts/devenv-setup.mjs`, `.devcontainer/devcontainer.json`, and related references together, keeping root `package.json` workspaces and `pnpm-workspace.yaml` aligned with any workspace-package move or rename.
 - Never publish an `npm-shrinkwrap.json`. Regenerate `packages/coding-agent/install-lock/` with `bun run install-lock:coding-agent`.
 - External registry entries in root and installer locks must preserve both npm tarball `resolved` URLs and `integrity` hashes; incomplete merge results are invalid even when dependency topology still resolves.
@@ -154,19 +159,16 @@ Method source: openclaw test-audit skill.
 
 ## RELEASE NOTES
 
-- Releases use CalVer and lockstep-version the packages in `scripts/release-packages.mjs`; the pipeline runs `.github/agent/` drivers -> `scripts/release.mjs` -> `publish-npm.yml` -> `build-binaries.yml` / `native-prebuilds.yml`.
+- Releases use CalVer and lockstep-version the packages in `scripts/release-packages.mjs`. After the `.github/agent/release-driver.md` audit, the pipeline is:
+  1. A `publish-npm.yml` prepare run calls `scripts/release.mjs`, which pushes `main` and the tag.
+  2. The tag push starts `build-binaries.yml`, which calls `native-prebuilds.yml` and builds the binaries.
+  3. `build-binaries.yml` dispatches `publish-npm.yml` in `publish-only` mode, which publishes to npm.
 - Release only from clean `main` after changelog audit and release smoke tests; `scripts/release.mjs` owns versioning, generated artifacts, checks, commits, tag, and push.
-- Never rerun the release script after its tag is pushed; failed publishing is retried from the existing tag workflow. Publishing is fork-scoped: `scripts/publish.mjs` rewrites private `@earendil-works/pi-*` packages into public `@code-yeongyu/senpi-*` manifests, and upstream names never appear on npm.
-- For release preparation, local release smoke tests, publishing, and recovery, load and follow `.senpi/skills/release.md`; it points at `.github/agent/release-driver.md` and the two-phase `publish-npm.yml` flow.
-
-## NOTES
-
-- Deep guidance lives in ~60 nested `AGENTS.md` files holding the file-level maps this root omits; read the nearest one before editing. `packages/coding-agent` is by far the largest package (~105k LOC with tests).
-- `packages/ai` tests alias `@earendil-works/pi-telemetry` to telemetry source, so telemetry breakage fails AI tests. Node floors differ: packages require >=22.19.0, root and CI use Node 24.
-- `packages/tui` uses tabs in source and its own `node --test` runner — do not apply coding-agent test habits there. `packages/coding-agent/bin/senpi` is only a symlink to built output; launcher logic lives in `packages/coding-agent/src/cli.ts` / `packages/coding-agent/src/bun-runtime.ts`.
+- Never rerun the release script after its tag is pushed; failed publishing is retried from the existing tag workflow. Publishing is fork-scoped: `scripts/publish.mjs` rewrites private `@earendil-works/pi-*` packages into public `@code-yeongyu/senpi-*` manifests; never publish a package under an upstream name.
+- For release preparation, local release smoke tests, publishing, recovery, and the emergency hotfix route, load and follow `.senpi/skills/release.md`; it points at `.github/agent/release-driver.md` and the two-phase `publish-npm.yml` flow.
 
 ## MERGE RULE
 
-PR CI green -> merge. A pull request runs the light CI set (`ci / Check and test`) plus the `Changelog gate`; once both are green it merges with a merge commit. Nothing else gates a merge: no review-claim label, no full-matrix label, no local test receipt, no merge train.
+PR CI green -> merge. A pull request runs the light CI set (`ci / Check and test`), which its diff can widen (`.github/AGENTS.md` lists when), plus the `Changelog gate`; once both are green it merges with a merge commit. Nothing else gates a merge: no review-claim label, no full-matrix label, no local test receipt, no merge train.
 
-`main` runs the full suite (Linux heavy jobs plus the macOS/Windows legs) on every push after the merge. A red `main` run opens an automatic revert PR of the merge that turned it red (`.github/workflows/auto-revert.yml`, `scripts/auto-revert.mjs`), comments on the original PR, and auto-merges the revert once its own CI is green. To land the change again, fix it and open a new PR.
+`main` runs the full suite (Linux heavy jobs plus the macOS/Windows legs) on pushes after the merge. A newer push replaces a run that is still queued, so one run can cover several merges. A red `main` run opens an automatic revert PR of the merge that turned it red (`.github/workflows/auto-revert.yml`, `scripts/auto-revert.mjs`), comments on the original PR, and auto-merges the revert once its own CI is green. To land the change again, fix it and open a new PR.

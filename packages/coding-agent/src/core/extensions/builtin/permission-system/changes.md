@@ -1,5 +1,87 @@
 # Permission System Builtin Extension
 
+## 2026-12-25 - Remembered permission rules can be listed and removed (senpi#8870)
+
+### What changed
+
+- `storage.ts`: every write of a project's store, the import of the legacy file included, takes one file lock; `appendApproved` writes only rules that would load again and returns them.
+- `storage.ts`: `clearApproved` and `compactApproved`, which nothing called, are gone.
+- `service.ts`, `index.ts`: a session drops its own copy of an answer once the store has it, notes the store's version before it reads the rules, and carries unstored answers over a preset change as answers. So a removed rule asks again everywhere, also when it goes while a session starts.
+
+### Why
+
+- A client must show a person the "Always allow" rules of a project and take them back, without editing the store file.
+
+### Why an extension could not handle it
+
+- The store and the sessions' copies belong to the permission system, and host commands are the engine's own.
+
+### Expected merge conflict zones
+
+- LOW: `persistAlways` and the shutdown handler in `index.ts`.
+
+## 2026-12-25 - A long quoted argument costs lookups only up to the longest path the system takes (senpi#9642)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/permission-system/path-facts.ts`: `longestLookup` cuts a path at the length no system call goes beyond, between two names. `PathFacts.resolves` says whether `realpath` answers.
+- `packages/coding-agent/src/core/extensions/builtin/permission-system/external-dir.ts`, `packages/coding-agent/src/core/extensions/builtin/permission-system/decide-target.ts`: the climbs to the existing ancestors in `resolveExternalPath` and `canonicalForCompare` start there and not at the end of the path. When that start resolves, `canonicalForCompare` still climbs from the full text, because the `realpath` of glibc takes a text of any length. The climbs themselves do not change.
+
+### Why
+
+- A quoted argument that starts with `/` is read as one path. Each climb made one lookup per name, and each lookup kept the whole text up to that name, although no system call takes a path that long. The memory of one command grew with the number of names times its length.
+
+### Why an extension could not handle it
+
+- This is the built-in permission extension.
+
+### Expected merge conflict zones
+
+- LOW: the first lines of the two climbs.
+
+## 2026-12-25 - Command rules and the outside-folder question read a shell command with one reader
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/permission-system/bash-command-segments.ts`: the lexer reads a nested command in place, up to its closing sign, and splits words by the shell's own rules. Where shells differ on a text, `analyzeBashCommand()` answers `unparsed`. `readBashWords()` returns every word of a command, with expansions kept apart, within a fixed number of steps.
+- `packages/coding-agent/src/core/extensions/builtin/permission-system/shell-path-words.ts` (new): turns those words into the paths they can name, within a fixed amount of work. A command that cannot be read to its end, or is too long for that, names `/`, so it asks.
+- `packages/coding-agent/src/core/extensions/builtin/permission-system/external-dir.ts`: `extractExternalPaths()` uses them. An "Allow always" on `/` remembers `/` alone.
+- `packages/coding-agent/src/core/extensions/builtin/permission-system/parsers.ts`: an "Allow always" is not remembered for a folder whose name holds a `*` or `?`. Rules saved earlier stay as they are.
+- `specs/tla/shell-path-question.tla.ts` (new): the property the question has to keep.
+
+### Why
+
+- Both checks have to see the words the shell sees.
+- The question reads what a command names; it does not follow what a program or a script computes while it runs.
+
+### Why an extension could not handle it
+
+- The command rules and the outside-folder question are part of the built-in `bash`, `bash_input` and `monitor` parsers.
+
+### Expected merge conflict zones
+
+- HIGH: `Lexer` in `bash-command-segments.ts`; LOW: the end of `external-dir.ts`, `withExternalDirectoryRequests()` in `parsers.ts`.
+
+## 2026-12-23 - Full access no longer asks for a path the user cannot look up (senpi#6825)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/permission-system/external-spellings.ts`: a path behind a folder closed to this user (`EACCES` or `EPERM`, confirmed with `stat("<path>/.")`) no longer caps an allow to `ask` when the rules allow every external path. A link the system follows although looking at it fails, loops, hop exhaustion, timeouts and other errors still do.
+- `packages/coding-agent/src/core/extensions/builtin/permission-system/service.ts`: `allowsEveryExternalPath()` says when the rules allow every external path. Under full access the person chose, that is when no rule that covers `external_directory` is a deny. Otherwise every such rule has to be an allow and one of them has to have the pattern `*`. It speaks for the rules only. The built-in check in `decideTarget()` that refuses the approvals store (`protectedStorePath`) is no rule and still applies under full access, on the paths the lookup can reach.
+- `packages/coding-agent/src/core/extensions/builtin/permission-system/decide-target.ts`: `fullAccessAnswersAsks()` holds the condition under which full access turns an ask into an allow, so readable and unreadable paths use the same one.
+
+### Why
+
+- A path in a folder only another user can read made full access prompt, although no rule could have decided the hidden path differently. The path may not even be local: `docker run ... cp x /usr/local/bin/x` names one inside a container. Unattended runs waited on that prompt.
+
+### Why an extension could not handle it
+
+- The external-path decision is the permission-system builtin's own resolution and rule pipeline.
+
+### Expected merge conflict zones
+
+- LOW: `unresolved` in `decideExternalPaths()` and the `external_directory` branch of `dispatchDecision()`; the full-access lines of `decideTarget()`.
+
 ## 2026-12-18 - Resolve preset names without copying rule tables (senpi#8991)
 
 ### What changed

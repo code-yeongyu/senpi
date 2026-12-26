@@ -43,6 +43,7 @@ describe("multi-session RPC protocol info", () => {
 					"subscription_limits",
 					"resolve_path",
 					"find_session", // senpi#6429: which session file carries a durable id, read-only.
+					"remembered_permissions", // senpi#8870: list and remove a project's "Always allow" rules.
 					"steer_when_idle",
 					"continue_from_leaf",
 					"abort_keep_queued",
@@ -53,6 +54,7 @@ describe("multi-session RPC protocol info", () => {
 					"provider_account_test",
 					"account_reset",
 					"queued_message_revision",
+					"expected_durable_session_v1", // every record may name the session it expects behind its routing id.
 					"tool_barrier",
 					"user_activity",
 					"session_model_scope", // senpi#5933: set_model honours scope "session".

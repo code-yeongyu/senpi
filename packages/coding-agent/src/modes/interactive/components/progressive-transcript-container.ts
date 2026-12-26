@@ -526,15 +526,18 @@ export class ProgressiveTranscriptContainer extends Container {
 	}
 
 	/**
-	 * Offers the children above the main-screen window to the retention host once, so the rebuildable segments among
-	 * them become dormant runs. The main screen never paints them again: its window's top only moves forward, and only a
-	 * fullscreen frame (or a cleared transcript) measures the window from the start again.
+	 * Offers the children above the main-screen window to the retention host each time the window's top moves forward,
+	 * so the rebuildable segments among them become dormant runs. Every child still mounted above the window is offered
+	 * again, not only the ones the top just passed: a segment the top cut in two, or one that became rebuildable since (a
+	 * live run settled at `agent_end`), goes dormant once all of it is above the window. The main screen never paints
+	 * them again: its window's top only moves forward, and only a fullscreen frame (or a cleared transcript) measures the
+	 * window from the start again.
 	 */
 	private releaseAboveWindow(floor: number): void {
 		if (this.releasedBelow > floor) this.releasedBelow = floor;
 		if (this.retention === undefined || floor <= this.releasedBelow) return;
 		const released: ReleasedTranscriptChild[] = [];
-		for (let index = this.releasedBelow; index < floor; index++) {
+		for (let index = 0; index < floor; index++) {
 			const child = this.children[index];
 			if (child === undefined || child instanceof DormantTranscriptRun) continue;
 			released.push({ index, child });

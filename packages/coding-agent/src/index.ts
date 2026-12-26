@@ -793,3 +793,17 @@ export { convertToPng } from "./utils/image-convert.ts";
 export { formatDimensionNote, type ResizedImage, resizeImage } from "./utils/image-resize.ts";
 export { detectSupportedImageMimeTypeFromFile } from "./utils/mime.ts";
 export { getPowerShellConfig, getShellConfig } from "./utils/shell.ts";
+
+export { createSessionLogger } from "./core/session-log.ts";
+export { locateBundledWindowsShell, shellFailureLogFields } from "./utils/bundled-shell.ts";
+export { BUNDLED_SHELL_PIN } from "./utils/bundled-shell-pin.generated.ts";
+export {
+	bundledShellBlockedHint,
+	bundledShellHost,
+	explicitWindowsShell,
+	gitBashCandidates,
+	locateBundledShell,
+	noBashShellMessage,
+	readWindowsShellMode,
+	WINDOWS_SHELL_MODE_ENV,
+} from "@earendil-works/pi-agent-core/node";

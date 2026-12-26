@@ -1,3 +1,94 @@
+## 2026-12-25 - HTML parsing dependencies refreshed (senpi#9748)
+
+### What changed
+
+- `package.json`: `htmlparser2` 12.0.0 is a direct development dependency; the root manifest pins `htmlparser2` and `domutils` to one version each.
+
+### Why
+
+- The web search reads the depth of a page with the same parser that `linkedom` uses.
+
+### Why an extension could not handle it
+
+- The manifest and the lockfiles belong to the package.
+
+### Expected merge conflict zones
+
+- LOW: the dependency lists and the lockfiles.
+
+## 2026-12-22 - senpi depends on the bundled Windows shell (senpi#9103, PR #9426)
+
+### What changed
+
+- `packages/coding-agent/package.json`: `optionalDependencies` names `@code-yeongyu/senpi-shell-win32-x64` and `@code-yeongyu/senpi-shell-win32-arm64` at exactly 1.0.0.
+
+### Why
+
+- A Windows machine without any bash had no working `bash` tool.
+
+### Why an extension could not handle it
+
+- Package managers read the dependency before senpi runs.
+
+### Expected merge conflict zones
+
+- LOW: the new `optionalDependencies` block.
+
+## 2026-12-22 - Refresh non-major dependencies in packages/coding-agent (senpi#9416)
+
+### What changed
+
+- `packages/coding-agent/package.json`: bumped `@modelcontextprotocol/sdk` (`1.32.2` -> `1.32.3`), `typebox` (`1.4.10` -> `1.4.11`), and `minimatch` (`11.0.13` -> `11.0.19`). Held `marked` at `18.0.13` because `18.4.2` breaks `packages/tui/test/markdown-selection-copy.test.ts`.
+
+### Why
+
+- Keep MCP SDK, schema validation, and glob matching dependencies current after #9189 without regressing TUI markdown rendering.
+
+### Why an extension could not handle it
+
+- Core runtime dependency pins and installer lockfile generation belong to `packages/coding-agent`.
+
+### Expected merge conflict zones
+
+- LOW: `dependencies` and `devDependencies` entries in `packages/coding-agent/package.json`.
+
+## 2026-12-22 - Claude Agent SDK 0.3.355 (senpi#9393)
+
+### What changed
+
+- `packages/coding-agent/package.json`, `packages/coding-agent/install-lock/package-lock.json`: `@anthropic-ai/claude-agent-sdk` 0.3.337 to 0.3.355.
+- `packages/coding-agent/docs/settings.md`: document the new default chains.
+
+### Why
+
+- The bundled Claude Code must know `claude-opus-5-6` for the subscription lane.
+
+### Why an extension could not handle it
+
+- A package dependency.
+
+### Expected merge conflict zones
+
+- LOW: the SDK version line and generated locks.
+
+## 2026-12-21 - Resolve shared append-only compaction chunks in builds (senpi#9268)
+
+### What changed
+
+- `packages/coding-agent/tsconfig.build.json`: resolves the shared chunk declarations emitted by `packages/agent`.
+
+### Why
+
+- Production builds must typecheck against the same chunk core used by runtime and tla-ts.
+
+### Why an extension could not handle it
+
+- Build-time TypeScript configuration is repository-owned.
+
+### Expected merge conflict zones
+
+- LOW: coding-agent build path mappings.
+
 ## 2026-12-20 - TypeScript 7.1 toolchain refresh (senpi#9189)
 
 ### What changed

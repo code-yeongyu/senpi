@@ -34,6 +34,9 @@ const WORKSPACE = {
  */
 const BUDGETS = {
 	"packages/ai": {
+		// senpi#9150: the help fast path imports the legacy-provider-id rejection from this leaf; the package
+		// root it used before drags index.ts and its provider/API graph into every help launch.
+		"./legacy-provider-ids": { maxFiles: 1 },
 		"./models": {
 			// Fork: models.ts also carries credential-pool slots, models-store and catalog max lookup (21 files at the v1.0.0 sync).
 			// +1 (senpi#2893): utils/oauth-refresh-error.ts, the typed transient/permanent refresh classification auth/resolve.ts raises.

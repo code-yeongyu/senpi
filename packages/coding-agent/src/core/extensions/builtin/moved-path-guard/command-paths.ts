@@ -1,5 +1,5 @@
 import { homedir } from "node:os";
-import { isAbsolute, resolve, sep } from "node:path";
+import { isAbsolute, parse, resolve, sep } from "node:path";
 
 // oxlint-disable-next-line eslint/no-template-curly-in-string -- literal shell spellings of the home directory, not a template.
 const HOME_ANCHORS = ["~", "$HOME", "${HOME}", "%USERPROFILE%", "$env:USERPROFILE"] as const;
@@ -123,36 +123,59 @@ function segments(command: string): string[] {
 	return [...parts, current];
 }
 
+/** `path` made absolute from `cwd`, with every `..` kept: where one leads depends on the links before it (senpi#9448). */
+export function absoluteAsWritten(cwd: string, path: string): string {
+	const { root } = parse(path);
+	// On Windows a root can lack its drive (`\\x`) or name only the drive (`C:x`); `cwd` supplies the rest.
+	const start = root === "" ? cwd : resolve(cwd, root);
+	return `${start.endsWith(sep) ? start : start + sep}${path.slice(root.length)}`;
+}
+
 /** The working directory a leading `cd`/`pushd` moves to, from `cwd`. */
 function cdTarget(segment: string, cwd: string): string | undefined {
 	const match = /^\s*(?:cd|pushd|Set-Location|sl)\s+("[^"]*"|'[^']*'|\S+)\s*$/.exec(segment);
 	if (!match?.[1]) return undefined;
 	const target = match[1].replace(/^["']|["']$/g, "");
-	return anchoredPath(target) ?? resolve(cwd, target);
+	return anchoredPath(target) ?? absoluteAsWritten(cwd, target);
+}
+
+/**
+ * Whether `path` is a standard stream of the program that names it. That is no place on disk, and here it would be looked
+ * up as a stream of this process, which macOS can refuse (senpi#9556). Only the exact names: any other spelling is checked.
+ */
+export const isOwnStream = (path: string): boolean => /^\/dev\/(?:stdin|stdout|stderr|fd\/\d+)$/.test(path);
+
+/** A path a command names. All but an absolute path outside quotes is a `guess`: it may be plain text (senpi#9517). */
+export interface CommandPath {
+	readonly path: string;
+	readonly guess: boolean;
 }
 
 /**
  * The paths a shell command names (senpi#2898): every anchored path embedded anywhere in the text (inline code,
  * flag values, quote-concatenated words), whole quoted strings that are paths (spaces included), and relative words
- * that contain a separator, resolved against the directory the latest `cd` in the same text moved to, else `cwd`.
+ * that contain a separator, below the directory the latest `cd` in the same text moved to, else `cwd`. A `..` stays.
  * A path the command assembles at run time is not seen.
  */
-export function commandPaths(command: string, cwd: string): string[] {
+export function commandPaths(command: string, cwd: string): CommandPath[] {
 	const text = withoutNetworkUrls(command);
-	const paths = new Set(embeddedPaths(text));
+	/** Each path and whether it is a guess. */
+	const paths = new Map<string, boolean>();
+	for (const path of embeddedPaths(text)) paths.set(path, true);
+	for (const path of embeddedPaths(text.replace(QUOTED, " "))) if (paths.has(path)) paths.set(path, false);
 	let current = cwd;
 	for (const segment of segments(text)) {
 		const moved = cdTarget(segment, current);
 		if (moved !== undefined) {
 			current = moved;
-			paths.add(moved);
+			paths.set(moved, false);
 			continue;
 		}
 		for (const word of words(segment)) {
-			const anchored = anchoredPath(word);
-			if (anchored !== undefined) paths.add(anchored);
-			else if (word.includes("/") || word.includes("\\") || word.startsWith(".")) paths.add(resolve(current, word));
+			const relative = word.includes("/") || word.includes("\\") || word.startsWith(".");
+			const path = anchoredPath(word) ?? (relative ? absoluteAsWritten(current, word) : undefined);
+			if (path !== undefined && !paths.has(path)) paths.set(path, true);
 		}
 	}
-	return [...paths];
+	return [...paths].map(([path, guess]) => ({ path, guess }));
 }

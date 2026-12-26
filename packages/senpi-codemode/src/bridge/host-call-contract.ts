@@ -17,7 +17,6 @@ export interface BindingCell {
 	readonly host: BindingHost;
 	readonly token: string;
 	finish(reason: "cell_end" | "cell_error"): void;
-	resetKernel(): void;
 }
 
 class HostCallContractError extends Error {
@@ -74,6 +73,13 @@ export class BindingSession {
 		this.#context = new AbortController();
 		previous.abort("compaction");
 	}
+	/** Aborts the language's prior kernel signal and issues a fresh one for its replacement kernel. */
+	resetKernel(language: "js" | "py"): void {
+		if (!this.#sessionId || this.#session.signal.aborted) return;
+		const previous = this.#kernels[language];
+		this.#kernels[language] = new AbortController();
+		previous.abort("reset");
+	}
 	close(): void {
 		if (!this.#sessionId) return;
 		this.#sessionId = "";
@@ -98,12 +104,6 @@ export class BindingSession {
 			host: this.#host,
 			token: randomUUID(),
 			finish: (reason) => terminal.abort(reason),
-			resetKernel() {
-				if (session.aborted) return;
-				const previous = kernels[language];
-				kernels[language] = new AbortController();
-				previous.abort("reset");
-			},
 			scope: {
 				sessionId: this.#sessionId,
 				generation: this.#generation,

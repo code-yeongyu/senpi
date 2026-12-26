@@ -459,6 +459,61 @@ describe("ToolExecutionComponent parity", () => {
 		}
 	});
 
+	test("a finished bash card paints the duration its result carries, live and replayed", () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(new Date("2026-05-15T00:00:00.000Z"));
+
+		try {
+			const card = () =>
+				new ToolExecutionComponent(
+					"bash",
+					"tool-bash-took",
+					{ command: "sleep 70" },
+					{},
+					createBashToolDefinition(process.cwd()),
+					createFakeTui(),
+					process.cwd(),
+				);
+			const finished = (durationMs?: number) => ({
+				content: [{ type: "text" as const, text: "(no output)" }],
+				details: durationMs === undefined ? undefined : { durationMs },
+				isError: false,
+			});
+			/** A card that showed the command live: its own clock ran 5 s before the result arrived. */
+			const liveCard = () => {
+				const live = card();
+				live.markExecutionStarted();
+				live.updateResult({ content: [], details: undefined, isError: false }, true);
+				vi.advanceTimersByTime(5_000);
+				return live;
+			};
+
+			// Given: a live card, and a card replayed from the session, which never had a clock
+			const live = liveCard();
+			const replayed = card();
+
+			// When: both get the result that carries 68 s
+			live.updateResult(finished(68_000), false);
+			replayed.updateResult(finished(68_000), false);
+
+			// Then: both paint that duration, not the card's clock, and the same lines
+			expect(stripAnsi(live.render(120).join("\n"))).toContain("Took 1m 8s");
+			expect(replayed.render(120)).toStrictEqual(live.render(120));
+
+			// When: the result carries no duration (a session saved before the field existed)
+			const legacyLive = liveCard();
+			const legacyReplayed = card();
+			legacyLive.updateResult(finished(), false);
+			legacyReplayed.updateResult(finished(), false);
+
+			// Then: the live card keeps its own clock and the replayed card has no duration row, as before
+			expect(stripAnsi(legacyLive.render(120).join("\n"))).toContain("Took 5s");
+			expect(stripAnsi(legacyReplayed.render(120).join("\n"))).not.toContain("Took");
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	test("bash renderer omits final model-only notices and renderer-owned warnings", async () => {
 		const operations: BashOperations = {
 			exec: async (_command, _cwd, { onData }) => {

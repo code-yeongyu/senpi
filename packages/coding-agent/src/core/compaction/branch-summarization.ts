@@ -49,6 +49,8 @@ export interface BranchSummaryResult {
 	modifiedFiles?: string[];
 	aborted?: boolean;
 	error?: string;
+	/** The provider's own message behind `error`. */
+	providerError?: string;
 }
 
 /** Details stored in BranchSummaryEntry.details for file tracking */
@@ -434,7 +436,7 @@ export async function generateBranchSummary(
 	}
 	const failure = getSummarizationFailure(response, "Branch summarization");
 	if (failure) {
-		return { error: failure };
+		return { error: failure, providerError: response.errorMessage };
 	}
 	if (response.content.some((block) => block.type === "toolCall")) {
 		return { error: "Branch summarization attempted to call a tool" };
