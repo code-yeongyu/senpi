@@ -35,6 +35,7 @@ import { type PromptCacheTtl, pinOneShotPromptCacheTtl } from "./prompt-cache-tt
 import { dedupeUltraworkBlocks } from "./prompt-directive-dedupe.ts";
 import { refusalError, sdkRefusalOf } from "./refusal.ts";
 import { getSdkBoundary, loadClaudeAgentSdk, type SDKMessage, type SdkQueryHandle } from "./sdk-boundary.ts";
+import { sentOncePerRequest } from "./sent-once.ts";
 import { createSessionUuid } from "./session-registry.ts";
 import { type ContinuityObservation, emitContinuityObservation } from "./session-observability.ts";
 import { forgetBinding, getBinding } from "./session-reattach.ts";
@@ -66,10 +67,15 @@ export const NATIVE_COMPACTION_WHILE_SENPI_OWNS =
 
 export function streamAnthropicSubscription(
 	model: Model<Api>,
-	context: Context,
+	received: Context,
 	options?: SimpleStreamOptions,
 	recheckedAccounts?: Set<string>,
 ): AssistantMessageEventStream {
+	// The lane forwards every tool result whole, live and when it replays the history, so a repeated text can point back.
+	const context: Context = {
+		...received,
+		messages: sentOncePerRequest(received.messages, options?.sessionId, options?.cwd),
+	};
 	const stream = createAssistantMessageEventStream();
 	void (async () => {
 		const output = emptyOutput(model);
@@ -123,7 +129,8 @@ export function streamAnthropicSubscription(
 			const resolvedTools = resolveSdkTools(context);
 			const affinityKey = options?.affinitySessionId ?? options?.sessionId;
 			const sessionKey = options?.sessionId ? toolWatch.sessionKey(options.sessionId) : undefined;
-			if (sessionKey) toolWatch.reconcileWithContext(sessionKey, context);
+			// The watch can replay a result in a later request, which may no longer show the text a line points at.
+			if (sessionKey) toolWatch.reconcileWithContext(sessionKey, received);
 			const toolWatchNote = toolWatch.buildPromptNote(sessionKey, context, resolvedTools.customToolNameToSdk);
 			const projectTrusted = projectTrustFor({ sessionId: options?.sessionId, cwd });
 			const providerSettings = loadAnthropicSubscriptionProviderSettingsFromDisk(cwd, projectTrusted);

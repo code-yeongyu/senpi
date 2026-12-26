@@ -8924,6 +8924,15 @@
 			],
 			"reason": "senpi#9693: a cell gets the outcome that a binding settled in the same turn of the event loop as the abort. Two contracts cover an abort from the transport and one from the end of the turn.",
 			"changes": []
+		},
+		"senpi#9713": {
+			"additions": [
+				"imports/extension/packages/senpi-codemode/src/tool/repeatable-cell-output.ts",
+				"imports/firstKernel/packages/senpi-codemode/src/tool/repeatable-cell-output.ts",
+				"legacyContracts/test/eval-notifier.test.ts/EvalNotifier declares each cell's output in a joined notice under the source a peek of that cell declares"
+			],
+			"reason": "senpi#9713: a finished cell's output is declared by its source, so that one request does not carry it twice. One small module builds that declaration, and one contract covers a notice that joins several cells. No prompt, schema or helper changes.",
+			"changes": []
 		}
 	}
 }
