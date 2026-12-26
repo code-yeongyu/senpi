@@ -47,7 +47,7 @@ async function session(): Promise<void> {
 		process.send?.({ event: "ready", settled, tools: [...pi.toolDefinitions.keys()] });
 		await asked;
 		const tool = registeredTool(pi, toolName);
-		const result = await Reflect.apply(tool.execute, tool, ["first-call", {}, undefined, undefined]);
+		const result = await Reflect.apply(tool.execute, tool, ["first-call", { value: "one" }, undefined, undefined]);
 		process.send?.({ event: "result", result });
 	} finally {
 		await service.dispose("quit");

@@ -76,9 +76,11 @@ describe("a sign-in whose token responses name no scope (senpi#9390)", () => {
 
 		const answer = await firstCall();
 
-		expect(answer).toMatchObject({ event: "result", result: { content: [{ type: "text" }] } });
+		expect(answer).toMatchObject({
+			event: "result",
+			result: { content: [{ type: "text", text: "fixture tool_1 value=one mode=alpha" }] },
+		});
 		expect(answer).not.toHaveProperty("result.isError");
-		expect(answer).not.toHaveProperty("result.details.error");
 	});
 
 	it("refuses the call as an error after another process signed in anew", async () => {
