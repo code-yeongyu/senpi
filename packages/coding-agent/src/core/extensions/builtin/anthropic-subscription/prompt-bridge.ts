@@ -1,4 +1,4 @@
-import type { AssistantMessage, Context } from "@earendil-works/pi-ai";
+import type { Api, AssistantMessage, Context, Model } from "@earendil-works/pi-ai";
 import { replayHistoryImages } from "./cold-seed-images.ts";
 import { appendSdkContentBlocks, neutralizeToolResultText } from "./content-blocks.ts";
 import { splitNewTurn } from "./new-turn.ts";
@@ -9,10 +9,14 @@ import { mapPiToolNameToSdk } from "./tools.ts";
 export { mapPiToolNameToSdk } from "./tools.ts";
 
 function contentToText(
-	content: AssistantMessage["content"],
+	message: AssistantMessage,
+	model: Model<Api> | undefined,
 	customToolNameToSdk?: ReadonlyMap<string, string>,
 ): string {
-	return content
+	const sameModel =
+		model && message.provider === model.provider && message.api === model.api && message.model === model.id;
+	return message.content
+		.filter((block) => block.type !== "thinking" || sameModel)
 		.map((block) => {
 			if (block.type === "text") return block.text;
 			if (block.type === "thinking") return block.thinking;
@@ -54,6 +58,8 @@ export const CONTINUE_TURN_INSTRUCTION =
 	'The above is the conversation history so far, provided as context. There is no new user message: the last entries are results of tool calls you made in your current turn, not anything the user sent. Continue that turn as the assistant. Never emit "USER:" or "ASSISTANT:" labels or continue the transcript.';
 
 export type PromptBlockOptions = {
+	/** Flat history bypasses the native message transform. Only replay thinking from this model. */
+	model?: Model<Api>;
 	/**
 	 * Mark the last history text block as a prompt-cache breakpoint with this lifetime. History only grows by
 	 * appending, so the next rebuilt prompt starts with the same bytes up to here and reads them from cache
@@ -70,6 +76,19 @@ function markCacheBreakpoint(blocks: ContentBlockParam[], historyStart: number, 
 		if (block?.type !== "text") continue;
 		blocks[index] = { ...block, cache_control: { type: "ephemeral", ttl } };
 		return;
+	}
+}
+
+/**
+ * Join neighbouring text blocks from `from` on. The API finds an earlier cache entry only within 20 blocks before a
+ * breakpoint, so the results of one wide tool turn may not each add blocks of their own (senpi#2988).
+ */
+function joinTextBlocks(blocks: ContentBlockParam[], from: number): void {
+	for (let index = blocks.length - 1; index > from; index--) {
+		const block = blocks[index];
+		const previous = blocks[index - 1];
+		if (block?.type !== "text" || previous?.type !== "text") continue;
+		blocks.splice(index - 1, 2, { type: "text", text: previous.text + block.text });
 	}
 }
 
@@ -100,7 +119,10 @@ export function buildPromptBlocks(
 		const replayedImages = replayHistoryImages(history, (name) => mapPiToolNameToSdk(name, customToolNameToSdk), {
 			inProgressTurn: continuesTurn,
 		});
+		let afterToolResult = false;
 		for (const [index, message] of history.entries()) {
+			const continuesToolResults = afterToolResult;
+			afterToolResult = message.role === "toolResult";
 			if (message.role === "user") {
 				pushPrefix("USER:");
 				if (!appendContentBlocks(blocks, replayedImages.history.get(index) ?? message.content))
@@ -108,9 +130,10 @@ export function buildPromptBlocks(
 				continue;
 			}
 			if (message.role === "assistant") {
+				const text = contentToText(message, options.model, customToolNameToSdk);
+				if (text.length === 0) continue;
 				pushPrefix("ASSISTANT:");
-				const text = contentToText(message.content, customToolNameToSdk);
-				if (text.length > 0) pushText(text);
+				pushText(text);
 				continue;
 			}
 			if (message.role === "configurationUpdate" || message.role === "system") continue;
@@ -121,6 +144,7 @@ export function buildPromptBlocks(
 			if (!appendContentBlocks(blocks, replayedImages.history.get(index) ?? message.content))
 				pushText("(see attached image)");
 			neutralizeToolResultText(blocks, toolResultStart);
+			joinTextBlocks(blocks, toolResultStart - (continuesToolResults ? 2 : 1));
 		}
 		if (options.cacheBreakpoint !== undefined) markCacheBreakpoint(blocks, historyStart, options.cacheBreakpoint);
 		pushText(CONVERSATION_HISTORY_CLOSER);

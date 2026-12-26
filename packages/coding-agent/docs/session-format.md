@@ -525,6 +525,7 @@ An opened session keeps entry bodies in its file, not in memory. Every method th
 ### Instance Methods - Tree Navigation
 - `getLeafId()` - Current position
 - `getLeafEntry()` - Get current leaf entry (async)
+- `isOnBranch(id)` - Whether the entry is on the path from the current position to the root, without reading bodies
 - `getEntry(id)` - Get entry by ID (async)
 - `getBranch(fromId?)` - Walk from entry to root (async)
 - `getTree()` - Get full tree structure (async)

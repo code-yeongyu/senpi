@@ -189,12 +189,12 @@ describe("stopping an interrupted turn's background jobs", () => {
 		vi.spyOn(bundle.manager, "get").mockReturnValue(runtime);
 		const stop = vi.spyOn(bundle.manager, "stop");
 
-		stop.mockResolvedValueOnce(false);
+		stop.mockResolvedValueOnce({ kind: "not_found" });
 		await expect(bundle.stopForInterrupt("bash_1", "7")).rejects.toThrow(
 			"the terminal manager has no session bash_1 to stop",
 		);
 
-		stop.mockResolvedValueOnce(true);
+		stop.mockResolvedValueOnce({ kind: "still_running", warning: "its shell did not report an exit" });
 		await expect(bundle.stopForInterrupt("bash_1", "7")).rejects.toThrow(
 			"bash_1 was still running after the stop (TERM, then KILL)",
 		);

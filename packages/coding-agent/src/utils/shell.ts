@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import {
+	chooseBashMatch,
 	listWindowsProcessRowsSync,
 	type WindowsProcessRow,
 	windowsTreeKillArgs,
@@ -22,6 +23,8 @@ export interface ShellConfig {
 	commandTransport?: "argv" | "stdin";
 	/** Detected shell family. Lets PTY callers pass the right command transport per shell. */
 	kind?: ShellKind;
+	/** The way out named when this WSL launcher fails, beside a usable bundled shell. */
+	failureHint?: string;
 }
 
 /** Who asks for a shell: a `!` config command never moves to the bundled Windows shell on its own. */
@@ -73,10 +76,11 @@ function findExecutableOnPath(executable: string): string | null {
 				windowsHide: true,
 			});
 			if (result.status === 0 && result.stdout) {
-				const firstMatch = result.stdout.trim().split(/\r?\n/)[0];
-				if (firstMatch && existsSync(firstMatch)) {
-					return firstMatch;
-				}
+				const existing = result.stdout
+					.split(/\r?\n/)
+					.map((line) => line.trim())
+					.filter((match) => match.length > 0 && existsSync(match));
+				return chooseBashMatch(existing);
 			}
 		} catch {
 			// Ignore errors

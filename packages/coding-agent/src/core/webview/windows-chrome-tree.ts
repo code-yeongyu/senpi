@@ -5,6 +5,7 @@
 // recycled pid, and the retirement then force-kills the runner (measured: 145 processes, csrss.exe and
 // wininit.exe first). A process only counts as a child when it started after the parent it names.
 
+import type { WindowsProcessQuery } from "@earendil-works/pi-agent-core/node";
 import { bunChromeProfileDir } from "./chrome-graceful-close.ts";
 
 export interface WindowsProcessRow {
@@ -18,17 +19,18 @@ export interface WindowsProcessRow {
 }
 
 /**
- * PowerShell that prints one `pid parentPid createdFileTime flag name<TAB>commandLine` line per process, leaving
- * out the listing's own PowerShell (its command line names the flag). The image name comes after the numbers
- * because it can contain spaces, and the command line (printed only for a flagged process, where it names the
- * profile Bun made) after a tab. A process without a readable creation time prints 0, so it never counts as the
- * child of a process that has one.
+ * One `pid parentPid createdFileTime flag name<TAB>commandLine` line per process. The image name comes after the numbers
+ * because it can contain spaces, and the command line (printed only for a flagged process, where it names the profile Bun
+ * made) after a tab. A process without a readable creation time prints 0, so it never counts as the child of a process
+ * that has one.
  */
-export const WINDOWS_PROCESS_ROWS = `Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID } | ForEach-Object {
-$created = if ($_.CreationDate) { $_.CreationDate.ToFileTimeUtc() } else { 0 }
-$flag = if ($_.CommandLine -like '*--remote-debugging-pipe*') { 1 } else { 0 }
-$command = if ($flag) { $_.CommandLine } else { '' }
-"{0} {1} {2} {3} {4}\`t{5}" -f $_.ProcessId, $_.ParentProcessId, $created, $flag, $_.Name, $command }`;
+export const CHROME_PROCESS_QUERY: WindowsProcessQuery<WindowsProcessRow> = {
+	columns: "ProcessId, ParentProcessId, CreationDate, Name, CommandLine",
+	printRow: `$flag = if ($_['CommandLine'] -like '*--remote-debugging-pipe*') { 1 } else { 0 }
+$command = if ($flag) { $_['CommandLine'] } else { '' }
+"{0} {1} {2} {3} {4}\`t{5}" -f $_['ProcessId'], $_['ParentProcessId'], $created, $flag, $_['Name'], $command`,
+	parse: parseWindowsProcessRows,
+};
 
 export function parseWindowsProcessRows(stdout: string): WindowsProcessRow[] {
 	const rows: WindowsProcessRow[] = [];

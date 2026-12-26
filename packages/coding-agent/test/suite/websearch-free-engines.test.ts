@@ -103,6 +103,20 @@ describe("DuckDuckGo HTML engine", () => {
 		for (const item of results) expect(item.url).not.toContain("duckduckgo.com");
 	});
 
+	it("keeps only web links to other sites", async () => {
+		const row = (href: string) =>
+			`<div class="result__body"><a class="result__a" href="${href}">Title</a><a class="result__snippet">Text</a></div>`;
+		const targets = [
+			"https://docs.example/a",
+			"data:text/plain,a",
+			"file:///tmp/a",
+			"https://duckduckgo.com/y.js?ad=1",
+		];
+		const html = targets.map((url) => row(`//duckduckgo.com/l/?uddg=${encodeURIComponent(url)}`)).join("");
+		const results = await normalizeSearchResponse("duckduckgo-html", { html });
+		expect(results.map((item) => item.url)).toEqual(["https://docs.example/a"]);
+	});
+
 	it("decodes numeric character references in titles and snippets", async () => {
 		const results = await normalizeSearchResponse("duckduckgo-html", { html: fixture("duckduckgo-results.html") });
 

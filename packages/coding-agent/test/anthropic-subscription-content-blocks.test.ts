@@ -47,7 +47,7 @@ describe("claude-sdk-oauth content blocks (#7660)", () => {
 
 		const prompt = buildPromptBlocks(promptContext(...messages));
 		expect(imageBlocks(prompt)).toEqual([]);
-		expect(textOf(prompt)).toContain(`[tool output] ${RAW_STRING_ENTRY}`);
+		expect(textOf(prompt).join("")).toContain(`[tool output] ${RAW_STRING_ENTRY}`);
 
 		const delta = buildDeltaPromptBlocks(messages);
 		expect(imageBlocks(delta)).toEqual([]);

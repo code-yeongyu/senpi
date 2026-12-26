@@ -82,13 +82,11 @@ export function registerContextReductionLifecycle(
 		handoff.reset();
 		reset();
 	});
-	pi.on("message_end", async (event, ctx) => {
+	pi.on("message_end", (event, ctx) => {
 		const request = pending;
 		if (!request || sessionId !== ctx.sessionManager.getSessionId() || event.message.role !== "assistant") return;
 		if (event.message.stopReason === "aborted" || event.message.stopReason === "error") return;
-		if (request.leaf && !(await ctx.sessionManager.getBranch()).some((entry) => entry.id === request.leaf)) return;
-		// Another request may have replaced this one while the branch was read.
-		if (pending !== request) return;
+		if (request.leaf && !ctx.sessionManager.isOnBranch(request.leaf)) return;
 		const before = JSON.stringify(snapshotReductionState(state));
 		const usage = event.message.usage;
 		recordReductionUsage(

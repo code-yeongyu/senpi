@@ -14,9 +14,8 @@ import {
 	type IdleHandoverRequest,
 } from "../../../src/modes/rpc/host-idle-handover.ts";
 import { readHostStatus } from "../../../src/modes/rpc/host-status.ts";
-import { signalGeneration } from "../../../src/modes/rpc/host-stop.ts";
 import { loadedRuntimeSource } from "../../../src/modes/rpc/runtime-build-id.ts";
-import { type GenerationScratch, reapProcessesUnder, waitForPidGone } from "../../helpers/rpc-generation-support.ts";
+import { type GenerationScratch, reapGenerations, reapProcessesUnder } from "../../helpers/rpc-generation-support.ts";
 import { startHandoverRig } from "../../helpers/rpc-idle-handover-support.ts";
 
 const BUILD = `sha256:${"a".repeat(64)}`;
@@ -90,7 +89,7 @@ describe("an idle handover to the same build (senpi#7086)", () => {
 const scratches: GenerationScratch[] = [];
 const pids: number[] = [];
 afterEach(async () => {
-	for (const pid of pids.splice(0)) if (signalGeneration(pid, "SIGKILL")) await waitForPidGone(pid, 20_000);
+	await reapGenerations(pids.splice(0));
 	for (const qa of scratches.splice(0)) {
 		await reapProcessesUnder(qa.root);
 		await rm(qa.root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });

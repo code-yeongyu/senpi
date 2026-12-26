@@ -3,17 +3,23 @@
 // kernel = packages/senpi-codemode/src/extension/kernel-path-env.ts resolveKernelBash,
 // config = packages/coding-agent/src/core/resolve-config-command.ts executeCommandOnce.
 // next() adds the bundled shell. Each setup step chooses a group of machine facts; resolve runs both.
-// "corrupt" is a bundled shell that is present but unusable: a wrong size, a missing file or a start the operating
-// system refused. An unknown SENPI_WINDOWS_SHELL value is an explicit choice nobody can serve, so it answers as mode
+// "corrupt" is a bundled shell that is present but unusable: a wrong size, content that does not match the pin, a missing
+// file or a start the operating system refused. An unknown SENPI_WINDOWS_SHELL value is an explicit choice nobody can serve, so it answers as mode
 // "bundled" with an unusable shell does. firstOption() is the way out that an error lists first (senpi#9159). It covers
 // neither that value, whose error lists no options, nor a host that no bundled shell is built for.
 // "wsl" is the WSL launcher when it has a distribution, or when nobody can tell; "wsl-empty" is one known to have none,
-// so every command it is given fails (senpi#9497).
+// so every command it is given fails (senpi#9497); "wsl-broken" is a registered launcher whose distribution fails when it
+// runs. A registered "wsl-broken" launcher is kept first like "wsl", and its failure names the bundled shell when one is
+// usable (finding 8). pathBash is the first match `where` lists; shells() adds later matches, including the Store's
+// WindowsApps bash.exe alias, another WSL launcher (finding 9).
+// A refused start is not kept: a good start answer is cached for the process, while a refusal is probed again on the
+// next command, since security software can allow the file while senpi runs (finding 16).
 type Caller = "tool" | "harness" | "kernel" | "config"
 type Platform = "win32" | "posix"
 type PathState = "unset" | "ok" | "missing"
 type Flag = "yes" | "no"
-type PathBash = "none" | "real" | "wsl" | "wsl-empty"
+type PathBash = "none" | "real" | "wsl" | "wsl-empty" | "wsl-broken"
+type PathMore = "none" | "real" | "alias" | "alias-real"
 type Bundled = "absent" | "ok" | "corrupt"
 type Mode = "auto" | "bundled"
 
@@ -24,12 +30,19 @@ let custom = "unset"
 let override = "unset"
 let gitBash = "no"
 let pathBash = "none"
+let pathMore = "none"
 let bundled = "absent"
 let mode = "auto"
 let was = "pending"
 let now = "pending"
 let option = "none"
 let starts = 0
+let okProbes = 0
+let cached = "none"
+let refused = "no"
+let allowed = "no"
+let ranAfterAllow = "no"
+let commands = 0
 let attempts = 0
 let reports = 0
 let finished = "no"
@@ -60,12 +73,28 @@ function explicitName() {
   return "custom"
 }
 
+// The bash.exe the PATH lookup runs. `where` can list several: a real bash later on PATH wins over the WSL launcher
+// (and the Store's WindowsApps alias, which is one too); with only launchers, the first one is the fallback.
+function pathMatch() {
+  if (pathBash === "real") return "real"
+  if (pathBash === "none") return "none"
+  if (pathMore === "real" || pathMore === "alias-real") return "real"
+  return pathBash
+}
+
+// A bundled shell whose start was allowed is usable; a refusal cached for the process would stand in its way.
+function startUsable() {
+  return bundled === "ok" && cached !== "blocked"
+}
+
 function installed(withBundled: boolean) {
+  const onPath = pathMatch()
   if (gitBash === "yes") return "git-bash"
-  if (pathBash === "real") return "path-bash"
-  if (pathBash === "wsl-empty" && withBundled && bundled === "ok") return "bundled"
-  if ((pathBash === "wsl" || pathBash === "wsl-empty") && caller !== "kernel") return "wsl-bash"
-  if (withBundled && bundled === "ok") return "bundled"
+  if (onPath === "real") return "path-bash"
+  if (onPath === "wsl-empty" && withBundled && startUsable()) return "bundled"
+  if (onPath === "wsl-empty" && caller === "config") return "wsl-bash"
+  if ((onPath === "wsl" || onPath === "wsl-broken") && caller !== "kernel") return "wsl-bash"
+  if (withBundled && startUsable()) return "bundled"
   return nothing()
 }
 
@@ -94,13 +123,22 @@ function firstOption(answer: string) {
 }
 
 // A caller asks the one shared locator only when nothing before the bundled shell answers, or only the WSL launcher does:
-// whether that has a distribution matters only beside a usable bundled shell. The locator starts a
-// present artifact to see whether the system allows it, once per process, and keeps the answer.
+// whether that has a distribution matters only beside a usable bundled shell. The locator starts a present artifact to
+// see whether the system allows it. A good answer is kept for the process; a refused start is probed again on the next
+// command, since security software can allow the file while senpi runs.
 function locate() {
   if (explicit() !== "unset" || platform === "posix") return
   const own = installed(false)
   if (mode === "auto" && (caller === "config" || (own !== nothing() && own !== "wsl-bash"))) return
-  if (bundled !== "absent" && starts === 0) starts++
+  if ((bundled === "ok" || bundled === "corrupt") && cached === "none") {
+    starts++
+    if (bundled === "ok") {
+      cached = "ok"
+      okProbes++
+    } else {
+      refused = "yes"
+    }
+  }
 }
 
 // Choose independent facts separately so the checker need not try the entire Cartesian product
@@ -116,17 +154,27 @@ export function paths(c: PathState, o: PathState) {
   custom = c; override = o
 }
 
-export function shells(g: Flag, b: PathBash, e: Bundled) {
+// `where` can list more than one bash.exe: the WSL launcher first, then the Store's WindowsApps alias (another WSL
+// launcher) and a real bash later on PATH. m picks those later matches.
+export function shells(g: Flag, b: PathBash, e: Bundled, m: PathMore) {
   if (phase !== 1 || gitBash !== "no" || pathBash !== "none" || bundled !== "absent") return
-  gitBash = g; pathBash = b; bundled = e
+  if (m !== "none" && b !== "wsl" && b !== "wsl-empty") return
+  gitBash = g; pathBash = b; bundled = e; pathMore = m
+}
+
+// When the WSL launcher itself fails and a usable bundled shell can replace it, the error names SENPI_WINDOWS_SHELL=bundled;
+// a working WSL and every other answer name nothing.
+function failureWayOut() {
+  if (now !== "wsl-bash" || pathMatch() !== "wsl-broken" || caller === "config") return "none"
+  return bundled === "ok" ? "bundled" : "none"
 }
 
 export function resolve() {
   if (phase !== 1) return
   was = legacy()
+  locate()
   now = next()
   option = firstOption(now)
-  locate()
   phase = 2
 }
 
@@ -144,14 +192,39 @@ export function attempt(succeeds: Flag) {
   if (succeeds === "yes" || attempts === 3) finished = "yes"
 }
 
+// A later command (at most one is modelled) resolves the shell again. When the user allowed the refused bundled shell
+// before it, that shell is allowed now and this command uses it. A good start answer is kept; a refusal is probed again.
+export function command(allows: Flag) {
+  if (phase !== 2 || caller === "config" || commands >= 1) return
+  if (allows === "yes" && refused !== "yes") return
+  commands++
+  if (allows === "yes") {
+    bundled = "ok"
+    allowed = "yes"
+  }
+  locate()
+  now = next()
+  option = firstOption(now)
+  if (allowed === "yes") ranAfterAllow = "yes"
+}
+
 const done = () => phase === 2
-const broken = (answer: string) => answer === "error" || answer === "none" || (answer === "wsl-bash" && pathBash === "wsl-empty")
+const broken = (answer: string) => answer === "error" || answer === "none" || (answer === "wsl-bash" && pathMatch() === "wsl-empty")
 // A caller that gets a usable answer today gets the same one unless the user asked for the bundled shell.
 export const workingSetupsUnchanged = () => !done() || mode !== "auto" || broken(was) || now === was
 // A config command that runs through the platform shell today is never moved to bash on its own.
 export const configNeverMovesOnItsOwn = () => !done() || caller !== "config" || mode !== "auto" || now === was
 // A WSL launcher without a distribution never hides a usable bundled shell from a caller that may use it.
-export const emptyLauncherNeverHidesBundled = () => !done() || pathBash !== "wsl-empty" || bundled !== "ok" || caller === "config" || now !== "wsl-bash"
+export const emptyLauncherNeverHidesBundled = () => !done() || pathMatch() !== "wsl-empty" || bundled !== "ok" || caller === "config" || now !== "wsl-bash"
+// A known-empty WSL launcher counts as no shell: with a broken bundle the caller that reports errors gets the
+// recovery error, with Git first for a corrupt bundle and a reinstall first for a missing one, never the launcher.
+const recoveryError = () => now === "error" && option === (bundled === "absent" ? "reinstall" : "git")
+export const emptyLauncherNeverRuns = () => !done() || platform !== "win32" || caller === "config" || caller === "kernel" || pathMatch() !== "wsl-empty" || bundled === "ok" || gitBash === "yes" || explicit() !== "unset" || mode !== "auto" || recoveryError()
+// Several `where` matches: a real bash later on PATH beats the WSL launcher (and the Store alias) listed before it.
+export const laterBashBeatsLauncher = () => !done() || platform !== "win32" || explicit() !== "unset" || gitBash !== "no" || mode !== "auto" || (pathMore !== "real" && pathMore !== "alias-real") || now === "path-bash"
+// The Store's WindowsApps bash.exe alias is a WSL launcher, not a real bash: with only launchers on PATH the answer
+// never becomes the PATH bash.
+export const aliasIsNotRealBash = () => !done() || platform !== "win32" || explicit() !== "unset" || gitBash !== "no" || mode !== "auto" || pathMore !== "alias" || now !== "path-bash"
 // The bundled shell is a Windows-only answer.
 export const bundledOnlyOnWindows = () => !done() || now !== "bundled" || platform === "win32"
 // A damaged or missing artifact never runs.
@@ -161,14 +234,19 @@ export const explicitPathKeepsItsMeaning = () => !done() || explicit() === "unse
 // Asking for the bundled shell gives it or an error for every caller; never a different shell, never silence.
 export const explicitModeIsHonest = () => !done() || mode !== "bundled" || explicit() !== "unset" || platform !== "win32" || now === (bundled === "ok" ? "bundled" : "error")
 // In auto mode the tool and the harness report an error only when the machine has no shell at all.
-export const errorOnlyWithoutAnyShell = () => !done() || mode !== "auto" || explicit() !== "unset" || now !== "error" || (platform === "win32" && gitBash === "no" && pathBash === "none" && bundled !== "ok")
+export const errorOnlyWithoutAnyShell = () => !done() || mode !== "auto" || explicit() !== "unset" || now !== "error" || (platform === "win32" && gitBash === "no" && (pathMatch() === "none" || pathMatch() === "wsl-empty") && !startUsable())
 const noShell = () => done() && now === "error" && explicit() === "unset"
 // Without a bundled shell the error starts with the reinstall that brings it back.
 export const missingShellIsReinstalledFirst = () => !noShell() || bundled !== "absent" || option === "reinstall"
 // With one that cannot run the error starts with another shell.
 export const unusableShellIsReplacedFirst = () => !noShell() || bundled !== "corrupt" || option === "git"
-// The bundled shell is started as a probe at most once per process, however often a shell is resolved.
-export const startProbedOnce = () => starts <= 1
+// A good start answer is probed once per process; a refused start is probed again on the next command.
+export const startProbedOnce = () => okProbes <= 1
+// After the user allows a refused bundled shell, the next command uses it.
+const allowedIsUsed = () => done() && allowed === "yes" && ranAfterAllow === "yes" && platform === "win32" && mode === "auto" && explicit() === "unset" && caller !== "config" && gitBash === "no" && (pathMatch() === "none" || pathMatch() === "wsl-empty") && bundled === "ok"
+export const allowedShellIsUsed = () => !allowedIsUsed() || now === "bundled"
+// A registered but broken WSL launcher is kept first; when it fails beside a usable bundled shell, the error names it.
+export const brokenWslFailureNamesBundled = () => !done() || platform !== "win32" || caller === "config" || pathMatch() !== "wsl-broken" || now !== "wsl-bash" || failureWayOut() === (bundled === "ok" ? "bundled" : "none")
 // A config command whose explicit shell is unavailable starts nothing.
 export const unavailableShellRunsNothing = () => now !== "error" || attempts === 0
 // That failure is reported exactly once.

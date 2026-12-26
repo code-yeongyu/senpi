@@ -15,7 +15,7 @@ import { latestMessage, makeController, makeMessage, textAt, thinkingAt } from "
 
 // #9209: the arrival frame can already show the first answer glyph while the pacing clock fills its reserve.
 beforeEach(() => {
-	vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "performance"] });
+	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
 });
 afterEach(() => {
 	vi.useRealTimers();
@@ -39,7 +39,10 @@ it.each(["regular", "fullscreen"] as const)(
 		const next = `${burst} second burst`;
 		const frame = async () => {
 			ui.renderNow();
-			return (await terminal.flushAndGetViewport()).map((row) => row.trim());
+			const viewport = terminal.flushAndGetViewport();
+			// The emulator parses what was written in a timer of its own, due now.
+			vi.advanceTimersByTime(0);
+			return (await viewport).map((row) => row.trim());
 		};
 		ui.addChild(component);
 		controller.begin(component, makeMessage([thought]));

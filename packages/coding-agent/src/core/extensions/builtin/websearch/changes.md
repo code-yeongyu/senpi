@@ -1,3 +1,21 @@
+## 2026-12-26 - DuckDuckGo's results page is read from the parsed document
+
+### What changed
+
+- `providers/duckduckgo-html.ts`: results come from the parsed document and the shared link and text helpers, as in the other page engines.
+
+### Why
+
+- One way of reading results pages instead of two.
+
+### Why an extension could not handle it
+
+- The builtin web search reads these pages itself.
+
+### Expected merge conflict zones
+
+- LOW: `normalizeDuckDuckGoHtml`.
+
 ## 2026-12-25 - Search responses have a size limit and results pages a depth limit (senpi#9748)
 
 ### What changed

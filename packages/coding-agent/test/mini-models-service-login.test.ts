@@ -2,16 +2,19 @@ import { fauxProvider, InMemoryModelsStore, type LoginOptions } from "@earendil-
 import { describe, expect, it } from "vitest";
 import { AuthStorage } from "../src/core/auth-storage.ts";
 import { ModelRuntime } from "../src/core/model-runtime.ts";
+import { SettingsManager } from "../src/core/settings-manager.ts";
 import { ModelsService } from "../src/experimental/mini/worker/models-service.ts";
 
 // senpi#5107: a login from the mini worker names this installation, like the TUI and RPC logins do.
 describe("mini worker login", () => {
 	it("hands the provider login this installation's device id", async () => {
+		const settingsManager = SettingsManager.inMemory();
 		const runtime = await ModelRuntime.create({
 			credentials: AuthStorage.inMemory(),
 			modelsStore: new InMemoryModelsStore(),
 			modelsPath: null,
 			allowModelNetwork: false,
+			settingsManager,
 		});
 		const seen: (LoginOptions | undefined)[] = [];
 		const faux = fauxProvider({ models: [{ id: "login-model" }] });
@@ -30,9 +33,9 @@ describe("mini worker login", () => {
 				},
 			},
 		});
-		const service = new ModelsService(runtime, () => {}, { getDeviceId: () => "installation-device-id" });
+		const service = new ModelsService(runtime, () => {});
 
 		expect(await service.login(faux.provider.id, "oauth")).toEqual({ ok: true });
-		expect(seen.map((options) => options?.getDeviceId?.())).toEqual(["installation-device-id"]);
+		expect(seen.map((options) => options?.getDeviceId?.())).toEqual([settingsManager.getOrCreateDeviceId()]);
 	});
 });
