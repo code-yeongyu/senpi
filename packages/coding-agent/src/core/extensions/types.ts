@@ -3616,6 +3616,9 @@ export interface ExtensionAPI {
 	/** Get a copy of the effective settings (global and project settings merged, with overrides). */
 	getSettings(): Settings;
 
+	/** Get a copy of the user's global settings without project settings or overrides (senpi#9785). */
+	getGlobalSettings(): Settings;
+
 	/**
 	 * Set the active tools by name. Unknown and `hidden` tools are ignored. Tools with `codemode` or
 	 * `deferred` exposure stay callable from codemode scripts whether active or not.
@@ -4294,6 +4297,8 @@ export interface ExtensionActions {
 	getActiveTools: GetActiveToolsHandler;
 	getAllTools: GetAllToolsHandler;
 	getSettings: GetSettingsHandler;
+	/** Bound by `AgentSession`; hosts without a global-settings view keep the pre-bind stub (senpi#9785). */
+	getGlobalSettings?: GetSettingsHandler;
 	setActiveTools: SetActiveToolsHandler;
 	refreshTools: RefreshToolsHandler;
 	registerRemovedToolHint: RegisterRemovedToolHintHandler;
