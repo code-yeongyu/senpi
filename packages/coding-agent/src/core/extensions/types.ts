@@ -89,6 +89,7 @@ import type { EventBus } from "../event-bus.ts";
 import type { ExecOptions, ExecResult } from "../exec.ts";
 import type { ReadonlyFooterDataProvider } from "../footer-data-provider.ts";
 import type { KeybindingsManager } from "../keybindings.ts";
+import type { ConversationForkQuestion } from "../conversation-fork.ts";
 import type { CustomMessage } from "../messages.ts";
 import type { ModelChangeOrigin } from "../model-change-origin.ts";
 import type { ModelRegistry } from "../model-registry.ts";
@@ -859,6 +860,16 @@ export interface ExtensionContext {
 	 * before the prefix is built.
 	 */
 	getPromptCachePrefixRequest?(options?: PromptCachePrefixRequestOptions): Promise<PromptCachePrefixResult>;
+	/**
+	 * Ask a question on top of the conversation, sent exactly as the next turn would send it: same system prompt, tools,
+	 * reasoning level and messages, with `question` last. A function writes the question from the messages as they are sent. The request reads the turn's prompt cache. Neither the question
+	 * nor the answer joins the conversation, and senpi runs no tool the answer calls. It fails, before anything is sent, when
+	 * the provider keeps the conversation in a session of its own that it cannot fork.
+	 */
+	streamConversationFork?(
+		question: ConversationForkQuestion,
+		options?: { signal?: AbortSignal },
+	): Promise<AssistantMessageEventStream>;
 	/** Start user-visible compaction feedback before an extension has a precomputed summary to apply. */
 	beginCompaction?(options: BeginCompactionOptions): AbortSignal | undefined;
 	/** Stream user-visible compaction content while an extension-generated summary is available. */
@@ -4394,6 +4405,7 @@ export interface ExtensionContextActions {
 	getLoadedHookSources: () => LoadedHookSources;
 	getSystemPromptOptions?: () => BuildSystemPromptOptions;
 	getPromptCachePrefixRequest?: (options?: PromptCachePrefixRequestOptions) => Promise<PromptCachePrefixResult>;
+	streamConversationFork?: ExtensionContext["streamConversationFork"];
 	/** Backs `ExtensionToolContext.executeTool()`. Without it, nested calls fail. */
 	executeTool?: (
 		callerId: string,

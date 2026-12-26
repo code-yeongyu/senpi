@@ -65,32 +65,35 @@ describe("manual compaction on the Claude subscription lane", () => {
 		},
 	);
 
-	it("starts a fresh SDK transcript with the summary after accepted manual compaction", async () => {
+	it.each([false, true])("starts a fresh SDK transcript with the summary (edited answer: %s)", async (edited) => {
 		await installSingleAccountLane();
-		const queries = installScriptedSdk((sessionId, userUuid, submission) => [
-			sdkMessage({
-				type: "assistant",
-				uuid: `assistant-${submission}`,
-				session_id: sessionId,
-				parent_tool_use_id: null,
-				message: {
-					id: `message-${submission}`,
-					type: "message",
-					role: "assistant",
-					content: [{ type: "text", text: `answer-${submission}` }],
-					stop_reason: "end_turn",
+		const queries = installScriptedSdk((sessionId, userUuid, submission) => {
+			const answer = queries.at(-1)?.options?.forkSession ? "summary-fixture" : `answer-${submission}`;
+			return [
+				sdkMessage({
+					type: "assistant",
+					uuid: `assistant-${submission}`,
+					session_id: sessionId,
+					parent_tool_use_id: null,
+					message: {
+						id: `message-${submission}`,
+						type: "message",
+						role: "assistant",
+						content: [{ type: "text", text: answer }],
+						stop_reason: "end_turn",
+						usage: { input_tokens: 10, output_tokens: 4 },
+					},
+				}),
+				sdkMessage({
+					type: "result",
+					subtype: "success",
+					result: answer,
+					user_message_uuid: userUuid,
+					session_id: sessionId,
 					usage: { input_tokens: 10, output_tokens: 4 },
-				},
-			}),
-			sdkMessage({
-				type: "result",
-				subtype: "success",
-				result: `answer-${submission}`,
-				user_message_uuid: userUuid,
-				session_id: sessionId,
-				usage: { input_tokens: 10, output_tokens: 4 },
-			}),
-		]);
+				}),
+			];
+		});
 		harness = await createHarness({
 			api: CLAUDE_SDK_OAUTH_API_ID,
 			provider: SCRIPTED_PROVIDER,
@@ -115,15 +118,23 @@ describe("manual compaction on the Claude subscription lane", () => {
 		const before = getSession(sessionId);
 		expect(before?.assistantUuidByIndex.size).toBe(2);
 		const oldSdkSessionId = before?.sdkSessionId;
-		harness.setResponses([fauxAssistantMessage("summary-fixture")]);
-
+		if (edited) {
+			const entries = await harness.sessionManager.getEntries();
+			const answer = entries.find((entry) => JSON.stringify(entry).includes("answer-1"));
+			harness.sessionManager.appendContextEdit(answer?.id ?? "", { content: "corrected-answer" });
+			harness.agent.state.messages = (await harness.sessionManager.buildSessionContext()).messages;
+			harness.setResponses([fauxAssistantMessage("<summary>separate-summary</summary>")]);
+		}
 		await harness.session.compact();
 		await harness.session.prompt("next-turn-fixture");
 
 		expect(getSession(sessionId)?.sdkSessionId).not.toBe(oldSdkSessionId);
-		expect(queries).toHaveLength(2);
-		const payload = getMessageText(queries[1]?.submitted[0]?.message);
-		expect(payload).toContain("summary-fixture");
+		// Claude Code still holds the first wording of an edited answer, so the separate request writes that summary.
+		expect(queries.map((query) => query.options?.forkSession === true)).toEqual(
+			edited ? [false, false] : [false, true, false],
+		);
+		const payload = getMessageText(queries.at(-1)?.submitted[0]?.message);
+		expect(payload).toContain(edited ? "separate-summary" : "summary-fixture");
 		expect(payload).not.toContain(discarded);
 	});
 });

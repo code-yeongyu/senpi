@@ -78,7 +78,7 @@ export async function initializationOrAbort(initialization: Promise<unknown>, si
 	}
 }
 
-async function* closingQueryMessages(
+export async function* closingQueryMessages(
 	query: ReturnType<SdkQuery>,
 	verifyInitialization: AuthenticatedAttemptInput["verifyInitialization"],
 	signal: AbortSignal | undefined,

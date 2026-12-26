@@ -176,8 +176,11 @@ export function createSessionUuid(now = Date.now()): `${string}-${string}-${stri
  * ignores different ones passed on a later resume. A query opts out unless every recorded text is still current, and
  * so does every later one on its lineage: a query that records or reads the record brings the old text back.
  */
-function unrecordedSystemPrompt(systemPrompt: Options["systemPrompt"]): Options["systemPrompt"] {
-	if (systemPrompt === undefined) return undefined;
+export function systemPromptWithRecord(
+	systemPrompt: Options["systemPrompt"],
+	record: PromptRecord | undefined,
+): Options["systemPrompt"] {
+	if (record?.inUse || systemPrompt === undefined) return systemPrompt;
 	if (typeof systemPrompt === "string" || Array.isArray(systemPrompt))
 		return { type: "custom", prompt: systemPrompt, snapshot: false };
 	return { ...systemPrompt, snapshot: false };
@@ -253,9 +256,7 @@ export class AnthropicSubscriptionSessionRegistry {
 			prompt: inputController,
 			options: {
 				...input.options,
-				systemPrompt: input.promptRecord?.inUse
-					? input.options.systemPrompt
-					: unrecordedSystemPrompt(input.options.systemPrompt),
+				systemPrompt: systemPromptWithRecord(input.options.systemPrompt, input.promptRecord),
 				...lineageOptions,
 				extraArgs: { ...input.options.extraArgs, "replay-user-messages": "" },
 			},

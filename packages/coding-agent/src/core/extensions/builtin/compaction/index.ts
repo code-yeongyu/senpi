@@ -130,6 +130,7 @@ export default function compactionExtension(
 	let speculativeJob: SpeculativeJob | undefined;
 	let reusedLoggedGeneration: number | undefined;
 	let warmRegenerations = 0;
+	const wastedConversationSummaries = new Map<string, number>();
 	const pendingMetadata = new Map<string, PendingCompactionMetadata>();
 	let logger: CompactionLogger | undefined;
 	const getLogger = (ctx: ExtensionContext): CompactionLogger =>
@@ -572,9 +573,15 @@ export default function compactionExtension(
 		ctx: ExtensionContext,
 		snapshot: SpeculativeCompactionSnapshot,
 		signal?: AbortSignal,
-		onProgress?: (delta: string) => void,
+		onProgress?: (progress: { delta: string } | { text: string }) => void,
 	): Promise<CompactionResult | undefined> {
-		const compaction = await runExtensionCompaction(ctx, snapshot, signal, onProgress);
+		const compaction = await runExtensionCompaction(ctx, snapshot, signal, (delta) => onProgress?.({ delta }), {
+			wastedAttempts: wastedConversationSummaries,
+			onUnused: (reason) => {
+				getLogger(ctx).debug("fork_summary_unused", { reason, origin: snapshot.origin });
+				onProgress?.({ text: "" });
+			},
+		});
 		if (!compaction || signal?.aborted) return compaction;
 		if (
 			!wouldCompactionOverflow(
@@ -823,11 +830,11 @@ export default function compactionExtension(
 			}
 			let compaction: CompactionResult | undefined;
 			try {
-				compaction = await generateCompaction(ctx, snapshot, feedbackSignal, (delta) =>
+				compaction = await generateCompaction(ctx, snapshot, feedbackSignal, (progress) =>
 					ctx.updateCompaction?.({
 						reason: "extension",
 						signal: feedbackSignal,
-						delta,
+						...progress,
 					}),
 				);
 			} catch (error) {
@@ -1018,8 +1025,8 @@ export default function compactionExtension(
 			let compaction: CompactionResult | undefined;
 			try {
 				if (inheritedWarmFailure) throw inheritedWarmFailure;
-				compaction = await generateCompaction(ctx, snapshot, event.signal, (delta) =>
-					ctx.updateCompaction?.({ reason: event.reason, signal: event.signal, delta }),
+				compaction = await generateCompaction(ctx, snapshot, event.signal, (progress) =>
+					ctx.updateCompaction?.({ reason: event.reason, signal: event.signal, ...progress }),
 				);
 			} catch (error) {
 				const message = error instanceof Error ? error.message : String(error);
