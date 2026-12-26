@@ -176,6 +176,11 @@ export class TerminalRuntimeSession {
 		return this.session.programsMayRemain;
 	}
 
+	/** Which Windows pipe-fallback path this session took: a Job Object or the unowned lookup fallback. */
+	get windowsJobOwnership(): import("@earendil-works/pi-pty").WindowsJobOwnership | undefined {
+		return this.session.windowsJobOwnership;
+	}
+
 	/** Total decoded chars produced so far (including any dropped from the front). */
 	get totalChars(): number {
 		return this.output.total;

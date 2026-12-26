@@ -113,9 +113,7 @@ export async function openRegistrySession(
 			requestedDurableId,
 			options,
 			now: host.now(),
-			createRuntime: host.options.createRuntime,
 			sync: () => host.syncRuntimeMetadata(),
-			follow: (opened) => followRunningSession(opened, host.reservations, host.options.pathReservations),
 			reserveSwitchTarget: (opened, target) => reserveSwitchTarget(opened, host.reservations, target),
 		});
 	} catch (cause) {

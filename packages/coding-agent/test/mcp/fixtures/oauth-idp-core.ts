@@ -381,7 +381,7 @@ export class IdpState {
 			refresh_token: refresh,
 			token_type: "Bearer",
 			...(this.options.noExpiresIn ? {} : { expires_in: this.options.expireAccessSec }),
-			scope: scope ?? "mcp",
+			...(this.options.omitScope ? {} : { scope: scope ?? "mcp" }),
 		};
 	}
 

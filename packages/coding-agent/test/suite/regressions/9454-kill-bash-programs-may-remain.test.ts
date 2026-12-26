@@ -118,7 +118,13 @@ class FakeWindowsHost {
 			queueMicrotask(() => done(Object.assign(new Error("Command failed"), { code: 1 }), "", "Switched off"));
 			return;
 		}
-		const rows = this.shells.map(({ pid }) => `${pid + 1000} ${pid} 210 ${this.programName}`).join("\r\n");
+		const rows = [
+			// Windows always lists other processes; without one the fake would list nothing after taskkill ends the program.
+			"4 0 100 0 system",
+			...this.shells
+				.filter(({ pid }) => !this.endedPids.includes(String(pid + 1000)))
+				.map(({ pid }) => `${pid + 1000} ${pid} 210 ${this.programName}`),
+		].join("\r\n");
 		const failed = outcome === "fails" || this.unidentifiedPids.has(Number(identified));
 		const reply = () => {
 			if (failed) done(new Error("query failed"), "", "");
@@ -150,12 +156,20 @@ class FakeWindowsHost {
 		}
 		const taskkill = new EventEmitter();
 		this.#answer(this.outcomes.taskkill, () => {
+			taskkill.emit("spawn");
 			if (this.outcomes.taskkill === "fails") {
 				taskkill.emit("error", new Error("spawn taskkill.exe ENOENT"));
 				return;
 			}
+			if (this.outcomes.taskkill !== "works") {
+				taskkill.emit("exit", 1, null);
+				taskkill.emit("close", 1, null);
+				return;
+			}
+			// Like Windows: taskkill ends the named programs before it exits with 0, and a later listing no longer shows them.
 			this.endedPids.push(...args.filter((arg) => /^\d+$/.test(arg)));
-			taskkill.emit("spawn");
+			taskkill.emit("exit", 0, null);
+			taskkill.emit("close", 0, null);
 		});
 		return taskkill;
 	};
@@ -173,6 +187,10 @@ beforeEach(() => {
 	mkdirSync(join(systemRoot, "System32"));
 	writeFileSync(join(systemRoot, "System32", "cscript.exe"), "");
 	vi.stubEnv("SystemRoot", systemRoot);
+	// These sessions run on a machine without Bun: with one, a job object owns the programs and nothing is looked up.
+	vi.stubEnv("BUN_INSTALL", undefined);
+	vi.stubEnv("USERPROFILE", systemRoot);
+	vi.stubEnv("PATH", systemRoot);
 	host = new FakeWindowsHost();
 	vi.spyOn(childProcess, "execFile").mockImplementation(host.execFile as unknown as typeof childProcess.execFile);
 	vi.spyOn(childProcess, "spawn").mockImplementation(host.spawn as unknown as typeof childProcess.spawn);
@@ -292,8 +310,10 @@ describe("kill_bash on the Windows pipe fallback (#9454)", () => {
 		expect(answered).toBe(false);
 
 		host.release();
+		host.outcomes.listing = "works";
 
 		expect(await killed).toBe(`Killed ${id}.`);
+		expect(host.endedPids).toEqual([String(host.shell().pid + 1000)]);
 	});
 
 	// senpi#9474: the first PowerShell start on a Windows machine took over 8 s, longer than a stop can wait, and the
@@ -308,27 +328,37 @@ describe("kill_bash on the Windows pipe fallback (#9454)", () => {
 		expect(host.endedPids).toEqual([String(host.shell().pid + 1000)]);
 	});
 
-	it.each([
-		["right after the start", 0, 6_500],
-		["while a still slower start is being read", 5_000, 10_000],
-	])(
-		"ends the programs through a slow PowerShell when the script host is off and the stop comes %s",
-		async (_case, stopAtMs, identityMs) => {
-			vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-			host.scriptHostOff = true;
-			host.delaysMs.identity = identityMs;
-			host.delaysMs.listing = 1_500;
-			const id = await openSession("npm run dev");
-			await vi.advanceTimersByTimeAsync(stopAtMs);
-			const killed = kill({ bash_id: id });
+	it("warns when a slow PowerShell and the confirming listing pass the stop's 8.5 s budget", async () => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		host.scriptHostOff = true;
+		host.delaysMs.identity = 6_500;
+		host.delaysMs.listing = 1_500;
+		const id = await openSession("npm run dev");
+		const killed = kill({ bash_id: id });
 
-			await vi.advanceTimersByTimeAsync(identityMs + 1_500 - stopAtMs);
+		await vi.advanceTimersByTimeAsync(STOP_GRACE_MS);
 
-			expect(await killed).toBe(`Killed ${id}.`);
-			expect(host.endedPids).toEqual([String(host.shell().pid + 1000)]);
-			expect(host.shell().running).toBe(false);
-		},
-	);
+		const reason = "listing the running programs was not finished when the stop's last wait (8500 ms) ended";
+		expectDoubt(await killed, host.shell(), "npm run dev", reason);
+		expect(host.endedPids).toEqual([String(host.shell().pid + 1000)]);
+		expect(host.shell().running).toBe(false);
+	});
+
+	it("ends the programs through a slow PowerShell when the stop comes while a still slower start is being read", async () => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		host.scriptHostOff = true;
+		host.delaysMs.identity = 10_000;
+		host.delaysMs.listing = 1_500;
+		const id = await openSession("npm run dev");
+		await vi.advanceTimersByTimeAsync(5_000);
+		const killed = kill({ bash_id: id });
+
+		await vi.advanceTimersByTimeAsync(10_000 + 2 * 1_500 - 5_000);
+
+		expect(await killed).toBe(`Killed ${id}.`);
+		expect(host.endedPids).toEqual([String(host.shell().pid + 1000)]);
+		expect(host.shell().running).toBe(false);
+	});
 
 	it("ends the shell and answers within the two graces when no lookup ever answers", async () => {
 		host.outcomes.identity = "held";

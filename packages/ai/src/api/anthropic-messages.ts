@@ -112,6 +112,7 @@ import {
 	THINKING_BINDING_RECOVERY_DIAGNOSTIC,
 	ThinkingBindingRecovery,
 	thinkingBindingUnrecoverableError,
+	THINKING_BINDING_CONTROLS_BETA,
 } from "./anthropic-thinking-binding.ts";
 import { sanitizeAnthropicToolPairs } from "./anthropic-tool-pairs.ts";
 import { demoteToolReferenceReplay, demoteUnavailableToolReferences } from "./anthropic-tool-references.ts";
@@ -332,7 +333,6 @@ function shouldUseServerSideFallbackBeta(model: Model<"anthropic-messages">): bo
 }
 
 const MID_CONVERSATION_OUTPUT_CONFIG_BETA = "mid-conversation-output-config-2026-07-01";
-const THINKING_BINDING_CONTROLS_BETA = "thinking-binding-controls-2026-08-01";
 const MID_CONVERSATION_TOOL_CHANGES_BETA = "mid-conversation-tool-changes-2026-07-01";
 
 /**

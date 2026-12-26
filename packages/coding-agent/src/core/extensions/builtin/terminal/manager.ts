@@ -103,6 +103,7 @@ export class TerminalManager {
 			this.refuseWhileClosing();
 		}
 		const runtime = new TerminalRuntimeSession(command, runtimeOptions, bootAtMs);
+		await runtime.session.whenStarted();
 		let entry: { id: string };
 		try {
 			entry = await registry.create({ command, session: runtime.session });

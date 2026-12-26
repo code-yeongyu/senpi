@@ -17,6 +17,9 @@ const CREATED =
 const PROCESS_ROWS = `([wmisearcher]'SELECT ProcessId, ParentProcessId, CreationDate, Name FROM Win32_Process').Get() |
 Where-Object { $_['ProcessId'] -ne $PID } | ForEach-Object { ${CREATED}
 '{0} {1} {2} {3}' -f $_['ProcessId'], $_['ParentProcessId'], $c, $_['Name'] }`;
+const PROCESS_ROWS_WITH_SESSION = `([wmisearcher]'SELECT ProcessId, ParentProcessId, CreationDate, SessionId, Name FROM Win32_Process').Get() |
+Where-Object { $_['ProcessId'] -ne $PID } | ForEach-Object { ${CREATED}
+'{0} {1} {2} {3} {4}' -f $_['ProcessId'], $_['ParentProcessId'], $c, $_['SessionId'], $_['Name'] }`;
 const SCRIPT_HOST_LIMIT_MS = 3_000;
 // The identity is read from the session's start on, so its limit may be longer than a stop waits.
 const IDENTITY_LIMIT_MS = 15_000;
@@ -139,6 +142,47 @@ export async function windowsTreeKillArgsAsync(rootPid, run = execFile, selfPid 
 		result = { error, status: 1 };
 	}
 	return windowsTreeKillArgs(rootPid, () => result, selfPid);
+}
+
+/** The listing with each process's creation time and Windows session id (senpi#9474 fallback attribution). */
+export async function windowsProcessRowsAsync(run = execFile) {
+	let refusal;
+	let text;
+	try {
+		if (windowsSystemTool("cscript.exe") === "cscript.exe") throw new Error("cscript.exe is not in System32");
+		const args = ["//NoLogo", "//E:JScript", processListScript(), "--with-session"];
+		const answer = await outputOf(run, "cscript.exe", args, SCRIPT_HOST_LIMIT_MS);
+		if (/^\d/u.test(answer)) text = answer;
+		else refusal = "cscript.exe gave no process data";
+	} catch (error) {
+		refusal = error.message;
+	}
+	if (text === undefined) {
+		try {
+			text = await outputOf(
+				run,
+				"powershell.exe",
+				["-NoProfile", "-NonInteractive", "-Command", PROCESS_ROWS_WITH_SESSION],
+				IDENTIFIED_LISTING_LIMIT_MS,
+			);
+		} catch (error) {
+			throw new Error(`${refusal}; ${error.message}`);
+		}
+	}
+	const rows = text.split(/\r?\n/u).flatMap((line) => {
+		const tokens = line.trim().split(/\s+/u);
+		const [pidText, parentText, createdText, fourth, ...rest] = tokens;
+		const pid = Number(pidText);
+		const parentPid = Number(parentText);
+		if (!Number.isSafeInteger(pid) || pid <= 0 || !Number.isSafeInteger(parentPid) || !/^\d+$/u.test(createdText ?? ""))
+			return [];
+		const withSession = tokens.length >= 5 && /^\d+$/u.test(fourth ?? "") && rest.length > 0;
+		const sessionId = withSession ? Number(fourth) : undefined;
+		const name = (withSession ? rest : [fourth, ...rest]).filter(Boolean).join(" ");
+		return [{ pid, parentPid, createdAt: BigInt(createdText ?? "0"), sessionId, name }];
+	});
+	if (rows.length === 0) throw new Error("Windows listed no processes");
+	return rows;
 }
 
 function parseRows(stdout) {
