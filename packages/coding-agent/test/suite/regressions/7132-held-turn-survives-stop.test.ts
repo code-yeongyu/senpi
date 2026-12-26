@@ -10,7 +10,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { ensureHost } from "../../../src/modes/rpc/host-ensure.ts";
 import { probeProtocolInfo, probeSessionCount } from "../../../src/modes/rpc/host-probe.ts";
 import { HOST_EXIT_REFUSED, runHostRequest } from "../../../src/modes/rpc/host-runner.ts";
-import { signalGeneration, stopHost } from "../../../src/modes/rpc/host-stop.ts";
+import { stopHost } from "../../../src/modes/rpc/host-stop.ts";
 import {
 	GENERATION_HOST_ARGS,
 	type GenerationScratch,
@@ -23,7 +23,7 @@ import {
 	type WireRecord,
 } from "../../helpers/rpc-generation-support.ts";
 import { writeRpcModelsJson } from "../../helpers/rpc-hermetic.ts";
-import { reapProcessesUnder, waitForPidGone } from "../../helpers/spawned-host-reaper.ts";
+import { reapGenerations, reapProcessesUnder, waitForPidGone } from "../../helpers/spawned-host-reaper.ts";
 
 const scratches: GenerationScratch[] = [];
 const peers: JsonlPeer[] = [];
@@ -32,10 +32,7 @@ const supervisors: number[] = [];
 
 afterEach(async () => {
 	for (const peer of peers.splice(0)) peer.destroy();
-	for (const pid of supervisors.splice(0)) {
-		if (!signalGeneration(pid, "SIGKILL")) continue;
-		await waitForPidGone(pid, 20_000);
-	}
+	await reapGenerations(supervisors.splice(0));
 	for (const model of models.splice(0)) await model.close();
 	for (const qa of scratches.splice(0)) {
 		await reapProcessesUnder(qa.root);

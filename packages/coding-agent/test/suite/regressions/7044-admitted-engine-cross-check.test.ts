@@ -10,12 +10,12 @@ import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { type EngineBuildIdentity, engineBuildIdentityFrom } from "../../../src/core/engine-build-identity.ts";
-import { signalGeneration } from "../../../src/modes/rpc/host-stop.ts";
 import { daemonLogOf, waitForLog } from "../../helpers/host-daemon-log-wait.ts";
 import {
 	type JsonlPeer,
 	openedSessionId,
 	processAlive,
+	reapGenerations,
 	reapProcessesUnder,
 	waitForPidGone,
 } from "../../helpers/rpc-generation-support.ts";
@@ -34,7 +34,7 @@ const replacers: ChildProcess[] = [];
 afterEach(async () => {
 	for (const peer of peers.splice(0)) peer.destroy();
 	for (const replacer of replacers.splice(0)) replacer.kill("SIGKILL");
-	for (const pid of pids.splice(0)) if (signalGeneration(pid, "SIGKILL")) await waitForPidGone(pid, 20_000);
+	await reapGenerations(pids.splice(0));
 	for (const rig of rigs.splice(0)) {
 		await reapProcessesUnder(rig.qa.root);
 		await rm(rig.qa.root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
