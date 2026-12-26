@@ -143,6 +143,7 @@ import {
 	calculateContextTokens,
 	collectEntriesForBranchSummary,
 	compact,
+	contextKeepBudgetTokens,
 	estimateContextTokens,
 	estimateProjectedContextTokens,
 	estimateTokens,
@@ -1996,7 +1997,7 @@ export class AgentSession {
 	private _pendingModelSwitch: PendingModelSwitch | undefined;
 	// Reported tokens per estimated token when the pending switch was admitted (senpi#3447).
 	private _pendingSwitchTokenScale = 1;
-	private _resumeSlice: ResumeSlicePlan | undefined;
+	private _resumeSliceEvent: Extract<AgentSessionEvent, { type: "resume_context_reduced" }> | undefined;
 	// A retry continuation immediately follows an accepted compaction. Its first
 	// response must not retrigger threshold compaction from stale provider usage.
 	private _skipNextPostRetryCompactionCheck = false;
@@ -5972,9 +5973,7 @@ export class AgentSession {
 				notice: this._resumeCompactionRequirement.notice,
 			});
 		}
-		if (this._resumeSlice !== undefined) {
-			listener(this._resumeSliceEvent(this._resumeSlice));
-		}
+		if (this._resumeSliceEvent !== undefined) listener(this._resumeSliceEvent);
 		if (this._standingRecovery !== undefined) listener(this._standingRecovery);
 		for (const source of this.settingsManager.getSelectedSettingsSources()) {
 			listener({ type: "settings_source_selected", ...source });
@@ -11497,7 +11496,7 @@ export class AgentSession {
 		const source = await this.sessionManager.getBranch(undefined, { forCompaction: true });
 		const plan = planResumeSlice({ entries: source, projection, tokenScale });
 		if (!plan) return charged(projection.liveContextTokens);
-		await this.applyResumeSlice(plan, source);
+		await this.applyResumeSlice(plan, source, model);
 		return charged(this._projectSwitchFit(model, tokenScale).liveContextTokens);
 	}
 
@@ -11631,24 +11630,28 @@ export class AgentSession {
 		if (pending === undefined) return false;
 		if (!this.model) throw new RequiredCompactionError();
 
+		// The post-compaction transcript has no reported usage yet, so it is charged
+		// at the ratio the switch was admitted on (senpi#3447).
+		const tokenScale = this._pendingSwitchTokenScale;
+		const context = this._switchContextMessages();
 		await this._runPrePromptCompaction(
 			assistantMessage,
 			skipAbortedCheck,
 			inlineReason,
 			false,
 			false,
-			pendingSwitchKeepRecentTokens(pending.projection),
+			pendingSwitchKeepRecentTokens(pending.projection, {
+				chargedTokens: chargeContextTokens(context, tokenScale),
+				keepBudgetTokens: contextKeepBudgetTokens(context),
+			}),
 		);
 
-		// The post-compaction transcript has no reported usage yet, so it is charged
-		// at the ratio the switch was admitted on (senpi#3447).
-		const tokenScale = this._pendingSwitchTokenScale;
 		let projection = this._projectSwitchFit(pending.model, tokenScale);
 		if (!projection.usable) {
 			const source = await this.sessionManager.getBranch(undefined, { forCompaction: true });
 			const plan = planResumeSlice({ entries: source, projection, tokenScale });
 			if (plan) {
-				await this.applyResumeSlice(plan, source);
+				await this.applyResumeSlice(plan, source, pending.model);
 				projection = this._projectSwitchFit(pending.model, tokenScale);
 			}
 		}
@@ -11720,8 +11723,11 @@ export class AgentSession {
 		this._resumeCompactionRequirement = createResumeCompactionRequirement(projection);
 	}
 
-	/** Reduce an over-window restored context deterministically while the recorded transcript stays intact. */
-	async applyResumeSlice(plan: ResumeSlicePlan, source?: SessionEntry[]): Promise<void> {
+	/**
+	 * Reduce an over-window context deterministically while the recorded transcript stays intact. `switchedTo` is the
+	 * model a switch or a fallback fits it to; a restored session names none.
+	 */
+	async applyResumeSlice(plan: ResumeSlicePlan, source?: SessionEntry[], switchedTo?: Model<Api>): Promise<void> {
 		// The restored context this slice replaces is the agent's, so its user turns name the reply language.
 		this.sessionManager.appendCompaction(
 			plan.summary,
@@ -11734,23 +11740,19 @@ export class AgentSession {
 			source,
 		);
 		this.agent.state.messages = (await this.sessionManager.buildSessionContext()).messages;
-		this._resumeSlice = plan;
+		this._resumeSliceEvent = {
+			type: "resume_context_reduced",
+			tokensBefore: plan.tokensBefore,
+			tokensAfter: plan.tokensAfter,
+			droppedEntries: plan.droppedEntries,
+			notice: resumeSliceNotice(plan, switchedTo),
+		};
 		this._sessionLogger.info("resume_context_reduced", {
 			count: plan.droppedEntries,
 			tokensBefore: plan.tokensBefore,
 			tokensAfter: plan.tokensAfter,
 		});
-		this._emit(this._resumeSliceEvent(plan));
-	}
-
-	private _resumeSliceEvent(plan: ResumeSlicePlan): AgentSessionEvent {
-		return {
-			type: "resume_context_reduced",
-			tokensBefore: plan.tokensBefore,
-			tokensAfter: plan.tokensAfter,
-			droppedEntries: plan.droppedEntries,
-			notice: resumeSliceNotice(plan),
-		};
+		this._emit(this._resumeSliceEvent);
 	}
 
 	private _getSwitchFitCharge(model: Model<Api>): SwitchFitCharge {
