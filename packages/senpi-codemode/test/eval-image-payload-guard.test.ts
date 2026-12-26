@@ -2,6 +2,7 @@ import { deflateSync } from "node:zlib";
 import type { AgentToolResult } from "@code-yeongyu/senpi";
 import { describe, expect, it, vi } from "vitest";
 import { createEvalTool } from "../src/tool/eval-tool.ts";
+import { EvalOutputCollector } from "../src/tool/image.ts";
 import { FakeKernel, FakeManager, fakeExtensionContext, result } from "./eval/fakes.ts";
 import { runJavaScriptCell, withJavaScriptKernel } from "./eval/js-kernel-harness.ts";
 
@@ -66,6 +67,23 @@ function imagesOf(toolResult: AgentToolResult<unknown>) {
 }
 
 describe("eval image payload and broken display guards (C7, omo#12185, omo#14884)", () => {
+	it("drops a GIF with a broken second frame even when the trailer survives, but keeps its valid sibling", async () => {
+		const header = "47494638396101000100800000000000ffffff";
+		const control = "21f9040001000000";
+		const frame = "2c0000000001000100000202440100";
+		const localFrame = "2c000000000100010080ffffff0000000202440100";
+		const animation = Buffer.from(header + control + frame + control + localFrame + "3b", "hex");
+		const broken = Buffer.from(animation);
+		broken[broken.length - 5] = 255; // Last sub-block now extends past the trailer.
+		const collector = new EvalOutputCollector({ headBytes: 20480, maxColumns: 120, model: undefined, onChunk() {} });
+		for (const bytes of [broken, animation]) {
+			collector.display({ type: "display", mimeType: "image/gif", dataBase64: bytes.toString("base64") });
+		}
+		const output = await collector.finish();
+		expect(output.images).toEqual([{ type: "image", mimeType: "image/gif", data: animation.toString("base64") }]);
+		expect(output.displayError).toBeDefined();
+	});
+
 	it("omits 440 KB dataBase64 from returned values and logs so text stays <= 2 KB (omo#12185)", async () => {
 		const fakeScreenshotB64 = `iVBORw0KGgo${"A".repeat(440_000)}`;
 		const screenshotResult = {
@@ -117,7 +135,12 @@ describe("eval image payload and broken display guards (C7, omo#12185, omo#14884
 		corruptedPng[idatPos + 8] ^= 0xff;
 		corruptedPng[idatPos + 9] ^= 0xff;
 
-		for (const broken of [truncatedPng, corruptedPng]) {
+		// Keep IDAT decodable so inflate alone cannot catch this corruption.
+		const badCrc = Buffer.from(validPng);
+		const crcOffset = idatPos + 4 + badCrc.readUInt32BE(idatPos - 4);
+		badCrc[crcOffset] ^= 0x80;
+
+		for (const broken of [truncatedPng, corruptedPng, badCrc]) {
 			const kernel = new FakeKernel([
 				{ type: "display", mimeType: "image/png", dataBase64: broken.toString("base64") },
 				result("broken-img", ""),
