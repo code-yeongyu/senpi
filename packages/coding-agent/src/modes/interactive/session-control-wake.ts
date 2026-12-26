@@ -180,7 +180,9 @@ async function confirmArm(sentinelPath: string, confirmed: Promise<boolean>, sto
  * The fallback for a watch that never confirmed. A directory's mtime changes whenever an entry is
  * created, renamed into it or removed, so each changed mtime is reported as one `onChange`. The baseline
  * is read after the arming sentinel is gone and before `armed` settles; the pass the caller requests
- * then covers anything older. A failed check is reported once and ends the poll.
+ * then covers anything older. An entry created in the same clock tick as a check leaves the mtime as that
+ * check read it, so the check after the baseline and after each change reports once more. A failed check is
+ * reported once and ends the poll.
  */
 async function pollInbox(
 	inboxDir: string,
@@ -188,6 +190,7 @@ async function pollInbox(
 	onError: (error: unknown) => void,
 ): Promise<() => void> {
 	let last = (await stat(inboxDir, { bigint: true })).mtimeNs;
+	let recheck = true;
 	let checking = false;
 	const timer = setInterval(() => {
 		if (checking) return;
@@ -195,7 +198,9 @@ async function pollInbox(
 		stat(inboxDir, { bigint: true })
 			.then(
 				(stats) => {
-					if (stats.mtimeNs === last) return;
+					const changed = stats.mtimeNs !== last;
+					if (!changed && !recheck) return;
+					recheck = changed;
 					last = stats.mtimeNs;
 					onChange();
 				},
