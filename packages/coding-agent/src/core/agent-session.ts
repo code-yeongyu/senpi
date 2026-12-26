@@ -15284,6 +15284,12 @@ export class AgentSession {
 							rerun = true;
 							continue;
 						}
+						if (options?.continuesRun && outcome === "aborted" && this._compactionInvalidated && !ledger.endedByPerson)
+							this._emit({
+								type: "continuation_error",
+								errorMessage:
+									"The model changed again while the conversation was being summarized, so your last message was not answered. Send it again.",
+							});
 						// Aborted after the summary was written: the caller must not go on with the run.
 						if (options?.continuesRun && terminal?.kind === "complete" && ledger.endedByPerson)
 							terminal = { kind: "error", error: new CompactionAbortError() };

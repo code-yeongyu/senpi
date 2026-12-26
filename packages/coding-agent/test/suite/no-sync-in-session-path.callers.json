@@ -1,6 +1,7 @@
 {
 	"documentation": "Frozen, shrink-only ledger for test/suite/no-sync-callers-in-session-path.test.ts. Every call on the RPC session path into a function that runs synchronous fs, crypto or zlib work or a blocking primitive (itself or through what it calls), keyed `<callee file> <callee symbol> <- <caller file> <caller symbol>`, with the number of call sites. The call-site ledger and baseline cannot see a new caller of a function that already does sync work; this one can. A new key or a higher count fails (make the new call asynchronous, or pass in what it would read); a key that no longer occurs, or a lower count, fails until it is lowered or deleted here. An entry added after the freeze names its reason under `reasons`.",
 	"reasons": {
+		"src/core/agent-session.ts _emit <- src/core/agent-session.ts compact": "senpi#9649: one continuation_error when the model changed so often that the paused run's summary is not made again; without it the open question would end in silence.",
 		"src/core/file-lock.ts lockWithLossHandling <- src/modes/rpc/remembered-permissions.ts removeRememberedPermissions": "senpi#8870: a removal takes the one lock every writer of the store takes; the helper itself is asynchronous and only its log line and ownership check are not. Once per removal a person asks for.",
 		"src/modes/rpc/remembered-permissions.ts removeRememberedPermissions <- src/modes/rpc/remembered-permissions.ts answerRememberedPermissions": "senpi#8870: the command's own call into that removal, once per request.",
 		"src/modes/rpc/remembered-permissions.ts answerRememberedPermissions <- src/modes/rpc/session-router-routing.ts dispatch": "senpi#8870: the host command itself, sent by a settings screen, never per turn.",
@@ -312,7 +313,7 @@
 		"src/core/agent-session.ts _emit <- src/core/agent-session.ts appendEntry": 1,
 		"src/core/agent-session.ts _emit <- src/core/agent-session.ts applyCompaction": 2,
 		"src/core/agent-session.ts _emit <- src/core/agent-session.ts applyResumeSlice": 1,
-		"src/core/agent-session.ts _emit <- src/core/agent-session.ts compact": 6,
+		"src/core/agent-session.ts _emit <- src/core/agent-session.ts compact": 7,
 		"src/core/agent-session.ts _emit <- src/core/agent-session.ts constructor": 5,
 		"src/core/agent-session.ts _emit <- src/core/agent-session.ts continueAfterEvent": 2,
 		"src/core/agent-session.ts _emit <- src/core/agent-session.ts deliverThenProcess": 1,
