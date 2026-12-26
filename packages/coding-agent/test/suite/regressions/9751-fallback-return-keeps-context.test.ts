@@ -26,6 +26,10 @@ const MINUTE = 60_000;
 const STATED_RESET = "You have hit your ChatGPT usage limit. Try again in 120 min.";
 const NO_RESET = "429 Too Many Requests: rate_limit_exceeded";
 const limited = (errorMessage: string) => fauxAssistantMessage("", { stopReason: "error", errorMessage });
+const limitedUntilStructured = (resetsAt: number, errorMessage = NO_RESET): AssistantMessage => ({
+	...limited(errorMessage),
+	providerDiagnostic: { category: "quota", evidence: "structured_status", resetsAt },
+});
 const ROUNDS_OVER_THE_ORIGINAL_WINDOW = 14;
 const ROUNDS_OVER_THE_ORIGINAL_THRESHOLD = 8;
 const ROUND_TEXT = Array.from({ length: 4_000 }, (_, index) => `word${index}`).join(" ");
@@ -197,10 +201,7 @@ describe("returning to a smaller original model after a fallback", () => {
 
 	it("returns in an open session once the reset that only the structured diagnostic states has passed", async () => {
 		const resetsAt = Date.now() + 48 * 60 * MINUTE;
-		const { harness, original, requests } = await onFallback("turn", () => ({
-			...limited(NO_RESET),
-			providerDiagnostic: { category: "quota", evidence: "structured_status", resetsAt },
-		}));
+		const { harness, original, requests } = await onFallback("turn", () => limitedUntilStructured(resetsAt));
 
 		vi.advanceTimersByTime(47 * 60 * MINUTE);
 		await harness.session.prompt("an hour before the reset");
@@ -213,10 +214,7 @@ describe("returning to a smaller original model after a fallback", () => {
 
 	it("reads a reset that only the structured diagnostic states, in an open and in a reopened session", async () => {
 		const resetsAt = Date.now() + 48 * 60 * MINUTE;
-		const { harness, original, requests } = await onFallback("turn", () => ({
-			...limited(NO_RESET),
-			providerDiagnostic: { category: "quota", evidence: "structured_status", resetsAt },
-		}));
+		const { harness, original, requests } = await onFallback("turn", () => limitedUntilStructured(resetsAt));
 
 		vi.advanceTimersByTime(45 * MINUTE);
 		await harness.session.prompt("long after the guessed cooldown");
@@ -229,6 +227,69 @@ describe("returning to a smaller original model after a fallback", () => {
 		vi.advanceTimersByTime(48 * 60 * MINUTE);
 		await session.prompt("recovered");
 		expect(requests().at(-1)).toBe("faux-1");
+	});
+
+	describe("when the stated reset is already behind the clock that reads it", () => {
+		const RESET = Date.UTC(2026, 10, 11, 15, 0);
+		const CLOCK_TEXT = "You've hit your session limit · resets 3pm (UTC)";
+		const forms: Array<[string, () => AssistantMessage]> = [
+			["structured", () => limitedUntilStructured(RESET)],
+			["structured, with a clock time in the text", () => limitedUntilStructured(RESET, CLOCK_TEXT)],
+			[
+				"a resets_at field",
+				() => limited(`429 {"error":{"type":"usage_limit_reached","resets_at":${RESET / 1000}}}`),
+			],
+			["a clock time", () => limited(CLOCK_TEXT)],
+		];
+
+		it.each(
+			forms.flatMap(([form, failure]) => [
+				{ form, failure, late: "1 second", lateMs: 1_000 },
+				{ form, failure, late: "a clock 2 minutes fast", lateMs: 2 * MINUTE },
+			]),
+		)("returns at the next turn ($form, $late)", async ({ failure, lateMs }) => {
+			vi.setSystemTime(RESET + lateMs);
+			const { harness, original, requests } = await onFallback("turn", failure);
+
+			original.limited = false;
+			await harness.session.prompt("next");
+
+			expect(requests()).toEqual(["faux-1"]);
+		});
+
+		it("still waits for a reset 1 second ahead", async () => {
+			vi.setSystemTime(RESET - 1_000);
+			const { harness, original, requests } = await onFallback("turn", () => limitedUntilStructured(RESET));
+
+			await harness.session.prompt("1 second before the reset");
+			original.limited = false;
+			vi.advanceTimersByTime(1_000);
+			await harness.session.prompt("at the reset");
+
+			expect(requests()).toEqual(["faux-2", "faux-1"]);
+		});
+
+		it("reopens on the original", async () => {
+			vi.setSystemTime(RESET + 1_000);
+			const { harness } = await onFallback("turn", () => limitedUntilStructured(RESET));
+
+			const session = await reopen(harness);
+
+			expect(session.model?.id).toBe("faux-1");
+		});
+
+		it("does not ask or shorten again and again for a reset days in the past", async () => {
+			vi.setSystemTime(RESET + 3 * 24 * 60 * MINUTE);
+			const { harness, requests } = await onFallback("turn", () => limitedUntilStructured(RESET));
+
+			for (const turn of ["one", "two", "three"]) {
+				await harness.session.prompt(turn);
+				vi.advanceTimersByTime(10 * MINUTE);
+			}
+
+			expect(requests()).toEqual(["faux-2", "faux-2", "faux-2"]);
+			expect(await compactions(harness.sessionManager)).toBe(0);
+		});
 	});
 
 	it("waits for the latest stated reset, over a later failure without one, and for nothing after an answer", async () => {
@@ -278,6 +339,7 @@ describe("returning to a smaller original model after a fallback", () => {
 		await fail(120 * MINUTE);
 		await fail(undefined, false);
 		await fail(Number.POSITIVE_INFINITY);
+		await fail(now - 1);
 		expect(await returnsAt(119)).toBe(false);
 		expect(await returnsAt(120)).toBe(true);
 
