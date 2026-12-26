@@ -5,6 +5,7 @@ Add custom providers and models (Ollama, vLLM, LM Studio, proxies) via `~/.senpi
 ## Table of Contents
 
 - [Minimal Example](#minimal-example)
+- [Use an unlisted ID during a session](#use-an-unlisted-id-during-a-session)
 - [Full Example](#full-example)
 - [Supported APIs](#supported-apis)
 - [Provider Configuration](#provider-configuration)
@@ -62,6 +63,26 @@ You can set `compat` at the provider level to apply to all models, or at the mod
   }
 }
 ```
+
+## Use an unlisted ID during a session
+
+If a configured provider serves an ID that its catalog doesn't list, select it explicitly:
+
+```text
+/model --custom myproxy/ACCOUNT/new-model:medium
+```
+
+The first slash separates the provider from the ID. The command keeps `ACCOUNT/new-model` intact and requests medium reasoning effort. A listed ID that literally ends in `:medium` takes precedence. Ordinary `/model` searches still open the picker on a miss. `--custom` doesn't fuzzy-match, change the startup default, or bypass a restricted model list.
+
+For an unlisted ID, both `--model` and `/model --custom` estimate the context window from the provider's default model or its first listed model. The `~` in `0/~272K` marks that estimate. A different provider serving the same name may have a different limit.
+
+If you know the limit, specify the token count for this selection:
+
+```text
+/model --custom myproxy/ACCOUNT/new-model:medium --context-window 450000
+```
+
+This updates the session's context budget, including compaction. For a persistent setting, add the full ID (`ACCOUNT/new-model`) to this provider's `models` list in `models.json` and set `contextWindow`.
 
 ## Full Example
 

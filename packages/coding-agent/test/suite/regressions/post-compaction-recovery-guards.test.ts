@@ -2,6 +2,11 @@ import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it } from "vitest";
+import goalExtension from "../../../src/core/extensions/builtin/goal/index.ts";
+import {
+	TURN_END_LIVENESS_EVENT,
+	type TurnEndLivenessVerdict,
+} from "../../../src/core/extensions/builtin/goal/turn-end-liveness.ts";
 import { REQUIRED_COMPACTION_ERROR_MESSAGE as REQUIRED_COMPACTION_ERROR } from "../../../src/core/required-compaction-error.ts";
 import { createHarness, getAssistantTexts, getUserTexts, type Harness } from "../harness.ts";
 
@@ -130,6 +135,8 @@ describe("post-compaction recovery guards", () => {
 	});
 
 	it("retains queued input when required recovery compaction is rejected", async () => {
+		// senpi#3900: after the host refuses recovery, the retained queue cannot wake this turn.
+		const verdicts: TurnEndLivenessVerdict[] = [];
 		let compactionRequest = 0;
 		let queuedAtErrorEnd = false;
 		const rejectedSteer = "steer retained after rejected recovery";
@@ -154,6 +161,9 @@ describe("post-compaction recovery guards", () => {
 					});
 				},
 				(pi) => {
+					pi.events.on(TURN_END_LIVENESS_EVENT, (data) => {
+						verdicts.push((data as { verdict: TurnEndLivenessVerdict }).verdict);
+					});
 					pi.on("agent_end", (event) => {
 						if (
 							queuedAtErrorEnd ||
@@ -168,9 +178,12 @@ describe("post-compaction recovery guards", () => {
 						pi.sendUserMessage(rejectedFollowUp, { deliverAs: "followUp" });
 					});
 				},
+				goalExtension,
 			],
 		});
 		harnesses.push(harness);
+		const runner = harness.getExtensionRunner();
+		runner.setUIContext(runner.getUIContext(), "tui");
 		harness.setResponses([
 			fauxAssistantMessage(fauxToolCall("large_result", {}), { stopReason: "toolUse" }),
 			fauxAssistantMessage("must not continue after rejected recovery"),
@@ -211,5 +224,6 @@ describe("post-compaction recovery guards", () => {
 		expect(harness.session.agent.hasQueuedMessages()).toBe(true);
 		expect(getUserTexts(harness).some((text) => text.trim().toLowerCase() === "continue")).toBe(false);
 		expect(harness.eventsOfType("auto_retry_start")).toEqual([]);
+		expect(verdicts).toEqual([{ kind: "held", reason: "required-compaction" }]);
 	});
 });

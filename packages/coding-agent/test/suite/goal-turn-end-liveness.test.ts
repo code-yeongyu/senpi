@@ -99,7 +99,7 @@ const ROWS: ReadonlyArray<readonly [string, string, Partial<TurnEndLivenessInput
 	],
 	[
 		"wake",
-		"queued input retained after a user abort stays visible as a pending-messages fact (#3900)",
+		"an abort that keeps the queue starts the extension's pending message (#3900)",
 		{ endedBy: "user-abort", expectations: [ENGINE_QUEUED] },
 		{ kind: "waiting", on: [ENGINE_QUEUED], heldBy: "user-abort" },
 	],

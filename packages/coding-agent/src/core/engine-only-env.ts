@@ -76,10 +76,15 @@ export function withoutEngineOnlyEnv(
  * The environment for a child this engine starts for the agent: {@link childEnvironmentOf} (no RPC host hand-off)
  * with the launch's engine-only names withheld. Every agent-reachable child env is built here; a child that is the
  * engine itself (the RPC client's stdio host) uses `childEnvironmentOf` alone.
+ *
+ * A withheld name is present as `undefined`: a terminal session lays its environment over this process's, where a name
+ * that is only missing comes back (senpi#5635).
  */
 export function agentChildEnvironmentOf(
 	env: Readonly<Record<string, string | undefined>>,
 	platform: NodeJS.Platform = process.platform,
 ): NodeJS.ProcessEnv {
-	return withoutEngineOnlyEnv(childEnvironmentOf(env, platform), captured.names(), platform);
+	const child = childEnvironmentOf(env, platform);
+	for (const name of Object.keys(env)) if (!(name in child)) child[name] = undefined;
+	return withoutEngineOnlyEnv(child, captured.names(), platform);
 }

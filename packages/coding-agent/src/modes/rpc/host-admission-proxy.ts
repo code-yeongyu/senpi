@@ -41,9 +41,11 @@ export function proxyWithAdmission(
 	const refused = new Set<unknown>();
 	let protocols = 0;
 	let refusals = Promise.resolve();
-	const unsubscribe = admission.onStop(() => {
+	const unsubscribe = admission.onStop(async () => {
 		refusals = refusePending();
-		return refusals;
+		// Child exit can precede the last hop read. Join forwarding under admission.flush's existing
+		// deadline before shutdown destroys the public clients; responses itself awaits only refusals.
+		await Promise.all([refusals, forwarding]);
 	});
 	async function refusePending(): Promise<void> {
 		const ids = pending.splice(0);
@@ -69,10 +71,11 @@ export function proxyWithAdmission(
 	void requests().catch(() => {
 		if (!admission.stopping) fail();
 	});
-	if (internal)
-		void responses(internal).catch(() => {
-			if (!admission.stopping) fail();
-		});
+	const forwarding = internal
+		? responses(internal).catch(() => {
+				if (!admission.stopping) fail();
+			})
+		: undefined;
 
 	async function requests(): Promise<void> {
 		// Queued, never awaited: the client is resumed as soon as this returns, and its records are read only once the

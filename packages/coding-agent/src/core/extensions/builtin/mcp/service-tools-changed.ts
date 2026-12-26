@@ -118,13 +118,22 @@ export async function refreshMcpToolsOnListChanged(
 		const identity = mcpRegistrationIdentity(catalog, refreshed ?? registeredCatalog);
 		const initial = targets();
 		const stale = connectOnly ? initial.filter((target) => target.registeredIdentity() !== identity) : initial;
-		if (lease && refreshed) entry.cachedCatalog = refreshed;
+		if (lease && refreshed) {
+			entry.cachedCatalog = refreshed;
+			entry.confirmedCatalog = refreshed;
+		}
+		// Persisting the live catalog is best effort: a failed write is reported after registration, never before it
+		// (senpi#2875).
+		let persistenceFailure: unknown;
 		if (stale.length > 0) {
 			if (!lease) {
 				const next = refreshed ?? (await collect());
 				if (!ownsCatalog()) return;
 				entry.cachedCatalog = next;
-				await writeMcpCachedServer(entry.agentDir, entry.name, next, ownsCatalog);
+				entry.confirmedCatalog = next;
+				await writeMcpCachedServer(entry.agentDir, entry.name, next, ownsCatalog).catch((error: unknown) => {
+					persistenceFailure = error;
+				});
 			}
 			if (!ownsCatalog()) return;
 			// Tombstone removed tools BEFORE re-registration so the subsequent
@@ -158,6 +167,11 @@ export async function refreshMcpToolsOnListChanged(
 		}
 		entry.knownToolNames = newNames;
 		entry.lastListChangedDelta = formatMcpListChangedDelta(diff);
+		if (persistenceFailure !== undefined) {
+			throw new Error(`MCP ${entry.name} catalog cache write failed; the refreshed tools are registered`, {
+				cause: persistenceFailure,
+			});
+		}
 	} catch (error) {
 		if (!ownsCatalog()) return;
 		throw error;

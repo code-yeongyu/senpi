@@ -39,10 +39,12 @@ export async function admitClientInput(
 	this: ClientAdmissionIntake,
 	command: RpcClientInput,
 	invoke: (hooks: AdmissionHooks) => Promise<PromptDisposition>,
+	signal?: AbortSignal,
 ): Promise<ClientMessageAdmission | undefined> {
 	// Restored input keeps its place ahead of anything delivered after the ledger opened,
 	// including deliveries that reach a freshly rebound session before its bind awaited this.
 	await this.ready;
+	signal?.throwIfAborted();
 	this.hasIdentities ||= command.clientMessageId !== undefined || command.clientTurnId !== undefined;
 	// An id-less steer/follow_up is still made durable under a host-minted id, so a reopen restores it;
 	// that id is never answered back as the client's own. An id-less prompt keeps today's path, except on a draining
@@ -56,9 +58,15 @@ export async function admitClientInput(
 		command.clientMessageId ??
 		`${HOST_MINTED_ID_PREFIX}${this.session.sessionManager.getSessionId()}:${randomUUID()}`;
 	const fingerprint = clientInputFingerprint(command);
-	const digest = messageDigest(command.message, command.images);
+	const digest = messageDigest(
+		command.message,
+		command.type === "prompt" && command.content ? [...command.content, ...(command.images ?? [])] : command.images,
+	);
 	// Read before the checks below, so they and the pending entry they guard stay one synchronous step.
 	const writtenBook = hostMinted ? undefined : await writtenDeliveriesOf(this.session);
+	// A handoff can abandon the admission while history loads. Do not start a
+	// header write after answering that nothing was recorded (#8061, #8483).
+	signal?.throwIfAborted();
 	const pending = this.pending.get(clientMessageId);
 	const existing = this.records.get(clientMessageId);
 	if ((pending ?? existing)?.fingerprint !== undefined && (pending ?? existing)?.fingerprint !== fingerprint) {

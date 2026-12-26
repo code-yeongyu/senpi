@@ -71,7 +71,7 @@ interface ProviderModelConfigBase {
 	upstreamModelId?: string;
 	api?: string;
 	baseUrl?: string;
-	input: ("text" | "image" | "video")[];
+	input: Model<Api>["input"];
 	inputLimits?: AnyModel["inputLimits"];
 	cost: AnyModel["cost"];
 	headers?: Record<string, string>;
@@ -268,6 +268,9 @@ function applyModelOverride(model: Model<Api>, override: ModelsJsonModelOverride
 	return {
 		...model,
 		name: override.name ?? model.name,
+		...(override.releaseDate === undefined && model.releaseDate === undefined
+			? {}
+			: { releaseDate: override.releaseDate ?? model.releaseDate }),
 		promptPreset: override.promptPreset ?? (model as Model<Api> & { promptPreset?: string }).promptPreset,
 		recoverTextToolCalls: override.recoverTextToolCalls ?? model.recoverTextToolCalls,
 		reasoning: override.reasoning ?? model.reasoning,
@@ -276,7 +279,7 @@ function applyModelOverride(model: Model<Api>, override: ModelsJsonModelOverride
 				? override.thinkingLevelMap
 				: { ...model.thinkingLevelMap, ...override.thinkingLevelMap }
 			: model.thinkingLevelMap,
-		input: (override.input as ("text" | "image" | "video")[] | undefined) ?? model.input,
+		input: override.input ?? model.input,
 		inputLimits: mergeInputLimits(model.inputLimits, override.inputLimits),
 		cost: override.cost
 			? {
@@ -359,11 +362,14 @@ function modelFromJson(
 		reasoning: definition.reasoning ?? false,
 		thinkingLevelMap: definition.thinkingLevelMap,
 		defaultThinkingLevel: definition.defaultThinkingLevel,
-		input: (definition.input ?? ["text"]) as ("text" | "image" | "video")[],
+		input: definition.input ?? ["text"],
 		inputLimits: definition.inputLimits,
 		cost: definition.cost ?? catalogModel?.cost ?? (providerId === "ollama" ? FREE_COST : UNKNOWN_COST),
 		promptCache: definition.promptCache,
 		contextWindow: window ?? 128000,
+		...(definition.releaseDate === undefined && catalogModel?.releaseDate === undefined
+			? {}
+			: { releaseDate: definition.releaseDate ?? catalogModel?.releaseDate }),
 		...(window === undefined ? { [unknownContextWindow]: true } : {}),
 		maxTokens: definition.maxTokens ?? 16384,
 		samplingParams: definition.samplingParams,

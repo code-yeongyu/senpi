@@ -9,9 +9,11 @@ import { buildClaudeOpus47Prompt } from "./claude-opus-4-7.ts";
 import { buildClaudeOpus48Prompt } from "./claude-opus-4-8.ts";
 import { buildClaudeOpus5Prompt } from "./claude-opus-5.ts";
 import { buildClaudeOpus55Prompt } from "./claude-opus-5-5.ts";
+import { buildClaudeOpus56Prompt } from "./claude-opus-5-6.ts";
 import { buildClaudeSonnet55Prompt } from "./claude-sonnet-5-5.ts";
 import {
 	type ResolvedPresetName as ContractResolvedPresetName,
+	presetCoreName,
 	presetSharedSections,
 	resolvePresetName as resolveContractPresetName,
 } from "./contract.ts";
@@ -70,11 +72,16 @@ export function resolvePresetName(
 	return resolveContractPresetName({ providerID: model.provider, modelID: model.id, name: model.name });
 }
 
-export function buildPreset(name: ResolvedPresetName, options: BuildDynamicSystemPromptOptions): ResolvedPromptPreset {
+export function buildPreset(
+	name: ResolvedPresetName,
+	options: BuildDynamicSystemPromptOptions,
+	model?: ModelWithPromptPresetMetadata,
+): ResolvedPromptPreset {
 	let parts: readonly DynamicSystemPromptPart[] = [];
-	const preset = renderPreset(name, {
+	const core = presetCoreName(name, model);
+	const preset = renderPreset(core, {
 		...options,
-		sharedSections: presetSharedSections(name),
+		sharedSections: presetSharedSections(core),
 		onParts: (composed) => {
 			parts = composed.map((part) => ({
 				...part,
@@ -86,7 +93,7 @@ export function buildPreset(name: ResolvedPresetName, options: BuildDynamicSyste
 			options.onParts?.(composed);
 		},
 	});
-	return { ...preset, parts };
+	return { ...preset, name, parts };
 }
 
 function renderPreset(
@@ -148,6 +155,8 @@ function renderPreset(
 			return { name, prompt: buildClaudeFable52Prompt(options) };
 		case "claude-fable-5":
 			return { name, prompt: buildClaudeFable5Prompt(options) };
+		case "claude-opus-5-6":
+			return { name, prompt: buildClaudeOpus56Prompt(options) };
 		case "claude-opus-5-5":
 			return { name, prompt: buildClaudeOpus55Prompt(options) };
 		case "claude-sonnet-5-5":
@@ -191,5 +200,5 @@ export function resolvePreset(
 	if (!name) {
 		return undefined;
 	}
-	return buildPreset(name, withDefaults(options));
+	return buildPreset(name, withDefaults(options), model);
 }

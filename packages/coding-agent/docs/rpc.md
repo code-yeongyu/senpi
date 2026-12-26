@@ -218,6 +218,35 @@ The `session_lifecycle` capability advertises one engine-owned root-work state.
 publishes changes on the ordered session stream. Shared hosts broadcast the event
 to observers and replay only the latest lifecycle snapshot on attachment.
 
+The state returned by `get_state`, `open_session.state` and `host session state`
+also carries `quiescence`. Older engines may omit it. A fresh idle session reports
+the following shape.
+
+```json
+{
+  "version": 1,
+  "seq": 0,
+  "epoch": 0,
+  "humanInputRevision": 0,
+  "quiet": true,
+  "reason": "idle",
+  "blockers": []
+}
+```
+
+Use `quiet` to decide whether work is running, queued or awaiting attention.
+An ended run, an isolated `stalled` wait or an `unattended` hold can be quiet.
+The reasons are `idle`, `ended`, `stalled`, `unattended` and `blocked`.
+With a blocker, `quiet` is false. The `blockers` array identifies all observed
+kinds, including work masked by a hold, child or background work, incoming
+input, real human waits, holds, restoration and retries. A retry with a known
+deadline supplies the earliest `retryAtMs` in Unix milliseconds.
+
+The three revision fields come from the accompanying lifecycle. Recheck on
+each read, even when the revision is unchanged. An input can enter admission
+between two lifecycle events. The snapshot grants no reservation for a later
+mutation, which remains subject to its normal admission checks.
+
 The shared `SessionLifecycle` type is exported by `@code-yeongyu/senpi`:
 
 - `state`: `running`, `waiting_children`, `waiting_background`, `waiting_human`,
@@ -607,8 +636,8 @@ senpi --attach unix:///path/to/endpoint.sock --session <ref>
 ```
 
 On Windows, pass the endpoint's logical filesystem path, not the derived pipe name.
-The existing socket transport derives the named pipe and reads its secret file.
-POSIX host endpoints use the existing challenge-response authentication; terminal
+The socket transport derives the named pipe from the secret file beside that path.
+Host endpoints use the challenge-response authentication on every platform; terminal
 control endpoints use their adjacent secret file. `SENPI_RPC_KEY_ROOT` selects a
 host credential root without changing the attached session's configuration.
 
@@ -1531,9 +1560,9 @@ process-global session registry.
 
 ### Authentication
 
-Public POSIX endpoints advertise `socket_auth` and prove possession of a fresh per-launch key.
-This applies to ensured hosts, direct supervisors, and bare `--listen` hosts. Windows pipes keep
-their existing raw `.secret` handshake. Terminal control sockets and tool-child channels are unchanged.
+Public endpoints advertise `socket_auth` and prove possession of a fresh per-launch key, over a POSIX
+socket and over a Windows named pipe alike (see "Windows named pipes" below). This applies to ensured
+hosts, direct supervisors, and bare `--listen` hosts. Terminal control sockets and tool-child channels are unchanged.
 
 The host publishes `<agentDir>/rpc/keys/<launch_id>` before answering any connection. The agent
 directory and `rpc` must be user-owned, non-symlink directories without group/other write
@@ -1544,6 +1573,11 @@ The record is exclusively created with `O_NOFOLLOW`, fsynced, and checked to be 
 regular file with mode 0600. Publication failure closes the endpoint with `key_publication_failed`.
 A group- or other-writable agent directory or `rpc` (for example one created under umask 002) is such a
 failure: the host exits, and its message names the directory and the fix, `chmod go-w <dir>`.
+A Windows stat carries no owner or mode bits. There the agent directory, `rpc` and `rpc\keys` must be real
+directories (not links), and before each publication the host gives `rpc\keys` a protected DACL granting full
+control to the current user and SYSTEM only: entries another tool added are reset and no inherited entry stays
+(`icacls /reset`, then `/inheritance:r /grant:r`). The record must be a regular file; its `process_start` is
+`null`. Clients cannot read a DACL and do not re-check it; they apply every other record check.
 A supervised generation also publishes one record for its generation-private route endpoint (its
 `endpoint` names that `route` socket), which a successor authenticates against (senpi#7098).
 Each launch generates a new UUID and a new 32-byte key in memory. Hosts delete only their own
@@ -1643,10 +1677,27 @@ A host is supervised only when it holds the internal key its supervisor hands it
 supervisor-watch environment (`SENPI_RPC_HOST_WATCH_*` and its companions) never switches public
 authentication off, and a host removes those variables once read, so nothing it starts
 inherits them.
-Clients accept pre-change hosts whose protocol answer has no `data.auth`. A missing record
-is the one grace exception: the client logs the key-root remedy and continues without sending
-`authenticate`; an enforcing host then refuses subsequent commands. Enforcement defaults and
-refusal of legacy hosts are separate follow-ups.
+Clients accept pre-change POSIX hosts whose protocol answer has no `data.auth`; a Windows pipe host
+is never accepted without it (below). A host that challenges under a launch with no record in the
+client's key root is refused with `host_identity_unproven`, and the message names the record path and
+`SENPI_RPC_KEY_ROOT`. Enforcement defaults for POSIX sockets are a separate follow-up.
+
+#### Windows named pipes
+
+A Windows endpoint's pipe name is derived from its logical path and the 32-byte `<socket>.secret` beside
+it, `\\.\pipe\senpi-rpc-<sha256[:32]>`. A client reads that secret only to find the pipe and never writes it to
+a host endpoint: it runs the exchange above over the pipe and verifies the server proof before it sends
+`authenticate` or any command (senpi#7571). A pipe name proves nothing about who serves it, so a pipe host
+whose `get_protocol_info` answer has no `data.auth` is refused with `host_identity_unproven`, like one whose
+proof does not verify.
+
+A pipe host always enforces the exchange, whatever `SENPI_RPC_REQUIRE_TOKEN` says: a first frame that is
+not the challenge receives `auth_required`, a wrong proof `auth_failed`, and either closes the connection
+before any later frame executes. During the transition it also admits a client of an earlier release that
+writes the pipe secret first, unchanged. The reverse does not hold: a pipe host of an earlier release closes
+any connection whose first bytes are not its secret, so a client of this release cannot use it. The client
+never sends it the secret, and a probe treats it like a host that accepted the connection and did not
+answer. Stop such a host, or let it reach its idle exit, before its endpoint is used with this release.
 
 Keep endpoints under the protected agent directory for the sandbox boundary. Choosing a `/tmp`
 path or Linux abstract name permits a process that can later bind that name to pose as a legacy
@@ -1668,6 +1719,16 @@ An explicit flag wins over both defaults; any other value is a startup error. Th
 run - the wire protocol, attachment semantics and lifecycle windows are identical on both runtimes. An in-process
 session is not isolated from the host: a session that blocks the event loop blocks every other session, and there is
 no per-session opening deadline like the worker runtime's 30-second budget.
+
+The in-process host checks idle sessions and drains a generation using the open handles and transcript paths
+in its registry. These checks do not build `list_sessions` responses or resolve every transcript path on each
+tick. The host still checks for removed transcript directories asynchronously before it closes an orphaned session.
+
+On an in-process host, sessions opened with `kind: "worker"` can share a global or extension
+stdio MCP server that depends on the working directory. The worker directories and resolved
+launch settings must match. Session-specific inputs stay private. Closing a worker releases
+its lease; the host handles reconnects and closes remaining transports on shutdown.
+This is separate from `--session-runtime worker`, which runs sessions in different isolates.
 
 What an in-process session costs is memory and host accounting, never an admission decision - but that cost is
 linear, not flat. Measured on one socket host with the default builtins: about **one OS thread, two file descriptors
@@ -1691,6 +1752,10 @@ absent, and `in-process` is the default. Any other value, from either source, is
   recorded the launch. Today only an extension tool with `placement: "child"` and a `childModule` (`{ path, export }`,
   a file inside that extension's directory) runs there; every other tool still runs on the host.
 
+When a job reaches its deadline, the host rejects the caller and requests cancellation unless it already did so.
+The child has 5 seconds from the first cancel to acknowledge it before TERM, then 2 more seconds before KILL.
+Acknowledgement stops further escalation, even after the caller has received a deadline error.
+
 The child's state is visible two ways:
 
 - a `session_tool_child` record `{ state: "spawned" | "exited" | "respawned", generation, pid }` on the session's
@@ -1708,6 +1773,39 @@ with large arguments and replies carried by acknowledged references). Both runti
 `ctx.offload` / `pi.registerChildModule` are available, running on the tool child under `child`
 (`placement:offload`) and in the host process under `in-process`. A job worker cannot start worker threads of its
 own (`tool_child_nested_worker_refused`), so no launch escapes the barrier that way.
+
+### Session subprocesses (`session_spawns_v1`)
+
+On a shared socket host with both session and tool runtimes set to `in-process`, an attached client can send
+`list_session_spawns { sessionId, watch? }`. Use the routing handle returned by `open_session`. A delegated
+connection needs `device_admin`; `observe` alone is not enough. The host refuses an unattached connection
+(`session_not_attached`) even when the migration switch allows other unattached reads. Check `get_protocol_info`
+for `session_spawns_v1` first. A worker, a tool child or a stdio host does not offer this inventory.
+A session still routed to a predecessor generation returns `session_spawns_unsupported`. With `RpcClient`,
+register `onEvent` before calling `listSessionSpawns({ watch: true })` on the attached client.
+
+The response's `data` contains `hostInstanceId`, `hostGeneration` (a decimal string), `durableSessionId`,
+`streamId` (one opening of that session), `seq`, `active`, `exited`, `omittedActive` and `omittedExited`.
+`active` lists up to 256 outstanding launches in launch order. `exited` keeps the last 64 releases in release
+order. The omission counts tell you how many more rows are active or have already fallen out of history.
+Each row has `spawnId` (unique within this stream), `pid` and `attestation`. Only `"verified"` adds the kernel
+identity `startedAtMs`, `bootId` (nullable), `hostPid` and `hostStartedAtMs`. A new launch is `"pending"`;
+if the host cannot record its identity, it becomes `"unavailable"`. Neither a PID nor an inventory entry
+authorizes a signal.
+
+`watch: true` also subscribes this attachment to `session_spawn` records. They carry the four identity
+fields and `seq` above, plus `sessionId`, `phase` and `spawn` (one row). `launched` adds a pending row,
+`identified` updates its attestation, and `exited` moves it out of `active`. For a short command, identification
+can finish **after** exit: update the matching exited row, never put it back into `active`. Start at the
+snapshot's `seq`, apply later records in order and request a fresh snapshot on a gap. Do not combine streams
+or match launches by PID. Omit `watch` to leave delivery unchanged, or pass `false` to stop it. Losing the
+grant, releasing the last hold, disconnecting or replacing the session ends the watch. Attach again and take
+a new snapshot after a reconnect. A retained session keeps its inventory while detached, not its watches.
+
+This reports direct children that use the host's session spawn attestation, including the built-in local
+`bash` command. It does not enumerate descendants, arbitrary extension processes or earlier host generations.
+`exited` means that the launch owner released its receipt, not that every descendant has stopped. An empty
+snapshot is not proof that a session can safely be restarted. No command text, environment or output is sent.
 
 ### Session presence (headless engine)
 
@@ -1793,7 +1891,11 @@ The supervisor closes admission synchronously when shutdown or a drain begins,
 including owner-expiry shutdown. It keeps answering protocol probes while waiting
 for its child to exit, even if the child no longer responds. `senpi host status`
 and `status --all` expose the same `lifecycle` field (`null` for an older or
-unreachable host). A connection made after stopping began is answered two reads:
+unreachable host). They report `restoring` instead of `ready` while `list_sessions`
+reports pending inherited sessions or a draining predecessor. If the listing does
+not answer, status uses `restoring: true` from `get_protocol_info` instead. This
+field is absent outside takeover. The successor still accepts work for live sessions
+during restore. A connection made after stopping began is answered two reads:
 `get_protocol_info` (`lifecycle: "stopping"`) and `list_sessions`, which the
 supervisor reads from its child over the link it opened at startup, so a stop
 decision sees the sessions a draining host still holds (senpi#7132). Every other
@@ -2043,6 +2145,10 @@ are what this decision encodes; the other two are what a client must not undo el
   that window, while its process is alive, the ensure fails with `HostEnsureRefusedError { reason: "host_stalled" }`
   and sends no signal, starts no generation beside it and leaves its registration untouched - a stalled host is still
   serving its sessions.
+  A live child with unknown start identity is preserved unless its generation heartbeat has stopped past
+  `SENPI_RPC_STALL_REFUSAL_MS`. The preserving-generation warning is emitted once per generation-record path
+  and PID, using a process-local Set retained without eviction for that module copy's lifetime. A separate
+  process or loaded module copy can emit its own warning; every read still rechecks liveness and heartbeat.
   When no registration names the endpoint at all, yet something still accepts connections at the public path and did
   not answer `get_protocol_info`, the ensure fails with `HostEnsureRefusedError { reason: "endpoint_occupied" }` (exit 3)
   and leaves that process and its entry alone: a start there could only lose the bind and exit without a reason. An
@@ -2264,7 +2370,7 @@ time, about this endpoint; an unproven or unknown generation is refused `unknown
 The request needs no signal and is the same on every platform:
 
 1. A supervisor reads drain requests once it is serving and says so in `generations/<instanceId>/drain-watch.json`
-   `{ pid, at }`. The asker uses the request only when that marker names the very pid it just proved.
+   `{ pid, at, reportsHeld }`. The asker uses the request only when that marker names the very pid it just proved.
 2. The asker writes `generations/<instanceId>/drain-request.json` `{ sender, reason, at, nonce }` by rename.
 3. The supervisor polls that file once a second; each new `nonce` is one drain request. It runs the drain
    described under [Generation handoff](#generation-handoff-handoffhost-probehost-stophost): stop admitting, park each session as it
@@ -2272,6 +2378,15 @@ The request needs no signal and is the same on every platform:
    `generations/<instanceId>/host-drain-request.json`, which the child polls (on POSIX SIGUSR1 still follows as
    an immediate wake; the child drains on it only when a relayed request backs it). When that directory cannot
    take the relay, the supervisor writes it into its own private directory, which the child reads on the wake.
+4. The child holds every open session that runs in its own process (one in a worker cannot be held), then writes `generations/<instanceId>/drain-held.json`. When the marker said
+   `reportsHeld: true`, the asker answers after that file exists, or after 1.5 seconds without it; the answer does not say which. A caller that ends
+   the host right after the answer therefore cuts sessions that already carry the hold, so their runs continue at the
+   next open.
+
+A host child's last act, on any shutdown, is `generations/<instanceId>/host-finished.json` `{ pid, exitCode, nonce }`. Node
+waits for its file operations when a process exits, so one that never returns would keep a finished host alive. Its
+supervisor therefore ends a host that is still there 5 seconds after that report, and counts it as the exit the host
+reported.
 
 A generation only a flat record proves is asked through the drain request of the instance its endpoint answers as.
 A generation without the marker - one from before the request existed - is drained by SIGUSR1 as before, and only
@@ -2287,7 +2402,7 @@ For an update that must leave occupied generations untouched, use
 The caller sends `drain_if_idle { instanceId }` over the authenticated host socket. This host-level command is
 `connection_local` and takes no session attachment or observer hold; a declared delegated connection needs
 the `device_admin` grant. It is available on
-Windows through the existing socket secret handshake and uses no signals or drain request files.
+Windows through the same launch-key authentication and uses no signals or drain request files.
 
 The host child checks the named instance, in-flight requests and opens, the engine's handoff busy predicate
 (turns, standalone bash, compaction and session work), pending prompts and questions, and session attachments.
@@ -2985,9 +3100,10 @@ the one exception: it calls `list_sessions { observe: true }`, so polling it nev
   (`"started"` or `"handled"` - a `"handled"` disposition means an input handler consumed it and no model run
   necessarily follows). A prompt sent while a turn is already running is refused `busy` (the host's `streaming`
   code); the check is the host's own admission, made when the prompt arrives.
-- `steer <ref> <text|@file>` prints `{ action: "steer", sessionId, disposition, streaming }`. `streaming: false`
-  means the session was idle when the steer arrived: the message is PARKED and delivered with the next `prompt`,
-  it does not start a turn by itself. `streaming: true` means it was queued into the running turn.
+- `steer <ref> <text|@file>` prints `{ action: "steer", sessionId, disposition, streaming }`. It is sent with
+  `whenIdle: "start"`: a session running or starting a turn takes it into that turn (`"queued"`), and a session
+  running none (idle, or only waiting on background work) starts a turn with it (`"started"`). `streaming` is
+  whether a turn was running when the steer arrived.
 - `abort <ref>` stops the running turn (if any) and prints `{ action: "abort", sessionId, acknowledged: true,
   aborted }`. `aborted` reflects whether a turn was actually running when the abort was admitted; an abort on an
   idle session is still exit 0 with `aborted: false` (a no-op, not a failure). Use `wait --until idle` to confirm
@@ -3154,6 +3270,7 @@ A connection without an attachment receives `errorCode: "session_not_attached"` 
 - `lastChange.cause`: `open`, `prompt`, `agent_end`, `agent_idle`, `abort`, `question`, `compaction`, `set_model`, `queue`, `attach`, `detach`, `replace`, `park`, `close`, `context`, `rename` (the session's name changed: `set_session_name` or a generated title), `archive` (`set_session_archived`), `settle` (`set_session_settled`) or `retry` (an auto-retry wait started or ended); `by` is `client`, `agent` or `host`.
 - `waiting: { kind, attempt, maxAttempts, delayMs, until, error? }` is present only while a `running` session sleeps in an auto-retry backoff: `kind` is `rate_limit` for a 429, rate, usage or quota limit and `retry` for any other transient error, `until` is the ISO time of the next attempt, `error` the provider error cut to 200 characters. It clears when the retried request starts or the retry ends. `get_state` carries it as `retryWait`. A `list_sessions` row carries the same `waiting` without `error`: a listing reaches every connection that can list sessions, so the provider's error text stays on `get_state` and on `session_status`.
 - `archived` is the session file's archived flag (`set_session_archived`); it is always present.
+- `list_sessions` and `session_status` can include `worktree`, the absolute Git checkout root that contains `cwd`, and `branch`, the local branch name from its HEAD. A detached HEAD has only `worktree`. Both fields are absent outside a checkout or if metadata cannot be read. Each listing and subscription snapshot reads the local metadata again. Status deltas carry the last observation for that session and cwd, including at open. A branch change alone does not send a status event.
 - Hosts advertising `session_row_hold` include `hold: { kind, key, since?, queueDepth }` on `list_sessions` and `session_status` rows for paused sessions. `key` is a public family, never a raw ledger key: sequenced Stops report `session_hold`, unknown keys report `other`, and run fences are excluded. `since` is present only for a canonical ISO timestamp. Engine `queueDepth` (relay/omo `queue_depth`) counts distinct pending peer deliveries, not automatic notices or user prompts. A person's or parent's hold takes precedence over `interrupted-run`, then `blocked_by_history`, then `unattended`. A `blocked_by_history` row (key `blocked-by-history`, senpi#8003) also carries `data: { model, refusals, since }`; it holds automatic turns only, so a client serves a person's input, Stop and a model switch as usual. No hold means no field; without the capability absence proves nothing. A pause, resume or held notice publishes a status change with cause `hold`.
 - `settled` is the session file's Done flag (`set_session_settled`); it is always present. `settledBy` says how the session reached Done and is present only while `settled` is true and the flag was written with a `by`.
 - `context` is present only with `include_context`. `lastEffect: { effectId, kind, state }` names the session's most recent effect receipt (an input with a `clientMessageId`, an abort, a model or thinking-level switch) and is absent on hosts without the `effect_ledger` capability or before the session's first effect.
@@ -3353,7 +3470,8 @@ table. Hosts that do this advertise `delegated_connection_v1`.
 { "id": "d1", "type": "response", "command": "declare_delegation", "success": true, "data": { "granted": ["observe", "drive"], "digest": "71d68465…" } }
 ```
 
-- Only a connection that proved the endpoint key (see "Authentication"; on Windows, the socket secret) may declare;
+- Only a connection that proved the endpoint key (see "Authentication"; on Windows also a client of an earlier
+  release that sent the pipe secret) may declare;
   any other gets `delegation_unauthenticated`.
 - The first declaration must come before any record other than `get_protocol_info` and `authenticate`, else
   `delegation_late`.
@@ -3558,6 +3676,10 @@ confirmed the policy the change produces. Refusals: `invalid_telemetry_consent` 
 
 #### Session retirement (`session_retirement`)
 
+After the final attachment closes, the host queues the terminal status and close reply before
+discarding the handle's in-memory status. Closing one of several attachments keeps that status
+available to the others. Discarding a handle does not retire its transcript.
+
 Retirement is always explicit. `close_session` with `retire: true` retires a disk-backed session when
 that close is its final one; a plain `close_session` does not, and the closed session still reopens
 from its file with a plain `open_session`. A detach, idle park, host stop, or `release_session` never
@@ -3582,6 +3704,14 @@ promise engine-enforced retirement.
 Retirement does not add a file-only session to the resident list.
 
 The store is `<agentDir>/retired-sessions/<durable-id>.json`, keyed by the transcript header.
+When an open overlaps another open of the same durable ID on this host, including a restart
+restore, it waits up to the host's close grace period for its turn. It then acquires the store lock
+and checks the marker for itself. Opens of different IDs proceed independently.
+Opening and retiring the same session share a lock. After a host exits, a successor can reclaim
+its lock as soon as it confirms the owner is gone. A live or unverifiable owner keeps the lock.
+If contention outlasts the bounded wait, the host returns `retirement_store_unavailable` with
+`errorData.action: "check_retirement_store_and_retry"`. Recovery leaves any retirement marker intact.
+
 An absent directory means no retirements. A malformed or unreadable marker refuses that identity
 (`retirement_marker_unavailable`), and so does a header id that is not a valid session id, which names
 no marker (`errorData.action: "repair_session_header"`). Restore keeps such a session parked and
@@ -3599,7 +3729,8 @@ user: that process can write or remove it.
 `retire_session { durableSessionId }` retires a session this host holds only as a file, without opening it, so a
 controller on another device can retire a thread nothing runs. It has the authority of `close_session` (method class
 `thread`): it names no host path and answers none. It answers `{ retirement: { retiredAt, reason: "requested" },
-alreadyRetired }`; a repeat keeps and answers the first record with `alreadyRetired: true`. Refusals:
+alreadyRetired }`. Only the request that creates the record returns `alreadyRetired: false`. A repeat returns
+the same record with `alreadyRetired: true`, even when the requests overlap. Refusals include
 `session_live` (an engine of this host holds the session, or an open admitted before the mark made it resident: close it
 with `close_session { retire: true }`, which drains its turn), `session_not_found` (no session file of this host carries
 the id), `session_ambiguous` (two do), `invalid_argument`, `retire_session_unsupported` (the host keeps no agent
@@ -3683,13 +3814,22 @@ prompt appends no AGENTS.md without `context.files`.
 Every other grant means nothing to the engine and reaches the session's extensions verbatim as
 `ctx.session.grants` (a `ReadonlySet<string>`, `undefined` for an unrestricted session), on every event of that
 session including `session_start`. An extension enforces its own names with
-`grants === undefined || grants.has("<name>")`; the omo memory component honours `memory.read` and `memory.write`
-that way, and a gateway may send its own forms such as `chat.respond:room:<64 hex>`. A grant is any non-empty string
+`grants === undefined || grants.has("<name>")`, and a gateway may send its own forms such as
+`chat.respond:room:<64 hex>`. Such a grant has an effect only where an extension checks it. A grant is any non-empty string
 of at most 256 characters with no surrounding whitespace and no control character; at most 256 grants. A malformed
 list is refused with `invalid_launch_profile`. The grants are part of the persona: a session replace keeps them, a
 successor generation reopens a parked session with them, and an attach naming other grants (in any order, or none
 with `persona: {}`) is refused with `persona_mismatch`. Probe `session_grants` in `get_protocol_info` and fail closed
 without it: a host that does not name it may ignore the field and give the session everything.
+
+#### Choosing a durable session ID (`durable_session_id`)
+
+`open_session.durableSessionId` sets the ID when creating a session. Opening an existing file keeps its
+header ID. The host refuses a different file with an ID already in use (`session_id_in_use`), even when
+the request supplies only `sessionPath`. Reopening the same live file attaches to its existing handle.
+
+Once the session closes, its ID can be reused. If multiple files on disk share an ID, use the intended
+`sessionPath` to resume one. The host CLI reports `ambiguous_session` for an ambiguous ID.
 
 #### A session that is never written (`session_persistence_none`)
 
@@ -3701,6 +3841,8 @@ other value is refused with `invalid_launch_profile`. A memory-only session:
   claim, no tool media, no recovery generation, no retained or handover-parked record. `get_state.sessionFile` and
   the open's `sessionPath` are absent. It writes nothing except content-free lines in the host's diagnostic log
   (`<agentDir>/logs/session.log`), which name its session id and lifecycle stages and never its messages or output.
+- declines `pi.session.registerControlEndpoint` with `unsupported_mode`, even on a socket host. It creates no
+  control inbox. A direct `wake` still emits `session_control_wake` and answers `{ admitted: [] }`.
 - is listed by `list_sessions` while it is live, with `persistence: "none"` on its row, so a client that shows the
   user's sessions leaves it out. `find_session` never finds it.
 - ends when its last attachment closes. `retain_on_disconnect: true` and a `sessionPath` are refused with
@@ -3717,7 +3859,13 @@ field and persists the session.
 
 #### Fallback chain per session (`retry_fallback_profile`)
 
-`open_session.retryFallback: { modelFallback: boolean, fallbackChains: Record<string, string[]>, modelConfigFallback?: boolean }` is the fallback
+Check for `retry_fallback_reasons` before relying on the filter. Older hosts can ignore unknown fields.
+`retryFallback.retryReasons` optionally restricts model switches to `rate_limit`, `overloaded`,
+or `server_error` (HTTP 5xx). The list only narrows existing fallback decisions. It does not enable
+fallback or change retries on the same model. An empty list blocks switching. Omit the list on
+`open_session` or `set_retry_fallback` for the usual policy, including billing fallback.
+
+`open_session.retryFallback: { modelFallback: boolean, fallbackChains: Record<string, string[]>, modelConfigFallback?: boolean, retryReasons?: string[] }` is the fallback
 policy THIS session runs with, e.g. a task child's own chain. It overrides that session's `retry.modelFallback` and
 `retry.fallbackChains` in memory only: it is never written to a settings file, and no other session on the host sees
 it. A session opened without the field keeps the host's settings. It is applied when the open creates the session; an
@@ -3834,6 +3982,24 @@ Hosts advertising `session_replaced_origin` include the previous durable ID and,
 
 The command response reports only `{ cancelled }`, so this event is the only push channel carrying the new identity. The identity is `durableSessionId`, never `sessionId`: top-level `sessionId` is reserved for the per-connection routing handle that multi-session hosts tag every record with, and that tag is applied last, so reusing the key would overwrite the identity the event exists to deliver. Classic mode emits the event untagged.
 
+#### The session a record expects (`expected_durable_session_v1`)
+
+A routing `sessionId` stays valid while the session behind it is replaced, so a record written for the first session can arrive when the second one is there. Every record a client sends, answers to dialogs and questions included, may carry `expectedDurableSessionId`:
+
+```json
+{"type":"prompt","id":"7","sessionId":"rpc-1","expectedDurableSessionId":"session-uuid","message":"continue"}
+```
+
+When another session is behind the routing id, the record does nothing and is answered `errorCode: "session_identity_mismatch"`, with `errorData.reason`:
+
+| Reason | Meaning |
+| --- | --- |
+| `another_session` | The routing id now belongs to another session, or the value is not a session id. The answer does not name that session. |
+| `record_names_no_session` | The record carries no routing `sessionId` on a multi-session host, so there is nothing to compare. |
+| `predecessor_cannot_check` | The session still runs on an older host generation that does not know the field, so the record was not sent there. |
+
+The comparison is made right before the record starts to run. A record that replaces the session (`new_session`, `switch_session`, `fork`, `clone`, `import_jsonl`) is compared once more after the extensions were asked, right before it starts to replace. Replacements run one at a time from there on, so it never replaces a session that another one, a client's or an extension's, has installed meanwhile. A record without the field runs as before. An older host ignores the field, so rely on it only when `get_protocol_info.capabilities` lists `expected_durable_session_v1`.
+
 A replacement first stops the session's running turn. That turn's `agent_end` (`aborted: true`) arrives before `session_replaced` and names the cause, so a client that did not ask for the abort can tell it apart from a failure:
 
 ```json
@@ -3947,14 +4113,19 @@ predate the field ignore it.
 An attached connection whose sessions on the host have ALL closed stops keeping it open (oh-my-openagent#14272): a
 parent that keeps its task-shard connection after its last session there closed no longer keeps a 0-session host
 alive, and the window starts when that session closes. A connection that never held a session still counts as
-before (an ensure's attach hold, a client about to open), as does any connection with an open or a command in flight;
+before (an ensure's attach hold, a client about to open), as does any connection with an open or a non-observing command in flight;
 attaching (the first non-observing line) restarts the window. The supervisor proxies bytes and cannot see sessions, so its observer
 connection sends `{"type": "watch_host_occupancy", "observe": true}` (an observing read with no response) and the
 host answers on that connection with `{"type": "host_occupancy", "holders": <n>}`, the number of attached
 connections that still occupy it, at once and again on every change; the supervisor counts at most that many attached
 clients, plus held observers. Until the host has answered, and while the observer connection is unhealthy, every
 attached client counts, as before. While a supervisor watches, the host's own empty exit stays with the supervisor.
-The owner-death quiescence check still counts every attached client. The supervisor learns about turns through
+The owner-death check uses the same holders. After the last close, marked observing reads on that socket
+do not restart either window. An explicit `hold_host` lease still counts until released or disconnected.
+When the bound owner is gone and the supervisor sees no remaining lease or work, `host status --all`
+shows `reclaimable: true` and `reclaim_reason: "owner_gone"` during the exit grace period. The supervisor
+rechecks ownership and activity before exiting. The report does not authorize `gc` to stop a live process.
+The supervisor learns about turns through
 its observer connection to the host; while that connection is unhealthy it cannot see turns, so it treats activity as
 unknown and keeps the host open as if a turn were running — but only for one idle window, during which it keeps
 reconnecting. An observer that stays unhealthy for longer than the window stops counting as busy, and the connection
@@ -4295,14 +4466,17 @@ What the host does enforce are lifecycle windows, and they only ever return memo
   one, and no later generation reopens it by itself. Every such park stays listed: `list_sessions` gives it a
   `dormant: true` row with its `durableSessionId`, `sessionPath`, `retain_on_disconnect`, the name, archived and Done
   flags the host last recorded, `status: "open"`, `attachments: 0`, `activity: "idle"` and a `sessionId` handle of
-  this host, and no memory, presence or generation fields. A command that brings work naming that handle (an
+  this host, and no memory, presence or generation fields. The row carries `updatedAt` from the transcript's
+  modification time and `createdAt` from its header when available, both in ISO 8601 UTC.
+  A command that brings work naming that handle (an
   `attach_session`, a prompt, steer or follow-up) loads the session first, once however
   many race, and then runs as on a loaded session under the same `sessionId`; `open_session { sessionPath }` loads it
   under that handle too. A `close_session` or `unload_session` targeting the dormant handle removes the park
   and its list entry without starting a runtime. The transcript stays on disk. A read naming it (`get_state`, `get_messages` and the other unattached reads) does not load
   it and answers `unknown_session`, so a poll over the listing never loads every parked session. An `attach_session`
   naming its `durableSessionId` with a handle from another generation loads it the same way and answers with the
-  session's `sessionId`. The load is an attended open. A session the restore has not reached yet is listed the same
+  session's `sessionId`. It joins a load another command has begun, and answers the same way when the session is
+  already loaded here (senpi#9597). The load is an attended open. A session the restore has not reached yet is listed the same
   way from the restarted host's first `list_sessions` on, and the restore's own reopen of it keeps the listed
   `sessionId`; a command that loads it continues it as the restore would have (senpi#7020), so a park the restore
   left parked releases the drain's hold when it loads (senpi#8551). Except for `close` and `unload`, the session CLI resumes a dormant row like any parked
@@ -4513,10 +4687,10 @@ The drain then runs on the session's `session_control_wake` edges - `agent_idle`
 the transcript, an entry created or deleted in `inboxDir`, and this command - one pass at a time, edges that
 arrive during a pass coalescing into one more. `wake` answers `{ admitted: [{ delivery_id, kind }] }`, the outcome
 of the pass that covered it (`delivery_ids` appear on that pass's event). With no drain registered it still
-emits `session_control_wake` into the session's extensions and answers `{ admitted: [] }`. A host without a
-public socket (stdio) answers a registration `{ status: "unsupported", reason: "unsupported_mode" }`: nothing
-outside its parent could reach it. `pi.session.admitExternalMessage` and `listAdmittedDeliveries` work on host
-sessions exactly as in a terminal.
+emits `session_control_wake` into the session's extensions and answers `{ admitted: [] }`. Registration returns
+`{ status: "unsupported", reason: "unsupported_mode" }` on a host without a public socket (stdio) or for a
+memory-only session (`persistence: "none"`). `pi.session.admitExternalMessage` and `listAdmittedDeliveries`
+work on host sessions exactly as in a terminal.
 
 ### Handing a session over (`release_session`)
 
@@ -4607,6 +4781,9 @@ file and the durable id of the session that was sealed, read from that session i
   route, for that request; without it the client does not send the field, does not assume the release compared
   anything, and never reads the absence of `session_mismatch` as a match. With it, the client sends the durable id
   its last state read named, never the handle and never an empty string.
+- `expectedDurableSessionId`, which every record may carry (see "The session a record expects"), is compared first and
+  answers `session_identity_mismatch`. `expectSessionId` keeps its own answers; new clients need only the general field.
+  A release that a replacement crosses after that comparison still answers `session_mismatch`.
 - A hand-over that fails after it began - the header or the `session_released` entry cannot be written
   (`EACCES`, `ENOSPC`, a removed directory), or the teardown throws - answers `release_failed` with
   `errorData { detail }` (the error message), plus `interrupted: true`, `dropped` and `taken_from` after an interrupt. When
@@ -5051,7 +5228,8 @@ only to the live session selected by both routing and durable identity. The answ
 connection now answers the run's prompts: with `answerKey`, the run's key from its `open_session` reply, the caller
 becomes an answerer (see "Designated answerer"); without it, or with a wrong key, `answerer` is `false`. A vanished or non-open target
 returns `unknown_session`; a recycled routing id or mismatching host instance returns
-`session_identity_mismatch`. A draining or shutting-down host refuses before admission with
+`session_identity_mismatch`. If this host has the durable session parked, loading or loaded under another handle, the
+attach reaches it there and answers with that `sessionId`. A draining or shutting-down host refuses before admission with
 `session_busy_lifecycle` and `errorData: { reason: "host_draining" }`; a caller without a connection
 receives `session_not_attached` with `errorData: { reason: "no_connection" }`. It never creates or resumes a runtime, and never applies a permission preset,
 prompt surface, or browser engine. Each success adds one attachment, connects the event stream, and publishes
@@ -5085,6 +5263,11 @@ when the final hold of a non-retained session leaves during a streaming turn, ph
 for settlement. The turn survives even when its original owner disconnected before a temporary
 attacher released. The released hold immediately loses mutation and close authorization.
 A retained session remains live at zero attachments. `close_session` remains the destructive release.
+When the last attachment of a non-retained session leaves by disconnect or `release_attachment`,
+the host sends `session_closed` with reason `last_detach` to matching interactive-session subscribers,
+not to unrelated connections. Matching subscribers receive `session_status` with `status: "closed"`,
+the same reason and zero attachments. This does
+not retire the transcript: `open_session { sessionPath }` can reopen saved history under a new handle.
 An unattached caller cannot release another connection's hold: a connection with no hold on that
 session receives `session_not_attached` with `errorData: { reason: "not_attached" }`. These
 attachment-command refusals carry `reason` only; only the gate refusal below adds `action`.
@@ -5251,7 +5434,7 @@ codes or code prefixes in `error`:
 - `turn_active` (`release_session` while a turn runs or is about to start - a prompt in preflight, an admitted delivery not yet written - without `interrupt: true`; `errorData { attachments, busy }`)
 - `session_busy` (`release_session` while other session work runs - bash, compaction, barrier-held work, another request for the session - without `interrupt: true`; `errorData { attachments, busy }`)
 - `attached` (`release_session` while OTHER connections are attached, without `force: true`; `errorData { attachments }` counts their holds)
-- `session_identity_mismatch` (`attach_session` or `reclaim_session` selected a different durable identity or host instance)
+- `session_identity_mismatch` (`attach_session` or `reclaim_session` selected a different durable identity or host instance, or a record's `expectedDurableSessionId` is not the session behind its routing id)
 - `session_busy_lifecycle` (`reclaim_session` found an opening or closing target, or `attach_session` / `reclaim_session` reached a draining or shutting-down host: then `errorData.reason` is `host_draining`)
 - `attached_elsewhere` (`reclaim_session` found another connection's holds; `errorData.attachments` counts them)
 - `takeover_unsupported` (`attach_session { takeover: true }` on a host that is not a headless engine with a takeover ledger)
@@ -5473,6 +5656,12 @@ With a session-only thinking level:
 With images:
 ```json
 {"type": "prompt", "message": "What's in this image?", "images": [{"type": "image", "data": "base64-encoded-data", "mimeType": "image/png"}]}
+```
+
+For audio and video, put the original file bytes in `content` as base64 without a data URL prefix. The MIME type must match the part type. The RPC record size limit still applies. A provider that requires hosted video must also support file uploads.
+
+```json
+{"type":"prompt","message":"How does the pitch change?","content":[{"type":"audio","mimeType":"audio/wav","data":"<base64>"}]}
 ```
 
 **During streaming**: If the agent is already streaming, you must specify `streamingBehavior` to queue the message. A prompt without it is refused with `errorCode: "streaming"`:
@@ -5718,6 +5907,10 @@ An aborted turn's `agent_end` carries `aborted: true`, `abortSource` and, when a
 Every attached client sees it. `abortSource` is `user` for a client or user abort, `provider` when the
 provider retry watchdog gave up, and `system` for a host-side stop such as a turn deadline.
 
+When the host stops between turns, extensions receive `session_abort` with `abortSource: "system"` and
+`abortCause: { kind: "host_shutdown" }` if the stop interrupts compaction or queued work. The client binding
+may already be closed. Use the terminal `session_parked` or `session_closed` record to observe the host stop.
+
 
 #### interrupt
 
@@ -5837,6 +6030,21 @@ with a higher `parentPauseSeq` raises the hold; a different `parentSessionId` is
 {"type": "response", "command": "pause_for_run", "success": true, "data": {"held": true, "childSeq": 4}}
 ```
 
+#### cancel_for_run
+
+A `task_parent` connection can retire the inherited pause of a cancelled run without starting a turn.
+Pass the same owner as for `pause_for_run`. A different parent gets `wrong_parent`. A different run kind,
+run ID or pause sequence returns `released: false` with reason `stale`. An absent hold returns reason
+`not_held`. Direct Stops, held input and pending notices remain in place.
+
+```json
+{"type": "cancel_for_run", "parentSessionId": "s-parent", "parentPauseSeq": 2, "runRef": {"kind": "dag", "id": "r1"}}
+```
+
+```json
+{"type": "response", "command": "cancel_for_run", "success": true, "data": {"released": true}}
+```
+
 #### resume_for_run
 
 Release a run-owned pause and start this child's resumed turn: held human input first, then the notices held while
@@ -5885,6 +6093,8 @@ For both commands, `status` is `removed` / `edited`, or `already_delivered` (the
 #### get_pending_inputs
 
 What the engine holds for every pending input, and the outcome of each id a client sent, read in one consistent step (senpi#3549). `inputs` lists every input still queued, sending or failed, each as a projection: `clientMessageId`, `state` (`queued`, `edited`, `sending`, `failed`), `text`, `requestedMode`, `revision`, `statusCode`, `statusText`, `actions` and `pendingDecoration`. `knownClientMessageIds` (at most 64 non-empty ids of at most 256 characters) asks for an outcome per id: `admitted` with its projection, including `delivered` and `removed`, or `not_admitted`. Absence from `inputs` is never an outcome; read the id's outcome instead.
+
+A steer or follow-up from another session is listed in `inputs` while it waits, under the id `delivery:<delivery id>` and with `copy` as its only action (senpi#6425). The session's delivery ledger owns it, not this record. So do not ask for such an id in `knownClientMessageIds`: the outcome is always `not_admitted`, also while the message waits. After the session is reopened from disk, a message that still waits is delivered but not listed.
 
 The answer is consistent through `throughCursor`. To follow changes without a gap, subscribe first, apply the snapshot, then apply only `pending_input_update` events whose `cursor` is later. Each event carries every input one committed change touched, under that change's single `cursor`, with the same `lifetimeId`. A different `lifetimeId` means the session reopened: read the snapshot again.
 
@@ -6014,7 +6224,7 @@ Each gated decision picks its preset in this order:
 
 `currentTurnId` is the id of the running turn, present only while one runs; a steer or follow-up names it as `expectedTurnId` (on `prompt`, `steer` or `follow_up`).
 
-The `model` field is a full [Model](#model) object or `null`. `pendingModelSwitch` is always present: `null` means no held switch, while an object with `provider` and `id` identifies a switch that applies after the next compaction. The `sessionName` field is the display name set via `set_session_name`, or omitted if not set.
+The `model` field is a full [Model](#model) object or `null`. `pendingModelSwitch` is always present: `null` means no held switch, while an object with `provider` and `id` identifies a switch that applies after the next compaction, or one that waits for the running turn or compaction to end. The `sessionName` field is the display name set via `set_session_name`, or omitted if not set.
 
 `pendingDialogs` contains the session's live `extension_ui_request` frames for select, confirm, input and editor dialogs, regardless of which binding raised them. It is `[]` when none await an answer. Still-open dialogs remain listed after session replacement; resolved, cancelled and timed-out requests are removed. Use these frames to reconcile dialogs during event recovery, separately from `pendingQuestions`.
 
@@ -6036,8 +6246,16 @@ nothing has reported for is absent - unknown, never 0%. The command only reads a
 
 ```json
 {"type": "get_subscription_limits"}
-{"type": "response", "command": "get_subscription_limits", "success": true, "data": {"accounts": [{"provider": "chatgpt-subscription", "account": "default", "windows": [{"id": "codex:primary", "label": "7d", "windowMinutes": 10080, "usedPercent": 99, "resetsAt": "2026-10-21T03:29:11.000Z"}], "reportedAt": "2026-10-15T02:58:10.412Z"}]}}
+{"type": "response", "command": "get_subscription_limits", "success": true, "data": {"accounts": [{"provider": "chatgpt-subscription", "account": "default", "windows": [{"id": "codex:primary", "label": "7d", "windowMinutes": 10080, "usedPercent": 99, "resetsAt": "2026-10-21T03:29:11.000Z"}], "reportedAt": "2026-10-15T02:58:10.412Z"}], "readings": {"state": "finished", "unread": [{"provider": "anthropic-subscription", "account": "work", "reason": "keychain_unreadable"}]}}}
 ```
+
+`readings` says what an absent account means. `state` is `reading` while an account's first look is not through,
+`finished` once every look is over, and `failed` when the looks cannot run, with a `reason`: `not_polling` (print
+mode, `--offline`), `accounts_unreadable` or `poll_failed`. `unread` names the stored accounts that have no entry in
+`accounts`, each with a `reason`: `reading`, `no_limits` (the provider answered without any), `token_expired`
+(renewed on the account's next turn), `keychain_unreadable`, `sign_in_required` or `no_token`. With `finished`, no
+`accounts` and no `unread`, nobody is signed in. After a sign-in the answer can be up to 30 seconds old. Treat an
+unknown `state` or `reason`, and an answer without `readings` (an older engine), as unknown.
 
 `account` is the credential slot that served the request: a stored account's name, `env` for an
 environment key, `default` for a single credential; it never carries key material. Each window has an `id`
@@ -6045,7 +6263,7 @@ stable within the account (`<limit>:<slot>`, for example `codex:primary` or `cla
 (`5h`, `7d`, `7d opus`), the window length in minutes when the provider sent it, `usedPercent` (0-100) and
 `resetsAt` (ISO) when known. ChatGPT subscriptions report them in `x-codex-primary-*`/`x-codex-secondary-*`
 response headers (one family per metered limit); Claude subscriptions in `anthropic-ratelimit-unified-*`
-headers, and through the Claude SDK lane in its `rate_limit_event` messages. A window the latest response did not mention keeps its last value. A poll answers with the account's whole window set and replaces it. `plan` is the plan the usage endpoint names (ChatGPT), when it names one; `error` says why the last poll failed (`auth stale - run /login`, `rate limited`, `HTTP <status>`, `timed out`, `unreachable`), and the windows beside it are the last ones reported. The next successful report clears it. Every connection also hears a
+headers, and through the Claude SDK lane in its `rate_limit_event` messages. A window the latest response did not mention keeps its last value. A poll answers with the account's whole window set and replaces it. `plan` is the plan the usage endpoint names (ChatGPT), when it names one; `error` says why the last poll failed (`auth stale - run /login`, `access token expired; renews on this account's next turn`, `rate limited`, `HTTP <status>`, `timed out`, `unreachable`), and the windows beside it are the last ones reported. The next successful report clears it. Every connection also hears a
 `subscription_limits` record (below) when an account's windows change.
 
 #### get_effect_status
@@ -6079,7 +6297,7 @@ same id again. A transcript that cannot be read is refused with
 
 Account-scoped usage failures are projected as recovery advice with `errorCause: {"type":"usage_limit","scope":"account"}` in `message_*`, `agent_end`, `entry_appended`, `get_messages`, `get_entries`, and `get_tree`. The engine message and session file retain the original provider error for diagnostics; these raw stored messages are not the user-facing RPC representation. Entry ids, parent links, timestamps, tree labels, and provider diagnostics are preserved by the projection.
 
-`errorCause` is optional on assistant messages. `usage_limit.scope` is `"account"` or `"model"`. A `model_config` cause carries `model`, the provider/model selector the route does not serve. A `sign_in_required` cause carries `accountNames`, an array of affected local account labels (for example, `{"type":"sign_in_required","accountNames":["work"]}`). Clients can offer sign-in from this typed cause without parsing `errorMessage`.
+`errorCause` is optional on assistant messages. `usage_limit.scope` is `"account"` or `"model"`. A `model_config` cause carries `model`, the provider/model selector the route does not serve. A `sign_in_required` cause carries `accountNames`, an array of affected local account labels (for example, `{"type":"sign_in_required","accountNames":["work"]}`). Clients can offer sign-in from this typed cause without parsing `errorMessage`. A `config_reference` cause carries `reason`, one of the `configReferenceReason` values of `get_auth_providers` except `timed-out`: no request was sent, because the engine refused a config reference the request needs (for example, `{"type":"config_reference","reason":"missing"}`).
 
 Get all messages in the conversation.
 
@@ -6172,7 +6390,33 @@ An optional `effectId` records the switch as an effect: the response adds `effec
 `replayed: true` without switching again, and a refusal also records the receipt as
 `failed`. See [Effects and receipts](#effects-and-receipts).
 
-Response contains the full [Model](#model) object:
+#### Tracked session selection (`session_model_apply_v1`)
+
+Check the capability before sending this variant. A client requiring it must request an engine update if it is missing, not retry a legacy switch. Use a service-issued, non-secret `effectId` and `settingsRevision` (1–128 ASCII letters, digits, `.`, `_`, `:` or `-`, starting with a letter or digit). Do not send credentials, account data or serialized settings. Neither ID is a sequence number.
+
+```json
+{"type":"set_model","sessionId":"rpc-1","scope":"session","provider":"example","modelId":"small","expectedDurableSessionId":"session-uuid","effectId":"request-42","settingsRevision":"revision-x"}
+```
+
+This variant leaves the global default alone. Its RPC response is the effect answer, not a model configuration. `effect.modelRequest` carries the provider, model ID and revision. Subscribe to `effect_status` with effects enabled or read `get_effect_status` with the same ID after reconnecting. A session path lets the host read a parked transcript without reopening it. A missing receipt is **unknown**, not permission to issue a different request. Repeating the exact request replays its receipt; changing the revision or target under that ID returns `effect_id_conflict`.
+
+| Effect | Meaning |
+| --- | --- |
+| `accepted` | Deferred (`turn_active` or `compaction`), or still applying before a disposition is available. |
+| `done` with `applied` | The engine recorded the selection. This does not prove provider sign-in, credential use or a completed turn. |
+| `failed` | The outcome names the refusal, interruption, supersession or failure. A retry with the same ID does not run the selection again. |
+
+The host serializes tracked selections in arrival order per session. A newer request replaces one still waiting for the turn. An interruption does not resume the turn. The service must order submissions and accept a notification as current only if its account, durable session, request ID and opaque revision still match. A replay can describe a previously applied model that is no longer active.
+
+The short-lived CLI uses the same contract:
+
+```text
+senpi host session model <durable-session-id> example/small --effect-id request-42 --settings-revision revision-x --json
+```
+
+The response keeps `requested`, `model`, and `pendingModelSwitch` and includes `durableSessionId` and `receipt` (`effectId`, `settingsRevision`, `status`, and a reason where applicable). Check `receipt.status`, not the process exit code: it can be `applied`, `deferred`, `failed` or `unknown`. Add `--receipt-only` to read the recorded outcome without attaching, opening or resuming a session. That lookup returns null for the two live model fields; it is not a fresh state snapshot. A tracked write requires a loaded session.
+
+The ordinary `set_model` response contains the full [Model](#model) object:
 ```json
 {
   "type": "response",
@@ -6509,6 +6753,38 @@ Response:
 ```json
 {"type": "response", "command": "abort_retry", "success": true}
 ```
+
+#### realtime
+
+Use a dedicated `--mode rpc` process with an OpenAI Responses model selected.
+Check `get_protocol_info` for `realtime_audio`. Shared hosts refuse this command
+because their session events can reach other attached clients.
+
+```jsonl
+{"type":"realtime","id":"1","input":{"type":"start","manualTurn":true}}
+{"type":"realtime","id":"2","input":{"type":"audio","data":"AAA="}}
+{"type":"realtime","id":"3","input":{"type":"commit"}}
+{"type":"realtime","id":"4","input":{"type":"respond"}}
+```
+
+Wait for `start` to succeed before sending frames. It waits for `session.updated`.
+The provider supplies the URL and credentials. `start` defaults to the selected
+model and accepts `model`, `voice`, `instructions` and `transcriptionModel`.
+A model listed for Responses may reject Realtime with `invalid_model`. There is
+no automatic fallback. To use a different model, name it in `start`.
+
+Send base64 PCM16 little-endian mono at 24 kHz. The example shows a single
+sample; send at least 100 ms before committing. By default server voice
+detection handles turns. Use `manualTurn` for explicit `commit` and `respond`.
+Other inputs include `clear`, `cancel`, `text` (`text`, optional `role`),
+`handoff` (`handoffId`, `text`), `function_output` (`callId`, `text`) and `close`.
+
+In the SDK, subscribe with `client.onEvent` before calling
+`await client.realtime({type: "start"})`. Each `realtime_event` carries an
+`event` such as `{"type":"audio","data":"AQI=","sampleRate":24000,"channels":1}`.
+Transcript events carry `text` (`input_delta`, `input_done`, `output_delta`,
+`output_done`). The stream ends on `close`, connection disposal or session
+replacement. Audio is not appended to the agent transcript.
 
 #### set_retry_fallback
 
@@ -7313,6 +7589,33 @@ It is bounded: a host holding more than 20,000 session files answers `find_sessi
 
 After a `found`, open the session with `open_session { sessionPath, cwd }` and compare the answer's `state.sessionId` with the durable id before binding to it: the id is the proof, the path only a hint.
 
+#### list_remembered_permissions
+
+A project's remembered "Always allow" rules, for a client that shows them to the person who gave them. Capability
+`remembered_permissions`. The request names the project's absolute folder; no session needs to be open there.
+
+```json
+{"type":"list_remembered_permissions","cwd":"/abs/project"}
+```
+
+`data` is `{"rules":[{"permission":"bash","pattern":"git *"}]}`: each rule once, in the order the answers were given. A
+store that cannot be read, or that is a link, is refused with `remembered_permissions_unavailable`. It is never answered
+with an empty list, so "none" always means none.
+
+#### remove_remembered_permission
+
+Forgets one rule, or every rule of the project with `all`.
+
+```json
+{"type":"remove_remembered_permission","cwd":"/abs/project","permission":"bash","pattern":"git *"}
+{"type":"remove_remembered_permission","cwd":"/abs/project","all":true}
+```
+
+`data` is `{"removed":1}`; a rule that is not there answers `0`. Every open session of that project on this machine asks
+again on its next matching call, the session that gave the answer included. A call that already runs is not stopped. A
+request that names neither a rule nor `all`, or both, is `invalid_argument`. Both commands need `device_admin` on a
+delegated connection.
+
 #### detach_connection
 
 Multi-session hosts that advertise the `detach_connection` capability only. Meant as a connection's last request before it closes: the host releases every session attachment this connection holds and answers only after that, so another connection's next `list_sessions` no longer counts it. Closing the socket afterwards releases nothing more. The host does not refuse later requests on the connection; a later `open_session` attaches as usual.
@@ -7848,6 +8151,7 @@ Events are streamed to stdout as JSON lines during agent operation. Events do no
 | `provider_wait` | The active provider request received no bytes for 15 s (`silentSince`, epoch ms of the last byte), or bytes resumed or the request ended (no `silentSince`) |
 | `retry_fallback_applied` | The turn moved to a fallback model after an outage (`from`, `to`, `chainKey`, `reason`: `transient` \| `hard-error` \| `billing`, `scope`, optional `limit`). `scope: "turn"` means the next turn starts on the chosen model again (the default `retry.fallbackRevertPolicy: "turn"`); `"session"` means an opted-in revert policy keeps it. A policy refusal never produces this event |
 | `retry_fallback_exhausted` | Every model in the fallback chain failed this turn (`chainKey`, `lastError`, optional `primaryError`, `failures`) |
+| `retry_fallback_unavailable` | A usage limit or spent account ended the turn and no fallback chain governs the model (`model`, `error`, optional `resetAt`) |
 | `summarization_retry_scheduled` | Retry scheduled for a transient compaction or branch-summary summarization error |
 | `summarization_retry_attempt_start` | Retried summarization request starts |
 | `summarization_retry_finished` | Summarization retry loop completes |
@@ -7862,7 +8166,7 @@ Events are streamed to stdout as JSON lines during agent operation. Events do no
 | `model_changed` | Active model changed (any source), with the thinking level in force afterwards |
 | `model_change_cancelled` | A held model switch ended without applying: `origin` carries its source and optional `effectId`, `reason` is `superseded`, `context-budget` or `error`, and optional `detail` describes the failure |
 | `service_tier_changed` | Effective service tier or fast-mode state changed |
-| `session_closed` | Multi-session host: a routing handle ended. Optional `reason`: `client_close`, `idle_evicted`, `host_shutdown`, `replaced`, `handoff_parked`, `session_dir_removed`, `released`, `not_persisted`, `error` |
+| `session_closed` | Multi-session host: a routing handle ended. Optional `reason`: `client_close`, `last_detach`, `idle_evicted`, `host_shutdown`, `replaced`, `handoff_parked`, `session_dir_removed`, `released`, `not_persisted`, `error` |
 | `session_parked` | Multi-session host: a retained session was released to disk at the idle window (`sessionId`, `sessionPath`). Replaces `session_closed` for that handle |
 | `session_released` | Headless engine: a quiet takeover let this connection go (`sessionId`, `reason: "taken_over"`); the session runs on for its new holder. Sent to that connection only |
 | `host_stalled` | Multi-session host: the event loop was blocked past `SENPI_RPC_LOOP_LAG_ERROR_MS`, with the drift and the session/tool blamed for it |
@@ -7891,6 +8195,7 @@ When a multi-session host ends a routing handle it may name why:
 | `reason` | When |
 | --- | --- |
 | `client_close` | An attached client sent `close_session` |
+| `last_detach` | The last attachment left a non-retained session. Any saved history remains available to reopen. |
 | `idle_evicted` | The idle sweep ended a session that was not retained |
 | `session_dir_removed` | The session's transcript directory was deleted and nothing can reopen it: the idle sweep ended it because no client held it (whatever the idle window), or a generation handoff drain ended it instead of parking it. No `sessionPath` |
 | `host_shutdown` | The host process is exiting (SIGTERM, idle-exit, empty-host). A retained session on a socket host is parked instead (`session_parked { reason: "host_shutdown" }`) |
@@ -8511,6 +8816,25 @@ Emitted when the turn's model fallback chain runs out: the primary and every fal
 
 `primaryError` and `failures` are present together when the session recorded at least one rung failure, and absent otherwise. Account usage-limit text in `lastError` and in each `error` is replaced by its account-limit description. Clients that ignore unknown fields keep working with `chainKey` and `lastError`.
 
+### retry_fallback_unavailable
+
+Emitted when a usage limit or a spent account ends the turn and no fallback chain governs the model: none is configured, the chain is an empty opt-out, or `retry.modelFallback` is off. Every later turn on that model fails the same way until the limit resets or the model changes, so a client that supervises unattended sessions should alert on it.
+
+```json
+{
+  "type": "retry_fallback_unavailable",
+  "model": "openai/gpt-6.3-astra",
+  "error": "429 {\"type\":\"usage_limit_reached\",\"message\":\"The usage limit has been reached\"}",
+  "resetAt": 1797892076000
+}
+```
+
+- `model`: the `provider/model` that hit the limit.
+- `error`: the provider failure.
+- `resetAt` (optional): epoch ms of the reset the provider named.
+
+The run settles as fallback-exhausted, so the extension `agent_settled` event carries `fallbackExhausted` and a goal waits for the reset instead of retrying into the limit.
+
 ### summarization_retry_scheduled / summarization_retry_attempt_start / summarization_retry_finished
 
 Emitted when compaction or branch-summary summarization retries after a transient provider error. These events use the same retry settings as automatic assistant-turn retries.
@@ -8736,6 +9060,16 @@ A provider holds logins of one kind. If it had an OAuth login, the key replaces 
 When `auth.json` exists but cannot be loaded, `get_auth_providers` `data` also carries `storeError` `{kind, reason}`. `kind` is `malformed_json` (not valid JSON), `invalid_format` (the document is not a JSON object), `unreadable` (the file cannot be read, for example a permission error) or `write_back_failed` (the file was read, but saving its repaired or migrated copy failed; the sign-ins it read stay configured and writes are not refused for this kind). `reason` is a short message that never includes the file's path or contents. While `storeError` has any other kind, a stored sign-in reads as unconfigured because it could not be read, not because it is missing (a store that loaded earlier in the process keeps its last loaded sign-ins). Every write, such as `login_api_key`, a login, or `logout`, fails and leaves the file unchanged. A client should say the sign-in store could not be read and ask the user to repair or move `auth.json`. The next `get_auth_providers` after the file becomes readable no longer has `storeError`. A store that is only locked by another writer is not a `storeError`.
 
 While another process holds `auth.json`'s lock, `get_auth_providers` `data` also carries `storeBusy: true`. The request still answers within about a second: the rows come from `auth.json` read without its lock, so a stored sign-in stays configured instead of reading as missing. A client can say the sign-in store is busy and read again; `storeBusy` is absent once the store has been read under its lock.
+
+An API-key row's `status` carries `configReferenceReason` when the engine refuses the config reference (`$file`, `$env` or `$concat`) that holds the key, in models.json or `auth.json`, so a client can say what to repair before a turn fails. Reading the file finds `missing`, `unreadable`, `empty`, `oversize`, `invalid-utf8`, `non-regular`, `unsafe-owner`, `unsafe-permissions` or `changed`; the other reasons are `unset` (an environment variable that is not set), `malformed` and `forbidden`. `configured` and `source` keep saying that a key is set and where. The field never holds the path or the key.
+
+The value `timed-out` is not a refusal: the file did not answer within one second, for example because its mount hangs, so the engine cannot say whether the key is usable. Show such a key as not checked, not as ready. The other rows arrive in the same answer, at most about a second late. While that read is still blocked, later polls report `timed-out` from it and start no second read of the file. The engine gives status checks at most two reads at a time, so while two files hang, every other row whose key is in a file reads `timed-out` too. No result is kept once a read has ended: the next poll reads the file again, and the field is absent once the key is repaired. For example:
+
+```json
+{"id": "proxy-box", "name": "proxy-box", "authType": "api_key", "status": {"configured": true, "source": "models_json_key", "configReferenceReason": "unsafe-permissions"}}
+```
+
+`senpi auth check --json` answers the same refusal with `"status": "invalid"`, `"reason": "invalid_state"` and the same `configReferenceReason`, and exits with code 2. It waits up to 10 seconds for a key file, because it asks about one provider and is not polled. After `timed-out` the answer is printed at once, but the process ends only when the blocked read does.
 
 `get_auth_providers` API-key rows carry `keyHint`, the last four characters of a literal key the app stored when it is at least 12 characters long. OAuth rows, `!command` and `$ENV` references, and short keys have none.
 

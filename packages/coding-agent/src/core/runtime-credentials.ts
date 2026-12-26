@@ -6,6 +6,11 @@ import type {
 	OAuthAuth,
 } from "@earendil-works/pi-ai";
 import { projectSlot } from "@earendil-works/pi-ai/auth/pool/slots";
+import type { ConfigReferenceFileReader } from "./config-reference-file.ts";
+
+interface StatusCredentialReader {
+	readForStatus(providerId: string, readFile: ConfigReferenceFileReader): Promise<Credential | undefined>;
+}
 
 type ExtensionOAuthRegistry = {
 	registerOAuthProvider(providerId: string, oauth: OAuthAuth): void;
@@ -68,6 +73,12 @@ export class RuntimeCredentials implements CredentialStore {
 		options?.signal?.throwIfAborted();
 		const override = this.overrides.get(providerId);
 		return override ? { type: "api_key", key: override } : this.store.read(providerId, options);
+	}
+
+	/** The credential for a status answer; a store that declares no references is read as usual. */
+	async readForStatus(providerId: string, readFile: ConfigReferenceFileReader): Promise<Credential | undefined> {
+		const store: CredentialStore & Partial<StatusCredentialReader> = this.store;
+		return store.readForStatus ? store.readForStatus(providerId, readFile) : store.read(providerId);
 	}
 
 	async readSlot(

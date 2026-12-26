@@ -18,7 +18,7 @@ function inspection() {
 	return {
 		platform: "win32" as NodeJS.Platform,
 		bun: "1.4.4",
-		proven: { bun: "1.4.4" } as { readonly bun: string } | false,
+		proven: { bun: ["1.4.4"] } as { readonly bun: readonly string[] } | false,
 		ipc: null as number | null | undefined,
 		isSocket: vi.fn(() => false),
 		isPipe: vi.fn(() => true),
@@ -168,8 +168,8 @@ describe("Windows private descriptor pairs (#4859)", () => {
 
 	it.each([
 		{ label: "false proof", proven: false as const, bun: "1.4.4" },
-		{ label: "version mismatch", proven: { bun: "1.4.4" }, bun: "1.4.5" },
-		{ label: "no Bun version", proven: { bun: "1.4.4" }, bun: undefined },
+		{ label: "version mismatch", proven: { bun: ["1.4.4"] }, bun: "1.4.5" },
+		{ label: "no Bun version", proven: { bun: ["1.4.4"] }, bun: undefined },
 	])("gate $label refuses pairs after receipt clearing without type inspection", ({ label: _label, ...gate }) => {
 		const runtime = { ...inspection(), ...gate };
 		expect(parseTable('{"a":[5,6]}', runtime).entries.get("a")).toBeNull();

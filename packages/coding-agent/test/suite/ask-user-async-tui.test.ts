@@ -228,7 +228,9 @@ describe("async ask-user question in the interactive TUI", () => {
 		await expect(settled).resolves.toMatchObject({ status: "timed_out" });
 
 		expect(delivery.deliveries).toHaveLength(1);
-		expect(String(delivery.deliveries[0]?.content)).toContain("(사용자가 답변을 안하고 timeout 으로 종료됨)");
+		expect(delivery.deliveries[0]?.content).toBe(
+			"[Answer to question tc-timeout]\nThe user did not answer within 1 minute.\nContinue the work to completion on your best judgment; do not ask this question again this turn.",
+		);
 		expect(delivery.deliveries[0]?.options).toEqual({
 			deliverAs: "followUp",
 			ahead: true,

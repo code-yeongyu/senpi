@@ -35,7 +35,7 @@ export abstract class SessionEventWriterLanes extends SessionEventWriterState {
 		if (this.failure !== undefined) return Promise.reject(this.failure);
 		this.flushScheduled = false;
 		if (this.drainPromise) return this.drainPromise;
-		if (this.readyQueues.length === 0) return settleActors([...this.fanout.values()].map(({ actor }) => actor));
+		if (!this.readyHead) return settleActors([...this.fanout.values()].map(({ actor }) => actor));
 		let resolveDrain!: () => void;
 		let rejectDrain!: (cause: unknown) => void;
 		const drain = new Promise<void>((resolve, reject) => {
@@ -47,7 +47,7 @@ export abstract class SessionEventWriterLanes extends SessionEventWriterState {
 		void drain.then(
 			() => {
 				if (this.drainPromise === drain) this.drainPromise = undefined;
-				if (this.readyQueues.length > 0) this.requestFlush();
+				if (this.readyHead) this.requestFlush();
 			},
 			(cause) => {
 				if (this.drainPromise === drain) this.drainPromise = undefined;
@@ -60,7 +60,7 @@ export abstract class SessionEventWriterLanes extends SessionEventWriterState {
 	private async drainUntilEmpty(): Promise<void> {
 		do {
 			await this.drainReadyQueues();
-		} while (this.readyQueues.length > 0);
+		} while (this.readyHead);
 		// Per-connection failures are handled by the fanout (cut + close); only the
 		// shared stdio lane may fail this writer.
 		await settleActors([...this.fanout.values()].map(({ actor }) => actor));
@@ -69,9 +69,11 @@ export abstract class SessionEventWriterLanes extends SessionEventWriterState {
 	}
 
 	private async drainReadyQueues(): Promise<void> {
-		while (this.readyQueues.length > 0) {
-			const queue = this.readyQueues.shift()!;
-			queue.ready = false;
+		while (this.readyHead) {
+			const queue = this.readyHead;
+			this.readyHead = queue.nextReady;
+			if (!this.readyHead) this.readyTail = undefined;
+			queue.nextReady = undefined;
 			const node = queue.head;
 			if (!node) continue;
 
@@ -99,10 +101,8 @@ export abstract class SessionEventWriterLanes extends SessionEventWriterState {
 
 			if (queue.head) {
 				this.markReady(queue);
-			} else if (queue.sessionId || queue.targetId) {
-				for (const [key, candidate] of this.queues) {
-					if (candidate === queue) this.queues.delete(key);
-				}
+			} else if (queue.registryKey !== undefined) {
+				this.queues.delete(queue.registryKey);
 			}
 		}
 	}
@@ -114,23 +114,21 @@ export abstract class SessionEventWriterLanes extends SessionEventWriterState {
 		);
 	}
 
-	protected connectionQueue(targetId: string): RecordQueue {
-		const key = `connection:${targetId}`;
+	private registeredQueue(key: string, targetId?: string): RecordQueue {
 		let queue = this.queues.get(key);
 		if (!queue) {
-			queue = { targetId, latestByKey: new Map(), ready: false };
+			queue = { registryKey: key, targetId, latestByKey: new Map() };
 			this.queues.set(key, queue);
 		}
 		return queue;
 	}
 
+	protected connectionQueue(targetId: string): RecordQueue {
+		return this.registeredQueue(`connection:${targetId}`, targetId);
+	}
+
 	protected appendSessionRecord(sessionId: string, value: RpcRecord, targetId?: string): void {
-		const key = `${targetId ?? "default"}:${sessionId}`;
-		let queue = this.queues.get(key);
-		if (!queue) {
-			queue = { sessionId, targetId, latestByKey: new Map(), ready: false };
-			this.queues.set(key, queue);
-		}
+		const queue = this.registeredQueue(`${targetId ?? "default"}:${sessionId}`, targetId);
 
 		const delta = compactDelta(value);
 		if (delta) {
@@ -183,9 +181,11 @@ export abstract class SessionEventWriterLanes extends SessionEventWriterState {
 	}
 
 	protected markReady(queue: RecordQueue): void {
-		if (queue.ready || this.inFlight?.queue === queue || !queue.head) return;
-		queue.ready = true;
-		this.readyQueues.push(queue);
+		// Every ready lane except the tail has a successor. An in-flight lane rejoins only after its write.
+		if (queue.nextReady || queue === this.readyTail || this.inFlight?.queue === queue || !queue.head) return;
+		if (this.readyTail) this.readyTail.nextReady = queue;
+		else this.readyHead = queue;
+		this.readyTail = queue;
 	}
 
 	protected requestFlush(): void {

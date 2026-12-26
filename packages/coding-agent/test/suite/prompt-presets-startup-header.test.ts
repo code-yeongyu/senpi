@@ -1,5 +1,6 @@
 import type { Component } from "@earendil-works/pi-tui";
 import { describe, expect, it } from "vitest";
+import { resolveActivePresetName } from "../../src/core/extensions/builtin/prompt-preset/active-preset.ts";
 import promptPresetExtension from "../../src/core/extensions/builtin/prompt-preset/index.ts";
 
 type Handler = (event: unknown, context: HeaderContext) => Promise<unknown> | unknown;
@@ -131,10 +132,14 @@ describe("prompt preset startup header", () => {
 		expect(getHeaderText()).toBe("");
 	});
 
-	it("shows no startup header when the user provided a custom system prompt", async () => {
+	// #9381: both non-empty and empty ("") custom system prompts suppress startup header and active preset resolution.
+	it.each([
+		{ label: "non-empty custom prompt", customPrompt: "Custom base prompt." },
+		{ label: "empty custom prompt", customPrompt: "" },
+	])("shows no startup header or active preset for $label", async ({ customPrompt }) => {
 		// given
 		const { api, handlers } = makeApiMock();
-		const { context, getHeaderText } = createHeaderContext("gpt-5.5", { customPrompt: "Custom base prompt." });
+		const { context, getHeaderText } = createHeaderContext("gpt-5.5", { customPrompt });
 		promptPresetExtension(api as never);
 
 		// when
@@ -142,5 +147,6 @@ describe("prompt preset startup header", () => {
 
 		// then
 		expect(getHeaderText()).toBe("");
+		expect(resolveActivePresetName(context as never, context.model as never)).toBeUndefined();
 	});
 });

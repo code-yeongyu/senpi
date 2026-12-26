@@ -264,6 +264,14 @@ function siblingChainKey(
 	return ownChainKey(sibling, thinking, chains);
 }
 
+/** Whether canonical chain entries name `model`, at any thinking level. */
+export function listsModel(entries: readonly string[], model: Model<Api>, lookup: FallbackModelLookup): boolean {
+	return entries.some((entry) => {
+		const selector = parseFallbackSelector(entry, lookup);
+		return selector?.provider === model.provider && selector.id === model.id;
+	});
+}
+
 function formatParsedSelector(selector: FallbackSelector): string {
 	return rungSelector(selector);
 }

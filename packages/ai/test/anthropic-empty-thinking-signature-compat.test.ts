@@ -124,14 +124,37 @@ describe("Anthropic empty thinking signature compat", () => {
 	);
 
 	// Regression for #9323: opting into unsigned replay must not change cross-model conversion.
-	it("still converts cross-model Fireworks thinking to text", async () => {
-		const [model, otherModel] = messagesModels;
-		if (!model || !otherModel) throw new Error("expected two Fireworks Messages models");
-		const payload = await capturePayload(model, makeContext("", "internal reasoning", "fireworks", otherModel.id));
+	const [model, otherModel] = messagesModels;
+	if (!model || !otherModel) throw new Error("expected two Fireworks Messages models");
+	it.each([
+		["catalog", model],
+		["compatibility label", { ...model, name: `${model.name} (Claude Code compatible)` }],
+		["anthropic provider override", { ...model, provider: "anthropic" }],
+		["subscription provider override", { ...model, provider: "anthropic-subscription" }],
+		["SDK key alias", { ...model, provider: "anthropic-subscription", id: "alias", upstreamModelId: model.id }],
+		["upstream ID", { ...model, provider: "anthropic", id: "claude-alias", upstreamModelId: model.id }],
+		["Claude Code suffix", { ...model, id: "deepseek-v4-claude-code-compatible" }],
+		["Claude version compatibility suffix", { ...model, id: "deepseek-v4-claude4-compatible" }],
+		["Claude Code namespace", { ...model, id: "accounts/claude-code/models/deepseek-v4" }],
+		["GPT gateway label", { ...model, id: "gateway/gpt-6.3-astra", name: "GPT (Claude Code compatible)" }],
+	] as const)("retains cross-model Fireworks text with %s", async (_, target) => {
+		const payload = await capturePayload(target, makeContext("", "internal reasoning", "fireworks", otherModel.id));
 		expect(payload.messages?.find((message) => message.role === "assistant")?.content).toEqual([
 			{ type: "text", text: "internal reasoning" },
 		]);
 	});
+
+	it.each(["claude-sonnet-4-6", "anthropic/claude-v4-sonnet", "claude-custom", "claude-prod-sonnet-4-6"])(
+		"drops foreign thinking and keeps the answer for gateway model %s",
+		async (id) => {
+			const context = makeContext("", "internal reasoning", "fireworks", otherModel.id);
+			(context.messages[1] as AssistantMessage).content.push({ type: "text", text: "answer" });
+			const payload = await capturePayload({ ...model, id }, context);
+			expect(payload.messages?.find((message) => message.role === "assistant")?.content).toEqual([
+				{ type: "text", text: "answer" },
+			]);
+		},
+	);
 
 	it.each(["k3"] as const)("allows empty signatures for Kimi Coding %s", async (modelId) => {
 		const model = getModel("kimi-coding", modelId);

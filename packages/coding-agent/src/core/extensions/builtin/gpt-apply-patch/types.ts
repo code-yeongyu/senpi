@@ -141,8 +141,6 @@ export type ApplyPatchRenderState = {
 	};
 	streamingHunks?: readonly ParsedPatch[];
 	streamingError?: string;
-	/** Last rendered body fingerprint, so a delta that changes nothing skips the rebuild. */
-	streamingLastRenderKey?: string;
 };
 
 export type ApplyPatchToolDefinition = ToolDefinition<

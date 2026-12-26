@@ -1,4 +1,5 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
+import { beginDeliveryOperation } from "../../../delivery-timing.ts";
 import {
 	type Api,
 	type AssistantMessage,
@@ -22,12 +23,13 @@ import {
 	DEFAULT_SUMMARIZATION_IDLE_TIMEOUT_MS,
 	summarizationMaxDurationMs,
 } from "../../../compaction/stream-watchdog.ts";
-import { convertToLlm } from "../../../messages.ts";
+import { compactionImageOptions, convertToLlmForTransport } from "../../../messages.ts";
 import { getSessionContextEntryId } from "../../../session-manager.ts";
 import { CLAUDE_SDK_OAUTH_API_ID } from "../anthropic-subscription/api-id.ts";
 import type { buildPrompt } from "./prompts.ts";
 import type { SpeculativeCompactionContext, SpeculativeCompactionSnapshot } from "./speculative.ts";
 import { normalizeSummarizationTurnOrder } from "./summarization-turn-order.ts";
+import { recordSummaryUsage } from "./summary-usage.ts";
 
 const SUMMARY_TOKEN_HEADROOM = 32_768;
 const SUMMARY_CONTEXT_WINDOW_RESERVE_RATIO = 0.5;
@@ -232,6 +234,10 @@ function withoutToolDeclarations(message: Message): Message {
 	return rest;
 }
 
+function carriesImage(message: Message): boolean {
+	return Array.isArray(message.content) && message.content.some((block) => block.type === "image");
+}
+
 export async function generateSummaryMessage(options: {
 	context: SpeculativeCompactionContext;
 	/** Skip the model's reasoning override (effort pin, or `thinkingEnabled: false` on Anthropic); retry path for relays that return empty text when it is pinned. */
@@ -239,6 +245,10 @@ export async function generateSummaryMessage(options: {
 	/** Resolved per-attempt duration budget; falls back to the size-adaptive default. */
 	maxDurationMs?: number;
 	messages: AgentMessage[];
+	/** Leave every picture out; for the attempts after a request the provider refused as too large. */
+	withoutImages?: boolean;
+	/** Called when the request about to be sent carries pictures. */
+	onImagesSent?: () => void;
 	onProgress?: CompactionProgressCallback;
 	prompt: ReturnType<typeof buildPrompt>;
 	signal?: AbortSignal;
@@ -263,6 +273,7 @@ export async function generateSummaryMessage(options: {
 		if (options.signal.aborted) onCallerAbort();
 		else options.signal.addEventListener("abort", onCallerAbort, { once: true });
 	}
+	const finish = beginDeliveryOperation("summary_extension");
 	try {
 		const requestMessages: AgentMessage[] = [
 			...options.messages,
@@ -279,8 +290,14 @@ export async function generateSummaryMessage(options: {
 		const { model } = options.snapshot;
 		const maxTokens = summaryMaxTokens(model, options.snapshot.contextWindow);
 		const messages = repairOrphanedToolResults(
-			normalizeSummarizationTurnOrder(convertToLlm(providerRequest?.messages ?? requestMessages)),
+			normalizeSummarizationTurnOrder(
+				convertToLlmForTransport(
+					providerRequest?.messages ?? requestMessages,
+					compactionImageOptions(options.context.getImageSettings?.(), options.withoutImages ?? false),
+				),
+			),
 		);
+		if (model.input.includes("image") && messages.some(carriesImage)) options.onImagesSent?.();
 		const replayTools = summaryReplayTools(options.snapshot, messages);
 		const requestContext = {
 			systemPrompt: options.snapshot.systemPrompt ?? options.prompt.system,
@@ -293,13 +310,15 @@ export async function generateSummaryMessage(options: {
 		const headers = providerRequest
 			? await providerRequest.transformHeaders(options.auth.headers ?? {})
 			: options.auth.headers;
+		const sessionId = options.context.sessionManager?.getSessionId();
 		const responseStream = summarizationStream(options.context, model, requestContext, {
+			...(sessionId !== undefined ? { sessionId } : {}),
 			apiKey: options.auth.apiKey,
 			headers,
 			extraBody: options.auth.extraBody,
 			onPayload: async (payload, model) => {
 				const sanitized = model.api === "anthropic-messages" ? sanitizeAnthropicPayload(payload) : payload;
-				return providerRequest ? await providerRequest.transformPayload(sanitized) : sanitized;
+				return providerRequest ? await providerRequest.transformPayload(sanitized, model) : sanitized;
 			},
 			maxTokens,
 			...summaryThinkingOptions(model, maxTokens),
@@ -308,6 +327,10 @@ export async function generateSummaryMessage(options: {
 			...(replayTools?.length || model.api === CLAUDE_SDK_OAUTH_API_ID ? { toolChoice: "none" as const } : {}),
 			...(model.api === "openai-completions" ? { omitEmptyTools: true } : {}),
 		});
+		void responseStream.result().then(
+			(message) => recordSummaryUsage(options.context, model, message.usage),
+			() => {},
+		);
 		// Settlement rides inside the watchdog: a provider whose iterator ends
 		// without a terminal event used to park here with every timer cleared.
 		return await consumeStreamWithIdleTimeout(responseStream, {
@@ -323,6 +346,7 @@ export async function generateSummaryMessage(options: {
 			settle: async (): Promise<Message | undefined> => await responseStream.result(),
 		});
 	} finally {
+		finish?.();
 		if (options.signal) options.signal.removeEventListener("abort", onCallerAbort);
 	}
 }

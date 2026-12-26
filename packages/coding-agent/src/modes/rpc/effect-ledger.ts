@@ -77,6 +77,20 @@ export type EffectBegin = { readonly replay: EffectStatus } | { readonly record:
  */
 export class EffectLedger {
 	private readonly records = new Map<string, RpcEffectRecord>();
+	private modelTail?: Promise<unknown>;
+	/** A selection that waits for the running turn or compaction; `cancel` drops only it, never what it waits for. */
+	waitingModel?: { readonly target: { readonly provider: string; readonly id: string }; readonly cancel: () => void };
+
+	/** Serialize model admission and idle delivery across connections, not across durable sessions. */
+	async orderModel<T>(work: () => Promise<T>): Promise<T> {
+		const next = (this.modelTail ?? Promise.resolve()).then(work, work);
+		this.modelTail = next;
+		try {
+			return await next;
+		} finally {
+			if (this.modelTail === next) this.modelTail = undefined;
+		}
+	}
 	private readonly session: AgentSession;
 	private readonly admissions: ClientAdmissions;
 	private readonly durableSessionId: string;
@@ -100,11 +114,13 @@ export class EffectLedger {
 				if (record?.kind === "set_model" && !isTerminalEffectState(record.state))
 					this.transition(record.effectId, "failed", {
 						outcome:
-							event.reason === "context-budget"
-								? contextBudgetOutcome(event.detail ?? "the target model cannot hold the repaired context")
-								: event.reason === "error"
-									? modelSwitchErrorOutcome(event.detail ?? "the model switch failed")
-									: EFFECT_OUTCOMES.setModelSuperseded,
+							record.modelRequest && event.reason !== "superseded"
+								? { kind: event.reason === "context-budget" ? "context_budget" : "error" }
+								: event.reason === "context-budget"
+									? contextBudgetOutcome(event.detail ?? "the target model cannot hold the repaired context")
+									: event.reason === "error"
+										? modelSwitchErrorOutcome(event.detail ?? "the model switch failed")
+										: EFFECT_OUTCOMES.setModelSuperseded,
 					});
 			} else if (event.type === "agent_idle") {
 				for (const record of [...this.records.values()]) {
@@ -124,6 +140,12 @@ export class EffectLedger {
 					ledger.transition(record.effectId, "failed", { outcome: EFFECT_OUTCOMES.setModelDroppedByReplace });
 			}
 		});
+	}
+
+	/** The model a waiting selection will switch to, WITHOUT opening a ledger. */
+	static waitingModelOf(session: AgentSession): { provider: string; id: string } | undefined {
+		const target = ledgers.get(session)?.waitingModel?.target;
+		return target && { ...target };
 	}
 
 	static forSession(session: AgentSession): EffectLedger {
@@ -206,14 +228,29 @@ export class EffectLedger {
 	 * Same id + same semantic payload replays the stored status and the caller performs nothing; same id
 	 * + a different payload throws `EffectIdConflict`.
 	 */
-	async begin(command: EffectCommandKind, effectId: string, payload: object, by: EffectActor): Promise<EffectBegin> {
+	async begin(
+		command: EffectCommandKind,
+		effectId: string,
+		payload: object,
+		by: EffectActor,
+		modelRequest?: EffectStatus["modelRequest"],
+	): Promise<EffectBegin> {
 		await this.ready;
+		if (modelRequest) {
+			if (this.session.sessionId !== this.durableSessionId)
+				throw new Error("Session changed before model admission");
+			const previous = this.recorded(command, effectId, payload);
+			if (previous !== undefined) return { replay: previous };
+		}
 		await this.session.sessionManager.persistHeaderNow();
+		if (modelRequest && this.session.sessionId !== this.durableSessionId)
+			throw new Error("Session changed during model admission");
 		const recorded = this.recorded(command, effectId, payload);
 		if (recorded !== undefined) return { replay: recorded };
 		const now = new Date().toISOString();
 		const record: RpcEffectRecord = {
 			effectId,
+			...(modelRequest === undefined ? {} : { modelRequest }),
 			kind: command,
 			state: "accepted",
 			by,

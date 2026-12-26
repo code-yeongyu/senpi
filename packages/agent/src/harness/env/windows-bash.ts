@@ -1,0 +1,224 @@
+import { spawnSync } from "node:child_process";
+import { dirname, join } from "node:path";
+
+export const WINDOWS_SHELL_MODE_ENV = "SENPI_WINDOWS_SHELL";
+export function readWindowsShellMode(env: NodeJS.ProcessEnv): "auto" | "bundled" {
+	const mode = env[WINDOWS_SHELL_MODE_ENV];
+	if (!mode || mode === "auto") return "auto";
+	if (mode === "bundled") return mode;
+	throw new Error(`${WINDOWS_SHELL_MODE_ENV} must be auto or bundled`);
+}
+
+export function gitBashCandidates(env: NodeJS.ProcessEnv): string[] {
+	const paths: string[] = [];
+	for (const root of [env.ProgramFiles, env["ProgramFiles(x86)"]]) {
+		if (root) paths.push(`${root}\\Git\\bin\\bash.exe`);
+	}
+	return paths;
+}
+
+export interface BashShellConfig {
+	shell: string;
+	args: string[];
+	commandTransport?: "argv" | "stdin";
+}
+
+function isLegacyWslBashPath(path: string): boolean {
+	const normalized = path.replace(/\//g, "\\").toLowerCase();
+	return /^[a-z]:\\windows\\(?:system32|sysnative)\\bash\.exe$/.test(normalized);
+}
+
+export function getBashShellConfig(shell: string): BashShellConfig {
+	return isLegacyWslBashPath(shell) ? { shell, args: ["-s"], commandTransport: "stdin" } : { shell, args: ["-c"] };
+}
+
+type Host = "win32-x64" | "win32-arm64";
+export function bundledShellHost(platform: string, arch: string): Host | undefined {
+	if (platform !== "win32" || (arch !== "x64" && arch !== "arm64")) return undefined;
+	return `win32-${arch}`;
+}
+
+const executables = ["bash.exe", "sh.exe", "tools/timeout.exe"] as const;
+type Files = Record<(typeof executables)[number], { size: number; sha256?: string }>;
+export interface BundledShellOptions {
+	platform: string;
+	arch: string;
+	execPath: string;
+	/** How the running program was installed. */
+	install: BundledShellInstall;
+	packageDir?: (name: string) => string | undefined;
+	readText: (path: string) => string | undefined;
+	/** Return stat.size for existing paths (including directories), undefined for missing paths. */
+	fileSize: (path: string) => number | undefined;
+	canStart?: (bashPath: string) => { ok: true } | { ok: false; code: string };
+	expected: { version: string; artifacts: Partial<Record<Host, { files: Files }>> } | null;
+}
+/**
+ * How the shell gets onto the machine: as an npm package, beside a binary that unpacks it at start, or beside a
+ * binary from a release archive, which nothing unpacks again.
+ */
+export type BundledShellInstall = "npm" | "unpacking" | "archive";
+export type BundledShellFailure =
+	/** No bundled shell is available for this build or host. */
+	| { kind: "missing"; searched: [] }
+	| { kind: "missing"; searched: [string, ...string[]]; install: BundledShellInstall }
+	| { kind: "invalid"; dir: string; reason: string; install: BundledShellInstall; blocked?: true };
+type Manifest = { target: Host; files: Files };
+export type BundledShellResult =
+	| BundledShellFailure
+	| { kind: "found"; dir: string; bash: string; sh: string; manifest: Manifest };
+
+function inspect(
+	dir: string,
+	install: BundledShellInstall,
+	host: Host,
+	{ readText, fileSize, expected, canStart }: BundledShellOptions,
+): BundledShellResult {
+	const invalid = (reason: string): BundledShellFailure => ({ kind: "invalid", dir, reason, install });
+	if (!expected) return { kind: "missing", searched: [] };
+	let manifest: Manifest;
+	try {
+		manifest = JSON.parse(readText(join(dir, "manifest.json")) ?? "");
+	} catch {
+		return invalid("Missing, unreadable or malformed manifest.json");
+	}
+	if (manifest?.target !== host) return invalid(`manifest.json target ${manifest?.target} does not match ${host}`);
+	for (const name of executables) {
+		const actual = fileSize(join(dir, name));
+		if (actual === undefined) return invalid(`Missing ${name}; antivirus software may have quarantined the file`);
+		const recorded = manifest.files?.[name]?.size;
+		if (actual !== recorded) return invalid(`${name}: ${actual} bytes, manifest.json expects ${recorded}`);
+		const pinned = expected.artifacts[host]?.files[name]?.size;
+		if (actual !== pinned) return invalid(`${name}: ${actual} bytes, pin ${expected.version} expects ${pinned}`);
+	}
+	const bash = join(dir, "bash.exe");
+	const probe = canStart?.(bash);
+	if (probe && !probe.ok)
+		return { kind: "invalid", dir, reason: `refused to start (${probe.code})`, install, blocked: true };
+	return { kind: "found", dir, bash, sh: join(dir, "sh.exe"), manifest };
+}
+
+export function locateBundledShell(options: BundledShellOptions): BundledShellResult {
+	const host = bundledShellHost(options.platform, options.arch);
+	if (!host || !options.expected) return { kind: "missing", searched: [] };
+	const beside = join(dirname(options.execPath), "native", "shell", host);
+	if (options.fileSize(beside) !== undefined) return inspect(beside, options.install, host, options);
+	const name = `@code-yeongyu/senpi-shell-${host}`;
+	const pkg = options.packageDir?.(name);
+	if (pkg && options.fileSize(pkg) !== undefined) return inspect(pkg, "npm", host, options);
+	return { kind: "missing", searched: [beside, pkg ?? name], install: options.install };
+}
+
+/**
+ * The answer to an explicit `SENPI_WINDOWS_SHELL`: the bundled shell, or why it cannot be given. Undefined in auto mode.
+ * An explicit choice never falls through to another shell, so an unknown value is a failure too.
+ */
+export function explicitWindowsShell(
+	env: NodeJS.ProcessEnv,
+	locateBundled: () => BundledShellResult,
+): { bash: string } | { failure: string } | undefined {
+	try {
+		if (readWindowsShellMode(env) === "auto") return undefined;
+	} catch (error) {
+		return { failure: error instanceof Error ? error.message : String(error) };
+	}
+	const bundled = locateBundled();
+	if (bundled.kind === "found") return { bash: bundled.bash };
+	return {
+		failure:
+			`${WINDOWS_SHELL_MODE_ENV}=bundled allows only the bundled shell; unset it to use another one.\n` +
+			noBashShellMessage({ gitBashSearched: gitBashCandidates(env), bundled }),
+	};
+}
+
+export function bundledShellBlockedHint(path: string): string {
+	return `Your antivirus software or Smart App Control may have blocked ${path}; install Git for Windows or set shellPath to avoid the bundled shell.`;
+}
+
+const BLOCKED_BASH = "bash.exe in your antivirus or security software if it was quarantined or blocked";
+const OTHER_BASH = "or use Git for Windows, a bash on PATH or shellPath.";
+
+/**
+ * The way out of a missing or broken bundled shell: `option` in the numbered list, `action` at the end of the last line.
+ * The session log splits that line at its last "; " and cuts each part at 200 characters, so an action has no "; " and
+ * leaves the folder, which can be long, to the cause.
+ */
+const RECOVERY: Record<BundledShellInstall, { option: (dir: string) => string; action: string }> = {
+	npm: {
+		option: () => "Reinstall with optional dependencies to get the bundled shell",
+		action: "reinstall with optional dependencies to restore it.",
+	},
+	unpacking: {
+		option: (dir) => `Allow ${BLOCKED_BASH}, delete ${dir}, and restart to unpack it again`,
+		action: `allow ${BLOCKED_BASH}, delete that folder and restart to unpack it again, ${OTHER_BASH}`,
+	},
+	archive: {
+		option: () => `Allow ${BLOCKED_BASH} and extract the release archive again`,
+		action: `allow ${BLOCKED_BASH} and extract the release archive again, ${OTHER_BASH}`,
+	},
+};
+
+export function noBashShellMessage({
+	gitBashSearched,
+	bundled,
+}: {
+	gitBashSearched: readonly string[];
+	bundled: BundledShellFailure;
+}): string {
+	const choices = [
+		"Install Git for Windows: https://git-scm.com/download/win",
+		"Add your bash to PATH (Cygwin, MSYS2, etc.)",
+		"Set shellPath in settings.json",
+	];
+	// A shell that is present but unusable was probably blocked, and a reinstalled one would be blocked again.
+	if (bundled.kind === "missing" && "install" in bundled)
+		choices.unshift(RECOVERY[bundled.install].option(bundled.searched[0]));
+	const options =
+		`No bash shell found. Options:\n${choices.map((choice, index) => `  ${index + 1}. ${choice}\n`).join("")}\n` +
+		`Searched Git Bash in:\n${gitBashSearched.map((p) => `  ${p}`).join("\n")}\n`;
+	if (!("install" in bundled)) return `${options}Bundled shell is not available for this build or host.`;
+	const detail =
+		bundled.kind === "invalid"
+			? `invalid at ${bundled.dir}: ${bundled.reason}`
+			: bundled.install === "npm"
+				? `missing (searched ${bundled.searched.join(", ")}; omitting optional dependencies leaves it out)`
+				: `missing at ${bundled.searched[0]}`;
+	return (
+		options +
+		`Bundled shell ${detail}; ${RECOVERY[bundled.install].action}` +
+		(bundled.kind === "invalid" && bundled.blocked
+			? `\n${bundledShellBlockedHint(join(bundled.dir, "bash.exe"))}`
+			: "")
+	);
+}
+
+const CURRENT_VERSION = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion";
+
+/** The `reg query` listing of one key: its values and the full names of its direct subkeys. Undefined if unreadable. */
+type ReadKey = (key: string) => string | undefined;
+
+function readRegistryKey(key: string): string | undefined {
+	const reg = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "reg.exe");
+	const { status, stdout } = spawnSync(reg, ["query", key], { encoding: "utf8", timeout: 5000, windowsHide: true });
+	return status === 0 ? stdout : undefined;
+}
+
+/**
+ * Whether the WSL launcher can have a distribution to run. WSL runs the one that `DefaultDistribution` names in the
+ * user's `Lxss` key and refuses every command without it (`_GetDefaultDistro` in microsoft/WSL). Reading that starts
+ * neither WSL nor its virtual machine. reg.exe exits 1 for a missing key and for a registry it may not read alike, so
+ * only a listing that was read and lacks the entry means no; anything unclear keeps a WSL that may work.
+ */
+export function createWslDistributionCheck(readKey: ReadKey): () => boolean {
+	let answer: boolean | undefined;
+	const check = () => {
+		const parent = readKey(CURRENT_VERSION);
+		if (parent === undefined) return true;
+		if (!/^HKEY_CURRENT_USER\\.*\\Lxss\r?$/im.test(parent)) return false;
+		const lxss = readKey(`${CURRENT_VERSION}\\Lxss`);
+		return lxss === undefined || /^ +DefaultDistribution /im.test(lxss);
+	};
+	return () => (answer ??= check());
+}
+
+export const mayHaveWslDistribution = createWslDistributionCheck(readRegistryKey);

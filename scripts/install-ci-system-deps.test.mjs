@@ -13,7 +13,7 @@ const action = parse(readFileSync(new URL("../.github/actions/install-ci-system-
 
 test("release provisioning bounds mirror and package-lock waits on every release path", () => {
 	const workflow = parse(readFileSync(new URL("../.github/workflows/publish-npm.yml", import.meta.url), "utf8"));
-	for (const job of ["release", "stamp", "forced-rest", "forced-shard"]) {
+	for (const job of ["pack", "stamp", "forced-rest", "forced-shard"]) {
 		const step = workflow.jobs[job].steps.find(({ name }) => name === "Provision ripgrep and fd");
 		assert.ok(step, job);
 		assert.ok(step["timeout-minutes"] > 0 && step["timeout-minutes"] <= 5, `${job}: provisioning deadline`);

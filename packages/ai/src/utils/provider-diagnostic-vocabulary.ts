@@ -36,6 +36,7 @@ export function categoryForProviderCode(code: string): ProviderDiagnosticCategor
 		// `account_pool_auth_blocked`: a subscription account pool that refused the request locally because every account needs a new login.
 		case "authentication_error":
 		case "invalid_api_key":
+		case "API_KEY_INVALID":
 		case "account_pool_auth_blocked":
 			return "auth";
 		// `account_pool_blocked`: a subscription account pool that refused the request locally until its soonest reset (senpi#4672).
@@ -132,6 +133,7 @@ export function isProviderCodeStatusCompatible(code: string, status: number): bo
 			return status === 429;
 		case "context_length_exceeded":
 		case "invalid_request_error":
+		case "API_KEY_INVALID":
 			return status === 400;
 		case "overloaded_error":
 		case "api_error":

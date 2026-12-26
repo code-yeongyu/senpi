@@ -1,4 +1,6 @@
 import { join } from "node:path";
+import { processIsLive } from "../../utils/process-identity.ts";
+import { generationPaths, hostDaemonDirectoryPaths } from "./host-daemon-paths.ts";
 import { readJsonObject } from "./host-state-json.ts";
 import { readHandoverParkedSessions } from "./host-handover-parked.ts";
 import { readSessionPathClaims } from "./host-reservations.ts";
@@ -49,7 +51,11 @@ export async function discoverRoutes(table: RouteTable): Promise<void> {
 	await Promise.all(
 		[...owners].map(async ([instanceId, paths]) => {
 			const file = await readJsonObject(join(dir, "generations", instanceId, "route.json"));
-			if (typeof file?.socket !== "string" || typeof file.launchId !== "string") return;
+			if (typeof file?.socket !== "string" || typeof file.launchId !== "string") {
+				// An exited generation's route record can be gone before its claims are pruned.
+				if (await generationGone(dir, instanceId)) forgetIdleRoutes(table, instanceId);
+				return;
+			}
 			await listPredecessor(table, { socket: file.socket, launchId: file.launchId, instanceId, keyRoot }, paths);
 		}),
 	);
@@ -62,8 +68,18 @@ export async function discoverRoutes(table: RouteTable): Promise<void> {
 				(await readHandoverParkedSessions(dir)).map((entry) => canonicalSessionPathAsync(entry.sessionPath)),
 			),
 		);
-		for (const route of unclaimed)
-			if (!parked.has(route.path) && !route.attachments.size && table.holds(route)) table.forget(route);
+		// A parked route stays while its predecessor runs, so the successor reopens the park under the same handle
+		// (senpi#7098); once that predecessor has ended nothing serves it, and keeping it would list the park as open on a
+		// dead instance and hide its dormant row (senpi#8551).
+		const ended = new Map<string, Promise<boolean>>();
+		for (const route of unclaimed) {
+			const instanceId = route.endpoint.instanceId;
+			if (parked.has(route.path)) {
+				if (!ended.has(instanceId)) ended.set(instanceId, generationGone(dir, instanceId));
+				if (!(await ended.get(instanceId))) continue;
+			}
+			if (!route.attachments.size && !route.switching && table.holds(route)) table.forget(route);
+		}
 	}
 }
 
@@ -98,6 +114,9 @@ async function listPredecessor(table: RouteTable, endpoint: RouteEndpoint, paths
 			route.generation = peer.generation;
 		}
 	} catch (cause) {
+		const dir = table.host.handoverParkedDir;
+		if (routeEndpointGone(cause) && dir && (await generationGone(dir, endpoint.instanceId)))
+			forgetIdleRoutes(table, endpoint.instanceId);
 		// Socket unlink, child exit and a stall all race the list: none of them is this listing's failure.
 		if (unanswered(cause)) return;
 		// A bad proof is not proof of exit: nothing is routed through it, and the refusal stays on record.
@@ -107,6 +126,34 @@ async function listPredecessor(table: RouteTable, endpoint: RouteEndpoint, paths
 	} finally {
 		peer?.close();
 	}
+}
+
+/**
+ * A predecessor whose route endpoint is gone serves nothing any more (senpi#8551). Its idle routes would keep listing
+ * the sessions it parked as open on an instance that no longer exists, hide their dormant rows, and keep every listing
+ * running discovery. Only a gone endpoint of a generation whose process is gone forgets: a timeout is not proof of
+ * exit, and a live predecessor's auth filter also ends a handshake (rpc-public-auth.ts). A route with an attachment
+ * (one in flight included: `connection` records it before its first await) or a pending switch stays, because that
+ * switch reopens the park locally under the same handle (senpi#7098).
+ */
+function forgetIdleRoutes(table: RouteTable, instanceId: string): void {
+	for (const route of [...table.byId.values()])
+		if (route.endpoint.instanceId === instanceId && !route.attachments.size && !route.switching && table.holds(route))
+			table.forget(route);
+}
+
+/**
+ * Whether generation `instanceId` has provably ended: neither its supervisor's nor its host child's pid record names a
+ * live process. A recycled pid reads as alive, which only keeps a route a little longer; a missing record reads as
+ * ended only when both are missing or name no live process.
+ */
+async function generationGone(daemonDir: string, instanceId: string): Promise<boolean> {
+	const generation = generationPaths(hostDaemonDirectoryPaths(daemonDir), instanceId);
+	for (const file of [generation.pidFile, generation.childPidFile]) {
+		const pid = (await readJsonObject(file))?.pid;
+		if (typeof pid === "number" && Number.isInteger(pid) && pid > 0 && processIsLive(pid)) return false;
+	}
+	return true;
 }
 
 function unanswered(cause: unknown): boolean {

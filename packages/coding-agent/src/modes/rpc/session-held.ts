@@ -6,6 +6,7 @@ import { holderGenerationEnded } from "./host-stalled-evidence.ts";
 import type { RpcInboundRecord } from "./rpc-types.ts";
 import { RPC_ERROR_SESSION_HELD } from "./rpc-types.ts";
 import type { RpcSessionBinding } from "./session-binding.ts";
+import { hostedDurableId } from "./session-identity-guard.ts";
 import { type RpcSessionEntry, RpcSessionRegistryError } from "./session-registry-types.ts";
 
 // Admission is conservative: a new command must pass the guard unless it is explicitly
@@ -179,7 +180,7 @@ export async function dispatchSessionBinding(
 		const state = entry.worker?.snapshot?.state;
 		await assertSessionNotHeld(
 			entry.runtime?.session.sessionFile ?? state?.sessionFile ?? entry.sessionPath,
-			entry.runtime?.session.sessionId ?? state?.sessionId ?? entry.durableSessionId,
+			hostedDurableId(entry),
 		);
 		if ("sessionPath" in command) await assertSessionNotHeld(command.sessionPath);
 	}

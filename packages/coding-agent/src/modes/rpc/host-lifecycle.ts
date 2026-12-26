@@ -31,6 +31,7 @@ import {
 import { prepareInternalHop } from "./host-lifecycle-internal-key.ts";
 import {
 	HOST_CHILD_WATCH_FD,
+	loadHostChildRuntime,
 	loadHostChildTrustHandOff,
 	parseSupervisorArgs,
 	reportEngineAndExit,
@@ -49,6 +50,7 @@ import {
 import { createPublicProxy, ensurePublicSocketSecret } from "./host-lifecycle-proxy.ts";
 import { readSettingsFile, recordChildPid } from "./host-lifecycle-scratch.ts";
 import {
+	endFinishedChild,
 	performShutdown,
 	registerSupervisorSignals,
 	type SupervisorShutdown,
@@ -120,8 +122,7 @@ export async function runHostSupervisor(launch: SupervisorLaunch): Promise<void>
 	const settings = await readSettingsFile(paths.settingsFile);
 	const policy = resolveHostPolicy(settings, process.env);
 	const publicSocket = launch.socket;
-	const publicEndpoint =
-		process.platform === "win32" ? undefined : new RpcPublicEndpoint(launch.agentDir ?? getAgentDir(), publicSocket);
+	const publicEndpoint = new RpcPublicEndpoint(launch.agentDir ?? getAgentDir(), publicSocket);
 	// A successor generation binds its own name and adopts the public one by rename; an ordinary
 	// start binds the public name directly. Everything downstream - the child's environment, the
 	// ownership token, the teardown - is expressed in terms of the PUBLIC path either way.
@@ -159,6 +160,7 @@ export async function runHostSupervisor(launch: SupervisorLaunch): Promise<void>
 		launch,
 		reportsStartup: hostChildReportsStartup(launch.childCommand),
 		trustHandOff: await loadHostChildTrustHandOff(),
+		runtime: await loadHostChildRuntime(launch),
 		internalSocket,
 		internal,
 		...hop.transport,
@@ -193,17 +195,20 @@ export async function runHostSupervisor(launch: SupervisorLaunch): Promise<void>
 			settled: () => state.shuttingDown,
 			onGone: () => {
 				state.childGone = true;
+				const code = state.endedAfterFinish ?? null;
 				state.childExitRecorded = noteChildExit({
 					daemonDir: paths.dir,
 					generation,
 					instanceId,
-					code: null,
+					code,
 					signal: null,
 					childStartedAt,
 				});
-				void state.childExitRecorded.then(() =>
-					shutdown("rpc host child is gone and its exit was never observed", 1),
-				);
+				const verdict =
+					code === null
+						? { reason: "rpc host child is gone and its exit was never observed", exitCode: 1 }
+						: classifyChildExit(code, null);
+				void state.childExitRecorded.then(() => shutdown(verdict.reason, verdict.exitCode));
 			},
 		}),
 	);
@@ -216,7 +221,10 @@ export async function runHostSupervisor(launch: SupervisorLaunch): Promise<void>
 			() => child.exitCode === null && child.signalCode === null,
 			() => identity.osStart(),
 		);
-	child.once("exit", (code, signal) => {
+	child.once("exit", (observedCode, observedSignal) => {
+		// A child ended after it had finished its shutdown ended the way it reported (senpi#8453).
+		const code = state.endedAfterFinish ?? observedCode;
+		const signal = state.endedAfterFinish === undefined ? observedSignal : null;
 		// Recorded BEFORE any shutdown it triggers: `shutdown` ends in `process.exit`. A stop the
 		// supervisor is performing itself is recorded too, as the engine stop it is.
 		const reason = state.shutdownReason;
@@ -239,6 +247,7 @@ export async function runHostSupervisor(launch: SupervisorLaunch): Promise<void>
 	const admission = new HostAdmission(
 		{ protocolVersion: 1, serverVersion: VERSION, capabilities: [], instanceId },
 		(request) => activity.listSessions(request),
+		() => owner.reclaimable(activity),
 	);
 	const drain = new SupervisorDrain(
 		child,
@@ -253,7 +262,7 @@ export async function runHostSupervisor(launch: SupervisorLaunch): Promise<void>
 		internalSocket,
 		...hop.transport,
 		...(publicSecret ? { publicSecret } : {}),
-		...(publicEndpoint ? { publicEndpoint } : {}),
+		publicEndpoint,
 		clients: activity.clients,
 		admission,
 		onDetach: () => activity.refresh(),
@@ -287,7 +296,7 @@ export async function runHostSupervisor(launch: SupervisorLaunch): Promise<void>
 		drain,
 		admission,
 		state,
-		...(publicEndpoint ? { publicEndpoint } : {}),
+		publicEndpoint,
 		stopWatchers: () => {
 			for (const stop of watchers.splice(0)) stop();
 		},
@@ -347,7 +356,11 @@ export async function runHostSupervisor(launch: SupervisorLaunch): Promise<void>
 					{ file: paths.pointerFile, instanceId },
 				),
 			);
-			watchers.push(await drain.acceptRequests(generation));
+			watchers.push(
+				await drain.acceptRequests(generation, (finished) =>
+					endFinishedChild({ child, identity, state }, finished),
+				),
+			);
 			watchers.push(watchChildHealth({ internalSocket, ...hop.transport }, admission));
 		})();
 		await state.startupComplete;

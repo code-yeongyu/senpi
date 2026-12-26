@@ -9,9 +9,11 @@ import type { McpLogger } from "./log.ts";
 import { configureMcpReconnect, disposeMcpReconnect } from "./reconnect.ts";
 import { releaseMcpResourceInterest } from "./resources.ts";
 import { SharedMcpLease } from "./shared-lease.ts";
+import type { McpShutdownMode } from "./transport.ts";
 import { safeInterval, safeTimer } from "./wrap.ts";
 
 export interface SharedMcpOptions extends ServerConnectionOptions {
+	readonly workerCwd?: string;
 	readonly agentDir: string;
 	readonly configHash: string;
 }
@@ -235,7 +237,7 @@ export class SharedMcpConnection {
 		return catalog;
 	}
 
-	async dispose(): Promise<void> {
+	async dispose(mode: McpShutdownMode = "graceful"): Promise<void> {
 		if (this.#disposed) return;
 		this.#disposed = true;
 		this.#clearIdle();
@@ -243,7 +245,7 @@ export class SharedMcpConnection {
 		disposeMcpReconnect(this.connection);
 		for (const lease of [...this.leases]) await lease.dispose();
 		this.#onDispose();
-		await this.connection.dispose();
+		await this.connection.dispose(mode);
 	}
 	async invalidate(): Promise<void> {
 		this.#catalog = undefined;

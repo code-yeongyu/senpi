@@ -122,7 +122,7 @@ export class SupervisorActivity {
 			this.observerLink.healthy() &&
 			this.runs.busySessions === 0 &&
 			this.runs.settlingSessions === 0 &&
-			this.clients.attachedCount === 0 &&
+			this.clients.occupancy(this.sessionHolders) === 0 &&
 			this.clients.unclassifiedCount === 0
 		);
 	}
@@ -281,6 +281,10 @@ export class SupervisorOwner {
 		this.idle.update({ connections: 1, activeTurns: 0 });
 	}
 
+	reclaimable(activity: SupervisorActivity): boolean {
+		return this.gone && this.owner != null && activity.quiescent();
+	}
+
 	async shouldExit(activity: SupervisorActivity): Promise<boolean> {
 		// Also discovers a first owner claimed on an initially unowned generation, without an fs watcher.
 		if (!this.watcher) await this.reload();
@@ -300,7 +304,7 @@ export class SupervisorOwner {
 			this.nextProbeAt = performance.now() + this.probeIntervalMs;
 			this.probeIntervalMs = Math.min(OWNER_PROBE_MAX_INTERVAL_MS, this.probeIntervalMs * 2);
 		}
-		const quiet = this.gone && owner != null && activity.quiescent();
+		const quiet = this.reclaimable(activity);
 		if (this.idle.update({ connections: quiet ? 0 : 1, activeTurns: 0 }) !== "exit") return false;
 		// fs.watch may lag a new owner's atomic write. Its ensure holds a connection until this
 		// publication, so re-read the record AND occupancy before authorizing synchronous shutdown.

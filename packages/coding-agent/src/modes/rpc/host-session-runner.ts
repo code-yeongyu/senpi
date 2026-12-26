@@ -17,6 +17,7 @@ import {
 } from "./host-session-accounts.ts";
 import { detachBeforeClose } from "./host-session-detach.ts";
 import { mapError } from "./host-session-errors.ts";
+import { hostModelApply, type HostModelIdentity } from "./host-session-model.ts";
 import { type HostSessionOpen, openHostSession } from "./host-session-open.ts";
 import { type HostSessionRead, readHostSession } from "./host-session-read.ts";
 import { resolveSessionRef, type SessionRef } from "./host-session-ref.ts";
@@ -43,7 +44,7 @@ export type HostSessionRequest = { target: HostTarget } & (
 			clearQueue: boolean;
 			children: "refuse" | "detach";
 	  }
-	| { action: "model"; ref: SessionRef; model: Model }
+	| ({ action: "model"; ref: SessionRef; model: Model } & HostModelIdentity)
 	| { action: "prompt"; ref: SessionRef; text: string }
 	| { action: "steer"; ref: SessionRef; text: string }
 	| { action: "abort"; ref: SessionRef }
@@ -128,6 +129,11 @@ async function runHostSessionRequestOnce(request: HostSessionRequest, stoppingTi
 		}
 		let sessionId: string | undefined;
 		let durableSessionId: string | undefined;
+		if (
+			request.action === "model" &&
+			(request.effectId !== undefined || request.settingsRevision !== undefined || request.receiptOnly)
+		)
+			return await hostModelApply(client, request, agentDir);
 		if ("ref" in request) {
 			const found = await resolveSessionRef(client, request.ref, agentDir);
 			if (found.kind === "unknown") {
@@ -180,9 +186,10 @@ async function runHostSessionRequestOnce(request: HostSessionRequest, stoppingTi
 					payload: { action: "prompt", sessionId, disposition: await client.prompt(request.text) },
 				};
 			case "steer": {
-				// An idle steer is parked until the next prompt; it does not start a run.
+				// A steer joins the running or starting turn, and otherwise starts its own: parked, it waited for a turn
+				// nothing would start, for as long as the session's background work lived (senpi#8771).
 				const streaming = (await client.getState()).isStreaming;
-				const disposition = await client.steer(request.text);
+				const disposition = await client.steer(request.text, undefined, { whenIdle: "start" });
 				return { exitCode: HOST_EXIT_OK, payload: { action: "steer", sessionId, disposition, streaming } };
 			}
 			case "abort": {

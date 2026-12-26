@@ -66,13 +66,29 @@ describe("models.json video input modality", () => {
 		expect(provider?.modelOverrides?.["video-model"]?.input).toEqual(["text", "image", "video"]);
 	});
 
-	it("rejects audio as an input modality", () => {
+	it("accepts audio as an input modality (#8835)", () => {
 		const path = writeModelsJson(tempDir(), {
 			providers: {
 				"test-video": {
 					baseUrl: "https://example.test/v1",
 					api: "openai-completions",
 					models: [{ id: "audio-model", input: ["text", "audio"] }],
+				},
+			},
+		});
+
+		const config = ModelConfig.loadSync(path);
+		expect(config.getError()).toBeUndefined();
+		expect(config.getProvider("test-video")?.models?.[0]?.input).toEqual(["text", "audio"]);
+	});
+
+	it("rejects an unknown input modality", () => {
+		const path = writeModelsJson(tempDir(), {
+			providers: {
+				"test-video": {
+					baseUrl: "https://example.test/v1",
+					api: "openai-completions",
+					models: [{ id: "document-model", input: ["text", "document"] }],
 				},
 			},
 		});

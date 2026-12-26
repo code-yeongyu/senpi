@@ -35,6 +35,7 @@ import { reapOrphanedBindAliases } from "./host-bind-alias-reaper.ts";
 import { reapOrphanedInternalHostDirs } from "./host-internal-dir-reaper.ts";
 import { retireIdleLegacyHost } from "./host-legacy.ts";
 import type { HostColdStart, HostLifecyclePolicyInput } from "./host-lifecycle.ts";
+import { electPointer } from "./host-pointer-election.ts";
 import { holdProtocolInfo } from "./host-probe.ts";
 import { childStalledStopMaxMs, hostChildAlive } from "./host-stalled-evidence.ts";
 import { ensureLockWaitDetail, startupEnvelope } from "./host-startup-policy.ts";
@@ -75,8 +76,8 @@ async function ensureHostInKeyRoot(options: EnsureHostOptions): Promise<EnsuredH
 	// reaper's (60s age, this user's 0700 directory, its bind directory gone).
 	await Promise.all([reapOrphanedInternalHostDirs([paths.dir]), reapOrphanedBindAliases()]);
 	// A lock waiter must outlast the longest critical section one compliant holder can run: W, derived from
-	// the resolved child-stall setting once per operation (senpi#4602, `startupEnvelope`). Each SQLite busy
-	// wait stays short because it blocks the event loop; W is the cumulative budget. Exhausting it is
+	// the resolved child-stall setting once per operation (senpi#4602, `startupEnvelope`). Retries yield the event
+	// loop while the holder makes progress. Exhausting the cumulative budget is
 	// reported as the ensure-lock expiry, never as a raw "database is locked", and starts nothing.
 	const { lockWait } = startupEnvelope(childStalledStopMaxMs());
 	const release = await acquireOwnershipSafeLock(`${lockTarget}.lock`, hostEnsureLockOptions(lockWait)).catch(
@@ -105,6 +106,10 @@ async function ensureHostLocked(
 ): Promise<EnsuredHost> {
 	// Under the lock, so a torn or foreign `endpoint.json` is repaired rather than left unaddressable.
 	await ensureEndpointIdentity(paths, socket, { repair: true });
+	// Every reader of the pointer elects first (senpi#1911): a live generation whose pointer a prune dropped would
+	// otherwise read as no registration at all, and its socket as an unnamed `endpoint_occupied` holder forever
+	// (oh-my-openagent#14251).
+	await electPointer(paths);
 	const testOptions = options._test;
 	const registered = await readHostRegistration(paths);
 	// A record naming ANOTHER endpoint is not about this ensure's host. The per-socket directory

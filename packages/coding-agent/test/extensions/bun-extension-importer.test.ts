@@ -394,6 +394,75 @@ assert.deepEqual(factory(), ["reassigned", "reassigned", true, "late"]);
 		);
 	});
 
+	// es-module-lexer grows its heap to fit the largest source it lexes; the importer drops each lexer after preparing.
+	it("drops the lexer heap once an import settles and prepares the same bytes with the next lexer", () => {
+		// Given: an ESM dependency large enough to grow the lexer heap to 8 MiB, and a CommonJS package.
+		const root = fixture(
+			'import { big } from "big"; import lib from "cjs-lib"; export default () => [big.length, lib.thing];',
+		);
+		packageFixture(root, "big", `export const big = "${"x".repeat(1_200_000)}";\n`);
+		const directory = join(root, "node_modules", "cjs-lib");
+		mkdirSync(directory, { recursive: true });
+		writeFileSync(join(directory, "package.json"), JSON.stringify({ name: "cjs-lib", main: "index.js" }));
+		writeFileSync(join(directory, "index.js"), 'exports.thing = "thing";\n');
+		// When: one generation prepares the graph cold, then a second prepares it again into its own cache.
+		run(
+			root,
+			`
+const collect = () => { for (let i = 0; i < 3; i++) Bun.gc(true); return process.memoryUsage().arrayBuffers; };
+const before = collect();
+for (const name of ["first", "second"]) {
+	const importer = createBunExtensionImporter({}, {}, { preparedCache: { dir: join(root, name), release: "test" } });
+	assert.deepEqual((await importer.import(entry, { default: true }))(), [1_200_000, "thing"]);
+	// Then: no lexer heap outlives the import.
+	assert.ok(collect() - before < 2 ** 20, "the lexer heap outlived the import");
+}
+`,
+		);
+		// Then: the lexer loaded after the first one was dropped prepared every module byte for byte the same.
+		const entries = (name: string) =>
+			readdirSync(join(root, name))
+				.sort()
+				.map((file) => [file, readFileSync(join(root, name, file), "utf8")]);
+		expect(entries("first")).toHaveLength(3);
+		expect(entries("second")).toEqual(entries("first"));
+	});
+
+	it("prepares a module imported after its generation's import settled, and again in a reloaded generation", () => {
+		// Given: an entry that imports a large module only when called, and that module's CommonJS dependency.
+		const root = fixture("export default (name: string) => import(name);");
+		writeFileSync(
+			join(root, "lazy.ts"),
+			`import lib from "cjs-lib";\nexport const big: string = "${"x".repeat(1_200_000)}";\nexport const thing = lib.thing;\n`,
+		);
+		const directory = join(root, "node_modules", "cjs-lib");
+		mkdirSync(directory, { recursive: true });
+		writeFileSync(join(directory, "package.json"), JSON.stringify({ name: "cjs-lib", main: "index.js" }));
+		writeFileSync(join(directory, "index.js"), 'exports.thing = "thing";\n');
+		// When: the first generation loads the module after its import settled, then a fresh generation imports it.
+		run(
+			root,
+			`
+const collect = () => { for (let i = 0; i < 3; i++) Bun.gc(true); return process.memoryUsage().arrayBuffers; };
+const first = createBunExtensionImporter({}, {}, { preparedCache: { dir: join(root, "first"), release: "test" } });
+const load = await first.import(entry, { default: true });
+const before = collect();
+const late = await load("./lazy.ts");
+assert.deepEqual([late.big.length, late.thing], [1_200_000, "thing"]);
+// Then: the lexer that prepared it is gone as well.
+assert.ok(collect() - before < 2 ** 20, "the lexer heap outlived the load");
+const reloaded = createBunExtensionImporter({}, {}, { preparedCache: { dir: join(root, "second"), release: "test" } });
+const again = await reloaded.importNamespace(join(root, "lazy.ts"));
+assert.deepEqual([again.big.length, again.thing], [1_200_000, "thing"]);
+`,
+		);
+		// Then: the late load prepared the module and its dependency byte for byte as the reloaded generation did.
+		const second = readdirSync(join(root, "second")).sort();
+		expect(second).toHaveLength(2);
+		for (const file of second)
+			expect(readFileSync(join(root, "first", file), "utf8")).toBe(readFileSync(join(root, "second", file), "utf8"));
+	});
+
 	it("propagates transform and resolution errors when extension input is malformed", () => {
 		// Given
 		const root = fixture("export const broken: = ;");

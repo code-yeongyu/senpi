@@ -1,6 +1,6 @@
 import assert from "node:assert";
 import { describe, it } from "node:test";
-import { Container, Text } from "../src/index.ts";
+import { type Component, Container, publishStableRows, Text } from "../src/index.ts";
 import { TUI } from "../src/tui.ts";
 import { VirtualTerminal } from "./virtual-terminal.ts";
 
@@ -69,6 +69,41 @@ function setup(muxDetector: () => boolean = () => false) {
 		ui.renderNow();
 	};
 	return { terminal, ui, stream };
+}
+
+/** Settled rows published to the renderer (`publishStableRows`), as the coding-agent transcript does, above a live card. */
+class SettledTranscript implements Component {
+	settled: readonly string[] = Array.from({ length: 20 }, (_, index) => `settled ${index}`);
+	readonly live = new Text("", 0, 0);
+	render(width: number): string[] {
+		const output = [...this.settled, ...this.live.render(width)];
+		publishStableRows(output, this.settled, 0);
+		return output;
+	}
+	invalidate(): void {}
+}
+
+/**
+ * doriterm#3866: a streaming patch card taller than the viewport. Its header (scrolled off) counts the patch's lines over
+ * a tail window of the last 8, each wrapped to 1-3 rows, so every new line shifts the window and changes its height.
+ */
+function setupStreamingCard() {
+	const terminal = new CountingTerminal(60, 12);
+	const ui = new TUI(terminal, { muxDetector: () => false });
+	const transcript = new SettledTranscript();
+	ui.addChild(transcript);
+	ui.addChild(new Text("> editor", 0, 0));
+	ui.start();
+	ui.renderNow();
+	const stream = (lines: number) => {
+		const window: string[] = [];
+		for (let line = Math.max(0, lines - 8); line < lines; line++) {
+			window.push(`+ line ${line}`, ...Array.from({ length: line % 3 }, (_, part) => `  wrap ${line}.${part}`));
+		}
+		transcript.live.setText([`patch: ${lines} lines`, ...window].join("\n"));
+		ui.renderNow();
+	};
+	return { terminal, ui, transcript, stream };
 }
 
 describe("scrollback replay hold during a streaming reply (#2836)", () => {
@@ -240,5 +275,52 @@ describe("scrollback replay hold during a streaming reply (#2836)", () => {
 			assert.strictEqual(terminal.scrollbackClears, 1, `catch-up on ${JSON.stringify(key)}`);
 			ui.stop();
 		}
+	});
+
+	// doriterm#3866: every key typed while a tall card streamed replayed the whole scrollback.
+	it("does not replay for keys typed during the turn while only the streaming card below the settled rows is stale", async () => {
+		const { terminal, ui, stream } = setupStreamingCard();
+		ui.setScrollbackReplayHold(true);
+		for (let lines = 1; lines <= 30; lines++) {
+			stream(lines);
+			if (lines % 3 === 0) terminal.sendInput("x");
+		}
+		await terminal.flush();
+		assert.strictEqual(terminal.scrollbackClears, 0, "no replay while the card streams, whatever is typed");
+		const headers = () =>
+			terminal
+				.allRows()
+				.filter((row) => row.startsWith("patch:"))
+				.map((row) => row.trimEnd());
+		assert.notDeepStrictEqual(headers(), ["patch: 30 lines"], "the scrolled-off header is stale until the catch-up");
+
+		ui.setScrollbackReplayHold("until-input");
+		terminal.sendInput("a");
+		ui.renderNow();
+		await terminal.flush();
+		assert.strictEqual(terminal.scrollbackClears, 1, "the first key after the turn catches up once");
+		assert.deepStrictEqual(headers(), ["patch: 30 lines"]);
+		assert.strictEqual(terminal.allRows().filter((row) => row.startsWith("settled ")).length, 20);
+		ui.stop();
+	});
+
+	it("still catches up at the next key of the turn when rows the transcript had settled changed", async () => {
+		const { terminal, ui, transcript, stream } = setupStreamingCard();
+		ui.setScrollbackReplayHold(true);
+		for (let lines = 1; lines <= 20; lines++) stream(lines);
+		// Like Ctrl+O expanding a finished card above the viewport: a settled row gains a line.
+		transcript.settled = transcript.settled.flatMap((row, index) =>
+			index === 2 ? [row, "settled 2 detail"] : [row],
+		);
+		ui.renderNow();
+		await terminal.flush();
+		assert.strictEqual(terminal.scrollbackClears, 0, "held while nobody types");
+
+		terminal.sendInput("x");
+		ui.renderNow();
+		await terminal.flush();
+		assert.strictEqual(terminal.scrollbackClears, 1, "the key catches up the settled change");
+		assert.ok(terminal.allRows().includes("settled 2 detail"));
+		ui.stop();
 	});
 });

@@ -1,6 +1,7 @@
 import * as path from "node:path";
+import { networkRoot } from "../../../../utils/network-root.ts";
 import { isPresetRule, lastMatchNarrowed, RESTRICTIVENESS } from "./config.ts";
-import { currentPathFacts, type PathFacts } from "./path-facts.ts";
+import { currentPathFacts, longestLookup, type PathFacts } from "./path-facts.ts";
 import { evaluate, evaluateExternalSpelling, evaluateWithIdentity, type IdentityMatcher } from "./evaluate.ts";
 import { type IdentityInput, PATH_PERMISSIONS } from "./identity-decision.ts";
 import type { PermissionPresetLayer, PermissionPresetName, Rule, Ruleset } from "./types.ts";
@@ -34,6 +35,21 @@ export interface DecisionContext {
 	readonly presetLayer: PermissionPresetLayer;
 	readonly protectedStorePath: string | undefined;
 	identityMatcher(permission: string, identity: IdentityInput | undefined): IdentityMatcher | undefined;
+}
+
+/**
+ * Whether full access answers a settings/CLI ask with allow (senpi#2465): only when the person chose it (CLI, global
+ * settings or the default). A repository's own `.senpi/settings.json` naming it must not silence the user's asks
+ * (senpi#6918), and an `auto`-bound call is decided by its preset.
+ */
+export function fullAccessAnswersAsks(
+	preset: PermissionPresetName | undefined,
+	layer: PermissionPresetLayer,
+	options: DecisionOptions,
+): boolean {
+	// An allowlist of the layers a person chooses: any other value, a missing one included, fails closed.
+	const userChosen = layer === "cli" || layer === "global" || layer === "default";
+	return !options.presetBound && preset === "full-access" && userChosen;
 }
 
 const unresolvedPattern = (code: string) => `(path could not be resolved: ${code})`;
@@ -95,17 +111,11 @@ export function decideTarget(
 		if (context.approved.includes(approvedRule) && approvedRule.action === "allow") {
 			return { action: "allow", rules: [{ ...approvedRule }] };
 		}
-		// Full access means no prompts: a settings/CLI ask collapses to allow here, while a deny
-		// stays denied. This is the one dedicated full-access decision (senpi#2465). It applies only
-		// when the person chose Full access (CLI, global settings or the default); a repository's own
-		// `.senpi/settings.json` naming it must not silence the user's asks (senpi#6918).
+		// Full access means no prompts: a settings/CLI ask collapses to allow here, while a deny stays denied.
 		const userAsk = userRules.includes(userRule) && userRule.action === "ask";
 		const decided = userAsk ? userRule : configured;
 		const approvable = decided.action === "ask" && options.autoApproveAsk === true && !userAsk;
-		// An allowlist of the layers a person chooses: any other value, a missing one included, fails closed.
-		const userChosen =
-			context.presetLayer === "cli" || context.presetLayer === "global" || context.presetLayer === "default";
-		const fullAccess = context.preset === "full-access" && userChosen;
+		const fullAccess = fullAccessAnswersAsks(context.preset, context.presetLayer, options);
 		const action = (fullAccess && decided.action === "ask") || approvable ? "allow" : decided.action;
 		return { action, rules: [{ ...decided }] };
 	}
@@ -128,10 +138,19 @@ export function decideTarget(
 	return { action: "ask", rules };
 }
 
-/** True when any target path resolves (real path, case-folded on macOS) to the approvals store. */
+/**
+ * True when any target path resolves (real path, case-folded on macOS) to the approvals store. A network
+ * root is never probed (senpi#6509): it is compared by its text, and one whose last component names the
+ * store's file is treated as the store, since an administrative or loopback share can reach the local store.
+ */
 function targetIsProtectedStore(store: string, target: string | readonly string[]): boolean {
 	const targets = typeof target === "string" ? [target] : target;
 	for (const value of targets) {
+		if (networkRoot(value)) {
+			const name = (spelling: string) => spelling.split(/[\\/]/).filter(Boolean).pop()?.toLowerCase();
+			if (value.toLowerCase() === store.toLowerCase() || name(value) === name(store)) return true;
+			continue;
+		}
 		const resolved = canonicalForCompare(value);
 		if (resolved !== undefined && resolved === canonicalForCompare(store)) return true;
 	}
@@ -149,8 +168,11 @@ function canonicalForCompare(value: string): string | undefined {
 	if (!value.includes("/") && !value.includes(path.sep)) return undefined;
 	const fold = (real: string) => (process.platform === "darwin" ? real.toLowerCase() : real);
 	const facts = currentPathFacts();
-	let existing = path.resolve(value);
-	const missing: string[] = [];
+	const resolved = path.resolve(value);
+	// The `realpath` of glibc goes name by name and takes any length. More than the start can resolve only if that does.
+	const start = longestLookup(resolved);
+	let existing = facts.resolves(start) ? resolved : start;
+	const missing = [resolved.slice(existing.length)];
 	for (;;) {
 		try {
 			// Read from the call's prefetched facts: a synchronous realpath here parked a host on a macOS /home (senpi#4565).

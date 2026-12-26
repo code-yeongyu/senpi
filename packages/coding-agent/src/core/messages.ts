@@ -10,12 +10,15 @@ import {
 	copyContextProvenance,
 	dropFailedAssistantTurns,
 	type ImageContent,
+	type InputContent,
 	type Message,
 	type TextContent,
 } from "@earendil-works/pi-ai";
+import { describeReplayHistory, describeReplayText } from "@earendil-works/pi-ai/utils/replay-header";
 import { ENVIRONMENT_CONTEXT_MESSAGE_TYPE, foldEnvironmentContextIntoNextUserMessage } from "./environment-context.ts";
 import { replaceElidedImages } from "./image-elision-placeholder.ts";
 import { omitProviderRejectedImages } from "./provider-rejected-images.ts";
+import { projectTodoResult } from "./todo-model-result.ts";
 import { appendToolResultUserWords } from "./tool-result-user-words.ts";
 import { insertReplyLanguageNotes, replyLanguageNote } from "./user-language.ts";
 
@@ -103,6 +106,8 @@ export interface CompactionSummaryMessage {
 	userLanguage?: string;
 	/** Whether the user explicitly asked for userLanguage, rather than writing in it. */
 	userLanguageRequested?: boolean;
+	/** How many of the usage-reporting answers projected after the summary are older than it. */
+	retainedAnswers?: number;
 }
 
 export interface ConfigurationUpdateMessage {
@@ -230,7 +235,12 @@ export function convertToLlm(messages: AgentMessage[]): Message[] {
 				case "branchSummary":
 					return withContextProvenance(m, {
 						role: "user",
-						content: [{ type: "text" as const, text: BRANCH_SUMMARY_PREFIX + m.summary + BRANCH_SUMMARY_SUFFIX }],
+						content: [
+							{
+								type: "text" as const,
+								text: BRANCH_SUMMARY_PREFIX + describeReplayText(m.summary) + BRANCH_SUMMARY_SUFFIX,
+							},
+						],
 						timestamp: m.timestamp,
 					});
 				case "compactionSummary":
@@ -241,22 +251,26 @@ export function convertToLlm(messages: AgentMessage[]): Message[] {
 								type: "text" as const,
 								text:
 									COMPACTION_SUMMARY_PREFIX +
-									m.summary +
+									describeReplayText(m.summary) +
 									COMPACTION_SUMMARY_SUFFIX +
 									(m.userLanguage === undefined
 										? ""
 										: `\n\n${replyLanguageNote({ language: m.userLanguage, requested: m.userLanguageRequested === true })}`),
 							},
 						],
+						...(isAppendOnlyChunkLog(m.details) ? { promptCacheBreakpoint: true as const } : {}),
+						...(m.retainedAnswers === undefined ? {} : { retainedAnswers: m.retainedAnswers }),
 						timestamp: m.timestamp,
 					});
 				case "configurationUpdate":
 					return m;
+				case "assistant":
+					return describeReplayHistory(m);
 				case "system":
 				case "user":
-				case "assistant":
-				case "toolResult":
 					return m;
+				case "toolResult":
+					return projectTodoResult(m);
 				default: {
 					const _exhaustiveCheck: never = m;
 					return undefined;
@@ -278,6 +292,16 @@ export function convertToLlm(messages: AgentMessage[]): Message[] {
 	return foldEnvironmentContextIntoNextUserMessage(
 		appendToolResultUserWords(dropFailedAssistantTurns(omitProviderRejectedImages(converted))),
 		environmentMessages,
+	);
+}
+
+function isAppendOnlyChunkLog(details: unknown): boolean {
+	if (!details || typeof details !== "object") return false;
+	const chunkLog = (details as { chunkLog?: unknown }).chunkLog;
+	return (
+		typeof chunkLog === "object" &&
+		chunkLog !== null &&
+		(chunkLog as { schema?: unknown }).schema === "senpi.compaction.chunk-log.v1"
 	);
 }
 
@@ -310,11 +334,25 @@ export interface TransportConvertOptions extends ElideOldImagesOptions {
 	blockImages: boolean;
 }
 
+/**
+ * Image policy of a request that shortens a conversation (senpi#9482): the turn's settings and budget, with no
+ * image exempt from the budget. `withoutImages` leaves every image out, for the attempts that follow a request the
+ * provider refused as too large.
+ */
+export function compactionImageOptions(
+	settings: { blockImages: boolean; maxHistoricalImages?: number } | undefined,
+	withoutImages: boolean,
+): TransportConvertOptions {
+	return {
+		blockImages: settings?.blockImages ?? false,
+		maxHistoricalImages: settings?.maxHistoricalImages,
+		alwaysKeepNewest: 0,
+		...(withoutImages ? { budgetBytes: 0 } : {}),
+	};
+}
+
 /** Drop consecutive duplicates of a placeholder produced by adjacent image replacements. */
-export function dedupeConsecutivePlaceholder(
-	content: (TextContent | ImageContent)[],
-	placeholder: string,
-): (TextContent | ImageContent)[] {
+export function dedupeConsecutivePlaceholder(content: InputContent[], placeholder: string): InputContent[] {
 	return content.filter(
 		(block, index, blocks) =>
 			!(
@@ -325,6 +363,52 @@ export function dedupeConsecutivePlaceholder(
 				(blocks[index - 1] as TextContent).text === placeholder
 			),
 	);
+}
+
+/** One inline image of a request, in history order. */
+export interface TransportImage {
+	bytes: number;
+	/** Sent after the last assistant response, so no historical limit counts it. */
+	currentTurn: boolean;
+}
+
+/** The images of a request that go over the byte budget or the historical-image limit; both limits hold. */
+export function selectImagesToElide<T extends TransportImage>(
+	images: readonly T[],
+	options: ElideOldImagesOptions = {},
+): Set<T> {
+	const { budgetBytes = TRANSPORT_IMAGE_BUDGET_BYTES, alwaysKeepNewest = 1, maxHistoricalImages } = options;
+	const elided = new Set<T>();
+	if (maxHistoricalImages !== undefined) {
+		const historical = images.filter((image) => !image.currentTurn);
+		const step = Math.max(1, Math.floor(maxHistoricalImages / 2));
+		const excess = historical.length - maxHistoricalImages;
+		const cutoff = excess > 0 ? Math.ceil(excess / step) * step : 0;
+		for (const image of historical.slice(0, cutoff)) elided.add(image);
+	}
+	// Measured over every image, so the byte cutoff does not move when the historical limit drops one.
+	const total = images.reduce((sum, image) => sum + image.bytes, 0);
+	if (total > budgetBytes) {
+		const protectedImages = new Set(images.slice(Math.max(0, images.length - alwaysKeepNewest)));
+		const step = Math.max(1, Math.floor(budgetBytes / 2));
+		const threshold = Math.ceil((total - budgetBytes) / step) * step;
+		let offset = 0;
+		let elidedBytes = 0;
+		let straddler: T | undefined;
+		for (const image of images) {
+			const start = offset;
+			offset += image.bytes;
+			if (protectedImages.has(image)) continue;
+			if (offset <= threshold) {
+				elided.add(image);
+				elidedBytes += image.bytes;
+			} else if (start < threshold && straddler === undefined) {
+				straddler = image;
+			}
+		}
+		if (straddler !== undefined && total - elidedBytes > budgetBytes) elided.add(straddler);
+	}
+	return elided;
 }
 
 /**
@@ -341,18 +425,15 @@ export function dedupeConsecutivePlaceholder(
  * hash keyed on that history stays valid until the next step. Crossing a step drops up to
  * half the budget at once, so the request shrinks noticeably then grows back image by image.
  *
- * The newest protected blocks, the current turn (when a historical limit is
- * set) and the newest historical images under that limit are always kept. The
- * input and persisted session remain untouched. If every image fits, the
- * original array reference is returned.
+ * The newest protected blocks are always kept. A historical limit never counts
+ * the current turn, but the byte budget does. The input and persisted session
+ * remain untouched. If every image fits, the original array reference is
+ * returned.
  */
 export function elideOldImages(messages: Message[], options?: ElideOldImagesOptions): Message[] {
-	const budgetBytes = options?.budgetBytes ?? TRANSPORT_IMAGE_BUDGET_BYTES;
-	const alwaysKeepNewest = options?.alwaysKeepNewest ?? 1;
-	const maxHistoricalImages = options?.maxHistoricalImages;
 	const lastAssistantIndex = messages.findLastIndex((message) => message.role === "assistant");
 
-	const images: { key: string; bytes: number; currentTurn: boolean }[] = [];
+	const images: (TransportImage & { key: string })[] = [];
 	messages.forEach((message, messageIndex) => {
 		if ((message.role !== "user" && message.role !== "toolResult") || !Array.isArray(message.content)) return;
 		message.content.forEach((block, blockIndex) => {
@@ -360,44 +441,12 @@ export function elideOldImages(messages: Message[], options?: ElideOldImagesOpti
 			images.push({
 				key: `${messageIndex}:${blockIndex}`,
 				bytes: block.data.length,
-				currentTurn: maxHistoricalImages !== undefined && messageIndex > lastAssistantIndex,
+				currentTurn: messageIndex > lastAssistantIndex,
 			});
 		});
 	});
 
-	const imagesToElide = new Set<string>();
-	if (maxHistoricalImages !== undefined) {
-		const historical = images.filter((image) => !image.currentTurn);
-		const step = Math.max(1, Math.floor(maxHistoricalImages / 2));
-		const excess = historical.length - maxHistoricalImages;
-		const cutoff = excess > 0 ? Math.ceil(excess / step) * step : 0;
-		for (const image of historical.slice(0, cutoff)) imagesToElide.add(image.key);
-	} else {
-		const protectedKeys = new Set(
-			images.slice(Math.max(0, images.length - alwaysKeepNewest)).map((image) => image.key),
-		);
-		const total = images.reduce((sum, image) => sum + image.bytes, 0);
-		if (total > budgetBytes) {
-			const step = Math.max(1, Math.floor(budgetBytes / 2));
-			const threshold = Math.ceil((total - budgetBytes) / step) * step;
-			let offset = 0;
-			let elidedBytes = 0;
-			let straddler: (typeof images)[number] | undefined;
-			for (const image of images) {
-				const start = offset;
-				offset += image.bytes;
-				if (protectedKeys.has(image.key)) continue;
-				if (offset <= threshold) {
-					imagesToElide.add(image.key);
-					elidedBytes += image.bytes;
-				} else if (start < threshold && straddler === undefined) {
-					straddler = image;
-				}
-			}
-			if (straddler !== undefined && total - elidedBytes > budgetBytes) imagesToElide.add(straddler.key);
-		}
-	}
-
+	const imagesToElide = new Set([...selectImagesToElide(images, options)].map((image) => image.key));
 	if (imagesToElide.size === 0) return messages;
 
 	return messages.map((message, messageIndex) => {
@@ -428,7 +477,7 @@ export function convertToLlmForTransport(messages: AgentMessage[], options: Tran
 		}
 		if (!message.content.some((block) => block.type === "image")) return message;
 
-		const replaced = message.content.map((block): TextContent | ImageContent =>
+		const replaced = message.content.map((block): InputContent =>
 			block.type === "image" ? { type: "text", text: BLOCKED_IMAGE_PLACEHOLDER } : block,
 		);
 		return {

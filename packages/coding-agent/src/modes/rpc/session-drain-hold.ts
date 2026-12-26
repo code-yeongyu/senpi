@@ -1,4 +1,5 @@
 import type { RouterContext } from "./session-router-context.ts";
+import { sweepRows } from "./session-sweep.ts";
 
 /**
  * senpi#3114, senpi#7098: a superseded generation parks a session only once it is idle. A session that kept
@@ -9,7 +10,7 @@ import type { RouterContext } from "./session-router-context.ts";
  * attached client still steers or cancels the running turn and reopens the session on the successor after the park.
  */
 export function holdDrainedTurns(host: RouterContext): void {
-	for (const { sessionId, status } of host.registry.list()) {
+	for (const { sessionId, status } of sweepRows(host.registry)) {
 		if (status !== "open" || host.drainHeldSessions.has(sessionId)) continue;
 		const session = host.registry.peek(sessionId)?.runtime?.session;
 		host.drainHeldSessions.add(sessionId);

@@ -1,6 +1,7 @@
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { z } from "zod";
 import type { InputSource } from "./extensions/types.ts";
+import type { PromptMedia } from "./tools/media-file.ts";
 
 export const clientMessageIdentitySchema = z.object({
 	clientMessageId: z.string().min(1).max(256).optional(),
@@ -12,6 +13,7 @@ export type ClientMessageIdentity = Readonly<z.infer<typeof clientMessageIdentit
 export type PreparedClientInput = ClientMessageIdentity & {
 	readonly text: string;
 	readonly images?: ImageContent[];
+	readonly content?: PromptMedia[];
 	readonly mode: "steer" | "followUp";
 	readonly enqueueOrder: number;
 	/** The input's `input` event source, kept so restored input is re-stamped with it. Absent: unknown origin. */

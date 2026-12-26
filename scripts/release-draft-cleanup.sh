@@ -15,6 +15,9 @@
 #   PUBLISH_RUN_ID      id of the dispatched publish-npm.yml run, when the publish-npm job found it
 #   PUBLISH_JOB_RESULT  result of the publish-npm job; "skipped" means nothing was dispatched
 #   STAGE_JOB_RESULT    result of the stage-github-release job; anything but "success" means the draft may lack assets
+#   SMOKE_RESULT        the binary smoke matrix as scripts/release-finalize.mjs reads it; anything but "passed" (or
+#                       empty) means the staged binaries are not proven, since staging no longer waits for the smoke
+#                       (senpi#3457)
 #   PUBLISH_RELEASE_RESULT  "success" or "failure" once the publish run's release job (its only publisher) finished;
 #                       set by scripts/release-finalize.mjs, whose own job keeps that run in progress (senpi#6851)
 #   NPM_PACKAGE         package that marks the npm side as published (default @code-yeongyu/senpi)
@@ -27,6 +30,7 @@ set -euo pipefail
 PUBLISH_RUN_ID="${PUBLISH_RUN_ID:-}"
 PUBLISH_JOB_RESULT="${PUBLISH_JOB_RESULT:-}"
 STAGE_JOB_RESULT="${STAGE_JOB_RESULT:-}"
+SMOKE_RESULT="${SMOKE_RESULT:-}"
 PUBLISH_RELEASE_RESULT="${PUBLISH_RELEASE_RESULT:-}"
 NPM_PACKAGE="${NPM_PACKAGE:-@code-yeongyu/senpi}"
 GH_BIN="${GH_BIN:-gh}"
@@ -41,7 +45,11 @@ staging_incomplete() {
 	[[ -n "${STAGE_JOB_RESULT}" && "${STAGE_JOB_RESULT}" != "success" ]]
 }
 print_publish_or_restage() {
-	if staging_incomplete; then
+	if [[ -n "${SMOKE_RESULT}" && "${SMOKE_RESULT}" != "passed" ]]; then
+		echo "::error::the binary smoke ended '${SMOKE_RESULT}', so the staged binaries are not proven. Do not publish the draft yet."
+		echo "Re-run the smoke rows (gh run rerun <this run id> --failed); publish only once every row passed:"
+		echo "  gh release edit ${RELEASE_TAG} --draft=false"
+	elif staging_incomplete; then
 		echo "::error::stage-github-release ended '${STAGE_JOB_RESULT}': staging did not finish, so the draft may lack assets. Do not publish it."
 		echo "Re-stage it from this run's release-assets-${RELEASE_TAG} artifact, or re-run this run's failed jobs (staging deletes and re-creates the draft):"
 		echo "  gh release delete ${RELEASE_TAG} --yes"

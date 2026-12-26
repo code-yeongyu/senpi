@@ -40,10 +40,18 @@ async function twoServers() {
 	await harness.session.bindExtensions({ mode: "tui" });
 	expect(await service.whenAttachSettled(10_000)).toBe("settled");
 	const connection = service.getConnection("changing");
-	if (!owner || !connection) throw new Error("Missing TUI catalog");
+	const peer = service.getConnection("stable");
+	if (!owner || !connection || !peer) throw new Error("Missing TUI catalog");
 	const pi = owner;
 	const lists = (script: MrtrScript) => script.methodLog.filter((method) => method === "tools/list").length;
-	await waitForCondition(() => lists(changing) >= 2 && lists(stable) >= 2, 10_000);
+	// The connect signal can fire while startup still owns registration and skip its re-list.
+	// Exercise a connect refresh after both catalogs settle, before switching to fake timers.
+	const changingLists = lists(changing);
+	const stableLists = lists(stable);
+	expect(Math.min(changingLists, stableLists)).toBeGreaterThanOrEqual(1);
+	connection.markToolsChanged("connect");
+	peer.markToolsChanged("connect");
+	await waitForCondition(() => lists(changing) > changingLists && lists(stable) > stableLists, 10_000);
 	expect(pi.getAllTools().map((tool) => tool.name)).toContain("mcp_stable_fixture");
 
 	const update = async () => {
@@ -90,6 +98,7 @@ it("publishes a changed server without registering the other server's tools agai
 	const names = registrations.mock.calls.map(([tool]) => tool.name);
 	expect(names).toContain("mcp_changing_updated");
 	expect(names).not.toContain("mcp_stable_fixture");
+	expect(runner.getToolDefinition("mcp_stable_fixture")).toBe(original);
 	expect(stable.methodLog).toEqual(requests);
 	expect(runner.getToolDefinition("mcp_stable_fixture")?.parameters).toBe(original.parameters);
 });

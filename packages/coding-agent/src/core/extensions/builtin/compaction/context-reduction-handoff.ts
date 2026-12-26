@@ -1,5 +1,8 @@
 import type { ExtensionAPI, ExtensionContext } from "../../types.ts";
 
+/** The message that goes on with the run a handoff stopped: part of that run, not a new one. */
+export const REDUCTION_RESUME_TYPE = "senpi.context-reduction.resume";
+
 /** Own only the current branch's in-flight handoff, never a persisted request. */
 export function createReductionHandoff(pi: ExtensionAPI, customInstructions: string) {
 	let active: { sessionId: string; leaf: string | null } | undefined;
@@ -17,6 +20,7 @@ export function createReductionHandoff(pi: ExtensionAPI, customInstructions: str
 			active = request;
 			ctx.compact({
 				customInstructions,
+				continuesRun: true,
 				onError: () => {
 					if (active === request) active = undefined;
 				},
@@ -29,7 +33,7 @@ export function createReductionHandoff(pi: ExtensionAPI, customInstructions: str
 					if (ctx.sessionManager.getSessionId() !== request.sessionId || ctx.hasPendingMessages()) return;
 					pi.sendMessage(
 						{
-							customType: "senpi.context-reduction.resume",
+							customType: REDUCTION_RESUME_TYPE,
 							content: "Continue the current task using the compacted context.",
 							display: false,
 						},

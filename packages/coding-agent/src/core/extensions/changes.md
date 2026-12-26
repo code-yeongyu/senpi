@@ -1,3 +1,443 @@
+## 2026-12-25 - Extension grants are described without examples
+
+### What changed
+
+- `types.ts`: the comment on `session.grants` names no extension grant.
+
+### Why
+
+- A grant the engine does not enforce has an effect only where an extension checks it.
+
+### Why an extension could not handle it
+
+- The text and the constants are the engine's own.
+
+### Expected merge conflict zones
+
+- LOW: the changed comment.
+
+## 2026-12-25 - A command context's replacement names its generation (senpi#9665)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/runner.ts`, `packages/coding-agent/src/core/extensions/types.ts`: a command context's replacement says which extension generation asked (`startedBy`).
+
+### Why
+
+- The runtime has to tell an extension whose session is being replaced from a client: the extension's replacement is cancelled, a client's waits its turn.
+
+### Why an extension could not handle it
+
+- The runner hands the call on; an extension cannot know that its session is being replaced.
+
+### Expected merge conflict zones
+
+- LOW: the `newSession`, `fork` and `switchSession` lines in `createCommandContext`.
+
+## 2026-12-25 - Every summary call of a compaction writes a usage row (senpi#7686)
+
+### What changed
+
+- `types.ts`, `runner.ts`: `ctx.recordUsage(kind, model, usage)`.
+
+### Why
+
+- The calls behind a compaction left no usage in the session file, so session statistics missed them.
+
+### Why an extension could not handle it
+
+- Extensions could append custom entries only, which no usage total counts.
+
+### Expected merge conflict zones
+
+- LOW: the context action lists in `types.ts` and `runner.ts`.
+
+## 2026-12-23 - `ctx.compact({ continuesRun })` (senpi#9528)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/types.ts`: `CompactOptions.continuesRun` says that the caller goes on with the stopped run in `onComplete`. The session records that run as cut until then.
+
+### Why
+
+- The session cannot know from the abort alone that a continuation is owed, so a host that ended meanwhile lost the run.
+
+### Why an extension could not handle it
+
+- Only the session core writes the lifecycle record a reopen reads.
+
+### Expected merge conflict zones
+
+- LOW: `CompactOptions`.
+
+## 2026-12-22 - `getImageSettings` returns the historical image limit (senpi#9482)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/types.ts`: `getImageSettings()` has an optional `maxHistoricalImages`.
+
+### Why
+
+- The builtin compaction applies the same image settings as a turn.
+
+### Why an extension could not handle it
+
+- This is the extension contract itself.
+
+### Expected merge conflict zones
+
+- LOW: the two `getImageSettings` members in `packages/coding-agent/src/core/extensions/types.ts`.
+
+## 2026-12-22 - input and before_agent_start handlers run under the event handler budget (senpi#9470)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/runner.ts`: `emitInput` and `emitBeforeAgentStart` use the budgeted handler walk, with waits of their own that `releaseStalledPreflightHandlers()` releases.
+- `packages/coding-agent/src/core/extensions/handler-budget.ts`: `HeldHandlerWaits.releaseStalled()` releases only handlers whose warning was already reported.
+
+### Why
+
+- Both events were awaited without a limit or a log line while the prompt held its start claim.
+
+### Why an extension could not handle it
+
+- The host decides how long it waits for a handler.
+
+### Expected merge conflict zones
+
+- MEDIUM: the bodies of `emitInput` and `emitBeforeAgentStart` in `packages/coding-agent/src/core/extensions/runner.ts`.
+- LOW: `HeldHandlerWaits` in `packages/coding-agent/src/core/extensions/handler-budget.ts`.
+
+## 2026-12-21 - Treat finalized runtime snapshots as stat-identity settled on first launch (senpi#9368)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/extension-source-identity.ts`: add `isInFinalizedRuntimeSnapshot()` (memoized ancestor check for a valid `runtime-snapshot.json` marker outside `.tmp-*` staging directories) so freshly materialized files inside a finalized immutable runtime snapshot settle immediately for stat-identity caching while preserving `RACY_TIMESTAMP_MS` (2,000 ms) for user-edited and staging files.
+- `scripts/realm-census.json`: classify `extension-source-identity.ts#finalizedSnapshotDir` as `per-copy-safe`.
+
+### Why
+
+- Once cold Bun startup completes in under 2 seconds, newly materialized snapshot files were still within `RACY_TIMESTAMP_MS`, causing all 250 `cache/extension-modules/*.json` entries to omit `identity` on cold launch and be re-hashed and rewritten on Warm #1 (+39.9 ms). Finalized snapshots are atomically renamed and immutable, so settling their stat identity immediately eliminates all 250 Warm #1 cache rewrites without weakening staleness detection for user-edited files (#9215).
+
+### Why an extension could not handle it
+
+- `extension-source-identity.ts` runs inside the extension loader's prepared-source cache before extension factories execute.
+
+### Expected merge conflict zones
+
+- LOW: `sourceIdentityOf()` and `forgetVerifiedSources()` in `extension-source-identity.ts`, plus one entry in `scripts/realm-census.json`.
+
+## 2026-12-21 - Reserve Python builtins and scope in eval bindings (senpi#9357)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/kernel-prelude.ts`: `isKernelGlobalReserved` reserves public Python 3 builtins and the opt-in JS `scope` helper, so standalone eval bindings and tool kernel preludes cannot shadow them.
+
+### Why
+
+- A binding or prelude named `len`, `open`, `list`, `Exception` or `scope` was accepted and silently replaced the Python builtin in every Python cell or the JS `scope()` helper.
+
+### Why an extension could not handle it
+
+- Only the host's eval-binding registry and kernel-prelude projection own the reserved-name check for every language.
+
+### Expected merge conflict zones
+
+- LOW: the reserved-name sets and `isKernelGlobalReserved` in `packages/coding-agent/src/core/extensions/kernel-prelude.ts`.
+
+## 2026-12-20 - Assemble Bun import replacements once (senpi#9247)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/bun-extension-importer.ts` walks sorted import edits from left to right and joins the untouched source spans with their replacements.
+
+### Why
+
+- Rebuilding the entire module around each import delayed the first editable prompt for large extensions.
+
+### Why an extension could not handle it
+
+- The Bun importer prepares the module before extension code runs.
+
+### Expected merge conflict zones
+
+- LOW: edit assembly in `prepare`. Keep all offsets relative to the original source and strip the shebang after the join.
+
+## 2026-12-20 - Expose resource lifetimes to eval bindings
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/eval-bindings.ts` adds optional lifecycle signals to the host-issued scope. The dispatch signal still governs one call.
+
+### Why
+
+- Bindings need to distinguish work owned by a cell from handles shared across calls and cells in the same turn.
+
+### Why an extension could not handle it
+
+- Extensions consume the public dispatch scope and cannot define the host's lifetime contract.
+
+### Expected merge conflict zones
+
+- LOW: `EvalBindingScope` in `packages/coding-agent/src/core/extensions/eval-bindings.ts`.
+
+## 2026-12-20 - Session-local eval binding registry
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/types.ts` declares registration, metadata lookup and scoped dispatch. `packages/coding-agent/src/core/extensions/eval-bindings.ts` validates names and tracks owners, sharing the reserved helper check in `packages/coding-agent/src/core/extensions/kernel-prelude.ts`.
+- `packages/coding-agent/src/core/extensions/loader.ts` stages bindings until factory success and cancels dispatch on invalidation. `packages/coding-agent/src/core/extensions/runner.ts` selects the final owners.
+
+### Why
+
+- A standalone kernel global needs neither an executable tool nor a searchable schema. A failed or filtered extension must not publish a callback.
+
+### Why an extension could not handle it
+
+- Only the loader and runner know the committed factory set, session identity and retirement boundary shared by extensions.
+
+### Expected merge conflict zones
+
+- MEDIUM: tool registration in `types.ts` and `loader.ts`, runtime invalidation and the runner constructor. LOW: the reserved helper predicate in `kernel-prelude.ts` and the new registry.
+
+## 2026-12-18 - Drop retired-runner stale-context handler reports (senpi#3149)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/runner.ts`: `reportHandlerFailure` drops a `StaleExtensionContextError` thrown while the runner is retired, and every handler-dispatch catch block reports through it.
+- `packages/coding-agent/src/core/extensions/context-dispatch.ts`: context-hook catch blocks report through a `reportHandlerFailure` callback that carries the thrown value.
+
+### Why
+
+- `packages/coding-agent/src/core/extensions/runner.ts`: non-boundary handlers on a retired runner logged its stale-context leftovers as genuine extension failures.
+- `packages/coding-agent/src/core/extensions/context-dispatch.ts`: a formatted error message cannot tell a stale-context exception from an ordinary error with the same text.
+
+### Why an extension could not handle it
+
+- `packages/coding-agent/src/core/extensions/runner.ts`: the host owns runner retirement and error publication.
+- `packages/coding-agent/src/core/extensions/context-dispatch.ts`: the shared dispatcher catches handler failures before any extension can see them.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/core/extensions/runner.ts`: `reportHandlerFailure` and the catch blocks of the dedicated emit helpers.
+- `packages/coding-agent/src/core/extensions/context-dispatch.ts`: the dispatch input contract and both context-hook catch blocks.
+
+## 2026-12-18 - Associate the continuation decision with its original turn (senpi#3900)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/types.ts` adds an optional continuation result to the local `AgentEndEvent`. The host fills it before the next start or settlement.
+
+### Why
+
+- The retry prediction in `packages/coding-agent/src/core/extensions/types.ts` is made before a retry can be cancelled or refused. An older settlement notification can arrive during a new prompt.
+
+### Why an extension could not handle it
+
+- The session supplies the result on the event defined in `packages/coding-agent/src/core/extensions/types.ts`. Notification order alone cannot identify which input started a turn.
+
+### Expected merge conflict zones
+
+- Preserve the timing of the prediction and result in `packages/coding-agent/src/core/extensions/types.ts` when merging changes to abort attribution. This field is local to extensions.
+
+## 2026-12-18 - Expose host shutdown on session_abort (senpi#8978)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/types.ts` adds optional `abortSource` and `abortCause` fields to `SessionAbortEvent`. User aborts keep the original shape.
+
+### Why
+
+- Consumers need to distinguish a clean host stop from a user cancelling queued work or compaction.
+
+### Why an extension could not handle it
+
+- Extensions receive the event after the caller has made the decision. They cannot infer its source.
+
+### Expected merge conflict zones
+
+- LOW near `SessionAbortEvent` in `packages/coding-agent/src/core/extensions/types.ts`.
+
+## 2026-12-18 - Reuse portable Codemode transforms in the Node preparation child (senpi#8977)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/loader.ts` configures the child’s Jiti importer for the bundled extension during snapshot preparation.
+- `packages/coding-agent/src/core/extensions/prepared-jiti.ts` verifies the package, compiler options, digest, relative path and current source. A cache miss goes through Jiti.
+
+### Why
+
+- The first bundled Node launch spent most of the preparation child’s time compiling shipped files.
+
+### Why an extension could not handle it
+
+- The loader must set up the importer before the first extension runs.
+
+### Expected merge conflict zones
+
+- Node importer construction, the snapshot preparation boundary and compiler defaults.
+
+## 2026-12-18 - auto_retry_start / auto_retry_end extension events (senpi#8791)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/types.ts`: `AutoRetryStartEvent` and `AutoRetryEndEvent` join `ExtensionEvent` with `pi.on` overloads; `event-placement.ts` places both under `loop`.
+
+### Why
+
+- An extension can show a provider-limit wait and its end without polling session status.
+
+### Why an extension could not handle it
+
+- The event union is senpi's; an extension cannot add an event the session never emits to it.
+
+### Expected merge conflict zones
+
+- LOW: the `ExtensionEvent` union and the `agent_end` overloads.
+
+## 2026-12-18 - pi.executeTool is documented as ephemeral (senpi#1565)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/types.ts`: the `ExtensionAPI.executeTool` docstring states that the run is ephemeral: the result reaches only the caller, no toolCall/toolResult entry is appended and no transcript row renders.
+
+### Why
+
+- The docstring claimed the model-dispatched pipeline and said nothing about persistence, a trap for an extension expecting a recorded call.
+
+### Why an extension could not handle it
+
+- The public extension API contract is documented in core.
+
+### Expected merge conflict zones
+
+- LOW: the `executeTool` docstring in `ExtensionAPI`.
+
+## 2026-12-17 - Tool events (#8834)
+### What changed
+- `packages/coding-agent/src/core/extensions/types.ts` shares input and model types with AI.
+### Why
+- Extensions receive the same media as the agent.
+### Why an extension could not handle it
+- This defines the extension contract.
+### Expected merge conflict zones
+- Tool hooks and provider configuration.
+
+## 2026-12-09 - A before_provider_request handler can refuse the request (senpi#8465)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/provider-request-refusal.ts` (new): `ProviderRequestRefusedError` and `isProviderRequestRefusal`, recognized by the error's `name` so an extension bundled with its own copy of the class refuses the same way.
+- `packages/coding-agent/src/core/extensions/runner.ts`: `emitBeforeProviderRequest` rethrows a refusal instead of reporting it through `emitError` and sending the request; any other throw is reported as before. Its `request` argument takes optional `headers`, and `prepareProviderRequest`'s `transformPayload(payload, model?)` passes the auxiliary call's model through, so `event.model` is set on those calls too.
+- `packages/coding-agent/src/core/extensions/types.ts`: `ProviderRequestPreparation.transformPayload(payload, model?)`; the `BeforeProviderRequestEvent` doc names the refusal.
+- `packages/coding-agent/src/core/extensions/index.ts`: exports `ProviderRequestRefusedError`, `isProviderRequestRefusal` and `PROVIDER_REQUEST_REFUSAL_CAPABILITY`, the value a policy extension checks at registration (F4). `isProviderRequestRefusal` matches on `name` alone, without `instanceof Error`, so a refusal from another realm fails closed (N3).
+- `packages/senpi-codemode/src/completion/handler.ts`: `completion()` from an eval cell passes the session's `prepareProviderRequest` (headers through `transformHeaders`, the payload and the request's model through `transformPayload`), so a `before_provider_request` handler sees and can refuse it like any other provider call. Before, it called the provider directly, and its `smol` and `slow` tiers picked models no handler judged (omo#16403 security read, F1).
+
+### Why
+
+- omo#10378: an extension that must hold every provider call to a policy (omo's `task.allowedProviders` delegation allowlist) needs one fail-closed point that a prompt, a follow-up, a retry and an in-session fallback all pass. `before_provider_request` is that point, but a throw there was logged and the request went out anyway.
+
+### Why an extension could not handle it
+
+- The runner swallows every handler throw; nothing an extension returns or throws stopped the request.
+
+### Expected merge conflict zones
+
+- LOW: the catch block and the `request` parameter of `emitBeforeProviderRequest`, and the `transformPayload` lambda in `prepareProviderRequest`.
+
+## 2026-12-15 - Handler budget timers start only for asynchronous handlers (senpi#8712)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/handler-budget.ts`: a budgeted handler's warn and hard-cap timers start only when the handler returns an object or function, with their delay reduced by the time the handler already ran synchronously; the deadline is still measured from the handler's start. The held wait a turn-deadline release acts on is still registered before the handler starts. Before the walk applies an asynchronous handler's result, `HandlerWatch.expireDue` runs the warning or the hard cap if it came due while that result was pending, so a timer the handler scheduled for the same moment still comes after it, as when both timers started before the handler. `runBudgetedHandler` (shutdown, stop, move) is unchanged.
+- `packages/coding-agent/src/core/extensions/runner.ts`: `dispatchLifecycle` with no handlers returns an already-settled promise after resolving the budget setting, as the empty walk resolved before.
+
+### Why
+
+Every streamed `message_update` armed and cleared two timers per handler, although no timer can fire while a handler runs synchronously. An emit to five synchronous handlers costs about 20% less. The timeout contract is unchanged: the warning and the hard cap are measured from the handler's start, and a handler whose result arrives at its hard cap is skipped, also when its own timer delivers that result at the same moment (`packages/coding-agent/test/suite/regressions/3650-extension-handler-budget.test.ts`).
+
+### Why an extension could not handle it
+
+Handler budgets are enforced by the runner that calls the extension.
+
+### Expected merge conflict zones
+
+- LOW: the per-handler watch in `handler-budget.ts` and its `expireDue` call in `runBudgetedSequence`; the empty-handler branch of `dispatchLifecycle` in `runner.ts`.
+
+## 2026-12-15 - The runner reuses each event's flattened handler list (senpi#8712)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/runner.ts`: `ExtensionRunner.handlerEntries(event)` keeps the list `flattenHandlers` built for each event type and returns it again while `handlerEntriesCurrent` finds every extension still holding the same handlers, from the same path, in the same order; the check allocates nothing. A registration, a removal or an extension list change rebuilds the list. Every dispatch that called `flattenHandlers` (lifecycle and loop events, `message_end`, session move, stop and shutdown, provider login start) takes its list from `handlerEntries`.
+
+### Why
+
+- Every emitted event, including each streamed `message_update`, built a new array of handler entries from every extension's handler arrays. `on()` and its unsubscribe edit those arrays in place, so a kept list is checked against them before each reuse.
+
+### Why an extension could not handle it
+
+- Handler dispatch is the runner itself.
+
+### Expected merge conflict zones
+
+- LOW: `handlerEntriesCurrent` after `flattenHandlers`, the `handlerEntryCache` field and `handlerEntries`, and the `flattenHandlers` call sites it replaced.
+
+## 2026-12-15 - The Bun extension importer releases the es-module-lexer heap after each import (senpi#8711)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/bun-extension-importer.ts`: the importer no longer imports `es-module-lexer` as code. On the first import it loads the lexer source as text and builds a lexer for each import in flight, dropping it when the import settles. The prepared-source cache is created on the first import, and its lexer key part is the lexer factory's source.
+- `packages/coding-agent/src/core/extensions/bun-extension-commonjs.ts`: `isCommonJsFile` and `detect` take the importer's lexer as a parameter.
+
+### Why
+
+The asm.js lexer keeps a module-scope `ArrayBuffer` that grows to fit the largest source it has lexed (4 MiB for `@babel/parser`) and is never released, because Bun never unloads a module. A cold extension prepare (first launch after install or update) left that heap for the process lifetime; phys_footprint after a cold codemode prepare drops by about 5.7 MiB. Prepared outputs are unchanged apart from the cache key value, so existing cache entries are rebuilt once.
+
+### Why an extension could not handle it
+
+The importer is the loader that prepares extensions; an extension cannot change how it is loaded.
+
+### Expected merge conflict zones
+
+- LOW: the lexer import and the prepared-cache construction in `bun-extension-importer.ts`; `isCommonJsFile` and `detect` signatures in `bun-extension-commonjs.ts`.
+
+## 2026-12-14 - Signal the end of local settle delivery (#8681)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/types.ts` adds the optional `deliveryDone` promise to the local `AgentSettledEvent`.
+
+### Why
+
+- A watcher must return from its own handler before requesting a reload that can replace the runner.
+
+### Why an extension could not handle it
+
+- No individual observer knows when the notification window closes or yields to new input.
+
+### Expected merge conflict zones
+
+- The `AgentSettledEvent` interface in `packages/coding-agent/src/core/extensions/types.ts`.
+
+## 2026-12-14 - Publish tool catalogs with one registry refresh (senpi#8651)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/types.ts` adds optional `registerTools` to `ExtensionAPI`.
+- `packages/coding-agent/src/core/extensions/loader.ts` validates and wraps the entire batch before publishing it. Single registrations use the same path.
+
+### Why
+
+- Registering every MCP definition separately rebuilt the registry and system prompt for each tool, blocking new worker sessions.
+
+### Why an extension could not handle it
+
+- Only the loader owns the extension's definition map and can refresh the bound runtime after all writes.
+
+### Expected merge conflict zones
+
+- The tool registration methods in `ExtensionAPI` and `createExtensionAPI`. Keep validation, placement and ownership identical for both entry points.
+
 ## 2026-12-13 - `ctx.scopedModels` on a hand is the brain session's scope (senpi#8625)
 
 ### What changed

@@ -14,7 +14,7 @@ import "./program-resume-startup.js";
 // Release a coordinated start's filler pipes while the private table is still in the environment (senpi#4602).
 import "./private-fd-startup-release.js";
 // Then: capture the private descriptor table before anything can spawn (senpi#4749).
-import "./private-fds.js";
+import { privateTablePresent } from "./private-fds.js";
 import "./windows-power-throttling-startup.js";
 import "./internal-role.js";
 import { spawn, spawnSync } from "node:child_process";
@@ -31,8 +31,9 @@ import { enableStartupCompileCache } from "./compile-cache.js";
 import { APP_NAME, DISPLAY_VERSION, findNodePackageDir, getAgentDir, getInstallPackageDir, isBundledNode, } from "./config.js";
 import { hasInheritedInspectorOption, releaseInheritedInspectorForChild } from "./inspector-policy.js";
 import { ensureAgentDir } from "./utils/ensure-agent-dir.js";
-import { runtimeExecArgv } from "./utils/runtime-exec-argv.js";
+import { ISOLATED_CHILD_ENV, runtimeExecArgv } from "./utils/runtime-exec-argv.js";
 import { prepareRuntimeSnapshot } from "./runtime-snapshot/enter.js";
+import { bindPrepareChildToParentLifetime, prepareInChild } from "./runtime-snapshot/prepare-child.js";
 import { handleBootstrapSelfUpdate } from "./self-update-bootstrap.js";
 import { preparePrivateFdSpawn, spawnWithPrivateFds } from "./private-fd-spawn.js";
 import { classifyInvocation } from "./cli/invocation-class.js";
@@ -140,10 +141,10 @@ if (reexecUnderBunIfNeeded()) {
 const args = process.argv.slice(2);
 await dispatchAgentDirectoryCommand(args);
 await dispatchSessionOfPidCommand(args);
-// Must run before cli-main is loaded, by either path: it caches the engine graph this process
-// imports on the fast path below, and it publishes NODE_COMPILE_CACHE so a spawned cli-main child
-// inherits this process's cache directory instead of resolving and re-filling its own.
-await enableStartupCompileCache();
+// Must run before cli-main is loaded: it caches the engine graph this process imports on the fast path below. A
+// spawned cli-main child turns the same directory on itself.
+bindPrepareChildToParentLifetime();
+const compileCacheEnabled = await enableStartupCompileCache();
 process.title = APP_NAME;
 process.env.PI_CODING_AGENT = "true";
 process.env.AI_AGENT = APP_NAME;
@@ -165,8 +166,6 @@ function isMissingBundledWorkspaceDependencies(packageDir) {
         return !existsSync(join(packageDir, "node_modules", "@earendil-works", name, "dist", "index.js"));
     });
 }
-/** Marks the child a bundled entry spawned for its exec arguments, so it never spawns again. */
-const ISOLATED_CHILD_ENV = "SENPI_CLI_ISOLATED_CHILD";
 /**
  * Decide whether the agent needs its own process.
  *
@@ -186,6 +185,15 @@ function requiresIsolatedProcess() {
     // Decide on the sanitized argv (senpi#2952): the caller's entry mode (-e/-p/-i and friends) is
     // not a runtime option, so an eval caller alone must not force an isolated re-launch.
     return runtimeExecArgv().length > 0 || hasInheritedInspectorOption();
+}
+/**
+ * Whether the launch that builds its runtime snapshot prepares it in a child first, and so starts warm
+ * (`runtime-snapshot/prepare-child.ts`). Only a launch that caches compiled code: the metadata launches
+ * `enableStartupCompileCache` exempts never wait for one. A launch a supervisor or coordinated start handed descriptors
+ * to answers that launcher on its own deadlines, and an Inspector option owns a debugger socket, so neither runs one.
+ */
+function mayPrepareInChild() {
+    return (compileCacheEnabled && !privateTablePresent() && reexecStdio() === "inherit" && !hasInheritedInspectorOption());
 }
 async function spawnFullCli() {
     const extension = import.meta.url.endsWith(".ts") ? ".ts" : ".js";
@@ -253,7 +261,7 @@ else {
     // an upgrade that rewrites the install cannot remove chunks this session imports later (#2358).
     const entryPath = fileURLToPath(import.meta.url);
     const snapshot = isBundledNode
-        ? await prepareRuntimeSnapshot(entryPath, findNodePackageDir(dirname(entryPath)), getAgentDir())
+        ? await prepareRuntimeSnapshot(entryPath, findNodePackageDir(dirname(entryPath)), getAgentDir(), mayPrepareInChild() ? prepareInChild(args) : undefined)
         : undefined;
     if (snapshot?.kind === "hand-off") {
         await import(__rewriteRelativeImportExtension(snapshot.entryUrl));

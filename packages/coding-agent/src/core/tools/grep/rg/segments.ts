@@ -5,6 +5,7 @@ import type { Candidate } from "./enumerate.ts";
 import { collectSegmentRows, type FileRows } from "./json-rows.ts";
 import { pathOrder } from "./paths.ts";
 import type { RgRun } from "./process.ts";
+import { matchPinnedFiles } from "./pinned-files.ts";
 
 const CAPPED_BATCH_SIZE = 200;
 const MAX_CAPPED_BATCH_SIZE = 1600;
@@ -131,13 +132,19 @@ export async function searchSegments({
 	let matcherRan = false;
 	for (const [segmentIndex, segment] of segments.entries()) {
 		check();
-		// One launch names every searchable file of the segment; rg reads each in full, streaming.
+		// Every searchable file of the segment is handed to rg as an identity-authorized descriptor it reads in full, streaming.
 		const searchable = segment.filter((candidate) => !candidate.binary);
 		let batch = new Map<string, FileRows>();
 		if (searchable.length > 0) {
 			const collected = collectSegmentRows(searchable, request);
 			matcherRan = true;
-			await run(segmentFlags(searchable, request.pattern, walk, matcher), searchable[0].root.cwd, collected.onEvent);
+			await matchPinnedFiles(
+				run,
+				searchable,
+				segmentFlags([], request.pattern, walk, matcher),
+				searchable[0].root.cwd,
+				collected.onEvent,
+			);
 			check();
 			result.skippedBinary += collected.segmentBinary.size;
 			batch = collected.files;

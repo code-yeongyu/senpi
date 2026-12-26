@@ -42,6 +42,7 @@ import type {
 	FreeformToolFormat,
 	ImageApi,
 	ImageContent,
+	InputContent,
 	JsonValue,
 	Message,
 	Model,
@@ -133,6 +134,7 @@ import type { RpcRemoteSource } from "./builtin/terminal/rpc-remote-source.ts";
 import type { McpServerRegistry } from "./mcp-server-registry.ts";
 import type { ReportedToolResult, ReportedToolResultOutcome } from "./reported-tool-result.ts";
 import type { PermissionPresetName } from "./builtin/permission-system/types.ts";
+import type { EvalBinding, EvalBindingInfo, EvalBindingRegistry, EvalBindingScope } from "./eval-bindings.ts";
 import type { EvalHandleHost } from "./eval-handle-host.ts";
 import type { ExtensionKernelTools } from "./kernel-tools-context.ts";
 import type {
@@ -142,6 +144,7 @@ import type {
 } from "./session-control-types.ts";
 import type { SessionDialogApi } from "./session-dialog-api.ts";
 import type { UserActivityKind } from "./user-activity.ts";
+import type { ExtensionRunner } from "./runner.ts";
 import type { RunBackgroundJob } from "../run-background-jobs.ts";
 import type {
 	SecretFillRequest,
@@ -548,6 +551,11 @@ export interface ContextUsage {
 
 export interface CompactOptions {
 	customInstructions?: string;
+	/**
+	 * The caller's `onComplete` continues the turn this compaction stops. Until that turn starts the run is recorded as
+	 * cut, so a host that ends meanwhile leaves it to be continued or reported.
+	 */
+	continuesRun?: boolean;
 	onComplete?: (result: CompactionResult) => void;
 	onError?: (error: Error) => void;
 }
@@ -676,7 +684,7 @@ export interface ExtensionContext {
 	 * Facts about the session this context belongs to. `grants` is the session's policy (`open_session.persona.grants`,
 	 * senpi#7944): `undefined` is unrestricted; a set holds exactly the grants the opener gave, verbatim. The engine
 	 * enforces `context.files`, `skills`, `prompt_templates` and `extensions.prompt`; an extension enforces its own
-	 * (`grants === undefined || grants.has("memory.read")`). Optional for contexts built outside a runner; every
+	 * (`grants === undefined || grants.has("<name>")`). Optional for contexts built outside a runner; every
 	 * runner-built context has it.
 	 */
 	readonly session?: ExtensionSessionFacts;
@@ -825,7 +833,7 @@ export interface ExtensionContext {
 	 */
 	afterSessionStart?(publish: () => void | Promise<void>): void;
 	/** Get resolved image settings from global/project/user overrides. */
-	getImageSettings(): { autoResize: boolean; blockImages: boolean };
+	getImageSettings(): { autoResize: boolean; blockImages: boolean; maxHistoricalImages?: number };
 	/** Manage retry fallback through the SettingsManager owned by this session. */
 	sessionSettings: ExtensionSessionSettings;
 	/** Trigger compaction without awaiting completion. */
@@ -861,6 +869,8 @@ export interface ExtensionContext {
 	getMessageRevision(): number;
 	/** Apply a precomputed compaction result if the optional expected revision is still current. */
 	applyCompaction(precomputed: CompactionResult, options: ApplyCompactionOptions): Promise<ApplyCompactionResult>;
+	/** Record what a model call outside the conversation used, as a session entry the model never sees. */
+	recordUsage?(kind: string, model: Pick<Model<Api>, "provider" | "id">, usage: Usage): void;
 	/** Get the current effective system prompt. */
 	getSystemPrompt(): string;
 	/**
@@ -949,7 +959,8 @@ export type PromptCachePrefixResult =
 /** Request-local transformations shared by normal and compaction provider calls. */
 export interface ProviderRequestPreparation {
 	messages: AgentMessage[];
-	transformPayload(payload: unknown): Promise<unknown>;
+	/** `model` is the request's model, so a `before_provider_request` policy can judge an auxiliary call too. */
+	transformPayload(payload: unknown, model?: Model<Api>): Promise<unknown>;
 	transformHeaders(headers: ProviderHeaders): Promise<ProviderHeaders>;
 }
 
@@ -1789,9 +1800,14 @@ export interface SessionShutdownEvent {
 	signal?: AbortSignal;
 }
 
-/** Fired when the user aborts the session outside an active agent run (retry backoff, compaction, or queued continuation), stopping in-flight work without an agent_end that carries abortSource. Extensions that track run-progress state (e.g. goal) use this to mark their state as user-interrupted. */
+export type HostShutdownCause = { readonly kind: "host_shutdown" };
+
+/** An abort outside a running turn, such as during compaction or with queued input. */
 export interface SessionAbortEvent {
 	type: "session_abort";
+	/** Absent for a user abort. */
+	abortSource?: "system";
+	abortCause?: HostShutdownCause;
 }
 
 /**
@@ -1952,7 +1968,10 @@ export interface ContextWithSystemEvent {
 	messages: AgentMessage[];
 }
 
-/** Fired before a provider request is sent. Can replace the payload. */
+/**
+ * Fired before a provider request is sent. Can replace the payload, or refuse the request by throwing a
+ * `ProviderRequestRefusedError`: the request is not sent and the call fails with that error.
+ */
 export interface BeforeProviderRequestEvent {
 	type: "before_provider_request";
 	payload: unknown;
@@ -2106,6 +2125,11 @@ export interface AgentEndEvent {
 	aborted?: boolean;
 	/** Whether the session will automatically retry or fall back after this end event. */
 	willRetry?: boolean;
+	/**
+	 * Filled on this local event before the next agent_start or agent_settled. A queued turn can
+	 * start in this run or be reserved by an explicit keep. Retained input alone does neither.
+	 */
+	continuation?: "retry" | "queued" | "settled" | "required-compaction";
 	/** Present when the host can attribute the abort to a user action or internal operation. */
 	abortSource?: "user" | "system" | "provider";
 	/**
@@ -2181,12 +2205,33 @@ export interface AgentBeforeSettleEvent extends BoundaryState {
 /** Fired after an agent run has fully settled and no automatic retry, compaction, or queued continuation will run. */
 export interface AgentSettledEvent {
 	type: "agent_settled";
+	/** Local notification window closing. Chain work onto this promise; never await it inside the handler. */
+	readonly deliveryDone?: Promise<void>;
 	/**
 	 * Present when every fallback rung failed and at least one failure was limit-shaped. `resumeAt`
 	 * (epoch ms) is the soonest future reset the run named, or the latest past reset if all passed.
 	 * It is absent only when no reset was collected. Outage-only exhaustion keeps provider recovery.
 	 */
 	fallbackExhausted?: { resumeAt?: number };
+}
+
+/**
+ * The run waits before it tries the provider again (senpi#8791): how long, which attempt, and whether the provider
+ * named a rate or usage limit (`rate_limit`) or another failure (`retry`). Never the provider's words.
+ */
+export interface AutoRetryStartEvent {
+	type: "auto_retry_start";
+	attempt: number;
+	maxAttempts: number;
+	delayMs: number;
+	kind: "rate_limit" | "retry";
+}
+
+/** The wait an `auto_retry_start` announced is over: the retry ran (`success`) or was given up. */
+export interface AutoRetryEndEvent {
+	type: "auto_retry_end";
+	success: boolean;
+	attempt: number;
 }
 
 export type UIPromptKind = "select" | "confirm" | "input" | "editor" | "custom" | "question";
@@ -2514,7 +2559,7 @@ interface ToolResultEventBase {
 	/** Set when another tool (for example a codemode script) issued this call. */
 	parentToolCallId?: string;
 	input: Record<string, unknown>;
-	content: (TextContent | ImageContent)[];
+	content: InputContent[];
 	/**
 	 * Machine-readable result for tools that declare an `outputSchema`. Handlers that redact
 	 * `content` should also replace this; replacing `content` alone drops it.
@@ -2663,6 +2708,8 @@ export type ExtensionEvent =
 	| AgentEndEvent
 	| AgentBeforeSettleEvent
 	| AgentSettledEvent
+	| AutoRetryStartEvent
+	| AutoRetryEndEvent
 	| SessionControlWakeEvent
 	| ExternalMessageAdmittedEvent
 	| UIPromptStartEvent
@@ -2730,7 +2777,7 @@ export type UserBashEventResult =
  * longer match. Return it along with `content` to keep it.
  */
 export interface ToolResultEventResult {
-	content?: (TextContent | ImageContent)[];
+	content?: InputContent[];
 	details?: unknown;
 	structuredContent?: JsonValue;
 	isError?: boolean;
@@ -3154,6 +3201,16 @@ export interface ExtensionAPI {
 	): () => void;
 	on(event: "agent_end", handler: ExtensionHandler<AgentEndEvent>, options?: HandlerRegistrationOptions): () => void;
 	on(
+		event: "auto_retry_start",
+		handler: ExtensionHandler<AutoRetryStartEvent>,
+		options?: HandlerRegistrationOptions,
+	): () => void;
+	on(
+		event: "auto_retry_end",
+		handler: ExtensionHandler<AutoRetryEndEvent>,
+		options?: HandlerRegistrationOptions,
+	): () => void;
+	on(
 		event: "agent_before_settle",
 		handler: ExtensionHandler<AgentBeforeSettleEvent, AgentBeforeSettleEventResult>,
 		options?: HandlerRegistrationOptions,
@@ -3279,9 +3336,21 @@ export interface ExtensionAPI {
 	// Tool Registration
 	// =========================================================================
 
+	/** Register one standalone kernel global during factory load, without publishing a tool. */
+	registerEvalBinding(binding: EvalBinding): void;
+	/** Bootstrap metadata only; dispatch callbacks never enter the kernel. */
+	getEvalBindings(): readonly EvalBindingInfo[];
+	/** Host bridge only: supply a live, host-validated cell scope. */
+	dispatchEvalBinding(name: string, input: JsonValue, scope: EvalBindingScope): Promise<JsonValue | ImageContent>;
+
 	/** Register a tool that the LLM can call. */
 	registerTool<TParams extends TSchema = TSchema, TDetails = unknown, TState = any>(
 		tool: ToolDefinition<TParams, TDetails, TState>,
+	): void;
+
+	/** Validate a catalog before publishing its definitions with one synchronous registry refresh. */
+	registerTools?<TParams extends TSchema, TDetails, TState>(
+		tools: readonly ToolDefinition<TParams, TDetails, TState>[],
 	): void;
 
 	/** Register migration guidance returned when an intentionally removed tool is called. */
@@ -3518,7 +3587,9 @@ export interface ExtensionAPI {
 
 	/**
 	 * Execute an active tool through the same validation, tool_call, permission, and
-	 * tool_result pipeline used by model-dispatched tool calls.
+	 * tool_result pipeline used by model-dispatched tool calls. The run is ephemeral:
+	 * the result goes only to the caller; no toolCall/toolResult entry is appended to
+	 * the session and no transcript row is rendered, so it is absent on resume (senpi#1565).
 	 */
 	executeTool<TDetails = unknown>(
 		toolName: string,
@@ -3843,7 +3914,7 @@ interface ProviderModelConfigBase {
 	/** API endpoint URL override for this model. */
 	baseUrl?: string;
 	/** Supported input types (`"video"` only for chat models that declare it). */
-	input: ("text" | "image" | "video")[];
+	input: Model<Api>["input"];
 	/** Provider input limits and cache-safe image preprocessing metadata. */
 	inputLimits?: AnyModel["inputLimits"];
 	/** Per-million-token cost rates and optional request-wide input pricing tiers. */
@@ -4167,6 +4238,7 @@ export interface ExtensionRuntimeState {
 	pendingVirtualModelRegistrations: Array<{ definition: VirtualModelDefinition; extensionPath: string }>;
 	/** Servers registered with `pi.registerMcpServer()`. */
 	mcpServers: McpServerRegistry;
+	evalBindings: EvalBindingRegistry;
 	/** Create an extension context. Throws before the runner binds. */
 	createContext: () => ExtensionContext;
 	/** Throws when this extension instance is stale after runtime replacement. */
@@ -4292,7 +4364,7 @@ export interface ExtensionContextActions {
 	getSessionEnv?: () => Readonly<Record<string, string>> | undefined;
 	getSessionGrants?: () => ReadonlySet<string> | undefined;
 	getDeviceFiles?: () => DeviceFiles;
-	getImageSettings: () => { autoResize: boolean; blockImages: boolean };
+	getImageSettings: () => { autoResize: boolean; blockImages: boolean; maxHistoricalImages?: number };
 	sessionSettings: ExtensionSessionSettings;
 	compact: (options?: CompactOptions) => void;
 	beginCompaction?: (options: BeginCompactionOptions) => AbortSignal | undefined;
@@ -4300,6 +4372,7 @@ export interface ExtensionContextActions {
 	endCompaction?: (options: EndCompactionOptions) => void;
 	getMessageRevision: () => number;
 	applyCompaction: (precomputed: CompactionResult, options: ApplyCompactionOptions) => Promise<ApplyCompactionResult>;
+	recordUsage?: (kind: string, model: Pick<Model<Api>, "provider" | "id">, usage: Usage) => void;
 	getSystemPrompt: () => string;
 	getSystemPromptStablePrefix?: () => string | undefined;
 	getLoadedHookSources: () => LoadedHookSources;
@@ -4341,10 +4414,15 @@ export interface ExtensionCommandContextActions {
 		parentSession?: string;
 		setup?: (sessionManager: SessionManager) => Promise<void>;
 		withSession?: (ctx: ReplacedSessionContext) => Promise<void>;
+		startedBy?: ExtensionRunner;
 	}) => Promise<{ cancelled: boolean }>;
 	fork: (
 		entryId: string,
-		options?: { position?: "before" | "at"; withSession?: (ctx: ReplacedSessionContext) => Promise<void> },
+		options?: {
+			position?: "before" | "at";
+			withSession?: (ctx: ReplacedSessionContext) => Promise<void>;
+			startedBy?: ExtensionRunner;
+		},
 	) => Promise<{ cancelled: boolean }>;
 	navigateTree: (targetId: string, options?: ExtensionTreeNavigationOptions) => Promise<{ cancelled: boolean }>;
 	editAssistantMessage: (
@@ -4355,7 +4433,7 @@ export interface ExtensionCommandContextActions {
 	editUserMessage: ExtensionCommandContext["editUserMessage"];
 	switchSession: (
 		sessionPath: string,
-		options?: { withSession?: (ctx: ReplacedSessionContext) => Promise<void> },
+		options?: { withSession?: (ctx: ReplacedSessionContext) => Promise<void>; startedBy?: ExtensionRunner },
 	) => Promise<{ cancelled: boolean }>;
 	reload: () => Promise<void>;
 }
@@ -4402,6 +4480,7 @@ export interface Extension {
 	/** Only tool hooks with explicit name declarations have entries. */
 	handlerTools?: WeakMap<HandlerFn, ReadonlySet<string>>;
 	tools: Map<string, RegisteredTool>;
+	evalBindings?: Map<string, EvalBinding>;
 	/** Optional for compatibility with extension records created before child modules. */
 	childModules?: Map<string, RegisteredChildModule>;
 	/** Optional for compatibility with extension records created before this additive registry. */

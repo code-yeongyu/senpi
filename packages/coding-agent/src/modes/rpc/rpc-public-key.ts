@@ -10,13 +10,16 @@ import {
 	readProcessStartTime,
 } from "../../utils/process-identity.ts";
 import { authRecord, RPC_AUTH_HEX, RPC_LAUNCH_ID, RpcEndpointAuthError } from "./rpc-auth-proof.ts";
+import { restrictDirectoryToCurrentUser } from "./rpc-key-dir-acl.ts";
 
 const MAX_KEY_RECORD_BYTES = 4096;
 
 /**
  * Key-root rule (#3795, shared with the desktop and omo clients): `<root>` and `<root>/rpc` are checked at their
  * realpath and must be directories owned by this user with no group/other write (0755 is fine); `<root>/rpc/keys`
- * itself must be a real (non-symlink) directory owned by this user with mode exactly 0700.
+ * itself must be a real (non-symlink) directory owned by this user with mode exactly 0700. A Windows stat carries no
+ * owner or mode bits: there each must be a real directory, and publication gives `rpc\keys` an owner-only DACL
+ * (senpi#7571).
  */
 export async function checkRpcKeyDirectory(path: string, privateKeys = false): Promise<void> {
 	const checked = privateKeys ? path : await fs.realpath(path);
@@ -27,11 +30,20 @@ export async function checkRpcKeyDirectory(path: string, privateKeys = false): P
 /** What is wrong with one key-root directory, worded so the message names the fix (senpi#3815 review L6). */
 function keyDirectoryProblem(info: Stats, path: string, privateKeys: boolean): string | undefined {
 	if (!info.isDirectory()) return "is not a directory";
+	if (process.platform === "win32") return undefined;
 	if (info.uid !== process.getuid?.()) return "is not owned by this user";
 	const mode = info.mode & 0o7777;
 	if (privateKeys)
 		return mode === 0o700 ? undefined : `must be mode 0700 (is 0${mode.toString(8)}); run: chmod 700 ${path}`;
 	return (mode & 0o022) === 0 ? undefined : `is writable by group or others; run: chmod go-w ${path}`;
+}
+
+/** A key record file this user owns with mode 0600; on Windows the owner-only DACL of `rpc\keys` stands for both. */
+function privateRecord(info: Stats): boolean {
+	return (
+		info.isFile() &&
+		(process.platform === "win32" || (info.uid === process.getuid?.() && (info.mode & 0o7777) === 0o600))
+	);
 }
 
 async function checkRpcKeyParents(root: string): Promise<void> {
@@ -52,12 +64,7 @@ export async function readRpcKeyRecord(
 		const handle = await fs.open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
 		try {
 			const info = await handle.stat();
-			if (
-				!info.isFile() ||
-				info.uid !== process.getuid?.() ||
-				(info.mode & 0o7777) !== 0o600 ||
-				info.size > MAX_KEY_RECORD_BYTES
-			)
+			if (!privateRecord(info) || info.size > MAX_KEY_RECORD_BYTES)
 				throw new RpcEndpointAuthError("unsafe_key_record", path);
 			const record = authRecord(JSON.parse(await handle.readFile("utf8")));
 			if (
@@ -115,9 +122,10 @@ export class RpcPublicEndpoint {
 			await fs.mkdir(keys, { recursive: true, mode: 0o700 });
 			// An existing keys directory this user owns is tightened; a symlink or a foreign one is refused.
 			const directory = await fs.lstat(keys);
-			if (!directory.isDirectory() || directory.uid !== process.getuid?.())
+			if (!directory.isDirectory() || (process.platform !== "win32" && directory.uid !== process.getuid?.()))
 				throw new RpcEndpointAuthError("unsafe_key_record", keys);
-			if ((directory.mode & 0o7777) !== 0o700) await fs.chmod(keys, 0o700);
+			if (process.platform === "win32") await restrictDirectoryToCurrentUser(keys);
+			else if ((directory.mode & 0o7777) !== 0o700) await fs.chmod(keys, 0o700);
 			await checkRpcKeyDirectory(keys, true);
 			const handle = await fs.open(
 				this.recordPath,
@@ -133,14 +141,15 @@ export class RpcPublicEndpoint {
 						launch_id: this.launchId,
 						key: this.key.toString("hex"),
 						pid: process.pid,
-						process_start: (await readProcessStartTime(process.pid)) ?? null,
+						// Windows records no start identity, as its host registrations do not (docs/rpc.md).
+						process_start:
+							process.platform === "win32" ? null : ((await readProcessStartTime(process.pid)) ?? null),
 						endpoint: this.endpoint,
 						created_at: new Date().toISOString(),
 					}),
 				);
 				await handle.sync();
-				const info = await handle.stat();
-				if (!info.isFile() || info.uid !== process.getuid?.() || (info.mode & 0o7777) !== 0o600)
+				if (!privateRecord(await handle.stat()))
 					throw new RpcEndpointAuthError("unsafe_key_record", this.recordPath);
 			} finally {
 				await handle.close();

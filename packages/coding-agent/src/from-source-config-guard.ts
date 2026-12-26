@@ -1,6 +1,6 @@
 import { homedir } from "os";
 import { join } from "path";
-import { CONFIG_DIR_NAME, ENV_AGENT_DIR, isBunBinary } from "./config.ts";
+import { ENV_AGENT_DIR, getBrandHomeDir, isBunBinary } from "./config.ts";
 
 const SOURCE_MODULE_PATTERN = /\.(ts|mts|cts|tsx)$/;
 
@@ -13,7 +13,7 @@ export function targetsRealUserAgentDir(
 	envAgentDir: string | undefined = process.env[ENV_AGENT_DIR],
 	homeDir: string = homedir(),
 ): boolean {
-	return !envAgentDir && agentDir === join(homeDir, CONFIG_DIR_NAME, "agent");
+	return !envAgentDir && agentDir === join(getBrandHomeDir(homeDir), "agent");
 }
 
 /**

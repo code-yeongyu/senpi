@@ -1,6 +1,7 @@
-import type { AssistantMessage, Context } from "@earendil-works/pi-ai";
+import type { Api, AssistantMessage, Context, Model } from "@earendil-works/pi-ai";
 import { replayHistoryImages } from "./cold-seed-images.ts";
 import { appendSdkContentBlocks, neutralizeToolResultText } from "./content-blocks.ts";
+import { splitNewTurn } from "./new-turn.ts";
 import type { PromptCacheTtl } from "./prompt-cache-ttl.ts";
 import type { ContentBlockParam, SDKUserMessage } from "./sdk-boundary.ts";
 import { mapPiToolNameToSdk } from "./tools.ts";
@@ -8,10 +9,14 @@ import { mapPiToolNameToSdk } from "./tools.ts";
 export { mapPiToolNameToSdk } from "./tools.ts";
 
 function contentToText(
-	content: AssistantMessage["content"],
+	message: AssistantMessage,
+	model: Model<Api> | undefined,
 	customToolNameToSdk?: ReadonlyMap<string, string>,
 ): string {
-	return content
+	const sameModel =
+		model && message.provider === model.provider && message.api === model.api && message.model === model.id;
+	return message.content
+		.filter((block) => block.type !== "thinking" || sameModel)
 		.map((block) => {
 			if (block.type === "text") return block.text;
 			if (block.type === "thinking") return block.thinking;
@@ -53,6 +58,8 @@ export const CONTINUE_TURN_INSTRUCTION =
 	'The above is the conversation history so far, provided as context. There is no new user message: the last entries are results of tool calls you made in your current turn, not anything the user sent. Continue that turn as the assistant. Never emit "USER:" or "ASSISTANT:" labels or continue the transcript.';
 
 export type PromptBlockOptions = {
+	/** Flat history bypasses the native message transform. Only replay thinking from this model. */
+	model?: Model<Api>;
 	/**
 	 * Mark the last history text block as a prompt-cache breakpoint with this lifetime. History only grows by
 	 * appending, so the next rebuilt prompt starts with the same bytes up to here and reads them from cache
@@ -72,6 +79,19 @@ function markCacheBreakpoint(blocks: ContentBlockParam[], historyStart: number, 
 	}
 }
 
+/**
+ * Join neighbouring text blocks from `from` on. The API finds an earlier cache entry only within 20 blocks before a
+ * breakpoint, so the results of one wide tool turn may not each add blocks of their own (senpi#2988).
+ */
+function joinTextBlocks(blocks: ContentBlockParam[], from: number): void {
+	for (let index = blocks.length - 1; index > from; index--) {
+		const block = blocks[index];
+		const previous = blocks[index - 1];
+		if (block?.type !== "text" || previous?.type !== "text") continue;
+		blocks.splice(index - 1, 2, { type: "text", text: previous.text + block.text });
+	}
+}
+
 export function buildPromptBlocks(
 	context: Context,
 	customToolNameToSdk?: ReadonlyMap<string, string>,
@@ -82,11 +102,10 @@ export function buildPromptBlocks(
 	const pushText = (text: string): void => {
 		blocks.push({ type: "text", text });
 	};
-	const finalMessage = context.messages.at(-1);
-	const finalUserMessage = finalMessage?.role === "user" ? finalMessage : undefined;
-	const history = finalUserMessage ? context.messages.slice(0, -1) : context.messages;
+	const { historyLength, newTurn } = splitNewTurn(context.messages);
+	const history = context.messages.slice(0, historyLength);
 	// No new user message and the history ends with tool results: a model switch or fallback inside a turn.
-	const continuesTurn = !finalUserMessage && history.at(-1)?.role === "toolResult";
+	const continuesTurn = newTurn.length === 0 && history.at(-1)?.role === "toolResult";
 
 	if (history.length > 0) {
 		const historyStart = blocks.length;
@@ -100,7 +119,10 @@ export function buildPromptBlocks(
 		const replayedImages = replayHistoryImages(history, (name) => mapPiToolNameToSdk(name, customToolNameToSdk), {
 			inProgressTurn: continuesTurn,
 		});
+		let afterToolResult = false;
 		for (const [index, message] of history.entries()) {
+			const continuesToolResults = afterToolResult;
+			afterToolResult = message.role === "toolResult";
 			if (message.role === "user") {
 				pushPrefix("USER:");
 				if (!appendContentBlocks(blocks, replayedImages.history.get(index) ?? message.content))
@@ -108,9 +130,10 @@ export function buildPromptBlocks(
 				continue;
 			}
 			if (message.role === "assistant") {
+				const text = contentToText(message, options.model, customToolNameToSdk);
+				if (text.length === 0) continue;
 				pushPrefix("ASSISTANT:");
-				const text = contentToText(message.content, customToolNameToSdk);
-				if (text.length > 0) pushText(text);
+				pushText(text);
 				continue;
 			}
 			if (message.role === "configurationUpdate" || message.role === "system") continue;
@@ -121,6 +144,7 @@ export function buildPromptBlocks(
 			if (!appendContentBlocks(blocks, replayedImages.history.get(index) ?? message.content))
 				pushText("(see attached image)");
 			neutralizeToolResultText(blocks, toolResultStart);
+			joinTextBlocks(blocks, toolResultStart - (continuesToolResults ? 2 : 1));
 		}
 		if (options.cacheBreakpoint !== undefined) markCacheBreakpoint(blocks, historyStart, options.cacheBreakpoint);
 		pushText(CONVERSATION_HISTORY_CLOSER);
@@ -136,12 +160,11 @@ export function buildPromptBlocks(
 		pushText(toolWatchNote.trim());
 		pushText("\n</recovered_tool_results>");
 	}
-	pushText(
-		history.at(-1)?.role === "toolResult" && !finalUserMessage
-			? CONTINUE_TURN_INSTRUCTION
-			: RESPOND_TO_USER_INSTRUCTION,
-	);
-	if (finalUserMessage && !appendContentBlocks(blocks, finalUserMessage.content)) pushText("(see attached image)");
+	// Both sentences speak of what stands above them; a first message has nothing above it.
+	if (blocks.length > 0) pushText(continuesTurn ? CONTINUE_TURN_INSTRUCTION : RESPOND_TO_USER_INSTRUCTION);
+	for (const message of newTurn) {
+		if (!appendContentBlocks(blocks, message.content)) pushText("(see attached image)");
+	}
 	return blocks;
 }
 

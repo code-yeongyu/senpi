@@ -23,7 +23,14 @@ export default mergeConfig(
 			],
 			// test/manual-qa/ holds real-surface QA drivers, not default-suite tests (test/AGENTS.md).
 			// Run one explicitly with SENPI_MANUAL_QA=1 npx vitest run test/manual-qa/<file>.
-			exclude: [...configDefaults.exclude, ...(process.env.SENPI_MANUAL_QA ? [] : ["test/manual-qa/**"])],
+			exclude: [
+				...configDefaults.exclude,
+				...(process.env.SENPI_MANUAL_QA ? [] : ["test/manual-qa/**"]),
+				// Only an explicit path opts in, even when the executable is missing at collection.
+				...(process.argv.some((arg) => arg.replaceAll("\\", "/").split("/").includes("shell-conformance"))
+					? []
+					: ["test/shell-conformance/**"]),
+			],
 			// Tests run offline by default; opt in with allowNetwork() from test/test-network-env.ts.
 			// Vitest runs on Node, so the Node.js runtime notice is off unless a test unstubs it.
 			env: { PI_OFFLINE: "1", PI_SKIP_RUNTIME_NOTICE: "1" },

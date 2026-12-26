@@ -40,8 +40,8 @@ type GoogleApiType = "google-generative-ai" | "google-vertex";
  * Thinking level for Gemini 3 models.
  * Mirrors Google's ThinkingLevel enum values.
  */
-export type GoogleApiThinkingLevel = "THINKING_LEVEL_UNSPECIFIED" | "MINIMAL" | "LOW" | "MEDIUM" | "HIGH";
-export type ResolvedGoogleThinkingLevel = Exclude<ThinkingLevel, "xhigh" | "max">;
+export type GoogleApiThinkingLevel = "THINKING_LEVEL_UNSPECIFIED" | "MINIMAL" | "LOW" | "MEDIUM" | "HIGH" | "XHIGH";
+export type ResolvedGoogleThinkingLevel = Exclude<ThinkingLevel, "max" | "persistent">;
 
 const GOOGLE_SDK_THINKING_LEVEL_MAP: Record<GoogleApiThinkingLevel, GoogleSdkThinkingLevel> = {
 	THINKING_LEVEL_UNSPECIFIED: GoogleSdkThinkingLevel.THINKING_LEVEL_UNSPECIFIED,
@@ -49,10 +49,12 @@ const GOOGLE_SDK_THINKING_LEVEL_MAP: Record<GoogleApiThinkingLevel, GoogleSdkThi
 	LOW: GoogleSdkThinkingLevel.LOW,
 	MEDIUM: GoogleSdkThinkingLevel.MEDIUM,
 	HIGH: GoogleSdkThinkingLevel.HIGH,
+	// The pinned @google/genai enum stops at HIGH; its members are the wire strings, so send XHIGH verbatim.
+	XHIGH: "XHIGH" as GoogleSdkThinkingLevel,
 };
 
 /** Resolve a supported pi level or model-specific Google mapping to a standard Google level. */
-export function resolveGoogleThinkingLevel<T extends GoogleApiType>(
+export function resolveGoogleThinkingLevel<T extends GoogleApiType | "google-interactions">(
 	model: Model<T>,
 	level: ThinkingLevel,
 ): ResolvedGoogleThinkingLevel {
@@ -63,6 +65,7 @@ export function resolveGoogleThinkingLevel<T extends GoogleApiType>(
 		case "low":
 		case "medium":
 		case "high":
+		case "xhigh":
 			return resolvedLevel;
 		default:
 			throw new Error(
@@ -81,6 +84,8 @@ export function toGoogleThinkingLevel(level: ResolvedGoogleThinkingLevel): Googl
 			return "MEDIUM";
 		case "high":
 			return "HIGH";
+		case "xhigh":
+			return "XHIGH";
 	}
 }
 
@@ -132,8 +137,8 @@ export function retainThoughtSignature(existing: string | undefined, incoming: s
 	return existing;
 }
 
-// Thought signatures must be base64 for Google APIs (TYPE_BYTES).
-const base64SignaturePattern = /^[A-Za-z0-9+/]+={0,2}$/;
+// Google bytes fields accept both standard and URL-safe base64.
+const base64SignaturePattern = /^[A-Za-z0-9+/_-]+={0,2}$/;
 
 function isValidThoughtSignature(signature: string | undefined): boolean {
 	if (!signature) return false;
@@ -275,25 +280,14 @@ export function convertMessages<T extends GoogleApiType>(
 						...(thoughtSignature && { thoughtSignature }),
 					});
 				} else if (block.type === "thinking") {
-					// Only keep as thinking block if same provider AND same model
-					// Otherwise convert to plain text (no tags to avoid model mimicking them)
-					if (isSameProviderAndModel) {
-						const thoughtSignature = resolveThoughtSignature(isSameProviderAndModel, block.thinkingSignature);
-						// Same rule as text blocks: an empty thinking block is dropped only when it
-						// carries no signature (mirrors the anthropic converter's handling).
-						if ((!block.thinking || block.thinking.trim() === "") && !thoughtSignature) continue;
-						parts.push({
-							thought: true,
-							text: sanitizeSurrogates(block.thinking),
-							...(thoughtSignature && { thoughtSignature }),
-						});
-					} else {
-						// Cross-provider/model: the signature is unusable, empty blocks stay dropped.
-						if (!block.thinking || block.thinking.trim() === "") continue;
-						parts.push({
-							text: sanitizeSurrogates(block.thinking),
-						});
-					}
+					// transformMessages drops foreign thinking. Empty signed parts still carry replay state.
+					const thoughtSignature = resolveThoughtSignature(isSameProviderAndModel, block.thinkingSignature);
+					if ((!block.thinking || block.thinking.trim() === "") && !thoughtSignature) continue;
+					parts.push({
+						thought: true,
+						text: sanitizeSurrogates(block.thinking),
+						...(thoughtSignature && { thoughtSignature }),
+					});
 				} else if (block.type === "toolCall") {
 					if (replayUnsignedToolCallsAsText) {
 						// Describe a past action without modeling a tool invocation in assistant prose.

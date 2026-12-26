@@ -52,7 +52,7 @@ import {
 } from "../utils/github-copilot-tool-limit.ts";
 import { shortHash } from "../utils/hash.ts";
 import { headersToRecord } from "../utils/headers.ts";
-import { parseStreamingJson } from "../utils/json-parse.ts";
+import { parseStreamingJson, StreamingJsonAccumulator } from "../utils/json-parse.ts";
 import { getPiUserAgent } from "../utils/pi-user-agent.ts";
 import {
 	getOpenAICompletionsCompat as getCompat,
@@ -68,7 +68,12 @@ import { retryProviderStreamRequest } from "../utils/provider-retry.ts";
 import { reportedCount } from "../utils/reported-count.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
 import { getSystemMessageText, renderSystemMessageUpdate } from "../utils/text.ts";
-import { primeStreamUntilContent, sendWithForcedToolChoiceFallback } from "../utils/tool-choice-fallback.ts";
+import {
+	observeStreamErrors,
+	primeStreamUntilContent,
+	recordForcedToolChoiceStreamError,
+	sendWithForcedToolChoiceFallback,
+} from "../utils/tool-choice-fallback.ts";
 import {
 	normalizeToolParametersForMoonshot,
 	normalizeToolParametersForOpenAICompat,
@@ -508,9 +513,10 @@ function toReplayableReasoningDetails(details: readonly OpenAIReasoningDetail[])
 
 type OpenAICompletionsReasoningField = "reasoning" | "reasoning_content" | "reasoning_text";
 
+/** In stream precedence order: a delta's thinking comes from the first non-empty field. */
 const OPENAI_COMPLETIONS_REASONING_FIELDS: readonly OpenAICompletionsReasoningField[] = [
-	"reasoning",
 	"reasoning_content",
+	"reasoning",
 	"reasoning_text",
 ];
 
@@ -579,6 +585,20 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 			}
 		};
 
+		interface ToolCallScratch {
+			argumentParser?: StreamingJsonAccumulator<ToolCall["arguments"]>;
+			customInput?: {
+				property: string;
+				jsonBuffer: GrammarToolInputJsonBuffer;
+			};
+			streamIndex?: number;
+		}
+		// Parse state lives beside the blocks, never on them: every event carries the live `output`, so a field on
+		// a block reaches whatever serializes that event, at whatever moment it runs (senpi#9324).
+		const toolCallScratch = new Map<ToolCall, ToolCallScratch>();
+
+		let sentForcedToolChoice = false;
+		let providerStreamError = false;
 		try {
 			const clientAuth = resolveOpenAIClientAuth(model.provider, options?.apiKey, options?.headers);
 			const compat = getCompat(model);
@@ -624,7 +644,9 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 				body: OpenAICompletionsRequestParams,
 				requestConfig: typeof requestOptions,
 			) => { withResponse(): Promise<{ data: AsyncIterable<ChatCompletionChunk>; response: Response }> };
-			const createStream = async (body: OpenAICompletionsRequestParams) => {
+			const createStream = async (
+				body: OpenAICompletionsRequestParams,
+			): Promise<{ data: AsyncIterable<ChatCompletionChunk>; response: Response }> => {
 				const { data, response } = await awaitProviderTransport(
 					() => createChatCompletion(body, requestOptions).withResponse(),
 					openAICompatibleProviderDiagnosticFromError,
@@ -637,13 +659,11 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 					params,
 					acceptsForcedToolChoice: compat.supportsForcedToolChoice !== false,
 					isForced: isForcedOpenAICompletionsToolChoice,
-					// A keepalive gateway answers 200 and refuses a forced choice in-band (senpi#2801): a forced
-					// request is read up to its first content so that refusal can still be retried.
-					send: async (sentParams) => {
-						const created = await createStream(sentParams);
-						if (!isForcedOpenAICompletionsToolChoice(sentParams.tool_choice)) return created;
-						return { ...created, data: await primeStreamUntilContent(created.data, chatChunkHasContent) };
-					},
+					send: createStream,
+					prime: async (created) => ({
+						...created,
+						data: await primeStreamUntilContent(created.data, chatChunkHasContent),
+					}),
 				});
 				params = sent.params;
 				return sent.result;
@@ -659,17 +679,10 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 				},
 				{ maxRetries: options?.maxRetries, maxRetryDelayMs: options?.maxRetryDelayMs, signal: options?.signal },
 			);
+			sentForcedToolChoice = isForcedOpenAICompletionsToolChoice(params.tool_choice);
 			stream.push({ type: "start", partial: output });
 
-			interface StreamingToolCallBlock extends ToolCall {
-				partialArgs?: string;
-				customInput?: {
-					property: string;
-					jsonBuffer: GrammarToolInputJsonBuffer;
-				};
-				streamIndex?: number;
-			}
-			type StreamingBlock = TextContent | ThinkingContent | StreamingToolCallBlock;
+			type StreamingBlock = TextContent | ThinkingContent | ToolCall;
 			type StreamingToolCallDelta = {
 				index?: number;
 				id?: string;
@@ -686,23 +699,27 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 			let hasFinishReason = false;
 			const deferredTextDeltas: string[] = [];
 			const deferredThinkingDeltas: string[] = [];
-			const deferredToolCallDeltas = new Map<StreamingToolCallBlock, string[]>();
-			const toolCallBlocksByIndex = new Map<number, StreamingToolCallBlock>();
-			const toolCallBlocksById = new Map<string, StreamingToolCallBlock>();
+			const deferredToolCallDeltas = new Map<ToolCall, string[]>();
+			const toolCallBlocksByIndex = new Map<number, ToolCall>();
+			const toolCallBlocksById = new Map<string, ToolCall>();
+			const scratchOf = (block: ToolCall): ToolCallScratch => {
+				let scratch = toolCallScratch.get(block);
+				if (!scratch) {
+					scratch = {};
+					toolCallScratch.set(block, scratch);
+				}
+				return scratch;
+			};
 			const blocks = output.content as StreamingBlock[];
 			const getContentIndex = (block: StreamingBlock) => blocks.indexOf(block);
-			const getCustomToolCallInput = (block: StreamingToolCallBlock): string => {
-				const property = block.customInput?.property;
+			const getCustomToolCallInput = (block: ToolCall): string => {
+				const property = scratchOf(block).customInput?.property;
 				if (property === undefined) return "";
 				const value = block.arguments[property];
 				return typeof value === "string" ? value : "";
 			};
-			const appendCustomToolCallInput = (
-				block: StreamingToolCallBlock,
-				nextInput: string,
-				close: boolean,
-			): string | undefined => {
-				const customInput = block.customInput;
+			const appendCustomToolCallInput = (block: ToolCall, nextInput: string, close: boolean): string | undefined => {
+				const customInput = scratchOf(block).customInput;
 				if (!customInput) return undefined;
 				const delta = appendGrammarToolInputJsonDelta(
 					customInput.jsonBuffer,
@@ -734,7 +751,8 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 						partial: output,
 					});
 				} else if (block.type === "toolCall") {
-					if (block.customInput) {
+					const scratch = scratchOf(block);
+					if (scratch.customInput) {
 						const delta = appendCustomToolCallInput(block, getCustomToolCallInput(block), true);
 						if (delta !== undefined) {
 							stream.push({
@@ -745,13 +763,9 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 							});
 						}
 					} else {
-						block.arguments = parseStreamingJson(block.partialArgs);
+						block.arguments = parseStreamingJson(scratch.argumentParser?.raw);
 					}
-					// Finalize in-place and strip the scratch buffers so replay only
-					// carries parsed arguments.
-					delete block.partialArgs;
-					delete block.customInput;
-					delete block.streamIndex;
+					toolCallScratch.delete(block);
 					stream.push({
 						type: "toolcall_end",
 						contentIndex,
@@ -826,12 +840,13 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 						id: toolCall.id || "",
 						name,
 						arguments: hasCustomInput ? { [customInputProperty]: "" } : {},
-						partialArgs: hasCustomInput ? undefined : "",
+					};
+					toolCallScratch.set(block, {
 						customInput: hasCustomInput
 							? { property: customInputProperty, jsonBuffer: { input: "", started: false, closed: false } }
 							: undefined,
 						streamIndex,
-					};
+					});
 					if (streamIndex !== undefined) {
 						toolCallBlocksByIndex.set(streamIndex, block);
 					}
@@ -848,8 +863,9 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 						});
 					}
 				}
-				if (streamIndex !== undefined && block.streamIndex === undefined) {
-					block.streamIndex = streamIndex;
+				const scratch = scratchOf(block);
+				if (streamIndex !== undefined && scratch.streamIndex === undefined) {
+					scratch.streamIndex = streamIndex;
 					toolCallBlocksByIndex.set(streamIndex, block);
 				}
 				if (toolCall.id) {
@@ -858,14 +874,14 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 				if (!block.name && name) {
 					block.name = name;
 				}
-				if (toolCall.custom && !toolCall.function && !block.customInput) {
+				if (toolCall.custom && !toolCall.function && !scratch.customInput) {
 					const customInputProperty = grammarToolInputProperties.get(block.name) ?? "input";
 					block.arguments = { [customInputProperty]: "" };
-					block.customInput = {
+					scratch.customInput = {
 						property: customInputProperty,
 						jsonBuffer: { input: "", started: false, closed: false },
 					};
-					delete block.partialArgs;
+					scratch.argumentParser = undefined;
 				}
 				return block;
 			};
@@ -900,7 +916,9 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 				}
 			};
 
-			for await (const chunk of openaiStream) {
+			for await (const chunk of observeStreamErrors(openaiStream, () => {
+				providerStreamError = true;
+			})) {
 				await options?.onProviderStreamEvent?.(chunk, model);
 				if (!chunk || typeof chunk !== "object") continue;
 
@@ -939,10 +957,9 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 						typeof choice.delta.content === "string" && choice.delta.content.length > 0
 							? choice.delta.content
 							: null;
-					const reasoningFields = ["reasoning_content", "reasoning", "reasoning_text"];
 					const deltaFields = choice.delta as Record<string, unknown>;
 					let foundReasoningField: string | null = null;
-					for (const field of reasoningFields) {
+					for (const field of OPENAI_COMPLETIONS_REASONING_FIELDS) {
 						const value = deltaFields[field];
 						if (typeof value === "string" && value.length > 0) {
 							foundReasoningField = field;
@@ -1013,8 +1030,9 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 							let delta = "";
 							if (toolCall.function?.arguments) {
 								delta = toolCall.function.arguments;
-								block.partialArgs = (block.partialArgs ?? "") + toolCall.function.arguments;
-								block.arguments = parseStreamingJson(block.partialArgs);
+								const scratch = scratchOf(block);
+								scratch.argumentParser ??= new StreamingJsonAccumulator();
+								block.arguments = scratch.argumentParser.append(delta);
 							} else if (toolCall.custom?.input) {
 								const nextInput = getCustomToolCallInput(block) + toolCall.custom.input;
 								delta = appendCustomToolCallInput(block, nextInput, false) ?? "";
@@ -1063,6 +1081,7 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 				output.stopReason = output.content.some((block) => block.type === "toolCall") ? "toolUse" : "stop";
 			}
 			if (output.stopReason === "error") {
+				if (output.rawStopReason === "error") providerStreamError = true;
 				throw new Error(output.errorMessage || "Provider returned an error stop reason");
 			}
 			if ((compat.supportsFinishReason && !hasFinishReason) || output.stopReason === "pending") {
@@ -1077,14 +1096,16 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 					applyStreamedReasoningDetails(block);
 				}
 				delete (block as { index?: number }).index;
-				// Streaming scratch buffers are only used during parsing; never persist them.
-				delete (block as { partialArgs?: string }).partialArgs;
-				delete (block as { customInput?: unknown }).customInput;
-				delete (block as { streamIndex?: number }).streamIndex;
+			}
+			for (const [block, { argumentParser }] of toolCallScratch) {
+				if (argumentParser) block.arguments = parseStreamingJson(argumentParser.raw);
 			}
 			output.stopReason = options?.signal?.aborted ? "aborted" : "error";
 			const providerDiagnostic = output.stopReason === "error" ? readProviderDiagnostic(error) : undefined;
 			if (providerDiagnostic !== undefined) output.providerDiagnostic = providerDiagnostic;
+			if (providerStreamError) {
+				recordForcedToolChoiceStreamError(output, sentForcedToolChoice, error);
+			}
 			output.errorMessage = withGitHubCopilotFailureNote(
 				formatGitHubCopilotToolLimitError(output, formatProviderError(normalizeProviderError(error))),
 				model.provider,
@@ -1266,7 +1287,7 @@ function buildParams(
 		}
 	}
 
-	if (options?.temperature !== undefined) {
+	if (options?.temperature !== undefined && compat.supportsSamplingParams) {
 		params.temperature = options.temperature;
 	}
 
@@ -1275,8 +1296,8 @@ function buildParams(
 		if (compat.zaiToolStream) {
 			params.tool_stream = true;
 		}
-	} else if (!options?.omitEmptyTools && hasToolHistory(context.messages)) {
-		// Anthropic (via LiteLLM/proxy) requires tools param when conversation has tool_calls/tool_results
+	} else if (!options?.omitEmptyTools && !compat.omitEmptyTools && hasToolHistory(context.messages)) {
+		// Anthropic proxies require this field with tool history. Compaction and endpoints that reject [] opt out.
 		params.tools = [];
 	}
 
@@ -1459,6 +1480,9 @@ function buildParams(
 
 	// Last so custom keys override the named request fields. Per-request keys override model defaults.
 	Object.assign(params, model.samplingParams, options?.samplingParams);
+	if (!compat.supportsSamplingParams) {
+		for (const key of ["temperature", "top_p", "top_k"]) Reflect.deleteProperty(params, key);
+	}
 
 	return params;
 }

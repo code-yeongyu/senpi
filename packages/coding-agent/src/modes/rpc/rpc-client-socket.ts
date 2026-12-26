@@ -6,11 +6,11 @@ import {
 	sendSocketHandshake,
 	socketSecretPath,
 } from "./socket-transport.ts";
-import { socketNeedsHandshake } from "./tui-socket.ts";
+import { isTuiControlSocket } from "./tui-socket.ts";
 
-/** Public POSIX authentication and the unchanged TUI/Windows raw-secret connection path. */
+/** A host endpoint's launch-key authentication, on every platform, or a terminal endpoint's secret-first path. */
 export async function connectRpcClientSocket(path: string, options: RpcKeyOptions): Promise<Socket> {
-	if (!socketNeedsHandshake(path)) return (await connectAuthenticatedRpcSocket(path, undefined, options)).socket;
+	if (!isTuiControlSocket(path)) return (await connectAuthenticatedRpcSocket(path, undefined, options)).socket;
 	const secret = await readSocketSecret(socketSecretPath(path));
 	const socket = createConnection(resolveSocketTransportAddress(path, process.platform, secret));
 	await new Promise<void>((resolve, reject) => {

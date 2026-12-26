@@ -113,6 +113,13 @@ async function attachPrompts(parsed: Args, autoResizeImages: boolean): Promise<A
 	const [first, ...rest] = parsed.messages;
 	const prompts: AttachPrompt[] = rest.map((text) => ({ text }));
 	if (parsed.fileArgs.length === 0) return first === undefined ? prompts : [{ text: first }, ...prompts];
-	const { text, images } = await processFileArguments(parsed.fileArgs, { autoResizeImages });
-	return [{ text: `${text}${first ?? ""}`, ...(images.length > 0 ? { images } : {}) }, ...prompts];
+	const { text, images, content } = await processFileArguments(parsed.fileArgs, { autoResizeImages });
+	return [
+		{
+			text: `${text}${first ?? ""}`,
+			...(images.length > 0 ? { images } : {}),
+			...(content.length ? { content } : {}),
+		},
+		...prompts,
+	];
 }

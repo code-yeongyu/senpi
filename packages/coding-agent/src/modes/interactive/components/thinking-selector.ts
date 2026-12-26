@@ -28,6 +28,7 @@ const LEVEL_DESCRIPTIONS: Record<ThinkingLevel, string> = {
 	high: "Deep reasoning (~16k tokens)",
 	xhigh: "Extended reasoning (~32k tokens or native xhigh effort)",
 	max: "Maximum reasoning",
+	persistent: "Persistent reasoning for long-running requests",
 };
 
 /**

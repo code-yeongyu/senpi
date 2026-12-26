@@ -45,9 +45,8 @@ function reserve(host: RouterContext, path: string): Bound | undefined {
 	return bound;
 }
 
-/** The handle a dormant row of `sessionPath` is listed under, the one an open in flight loads it under included. */
-export function dormantHandle(host: RouterContext, sessionPath: string): string | undefined {
-	const path = key(sessionPath);
+/** Use the same canonical path that passed the listing's route and loaded-session checks. */
+export function dormantHandle(host: RouterContext, path: string): string | undefined {
 	return (book(host).byPath.get(path) ?? reserve(host, path))?.handle;
 }
 

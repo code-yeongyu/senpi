@@ -343,6 +343,14 @@ export function sessionRetryFallbackError(value: unknown): string | undefined {
 	const record = value as Record<string, unknown>;
 	if (typeof record.modelFallback !== "boolean") return shape;
 	if (record.modelConfigFallback !== undefined && typeof record.modelConfigFallback !== "boolean") return shape;
+	const reasons = record.retryReasons;
+	if (
+		reasons !== undefined &&
+		(!Array.isArray(reasons) ||
+			reasons.length > 3 ||
+			reasons.some((reason) => !["rate_limit", "overloaded", "server_error"].includes(reason)))
+	)
+		return "retryFallback.retryReasons must list rate_limit, overloaded or server_error.";
 	const chains = record.fallbackChains;
 	if (typeof chains !== "object" || chains === null || Array.isArray(chains)) return shape;
 	const entries = Object.entries(chains as Record<string, unknown>);

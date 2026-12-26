@@ -25,7 +25,9 @@ import { CONFIG_DIR_NAME, getAgentDir, isBunBinary, isBundledNode, isBunRuntime,
 // NOTE: This import works because loader.ts exports are NOT re-exported from index.ts,
 // avoiding a circular dependency. Extensions can import from @code-yeongyu/senpi.
 import * as _bundledPiCodingAgent from "../../index.ts";
+import { isRuntimePrepareChild } from "../../runtime-snapshot/prepare-child.ts";
 import { resolvePath } from "../../utils/paths.ts";
+import { bundledBuiltinExtensions } from "../bundled-resources.ts";
 import { createEventBus, type EventBus, EXTENSION_RPC_EVENT_CHANNEL, type ExtensionRpcEvent } from "../event-bus.ts";
 import type { ExecOptions } from "../exec.ts";
 import { execCommand } from "../exec.ts";
@@ -47,6 +49,7 @@ import { McpServerRegistry } from "./mcp-server-registry.ts";
 import { SENPI_SUBPATH_MODULES } from "./senpi-subpath-modules.ts";
 import { readPermissionPreset } from "./builtin/permission-system/preset-registry.ts";
 import type { PermissionPresetName } from "./builtin/permission-system/types.ts";
+import { type EvalBinding, EvalBindingError, EvalBindingRegistry } from "./eval-bindings.ts";
 import type { EvalHandleHost } from "./eval-handle-host.ts";
 import { ownedBy, runOwnedBy } from "./extension-handle-ledger.ts";
 import { resolveGeneratedDefaultExtensionFactory } from "./generated-default-shim.ts";
@@ -93,6 +96,7 @@ import type {
 	RegisteredCommand,
 	RegisteredMcpServer,
 	RegisteredMcpServerDeclaration,
+	RegisteredTool,
 	SendMessageItem,
 	SendMessageOptions,
 	SendMessageReceipt,
@@ -366,6 +370,7 @@ export function createExtensionRuntime(): ExtensionRuntime {
 		pendingNativeProviderRegistrations: [],
 		pendingVirtualModelRegistrations: [],
 		mcpServers: new McpServerRegistry(),
+		evalBindings: new EvalBindingRegistry(),
 		createContext: notInitialized,
 		assertActive,
 		invalidate: (message) => {
@@ -375,6 +380,7 @@ export function createExtensionRuntime(): ExtensionRuntime {
 				"This extension ctx is stale after session replacement or reload. Do not use a captured pi or command ctx after ctx.newSession(), ctx.fork(), ctx.switchSession(), or ctx.reload(). For newSession, fork, and switchSession, move post-replacement work into withSession and use the ctx passed to withSession. For reload, do not use the old ctx after await ctx.reload().";
 			for (const unsubscribe of eventBusUnsubscribers) unsubscribe();
 			eventBusUnsubscribers.clear();
+			runtime.evalBindings.invalidate();
 			runtime.evalHandleHost = undefined;
 			runtimeFactories.delete(runtime);
 		},
@@ -502,6 +508,39 @@ function createExtensionAPI(
 		loadingUnsubscribers.length = 0;
 	};
 
+	function prepareTool(tool: ToolDefinition): RegisteredTool {
+		if (tool.name === "tool_search" && extension.sourceInfo.source !== "builtin") {
+			throw new Error('Tool name "tool_search" is reserved for the builtin tool-search extension.');
+		}
+		if (typeof tool.parameters !== "object" || tool.parameters === null || Array.isArray(tool.parameters)) {
+			throw new Error(
+				`Tool "${tool.name}" registered by extension "${extension.path}" must define an object parameter schema.`,
+			);
+		}
+		if (tool.runs !== undefined) assertExtensionSide(extension, tool.runs, `tool "${tool.name}"`);
+		return {
+			definition: Object.assign(Object.create(Object.getPrototypeOf(tool)), tool, {
+				execute: ownedBy(extension, tool.execute),
+			}),
+			sourceInfo: extension.sourceInfo,
+		};
+	}
+
+	function registerTools(tools: readonly ToolDefinition[]): void {
+		runtime.assertActive();
+		if (tools.length === 0) return;
+		// Validate the entire catalog before publishing any of it. A refresh rebuilds every tool and the prompt.
+		const prepared = new Map<string, RegisteredTool>();
+		for (const tool of tools) {
+			if (!tool) throw new TypeError("Missing tool definition in registration batch.");
+			const registered = prepareTool(tool);
+			runtime.evalBindings.checkTool(extension, registered);
+			prepared.set(tool.name, registered);
+		}
+		for (const [name, tool] of prepared) extension.tools.set(name, tool);
+		runtime.refreshTools();
+	}
+
 	const api = {
 		cwd,
 		sessionKind: session.sessionKind,
@@ -612,25 +651,27 @@ function createExtensionAPI(
 			applyRuntimeChange(() => runtime.secretResolvers.register(registration, extension.path));
 		},
 
-		registerTool(tool: ToolDefinition): void {
-			runtime.assertActive();
-			if (tool.name === "tool_search" && extension.sourceInfo.source !== "builtin") {
-				throw new Error('Tool name "tool_search" is reserved for the builtin tool-search extension.');
-			}
-			if (typeof tool.parameters !== "object" || tool.parameters === null || Array.isArray(tool.parameters)) {
-				throw new Error(
-					`Tool "${tool.name}" registered by extension "${extension.path}" must define an object parameter schema.`,
-				);
-			}
-			if (tool.runs !== undefined) assertExtensionSide(extension, tool.runs, `tool "${tool.name}"`);
-			extension.tools.set(tool.name, {
-				definition: Object.assign(Object.create(Object.getPrototypeOf(tool)), tool, {
-					execute: ownedBy(extension, tool.execute),
-				}),
-				sourceInfo: extension.sourceInfo,
-			});
-			runtime.refreshTools();
+		registerEvalBinding(binding: EvalBinding): void {
+			assertActive();
+			if (state !== "loading") throw new Error("Register eval bindings during extension load.");
+			runtime.evalBindings.stage(extension, binding);
 		},
+		getEvalBindings() {
+			assertActive();
+			return runtime.evalBindings.list();
+		},
+		async dispatchEvalBinding(...[name, input, scope]: Parameters<ExtensionAPI["dispatchEvalBinding"]>) {
+			assertActive();
+			if (scope.sessionId !== runtime.createContext().sessionManager.getSessionId()) {
+				throw new EvalBindingError(name, "wrong_session");
+			}
+			return runtime.evalBindings.dispatch(name, input, scope);
+		},
+
+		registerTool(tool: ToolDefinition): void {
+			registerTools([tool]);
+		},
+		registerTools,
 
 		registerLazyToolActivator(activator: LazyToolActivator): void {
 			runtime.assertActive();
@@ -1103,10 +1144,12 @@ function createExtensionAPI(
 			if (deviceMachineStaged && runtime.deviceMachine !== undefined) {
 				throw new DeviceMachineConflictError(runtime.deviceMachine.extensionPath, extension.path);
 			}
+			runtime.evalBindings.validate(extension);
 			for (const [name, value] of pendingFlagValues) {
 				if (!runtime.flagValues.has(name)) runtime.flagValues.set(name, value);
 			}
 			for (const apply of pendingRuntimeChanges) apply();
+			runtime.evalBindings.publish(extension);
 			state = "active";
 			clearPending();
 		},
@@ -1134,7 +1177,7 @@ async function createExtensionModuleImporter(): Promise<ExtensionModuleImporter>
 		);
 	}
 	const { createJiti } = await importNodeOnlyApi("jiti/static");
-	return createJiti(import.meta.url, {
+	const importer = createJiti(import.meta.url, {
 		moduleCache: false,
 		// Compiled binaries and the bundled Node distribution use embedded modules.
 		// Source TypeScript reuses host modules and root tsconfig paths. Unbundled
@@ -1145,6 +1188,15 @@ async function createExtensionModuleImporter(): Promise<ExtensionModuleImporter>
 				? { alias: getAliases(), virtualModules: VIRTUAL_MODULES, tsconfigPaths: true }
 				: { alias: getAliases() }),
 	});
+	if (isBundledNode && isRuntimePrepareChild()) {
+		// Keep the pack reader and its decompressed output out of long-lived sessions and Bun.
+		const codemode = bundledBuiltinExtensions.find((extension) => extension.id === "codemode");
+		if (codemode) {
+			const { prepareCodemodeImporter } = await import("./prepared-jiti.ts");
+			await prepareCodemodeImporter(importer, codemode.resolvePackage);
+		}
+	}
+	return importer;
 }
 
 async function loadExtensionModule(extensionPath: string, getImporter: () => Promise<ExtensionModuleImporter>) {

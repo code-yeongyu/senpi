@@ -45,7 +45,13 @@ function isLiveCellStatus(status: CellStatus): boolean {
 }
 
 export function hasLiveCell(details: EvalToolDetails | undefined): boolean {
-	return (details?.cells ?? []).some((cell) => isLiveCellStatus(cell.status) && cell.startedAt !== undefined);
+	return liveCellStartedAt(details) !== undefined;
+}
+
+/** When the first running cell started; undefined when no cell runs. */
+export function liveCellStartedAt(details: EvalToolDetails | undefined): number | undefined {
+	return (details?.cells ?? []).find((cell) => isLiveCellStatus(cell.status) && cell.startedAt !== undefined)
+		?.startedAt;
 }
 
 export function cellPresentation(status: CellStatus, spinnerFrame: number | undefined): StatusPresentation {

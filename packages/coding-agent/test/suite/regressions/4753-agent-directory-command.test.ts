@@ -41,6 +41,8 @@ function fixture(input: { readonly selector?: string; readonly project?: boolean
 		PATH: process.env.PATH,
 		HOME: home,
 		USERPROFILE: home,
+		// Bun 1.5 reads the account database for userInfo(). Model the harness recording this synthetic home.
+		SENPI_TEST_AGENT_DIR_GUARD_HOME: home,
 		PI_OFFLINE: "1",
 		BUN_RUNTIME_TRANSPILER_CACHE_PATH: sharedTranspilerCache(),
 		NODE_COMPILE_CACHE: join(root, "compile-cache"),
@@ -95,6 +97,29 @@ afterAll(() => {
 });
 
 describe("read-only agent-directory command", () => {
+	it("answers malformed direct metadata requests before loading stale extension containment", () => {
+		const box = fixture({ branded: true });
+		const preload = join(box.root, "no-provider.mjs");
+		writeFileSync(
+			preload,
+			`Bun.plugin({
+				name: "no-provider",
+				setup(build) {
+					build.onLoad({ filter: /stale-extension-containment\\.ts$/, namespace: "file" }, () => {
+						throw new Error("metadata must not load stale extension containment");
+					});
+				}
+			});`,
+		);
+		const result = spawnSync(
+			"bun",
+			["--preload", preload, join(packageRoot, "src/cli-main.ts"), "config", "agent-dir", "--json", "extra"],
+			{ cwd: box.cwd, env: box.env, encoding: "utf8", timeout: 10_000 },
+		);
+		expect(result.status, exit(result)).toBe(2);
+		expect(JSON.parse(result.stdout)).toMatchObject({ ok: false, code: "invalid_arguments" });
+	});
+
 	it.each([
 		{ selector: "SENPI_CODING_AGENT_DIR", branded: false, project: false, rule: "environment" },
 		{ selector: "PI_CODING_AGENT_DIR", branded: false, project: false, rule: "environment" },
@@ -199,7 +224,7 @@ describe("read-only agent-directory command", () => {
 			},
 		);
 
-		// senpi#8527: Bun answers `$HOME` for the account lookup, so the harness records the real home and the guard
+		// senpi#8527: older Bun versions answer `$HOME` for the account lookup, so the harness records the real home and the guard
 		// protects that one too. A redirected `$HOME` must not hide the account's config directory.
 		it("refuses the recorded account home's config directory when HOME points elsewhere", () => {
 			const box = fixture({ branded: true });

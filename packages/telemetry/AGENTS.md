@@ -3,7 +3,6 @@
 `@earendil-works/pi-telemetry` (private). Vendor-neutral telemetry contracts and typed
 schema utilities: explicit context/span types, a NOOP context, an in-memory reference
 adapter, and compile-time schema inference. No exporter, backend, or global state.
-Score 11: distinct domain — dense type-level API with strict lifecycle invariants.
 
 ## STRUCTURE
 
@@ -13,7 +12,7 @@ src/index.ts        TelemetryContext/Span types, schema definitions, defineTelem
 src/noop.ts         NOOP_TELEMETRY_CONTEXT
 src/memory.ts       InMemoryTelemetryContext, RecordedTelemetrySpan/Event
 src/testing/        createTelemetryAdapterConformance — adapter conformance suite (subpath ./testing)
-test/               telemetry + conformance Vitest files
+test/               telemetry and adapter conformance tests (Vitest imports, Bun runner)
 ```
 
 ## INVARIANTS
@@ -50,8 +49,6 @@ test/               telemetry + conformance Vitest files
 
 ## COMMANDS
 
-- `bun run test` (native Bun with per-file isolation), `bun run build`, `bun run clean`.
+- From this package, use `bun run test`. `test/telemetry.test.ts` and `test/conformance.test.ts` import the Vitest API, but the package script runs `bun test --isolate` through the repository wrapper.
+- `bun run build` compiles with `tsc`; `bun run clean` removes `dist/`.
 - Repository-wide `bun run check` from root after changes.
-
----
-Generated: 2026-08-24 | Commit `baf15a54d`

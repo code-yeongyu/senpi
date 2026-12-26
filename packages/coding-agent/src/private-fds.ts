@@ -14,15 +14,20 @@ const STATE = Symbol.for("senpi.private-fds.v3");
 export type PrivateFdEntry = number | readonly [number, number] | null;
 
 /**
- * Recorded after the Windows compiled-runtime proof and old-parser control passed on Bun 1.4.4 (senpi main run
- * 41147881849, #4898). Every Bun bump invalidates this proof automatically; re-run both before recording the new version.
+ * The Bun versions whose compiled-runtime proof and old-parser control passed on Windows: 1.4.4 in senpi main run
+ * 41147881849 (#4898), 1.4.5 in run 49411095155, job 152086537941 (#7163), and 1.5.0 in run 50463891948,
+ * job 155711751694 (#9019). A proof stays valid for the Bun it ran
+ * on, so a host still on an older proven Bun (an embedder pinning its own runtime) keeps the pair. Record a new Bun
+ * only after re-running both proofs on it.
  */
-const WINDOWS_PRIVATE_FD_PAIR_PROVEN: { readonly bun: string } | false = { bun: "1.4.4" };
+const WINDOWS_PRIVATE_FD_PAIR_PROVEN: { readonly bun: readonly string[] } | false = {
+	bun: ["1.4.4", "1.4.5", "1.5.0"],
+};
 
 interface PrivateFdInspection {
 	readonly platform: NodeJS.Platform;
 	readonly bun: string | undefined;
-	readonly proven: { readonly bun: string } | false;
+	readonly proven: { readonly bun: readonly string[] } | false;
 	readonly ipc: number | null | undefined;
 	readonly isSocket: (fd: number) => boolean;
 	readonly isPipe: (fd: number) => boolean;
@@ -113,7 +118,8 @@ function inspectEntry(
 		if (
 			runtime.platform !== "win32" ||
 			runtime.proven === false ||
-			runtime.bun !== runtime.proven.bun ||
+			runtime.bun === undefined ||
+			!runtime.proven.bun.includes(runtime.bun) ||
 			fd.length !== 2 ||
 			!inRange(fd[0]) ||
 			!inRange(fd[1]) ||

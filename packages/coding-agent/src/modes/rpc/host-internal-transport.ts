@@ -61,9 +61,11 @@ export function internalHostTransport(
 		...(bootstrap?.lifetimeFd === undefined ? {} : { lifetimeFd: bootstrap.lifetimeFd }),
 	};
 	// Supervised means holding the internal key, which only the launching supervisor can hand over and no descendant
-	// inherits; a host without it is a public endpoint whatever its environment says (senpi#3815 review L4).
+	// inherits; a host without it is a public endpoint whatever its environment says (senpi#3815 review L4). Windows
+	// has no key to hand over: there a supervised host's socket is its supervisor's private hop, and only an
+	// unsupervised one is public (senpi#7571).
 	const publicEndpoint =
-		endpoint !== undefined && process.platform !== "win32" && bootstrap === undefined
+		endpoint !== undefined && bootstrap === undefined && (process.platform !== "win32" || configured === undefined)
 			? new RpcPublicEndpoint(endpoint.agentDir, endpoint.socket)
 			: undefined;
 	return {
@@ -87,7 +89,16 @@ export function internalHostTransport(
 						// A host_busy refusal is still flushing its frame and closes the socket itself (senpi#7168).
 						if (!socket.writableEnded) socket.destroy();
 					});
-			} else if (secret) authenticateSocket(socket, secret, () => accept(undefined, "proven"));
+			} else if (secret)
+				// A public pipe still admits a client of an earlier release by its secret; any other first frame must prove
+				// the launch key (senpi#7571).
+				authenticateSocket(
+					socket,
+					secret,
+					() => accept(undefined, "proven"),
+					publicEndpoint &&
+						(() => accept(new PublicRpcConnection(socket, publicEndpoint, true).stream, "in_band")),
+				);
 			else if (publicEndpoint) accept(new PublicRpcConnection(socket, publicEndpoint).stream, "in_band");
 			else accept();
 		},

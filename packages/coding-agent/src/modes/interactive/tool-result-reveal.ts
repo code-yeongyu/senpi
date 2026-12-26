@@ -1,6 +1,7 @@
+import { steadyInterval, type Ticker } from "@earendil-works/pi-tui";
 import type { ToolExecutionComponent } from "./components/tool-execution.ts";
 import type { ToolExecutionResult } from "./components/tool-execution-types.ts";
-import { BlockUnitCounter, DEFAULT_SMOOTH_FPS, MAX_SMOOTH_FPS, MIN_SMOOTH_FPS, nextStep } from "./streaming-reveal.ts";
+import { BlockUnitCounter, DEFAULT_SMOOTH_FPS, MIN_SMOOTH_FPS, nextStep } from "./streaming-reveal.ts";
 
 type ToolResultRevealComponent = Pick<ToolExecutionComponent, "updateResult">;
 
@@ -39,7 +40,7 @@ export class ToolResultRevealController {
 	readonly #getSmoothStreamingFps: () => number;
 	readonly #requestRender: () => void;
 	readonly #states = new Map<string, ToolResultRevealState>();
-	#timer: NodeJS.Timeout | undefined;
+	#timer: Ticker | undefined;
 	#timerFps: number | undefined;
 
 	constructor(options: ToolResultRevealControllerOptions) {
@@ -136,23 +137,19 @@ export class ToolResultRevealController {
 
 	#startTimer(restart: boolean): void {
 		const configuredFps = this.#getSmoothStreamingFps();
-		const fps = Number.isFinite(configuredFps)
-			? Math.min(MAX_SMOOTH_FPS, Math.max(MIN_SMOOTH_FPS, configuredFps))
-			: DEFAULT_SMOOTH_FPS;
+		const fps = Number.isFinite(configuredFps) ? Math.max(MIN_SMOOTH_FPS, configuredFps) : DEFAULT_SMOOTH_FPS;
 		if (!restart && this.#timer !== undefined && this.#timerFps === fps) return;
 		this.#stopTimer();
 		const now = performance.now();
 		for (const state of this.#states.values()) {
 			if (state.revealed < state.unitCounter.count(0, state.text)) state.lastTickAt = now;
 		}
-		const timer = setInterval(() => this.#tick(), 1000 / fps);
-		timer.unref();
-		this.#timer = timer;
+		this.#timer = steadyInterval(1000 / fps, () => this.#tick());
 		this.#timerFps = fps;
 	}
 
 	#stopTimer(): void {
-		if (this.#timer !== undefined) clearInterval(this.#timer);
+		this.#timer?.stop();
 		this.#timer = undefined;
 		this.#timerFps = undefined;
 	}

@@ -8,10 +8,12 @@ import { createHarness, type Harness } from "../harness.ts";
 // omo#10832: a gateway that still routes a model but has no account with capacity for it answers
 // `400 unknown provider for model ...`, a model configuration error. With `retry.modelConfigFallback` on, the turn
 // continues on the next designated rung that is another model, with the same transcript, so a tool that already ran
-// is never run again. Off (the default), the turn ends as senpi#4282 requires.
+// is never run again. Off (the default), the turn ends as senpi#4282 requires. That gateway's pool refills on its
+// own, so with the setting on the failing model first gets one retry after the profile's backoff (omo#17080).
 
 const primary = "faux/faux-1";
 const unknownProvider = '400 {"error":{"message":"unknown provider for model faux-1","type":"invalid_request_error"}}';
+const modelMissing = '404 {"error":{"message":"The model `faux-1` does not exist","code":"model_not_found"}}';
 
 function countingTool(runs: string[]): AgentTool {
 	return {
@@ -32,9 +34,16 @@ describe("omo#10832 retry.modelConfigFallback", () => {
 		while (harnesses.length > 0) harnesses.pop()?.cleanup();
 	});
 
+	const failed = (errorMessage: string) => fauxAssistantMessage("", { stopReason: "error", errorMessage });
+
 	async function toolThenUnknownProvider(
 		chain: readonly string[],
 		modelConfigFallback: boolean | undefined,
+		afterTool: readonly ReturnType<typeof fauxAssistantMessage>[] = [
+			failed(unknownProvider),
+			failed(unknownProvider),
+			fauxAssistantMessage("rung answer"),
+		],
 	): Promise<{ harness: Harness; runs: string[] }> {
 		const runs: string[] = [];
 		const harness = await createHarness({
@@ -54,17 +63,38 @@ describe("omo#10832 retry.modelConfigFallback", () => {
 		registerFallbackModels(harness, "other-faux", ["faux-2"]);
 		harness.setResponses([
 			fauxAssistantMessage(fauxToolCall("count_once", {}), { stopReason: "toolUse" }),
-			fauxAssistantMessage("", { stopReason: "error", errorMessage: unknownProvider }),
-			fauxAssistantMessage("rung answer"),
+			...afterTool,
 		]);
 		await harness.session.prompt("hello");
 		return { harness, runs };
 	}
 
-	it("on: continues the turn on the next rung after a tool ran, without running the tool again", async () => {
-		const { harness, runs } = await toolThenUnknownProvider(["other-faux/faux-2"], true);
+	it("on: retries the same model once when the pool answers again, without a hop or a second tool run", async () => {
+		const { harness, runs } = await toolThenUnknownProvider(["other-faux/faux-2"], true, [
+			failed(unknownProvider),
+			fauxAssistantMessage("pool refilled"),
+		]);
+
+		expect(harness.faux.getCallLog().map((call) => call.modelId)).toEqual(["faux-1", "faux-1", "faux-1"]);
+		expect(runs).toEqual(["ran"]);
+		expect(harness.eventsOfType("retry_fallback_applied")).toEqual([]);
+		expect(harness.session.state.messages.at(-1)).toMatchObject({ role: "assistant", stopReason: "stop" });
+	});
+
+	it("on: any other model_config wording hops at once, with no same-model retry", async () => {
+		const { harness } = await toolThenUnknownProvider(["other-faux/faux-2"], true, [
+			failed(modelMissing),
+			fauxAssistantMessage("rung answer"),
+		]);
 
 		expect(harness.faux.getCallLog().map((call) => call.modelId)).toEqual(["faux-1", "faux-1", "faux-2"]);
+		expect(harness.eventsOfType("retry_fallback_applied").map((event) => event.to)).toEqual(["other-faux/faux-2"]);
+	});
+
+	it("on: after the one retry also fails, continues the turn on the next rung without running the tool again", async () => {
+		const { harness, runs } = await toolThenUnknownProvider(["other-faux/faux-2"], true);
+
+		expect(harness.faux.getCallLog().map((call) => call.modelId)).toEqual(["faux-1", "faux-1", "faux-1", "faux-2"]);
 		expect(runs).toEqual(["ran"]);
 		expect(harness.eventsOfType("retry_fallback_applied").map((event) => event.to)).toEqual(["other-faux/faux-2"]);
 		expect(harness.session.state.messages.at(-1)).toMatchObject({ role: "assistant", stopReason: "stop" });
@@ -81,6 +111,7 @@ describe("omo#10832 retry.modelConfigFallback", () => {
 	it("on: ends the turn when the next rung is the same model on the same provider", async () => {
 		const { harness, runs } = await toolThenUnknownProvider([`${primary}:high`], true);
 
+		// No other model to continue to, so the empty-pool retry (which precedes a hop) never starts either.
 		expect(harness.faux.getCallLog().map((call) => call.modelId)).toEqual(["faux-1", "faux-1"]);
 		expect(runs).toEqual(["ran"]);
 		expect(harness.eventsOfType("retry_fallback_applied")).toEqual([]);
@@ -118,10 +149,7 @@ describe("omo#10832 retry.modelConfigFallback", () => {
 			timestamp: 1,
 		});
 		harness.session.agent.state.messages = (await harness.sessionManager.buildSessionContext()).messages;
-		harness.setResponses([
-			fauxAssistantMessage("", { stopReason: "error", errorMessage: unknownProvider }),
-			fauxAssistantMessage("same model again"),
-		]);
+		harness.setResponses([failed(modelMissing), fauxAssistantMessage("same model again")]);
 
 		await harness.session.prompt("hello");
 

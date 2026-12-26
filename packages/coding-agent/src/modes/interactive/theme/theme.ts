@@ -458,6 +458,7 @@ export class Theme {
 			case "xhigh":
 				return (str: string) => this.fg("thinkingXhigh", str);
 			case "max":
+			case "persistent":
 				return (str: string) => this.fg("thinkingMax", str);
 			default:
 				return (str: string) => this.fg("thinkingOff", str);
@@ -768,6 +769,11 @@ export const theme: Theme = new Proxy({} as Theme, {
 		return Reflect.get(t, prop);
 	},
 });
+
+/** The active theme instance. Every theme switch or reload installs a new one, so caches of styled text key on it. */
+export function getActiveTheme(): Theme | undefined {
+	return (globalThis as Record<symbol, Theme | undefined>)[THEME_KEY];
+}
 
 function setGlobalTheme(t: Theme): void {
 	(globalThis as Record<symbol, Theme>)[THEME_KEY] = t;
@@ -1139,7 +1145,7 @@ export function getMarkdownTheme(): MarkdownTheme {
  * message does not hold its own copy. Not exported from the package; extensions call `getMarkdownTheme()`.
  */
 export function sharedMarkdownTheme(): MarkdownTheme {
-	const active = (globalThis as Record<symbol, Theme>)[THEME_KEY];
+	const active = getActiveTheme();
 	if (active === undefined) return createMarkdownTheme();
 	if (sharedMarkdownThemeEntry?.for !== active) {
 		sharedMarkdownThemeEntry = { for: active, markdown: Object.freeze(createMarkdownTheme()) };

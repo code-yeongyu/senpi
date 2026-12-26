@@ -7,6 +7,7 @@ import {
 	isClaudeHaiku55Model,
 	isClaudeOpus5Model,
 	isClaudeOpus55Model,
+	isClaudeOpus56Model,
 	isClaudeSonnet55Model,
 	isDeepseekV4Flash0731Model,
 	isDeepseekV4FlashModel,
@@ -15,6 +16,7 @@ import {
 	isGemini4ArgonModel,
 	isGlm52Model,
 	isGlm53Model,
+	isGpt6BaseAstraModel,
 	isGpt6FamilyModel,
 	isGpt62Model,
 	isGpt63Model,
@@ -80,7 +82,10 @@ export function resolvePresetName(input: {
 	if (isClaudeFable5Model(model.id)) {
 		return "claude-fable-5";
 	}
-	// The dotted release must resolve before the generic opus-5 substring.
+	// The dotted releases must resolve before the generic opus-5 substring.
+	if (isClaudeOpus56Model(model.id)) {
+		return "claude-opus-5-6";
+	}
 	if (isClaudeOpus55Model(model.id)) {
 		return "claude-opus-5-5";
 	}
@@ -140,6 +145,7 @@ const FULL_SHARED_SECTION_PRESETS: ReadonlySet<ResolvedPresetName> = new Set<Res
 	"claude-fable-5",
 	"claude-fable-5-1",
 	"claude-fable-5-2",
+	"claude-opus-5-6",
 	"claude-opus-5-5",
 	"claude-opus-5",
 	"claude-opus-4-8",
@@ -151,6 +157,11 @@ const FULL_SHARED_SECTION_PRESETS: ReadonlySet<ResolvedPresetName> = new Set<Res
 /** The shared-section wording a preset declares; no preset (the default prompt) renders `diet`. */
 export function presetSharedSections(name: ResolvedPresetName | undefined): SharedSections {
 	return name !== undefined && FULL_SHARED_SECTION_PRESETS.has(name) ? "full" : "diet";
+}
+
+/** The saved preset name also covers Sol and Luna. Only a base Astra model uses the 6.2 core. */
+export function presetCoreName(name: ResolvedPresetName, model?: ModelWithPromptPresetMetadata): ResolvedPresetName {
+	return name === "gpt-6-astra" && model && isGpt6BaseAstraModel(model) ? "gpt-6.2" : name;
 }
 
 /**
@@ -169,10 +180,14 @@ const NO_HANDOFF_BLOCK_PRESETS: ReadonlySet<ResolvedPresetName> = new Set([
 	"deepseek-v4-1-flash",
 ]);
 
-export function presetHandoffCueKind(name: ResolvedPresetName | undefined): HandoffCueKind {
+export function presetHandoffCueKind(
+	name: ResolvedPresetName | undefined,
+	model?: ModelWithPromptPresetMetadata,
+): HandoffCueKind {
 	if (name === undefined) return "default";
-	if (GPT_BLOCK_HANDOFF_PRESETS.has(name)) return "gpt-block";
-	if (NO_HANDOFF_BLOCK_PRESETS.has(name)) return "none";
+	const core = presetCoreName(name, model);
+	if (GPT_BLOCK_HANDOFF_PRESETS.has(core)) return "gpt-block";
+	if (NO_HANDOFF_BLOCK_PRESETS.has(core)) return "none";
 	return "default";
 }
 
@@ -210,8 +225,11 @@ const TODO_RULE_OWNER_PRESETS: ReadonlySet<ResolvedPresetName> = new Set<Resolve
 	"deepseek-v4-1-flash",
 ]);
 
-export function presetOwnsTodoRules(name: ResolvedPresetName | undefined): boolean {
-	return name !== undefined && TODO_RULE_OWNER_PRESETS.has(name);
+export function presetOwnsTodoRules(
+	name: ResolvedPresetName | undefined,
+	model?: ModelWithPromptPresetMetadata,
+): boolean {
+	return name !== undefined && TODO_RULE_OWNER_PRESETS.has(presetCoreName(name, model));
 }
 
 export type PromptPresetModelCase = {
@@ -243,6 +261,7 @@ export const PROMPT_PRESET_MODEL_CASES: readonly PromptPresetModelCase[] = [
 	{ providerID: "anthropic", modelID: "claude-fable-5", preset: "claude-fable-5" },
 	{ providerID: "anthropic", modelID: "claude-fable-5.1", preset: "claude-fable-5-1" },
 	{ providerID: "anthropic", modelID: "claude-fable-5.2", preset: "claude-fable-5-2" },
+	{ providerID: "anthropic", modelID: "claude-opus-5.6", preset: "claude-opus-5-6" },
 	{ providerID: "anthropic", modelID: "claude-opus-5.5", preset: "claude-opus-5-5" },
 	{ providerID: "anthropic", modelID: "claude-opus-5", preset: "claude-opus-5" },
 	{ providerID: "anthropic", modelID: "claude-sonnet-5.5", preset: "claude-sonnet-5-5" },
@@ -286,6 +305,7 @@ export const AUTO_RESOLVED_PRESET_NAMES: readonly ResolvedPresetName[] = [
 	"claude-fable-5",
 	"claude-fable-5-1",
 	"claude-fable-5-2",
+	"claude-opus-5-6",
 	"claude-opus-5-5",
 	"claude-opus-5",
 	"claude-sonnet-5-5",

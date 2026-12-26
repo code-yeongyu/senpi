@@ -156,7 +156,7 @@ export function inProcessRuntimeFactory(): {
 			session: {
 				...fakeSessionBase({ ...options, sessionManager: manager }),
 				isFastModeActive: () => false,
-				agent: { state: {} },
+				agent: { state: { messages: [] } },
 				getContextUsage: () => undefined,
 				favoriteModels: [],
 				scopedModels: [],

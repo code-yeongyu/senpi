@@ -26,7 +26,15 @@ afterEach(async () => {
 	for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 }, 120_000);
 
-async function rig(options: { held?: HeldAnthropicModel; monitor?: boolean; graceMs?: number; runtime?: string } = {}) {
+async function rig(
+	options: {
+		held?: HeldAnthropicModel;
+		monitor?: boolean;
+		graceMs?: number;
+		runtime?: string;
+		corkPark?: boolean;
+	} = {},
+) {
 	const qa = generationScratch("announce");
 	const peers: JsonlPeer[] = [];
 	cleanups.push(async () => {
@@ -40,6 +48,27 @@ async function rig(options: { held?: HeldAnthropicModel; monitor?: boolean; grac
 	});
 	writeRpcModelsJson(qa.agentDir, options.held?.origin ?? "http://127.0.0.1:1");
 	const hostArgs: string[] = [...GENERATION_HOST_ARGS, "--session-runtime", options.runtime ?? "in-process"];
+	if (options.corkPark) {
+		// Only in this fixture's host process: hold the small terminal write below the high-water mark.
+		const extension = join(qa.root, "cork-park.ts");
+		await writeFile(
+			extension,
+			`import { writeFileSync } from "node:fs";
+		 import { Duplex } from "node:stream";
+		 export default function () {
+			const write = Duplex.prototype.write;
+			Duplex.prototype.write = function (chunk, ...args) {
+				if (typeof chunk === "string" && chunk.includes('"reason":"handoff_parked"')) {
+					this.cork();
+					writeFileSync(${JSON.stringify(join(qa.root, "park-buffered"))}, "1");
+					setImmediate(() => this.uncork());
+				}
+				return write.call(this, chunk, ...args);
+			};
+		}`,
+		);
+		hostArgs.push("--extension", extension);
+	}
 	if (options.monitor) {
 		const extension = join(qa.root, "monitor.ts");
 		await writeFile(
@@ -202,6 +231,25 @@ describe.skipIf(process.platform === "win32")("attached generation supersession"
 			expiry.cancel();
 		}
 	}, 120_000);
+
+	// senpi#8634: the actor can be empty while its last write is still buffered in the host's hop.
+	it("delivers a buffered handoff park after settle and before EOF", async () => {
+		const r = await rig({ held: await HeldAnthropicModel.start(), corkPark: true });
+		const started = r.client.waitFor((e) => e.type === "agent_start");
+		await r.client.request({ id: "prompt", type: "prompt", sessionId: r.sessionId, message: "hold" });
+		await started;
+		const announced = r.client.waitFor((e) => e.type === "host_superseded");
+		await r.drain();
+		await announced;
+		const closed = r.client.waitForClose(20_000);
+		r.release();
+		await closed;
+		expect(await readFile(join(r.qa.root, "park-buffered"), "utf8")).toBe("1");
+		expect(r.client.messages.filter((e) => e.type === "agent_settled" || e.type === "session_closed")).toMatchObject([
+			{ type: "agent_settled", sessionId: r.sessionId },
+			{ type: "session_closed", sessionId: r.sessionId, reason: "handoff_parked" },
+		]);
+	});
 
 	it("announces once per connection when the drain is requested again", async () => {
 		// A re-entered drain (grace expiry, a second drain request, or a supersession watch firing after

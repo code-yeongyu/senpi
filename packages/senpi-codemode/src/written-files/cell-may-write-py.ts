@@ -1,4 +1,5 @@
 import { isSafeToolName } from "./cell-may-write-tables.ts";
+import { scanPyStringsAndFStrings } from "./py-fstring.ts";
 
 function isSafePyCallable(name: string): boolean {
 	switch (name) {
@@ -166,11 +167,12 @@ function hasUnsafeShellOrMagic(code: string): boolean {
 
 export function pyMayWrite(code: string, isolated: boolean): boolean {
 	if (!isolated && hasUnsafeShellOrMagic(code)) return true;
-	if (/(?<![A-Za-z0-9_])[fFrRbBuU]*[fF](?:"""|'''|"|')/u.test(code)) return true;
-	const stripped = code
-		.replace(/"""[\s\S]*?"""|'''[\s\S]*?'''/gu, '""')
-		.replace(/"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'/gu, '""')
-		.replace(/#[^\n]*/gu, "");
+	const scanned = scanPyStringsAndFStrings(code);
+	if (scanned.kind === "unsafe") return true;
+	for (const expr of scanned.expressions) {
+		if (pyMayWrite(expr, isolated)) return true;
+	}
+	const stripped = scanned.stripped;
 	const localDefs = new Set<string>();
 	for (const match of stripped.matchAll(/\bdef\s+([A-Za-z_]\w*)/gu)) {
 		if (match[1] !== undefined) localDefs.add(match[1]);

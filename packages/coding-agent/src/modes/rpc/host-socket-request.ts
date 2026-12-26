@@ -13,7 +13,7 @@ import {
 	sendSocketHandshake,
 	socketSecretPath,
 } from "./socket-transport.ts";
-import { socketNeedsHandshake } from "./tui-socket.ts";
+import { isTuiControlSocket } from "./tui-socket.ts";
 
 export const PROBE_REQUEST_ID = "ensure-host-probe";
 
@@ -43,7 +43,7 @@ export async function connectAndAsk(
 	options: RpcKeyOptions = {},
 ): Promise<ProbeOutcome> {
 	let secret: Buffer | undefined;
-	if (socketNeedsHandshake(socketPath)) {
+	if (isTuiControlSocket(socketPath)) {
 		try {
 			secret = await readSocketSecret(socketSecretPath(socketPath));
 		} catch {
@@ -52,7 +52,7 @@ export async function connectAndAsk(
 	}
 	let authenticated: Awaited<ReturnType<typeof connectAuthenticatedRpcSocket>> | undefined;
 	const deadline = Date.now() + timeoutMs;
-	if (!socketNeedsHandshake(socketPath)) {
+	if (!isTuiControlSocket(socketPath)) {
 		try {
 			authenticated = await connectAuthenticatedRpcSocket(
 				socketPath,
@@ -135,10 +135,10 @@ export async function connectAndAsk(
 		});
 		socket.once("error", () => finish());
 		socket.once("close", () => finish());
-		// Register the error listener before sending the Windows named-pipe handshake.
-		// When an idle host has already removed its pipe, the handshake write can
+		// Register the error listener before sending a terminal endpoint's secret handshake.
+		// When the endpoint has already removed its pipe, the handshake write can
 		// surface ENOENT immediately; without the listener this probe escapes instead
-		// of becoming the expected "no existing host" result for the next ensure.
+		// of becoming the expected "no endpoint" result.
 		if (secret) sendSocketHandshake(socket, secret);
 		if (authenticated) send();
 		else socket.once("connect", send);

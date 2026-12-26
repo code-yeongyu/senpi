@@ -33,31 +33,36 @@ afterEach(() => vi.restoreAllMocks());
 
 // Regression coverage for #1637; every gated run is released even when the RED assertion fails.
 describe("foreground eval steering", () => {
-	it("detaches immediately on steering without cancelling or releasing its language slot", async () => {
-		const f = fixture();
-		const cancel = vi.spyOn(CellExecution.prototype, "cancel");
-		const execution = f.tool.execute("cell", input, f.caller.signal, undefined, f.context);
-		await f.started;
-		try {
-			f.steering.abort();
-			expect(f.manager.peek("cell").state).toBe("detached");
-			const detached = await execution;
-			expect(detached.details.cells?.[0]?.status).toBe("detached");
-			expect(f.settled).not.toHaveBeenCalled();
-			expect(cancel).not.toHaveBeenCalled();
-			expect(f.kernel.interrupts).toEqual([]);
-			expect(f.manager.liveCells("js")).toMatchObject([{ cellId: "cell", state: "detached" }]);
-			const other = await f.tool.execute("other", { ...input, language: "py" }, undefined, undefined, f.context);
-			expect(other.details.isError).not.toBe(true);
-		} finally {
-			f.kernel.completeDeferredRun(result("cell", "42"));
-			await execution;
-			await f.manager.waitForTerminal("cell");
-			await f.manager.dispose();
-		}
-		expect(f.settled.mock.calls.filter(([event]) => event.cellId === "cell")).toHaveLength(1);
-		expect(f.manager.liveCells("js")).toEqual([]);
-	});
+	// senpi#9412: an explicit on_timeout "error" held the turn against the person's own message.
+	it.each([undefined, "error"] as const)(
+		"detaches immediately on steering without cancelling or releasing its language slot (on_timeout: %s)",
+		async (on_timeout) => {
+			const f = fixture();
+			const cancel = vi.spyOn(CellExecution.prototype, "cancel");
+			const request = on_timeout === undefined ? input : { ...input, on_timeout, timeout: 3000 };
+			const execution = f.tool.execute("cell", request, f.caller.signal, undefined, f.context);
+			await f.started;
+			try {
+				f.steering.abort();
+				expect(f.manager.peek("cell").state).toBe("detached");
+				const detached = await execution;
+				expect(detached.details.cells?.[0]?.status).toBe("detached");
+				expect(f.settled).not.toHaveBeenCalled();
+				expect(cancel).not.toHaveBeenCalled();
+				expect(f.kernel.interrupts).toEqual([]);
+				expect(f.manager.liveCells("js")).toMatchObject([{ cellId: "cell", state: "detached" }]);
+				const other = await f.tool.execute("other", { ...input, language: "py" }, undefined, undefined, f.context);
+				expect(other.details.isError).not.toBe(true);
+			} finally {
+				f.kernel.completeDeferredRun(result("cell", "42"));
+				await execution;
+				await f.manager.waitForTerminal("cell");
+				await f.manager.dispose();
+			}
+			expect(f.settled.mock.calls.filter(([event]) => event.cellId === "cell")).toHaveLength(1);
+			expect(f.manager.liveCells("js")).toEqual([]);
+		},
+	);
 
 	it("keeps waiting with zero cancel calls when the global detached cap is reached", async () => {
 		const f = fixture();
@@ -90,30 +95,27 @@ describe("foreground eval steering", () => {
 		expect(f.settled).toHaveBeenCalledOnce();
 	});
 
-	it.each(["print", "json", "explicit-error", "missing-signal"] as const)(
-		"preserves foreground behavior for %s",
-		async (mode) => {
-			const f = fixture();
-			const context = mode === "print" || mode === "json" ? { ...f.context, mode } : f.context;
-			const execution = f.tool.execute(
-				"cell",
-				mode === "explicit-error" ? { ...input, on_timeout: "error" } : input,
-				undefined,
-				undefined,
-				mode === "missing-signal" ? { ...context, steeringSignal: undefined } : context,
-			);
-			await f.started;
-			try {
-				f.steering.abort();
-				expect(f.manager.peek("cell").state).toBe("running");
-				expect(f.kernel.interrupts).toEqual([]);
-			} finally {
-				f.kernel.completeDeferredRun(result("cell", "42"));
-				await execution;
-				await f.manager.dispose();
-			}
-		},
-	);
+	it.each(["print", "json", "missing-signal"] as const)("preserves foreground behavior for %s", async (mode) => {
+		const f = fixture();
+		const context = mode === "print" || mode === "json" ? { ...f.context, mode } : f.context;
+		const execution = f.tool.execute(
+			"cell",
+			input,
+			undefined,
+			undefined,
+			mode === "missing-signal" ? { ...context, steeringSignal: undefined } : context,
+		);
+		await f.started;
+		try {
+			f.steering.abort();
+			expect(f.manager.peek("cell").state).toBe("running");
+			expect(f.kernel.interrupts).toEqual([]);
+		} finally {
+			f.kernel.completeDeferredRun(result("cell", "42"));
+			await execution;
+			await f.manager.dispose();
+		}
+	});
 
 	it.each(["steer-first", "abort-first"] as const)("retains single caller-abort ownership for %s", async (order) => {
 		const f = fixture();

@@ -60,9 +60,10 @@ export async function beginEffect(
 	ctx: EffectCommandContext,
 	kind: EffectCommandKind,
 	command: { readonly id?: string; readonly type: string; readonly effectId: string },
+	modelRequest?: EffectStatus["modelRequest"],
 ): Promise<EffectBegin | RpcResponse> {
 	try {
-		return await EffectLedger.forSession(ctx.session).begin(kind, command.effectId, command, ctx.by);
+		return await EffectLedger.forSession(ctx.session).begin(kind, command.effectId, command, ctx.by, modelRequest);
 	} catch (cause) {
 		return conflictRefusal(command, cause);
 	}

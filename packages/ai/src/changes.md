@@ -1,3 +1,237 @@
+## 2026-12-25 - Models carry an optional releaseDate (senpi#9674)
+
+### What changed
+
+- `packages/ai/src/types.ts`: `BaseModel` gains optional `releaseDate?: string`, kept verbatim from models.dev (for example `"2026-10-07"`).
+
+### Why
+
+- Clients such as desktop model pickers need the release date on engine-reported model rows; `get_available_models` spreads the model.
+
+### Why an extension could not handle it
+
+- The shared model shape is the package's provider contract.
+
+### Expected merge conflict zones
+
+- LOW: `BaseModel` in `packages/ai/src/types.ts`.
+
+## 2026-12-25 - `UserMessage.retainedAnswers` (senpi#9666)
+
+### What changed
+
+- `packages/ai/src/types.ts`: a request-only field on a compaction summary, holding how many of the usage-reporting answers after it are retained.
+
+### Why
+
+- The estimate sees only messages, and neither their order nor their times tell where the retained part ends.
+
+### Why an extension could not handle it
+
+- The message type belongs to the package.
+
+### Expected merge conflict zones
+
+- LOW: the `UserMessage` interface in `types.ts`.
+
+## 2026-12-23 - The wait a server names is read on a 503 and in a stream error (senpi#9495)
+
+### What changed
+
+- `packages/ai/src/utils/retry-hint.ts`: `parseRetryAfterMsMarker` also reads the marker at the end of a `message` field of a JSON error. A marker in the middle of a message is still ignored.
+
+### Why
+
+- The retry sent the request again after the default backoff instead of the named wait.
+
+### Why an extension could not handle it
+
+- The marker is read inside `packages/ai`.
+
+### Expected merge conflict zones
+
+- LOW: `parseRetryAfterMsMarker`.
+
+## 2026-12-22 - The API provider registry can be captured and put back (part of senpi#9485)
+
+### What changed
+
+- `packages/ai/src/api-registry.ts`: `captureApiProviders()` remembers the entries of the active registry and returns a function that puts them back. `packages/ai/src/compat.ts` exports it.
+
+### Why
+
+- A session reload clears the registry before it loads the next extensions. When that load fails, the extensions still running need their providers back.
+
+### Why an extension could not handle it
+
+- The registry is private to `packages/ai`, and an extension is not told about a load that failed.
+
+### Expected merge conflict zones
+
+- LOW: `packages/ai/src/api-registry.ts` next to `clearApiProviders`, and the export list in `packages/ai/src/compat.ts`.
+
+## 2026-12-22 - `errorCause` gains `config_reference` (senpi#9465)
+
+### What changed
+
+- `packages/ai/src/types.ts`: the `errorCause` union of `AssistantMessage` gains `{ type: "config_reference"; reason: ConfigReferenceReason }`.
+
+### Why
+
+- A key read through a `$file` reference was reported as ready while the engine would refuse the file; a client learned of it only from the failed turn's text.
+
+### Why an extension could not handle it
+
+- The union is the message type of the package.
+
+### Expected merge conflict zones
+
+- LOW: the `errorCause` union in `packages/ai/src/types.ts`.
+
+## 2026-12-21 - Add request-local cache breakpoint metadata (senpi#9268)
+
+### What changed
+
+- `packages/ai/src/types.ts`: adds the request-local prompt cache breakpoint marker to user messages.
+
+### Why
+
+- The immutable append-only summary prefix needs an explicit, typed cache boundary shared by all provider adapters.
+
+### Why an extension could not handle it
+
+- The marker is part of the shared provider message contract.
+
+### Expected merge conflict zones
+
+- LOW: user message metadata in `packages/ai/src/types.ts`.
+
+## 2026-12-18 - Claude models that reject sampling get none on OpenAI-compatible routes (senpi#2928)
+
+### What changed
+
+- `packages/ai/src/types.ts`: `OpenAICompletionsCompat` gains `supportsSamplingParams?: boolean`.
+- `packages/ai/src/utils/prompt-cache-ttl.ts`: `detectOpenAICompletionsCompat` defaults `supportsSamplingParams` to false for `rejectsSamplingParams(model.id)`; `getOpenAICompletionsCompat` passes an explicit `model.compat.supportsSamplingParams` through.
+
+### Why
+
+- Opus 4.7+, Sonnet 5.5 and Haiku 5.5 reject non-default `temperature`/`top_p` and any `top_k`; the OpenAI-compatible gateway rows (OpenRouter `:batch`, Venice, OpenGateway) forwarded a caller's sampling parameters to them.
+
+### Why an extension could not handle it
+
+- The AI package resolves model compatibility before extensions see the request.
+
+### Expected merge conflict zones
+
+- LOW: the compat type and the detection/override lists in `prompt-cache-ttl.ts`.
+
+## 2026-12-09 - Omit empty tools for OpenAI-compatible endpoints that refuse them (senpi#8462)
+
+### What changed
+
+- `packages/ai/src/types.ts`: `OpenAICompletionsCompat` gains `omitEmptyTools?: boolean`.
+- `packages/ai/src/utils/prompt-cache-ttl.ts`: `detectOpenAICompletionsCompat` defaults `omitEmptyTools` to true except for `api.openai.com` and Anthropic-backed models; `getOpenAICompletionsCompat` passes through an explicit `model.compat.omitEmptyTools` override.
+
+### Why
+
+- code-yeongyu/oh-my-openagent#16137: `/btw` side queries fail with HTTP 400 `PARAM_ERROR` on OpenAI-compatible providers (Zhipu GLM, MiniMax, MiMo, Qwen) because an empty `tools` array is sent when the main thread has tool history but the side query has no tools; those providers require the field to be omitted entirely.
+
+### Why an extension could not handle it
+
+- The AI package resolves model compatibility before extensions see the request.
+
+### Expected merge conflict zones
+
+- The model compatibility type and defaults in `packages/ai/src/utils/prompt-cache-ttl.ts`.
+
+## 2026-12-18 - A model_config cause can mark a proxy's empty credential pool (senpi#8865)
+
+### What changed
+
+- `packages/ai/src/types.ts`: `AssistantMessage.errorCause` `model_config` accepts an optional `poolEmpty: true`.
+
+### Why
+
+- A proxy (CLIProxyAPI) answers `unknown provider for model <id>` when its credential pool momentarily has nobody for a model it still lists. The session needs that distinction on the typed cause, because the redacted text is never re-tested (omo#17080).
+
+### Why an extension could not handle it
+
+- The cause is set by the provider stream before any extension sees the message, and the retry decision that reads it lives in the session core.
+
+### Expected merge conflict zones
+
+- LOW: one optional field on the `errorCause` union in `types.ts`.
+
+## 2026-12-17 - `ephemeralSession` request option (senpi#8850)
+
+### What changed
+- `packages/ai/src/types.ts`: `ProviderRequestOptions.ephemeralSession`.
+
+### Why
+Carries "the originating session keeps no transcript" to subprocess-backed providers.
+
+### Why an extension could not handle it
+It is a shared request-option type.
+
+### Expected merge conflict zones
+Low: one optional field next to `sessionGrants`.
+
+## 2026-12-17 - Astra effort map (#8840)
+### What changed
+- `packages/ai/src/types.ts` and `packages/ai/src/models.ts` expose persistent for Astra Responses.
+### Why
+Persistent is distinct from off.
+### Why an extension could not handle it
+SDK callers use the shared capability map directly.
+### Expected merge conflict zones
+Thinking levels and inference.
+
+## 2026-12-17 - Independent media inputs (#8834)
+### What changed
+- `packages/ai/src/types.ts` adds audio and video to input content. `packages/ai/src/cursor/store-migration.ts` selects only supported modalities.
+### Why
+- A video should not require image support.
+### Why an extension could not handle it
+- The message union and migration are shared contracts.
+### Expected merge conflict zones
+- User and tool message content.
+
+## 2026-12-16 - The Devin adapter calls onPayload before it sends (senpi#8465)
+
+### What changed
+
+- `packages/ai/src/api/devin-agent.ts`: awaits `options.onPayload(request, model)` before the chat request is sent, so a request hook can refuse it; the protobuf frame is not rewritten.
+
+### Why
+
+- The adapter never called the hook, so a policy on `before_provider_request` could not hold this provider (security read F3).
+
+### Why an extension could not handle it
+
+- The hook call lives in the adapter.
+
+### Expected merge conflict zones
+
+- LOW: the lines before the chat `fetch`.
+
+## 2026-12-15 - Sign-out abort signal for callers that dispatch with getAuth (senpi#8391)
+
+### What changed
+
+- `packages/ai/src/models.ts`: `Models.signOutSignal(providerId, slotName)` returns the abort signal a sign-out covering that request fires before any token is revoked, or `undefined` when the provider cannot revoke a sign-in. `applyAuth` attaches it through this method instead of reading `SignOutGate` inline.
+
+### Why
+
+- `packages/ai/src/models.ts`: senpi#8391: only `Models.stream`/`complete` carried the sign-out abort signal; a caller that resolves auth with `getAuth` and dispatches to the provider itself had no way to attach it.
+
+### Why an extension could not handle it
+
+- `packages/ai/src/models.ts` owns the sign-out gate and request auth; the gate is private to `Models`.
+
+### Expected merge conflict zones
+
+- LOW: the `Models` interface next to `getAuth`, the new method before `login`, and the signal block at the head of `applyAuth` in `packages/ai/src/models.ts`.
+
 ## 2026-12-05 - Optional details on user messages (senpi#3888)
 
 ### What changed
