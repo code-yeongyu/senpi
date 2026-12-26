@@ -202,6 +202,8 @@ it("reaps the children a terminated worker orphaned, and leaves them when disabl
 	expect(disabled.enabled).toBe(false);
 	expect(disabled.after).toBe(disabled.before);
 	expect(disabled.after).toBeGreaterThan(0);
+	// Listing on Linux reads the stat file of every process on the machine, so it waits until a child has exited.
+	expect(enabled.listedWhileRunning).toBe(process.platform === "linux" ? 0 : 1);
 }, 120_000);
 
 it("looks for children every 5 s while the host has none, and every second while it has some (senpi#3747)", async () => {

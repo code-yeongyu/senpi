@@ -1569,8 +1569,11 @@ directory and `rpc` must be user-owned, non-symlink directories without group/ot
 permission (0755 is supported). Only `rpc/keys` must be 0700. Before publication, the host
 tightens an existing user-owned, non-symlink `rpc/keys` directory to 0700; clients refuse
 unsafe modes rather than changing them.
-The record is exclusively created with `O_NOFOLLOW`, fsynced, and checked to be a user-owned
-regular file with mode 0600. Publication failure closes the endpoint with `key_publication_failed`.
+The record is written to a temporary file in `rpc/keys` (`.<launch_id>.<pid>.tmp`, exclusively created
+with `O_NOFOLLOW`), fsynced, checked to be a user-owned regular file with mode 0600, and then
+hard-linked to `<launch_id>`. A reader that lists the directory finds a complete record or none, and
+skips every name that is not a launch id. On a file system without hard links the record is created in
+place instead. Publication failure closes the endpoint with `key_publication_failed`.
 A group- or other-writable agent directory or `rpc` (for example one created under umask 002) is such a
 failure: the host exits, and its message names the directory and the fix, `chmod go-w <dir>`.
 A Windows stat carries no owner or mode bits. There the agent directory, `rpc` and `rpc\keys` must be real
@@ -1581,7 +1584,8 @@ control to the current user and SYSTEM only: entries another tool added are rese
 A supervised generation also publishes one record for its generation-private route endpoint (its
 `endpoint` names that `route` socket), which a successor authenticates against (senpi#7098).
 Each launch generates a new UUID and a new 32-byte key in memory. Hosts delete only their own
-record; `senpi host gc` also collects records whose process is dead or whose PID has been reused.
+record; `senpi host gc` also collects records whose process is dead or whose PID has been reused, and
+temporary files whose writer is no longer running.
 
 The JSON record is
 `{version:1, launch_id, key, pid, process_start, endpoint, created_at}`:
@@ -2271,7 +2275,8 @@ Three guards decide whether a handoff is attempted at all, and all of them fail 
   (senpi#7428). It refuses `{ action: "refuse", reason: "older_engine", upgradeable: false }` before
   spawning anything when the successor is strictly older, or when either ordinal is not senpi CalVer and the
   successor therefore cannot be proven not older (senpi#7040); `detail` names both engines. An `ensure` with the
-  upgrade policy keeps such a host and writes one `engine order uncomparable` line to stderr. `allowDowngrade` (`host handoff --allow-downgrade`)
+  upgrade policy keeps such a host and writes one `engine order uncomparable` line to stderr. The identical build, with
+  the same version text and ordinal, is not older whatever its version says (senpi#7646). `allowDowngrade` (`host handoff --allow-downgrade`)
   is the caller's explicit consent and skips the check. A host that advertises no ordinal is not judged.
   The successor engine judged is the one the launch about to be spawned reports for itself (senpi#7044): the requester
   first runs that launch with the report-only supervisor argv `--report-engine`, which prints `{ text, ordinal }` as one
@@ -6263,7 +6268,7 @@ stable within the account (`<limit>:<slot>`, for example `codex:primary` or `cla
 (`5h`, `7d`, `7d opus`), the window length in minutes when the provider sent it, `usedPercent` (0-100) and
 `resetsAt` (ISO) when known. ChatGPT subscriptions report them in `x-codex-primary-*`/`x-codex-secondary-*`
 response headers (one family per metered limit); Claude subscriptions in `anthropic-ratelimit-unified-*`
-headers, and through the Claude SDK lane in its `rate_limit_event` messages. A window the latest response did not mention keeps its last value. A poll answers with the account's whole window set and replaces it. `plan` is the plan the usage endpoint names (ChatGPT), when it names one; `error` says why the last poll failed (`auth stale - run /login`, `access token expired; renews on this account's next turn`, `rate limited`, `HTTP <status>`, `timed out`, `unreachable`), and the windows beside it are the last ones reported. The next successful report clears it. Every connection also hears a
+headers, and through the Claude SDK lane in its `rate_limit_event` messages. A window the latest response did not mention keeps its last value, and `windowReportedAt` then maps its `id` to the ISO time it was last reported; the map is absent when every window is as old as `reportedAt`. A poll answers with the account's whole window set and replaces it. `plan` is the plan the usage endpoint names (ChatGPT), when it names one; `error` says why the last poll failed (`auth stale - run /login`, `access token expired; renews on this account's next turn`, `rate limited`, `HTTP <status>`, `timed out`, `unreachable`), and the windows beside it are the last ones reported. The next successful report clears it. Every connection also hears a
 `subscription_limits` record (below) when an account's windows change.
 
 #### get_effect_status

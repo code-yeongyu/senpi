@@ -76,6 +76,16 @@ import {
 	withoutInitialSystemMessage,
 } from "../utils/transcript.ts";
 import {
+	bindReplayedThinking,
+	isThinkingBindingControlRefusedText,
+	isThinkingBindingMismatchText,
+	replaysSignedThinking,
+	THINKING_BINDING_CONTROLS_BETA,
+	THINKING_BINDING_RECOVERY_DIAGNOSTIC,
+	ThinkingBindingRecovery,
+	thinkingBindingUnrecoverableError,
+} from "./anthropic-thinking-binding.ts";
+import {
 	getJsonSchemaToolParameters,
 	prefersJsonSchemaStrictSampling,
 	resolveJsonSchemaStrictSampling,
@@ -286,8 +296,23 @@ export const stream: StreamFunction<"bedrock-converse-stream", BedrockOptions> =
 			const initialSystemMessage = getInitialSystemMessage(normalizedContext.messages);
 			const initialSystemPrompt = initialSystemMessage ? getSystemMessageText(initialSystemMessage) : undefined;
 			let disablePreferredStrictTools = haveStrictToolsBeenRejected(options.sessionId);
+			const thinkingRecovery = new ThinkingBindingRecovery(
+				options.sessionId === undefined ? undefined : `${options.sessionId}\u0000${model.baseUrl}\u0000${model.id}`,
+			);
 			let response: ConverseStreamCommandOutput;
 			for (;;) {
+				const { context: replay, removed: removedThinking } = thinkingRecovery.strip(normalizedContext);
+				// Budget-based Claude refuses a last tool turn without its thinking, so that request goes without thinking.
+				const fieldOptions =
+					removedThinking &&
+					!supportsAdaptiveThinking(model.id, model.name) &&
+					lastReplyStartsWithToolCall(replay.messages)
+						? { ...options, reasoning: undefined }
+						: options;
+				const bindsThinking =
+					thinkingRecovery.bindingAllowed &&
+					isAnthropicClaudeModel(model) &&
+					replaysSignedThinking(replay.messages);
 				const tools = convertToolConfig(
 					getCurrentTools(normalizedContext.messages),
 					options.toolChoice,
@@ -296,7 +321,7 @@ export const stream: StreamFunction<"bedrock-converse-stream", BedrockOptions> =
 				);
 				let commandInput: ConverseStreamCommandInput & Record<string, unknown> = {
 					modelId: model.id,
-					messages: convertMessages(normalizedContext, model, cacheRetention, {
+					messages: convertMessages(replay, model, cacheRetention, {
 						preserveThinking: options.reasoning !== undefined,
 						env: options.env,
 					}),
@@ -306,7 +331,7 @@ export const stream: StreamFunction<"bedrock-converse-stream", BedrockOptions> =
 						...(options.temperature !== undefined && { temperature: options.temperature }),
 					},
 					toolConfig: tools.toolConfig,
-					additionalModelRequestFields: buildAdditionalModelRequestFields(model, options),
+					additionalModelRequestFields: buildAdditionalModelRequestFields(model, fieldOptions, bindsThinking),
 					...(options.requestMetadata !== undefined && { requestMetadata: options.requestMetadata }),
 				};
 				applyExtraBody(commandInput, options.extraBody, BEDROCK_RESERVED_BODY_KEYS);
@@ -318,6 +343,28 @@ export const stream: StreamFunction<"bedrock-converse-stream", BedrockOptions> =
 					response = await client.send(new ConverseStreamCommand(commandInput), { abortSignal: options.signal });
 					break;
 				} catch (error) {
+					const refusal =
+						error instanceof BedrockRuntimeServiceException && error.name === "ValidationException"
+							? error
+							: undefined;
+					// senpi#9829: rebuild once without the signed thinking that Claude bound to another conversation.
+					if (refusal !== undefined && isThinkingBindingMismatchText(refusal.message)) {
+						const removed = thinkingRecovery.rejectReplayedThinking(normalizedContext.messages);
+						if (removed === 0) throw thinkingBindingUnrecoverableError(refusal);
+						appendAssistantMessageDiagnostic(output, {
+							type: THINKING_BINDING_RECOVERY_DIAGNOSTIC,
+							timestamp: Date.now(),
+							details: {
+								removedThinkingBlocks: removed,
+								message: "Retried without earlier reasoning the provider bound to a different conversation.",
+							},
+						});
+						continue;
+					}
+					if (bindsThinking && refusal !== undefined && isThinkingBindingControlRefusedText(refusal.message)) {
+						thinkingRecovery.refuseBinding();
+						continue;
+					}
 					// Claude refused this request's strict tools: rebuild with its `strict: "prefer"` tools non-strict.
 					if (
 						disablePreferredStrictTools ||
@@ -1371,9 +1418,16 @@ function bedrockThinkingDisplay(
 	return options.thinkingDisplay ?? "summarized";
 }
 
+function lastReplyStartsWithToolCall(messages: TranscriptContext["messages"]): boolean {
+	const last = messages.findLast((message) => message.role === "assistant");
+	return last?.role === "assistant" && last.content[0]?.type === "toolCall";
+}
+
 function buildAdditionalModelRequestFields(
 	model: Model<"bedrock-converse-stream">,
 	options: BedrockOptions,
+	/** The request replays signed thinking: ask Claude to drop a block bound to another conversation (senpi#9829). */
+	bindsThinking = false,
 ): Record<string, any> | undefined {
 	if (!model.reasoning) {
 		return undefined;
@@ -1422,6 +1476,10 @@ function buildAdditionalModelRequestFields(
 
 		if (!supportsAdaptiveThinking(model.id, model.name) && (options.interleavedThinking ?? true)) {
 			result.anthropic_beta = ["interleaved-thinking-2025-05-14"];
+		}
+		if (bindsThinking) {
+			bindReplayedThinking(result);
+			result.anthropic_beta = [...(result.anthropic_beta ?? []), THINKING_BINDING_CONTROLS_BETA];
 		}
 
 		return result;

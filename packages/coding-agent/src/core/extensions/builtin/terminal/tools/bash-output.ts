@@ -35,6 +35,8 @@ export type BashOutputInput = Static<typeof bashOutputSchema>;
 function statusLine(runtime: TerminalRuntimeSession): string {
 	if (!runtime.exited) return "status: running";
 	const status = describeExit(runtime) ?? "exited";
+	const error = runtime.exitResult?.error;
+	if (error) return `status: ${status}: ${error.message}`;
 	const code = runtime.exitResult?.exitCode;
 	return code === null || code === undefined ? `status: ${status}` : `status: ${status} exit_code: ${code}`;
 }

@@ -162,6 +162,31 @@ export async function processMatchesPidFile(
  */
 export const POSIX_IDENTITY_READ_TIMEOUT_MS = 5_000;
 
+// The Windows look-ups ask PowerShell without a cmdlet from any module (senpi#3070): inside a daemon host its search for a
+// cmdlet's module did not come back, so even `Write-Output 1` ran into its timeout. .NET classes, `[wmi]` and the core's
+// own `ForEach-Object` need no such search.
+export const WINDOWS_PROCESS_ABSENT = "__SENPI_ABSENT__";
+const PRINT = "[Console]::Out.WriteLine";
+const CREATED = "[Management.ManagementDateTimeConverter]::ToDateTime";
+
+/**
+ * Prints the start of `pid` as a FILETIME, or the absent marker. WMI answers where Windows refuses .NET the process.
+ * Cut to WMI's microseconds, so both answers and the records of an older build are the same text.
+ */
+export function windowsProcessStartCommand(pid: number): string {
+	return `$ErrorActionPreference = 'Stop'; try { $process = [Diagnostics.Process]::GetProcessById(${pid}) } catch [ArgumentException] { ${PRINT}('${WINDOWS_PROCESS_ABSENT}'); exit 0 }; try { $start = $process.StartTime } catch { $start = ${CREATED}(([wmi]'Win32_Process.Handle=${pid}').CreationDate) }; $ticks = $start.ToFileTimeUtc(); ${PRINT}(($ticks - $ticks % 10).ToString([Globalization.CultureInfo]::InvariantCulture))`;
+}
+
+/** Prints `<FILETIME>|<command line>` of `pid`; it fails when there is no such process. */
+export function windowsProcessCommandLineCommand(pid: number): string {
+	return `$ErrorActionPreference = 'Stop'; $process = [wmi]'Win32_Process.Handle=${pid}'; ${PRINT}(${CREATED}($process.CreationDate).ToFileTimeUtc().ToString([Globalization.CultureInfo]::InvariantCulture) + '|' + $process.CommandLine)`;
+}
+
+/** Prints `<pid> <FILETIME>` for every process whose start Windows names. */
+export function windowsProcessStartsCommand(): string {
+	return `$ErrorActionPreference = 'Stop'; ([wmisearcher]'SELECT ProcessId, CreationDate FROM Win32_Process').Get() | ForEach-Object { if ($null -ne $_.CreationDate) { ${PRINT}(('{0} {1}' -f $_.ProcessId, ${CREATED}($_.CreationDate).ToFileTimeUtc())) } }`;
+}
+
 export async function readProcessIdentity(
 	pid: number,
 	platform: NodeJS.Platform = process.platform,
@@ -186,12 +211,7 @@ export async function readProcessIdentity(
 		platform === "win32"
 			? {
 					executable: "powershell.exe",
-					args: [
-						"-NoProfile",
-						"-NonInteractive",
-						"-Command",
-						`$process = Get-CimInstance Win32_Process -Filter "ProcessId=${String(pid)}" -ErrorAction Stop; if ($null -eq $process) { Write-Output '__SENPI_ABSENT__'; exit 0 }; $process.CreationDate.ToFileTimeUtc().ToString("D", [Globalization.CultureInfo]::InvariantCulture)`,
-					],
+					args: ["-NoProfile", "-NonInteractive", "-Command", windowsProcessStartCommand(pid)],
 				}
 			: // State and start time from ONE snapshot: an exited, unreaped process (state Z) keeps its start
 				// time but runs nothing, so it has no identity to match (senpi#4119).
@@ -220,7 +240,7 @@ export async function readProcessIdentity(
 					return;
 				}
 				const snapshot = stdout.trim();
-				if (snapshot === "__SENPI_ABSENT__") return resolve({ kind: "absent" });
+				if (snapshot === WINDOWS_PROCESS_ABSENT) return resolve({ kind: "absent" });
 				const state = platform === "win32" ? "" : (snapshot.split(/\s+/, 1)[0] ?? "");
 				if (state.startsWith("Z")) return resolve({ kind: "absent" });
 				const output = platform === "win32" ? snapshot : snapshot.slice(state.length).trim();

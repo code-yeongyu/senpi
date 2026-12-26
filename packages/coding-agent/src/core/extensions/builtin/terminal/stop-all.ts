@@ -1,21 +1,48 @@
-import type { SessionStopFailedItem, SessionStopItem } from "../../types.ts";
+import type { SessionStopFailedItem, SessionStopItem, SessionStopResult } from "../../types.ts";
 import { removeMonitorStateDir, terminalStateDir } from "./monitor-state-dir.ts";
-import type { TerminalRuntimeSession } from "./runtime-session.ts";
+import { type StoppedSession, stoppedSession } from "./stop-result.ts";
 import type { TerminalToolContext } from "./tools/context.ts";
 
-/** What a kill of every terminal session ended: the monitors and the plain background shells, each named. */
+/** One monitor or shell and how its stop went. Not itself a `SessionStopItem`, so a report cannot leave the outcome out. */
+export interface StoppedTerminalItem {
+	readonly item: SessionStopItem;
+	readonly outcome: StoppedSession;
+}
+
+/** What a kill of every terminal session stopped: the monitors and the plain background shells, each named. */
 export interface StoppedTerminalWork {
-	readonly monitors: readonly SessionStopItem[];
-	readonly shells: readonly SessionStopItem[];
+	readonly items: readonly StoppedTerminalItem[];
 	/**
-	 * Monitors whose state dir could not be removed. Each is killed (and listed under `monitors`) and no restore record
+	 * Monitors whose state dir could not be removed. Each is killed (and listed under `items`) and no restore record
 	 * brings it back; only its state dir is left on disk.
 	 */
 	readonly failed: readonly SessionStopFailedItem[];
 	/** Sessions and watches the kill ended, counted as `kill_bash { all: true }` always reported them. */
 	readonly killed: number;
-	/** The sessions that were running and whose programs may still be (`TerminalRuntimeSession.programsMayRemain`). */
-	readonly programsMayRemain: readonly { readonly id: string; readonly runtime: TerminalRuntimeSession }[];
+}
+
+/** The report of such a kill: work that ended, and everything that may be left of it, with the reason. */
+export function sessionStopResult(work: StoppedTerminalWork): SessionStopResult {
+	const stopped: SessionStopItem[] = [];
+	const failed: SessionStopFailedItem[] = [...work.failed];
+	for (const { item, outcome } of work.items) {
+		switch (outcome.kind) {
+			case "ended":
+			case "start_error":
+				stopped.push(item);
+				break;
+			case "programs_may_remain":
+				stopped.push(item);
+				failed.push({ ...item, reason: outcome.warning });
+				break;
+			case "still_running":
+				failed.push({ ...item, reason: outcome.warning });
+				break;
+			default:
+				outcome satisfies never;
+		}
+	}
+	return { stopped, failed };
 }
 
 /** Drops the restore state dir of a monitor that already stopped; a failure is returned as text, never thrown. */
@@ -37,19 +64,15 @@ export async function dropStoppedMonitorStateDir(terminalDir: string, monitorId:
 export async function stopAllTerminalWork(ctx: TerminalToolContext): Promise<StoppedTerminalWork> {
 	const watches = ctx.monitorRegistry?.snapshot() ?? [];
 	const watchIds = new Set(watches.map((entry) => entry.id));
-	const monitors = watches.map((entry): SessionStopItem => ({
-		kind: "monitor",
-		id: entry.monitorId ?? entry.id,
-		label: entry.description,
+	const running = ctx.manager.list().filter(({ runtime }) => !runtime.exited);
+	const runtimes = new Map(running.map(({ id, runtime }) => [id, runtime]));
+	const monitors = watches.map((entry) => ({
+		item: { kind: "monitor", id: entry.monitorId ?? entry.id, label: entry.description },
+		runtime: runtimes.get(entry.id),
 	}));
-	const shells = ctx.manager
-		.list()
-		.filter(({ id, runtime }) => !runtime.exited && !watchIds.has(id) && ctx.manager.monitorIdOf?.(id) === undefined)
-		.map(({ id, runtime }): SessionStopItem => ({ kind: "background_shell", id, label: runtime.command }));
-	const running = ctx.manager
-		.list()
-		.filter(({ runtime }) => !runtime.exited)
-		.map(({ id, runtime }) => ({ id: ctx.manager.monitorIdOf?.(id) ?? id, runtime }));
+	const shells = running
+		.filter(({ id }) => !watchIds.has(id) && ctx.manager.monitorIdOf?.(id) === undefined)
+		.map(({ id, runtime }) => ({ item: { kind: "background_shell", id, label: runtime.command }, runtime }));
 	const terminalCount = ctx.manager.size;
 	const fileCount = (await ctx.monitorRegistry?.stopAllFiles()) ?? 0;
 	const rpcCount = ctx.monitorRegistry?.stopAllRpc() ?? 0;
@@ -63,11 +86,11 @@ export async function stopAllTerminalWork(ctx: TerminalToolContext): Promise<Sto
 			if (reason !== undefined)
 				failed.push({ kind: "monitor", id: watch.monitorId, label: watch.description, reason });
 		}
-	return {
-		monitors,
-		shells,
-		failed,
-		killed: terminalCount + fileCount + rpcCount,
-		programsMayRemain: running.filter(({ runtime }) => runtime.programsMayRemain !== undefined),
-	};
+	// A file or rpc watch has no process, so its stop leaves nothing behind.
+	const items = [...monitors, ...shells].map(({ item, runtime }): StoppedTerminalItem => ({
+		item,
+		outcome: runtime === undefined ? { kind: "ended" } : stoppedSession(runtime),
+	}));
+	const survivors = items.filter(({ outcome }) => outcome.kind === "still_running").length;
+	return { items, failed, killed: terminalCount + fileCount + rpcCount - survivors };
 }

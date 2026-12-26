@@ -8783,7 +8783,16 @@
                   "message": {
                     "customType": "senpi-codemode:notification",
                     "content": "<system-reminder>Detached eval cell <id:11> (js) completed.\nNote: `handle` shadows a kernel or platform global in your later cells; the kernel and imported libraries keep the original. `delete handle` restores it.\n{\"reply\":\"E08-COMPLETION-REPLY\",\"answer\":\"TASK_RESULT:G4 agent prompt\",\"handle\":\"TASK_RESULT:[object Object]\"}\nKernel state updated - variables are available to the next eval cell.</system-reminder>",
-                    "display": false
+                    "display": false,
+                    "details": {
+                      "repeatableText": [
+                        {
+                          "source": "eval cell <id:11>",
+                          "start": 60,
+                          "length": 264
+                        }
+                      ]
+                    }
                   },
                   "deliverAs": "steer"
                 },
@@ -9014,6 +9023,13 @@
               "content": "<system-reminder>Detached eval cell <id:11> (js) completed.\nNote: `handle` shadows a kernel or platform global in your later cells; the kernel and imported libraries keep the original. `delete handle` restores it.\n{\"reply\":\"E08-COMPLETION-REPLY\",\"answer\":\"TASK_RESULT:G4 agent prompt\",\"handle\":\"TASK_RESULT:[object Object]\"}\nKernel state updated - variables are available to the next eval cell.</system-reminder>",
               "display": false,
               "details": {
+                "repeatableText": [
+                  {
+                    "source": "eval cell <id:11>",
+                    "start": 60,
+                    "length": 264
+                  }
+                ],
                 "ticketId": "<uuid:26>"
               },
               "id": "<id:29>",
@@ -9036,6 +9052,13 @@
               "content": "<system-reminder>Detached eval cell <id:11> (js) completed.\nNote: `handle` shadows a kernel or platform global in your later cells; the kernel and imported libraries keep the original. `delete handle` restores it.\n{\"reply\":\"E08-COMPLETION-REPLY\",\"answer\":\"TASK_RESULT:G4 agent prompt\",\"handle\":\"TASK_RESULT:[object Object]\"}\nKernel state updated - variables are available to the next eval cell.</system-reminder>",
               "display": false,
               "details": {
+                "repeatableText": [
+                  {
+                    "source": "eval cell <id:11>",
+                    "start": 60,
+                    "length": 264
+                  }
+                ],
                 "ticketId": "<uuid:26>"
               },
               "timestamp": "<ts:message.timestamp:26>"
@@ -9049,6 +9072,13 @@
               "content": "<system-reminder>Detached eval cell <id:11> (js) completed.\nNote: `handle` shadows a kernel or platform global in your later cells; the kernel and imported libraries keep the original. `delete handle` restores it.\n{\"reply\":\"E08-COMPLETION-REPLY\",\"answer\":\"TASK_RESULT:G4 agent prompt\",\"handle\":\"TASK_RESULT:[object Object]\"}\nKernel state updated - variables are available to the next eval cell.</system-reminder>",
               "display": false,
               "details": {
+                "repeatableText": [
+                  {
+                    "source": "eval cell <id:11>",
+                    "start": 60,
+                    "length": 264
+                  }
+                ],
                 "ticketId": "<uuid:26>"
               },
               "timestamp": "<ts:message.timestamp:27>"
@@ -9366,6 +9396,13 @@
                 "content": "<system-reminder>Detached eval cell <id:11> (js) completed.\nNote: `handle` shadows a kernel or platform global in your later cells; the kernel and imported libraries keep the original. `delete handle` restores it.\n{\"reply\":\"E08-COMPLETION-REPLY\",\"answer\":\"TASK_RESULT:G4 agent prompt\",\"handle\":\"TASK_RESULT:[object Object]\"}\nKernel state updated - variables are available to the next eval cell.</system-reminder>",
                 "display": false,
                 "details": {
+                  "repeatableText": [
+                    {
+                      "source": "eval cell <id:11>",
+                      "start": 60,
+                      "length": 264
+                    }
+                  ],
                   "ticketId": "<uuid:26>"
                 },
                 "timestamp": "<ts:messages.timestamp:9>"
@@ -10169,7 +10206,16 @@
               "message": {
                 "customType": "senpi-codemode:notification",
                 "content": "<system-reminder>Detached eval cell <id:13> (js) completed.\nNote: `handle` shadows a kernel or platform global in your later cells; the kernel and imported libraries keep the original. `delete handle` restores it.\n{\"reply\":\"E08-COMPLETION-REPLY\",\"answer\":\"TASK_RESULT:G4 agent prompt\",\"handle\":\"TASK_RESULT:[object Object]\"}\nKernel state updated - variables are available to the next eval cell.</system-reminder>",
-                "display": false
+                "display": false,
+                "details": {
+                  "repeatableText": [
+                    {
+                      "source": "eval cell <id:13>",
+                      "start": 60,
+                      "length": 264
+                    }
+                  ]
+                }
               },
               "deliverAs": "steer"
             },
@@ -10296,6 +10342,13 @@
           "content": "<system-reminder>Detached eval cell <id:13> (js) completed.\nNote: `handle` shadows a kernel or platform global in your later cells; the kernel and imported libraries keep the original. `delete handle` restores it.\n{\"reply\":\"E08-COMPLETION-REPLY\",\"answer\":\"TASK_RESULT:G4 agent prompt\",\"handle\":\"TASK_RESULT:[object Object]\"}\nKernel state updated - variables are available to the next eval cell.</system-reminder>",
           "display": false,
           "details": {
+            "repeatableText": [
+              {
+                "source": "eval cell <id:13>",
+                "start": 60,
+                "length": 264
+              }
+            ],
             "ticketId": "<uuid:8>"
           },
           "id": "<id:27>",

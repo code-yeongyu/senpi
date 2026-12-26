@@ -36,7 +36,7 @@ import { createBashInputTool } from "./tools/bash-input.ts";
 import { createBashOutputTool } from "./tools/bash-output.ts";
 import { createBashResizeTool } from "./tools/bash-resize.ts";
 import { TERMINAL_CHILD_JOB_KINDS, terminalChildJob } from "./tools/child-placement.ts";
-import { stopAllTerminalWork } from "./stop-all.ts";
+import { sessionStopResult, stopAllTerminalWork } from "./stop-all.ts";
 import { createKillBashTool } from "./tools/kill-bash.ts";
 import { resolveForegroundWindowSeconds } from "./tools/foreground-window.ts";
 import { bindTerminalManifestWriter, createMonitorTool } from "./tools/monitor.ts";
@@ -189,10 +189,13 @@ export function registerTerminalExtension(pi: ExtensionAPI): void {
 	pi.on("session_stop", async () => {
 		await state.restoreInFlight;
 		const described = new Map(state.bundle?.backgroundSnapshot().map((entry) => [entry.id, entry.description]));
-		const { monitors, shells, failed } = await stopAllTerminalWork(toolCtx);
+		const work = await stopAllTerminalWork(toolCtx);
 		await state.manifestWriter?.recordClosed();
-		const named = shells.map((shell) => ({ ...shell, label: described.get(shell.id) ?? shell.label }));
-		return { stopped: [...monitors, ...named], failed };
+		const items = work.items.map(({ item, outcome }) => ({
+			item: { ...item, label: described.get(item.id) ?? item.label },
+			outcome,
+		}));
+		return sessionStopResult({ ...work, items });
 	});
 
 	pi.on("session_start", async (event, ctx) => {
@@ -253,6 +256,11 @@ export function registerTerminalExtension(pi: ExtensionAPI): void {
 			await startPersistence({ pi, state, toolCtx, sessionKey });
 		}
 		syncToolset(pi, state);
+		if (event.reason === "reload" && state.bundle) {
+			// The reload ended the goal's timer unheard. A goal that goes on starts after this extension and arms it again.
+			state.bundle.goalTimerArmed = false;
+			wakeForLostSource(state);
+		}
 	});
 
 	pi.on("agent_start", () => {

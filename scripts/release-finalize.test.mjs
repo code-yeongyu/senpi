@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { afterEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { cleanupFakes, fakeBin } from "./build-binaries-release-recovery.test-support.mjs";
-import { finalizeDecision, npmState, smokeState, stageState } from "./release-finalize.mjs";
+import { finalizeDecision, npmServes, npmState, smokeState, stageState } from "./release-finalize.mjs";
 
 afterEach(cleanupFakes);
 
@@ -51,6 +51,15 @@ describe("release-finalize.mjs: reading both halves (senpi#6851)", () => {
 		assert.equal(read([], "", { publishRunId: "" }), "failure");
 	});
 
+	it("reads from the readback job whether npm serves the file", () => {
+		assert.equal(npmServes([job("verify-npm-readback", "completed", "success")], ""), true);
+		assert.equal(npmServes([job("verify-npm-readback", "completed", "skipped")], ""), true);
+		assert.equal(npmServes([job("verify-npm-readback", "completed", "failure")], ""), false);
+		assert.equal(npmServes([job("verify-npm-readback", "in_progress")], "in_progress"), false);
+		assert.equal(npmServes([], "in_progress"), false, "the job is listed only after release is done");
+		assert.equal(npmServes([], "completed"), true, "a finished run without the job checked nothing");
+	});
+
 	it("acts only when staging, every smoke row and npm are done, and publishes only when all three succeeded", () => {
 		const table = [
 			// npm,      stage,       smoke,        action,     exit
@@ -71,7 +80,7 @@ describe("release-finalize.mjs: reading both halves (senpi#6851)", () => {
 			["failure", "skipped", "unfinished", "none", 1],
 		];
 		for (const [npm, stage, smoke, action, exit] of table) {
-			assert.deepEqual(finalizeDecision({ npm, stage, smoke }), { action, exit }, `${npm} / ${stage} / smoke ${smoke}`);
+			assert.deepEqual(finalizeDecision({ npm, served: true, stage, smoke }), { action, exit }, `${npm} / ${stage} / smoke ${smoke}`);
 		}
 	});
 });
@@ -144,6 +153,15 @@ esac`,
 		assert.deepEqual([...run.did("release"), ...run.did("issue")], []);
 	});
 
+	it("Build Binaries side, npm published but not serving the file yet: leaves the page to the publish run", () => {
+		for (const readback of [[], [job("verify-npm-readback", "in_progress")], [job("verify-npm-readback", "completed", "failure")]]) {
+			const run = finalize({ publishJobs: [job("release", "completed", "success"), ...readback], env: { DISPATCH_RESULT: "success" } });
+			assert.equal(run.result.status, 0, run.output);
+			assert.match(run.output, /file not served yet.*-> wait/);
+			assert.deepEqual([...run.did("release"), ...run.did("issue")], []);
+		}
+	});
+
 	it("publish side, staging not done yet: does nothing, leaving it to Build Binaries", () => {
 		const run = finalize({ buildJobs: [job("build", "completed", "success"), job("smoke-test-binaries (macos-latest)", "queued")], publishJobs: [job("release", "completed", "success")] });
 		assert.equal(run.result.status, 0, run.output);
@@ -167,13 +185,13 @@ esac`,
 	});
 
 	it("both halves succeeded: publishes the draft", () => {
-		const run = finalize({ publishJobs: [job("release", "completed", "success")] });
+		const run = finalize({ publishJobs: [job("release", "completed", "success"), job("verify-npm-readback", "completed", "success")] });
 		assert.equal(run.result.status, 0, run.output);
 		assert.deepEqual(run.did("release edit"), ["release edit v2026.11.16-1 --draft=false"]);
 	});
 
 	it("a second finalize after the release went public repeats nothing", () => {
-		const run = finalize({ publishJobs: [job("release", "completed", "success")], isDraft: "false" });
+		const run = finalize({ publishJobs: [job("release", "completed", "success"), job("verify-npm-readback", "completed", "success")], isDraft: "false" });
 		assert.equal(run.result.status, 0, run.output);
 		assert.deepEqual(run.did("release edit"), []);
 	});

@@ -26,7 +26,6 @@ import { resolveQuerySettingsEnv } from "./claude-settings-env.ts";
 import { sdkAssistantFailure, sdkResultFailure, sdkResultFailureUsage } from "./errors.ts";
 import { type ClaudeCodeRun, defaultExecutableDeps, resolveClaudeCodeRun } from "./executable.ts";
 import { loadHistoryTranscript } from "./history-transcript.lazy.ts";
-import { projectLaneRepeats } from "./lane-repeats.ts";
 import { estimateLongContextFallbackTokens } from "./long-context-budget.ts";
 import { buildAnthropicSubscriptionQueryOptions } from "./options.ts";
 import { buildDeferredPromptStream, buildPromptBlocks } from "./prompt-bridge.ts";
@@ -36,6 +35,7 @@ import { type PromptCacheTtl, pinOneShotPromptCacheTtl } from "./prompt-cache-tt
 import { dedupeUltraworkBlocks } from "./prompt-directive-dedupe.ts";
 import { refusalError, sdkRefusalOf } from "./refusal.ts";
 import { getSdkBoundary, loadClaudeAgentSdk, type SDKMessage, type SdkQueryHandle } from "./sdk-boundary.ts";
+import { sentOncePerRequest } from "./sent-once.ts";
 import { createSessionUuid } from "./session-registry.ts";
 import { type ContinuityObservation, emitContinuityObservation } from "./session-observability.ts";
 import { forgetBinding, getBinding } from "./session-reattach.ts";
@@ -71,6 +71,11 @@ export function streamAnthropicSubscription(
 	options?: SimpleStreamOptions,
 	recheckedAccounts?: Set<string>,
 ): AssistantMessageEventStream {
+	// The lane forwards every tool result whole, live and when it replays the history, so a repeated text can point back.
+	const context: Context = {
+		...received,
+		messages: sentOncePerRequest(received.messages, options?.sessionId, options?.cwd),
+	};
 	const stream = createAssistantMessageEventStream();
 	void (async () => {
 		const output = emptyOutput(model);
@@ -111,12 +116,6 @@ export function streamAnthropicSubscription(
 		let nativeCompactionStopped = false;
 
 		try {
-			// The lane forwards every tool result whole, live and when it replays the history, so a repeated text can
-			// point back.
-			const context: Context = {
-				...received,
-				messages: projectLaneRepeats(received.messages, options?.cwd, options?.sessionId),
-			};
 			// The lane sends through the Claude Code subprocess, not an HTTP payload, so the request hook sees the turn's
 			// context (read-only) before anything starts and can refuse it (senpi#8465).
 			await options?.onPayload?.(

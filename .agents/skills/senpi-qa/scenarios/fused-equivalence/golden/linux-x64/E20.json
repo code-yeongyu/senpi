@@ -5750,7 +5750,16 @@
                   "message": {
                     "customType": "senpi-codemode:notification",
                     "content": "<system-reminder>Detached eval cell call_doomed (js) was killed at the 3s hard limit.\n(no output)\nThe JavaScript worker was not restarted; variables from earlier cells are kept.</system-reminder>",
-                    "display": false
+                    "display": false,
+                    "details": {
+                      "repeatableText": [
+                        {
+                          "source": "eval cell call_doomed",
+                          "start": 86,
+                          "length": 11
+                        }
+                      ]
+                    }
                   },
                   "deliverAs": "steer"
                 },
@@ -5874,6 +5883,13 @@
               "content": "<system-reminder>Detached eval cell call_doomed (js) was killed at the 3s hard limit.\n(no output)\nThe JavaScript worker was not restarted; variables from earlier cells are kept.</system-reminder>",
               "display": false,
               "details": {
+                "repeatableText": [
+                  {
+                    "source": "eval cell call_doomed",
+                    "start": 86,
+                    "length": 11
+                  }
+                ],
                 "ticketId": "<uuid:26>"
               },
               "id": "<id:25>",
@@ -5896,6 +5912,13 @@
               "content": "<system-reminder>Detached eval cell call_doomed (js) was killed at the 3s hard limit.\n(no output)\nThe JavaScript worker was not restarted; variables from earlier cells are kept.</system-reminder>",
               "display": false,
               "details": {
+                "repeatableText": [
+                  {
+                    "source": "eval cell call_doomed",
+                    "start": 86,
+                    "length": 11
+                  }
+                ],
                 "ticketId": "<uuid:26>"
               },
               "timestamp": "<ts:message.timestamp:19>"
@@ -5909,6 +5932,13 @@
               "content": "<system-reminder>Detached eval cell call_doomed (js) was killed at the 3s hard limit.\n(no output)\nThe JavaScript worker was not restarted; variables from earlier cells are kept.</system-reminder>",
               "display": false,
               "details": {
+                "repeatableText": [
+                  {
+                    "source": "eval cell call_doomed",
+                    "start": 86,
+                    "length": 11
+                  }
+                ],
                 "ticketId": "<uuid:26>"
               },
               "timestamp": "<ts:message.timestamp:20>"
@@ -6226,6 +6256,13 @@
                 "content": "<system-reminder>Detached eval cell call_doomed (js) was killed at the 3s hard limit.\n(no output)\nThe JavaScript worker was not restarted; variables from earlier cells are kept.</system-reminder>",
                 "display": false,
                 "details": {
+                  "repeatableText": [
+                    {
+                      "source": "eval cell call_doomed",
+                      "start": 86,
+                      "length": 11
+                    }
+                  ],
                   "ticketId": "<uuid:26>"
                 },
                 "timestamp": "<ts:messages.timestamp:7>"
@@ -7017,7 +7054,16 @@
               "message": {
                 "customType": "senpi-codemode:notification",
                 "content": "<system-reminder>Detached eval cell call_doomed (js) was killed at the 3s hard limit.\n(no output)\nThe JavaScript worker was not restarted; variables from earlier cells are kept.</system-reminder>",
-                "display": false
+                "display": false,
+                "details": {
+                  "repeatableText": [
+                    {
+                      "source": "eval cell call_doomed",
+                      "start": 86,
+                      "length": 11
+                    }
+                  ]
+                }
               },
               "deliverAs": "steer"
             },
@@ -7077,6 +7123,13 @@
           "content": "<system-reminder>Detached eval cell call_doomed (js) was killed at the 3s hard limit.\n(no output)\nThe JavaScript worker was not restarted; variables from earlier cells are kept.</system-reminder>",
           "display": false,
           "details": {
+            "repeatableText": [
+              {
+                "source": "eval cell call_doomed",
+                "start": 86,
+                "length": 11
+              }
+            ],
             "ticketId": "<uuid:7>"
           },
           "id": "<id:25>",
