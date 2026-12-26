@@ -243,14 +243,39 @@
       "spec": "specs/tla/windows-stop-report.tla.ts",
       "checkDeadlock": true,
       "watch": [
+        "packages/pty/runtime/windows-job-supervisor.mjs",
+        "packages/pty/runtime/windows-process-list.jscript",
         "packages/pty/runtime/windows-process-tree.mjs",
         "packages/pty/src/process-tree.ts",
+        "packages/pty/src/windows-job-supervisor.ts",
         "packages/pty/src/pipe-fallback.ts",
         "packages/pty/src/session.ts",
         "packages/pty/src/registry-session.ts",
         "packages/pty/src/registry.ts"
       ],
-      "description": "Stopping a pipe-fallback session on Windows says that programs may still run unless its process listing was read and every program found was handed to taskkill (#9454)"
+      "description": "Stopping a pipe-fallback session on Windows says that its programs ended only when they are gone: always when a job owns them, otherwise only when the last listing had nothing left that could be the shell's (#9454, #9474)"
+    },
+    {
+      "id": "windows-job-start",
+      "spec": "specs/tla/windows-job-start.tla.ts",
+      "checkDeadlock": true,
+      "watch": [
+        "packages/pty/runtime/windows-job-supervisor.mjs",
+        "packages/pty/src/windows-job-supervisor.ts",
+        "packages/pty/src/pipe-fallback.ts"
+      ],
+      "description": "When the Windows job supervisor fails, senpi never runs a command a second time and never says that a command which ran could not be started (#9474)"
+    },
+    {
+      "id": "windows-session-quit",
+      "spec": "specs/tla/windows-session-quit.tla.ts",
+      "checkDeadlock": true,
+      "watch": [
+        "packages/pty/runtime/windows-job-supervisor.mjs",
+        "packages/pty/src/windows-job-supervisor.ts",
+        "packages/pty/src/pipe-fallback.ts"
+      ],
+      "description": "Once senpi quits or dies, nothing of an owned pipe-fallback session keeps running, and until then what a finished shell left behind stays reachable (#9480)"
     },
     {
       "id": "shell-conformance-case",
