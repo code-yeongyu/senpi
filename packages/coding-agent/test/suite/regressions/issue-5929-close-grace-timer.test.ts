@@ -22,6 +22,7 @@ describe("close path grace bound (senpi#5929)", () => {
 		const host = {
 			finalizations: new Map(),
 			bindings: new Map(),
+			writer: { forgetSession: () => {} },
 			registry: {
 				closeGraceMs: 2_000,
 				closeMarked: async () => {},
