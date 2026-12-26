@@ -36,7 +36,7 @@ const authorizationSchema = Type.Object({
 			issuer: Type.String({ minLength: 1 }),
 			resource: Type.String({ minLength: 1 }),
 			clientIdentity: Type.String({ pattern: "^[0-9a-f]{64}$" }),
-			scope: Type.String({ minLength: 1 }),
+			scope: Type.Union([Type.String({ minLength: 1 }), Type.Null()]),
 			refreshScope: Type.Optional(Type.String({ minLength: 1 })),
 		}),
 	),
@@ -51,10 +51,15 @@ function authorizationEpoch(record: McpGrantRecord): string | undefined {
 	return Check(epochSchema, authorization) ? authorization.id : undefined;
 }
 
-function normalizeGrantedScope(scope: string | undefined): string | undefined {
+export function normalizeGrantedScope(scope: string | undefined): string | undefined {
 	if (scope === undefined || !/^[\x21\x23-\x5b\x5d-\x7e]+(?: +[\x21\x23-\x5b\x5d-\x7e]+)*$/.test(scope))
 		return undefined;
 	return [...new Set(scope.split(" "))].filter(Boolean).sort().join(" ");
+}
+
+/** The scope a proof binds: `null` when the response named none, `undefined` when what it named is malformed. */
+function provenScope(record: McpGrantRecord): string | null | undefined {
+	return record.scope === undefined ? null : normalizeGrantedScope(record.scope);
 }
 
 export function storedGrantIssuer(record: McpGrantRecord | undefined): string | undefined {
@@ -91,7 +96,8 @@ export function mergeTokensIntoStoredAuth(current: McpStoredAuth, tokens: OAuthT
 		...current,
 		accessToken: tokens.access_token,
 		refreshToken: tokens.refresh_token ?? current.refreshToken,
-		scope: normalizeGrantedScope(tokens.scope),
+		// A malformed scope stays as it came, so it is not taken for a response that named none; every reader normalizes it.
+		scope: normalizeGrantedScope(tokens.scope) ?? tokens.scope,
 		expiresAt: tokens.expires_in === undefined ? undefined : Date.now() + tokens.expires_in * 1000,
 		obtainedAt: tokens.expires_in === undefined ? undefined : Date.now(),
 		issuer: tokens.issuer ?? current.issuer,
@@ -207,7 +213,7 @@ export function validGrantProof(record: McpGrantRecord, context: McpGrantContext
 	const authorization: unknown = record.authorization;
 	if (!Check(authorizationSchema, authorization) || authorization.proof === undefined) return undefined;
 	const proof = authorization.proof;
-	const binding = grantBinding(record, context);
+	const binding = { ...grantBinding(record, context), scope: provenScope(record) };
 	if (Object.entries(binding).some(([key, value]) => Reflect.get(proof, key) !== value)) return undefined;
 	return proof.credentialIdentity === credentialCommitment(record, context, authorization.id) ? proof : undefined;
 }
@@ -219,7 +225,7 @@ export function withGrantAuthorization(
 	previous?: McpStoredAuth,
 ): McpStoredAuth {
 	const predecessor = previous === undefined ? undefined : validGrantProof(previous, context);
-	const binding = grantBinding(record, context);
+	const binding = { ...grantBinding(record, context), scope: provenScope(record) };
 	const sameBinding =
 		predecessor !== undefined &&
 		Object.entries(binding).every(([key, value]) => Reflect.get(predecessor, key) === value);

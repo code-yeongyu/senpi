@@ -34,7 +34,7 @@ export async function beginAuthorization(
 	const stepUpScope = provider.challenges.stepUpScope();
 	const scope = selectAuthorizationScope({
 		stepUpScope,
-		grantedScope: provider.store.read()?.scope,
+		grantedScope: normalizeGrantedScope(provider.store.read()?.scope),
 		challengeScope: challenge?.scope,
 		configuredScopes: provider.scopes,
 		scopesSupported: info.resourceMetadata?.scopes_supported,
