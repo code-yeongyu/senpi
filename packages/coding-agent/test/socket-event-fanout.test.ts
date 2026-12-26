@@ -40,26 +40,26 @@ describe("SocketEventSinkActor", () => {
 		expect(sink.writes).toEqual(["a\n", "b\n"]);
 	});
 
-	it("drains a record enqueued while the previous drain is settling", async () => {
+	// #9208: releasing backpressure alone still leaves the write's own awaits to run.
+	it("drains a record enqueued after loop exit but before finalization", async () => {
 		const sink = gatedSink();
 		const actor = new SocketEventSinkActor(sink, () => {});
-
-		// First record: drain starts synchronously, writes, then suspends on backpressure.
-		actor.enqueue("a\n");
+		const delivered: boolean[] = [];
+		actor.enqueue("a\n", undefined, () => {
+			// onWritten runs inside the last loop iteration. Its microtask precedes finally.
+			queueMicrotask(() => {
+				actor.enqueue("b\n", undefined, (written) => delivered.push(written));
+				queueMicrotask(() => sink.releaseBackpressure());
+			});
+		});
 		expect(sink.writes).toEqual(["a\n"]);
 
-		// Release backpressure: the drain loop's resume reaction (R1) is now queued.
-		// Queue the racing enqueue as the NEXT microtask (R2): it runs after the loop
-		// exited and the async function resolved, but BEFORE the .finally reaction
-		// (R3) clears `draining`. The stale settled promise is returned and no new
-		// drain starts, so without the reschedule guard "b" never reaches the sink.
+		const flushed = actor.flush();
 		sink.releaseBackpressure();
-		queueMicrotask(() => actor.enqueue("b\n"));
-		await new Promise<void>((resolve) => setTimeout(resolve, 0));
-		sink.releaseBackpressure();
-		await new Promise<void>((resolve) => setTimeout(resolve, 0));
+		await flushed;
 
 		expect(sink.writes).toEqual(["a\n", "b\n"]);
+		expect(delivered).toEqual([true]);
 	});
 
 	it("keeps a superseded keyed record as its delta-only form instead of dropping it", async () => {

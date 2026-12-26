@@ -34,6 +34,9 @@ const WORKSPACE = {
  */
 const BUDGETS = {
 	"packages/ai": {
+		// senpi#9150: the help fast path imports the legacy-provider-id rejection from this leaf; the package
+		// root it used before drags index.ts and its provider/API graph into every help launch.
+		"./legacy-provider-ids": { maxFiles: 1 },
 		"./models": {
 			// Fork: models.ts also carries credential-pool slots, models-store and catalog max lookup (21 files at the v1.0.0 sync).
 			// +1 (senpi#2893): utils/oauth-refresh-error.ts, the typed transient/permanent refresh classification auth/resolve.ts raises.
@@ -83,7 +86,8 @@ const BUDGETS = {
 		"./read-folders": { maxFiles: 10, forbid: ["packages/ai/", "agent-loop.ts", "harness/runtime/", "harness/env/"] },
 		"./harness/context": { maxFiles: 6, forbid: ["harness/runtime/", "harness/execution/", "packages/ai/"] },
 		// 6: windows-process-tree.ts, the leaf that plans Windows tree kills by creation time (senpi#2999).
-		"./harness/env/nodejs": { maxFiles: 6, forbid: ["packages/ai/", "harness/runtime/"] },
+		// 8: windows-bash.ts and shell-config.ts split Windows bash discovery and shell resolution (senpi#9098).
+		"./harness/env/nodejs": { maxFiles: 8, forbid: ["packages/ai/", "harness/runtime/"] },
 		"./harness/session": { maxFiles: 25, forbid: ["harness/runtime/", "harness/execution/", "packages/ai/src/index.ts"] },
 	},
 };

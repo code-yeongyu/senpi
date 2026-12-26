@@ -207,7 +207,13 @@ function selectUnblocked(
 		options.accountStrategy,
 		roundRobinOffset,
 	).filter((account) => !isBlockedFor(account, now, options.model));
-	return preferHeadroom(usable, "anthropic-subscription", subscriptionLimits.snapshot(), now, preferred?.name)[0];
+	return preferHeadroom(usable, {
+		providerId: "anthropic-subscription",
+		limits: subscriptionLimits.snapshot(),
+		now,
+		held: preferred?.name,
+		model: options.model,
+	})[0];
 }
 
 function unblockAt(account: AccountSlot, now: number, model: string | undefined): number | undefined {

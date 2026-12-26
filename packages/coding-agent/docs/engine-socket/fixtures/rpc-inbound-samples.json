@@ -1,9 +1,9 @@
 {
 	"methodClassesVersion": 1,
-	"methodClassesDigest": "28cb7c915edb654e82710ceca0eed27bc0b2eee6271e3ea9cf4227338da77573",
+	"methodClassesDigest": "8095cf62e4d748721bf668f83b7fa3198ab95beb756eb17586bb840eee71f888",
 	"sampleId": "00000000-0000-7000-8000-000000000000",
 	"samplePathRoot": "/nonexistent/senpi-rpc-inbound-sample",
-	"methodCount": 144,
+	"methodCount": 147,
 	"methods": [
 		{
 			"method": "abort",
@@ -771,6 +771,26 @@
 			}
 		},
 		{
+			"method": "list_remembered_permissions",
+			"class": "device_admin",
+			"sampleClass": "device_admin",
+			"connectionLocal": false,
+			"sample": {
+				"type": "list_remembered_permissions",
+				"cwd": "/nonexistent/senpi-rpc-inbound-sample/cwd"
+			}
+		},
+		{
+			"method": "list_session_spawns",
+			"class": "device_admin",
+			"sampleClass": "device_admin",
+			"connectionLocal": false,
+			"sample": {
+				"type": "list_session_spawns",
+				"sessionId": "00000000-0000-7000-8000-000000000000"
+			}
+		},
+		{
 			"method": "list_sessions",
 			"class": "observe",
 			"sampleClass": "observe",
@@ -1049,6 +1069,17 @@
 			"connectionLocal": false,
 			"sample": {
 				"type": "reload"
+			}
+		},
+		{
+			"method": "remove_remembered_permission",
+			"class": "device_admin",
+			"sampleClass": "device_admin",
+			"connectionLocal": false,
+			"sample": {
+				"type": "remove_remembered_permission",
+				"cwd": "/nonexistent/senpi-rpc-inbound-sample/cwd",
+				"all": true
 			}
 		},
 		{

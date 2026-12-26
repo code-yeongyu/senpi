@@ -45,6 +45,39 @@ afterEach(() => {
 	vi.unstubAllGlobals();
 });
 
+describe("results page limits", () => {
+	const search = (body: string) => {
+		vi.stubGlobal("fetch", async () => htmlResponse(body));
+		return performSearch(singleEngine("mojeek"), REQUEST);
+	};
+	const nested = (levels: number) =>
+		`${"<div>".repeat(levels)}${fixture("mojeek-results.html")}${"</div>".repeat(levels)}`;
+
+	it("reads a page of ordinary size and depth", async () => {
+		const flat = await search(nested(0));
+		expect(flat.results.length).toBeGreaterThan(0);
+		expect((await search(nested(400))).results).toEqual(flat.results);
+	});
+
+	it("refuses a page that is nested too deep", async () => {
+		const details = await search(nested(600));
+		expect(details.results).toEqual([]);
+		expect(details.error).toContain("nested deeper than 512 levels");
+	});
+
+	it("refuses an engine's JSON response that is too large", async () => {
+		vi.stubGlobal("fetch", async () => new Response(`{"results":[]${" ".repeat(5 * 1024 * 1024)}}`));
+		const details = await performSearch(singleEngine("tavily", { apiKey: "test-key" }), REQUEST);
+		expect(details.error).toContain("larger than 5 MB");
+	});
+
+	it("refuses a page that is too large", async () => {
+		const details = await search(`${fixture("mojeek-results.html")}${" ".repeat(5 * 1024 * 1024)}`);
+		expect(details.results).toEqual([]);
+		expect(details.error).toContain("larger than 5 MB");
+	});
+});
+
 describe("DuckDuckGo HTML engine", () => {
 	it("posts the no-JS search form with browser navigation headers", () => {
 		const built = buildSearchRequest(
@@ -68,6 +101,20 @@ describe("DuckDuckGo HTML engine", () => {
 		expect(results[0]?.title).toBe("Documentation - TypeScript 4.9");
 		expect(results[0]?.snippet).toContain("satisfies");
 		for (const item of results) expect(item.url).not.toContain("duckduckgo.com");
+	});
+
+	it("keeps only web links to other sites", async () => {
+		const row = (href: string) =>
+			`<div class="result__body"><a class="result__a" href="${href}">Title</a><a class="result__snippet">Text</a></div>`;
+		const targets = [
+			"https://docs.example/a",
+			"data:text/plain,a",
+			"file:///tmp/a",
+			"https://duckduckgo.com/y.js?ad=1",
+		];
+		const html = targets.map((url) => row(`//duckduckgo.com/l/?uddg=${encodeURIComponent(url)}`)).join("");
+		const results = await normalizeSearchResponse("duckduckgo-html", { html });
+		expect(results.map((item) => item.url)).toEqual(["https://docs.example/a"]);
 	});
 
 	it("decodes numeric character references in titles and snippets", async () => {

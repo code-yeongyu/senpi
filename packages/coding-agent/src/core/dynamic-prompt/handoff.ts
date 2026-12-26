@@ -18,9 +18,10 @@ export interface HandoffSectionOptions {
 	 * user-facing progress updates": remove narration-suppressing lines, then say when user-facing
 	 * text is wanted and what each update contains), so the quiet-between-handoffs sentence becomes a
 	 * brief-update instruction naming the moment and the shape. Rendered by the Claude Fable 5.1 and 5.2
-	 * presets (senpi#2681) and the Claude Opus 5.5 preset (senpi#7113).
+	 * presets (senpi#2681) and the Claude Opus 5.5 preset (senpi#7113). `"on-change"` asks for the line only when
+	 * a finding changes the picture or something slow starts (Claude Opus 5.6, senpi#9393).
 	 */
-	briefUpdatesBetweenHandoffs?: boolean;
+	briefUpdatesBetweenHandoffs?: boolean | "on-change";
 	/** The app surface has no routing line, so the block stops referring to one; chat has no block at all. */
 	surface?: PromptSurface;
 	sharedSections?: SharedSections;
@@ -83,6 +84,9 @@ export const CHAT_REPLIES_SECTION = `## Replies\n\n${CHAT_REPLY_RULE}`;
 /** Opens a core's final-message rule on `chat`, in place of "The final message opens with the Handoff block". */
 export const CHAT_FINAL_MESSAGE = "The final message is the answer itself";
 
+const ON_CHANGE_UPDATE_RULE =
+	"Between handoffs, write one line when a finding changes the picture or you launch something slow.";
+
 export function buildHandoffSection(options: HandoffSectionOptions = {}): string {
 	const surface = options.surface ?? "terminal";
 	if (surface === "chat") return CHAT_REPLIES_SECTION;
@@ -90,9 +94,12 @@ export function buildHandoffSection(options: HandoffSectionOptions = {}): string
 	const nextRule = options.turnEndRuleStatedElsewhere
 		? "The named Next is executed in this same response with tool calls."
 		: "The named Next is executed in this same response with tool calls; a Next with nothing after it is a defect.";
-	const betweenRule = options.briefUpdatesBetweenHandoffs
-		? "Between handoffs: after each tool wave that changes what you know, one line of reply text - what you found, then `Now: [task]. Next: [task].`"
-		: "Between handoffs: work without narration.";
+	const betweenRule =
+		options.briefUpdatesBetweenHandoffs === "on-change"
+			? ON_CHANGE_UPDATE_RULE
+			: options.briefUpdatesBetweenHandoffs
+				? "Between handoffs: after each tool wave that changes what you know, one line of reply text - what you found, then `Now: [task]. Next: [task].`"
+				: "Between handoffs: work without narration.";
 	const languageRule = options.languageRuleStatedElsewhere
 		? HANDOFF_LABEL_RULE
 		: surface === "app"
@@ -111,9 +118,12 @@ function buildFullHandoffSection(options: HandoffSectionOptions, surface: Termin
 	const nextRule = options.turnEndRuleStatedElsewhere
 		? "The Next you name is executed in this same response with tool calls."
 		: "The Next you name is executed in this same response with tool calls; a Next with nothing after it is a defect.";
-	const betweenRule = options.briefUpdatesBetweenHandoffs
-		? "Between handoffs, after each tool wave that changes what you know, write one line of reply text: what you found, then `Now: [task]. Next: [task].`"
-		: "Between handoffs, work without narration.";
+	const betweenRule =
+		options.briefUpdatesBetweenHandoffs === "on-change"
+			? ON_CHANGE_UPDATE_RULE
+			: options.briefUpdatesBetweenHandoffs
+				? "Between handoffs, after each tool wave that changes what you know, write one line of reply text: what you found, then `Now: [task]. Next: [task].`"
+				: "Between handoffs, work without narration.";
 	const languageRule = options.languageRuleStatedElsewhere
 		? FULL_HANDOFF_LABEL_RULE
 		: surface === "app"

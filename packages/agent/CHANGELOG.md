@@ -12,6 +12,876 @@
 
 ### Removed
 
+## [2026.12.26-2] - 2026-12-26
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.26] - 2026-12-26
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.25-7] - 2026-12-25
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.25-6] - 2026-12-25
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.25-5] - 2026-12-25
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.25-4] - 2026-12-25
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.25-3] - 2026-12-25
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- A session context tells how many answers its compaction summary retained, so a clock that moved back no longer makes their usage look current ([#9667](https://github.com/code-yeongyu/senpi/pull/9667))
+
+### Removed
+
+## [2026.12.25-2] - 2026-12-25
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.25] - 2026-12-25
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.24-12] - 2026-12-24
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.24-11] - 2026-12-24
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.24-10] - 2026-12-24
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.24-9] - 2026-12-24
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.24-8] - 2026-12-24
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.24-7] - 2026-12-24
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.24-6] - 2026-12-24
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.24-5] - 2026-12-24
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.24-4] - 2026-12-24
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.24-3] - 2026-12-24
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- `streamProxy` no longer reads a tool call's whole arguments again for every piece that arrives ([#9550](https://github.com/code-yeongyu/senpi/issues/9550))
+
+### Removed
+
+## [2026.12.24-2] - 2026-12-24
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.24] - 2026-12-24
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.23-12] - 2026-12-23
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.23-11] - 2026-12-23
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.23-10] - 2026-12-23
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- When the bundled Windows shell is missing, damaged or blocked, the error now fits the install. A binary that unpacks its shell at start says to allow `bash.exe` in the security software, delete the shell's folder and restart. The standalone archive says to extract the archive again. Only an npm install still asks for a reinstall with optional dependencies ([#9554](https://github.com/code-yeongyu/senpi/pull/9554))
+
+### Removed
+
+## [2026.12.23-9] - 2026-12-23
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.23-8] - 2026-12-23
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.23-7] - 2026-12-23
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.23-6] - 2026-12-23
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.23-5] - 2026-12-23
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.23-4] - 2026-12-23
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.23-3] - 2026-12-23
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.23-2] - 2026-12-23
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- When Windows has no usable bash and the bundled shell is not installed, the error now suggests reinstalling with optional dependencies before installing Git for Windows ([#9159](https://github.com/code-yeongyu/senpi/issues/9159))
+
+### Fixed
+
+- On Windows without Git Bash, commands run in the bundled shell instead of failing when `C:\Windows\System32\bash.exe` is present but WSL has no Linux distribution. A WSL with a distribution is still used ([#9497](https://github.com/code-yeongyu/senpi/issues/9497))
+
+### Removed
+
+## [2026.12.23] - 2026-12-23
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.22-10] - 2026-12-22
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.22-9] - 2026-12-22
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.22-8] - 2026-12-22
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.22-7] - 2026-12-22
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.22-6] - 2026-12-22
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.22-5] - 2026-12-22
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.22-4] - 2026-12-22
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.22-3] - 2026-12-22
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.22-2] - 2026-12-22
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.22-1] - 2026-12-22
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.22] - 2026-12-22
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.21-13] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.21-12] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.21-11] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.21-10] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.21-9] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.21-8] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+- Append-only six-slot structured compaction summaries with validated persistence and opaque fallback ([#9268](https://github.com/code-yeongyu/senpi/issues/9268)).
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.21-7] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.21-6] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.21-5] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.21-4] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.21-3] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- An empty Anthropic `end_turn` after confirmed `send_message` delivery no longer triggers a retry or a false empty-response error ([#9080](https://github.com/code-yeongyu/senpi/pull/9080)).
+
+### Removed
+
+## [2026.12.21-2] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Windows Node harness shell resolution now preserves the bundled-shell fallback and deterministic diagnostics ([#9271](https://github.com/code-yeongyu/senpi/pull/9271)).
+
+### Removed
+
+## [2026.12.21] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.20-15] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.20-14] - 2026-12-20
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.20-13] - 2026-12-20
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.20-12] - 2026-12-20
+
+### Breaking Changes
+
+### Added
+
+- The Node entry exports Windows Bash discovery helpers and diagnostics for missing or blocked bundled shells ([#9188](https://github.com/code-yeongyu/senpi/pull/9188))
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.20-11] - 2026-12-20
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.20-10] - 2026-12-20
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.20-9] - 2026-12-20
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.20-7] - 2026-12-20
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.20-6] - 2026-12-20
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.20-5] - 2026-12-20
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.20-4] - 2026-12-20
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.20-3] - 2026-12-20
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.20-2] - 2026-12-20
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.20] - 2026-12-20
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
 ## [2026.12.19-12] - 2026-12-19
 
 ### Breaking Changes

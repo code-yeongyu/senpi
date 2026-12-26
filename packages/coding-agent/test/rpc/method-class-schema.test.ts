@@ -258,7 +258,9 @@ describe("K8: every record local clients send today is accepted (X14 corpus)", (
 		// senpi#6429 adds find_session and senpi#7446 set_telemetry_consent to the table, so the corpus runs two records more;
 		// oh-my-openagent#15268 adds retire_session, one more; senpi#7107 adds read_extension_state, one more; senpi#7862 list_background, one more.
 		// senpi#8834 adds realtime and senpi#8949 adds cancel_for_run.
-		expect(serial).toBe(140);
+		// senpi#3529 adds list_session_spawns (device_admin).
+		// senpi#8870 adds list_remembered_permissions and remove_remembered_permission (device_admin).
+		expect(serial).toBe(143);
 		// X14 probes set_retry_fallback with an empty profile only to reach the host's "single-session only" refusal;
 		// the one path that accepts the method refuses that profile with the same check (connection-handler.ts).
 		const emptyProfile = corpusRequest("set_retry_fallback", TODAY.set_retry_fallback, opened, tmp).record;
@@ -307,7 +309,7 @@ describe("K8: every record local clients send today is accepted (X14 corpus)", (
 			],
 		]);
 		// The corpus plus the initial open.
-		expect(Object.keys(outcomes)).toHaveLength(141);
+		expect(Object.keys(outcomes)).toHaveLength(144);
 		const page = { type: "get_recovery_page", sessionId: NO_ID, token: "t", admissionId: "a", componentRef: "c" };
 		expect(validateRpcInboundRecord({ ...page, requestId: "r", cursor: "k" })).toEqual(ACCEPTED);
 		const wellFormed = { ...emptyProfile, retryFallback: { modelFallback: true, fallbackChains: { main: ["p/m"] } } };

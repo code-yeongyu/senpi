@@ -36,6 +36,8 @@ export interface CreateCodemodeSessionManagerOptions {
 	readonly availability: InterpreterAvailability;
 	readonly detector?: InterpreterDetector;
 	readonly onInterpreterResolved?: (language: Exclude<EvalLanguage, "js">, detected: InterpreterDetected) => void;
+	/** A fresh kernel instance is ready to run cells (initial start, explicit reset, or implicit replacement). */
+	readonly onKernelStarted?: (language: EvalLanguage) => void;
 	readonly startBridge?: typeof startBridgeServer;
 	/** Session-scoped roots exposed to kernel helpers such as local://. */
 	readonly localRoots?: Readonly<Record<string, string>>;

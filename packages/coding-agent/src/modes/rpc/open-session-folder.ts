@@ -9,16 +9,20 @@
  * now (`resolveMovedProfile`) and refuses one that is not on this host (`assertSessionCwdExists`), exactly as it does
  * for a folder the open names: an open never falls back to the host's folder for a session that names another. Nor
  * does it fall back when it could not read the file: an unreadable file refuses the open, because falling back would
- * open the session in the host's folder, which is the defect this closes. A probe whose step timed out (a loaded host,
+ * open the session in the host's folder, which is the defect this closes. A probe that failed or timed out (a loaded host,
  * a slow mount) has not answered where the file lives, so the file is found the way the registry then opens it
- * (`resolveMovedPath`, the same walk without per-step deadlines) instead of refusing the open (senpi#7385).
+ * (`resolveMovedPath`, the same walk without a deadline) instead of refusing the open (senpi#7385).
  *
  * This runs on the host loop of both runtimes, so it starts with the asynchronous, deadline-bounded probe tool calls use;
- * only when that probe timed out does it take the registry's synchronous walk, which the same open runs next anyway.
+ * only when that probe has no answer does it take the registry's synchronous walk, which the same open runs next anyway.
  */
 import { isAbsolute } from "node:path";
 import { resolveMovedPath } from "../../core/extensions/builtin/moved-path-guard/resolve.ts";
-import { createMovedPathProbe } from "../../core/extensions/builtin/moved-path-guard/resolve-async.ts";
+import {
+	CALL_DEADLINE_MS,
+	createMovedPathProbe,
+} from "../../core/extensions/builtin/moved-path-guard/resolve-async.ts";
+import { RESOLUTION_TIMED_OUT, withResolutionDeadline } from "../../core/tools/bounded-realpath.ts";
 import { readHeaderCwd } from "../../core/session-header-cwd.ts";
 
 export async function openSessionFolder(
@@ -31,8 +35,12 @@ export async function openSessionFolder(
 	if (typeof sessionPath !== "string" || !isAbsolute(sessionPath)) return hostDefault;
 	// The registry opens an old spelling of a file the desktop moved where the file lives now, so its header is read there.
 	const probe = createMovedPathProbe();
-	const probed = (await probe.resolve(sessionPath))?.mappedPath;
-	const mapped = probe.timedOut ? resolveMovedPath(sessionPath) : (probed ?? sessionPath);
+	// A failed lookup is no answer either (senpi#9424).
+	const moved = await withResolutionDeadline(probe.resolve(sessionPath), CALL_DEADLINE_MS).catch(
+		(): typeof RESOLUTION_TIMED_OUT => RESOLUTION_TIMED_OUT,
+	);
+	probe.close();
+	const mapped = moved === RESOLUTION_TIMED_OUT ? resolveMovedPath(sessionPath) : (moved?.mappedPath ?? sessionPath);
 	// No file there yet: this open creates it, and nothing names a folder.
 	const recorded = await readHeaderCwd(mapped);
 	return recorded !== undefined && isAbsolute(recorded) ? recorded : hostDefault;

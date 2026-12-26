@@ -8,6 +8,7 @@ import { createServer, type Server, type ServerResponse } from "node:http";
 import { OAuthAuthorizationError } from "../../utils/oauth-authorization-error.ts";
 import { oauthErrorHtml, oauthSuccessHtml } from "../../utils/oauth-page.ts";
 import { getProviderEnvValue } from "../../utils/provider-env.ts";
+import { FOREIGN_SIGN_IN_PASTE } from "./callback-server.ts";
 
 const CALLBACK_HOST = "127.0.0.1";
 const CALLBACK_PORT = 1455;
@@ -86,22 +87,44 @@ function authorizationResultFromCallback(url: URL, expectedState: string, savedC
 	return { code, clientId };
 }
 
+const INCOMPLETE_PASTE = "Paste the full callback URL from the browser";
+
+function parsePastedUrl(input: string): URL | undefined {
+	try {
+		return new URL(input.trim());
+	} catch {
+		return undefined;
+	}
+}
+
+function otherAddressRefusal(url: URL, redirectUri: string): string | undefined {
+	const expected = new URL(redirectUri);
+	if (url.origin === expected.origin && url.pathname === expected.pathname) return undefined;
+	return `The pasted callback URL must start with ${redirectUri}`;
+}
+
+/**
+ * Why a paste is no callback of this sign-in, so the user is asked again; undefined once it carries this
+ * sign-in's own state, which settles it like the listener's. Another sign-in may have had another port,
+ * so its state is looked at before the address.
+ */
+export function manualInputRefusal(input: string, expectedState: string, redirectUri: string): string | undefined {
+	const url = parsePastedUrl(input);
+	const state = url?.searchParams.get("state");
+	if (!url || !state) return INCOMPLETE_PASTE;
+	return state === expectedState ? otherAddressRefusal(url, redirectUri) : FOREIGN_SIGN_IN_PASTE;
+}
+
 export function authorizationResultFromManualInput(
 	input: string,
 	expectedState: string,
 	redirectUri: string,
 	savedClientId?: string,
 ): AuthorizationResult {
-	let url: URL;
-	try {
-		url = new URL(input.trim());
-	} catch {
-		throw new Error("Paste the full callback URL from the browser");
-	}
-	const expected = new URL(redirectUri);
-	if (url.origin !== expected.origin || url.pathname !== expected.pathname) {
-		throw new Error(`The pasted callback URL must start with ${redirectUri}`);
-	}
+	const url = parsePastedUrl(input);
+	if (!url) throw new Error(INCOMPLETE_PASTE);
+	const refusal = otherAddressRefusal(url, redirectUri);
+	if (refusal !== undefined) throw new Error(refusal);
 	return authorizationResultFromCallback(url, expectedState, savedClientId);
 }
 

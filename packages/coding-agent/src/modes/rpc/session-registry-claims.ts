@@ -2,6 +2,7 @@
  * The registry's path claims: the in-process reservation set and the cross-generation claim
  * (`host-reservations.ts`) follow whatever file each entry's runtime is actually writing.
  */
+import { SessionSpawnInventory } from "./session-spawn-inventory.ts";
 import { replacementLaunchProfile } from "../../core/opener-approvals.ts";
 import { SESSION_PATH_RETRY_AFTER_MS, type SessionPathReservations } from "./host-reservations.ts";
 import { canonicalSessionPath } from "./session-path-key.ts";
@@ -194,6 +195,11 @@ export function followRunningSession(
 	if (entry.durableSessionId !== undefined && entry.durableSessionId !== sessionId) {
 		const profile = replacementLaunchProfile(entry.profile);
 		if (profile !== undefined) entry.profile = profile;
+	}
+	// A routing handle can survive a replacement. Old launch receipts settle only on their original stream.
+	if (entry.spawns && entry.spawns.durableSessionId !== sessionId) {
+		entry.spawns.retire();
+		entry.spawns = new SessionSpawnInventory(entry, sessionId);
 	}
 	entry.durableSessionId = sessionId;
 	entry.cwd = manager.getCwd();

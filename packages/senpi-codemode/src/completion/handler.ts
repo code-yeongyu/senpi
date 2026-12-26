@@ -1,6 +1,6 @@
 import type { ExtensionContext } from "@code-yeongyu/senpi";
-import type { Api, AssistantMessage, Context, Model, SimpleStreamOptions } from "@earendil-works/pi-ai/compat";
-import { completeSimple, modelsAreEqual } from "@earendil-works/pi-ai/compat";
+import type { Api, AssistantMessage, Context, Model, ModelsSimpleStreamOptions } from "@earendil-works/pi-ai/compat";
+import { modelsAreEqual } from "@earendil-works/pi-ai/compat";
 import { injectSchemaInstruction } from "../bridges/schema-injection.ts";
 
 export interface CompletionRequest {
@@ -18,7 +18,7 @@ export type CompletionResult =
 export type CompleteSimple = (
 	model: Model<Api>,
 	context: Context,
-	options?: SimpleStreamOptions,
+	options?: ModelsSimpleStreamOptions,
 ) => Promise<AssistantMessage>;
 
 type CompletionDetails = {
@@ -48,9 +48,18 @@ class CompletionTierUnavailableError extends Error {
 }
 
 export function createCompletionHandler(
-	complete: CompleteSimple = completeSimple,
+	complete?: CompleteSimple,
 ): (ctx: ExtensionContext) => (request: CompletionRequest) => Promise<CompletionResult> {
-	return (ctx) => async (request) => runCompletion(ctx, normalizeRequest(request), complete);
+	return (ctx) => async (request) =>
+		runCompletion(ctx, normalizeRequest(request), complete ?? sessionCompleteSimple(ctx));
+}
+
+/**
+ * Sends through the session's model runtime, as its own turns do. pi-ai's `completeSimple` knows only the built-in
+ * APIs, so it cannot reach a provider an extension registered, such as the Claude subscription.
+ */
+function sessionCompleteSimple(ctx: ExtensionContext): CompleteSimple {
+	return (model, context, options) => ctx.modelRegistry.streamSimple(model, context, options).result();
 }
 
 /**
@@ -77,7 +86,6 @@ async function runCompletion(
 	const auth = await ctx.modelRegistry.getApiKeyAndHeaders(model);
 	if (!auth.ok) throw noModelCredentialsError(auth.error);
 	if (!auth.apiKey) throw noModelCredentialsError();
-	const requestModel = auth.upstreamModelId ? { ...model, id: auth.upstreamModelId } : model;
 	const structured = request.schema !== undefined;
 	const prompt = structured ? injectSchemaInstruction(request.prompt, request.schema) : request.prompt;
 	// A completion is a provider request of this session like any other: it passes the session's
@@ -85,7 +93,7 @@ async function runCompletion(
 	const preparation = await sessionPreparation(ctx)?.([]);
 	const headers = preparation ? await preparation.transformHeaders(auth.headers ?? {}) : auth.headers;
 	const message = await complete(
-		requestModel,
+		model,
 		{
 			systemPrompt: request.system ?? "You are a helpful assistant.",
 			messages: [{ role: "user", content: [{ type: "text", text: prompt }], timestamp: Date.now() }],
@@ -95,10 +103,13 @@ async function runCompletion(
 			headers,
 			env: auth.env,
 			extraBody: auth.extraBody,
+			cwd: ctx.cwd,
 			signal: ctx.signal,
 			...(preparation === undefined
 				? {}
 				: {
+						// The runtime merges the provider's own headers back in, so one a handler removed would return.
+						transformHeaders: () => headers ?? {},
 						onPayload: async (payload: unknown, payloadModel: Model<Api>) =>
 							await preparation.transformPayload(payload, payloadModel),
 					}),

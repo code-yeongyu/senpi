@@ -1,6 +1,7 @@
+import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { InteractiveMode } from "../../../src/modes/interactive/interactive-mode.ts";
-import type { Harness } from "../harness.ts";
+import { createHarness, type Harness } from "../harness.ts";
 import { expectWithin, startPostCompactionContinuation } from "../post-compaction-continuation-rig.ts";
 
 // senpi#6345 at the TUI seam: InteractiveMode's real Escape handler over a real session whose extension
@@ -32,6 +33,34 @@ type EscapeFixture = {
 
 const setupKeyHandlers = Reflect.get(InteractiveMode.prototype, "setupKeyHandlers") as (this: EscapeFixture) => void;
 
+function escapeFixture(session: Harness["session"]): EscapeFixture {
+	const fixture: EscapeFixture = {
+		defaultEditor: {
+			onEscape: undefined,
+			onAction: vi.fn(),
+			onCtrlD: undefined,
+			onChange: undefined,
+			onPasteImage: undefined,
+		},
+		ui: { onDebug: undefined },
+		editor: { getText: () => "", setText: vi.fn() },
+		session,
+		isBashMode: false,
+		lastEscapeTime: 0,
+		settingsManager: { getDoubleEscapeAction: () => "tree" },
+		showTreeSelector: vi.fn(),
+		showUserMessageSelector: vi.fn(),
+		abortAndFireQueuedMessages: vi.fn(() => session.stop().then(() => 0)),
+		hideShortcutOverlay: vi.fn(),
+		updateEditorBorderColor: vi.fn(),
+		pendingImages: new Map<number, unknown>(),
+		subscribeImageMarkers: Reflect.get(InteractiveMode.prototype, "subscribeImageMarkers"),
+		reconcilePendingImages: Reflect.get(InteractiveMode.prototype, "reconcilePendingImages"),
+	};
+	setupKeyHandlers.call(fixture);
+	return fixture;
+}
+
 describe("Escape during a post-compaction continuation (senpi#6345)", () => {
 	const harnesses: Harness[] = [];
 
@@ -42,30 +71,7 @@ describe("Escape during a post-compaction continuation (senpi#6345)", () => {
 	it("interrupts the continuation instead of opening the session-history tree", async () => {
 		const rig = await startPostCompactionContinuation(harnesses);
 		const { session } = rig.harness;
-		const fixture: EscapeFixture = {
-			defaultEditor: {
-				onEscape: undefined,
-				onAction: vi.fn(),
-				onCtrlD: undefined,
-				onChange: undefined,
-				onPasteImage: undefined,
-			},
-			ui: { onDebug: undefined },
-			editor: { getText: () => "", setText: vi.fn() },
-			session,
-			isBashMode: false,
-			lastEscapeTime: 0,
-			settingsManager: { getDoubleEscapeAction: () => "tree" },
-			showTreeSelector: vi.fn(),
-			showUserMessageSelector: vi.fn(),
-			abortAndFireQueuedMessages: vi.fn(() => session.stop().then(() => 0)),
-			hideShortcutOverlay: vi.fn(),
-			updateEditorBorderColor: vi.fn(),
-			pendingImages: new Map<number, unknown>(),
-			subscribeImageMarkers: Reflect.get(InteractiveMode.prototype, "subscribeImageMarkers"),
-			reconcilePendingImages: Reflect.get(InteractiveMode.prototype, "reconcilePendingImages"),
-		};
-		setupKeyHandlers.call(fixture);
+		const fixture = escapeFixture(session);
 
 		fixture.defaultEditor.onEscape?.();
 		fixture.defaultEditor.onEscape?.();
@@ -79,5 +85,39 @@ describe("Escape during a post-compaction continuation (senpi#6345)", () => {
 		await session.waitForSettledSessionWork();
 		expect(session.isStreaming).toBe(false);
 		rig.continuation.release();
+	});
+
+	it("stops a continuation that is scheduled on an idle session and has not started its run", async () => {
+		const harness = await createHarness({
+			settings: { compaction: { enabled: false, keepRecentTokens: 1 } },
+			extensionFactories: [
+				(pi) => {
+					pi.on("session_before_compact", async ({ preparation: { firstKeptEntryId, tokensBefore } }) => {
+						await harness.session.steer("queued");
+						return { compaction: { summary: "summary", firstKeptEntryId, tokensBefore } };
+					});
+				},
+			],
+		});
+		harnesses.push(harness);
+		const { session } = harness;
+		harness.setResponses(["one", "two", "three"].map((text) => fauxAssistantMessage(text)));
+		await session.prompt("first");
+		await session.prompt("second");
+		const fixture = escapeFixture(session);
+		const admission: unknown = Reflect.get(session, "_revalidateScheduledContinuationAdmission");
+		if (typeof admission !== "function") throw new Error("Expected the continuation admission");
+		Reflect.set(session, "_revalidateScheduledContinuationAdmission", async () => {
+			expect(session.isStreaming).toBe(false);
+			fixture.defaultEditor.onEscape?.();
+			await admission.call(session);
+		});
+
+		await session.compact();
+		await session.waitForSettledSessionWork();
+
+		expect(fixture.abortAndFireQueuedMessages).toHaveBeenCalledOnce();
+		expect(harness.faux.getCallLog()).toHaveLength(2);
+		expect(session.isIdle).toBe(true);
 	});
 });

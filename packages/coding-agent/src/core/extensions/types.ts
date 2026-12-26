@@ -134,6 +134,7 @@ import type { RpcRemoteSource } from "./builtin/terminal/rpc-remote-source.ts";
 import type { McpServerRegistry } from "./mcp-server-registry.ts";
 import type { ReportedToolResult, ReportedToolResultOutcome } from "./reported-tool-result.ts";
 import type { PermissionPresetName } from "./builtin/permission-system/types.ts";
+import type { EvalBinding, EvalBindingInfo, EvalBindingRegistry, EvalBindingScope } from "./eval-bindings.ts";
 import type { EvalHandleHost } from "./eval-handle-host.ts";
 import type { ExtensionKernelTools } from "./kernel-tools-context.ts";
 import type {
@@ -143,6 +144,7 @@ import type {
 } from "./session-control-types.ts";
 import type { SessionDialogApi } from "./session-dialog-api.ts";
 import type { UserActivityKind } from "./user-activity.ts";
+import type { ExtensionRunner } from "./runner.ts";
 import type { RunBackgroundJob } from "../run-background-jobs.ts";
 import type {
 	SecretFillRequest,
@@ -549,6 +551,11 @@ export interface ContextUsage {
 
 export interface CompactOptions {
 	customInstructions?: string;
+	/**
+	 * The caller's `onComplete` continues the turn this compaction stops. Until that turn starts the run is recorded as
+	 * cut, so a host that ends meanwhile leaves it to be continued or reported.
+	 */
+	continuesRun?: boolean;
 	onComplete?: (result: CompactionResult) => void;
 	onError?: (error: Error) => void;
 }
@@ -677,7 +684,7 @@ export interface ExtensionContext {
 	 * Facts about the session this context belongs to. `grants` is the session's policy (`open_session.persona.grants`,
 	 * senpi#7944): `undefined` is unrestricted; a set holds exactly the grants the opener gave, verbatim. The engine
 	 * enforces `context.files`, `skills`, `prompt_templates` and `extensions.prompt`; an extension enforces its own
-	 * (`grants === undefined || grants.has("memory.read")`). Optional for contexts built outside a runner; every
+	 * (`grants === undefined || grants.has("<name>")`). Optional for contexts built outside a runner; every
 	 * runner-built context has it.
 	 */
 	readonly session?: ExtensionSessionFacts;
@@ -826,7 +833,7 @@ export interface ExtensionContext {
 	 */
 	afterSessionStart?(publish: () => void | Promise<void>): void;
 	/** Get resolved image settings from global/project/user overrides. */
-	getImageSettings(): { autoResize: boolean; blockImages: boolean };
+	getImageSettings(): { autoResize: boolean; blockImages: boolean; maxHistoricalImages?: number };
 	/** Manage retry fallback through the SettingsManager owned by this session. */
 	sessionSettings: ExtensionSessionSettings;
 	/** Trigger compaction without awaiting completion. */
@@ -862,6 +869,8 @@ export interface ExtensionContext {
 	getMessageRevision(): number;
 	/** Apply a precomputed compaction result if the optional expected revision is still current. */
 	applyCompaction(precomputed: CompactionResult, options: ApplyCompactionOptions): Promise<ApplyCompactionResult>;
+	/** Record what a model call outside the conversation used, as a session entry the model never sees. */
+	recordUsage?(kind: string, model: Pick<Model<Api>, "provider" | "id">, usage: Usage): void;
 	/** Get the current effective system prompt. */
 	getSystemPrompt(): string;
 	/**
@@ -3327,6 +3336,13 @@ export interface ExtensionAPI {
 	// Tool Registration
 	// =========================================================================
 
+	/** Register one standalone kernel global during factory load, without publishing a tool. */
+	registerEvalBinding(binding: EvalBinding): void;
+	/** Bootstrap metadata only; dispatch callbacks never enter the kernel. */
+	getEvalBindings(): readonly EvalBindingInfo[];
+	/** Host bridge only: supply a live, host-validated cell scope. */
+	dispatchEvalBinding(name: string, input: JsonValue, scope: EvalBindingScope): Promise<JsonValue | ImageContent>;
+
 	/** Register a tool that the LLM can call. */
 	registerTool<TParams extends TSchema = TSchema, TDetails = unknown, TState = any>(
 		tool: ToolDefinition<TParams, TDetails, TState>,
@@ -4222,6 +4238,7 @@ export interface ExtensionRuntimeState {
 	pendingVirtualModelRegistrations: Array<{ definition: VirtualModelDefinition; extensionPath: string }>;
 	/** Servers registered with `pi.registerMcpServer()`. */
 	mcpServers: McpServerRegistry;
+	evalBindings: EvalBindingRegistry;
 	/** Create an extension context. Throws before the runner binds. */
 	createContext: () => ExtensionContext;
 	/** Throws when this extension instance is stale after runtime replacement. */
@@ -4347,7 +4364,7 @@ export interface ExtensionContextActions {
 	getSessionEnv?: () => Readonly<Record<string, string>> | undefined;
 	getSessionGrants?: () => ReadonlySet<string> | undefined;
 	getDeviceFiles?: () => DeviceFiles;
-	getImageSettings: () => { autoResize: boolean; blockImages: boolean };
+	getImageSettings: () => { autoResize: boolean; blockImages: boolean; maxHistoricalImages?: number };
 	sessionSettings: ExtensionSessionSettings;
 	compact: (options?: CompactOptions) => void;
 	beginCompaction?: (options: BeginCompactionOptions) => AbortSignal | undefined;
@@ -4355,6 +4372,7 @@ export interface ExtensionContextActions {
 	endCompaction?: (options: EndCompactionOptions) => void;
 	getMessageRevision: () => number;
 	applyCompaction: (precomputed: CompactionResult, options: ApplyCompactionOptions) => Promise<ApplyCompactionResult>;
+	recordUsage?: (kind: string, model: Pick<Model<Api>, "provider" | "id">, usage: Usage) => void;
 	getSystemPrompt: () => string;
 	getSystemPromptStablePrefix?: () => string | undefined;
 	getLoadedHookSources: () => LoadedHookSources;
@@ -4396,10 +4414,15 @@ export interface ExtensionCommandContextActions {
 		parentSession?: string;
 		setup?: (sessionManager: SessionManager) => Promise<void>;
 		withSession?: (ctx: ReplacedSessionContext) => Promise<void>;
+		startedBy?: ExtensionRunner;
 	}) => Promise<{ cancelled: boolean }>;
 	fork: (
 		entryId: string,
-		options?: { position?: "before" | "at"; withSession?: (ctx: ReplacedSessionContext) => Promise<void> },
+		options?: {
+			position?: "before" | "at";
+			withSession?: (ctx: ReplacedSessionContext) => Promise<void>;
+			startedBy?: ExtensionRunner;
+		},
 	) => Promise<{ cancelled: boolean }>;
 	navigateTree: (targetId: string, options?: ExtensionTreeNavigationOptions) => Promise<{ cancelled: boolean }>;
 	editAssistantMessage: (
@@ -4410,7 +4433,7 @@ export interface ExtensionCommandContextActions {
 	editUserMessage: ExtensionCommandContext["editUserMessage"];
 	switchSession: (
 		sessionPath: string,
-		options?: { withSession?: (ctx: ReplacedSessionContext) => Promise<void> },
+		options?: { withSession?: (ctx: ReplacedSessionContext) => Promise<void>; startedBy?: ExtensionRunner },
 	) => Promise<{ cancelled: boolean }>;
 	reload: () => Promise<void>;
 }
@@ -4457,6 +4480,7 @@ export interface Extension {
 	/** Only tool hooks with explicit name declarations have entries. */
 	handlerTools?: WeakMap<HandlerFn, ReadonlySet<string>>;
 	tools: Map<string, RegisteredTool>;
+	evalBindings?: Map<string, EvalBinding>;
 	/** Optional for compatibility with extension records created before child modules. */
 	childModules?: Map<string, RegisteredChildModule>;
 	/** Optional for compatibility with extension records created before this additive registry. */

@@ -14,8 +14,9 @@ const KIND_LABELS: Readonly<Record<string, string>> = {
 };
 
 /**
- * A flatten the session asked for (compaction, model switch, tree navigation, a config-dir account move) is an
- * expected rebuild, not lost continuity; the observation marks it `expectedRebuild` (senpi#1976).
+ * A flatten the session asked for (compaction, model switch, tree navigation, a config-dir account move, a changed
+ * definition of a tool added mid-conversation) is an expected rebuild, not lost continuity; the observation marks it
+ * `expectedRebuild` (senpi#1976).
  */
 const REBUILD_LABELS: Readonly<Record<string, string>> = {
 	tainted_compaction: "Session context rebuilt after compaction",
@@ -23,6 +24,7 @@ const REBUILD_LABELS: Readonly<Record<string, string>> = {
 	branch_diverged: "Session context rebuilt after tree navigation",
 	tainted_fork: "Session context rebuilt after tree navigation",
 	cross_root_unsupported: "Session context rebuilt for another account's config directory",
+	toolset_changed: "Session context rebuilt after a tool's definition changed",
 };
 
 const RESUME_FALLBACK_LABEL = "Session continuity lost - resume failed, resent the full conversation";

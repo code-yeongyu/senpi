@@ -81,11 +81,13 @@ export class RouterContext {
 				| "supportsCompact"
 				| "sweepRows"
 				| "supportsParkClaim"
+				| "supportsSessionSpawns"
 				| "claimPark"
 				| "holderPids"
 				| "attachSession"
 				| "agentDir"
 				| "reserveHandle"
+				| "releaseSettledMemory"
 			>
 		>;
 
@@ -200,11 +202,13 @@ export class RouterContext {
 					| "supportsCompact"
 					| "sweepRows"
 					| "supportsParkClaim"
+					| "supportsSessionSpawns"
 					| "claimPark"
 					| "holderPids"
 					| "attachSession"
 					| "agentDir"
 					| "reserveHandle"
+					| "releaseSettledMemory"
 				>
 			>,
 		writer: SessionEventWriter,

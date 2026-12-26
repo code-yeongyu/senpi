@@ -7,13 +7,16 @@ Deeper guides: `src/tool/AGENTS.md`, `src/kernels/AGENTS.md`, `test/AGENTS.md`.
 ## STRUCTURE
 
 ```text
-src/index.ts                     Extension factory: registers baseline eval, re-registers at session_start after runtime resolution, re-registers on model_select when active model changes
+src/index.ts                     Extension factory: registers and re-registers eval
 src/prompt/                      Model-aware eval prompt templates and batching dialect selection
 src/interpreters/                Interpreter availability detection (detect.ts)
 src/config/                      Settings schema, defaults, env overrides
 src/extension/                   Session generations and kernel ownership
 src/tool/                        Eval schema, cell execution, status events, rendering
-src/kernels/                     Persistent kernels: js (worker), py/rb/jl (subprocess), shared lifecycle
+src/kernels/                     Persistent kernels: js (worker or process), py/rb/jl (subprocess), shared lifecycle
+src/environments/                Package environments and installs for %pip, %bun/%npm, %environment
+src/handles/                     Registry of handles cells hold, fenced per session
+src/skill/                       Bun skill contributed to the session
 src/bridge/                      Loopback bearer-auth protocol and server
 src/bridges/                     Host adapters for agent(), output(), structured schemas
 src/output/                      OutputSink, truncation metadata, artifact-path handling
@@ -21,12 +24,13 @@ src/completion/                  Host completion bridge
 src/timeouts/                    Bridge and idle-timeout ownership
 src/written-files/               Files a cell wrote without write/edit: workspace scan, write hooks, result block
 scripts/qa-*.ts                  Direct kernel, extension, and renderer QA drivers
+scripts/gate-*.ts, bench-*.ts    Behavior gate (`bun run gate`) and benchmarks (`bun run bench`)
 test/                            Vitest contracts and the omp parity ledger
 ```
 
 ## INVARIANTS
 
-- `eval` registers at extension load and re-registers at `session_start` after settings, interpreter availability, and task-tool names resolve.
+- `eval` registers at extension load and re-registers at `session_start` after settings, interpreter availability, and task-tool names resolve, and again on `model_select` when the active model changes.
 - Eval prompt dialect comes from the active model id; GPT models receive the
   terse composition-forward dialect that documents detached-cell completion.
 - Session generations fence old kernels and callbacks; a retired generation
@@ -60,7 +64,7 @@ test/                            Vitest contracts and the omp parity ledger
 | Kernel runtimes, subprocess lifecycle | `src/kernels/` (see `src/kernels/AGENTS.md`) |
 | Output sink and artifacts | `src/output/`, `src/tool/cell-handler.ts` |
 | Files a cell wrote, write hooks | `src/written-files/` (`source-file.ts` defines a source file) |
-| Status and TUI/HTML rendering | `src/tool/status-events.ts`, `src/tool/render.ts` |
+| Status and TUI/HTML rendering | `src/tool/status-events.ts`, `src/tool/render-*.ts` |
 | Tests and port coverage | `test/`, `test/PARITY.md` (see `test/AGENTS.md`) |
 | Real-surface QA | `scripts/qa-*.ts` |
 
@@ -74,10 +78,7 @@ test/                            Vitest contracts and the omp parity ledger
   output, or renderer changes; capture evidence without secrets.
 - TypeScript stays erasable and strict: no `any`, assertions, non-null
   assertions, ignored diagnostics, or undocumented dynamic imports.
-- Renderer imports stay out of `src/output/` — no renderer dependency cycle.
+- Renderer imports stay out of `src/output/` so no dependency cycle forms.
 - Direct dependencies stay exact-pinned; lock refreshes follow root lockfile policy.
 - Documentation must describe the current tool contract; update README settings
   and helper tables with every user-visible surface change.
-
----
-Generated: 2026-08-24 | Commit `baf15a54d`

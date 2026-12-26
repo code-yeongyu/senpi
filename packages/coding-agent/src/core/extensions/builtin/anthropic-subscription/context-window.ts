@@ -32,9 +32,9 @@ export function claudeCodeMaxContextTokens(window: number, outputTokens = CLAUDE
 
 /**
  * Models whose 1M window is reachable only through Claude Code's `[1m]` opt-in, which sends the legacy
- * `context-1m-2025-08-07` beta that a subscription without extra usage refuses. These are the rows of
- * the bundled Claude Code catalog with `supports_1m_beta` and without `native_1m` (pinned against the
- * installed binary by the senpi#3801 regression test). Every other model above 200k has a native 1M
+ * `context-1m-2025-08-07` beta that a subscription without extra usage refuses. The bundled Claude Code
+ * gives each of these a 200k window by its plain id (pinned against the installed binary by the
+ * senpi#3801 regression test). Every other model above 200k has a native 1M
  * window on every plan and is requested by its plain id.
  */
 export const LEGACY_LONG_CONTEXT_MODEL_IDS: ReadonlySet<string> = new Set([

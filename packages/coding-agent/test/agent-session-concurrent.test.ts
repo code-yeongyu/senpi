@@ -80,6 +80,7 @@ type TestExtensionRunner = {
 	invalidate: (message?: string) => void;
 	whenRetired: () => Promise<void>;
 	takeRunToolCallWork: () => ToolCallWork;
+	releaseStalledPreflightHandlers: () => number;
 };
 
 function installTestExtensionRunner(session: AgentSession, runner: TestExtensionRunner): void {
@@ -475,6 +476,7 @@ describe("AgentSession concurrent prompt guard", () => {
 			invalidate: () => {},
 			whenRetired: async () => {},
 			takeRunToolCallWork: () => new ToolCallWork(),
+			releaseStalledPreflightHandlers: () => 0,
 		};
 		installTestExtensionRunner(session, testRunner);
 
@@ -601,6 +603,7 @@ describe("AgentSession concurrent prompt guard", () => {
 			invalidate: () => {},
 			whenRetired: async () => {},
 			takeRunToolCallWork: () => new ToolCallWork(),
+			releaseStalledPreflightHandlers: () => 0,
 		};
 		installTestExtensionRunner(session, testRunner);
 

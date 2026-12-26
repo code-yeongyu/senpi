@@ -49,6 +49,7 @@ import { McpServerRegistry } from "./mcp-server-registry.ts";
 import { SENPI_SUBPATH_MODULES } from "./senpi-subpath-modules.ts";
 import { readPermissionPreset } from "./builtin/permission-system/preset-registry.ts";
 import type { PermissionPresetName } from "./builtin/permission-system/types.ts";
+import { type EvalBinding, EvalBindingError, EvalBindingRegistry } from "./eval-bindings.ts";
 import type { EvalHandleHost } from "./eval-handle-host.ts";
 import { ownedBy, runOwnedBy } from "./extension-handle-ledger.ts";
 import { resolveGeneratedDefaultExtensionFactory } from "./generated-default-shim.ts";
@@ -369,6 +370,7 @@ export function createExtensionRuntime(): ExtensionRuntime {
 		pendingNativeProviderRegistrations: [],
 		pendingVirtualModelRegistrations: [],
 		mcpServers: new McpServerRegistry(),
+		evalBindings: new EvalBindingRegistry(),
 		createContext: notInitialized,
 		assertActive,
 		invalidate: (message) => {
@@ -378,6 +380,7 @@ export function createExtensionRuntime(): ExtensionRuntime {
 				"This extension ctx is stale after session replacement or reload. Do not use a captured pi or command ctx after ctx.newSession(), ctx.fork(), ctx.switchSession(), or ctx.reload(). For newSession, fork, and switchSession, move post-replacement work into withSession and use the ctx passed to withSession. For reload, do not use the old ctx after await ctx.reload().";
 			for (const unsubscribe of eventBusUnsubscribers) unsubscribe();
 			eventBusUnsubscribers.clear();
+			runtime.evalBindings.invalidate();
 			runtime.evalHandleHost = undefined;
 			runtimeFactories.delete(runtime);
 		},
@@ -530,7 +533,9 @@ function createExtensionAPI(
 		const prepared = new Map<string, RegisteredTool>();
 		for (const tool of tools) {
 			if (!tool) throw new TypeError("Missing tool definition in registration batch.");
-			prepared.set(tool.name, prepareTool(tool));
+			const registered = prepareTool(tool);
+			runtime.evalBindings.checkTool(extension, registered);
+			prepared.set(tool.name, registered);
 		}
 		for (const [name, tool] of prepared) extension.tools.set(name, tool);
 		runtime.refreshTools();
@@ -644,6 +649,23 @@ function createExtensionAPI(
 			// Staged like providers: an extension that fails to load leaves no resolver behind.
 			if (state === "loading") stagedSecretPrefixes.add(registration.prefix);
 			applyRuntimeChange(() => runtime.secretResolvers.register(registration, extension.path));
+		},
+
+		registerEvalBinding(binding: EvalBinding): void {
+			assertActive();
+			if (state !== "loading") throw new Error("Register eval bindings during extension load.");
+			runtime.evalBindings.stage(extension, binding);
+		},
+		getEvalBindings() {
+			assertActive();
+			return runtime.evalBindings.list();
+		},
+		async dispatchEvalBinding(...[name, input, scope]: Parameters<ExtensionAPI["dispatchEvalBinding"]>) {
+			assertActive();
+			if (scope.sessionId !== runtime.createContext().sessionManager.getSessionId()) {
+				throw new EvalBindingError(name, "wrong_session");
+			}
+			return runtime.evalBindings.dispatch(name, input, scope);
 		},
 
 		registerTool(tool: ToolDefinition): void {
@@ -1122,10 +1144,12 @@ function createExtensionAPI(
 			if (deviceMachineStaged && runtime.deviceMachine !== undefined) {
 				throw new DeviceMachineConflictError(runtime.deviceMachine.extensionPath, extension.path);
 			}
+			runtime.evalBindings.validate(extension);
 			for (const [name, value] of pendingFlagValues) {
 				if (!runtime.flagValues.has(name)) runtime.flagValues.set(name, value);
 			}
 			for (const apply of pendingRuntimeChanges) apply();
+			runtime.evalBindings.publish(extension);
 			state = "active";
 			clearPending();
 		},

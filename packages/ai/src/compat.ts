@@ -91,6 +91,7 @@ export {
 	type ApiProviderInternal,
 	type ApiStreamFunction,
 	type ApiStreamSimpleFunction,
+	captureApiProviders,
 	getApiProvider,
 	getApiProviders,
 	registerApiProvider,

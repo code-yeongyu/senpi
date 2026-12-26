@@ -66,6 +66,7 @@ export interface MemoryReportCore {
 export type MemoryReport = MemoryReportCore & Readonly<Record<string, unknown>>;
 
 export interface MemoryReportShared {
+	readonly main?: MainThreadMemory;
 	readonly heapSnapshot?: string;
 	readonly regions?: FootprintRegionsReading;
 }
@@ -80,7 +81,7 @@ export function buildMemoryReport(source: MemoryReportSessionSource, shared: Mem
 		sessionId: source.sessionId(),
 		takenAt: new Date().toISOString(),
 		pid: process.pid,
-		main: mainThreadMemory(),
+		main: shared.main ?? readMainThreadMemory(),
 		kernels: readCodemodeKernelListings(),
 		residentStore: source.residentStore(),
 		runtimeMessages: source.runtimeMessages(),
@@ -96,7 +97,7 @@ export function buildMemoryReport(source: MemoryReportSessionSource, shared: Mem
 	return { ...sections, ...core };
 }
 
-function mainThreadMemory(): MainThreadMemory {
+export function readMainThreadMemory(): MainThreadMemory {
 	const usage = process.memoryUsage();
 	const jscHeapSize = jscHeapSizeOnBun();
 	const footprint = readOwnFootprint();

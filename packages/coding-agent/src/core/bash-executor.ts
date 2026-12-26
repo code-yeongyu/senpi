@@ -33,6 +33,8 @@ export interface BashExecutorOptions {
 	redactSecretsInOutput?: boolean;
 	/** The command's environment; absent lets the operations choose (the agent shell environment by default). */
 	env?: NodeJS.ProcessEnv;
+	/** Durable owner for the built-in local shell's spawn attestation. */
+	sessionId?: string;
 }
 
 export interface BashResult {
@@ -293,6 +295,7 @@ export async function executeBashWithOperations(
 			onData,
 			signal: executionSignal,
 			redactSecretsInOutput: options?.redactSecretsInOutput === true,
+			...(options?.sessionId === undefined ? {} : { sessionId: options.sessionId }),
 			...(options?.env === undefined ? {} : { env: options.env }),
 		});
 	} catch (err) {

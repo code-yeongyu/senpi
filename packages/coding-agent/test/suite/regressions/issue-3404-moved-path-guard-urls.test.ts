@@ -1,10 +1,11 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { commandPaths } from "../../../src/core/extensions/builtin/moved-path-guard/command-paths.ts";
+import { commandPaths as namedPaths } from "../../../src/core/extensions/builtin/moved-path-guard/command-paths.ts";
 import { offThisMachine } from "../../../src/core/extensions/builtin/moved-path-guard/resolve.ts";
 
 const cwd = "/work";
+const commandPaths = (command: string, base: string): string[] => namedPaths(command, base).map(({ path }) => path);
 
 describe("senpi#3404 moved-path-guard does not read network URLs as paths", () => {
 	it.each([

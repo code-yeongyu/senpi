@@ -1,3 +1,4 @@
+import { reportsContextUsage } from "@earendil-works/pi-ai/utils/estimate";
 import type { AgentMessage } from "../../types.ts";
 import type { Context } from "../context.ts";
 import { createBranchSummaryMessage, createCompactionSummaryMessage } from "../messages.ts";
@@ -32,12 +33,17 @@ export function sessionEntryToContextMessages(entry: Entry): AgentMessage[] {
 	switch (entry.type) {
 		case "message":
 			return isContextMessage(entry.message) ? [entry.message] : [];
-		case "compaction":
+		case "compaction": {
+			const retained = entry.retainedTail.filter(isContextMessage);
 			return [
 				...(entry.firstUserMessage === undefined ? [] : [entry.firstUserMessage]),
-				createCompactionSummaryMessage(entry.summary, entry.tokensBefore, entry.timestamp),
-				...entry.retainedTail.filter(isContextMessage),
+				{
+					...createCompactionSummaryMessage(entry.summary, entry.tokensBefore, entry.timestamp),
+					retainedAnswers: retained.filter(reportsContextUsage).length,
+				},
+				...retained,
 			];
+		}
 		case "branch_summary":
 			return entry.summary ? [createBranchSummaryMessage(entry.summary, entry.fromId, entry.timestamp)] : [];
 		case "custom":

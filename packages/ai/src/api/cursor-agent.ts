@@ -52,12 +52,13 @@ import {
 	kStreamingBlockKind,
 	kStreamingEnvelopeId,
 	kStreamingLastParseLen,
+	kStreamingJsonAccumulator,
 	kStreamingPartialJson,
 } from "../utils/block-symbols.ts";
 import { recordCursorContextLimit } from "../utils/cursor-context-limit.ts";
 import { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { providerHeadersToRecord } from "../utils/headers.ts";
-import { parseJsonWithRepair, parseStreamingJson } from "../utils/json-parse.ts";
+import { parseJsonWithRepair, parseStreamingJson, StreamingJsonAccumulator } from "../utils/json-parse.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
 import { textOrImage } from "../utils/text.ts";
 import { getCurrentSystemPrompt, getCurrentTools } from "../utils/transcript.ts";
@@ -1313,10 +1314,20 @@ export type ToolCallState = ToolCall & {
 	[kStreamingBlockIndex]: number;
 	[kStreamingPartialJson]?: string;
 	[kStreamingLastParseLen]?: number;
+	[kStreamingJsonAccumulator]?: StreamingJsonAccumulator<ToolCall["arguments"]>;
 	[kStreamingBlockKind]: "mcp" | "todo" | "cursor-exec" | "connect-scm";
 	[kStreamingEnvelopeId]?: string;
 	[kCursorExecResolved]?: true;
 };
+
+export function appendCursorToolCallArguments(target: ToolCallState, chunk: string): ToolCall["arguments"] {
+	const current = target[kStreamingPartialJson] ?? "";
+	target[kStreamingPartialJson] = current + chunk;
+	const argumentParser = (target[kStreamingJsonAccumulator] ??= new StreamingJsonAccumulator<ToolCall["arguments"]>());
+	const parsed = argumentParser.append(chunk);
+	target.arguments = parsed;
+	return parsed;
+}
 
 export interface BlockState {
 	currentTextBlock: (TextContent & { [kStreamingBlockIndex]: number }) | null;
@@ -3376,7 +3387,8 @@ export function flushOpenToolCalls(
 		const idx = output.content.indexOf(block);
 		const partialJson = block[kStreamingPartialJson];
 		if (partialJson !== undefined) {
-			block.arguments = parseStreamingJson(partialJson);
+			block.arguments = block[kStreamingJsonAccumulator]?.replace(partialJson) ?? parseStreamingJson(partialJson);
+			block[kStreamingJsonAccumulator] = undefined;
 			clearStreamingPartialJson(block);
 		}
 		const kind = block[kStreamingBlockKind];
@@ -3859,6 +3871,7 @@ export function processInteractionUpdate(
 					arguments: {},
 					[kStreamingBlockIndex]: output.content.length,
 					[kStreamingPartialJson]: "",
+					[kStreamingJsonAccumulator]: new StreamingJsonAccumulator<ToolCall["arguments"]>(),
 					[kStreamingBlockKind]: "mcp",
 					[kStreamingEnvelopeId]: update.message.value.callId || undefined,
 				};
@@ -3908,12 +3921,12 @@ export function processInteractionUpdate(
 				return;
 			}
 			const nextBuffer = current + chunk;
-			target[kStreamingPartialJson] = nextBuffer;
-			// Throttle mid-stream parses to keep total parse work bounded; the
+			const parsedArguments = appendCursorToolCallArguments(target, chunk);
+			// Throttle mid-stream publications to keep render work bounded; the
 			// authoritative full parse runs in `toolCallCompleted`.
 			const lastParseLen = target[kStreamingLastParseLen] ?? 0;
 			if (nextBuffer.length - lastParseLen >= STREAMING_ARGS_REPARSE_DELTA) {
-				target.arguments = parseStreamingJson(nextBuffer);
+				target.arguments = parsedArguments;
 				target[kStreamingLastParseLen] = nextBuffer.length;
 			}
 			const idx = output.content.indexOf(target);
@@ -3934,7 +3947,8 @@ export function processInteractionUpdate(
 				const previousArgs = settled.arguments;
 				const partial = settled[kStreamingPartialJson];
 				if (partial !== undefined) {
-					settled.arguments = parseStreamingJson(partial);
+					settled.arguments = settled[kStreamingJsonAccumulator]?.replace(partial) ?? parseStreamingJson(partial);
+					settled[kStreamingJsonAccumulator] = undefined;
 				}
 				const decodedArgs = decodeMcpArgsMap(selectMcpCall(toolCall)?.args?.args);
 				settled.arguments = mergeCursorMcpToolCallArgs(

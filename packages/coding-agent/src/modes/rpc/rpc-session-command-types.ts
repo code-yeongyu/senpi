@@ -215,9 +215,8 @@ export type RpcSessionCommand =
 			modelId: string;
 			scope?: "session";
 			effectId?: string;
-			/** Opt in to a tracked session-only selection, guarded by the durable identity. */
+			/** Opt in to a tracked session-only selection; it must name its `expectedDurableSessionId`. */
 			settingsRevision?: string;
-			expectedDurableSessionId?: string;
 	  }
 	| { id?: string; type: "set_favorite_models"; models: RpcSessionModelEntry[] }
 	| { id?: string; type: "set_scoped_models"; models: RpcSessionModelEntry[] }

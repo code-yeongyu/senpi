@@ -31,6 +31,7 @@ export async function fakePredecessor(
 	cleanups: Cleanups,
 	host: { readonly agentDir: string; readonly daemonDir: string },
 	handlers: PredecessorHandlers,
+	capabilities: readonly string[] = [],
 ): Promise<{ readonly kill: () => void; readonly exit: () => Promise<void> }> {
 	const generationDir = join(host.daemonDir, "generations", "pred");
 	const childDir = join(host.daemonDir, "..", "p");
@@ -45,7 +46,7 @@ export async function fakePredecessor(
 			const request = JSON.parse(line) as WireRecord;
 			// Only the authenticated handshake is answered for it; a later liveness probe goes to the handlers.
 			if (request.type === "get_protocol_info" && request.auth !== undefined)
-				answer(stream, request, { instanceId: "pred", generation: 0 });
+				answer(stream, request, { instanceId: "pred", generation: 0, capabilities });
 			else if (typeof request.type === "string") handlers[request.type]?.(stream, request);
 		});
 	});

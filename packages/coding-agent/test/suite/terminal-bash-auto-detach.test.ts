@@ -162,7 +162,7 @@ describe("terminal bash foreground window auto-detach", () => {
 
 		const result = await execution;
 		expect(firstText(result)).toBe("done");
-		expect(result.details).toEqual({ status: "completed" });
+		expect(result.details).toEqual({ status: "completed", durationMs: 0 });
 		expect(runtime.readDeltaCalls).toBe(0);
 	});
 
@@ -192,7 +192,7 @@ describe("terminal bash foreground window auto-detach", () => {
 		runtime.exit();
 		const result = await execution;
 		expect(firstText(result)).toBe("exact");
-		expect(result.details).toEqual({ status: "completed" });
+		expect(result.details).toEqual({ status: "completed", durationMs: 29_000 });
 	});
 
 	it("returns the exact completed result when a command exits before the window", async () => {
@@ -205,7 +205,7 @@ describe("terminal bash foreground window auto-detach", () => {
 		const result = await execution;
 		await vi.advanceTimersByTimeAsync(60_000);
 		expect(firstText(result)).toBe("early");
-		expect(result.details).toEqual({ status: "completed" });
+		expect(result.details).toEqual({ status: "completed", durationMs: 0 });
 		expect(runtime.readDeltaCalls).toBe(0);
 	});
 
@@ -219,7 +219,7 @@ describe("terminal bash foreground window auto-detach", () => {
 
 		const result = await execution;
 		expect(firstText(result)).toBe("same-tick");
-		expect(result.details).toEqual({ status: "completed" });
+		expect(result.details).toEqual({ status: "completed", durationMs: 60_000 });
 		expect(runtime.readDeltaCalls).toBe(0);
 	});
 
@@ -344,7 +344,7 @@ describe("terminal bash foreground window auto-detach", () => {
 		runtime.exit();
 		const result = await execution;
 		expect(firstText(result)).toBe("gone");
-		expect(result.details).toEqual({ status: "completed" });
+		expect(result.details).toEqual({ status: "completed", durationMs: 5_000 });
 	});
 
 	it("never hands a process deadline to an explicit background session", async () => {
