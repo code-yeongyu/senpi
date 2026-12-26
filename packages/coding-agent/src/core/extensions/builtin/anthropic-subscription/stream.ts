@@ -72,7 +72,10 @@ export function streamAnthropicSubscription(
 	recheckedAccounts?: Set<string>,
 ): AssistantMessageEventStream {
 	// The lane forwards every tool result whole, live and when it replays the history, so a repeated text can point back.
-	const context: Context = { ...received, messages: sentOncePerRequest(received.messages, options?.sessionId, options?.cwd) };
+	const context: Context = {
+		...received,
+		messages: sentOncePerRequest(received.messages, options?.sessionId, options?.cwd),
+	};
 	const stream = createAssistantMessageEventStream();
 	void (async () => {
 		const output = emptyOutput(model);
