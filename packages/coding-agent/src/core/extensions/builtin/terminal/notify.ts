@@ -163,6 +163,18 @@ export class TerminalNotifier {
 		);
 	}
 
+	/** Starts the turn that carries age notices already in the history, without repeating them. */
+	wakeForRecordedAges(ids: readonly string[]): void {
+		if (this.retired) return;
+		withTerminalContext(
+			() =>
+				getTerminalNotificationDelivery(this.deps)?.send(
+					`<system-reminder>Still running in the background: ${ids.join(", ")} (see the notice above). No monitor or goal timer is left to wake this session.</system-reminder>`,
+				),
+			() => this.retire(),
+		);
+	}
+
 	/**
 	 * What a command aborted with its turn may have left running. The agent answers that call itself, before bash can, so
 	 * the next turn reads it here; it starts no turn, because the person just stopped one.

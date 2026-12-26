@@ -123,8 +123,7 @@ export function wakeForLostSource(state: TerminalExtensionState): void {
 	if (!state.bundle || state.bundle.unseenAgeIds.size === 0 || wakeIsComing(state.bundle)) return;
 	state.lostWakeTimer = setTimeout(() => {
 		if (!state.bundle || state.agentBusy || wakeIsComing(state.bundle)) return;
-		const event = state.bundle.unseenAge();
-		if (event) state.notifier?.notifyAge(event, true);
+		if (state.bundle.unseenAgeIds.size > 0) state.notifier?.wakeForRecordedAges([...state.bundle.unseenAgeIds]);
 	}, state.settings.monitor.coalesceWindowMs + LOST_WAKE_GRACE_MS);
 	state.lostWakeTimer.unref?.();
 }

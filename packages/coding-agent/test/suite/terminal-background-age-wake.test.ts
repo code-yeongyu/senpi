@@ -9,14 +9,18 @@ import { fauxAssistantMessage, fauxToolCall, type TranscriptContext } from "@ear
 import { Type } from "typebox";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { registerTerminalExtension } from "../../src/core/extensions/builtin/terminal/extension.ts";
-import type { ExtensionAPI } from "../../src/core/extensions/types.ts";
+import type { ExtensionAPI, ExtensionFactory } from "../../src/core/extensions/types.ts";
 import { initTheme } from "../../src/modes/interactive/theme/theme.ts";
+import { createTestExtensionsResult, createTestResourceLoader } from "../utilities.ts";
 import { createHarness, getUserTexts, type Harness } from "./harness.ts";
 
 const MINUTE = 60_000;
 const AGE_10 =
 	"<system-reminder>Background terminal session bash_1 (long job: tail -f /dev/null) has been running for 10 minutes. " +
 	'Nothing stops it automatically; stop it now with kill_bash({ bash_id: "bash_1" }) if it is no longer needed.</system-reminder>';
+const LOST_WAKE =
+	"<system-reminder>Still running in the background: bash_1 (see the notice above). " +
+	"No monitor or goal timer is left to wake this session.</system-reminder>";
 
 /** Prints one line when the test writes to its socket, then keeps running: a watch that fires exactly on demand. */
 const FIRES_ON_DEMAND = `const socket = require("node:net").connect(Number(process.argv[2]), "127.0.0.1");
@@ -51,34 +55,44 @@ async function listen(): Promise<{ port: number; connected: Promise<Socket> }> {
 	return { port: address.port, connected };
 }
 
+/** Builds the extensions anew on a reload, as the real loader does. */
+async function reloadingLoader(cwd: string, factories: ExtensionFactory[]) {
+	let extensions = await createTestExtensionsResult(factories, cwd);
+	return {
+		...createTestResourceLoader(),
+		getExtensions: () => extensions,
+		reload: async () => {
+			extensions = await createTestExtensionsResult(factories, cwd);
+		},
+	};
+}
+
 async function idleSession(bash: Record<string, unknown> = {}) {
 	const dir = mkdtempSync(join(tmpdir(), "senpi-age-wake-"));
 	cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
 	let pi: ExtensionAPI | undefined;
+	const probe: ExtensionFactory = (api) => {
+		pi = api;
+		api.events?.on("test:continue", () =>
+			api.sendMessage(
+				{ customType: "goal-continuation", content: "continue", display: false },
+				{ triggerTurn: true },
+			),
+		);
+		api.registerTool({
+			name: "ten_minutes",
+			label: "Ten minutes",
+			description: "Runs for ten minutes",
+			parameters: Type.Object({}),
+			execute: async () => {
+				await vi.advanceTimersByTimeAsync(10 * MINUTE);
+				return { content: [{ type: "text", text: "done" }], details: {} };
+			},
+		});
+	};
 	const harness: Harness = await createHarness({
 		cwd: dir,
-		extensionFactories: [
-			registerTerminalExtension,
-			(api) => {
-				pi = api;
-				api.events?.on("test:continue", () =>
-					api.sendMessage(
-						{ customType: "goal-continuation", content: "continue", display: false },
-						{ triggerTurn: true },
-					),
-				);
-				api.registerTool({
-					name: "ten_minutes",
-					label: "Ten minutes",
-					description: "Runs for ten minutes",
-					parameters: Type.Object({}),
-					execute: async () => {
-						await vi.advanceTimersByTimeAsync(10 * MINUTE);
-						return { content: [{ type: "text", text: "done" }], details: {} };
-					},
-				});
-			},
-		],
+		resourceLoader: await reloadingLoader(dir, [registerTerminalExtension, probe]),
 	});
 	cleanups.push(async () => {
 		await harness.session.executeTool("kill_bash", { all: true });
@@ -207,12 +221,13 @@ describe.skipIf(process.platform === "win32")("background age notice and the tur
 	});
 
 	it("wakes once when the goal timer is cancelled, and adds no second turn when it fires", async () => {
-		const { emit, advance, requests } = await idleSession();
+		const { emit, advance, requests, notices } = await idleSession();
 		const timer = (armed: boolean) => emit("goal_continuation_timer_state", { armed, kind: "monitor" });
 		timer(true);
 		await advance(10);
 		timer(false);
 		await advance(1);
+		expect(notices()).toEqual([AGE_10, LOST_WAKE]);
 		expect(requests).toHaveLength(1);
 		expect(requests[0]).toContain(JSON.stringify(AGE_10));
 
@@ -224,6 +239,31 @@ describe.skipIf(process.platform === "win32")("background age notice and the tur
 		await advance(1);
 		expect(requests).toHaveLength(2);
 		expect(requests[1]).toContain("has been running for 40 minutes");
+	});
+
+	it("wakes once after a reload that ended the goal timer for good", async () => {
+		const { harness, emit, advance, requests, notices } = await idleSession();
+		emit("goal_continuation_timer_state", { armed: true, kind: "monitor" });
+		await advance(10);
+		await harness.session.reload();
+		await advance(1);
+		expect(notices()).toEqual([AGE_10, LOST_WAKE]);
+		expect(requests).toHaveLength(1);
+
+		await advance(29);
+		expect(notices().at(-1)).toContain("has been running for 40 minutes");
+		expect(requests).toHaveLength(2);
+	});
+
+	it("starts no turn after a reload when the goal arms its timer again", async () => {
+		const { harness, emit, advance, requests, notices } = await idleSession();
+		emit("goal_continuation_timer_state", { armed: true, kind: "monitor" });
+		await advance(10);
+		await harness.session.reload();
+		emit("goal_continuation_timer_state", { armed: true, kind: "monitor" });
+		await advance(29);
+		expect(notices()).toEqual([AGE_10]);
+		expect(requests).toHaveLength(0);
 	});
 
 	it("starts one turn, not two, when the monitor that was live ends", async () => {
