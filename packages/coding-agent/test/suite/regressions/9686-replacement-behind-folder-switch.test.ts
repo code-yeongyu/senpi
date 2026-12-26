@@ -1,74 +1,96 @@
-import { mkdirSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { SessionManager } from "../../../src/core/session-manager.ts";
 import { startWorkerHost } from "../rpc-worker-host-support.ts";
 
-// senpi#9686: a replacement that arrives while the session switches to another folder waits for that switch. It then
-// has to act on the session the switch installed, not on the one it was sent to.
+// Holds the switch in its shutdown, inside its turn, until the later replacement has passed its before-handler and
+// queued behind it.
+const HOLDS_THE_SWITCH = `export default function (pi) {
+	const state = (globalThis.__behindSwitch ??= { queued: Promise.withResolvers(), held: false });
+	pi.on("session_shutdown", (event, ctx) => {
+		if (state.held || event.reason !== "resume") return;
+		state.held = true;
+		ctx.ui.notify("switching");
+		return state.queued.promise;
+	});
+	const later = () => { if (state.held) setImmediate(state.queued.resolve); };
+	pi.on("session_before_switch", (event) => { if (event.reason === "new") later(); });
+	pi.on("session_before_fork", later);
+	pi.registerCommand("alive", { description: "Answers", handler: (_args, ctx) => ctx.ui.notify("alive in " + ctx.cwd) });
+}`;
+const ENTRY = "aaaaaaaa";
+
+// senpi#9686: a replacement that waits behind a switch to another folder has to act on the session that switch installed.
 describe.each(["in-process", "worker"] as const)(
 	"a replacement behind a switch to another folder on a %s host",
 	(sessionRuntime) => {
-		async function switching() {
-			const host = await startWorkerHost(undefined, { socket: true, sessionRuntime });
+		async function switchWith(later: { type: string } & Record<string, unknown>) {
+			const host = await startWorkerHost(HOLDS_THE_SWITCH, { socket: true, sessionRuntime });
 			const other = join(host.cwd, "other-folder");
 			mkdirSync(other);
-			const target = SessionManager.create(other, join(host.cwd, "other-sessions"));
-			const entryId = target.appendMessage({ role: "user", content: "in the other folder", timestamp: 1 });
-			await target.enablePersistence();
-			const targetPath = target.getSessionFile();
-			if (!targetPath) throw new Error("the target session has no file");
+			const [current, target] = [
+				["current", host.cwd],
+				["target", other],
+			].map(([id, cwd]) => {
+				const path = join(host.cwd, `${id}.jsonl`);
+				const timestamp = "2026-01-01T00:00:00.000Z";
+				const message = { role: "user", content: [{ type: "text", text: id }], timestamp: 1 };
+				const header = { type: "session", version: 3, id, timestamp, cwd };
+				const entry = { type: "message", id: ENTRY, parentId: null, timestamp, message };
+				writeFileSync(path, `${JSON.stringify(header)}\n${JSON.stringify(entry)}\n`);
+				return path;
+			});
 			const caller = await host.connect();
-			const opened = await caller.request({ type: "open_session", cwd: host.cwd });
+			const opened = await caller.request({ type: "open_session", cwd: host.cwd, sessionPath: current });
 			const sessionId = opened.data?.sessionId;
-			const first = opened.data?.state?.sessionId;
-			const state = async () => (await caller.request({ type: "get_state", sessionId })).data;
-			const behind = (command: { type: string } & Record<string, unknown>) =>
-				Promise.all([
-					caller.request({ type: "switch_session", sessionId, sessionPath: targetPath, cwdOverride: other }),
-					caller.request({ ...command, sessionId }),
-				]);
-			return { host, caller, sessionId, first, targetId: target.getSessionId(), entryId, state, behind };
+			const held = caller.wait((record) => record.message === "switching");
+			const switched = caller.request({
+				type: "switch_session",
+				sessionId,
+				sessionPath: target,
+				cwdOverride: other,
+			});
+			await held;
+			const answers = await Promise.all([switched, caller.request({ ...later, sessionId })]);
+			const live = (await caller.request({ type: "get_state", sessionId })).data?.sessionId;
+			return { host, caller, sessionId, other, answers, live };
 		}
 
-		it.each(["new_session", "fork"])("leaves the session of the later %s live, and it answers", async (type) => {
-			const s = await switching();
+		it.each([
+			{ type: "new_session" },
+			{ type: "fork", entryId: ENTRY },
+			{ type: "new_session", expectedDurableSessionId: "target" },
+		])("makes the session of $type the live one, in the new folder", async (later) => {
+			const { host, caller, sessionId, other, answers, live } = await switchWith(later);
 			try {
-				const [switched, replaced] = await s.behind({ type, ...(type === "fork" ? { entryId: s.entryId } : {}) });
-				expect([switched, replaced]).toMatchObject([
-					{ success: true },
-					{ success: true, data: { cancelled: false } },
-				]);
-				const live = (await s.state())?.sessionId;
-				expect(live).not.toBe(s.targetId);
-				expect(live).not.toBe(s.first);
-				const last = s.caller.records.findLast((record) => record.type === "session_replaced");
-				expect(last).toMatchObject({ replacedSessionId: s.targetId, durableSessionId: live });
-				expect(await s.caller.request({ type: "get_commands", sessionId: s.sessionId })).toMatchObject({
-					success: true,
+				expect(answers).toMatchObject([{ success: true }, { success: true, data: { cancelled: false } }]);
+				expect(live).toEqual(expect.any(String));
+				expect(["current", "target"]).not.toContain(live);
+				expect(caller.records.findLast((record) => record.type === "session_replaced")).toMatchObject({
+					replacedSessionId: "target",
+					durableSessionId: live,
 				});
-				expect(
-					await s.caller.request({
-						type: "set_session_name",
-						name: "live",
-						sessionId: s.sessionId,
-						expectedDurableSessionId: live,
-					}),
-				).toMatchObject({ success: true });
+				const alive = caller.wait((record) => record.message === `alive in ${other}`);
+				await caller.request({ type: "prompt", message: "/alive", sessionId, expectedDurableSessionId: live });
+				await alive;
 			} finally {
-				await s.host.dispose();
+				await host.dispose();
 			}
 		});
 
-		it("refuses a replacement that names the session the switch replaced", async () => {
-			const s = await switching();
+		it("refuses one that names the session the switch replaced", async () => {
+			const { host, answers, live } = await switchWith({
+				type: "new_session",
+				expectedDurableSessionId: "current",
+			});
 			try {
-				const [switched, refused] = await s.behind({ type: "new_session", expectedDurableSessionId: s.first });
-				expect(switched).toMatchObject({ success: true });
-				expect(refused).toMatchObject({ success: false, errorCode: "session_identity_mismatch" });
-				expect((await s.state())?.sessionId).toBe(s.targetId);
+				expect(answers).toMatchObject([
+					{ success: true },
+					{ success: false, errorCode: "session_identity_mismatch" },
+				]);
+				expect(live).toBe("target");
 			} finally {
-				await s.host.dispose();
+				await host.dispose();
 			}
 		});
 	},
