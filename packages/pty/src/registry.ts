@@ -284,7 +284,10 @@ export class SessionRegistry<TSession extends SessionRegistrySession = SessionRe
 				const graceMs = Math.max(this.stopExitGraceMs, entry.session.stopLookupMs ?? 0);
 				if (await waitForTerminalSessionStop(entry.session, graceMs)) this.markExited(entry);
 				else await this.forceKillEntry(entry);
-			} else await entry.session.settlePrograms?.(this.stopExitGraceMs);
+			} else {
+				await entry.session.stopLeftover?.();
+				await entry.session.settlePrograms?.(this.stopExitGraceMs);
+			}
 		} catch (error) {
 			stopError = error;
 			hasStopError = true;

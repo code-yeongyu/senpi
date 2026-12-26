@@ -105,6 +105,11 @@ export class TerminalSession {
 		return this.backendHandle?.processGroupId;
 	}
 
+	/** Which Windows pipe-fallback path this session took: a Job Object or the unowned lookup fallback. */
+	get windowsJobOwnership(): import("./windows-job-supervisor.ts").WindowsJobOwnership | undefined {
+		return this.backendHandle?.windowsJobOwnership;
+	}
+
 	get command(): string {
 		return this.options.command ?? defaultCommand();
 	}
@@ -318,6 +323,11 @@ export class TerminalSession {
 		if (this.settledExit !== null) return this.settledExit;
 		if (this.exitPromise === null) throw new Error("Cannot wait for terminal session exit before start");
 		return await this.exitPromise;
+	}
+
+	/** Waits until the backend knows the process id callers report (the shell's, not a supervisor's). */
+	async whenStarted(): Promise<void> {
+		await this.backendHandle?.whenStarted?.();
 	}
 
 	private async waitBackendExit(

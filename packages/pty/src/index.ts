@@ -55,6 +55,7 @@ export {
 	ENV_BUN_TERMINAL,
 	isBunTerminalEnabled,
 } from "./session-bun.ts";
+export type { WindowsJobOwnership, WindowsJobSupervisor } from "./windows-job-supervisor.ts";
 
 export type PtySessionOptions = TerminalSessionOptions;
 

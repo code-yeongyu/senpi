@@ -9,17 +9,25 @@ import { windowsTreeKillArgs } from "../runtime/windows-process-tree.mjs";
 import { recordWindowsRootIdentity, terminateWindowsTree } from "../src/process-tree.ts";
 
 const started: { step: string; file: string }[] = [];
+let childAlive = true;
 
 /** Replaces both OS commands on the built-in module: no real process is listed or signalled. */
 function replaceOsCommands(): void {
+	childAlive = true;
 	const execFile = (file: string, args: string[], _options: unknown, done: (error: null, stdout: string) => void) => {
 		const identity = args.at(-1)?.includes("ProcessId=100") === true;
 		started.push({ step: identity ? "identity" : "listing", file });
-		done(null, identity ? "200" : "100 9 200 root.exe\n101 100 210 child.exe");
+		if (identity) return done(null, "200");
+		const rows = [`100 9 200 1 root.exe`, `${process.pid} 1 100 1 senpi.exe`];
+		if (childAlive) rows.push("101 100 210 1 child.exe");
+		done(null, rows.join("\n"));
 	};
-	const spawn = (file: string) => {
+	const spawn = (file: string, args: string[]) => {
 		started.push({ step: "taskkill", file });
-		return new EventEmitter();
+		if (args.includes("101")) childAlive = false;
+		const process = new EventEmitter();
+		queueMicrotask(() => process.emit("close", 0, null));
+		return process;
 	};
 	vi.spyOn(childProcess, "execFile").mockImplementation(execFile as unknown as typeof childProcess.execFile);
 	vi.spyOn(childProcess, "spawn").mockImplementation(spawn as unknown as typeof childProcess.spawn);
@@ -29,18 +37,21 @@ function replaceOsCommands(): void {
 /** One stop of a live root with one descendant: the programs it started, in order. */
 async function programsOfOneStop(): Promise<{ step: string; file: string }[]> {
 	started.length = 0;
-	await new Promise<void>((resolve) => {
-		const child: Pick<ChildProcess, "exitCode" | "signalCode" | "kill"> = {
-			exitCode: null,
-			signalCode: null,
-			// The owned handle is signalled last, after taskkill was started.
-			kill: () => {
-				resolve();
-				return true;
-			},
-		};
-		terminateWindowsTree(child, 100, "SIGTERM", recordWindowsRootIdentity(child, 100));
-	});
+	const child = {
+		exitCode: null as number | null,
+		signalCode: null as NodeJS.Signals | null,
+		kill: () => {
+			child.exitCode = 0;
+			return true;
+		},
+	};
+	const stop = terminateWindowsTree(
+		child as unknown as ChildProcess,
+		100,
+		"SIGTERM",
+		recordWindowsRootIdentity(child, 100),
+	);
+	await stop.failure;
 	return [...started];
 }
 
@@ -82,6 +93,7 @@ describe("Windows system programs of a tree kill", () => {
 			{ step: "identity", file: cscript },
 			{ step: "listing", file: cscript },
 			{ step: "taskkill", file: taskkill },
+			{ step: "listing", file: cscript },
 		]);
 		expect(programOfSyncListing()).toBe(powershell);
 	});
@@ -98,6 +110,7 @@ describe("Windows system programs of a tree kill", () => {
 			{ step: "identity", file: "powershell.exe" },
 			{ step: "listing", file: "powershell.exe" },
 			{ step: "taskkill", file: "taskkill.exe" },
+			{ step: "listing", file: "powershell.exe" },
 		]);
 		expect(programOfSyncListing()).toBe("powershell.exe");
 	});
