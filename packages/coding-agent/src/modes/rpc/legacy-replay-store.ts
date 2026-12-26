@@ -2,7 +2,7 @@ import { serializeJsonLine } from "./jsonl.ts";
 import { type FrozenFrames, FrozenFramesCursor, type LegacyViewCursor } from "./legacy-view-cursor.ts";
 import { observeLifecycleDelivery } from "./lifecycle-delivery.ts";
 import { carriesMedia, omitNormalInlineMedia } from "./media-placeholders.ts";
-import { compactDelta, demoteToDeltaOnly } from "./session-event-writer-compaction.ts";
+import { supersededUpdate } from "./session-event-writer-compaction.ts";
 
 /**
  * A replayable snapshot line.
@@ -14,20 +14,20 @@ import { compactDelta, demoteToDeltaOnly } from "./session-event-writer-compacti
  * `mayCarryMedia` is the type gate taken at acceptance: a record whose type cannot carry
  * media (every `message_update` partial) replays its `line` with no parse at all; only
  * media-bearing records parse their frozen line, once.
- * `deltaOnlyLine` is the delta-only form of a compact `*_delta` update (senpi#4239): once a newer record of the same
- * message arrives, that form replaces the record, so the store holds every delta but only the newest cumulative partial.
+ * `supersededLine` is an update without its cumulative copies (senpi#4239, oh-my-openagent#18035): once a newer record of
+ * the same message arrives, that form replaces the record, so the store holds every event but only the newest partial.
  */
 type SnapshotRecord = {
 	readonly line: string;
 	placeholderLine?: string | (() => Promise<string>);
 	readonly hasMessage: boolean;
 	readonly mayCarryMedia: boolean;
-	readonly deltaOnlyLine?: string;
+	readonly supersededLine?: string;
 };
 
-/** A superseded delta keeps its delta and position; its cumulative fields are null, so it carries no media either. */
-function supersededRecord(deltaOnlyLine: string): SnapshotRecord {
-	return { line: deltaOnlyLine, placeholderLine: deltaOnlyLine, hasMessage: false, mayCarryMedia: false };
+/** A superseded update keeps its event and position; its cumulative fields are null, so it carries no media either. */
+function supersededRecord(supersededLine: string): SnapshotRecord {
+	return { line: supersededLine, placeholderLine: supersededLine, hasMessage: false, mayCarryMedia: false };
 }
 
 /** The placeholder variant of a remembered record, derived and memoized on first use. */
@@ -76,15 +76,13 @@ export class LegacyReplayStore {
 		line: string,
 		placeholderLine?: SnapshotRecord["placeholderLine"],
 	): void {
+		const superseded = supersededUpdate(value);
 		const record: SnapshotRecord = {
 			line,
 			placeholderLine,
 			hasMessage: value.message != null,
 			mayCarryMedia: carriesMedia(value),
-			deltaOnlyLine:
-				value.message != null && compactDelta(value) !== undefined
-					? serializeJsonLine(demoteToDeltaOnly(value))
-					: undefined,
+			supersededLine: superseded && serializeJsonLine(superseded),
 		};
 		if (value.type === "session_lifecycle") {
 			this.lifecycleSnapshots.set(sessionId, record);
@@ -126,16 +124,16 @@ export class LegacyReplayStore {
 	}
 
 	/**
-	 * A newer record carries the message, so the previous snapshot, when it is a compact delta, keeps only its delta.
+	 * A newer record carries the message, so the previous snapshot, when it is an update, keeps only its own event.
 	 * Records that carry no message (tool events) never supersede it. A frozen cursor reads the array and length it
 	 * froze, so while any cursor is open the store rewrites a copy. Returns the array to append to.
 	 */
 	private supersedeSnapshot(sessionId: string, records: SnapshotRecord[]): SnapshotRecord[] {
 		const at = this.snapshotAt.get(sessionId);
 		const previous = at === undefined ? undefined : records[at];
-		if (at === undefined || previous?.deltaOnlyLine === undefined) return records;
+		if (at === undefined || previous?.supersededLine === undefined) return records;
 		const owned = this.cursors > 0 ? [...records] : records;
-		owned[at] = supersededRecord(previous.deltaOnlyLine);
+		owned[at] = supersededRecord(previous.supersededLine);
 		if (owned !== records) this.sessionSnapshots.set(sessionId, owned);
 		return owned;
 	}

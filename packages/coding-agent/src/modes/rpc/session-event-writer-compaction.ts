@@ -22,7 +22,20 @@ export function compactDelta(
 	return { type: type as CompactDeltaType, contentIndex, delta };
 }
 
-/** The delta-only form of a compact message_update: cumulative snapshot fields blanked, delta kept. */
+/**
+ * What an update still says once a newer one of the same message carries the whole message: its own event without the
+ * cumulative copies. Every update carries those copies, so keeping them all grows with the square of the blocks
+ * (oh-my-openagent#18035). A tool call's start has no such form: only its partial names the call.
+ */
+export function supersededUpdate(value: RpcRecord): RpcRecord | undefined {
+	const event = value.assistantMessageEvent;
+	if (value.type !== "message_update" || value.message == null || typeof event !== "object" || event === null)
+		return undefined;
+	const { type, contentIndex } = event as Record<string, unknown>;
+	return type === "toolcall_start" || typeof contentIndex !== "number" ? undefined : demoteToDeltaOnly(value);
+}
+
+/** An update with its cumulative snapshot fields blanked, its own event kept. */
 export function demoteToDeltaOnly(value: RpcRecord): RpcRecord {
 	const event = value.assistantMessageEvent as Record<string, unknown>;
 	return { ...value, message: null, assistantMessageEvent: { ...event, partial: null } };
