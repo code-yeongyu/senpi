@@ -1846,6 +1846,15 @@ export class SessionManager {
 		this.historyStartTime = earliest;
 	}
 
+	/**
+	 * Drops the branch rows the load captured for the opening reads. The host calls this once the start-up readers
+	 * (the initial context, session_start handlers, resource discovery) are done, so a long session's bodies are not
+	 * pinned until the session goes idle.
+	 */
+	releaseLoadedBranch(): void {
+		this.loadedBranch = undefined;
+	}
+
 	/** An append on the cached leaf extends the loaded branch with the new entry, materialised; anything else drops it. */
 	private _extendLoadedBranch(entry: SessionEntry): void {
 		const loaded = this.loadedBranch;

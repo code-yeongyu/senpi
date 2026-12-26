@@ -15014,6 +15014,7 @@ export class AgentSession {
 			this._handOver.reopenedDrained = true;
 			this._runHandedOverInput();
 		}
+		this.sessionManager.releaseLoadedBranch();
 	}
 
 	private _beginSessionStartSettlement(): () => void {
