@@ -9,7 +9,7 @@ import { xaiProvider } from "../src/providers/xai.ts";
 import type { Api, Context, Model } from "../src/types.ts";
 import { normalizeContext } from "../src/utils/transcript.ts";
 
-const PI_USER_AGENT = `pi (${platform()} ${release()}; ${arch()})`;
+const PI_USER_AGENT = `senpi (${platform()} ${release()}; ${arch()})`;
 
 type CapturedRequest = {
 	url: string;
