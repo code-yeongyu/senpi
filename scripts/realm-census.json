@@ -12884,6 +12884,14 @@
       "class": "per-copy-safe",
       "reason": "side table keyed by objects this copy creates and reads; a key from another copy is never presented to it"
     },
+    "packages/tui/src/components/markdown.ts#BLANK_LINE_ENDS": {
+      "class": "constant",
+      "reason": "lookup collection filled at load; never written after load"
+    },
+    "packages/tui/src/components/markdown.ts#SETTLED_BY_NEXT": {
+      "class": "constant",
+      "reason": "lookup collection filled at load; never written after load"
+    },
     "packages/tui/src/components/markdown.ts#blockMathTokenizer": {
       "class": "constant",
       "reason": "lookup data literal; never written after load"
