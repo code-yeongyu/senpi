@@ -1,6 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { BenchError } from "../errors.ts";
+import { modelContextMetrics } from "../model-context.ts";
 import type { Measurement, PathDefinition, Sample } from "../path.ts";
 import { compose, LONG_SESSION, openLongSession, shows } from "../steps.ts";
 import type { OmoTerminal } from "../terminal.ts";
@@ -39,7 +40,7 @@ async function pressEnter(omo: OmoTerminal, history: number, turn: number): Prom
 	const from = omo.mark();
 	const sentAt = omo.type("\r");
 	const request = await omo.request(turn);
-	const measured = omo.measure(from, [request.receivedAt - sentAt]);
+	const measured = omo.measure(from, [request.receivedAt - sentAt], modelContextMetrics(request));
 	const last = request.messages.at(-1);
 	if (last?.role !== "user" || !last.text.includes(PROMPT)) {
 		throw new BenchError(`the request does not end with the prompt but with ${JSON.stringify(last)}`);

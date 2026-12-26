@@ -1,8 +1,9 @@
 import { percentile } from "../../packages/ai/bench/_meta.ts";
+import type { Host } from "./host.ts";
 import type { Measurement, PathDefinition } from "./path.ts";
 import type { Mode } from "./terminal.ts";
 
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 export type SampleRow =
 	| ({ readonly variant: string; readonly run: number; readonly side?: string; readonly ok: true } & Measurement)
@@ -51,7 +52,8 @@ export interface Report {
 	/** The senpi release this omo runs. It is the installed package, not the senpi checkout of the driver. */
 	readonly omoEngine: string | null;
 	readonly runtimes: { readonly bun: string; readonly node: string | null };
-	readonly machine: { readonly cpuCount: number; readonly cpu: string | null; readonly kernel: string };
+	/** Host class and size, never a machine name. */
+	readonly host: Host;
 	readonly load: { readonly before: readonly number[]; readonly after: readonly number[] };
 	readonly paths: readonly PathReport[];
 }

@@ -21,8 +21,8 @@ import { readTrace, traceCommand } from "./syscall-trace.ts";
 
 const COLS = 120;
 const ROWS = 40;
-/** Longest wait for any one thing to appear on screen. */
-const WAIT_LIMIT_MS = 20_000;
+/** Longest wait for any one thing to appear on screen. A turn of a 106 MB session may take that long. */
+const WAIT_LIMIT_MS = 120_000;
 /**
  * The TUI holds a repaint until 16 ms after the previous one, so an action sent straight after a frame would measure
  * that throttle. Output silent for longer than this means the next action meets an idle screen, as a person's does.
@@ -48,6 +48,8 @@ export interface OmoLaunch {
 /** The point an action starts from. */
 export interface Mark {
 	readonly epochMs: number;
+	/** performance.now() value when the mark was taken. */
+	readonly at: number;
 	readonly tree: Pick<TreeReading, "cpuMs" | "bytesRead" | "bytesWritten">;
 	/** Terminal bytes received so far, and how long the output read so far is. */
 	readonly terminalBytes: number;
@@ -96,13 +98,14 @@ export class OmoTerminal implements AsyncDisposable {
 				this.#showNext();
 			},
 		});
+		this.startedAt = performance.now();
 		this.start = {
 			epochMs: Date.now(),
+			at: this.startedAt,
 			tree: { cpuMs: 0, bytesRead: 0, bytesWritten: 0 },
 			terminalBytes: 0,
 			rawLength: 0,
 		};
-		this.startedAt = performance.now();
 		this.#process = Bun.spawn([...prefix, ...launch.command], {
 			cwd: launch.cwd,
 			env: launch.env,
@@ -191,6 +194,7 @@ export class OmoTerminal implements AsyncDisposable {
 		this.#countsBefore = procCountersAvailable() ? snapshotTree(this.#tree) : new Map();
 		return {
 			epochMs: Date.now(),
+			at: performance.now(),
 			tree: this.#tree.read(),
 			terminalBytes: this.#terminalBytes,
 			rawLength: this.#stream.raw.length,
@@ -210,9 +214,15 @@ export class OmoTerminal implements AsyncDisposable {
 			paints: countScreenPaints(this.#stream.raw, from.rawLength),
 		};
 		const counted = countMetrics(counts, actions, terminal);
+		const sideRequests = [
+			this.#launch.requests.sideRequestsBetween(from.at, performance.now()) / actions,
+		];
 		if (this.#launch.mode === "timing") {
 			const cpuMs = perAction(now.cpuMs - from.tree.cpuMs);
-			return { actions, metrics: { wallMs, ...otherMs, cpuMs, peakRssMb: [now.peakRssMb], ...counted } };
+			return {
+				actions,
+				metrics: { wallMs, ...otherMs, cpuMs, peakRssMb: [now.peakRssMb], ...counted, modelSideRequests: sideRequests },
+			};
 		}
 		const trace = readTrace(this.#launch.traceDir, from.epochMs);
 		return {

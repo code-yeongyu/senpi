@@ -94,60 +94,64 @@ describe("counters of a real program", () => {
 			writeFileSync(
 				childFile,
 				`
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, readSync, writeFileSync, writeSync } from "node:fs";
 
-process.on("SIGUSR1", () => {
-	console.log("armed");
-	process.once("SIGUSR2", () => {
-		readFileSync(process.argv[2]);
-		writeFileSync(process.argv[3], Buffer.alloc(1234, 65));
-		console.log("done");
-		process.once("SIGUSR2", () => process.exit(0));
-	});
-});
-console.log("ready");
-setInterval(() => {}, 60_000);
+function waitLine() {
+	const buffer = Buffer.alloc(64);
+	let line = "";
+	for (;;) {
+		const read = readSync(0, buffer, 0, buffer.length, null);
+		if (read <= 0) process.exit(1);
+		line += buffer.toString("utf8", 0, read);
+		if (line.includes("\\n")) return line;
+	}
+}
+
+writeSync(1, "ready\\n");
+waitLine();
+writeSync(1, "armed\\n");
+waitLine();
+readFileSync(process.argv[2]);
+writeFileSync(process.argv[3], Buffer.alloc(1234, 65));
+writeSync(1, "done\\n");
+waitLine();
 `,
 			);
 			const child = Bun.spawn([process.execPath, childFile, join(dir, "in.bin"), join(dir, "out.bin")], {
+				stdin: "pipe",
 				stdout: "pipe",
 				stderr: "pipe",
 			});
 			const reader = child.stdout.getReader();
 			const decoder = new TextDecoder();
 			let text = "";
-			while (!text.includes("ready")) {
-				const chunk = await reader.read();
-				if (chunk.done) break;
-				text += decoder.decode(chunk.value);
-			}
-			process.kill(child.pid, "SIGUSR1");
-			while (!text.includes("armed")) {
-				const chunk = await reader.read();
-				if (chunk.done) break;
-				text += decoder.decode(chunk.value);
-			}
+			const readUntil = async (marker: string): Promise<void> => {
+				while (!text.includes(marker)) {
+					const chunk = await reader.read();
+					if (chunk.done) throw new Error(`the child ended before ${marker}`);
+					text += decoder.decode(chunk.value);
+				}
+			};
+			await readUntil("ready");
+			await child.stdin.write("go\n");
+			await readUntil("armed");
 			const before = readProcessCounters(child.pid);
-			process.kill(child.pid, "SIGUSR2");
-			while (!text.includes("done")) {
-				const chunk = await reader.read();
-				if (chunk.done) break;
-				text += decoder.decode(chunk.value);
-			}
+			await child.stdin.write("go\n");
+			await readUntil("done");
 			const after = readProcessCounters(child.pid);
 			const tree = new ProcessTree(child.pid, join(dir, "no-home"));
 			const snapshot = snapshotTree(tree);
 			expect(snapshot.has(child.pid)).toBe(true);
-			process.kill(child.pid, "SIGUSR2");
+			await child.stdin.write("exit\n");
 			await child.exited;
 			expect(before).toBeDefined();
 			expect(after).toBeDefined();
 			if (before === undefined || after === undefined) return;
 			const got = actionCounts(new Map([[child.pid, before]]), new Map([[child.pid, after]]));
-			// 10,000 bytes read from the file; 1,234 bytes written to it plus the 5-byte "done\n" marker.
-			expect(got.readChars).toBe(10_000);
+			// 10,000 bytes read from the file and 3 bytes of the "go" line; 1,234 bytes written plus the 5-byte "done" marker.
+			expect(got.readChars).toBe(10_003);
 			expect(got.writeChars).toBe(1239);
-			expect(got.readCalls).toBeGreaterThanOrEqual(1);
+			expect(got.readCalls).toBeGreaterThanOrEqual(2);
 			expect(got.writeCalls).toBeGreaterThanOrEqual(2);
 			expect(readFileSync(join(dir, "out.bin")).length).toBe(1234);
 		} finally {

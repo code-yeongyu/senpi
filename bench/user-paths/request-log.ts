@@ -30,6 +30,7 @@ function messagesOf(request: unknown): readonly ModelMessage[] {
 export class RequestLog implements Disposable {
 	readonly #server: RecordingServer;
 	readonly #turns: PromiseWithResolvers<ModelRequest>[] = [];
+	readonly #posts: { readonly at: number; readonly tools: boolean }[] = [];
 	#received = 0;
 
 	constructor(server: RecordingServer) {
@@ -40,6 +41,13 @@ export class RequestLog implements Disposable {
 	/** Resolves with agent turn number `turn`, counted from 1, once its request has fully arrived. */
 	turn(turn: number): Promise<ModelRequest> {
 		return this.#slot(turn - 1).promise;
+	}
+
+	/** Requests that arrived in [from, to] and are not agent turns (title generation and other side jobs). */
+	sideRequestsBetween(from: number, to: number): number {
+		let count = 0;
+		for (const post of this.#posts) if (!post.tools && post.at >= from && post.at <= to) count++;
+		return count;
 	}
 
 	[Symbol.dispose](): void {
@@ -64,9 +72,16 @@ export class RequestLog implements Disposable {
 	};
 
 	#record(request: unknown, receivedAt: number, answeredAt: Promise<number>): void {
-		// Side jobs such as titling a session offer no tools. They are not agent turns.
-		if (!Array.isArray(property(request, "tools"))) return;
-		this.#slot(this.#received++).resolve({ receivedAt, answeredAt, messages: messagesOf(request) });
+		// Side jobs of omo (a session title, a memory reflection run) are not agent turns, even when they carry tools.
+		const messages = messagesOf(request);
+		const first = messages[0]?.text ?? "";
+		const sideJob = first.includes("Generate a concise title") || /^---\s*\nname:\s*reflection/m.test(first);
+		const tools = Array.isArray(property(request, "tools")) && !sideJob;
+		this.#posts.push({ at: receivedAt, tools });
+		if (!tools) return;
+		const raw = property(request, "raw");
+		const bytes = typeof raw === "string" ? Buffer.byteLength(raw, "utf8") : 0;
+		this.#slot(this.#received++).resolve({ receivedAt, answeredAt, messages, bytes });
 	}
 
 	#slot(index: number): PromiseWithResolvers<ModelRequest> {

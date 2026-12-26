@@ -45,6 +45,8 @@ export interface ModelRequest {
 	/** Resolves with the moment the last byte of the answer was handed to the operating system. */
 	readonly answeredAt: Promise<number>;
 	readonly messages: readonly ModelMessage[];
+	/** Bytes of the request body the server read. */
+	readonly bytes: number;
 }
 
 export interface ModelMessage {
