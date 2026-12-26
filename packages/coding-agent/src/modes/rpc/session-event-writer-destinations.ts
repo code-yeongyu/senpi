@@ -3,7 +3,7 @@ import { COMPACT_EVENTS_CAPABILITY, MEDIA_PLACEHOLDERS_CAPABILITY } from "./cust
 import { jsonSize } from "./json-pieces.ts";
 import { serializeJsonLine } from "./jsonl.ts";
 import { prepareInlineMedia } from "./media-placeholders.ts";
-import { compactDelta, demoteToDeltaOnly, MESSAGE_KEY, type RpcRecord } from "./session-event-writer-compaction.ts";
+import { MESSAGE_KEY, type RpcRecord, supersededUpdate } from "./session-event-writer-compaction.ts";
 import { SessionEventWriterRecovery } from "./session-event-writer-recovery.ts";
 import { isCorrelatedReply } from "./socket-peer-recovery.ts";
 import { planMaterializerLine } from "./compact-materializer-line.ts";
@@ -101,12 +101,12 @@ export abstract class SessionEventWriterDestinations extends SessionEventWriterR
 					copies,
 					wants ? ready : undefined,
 				);
-				const keyed = !out.atomic && compactDelta(tagged) !== undefined && tagged.message !== null;
+				const superseded = out.atomic ? undefined : supersededUpdate(out.record ?? tagged);
 				registered.actor.enqueue(
 					out.line,
-					keyed ? MESSAGE_KEY : undefined,
+					superseded && MESSAGE_KEY,
 					out.undelivered,
-					keyed ? serializeJsonLine(demoteToDeltaOnly(out.record ?? tagged)) : undefined,
+					superseded && serializeJsonLine(superseded),
 					isCorrelatedReply(tagged),
 					mirrors.includes(target)
 						? undefined
