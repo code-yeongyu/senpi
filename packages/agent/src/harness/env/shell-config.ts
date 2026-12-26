@@ -7,6 +7,7 @@ import {
 	chooseBashMatch,
 	explicitWindowsShell,
 	getBashShellConfig,
+	getBundledShellConfig,
 	gitBashCandidates,
 	mayHaveWslDistribution,
 	noBashShellMessage,
@@ -78,7 +79,7 @@ export async function getShellConfig(
 		const explicit = explicitWindowsShell(process.env, locateBundled);
 		if (explicit) {
 			return "bash" in explicit
-				? ok(getBashShellConfig(explicit.bash))
+				? ok(getBundledShellConfig(explicit.bash))
 				: err(new ExecutionError("shell_unavailable", explicit.failure));
 		}
 		const candidates = gitBashCandidates(process.env);
@@ -96,7 +97,7 @@ export async function getShellConfig(
 		if (installed && mayHaveWslDistribution()) {
 			return ok(bundled.kind === "found" ? { ...installed, failureHint: wslLauncherFailureHint() } : installed);
 		}
-		if (bundled.kind === "found") return ok(getBashShellConfig(bundled.bash));
+		if (bundled.kind === "found") return ok(getBundledShellConfig(bundled.bash));
 		return err(new ExecutionError("shell_unavailable", noBashShellMessage({ gitBashSearched: candidates, bundled })));
 	}
 

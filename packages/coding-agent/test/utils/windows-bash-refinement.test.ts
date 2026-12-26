@@ -159,7 +159,7 @@ it.each<ModelCaller>(["tool", "config"])(
 				return { pid: 1, status: 0, stdout, stderr: "", signal: null, output: [null, stdout, ""] } as never;
 			});
 			mayHaveDistribution.mockReset().mockReturnValue(facts.pathBash !== "wsl-empty");
-			let shell: { shell: string; commandTransport?: string } | undefined;
+			let shell: ReturnType<typeof getShellConfig> | undefined;
 			let error: string | undefined;
 			try {
 				shell = getShellConfig(undefined, caller === "config" ? { caller: "config" } : undefined);
@@ -174,13 +174,18 @@ it.each<ModelCaller>(["tool", "config"])(
 					? "git"
 					: "none";
 			const asked = mayHaveDistribution.mock.calls.length;
+			const chosen = shell?.commandTransport;
+			const transport = typeof chosen === "object" ? "env" : chosen;
+			// WSL reads its command from stdin, Git Bash and MSYS2 from the environment (senpi#9822).
+			const expectedTransport =
+				answer === "wsl-bash" ? "stdin" : answer === "git-bash" || answer === "path-bash" ? "env" : undefined;
 			if (
 				answer !== expected ||
 				first !== firstOption ||
-				shell?.commandTransport !== (answer === "wsl-bash" ? "stdin" : undefined) ||
+				transport !== expectedTransport ||
 				asked > (mayAskWsl(facts, caller) ? 1 : 0)
 			)
-				wrong.push({ ...facts, expected, answer, first, firstOption, transport: shell?.commandTransport, asked });
+				wrong.push({ ...facts, expected, answer, first, firstOption, transport, asked });
 		}
 		expect(machines).toHaveLength(72);
 		expect(wrong).toEqual([]);
@@ -279,7 +284,11 @@ it("takes a real bash after the System32 launcher and the Store alias (finding 9
 		const stdout = `${WSL}\r\n${WINDOWS_APPS}\r\n${ON_PATH.real}\r\n`;
 		return { pid: 1, status: 0, stdout, stderr: "", signal: null, output: [null, stdout, ""] } as never;
 	});
-	expect(getShellConfig()).toEqual({ shell: ON_PATH.real, args: ["-c"], kind: "bash" });
+	expect(getShellConfig()).toMatchObject({
+		shell: ON_PATH.real,
+		commandTransport: { env: "SENPI_SHELL_COMMAND" },
+		kind: "bash",
+	});
 });
 
 it("keeps the first launcher when PATH lists only the two WSL launchers (finding 9)", () => {

@@ -190,8 +190,11 @@ export interface FileOps {
 export interface ExecShell {
 	readonly path: string;
 	readonly args: readonly string[];
-	/** "stdin" pipes the command to the shell's stdin; "argv" appends it as the last argument. Default "argv". */
-	readonly commandTransport?: "argv" | "stdin";
+	/**
+	 * "stdin" pipes the command to the shell's stdin; "argv" appends it as the last argument; `env` names the variable
+	 * that `args` read it from. Default "argv".
+	 */
+	readonly commandTransport?: "argv" | "stdin" | { readonly env: string };
 }
 
 export interface ExecRequest {
