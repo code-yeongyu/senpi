@@ -14,6 +14,7 @@ import {
 	type ProcessCounters,
 } from "./counts.ts";
 import { BenchError, errorText } from "./errors.ts";
+import { exitUsage, type ExitUsage } from "./exit-usage.ts";
 import type { Measurement, ModelRequest } from "./path.ts";
 import { ProcessTree, type TreeReading } from "./process-tree.ts";
 import type { RequestLog } from "./request-log.ts";
@@ -205,6 +206,7 @@ export class OmoTerminal implements AsyncDisposable {
 	measure(from: Mark, wallMs: readonly number[], otherMs: Measurement["metrics"] = {}): Measurement {
 		const actions = wallMs.length;
 		const now = this.#tree.read();
+		const exited = this.#endedUsage();
 		const perAction = (total: number): readonly number[] => [total / actions];
 		const counts = procCountersAvailable()
 			? actionCounts(this.#countsBefore, snapshotTree(this.#tree), this.#endedProcesses())
@@ -218,10 +220,11 @@ export class OmoTerminal implements AsyncDisposable {
 			this.#launch.requests.sideRequestsBetween(from.at, performance.now()) / actions,
 		];
 		if (this.#launch.mode === "timing") {
-			const cpuMs = perAction(now.cpuMs - from.tree.cpuMs);
+			const cpuMs = perAction(exited === undefined ? now.cpuMs - from.tree.cpuMs : exited.cpuMs - from.tree.cpuMs);
+			const peakRssMb = exited === undefined ? now.peakRssMb : exited.peakRssMb;
 			return {
 				actions,
-				metrics: { wallMs, ...otherMs, cpuMs, peakRssMb: [now.peakRssMb], ...counted, modelSideRequests: sideRequests },
+				metrics: { wallMs, ...otherMs, cpuMs, peakRssMb: [peakRssMb], ...counted, modelSideRequests: sideRequests },
 			};
 		}
 		const trace = readTrace(this.#launch.traceDir, from.epochMs);
@@ -236,6 +239,13 @@ export class OmoTerminal implements AsyncDisposable {
 				...counted,
 			},
 		};
+	}
+
+	/** The root process's CPU time and peak memory at its exit, from wait4 (resourceUsage). */
+	#endedUsage(): ExitUsage | undefined {
+		if (this.#stream.exit === null) return undefined;
+		const usage = this.#process.resourceUsage();
+		return usage === undefined ? undefined : exitUsage(usage);
 	}
 
 	/** The root's switches when it ended during the action: /proc is gone, Bun's resource usage is not. */

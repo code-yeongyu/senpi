@@ -7,8 +7,8 @@ import { compose, shows } from "../steps.ts";
 const ANSWER = "Goodbye for now.";
 const FAREWELL = "To resume this session:";
 const LIMIT_MS = 20_000;
-/** The driver reads these from processes that still run; after a quit there are none left to ask. */
-const LOST_WITH_THE_PROCESS = new Set(["cpuMs", "peakRssMb", "bytesRead", "bytesWritten"]);
+/** The driver reads these from processes that still run; after a quit wait4 has CPU and peak memory but not these. */
+const LOST_WITH_THE_PROCESS = new Set(["bytesRead", "bytesWritten"]);
 
 /** Resolves with the moment none of `pids` runs any more. */
 async function allGone(pids: readonly number[]): Promise<number> {
@@ -48,6 +48,6 @@ export const path: PathDefinition = {
 	id: "quit",
 	rank: 13,
 	action:
-		"Leave omo after one answered prompt: Ctrl+D byte written until no process of the sample runs (wallMs) and until omo itself has exited (omoExitMs)",
+		"Leave omo after one answered prompt: Ctrl+D byte written until no process of the sample runs (wallMs) and until omo itself has exited (omoExitMs). cpuMs and peakRssMb are wait4's figures for the engine process (the driver's direct child) at its exit, CPU counted from the mark's /proc reading to that total; counts are /proc before the exit and wait4 switches",
 	run: (session) => session.sample({ variant: "after-one-turn", turns: [{ text: ANSWER }] }, quit),
 };
