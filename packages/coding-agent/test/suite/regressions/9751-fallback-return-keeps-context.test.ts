@@ -301,7 +301,8 @@ describe("returning to a smaller original model after a fallback", () => {
 		});
 	});
 
-	it("waits for the latest stated reset, over a later failure without one, for nothing after an answer, and for a limit only a compaction met", async () => {
+	/** The controller alone, on its fallback after `fail`: the harness stamps answers in a way that frees account holds. */
+	function controllerAlone() {
 		const model = (id: string): Model<Api> => ({
 			id,
 			name: id,
@@ -344,11 +345,22 @@ describe("returning to a smaller original model after a fallback", () => {
 			now = minute * MINUTE;
 			return await controller.maybeRestorePrimary();
 		};
+		return {
+			controller,
+			fail,
+			returnsAt,
+			hold: (id: "original" | "fallback", errorMessage: string) => {
+				controller.noteHealthFailure(model(id), undefined, { errorMessage });
+			},
+		};
+	}
 
+	it("waits for the latest stated reset, over a later failure without one, and for nothing after an answer", async () => {
+		const { controller, fail, returnsAt } = controllerAlone();
 		await fail(120 * MINUTE);
 		await fail(undefined, false);
 		await fail(Number.POSITIVE_INFINITY);
-		await fail(now - 1);
+		await fail(-1);
 		expect(await returnsAt(119)).toBe(false);
 		expect(await returnsAt(120)).toBe(true);
 
@@ -357,17 +369,32 @@ describe("returning to a smaller original model after a fallback", () => {
 
 		await fail(Number.POSITIVE_INFINITY);
 		expect(await returnsAt(10_000)).toBe(false);
-		await fail(now - 1);
+		await fail(10_000 * MINUTE - 1);
 		expect(await returnsAt(10_000)).toBe(true);
 		await fail(Number.POSITIVE_INFINITY);
 		expect(await returnsAt(10_000)).toBe(false);
 		controller.noteServed("original/original");
 		expect(await returnsAt(10_001)).toBe(true);
+	});
 
+	it("waits for a limit that only a compaction met", async () => {
+		const { fail, returnsAt, hold } = controllerAlone();
 		await fail(undefined);
-		controller.noteHealthFailure(models[0], undefined, { errorMessage: STATED_RESET });
-		expect(await returnsAt(10_120)).toBe(false);
-		expect(await returnsAt(10_122)).toBe(true);
+		hold("original", STATED_RESET);
+
+		expect(await returnsAt(119)).toBe(false);
+		expect(await returnsAt(121)).toBe(true);
+	});
+
+	it("asks an original whose limit stated no reset when the fallback is spent too", async () => {
+		const { fail, returnsAt, hold } = controllerAlone();
+		const spent = "You have hit your ChatGPT usage limit.";
+		await fail(Number.POSITIVE_INFINITY);
+		hold("original", spent);
+		expect(await returnsAt(1)).toBe(false);
+
+		hold("fallback", spent);
+		expect(await returnsAt(2)).toBe(true);
 	});
 
 	it("returns on the next turn after its account changed in this process", async () => {

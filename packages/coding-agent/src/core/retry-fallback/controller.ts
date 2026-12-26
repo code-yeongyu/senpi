@@ -269,10 +269,14 @@ export class RetryFallbackController {
 		const selector = parseFallbackSelector(state.originalSelector, this.deps.registry);
 		const model = selector && this.deps.registry.find(selector.provider, selector.id);
 		if (!model) return false;
+		const waitsForReset = () =>
+			(this.resetIsAhead(state.originalSelector) || this.unusable.accountResetAt(model.provider) !== undefined) &&
+			this.deps.returnWouldCompact?.(model, promptTokens) === true;
+		// Under `turn` a guessed hold on the original does not count: the turn guard asks its account again (senpi#5568).
 		const isStranded = () =>
 			this.unusable.isUnusable(current.model) &&
-			!this.unusable.isUnusable(model) &&
-			!(this.resetIsAhead(state.originalSelector) && this.deps.returnWouldCompact?.(model, promptTokens));
+			(revertPolicy === "turn" || !this.unusable.isUnusable(model)) &&
+			!waitsForReset();
 		if (revertPolicy === "turn") {
 			if (boundary !== "turn" || !this.deps.isAuthAvailable(model.provider)) return false;
 			if (!isStranded() && !(await this.canReturnTo(model, state, promptTokens))) return false;
