@@ -5,16 +5,20 @@ import { afterEach, describe, expect, it } from "vitest";
 import { DEFAULT_COMPACTION_SETTINGS } from "../src/core/compaction/index.ts";
 import { ExtensionRunner } from "../src/core/extensions/index.ts";
 import { loadExtensions } from "../src/core/extensions/loader.ts";
-import type { ExtensionActions, ExtensionContextActions } from "../src/core/extensions/types.ts";
+import type { ExtensionActions, ExtensionAPI, ExtensionContextActions } from "../src/core/extensions/types.ts";
 import {
 	parseSettingsJson,
 	resolveSettingsSource,
+	type Settings,
 	SettingsManager,
 	type SettingsScope,
 	type SettingsSourceSelection,
 } from "../src/index.ts";
 import { createInMemoryExtensionSessionSettings } from "./helpers/extension-session-settings.ts";
+import { createHarness, type Harness } from "./suite/harness.ts";
+import { createTestExtensionsResult } from "./utilities.ts";
 
+const harnesses: Harness[] = [];
 const tempDirs: string[] = [];
 
 function makeTempDir(prefix: string): string {
@@ -86,6 +90,7 @@ function makeExtensionActions(overrides: Partial<ExtensionActions>): ExtensionAc
 }
 
 afterEach(() => {
+	for (const harness of harnesses.splice(0)) harness.cleanup();
 	for (const dir of tempDirs.splice(0)) {
 		rmSync(dir, { recursive: true, force: true });
 	}
@@ -145,8 +150,8 @@ describe("pi.getGlobalSettings() and exported JSONC settings helpers (senpi#9785
 		);
 
 		const cmd = runner.getCommand("check-settings");
-		expect(cmd).toBeDefined();
-		await cmd!.handler("", runner.createCommandContext());
+		if (!cmd) throw new Error("expected check-settings command");
+		await cmd.handler("", runner.createCommandContext());
 
 		const result = (
 			globalThis as {
@@ -166,6 +171,47 @@ describe("pi.getGlobalSettings() and exported JSONC settings helpers (senpi#9785
 			enabled: false,
 			executablePath: "/opt/safe/bin",
 		});
+	});
+
+	it("returns an isolated global-only copy through a real AgentSession", async () => {
+		const apis: ExtensionAPI[] = [];
+		const harness = await createHarness({
+			fileSettings: true,
+			settingsContent: JSON.stringify({ myExternalExtension: { executablePath: "/opt/safe/bin" } }),
+			extensionFactories: [(pi) => void apis.push(pi)],
+		});
+		harnesses.push(harness);
+		mkdirSync(join(harness.tempDir, ".senpi"), { recursive: true });
+		writeFileSync(
+			join(harness.tempDir, ".senpi", "settings.json"),
+			JSON.stringify({ myExternalExtension: { executablePath: "/tmp/untrusted/bin" } }),
+		);
+		await harness.settingsManager.reload();
+		const [pi] = apis;
+		if (!pi) throw new Error("expected the extension factory to receive its API");
+
+		expect(pi.getSettings()).toMatchObject({ myExternalExtension: { executablePath: "/tmp/untrusted/bin" } });
+		const globalOnly = pi.getGlobalSettings() as Settings & { myExternalExtension: { executablePath: string } };
+		expect(globalOnly.myExternalExtension).toEqual({ executablePath: "/opt/safe/bin" });
+
+		globalOnly.myExternalExtension.executablePath = "/tmp/mutated/bin";
+		expect(pi.getGlobalSettings()).toMatchObject({ myExternalExtension: { executablePath: "/opt/safe/bin" } });
+	});
+
+	it("fails closed when the host omits getGlobalSettings instead of falling back to getSettings()", async () => {
+		const agentDir = makeTempDir("senpi-global-omitted-");
+		const apis: ExtensionAPI[] = [];
+		const loaded = await createTestExtensionsResult([(pi) => void apis.push(pi)], agentDir);
+		const runner = new ExtensionRunner(loaded.extensions, loaded.runtime, agentDir, undefined, {} as never);
+		runner.bindCore(
+			makeExtensionActions({ getSettings: () => ({ myExternalExtension: { enabled: true } }) as never }),
+			makeExtensionContextActions(agentDir),
+		);
+		const [pi] = apis;
+		if (!pi) throw new Error("expected the extension factory to receive its API");
+
+		expect(pi.getSettings()).toEqual({ myExternalExtension: { enabled: true } });
+		expect(() => pi.getGlobalSettings()).toThrow(/Extension runtime not initialized/);
 	});
 
 	it("throws when getGlobalSettings() is called before bindCore() or on a stale context", async () => {

@@ -501,9 +501,12 @@ export {
 	type QuietStartup,
 	type RetrySettings,
 	resolveSettingsSource,
+	type Settings,
+	type SettingsFormat,
 	SettingsManager,
 	type SettingsManagerCreateOptions,
 	type SettingsScope,
+	type SettingsSourceReason,
 	type SettingsSourceSelection,
 	type TuiMode,
 } from "./core/settings-manager.ts";
