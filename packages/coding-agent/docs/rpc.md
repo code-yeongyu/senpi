@@ -1569,8 +1569,11 @@ directory and `rpc` must be user-owned, non-symlink directories without group/ot
 permission (0755 is supported). Only `rpc/keys` must be 0700. Before publication, the host
 tightens an existing user-owned, non-symlink `rpc/keys` directory to 0700; clients refuse
 unsafe modes rather than changing them.
-The record is exclusively created with `O_NOFOLLOW`, fsynced, and checked to be a user-owned
-regular file with mode 0600. Publication failure closes the endpoint with `key_publication_failed`.
+The record is written to a temporary file in `rpc/keys` (`.<launch_id>.<pid>.tmp`, exclusively created
+with `O_NOFOLLOW`), fsynced, checked to be a user-owned regular file with mode 0600, and then
+hard-linked to `<launch_id>`. A reader that lists the directory finds a complete record or none, and
+skips every name that is not a launch id. On a file system without hard links the record is created in
+place instead. Publication failure closes the endpoint with `key_publication_failed`.
 A group- or other-writable agent directory or `rpc` (for example one created under umask 002) is such a
 failure: the host exits, and its message names the directory and the fix, `chmod go-w <dir>`.
 A Windows stat carries no owner or mode bits. There the agent directory, `rpc` and `rpc\keys` must be real
@@ -1581,7 +1584,8 @@ control to the current user and SYSTEM only: entries another tool added are rese
 A supervised generation also publishes one record for its generation-private route endpoint (its
 `endpoint` names that `route` socket), which a successor authenticates against (senpi#7098).
 Each launch generates a new UUID and a new 32-byte key in memory. Hosts delete only their own
-record; `senpi host gc` also collects records whose process is dead or whose PID has been reused.
+record; `senpi host gc` also collects records whose process is dead or whose PID has been reused, and
+temporary files whose writer is no longer running.
 
 The JSON record is
 `{version:1, launch_id, key, pid, process_start, endpoint, created_at}`:
