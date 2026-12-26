@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { subscribeProviderAccountEvents } from "../anthropic-subscription/account-events.ts";
+import type { RepeatableText } from "../../../repeated-text.ts";
 import type { ExtensionAPI, ExtensionContext } from "../../types.ts";
 import {
 	isHumanInputMonitorNotification,
@@ -869,7 +870,7 @@ export class MonitorAwareGoalContinuation {
 		path: GoalContinuationPath,
 		messages: readonly AgentMessage[],
 	): Promise<GoalContinuationAdmission> {
-		const source = await this.#instructionsSource(ctx, goal);
+		const repeatableText = await this.repeatableInstructions(ctx, goal);
 		const input = {
 			...(await this.#buildVerdictInput(ctx, goal, path, messages)),
 			...(path === "providerRecovery" && this.#limitWait ? { limitWait: true } : {}),
@@ -878,7 +879,7 @@ export class MonitorAwareGoalContinuation {
 		const admittedGoal = await admitAndQueueGoalContinuation(this.#pi, ctx, goal, {
 			input,
 			content: (continuationVerdict) => this.#buildContinuationContent(ctx, goal, continuationVerdict),
-			repeatableText: (content) => repeatableContinuationText(content, goal, source),
+			repeatableText,
 			markContinuationPending: this.#markContinuationPending,
 		});
 		if (admittedGoal === null) {
@@ -902,13 +903,14 @@ export class MonitorAwareGoalContinuation {
 	 * Names the goal instructions a request may send once. The name is new, so the next continuation goes out whole,
 	 * in a new process, whenever the objective or the todo list changed, and after Claude Code compacted its transcript.
 	 */
-	async #instructionsSource(ctx: ExtensionContext, goal: Goal): Promise<string> {
+	async repeatableInstructions(ctx: ExtensionContext, goal: Goal): Promise<(content: string) => RepeatableText[]> {
 		const { todo, claudeCompactionId } = await readGoalBranchFacts(ctx.sessionManager);
 		const state = JSON.stringify([goal.id, goal.objective, todo.phases, claudeCompactionId]);
 		if (this.#instructions?.state !== state) {
 			this.#instructions = { state, source: `the goal instructions (copy ${randomUUID().slice(0, 8)})` };
 		}
-		return this.#instructions.source;
+		const { source } = this.#instructions;
+		return (content) => repeatableContinuationText(content, goal, source);
 	}
 
 	#appendWarmupEntry(data: LiveGoalCacheWarmupEntryData): void {

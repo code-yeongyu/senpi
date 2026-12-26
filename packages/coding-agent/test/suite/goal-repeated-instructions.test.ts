@@ -183,10 +183,7 @@ describe("goal instructions repeated in one request on the Claude subscription l
 			await next.start("resume");
 			await next.wake();
 			await next.wake();
-			const texts = carried(await request(again));
-			expect(texts.slice(0, 2)).toEqual([OBJECTIVE, "short"]);
-			expect(texts[2]).toBe(OBJECTIVE);
-			expect(texts.at(-1)).toBe("short");
+			expect(carried(await request(again))).toEqual([OBJECTIVE, "short", OBJECTIVE, "short", "short"]);
 		}
 	});
 
