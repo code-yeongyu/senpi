@@ -109,6 +109,29 @@ describe("blocking compaction review hardening", () => {
 		});
 	});
 
+	describe("Given every compaction switch is off (oh-my-openagent#17047)", () => {
+		it("Then a window-shrink model_select, as after an engine update on resume, starts no summary", async () => {
+			// Given
+			const handlers = createCompactionHandlers();
+			const harness = createBlockingContext({ usageTokens: 120_000 });
+			registrations.push(harness.registration);
+			harness.registration.setResponses([fauxAssistantMessage("never used")]);
+			const settings = harness.ctx.getCompactionSettings();
+			harness.ctx.getCompactionSettings = () => ({
+				...settings,
+				enabled: false,
+				speculativeEnabled: false,
+				idleCompactionEnabled: false,
+			});
+
+			// When
+			await handlers.modelSelect(shrinkEvent(harness.ctx.model), harness.ctx);
+
+			// Then
+			expect(harness.getApiKeyAndHeaders).not.toHaveBeenCalled();
+		});
+	});
+
 	describe("Given blocking compaction is aborted by its feedback signal", () => {
 		it("Then it degrades silently with no error message", async () => {
 			// Given

@@ -21,9 +21,15 @@ export interface SessionRegistrySession {
 	readonly onExit?: (handler: () => void) => (() => void) | undefined;
 	readonly stop?: () => MaybePromise<unknown>;
 	readonly kill?: (signal?: TerminalSessionSignal) => MaybePromise<unknown>;
+	/** kill() plus every descendant that left the process group (TerminalSession, senpi#7863); preferred when present. */
+	readonly killTree?: (signal?: TerminalSessionSignal) => MaybePromise<unknown>;
 	readonly signal?: (signal: TerminalSessionSignal) => MaybePromise<unknown>;
 	/** Stops what the session left in its process group after it settled (TerminalSession, senpi#6201). */
 	readonly stopLeftover?: () => Promise<unknown>;
+	/** A stop's grace is at least this long (TerminalSession, senpi#9474). */
+	readonly stopLookupMs?: number;
+	/** Waits, bounded, for what the last kill found out about the session's programs (TerminalSession, senpi#9454). */
+	readonly settlePrograms?: (graceMs: number) => Promise<void>;
 	readonly waitExit?: () => Promise<unknown>;
 	readonly wait?: () => Promise<unknown>;
 }
@@ -110,6 +116,8 @@ export type StoredSessionRegistryEntry<TSession extends SessionRegistrySession> 
 	unsubscribeExit: (() => void) | null;
 	stopPromise: Promise<boolean> | null;
 	detachedCleanupPromise: Promise<void> | null;
+	/** Set while the exited entry gives up its slot, so every caller that wants the slot shares one cleanup. */
+	evictionPromise: Promise<void> | null;
 	/** Set once the entry was SIGKILLed; a second forced kill would add nothing. */
 	forceKilled: boolean;
 };

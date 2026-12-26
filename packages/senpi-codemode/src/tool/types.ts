@@ -6,7 +6,8 @@ import type {
 } from "@code-yeongyu/senpi";
 import { type TSchema, type TUnsafe, Type } from "typebox";
 import type { KernelMemoryReport } from "../bridge/memory-protocol.ts";
-import type { HostToKernelMessage, KernelToHostMessage } from "../bridge/protocol.ts";
+import type { HostToKernelMessage, KernelToHostMessage, ModelEnvironment } from "../bridge/protocol.ts";
+import type { QueuedWait } from "./queued-wait.ts";
 import {
 	DEFAULT_FOREGROUND_WINDOW_SECONDS,
 	DEFAULT_HARD_LIMIT_SECONDS,
@@ -47,7 +48,7 @@ function timeoutFieldDescription(deadlines: EvalDeadlineSeconds): string {
 }
 
 function onTimeoutFieldDescription(deadlines: EvalDeadlineSeconds): string {
-	return `'detach' (interactive default): the call returns after ${deadlines.detachAfterSeconds}s of the cell's own work (a host tool call in flight can hold it up to the ${deadlines.foregroundWindowSeconds}s foreground window) while the cell keeps running; completion arrives as a notification. 'error' (print/json default): the call blocks until the cell settles or a deadline kills it.`;
+	return `'detach' (interactive default): the call returns after ${deadlines.detachAfterSeconds}s of the cell's own work (a host tool call in flight can hold it up to the ${deadlines.foregroundWindowSeconds}s foreground window) while the cell keeps running; completion arrives as a notification. 'error' (print/json default): the call blocks until the cell settles or a deadline kills it, but an interactive call still detaches at the ${deadlines.foregroundWindowSeconds}s window. A queued message detaches an interactive call at once.`;
 }
 
 export interface EvalToolInput {
@@ -60,8 +61,8 @@ export interface EvalToolInput {
 	readonly reset?: boolean;
 	/** Run in a fresh sandbox VM instead of the persistent kernel; accepted only while `sandbox.enabled` is on. */
 	readonly isolate?: boolean;
-	/** Set when the call omitted language and it was filled (senpi#5154); the result then says so. */
-	readonly language_inferred?: "only-enabled-language" | "code-markers";
+	/** Set when the call omitted language and it was filled (senpi#5154, senpi#9338); the result then says so. */
+	readonly language_inferred?: "only-enabled-language" | "code-markers" | "session-language";
 }
 
 export interface EvalListInput {
@@ -182,6 +183,7 @@ export type HostCellExecutor = (context: {
 }) => Promise<HostCellOutcome>;
 
 export interface EvalKernelRunInput {
+	readonly modelEnv?: ModelEnvironment;
 	readonly cellId: string;
 	readonly code: string;
 	readonly host?: HostCellExecutor;
@@ -197,6 +199,8 @@ export interface EvalKernelRunInput {
 	readonly envRoot?: () => string;
 	/** The file a `%load` cell runs: tracebacks name it and its relative imports resolve from its directory. */
 	readonly sourceFile?: string;
+	/** User-facing `%load` path remembered for loss notices when the cell succeeds. */
+	readonly loadedPath?: string;
 	/**
 	 * JavaScript only: the session's managed package revision; bare imports that do not resolve from cwd fall back to
 	 * it. Read when the cell starts running (not when it was queued), so a cell queued behind `%bun add` resolves the
@@ -247,6 +251,12 @@ export interface EvalKernel {
 	isAlive?(): boolean;
 	/** Hands over, and forgets, every queued cell of a dead kernel that never started. */
 	drainPending?(): readonly PendingCell[];
+	/**
+	 * Ends the kernel only when nothing is alive in it. True: it ended itself and is closed exactly as after `close()`.
+	 * False: something a cell left is alive, or a cell is running or queued; the kernel stays, state intact. Only a
+	 * kernel whose runtime can tell (JavaScript) has it.
+	 */
+	retireIfIdle?(): Promise<boolean>;
 	/** Describes this kernel's registered kernel tools; only an in-process JS kernel has them. */
 	describeKernelTools?(names: readonly string[]): Promise<KernelToolsDescribeResult>;
 	/** Invokes one of this kernel's kernel tools; present exactly when `describeKernelTools` is. */
@@ -255,6 +265,8 @@ export interface EvalKernel {
 
 export interface EvalKernelManager {
 	getKernel(language: EvalLanguage, onMessage: (message: KernelToHostMessage) => void): Promise<EvalKernel>;
+	/** The languages a cell has asked a kernel for in this session; an ambiguous run falls back to the only one (senpi#9338). */
+	startedLanguages?(): readonly EvalLanguage[];
 	/**
 	 * Drops the per-cell listener `getKernel` registered for `language` once that cell settled.
 	 * Identity-checked, so releasing a superseded listener never unbinds a newer cell's listener.
@@ -315,6 +327,7 @@ export type EvalCellResult = {
 	readonly runtime?: EvalRuntimeInfo;
 	readonly status: "pending" | "queued" | "running" | "detached" | "complete" | "error" | "cancelled";
 	readonly queuedBehind?: readonly string[];
+	readonly waitingFor?: QueuedWait;
 	readonly exitCode?: number;
 	readonly durationMs?: number;
 	/** Epoch ms when the cell started; lets renderers tick elapsed time between update events. */
@@ -329,6 +342,7 @@ export interface EvalListedCell {
 	readonly state: "queued" | "running" | "detached" | "completed" | "failed" | "cancelled";
 	readonly startedAtMs: number;
 	readonly queuedBehind?: readonly string[];
+	readonly waitingFor?: QueuedWait;
 	readonly summary?: string;
 }
 
@@ -338,6 +352,19 @@ export interface EvalListDetails {
 }
 
 export type EvalResultDetails = EvalToolDetails | EvalListDetails;
+
+/** Workspace source files written while the cell ran without a `write` or `edit` call (senpi#7232). */
+export interface EvalWrittenFilesDetails {
+	/** Workspace-relative paths, at most the list limit. */
+	readonly files: readonly string[];
+	/** Every source file written; `files` holds the first of them. */
+	readonly total: number;
+	/** How many of `files` the write hooks ran for. */
+	readonly hooked: number;
+	readonly hookFailures?: readonly { readonly path: string; readonly error: string }[];
+	/** Why the cell's writes were not checked, when they were not. */
+	readonly unchecked?: "git_unavailable" | "over_budget" | "scan_failed" | "check_failed";
+}
 
 export interface EvalToolDetails {
 	readonly language: EvalLanguage;
@@ -360,10 +387,17 @@ export interface EvalToolDetails {
 	readonly jsonOutputs?: readonly unknown[];
 	readonly notice?: string;
 	readonly meta?: TruncationMeta;
+	/** Optional observations: absence means the producer supplied no measurement, not zero. */
+	readonly host?: { readonly overheadMs: number };
+	readonly scan?: { readonly ran: boolean; readonly ms: number; readonly reason: string };
+	readonly admission?: { readonly waitedMs: number; readonly reason: string };
+	readonly truncation?: { readonly keptBytes: number; readonly totalBytes: number; readonly artifactPath?: string };
+	readonly kernel?: { readonly restarted: boolean; readonly lostGlobals: readonly string[] };
 	/** Kernel memory after the cell; its notice text is delivered as its own content part. */
 	readonly memory?: EvalMemoryDetails;
 	/** What a kernel death did to this cell's state, when one did. */
 	readonly kernelState?: EvalKernelState;
+	readonly writtenFiles?: EvalWrittenFilesDetails;
 }
 
 export type EvalKernelState = NonNullable<EvalKernelResult["kernelState"]>;

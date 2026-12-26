@@ -2,18 +2,34 @@ import { vi } from "vitest";
 
 const fsState = vi.hoisted(() => ({
 	hangRealpath: false,
+	onHungRealpath: undefined as (() => void) | undefined,
+	holdStat: undefined as ((path: unknown) => Promise<void>) | undefined,
+	readlinks: 0,
 }));
 vi.mock("node:fs/promises", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("node:fs/promises")>();
 	return {
 		...actual,
+		lstat: async (...args: Parameters<typeof actual.lstat>) => {
+			await fsState.holdStat?.(args[0]);
+			return actual.lstat(...args);
+		},
+		readlink: async (...args: Parameters<typeof actual.readlink>) => {
+			fsState.readlinks += 1;
+			return actual.readlink(...args);
+		},
 		realpath: async (...args: Parameters<typeof actual.realpath>) => {
-			if (fsState.hangRealpath) return await new Promise<never>(() => {});
+			if (fsState.hangRealpath) {
+				fsState.onHungRealpath?.();
+				return await new Promise<never>(() => {});
+			}
 			return actual.realpath(...args);
 		},
 	};
 });
 
+import childProcess from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -21,7 +37,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { foldPathForCaseInsensitiveFilesystem } from "../src/core/tools/bounded-realpath.ts";
 import { withFileMutationQueue } from "../src/core/tools/file-mutation-queue.ts";
 import { canonicalizeFilesystemPath } from "../src/core/tools/filesystem-policy.ts";
-import { realpathWithoutOpen, realpathWithoutOpenStrict } from "../src/utils/paths.ts";
+import { realpathWithoutOpenStrictAsync } from "../../machine-ops/src/files/realpath-without-open.ts";
+import { realpathWithoutOpen, realpathWithoutOpenStrict } from "../src/utils/realpath-without-open.ts";
 
 const isWindows = process.platform === "win32";
 const isRoot = process.getuid?.() === 0;
@@ -31,6 +48,12 @@ let root = "";
 
 afterEach(() => {
 	fsState.hangRealpath = false;
+	fsState.onHungRealpath = undefined;
+	fsState.holdStat = undefined;
+	fsState.readlinks = 0;
+	vi.useRealTimers();
+	vi.restoreAllMocks();
+	syncBuiltinESMExports();
 	if (root) {
 		rmSync(root, { recursive: true, force: true });
 		root = "";
@@ -41,6 +64,34 @@ function createRoot(): string {
 	root = mkdtempSync(join(realpathSync(tmpdir()), "bounded-realpath-"));
 	return root;
 }
+
+/** Keeps the lookup helper of a slow realpath from starting (senpi#9596); resolves once that has failed. */
+function noLookupHelper(): Promise<void> {
+	const failed = Promise.withResolvers<void>();
+	const { spawn } = childProcess;
+	vi.spyOn(childProcess, "spawn").mockImplementation(((_command: string, args: string[], options: object) => {
+		const child = spawn(join(root, "no-such-program"), args, options);
+		child.once("error", () => failed.resolve());
+		return child;
+	}) as typeof spawn);
+	syncBuiltinESMExports();
+	return failed.promise;
+}
+
+// Review of #5533: the 40-hop budget is spent before a link is read, so the link past it costs no readlink.
+// Sync and async walks share one generator; the async driver is the one with an observable fs seam here.
+describe.skipIf(isWindows)("realpath without open: symlink hop budget", () => {
+	it("stops a symlink loop with ELOOP after exactly 40 reads", async () => {
+		// given
+		const dir = createRoot();
+		symlinkSync("b", join(dir, "a"));
+		symlinkSync("a", join(dir, "b"));
+
+		// when / then
+		await expect(realpathWithoutOpenStrictAsync(join(dir, "a"))).rejects.toMatchObject({ code: "ELOOP" });
+		expect(fsState.readlinks).toBe(40);
+	});
+});
 
 describe("realpathWithoutOpenStrict", () => {
 	it("tolerates a missing descendant, which a not-yet-created target needs", () => {
@@ -78,18 +129,74 @@ describe("realpathWithoutOpenStrict", () => {
 });
 
 describe("bounded resolution", () => {
-	it("canonicalizes within the deadline when realpath never returns", async () => {
+	it("canonicalizes without synchronous metadata I/O after the realpath deadline (#3404)", async () => {
 		// given
 		const dir = createRoot();
 		mkdirSync(join(dir, "logs"));
+		const helperFailed = noLookupHelper();
 		fsState.hangRealpath = true;
+		const entered = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		fsState.holdStat = async (path) => {
+			if (path === join(dir, "logs")) {
+				entered.resolve();
+				await release.promise;
+			}
+		};
+		const realpathHung = Promise.withResolvers<void>();
+		fsState.onHungRealpath = realpathHung.resolve;
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 
 		// when
-		const canonical = await canonicalizeFilesystemPath(join(dir, "logs", "out.log"));
+		const canonical = canonicalizeFilesystemPath(join(dir, "logs", "out.log"));
+		// The patience and the deadline are armed after the realpath call; advance only once that call is in flight.
+		await realpathHung.promise;
+		await vi.advanceTimersToNextTimerAsync();
+		await helperFailed;
+		await vi.advanceTimersByTimeAsync(2_000);
 
 		// then
-		expect(canonical).toBe(join(dir, "logs", "out.log"));
-	}, 20_000);
+		try {
+			expect(await Promise.race([entered.promise.then(() => "waiting"), canonical.then(() => "finished")])).toBe(
+				"waiting",
+			);
+		} finally {
+			release.resolve();
+		}
+		await expect(canonical).resolves.toBe(join(dir, "logs", "out.log"));
+	});
+
+	// Security read of #5533 (N2): the open(2)-free walk gets the same deadline; a path that resolves within neither is refused.
+	it("refuses a path whose fallback walk also outlives its deadline", async () => {
+		// given
+		const dir = createRoot();
+		mkdirSync(join(dir, "logs"));
+		const helperFailed = noLookupHelper();
+		fsState.hangRealpath = true;
+		const entered = Promise.withResolvers<void>();
+		fsState.holdStat = async (path) => {
+			if (path === join(dir, "logs")) {
+				entered.resolve();
+				await new Promise<never>(() => {});
+			}
+		};
+		const realpathHung = Promise.withResolvers<void>();
+		fsState.onHungRealpath = realpathHung.resolve;
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+
+		// when
+		const canonical = canonicalizeFilesystemPath(join(dir, "logs", "out.log"));
+		canonical.catch(() => undefined);
+		await realpathHung.promise;
+		await vi.advanceTimersToNextTimerAsync();
+		await helperFailed;
+		await vi.advanceTimersByTimeAsync(2_000);
+		await entered.promise;
+		await vi.advanceTimersByTimeAsync(2_000);
+
+		// then
+		await expect(canonical).rejects.toThrow(/did not resolve before its deadline.*refused/);
+	});
 
 	it("still serializes one file when realpath never returns", async () => {
 		// given

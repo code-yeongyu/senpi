@@ -4,7 +4,7 @@ import type { TruncationResult } from "./truncate.ts";
 
 export const bashSchema = Type.Object({
 	command: Type.String({ description: "Shell command to execute" }),
-	timeout: Type.Optional(Type.Number({ description: "Timeout in seconds (optional, no default timeout)" })),
+	timeout: Type.Optional(Type.Number({ description: "Timeout in seconds (optional)" })),
 });
 
 export const bashToolSystemPromptContribution = {
@@ -36,6 +36,11 @@ export interface BashToolDetails {
 	truncation?: TruncationResult;
 	fullOutputPath?: string;
 	trust?: ShellTrust;
+	/**
+	 * Wall time of a command that ran to an exit code, in milliseconds. The shell card paints its `Took` row from it, so
+	 * a card replayed from the session shows the row the live card showed.
+	 */
+	durationMs?: number;
 }
 
 export interface BashSpawnContext {

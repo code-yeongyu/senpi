@@ -1,7 +1,7 @@
 import type { ByteTransport, ByteTransportFactory, ByteTransportHandlers, Client } from "@earendil-works/pi-client";
 import { DEFAULT_MAX_FRAME_LENGTH, type ServerId } from "@earendil-works/pi-protocol";
 import type { Server } from "@earendil-works/pi-server";
-import { WebSocket } from "undici";
+import { loadUndici } from "../core/undici.lazy.ts";
 import type { RadiusRelayAuthResolver } from "./radius-auth.ts";
 
 export const RADIUS_RELAY_HOST_SUBPROTOCOL = "pi-session-relay.host.v1";
@@ -151,7 +151,7 @@ export class RadiusRelayHost {
 					relayWebSocketUrl(auth.gateway, this.#options.serverId),
 					RADIUS_RELAY_HOST_SUBPROTOCOL,
 					auth.token,
-					this.#options.webSocketFactory ?? defaultWebSocketFactory,
+					this.#options.webSocketFactory ?? (await loadDefaultWebSocketFactory()),
 					this.#abortController.signal,
 				);
 				retryMs = HOST_RETRY_INITIAL_MS;
@@ -323,7 +323,7 @@ export function createRadiusClientTransportFactory(options: {
 			relayWebSocketUrl(auth.gateway, options.serverId),
 			RADIUS_RELAY_CLIENT_SUBPROTOCOL,
 			auth.token,
-			options.webSocketFactory ?? defaultWebSocketFactory,
+			options.webSocketFactory ?? (await loadDefaultWebSocketFactory()),
 		);
 		return new RadiusClientByteTransport(socket, handlers);
 	};
@@ -623,15 +623,13 @@ function relayWebSocketUrl(gateway: string, serverId: ServerId): string {
 	return url.toString();
 }
 
-function defaultWebSocketFactory(options: {
-	readonly url: string;
-	readonly protocol: string;
-	readonly authorization: string;
-}): RadiusRelayWebSocket {
-	return new WebSocket(options.url, {
-		protocols: [options.protocol],
-		headers: { authorization: options.authorization },
-	}) as unknown as RadiusRelayWebSocket;
+async function loadDefaultWebSocketFactory(): Promise<RadiusRelayWebSocketFactory> {
+	const { WebSocket } = await loadUndici();
+	return (options) =>
+		new WebSocket(options.url, {
+			protocols: [options.protocol],
+			headers: { authorization: options.authorization },
+		}) as unknown as RadiusRelayWebSocket;
 }
 
 function openRadiusRelayWebSocket(

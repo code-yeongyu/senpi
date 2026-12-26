@@ -281,6 +281,9 @@ def __senpi_run_cell(message)
   $__senpi_cell_token = message["bridgeCellToken"].is_a?(String) ? message["bridgeCellToken"] : nil
   $__senpi_capture_cell = cell_id
   begin
+    if message.key?("modelEnv")
+      %w[PI_MODEL PI_PROVIDER PI_REASONING_LEVEL].each { |key| ENV[key] = message["modelEnv"][key] }
+    end
     source = message["code"].to_s
     value = eval(source, $__senpi_binding, "(senpi-rb)")
     STDOUT.flush

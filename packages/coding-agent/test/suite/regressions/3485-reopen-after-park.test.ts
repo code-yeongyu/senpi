@@ -15,6 +15,7 @@ import {
 import { reopenHandoverParkedSessions } from "../../../src/modes/rpc/host-handover-reopen.ts";
 import type { SessionPathOwner, SessionPathReservations } from "../../../src/modes/rpc/host-reservations.ts";
 import { canonicalSessionPath } from "../../../src/modes/rpc/session-path-key.ts";
+import { outsideThisMachine } from "../../../src/modes/rpc/session-path-on-this-machine.ts";
 import { RpcSessionRegistry, RpcSessionRegistryError } from "../../../src/modes/rpc/session-registry.ts";
 import { fakeSessionBase } from "../../helpers/fake-session-base.ts";
 
@@ -23,8 +24,13 @@ import { fakeSessionBase } from "../../helpers/fake-session-base.ts";
 // a second open of a path whose first open was still taking its cross-generation claim was refused.
 
 const directories: string[] = [];
+const registries: RpcSessionRegistry[] = [];
 
 afterEach(async () => {
+	// An open session puts its holder record back when it goes missing, so it closes before its directory is removed.
+	for (const registry of registries.splice(0))
+		for (const { sessionId, attachments } of registry.list())
+			for (let left = attachments; left > 0; left -= 1) await registry.close(sessionId);
 	await Promise.all(directories.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
 });
 
@@ -36,7 +42,7 @@ async function runtime(
 		session: {
 			...fakeSessionBase(options),
 			isFastModeActive: () => false,
-			agent: { state: {} },
+			agent: { state: { messages: [] } },
 			isStreaming: false,
 			getContextUsage: () => undefined,
 			favoriteModels: [],
@@ -83,6 +89,7 @@ async function registryRig(reservations: SessionPathReservations, closeGraceMs?:
 		pathReservations: reservations,
 		...(closeGraceMs === undefined ? {} : { closeGraceMs }),
 	});
+	registries.push(registry);
 	return { dir, registry, path: join(dir, "parked.jsonl") };
 }
 
@@ -131,7 +138,9 @@ describe("reopening a path whose open is still taking its claim (senpi#3485)", (
 		expect(refusal.code).toBe("session_path_in_use");
 		expect(refusal.detail).toMatchObject({ reason: "claim_in_progress", retry_after_ms: expect.any(Number) });
 		claims.open();
-		expect(await first).toEqual({ value: expect.objectContaining({ sessionPath: canonicalSessionPath(path) }) });
+		expect(await first).toEqual({
+			value: expect.objectContaining({ sessionPath: canonicalSessionPath(path, outsideThisMachine) }),
+		});
 	});
 
 	test("when the first of three racing opens is refused, the next takes the claim and the third attaches", async () => {
@@ -156,7 +165,9 @@ describe("reopening a path whose open is still taking its claim (senpi#3485)", (
 		expect(refused).toEqual({ error: expect.any(RpcSessionRegistryError) });
 		expect((refused as { error: RpcSessionRegistryError }).error.detail).toMatchObject({ owner: foreign });
 		const opened = await second;
-		expect(opened).toEqual({ value: expect.objectContaining({ sessionPath: canonicalSessionPath(path) }) });
+		expect(opened).toEqual({
+			value: expect.objectContaining({ sessionPath: canonicalSessionPath(path, outsideThisMachine) }),
+		});
 		const { sessionId } = (opened as { value: { sessionId: string } }).value;
 		expect(await third).toEqual({ value: expect.objectContaining({ sessionId, attached: true }) });
 		expect(registry.list()).toHaveLength(1);
@@ -182,6 +193,7 @@ describe("a host's handover-parked watch and its own parks (senpi#3485)", () => 
 			sessionPath: inherited,
 			retainOnDisconnect: true,
 			parkedBy: "predecessor",
+			live: true,
 		});
 		const opened: string[] = [];
 
@@ -194,6 +206,7 @@ describe("a host's handover-parked watch and its own parks (senpi#3485)", () => 
 						sessionPath: late,
 						retainOnDisconnect: true,
 						parkedBy: "predecessor",
+						live: true,
 					});
 			},
 			agentDir,

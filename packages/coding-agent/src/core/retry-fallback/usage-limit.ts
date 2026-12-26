@@ -2,6 +2,7 @@ import { type AssistantMessage, describeProviderFailureForUser, isQuotaExhaustio
 import { rateLimitModelFamily } from "../credential-pool/model-scope.ts";
 import type { SessionEntry } from "../session-manager.ts";
 import { isBillingErrorMessage } from "./billing.ts";
+import { fallbackClassificationText } from "./classification-text.ts";
 
 /**
  * Who a usage limit binds. `model`: the provider refused THIS model only (a
@@ -14,6 +15,10 @@ import { isBillingErrorMessage } from "./billing.ts";
 export type UsageLimitScope = "model" | "account";
 
 export class AccountUsageLimitError extends Error {
+	readonly code = "account_usage_limit";
+	/** Epoch ms the provider said the limit resets; undefined when it stated none (a guessed hold never sets it). */
+	readonly resetsAt: number | undefined;
+
 	/**
 	 * `families`: a no-family weekly limit confirmed on these families before it held the provider (senpi#5596).
 	 * `accountsOut`: a pooled provider's accounts, each with why it cannot serve (senpi#5590).
@@ -36,6 +41,7 @@ export class AccountUsageLimitError extends Error {
 				: `${message} The limit named no model family; it was confirmed on ${families.join(" and ")}.`;
 		super(accountsOut === undefined ? withFamilies : `${withFamilies} No account can serve: ${accountsOut}.`);
 		this.name = "AccountUsageLimitError";
+		this.resetsAt = resetsAt;
 	}
 }
 
@@ -67,7 +73,7 @@ export function usageLimitScope(
 		const scope = failure.errorCause.scope;
 		if (scope === "account" || scope === "model") return scope;
 	}
-	const errorMessage = typeof failure === "object" ? failure.errorMessage : failure;
+	const errorMessage = fallbackClassificationText(typeof failure === "object" ? failure.errorMessage : failure);
 	if (errorMessage === undefined) return undefined;
 	// Claude Code's "You've reached your Fable limit. Switch to another model" carries
 	// none of the keywords below, yet it names the one family it binds (senpi#2555).
@@ -81,28 +87,41 @@ export function usageLimitScope(
 	return MODEL_SCOPE_PATTERN.test(errorMessage) ? "model" : "account";
 }
 
-/** Project advice without mutating the diagnostic-bearing engine message. */
+interface LimitContext {
+	limitScope(message: AssistantMessage): UsageLimitScope | undefined;
+}
+
+// Replay has no live fallback chain. Keep both callbacks unary: Array.map supplies an index, not a controller.
 export function describeUsageLimitMessage(message: AssistantMessage): AssistantMessage {
-	const scope = usageLimitScope(message);
-	if (!scope || (message.errorCause?.type === "usage_limit" && message.errorCause.scope === scope)) return message;
+	return describeScopedMessage(message, undefined);
+}
+
+export function describeUsageLimitEntry(entry: SessionEntry): SessionEntry {
+	return describeScopedEntry(entry, undefined);
+}
+
+/** Project advice without mutating the diagnostic-bearing engine message. */
+export function describeScopedMessage(message: AssistantMessage, context: LimitContext | undefined): AssistantMessage {
+	// The structured scope wins, but a raw account-looking response still needs safe advice (#9065).
+	if (message.errorCause?.type === "usage_limit" && usageLimitScope(message.errorMessage) !== "account")
+		return message;
+	const scope = context ? context.limitScope(message) : usageLimitScope(message);
+	if (!scope) return message;
+	const projected = { ...message, errorCause: { type: "usage_limit", scope } as const };
+	if (scope === "model" && usageLimitScope(message.errorMessage) === "model") return projected;
+	const model = `${message.provider}/${message.model}`;
 	return {
-		...message,
-		errorCause: { type: "usage_limit", scope },
-		...(scope === "account"
-			? {
-					errorMessage: describeProviderFailureForUser(message.errorMessage, {
-						model: `${message.provider}/${message.model}`,
-						usageLimit: scope,
-					}),
-				}
-			: {}),
+		...projected,
+		errorMessage:
+			describeProviderFailureForUser(message.errorMessage, { model, usageLimit: scope }) ??
+			usageLimitCause(model, scope),
 	};
 }
 
 /** Project an assistant entry without mutating its persisted identity or payload. */
-export function describeUsageLimitEntry(entry: SessionEntry): SessionEntry {
+export function describeScopedEntry(entry: SessionEntry, context: LimitContext | undefined): SessionEntry {
 	if (entry.type !== "message" || entry.message.role !== "assistant") return entry;
-	const message = describeUsageLimitMessage(entry.message);
+	const message = describeScopedMessage(entry.message, context);
 	return message === entry.message ? entry : { ...entry, message };
 }
 

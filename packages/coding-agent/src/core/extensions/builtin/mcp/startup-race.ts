@@ -1,10 +1,8 @@
-import type { ExtensionAPI } from "../../types.ts";
 import { collectServerCatalogForCache, type McpCachedServerCatalog, writeMcpCachedServer } from "./catalog-cache.ts";
 import type { ResolvedMcpServer } from "./config-schema.ts";
 import type { ServerConnection } from "./connection.ts";
 import { markMcpConnectionNeedsAuth } from "./health.ts";
 import { createMcpLogger } from "./log.ts";
-import { ensureMcpResourceSubscriptions } from "./resources.ts";
 import type { McpConnectionEntry, McpStartupCatalogClaim } from "./service-types.ts";
 import { SharedMcpLease } from "./shared-lease.ts";
 import { safeTimer } from "./wrap.ts";
@@ -36,12 +34,15 @@ export function resolveMcpStartupTimeoutMs(configured?: number): number {
 }
 
 export type McpStartupRaceResult = "settled" | "timeout";
-export type McpToolRegistrar = Pick<ExtensionAPI, "getActiveTools" | "setActiveTools" | "registerTool">;
 
 interface RaceMcpStartupConnectOptions {
 	readonly entry: McpConnectionEntry;
-	readonly pi: McpToolRegistrar | undefined;
-	readonly registerDirectTools: (pi: McpToolRegistrar) => Promise<void>;
+	/**
+	 * The attach or re-sync that started this connect bound a session: only then does the connect register the catalog
+	 * it lands. A flag, not that session's registrar: a blocked connect must not keep a session its release let go.
+	 */
+	readonly bound: boolean;
+	readonly registerDirectTools: () => Promise<void>;
 	readonly serverConfig: ResolvedMcpServer["config"];
 	readonly shouldRefreshTools: () => boolean;
 	// Bounded startup window (ms) before the connect is backgrounded; defaults to
@@ -85,17 +86,13 @@ export class McpDeferredAttach {
 			timeoutMs,
 		);
 	}
-
-	clear(): void {
-		this.#pending.clear();
-	}
 }
 
 export async function raceMcpStartupConnect(options: RaceMcpStartupConnectOptions): Promise<void> {
-	const { entry, pi } = options;
+	const { entry } = options;
 	const claim: McpStartupCatalogClaim = {
 		cachedCatalog: entry.cachedCatalog,
-		ownsRegistration: () => pi !== undefined && options.shouldRefreshTools(),
+		ownsRegistration: () => options.bound && options.shouldRefreshTools(),
 		settled: () => connect,
 	};
 	entry.startupCatalogClaim = claim;
@@ -106,7 +103,7 @@ export async function raceMcpStartupConnect(options: RaceMcpStartupConnectOption
 		releaseClaim,
 	);
 	const result = await waitForMcpStartupRace(connect, options.deadlineMs);
-	if (result === "settled" || options.pi === undefined) return;
+	if (result === "settled") return;
 	options.onDeferred(connect.then(() => refreshMcpToolsAfterStartupRace(options)));
 }
 
@@ -175,6 +172,7 @@ async function refreshConnectedMcpCatalog(
 			return;
 		}
 		entry.cachedCatalog = catalog;
+		entry.confirmedCatalog = catalog;
 		entry.catalogGeneration = generation;
 		entry.cacheRefreshedAfterConnect = true;
 		return;
@@ -192,12 +190,10 @@ async function refreshConnectedMcpCatalog(
 			return;
 		}
 		entry.cachedCatalog = catalog;
+		entry.confirmedCatalog = catalog;
 		entry.catalogGeneration = generation;
 		entry.cacheRefreshedAfterConnect = true;
 		await writeMcpCachedServer(entry.agentDir, entry.name, catalog, ownsCatalog);
-		// Per-resource subscriptions (todo 39): only when the server declares
-		// resources.subscribe; best-effort, failures are non-fatal.
-		if (ownsCatalog()) await ensureMcpResourceSubscriptions(entry.connection.client, catalog.resources ?? []);
 	} catch (error) {
 		if (!ownsCatalog()) return;
 		entry.logger.warn("Failed to refresh MCP catalog cache", {
@@ -222,7 +218,7 @@ async function connectMcpServer(connection: ServerConnection, logger?: McpConnec
 	}
 }
 
-export async function ignoreStartupNeedsAuth(entry: McpConnectionEntry, connect: Promise<void>): Promise<void> {
+async function ignoreStartupNeedsAuth(entry: McpConnectionEntry, connect: Promise<void>): Promise<void> {
 	try {
 		await connect;
 	} catch (error) {
@@ -232,9 +228,9 @@ export async function ignoreStartupNeedsAuth(entry: McpConnectionEntry, connect:
 }
 
 async function refreshMcpToolsAfterStartupRace(options: RaceMcpStartupConnectOptions): Promise<void> {
-	if (options.pi === undefined || !options.shouldRefreshTools()) return;
+	if (!options.bound || !options.shouldRefreshTools()) return;
 	try {
-		await options.registerDirectTools(options.pi);
+		await options.registerDirectTools();
 	} catch (error) {
 		createMcpLogger("service").warn("Failed to refresh MCP tools after startup race", {
 			error: error instanceof Error ? error.message : String(error),

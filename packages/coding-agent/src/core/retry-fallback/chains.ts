@@ -67,7 +67,7 @@ function memoizedEligibility(registry: {
 }
 
 /** An empty entry list is the documented opt-out; it survives as a tombstone. */
-export function isChainTombstone(entries: readonly string[] | undefined): boolean {
+function isChainTombstone(entries: readonly string[] | undefined): boolean {
 	return Array.isArray(entries) && entries.length === 0;
 }
 
@@ -262,6 +262,14 @@ function siblingChainKey(
 ): string | undefined {
 	if (!sibling || sibling.provider !== model.provider) return undefined;
 	return ownChainKey(sibling, thinking, chains);
+}
+
+/** Whether canonical chain entries name `model`, at any thinking level. */
+export function listsModel(entries: readonly string[], model: Model<Api>, lookup: FallbackModelLookup): boolean {
+	return entries.some((entry) => {
+		const selector = parseFallbackSelector(entry, lookup);
+		return selector?.provider === model.provider && selector.id === model.id;
+	});
 }
 
 function formatParsedSelector(selector: FallbackSelector): string {

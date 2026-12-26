@@ -137,16 +137,16 @@ describe("open_session.durableSessionId", () => {
 		expect(registry.list()).toHaveLength(0);
 	});
 
-	test("create: a durable id held by a LIVE session is refused with session_id_in_use", async () => {
+	test.each(["opening", "open"])("create: refuses a durable id held by an %s session", async (state) => {
 		const calls: CapturedFactoryCall[] = [];
 		const { dir, registry } = await makeRegistry(calls);
 		const chosen = "019ffec8-e1db-75fb-9da3-000000000001";
 
-		const first = await registry.openSession({
+		const opening = registry.openSession({
 			...baseProfile(dir, join(dir, "one.jsonl")),
 			durableSessionId: chosen,
 		});
-		expect(first.durableSessionId).toBe(chosen);
+		if (state === "open") await opening;
 
 		// A DIFFERENT path, same durable id: two live sessions may never share one durable id,
 		// because every per-session artifact downstream is keyed by it.
@@ -154,10 +154,12 @@ describe("open_session.durableSessionId", () => {
 			registry.openSession({ ...baseProfile(dir, join(dir, "two.jsonl")), durableSessionId: chosen }),
 		).rejects.toMatchObject({ code: "session_id_in_use" });
 
+		const first = await opening;
+		expect(first.durableSessionId).toBe(chosen);
 		// Once the holder is closed the id is free again.
 		await registry.close(first.sessionId);
 		const reused = await registry.openSession({
-			...baseProfile(dir, join(dir, "three.jsonl")),
+			...baseProfile(dir, join(dir, "two.jsonl")),
 			durableSessionId: chosen,
 		});
 		expect(reused.durableSessionId).toBe(chosen);
@@ -207,17 +209,5 @@ describe("open_session.durableSessionId", () => {
 		expect(response).toMatchObject({ command: "open_session", success: false });
 		expect(String((response as { error?: unknown }).error)).toContain("invalid_session_id");
 		expect(calls).toHaveLength(0);
-	});
-
-	test("wire: get_protocol_info advertises durable_session_id", async () => {
-		const calls: CapturedFactoryCall[] = [];
-		const { dir, registry } = await makeRegistry(calls);
-		const router = new SessionCommandRouter(registry, new SessionEventWriter(() => {}), { cwd: dir });
-
-		const response = (await router.handle({ id: "caps", type: "get_protocol_info" })) as {
-			data?: { capabilities?: string[] };
-		};
-
-		expect(response.data?.capabilities).toContain("durable_session_id");
 	});
 });

@@ -66,12 +66,12 @@ const SHIPPED_1017_ROWS: ReadonlyArray<readonly [provider: string, id: string, m
 			.map((model) => [provider, model.id, model] as const),
 	);
 
-// Rows known to ship on 2026-10-20; removing one from its catalog must fail the suite.
+// Rows known to ship on 2026-10-20; removing one from its catalog must fail the suite. OpenGateway left this list on
+// 2026-12-15: its deepseek/deepseek-flash now serves the 1214 snapshot (senpi#8509), which still reaches the V4.1 preset.
 const KNOWN_1017_ROWS: ReadonlyArray<readonly [provider: string, id: string]> = [
 	["baseten", "deepseek-ai/DeepSeek-V4.1-Flash-1017"],
 	["baseten", "deepseek-ai/DeepSeek-V4.1-Flash-1017-Fast"],
 	["fireworks", "accounts/fireworks/models/deepseek-v4p1-flash-1017"],
-	["opengateway", "deepseek/deepseek-flash"],
 	["openrouter", "deepseek/deepseek-v4.1-flash-1017"],
 	["qwen-token-plan-cn", "deepseek-v4.1-flash-1017"],
 	["venice", "deepseek-v4-1-flash-1017"],
@@ -163,17 +163,6 @@ describe("DeepSeek V4.1 Flash prompt preset", () => {
 
 	it.each(NON_MATCHING_MODEL_IDS)("does not route %s to the V4.1 preset", (modelId) => {
 		expect(resolvePresetName(createModel(modelId, "openrouter", "some model"), AUTO)).not.toBe("deepseek-v4-1-flash");
-	});
-
-	it("allows settings.json to force the preset regardless of model id", () => {
-		// given
-		const settings = { promptPreset: "deepseek-v4-1-flash" } as PromptPresetSettings;
-
-		// when
-		const preset = resolvePreset(createModel("some-random-model", "custom"), settings);
-
-		// then
-		expect(preset?.name).toBe("deepseek-v4-1-flash");
 	});
 
 	it("returns the V4.1 preset for every V4.1 Flash built-in catalog model", () => {

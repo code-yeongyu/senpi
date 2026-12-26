@@ -17,12 +17,21 @@ import type {
 	OAuthCredential,
 	OAuthLoginCallbacks,
 } from "@earendil-works/pi-ai";
-import { findEnvKeys, getEnvApiKey, readByProviderId, refreshOAuthCredential } from "@earendil-works/pi-ai";
-import { type CredentialKind, slotKind, unusedSlotKinds } from "@earendil-works/pi-ai/auth/pool/kinds";
+import {
+	clearTokens,
+	findEnvKeys,
+	getEnvApiKey,
+	legacyProviderIdsFor,
+	normalizeProviderId,
+	readByProviderId,
+	refreshOAuthCredential,
+} from "@earendil-works/pi-ai";
+import type { CredentialKind } from "@earendil-works/pi-ai/auth/pool/kinds";
 import { stampLogin } from "@earendil-works/pi-ai/auth/pool/login-id";
 import {
 	appendLoginSlot,
 	type CredentialSlot,
+	isSignedOutRegistration,
 	listSlots,
 	type PooledCredential,
 	projectSlot,
@@ -33,10 +42,19 @@ import {
 import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
 import { realmRegistry } from "@earendil-works/pi-realm-registry";
 import { readFile } from "fs/promises";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "fs";
+import {
+	chmodSync,
+	existsSync,
+	lstatSync,
+	mkdirSync,
+	readFileSync,
+	renameSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from "fs";
 import { createHash } from "node:crypto";
-import { dirname, join, resolve } from "path";
-import lockfile from "proper-lockfile";
+import { dirname, join, resolve, win32 } from "path";
 import { getAgentDir } from "../config.ts";
 import { raceWithAbortSignal } from "../utils/abort.ts";
 import { getFileContentRevision, normalizePath } from "../utils/paths.ts";
@@ -46,7 +64,10 @@ import {
 	backfillAccountLinks,
 	relinkAfterStaleWrite,
 } from "./extensions/builtin/anthropic-subscription/claude-cli-account-link.ts";
+import { retireDuplicateAccountDirs } from "./extensions/builtin/anthropic-subscription/claude-cli-account-retire.ts";
+import type { ConfigReferenceFileReader } from "./config-reference-file.ts";
 import {
+	inspectStoredCredential,
 	resolveReadOnlyCredential,
 	resolveStoredCredential,
 	resolveStoredSlot,
@@ -62,10 +83,14 @@ import {
 import { ANTHROPIC_SUBSCRIPTION_PROVIDER_ID } from "./extensions/builtin/anthropic-subscription/provider-id.ts";
 import type { AnthropicSubscriptionCredential } from "./extensions/builtin/anthropic-subscription/accounts.ts";
 import {
-	signInRequiredAccounts,
-	signInRequiredMessage,
-} from "./extensions/builtin/anthropic-subscription/sign-in-again.ts";
-import { lockWithLossHandling } from "./file-lock.ts";
+	type AuthNotice,
+	type AuthNoticeSource,
+	credentialNoticeSources,
+	KIND_LABEL,
+	SeenCredentialNotices,
+} from "./auth-notices.ts";
+import { lockStoreSync, lockWithLossHandling } from "./file-lock.ts";
+import { isLinkedSignInStore, LinkedSignInError } from "./linked-sign-in.ts";
 import {
 	CredentialStoreBusyError,
 	FILE_STORAGE_LOCK_OPTIONS,
@@ -78,6 +103,57 @@ import {
 } from "./lockfile-policy.ts";
 
 type AuthStorageData = Record<string, Credential>;
+
+/**
+ * Every stored spelling of a provider id: the canonical key and the legacy spellings that normalize
+ * to it. Reads already fall back to the legacy spelling (senpi#1989); removal and lookup reach it
+ * too, so a readable credential can never survive removal (senpi#6644).
+ */
+function providerKeySpellings(provider: string): string[] {
+	const canonical = normalizeProviderId(provider);
+	return [canonical, ...legacyProviderIdsFor(canonical)];
+}
+
+/**
+ * A shadowed duplicate under another spelling of a provider id, after a sign-out of `signedOutAccounts` (all of it
+ * when undefined): cleared exactly as the sign-out clears the stored credential, or dropped when it is not OAuth.
+ */
+function signedOutDuplicate(
+	credential: Credential,
+	signedOutAccounts: ReadonlySet<string> | undefined,
+): Credential | undefined {
+	if (credential.type !== "oauth") return signedOutAccounts === undefined ? undefined : credential;
+	const accounts = Array.isArray(credential.accounts)
+		? credential.accounts.map((account) =>
+				signedOutAccounts === undefined || signedOutAccounts.has(account.name) ? clearTokens(account) : account,
+			)
+		: undefined;
+	const base = signedOutAccounts === undefined ? clearTokens(credential) : credential;
+	return accounts ? { ...base, accounts } : base;
+}
+
+/** The pooled accounts a write signed out: present in `next` signed out, and not signed out before it. */
+function newlySignedOutAccounts(current: Credential | undefined, next: Credential): Set<string> {
+	if (next.type !== "oauth" || !Array.isArray(next.accounts)) return new Set();
+	const before = new Map(
+		current?.type === "oauth" && Array.isArray(current.accounts)
+			? current.accounts.map((account) => [account.name, account.signedOut === true])
+			: [],
+	);
+	return new Set(
+		next.accounts
+			.filter((account) => account.signedOut === true && before.get(account.name) !== true)
+			.map((a) => a.name),
+	);
+}
+
+/** The key a provider's credential is stored under: canonical first, then legacy spellings. */
+function storedProviderKey(data: AuthStorageData, provider: string): string | undefined {
+	for (const key of providerKeySpellings(provider)) {
+		if (data[key] !== undefined) return key;
+	}
+	return undefined;
+}
 
 /**
  * Heals pools poisoned by a shipped build that stored a provider-owned pool's
@@ -99,22 +175,8 @@ function repairPoisonedPoolSlots(data: AuthStorageData): { data: AuthStorageData
 	return repaired ? { data: repaired, repaired: true } : { data, repaired: false };
 }
 
-const KIND_LABEL: Readonly<Record<CredentialKind, string>> = { oauth: "OAuth login", api_key: "API key" };
+export type { AuthNotice } from "./auth-notices.ts";
 
-/** A credential problem the user should see once per change: `id` changes when the problem does. */
-export type AuthNotice = {
-	readonly id: string;
-	readonly provider: string;
-	readonly message: string;
-	/** Shown at every start while the problem lasts, instead of once per change. */
-	readonly repeats?: boolean;
-};
-
-/**
- * One notice per provider whose stored credential holds slots its type cannot use (senpi#3448).
- * Nothing is changed: which credential pays stays the user's choice, so the notice names the
- * unused login, where it still is, and the action that switches to it.
- */
 /** The identity of a failed load, so one failure both a sync and an async read hit is recorded once (senpi#5594). */
 function loadFailureKey(error: unknown): string | undefined {
 	if (error instanceof CredentialStoreBusyError) return "busy";
@@ -124,47 +186,12 @@ function loadFailureKey(error: unknown): string | undefined {
 
 /** A store whose Claude CLI account records the next async load settles (senpi#5594). */
 function hasClaudeCliAccounts(data: AuthStorageData): boolean {
-	const subscription = data[ANTHROPIC_SUBSCRIPTION_PROVIDER_ID] as AnthropicSubscriptionCredential | undefined;
-	return subscription?.accounts?.some((slot) => slot.store === "claude-cli") === true;
+	return claudeAccounts(data).some((slot) => slot.store === "claude-cli");
 }
 
-function unusedLoginNotices(data: AuthStorageData): AuthNotice[] {
-	const notices: AuthNotice[] = [];
-	for (const [provider, credential] of Object.entries(data)) {
-		if (typeof credential !== "object" || credential === null) continue;
-		for (const kind of unusedSlotKinds(credential)) {
-			const slots = listSlots(credential).filter((slot) => slotKind(slot) === kind);
-			const inUse = KIND_LABEL[credential.type];
-			const names = slots.map((slot) => slot.name);
-			notices.push({
-				// Slot names, never key material: a new unused login gets a new id and is shown again.
-				id: `${provider}:${kind}:${names.join(",")}`,
-				provider,
-				message: `${provider}: an ${KIND_LABEL[kind]} saved earlier is stored next to your ${inUse} but is never used; the ${inUse} stays in use. It is still in auth.json (${slots.map((slot) => slot.name).join(", ")}); to switch to it, save it again with /login (the ${inUse} is backed up first).`,
-			});
-		}
-	}
-	return notices;
-}
-
-/**
- * One notice, at every start, while Claude subscription accounts from the retired sign-in still need a sign-in again
- * (senpi#4436); it repeats until they are signed in again or removed, so it is never marked seen.
- */
-function signInRequiredNotices(data: AuthStorageData): AuthNotice[] {
+function claudeAccounts(data: AuthStorageData) {
 	const subscription = data[ANTHROPIC_SUBSCRIPTION_PROVIDER_ID] as AnthropicSubscriptionCredential | undefined;
-	const accounts = Array.isArray(subscription?.accounts) ? subscription.accounts : [];
-	const required = signInRequiredAccounts(accounts);
-	const names = required.map((entry) => entry.name);
-	if (names.length === 0) return [];
-	return [
-		{
-			id: `${ANTHROPIC_SUBSCRIPTION_PROVIDER_ID}:sign-in-required:${names.join(",")}`,
-			provider: ANTHROPIC_SUBSCRIPTION_PROVIDER_ID,
-			message: signInRequiredMessage(required),
-			repeats: true,
-		},
-	];
+	return subscription?.accounts ?? [];
 }
 
 export type CredentialReplacement = { readonly replaced: CredentialKind; readonly backupPath?: string };
@@ -227,12 +254,35 @@ const localAsyncAuthLocks = realmRegistry(
  */
 export type AuthReloadResult = "loaded" | "busy" | "failed";
 
+type AuthLockOptions = AuthOperationOptions & { readonly existingOnly?: boolean };
+
+/** Options for a serialized credential mutation. */
+export interface AuthModifyOptions extends AuthOperationOptions {
+	/** Delete the provider entry instead of leaving it unchanged when the callback returns undefined. */
+	readonly deleteIfUndefined?: boolean;
+}
+
 export interface AuthStorageBackend extends Pick<CredentialStore, "withRefreshLock"> {
 	withLock<T>(fn: (current: string | undefined) => LockResult<T>): T;
-	withLockAsync<T>(
-		fn: (current: string | undefined) => Promise<LockResult<T>>,
-		options?: AuthOperationOptions,
-	): Promise<T>;
+	withLockAsync<T>(fn: (current: string | undefined) => Promise<LockResult<T>>, options?: AuthLockOptions): Promise<T>;
+}
+
+/**
+ * Whether a failed rename's `dest` is this store's auth.json as Windows reads paths: a relative store path, either
+ * separator, letter case and the `\\?\` long-path prefix all name the same file (senpi#6860).
+ */
+function isAuthFileRenameTarget(dest: string, authPath: string): boolean {
+	const spelling = (path: string) => win32.resolve(path.replace(/^\\\\\?\\/, "")).toLowerCase();
+	return spelling(dest) === spelling(authPath);
+}
+
+/** The sync twin of `isLinkedSignInStore` for the sync lock path, which already reads and writes synchronously. */
+function isLinkedSignInStoreSync(authPath: string): boolean {
+	try {
+		return lstatSync(authPath).isSymbolicLink();
+	} catch {
+		return false;
+	}
 }
 
 export class FileAuthStorageBackend implements AuthStorageBackend {
@@ -288,7 +338,7 @@ export class FileAuthStorageBackend implements AuthStorageBackend {
 		let attempt = 0;
 		while (true) {
 			try {
-				return lockfile.lockSync(path, { ...FILE_STORAGE_LOCK_OPTIONS, retries: 0 });
+				return lockStoreSync(path, { ...FILE_STORAGE_LOCK_OPTIONS, retries: 0 });
 			} catch (error) {
 				if (!isLockError(error)) throw error;
 				if (localAsyncAuthLocks.has(resolve(path))) throw new LocalCredentialStoreBusyError(path, error);
@@ -318,7 +368,34 @@ export class FileAuthStorageBackend implements AuthStorageBackend {
 			const current = existsSync(this.authPath) ? readFileSync(this.authPath, "utf-8") : undefined;
 			const { result, next } = fn(current);
 			if (next !== undefined) {
-				this.writeAuthFile(next);
+				// A store linked from another agent dir is never written: the rename would replace the link with a copy of
+				// another account's sign-in (senpi#7815). The async paths check the same before their lock.
+				if (isLinkedSignInStoreSync(this.authPath)) throw new LinkedSignInError(this.authPath);
+				try {
+					this.writeAuthFile(next);
+				} catch (error) {
+					// Sync callers cannot wait for an open handle. Do not mislabel a failure to stage the file.
+					if (
+						process.platform === "win32" &&
+						error instanceof Error &&
+						"syscall" in error &&
+						error.syscall === "rename" &&
+						"dest" in error &&
+						typeof error.dest === "string" &&
+						isAuthFileRenameTarget(error.dest, this.authPath) &&
+						"code" in error &&
+						(error.code === "EPERM" || error.code === "EACCES" || error.code === "EBUSY")
+					) {
+						throw Object.assign(
+							new Error(
+								"Could not replace auth.json: it may be in use, so this change was not saved. Retry after closing the file; if the error persists, check write permissions.",
+								{ cause: error },
+							),
+							{ code: error.code },
+						);
+					}
+					throw error;
+				}
 			}
 			return result;
 		} finally {
@@ -376,6 +453,8 @@ export class FileAuthStorageBackend implements AuthStorageBackend {
 		fn: (signal: AbortSignal) => Promise<T>,
 		options?: AuthOperationOptions,
 	): Promise<T> {
+		// Before the lock and the exchange: a refresh on a linked store would rotate the owner's refresh token.
+		if (await isLinkedSignInStore(this.authPath)) throw new LinkedSignInError(this.authPath);
 		this.ensureParentDir();
 		const identity = createHash("sha256")
 			.update(JSON.stringify([providerId, slotName]))
@@ -402,6 +481,8 @@ export class FileAuthStorageBackend implements AuthStorageBackend {
 	 * within the async lock budget (#6849 review L4). Other errors, and every error elsewhere, throw.
 	 */
 	private async writeAuthFileWhenFree(content: string, checkLock: () => void, signal?: AbortSignal): Promise<void> {
+		// A store linked from another agent dir is never written: the rename would replace the link with a fork.
+		if (await isLinkedSignInStore(this.authPath)) throw new LinkedSignInError(this.authPath);
 		const startedAt = Date.now();
 		for (let attempt = 0; ; attempt++) {
 			// Every attempt is made under the lock: one lost during a wait writes nothing (#6849 review L5).
@@ -427,11 +508,13 @@ export class FileAuthStorageBackend implements AuthStorageBackend {
 
 	async withLockAsync<T>(
 		fn: (current: string | undefined) => Promise<LockResult<T>>,
-		options?: AuthOperationOptions,
+		options?: AuthLockOptions,
 	): Promise<T> {
 		options?.signal?.throwIfAborted();
-		this.ensureParentDir();
-		this.ensureFileExists();
+		if (!options?.existingOnly) {
+			this.ensureParentDir();
+			this.ensureFileExists();
+		}
 
 		let release: (() => Promise<void>) | undefined;
 		let lockCompromised = false;
@@ -457,7 +540,13 @@ export class FileAuthStorageBackend implements AuthStorageBackend {
 			throwIfCompromised();
 			localAsyncAuthLocks.set(lockPath, owner);
 			options?.signal?.throwIfAborted();
-			const current = existsSync(this.authPath) ? readFileSync(this.authPath, "utf-8") : undefined;
+			const current = await readFile(this.authPath, "utf8").catch((error: unknown) => {
+				if (!options?.existingOnly && error instanceof Error && "code" in error && error.code === "ENOENT")
+					return undefined;
+				throw error;
+			});
+			throwIfCompromised();
+			options?.signal?.throwIfAborted();
 			const { result, next } = await fn(current);
 			throwIfCompromised();
 			options?.signal?.throwIfAborted();
@@ -488,12 +577,12 @@ export class ReadOnlyAuthStorage implements CredentialStore {
 		this.authPath = normalizePath(authPath);
 	}
 
-	private load(): AuthStorageData {
+	private async load(): Promise<AuthStorageData> {
 		if (this.data) return this.data;
 
 		let parsed: unknown;
 		try {
-			parsed = JSON.parse(stripBom(readFileSync(this.authPath, "utf-8")));
+			parsed = JSON.parse(stripBom(await readFile(this.authPath, "utf-8")));
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code === "ENOENT") {
 				this.data = {};
@@ -514,9 +603,18 @@ export class ReadOnlyAuthStorage implements CredentialStore {
 		// keyed by the legacy provider id. Try the canonical key first, then the
 		// legacy spelling, so a credential is never reported missing after the
 		// rename. Nothing is rewritten here.
-		const credential = readByProviderId(this.load(), providerId);
+		const credential = readByProviderId(await this.load(), providerId);
 		options?.signal?.throwIfAborted();
 		return resolveReadOnlyCredential(credential, providerId, this.authPath);
+	}
+
+	async readForStatus(providerId: string, readFile: ConfigReferenceFileReader): Promise<Credential | undefined> {
+		return inspectStoredCredential(
+			readByProviderId(await this.load(), providerId),
+			providerId,
+			this.authPath,
+			readFile,
+		);
 	}
 
 	async readSlot(
@@ -525,7 +623,7 @@ export class ReadOnlyAuthStorage implements CredentialStore {
 		options?: AuthOperationOptions,
 	): Promise<Credential | undefined> {
 		options?.signal?.throwIfAborted();
-		const credential = readByProviderId(this.load(), providerId);
+		const credential = readByProviderId(await this.load(), providerId);
 		options?.signal?.throwIfAborted();
 		return resolveStoredSlot(credential, { providerId, slotName, authPath: this.authPath }, (flat) =>
 			resolveReadOnlyCredential(flat, providerId, this.authPath),
@@ -534,10 +632,9 @@ export class ReadOnlyAuthStorage implements CredentialStore {
 
 	async list(options?: AuthOperationOptions): Promise<readonly CredentialInfo[]> {
 		options?.signal?.throwIfAborted();
-		const credentials = Object.entries(this.load()).map(([providerId, credential]) => ({
-			providerId,
-			type: credential.type,
-		}));
+		const credentials = Object.entries(await this.load())
+			.filter(([, credential]) => !isSignedOutRegistration(credential))
+			.map(([providerId, credential]) => ({ providerId, type: credential.type }));
 		options?.signal?.throwIfAborted();
 		return credentials;
 	}
@@ -597,8 +694,8 @@ export class AuthStorage implements CredentialStore {
 	private readonly extensionOAuthProviders = new Map<string, OAuthAuth>();
 	private errors: Error[] = [];
 	private readonly reportedMigrationSkips = new Set<string>();
-	private notices: AuthNotice[] = [];
-	private readonly seenInMemory = new Set<string>();
+	private notices: AuthNoticeSource[] = [];
+	private readonly seenNotices: SeenCredentialNotices;
 	private readonly takenNotices = new Set<string>();
 	private readonly replacements = new Map<string, CredentialReplacement>();
 	private storage: AuthStorageBackend;
@@ -613,6 +710,10 @@ export class AuthStorage implements CredentialStore {
 	private constructor(storage: AuthStorageBackend, authPath?: string) {
 		this.storage = storage;
 		this.authPath = authPath;
+		this.seenNotices = new SeenCredentialNotices(
+			authPath ? join(dirname(authPath), "auth-notices-seen.json") : undefined,
+			(error) => this.recordError(error),
+		);
 		const refreshLock = storage.withRefreshLock?.bind(storage);
 		if (refreshLock) {
 			this.withRefreshLock = (providerId, slotName, fn, options) =>
@@ -699,7 +800,7 @@ export class AuthStorage implements CredentialStore {
 				),
 			);
 		}
-		this.notices = [...unusedLoginNotices(moved.data), ...signInRequiredNotices(moved.data)];
+		this.notices = credentialNoticeSources(moved.data);
 		return {
 			data: moved.data,
 			repaired: repaired.repaired,
@@ -729,7 +830,7 @@ export class AuthStorage implements CredentialStore {
 		}
 		if (accounts === subscription.accounts) return data;
 		const next: AuthStorageData = { ...data, [ANTHROPIC_SUBSCRIPTION_PROVIDER_ID]: { ...subscription, accounts } };
-		this.notices = [...unusedLoginNotices(next), ...signInRequiredNotices(next)];
+		this.notices = credentialNoticeSources(next);
 		return next;
 	}
 
@@ -919,6 +1020,13 @@ export class AuthStorage implements CredentialStore {
 		return readByProviderId(this.data, provider);
 	}
 
+	/** The loaded credential for a status answer; auth.json is not read again. */
+	async readForStatus(provider: string, readFile: ConfigReferenceFileReader): Promise<Credential | undefined> {
+		const runtimeKey = this.runtimeOverrides.get(provider);
+		if (runtimeKey) return { type: "api_key", key: runtimeKey };
+		return inspectStoredCredential(this.get(provider), provider, this.authPath, readFile);
+	}
+
 	getProviderEnv(provider: string): Record<string, string> | undefined {
 		const credential = readByProviderId(this.data, provider);
 		return credential?.type === "api_key" && credential.env ? { ...credential.env } : undefined;
@@ -930,18 +1038,23 @@ export class AuthStorage implements CredentialStore {
 	 * `takeReplacement`, so no credential disappears without the user being told where it went.
 	 */
 	set(provider: string, credential: Credential): CredentialReplacement | undefined {
-		return this.writeLocked((content) => {
+		let nextData: AuthStorageData | undefined;
+		const replacement = this.writeLocked((content) => {
 			const currentData = this.parseStorageData(content);
-			const replacement = this.noteReplacement(provider, currentData[provider], credential, content);
+			const noted = this.noteReplacement(provider, currentData[provider], credential, content);
 			const next = stampLogin(
 				appendLoginSlot(currentData[provider], credential, undefined, {
 					accountIdentity: this.oauthAuth(provider)?.accountIdentity,
 				}),
 			);
-			const nextData = { ...currentData, [provider]: next };
-			this.data = nextData;
-			return { result: replacement, next: JSON.stringify(nextData, null, 2) };
+			nextData = { ...currentData, [provider]: next };
+			return { result: noted, next: JSON.stringify(nextData, null, 2) };
 		});
+		// Adopt in memory only after the write lands (senpi#8172): a failed
+		// write must leave memory matching disk.
+		if (nextData !== undefined) this.data = nextData;
+		if (replacement !== undefined) this.replacements.set(provider, replacement);
+		return replacement;
 	}
 
 	/** The last replacement a login made for this provider, once; the caller shows it to the user. */
@@ -953,15 +1066,9 @@ export class AuthStorage implements CredentialStore {
 
 	/** Credential notices not yet marked seen; a changed problem gets a new id and shows again. */
 	pendingNotices(): ReadonlyArray<AuthNotice> {
-		const seen = this.seenNoticeIds();
-		return this.notices.filter((notice) => notice.repeats === true || !seen.has(notice.id));
+		return this.seenNotices.pending(this.notices);
 	}
 
-	/**
-	 * Hands out each pending notice once per process, so a run that reports auth problems at several
-	 * points shows it once (senpi#3486). With `persistSeen`, the notices are also recorded as seen, so
-	 * the next launch stays quiet until the problem changes; a run nobody reads (RPC) leaves them pending.
-	 */
 	/**
 	 * Finishes what only an async load can do before the notices are read: the first load is synchronous, and the
 	 * Claude CLI account records it cannot touch are settled by the next async read (senpi#5594), which may re-link an
@@ -970,9 +1077,26 @@ export class AuthStorage implements CredentialStore {
 	async settleLoad(): Promise<void> {
 		// A store that never loaded has nothing to settle, and waiting out a held lock would stall startup.
 		if (this.loadError !== undefined || this.dataFromBusyRead) return;
-		await this.readLatestData();
+		const data = await this.readLatestData();
+		if (!this.authPath || !hasClaudeCliAccounts(data)) return;
+		await retireDuplicateAccountDirs({
+			agentDir: dirname(this.authPath),
+			accounts: claudeAccounts(data),
+			readAccounts: () =>
+				this.storage.withLockAsync(
+					async (content) => ({ result: claudeAccounts(this.parseStorageData(content)) }),
+					{ existingOnly: true },
+				),
+			env: process.env,
+			report: (error) => this.recordError(error),
+		});
 	}
 
+	/**
+	 * Hands out each pending notice once per process, so a run that reports auth problems at several
+	 * points shows it once (senpi#3486). With `persistSeen`, the notices are also recorded as seen, so
+	 * the next launch stays quiet until the problem changes; a run nobody reads (RPC) leaves them pending.
+	 */
 	takePendingNotices(options: { persistSeen: boolean }): ReadonlyArray<AuthNotice> {
 		const taken = this.pendingNotices().filter((notice) => !this.takenNotices.has(notice.id));
 		for (const notice of taken) this.takenNotices.add(notice.id);
@@ -981,44 +1105,12 @@ export class AuthStorage implements CredentialStore {
 	}
 
 	/**
-	 * Records notices as shown, so the next launch stays quiet until the problem changes. Ids of
-	 * problems that no longer exist are dropped. A failed write never aborts startup: it is reported,
-	 * and the notice may be shown once more.
+	 * Records notices as shown, so the next launch stays quiet until the problem changes, and drops ids of problems
+	 * that no longer exist even when nothing new is marked (senpi#3499). A failed write never aborts startup: it is
+	 * reported, and the notice may be shown once more.
 	 */
 	markNoticesSeen(ids: readonly string[]): void {
-		if (ids.length === 0) return;
-		const path = this.seenNoticesPath();
-		if (!path) {
-			for (const id of ids) this.seenInMemory.add(id);
-			return;
-		}
-		const current = new Set(this.notices.map((notice) => notice.id));
-		const seen = [...new Set([...this.seenNoticeIds(), ...ids])].filter((id) => current.has(id));
-		try {
-			writeFileSync(path, JSON.stringify(seen, null, 2), AUTH_FILE_WRITE_OPTIONS);
-		} catch (error) {
-			const reason = error instanceof Error ? error.message : String(error);
-			this.recordError(
-				new Error(
-					`Could not record which credential notices were shown (${path}): ${reason}. They may be shown again on the next start; check that the file is writable.`,
-				),
-			);
-		}
-	}
-
-	private seenNoticesPath(): string | undefined {
-		return this.authPath ? join(dirname(this.authPath), "auth-notices-seen.json") : undefined;
-	}
-
-	private seenNoticeIds(): Set<string> {
-		const path = this.seenNoticesPath();
-		if (!path) return new Set(this.seenInMemory);
-		try {
-			const parsed: unknown = JSON.parse(readFileSync(path, "utf-8"));
-			return new Set(Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === "string") : []);
-		} catch {
-			return new Set();
-		}
+		this.seenNotices.mark(this.notices, ids);
 	}
 
 	private noteReplacement(
@@ -1032,17 +1124,18 @@ export class AuthStorage implements CredentialStore {
 		const replacement: CredentialReplacement = backupPath
 			? { replaced: previous.type, backupPath }
 			: { replaced: previous.type };
-		this.replacements.set(provider, replacement);
+		// Registration is the caller's, after its write lands (senpi#8172).
 		return replacement;
 	}
 
 	remove(provider: string): void {
+		let nextData: AuthStorageData | undefined;
 		this.writeLocked((content) => {
-			const nextData = { ...this.parseStorageData(content) };
-			delete nextData[provider];
-			this.data = nextData;
+			nextData = { ...this.parseStorageData(content) };
+			for (const key of providerKeySpellings(provider)) delete nextData[key];
 			return { result: undefined, next: JSON.stringify(nextData, null, 2) };
 		});
+		if (nextData !== undefined) this.data = nextData;
 	}
 
 	listSlots(provider: string): CredentialSlot[] {
@@ -1051,32 +1144,40 @@ export class AuthStorage implements CredentialStore {
 
 	/** Adding a new slot is a sign-in and stamps a fresh `loginId`; updating an existing slot keeps it (senpi#4099). */
 	setSlot(provider: string, slot: CredentialSlot): void {
+		let nextData: AuthStorageData | undefined;
 		this.writeLocked((content) => {
 			const currentData = this.parseStorageData(content);
 			const current = currentData[provider] as PooledCredential | undefined;
 			const upserted = upsertSlot(current, slot);
 			const adds = !listSlots(current).some((existing) => existing.name === slot.name);
 			const next = adds ? stampLogin(upserted) : upserted;
-			const nextData = { ...currentData, [provider]: next };
-			this.data = nextData;
+			nextData = { ...currentData, [provider]: next };
 			return { result: undefined, next: JSON.stringify(nextData, null, 2) };
 		});
+		if (nextData !== undefined) this.data = nextData;
 	}
 
 	removeSlot(provider: string, name: string): void {
+		let nextData: AuthStorageData | undefined;
 		this.writeLocked((content) => {
 			const currentData = this.parseStorageData(content);
-			const next = removeSlot(currentData[provider] as PooledCredential | undefined, name);
-			const nextData = { ...currentData };
-			if (next === undefined) delete nextData[provider];
-			else nextData[provider] = next;
-			this.data = nextData;
+			const key = storedProviderKey(currentData, provider);
+			const next = key === undefined ? undefined : removeSlot(currentData[key], name);
+			nextData = { ...currentData };
+			if (next === undefined) {
+				for (const spelling of providerKeySpellings(provider)) delete nextData[spelling];
+			} else if (key !== undefined) {
+				nextData[key] = next;
+			}
 			return { result: undefined, next: JSON.stringify(nextData, null, 2) };
 		});
+		if (nextData !== undefined) this.data = nextData;
 	}
 
+	/** A signed-out registration stays stored for re-login but is not a credential the provider has (senpi#6884). */
 	has(provider: string): boolean {
-		return provider in this.data;
+		const credential = readByProviderId(this.data, provider);
+		return credential !== undefined && !isSignedOutRegistration(credential);
 	}
 
 	hasAuth(provider: string): boolean {
@@ -1211,24 +1312,49 @@ export class AuthStorage implements CredentialStore {
 	async modify(
 		provider: string,
 		fn: (current: Credential | undefined) => Promise<Credential | undefined>,
-		options?: AuthOperationOptions,
+		options?: AuthModifyOptions,
 	): Promise<Credential | undefined> {
 		let latestData = this.readState.data;
 		let revision: string | undefined;
+		let replacement: CredentialReplacement | undefined;
 		const result = await this.storage.withLockAsync(async (content) => {
 			const currentData = this.parseStorageData(content);
-			const next = await fn(currentData[provider]);
+			// Read through the same spelling fallback as reads (senpi#6644): a credential an older build stored under a
+			// legacy id is the one this write acts on, and it is written back under the key it was found under, so the
+			// load seam's key migration and its backup stay the only place a legacy key moves.
+			const key = storedProviderKey(currentData, provider) ?? provider;
+			const current = currentData[key];
+			const next = await fn(current);
 			if (next === undefined) {
+				if (options?.deleteIfUndefined) {
+					for (const spelling of providerKeySpellings(provider)) delete currentData[spelling];
+					latestData = currentData;
+					return { result: current, next: JSON.stringify(currentData, null, 2) };
+				}
 				latestData = currentData;
 				revision = this.authPath ? getFileContentRevision(this.authPath) : undefined;
-				return { result: currentData[provider] };
+				return { result: current };
 			}
 
-			this.noteReplacement(provider, currentData[provider], next, content);
-			const merged: AuthStorageData = { ...currentData, [provider]: next };
+			replacement = this.noteReplacement(provider, current, next, content);
+			const merged: AuthStorageData = { ...currentData, [key]: next };
+			// A sign-out also signs out a shadowed duplicate under another spelling, so no live session token stays on
+			// disk behind it: all of it after a full sign-out, the same accounts after a one-account sign-out.
+			const fullSignOut = isSignedOutRegistration(next);
+			const accounts = fullSignOut ? undefined : newlySignedOutAccounts(current, next);
+			if (fullSignOut || (accounts !== undefined && accounts.size > 0)) {
+				for (const spelling of providerKeySpellings(provider)) {
+					const shadow = merged[spelling];
+					if (spelling === key || shadow === undefined) continue;
+					const cleared = signedOutDuplicate(shadow, accounts);
+					if (cleared === undefined) delete merged[spelling];
+					else merged[spelling] = cleared;
+				}
+			}
 			latestData = merged;
 			return { result: next, next: JSON.stringify(merged, null, 2) };
 		}, options);
+		if (replacement !== undefined) this.replacements.set(provider, replacement);
 		this.updateReadState(latestData, revision);
 		return result;
 	}
@@ -1239,7 +1365,7 @@ export class AuthStorage implements CredentialStore {
 		let latestData = this.readState.data;
 		await this.storage.withLockAsync(async (content) => {
 			const currentData = this.parseStorageData(content);
-			delete currentData[provider];
+			for (const key of providerKeySpellings(provider)) delete currentData[key];
 			latestData = currentData;
 			return { result: undefined, next: JSON.stringify(currentData, null, 2) };
 		}, options);
@@ -1252,8 +1378,9 @@ export class AuthStorage implements CredentialStore {
 		const deleted = await this.storage.withLockAsync(async (content) => {
 			const currentData = this.parseStorageData(content);
 			latestData = currentData;
-			if (currentData[provider]?.loginId !== loginId) return { result: false };
-			delete currentData[provider];
+			const key = storedProviderKey(currentData, provider);
+			if (key === undefined || currentData[key]?.loginId !== loginId) return { result: false };
+			for (const spelling of providerKeySpellings(provider)) delete currentData[spelling];
 			return { result: true, next: JSON.stringify(currentData, null, 2) };
 		}, options);
 		if (deleted) this.runtimeOverrides.delete(provider);
@@ -1264,10 +1391,9 @@ export class AuthStorage implements CredentialStore {
 	/** List credential metadata without resolving configured key values. */
 	async list(options?: AuthOperationOptions): Promise<readonly CredentialInfo[]> {
 		const entries = new Map(
-			Object.entries(await this.readLatestData(options)).map(([providerId, credential]) => [
-				providerId,
-				{ providerId, type: credential.type },
-			]),
+			Object.entries(await this.readLatestData(options))
+				.filter(([, credential]) => !isSignedOutRegistration(credential))
+				.map(([providerId, credential]) => [providerId, { providerId, type: credential.type }]),
 		);
 		options?.signal?.throwIfAborted();
 		for (const providerId of this.runtimeOverrides.keys()) {

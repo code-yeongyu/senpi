@@ -1,12 +1,34 @@
 #!/bin/sh
 
-# Get list of staged files before running check
-STAGED_FILES=$(git diff --cached --name-only)
-
 node scripts/check-lockfile-commit.mjs
 if [ $? -ne 0 ]; then
   exit 1
 fi
+
+# Classify staged files without word-splitting on spaces (senpi#8893).
+# Docs-only and changelog-fragment commits run only fast markdown/fragment checks;
+# anything else (including empty or unknown output) runs the full check:fix suite.
+PRE_COMMIT_SCOPE=$(node scripts/pre-commit-scope.mjs --staged 2>/dev/null || echo full)
+
+if [ "$PRE_COMMIT_SCOPE" = "docs-only" ]; then
+  echo "Docs-only commit detected; running fast markdown & fragment checks..."
+  node scripts/pre-commit-scope.mjs --validate-fragments
+  if [ $? -ne 0 ]; then
+    echo "❌ Changelog fragment check failed. Please fix the errors before committing."
+    exit 1
+  fi
+  npm run fmt && npm run check:conflict-markers
+  if [ $? -ne 0 ]; then
+    echo "❌ Docs checks failed. Please fix the errors before committing."
+    exit 1
+  fi
+  node scripts/pre-commit-scope.mjs --restage
+  echo "✅ Docs-only pre-commit checks passed!"
+  exit 0
+fi
+
+# Get list of staged files before running check
+STAGED_FILES=$(git diff --cached --name-only)
 
 # Run the autofixing check script (formatting, linting, and type checking)
 echo "Running formatting, linting, and type checking..."
@@ -18,8 +40,9 @@ fi
 
 # Detect changes that can affect npm/bun/pnpm install or build behavior.
 # When any of these are touched, run a full install+build against all three
-# package managers in isolated temp dirs. Set SENPI_SKIP_PM_VERIFY=1 to skip
-# (CI will still enforce it on the PR).
+# package managers in isolated temp dirs. Set SENPI_SKIP_PM_VERIFY=1 to skip.
+# No pull request check runs it; the nightly "Verify package managers" workflow
+# (.github/workflows/verify-package-managers.yml) runs it on main.
 RUN_PM_VERIFY=0
 for file in $STAGED_FILES; do
   case "$file" in
@@ -41,10 +64,10 @@ done
 if [ $RUN_PM_VERIFY -eq 1 ]; then
   if [ -n "$SENPI_SKIP_PM_VERIFY" ]; then
     echo "⚠️  package-manager files changed; skipping npm/bun/pnpm verify (SENPI_SKIP_PM_VERIFY set)."
-    echo "   CI will still enforce. Run 'npm run verify:pms' before pushing if you want to catch it locally."
+    echo "   Only the nightly workflow on main runs it. Run 'npm run verify:pms' before pushing."
   else
     echo "Package-manager files changed. Verifying npm/bun/pnpm install + build..."
-    echo "(set SENPI_SKIP_PM_VERIFY=1 to skip; CI enforces this regardless)"
+    echo "(set SENPI_SKIP_PM_VERIFY=1 to skip; no pull request check runs it, only the nightly workflow on main)"
     npm run verify:pms
     if [ $? -ne 0 ]; then
       echo "❌ Multi package-manager verification failed."
@@ -73,10 +96,6 @@ if [ $RUN_BROWSER_SMOKE -eq 1 ]; then
 fi
 
 # Restage files that were previously staged and may have been modified by formatting
-for file in $STAGED_FILES; do
-  if [ -f "$file" ]; then
-    git add "$file"
-  fi
-done
+node scripts/pre-commit-scope.mjs --restage
 
 echo "✅ All pre-commit checks passed!"

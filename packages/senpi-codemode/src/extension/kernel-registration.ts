@@ -30,11 +30,12 @@ export interface SubprocessKernelStart {
 		readonly inheritedEnv?: InheritedEnvironment;
 		readonly connection: BridgeConnectionConfig;
 		readonly onMessage: (message: KernelToHostMessage) => void;
+		readonly onKernelStarted?: () => void;
 	};
 	readonly peerKernelToolsDescribe?: PeerKernelToolsDescribe;
 }
 
-export function registerKernel(sessionId: string, language: EvalLanguage, memory: RegisteredKernelSource): string {
+function registerKernel(sessionId: string, language: EvalLanguage, memory: RegisteredKernelSource): string {
 	const id = crypto.randomUUID();
 	kernelRegistry.register({ id, sessionId, language, source: memory });
 	return id;

@@ -16,8 +16,7 @@ export type QuestionFocus = "options" | "own-answer" | "submit";
 export const COMMENT_LABEL = "Comment (optional; unanswered questions are reported)";
 export const OWN_ANSWER_LABEL = "Type your own answer...";
 export const NOT_ANSWERED_NOTICE = "You have not answered all questions";
-export const DISMISS_NOTICE = "Press Esc again to dismiss (answers will be discarded)";
-export const PARTIAL_SUBMIT_NOTICE = "Press Enter again to submit with unanswered questions";
+const DISMISS_NOTICE = "Press Esc again to dismiss (answers will be discarded)";
 
 /** Countdown chip label: minutes above five minutes, mm:ss at or below. */
 export function formatCountdownLabel(remainingMs: number): string {
@@ -192,11 +191,16 @@ export class AskUserQuestionState {
 		this.notice = undefined;
 	}
 
-	/** Replace the question's answer with typed text; empty text is a no-op so existing option selections survive. */
+	/**
+	 * Record typed text for the question; empty text is a no-op so existing option selections survive.
+	 * On a single-select question the text replaces the picked option (it is the "other" answer); on a
+	 * multi-select question it is a note beside the ticked options, which stay selected (senpi#8211).
+	 */
 	setOwnAnswer(questionId: string, text: string): void {
 		const trimmed = text.trim();
 		if (trimmed === "") return;
-		this.selected.delete(questionId);
+		const question = this.request.questions.find((entry) => entry.id === questionId);
+		if (!question?.multiSelect) this.selected.delete(questionId);
 		this.texts.set(questionId, trimmed);
 		this.notice = undefined;
 	}

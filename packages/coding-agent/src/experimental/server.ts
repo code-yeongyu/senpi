@@ -25,6 +25,7 @@ import { createUnixServer, getUnixSocketPath } from "@earendil-works/pi-server/u
 import type { AuthInput } from "../cli/experimental/command-options.ts";
 import { getAgentDir } from "../config.ts";
 import { type HeldFileLock, lockWithLossHandling } from "../core/file-lock.ts";
+import { locateBundledWindowsShell } from "../utils/bundled-shell.ts";
 import { resolvePath } from "../utils/paths.ts";
 import { CoordinatorConnection, type CoordinatorStartupLease, ensureCoordinator } from "./coordinator.ts";
 import { createPresentationFacetData } from "./plugins/bundled.ts";
@@ -158,6 +159,27 @@ export interface ActivateServerOptions {
 	readonly model?: string;
 }
 
+const SERVER_NONCE_LENGTH = 12;
+
+/**
+ * The longest socket this server binds is `server-<server id>-<nonce>.sock`. A path past the platform limit cannot be
+ * dialed, so the server would exit before it listens; refuse it up front with a named reason (senpi#6522).
+ */
+function assertServerSocketPathsFit(directory: string, serverId: string): void {
+	if (process.platform === "win32") return;
+	// `sun_path` holds 108 bytes on Linux and 104 on macOS and the BSDs, the terminating NUL included.
+	const limit = process.platform === "linux" ? 107 : 103;
+	const longest = join(directory, `server-${serverId}-${"0".repeat(SERVER_NONCE_LENGTH)}.sock`);
+	const bytes = Buffer.byteLength(longest);
+	if (bytes <= limit) return;
+	throw Object.assign(
+		new Error(
+			`Server socket path is ${bytes} bytes, over the ${limit}-byte Unix socket limit: use a shorter server directory than ${directory}`,
+		),
+		{ code: "server_socket_path_too_long" as const },
+	);
+}
+
 /** Ensure the selected logical server is reachable, launching the current Pi installation if needed. */
 export async function activateServer(options: ActivateServerOptions): Promise<ActivatedServer> {
 	if (options.provider !== undefined && options.model === undefined) {
@@ -167,6 +189,7 @@ export async function activateServer(options: ActivateServerOptions): Promise<Ac
 	const profile = await acquireServerProfile(options.directory, options.requestedServerId);
 	const serverId = profile.serverId;
 	await profile.release();
+	assertServerSocketPathsFit(options.directory, serverId);
 	const route = { serverId, path: getUnixSocketPath(serverId, options.directory) };
 	const activation = await acquireServerActivation(options.directory, serverId);
 	try {
@@ -402,7 +425,7 @@ async function startServerBackend(
 ): Promise<RunningServerBackend> {
 	const serverId = options.serverId;
 	const sessionDir = resolveSessionDirectory(options.sessionDir);
-	const executionEnv = new NodeExecutionEnv({ cwd: process.cwd() });
+	const executionEnv = new NodeExecutionEnv({ cwd: process.cwd(), locateBundled: locateBundledWindowsShell });
 	const repo = new JsonlSessionRepo({ fileSystem: executionEnv, sessionsRoot: sessionDir });
 	const listSessions = async (context: Context): Promise<JsonlSessionMetadata[]> => {
 		const sessions = new Map((await repo.list(undefined, context)).map((metadata) => [metadata.path, metadata]));
@@ -553,6 +576,12 @@ export async function startServer(options: StartServerOptions = {}): Promise<Run
 		directory,
 		options.serverId ?? process.env[ENV_SERVER_ID],
 	);
+	try {
+		assertServerSocketPathsFit(directory, serverId);
+	} catch (error) {
+		await release();
+		throw error;
+	}
 	const lifetime = new ServerLifetime(options.keepAlive ?? true);
 	let backend: RunningServerBackend | undefined;
 	let coordinator: CoordinatorConnection | undefined;
@@ -634,7 +663,7 @@ export async function startServer(options: StartServerOptions = {}): Promise<Run
 		};
 		const socketPath = getUnixSocketPath(serverId, directory);
 		const controlPath = join(directory, `control-${serverId}.sock`);
-		const serverNonce = randomUUID().replaceAll("-", "").slice(0, 12);
+		const serverNonce = randomUUID().replaceAll("-", "").slice(0, SERVER_NONCE_LENGTH);
 		const serverPath = join(directory, `server-${serverId}-${serverNonce}.sock`);
 		startupLease = await ensureCoordinator(socketPath, controlPath);
 		coordinator = new CoordinatorConnection({ controlPath, endpoint: serverPath });

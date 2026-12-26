@@ -10,14 +10,18 @@
  * - the drain REQUEST file (host-stop-intent.ts), used whenever the generation advertises it reads
  *   one AND that advertisement names the very pid just proven. It needs no signal, so it is the only
  *   channel a win32 generation has, and the one every current generation is asked through;
- * - SIGUSR1, kept for a generation from before the request existed, and only where the signal has a
- *   handler: POSIX, a host that advertises the handoff capability, and the generation that host
- *   actually is. A named generation the endpoint does not answer as is never signalled.
+ * - SIGUSR1, kept for a generation from before the request existed, and only where the signal drains:
+ *   POSIX, a host that advertises the legacy `generation_handoff`, and the generation that host actually
+ *   is. A named generation the endpoint does not answer as is never signalled, and neither is a host that
+ *   grants its own handoffs (senpi#7044): it ignores a bare SIGUSR1 and is asked through its request.
  *
  * Anything else is refused (`drain_unsupported`) rather than sent a signal whose default disposition
  * would terminate it. `waitMs` turns the request into "drained and gone": the answer then says whether
  * the process exited within the bound, judged only on positive evidence (the pid is gone, or now
  * names a different process); an identity that cannot be read is not an exit.
+ *
+ * The answer waits, briefly, until the generation holds its open sessions (`drain-held.json`): only a run cut after
+ * that continues at the next open (senpi#8500), so a caller that ends the host next must not outrun it.
  */
 import {
 	ProcessIdentityUnreadableError,
@@ -32,15 +36,21 @@ import {
 	readGenerationRegistration,
 	readHostRegistration,
 } from "./host-daemon-registration.ts";
-import { GENERATION_HANDOFF_CAPABILITY } from "./host-decision.ts";
+import { handoffSupport } from "./host-decision.ts";
 import { provenLegacyOwner } from "./host-legacy.ts";
 import { probeProtocolInfo } from "./host-probe.ts";
+import { isIdentityRefusal, probeOrIdentityRefusal } from "./host-identity-refusal.ts";
+import { readJsonObject } from "./host-state-json.ts";
 import { readDrainWatch, writeDrainRequest } from "./host-stop-intent.ts";
+import { isRecord, requestOnSocket } from "./host-socket-request.ts";
+import type { ConditionalDrainRefusal } from "./host-conditional-drain.ts";
+import type { RpcEndpointAuthErrorCode } from "./rpc-auth-proof.ts";
 
 export interface DrainHostOptions {
 	readonly socket: string;
 	/** Drain this generation instead of the one the pointer names. */
 	readonly instanceId?: string;
+	readonly ifIdle?: boolean;
 	/** Wait up to this long for the drained generation to exit, and report whether it did. */
 	readonly waitMs?: number;
 	readonly timeoutMs?: number;
@@ -54,9 +64,14 @@ export type DrainHostResult =
 			/** Present when the caller waited: whether the generation's process exited within `waitMs`. */
 			readonly exited?: boolean;
 	  }
-	| { readonly action: "refuse"; readonly reason: "unknown_owner" | "drain_unsupported" };
+	| { readonly action: "refuse"; readonly reason: ConditionalDrainRefusal }
+	/** The host answered but could not be proven: it is never signalled (omo#15197). */
+	| { readonly action: "refuse"; readonly reason: RpcEndpointAuthErrorCode; readonly detail: string };
 
 const EXIT_POLL_MS = 100;
+/** A healthy host holds its sessions within milliseconds of the request; a stalled one must not stall its asker. */
+const HELD_WAIT_MS = 1_500;
+const HELD_POLL_MS = 10;
 
 export async function drainHost(paths: HostDaemonPaths, options: DrainHostOptions): Promise<DrainHostResult> {
 	const named = options.instanceId;
@@ -64,37 +79,73 @@ export async function drainHost(paths: HostDaemonPaths, options: DrainHostOption
 	const registered =
 		named === undefined ? await readHostRegistration(paths) : await readGenerationRegistration(paths, named);
 	const owner = await provenOwner(registered, options.socket);
-	if (owner !== undefined) {
-		const generation = generationPaths(paths, owner.instanceId);
-		const watch = await readDrainWatch(generation.drainWatchFile);
-		if (watch?.pid === owner.pid) {
-			await writeDrainRequest(generation.drainRequestFile, {
-				sender: { pid: process.pid, kind: "stop" },
-				reason: "operator_drain",
-			}).catch((cause: unknown) => {
-				// The generation ended and released its directory between the ownership check and this write: it is
-				// already drained, and the exit check below reports it.
-				if ((cause as NodeJS.ErrnoException).code !== "ENOENT") throw cause;
-			});
-			return drained({ ...owner }, options.waitMs);
+	if (options.ifIdle === true) {
+		if (named === undefined || owner === undefined) return { action: "refuse", reason: "unknown_owner" };
+		const reply = await requestOnSocket(
+			options.socket,
+			{ type: "drain_if_idle", instanceId: named },
+			options.timeoutMs ?? 10_000,
+		);
+		if (isRecord(reply)) {
+			if (reply.action === "drained") return drained(owner, options.waitMs);
+			if (
+				reply.action === "refuse" &&
+				(reply.reason === "unknown_owner" ||
+					reply.reason === "drain_unsupported" ||
+					reply.reason === "host_busy" ||
+					reply.reason === "host_attached")
+			)
+				return { action: "refuse", reason: reply.reason };
 		}
+		// No signal/file fallback: an older or unanswered host cannot prove it was idle.
+		return { action: "refuse", reason: "drain_unsupported" };
+	}
+	if (owner !== undefined && (await askThroughRequest(paths, owner.instanceId, owner.pid))) {
+		return drained({ ...owner }, options.waitMs);
 	}
 	if (named !== undefined && owner === undefined) return { action: "refuse", reason: "unknown_owner" };
 	const pid = owner?.pid ?? (await provenLegacyOwner(paths, options.socket))?.pid;
 	if (pid === undefined) return { action: "refuse", reason: "unknown_owner" };
-	const host = await probeProtocolInfo(options.socket, options.timeoutMs ?? 10_000);
-	// SIGUSR1 terminates a process that installed no handler for it: only a POSIX host that advertises
-	// the drain, and that is the generation being asked, is signalled.
-	const answersAsTarget = named === undefined || host?.instanceId === named;
-	if (
-		!host?.capabilities.includes(GENERATION_HANDOFF_CAPABILITY) ||
-		!answersAsTarget ||
-		process.platform === "win32"
-	) {
+	const host = await probeOrIdentityRefusal(() => probeProtocolInfo(options.socket, options.timeoutMs ?? 10_000));
+	if (isIdentityRefusal(host)) return { action: "refuse", reason: host.refused, detail: host.detail };
+	// A generation only a flat record proves has no registration to name it: the endpoint's own answer does.
+	const answering = host?.instanceId;
+	if (owner === undefined && answering !== undefined && isGenerationId(answering)) {
+		if (await askThroughRequest(paths, answering, pid))
+			return drained({ pid, processStartTime: undefined }, options.waitMs);
+	}
+	// SIGUSR1 terminates a process that installed no handler for it, and a host that grants its own handoffs ignores
+	// it: only a POSIX host that advertises the legacy drain, and that is the generation being asked, is signalled.
+	const answersAsTarget = named === undefined || answering === named;
+	if (!host || handoffSupport(host.capabilities) !== "legacy" || !answersAsTarget || process.platform === "win32") {
 		return { action: "refuse", reason: "drain_unsupported" };
 	}
 	signalDrain(pid);
 	return drained(owner ?? { pid, processStartTime: undefined }, options.waitMs);
+}
+
+/** Writes the drain request of the generation `instanceId` when its watch names the proven `pid`; false otherwise. */
+async function askThroughRequest(paths: HostDaemonPaths, instanceId: string, pid: number): Promise<boolean> {
+	const generation = generationPaths(paths, instanceId);
+	const watch = await readDrainWatch(generation.drainWatchFile);
+	if (watch?.pid !== pid) return false;
+	await writeDrainRequest(generation.drainRequestFile, {
+		sender: { pid: process.pid, kind: "stop" },
+		reason: "operator_drain",
+	}).catch((cause: unknown) => {
+		// The generation ended and released its directory between the ownership check and this write: it is
+		// already drained, and the caller's exit check reports it.
+		if ((cause as NodeJS.ErrnoException).code !== "ENOENT") throw cause;
+	});
+	if (watch.reportsHeld === true) await waitForHeld(generation.drainHeldFile, pid);
+	return true;
+}
+
+/** Until the generation reported its holds, or left: a generation that is gone parked every session itself. */
+async function waitForHeld(file: string, pid: number): Promise<void> {
+	const deadline = Date.now() + HELD_WAIT_MS;
+	while ((await readJsonObject(file)) === undefined && processIsLive(pid) && Date.now() < deadline)
+		await new Promise((resolve) => setTimeout(resolve, HELD_POLL_MS));
 }
 
 async function drained(

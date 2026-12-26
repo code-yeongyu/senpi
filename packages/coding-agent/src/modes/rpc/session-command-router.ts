@@ -1,12 +1,17 @@
+import { withSessionStoreLocks } from "../../core/file-lock.ts";
+import type { DeferredDetach } from "./connection-detach.ts";
 import type { HandoverParkedEntry } from "./host-handover-parked.ts";
 import type { InheritedHandover } from "./host-handover-reopen.ts";
 import type { RpcCommand, RpcHostKernelMemory, RpcResponse } from "./rpc-types.ts";
 import { releaseConnection } from "./session-router-attachments.ts";
 import { dispose, tearDownReleased } from "./session-router-close.ts";
 import { RouterContext } from "./session-router-context.ts";
+import { holdDrainedTurns } from "./session-drain-hold.ts";
 import { beginDrain, sweepIdleSessions } from "./session-router-occupancy.ts";
-import { reopenParked } from "./session-router-open.ts";
+import { wakeForCommand } from "./session-router-dormant.ts";
+import { reopenParked } from "./session-router-reopen.ts";
 import { handle } from "./session-router-routing.ts";
+import { closeIdleDrainAdmission, type ConditionalDrainDecision } from "./host-conditional-drain.ts";
 import { authRecord } from "./rpc-auth-proof.ts";
 import { classifyRpcMethod } from "./method-classes.ts";
 import { ATTACH_GATE_EXEMPT } from "./session-attachment-gate.ts";
@@ -26,8 +31,16 @@ export class SessionCommandRouter {
 	get sessionCount(): number {
 		return this.context.registry.size;
 	}
+	/** A command that brings work to a dormant session loads it first (senpi#7609). */
 	handle(command: RpcCommand): Promise<RpcResponse | undefined> {
-		return handle(this.context, command);
+		return withSessionStoreLocks(() => {
+			const waking = wakeForCommand(this.context, command);
+			if (waking === undefined) return handle(this.context, command);
+			return waking.then((result) => {
+				if (result && "type" in result) return result;
+				return handle(this.context, command, result);
+			});
+		});
 	}
 	configureRoutes(connection: string, record: Readonly<Record<string, unknown>>): Promise<void> {
 		return this.context.routes.configure(connection, record);
@@ -63,6 +76,8 @@ export class SessionCommandRouter {
 			case "unsubscribe_sessions":
 			case "list_hands":
 			case "find_session":
+			case "list_remembered_permissions":
+			case "remove_remembered_permission":
 				return false;
 			default:
 				return (
@@ -75,18 +90,28 @@ export class SessionCommandRouter {
 				);
 		}
 	}
-	beginDrain(): void {
-		beginDrain(this.context);
+	/** Holds every open session at once: a run this host's end cuts from here on is a planned cut (senpi#8500). */
+	holdForDrain(): void {
+		holdDrainedTurns(this.context);
+	}
+	beginDrain(): Promise<void> {
+		return beginDrain(this.context);
+	}
+	closeIdleDrainAdmission(instanceId: string): ConditionalDrainDecision {
+		return closeIdleDrainAdmission(this.context, instanceId);
 	}
 	setMemoryPressure(pressure: boolean): void {
 		this.context.memoryPressure = pressure;
+	}
+	releaseSettledMemory(): number {
+		return this.context.registry.releaseSettledMemory?.() ?? 0;
 	}
 	setInheritedHandover(state: InheritedHandover | undefined): void {
 		this.context.awaitingPredecessorScan = false;
 		this.context.inheritedHandover = state;
 	}
-	sweepIdleSessions(): void {
-		sweepIdleSessions(this.context);
+	sweepIdleSessions(): Promise<void> {
+		return sweepIdleSessions(this.context);
 	}
 	dispose(): Promise<void> {
 		this.context.routes.dispose();
@@ -102,8 +127,12 @@ export class SessionCommandRouter {
 			(this.context.opensByConnection.get(connectionId)?.size ?? 0) > 0
 		);
 	}
-	releaseConnection(connectionId: string): Promise<string[]> {
-		return releaseConnection(this.context, connectionId);
+	/**
+	 * `incarnation`: the transport owner that left, read before its registration went (senpi#4788). Without one, the
+	 * leave reaches every incarnation but the transport now registered under the id.
+	 */
+	releaseConnection(connectionId: string, incarnation?: string): Promise<DeferredDetach[]> {
+		return releaseConnection(this.context, connectionId, incarnation);
 	}
 	setHostMemoryView(view: {
 		readonly mainHeapBytes: () => number;

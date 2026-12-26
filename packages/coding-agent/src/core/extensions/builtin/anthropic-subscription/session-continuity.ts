@@ -50,6 +50,8 @@ export type ContinuityDecisionInput = {
 	invalidationReason?: string;
 	/** Digest of the access token this turn's attempt authenticates with. */
 	credentialDigest?: string;
+	/** Set when a tool text Claude Code recorded for this lineage has changed: how the new one reaches the model. */
+	changedToolTextRemedy?: "requery" | "reseed";
 };
 
 export type ContinuityDecision =
@@ -155,13 +157,14 @@ function identityDrift(
 }
 
 /**
- * Same-turn retry after a stream-start timeout: the abandoned attempt already
- * appended its user message to the lineage, so re-attaching would append it a
- * SECOND time and re-bill the whole conversation. Forking at the pre-turn
- * assistant boundary rewinds past the un-answered message, so the retry's
- * request byte-layout matches the failed attempt's (prefix cache read).
- * Requires the FULL current turn to hash-match the checkpoint, so a different
- * turn falls through to the ordinary branches below.
+ * The request after an attempt that was pushed but never answered: the abandoned
+ * attempt already appended its messages to the lineage, so re-attaching would
+ * leave them there and append the new ones behind them. Forking at the pre-turn
+ * assistant boundary rewinds past them, so a retry's request byte-layout matches
+ * the failed attempt's (prefix cache read). Whatever the request now carries -
+ * the same turn, the turn plus a reminder, or another message in its place - the
+ * lineage holds the same leftover, so only the pre-turn prefix has to match
+ * (senpi#9533).
  */
 function retryCheckpointDecision(
 	input: ContinuityDecisionInput,
@@ -169,13 +172,13 @@ function retryCheckpointDecision(
 	reason: "timeout_retry" | "account_changed",
 ): ContinuityDecision | undefined {
 	if (binding.unansweredTurnDigest === undefined) return undefined;
-	if (sentHashPrefixDigest(input.currentHashes, input.currentHashes.length) !== binding.unansweredTurnDigest) {
-		return undefined;
-	}
 	if (input.currentHashes.length < binding.sentCount) return undefined;
+	const answeredDigest = sentHashPrefixDigest(input.currentHashes, binding.sentCount);
+	// The marked turn is part of the answered stream: the marker is stale, nothing is left over.
+	if (answeredDigest === binding.unansweredTurnDigest) return undefined;
 	const prefixMatches =
 		binding.sentPrefixHash !== undefined
-			? sentHashPrefixDigest(input.currentHashes, binding.sentCount) === binding.sentPrefixHash
+			? answeredDigest === binding.sentPrefixHash
 			: commonPrefixLength(binding.sentHashes, input.currentHashes) === binding.sentCount;
 	if (!prefixMatches) return undefined;
 	// The pre-turn boundary may be unmapped (Claude Code rejected it, senpi#1958); any earlier
@@ -285,13 +288,20 @@ function decideFromBinding(input: ContinuityDecisionInput, binding: ContinuityBi
 /**
  * Resume-first except after senpi compaction, which replaces the SDK transcript
  * with the compacted context. Only compaction, a missing transcript, an
- * unrecoverable boundary, a model identity drift, or account
+ * unrecoverable boundary, a changed text of a tool added mid-conversation, a model identity drift, or account
  * drift on the config-dir lane on a persisted binding reaches `flatten`; every other
  * divergence resolves to `fork` (same lineage, new branch) or `reattach` (same
  * session, new query).
  */
 export function decideNativeContinuity(input: ContinuityDecisionInput): ContinuityDecision {
-	return withRecordedInvalidation(decideFromState(input), input);
+	return withRecordedInvalidation(withCurrentToolTexts(decideFromState(input), input), input);
+}
+
+/** Claude Code sends an announced tool as recorded whatever a resumed query passes, so only a new transcript drops it. */
+function withCurrentToolTexts(decision: ContinuityDecision, input: ContinuityDecisionInput): ContinuityDecision {
+	if (input.changedToolTextRemedy !== "reseed") return decision;
+	if (decision.kind !== "reattach" && decision.kind !== "fork") return decision;
+	return { kind: "flatten", reason: "toolset_changed" };
 }
 
 function decideFromState(input: ContinuityDecisionInput): ContinuityDecision {
@@ -346,6 +356,11 @@ function decideFromState(input: ContinuityDecisionInput): ContinuityDecision {
 			from: entry.sentCount,
 			reason: "credential_refreshed",
 		};
+	}
+
+	// A live model switch changes the text of Claude Code's built-in tools without a drift above.
+	if (input.changedToolTextRemedy !== undefined) {
+		return { kind: "reattach", sdkSessionId: entry.sdkSessionId, from: entry.sentCount, reason: "toolset_changed" };
 	}
 
 	return { kind: "delta", from: entry.sentCount };

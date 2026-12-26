@@ -35,6 +35,12 @@ export const RPC_ERROR_RESPONSE_TOO_LARGE = "response_too_large";
 export const RPC_ERROR_RESPONSE_UNWRITABLE = "response_unwritable";
 
 /**
+ * A host-level command's handler failed unexpectedly; `errorData.detail` carries the message. Sent in place of the reply
+ * so the caller is never left waiting (senpi#6483).
+ */
+export const RPC_ERROR_INTERNAL = "internal_error";
+
+/**
  * A project write stated the folder its caller means (`expectedCwd`) and the session is in another one: nothing is
  * written. A client that names a session by a key that may since point at another session states the folder it
  * means, so a write never lands in the wrong project.
@@ -63,6 +69,12 @@ export const RPC_ERROR_PROJECT_NOT_TRUSTED = "project_not_trusted";
 
 /** `set_project_setting` while the project settings file does not parse; fix the file first. */
 export const RPC_ERROR_PROJECT_SETTINGS_UNREADABLE = "project_settings_unreadable";
+
+/** `set_project_setting` on a key outside the allowlist that the session's permission rules would ask for. */
+export const RPC_ERROR_PROJECT_SETTING_NEEDS_PERMISSION = "project_setting_needs_permission";
+
+/** `set_project_setting` on a key outside the allowlist that the session's permission rules deny or cannot decide. */
+export const RPC_ERROR_PROJECT_SETTING_DENIED = "project_setting_denied";
 
 /** `read_project_file`/`write_project_file` on a path outside the instruction-file allowlist or the workspace. */
 export const RPC_ERROR_PROJECT_FILE_NOT_ALLOWED = "project_file_not_allowed";
@@ -139,6 +151,14 @@ export const RPC_ERROR_INVALID_SESSION_ID = "invalid_session_id";
  * subagent and team attribution) would collide. Close the holder, or open with a different id.
  */
 export const RPC_ERROR_SESSION_ID_IN_USE = "session_id_in_use";
+
+/**
+ * `release_session`: the session behind the route is not the one the release is about, so nothing was released. Either
+ * `expectSessionId` names another session (`errorData.expected` repeats the caller's id), or the session was replaced
+ * while the release was in progress (no `expected` unless the caller sent one). After an interrupt, `taken_from` is the
+ * durable id of the session the input in `dropped` came out of, which the handle no longer names.
+ */
+export const RPC_ERROR_SESSION_MISMATCH = "session_mismatch";
 
 /**
  * Sent only by hosts released before senpi#2207, which declined NEW worker sessions above an RSS
@@ -227,6 +247,12 @@ export const RPC_ERROR_RELEASE_FAILED = "release_failed";
 /** A draining host parks every session itself; `release_session` and `open_session` are refused meanwhile. */
 export const RPC_ERROR_HOST_DRAINING = "host_draining";
 
+/**
+ * A draining host's `prompt` answer when the prompt was still in preflight as the handoff grace ended: it was cancelled
+ * before its turn started and nothing of it was recorded, so the client sends it again to the successor (senpi#8061).
+ */
+export const RPC_ERROR_HANDOFF_PREFLIGHT_EXPIRED = "handoff_preflight_expired";
+
 /** The supervisor has closed admission; a launch-owning caller may ensure a successor. */
 export const RPC_ERROR_HOST_STOPPING = "host_stopping";
 
@@ -253,6 +279,8 @@ export type RpcErrorCode =
 	| typeof RPC_ERROR_PROJECT_SETTINGS_WRITE_FAILED
 	| typeof RPC_ERROR_PROJECT_NOT_TRUSTED
 	| typeof RPC_ERROR_PROJECT_SETTINGS_UNREADABLE
+	| typeof RPC_ERROR_PROJECT_SETTING_NEEDS_PERMISSION
+	| typeof RPC_ERROR_PROJECT_SETTING_DENIED
 	| typeof RPC_ERROR_PROJECT_FILE_NOT_ALLOWED
 	| typeof RPC_ERROR_PROJECT_FILE_CONFLICT
 	| typeof RPC_ERROR_PROJECT_FILE_TOO_LARGE
@@ -298,5 +326,7 @@ export type RpcErrorCode =
 	| typeof RPC_ERROR_RELEASE_UNSUPPORTED
 	| typeof RPC_ERROR_RELEASE_FAILED
 	| typeof RPC_ERROR_HOST_DRAINING
+	| typeof RPC_ERROR_HANDOFF_PREFLIGHT_EXPIRED
 	| typeof RPC_ERROR_RESPONSE_UNWRITABLE
+	| typeof RPC_ERROR_INTERNAL
 	| typeof RPC_ERROR_PROJECT_CWD_MISMATCH;

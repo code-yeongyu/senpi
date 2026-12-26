@@ -18,6 +18,10 @@ export interface ResolvedCompactionSettings {
 	restorationMaxTotalTokens: number;
 	restorationContextRatio: number;
 	idleCompactionEnabled: boolean;
+	strategy: "rewrite" | "append-only";
+	summaryCapRatio: number;
+	idleCompactionAfterMs: number;
+	idleCompactionMinTokens: number;
 	graceBandEnabled: boolean;
 	toolAdmissionEnabled: boolean;
 	reserveScalingEnabled: boolean;
@@ -39,6 +43,10 @@ const DEFAULTS = {
 	restorationMaxTotalTokens: 50_000,
 	restorationContextRatio: 0.15,
 	idleCompactionEnabled: true,
+	strategy: "rewrite" as const,
+	summaryCapRatio: 0.6,
+	idleCompactionAfterMs: 300000,
+	idleCompactionMinTokens: 200000,
 	graceBandEnabled: true,
 	toolAdmissionEnabled: true,
 	reserveScalingEnabled: true,
@@ -71,6 +79,10 @@ export function resolveCompactionSettings(
 		restorationContextRatio: finiteNumber(raw?.restorationContextRatio, DEFAULTS.restorationContextRatio),
 		idleCompactionEnabled:
 			typeof raw?.idleCompactionEnabled === "boolean" ? raw.idleCompactionEnabled : DEFAULTS.idleCompactionEnabled,
+		strategy: raw?.strategy === "append-only" ? "append-only" : DEFAULTS.strategy,
+		summaryCapRatio: finiteNumber(raw?.summaryCapRatio, DEFAULTS.summaryCapRatio),
+		idleCompactionAfterMs: finiteNumber(raw?.idleCompactionAfterMs, DEFAULTS.idleCompactionAfterMs),
+		idleCompactionMinTokens: finiteNumber(raw?.idleCompactionMinTokens, DEFAULTS.idleCompactionMinTokens),
 		graceBandEnabled: typeof raw?.graceBandEnabled === "boolean" ? raw.graceBandEnabled : DEFAULTS.graceBandEnabled,
 		toolAdmissionEnabled:
 			typeof raw?.toolAdmissionEnabled === "boolean" ? raw.toolAdmissionEnabled : DEFAULTS.toolAdmissionEnabled,

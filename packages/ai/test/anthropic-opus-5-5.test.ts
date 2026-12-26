@@ -74,6 +74,41 @@ describe("Claude Opus 5.5 catalog row (anthropic)", () => {
 	});
 });
 
+describe("Claude 5.6 catalog rows (anthropic)", () => {
+	// Read from the live Models API on 2026-12-22: `disabled` and `enabled` thinking unsupported, effort low..max,
+	// `allowed_fallback_models` opus-4-8 / opus-5 / opus-5-5 and sonnet-5 / sonnet-5-5 (senpi#9393). The generator
+	// keeps only fallbacks that also take per-message effort.
+	it.each([
+		[
+			"claude-opus-5-6",
+			{ input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 },
+			["claude-opus-5", "claude-opus-5-5"],
+		],
+		["claude-sonnet-5-6", { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 }, ["claude-sonnet-5-5"]],
+	] as const)("gives %s the adaptive-only request contract", (id, cost, fallbacks) => {
+		const model = getModel("anthropic", id) as Model<"anthropic-messages">;
+		expect(model).toMatchObject({
+			cost,
+			contextWindow: 1_000_000,
+			maxTokens: 128_000,
+			compat: {
+				forceAdaptiveThinking: true,
+				supportsMidConvoEffort: true,
+				supportsMidConvoSystemMessages: true,
+				supportsMidConvoToolChanges: true,
+				supportsDisabledThinking: false,
+				supportsTemperature: false,
+			},
+		});
+		expect(getSupportedThinkingLevels(model)).toEqual(["low", "medium", "high", "xhigh", "max"]);
+		expect(
+			model.compat?.allowedFallbackModels?.map((fallback) =>
+				typeof fallback === "string" ? fallback : fallback.model,
+			),
+		).toEqual(fallbacks);
+	});
+});
+
 describe("Claude Opus 5.5 catalog rows (other providers)", () => {
 	it("exposes Bedrock Opus 5.5 through inference profiles only, like Opus 5", () => {
 		const bedrock = getModels("amazon-bedrock");
@@ -93,13 +128,17 @@ describe("Claude Opus 5.5 request shape", () => {
 		expect(payload.output_config).toEqual({ effort: "low" });
 	});
 
-	it("pins effort low for a gateway row carrying the Opus 5.5 id with no catalog metadata", async () => {
-		const { thinkingLevelMap: _thinkingLevelMap, ...rest } = opus55();
-		const custom: Model<"anthropic-messages"> = { ...rest, provider: "custom-gateway", compat: {} };
-		const payload = await capturePayload(custom);
-		expect(payload.thinking).toBeUndefined();
-		expect(payload.output_config).toEqual({ effort: "low" });
-	});
+	// Opus 5.6 and Sonnet 5.6 answered 400 `"thinking.type.disabled" is not supported for this model` (senpi#9393).
+	it.each(["claude-opus-5-5", "claude-opus-5-6", "claude-opus-5.6", "claude-sonnet-5-6", "claude-sonnet-5.6"])(
+		"pins effort low for a gateway row carrying the id %s with no catalog metadata",
+		async (id) => {
+			const { thinkingLevelMap: _thinkingLevelMap, ...rest } = opus55();
+			const custom: Model<"anthropic-messages"> = { ...rest, id, name: id, provider: "custom-gateway", compat: {} };
+			const payload = await capturePayload(custom);
+			expect(payload.thinking).toBeUndefined();
+			expect(payload.output_config).toEqual({ effort: "low" });
+		},
+	);
 
 	it("runs adaptive thinking with per-message max effort for the built-in row", async () => {
 		const payload = await capturePayload(opus55(), { reasoning: "max" });

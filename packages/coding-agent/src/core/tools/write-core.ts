@@ -8,6 +8,7 @@ import {
 	inProcessFileMutationQueue,
 	lexicalCanonicalPath,
 	posixDirname,
+	refuseSpecialFile,
 	resolvePosixToolPath,
 	type ToolPathCanonicalizer,
 	type ToolPathResolver,
@@ -62,6 +63,7 @@ function machineWriteBaseline(machine: ToolMachine): (absolutePath: string) => P
 			const { bytes } = await machine.ops.files.read({ path: absolutePath }, machine.context(undefined, "caller"));
 			return { kind: "present", content: decodeUtf8(bytes) };
 		} catch (error) {
+			if (error instanceof Error && "code" in error && error.code === "policy_denied") throw error;
 			if (error instanceof Error && fsErrorCode(error) === "ENOENT") return { kind: "missing" };
 			if (error instanceof Error) return { kind: "unavailable" };
 			throw error;
@@ -161,6 +163,11 @@ export function createCoreWriteToolDefinition(
 						toolName: "write",
 					});
 					if (!decision.allow) throw new Error(decision.reason);
+					throwIfAborted();
+				}
+				// Before the baseline read: custom operations own their filesystem; the machine's would block on a FIFO.
+				if (!options.operations) {
+					await refuseSpecialFile(machine, machine.context(signal, "caller"), absolutePath, path, "write");
 					throwIfAborted();
 				}
 				const baseline = readBaseline ? await readBaseline(absolutePath) : ({ kind: "unavailable" } as const);

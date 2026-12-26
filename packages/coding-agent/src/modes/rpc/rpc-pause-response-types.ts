@@ -1,3 +1,7 @@
+import type { EngineTurnCap } from "../../core/engine-turn-limit.ts";
+
+export type RpcRunCancellation = { released: true } | { released: false; reason: "stale" | "not_held" };
+
 /** Answers to a user Stop's pause and its resume: held human input, run holds, and resume_session (senpi#3811). */
 export type RpcPauseResponse =
 	| {
@@ -8,6 +12,7 @@ export type RpcPauseResponse =
 			data: { entryId?: string; duplicate?: boolean; alreadyDelivered?: boolean };
 	  }
 	| { id?: string; type: "response"; command: "withdraw_held_input"; success: true; data: { withdrawn: boolean } }
+	| { id?: string; type: "response"; command: "cancel_for_run"; success: true; data: RpcRunCancellation }
 	| { id?: string; type: "response"; command: "pause_for_run"; success: true; data: { held: true; childSeq: number } }
 	| {
 			id?: string;
@@ -23,12 +28,13 @@ export type RpcPauseResponse =
 			success: true;
 			data?: {
 				resumed: boolean;
-				reason?: "stale" | "not_paused" | "resume_through_parent" | "stopped";
+				reason?: "stale" | "not_paused" | "resume_through_parent" | "stopped" | "held_command" | "engine_turn_cap";
 				parentSessionId?: string;
 				pauseSeq: number;
 				turnStarted: boolean;
 				deliveredNotices: number;
 				deliveredHeldInputs: number;
 				replayed?: boolean;
+				engineTurnCap?: EngineTurnCap;
 			};
 	  };

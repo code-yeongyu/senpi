@@ -1,10 +1,16 @@
 import { isAbsolute } from "node:path";
+import { assertSessionPathsOnThisMachine } from "./session-path-on-this-machine.ts";
 import { assertValidSessionId } from "../../core/session-manager.ts";
 import { createRegistryWarm, type HostWarm, waitForWarms } from "./host-warm.ts";
 import { refreshesSessionActivity } from "./session-command-activity.ts";
 import { publishedSessionContext } from "./session-context-patch.ts";
 import { attachLiveSession, markPathAttached } from "./session-live-attachment.ts";
-import { beginPendingClaim, type PendingClaims, syncRuntimeMetadata } from "./session-registry-claims.ts";
+import {
+	beginPendingClaim,
+	type PendingClaims,
+	type SessionFileKeyResolution,
+	syncRuntimeMetadata,
+} from "./session-registry-claims.ts";
 import { openRegistrySession } from "./session-registry-open.ts";
 import { sessionRowStatusFields } from "./session-status-source.ts";
 
@@ -37,6 +43,7 @@ export {
 export class RpcSessionRegistry {
 	readonly supportsCompact: (profile?: RpcSessionLaunchProfile) => boolean;
 	readonly supportsParkClaim = true;
+	readonly supportsSessionSpawns: boolean;
 	private readonly entries = new Map<string, RpcSessionEntry>();
 	private readonly reservations = new Set<string>();
 	private readonly pendingClaims: PendingClaims = new Map();
@@ -72,6 +79,7 @@ export class RpcSessionRegistry {
 							options.createRuntime({ ...runtimeOptions, mcpRegistry: options.mcpRegistry }),
 					};
 		this.supportsCompact = options.createRuntime.supportsCompact ?? (() => false);
+		this.supportsSessionSpawns = options.workerIsolate !== true;
 		this.now = options.now ?? Date.now;
 		this.closeGraceMs = options.closeGraceMs ?? 10_000;
 		this.teardownHost = {
@@ -212,8 +220,23 @@ export class RpcSessionRegistry {
 		return closeMarkedSession(this.teardownHost, handle);
 	}
 
+	/**
+	 * Occupancy needs only open handles and their transcript paths. Open, claim and the runtime swap hook
+	 * maintain these entries. Building public rows here would resolve every file and read every session's
+	 * display metadata on every timer tick. Take a fresh snapshot after asynchronous directory probes.
+	 */
+	sweepRows(): Pick<RpcSessionRow, "sessionId" | "status" | "sessionPath">[] {
+		const rows: Pick<RpcSessionRow, "sessionId" | "status" | "sessionPath">[] = [];
+		for (const [sessionId, entry] of this.entries) {
+			if (entry.speculative || entry.state !== "open") continue;
+			rows.push({ sessionId, status: entry.state, sessionPath: entry.sessionPath });
+		}
+		return rows;
+	}
+
 	list(): RpcSessionRow[] {
-		this.syncRuntimeMetadata();
+		// A listing decides no reservation: each file spelling's key is resolved once, and every open re-resolves them.
+		this.syncRuntimeMetadata("known");
 		const now = this.now();
 		return [...this.entries]
 			.filter(([, entry]) => !entry.speculative)
@@ -235,14 +258,15 @@ export class RpcSessionRegistry {
 			}));
 	}
 
-	private syncRuntimeMetadata(): void {
-		syncRuntimeMetadata(this.entries.values(), this.reservations, this.options.pathReservations);
+	private syncRuntimeMetadata(resolution?: SessionFileKeyResolution): void {
+		syncRuntimeMetadata(this.entries.values(), this.reservations, this.options.pathReservations, resolution);
 	}
 
 	private validateProfile(profile: RpcSessionLaunchProfile): void {
 		if (!isAbsolute(profile.cwd) || (profile.sessionPath !== undefined && !isAbsolute(profile.sessionPath))) {
 			throw new RpcSessionRegistryError("invalid_path");
 		}
+		assertSessionPathsOnThisMachine(profile);
 		if (profile.durableSessionId !== undefined) {
 			try {
 				assertValidSessionId(profile.durableSessionId);
@@ -250,5 +274,15 @@ export class RpcSessionRegistry {
 				throw new RpcSessionRegistryError("invalid_session_id", String(cause));
 			}
 		}
+	}
+	/** Releases settled in-memory caches and resident strings across open sessions (senpi#7966). */
+	releaseSettledMemory(): number {
+		let released = 0;
+		for (const entry of this.entries.values()) {
+			if (entry.state !== "open" || entry.speculative || !entry.runtime) continue;
+			entry.runtime.session.releaseSettledSessionMemory({ aggressive: true });
+			released++;
+		}
+		return released;
 	}
 }

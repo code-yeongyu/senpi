@@ -14,12 +14,13 @@ export type QueueNode = {
 };
 
 export type RecordQueue = {
-	sessionId?: string;
-	targetId?: string;
+	/** The singleton control queue has no registration. */
+	readonly registryKey?: string;
+	readonly targetId?: string;
+	nextReady?: RecordQueue;
 	head?: QueueNode;
 	tail?: QueueNode;
 	latestByKey: Map<string, QueueNode>;
-	ready: boolean;
 };
 
 /** Linked-queue mutations own the retained totals; in-flight records are counted by the writer. */

@@ -19,10 +19,14 @@ on:
 permissions:
   contents: read
 
+# A newer push to a pull request cancels its superseded run; a main push has a group per commit and is never cancelled
+# (senpi#8348).
 concurrency:
-  group: registry-packages-published-${{ github.ref }}
-  cancel-in-progress: true
+  group: registry-packages-published-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# Runners (senpi#9084): Linux jobs run on GitHub-hosted Ubuntu; Windows and macOS rows keep their own label
+# (scripts/workflow-runner-policy.test.mjs).
 jobs:
   check:
     name: Publish-set packages exist on npm
@@ -35,7 +39,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
 

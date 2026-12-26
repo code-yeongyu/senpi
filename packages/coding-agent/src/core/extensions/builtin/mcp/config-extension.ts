@@ -1,5 +1,6 @@
 import { ConfigReferenceError } from "@earendil-works/pi-ai/utils/config-reference";
 import type { RegisteredMcpServerDeclaration } from "../../types.ts";
+import { McpSeedCatalogError, seedCatalogProblem } from "./catalog-seed.ts";
 import { hashConfig } from "./config-identity.ts";
 import { normalizeServer } from "./config-normalize.ts";
 import { refuseMcpReferences } from "./config-references.ts";
@@ -8,7 +9,8 @@ import type { RawConfig, ResolvedMcpConfig, ResolvedMcpServer } from "./config-s
 /**
  * Resolve an extension-declared MCP server. Preserves the declared exposure,
  * directTools, filters, lifecycle, and enabled state. A stdio declaration
- * without an explicit `cwd` defaults to the extension's registration cwd.
+ * without an explicit `cwd` defaults to the extension's registration cwd; a
+ * remote one gets none, so its identity and saved catalog hold in every folder.
  */
 export function resolveExtensionMcpServer(
 	name: string,
@@ -17,8 +19,10 @@ export function resolveExtensionMcpServer(
 	registrationCwd: string,
 ): ResolvedMcpServer {
 	refuseMcpReferences(name, raw);
-	const withCwd = { ...raw, cwd: raw.cwd ?? registrationCwd };
-	const config = normalizeServer(withCwd);
+	const seedProblem = seedCatalogProblem(raw);
+	if (seedProblem !== undefined) throw new McpSeedCatalogError(seedProblem);
+	const declared = normalizeServer(raw);
+	const config = declared.type === "http" ? declared : { ...declared, cwd: raw.cwd ?? registrationCwd };
 	return {
 		config,
 		configHash: hashConfig(config),
@@ -60,7 +64,7 @@ export function mergeExtensionMcpServers(
 				decl.registrationCwd,
 			);
 		} catch (error) {
-			if (!(error instanceof ConfigReferenceError)) throw error;
+			if (!(error instanceof ConfigReferenceError) && !(error instanceof McpSeedCatalogError)) throw error;
 			result.diagnostics.push(
 				`Extension MCP server '${decl.name}' from ${decl.extensionPath} skipped: ${error.message}`,
 			);

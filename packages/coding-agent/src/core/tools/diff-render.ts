@@ -1,5 +1,7 @@
+import { BoundedCache } from "@earendil-works/pi-tui";
 import * as Diff from "diff";
-import { getLanguageFromPath, highlightCode } from "../../modes/interactive/theme/theme.ts";
+import { getActiveTheme, getLanguageFromPath, highlightCode, type Theme } from "../../modes/interactive/theme/theme.ts";
+import { supportsLanguage } from "../../utils/syntax-highlight.ts";
 
 export type ToolDiffThemeColor = "muted" | "toolDiffAdded" | "toolDiffContext" | "toolDiffRemoved";
 export type ToolDiffThemeBg = "toolErrorBg" | "toolSuccessBg";
@@ -39,15 +41,50 @@ function replaceTabs(text: string): string {
 	return text.replace(/\t/g, "   ");
 }
 
-function highlightDiffContent(content: string, filePath: string | undefined): string {
-	const plainContent = replaceTabs(content);
-	if (!filePath) return plainContent;
-	const language = getLanguageFromPath(filePath);
+type HighlightContent = (content: string) => string;
+
+/**
+ * Highlighted line contents by language and content. A tool card renders its whole diff again on every rebuild
+ * (expand toggle, invalidation, execution start, result), and highlighting each line was most of that cost.
+ * Highlighting styles with the active theme, so the cache empties whenever another theme instance becomes active.
+ */
+const highlightedContents = new BoundedCache<string, string>({
+	name: "tool-diff.highlight",
+	maxEntries: 16_384,
+	maxBytes: 8 * 1024 * 1024,
+	sizeOf: (key, value) => (key.length + value.length) * 2,
+});
+let highlightedContentsTheme: Theme | undefined;
+
+function highlightPlainContent(plainContent: string, language: string | undefined): string {
 	try {
 		return highlightCode(plainContent, language)[0] ?? plainContent;
 	} catch {
 		return plainContent;
 	}
+}
+
+/** Highlights the contents of one diff, resolving its language and the cache's theme once. */
+function contentHighlighter(filePath: string | undefined): HighlightContent {
+	if (!filePath) return replaceTabs;
+	const language = getLanguageFromPath(filePath);
+	const activeTheme = getActiveTheme();
+	if (activeTheme === undefined) return (content) => highlightPlainContent(replaceTabs(content), language);
+	if (activeTheme !== highlightedContentsTheme) {
+		highlightedContents.clear();
+		highlightedContentsTheme = activeTheme;
+	}
+	// An unsupported language renders in one plain style, so every such language shares the empty prefix.
+	const keyPrefix = language !== undefined && supportsLanguage(language) ? `${language}\0` : "\0";
+	return (content) => {
+		const plainContent = replaceTabs(content);
+		const key = keyPrefix + plainContent;
+		const cached = highlightedContents.get(key);
+		if (cached !== undefined) return cached;
+		const highlighted = highlightPlainContent(plainContent, language);
+		highlightedContents.set(key, highlighted);
+		return highlighted;
+	};
 }
 
 function renderInlineDiff(
@@ -95,21 +132,19 @@ function renderInlineDiff(
 
 function renderToolDiffLine(
 	line: RenderableContentDiffLine,
-	filePath: string | undefined,
+	highlight: HighlightContent,
 	theme: ToolDiffTheme,
 	contentOverride?: string,
 ): string {
 	const lineNumber = theme.fg("muted", line.lineNumber);
 	if (line.kind === "context") {
-		return `${theme.fg("toolDiffContext", line.sign)}${lineNumber} ${highlightDiffContent(line.content, filePath)}`;
+		return `${theme.fg("toolDiffContext", line.sign)}${lineNumber} ${highlight(line.content)}`;
 	}
 
 	const diffColor = line.kind === "added" ? "toolDiffAdded" : "toolDiffRemoved";
 	const background = line.kind === "added" ? "toolSuccessBg" : "toolErrorBg";
 	const content =
-		contentOverride === undefined
-			? highlightDiffContent(line.content, filePath)
-			: theme.fg(diffColor, replaceTabs(contentOverride));
+		contentOverride === undefined ? highlight(line.content) : theme.fg(diffColor, replaceTabs(contentOverride));
 	const rendered = `${theme.fg(diffColor, line.sign)}${lineNumber} ${content}`;
 	return theme.bg(background, rendered);
 }
@@ -126,6 +161,7 @@ export function countDiffChanges(diffText: string): { added: number; removed: nu
 }
 
 export function renderToolDiff(diffText: string, options: RenderToolDiffOptions): string {
+	const highlight = contentHighlighter(options.filePath);
 	const parsedLines = diffText.split("\n").map(parseRenderableDiffLine);
 	const rendered: string[] = [];
 	let index = 0;
@@ -141,7 +177,7 @@ export function renderToolDiff(diffText: string, options: RenderToolDiffOptions)
 			rendered.push(
 				line.kind === "meta"
 					? options.theme.fg("toolDiffContext", line.text)
-					: renderToolDiffLine(line, options.filePath, options.theme),
+					: renderToolDiffLine(line, highlight, options.theme),
 			);
 			index++;
 			continue;
@@ -168,14 +204,14 @@ export function renderToolDiff(diffText: string, options: RenderToolDiffOptions)
 			if (!removedLine || !addedLine) continue;
 
 			const inline = renderInlineDiff(removedLine.content, addedLine.content, options.theme);
-			rendered.push(renderToolDiffLine(removedLine, options.filePath, options.theme, inline.removed));
-			rendered.push(renderToolDiffLine(addedLine, options.filePath, options.theme, inline.added));
+			rendered.push(renderToolDiffLine(removedLine, highlight, options.theme, inline.removed));
+			rendered.push(renderToolDiffLine(addedLine, highlight, options.theme, inline.added));
 		}
 
 		for (const removedLine of removedLines.slice(pairedCount))
-			rendered.push(renderToolDiffLine(removedLine, options.filePath, options.theme));
+			rendered.push(renderToolDiffLine(removedLine, highlight, options.theme));
 		for (const addedLine of addedLines.slice(pairedCount))
-			rendered.push(renderToolDiffLine(addedLine, options.filePath, options.theme));
+			rendered.push(renderToolDiffLine(addedLine, highlight, options.theme));
 	}
 
 	return rendered.join("\n");

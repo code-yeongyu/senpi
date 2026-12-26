@@ -33,6 +33,7 @@ export interface RegisterRpcMonitorOptions {
 	readonly timeoutMs?: number;
 	readonly expiresAt?: number;
 	readonly monitorId?: string;
+	readonly deliveryPaused?: boolean;
 	readonly agentDir: string;
 	/** Endpoint discovery override (tests); defaults to the endpoints registered under `agentDir`. */
 	readonly endpoints?: () => Promise<readonly string[]>;
@@ -102,7 +103,7 @@ export class RpcMonitorSource {
 			fireCount: 0,
 			lastFiredAtMs: null,
 			expiresAt: options.expiresAt,
-			paused: false,
+			paused: options.deliveryPaused ?? false,
 			settled: false,
 			rpcWatch: watch,
 			targetText: options.targetText,

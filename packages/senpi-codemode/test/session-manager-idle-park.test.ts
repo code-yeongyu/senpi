@@ -1,11 +1,18 @@
 import { tmpdir } from "node:os";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BridgeServerHandle, BridgeServerOptions } from "../src/bridge/http-server.ts";
-import { defaultCodemodeSettings } from "../src/config/settings.ts";
+import { type CodemodeSettings, defaultCodemodeSettings } from "../src/config/settings.ts";
 import { kernelRegistry } from "../src/extension/kernel-registry.ts";
 import { type CodemodeSessionManager, createCodemodeSessionManager } from "../src/extension/session-manager.ts";
+import type { PythonKernelStartOptions } from "../src/kernels/py/kernel.ts";
 import type { InterpreterAvailability } from "../src/interpreters/detect.ts";
-import type { EvalKernel, EvalKernelResult, EvalKernelRunInput, KernelInterruptHandle } from "../src/tool/types.ts";
+import type {
+	EvalKernel,
+	EvalKernelResult,
+	EvalKernelRunInput,
+	EvalLanguage,
+	KernelInterruptHandle,
+} from "../src/tool/types.ts";
 
 const MINUTE = 60_000;
 
@@ -51,16 +58,18 @@ vi.mock("../src/bridge/http-server.ts", () => ({
 
 vi.mock("../src/kernels/py/kernel.ts", () => ({
 	PythonKernel: {
-		start: async (): Promise<EvalKernel> => {
+		start: async (options: PythonKernelStartOptions): Promise<EvalKernel> => {
 			const next = harness.starts.shift();
 			if (!next) throw new Error("no kernel start configured");
-			return await next();
+			const kernel = await next();
+			options.onKernelStarted?.();
+			return kernel;
 		},
 	},
 }));
 
 const availability: InterpreterAvailability = {
-	js: { enabled: false, detected: { ok: false } },
+	js: { enabled: true, detected: { ok: true, path: "node", version: "24" } },
 	py: { enabled: true, detected: { ok: true, path: "python", version: "3" } },
 	rb: { enabled: false, detected: { ok: false } },
 	jl: { enabled: false, detected: { ok: false } },
@@ -68,18 +77,34 @@ const availability: InterpreterAvailability = {
 
 const SESSION = "idle-park-session";
 
-function registeredPy(): number {
-	return kernelRegistry.list().filter((entry) => entry.sessionId === SESSION && entry.language === "py").length;
+function registered(language: "py" | "js"): number {
+	return kernelRegistry.list().filter((entry) => entry.sessionId === SESSION && entry.language === language).length;
 }
 
-async function createManager(): Promise<CodemodeSessionManager> {
+function registeredPy(): number {
+	return registered("py");
+}
+
+function withIdleParkMinutes(idleParkMinutes: number | undefined): CodemodeSettings {
+	const { idleParkMinutes: _unset, ...memory } = defaultCodemodeSettings.memory;
+	return {
+		...defaultCodemodeSettings,
+		memory: idleParkMinutes === undefined ? memory : { ...memory, idleParkMinutes },
+	};
+}
+
+async function createManager(
+	settings = withIdleParkMinutes(1),
+	onKernelStarted?: (language: EvalLanguage) => void,
+): Promise<CodemodeSessionManager> {
 	return await createCodemodeSessionManager({
 		sessionId: SESSION,
 		cwd: tmpdir(),
-		settings: { ...defaultCodemodeSettings, memory: { ...defaultCodemodeSettings.memory, idleParkMinutes: 1 } },
+		settings,
 		availability,
 		executeTool: async () => ({ content: [{ type: "text", text: "" }], details: {} }),
 		complete: async () => ({ text: "ok", details: { model: "fake/model", structured: false } }),
+		...(onKernelStarted === undefined ? {} : { onKernelStarted }),
 	});
 }
 
@@ -116,6 +141,29 @@ describe("session manager with idle park", () => {
 		expect(registeredPy()).toBe(0);
 	});
 
+	it("Given a parked Python kernel when the next cell restarts it then onKernelStarted reports the replacement before the cell runs", async () => {
+		const first = new FakeKernel();
+		const second = new FakeKernel();
+		harness.starts.push(
+			async () => first,
+			async () => second,
+		);
+		const started = vi.fn();
+		const manager = await createManager(withIdleParkMinutes(1), started);
+		try {
+			const kernel = await manager.getKernel("py", () => undefined);
+			expect(started.mock.calls).toEqual([["py"]]);
+
+			await vi.advanceTimersByTimeAsync(MINUTE);
+			expect(first.closeCount).toBe(1);
+
+			await kernel.run({ cellId: "after-park", code: "1" });
+			expect(started.mock.calls).toEqual([["py"], ["py"]]);
+		} finally {
+			await manager.dispose();
+		}
+	});
+
 	it("Given a restart still starting when the session is disposed then the fresh kernel is closed and never registered", async () => {
 		const first = new FakeKernel();
 		const late = new FakeKernel();
@@ -141,5 +189,48 @@ describe("session manager with idle park", () => {
 		expect(result.ok).toBe(false);
 		expect(late.closeCount).toBe(1);
 		expect(registeredPy()).toBe(0);
+	});
+
+	it("Given no idle-park setting when a Python kernel idles past the default window then it is never parked", async () => {
+		const first = new FakeKernel();
+		harness.starts.push(async () => first);
+		const manager = await createManager(withIdleParkMinutes(undefined));
+		await manager.getKernel("py", () => undefined);
+
+		await vi.advanceTimersByTimeAsync(120 * MINUTE);
+		expect(first.closeCount).toBe(0);
+		expect(registeredPy()).toBe(1);
+		await manager.dispose();
+	});
+
+	it("Given no idle-park setting when a JavaScript kernel with nothing alive idles for the default window then the next cell runs on a fresh kernel", async () => {
+		const started = vi.fn();
+		const manager = await createManager(withIdleParkMinutes(undefined), started);
+		try {
+			const kernel = await manager.getKernel("js", () => undefined);
+			await kernel.run({ cellId: "set", code: "globalThis.x = 1" });
+			expect(started.mock.calls).toEqual([["js"]]);
+
+			await vi.advanceTimersByTimeAsync(30 * MINUTE);
+			const after = await kernel.run({ cellId: "after", code: "typeof globalThis.x" });
+
+			expect(after).toMatchObject({ ok: true, valueRepr: JSON.stringify("undefined"), kernelState: "restarted" });
+			expect(started.mock.calls).toEqual([["js"], ["js"]]);
+		} finally {
+			await manager.dispose();
+		}
+	});
+
+	it("Given an idle-park setting of zero when a JavaScript kernel idles then it keeps its state", async () => {
+		const manager = await createManager(withIdleParkMinutes(0));
+		const kernel = await manager.getKernel("js", () => undefined);
+		await kernel.run({ cellId: "set", code: "globalThis.x = 1" });
+
+		await vi.advanceTimersByTimeAsync(120 * MINUTE);
+		const after = await kernel.run({ cellId: "after", code: "globalThis.x" });
+
+		expect(after).toMatchObject({ ok: true, valueRepr: "1" });
+		expect(after.kernelState).toBeUndefined();
+		await manager.dispose();
 	});
 });

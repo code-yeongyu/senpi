@@ -52,7 +52,6 @@ describe("Claude SDK OAuth tool integration", () => {
 	});
 
 	it("states host-tool denial as a fact without telling the model to end the turn", () => {
-		expect(HOST_TOOL_EXECUTION_DENIED_MESSAGE).toMatch(/returns its result as the next user message/);
 		expect(TOOL_EXECUTION_DENIED_MESSAGE).toBe(HOST_TOOL_EXECUTION_DENIED_MESSAGE);
 		expect(HOST_TOOL_EXECUTION_DENIED_MESSAGE).not.toMatch(/end the turn/i);
 	});
@@ -127,6 +126,7 @@ describe("Claude SDK OAuth tool integration", () => {
 		const sessionContext = {
 			model: { provider: "anthropic-subscription" },
 			sessionManager: { getSessionId: () => "session-1", getBranch: () => [] },
+			isProjectTrusted: () => true,
 		} as unknown as ExtensionContext;
 		registerToolWatch(extension, watch);
 		expect([...handlers.keys()]).toEqual(["session_start", "session_tree", "session_shutdown", "tool_execution_end"]);

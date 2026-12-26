@@ -141,6 +141,43 @@ describe("remote catalog authority", () => {
 		]);
 	});
 
+	it("fills a missing release date from the remote row and keeps one it has (senpi#9674)", async () => {
+		const dated = { ...model("dated"), releaseDate: "2026-10-07" };
+		vi.spyOn(globalThis, "fetch").mockResolvedValue(
+			new Response(
+				JSON.stringify({
+					undated: { ...model("undated"), releaseDate: "2026-12-14" },
+					dated: { ...dated, releaseDate: "2020-01-01" },
+					unknown: model("unknown"),
+				}),
+				{ status: 200, headers: { "content-type": "application/json" } },
+			),
+		);
+
+		const wrapped = provider([model("undated"), dated, model("unknown")]);
+		await refreshProvider(wrapped, new InMemoryModelsStore());
+
+		const models = wrapped.getModels();
+		expect(models.map((entry) => entry.releaseDate)).toEqual(["2026-12-14", "2026-10-07", undefined]);
+		expect(models[2]).not.toHaveProperty("releaseDate");
+		expect(getRemoteCatalogConflicts(wrapped)).toEqual([]);
+	});
+
+	it("rejects a remote row whose release date is not a string (senpi#9674)", async () => {
+		vi.spyOn(globalThis, "fetch").mockResolvedValue(
+			new Response(JSON.stringify({ broken: { ...model("broken"), releaseDate: 20261007 } }), {
+				status: 200,
+				headers: { "content-type": "application/json" },
+			}),
+		);
+
+		const wrapped = provider([model("static")]);
+		await expect(refreshProvider(wrapped, new InMemoryModelsStore())).rejects.toThrow(
+			'Invalid model catalog for provider "test-provider"',
+		);
+		expect(wrapped.getModels().map((entry) => entry.id)).toEqual(["static"]);
+	});
+
 	it("rejects a remote row missing required model fields", async () => {
 		vi.spyOn(globalThis, "fetch").mockResolvedValue(
 			new Response(JSON.stringify({ malformed: { id: "malformed", contextWindow: 272_000 } }), {

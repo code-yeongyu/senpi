@@ -1,57 +1,22 @@
 # packages/client
 
-Transport-neutral client for remote pi sessions: `PiClient` exchanges framed CBOR through an injected `ByteTransportFactory`. Sole runtime dependency is `@earendil-works/pi-protocol`; the core stays runtime-neutral (no Node imports).
+`@earendil-works/pi-client` connects remote sessions to [Chord](../chord/AGENTS.md) services over the [framed protocol](../protocol/AGENTS.md). Keep `src/index.ts` runtime-neutral. Import the Node Unix socket transport from `./unix` (`src/unix.ts`), not the root barrel.
 
-## STRUCTURE
+## Connection and requests
 
-```text
-src/client.ts          PiClient: connection, requests, leases, cleanup reconciliation
-src/connection.ts      Transport lifecycle, frame codec, connect/reconnect
-src/state.ts           Authoritative snapshots, event and listener fan-out
-src/session-handle.ts  SessionLease / PiSessionHandle semantics
-src/transport.ts       ByteTransport / ByteTransportFactory contracts
-src/errors.ts          PiServerError and client error taxonomy
-src/unix.ts            Node Unix-domain transport (separate ./unix subpath)
-src/materializer*.ts   Transaction-bound compact materializer contract, wire parser, reference adapter
-src/materializer-test-kit.ts  Shared adapter conformance cases (./materializer-test-kit subpath)
-src/index.ts           Public barrel
-test/                  Vitest suites plus support harness
-```
+- `src/transport.ts`: a `ByteTransportFactory` supplies a fresh connected transport. Preserve send order, make `close()` idempotent and report exactly one terminal event (`onClose` or `onError`).
+- `src/connection.ts`: send `hello` with `PROTOCOL_VERSION` first. Check the server hello against the expected server ID before marking the connection ready. Keep `maxFrameLength` consistent with the server.
+- `src/client.ts`: pass an explicit target to `Client.request(target, call)` or `serviceCatalogue(target)`. Use the server's `attachment` messages for the current session route. `createClientServiceTransport` adapts the client to Chord.
+- Disconnect clears the hello, attachment and service listeners and rejects pending requests. Call `reconnect()` explicitly and subscribe again. Do not add a background retry loop. See `src/errors.ts` for `DisconnectedError`, `ClientDisposedError` and `ServerError`.
 
-## WHERE TO LOOK
+## Subscription ordering
 
-| Task | Path |
-|---|---|
-| Connection lifecycle, reconnect | `src/connection.ts` |
-| Session leases, attach/detach, reconciliation | `src/client.ts` |
-| Lease modes and invalidation | `src/session-handle.ts` |
-| Snapshot vs event state | `src/state.ts` |
-| New transports | implement `ByteTransportFactory` per `src/transport.ts` |
-| Unix-domain sockets | `src/unix.ts` via `@earendil-works/pi-client/unix` |
+`Client.subscribeService` registers the listener before sending the request. It buffers early wire updates until the Chord decoder loads the snapshot. Apply the returned `snapshot` before calling `start()` to release decoded updates in order. Keep asynchronous deliveries serialized. `dispose()` removes the listener and sends an unsubscribe only while connected to a current target. Exercise these races in `test/client.test.ts`.
 
-## CONVENTIONS
+## Materializers
 
-- Node-only code lives in `src/unix.ts`, exported only through the separate `./unix` subpath; the `src/index.ts` barrel must stay runtime-neutral.
-- `package.json` exports map is `.`, `./unix`, `./materializer-test-kit`, `./package.json`; `sideEffects: false`. Adapter implementations import the conformance kit from its subpath and must not copy its cases. Extend the map rather than adding side-effectful entry points.
-- Build and tests resolve `@earendil-works/pi-protocol` via `paths`/vitest alias (`../protocol/dist` for build, `../protocol/src` for tests); keep both in sync when files move.
-- Imports carry explicit `.ts` extensions per root `tsconfig.base.json`.
-- Engines: Node >=22.19.0 (repo root requires >=24). Published as CalVer `@earendil-works/pi-client`.
+Start with `src/materializer.ts` for transaction boundaries, `src/materializer-wire.ts` for parsing and `src/materializer-memory.ts` for the reference adapter. Reuse `./materializer-test-kit` (`src/materializer-test-kit.ts`) for adapter conformance. Recovery advice lives in `src/recovery-repair.ts`.
 
-## ANTI-PATTERNS
+## Verification
 
-- No auto-reconnect: `PiClient` requires explicit `reconnect()` after disconnection; do not add hidden retry loops.
-- Never apply optimistic state mutation from progress events; server snapshots and successful response snapshots are authoritative.
-- Do not construct `SessionLease` directly; leases exist only via `acquireSession()`, `createSession()`, or `attachSession()`.
-- Do not add Node/builtin imports outside `src/unix.ts`.
-- Keep `maxFrameLength` bounded and matching the server; transports must preserve send order and bound queued bytes.
-- Disconnection or server removal invalidates every lease for the affected attachment; disposing an invalidated lease is a no-op — preserve that behavior.
-
-## COMMANDS
-
-From the package root, or with `--workspace=@earendil-works/pi-client` from the repo root:
-
-```bash
-bun run build        # tsc -p tsconfig.build.json
-bun run test             # vitest --run
-bun run typecheck    # tsc -p tsconfig.test.json
-```
+Run `bun run build:offline` at the repository root on a fresh checkout. The build uses protocol declarations from `../protocol/dist/`; Vitest aliases the protocol to source. From this package run `bun run build`, `bun run typecheck` (tests) and `bun run test` (Bun-hosted Vitest, already in run mode).

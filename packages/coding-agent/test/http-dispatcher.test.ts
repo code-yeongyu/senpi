@@ -4,6 +4,7 @@ import tls from "node:tls";
 import * as undici from "undici";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { applyHttpProxySettings, configureHttpDispatcher } from "../src/core/http-dispatcher.ts";
+import { prepareHttpDispatcher, undiciExports } from "../src/core/undici.lazy.ts";
 
 const PROXY_ENV_KEYS = ["HTTP_PROXY", "HTTPS_PROXY"] as const;
 const DISPATCHER_PROXY_ENV_KEYS = [...PROXY_ENV_KEYS, "http_proxy", "https_proxy", "NO_PROXY", "no_proxy"] as const;
@@ -103,6 +104,18 @@ describe("http dispatcher", () => {
 		vi.restoreAllMocks();
 	});
 
+	// First in this file: once a test installs undici's fetch and afterEach restores the original, a later install
+	// treats the restored fetch as a deliberate override and leaves it in place.
+	it("installs the dispatcher and undici's fetch globals before the Node startup step resolves", async () => {
+		expect(undici.getGlobalDispatcher()).not.toBeInstanceOf(undici.EnvHttpProxyAgent);
+		expect(globalThis.fetch).not.toBe(undici.fetch);
+
+		await prepareHttpDispatcher();
+
+		expect(undici.getGlobalDispatcher()).toBeInstanceOf(undici.EnvHttpProxyAgent);
+		expect(globalThis.fetch).toBe(undici.fetch);
+	});
+
 	it("tunnels proxied HTTP origins", async () => {
 		const origin = http.createServer((_request, response) => {
 			response.end("origin");
@@ -138,7 +151,7 @@ describe("http dispatcher", () => {
 		}
 
 		process.env.HTTP_PROXY = `http://127.0.0.1:${proxyAddress.port}`;
-		configureHttpDispatcher();
+		await prepareHttpDispatcher();
 		const dispatcher = undici.getGlobalDispatcher();
 		try {
 			const originUrl = `http://127.0.0.1:${originAddress.port}/v1/chat/completions`;
@@ -170,7 +183,7 @@ describe("http dispatcher", () => {
 			throw new Error("Connection captured");
 		});
 
-		configureHttpDispatcher();
+		await prepareHttpDispatcher();
 		await expect(undici.fetch("https://example.invalid")).rejects.toThrow();
 
 		expect(connectSpy).toHaveBeenCalledWith(
@@ -180,5 +193,18 @@ describe("http dispatcher", () => {
 		);
 		expect(connectSpy.mock.calls[0]?.[0]).not.toHaveProperty("autoSelectFamily");
 		expect(net.getDefaultAutoSelectFamilyAttemptTimeout()).toBe(originalAttemptTimeoutMs);
+	});
+});
+
+// The release bundle splits undici, a CommonJS package, into a chunk whose only export is `default`, its
+// `module.exports`. Taken as the exports, that namespace failed the dispatcher step with "undici.EnvHttpProxyAgent is
+// not a constructor" and gave webfetch and the Radius relay no `request` or `WebSocket`.
+describe("undici exports", () => {
+	it("takes the exports from default when the import holds them only there", () => {
+		expect(undiciExports({ default: undici })).toBe(undici);
+	});
+
+	it("keeps a module namespace that holds the exports itself", () => {
+		expect(undiciExports(undici)).toBe(undici);
 	});
 });

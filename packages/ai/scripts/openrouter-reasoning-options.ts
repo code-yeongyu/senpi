@@ -4,7 +4,7 @@ import { getEffortThinkingLevelMap } from "./models-dev-reasoning-options.ts";
 export interface OpenRouterReasoningMetadata {
 	mandatory?: boolean;
 	default_enabled?: boolean;
-	supported_efforts?: Array<ThinkingLevel | "none">;
+	supported_efforts?: Array<Exclude<ThinkingLevel, "persistent"> | "none">;
 	default_effort?: ThinkingLevel | "none";
 }
 

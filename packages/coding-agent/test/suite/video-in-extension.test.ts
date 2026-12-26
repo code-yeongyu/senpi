@@ -160,7 +160,7 @@ describe("video-in extension", () => {
 		expect(result.content).toHaveLength(2);
 		expect(result.content[0]).toMatchObject({ type: "text" });
 		expect(result.content[1]).toEqual({
-			type: "image",
+			type: "video",
 			data: bytes.toString("base64"),
 			mimeType: "video/mp4",
 		});

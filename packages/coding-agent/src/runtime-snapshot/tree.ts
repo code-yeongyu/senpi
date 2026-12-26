@@ -8,7 +8,7 @@ export function isMissing(error: unknown): boolean {
 	return error instanceof Error && "code" in error && (error.code === "ENOENT" || error.code === "ENOTDIR");
 }
 
-/** Follow links into independent files; dependencies are placed separately from their parents. */
+/** Walk a canonical directory. Only links can leave the resolved parent or lead back to an ancestor. */
 export function planTree(
 	source: string,
 	target: string,
@@ -18,15 +18,14 @@ export function planTree(
 	excluded: (relativePath: string) => boolean = () => false,
 	relativeDir = "",
 ): void {
-	const real = realpathSync(source);
-	if (seen.has(real)) return;
-	seen.add(real);
+	if (seen.has(source)) return;
+	seen.add(source);
 	mkdirSync(target, { recursive: true });
-	for (const entry of readdirSync(real, { withFileTypes: true })) {
+	for (const entry of readdirSync(source, { withFileTypes: true })) {
 		if (skipModules && entry.name === "node_modules") continue;
 		const relativePath = relativeDir === "" ? entry.name : `${relativeDir}/${entry.name}`;
 		if (excluded(relativePath)) continue;
-		const from = join(real, entry.name);
+		const from = join(source, entry.name);
 		const to = join(target, entry.name);
 		if (entry.isDirectory()) {
 			planTree(from, to, files, skipModules, seen, excluded, relativePath);
@@ -40,9 +39,9 @@ export function planTree(
 				if (isMissing(error)) continue;
 				throw error;
 			}
-			if (isDirectory) planTree(from, to, files, skipModules, seen, excluded, relativePath);
+			if (isDirectory) planTree(realpathSync(from), to, files, skipModules, seen, excluded, relativePath);
 			else if (!UNLOADED_FILE.test(entry.name)) files.push([realpathSync(from), to]);
 		}
 	}
-	seen.delete(real);
+	seen.delete(source);
 }

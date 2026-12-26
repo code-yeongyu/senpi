@@ -17,7 +17,7 @@ function tagged<T>(report: string, tag: string): T {
 
 // #5267: prove from inside an unrelated child that adopted pair handles never reach it.
 describe.skipIf(process.platform !== "win32")("Windows private pair inheritance", () => {
-	it("an ordinary child sees an inheritable control but neither adopted handle, and the hop still round-trips", async () => {
+	it("the native child sees the control, neither child sees adopted handles, and the hop still round-trips", async () => {
 		const fixture = join(import.meta.dirname, "../fixtures/private-fd-pair-inherit.ts");
 		const child = spawn("bun", [fixture], {
 			env: { ...process.env, SENPI_PRIVATE_FDS: '{"a":[5,6]}' },
@@ -53,8 +53,10 @@ describe.skipIf(process.platform !== "win32")("Windows private pair inheritance"
 			expect(parent.inheritable).toEqual([true, false, false]);
 			expect(parent.names.every((name) => typeof name === "string" && name.length > 0)).toBe(true);
 			expect(parent.names[0]).toBe(parent.names[1]);
-			const visible = probe.map((entry, index) => entry.valid && entry.name === parent.names[index]);
-			expect({ control: visible[0], adopted: visible.slice(1) }).toEqual({ control: true, adopted: [false, false] });
+			const native = tagged<ProbeEntry[]>(report, "native");
+			const visible = (entry: ProbeEntry, index: number) => entry.valid && entry.name === parent.names[index];
+			expect(native.map(visible)).toEqual([true, false, false]);
+			expect(probe.map(visible)).toEqual([false, false, false]);
 			expect(received).toBe("echo:ping");
 			expect(JSON.parse(report.split("\n").at(-1) ?? "")).toEqual({ closed: [true, true] });
 		} finally {

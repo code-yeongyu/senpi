@@ -2,6 +2,7 @@ import type { AnthropicSubscriptionAuthLane } from "./options.ts";
 import type { Options, SessionMessage } from "./sdk-boundary.ts";
 import { getSdkBoundary, loadClaudeAgentSdk } from "./sdk-boundary.ts";
 import { logContinuityEvent } from "./session-observability.ts";
+import { type PromptRecord, toldPromptRecord, withGoneToolsNotice } from "./session-prompt-record.ts";
 import {
 	type AnthropicSubscriptionSessionEntry,
 	closeSession,
@@ -26,13 +27,14 @@ export type ContinuityBinding = {
 	modelId: string;
 	systemPromptHash: string;
 	toolsetHash: string;
+	promptRecord?: PromptRecord;
 	/** Assistant boundaries kept as entries so a later fork still has a resume point. */
 	assistantUuidByIndex?: readonly (readonly [number, string])[];
 	/**
 	 * Digest of the FULL sent stream an attempt pushed but never got answered
-	 * (stream-start timeout abort/failure). Purely in-memory: it lets the SAME
-	 * turn's retry fork at the pre-turn boundary instead of re-appending its user
-	 * message to a lineage that already carries it. Never persisted — the sidecar
+	 * (stream-start timeout abort/failure). Purely in-memory: it lets the next
+	 * request fork at the pre-turn boundary instead of appending to a lineage that
+	 * already carries the unanswered messages. Never persisted — the sidecar
 	 * schema is fixed at schemaVersion 1 and restart retries are out of scope.
 	 */
 	unansweredTurnDigest?: string;
@@ -76,6 +78,24 @@ export function forgetBinding(senpiSessionId: string): void {
 	bindings.delete(senpiSessionId);
 }
 
+/** Live entries of sessions that really ended: an attempt still settling on one must not record it again. */
+const endedEntries = new WeakSet<AnthropicSubscriptionSessionEntry>();
+
+export function isEndedEntry(entry: AnthropicSubscriptionSessionEntry): boolean {
+	return endedEntries.has(entry);
+}
+
+/**
+ * A session that ended is never read from these maps again (session_start forgets first and re-reads the
+ * sidecar), so its records go now instead of staying for the life of a multi-session process.
+ */
+export function forgetEndedSession(senpiSessionId: string): void {
+	const entry = getSession(senpiSessionId);
+	if (entry) endedEntries.add(entry);
+	forgetBinding(senpiSessionId);
+	bindingInvalidations.delete(senpiSessionId);
+}
+
 /**
  * Reason the newest ledger record invalidated this session's binding. Held next
  * to the binding it replaced so the next continuity decision can name the real
@@ -103,6 +123,7 @@ export function bindingFromEntry(
 		| "modelId"
 		| "systemPromptHash"
 		| "toolsetHash"
+		| "promptRecord"
 		| "assistantUuidByIndex"
 		| "sdkSessionIdConfirmed"
 	>,
@@ -120,6 +141,7 @@ export function bindingFromEntry(
 		modelId: entry.modelId,
 		systemPromptHash: entry.systemPromptHash,
 		toolsetHash: entry.toolsetHash,
+		promptRecord: entry.promptRecord,
 	};
 }
 
@@ -127,12 +149,16 @@ export function bindingFromEntry(
  * Closes the live process but keeps its lineage resumable. A switch still waiting for Claude Code's confirmation is
  * recorded on the model it selects, so the next turn on that model resumes instead of re-sending (senpi#6411).
  */
-export function keepBindingThenClose(senpiSessionId: string, reason: string): void {
+export function rememberResidentBinding(senpiSessionId: string): void {
 	const entry = getSession(senpiSessionId);
 	if (entry) {
 		const binding = bindingFromEntry(entry, sentHashesForEntry(entry) ?? []);
 		rememberBinding({ ...binding, modelId: entry.pendingModelSwitch?.modelId ?? binding.modelId });
 	}
+}
+
+export function keepBindingThenClose(senpiSessionId: string, reason: string): void {
+	rememberResidentBinding(senpiSessionId);
 	closeSession(senpiSessionId, reason);
 }
 
@@ -224,7 +250,8 @@ export async function reattachSession(input: ReattachInput): Promise<AnthropicSu
 		modelId: binding.modelId,
 		systemPromptHash: binding.systemPromptHash,
 		toolsetHash: binding.toolsetHash,
-		options: input.options,
+		promptRecord: toldPromptRecord(binding.promptRecord),
+		options: withGoneToolsNotice(input.options, binding.promptRecord, atUuid !== undefined),
 		resume: atUuid ? { sdkSessionId: binding.sdkSessionId, atUuid } : { sdkSessionId: binding.sdkSessionId },
 	});
 

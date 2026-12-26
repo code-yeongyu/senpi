@@ -22,6 +22,7 @@ import type {
 	ProviderHeaders,
 } from "@earendil-works/pi-ai";
 import { getAgentDir } from "../config.ts";
+import type { KeyReferenceProblem } from "./api-key-reference-refusal.ts";
 import { AuthStorage } from "./auth-storage.ts";
 import type { ModelRuntime } from "./model-runtime.ts";
 import { ModelRuntime as DefaultModelRuntime } from "./model-runtime.ts";
@@ -42,6 +43,7 @@ export type ResolvedRequestAuth =
 			serviceTier?: "auto" | "flex" | "priority" | "ultrafast";
 			env?: Record<string, string>;
 			ambient?: true;
+			requestTimeAuth?: true;
 	  }
 	| { ok: false; error: string };
 export { clearApiKeyCache } from "./provider-composer.ts";
@@ -178,6 +180,7 @@ export class ModelRegistry {
 				serviceTier: compatibility.serviceTier,
 				env: resolution.env,
 				...(resolution.ambient ? { ambient: true } : {}),
+				...(resolution.requestTimeAuth ? { requestTimeAuth: true } : {}),
 			};
 		} catch (error) {
 			const cause = error instanceof Error ? error.cause : undefined;
@@ -212,6 +215,13 @@ export class ModelRegistry {
 		// (#2249). getAuthStatus() labels the source (stored, --api-key, environment) correctly.
 		const live = this.authStorage.getAuthStatus(provider);
 		return live.configured ? { status: live, signIn: false } : resolved;
+	}
+
+	/** `ModelRuntime.apiKeyReferenceRefusal`, answered from the credentials already loaded. */
+	apiKeyReferenceRefusal(provider: string): Promise<KeyReferenceProblem | undefined> {
+		return this.runtime.apiKeyReferenceRefusal(provider, {
+			readStored: (readFile) => this.authStorage.readForStatus(provider, readFile),
+		});
 	}
 
 	getProvider(provider: string): Provider | undefined {

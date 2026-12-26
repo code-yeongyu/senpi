@@ -38,9 +38,14 @@ const SESSION_TOOLS = [
 	...TOOL_BOUND.flatMap((rule) => rule.requiresTool ?? []),
 ];
 
-function render(presetName: "gpt-6.2" | "gpt-6-astra", selectedTools: readonly string[], surface: PromptSurface) {
+function render(
+	presetName: "gpt-6.2" | "gpt-6-astra",
+	selectedTools: readonly string[],
+	surface: PromptSurface,
+	modelId: string = presetName,
+) {
 	const preset = resolvePreset(
-		createModel(presetName),
+		createModel(modelId),
 		{ promptPreset: presetName },
 		{
 			cwd: "/repo",
@@ -104,10 +109,6 @@ describe("GPT-6.2 prompt preset", () => {
 		expect(sol).toBe(astra);
 	});
 
-	it("is selectable by name in settings for any model", () => {
-		expect(resolvePreset(createModel("gpt-6-astra"), { promptPreset: "gpt-6.2" })?.name).toBe("gpt-6.2");
-	});
-
 	it("routes every GPT-6.2 catalog row to gpt-6.2", () => {
 		const rows = getProviders().flatMap((provider) =>
 			getModels(provider).filter((model) => hasGpt62Signal(model.id) || hasGpt62Signal(model.name)),
@@ -158,9 +159,15 @@ describe("GPT-6.2 core", () => {
 		expect([...sections.values()].join("\n")).not.toContain("READ_SNIPPET");
 	});
 
-	it("shares no rule text with the gpt-6-astra core", () => {
+	it.each(SURFACES)("renders the same core for GPT-6 Astra and 6.2 on %s", (surface) => {
+		for (const tools of [SESSION_TOOLS, []]) {
+			expect(render("gpt-6-astra", tools, surface)).toBe(render("gpt-6.2", tools, surface));
+		}
+	});
+
+	it("shares no rule text with the original family core still used by Sol", () => {
 		const gpt62 = render("gpt-6.2", SESSION_TOOLS, "terminal");
-		const astra = render("gpt-6-astra", SESSION_TOOLS, "terminal");
+		const astra = render("gpt-6-astra", SESSION_TOOLS, "terminal", "gpt-6-sol");
 
 		for (const rule of GPT6_ASTRA_RULES) expect(gpt62, `astra rule ${rule.id}`).not.toContain(rule.directive);
 		for (const rule of RULES) expect(astra, `gpt-6.2 rule ${rule.id}`).not.toContain(rule.directive);

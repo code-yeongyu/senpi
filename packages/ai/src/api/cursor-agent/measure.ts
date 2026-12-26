@@ -1,8 +1,9 @@
 /** Browser-safe Cursor history serialization. */
 import { create, fromBinary, fromJson, type JsonValue as PbJsonValue, toBinary, toJson } from "@bufbuild/protobuf";
 import { ValueSchema } from "@bufbuild/protobuf/wkt";
-import { CURSOR_COMPOSER_PROMPT, isCursorComposerModel } from "../../cursor/composer-prompt.ts";
+import { CURSOR_MCP_PROVIDER_IDENTIFIER } from "../../cursor/composer-prompt.ts";
 import type { AssistantMessage, ImageContent, Message, TextContent, ToolCall, ToolResultMessage } from "../../types.ts";
+import { textOrImage } from "../../utils/text.ts";
 import type { ConversationStep } from "./gen/agent_pb.ts";
 import {
 	AgentConversationTurnStructureSchema,
@@ -66,7 +67,7 @@ function toolResultToText(r: ToolResultMessage) {
 /** Extract text content from a user message. */
 function extractUserMessageText(msg: Message): string {
 	if (msg.role !== "user") return "";
-	const content = msg.content;
+	const content = typeof msg.content === "string" ? msg.content : msg.content.map(textOrImage);
 	if (typeof content === "string") return content.trim();
 	const text = content
 		.filter((c): c is TextContent => c.type === "text")
@@ -155,26 +156,6 @@ function findLastUserMessageIndex(messages: Message[]): number {
 }
 
 /**
- * Build one Cursor system-message JSON blob per system prompt. When no system
- * prompt is provided, returns a single default greeting so we never emit an
- * empty `rootPromptMessagesJson` head.
- *
- * Composer models get their operating prefix as its own leading blob rather
- * than concatenated into the host prompt, so Cursor's per-blob prompt cache
- * keeps the prefix stable while the host prompt changes underneath it.
- */
-export function buildCursorSystemPromptJsons(systemPrompt: string | undefined, modelId?: string): string[] {
-	const trimmed = systemPrompt?.trim();
-	const host = trimmed
-		? [JSON.stringify({ role: "system", content: trimmed })]
-		: [JSON.stringify({ role: "system", content: "You are a helpful assistant." })];
-	if (modelId !== undefined && isCursorComposerModel(modelId)) {
-		return [JSON.stringify({ role: "system", content: CURSOR_COMPOSER_PROMPT }), ...host];
-	}
-	return host;
-}
-
-/**
  * Build `ConversationStateStructure.rootPromptMessagesJson` blob IDs for the
  * system prompt plus prior conversation history, as JSON blobs matching
  * Cursor's internal Vercel-AI-SDK-shaped message format.
@@ -199,7 +180,9 @@ function buildRootPromptMessagesJson(
 		if (i === activeUserMessageIndex) break;
 		const msg = messages[i];
 		if (msg.role === "user") {
-			const content = buildCursorRootPromptContent(msg.content);
+			const content = buildCursorRootPromptContent(
+				typeof msg.content === "string" ? msg.content : msg.content.map(textOrImage),
+			);
 			if (content.length === 0) continue;
 			pushJson({ role: "user", content });
 		} else if (msg.role === "assistant") {
@@ -272,7 +255,7 @@ function createCursorMcpResult(result: ToolResultMessage) {
 		result: {
 			case: "success",
 			value: create(McpSuccessSchema, {
-				content: result.content.map((item) =>
+				content: result.content.map(textOrImage).map((item) =>
 					item.type === "text"
 						? create(McpToolResultContentItemSchema, {
 								content: { case: "text", value: create(McpTextContentSchema, { text: item.text }) },
@@ -298,7 +281,7 @@ function createCursorToolCallStep(toolCall: ToolCall, result: ToolResultMessage 
 			name: toolCall.name,
 			args: encodeCursorMcpArguments(toolCall),
 			toolCallId: toolCall.id,
-			providerIdentifier: "pi-agent",
+			providerIdentifier: CURSOR_MCP_PROVIDER_IDENTIFIER,
 			toolName: toolCall.name,
 		}),
 		...(result ? { result: createCursorMcpResult(result) } : {}),
@@ -355,10 +338,11 @@ function buildConversationTurns(
 			continue;
 		}
 
+		const content = typeof msg.content === "string" ? msg.content : msg.content.map(textOrImage);
 		const userMessage = createCursorUserMessage(
-			msg.content,
+			content,
 			userText,
-			deterministicUuid(`u:${turns.length}:${cursorUserContentKey(msg.content)}`),
+			deterministicUuid(`u:${turns.length}:${cursorUserContentKey(content)}`),
 		);
 		const userMessageBlobId = storeCursorBlob(blobStore, toBinary(UserMessageSchema, userMessage));
 		const stepBlobIds: Uint8Array[] = [];

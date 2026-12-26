@@ -1,3 +1,5 @@
+import type { ModelEnvironment } from "../bridge/protocol.ts";
+
 /**
  * Session environment exposed to eval kernels and every child they spawn.
  *
@@ -23,7 +25,7 @@ export const SESSION_ENVIRONMENT_KEYS = [
 /**
  * The environment a kernel and its children inherit from the host: `process.env` without the RPC host's
  * supervisor hand-off, plus the origin attribution (senpi#5635). Computed once by the extension through
- * `childEnvironmentOf` at each spawn, so a restarted kernel sees the host env as it is then; kernels
+ * `agentChildEnvironmentOf` at each spawn, so a restarted kernel sees the host env as it is then; kernels
  * default to `process.env` when none is given.
  */
 export type InheritedEnvironment = () => Readonly<Record<string, string | undefined>>;
@@ -36,7 +38,8 @@ export function inheritedEnvironmentDelta(
 	base: Readonly<Record<string, string | undefined>>,
 	inherited: Readonly<Record<string, string | undefined>>,
 ): { removedEnv: string[]; inheritedSet: Record<string, string> } {
-	const removedEnv = Object.keys(base).filter((name) => !Object.hasOwn(inherited, name));
+	// An `undefined` entry is a withheld name (an engine-only variable), removed like an absent one.
+	const removedEnv = Object.keys(base).filter((name) => inherited[name] === undefined);
 	const inheritedSet: Record<string, string> = {};
 	for (const [name, value] of Object.entries(inherited)) {
 		if (value !== undefined && base[name] !== value) inheritedSet[name] = value;
@@ -60,21 +63,26 @@ export interface SessionEnvironmentSource {
 	readonly browserEngine?: string | undefined;
 }
 
-export function sessionEnvironmentFrom(source: SessionEnvironmentSource): SessionEnvironment {
+/** These values belong to the invocation, not the lifetime of the kernel. */
+export function modelEnvironmentFrom({ model, thinkingLevel }: SessionEnvironmentSource): ModelEnvironment {
+	return {
+		...(model && { PI_PROVIDER: model.provider, PI_MODEL: model.id }),
+		...(thinkingLevel && { PI_REASONING_LEVEL: thinkingLevel }),
+	};
+}
+
+export function sessionEnvironmentFrom(
+	source: SessionEnvironmentSource,
+	modelSource: SessionEnvironmentSource = source,
+): SessionEnvironment {
 	const env: Record<string, string> = {};
 	env.PI_SESSION_ID = source.sessionManager.getSessionId();
 	env.PI_SESSION_CWD = source.cwd;
 	if (source.goalStoreFile) env.PI_GOAL_STORE_FILE = source.goalStoreFile;
 	const sessionFile = source.sessionManager.getSessionFile();
 	if (sessionFile) env.PI_SESSION_FILE = sessionFile;
-	const model = source.model;
-	if (model) {
-		env.PI_PROVIDER = model.provider;
-		env.PI_MODEL = model.id;
-	}
-	if (source.thinkingLevel) env.PI_REASONING_LEVEL = source.thinkingLevel;
 	if (source.browserEngine) env.OMO_BROWSER_ENGINE = source.browserEngine;
-	return env;
+	return { ...env, ...modelEnvironmentFrom(modelSource) };
 }
 
 /**

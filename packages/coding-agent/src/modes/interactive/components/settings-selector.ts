@@ -48,6 +48,7 @@ const THINKING_DESCRIPTIONS: Record<ThinkingLevel, string> = {
 	high: "Deep reasoning (~16k tokens)",
 	xhigh: "Extended reasoning (~32k tokens or native xhigh effort)",
 	max: "Maximum reasoning",
+	persistent: "Persistent reasoning for long-running requests",
 };
 
 const DEFAULT_PROJECT_TRUST_LABELS: Record<DefaultProjectTrust, string> = {
@@ -90,6 +91,7 @@ export interface SettingsConfig {
 	outputPad: 0 | 1;
 	autocompleteMaxVisible: number;
 	quietStartup: QuietStartup;
+	tipsEnabled: boolean;
 	defaultProjectTrust: DefaultProjectTrust;
 	clearOnShrink: boolean;
 	showTerminalProgress: boolean;
@@ -130,6 +132,7 @@ export interface SettingsCallbacks {
 	onOutputPadChange: (padding: 0 | 1) => void;
 	onAutocompleteMaxVisibleChange: (maxVisible: number) => void;
 	onQuietStartupChange: (quiet: QuietStartup) => void;
+	onTipsEnabledChange: (enabled: boolean) => void;
 	onDefaultProjectTrustChange: (defaultProjectTrust: DefaultProjectTrust) => void;
 	onClearOnShrinkChange: (enabled: boolean) => void;
 	onShowTerminalProgressChange: (enabled: boolean) => void;
@@ -572,7 +575,8 @@ export class SettingsSelectorComponent extends Container {
 			{
 				id: "streaming-fps",
 				label: "Streaming fps",
-				description: "Maximum frame rate for smooth streaming",
+				description:
+					"Maximum frame rate in regular mode and over SSH; local fullscreen follows the display's refresh rate",
 				currentValue: String(config.smoothStreamingFps),
 				values: ["30", "60", "90", "120"],
 			},
@@ -603,6 +607,13 @@ export class SettingsSelectorComponent extends Container {
 				description: "Disable verbose printing at startup (header: keep only the startup header)",
 				currentValue: String(config.quietStartup),
 				values: ["true", "header", "false"],
+			},
+			{
+				id: "tips",
+				label: "Show tips",
+				description: "Show tips at startup and while the agent works",
+				currentValue: config.tipsEnabled ? "true" : "false",
+				values: ["true", "false"],
 			},
 			{
 				id: "install-telemetry",
@@ -899,6 +910,9 @@ export class SettingsSelectorComponent extends Container {
 						break;
 					case "quiet-startup":
 						callbacks.onQuietStartupChange(newValue === "header" ? "header" : newValue === "true");
+						break;
+					case "tips":
+						callbacks.onTipsEnabledChange(newValue === "true");
 						break;
 					case "install-telemetry":
 						callbacks.onEnableInstallTelemetryChange(newValue === "true");

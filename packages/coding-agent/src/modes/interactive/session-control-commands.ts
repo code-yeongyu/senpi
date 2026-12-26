@@ -22,6 +22,7 @@ import {
 	ENTRIES_TAIL_CAPABILITY,
 	OBSERVE_READS_CAPABILITY,
 	SESSION_STATUS_CAPABILITY,
+	STREAM_START_TIMEOUT_STATE_CAPABILITY,
 	TUI_OBSERVER_CAPABILITY,
 	UNLOAD_GRACEFUL_CAPABILITY,
 } from "../rpc/custom-capability.ts";
@@ -36,6 +37,7 @@ import { closeTerminalGracefully } from "./session-control-close.ts";
 import type { ControlFeed } from "./session-control-feed.ts";
 import { runTuiRpcCommand, TUI_RPC_COMMANDS } from "./session-control-rpc-commands.ts";
 import { type ControlCommand, type ControlConnection, failure, success } from "./session-control-server.ts";
+import { TERMINAL_PRESENTER_COMMANDS } from "./terminal-presenter-surface.ts";
 import {
 	runSessionControlCommand,
 	SESSION_CONTROL_COMMANDS,
@@ -65,9 +67,9 @@ export interface ControlCommandContext {
 	readonly attachments: ControlAttachments;
 }
 
-export const TUI_CONTROL_CAPABILITY = "tui_control";
+const TUI_CONTROL_CAPABILITY = "tui_control";
 
-const TUI_CONTROL_COMMANDS = [
+export const TUI_CONTROL_COMMANDS = [
 	"get_protocol_info",
 	"list_sessions",
 	"get_state",
@@ -83,6 +85,10 @@ const TUI_CONTROL_COMMANDS = [
 	...SESSION_CONTROL_COMMANDS,
 	...TUI_RPC_COMMANDS,
 ];
+
+// The presenter frames are served only when the endpoint has a presenter surface (#5782).
+const PRESENTER_FRAMES = new Set<string>(TERMINAL_PRESENTER_COMMANDS);
+const TUI_CONTROL_COMMANDS_WITHOUT_PRESENTER = TUI_CONTROL_COMMANDS.filter((command) => !PRESENTER_FRAMES.has(command));
 
 export async function runControlCommand(
 	context: ControlCommandContext,
@@ -103,6 +109,7 @@ export async function runControlCommand(
 					TUI_OBSERVER_CAPABILITY,
 					OBSERVE_READS_CAPABILITY,
 					ENTRIES_TAIL_CAPABILITY,
+					STREAM_START_TIMEOUT_STATE_CAPABILITY,
 					"snapshot_cursor",
 					"ui_answer_ledger",
 					UNLOAD_GRACEFUL_CAPABILITY,
@@ -113,12 +120,14 @@ export async function runControlCommand(
 				generation: 0,
 				engineVersion: build.text,
 				engineOrdinal: build.ordinal,
-				commands: TUI_CONTROL_COMMANDS,
+				commands: context.attachments.presenters ? TUI_CONTROL_COMMANDS : TUI_CONTROL_COMMANDS_WITHOUT_PRESENTER,
 				method_classes: describeRpcMethodClasses(),
 			});
 		}
 		case "list_sessions":
-			return success(id, type, { sessions: [sessionRow(session)] });
+			return success(id, type, {
+				sessions: await context.attachments.writer.status.observeWorktrees([sessionRow(session)]),
+			});
 		case "get_state":
 			return success(id, type, {
 				...buildRpcSessionState(session),
@@ -178,10 +187,9 @@ export async function runControlCommand(
 	}
 }
 
-function sessionRow(session: AgentSession): Readonly<Record<string, unknown>> {
+function sessionRow(session: AgentSession) {
 	const manager = session.sessionManager;
 	const created = manager.getHeader()?.timestamp ?? null;
-	const last = manager.getEntries().at(-1);
 	return {
 		sessionId: session.sessionId,
 		sessionPath: session.sessionFile ?? null,
@@ -191,7 +199,7 @@ function sessionRow(session: AgentSession): Readonly<Record<string, unknown>> {
 		cwd: manager.getCwd(),
 		name: session.sessionName ?? null,
 		created_at: created,
-		updated_at: last?.timestamp ?? created,
+		updated_at: manager.getLastEntryTimestamp() ?? created,
 		attachments: 1,
 		// A release here never ends the terminal's own session.
 		retain_on_disconnect: true,
