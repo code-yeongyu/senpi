@@ -6,6 +6,9 @@ import type { Theme } from "../theme/theme.ts";
 
 const markdownParser = new Marked();
 
+/** The opening line of every block `isMermaid` accepts: a fence, then the language as its first word. */
+const MERMAID_FENCE = /(?:`{3}|~{3})[^\S\n]*mermaid/i;
+
 interface MermaidTransformerOptions {
 	getMode: () => MermaidRenderingMode;
 	theme?: Theme;
@@ -67,9 +70,8 @@ export function createMermaidMarkdownTransformer(options: MermaidTransformerOpti
 		) {
 			return markdown;
 		}
-		// A Mermaid block is a fenced code token, and every fence opens with ``` or ~~~;
-		// without either marker the lexer cannot produce one.
-		if (!markdown.includes("```") && !markdown.includes("~~~")) return markdown;
+		// This runs on every frame of a streamed answer, so text without a Mermaid fence is not parsed.
+		if (!MERMAID_FENCE.test(markdown)) return markdown;
 
 		let changed = false;
 		const transformed = markdownParser
