@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.26-11] - 2026-12-26
 
 ### Breaking Changes
 
@@ -9,6 +9,10 @@
 ### Changed
 
 ### Fixed
+
+- A session that is already open takes a sign-in saved or removed by another process, without a restart ([#9414](https://github.com/code-yeongyu/senpi/pull/9414))
+- After a reload that ended the goal's timer, an idle session is told about a long-running background command within seconds instead of up to 30 minutes later, and the wake no longer repeats the notice ([#9769](https://github.com/code-yeongyu/senpi/pull/9769))
+- Over RPC, a new session or a fork that waits behind a switch to another folder is the live session afterwards, instead of reporting success for one that is not ([#9832](https://github.com/code-yeongyu/senpi/pull/9832))
 
 ### Removed
 

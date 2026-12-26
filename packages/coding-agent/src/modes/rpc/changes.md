@@ -1,3 +1,41 @@
+## 2026-12-27 - A session entry keeps one runtime across a switch to another folder (senpi#9686)
+
+### What changed
+
+- `session-registry-switch.ts`: `createEntrySwitchSession` no longer wraps the switched session in a second `AgentSessionRuntime`.
+- `session-registry-open.ts`, `session-registry-opening.ts`: the runtime factory and the follow callback it needed are no longer passed on.
+
+### Why
+
+- A replacement waiting behind the switch ran on the retired object and reported success for a session that was not live.
+
+### Why an extension could not handle it
+
+- The registry entry and its runtime are private to the host.
+
+### Expected merge conflict zones
+
+- LOW: `createEntrySwitchSession` and its call in `session-registry-opening.ts`.
+
+## 2026-12-22 - Model and sign-in commands see a changed auth.json (senpi#6511)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/handlers-model.ts`: `set_model` and `cycle_model` refresh a changed credential store first.
+- `packages/coding-agent/src/modes/rpc/connection-handler.ts`: `get_auth_providers` and `get_model_thinking_level` do the same.
+
+### Why
+
+- A client that signs in through another process got `model_not_found` and a signed-out row from the open session.
+
+### Why an extension could not handle it
+
+- These commands are answered by the RPC connection, not by an extension.
+
+### Expected merge conflict zones
+
+- LOW: the first lines of those four command branches.
+
 ## 2026-12-25 - A launch's key record appears in `rpc/keys` complete or not at all (senpi#7739)
 
 ### What changed

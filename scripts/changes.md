@@ -1,3 +1,21 @@
+## 2026-12-22 - The credential change model has registered faults (senpi#6511)
+
+### What changed
+
+- `scripts/check-tla-mutations.mjs`: faults of the new `credential-change-visibility` model.
+
+### Why
+
+- The model states when an open session must see a saved or removed sign-in and that a running turn is never cut.
+
+### Why an extension could not handle it
+
+- It checks a repository specification.
+
+### Expected merge conflict zones
+
+- LOW: the fault table before the manifest is read.
+
 ## 2026-12-27 - A release page waits until npm serves the file
 
 ### What changed
