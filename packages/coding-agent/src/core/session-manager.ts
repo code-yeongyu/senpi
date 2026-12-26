@@ -67,6 +67,7 @@ import {
 	readForkSource,
 	terminateFinalSessionLine,
 } from "./session-entry-file.ts";
+import { removeSessionArtifacts } from "./session-artifacts.ts";
 import { SessionBodyReader } from "./session-body-reader.ts";
 import { findSessionBrief, type SessionBrief } from "./session-brief.ts";
 import { EntryIdSet } from "./session-entry-id-set.ts";
@@ -2254,6 +2255,7 @@ export class SessionManager {
 		this.ownedHeaderFile = undefined;
 		this.flushed = false;
 		this.transcriptFile.reset();
+		await removeSessionArtifacts(sessionFile);
 		return true;
 	}
 
