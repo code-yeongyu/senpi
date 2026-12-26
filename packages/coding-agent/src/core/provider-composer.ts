@@ -50,7 +50,11 @@ export interface ExtensionOAuthConfig {
 	isSubscription?: boolean;
 	/** @deprecated Retained for extension source compatibility; ignored by canonical auth flows. */
 	usesCallbackServer?: boolean;
-	check?(input: { ctx: AuthContext; credential?: OAuthCredential }): Promise<AuthCheck | undefined>;
+	check?(input: {
+		ctx: AuthContext;
+		credential?: OAuthCredential;
+		signal?: AbortSignal;
+	}): Promise<AuthCheck | undefined>;
 	/**
 	 * Request auth for providers whose credentials live outside auth.json —
 	 * an environment token, or a CLI the provider shells out to. Supplying this
@@ -58,7 +62,11 @@ export interface ExtensionOAuthConfig {
 	 * `oauth`, so ambient users resolve instead of hitting
 	 * "Provider is not configured". Never consulted once a credential is stored.
 	 */
-	resolveAmbient?(input: { ctx: AuthContext; signal?: AbortSignal }): Promise<AuthResult | undefined>;
+	resolveAmbient?(input: {
+		ctx: AuthContext;
+		env?: Record<string, string>;
+		signal?: AbortSignal;
+	}): Promise<AuthResult | undefined>;
 	login(callbacks: OAuthLoginCallbacks): Promise<OAuthCredentials>;
 	refreshToken(credentials: OAuthCredentials, signal: AbortSignal): Promise<OAuthCredentials>;
 	getApiKey(credentials: OAuthCredentials): string;
