@@ -92,8 +92,9 @@ You can submit messages while the agent is still working:
 
 - **Enter** queues a steering message, delivered after the current assistant turn finishes executing its tool calls.
 - **Alt+Enter** queues a follow-up message, delivered after the agent finishes all work.
-- **Escape** aborts and restores queued messages to the editor.
-- **Alt+Up** retrieves queued messages back to the editor.
+- **Escape** aborts and restores the messages you queued to the editor.
+- **Alt+Up** retrieves the messages you queued back to the editor.
+- Messages from other sessions and notices stay queued with both keys: after **Alt+Up** they arrive as before, after **Escape** with the next turn.
 
 On Windows Terminal, Alt+Enter is fullscreen by default. Remap it as described in [Terminal setup](terminal-setup.md) if you want senpi to receive the shortcut.
 

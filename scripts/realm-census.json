@@ -3741,6 +3741,10 @@
       "class": "constant",
       "reason": "lookup collection filled at load; never written after load"
     },
+    "packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/ambient-login.ts#remembered": {
+      "class": "per-copy-safe",
+      "reason": "an answer remembered for an hour; another copy asks once itself and gets the same one"
+    },
     "packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/auth-environment.ts#AMBIENT_STRIPPED": {
       "class": "constant",
       "reason": "lookup collection filled at load; never written after load"
@@ -12883,6 +12887,14 @@
     "packages/tui/src/components/markdown-source.ts#tokenSources": {
       "class": "per-copy-safe",
       "reason": "side table keyed by objects this copy creates and reads; a key from another copy is never presented to it"
+    },
+    "packages/tui/src/components/markdown.ts#BLANK_LINE_ENDS": {
+      "class": "constant",
+      "reason": "lookup collection filled at load; never written after load"
+    },
+    "packages/tui/src/components/markdown.ts#SETTLED_BY_NEXT": {
+      "class": "constant",
+      "reason": "lookup collection filled at load; never written after load"
     },
     "packages/tui/src/components/markdown.ts#blockMathTokenizer": {
       "class": "constant",

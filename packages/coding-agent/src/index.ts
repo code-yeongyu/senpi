@@ -286,6 +286,7 @@ export type {
 	ToolExecutionUpdateEvent,
 	ToolExposure,
 	ToolInfo,
+	ToolSearchCatalogEntry,
 	ToolLoadout,
 	ToolLoadoutChanges,
 	ToolNamespace,

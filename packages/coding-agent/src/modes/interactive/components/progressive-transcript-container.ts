@@ -284,6 +284,10 @@ export class ProgressiveTranscriptContainer extends Container {
 		Component,
 		RenderKey & { readonly zones: readonly (readonly [number, string])[] }
 	>();
+	/** What the last frame released the far children under; undefined after a frame that released none. */
+	private farReleased: (RenderKey & { readonly retained: RetainedRanges }) | undefined;
+	/** Leading children the last paint found unchanged since the paint before it. */
+	private unchangedChildren: { readonly paint: number; readonly from: number; readonly kept: number } | undefined;
 	/** What the last fullscreen frame kept real, for the warm chunks that measure the head after it. */
 	private lastRetained: RetainedRanges | undefined;
 
@@ -329,6 +333,8 @@ export class ProgressiveTranscriptContainer extends Container {
 		const lines = this.paintFrame(width, frameRow, total, floor, key, view);
 		if (regular) this.releaseAboveWindow(floor);
 		else if (view !== undefined) this.releaseFarOutput(key);
+		// Any other render builds the far children again.
+		if (view === undefined) this.farReleased = undefined;
 		return lines;
 	}
 
@@ -503,6 +509,7 @@ export class ProgressiveTranscriptContainer extends Container {
 			kept++;
 		}
 		this.keptCounts.set(prefix, { paint: this.paintCount, from, to, kept });
+		this.unchangedChildren = { paint: this.paintCount, from, kept };
 		return kept;
 	}
 
@@ -553,12 +560,24 @@ export class ProgressiveTranscriptContainer extends Container {
 
 	/** After a fullscreen frame: the children outside what it kept real drop their rendered output (`releaseOutput`). */
 	private releaseFarOutput(key: RenderKey): void {
+		const released = this.farReleased;
 		const retained = this.lastRetained;
+		this.farReleased = undefined;
 		if (retained === undefined) return;
-		for (let index = 0; index < this.children.length; index++) {
+		// A child that neither changed nor moved out of the kept range was released by an earlier frame.
+		const unchanged = this.unchangedChildren;
+		const settled =
+			released !== undefined &&
+			sameKey(released, key) &&
+			unchanged?.paint === this.paintCount &&
+			unchanged.from === 0
+				? firstRetentionChange(released.retained, retained, 0, unchanged.kept)
+				: 0;
+		for (let index = settled; index < this.children.length; index++) {
 			const child = this.children[index];
 			if (child !== undefined && !isRetained(retained, index)) this.releaseOutput(child, key);
 		}
+		this.farReleased = { ...key, retained };
 	}
 
 	/**
@@ -667,6 +686,7 @@ export class ProgressiveTranscriptContainer extends Container {
 	 */
 	noteSplice(at: number, removed: number, added: number): void {
 		this.stablePrefix = undefined;
+		this.farReleased = undefined;
 		const delta = added - removed;
 		if (delta === 0) return;
 		const move = (index: number): number => {
@@ -724,12 +744,19 @@ export class ProgressiveTranscriptContainer extends Container {
 
 	override handleMouse(event: TuiMouseEvent): TuiMouseDispatchResult | undefined {
 		if (event.y < 0 || event.y >= event.height) return undefined;
+		const layout = this.paintedLayout;
+		if (layout?.width !== event.width) return undefined;
+		// A wheel sends hundreds of events a second, so this walks the heights without an iterator per child.
 		let childY = 0;
-		for (const { component, height } of this.renderedChildren(event.width)) {
-			if (event.y >= childY && event.y < childY + height) {
-				return dispatchMouseEvent(component, { ...event, y: event.y - childY, height });
+		for (const { children, heights } of layout.runs) {
+			for (let index = 0; index < children.length; index++) {
+				const height = heights[index] ?? 0;
+				const component = children[index];
+				if (component !== undefined && event.y < childY + height) {
+					return dispatchMouseEvent(component, { ...event, y: event.y - childY, height });
+				}
+				childY += height;
 			}
-			childY += height;
 		}
 		return undefined;
 	}
@@ -753,6 +780,7 @@ export class ProgressiveTranscriptContainer extends Container {
 
 	private resetWindowState(): void {
 		this.stablePrefix = undefined;
+		this.farReleased = undefined;
 		this.paintedLayout = undefined;
 		this.historyStart = 0;
 		this.hiddenMessages = undefined;

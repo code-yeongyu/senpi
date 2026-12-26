@@ -25,6 +25,7 @@ import {
 import { backgroundStart, trackBackgroundSession } from "./background-auto-reap.ts";
 import { createForegroundDetachGate } from "./foreground-detach.ts";
 import { resolveForegroundWindowSeconds, SLEEP_WAIT_WINDOW_SECONDS } from "./foreground-window.ts";
+import { programsMayRemainText } from "./kill-bash.ts";
 import { classifySleepWait, type SleepWaitClassification } from "./sleep-wait.ts";
 import { describeExit, type SpawnRequest, spawnCommandSession } from "./spawn.ts";
 
@@ -253,6 +254,18 @@ function raceExitWithKillGrace(
 }
 
 /**
+ * What a timed-out command may have left running (Windows pipe fallback only, senpi#9691). The answer is due by
+ * `answerDueAt` even while the stop goes on: a caller such as an eval cell gives up shortly after that.
+ */
+async function timedOutPrograms(runtime: TerminalRuntimeSession, answerDueAt: number): Promise<string | undefined> {
+	if (runtime.session.stopLookupMs === undefined) return undefined;
+	if (!runtime.exited)
+		return `Its shell (process id ${runtime.session.pid}) and the programs it started may still be running: senpi was still stopping them when this answer was due. The command was: ${runtime.requestedCommand}`;
+	await runtime.session.settlePrograms(Math.max(1, answerDueAt - Date.now()));
+	return runtime.programsMayRemain === undefined ? undefined : programsMayRemainText(runtime, "was ended");
+}
+
+/**
  * How long the model blocks before a still-running command is handed to a live
  * background session. A sleep-wait detaches almost immediately: its remaining
  * time is pure waiting, which the completion notification delivers for free.
@@ -431,7 +444,9 @@ async function runForeground(
 	}
 	const exit = runtime.exitResult;
 	if (outcome === "timeout_grace" || exit?.timedOut) {
-		return errorResult(`${output ? `${output}\n\n` : ""}Command timed out after ${input.timeout} seconds`);
+		const programs = await timedOutPrograms(runtime, startedAt + (timeoutMs ?? 0) + KILLED_SESSION_EXIT_GRACE_MS);
+		const timedOut = `${output ? `${output}\n\n` : ""}Command timed out after ${input.timeout} seconds`;
+		return errorResult(programs === undefined ? timedOut : `${timedOut}\n\n${programs}`);
 	}
 	const status = describeExit(runtime);
 	// The shell card paints `Took` from this, so a card replayed from the session shows the row the live card showed.

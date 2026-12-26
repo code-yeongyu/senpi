@@ -6,7 +6,7 @@ import { execFile } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { performance } from "node:perf_hooks";
+import { FrameScheduler } from "./frame-scheduler.ts";
 import { isKeyRelease, matchesKey } from "./keys.ts";
 import {
 	buildKittyGraphicsQuery,
@@ -1144,6 +1144,12 @@ export function compositeTuiLine(
 
 export type TuiMode = "regular" | "fullscreen";
 
+/**
+ * `requestRender` source for a change confined to the primary scroll view: its position, or its content. Fullscreen
+ * then keeps what it rendered around the view for the last frame.
+ */
+export const TRANSCRIPT_RENDER = "transcript";
+
 export interface TuiStopOptions {
 	/** Leave renderer output in place for another TUI taking over the same terminal. */
 	preserveScreen?: boolean;
@@ -1198,13 +1204,14 @@ export abstract class TuiBase extends Container {
 
 	/** Global callback for debug key (Shift+Ctrl+D). Called before input is forwarded to focused component. */
 	public onDebug?: () => void;
-	private renderRequested = false;
-	private renderTimer: NodeJS.Timeout | undefined;
-	private cancelWriteDrainWait?: () => void;
-	private lastRenderAt = 0;
-	/** Minimum interval between scheduled renders. Default preserves the historic ~60fps cap. */
-	#minRenderIntervalMs = 16;
-	private inputRenderPending = false;
+	readonly #frames = new FrameScheduler(
+		{
+			paint: () => this.#render(),
+			isBackpressured: () => this.terminal.isWriteBackpressured?.() ?? false,
+			onDrain: (listener) => this.terminal.onWriteDrain?.(listener),
+		},
+		16,
+	);
 	protected cursorRow = 0; // Logical cursor row (end of rendered content)
 	protected hardwareCursorRow = 0; // Actual terminal cursor row (may differ due to IME positioning)
 	private showHardwareCursor = process.env.PI_HARDWARE_CURSOR === "1";
@@ -1877,8 +1884,7 @@ export abstract class TuiBase extends Container {
 			process.off("exit", this.restoreOnExit);
 			process.once("exit", this.restoreOnExit);
 		}
-		this.renderRequested = false;
-		this.inputRenderPending = false;
+		this.#frames.start();
 		this.#lastCursorVisibility = undefined;
 		this.#hardwareCursorCol = undefined;
 		try {
@@ -1988,15 +1994,8 @@ export abstract class TuiBase extends Container {
 	stop(options: TuiStopOptions = {}): void {
 		this.releaseRegularImages?.();
 		this.releaseRegularImages = undefined;
-		const hadDeferredBackpressuredFrame = this.cancelWriteDrainWait !== undefined && this.renderRequested;
-		this.cancelWriteDrainWait?.();
-		this.cancelWriteDrainWait = undefined;
-		if (hadDeferredBackpressuredFrame && !options.preserveScreen) {
-			this.renderRequested = false;
-			this.inputRenderPending = false;
-			this.cancelRenderTimer();
-			this.#render();
-		}
+		const awaitedDrain = this.#frames.stop();
+		if (awaitedDrain && !options.preserveScreen) this.#render();
 		// No frame follows to carry a pending title, so it goes out first, where an immediate write would have been. Once
 		// stopped, another program may set the title, so the next one is written even if it repeats the last.
 		this.#writePendingTitle();
@@ -2007,9 +2006,6 @@ export abstract class TuiBase extends Container {
 		this.#scrollbackStale = false;
 		this.#scrollbackCatchUpPending = false;
 		this.#muxViewportRepaintPending = false;
-		this.renderRequested = false;
-		this.inputRenderPending = false;
-		this.cancelRenderTimer();
 		if (this.pendingKittyGraphicsProbe) {
 			clearTimeout(this.pendingKittyGraphicsProbe.timer);
 			this.pendingKittyGraphicsProbe = undefined;
@@ -2088,11 +2084,7 @@ export abstract class TuiBase extends Container {
 
 	renderNow(force = false): void {
 		if (force) this.resetForcedRenderState();
-		this.renderRequested = false;
-		this.inputRenderPending = false;
-		this.cancelRenderTimer();
-		this.lastRenderAt = performance.now();
-		this.#render();
+		this.#frames.paintNow();
 	}
 
 	/**
@@ -2202,33 +2194,19 @@ export abstract class TuiBase extends Container {
 		this.#lastCursorVisibility = visible;
 	}
 
+	/**
+	 * On the main screen a frame for typed input goes out at once. Fullscreen never paints more than one frame per
+	 * display refresh, so there it waits for its slot like any other.
+	 */
 	requestRender(force = false, source = "unknown"): void {
 		if (force) {
-			this.inputRenderPending = false;
 			this.resetForcedRenderState();
-			this.cancelRenderTimer();
-			this.renderRequested = true;
-			process.nextTick(() => {
-				if (this.stopped || !this.renderRequested) {
-					return;
-				}
-				this.renderRequested = false;
-				this.lastRenderAt = performance.now();
-				this.#render();
-			});
-			return;
+			this.#frames.requestImmediate();
+		} else if (this.mode !== "fullscreen" && (source === "input" || source === "editor.input")) {
+			this.#frames.requestImmediate();
+		} else {
+			this.#frames.request();
 		}
-		if (source === "input" || source === "editor.input") {
-			if (!this.inputRenderPending) {
-				this.inputRenderPending = true;
-				this.renderRequested = true;
-				process.nextTick(() => this.commitExpeditedRender());
-			}
-			return;
-		}
-		if (this.renderRequested) return;
-		this.renderRequested = true;
-		process.nextTick(() => this.scheduleRender());
 	}
 
 	/**
@@ -2238,7 +2216,12 @@ export abstract class TuiBase extends Container {
 	 */
 	setMaxRenderFps(fps: number): void {
 		const clamped = Math.min(120, Math.max(30, Math.round(fps)));
-		this.#minRenderIntervalMs = Math.floor(1000 / clamped);
+		this.setMinRenderInterval(Math.floor(1000 / clamped));
+	}
+
+	/** Time from one frame to the next while frames follow each other, in milliseconds. */
+	protected setMinRenderInterval(intervalMs: number): void {
+		this.#frames.intervalMs = intervalMs;
 	}
 
 	/** Drop every cached frame so the next render repaints from a clean slate. */
@@ -2254,73 +2237,6 @@ export abstract class TuiBase extends Container {
 		this.#hardwareCursorCol = undefined;
 		this.maxLinesRendered = 0;
 		this.previousViewportTop = 0;
-	}
-
-	private cancelRenderTimer(): void {
-		if (!this.renderTimer) return;
-		clearTimeout(this.renderTimer);
-		this.renderTimer = undefined;
-	}
-
-	private deferRenderUntilWriteDrain(): boolean {
-		if (!this.terminal.isWriteBackpressured?.()) return false;
-		if (!this.cancelWriteDrainWait) {
-			this.cancelWriteDrainWait = this.terminal.onWriteDrain?.(() => {
-				this.cancelWriteDrainWait = undefined;
-				if (this.stopped || !this.renderRequested) return;
-				this.renderRequested = false;
-				this.inputRenderPending = false;
-				this.cancelRenderTimer();
-				this.lastRenderAt = performance.now();
-				this.#render();
-				if (this.renderRequested) this.scheduleRender();
-			});
-		}
-		return true;
-	}
-
-	private scheduleRender(): void {
-		if (this.stopped || this.renderTimer || !this.renderRequested) {
-			return;
-		}
-		if (this.deferRenderUntilWriteDrain()) {
-			return;
-		}
-		const elapsed = performance.now() - this.lastRenderAt;
-		const delay = Math.max(0, this.#minRenderIntervalMs - elapsed);
-		this.renderTimer = setTimeout(() => {
-			this.renderTimer = undefined;
-			if (this.stopped || !this.renderRequested) {
-				return;
-			}
-			if (this.deferRenderUntilWriteDrain()) {
-				return;
-			}
-			this.renderRequested = false;
-			this.lastRenderAt = performance.now();
-			this.#render();
-			if (this.renderRequested) {
-				this.scheduleRender();
-			}
-		}, delay);
-	}
-
-	private commitExpeditedRender(): void {
-		if (!this.inputRenderPending) return;
-		this.inputRenderPending = false;
-		if (this.stopped || !this.renderRequested) {
-			return;
-		}
-		if (this.deferRenderUntilWriteDrain()) {
-			return;
-		}
-		if (this.renderTimer) {
-			clearTimeout(this.renderTimer);
-			this.renderTimer = undefined;
-		}
-		this.renderRequested = false;
-		this.lastRenderAt = performance.now();
-		this.#render();
 	}
 
 	private handleTerminalInput(data: string): void {

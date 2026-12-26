@@ -33,8 +33,16 @@ export function createPendingModelSwitch(input: {
  * the transcript today, so geometry and summarizer come from different models on
  * purpose: aiming at the current model's geometry, or merely at whatever still
  * fits, leaves no room for the summary the compaction is about to add.
+ *
+ * That size is in the reported tokens the switch is charged in, while the cut adds up estimates of its own. `context`
+ * is the transcript in both units; without the conversion a dense one looks too small to compact (senpi#9737).
  */
-export function pendingSwitchKeepRecentTokens(projection: ModelUsabilityBudgetProjection): number {
+export function pendingSwitchKeepRecentTokens(
+	projection: ModelUsabilityBudgetProjection,
+	context: { readonly chargedTokens: number; readonly keepBudgetTokens: number },
+): number {
 	const overheadTokens = projection.requiredTokens - projection.liveContextTokens;
-	return Math.max(1, projection.postCompactionRequiredTokens - overheadTokens);
+	const keepTokens = projection.postCompactionRequiredTokens - overheadTokens;
+	const estimatedPerCharged = context.chargedTokens > 0 ? context.keepBudgetTokens / context.chargedTokens : 1;
+	return Math.max(1, Math.floor(keepTokens * Math.min(1, estimatedPerCharged)));
 }

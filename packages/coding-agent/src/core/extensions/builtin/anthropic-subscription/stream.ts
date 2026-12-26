@@ -30,6 +30,8 @@ import { loadHistoryTranscript } from "./history-transcript.lazy.ts";
 import { estimateLongContextFallbackTokens } from "./long-context-budget.ts";
 import { buildAnthropicSubscriptionQueryOptions } from "./options.ts";
 import { buildDeferredPromptStream, buildPromptBlocks } from "./prompt-bridge.ts";
+import { ambientCacheTtl } from "./ambient-login.ts";
+import { splitNewTurn } from "./new-turn.ts";
 import { type PromptCacheTtl, pinOneShotPromptCacheTtl } from "./prompt-cache-ttl.ts";
 import { dedupeUltraworkBlocks } from "./prompt-directive-dedupe.ts";
 import { refusalError, sdkRefusalOf } from "./refusal.ts";
@@ -139,6 +141,7 @@ export function streamAnthropicSubscription(
 			claudeCodeRun = resolveClaudeCodeRun(defaultExecutableDeps());
 			const executable = claudeCodeRun.executable;
 			let oneShotCacheTtl: PromptCacheTtl | undefined;
+			let ambientTtl: PromptCacheTtl | undefined;
 			const coldSeedReplay = resolveColdSeedReplay(providerSettings);
 			// One-shot native-frame seed (senpi#1977), rebuilt per attempt for the lane it resolved; cleared by the fallback.
 			let oneShotFrames: ColdSeedFrames | undefined;
@@ -176,6 +179,7 @@ export function streamAnthropicSubscription(
 						queryOptions.settingSources !== undefined && queryOptions.settingSources.length > 0
 							? settingsEnv
 							: undefined,
+						ambientTtl,
 					);
 				}
 				oneShotFrames =
@@ -233,7 +237,7 @@ export function streamAnthropicSubscription(
 			const contextTokens = () =>
 				estimateLongContextFallbackTokens(
 					context,
-					buildPromptBlocks(context, resolvedTools.customToolNameToSdk, toolWatchNote),
+					buildPromptBlocks(context, resolvedTools.customToolNameToSdk, toolWatchNote, { model }),
 					options?.sessionId,
 				);
 			const outputReserveTokens = options?.maxTokens;
@@ -258,14 +262,12 @@ export function streamAnthropicSubscription(
 						() =>
 							oneShotFrames?.prompt ??
 							dedupeUltraworkBlocks(
-								buildPromptBlocks(
-									context,
-									resolvedTools.customToolNameToSdk,
-									toolWatchNote,
-									oneShotCacheTtl === undefined || !oneShotBreakpointEnabled
-										? {}
-										: { cacheBreakpoint: oneShotCacheTtl },
-								),
+								buildPromptBlocks(context, resolvedTools.customToolNameToSdk, toolWatchNote, {
+									model,
+									...(oneShotCacheTtl !== undefined && oneShotBreakpointEnabled
+										? { cacheBreakpoint: oneShotCacheTtl }
+										: {}),
+								}),
 							).blocks,
 					),
 					query: getSdkBoundary().query,
@@ -291,6 +293,21 @@ export function streamAnthropicSubscription(
 						if (wasAborted) requestAbort();
 					},
 					buildOptions,
+					beforeAmbient: async (env, signal) => {
+						// A first message has no history to mark, and a lifetime set by hand wins anyway.
+						const explicit = pinOneShotPromptCacheTtl(
+							{},
+							"ambient",
+							{ ...process.env, ...options?.env },
+							settingsEnv,
+						);
+						if (explicit !== undefined || splitNewTurn(context.messages).historyLength === 0) return;
+						ambientTtl = await ambientCacheTtl(
+							getSdkBoundary().query,
+							{ env, cwd, pathToClaudeCodeExecutable: executable },
+							signal,
+						);
+					},
 					onLongContextFallback: recordLongContextFallback,
 					contextTokens,
 					outputReserveTokens,

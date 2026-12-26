@@ -91,3 +91,35 @@ jobs:
             } else {
               await github.rest.issues.createComment({ owner, repo, issue_number, body });
             }
+
+  # A job of its own: the script checks every registered model and every fault, which does not fit beside the review.
+  tla-mutations:
+    name: TLA fault checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      - name: Cache TLA-ts runner
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/tla-tool
+          key: tla-tool-${{ runner.os }}-0.0.24
+      - name: Install TLA-ts into temp tool dir
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -f "$RUNNER_TEMP/tla-tool/node_modules/tla/dist/index.js" ]; then
+            mkdir -p "$RUNNER_TEMP/tla-tool"
+            npm --prefix "$RUNNER_TEMP/tla-tool" install --no-save --silent tla@0.0.24
+          fi
+      - name: Check that every registered fault breaks its invariant
+        env:
+          TLA_PACKAGE_PATH: ${{ runner.temp }}/tla-tool/node_modules/tla/dist/index.js
+        run: node scripts/check-tla-mutations.mjs

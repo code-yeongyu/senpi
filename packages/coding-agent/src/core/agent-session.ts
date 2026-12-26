@@ -143,6 +143,7 @@ import {
 	calculateContextTokens,
 	collectEntriesForBranchSummary,
 	compact,
+	contextKeepBudgetTokens,
 	estimateContextTokens,
 	estimateProjectedContextTokens,
 	estimateTokens,
@@ -1996,7 +1997,7 @@ export class AgentSession {
 	private _pendingModelSwitch: PendingModelSwitch | undefined;
 	// Reported tokens per estimated token when the pending switch was admitted (senpi#3447).
 	private _pendingSwitchTokenScale = 1;
-	private _resumeSlice: ResumeSlicePlan | undefined;
+	private _resumeSliceEvent: Extract<AgentSessionEvent, { type: "resume_context_reduced" }> | undefined;
 	// A retry continuation immediately follows an accepted compaction. Its first
 	// response must not retrigger threshold compaction from stale provider usage.
 	private _skipNextPostRetryCompactionCheck = false;
@@ -5972,9 +5973,7 @@ export class AgentSession {
 				notice: this._resumeCompactionRequirement.notice,
 			});
 		}
-		if (this._resumeSlice !== undefined) {
-			listener(this._resumeSliceEvent(this._resumeSlice));
-		}
+		if (this._resumeSliceEvent !== undefined) listener(this._resumeSliceEvent);
 		if (this._standingRecovery !== undefined) listener(this._standingRecovery);
 		for (const source of this.settingsManager.getSelectedSettingsSources()) {
 			listener({ type: "settings_source_selected", ...source });
@@ -7648,7 +7647,11 @@ export class AgentSession {
 			throw error;
 		}
 
-		if (options?.source !== "extension" && this._compactionAbortController !== undefined) {
+		if (
+			options?.source !== "extension" &&
+			this._compactionAbortController !== undefined &&
+			!(this.isStreaming && options?.streamingBehavior !== undefined)
+		) {
 			options?.preflightResult?.(false);
 			throw new Error(
 				"Cannot submit a prompt while compaction is in progress. Wait for compaction to finish and retry.",
@@ -7730,8 +7733,14 @@ export class AgentSession {
 		// its follow-up queue and acknowledge immediately instead of waiting on the
 		// wake's session-work barrier (senpi#9274). Ordinary user-turn prompts remain fail-closed.
 		const queueBehavior = options?.streamingBehavior ?? (wakeTurnActive ? "followUp" : undefined);
+		// A compaction in the middle of a turn returns to that turn, which then takes its queue: input that names how to
+		// join is queued, as steer() and followUp() do (senpi#9593).
+		const compactsMidTurn =
+			this.isStreaming && this._compactionAbortController !== undefined && options?.streamingBehavior !== undefined;
 		const canQueueWhileStreaming =
-			(this.isStreaming || startWasPending || wakeTurnActive) && !this.isCompacting && queueBehavior !== undefined;
+			(this.isStreaming || startWasPending || wakeTurnActive) &&
+			(!this.isCompacting || compactsMidTurn) &&
+			queueBehavior !== undefined;
 		// Auto-compaction claims only _autoCompactionAbortController, which the
 		// admission guard above deliberately ignores so background compaction never
 		// rejects typed input. Without a queue route that message matched no branch
@@ -10976,8 +10985,10 @@ export class AgentSession {
 	 * Clear all queued messages and return them. The non-enumerable `ordered`
 	 * view preserves legacy object equality and native queue semantics.
 	 * @param options.abortWillFollow Mark a non-empty drain so an immediately following abort can emit session_abort.
+	 * @param options.inputOnly Take back only queued input. Messages of other sessions and notices stay queued: their
+	 * senders were told so, and nobody else would deliver them (senpi#9591).
 	 */
-	clearQueue(options: { abortWillFollow: boolean } = { abortWillFollow: false }): ClearedQueue {
+	clearQueue(options: { abortWillFollow?: boolean; inputOnly?: boolean } = {}): ClearedQueue {
 		const steering = [...this._steeringMessages];
 		const followUp = [...this._followUpMessages];
 		const ordered = [...this._queuedInputOrder].sort((a, b) => a.enqueueOrder - b.enqueueOrder);
@@ -10990,6 +11001,7 @@ export class AgentSession {
 		this._steeringMessages = [];
 		this._followUpMessages = [];
 		this._queuedInputOrder = [];
+		const inputs = new Set(this._queuedMessages.values());
 		this._queuedMessages.clear();
 		const recorded = this._pendingInputs.recordCleared(
 			ordered.flatMap((input) => (input.clientMessageId === undefined ? [] : [input.clientMessageId])),
@@ -11003,12 +11015,18 @@ export class AgentSession {
 		this._queueClearRecorded = recorded;
 		this._postCompactionDeferredSteeringMessages = [];
 		this._postCompactionDeferredFollowUpMessages = [];
-		const clearedDeliveries = this._queuedDeliveryTickets();
-		const clearedMessages = this.agent.peekQueuedMessages({ all: true });
-		this.agent.clearAllQueues();
-		this._releaseQueuedDeliveries(clearedDeliveries, "cleared");
-		this._settleRemovedCarriers(clearedMessages);
-		this.externalAdmission.dropQueued();
+		const queued = this.agent.peekQueuedMessages({ all: true });
+		if (options.inputOnly) {
+			const removed = queued.filter((message) => inputs.has(message));
+			for (const message of removed) this.agent.removeQueuedMessage(message);
+			this._settleRemovedCarriers(removed);
+		} else {
+			const clearedDeliveries = this._queuedDeliveryTickets();
+			this.agent.clearAllQueues();
+			this._releaseQueuedDeliveries(clearedDeliveries, "cleared");
+			this._settleRemovedCarriers(queued);
+			this.externalAdmission.dropQueued();
+		}
 		this._emitQueueUpdate();
 		const cleared = { steering, followUp } as ClearedQueue;
 		Object.defineProperty(cleared, "ordered", {
@@ -11486,9 +11504,13 @@ export class AgentSession {
 		if (projection.usable || projection.verdict !== "fits-after-compaction")
 			return charged(projection.liveContextTokens);
 		const source = await this.sessionManager.getBranch(undefined, { forCompaction: true });
-		const plan = planResumeSlice({ entries: source, projection, tokenScale });
+		const plan = planResumeSlice({
+			entries: source,
+			projection,
+			...(charge.downswitch ? { tokenScale } : {}),
+		});
 		if (!plan) return charged(projection.liveContextTokens);
-		await this.applyResumeSlice(plan, source);
+		await this.applyResumeSlice(plan, source, model);
 		return charged(this._projectSwitchFit(model, tokenScale).liveContextTokens);
 	}
 
@@ -11622,24 +11644,28 @@ export class AgentSession {
 		if (pending === undefined) return false;
 		if (!this.model) throw new RequiredCompactionError();
 
+		// The post-compaction transcript has no reported usage yet, so it is charged
+		// at the ratio the switch was admitted on (senpi#3447).
+		const tokenScale = this._pendingSwitchTokenScale;
+		const context = this._switchContextMessages();
 		await this._runPrePromptCompaction(
 			assistantMessage,
 			skipAbortedCheck,
 			inlineReason,
 			false,
 			false,
-			pendingSwitchKeepRecentTokens(pending.projection),
+			pendingSwitchKeepRecentTokens(pending.projection, {
+				chargedTokens: chargeContextTokens(context, tokenScale),
+				keepBudgetTokens: contextKeepBudgetTokens(context),
+			}),
 		);
 
-		// The post-compaction transcript has no reported usage yet, so it is charged
-		// at the ratio the switch was admitted on (senpi#3447).
-		const tokenScale = this._pendingSwitchTokenScale;
 		let projection = this._projectSwitchFit(pending.model, tokenScale);
 		if (!projection.usable) {
 			const source = await this.sessionManager.getBranch(undefined, { forCompaction: true });
 			const plan = planResumeSlice({ entries: source, projection, tokenScale });
 			if (plan) {
-				await this.applyResumeSlice(plan, source);
+				await this.applyResumeSlice(plan, source, pending.model);
 				projection = this._projectSwitchFit(pending.model, tokenScale);
 			}
 		}
@@ -11711,8 +11737,11 @@ export class AgentSession {
 		this._resumeCompactionRequirement = createResumeCompactionRequirement(projection);
 	}
 
-	/** Reduce an over-window restored context deterministically while the recorded transcript stays intact. */
-	async applyResumeSlice(plan: ResumeSlicePlan, source?: SessionEntry[]): Promise<void> {
+	/**
+	 * Reduce an over-window context deterministically while the recorded transcript stays intact. `switchedTo` is the
+	 * model a switch or a fallback fits it to; a restored session names none.
+	 */
+	async applyResumeSlice(plan: ResumeSlicePlan, source?: SessionEntry[], switchedTo?: Model<Api>): Promise<void> {
 		// The restored context this slice replaces is the agent's, so its user turns name the reply language.
 		this.sessionManager.appendCompaction(
 			plan.summary,
@@ -11725,23 +11754,19 @@ export class AgentSession {
 			source,
 		);
 		this.agent.state.messages = (await this.sessionManager.buildSessionContext()).messages;
-		this._resumeSlice = plan;
+		this._resumeSliceEvent = {
+			type: "resume_context_reduced",
+			tokensBefore: plan.tokensBefore,
+			tokensAfter: plan.tokensAfter,
+			droppedEntries: plan.droppedEntries,
+			notice: resumeSliceNotice(plan, switchedTo),
+		};
 		this._sessionLogger.info("resume_context_reduced", {
 			count: plan.droppedEntries,
 			tokensBefore: plan.tokensBefore,
 			tokensAfter: plan.tokensAfter,
 		});
-		this._emit(this._resumeSliceEvent(plan));
-	}
-
-	private _resumeSliceEvent(plan: ResumeSlicePlan): AgentSessionEvent {
-		return {
-			type: "resume_context_reduced",
-			tokensBefore: plan.tokensBefore,
-			tokensAfter: plan.tokensAfter,
-			droppedEntries: plan.droppedEntries,
-			notice: resumeSliceNotice(plan),
-		};
+		this._emit(this._resumeSliceEvent);
 	}
 
 	private _getSwitchFitCharge(model: Model<Api>): SwitchFitCharge {
@@ -15174,12 +15199,15 @@ export class AgentSession {
 					},
 				},
 				compact: (options) => {
+					void (async () => {
+					for (let invalidatedReruns = 0; ; invalidatedReruns++) {
+					this._compactionInvalidated = false;
 					const admission = this._claimPendingCompactionAdmission();
 					const controller = admission.controller;
 					const requestId = randomUUID();
-					void (async () => {
 						let outcome: "completed" | "failed" | "aborted" = "failed";
 						let compactionCompleted = false;
+						let rerun = false;
 						// Delivered once, after the operation settles: a throwing callback is the caller's own failure, never
 						// a second terminal callback or a compaction failure (senpi#7482 review).
 						let terminal:
@@ -15254,6 +15282,30 @@ export class AgentSession {
 								}
 							}
 						}
+						// A model change cancelled the summary a paused run waits for: it is made again on the new model, or the
+						// run would end without an answer (senpi#9649). The caller hears of the last attempt only.
+						if (
+							options?.continuesRun &&
+							outcome === "aborted" &&
+							this._compactionInvalidated &&
+							this._pendingCompactionAdmission === admission &&
+							invalidatedReruns < MAX_INVALIDATED_COMPACTION_RERUNS &&
+							!ledger.endedByPerson &&
+							!this._disposed
+						) {
+							this._sessionLogger.info("compaction_rerun_after_invalidation", {
+								reason: "extension",
+								rerun: invalidatedReruns + 1,
+							});
+							rerun = true;
+							continue;
+						}
+						if (options?.continuesRun && outcome === "aborted" && this._compactionInvalidated && !ledger.endedByPerson)
+							this._emit({
+								type: "continuation_error",
+								errorMessage:
+									"The model changed again while the conversation was being summarized, so your last message was not answered. Send it again.",
+							});
 						// Aborted after the summary was written: the caller must not go on with the run.
 						if (options?.continuesRun && terminal?.kind === "complete" && ledger.endedByPerson)
 							terminal = { kind: "error", error: new CompactionAbortError() };
@@ -15272,8 +15324,10 @@ export class AgentSession {
 							}
 							this._releasePendingCompactionAdmission(admission, outcome);
 							if (compactionCompleted) this._resumeQueuedMessagesAfterCompaction();
-							if (options?.continuesRun) this._settleCompactedRun();
+							if (options?.continuesRun && !rerun) this._settleCompactedRun();
 						}
+						return;
+					}
 					})();
 				},
 				beginCompaction: (options) => this._beginExtensionCompactionFeedback(options.reason),

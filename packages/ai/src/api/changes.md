@@ -1,3 +1,39 @@
+## 2026-12-18 - Keep foreign thinking out of Claude history
+
+### What changed
+
+- `packages/ai/src/api/transform-messages.ts` drops foreign thinking for Claude targets before text conversion, including subscription aliases. Other routes use the last segment of the effective model ID, or the profile name when a Bedrock application profile ARN hides the model. A `claude-code` or `claude-compatible` label does not make the target Claude, nor does a namespace. `packages/ai/src/api/anthropic-messages.ts` documents the resulting replay contract.
+
+### Why
+
+- Turning another model's reasoning into a visible assistant reply can trigger a `reasoning_extraction` refusal after a model switch.
+
+### Why an extension could not handle it
+
+- Direct Messages, Bedrock and gateway requests share the AI package transform. Once converted to text, reasoning cannot be distinguished from a visible answer.
+
+### Expected merge conflict zones
+
+- The cross-model thinking branch in `transform-messages.ts` and the message conversion documentation in `anthropic-messages.ts`.
+
+## 2026-10-26 - Generalize Responses tool-call ID serialization for all extension providers (senpi#4395)
+
+### What changed
+
+- `packages/ai/src/api/openai-responses-shared.ts`: Normalize tool call IDs for Responses-compatible providers and synthesize missing item IDs. Preserve valid same-model IDs; on model switches, omit the old ID for native OpenAI and Codex or replace it for compatible gateways. Replay native reasoning only for its originating model while retaining readable reasoning across switches.
+
+### Why
+
+The serializer previously gated foreign tool call ID normalization on a static set of built-in provider names. Some custom Responses-compatible gateways reject calls without an item ID. Same-provider model switches have a separate replay constraint: an original item ID may be paired with reasoning that is no longer replayed.
+
+### Why an extension could not handle it
+
+`packages/ai/src/api/openai-responses-shared.ts` owns wire serialization for Responses endpoints; extensions register model capabilities but cannot alter the internal transcript translation logic.
+
+### Expected merge conflict zones
+
+- LOW: `normalizeToolCallId` provider check and `function_call` object creation in `openai-responses-shared.ts`.
+
 ## 2026-12-25 - `pi-messages` leaves out `retainedAnswers` (senpi#9666)
 
 ### What changed
