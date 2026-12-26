@@ -376,9 +376,10 @@ export async function* queryWithAuthLane(input: AuthenticatedQueryInput): AsyncG
 	if (pool.accounts.length === 0) throw new ClaudeSignInRequiredError(signedOut);
 	let askedLegacyLongContext = false;
 	let preparedSlot: PreparedSlot | undefined;
+	let attemptedRevision: string | undefined;
 	yield* runFailover({
 		loginAfterRejection: () => preparedSlot?.loginAfterRejection?.() ?? "unchanged",
-		loginRevision: () => preparedSlot?.loginRevision,
+		loginRevision: () => preparedSlot?.loginRevision ?? attemptedRevision,
 		...(activeBoundary.sleep === undefined ? {} : { sleep: activeBoundary.sleep }),
 		accounts: pool.accounts,
 		recheckedAccounts: input.probe === true ? undefined : input.recheckedAccounts,
@@ -401,6 +402,7 @@ export async function* queryWithAuthLane(input: AuthenticatedQueryInput): AsyncG
 			}),
 		runAttempt: async (slot) => {
 			preparedSlot = undefined;
+			attemptedRevision = undefined;
 			if (retryAccountName !== slot.name) standardWindow = false;
 			retryAccountName = slot.name;
 			const authLane = laneFor(pool, slot);
@@ -409,7 +411,14 @@ export async function* queryWithAuthLane(input: AuthenticatedQueryInput): AsyncG
 			const accounts = pool.accounts.map((account) => ({ ...account }));
 			const prepared: PreparedSlot =
 				slot.store === "claude-cli"
-					? await prepareClaudeCliSlot(pool, slot, { query: input.query, options, signal: input.signal })
+					? await prepareClaudeCliSlot(pool, slot, {
+							query: input.query,
+							options,
+							signal: input.signal,
+							onRenewal: (revision) => {
+								attemptedRevision = revision;
+							},
+						})
 					: prepareEnvSlot(pool, slot);
 			preparedSlot = prepared;
 			options.env = { ...prepared.env, ...options.env };

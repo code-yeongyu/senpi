@@ -91,6 +91,8 @@ export type OwnerRun = {
 	readonly environment: NodeJS.ProcessEnv;
 	readonly cwd: string;
 	readonly signal: AbortSignal | undefined;
+	/** The revision of an expired login of this engine's own store, told before its renewal, which may fail the attempt. */
+	readonly onRenewal?: (loginRevision: string) => void;
 };
 
 /**
@@ -144,6 +146,7 @@ async function prepareOwnerLogin(dir: OwnerAccountDir, run: OwnerRun, linked: bo
 			read: () => readOwnerLogin(dir),
 			refresh: async (signal, current) => {
 				refreshing = current;
+				if (!linked) run.onRenewal?.(loginDigest(dir, current));
 				try {
 					await runOwnerRefresh(current.configDir, run, signal);
 				} catch (error) {

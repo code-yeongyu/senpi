@@ -136,7 +136,7 @@ async function stored(lane: Lane, name: string): Promise<AccountSlot | undefined
 }
 
 describe("senpi#5350 login_expired on the auth lane", () => {
-	it.each(["rejected", "missing"])("recovers the pinned account from a %s login", async (initial) => {
+	it.each(["rejected", "missing", "expired"])("recovers the pinned account from a %s login", async (initial) => {
 		const pinned = cliSlot("default");
 		const sibling = cliSlot("work", { blockReason: "rate_limit", blockedUntil: START + AUTH_BLOCK_REPROBE_MS });
 		let status: ClaudeCliAuthStatus =
@@ -150,20 +150,25 @@ describe("senpi#5350 login_expired on the auth lane", () => {
 			...(current as AnthropicSubscriptionCredential),
 			pinned: pinned.name,
 		}));
-		const writeLogin = (slot: typeof pinned, accessToken: string) => {
+		const writeLogin = (slot: typeof pinned, accessToken: string, expiresAt = START * 2) => {
 			const dir = accountDirFor(lane.agentDir, slot.dirId);
 			mkdirSync(dir, { recursive: true });
 			writeFileSync(
 				join(dir, ".credentials.json"),
-				JSON.stringify({ claudeAiOauth: { accessToken, expiresAt: START * 2 } }),
+				JSON.stringify({ claudeAiOauth: { accessToken, refreshToken: "synthetic-grant", expiresAt } }),
 			);
 		};
-		if (initial === "rejected") writeLogin(pinned, "synthetic-rejected");
+		// An expired login fails in its renewal, before the turn itself starts.
+		const writeFailedLogin = () => {
+			if (initial === "rejected") writeLogin(pinned, "synthetic-rejected");
+			if (initial === "expired") writeLogin(pinned, "synthetic-expired", START - 1);
+		};
+		writeFailedLogin();
 		expect((await runTurn()).stopReason).toBe("error");
 		const block = await stored(lane, pinned.name);
 		expect(block?.blockedUntil).toBe(START + AUTH_BLOCK_REPROBE_MS);
 
-		if (initial === "rejected") writeLogin(pinned, "synthetic-rejected");
+		writeFailedLogin();
 		writeLogin(sibling, "synthetic-sibling");
 		expect((await runTurn()).stopReason).toBe("error");
 		expect(lane.spawned).toEqual([pinned.name]);
