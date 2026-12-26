@@ -1,3 +1,105 @@
+## 2026-12-26 - Windows sessions without the native terminal run in a job object (senpi#9474, senpi#9480)
+
+### What changed
+
+- `manager.ts`, `runtime-session.ts`, `tools/spawn.ts`: wait for the shell pid that the job helper reports, and log a session that could not use a job (`bash_windows_job_fallback`).
+- `packages/pty`: the session owns the programs of its shell through a kill-on-close job object. Without Bun it keeps the process look-up, which now reads the exit code of `taskkill` and lists again after ending programs.
+
+### Why
+
+- Finding the programs through the start time of the shell and a process listing could take longer than a stop or a quit waits, and the programs kept running.
+
+### Why an extension could not handle it
+
+- This is the built-in terminal extension and the `packages/pty` runtime under it. The job must own the shell before its first instruction runs.
+
+### Expected merge conflict zones
+
+- LOW: the Windows start path in `packages/pty/src/pipe-fallback.ts` and the stop around it.
+
+## 2026-12-25 - A failed WSL launcher names the bundled shell in the terminal (senpi#9497)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/terminal/runtime-session.ts`, `tools/spawn.ts` and `tools/bash.ts`: a terminal session keeps the resolver's `failureHint` for a kept WSL launcher. The bash tool names it on a nonzero exit only when `wslLauncherFailed` says the launcher itself failed, `spawnCommandSession` names it when the session cannot be created, and `exitResult.error` of a session whose shell did not start carries it in its message.
+
+### Why
+
+- A registered WSL distribution can be broken and kept first without a probe; a failing command inside a working WSL must not get the hint, while a launcher failure names `SENPI_WINDOWS_SHELL=bundled`.
+
+### Why an extension could not handle it
+
+- The terminal tools resolve the shell and own the session exit text.
+
+### Expected merge conflict zones
+
+- LOW: session create options in `spawn.ts`, the nonzero-exit text in `tools/bash.ts` and the `exitResult` getter in `runtime-session.ts`.
+
+## 2026-12-25 - Every stop report says when programs may still be running (senpi#9795)
+
+### What changed
+
+- `stop-result.ts` (new): the typed result of a stop, and the one sentence that reports its doubt.
+- `manager.ts`: `stop()` returns that result instead of a boolean.
+- `stop-all.ts`, `extension.ts`, `tools/kill-bash.ts`: a full stop pairs each item with its result, and one function turns that into the report.
+- `tools/background-auto-reap.ts`, `session-bundle.ts`, `notify.ts`, `tools/context.ts`: the exit report must name what its stop could not account for.
+- `tools/child-placement.ts`, `packages/coding-agent/src/modes/rpc/tool-child/terminal-jobs.ts`: the tool child sends that warning to the server.
+- `tools/bash.ts`, `extension-state.ts`: an aborted command says what may remain, in its answer and in a notice for the next turn.
+- `command-monitor-source.ts`: a monitor's summary waits for its stop and carries the warning.
+- `tools/spawn.ts`: a refused launch adds the warning to its error.
+- `tools/spawn.ts`, `tools/bash.ts`, `tools/bash-output.ts`, `tools/kill-bash.ts`, `notify.ts`, `command-monitor-source.ts`, `durable-command.ts`: a shell that could not be started is reported as `start_error` with the reason (senpi#9796).
+- `../monitor-state-event.ts`: the `reaped` event gains the optional `programsWarning`.
+
+### Why
+
+- The session stop, auto-reap, the background exit notice, an aborted command and a monitor's deadline reported nothing although programs may still have been running.
+
+### Why an extension could not handle it
+
+- This is the built-in terminal extension and its tool-child job.
+
+### Expected merge conflict zones
+
+- LOW: `stopAllTerminalWork` in `stop-all.ts` and the exit listener in `tools/background-auto-reap.ts`.
+
+## 2026-12-26 - Terminal owner look-ups without a PowerShell module (senpi#3070)
+
+### What changed
+
+- `process-start-probe.ts`, `orphan-reaper.ts`: the shared commands from `utils/process-identity.ts`.
+
+### Why
+
+- The same search for a module can hang there.
+
+### Why an extension could not handle it
+
+- These look-ups belong to the core and to the RPC host.
+
+### Expected merge conflict zones
+
+- LOW: the win32 readers.
+
+## 2026-12-25 - A timed-out command's programs are ended on Windows, or reported (senpi#9691)
+
+### What changed
+
+- `packages/pty/src/pipe-fallback.ts`: the timeout calls `kill()` instead of ending only the shell, so on Windows it looks up and ends the programs too.
+- `tools/bash.ts`: on the Windows pipe fallback, a timed-out result says when programs may still be running, and why. The answer is still due 5 seconds after the timeout.
+- `tools/kill-bash.ts`: exports the sentence both tools use.
+
+### Why
+
+- A command that reached its timeout left its programs running, and the result did not say so.
+
+### Why an extension could not handle it
+
+- This is the built-in terminal extension, and the timeout belongs to the `packages/pty` runtime under it.
+
+### Expected merge conflict zones
+
+- LOW: the timed-out branch of `runForeground` in `tools/bash.ts`.
+
 ## 2026-12-26 - A background age notice waits for a wake that is coming (senpi#9759)
 
 ### What changed

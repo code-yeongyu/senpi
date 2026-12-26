@@ -1,3 +1,6 @@
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+
 // Test bootstrap: neutralize the developer's terminal-multiplexer environment
 // before any TUI test runs.
 //
@@ -36,3 +39,14 @@ if (process.env.TERM_PROGRAM === "herdr") {
 delete process.env.HERDR_ENV;
 delete process.env.HERDR_PANE_ID;
 delete process.env.HC_TERMINAL_ID;
+
+// Fullscreen paints at the refresh rate of the real display, and a wait for a frame that suits 60Hz is too short at
+// 30Hz. Every test therefore sees a 60Hz display; test/render-fps-cap.test.ts installs a helper of its own.
+if (process.platform === "darwin") {
+	const helper = createRequire(import.meta.url)(
+		fileURLToPath(
+			new URL(`../native/darwin/prebuilds/darwin-${process.arch}/darwin-platform.node`, import.meta.url),
+		),
+	);
+	helper.getDisplayRefreshRate = async () => 60;
+}

@@ -12,6 +12,104 @@
 
 ### Removed
 
+## [2026.12.26-9] - 2026-12-26
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.26-8] - 2026-12-26
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.26-7] - 2026-12-26
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- A cell that calls an extension's eval binding gets what the binding did even when the call is aborted while the binding finishes, instead of a cancellation error ([#9696](https://github.com/code-yeongyu/senpi/pull/9696))
+
+### Removed
+
+## [2026.12.26-6] - 2026-12-26
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.26-5] - 2026-12-26
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.26-4] - 2026-12-26
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.26-3] - 2026-12-26
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.26-2] - 2026-12-26
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
 ## [2026.12.26] - 2026-12-26
 
 ### Breaking Changes

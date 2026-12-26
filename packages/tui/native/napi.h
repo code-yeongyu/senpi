@@ -33,6 +33,7 @@ typedef int (PI_NAPI_CALL *napi_settle_deferred_fn)(napi_env, napi_deferred, nap
 typedef int (PI_NAPI_CALL *napi_create_error_fn)(napi_env, napi_value, napi_value, napi_value*);
 typedef napi_value (PI_NAPI_CALL *napi_callback)(napi_env, napi_callback_info);
 typedef int (PI_NAPI_CALL *napi_create_buffer_copy_fn)(napi_env, size_t, const void*, void**, napi_value*);
+typedef int (PI_NAPI_CALL *napi_create_double_fn)(napi_env, double, napi_value*);
 typedef int (PI_NAPI_CALL *napi_create_function_fn)(napi_env, const char*, size_t, napi_callback, void*, napi_value*);
 typedef int (PI_NAPI_CALL *napi_create_string_utf8_fn)(napi_env, const char*, size_t, napi_value*);
 typedef int (PI_NAPI_CALL *napi_create_string_utf16_fn)(napi_env, const uint16_t*, size_t, napi_value*);

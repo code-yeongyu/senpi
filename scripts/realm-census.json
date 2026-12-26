@@ -542,6 +542,10 @@
       "class": "per-copy-safe",
       "reason": "closure over the answer already read from the registry; a split only reads it once more"
     },
+    "packages/agent/src/harness/env/windows-process-tree.ts#PROCESS_TREE_QUERY": {
+      "class": "constant",
+      "reason": "schema or descriptor built once at load; never written after load"
+    },
     "packages/agent/src/harness/env/windows-process-tree.ts#PROTECTED_IMAGES": {
       "class": "constant",
       "reason": "lookup collection filled at load; never written after load"
@@ -3741,6 +3745,10 @@
       "class": "constant",
       "reason": "lookup collection filled at load; never written after load"
     },
+    "packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/ambient-login.ts#remembered": {
+      "class": "per-copy-safe",
+      "reason": "an answer remembered for an hour; another copy asks once itself and gets the same one"
+    },
     "packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/auth-environment.ts#AMBIENT_STRIPPED": {
       "class": "constant",
       "reason": "lookup collection filled at load; never written after load"
@@ -4245,7 +4253,7 @@
       "class": "constant",
       "reason": "lookup data literal; never written after load"
     },
-    "packages/coding-agent/src/core/extensions/builtin/compaction/opaque-signatures.ts#OPAQUE_SIGNATURE_FIELD": {
+    "packages/coding-agent/src/core/extensions/builtin/compaction/opaque-signatures.ts#OPAQUE_SIGNATURE_FIELDS": {
       "class": "constant",
       "reason": "lookup collection filled at load; never written after load"
     },
@@ -8193,6 +8201,10 @@
       "class": "constant",
       "reason": "lookup data literal; never written after load"
     },
+    "packages/coding-agent/src/core/tool-info.ts#projections": {
+      "class": "per-copy-safe",
+      "reason": "WeakMap from the registry maps this copy's own sessions built to their projection; a split only projects a registry once per copy"
+    },
     "packages/coding-agent/src/core/tools/bash-schema.ts#bashOutputSchema": {
       "class": "constant",
       "reason": "schema or descriptor built once at load; never written after load"
@@ -8452,6 +8464,10 @@
     "packages/coding-agent/src/core/webview/webview-readiness.ts#DEFAULT_READINESS": {
       "class": "constant",
       "reason": "lookup data literal; never written after load"
+    },
+    "packages/coding-agent/src/core/webview/windows-chrome-tree.ts#CHROME_PROCESS_QUERY": {
+      "class": "constant",
+      "reason": "schema or descriptor built once at load; never written after load"
     },
     "packages/coding-agent/src/core/webview/windows-chrome-tree.ts#PROTECTED_IMAGES": {
       "class": "constant",
@@ -11314,6 +11330,10 @@
       "class": "per-copy-safe",
       "reason": "closure over the start answers already known per path; a split only starts the shell once more"
     },
+    "packages/coding-agent/src/utils/bundled-shell.ts#damagedFile": {
+      "class": "per-copy-safe",
+      "reason": "closure over the shell content answers of this process; a split only reads the files once more"
+    },
     "packages/coding-agent/src/utils/changelog.ts#INLINE_MARKDOWN_LINK_RE": {
       "class": "per-copy-safe",
       "reason": "g/y regex; lastIndex is reset or consumed by this copy's own callers only"
@@ -11633,6 +11653,14 @@
     "packages/pty/src/screen.ts#XtermTerminal": {
       "class": "constant",
       "reason": "value computed or aliased at load; never written after load"
+    },
+    "packages/pty/src/process-tree.ts#PROTECTED_IMAGES": {
+      "class": "constant",
+      "reason": "lookup data literal; never written after load"
+    },
+    "packages/pty/src/windows-job-supervisor.ts#supervisorFailures": {
+      "class": "per-copy-safe",
+      "reason": "process-wide cache of supervisors that failed before starting a shell; each copy remembering its own failure only repeats the fallback, never a second launch"
     },
     "packages/senpi-codemode/src/bridge/kernel-tools-protocol.ts#describeResultSchema": {
       "class": "constant",
@@ -12420,13 +12448,9 @@
       "class": "constant",
       "reason": "intrinsic constructor read at load; never written after load"
     },
-    "packages/senpi-codemode/src/kernels/js/windows-tree-kill-host.ts#PROTECTED_IMAGES": {
+    "packages/senpi-codemode/src/kernels/js/windows-tree-kill-shared.mjs#PROTECTED_IMAGES": {
       "class": "constant",
       "reason": "lookup collection filled at load; never written after load"
-    },
-    "packages/senpi-codemode/src/kernels/js/windows-tree-kill.js#PROTECTED_IMAGES": {
-      "class": "per-copy-safe",
-      "reason": "kernel-side module evaluated inside the JS kernel worker or child process, not in the engine realm"
     },
     "packages/senpi-codemode/src/kernels/js/windows-tree-kill.js#cleanupExecFile": {
       "class": "per-copy-safe",
@@ -12883,6 +12907,14 @@
     "packages/tui/src/components/markdown-source.ts#tokenSources": {
       "class": "per-copy-safe",
       "reason": "side table keyed by objects this copy creates and reads; a key from another copy is never presented to it"
+    },
+    "packages/tui/src/components/markdown.ts#BLANK_LINE_ENDS": {
+      "class": "constant",
+      "reason": "lookup collection filled at load; never written after load"
+    },
+    "packages/tui/src/components/markdown.ts#SETTLED_BY_NEXT": {
+      "class": "constant",
+      "reason": "lookup collection filled at load; never written after load"
     },
     "packages/tui/src/components/markdown.ts#blockMathTokenizer": {
       "class": "constant",

@@ -1,10 +1,11 @@
 import { once } from "node:events";
 import { realpathSync } from "node:fs";
-import { chmod, mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { chmod, type FileHandle, mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { gcHostEndpoints } from "../../src/modes/rpc/host-gc.ts";
+import { RPC_LAUNCH_ID } from "../../src/modes/rpc/rpc-auth-proof.ts";
 import { PublicRpcConnection } from "../../src/modes/rpc/rpc-public-auth.ts";
 import { RpcPublicEndpoint } from "../../src/modes/rpc/rpc-public-key.ts";
 import { Peer, sandbox, teardown } from "./rpc-public-auth-harness.ts";
@@ -13,6 +14,8 @@ import { Peer, sandbox, teardown } from "./rpc-public-auth-harness.ts";
 // (the code under test included) through these per-test hooks, which run before the real call.
 const fsHooks = vi.hoisted(() => ({
 	beforeOpen: undefined as ((path: string) => Promise<void> | void) | undefined,
+	afterOpen: undefined as ((path: string, handle: FileHandle) => Promise<void> | void) | undefined,
+	beforeLink: undefined as (() => void) | undefined,
 	lstatUid: undefined as ((path: string) => number | undefined) | undefined,
 }));
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -21,7 +24,13 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 		...actual,
 		open: async (path: string, flags?: string | number, mode?: number) => {
 			await fsHooks.beforeOpen?.(path);
-			return actual.open(path, flags, mode);
+			const handle = await actual.open(path, flags, mode);
+			await fsHooks.afterOpen?.(path, handle);
+			return handle;
+		},
+		link: async (existing: string, path: string) => {
+			fsHooks.beforeLink?.();
+			return actual.link(existing, path);
 		},
 		lstat: async (path: string) => {
 			const info = await actual.lstat(path);
@@ -34,10 +43,16 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => {
 	fsHooks.beforeOpen = undefined;
+	fsHooks.afterOpen = undefined;
+	fsHooks.beforeLink = undefined;
 	fsHooks.lstatUid = undefined;
 	vi.restoreAllMocks();
 	for (const close of cleanup.splice(0).reverse()) await close();
 });
+
+const refuseHardLinks = () => {
+	throw Object.assign(new Error("ENOTSUP: operation not supported, link"), { code: "ENOTSUP" });
+};
 
 async function endpoint() {
 	const qa = await sandbox();
@@ -69,8 +84,63 @@ describe.skipIf(process.platform === "win32")("public RPC launch key records", (
 		await writeFile(qa.endpoint.recordPath, "sentinel", { mode: 0o600 });
 		await expect(qa.endpoint.publish()).rejects.toMatchObject({ code: "key_publication_failed" });
 		expect(await readFile(qa.endpoint.recordPath, "utf8")).toBe("sentinel");
+		expect(await readdir(join(qa.agentDir, "rpc", "keys"))).toEqual([qa.endpoint.launchId]);
 		await qa.endpoint.dispose();
 		expect(await readFile(qa.endpoint.recordPath, "utf8")).toBe("sentinel");
+	});
+
+	// senpi#7739: an access step that listed `rpc/keys` while a host published read an empty record and refused it.
+	it("shows a reader the whole record or none while it is written", async () => {
+		const qa = await endpoint();
+		const keys = join(qa.agentDir, "rpc", "keys");
+		const publishedIds = async () => {
+			const names = (await readdir(keys)).filter((name) => RPC_LAUNCH_ID.test(name));
+			const records = await Promise.all(names.map((name) => readFile(join(keys, name), "utf8")));
+			return records.map((record) => (record === "" ? "empty record" : JSON.parse(record).launch_id));
+		};
+		const seenWhileWriting: unknown[] = [];
+		fsHooks.afterOpen = async (path) => {
+			if (path.includes(qa.endpoint.launchId)) seenWhileWriting.push(await publishedIds());
+		};
+
+		await qa.endpoint.publish();
+
+		expect(seenWhileWriting).toEqual([[]]);
+		expect(await publishedIds()).toEqual([qa.endpoint.launchId]);
+		expect(await readdir(keys)).toEqual([qa.endpoint.launchId]);
+	});
+
+	it("publishes on a file system without hard links", async () => {
+		const qa = await endpoint();
+		fsHooks.beforeLink = refuseHardLinks;
+		await qa.endpoint.publish();
+		expect(JSON.parse(await readFile(qa.endpoint.recordPath, "utf8")).launch_id).toBe(qa.endpoint.launchId);
+		expect(await readdir(join(qa.agentDir, "rpc", "keys"))).toEqual([qa.endpoint.launchId]);
+	});
+
+	it("takes an unfinished record along when the process exits on a file system without hard links", async () => {
+		const qa = await endpoint();
+		const others = process.listeners("exit");
+		let left: string[] | undefined;
+		fsHooks.beforeLink = refuseHardLinks;
+		fsHooks.afterOpen = (path, handle) => {
+			if (path !== qa.endpoint.recordPath) return;
+			handle.sync = async () => {
+				for (const listener of process.listeners("exit")) if (!others.includes(listener)) listener(0);
+				left = await readdir(join(qa.agentDir, "rpc", "keys"));
+			};
+		};
+		await qa.endpoint.publish();
+		expect(left).toEqual([]);
+	});
+
+	it("leaves no record behind when it is disposed while it publishes", async () => {
+		const qa = await endpoint();
+		fsHooks.afterOpen = async (path) => {
+			if (path.includes(qa.endpoint.launchId)) await qa.endpoint.dispose();
+		};
+		await qa.endpoint.publish();
+		expect(await readdir(join(qa.agentDir, "rpc", "keys"))).toEqual([]);
 	});
 
 	it("holds answers until fsync and mode verification finish", async () => {
@@ -84,7 +154,7 @@ describe.skipIf(process.platform === "win32")("public RPC launch key records", (
 			reached = resolve;
 		});
 		fsHooks.beforeOpen = async (path) => {
-			if (path === qa.endpoint.recordPath) {
+			if (path.includes(qa.endpoint.launchId)) {
 				reached();
 				await held;
 			}
@@ -160,8 +230,12 @@ describe.skipIf(process.platform === "win32")("public RPC launch key records", (
 			JSON.stringify({ ...live, launch_id: reused, process_start: "Thu Jan  1 00:00:00 1970" }),
 			{ mode: 0o600 },
 		);
+		// A host killed while it published leaves its staged file; one whose writer still runs is about to be linked.
+		const abandoned = `.${dead}.2147483647.tmp`;
+		const staging = `.${reused}.${process.pid}.tmp`;
+		for (const name of [abandoned, staging]) await writeFile(join(keys, name), "", { mode: 0o600 });
 		await gcHostEndpoints(qa.agentDir);
-		expect(await readdir(keys)).toEqual([qa.endpoint.launchId]);
+		expect((await readdir(keys)).sort()).toEqual([staging, qa.endpoint.launchId].sort());
 	});
 
 	// senpi#8005: on Linux `ps lstart` moves with the boot clock, so a live host's start can drift past the tolerance.

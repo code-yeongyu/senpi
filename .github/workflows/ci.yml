@@ -1143,7 +1143,7 @@ jobs:
     # Caps as in windows-combined: 2x the slowest step time over the last 10 main runs, floor 2 minutes (RPC host
     # ensure 79 s -> 3, lifecycle 107 s -> 4, host CLI 69 s -> 3; every other suite 2). The pipe host identity
     # regression (senpi#7571), new and unmeasured, starts two pipe hosts: 4. Job cap = suite step caps + 10.
-    timeout-minutes: 44
+    timeout-minutes: 46
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1360,6 +1360,13 @@ jobs:
         id: rpc_process_identity
         timeout-minutes: 2
         run: node ../../scripts/run-tests.mjs vitest run test/suite/process-identity.test.ts --reporter=verbose
+        working-directory: packages/coding-agent
+
+      - name: Run Windows process look-up tests
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.rpc_test_temp_snapshot.outcome == 'success' }}
+        id: rpc_process_lookups
+        timeout-minutes: 2
+        run: node ../../scripts/run-tests.mjs vitest run test/windows-process-query.win32.test.ts --reporter=verbose
         working-directory: packages/coding-agent
 
       # endpoint.json written and read back on Windows paths: registry_version, endpoint_kind, and a

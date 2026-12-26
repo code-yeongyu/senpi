@@ -1,3 +1,5 @@
+import { isSshSession } from "./ssh-session.ts";
+
 /** Lines moved per mouse-wheel event, or `"auto"` to accelerate fast wheel spins. */
 export type WheelScrollLines = number | "auto";
 
@@ -16,13 +18,7 @@ const MAX_AUTO_LINES = 6;
  * is unknown, usually send one event per wheel notch.
  */
 function terminalAcceleratesWheel(): boolean {
-	const env = process.env;
-	return (
-		process.platform === "darwin" &&
-		env.SSH_CONNECTION === undefined &&
-		env.SSH_CLIENT === undefined &&
-		env.SSH_TTY === undefined
-	);
+	return process.platform === "darwin" && !isSshSession();
 }
 
 /**
