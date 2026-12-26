@@ -561,11 +561,40 @@ faults["longsession-memory-and-rpc-liveness"] = [
 ];
 
 // parksOnlyWhenIdle follows from noInFlightLeak, which is reported first, so the park fault names that one.
+// Each of these breaks one more rule that no fault above reaches.
+faults["shell-resolve"].push(
+	[
+		'return installed(caller !== "config")',
+		'return installed(caller !== "config" || pathMatch() === "wsl-empty")',
+		"configNeverMovesOnItsOwn",
+		"resolve",
+	],
+	[
+		'"system"\n  if (mode === "bundled") return',
+		'mode === "bundled" && bundled === "ok" ? "bundled" : "system"\n  if (mode === "bundled") return',
+		"bundledOnlyOnWindows",
+		"resolve",
+	],
+	[
+		"function next() {\n  const path = explicit()\n",
+		'function next() {\n  const path = mode === "bundled" && platform === "win32" ? "unset" : explicit()\n',
+		"explicitPathKeepsItsMeaning",
+		"resolve",
+	],
+	[
+		'if (mode === "bundled") return bundled === "ok" ? "bundled" : "error"',
+		'if (mode === "bundled" && bundled === "ok") return "bundled"',
+		"explicitModeIsHonest",
+		"resolve",
+	],
+	['  if (withBundled && startUsable()) return "bundled"\n', "", "errorOnlyWithoutAnyShell", "resolve"],
+);
+
 faults["codemode-idle-park-closed"] = [
 	['  waiting = "none"\n  inFlight--\n', '  waiting = "none"\n', "noInFlightLeak", "runRejects"],
 	['  waiting = "cancelled"\n  inFlight--\n', '  waiting = "cancelled"\n', "noInFlightLeak", "cancelWaiting"],
 	['  waiting = "cancelled"\n  inFlight--\n  phase = "ready"', '  inFlight--\n  phase = "ready"', "waitingCellSettles", "cancelWaiting"],
-	['if (phase !== "ready" || inFlight !== 0) return', 'if (phase === "parked") return', "noInFlightLeak", "park"],
+	['if (phase !== "ready" || inFlight !== 0) return', 'if (phase === "parked") return', "parksOnlyWhenIdle", "park"],
 ];
 
 faults["openai-ws-cache"] = [

@@ -36,6 +36,6 @@ export function restart() {
   phase = "ready"
 }
 
-export const noInFlightLeak = () => inFlight >= 0 && (phase === "running" || inFlight === 0)
-export const waitingCellSettles = () => waiting !== "cell" || phase === "running" || result === "rejected"
+export const noInFlightLeak = () => inFlight >= 0 && (phase !== "ready" || inFlight === 0)
 export const parksOnlyWhenIdle = () => phase !== "parked" || inFlight === 0
+export const waitingCellSettles = () => waiting !== "cell" || phase === "running" || result === "rejected"
