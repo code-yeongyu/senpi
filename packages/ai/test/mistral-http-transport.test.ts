@@ -3,7 +3,7 @@ import { Type } from "typebox";
 import { describe, expect, it } from "vitest";
 import { stream as streamMistral } from "../src/api/mistral-conversations.ts";
 import { getModel, normalizeContext } from "../src/compat.ts";
-import type { Api, FetchFunction, Model, ProviderResponse } from "../src/types.ts";
+import type { Api, AssistantMessage, FetchFunction, Model, ProviderResponse, UserMessage } from "../src/types.ts";
 import { isRetryableAssistantError } from "../src/utils/retry.ts";
 
 const PI_USER_AGENT = `pi (${platform()} ${release()}; ${arch()})`;
@@ -38,6 +38,76 @@ function createTerminalEvent(finishReason = "stop") {
 }
 
 describe("Mistral HTTP transport", () => {
+	const nextQuestion: UserMessage = { role: "user", content: "Next question", timestamp: 4 };
+	it.each([
+		{ ending: "ends with an assistant message", tail: [], prefixes: [false, true] },
+		{ ending: "ends with a user message", tail: [nextQuestion], prefixes: [false, false] },
+		{
+			ending: "ends with an assistant message after a request hook drops the tail",
+			tail: [nextQuestion],
+			onPayload: (payload: unknown) => {
+				const request = payload as { messages: unknown[] };
+				return { ...request, messages: request.messages.slice(0, -1) };
+			},
+			prefixes: [false, true],
+		},
+	])("sends the right continuation prefixes when the request $ending", async ({ tail, onPayload, prefixes }) => {
+		const model: Model<"mistral-conversations"> = {
+			id: "test-mistral",
+			name: "Test Mistral",
+			api: "mistral-conversations",
+			provider: "mistral",
+			baseUrl: "https://api.mistral.ai",
+			reasoning: false,
+			input: ["text"],
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			contextWindow: 128_000,
+			maxTokens: 16_384,
+		};
+		const assistant = (text: string, timestamp: number): AssistantMessage => ({
+			role: "assistant",
+			api: model.api,
+			provider: model.provider,
+			model: model.id,
+			content: [{ type: "text", text }],
+			usage: {
+				input: 0,
+				output: 0,
+				cacheRead: 0,
+				cacheWrite: 0,
+				totalTokens: 0,
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+			},
+			stopReason: "stop",
+			timestamp,
+		});
+		let body = "";
+		const message = await streamMistral(
+			model,
+			normalizeContext({
+				messages: [
+					{ role: "user", content: "First question", timestamp: 0 },
+					assistant("Earlier answer", 1),
+					{ role: "user", content: "Continue", timestamp: 2 },
+					assistant("Partial answer", 3),
+					...tail,
+				],
+			}),
+			{
+				apiKey: "test",
+				onPayload,
+				fetch: async (_input, init) => {
+					body = String(init?.body);
+					return createSseResponse([createTerminalEvent()]);
+				},
+			},
+		).result();
+
+		expect(message.stopReason, message.errorMessage).toBe("stop");
+		const { messages } = JSON.parse(body) as { messages: { role: string; prefix?: boolean }[] };
+		expect(messages.filter(({ role }) => role === "assistant").map(({ prefix }) => prefix)).toEqual(prefixes);
+	});
+
 	it("serializes SDK-style payloads to the Mistral wire format", async () => {
 		const model = getModel("mistral", "mistral-large-latest");
 		const context = normalizeContext({
