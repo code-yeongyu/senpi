@@ -86,7 +86,7 @@ export async function createRuntime(
 	handles?: HandleRegistry,
 ): Promise<SessionRuntime> {
 	const projectTrusted = typeof ctx.isProjectTrusted === "function" ? ctx.isProjectTrusted() : false;
-	const loaded = await loadCodemodeSettings({ cwd: ctx.cwd, projectTrusted });
+	const loaded = await loadCodemodeSettings({ cwd: ctx.cwd, agentDir: ctx.agentDir, projectTrusted });
 	const trusted = withoutUntrustedInterpreter(
 		loaded.settings,
 		loaded.source,

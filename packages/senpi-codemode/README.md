@@ -282,11 +282,13 @@ While `sandbox.enabled` is `false` (the default) the `isolate` field is absent f
 
 ## Settings
 
-Configuration is loaded in this order:
+Codemode loads the first available settings file in this order:
 
-1. `.senpi/codemode.json` in the session working directory
-2. `~/.senpi/agent/codemode.json`
-3. Built-in defaults
+1. `.senpi/codemode.json` in the session working directory, if the project is trusted
+2. `codemode.json` in the session's active agent directory (for example, `~/.omo/agent/codemode.json` in OmO)
+3. `~/.senpi/agent/codemode.json`, as a fallback when the active agent directory is elsewhere
+
+If no settings file is found, Codemode uses built-in defaults.
 
 ```json
 {

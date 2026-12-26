@@ -1,6 +1,6 @@
 import { access, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { resolve } from "node:path";
 import type { Static } from "typebox";
 import { Type } from "typebox";
 import { Check } from "typebox/value";
@@ -117,6 +117,7 @@ export type ResolvedCodemodeSettings = CodemodeSettings & {
 
 export interface LoadCodemodeSettingsOptions {
 	readonly cwd?: string;
+	readonly agentDir?: string;
 	readonly homeDir?: string;
 	/** The session's decided project trust: the project's codemode file is read only when true. */
 	readonly projectTrusted: boolean;
@@ -182,8 +183,15 @@ export const defaultCodemodeSettings: ResolvedCodemodeSettings = {
 export async function loadCodemodeSettings(options: LoadCodemodeSettingsOptions): Promise<LoadedCodemodeSettings> {
 	const cwd = options.cwd ?? process.cwd();
 	const homeDir = options.homeDir ?? homedir();
-	const userFile = join(homeDir, ".senpi", "agent", "codemode.json");
-	const candidates = options.projectTrusted ? [join(cwd, ".senpi", "codemode.json"), userFile] : [userFile];
+	const projectFile = resolve(cwd, ".senpi", "codemode.json");
+	const legacyUserFile = resolve(homeDir, ".senpi", "agent", "codemode.json");
+	const agentDir = options.agentDir;
+	const userFile = agentDir?.trim() ? resolve(agentDir, "codemode.json") : legacyUserFile;
+	const candidates = new Set([projectFile, userFile, legacyUserFile]);
+	if (!options.projectTrusted) {
+		// The active agent directory can also resolve to the project's config directory.
+		candidates.delete(projectFile);
+	}
 
 	for (const candidate of candidates) {
 		if (!(await fileExists(candidate))) {
