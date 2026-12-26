@@ -107,6 +107,26 @@ describe("eval argument validator", () => {
 		});
 	});
 
+	// senpi#6618: a quoting slip such as `"js\""` must not surface the anyOf dump.
+	it("recovers an enabled language from quote and whitespace junk, and treats any other junk as omitted", () => {
+		for (const [language, recovered] of [
+			['js"', "js"],
+			["'py'", "py"],
+			[" `js` \n", "js"],
+		] as const) {
+			expect(validate(tool, { ...run, language })).toEqual({ ...run, language: recovered });
+		}
+		for (const language of ["javascript", 'rb"', '""']) {
+			const lines = validationLines(tool, { ...run, language });
+			expect(lines.map(({ field, keyword }) => ({ field, keyword }))).toEqual([
+				{ field: "language", keyword: "required" },
+			]);
+			// Execution infers an omitted language itself, so none is left in the validated arguments (senpi#9333).
+			const inferable = { code: "const total = 1 + 1;", summary: run.summary };
+			expect(validate(tool, { ...inferable, language })).toEqual(inferable);
+		}
+	});
+
 	// senpi#9330: cell_id addresses a cell for peek and stop; a run never reads it, so an empty one must not refuse the run.
 	it("runs a call that carries an empty cell_id, dropping the field", () => {
 		const actions: JsonObject[] = [{}, { action: "run" }];

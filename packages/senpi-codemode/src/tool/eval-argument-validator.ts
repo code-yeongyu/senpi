@@ -2,19 +2,22 @@ import { type JsonObject, registerToolArgumentValidator, validateToolArguments }
 import type { TSchema } from "typebox";
 import { inferEvalLanguage } from "./eval-language-inference.ts";
 import { type EvalRunField, evalRunFieldRequiredMessage, normalizeEvalSummary } from "./eval-request.ts";
-import type { EvalLanguage } from "./types.ts";
+import { type EvalLanguage, evalLanguageOrder } from "./types.ts";
 
 type EvalArgumentValidator = Parameters<typeof registerToolArgumentValidator>[1];
 type EvalArgumentError = NonNullable<EvalArgumentValidator["errors"]>[number];
 
 const RUN_FIELDS: readonly EvalRunField[] = ["language", "code", "summary"];
 
+// A run language inside the quote and whitespace junk a quoting slip leaves around it (senpi#6618).
+const JUNK_WRAPPED_LANGUAGE = /^[\s"'`]*(.*?)[\s"'`]*$/su;
+
 /**
  * Owns eval argument validation (senpi#5138). A run call (action omitted or "run") missing a run field fails with
  * one teaching error per missing field, before the generic anyOf validation whose per-branch dump a model cannot act
  * on. Every other call goes through the generic validation and coercion unchanged: a failure there rethrows the generic
  * path's own error, so its message (and the `Received arguments` block) is byte-for-byte what an unregistered schema gets.
- * A run call is repaired first (an empty cell_id dropped, an inferable language assumed); a repair stands only for a
+ * A run call is repaired first (an empty cell_id dropped, a junk-wrapped language recovered, an inferable one assumed); a repair stands only for a
  * call that validates. `startedLanguages` reads the languages the session has run so far, at each validation.
  */
 export function registerEvalArgumentValidator(
@@ -32,6 +35,7 @@ export function registerEvalArgumentValidator(
 	const validate: EvalArgumentValidator = (value) => {
 		const callerArguments = structuredClone(value);
 		const droppedCellId = dropEmptyRunCellId(value);
+		const recovered = recoverRunLanguage(value, languages);
 		const inferred = assumeInferableLanguage(value, languages, startedLanguages());
 		const missing = missingRunFieldErrors(value, languages);
 		if (missing.length > 0) {
@@ -44,7 +48,7 @@ export function registerEvalArgumentValidator(
 			coerced = genericValidate(value);
 		} catch (error) {
 			// A repair stands only for a call that validates; otherwise report what the caller sent.
-			if (droppedCellId || inferred) genericValidate(callerArguments);
+			if (droppedCellId || recovered || inferred) genericValidate(callerArguments);
 			throw error;
 		}
 		// A registered validator's input is what the caller returns, so the generic coercion lands in place.
@@ -62,8 +66,24 @@ export function registerEvalArgumentValidator(
 }
 
 /**
+ * A run language wrapped in quote or whitespace junk (`js"`, ` 'py' `) is that language when it is enabled. Any other
+ * string that is not a language counts as omitted, so inference or the missing-language teaching error applies instead
+ * of the generic anyOf dump (senpi#6618). An exact language, enabled or not, is left to the schema. True when changed.
+ */
+function recoverRunLanguage(value: unknown, languages: readonly EvalLanguage[]): boolean {
+	if (!isRunCall(value)) return false;
+	const language = value.language;
+	if (typeof language !== "string" || evalLanguageOrder.some((known) => known === language)) return false;
+	const token = JUNK_WRAPPED_LANGUAGE.exec(language)?.[1];
+	const enabled = languages.find((candidate) => candidate === token);
+	if (enabled === undefined) delete value.language;
+	else value.language = enabled;
+	return true;
+}
+
+/**
  * Assumes the language an omitted run language would be filled with (senpi#5154), so the missing-field check and the
- * generic validation judge the call that will run. An explicit language is never changed.
+ * generic validation judge the call that will run. An explicit language is never changed here.
  */
 function assumeInferableLanguage(
 	value: unknown,
