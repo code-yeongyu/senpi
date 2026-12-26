@@ -7,10 +7,14 @@ import {
 import type { ConfigReferenceFileReader } from "./config-reference-file.ts";
 import { resolveConfigReference } from "./config-reference-resolver.ts";
 import { configContextEnv } from "./provider-api-key-auth.ts";
-import { createStatusReferenceReader, ReferenceCheckTimeoutError } from "./status-reference-reader.ts";
+import {
+	createStatusReferenceReader,
+	ReferenceCheckNotStartedError,
+	ReferenceCheckTimeoutError,
+} from "./status-reference-reader.ts";
 
-/** Why a key reference is not usable now: the engine refuses it, or its file did not answer the status check in time. */
-export type KeyReferenceProblem = ConfigReferenceReason | "timed-out";
+/** Why a key reference is not usable now: refused by the engine, timed out while reading, or not checked because read slots were full. */
+export type KeyReferenceProblem = ConfigReferenceReason | "timed-out" | "not-checked";
 
 export type ReadStoredForStatus = (readFile: ConfigReferenceFileReader) => Promise<Credential | undefined>;
 
@@ -40,6 +44,7 @@ export async function apiKeyReferenceRefusal(sources: ApiKeySources): Promise<Ke
 		await resolveConfigReference(key, undefined, env, readFile);
 		return undefined;
 	} catch (error) {
+		if (error instanceof ReferenceCheckNotStartedError) return "not-checked";
 		if (error instanceof ReferenceCheckTimeoutError) return "timed-out";
 		const reason = configReferenceReasonOf(error);
 		if (reason === undefined) throw error;
