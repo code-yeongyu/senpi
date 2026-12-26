@@ -919,6 +919,11 @@ export type AgentSessionEvent =
 			scope: "turn" | "session";
 			/** Set when a usage limit caused the switch: `model` binds one model, `account` the whole provider. */
 			limit?: "model" | "account";
+			/**
+			 * Under `turn`: when the limit on `from` resets (epoch ms), if it said so. A return that would shorten the
+			 * conversation waits until then (senpi#9751).
+			 */
+			limitResetAt?: number;
 	  }
 	| { type: "retry_fallback_succeeded"; model: string; chainKey: string }
 	| {

@@ -81,6 +81,7 @@ export interface RetryFallbackControllerDeps {
 					reason: FallbackReason;
 					scope: FallbackScope;
 					limit?: UsageLimitScope;
+					limitResetAt?: number;
 			  }
 			| { type: "retry_fallback_reverted"; from: string; to: string; cause?: FallbackRevertCause }
 			| {

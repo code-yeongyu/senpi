@@ -178,7 +178,7 @@ import { formatProviderFailure } from "../../core/provider-failure.ts";
 import { failureAlreadyDescribed, headNoticeShownElsewhere } from "./provider-error-description.ts";
 import type { ResourceDiagnostic } from "../../core/resource-loader.ts";
 import { describeFallbackExhaustion } from "../../core/retry-fallback/exhaustion.ts";
-import { usageLimitCause } from "../../core/retry-fallback/usage-limit.ts";
+import { formatResetTime, usageLimitCause } from "../../core/retry-fallback/usage-limit.ts";
 import { formatMissingSessionCwdPrompt, MissingSessionCwdError } from "../../core/session-cwd.ts";
 import { createSessionLogger, type SessionLogger } from "../../core/session-log.ts";
 import {
@@ -6371,10 +6371,14 @@ export class InteractiveMode {
 				} else {
 					this.fallbackAppliedBeforeRetryStart = true;
 				}
+				const orAfterReset =
+					event.limitResetAt === undefined
+						? ""
+						: `, or after its limit resets (${formatResetTime(event.limitResetAt)}) if going back before would shorten the conversation`;
 				this.showNoticeBox({
 					title: `⇄ Model fallback · ${event.from} → ${event.to}`,
 					tone: "warning",
-					why: `${usageLimitCause(event.from, event.limit) ?? `Retry switched models (${event.reason})`}; the turn continues on ${event.to}${event.scope === "turn" ? `, and the next turn starts on ${event.from} again` : ""}.`,
+					why: `${usageLimitCause(event.from, event.limit) ?? `Retry switched models (${event.reason})`}; the turn continues on ${event.to}${event.scope === "turn" ? `, and the next turn starts on ${event.from} again${orAfterReset}` : ""}.`,
 				});
 				this.setExtensionStatus(FALLBACK_STATUS_KEY, `fallback: ${event.to}`);
 				// Provider/model failover ends any external-owner delegation episode:

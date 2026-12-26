@@ -20,7 +20,7 @@ import {
 } from "../core/extensions/error-notice.ts";
 import { flushRawStdout, waitForRawStdoutBackpressure, writeRawStdout } from "../core/output-guard.ts";
 import { describeFallbackExhaustion } from "../core/retry-fallback/exhaustion.ts";
-import { usageLimitCause, usageLimitScope } from "../core/retry-fallback/usage-limit.ts";
+import { formatResetTime, usageLimitCause, usageLimitScope } from "../core/retry-fallback/usage-limit.ts";
 import { waitingUntilText } from "../core/retry-wait.ts";
 import { formatUsageLimitResetMarker, usageLimitResetsAt } from "../core/usage-limit-reset-marker.ts";
 import { killTrackedDetachedChildren } from "../utils/shell.ts";
@@ -143,8 +143,12 @@ export async function runPrintMode(runtimeHost: AgentSessionRuntime, options: Pr
 		unsubscribeBackpressure?.();
 		unsubscribe = session.subscribe((event) => {
 			if (event.type === "retry_fallback_applied") {
+				const until =
+					event.limitResetAt === undefined
+						? "this turn only"
+						: `this turn, or until the limit resets (${formatResetTime(event.limitResetAt)}) if going back before would shorten the conversation`;
 				console.error(
-					`Model fallback: ${event.from} -> ${event.to} (${usageLimitCause(event.from, event.limit) ?? event.reason}${event.scope === "turn" ? ", this turn only" : ""})`,
+					`Model fallback: ${event.from} -> ${event.to} (${usageLimitCause(event.from, event.limit) ?? event.reason}${event.scope === "turn" ? `, ${until}` : ""})`,
 				);
 			} else if (event.type === "retry_fallback_exhausted") {
 				console.error(

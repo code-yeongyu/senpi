@@ -326,6 +326,17 @@ describe("returning to a smaller original model after a fallback", () => {
 		expect(requests()).toEqual(["faux-1"]);
 	});
 
+	it.each([
+		{ limit: "states a reset ahead", failure: STATED_RESET, ahead: 120 * MINUTE },
+		{ limit: "states no reset", failure: NO_RESET, ahead: undefined },
+	])("tells its clients the reset that can hold the return ($limit)", async ({ failure, ahead }) => {
+		const { harness } = await onFallback("turn", failure, 1);
+
+		const [applied] = harness.eventsOfType("retry_fallback_applied");
+
+		expect(applied.limitResetAt).toBe(ahead === undefined ? undefined : Date.now() + ahead);
+	});
+
 	it("returns once a probe of the original succeeded before its reset", async () => {
 		const { harness, original, requests } = await onFallback("turn", STATED_RESET);
 		const arm = vi.spyOn(ProbeBackScheduler.prototype, "arm").mockImplementation(() => {});

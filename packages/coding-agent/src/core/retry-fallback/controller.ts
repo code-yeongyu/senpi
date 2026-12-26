@@ -298,12 +298,17 @@ export class RetryFallbackController {
 		fallback: Model<Api>,
 		promptTokens: number,
 	): Promise<boolean> {
-		const resetAt = this.statedResets.get(state.originalSelector);
-		if (resetAt === undefined || this.deps.cooldowns.wallClock() >= resetAt) return false;
+		if (this.resetAhead(state.originalSelector) === undefined) return false;
 		if (this.unusable.isUnusable(fallback) || !this.deps.returnWouldCompact?.(original, promptTokens)) return false;
 		if (!(await releaseOnCredentialChange(state, original, this.deps, this.unusable))) return true;
 		this.forgetStatedResets(original.provider);
 		return this.state !== state;
+	}
+
+	/** The reset the limit on `selector` stated, while it is ahead. */
+	private resetAhead(selector: string): number | undefined {
+		const resetAt = this.statedResets.get(selector);
+		return resetAt !== undefined && this.deps.cooldowns.wallClock() < resetAt ? resetAt : undefined;
 	}
 
 	/** `selector` is known to serve again, whatever reset its limit stated. */
@@ -614,7 +619,12 @@ export class RetryFallbackController {
 		};
 		const scope = revertPolicy === "turn" ? "turn" : "session";
 		const limited = limit === undefined ? {} : { limit };
-		const applied = { from, to, chainKey: candidate.chainKey, reason, scope, ...limited } as const;
+		const resetAt = this.resetAhead(this.state.originalSelector);
+		const held =
+			scope === "turn" && from === this.state.originalSelector && resetAt !== undefined
+				? { limitResetAt: resetAt }
+				: {};
+		const applied = { from, to, chainKey: candidate.chainKey, reason, scope, ...limited, ...held } as const;
 		this.deps.logger.info("fallback_applied", applied);
 		this.deps.emit({ type: "retry_fallback_applied", ...applied });
 	}

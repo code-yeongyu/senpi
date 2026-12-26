@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { AgentSessionEvent } from "../src/core/agent-session.ts";
 import type { NoticeSpec } from "../src/core/extensions/notice/index.ts";
+import { formatResetTime } from "../src/core/retry-fallback/usage-limit.ts";
 import { InteractiveMode, shouldShowRetryIndicator } from "../src/modes/interactive/interactive-mode.ts";
 
 type FallbackLifecycleFixture = {
@@ -83,6 +84,28 @@ describe("InteractiveMode fallback lifecycle", () => {
 		} finally {
 			now.mockRestore();
 		}
+	});
+
+	it.each([
+		{ known: "a stated reset", limitResetAt: Date.UTC(2026, 11, 28, 6, 0) },
+		{ known: "no stated reset", limitResetAt: undefined },
+	])("says when the session goes back to the original ($known)", async ({ limitResetAt }) => {
+		const fixture = createFixture();
+
+		await handleEvent.call(fixture, {
+			type: "retry_fallback_applied",
+			from: "faux/faux-1",
+			to: "faux/faux-2",
+			chainKey: "faux/faux-1",
+			reason: "transient",
+			scope: "turn",
+			...(limitResetAt === undefined ? {} : { limitResetAt }),
+		});
+
+		const { why } = vi.mocked(fixture.showNoticeBox).mock.calls[0][0];
+		expect(why).toContain("the next turn starts on faux/faux-1 again");
+		if (limitResetAt === undefined) expect(why).not.toContain("resets");
+		else expect(why).toContain(`after its limit resets (${formatResetTime(limitResetAt)})`);
 	});
 
 	it("renders fallback notices and maintains the fallback footer status", async () => {
