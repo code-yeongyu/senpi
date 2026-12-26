@@ -47,7 +47,13 @@ const ENV_NAME_PATTERN = "^[A-Z_][A-Z0-9_]*$";
 export const Str = Type.String({ maxLength: RPC_INBOUND_LIMITS.textCharacters });
 export const Id = Type.String({ maxLength: RPC_INBOUND_LIMITS.identifierCharacters });
 export const PathStr = Type.String({ maxLength: RPC_INBOUND_LIMITS.pathCharacters });
-export const Secret = Type.String({ maxLength: RPC_INBOUND_LIMITS.secretCharacters });
+/**
+ * A secret value: `secret: true` marks it in the schema itself, so whatever later logs or records an inbound record can
+ * withhold every field the schema marks (senpi#5328).
+ */
+export const Secret = Type.String({ maxLength: RPC_INBOUND_LIMITS.secretCharacters, secret: true });
+/** A free-text answer the caller flagged secret (a `secret: true` UI answer), marked like {@link Secret}. */
+export const SecretText = Type.String({ maxLength: RPC_INBOUND_LIMITS.textCharacters, secret: true });
 /** Counts, revisions, sequences, indexes, sizes and durations: non-negative integers. */
 export const Num = Type.Integer({ minimum: 0, maximum: RPC_INBOUND_LIMITS.count });
 export const Bool = Type.Boolean();
@@ -61,7 +67,18 @@ export const OptBool = Opt(Bool);
 export const literals = <const L extends readonly [string, ...string[]]>(...values: L) =>
 	Type.Union(values.map((value) => Type.Literal(value)) as unknown as { -readonly [I in keyof L]: TLiteral<L[I]> });
 
-export const ThinkingLevel = literals("off", "minimal", "low", "medium", "high", "xhigh", "max");
+/** The desktop app's `ThreadSettledBy` (`core/session-settled.ts`); the handler also trims and drops extra fields. */
+export const ThreadSettledBy = Type.Union([
+	Type.Object({ kind: Type.Literal("user") }),
+	Type.Object({ kind: Type.Literal("agent"), threadId: OptId, threadTitle: OptStr }),
+	Type.Object({
+		kind: literals("pr-merged", "pr-closed"),
+		pullRequestNumber: Opt(Type.Integer({ minimum: 1, maximum: RPC_INBOUND_LIMITS.count })),
+	}),
+	Type.Object({ kind: Type.Literal("inactivity"), days: Num }),
+]);
+
+export const ThinkingLevel = literals("off", "minimal", "low", "medium", "high", "xhigh", "max", "persistent");
 export const SessionKind = literals("interactive", "worker");
 export const SessionContext = Type.Record(Id, Str, { maxProperties: SESSION_CONTEXT_LIMITS.keys });
 export const SessionEnv = Type.Record(
@@ -79,10 +96,24 @@ const ModelEntry = Type.Object({
 	serviceTier: Opt(Type.Unknown()),
 });
 export const ModelEntries = Type.Array(ModelEntry, { maxItems: RPC_INBOUND_LIMITS.listItems });
+export const TelemetryConsent = literals("granted", "declined", "unanswered");
+export const TelemetryDeclaration = Type.Object({ consent: TelemetryConsent }, { additionalProperties: false });
 export const RetryFallback = Type.Object({
 	modelFallback: Bool,
 	fallbackChains: Type.Record(Id, Type.Immutable(Strings), { maxProperties: RPC_INBOUND_LIMITS.recordKeys }),
+	modelConfigFallback: OptBool,
+	retryReasons: Opt(Type.Immutable(Type.Array(literals("rate_limit", "overloaded", "server_error"), { maxItems: 3 }))),
 });
+/** `open_session.persona`; `sessionPersonaError` (`core/session-persona.ts`) holds the prompt and list caps. */
+export const SessionPersona = Type.Object(
+	{
+		appendSystemPrompt: OptStr,
+		tools: Opt(Type.Immutable(Strings)),
+		excludeTools: Opt(Type.Immutable(Strings)),
+		grants: Opt(Type.Immutable(Strings)),
+	},
+	{ additionalProperties: false },
+);
 export const QuestionAnswers = Type.Record(
 	Id,
 	Type.Object({
@@ -95,11 +126,17 @@ export const QuestionAnswers = Type.Record(
 );
 
 /**
- * A host-level record: `id`, the compact caller's `admissionId` routing envelope (S15a-1, senpi#4272) and its own
- * fields. A record whose own fields require `admissionId` (`cancel_attempt`, `reset_stream`) overrides the envelope.
+ * A host-level record: `id`, the compact caller's `admissionId` routing envelope (S15a-1, senpi#4272), the session its
+ * sender expects (`session-identity-guard.ts`) and its own fields. A record whose own fields require `admissionId` (`cancel_attempt`, `reset_stream`) overrides the envelope.
  */
 export const command = <const T extends string, const P extends TProperties>(type: T, properties: P) =>
-	Type.Object({ id: OptId, admissionId: OptId, type: Type.Literal(type), ...properties });
+	Type.Object({
+		id: OptId,
+		admissionId: OptId,
+		expectedDurableSessionId: OptId,
+		type: Type.Literal(type),
+		...properties,
+	});
 
 /** A session record: every one accepts the routing envelope's `sessionId`. */
 export const session = <const T extends string, const P extends TProperties>(type: T, properties: P) =>
@@ -110,4 +147,10 @@ export const session = <const T extends string, const P extends TProperties>(typ
  * optional envelope `command` adds would widen that field, so these are built without it.
  */
 export const admissionSession = <const T extends string, const P extends TProperties>(type: T, properties: P) =>
-	Type.Object({ id: OptId, type: Type.Literal(type), sessionId: OptId, ...properties });
+	Type.Object({
+		id: OptId,
+		expectedDurableSessionId: OptId,
+		type: Type.Literal(type),
+		sessionId: OptId,
+		...properties,
+	});

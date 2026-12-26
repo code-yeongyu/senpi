@@ -102,6 +102,7 @@ describe("terminal extension pulse gating", () => {
 			setActiveTools: (next: string[]) => {
 				activeTools = next;
 			},
+			isLoopRemote: () => false,
 		} as unknown as ExtensionAPI;
 		registerTerminalExtension(pi);
 		const statuses: Array<string | undefined> = [];
@@ -115,6 +116,7 @@ describe("terminal extension pulse gating", () => {
 				notify: () => {},
 				theme: { bg: (_color: string, text: string) => text, fg: (_color: string, text: string) => text },
 			},
+			isProjectTrusted: () => true,
 		} as unknown as ExtensionContext;
 		const emit = async (eventType: string, payload: Record<string, unknown>) => {
 			for (const handler of handlers.get(eventType) ?? []) await handler(payload, ctx);

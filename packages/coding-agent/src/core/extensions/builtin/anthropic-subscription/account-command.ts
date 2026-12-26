@@ -9,6 +9,12 @@ import {
 	unblockProviderAccount,
 } from "./account-management.ts";
 import { formatClaudeAccountList } from "./account-list.ts";
+import { activeBoundary } from "./auth-lane-boundary.ts";
+import { accountDirFor, isValidAccountDirId } from "./claude-cli-account-dir.ts";
+import { readClaudeSignInEnd } from "./claude-cli-linked-login.ts";
+import { linkedSignInOwner } from "../../../linked-sign-in.ts";
+import { fillSubscriptionUsage } from "../../../subscription-limits/usage-poller.ts";
+import { join } from "node:path";
 import { type AccountSlot, type AnthropicSubscriptionCredential, emptyCredential, listAccounts } from "./accounts.ts";
 import { selectAccount } from "./affinity.ts";
 import {
@@ -21,13 +27,16 @@ const cliPinsBySession = new Map<string, string>();
 type CommandEnvironment = (name: string) => string | undefined;
 
 export interface ClaudeAccountCommandDeps {
-	loadSettings?: (cwd: string) => AnthropicSubscriptionProviderSettings;
+	loadSettings?: (cwd: string, projectTrusted: boolean) => AnthropicSubscriptionProviderSettings;
 	environment?: CommandEnvironment;
 	/** Browser launcher for the OAuth authorize URL; tests inject a recorder. */
 	openBrowser?: ((url: string) => void) | undefined;
 }
 
 const ANTHROPIC_SUBSCRIPTION_PROVIDER_LABEL = "Anthropic Subscription";
+/** Why the account list has no usage for an account while a look is still under way. */
+const CHECKING = "checking now; run /claude-account again shortly";
+const STORE_LOCKED = "waiting: another process is using auth.json; run /claude-account again shortly";
 
 function asCredential(value: Credential | undefined): AnthropicSubscriptionCredential | undefined {
 	return value?.type === "oauth" ? (value as AnthropicSubscriptionCredential) : undefined;
@@ -92,10 +101,12 @@ export function registerClaudeAccountCommand(pi: ExtensionAPI, deps: ClaudeAccou
 		requiresArguments: false,
 		handler: async (rawArgs, ctx) => {
 			if (await accountDisplayNameCommand(ctx, ANTHROPIC_SUBSCRIPTION_PROVIDER_ID, rawArgs)) return;
+			// While another process holds auth.json's lock, memory may be empty: "not loaded", not "none" (senpi#9434).
+			await ctx.modelRegistry.authStorage.readWhileBusy();
 			const args = parseArgs(rawArgs);
 			const action = args[0] ?? "list";
 			if (action === "list") {
-				showAccounts(ctx, loadSettings(ctx.cwd), environment);
+				await showAccounts(ctx, loadSettings(ctx.cwd, ctx.isProjectTrusted()), environment);
 				return;
 			}
 			if (action === "add") {
@@ -126,11 +137,12 @@ export function registerClaudeAccountCommand(pi: ExtensionAPI, deps: ClaudeAccou
 	});
 }
 
-function showAccounts(
+async function showAccounts(
 	ctx: ExtensionCommandContext,
 	settings: AnthropicSubscriptionProviderSettings,
 	environment: CommandEnvironment,
-): void {
+): Promise<void> {
+	const filled = await fillSubscriptionUsage(ANTHROPIC_SUBSCRIPTION_PROVIDER_ID);
 	const { credential, accounts } = readAccounts(ctx, environment);
 	const cliPin = getSessionClaudeAccountPin(ctx.sessionManager.getSessionId());
 	const pinned = resolveClaudeAccountPin(cliPin, settings.pinnedAccount, credential?.pinned);
@@ -151,10 +163,35 @@ function showAccounts(
 			affinityError = error instanceof Error ? error.message : String(error);
 		}
 	}
+	const signInEnds = await readSignInEnds(accounts);
 	ctx.ui.notify(
-		formatClaudeAccountList({ accounts, pinned, pinSource, affinityPick, affinityError, now: Date.now() }),
+		formatClaudeAccountList({
+			accounts,
+			pinned,
+			pinSource,
+			affinityPick,
+			affinityError,
+			now: Date.now(),
+			signInEnds,
+			...(filled
+				? {}
+				: { blankLimits: ctx.modelRegistry.authStorage.isCredentialStoreBusy() ? STORE_LOCKED : CHECKING }),
+		}),
 		"info",
 	);
+}
+
+/** Each Claude CLI account's sign-in end, read from its store; an account whose store says nothing is left out. */
+async function readSignInEnds(accounts: readonly AccountSlot[]): Promise<Map<string, number>> {
+	const agentDir = activeBoundary.getAgentDir();
+	const owner = await linkedSignInOwner(join(agentDir, "auth.json"));
+	const ends = new Map<string, number>();
+	for (const account of accounts) {
+		if (account.store !== "claude-cli" || !isValidAccountDirId(account.dirId)) continue;
+		const endsAt = await readClaudeSignInEnd(owner, account.dirId, accountDirFor(agentDir, account.dirId));
+		if (endsAt !== undefined) ends.set(account.name, endsAt);
+	}
+	return ends;
 }
 
 async function addAccount(ctx: ExtensionCommandContext, deps: ClaudeAccountCommandDeps): Promise<void> {
@@ -274,6 +311,10 @@ async function unpinAccount(ctx: ExtensionCommandContext): Promise<void> {
 		ctx.ui.notify("No stored Anthropic Subscription account pin is set.", "info");
 		return;
 	}
-	await pinProviderAccount(ctx.modelRegistry.authStorage, ANTHROPIC_SUBSCRIPTION_PROVIDER_ID, null);
-	ctx.ui.notify("Unpinned Anthropic Subscription account.", "info");
+	try {
+		await pinProviderAccount(ctx.modelRegistry.authStorage, ANTHROPIC_SUBSCRIPTION_PROVIDER_ID, null);
+		ctx.ui.notify("Unpinned Anthropic Subscription account.", "info");
+	} catch (error) {
+		ctx.ui.notify(error instanceof Error ? error.message : String(error), "error");
+	}
 }

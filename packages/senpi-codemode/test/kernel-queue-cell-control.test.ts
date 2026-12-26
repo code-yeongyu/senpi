@@ -164,6 +164,36 @@ describe.each(["js", "py", "rb", "jl"] as const)("%s targeted kernel control", (
 });
 
 describe.each(["js", "py"] as const)("%s live runtime queue and routing", (language) => {
+	// #8614: enqueue two model changes while the first cell is blocked on a real bridge call.
+	it("keeps the active model stable and applies each queued model in order", async () => {
+		await withQueueKernel(language, async ({ kernel, held, release, code }) => {
+			const lines: string[] = [];
+			const probe = 'print(env("PI_MODEL"), env("PI_PROVIDER"))';
+			const run = (id: string, source: string) =>
+				kernel.run({
+					cellId: id,
+					code: source,
+					modelEnv: { PI_MODEL: id, PI_PROVIDER: "provider-" + id },
+					onMessage: (message) => {
+						if (message.type === "text") lines.push(message.data);
+					},
+				});
+			const a = run("A", [probe, code, probe].join("\n"));
+			await held;
+			const b = run("B", probe);
+			const c = run("C", probe);
+			release();
+			for (const result of await Promise.all([a, b, c])) expect(result.ok).toBe(true);
+			expect(lines.join("").trim().split("\n")).toEqual([
+				"A provider-A",
+				"A-after",
+				"A provider-A",
+				"B provider-B",
+				"C provider-C",
+			]);
+		});
+	});
+
 	it("completes A and C on the same runtime after dequeuing B", async () => {
 		await withQueueKernel(language, async ({ kernel, held, release, code, sentinelCode, sentinel }) => {
 			const started: string[] = [];

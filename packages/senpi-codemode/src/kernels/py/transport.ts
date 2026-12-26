@@ -1,18 +1,24 @@
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { KernelMemoryThresholds } from "../../bridge/memory-protocol.ts";
+import { PythonStdoutLineBuffer } from "./stdout-line-buffer.ts";
 import {
 	type BridgeConnectionConfig,
-	decodeBridgeFrame,
 	encodeBridgeFrame,
 	type HostToKernelMessage,
 	isKernelToHostMessage,
 	type KernelToHostMessage,
+	type ModelEnvironment,
+	parseBridgeJsonLine,
+	validateBridgeMessage,
 } from "../../bridge/protocol.ts";
-import { applySessionEnvironment, type SessionEnvironment } from "../session-env.ts";
+import { applySessionEnvironment, type InheritedEnvironment, type SessionEnvironment } from "../session-env.ts";
 import type { KernelPreludePlan } from "../shared/kernel-prelude-plan.ts";
+import { kernelProgramReader } from "../shared/kernel-programs.ts";
+import { type AttestKernelSpawn, attestKernelChild } from "../shared/session-spawn-attestation.ts";
 import { readKernelCpuTime } from "../shared/process-cpu.ts";
 import { type CodemodeRuntimeAssetEnvironment, requireCodemodeRuntimeAsset } from "../shared/runtime-asset.ts";
+import { CellPrograms } from "./cell-programs.ts";
 import {
 	defaultSpawn,
 	hardKill,
@@ -32,6 +38,7 @@ import type { PythonPermissionHost } from "./permission-host.ts";
 export type PythonTransportResult = Extract<KernelToHostMessage, { type: "result" }>;
 
 export interface PythonTransportRunInput {
+	readonly modelEnv?: ModelEnvironment;
 	readonly cellId: string;
 	readonly code: string;
 	readonly timeoutMs?: number;
@@ -50,10 +57,15 @@ export interface PythonTransportOptions {
 	readonly env?: NodeJS.ProcessEnv;
 	/** Per-session PI_* values merged into the interpreter environment at spawn. */
 	readonly sessionEnv?: SessionEnvironment;
+	/** Attests the interpreter process to the session it runs for (senpi#6972). */
+	readonly attestSpawn?: AttestKernelSpawn;
+	/** The host environment kernel children inherit, without the RPC host's supervisor hand-off (senpi#5635); defaults to process.env. */
+	readonly inheritedEnv?: InheritedEnvironment;
 	/** The kill guard (senpi#5349): the host's protected pids; absent = the guard is off for this kernel. */
 	readonly killGuard?: { readonly protectedPids: readonly number[] };
 	readonly startupTimeoutMs: number;
 	readonly startupCeilingMs: number;
+	readonly retireOfferTimeoutMs?: number;
 	readonly readCpuTime?: (pid: number | undefined) => bigint | undefined;
 	readonly killProcessGroup?: KillProcessGroup;
 	readonly onStartupProgress?: (stage: PythonStartupStage) => void;
@@ -64,6 +76,7 @@ export interface PythonTransportOptions {
 	readonly spawnProcess?: KernelSpawnProcess;
 	readonly isOwned: () => boolean;
 	readonly onRetirementFailure: (transport: PythonKernelTransport, error: Error) => void;
+	readonly onLateRetire?: (transport: PythonKernelTransport, cleanup: Promise<void> | null) => void;
 	readonly onResult: (transport: PythonKernelTransport, result: PythonTransportResult) => void;
 	readonly onError: (transport: PythonKernelTransport, error: Error) => void;
 	readonly onExit: (
@@ -76,6 +89,7 @@ export interface PythonTransportOptions {
 const hardKillWaitMs = 500;
 /** How long a broken control pipe waits for the interpreter's exit, which carries the real cause of the death. */
 const pipeErrorExitWaitMs = 1_000;
+const retireOfferTimeoutMs = 5_000;
 
 export interface PythonPreludePathOptions extends CodemodeRuntimeAssetEnvironment {
 	readonly localPath?: string;
@@ -89,10 +103,18 @@ export function resolvePythonPreludePath(options: PythonPreludePathOptions = {})
 	);
 }
 
+interface PendingRetireOffer {
+	readonly resolve: (retired: boolean) => void;
+	readonly reject: (error: unknown) => void;
+	readonly timer: NodeJS.Timeout;
+	accepted: boolean;
+	cleanup: Promise<void> | null;
+}
+
 export class PythonKernelTransport {
 	readonly #options: PythonTransportOptions;
 	readonly #child: KernelChild;
-	#stdoutBuffer = "";
+	#stdoutBuffer = new PythonStdoutLineBuffer();
 	#stderrTail = "";
 	#startup: PythonStartup | null = null;
 	#detachChildListeners: (() => void) | null = null;
@@ -102,6 +124,12 @@ export class PythonKernelTransport {
 	#gone: Promise<void> | null = null;
 	#isGone = false;
 	#pipeErrorTimer: NodeJS.Timeout | null = null;
+	#retireOffer: PendingRetireOffer | null = null;
+	#lateRetirePending = false;
+	#lateRetireCleanup: Promise<void> | null = null;
+	#cellPrograms: CellPrograms | undefined;
+	/** Settles once the programs of every cell before the current one are gone; their stop can outlast the cell. */
+	#earlierStops: Promise<unknown> = Promise.resolve();
 
 	private constructor(options: PythonTransportOptions, child: KernelChild) {
 		this.#options = options;
@@ -131,7 +159,7 @@ export class PythonKernelTransport {
 			args: [...invocation.args, "-u", scriptPath],
 			cwd: options.cwd,
 			env: {
-				...applySessionEnvironment(process.env, options.sessionEnv),
+				...applySessionEnvironment(options.inheritedEnv?.() ?? process.env, options.sessionEnv),
 				...options.env,
 				PYTHONUNBUFFERED: "1",
 				PYTHONIOENCODING: "utf-8",
@@ -141,6 +169,7 @@ export class PythonKernelTransport {
 			},
 		};
 		const child = (options.spawnProcess ?? defaultSpawn)(spawnOptions);
+		attestKernelChild(options.attestSpawn, child);
 		const transport = new PythonKernelTransport(options, child);
 		try {
 			await transport.#initialize();
@@ -166,12 +195,20 @@ export class PythonKernelTransport {
 	}
 
 	run(input: PythonTransportRunInput): void {
+		if (this.#lateRetireCleanup !== null || !this.#active) {
+			throw new Error("Python kernel transport is retiring");
+		}
 		const preludes = input.preludePlan && {
 			install: input.preludePlan.install.map(({ exports, python }) => ({ exports: [...exports], python })),
 			remove: [...input.preludePlan.remove],
 		};
+		const reader = kernelProgramReader();
+		this.#earlierStops = this.#programStops();
+		this.#cellPrograms =
+			this.#child.pid === undefined || reader === undefined ? undefined : new CellPrograms(this.#child.pid, reader);
 		this.#write({
 			type: "run",
+			modelEnv: input.modelEnv,
 			cellId: input.cellId,
 			code: input.code,
 			timeoutMs: input.timeoutMs,
@@ -191,11 +228,46 @@ export class PythonKernelTransport {
 		}
 		// Only a started kernel reaches here; the guard keeps that invariant local (senpi#3706).
 		if (this.#child.pid === undefined) return;
-		if (process.platform === "win32") this.#child.kill();
-		else this.#child.kill("SIGINT");
+		if (process.platform === "win32") {
+			this.#child.kill();
+			return;
+		}
+		const programs = this.#cellPrograms?.collect() ?? [];
+		// SIGINT goes first: a cell whose program ends before the interrupt lands would run its next statement.
+		this.#child.kill("SIGINT");
+		this.#cellPrograms?.stop(programs);
+	}
+
+	/**
+	 * Stops what an interrupted cell started while it unwound, and settles once all of its programs are gone. Call it as
+	 * the cell's result arrives, before the next cell runs: that cell's programs would be taken for this one's.
+	 */
+	async stopCellPrograms(): Promise<void> {
+		const programs = this.#cellPrograms;
+		if (programs === undefined) return;
+		programs.stop(programs.collect());
+		await programs.stopped();
+	}
+
+	#programStops(): Promise<unknown> {
+		return Promise.all([this.#earlierStops, this.#cellPrograms?.stopped()]);
 	}
 
 	async close(): Promise<void> {
+		this.#lateRetirePending = false;
+		// The host may exit after this, and the group sweep below misses a program that left the kernel's group.
+		await this.#programStops();
+		if (this.#lateRetireCleanup !== null) {
+			await this.#lateRetireCleanup;
+			return;
+		}
+		if (this.#retireOffer !== null) {
+			if (this.#retireOffer.accepted) {
+				await (this.#retireOffer.cleanup ?? Promise.resolve());
+				return;
+			}
+			this.#resolveRetireOffer(this.#retireOffer, false);
+		}
 		if (this.#exited || this.#isGone) return;
 		if (this.#retirement) {
 			await this.#retirement;
@@ -206,6 +278,7 @@ export class PythonKernelTransport {
 			return;
 		}
 		this.#active = false;
+		this.#stdoutBuffer.reset();
 		const exited = waitForExit(this.#child, hardKillWaitMs);
 		try {
 			this.#write({ type: "close" });
@@ -219,15 +292,62 @@ export class PythonKernelTransport {
 	}
 
 	retire(): Promise<void> {
+		this.#lateRetirePending = false;
+		if (this.#lateRetireCleanup !== null) return this.#lateRetireCleanup;
+		if (this.#retireOffer !== null) {
+			if (this.#retireOffer.accepted) return this.#retireOffer.cleanup ?? Promise.resolve();
+			this.#resolveRetireOffer(this.#retireOffer, false);
+		}
 		if (this.#exited || this.#isGone) return Promise.resolve();
 		if (this.#retirement) return this.#retirement;
 		this.#active = false;
-		const retirement = hardKill(this.#child, hardKillWaitMs, this.#options.killProcessGroup).finally(() => {
-			this.#detachListeners();
-			if (this.#retirement === retirement) this.#retirement = null;
-		});
+		this.#stdoutBuffer.reset();
+		// As in close(): a stopped cell's program outside the kernel's group ends only by its own stop.
+		const retirement = Promise.all([
+			hardKill(this.#child, hardKillWaitMs, this.#options.killProcessGroup),
+			this.#programStops(),
+		])
+			.then(() => undefined)
+			.finally(() => {
+				this.#detachListeners();
+				if (this.#retirement === retirement) this.#retirement = null;
+			});
 		this.#retirement = retirement;
 		return retirement;
+	}
+
+	offerRetire(): Promise<boolean> {
+		if (
+			this.#exited ||
+			this.#isGone ||
+			!this.#active ||
+			this.#retirement !== null ||
+			this.#retireOffer !== null ||
+			this.#lateRetirePending
+		) {
+			return Promise.resolve(false);
+		}
+		const pending = Promise.withResolvers<boolean>();
+		const timeoutMs = this.#options.retireOfferTimeoutMs ?? retireOfferTimeoutMs;
+		const offer = {
+			resolve: pending.resolve,
+			reject: pending.reject,
+			timer: setTimeout(() => {
+				if (this.#retireOffer !== offer || offer.accepted) return;
+				this.#lateRetirePending = true;
+				this.#resolveRetireOffer(offer, false);
+			}, timeoutMs),
+			accepted: false,
+			cleanup: null as Promise<void> | null,
+		};
+		offer.timer.unref?.();
+		this.#retireOffer = offer;
+		try {
+			this.#write({ type: "retire-offer" });
+		} catch {
+			this.#resolveRetireOffer(offer, false);
+		}
+		return pending.promise;
 	}
 
 	async #initialize(): Promise<void> {
@@ -242,7 +362,10 @@ export class PythonKernelTransport {
 			},
 		});
 		this.#startup = startup;
-		const onStdout = (chunk: unknown) => this.#onStdout(String(chunk));
+		const onStdout = (chunk: unknown) => {
+			if (typeof chunk === "string" || chunk instanceof Uint8Array) this.#onStdout(chunk);
+			else this.#onStdout(String(chunk));
+		};
 		const onStderr = (chunk: unknown) => this.#onStderr(String(chunk));
 		const onError = (error: unknown) => this.#onError(error instanceof Error ? error : new Error(String(error)));
 		const onExit = (code: unknown, signal: unknown) => this.#onExit(numberOrNull(code), signalOrNull(signal));
@@ -282,16 +405,9 @@ export class PythonKernelTransport {
 		this.#child.stdin.write(encodeBridgeFrame(this.#options.permission?.frame(message) ?? message));
 	}
 
-	#onStdout(chunk: string): void {
+	#onStdout(chunk: string | Uint8Array): void {
 		if (!this.#active) return;
-		this.#stdoutBuffer += chunk;
-		let newline = this.#stdoutBuffer.indexOf("\n");
-		while (newline >= 0) {
-			const line = this.#stdoutBuffer.slice(0, newline + 1);
-			this.#stdoutBuffer = this.#stdoutBuffer.slice(newline + 1);
-			this.#handleLine(line);
-			newline = this.#stdoutBuffer.indexOf("\n");
-		}
+		for (const line of this.#stdoutBuffer.push(chunk)) this.#handleLine(line);
 	}
 
 	#onStderr(chunk: string): void {
@@ -302,9 +418,19 @@ export class PythonKernelTransport {
 	}
 
 	#handleLine(line: string): void {
-		const decoded = decodeBridgeFrame(line);
+		const parsed = parseBridgeJsonLine(line);
+		if (!parsed.ok) {
+			this.#options.onMessage?.({ type: "text", stream: "stderr", data: `${parsed.error.message}\n` });
+			return;
+		}
+		const decoded = validateBridgeMessage(parsed.value);
 		if (!decoded.ok) {
 			this.#options.onMessage?.({ type: "text", stream: "stderr", data: `${decoded.error.message}\n` });
+			const invalidResult = invalidResultFrame(parsed.value, decoded.error.message);
+			if (invalidResult !== undefined) {
+				this.#options.onResult(this, invalidResult);
+				this.#options.onMessage?.(invalidResult);
+			}
 			return;
 		}
 		if (!isKernelToHostMessage(decoded.message)) return;
@@ -314,11 +440,85 @@ export class PythonKernelTransport {
 			if (stage !== undefined) this.#options.onStartupProgress?.(stage);
 			return;
 		}
+		if (message.type === "retire-declined") {
+			this.#lateRetirePending = false;
+			if (this.#retireOffer !== null && !this.#retireOffer.accepted)
+				this.#resolveRetireOffer(this.#retireOffer, false);
+			return;
+		}
+		if (message.type === "closed" && this.#retireOffer !== null) {
+			const offer = this.#retireOffer;
+			if (offer.accepted) return;
+			offer.accepted = true;
+			clearTimeout(offer.timer);
+			this.#active = false;
+			this.#stdoutBuffer.reset();
+			offer.cleanup = this.#finishAcceptedRetire(offer);
+			return;
+		}
+		if (message.type === "closed" && this.#lateRetirePending) {
+			this.#lateRetirePending = false;
+			this.#active = false;
+			this.#stdoutBuffer.reset();
+			const cleanup = this.#finishLateRetire();
+			this.#lateRetireCleanup = cleanup;
+			this.#options.onLateRetire?.(this, cleanup);
+			return;
+		}
 		if (message.type === "text") this.#startup?.activity();
 		if (message.type === "ready") this.#settleStartup();
 		else if (message.type === "init-failed") this.#settleStartup(new Error(message.error.message));
-		else if (message.type === "result") this.#options.onResult(this, message);
+		else if (message.type === "result") {
+			this.#lateRetirePending = false;
+			this.#options.onResult(this, message);
+		}
 		this.#options.onMessage?.(message);
+	}
+
+	async #awaitRetiredChildExit(): Promise<void> {
+		if (this.#exited || this.#isGone) {
+			sweepProcessGroup(this.#child, this.#options.killProcessGroup);
+			return;
+		}
+		const exited = await waitForExit(this.#child, hardKillWaitMs);
+		if (exited) sweepProcessGroup(this.#child, this.#options.killProcessGroup);
+		else await hardKill(this.#child, hardKillWaitMs, this.#options.killProcessGroup);
+	}
+
+	async #finishAcceptedRetire(offer: PendingRetireOffer): Promise<void> {
+		try {
+			await this.#awaitRetiredChildExit();
+			this.#detachListeners();
+			this.#resolveRetireOffer(offer, true);
+		} catch (error) {
+			this.#detachListeners();
+			this.#rejectRetireOffer(offer, error);
+		}
+	}
+
+	async #finishLateRetire(): Promise<void> {
+		try {
+			await this.#awaitRetiredChildExit();
+		} catch (error) {
+			this.#detachListeners();
+			this.#options.onRetirementFailure(this, error instanceof Error ? error : new Error(String(error)));
+			return;
+		}
+		this.#detachListeners();
+	}
+
+	#resolveRetireOffer(offer: PendingRetireOffer, retired: boolean): void {
+		if (this.#retireOffer !== offer) return;
+		this.#retireOffer = null;
+		clearTimeout(offer.timer);
+		offer.resolve(retired);
+	}
+
+	#rejectRetireOffer(offer: PendingRetireOffer, error: unknown): void {
+		if (this.#retireOffer !== offer) return;
+		this.#retireOffer = null;
+		clearTimeout(offer.timer);
+		offer.reject(error);
 	}
 
 	#onExit(code: number | null, signal: string | null): void {
@@ -327,8 +527,29 @@ export class PythonKernelTransport {
 		this.#clearPipeErrorTimer();
 		const active = this.#active;
 		this.#active = false;
+		this.#stdoutBuffer.reset();
 		const error = new Error(this.#stderrTail.trim() || `Python kernel exited (${code ?? signal ?? "unknown"})`);
 		this.#detachListeners();
+		if (this.#retireOffer !== null) {
+			const offer = this.#retireOffer;
+			if (offer.accepted) return;
+			if (code === 0 && signal === null) {
+				offer.accepted = true;
+				clearTimeout(offer.timer);
+				sweepProcessGroup(this.#child, this.#options.killProcessGroup);
+				this.#resolveRetireOffer(offer, true);
+				return;
+			}
+			this.#resolveRetireOffer(offer, false);
+		}
+		if (this.#lateRetirePending) {
+			this.#lateRetirePending = false;
+			if (code === 0 && signal === null) {
+				sweepProcessGroup(this.#child, this.#options.killProcessGroup);
+				this.#options.onLateRetire?.(this, null);
+				return;
+			}
+		}
 		if (!active) return;
 		if (!this.#settleStartup(error)) this.#options.onExit(this, error, { code, signal });
 	}
@@ -337,6 +558,9 @@ export class PythonKernelTransport {
 		if (this.#exited || !this.#active) return;
 		this.#clearPipeErrorTimer();
 		this.#active = false;
+		this.#stdoutBuffer.reset();
+		this.#lateRetirePending = false;
+		if (this.#retireOffer !== null && !this.#retireOffer.accepted) this.#resolveRetireOffer(this.#retireOffer, false);
 		if (!this.#settleStartup(error)) this.#options.onError(this, error);
 	}
 
@@ -361,13 +585,27 @@ export class PythonKernelTransport {
 		if (!detach) return;
 		this.#detachChildListeners = null;
 		detach();
-		this.#stdoutBuffer = "";
+		this.#stdoutBuffer.reset();
 		this.#stderrTail = "";
 	}
 
 	#settleStartup(error?: Error): boolean {
 		return this.#startup?.settle(error) ?? false;
 	}
+}
+
+function invalidResultFrame(raw: unknown, detail: string): PythonTransportResult | undefined {
+	if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
+	if (Reflect.get(raw, "type") !== "result") return undefined;
+	const cellId = Reflect.get(raw, "cellId");
+	if (typeof cellId !== "string" || cellId.length === 0) return undefined;
+	return {
+		type: "result",
+		cellId,
+		ok: false,
+		error: { name: "BridgeProtocolError", code: "invalid_bridge_frame", message: detail },
+		durationMs: 0,
+	};
 }
 
 export function failedPythonResult(cellId: string, message: string, stack?: string): PythonTransportResult {

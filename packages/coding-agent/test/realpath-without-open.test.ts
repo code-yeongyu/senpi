@@ -2,7 +2,11 @@ import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, w
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { realpathWithoutOpen } from "../src/utils/paths.ts";
+import {
+	type OpenFreeWalkIo,
+	realpathWithoutOpen,
+	realpathWithoutOpenWith,
+} from "../src/utils/realpath-without-open.ts";
 
 const isWindows = process.platform === "win32";
 const isRoot = process.getuid?.() === 0;
@@ -101,4 +105,35 @@ describe("realpathWithoutOpen", () => {
 			chmodSync(executeOnly, 0o755);
 		}
 	});
+
+	it.skipIf(isWindows)(
+		"asks the io to refuse each component before probing it, and keeps the rest verbatim once it does",
+		() => {
+			// Given an io that refuses one component and records every call
+			const calls: string[] = [];
+			const io: OpenFreeWalkIo = {
+				refuseUnmountedAutomountPath: (path) => {
+					calls.push(`refuse ${path}`);
+					if (path === "/mnt/share") throw Object.assign(new Error("EAUTOMOUNT"), { code: "EAUTOMOUNT" });
+				},
+				lstatIsLink: (path) => {
+					calls.push(`lstat ${path}`);
+					return false;
+				},
+				readlink: (path) => {
+					calls.push(`readlink ${path}`);
+					return path;
+				},
+			};
+
+			// When a path below the refused component is walked
+			const resolved = realpathWithoutOpenWith("/mnt/share/x", io);
+
+			// Then the refused component was never probed, and the walk kept the rest of the path
+			expect({ resolved, calls }).toEqual({
+				resolved: "/mnt/share/x",
+				calls: ["refuse /mnt", "lstat /mnt", "refuse /mnt/share"],
+			});
+		},
+	);
 });

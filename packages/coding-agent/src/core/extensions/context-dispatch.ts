@@ -10,6 +10,7 @@ import type {
 	ExtensionContext,
 	ExtensionError,
 } from "./types.ts";
+import { extensionFailureFields } from "./user-facing-error.ts";
 
 type HandlerSnapshot = { ext: Extension; handlers: NonNullable<ReturnType<Extension["handlers"]["get"]>> };
 
@@ -50,6 +51,7 @@ export async function dispatchContextMessages(
 		contextWithSystemHandlers: HandlerSnapshot[];
 		createContext: (extensionPath: string) => ExtensionContext;
 		emitError: (error: ExtensionError) => void;
+		shouldReportHandlerFailure: (thrown: unknown) => boolean;
 		excludeExtensionPath?: string;
 		source: ContextEvent["source"];
 	},
@@ -106,14 +108,13 @@ export async function dispatchContextMessages(
 					? restoreSystemMessages(currentMessages, visibleSnapshot, returned)
 					: returned;
 			} catch (err) {
-				const message = err instanceof Error ? err.message : String(err);
-				const stack = err instanceof Error ? err.stack : undefined;
-				input.emitError({
-					extensionPath: ext.path,
-					event: "context",
-					error: message,
-					stack,
-				});
+				if (input.shouldReportHandlerFailure(err)) {
+					input.emitError({
+						extensionPath: ext.path,
+						event: "context",
+						...extensionFailureFields(err),
+					});
+				}
 			}
 		}
 	}
@@ -138,14 +139,13 @@ export async function dispatchContextMessages(
 					});
 				}
 			} catch (err) {
-				const message = err instanceof Error ? err.message : String(err);
-				const stack = err instanceof Error ? err.stack : undefined;
-				input.emitError({
-					extensionPath: ext.path,
-					event: "context_with_system",
-					error: message,
-					stack,
-				});
+				if (input.shouldReportHandlerFailure(err)) {
+					input.emitError({
+						extensionPath: ext.path,
+						event: "context_with_system",
+						...extensionFailureFields(err),
+					});
+				}
 			}
 		}
 	}

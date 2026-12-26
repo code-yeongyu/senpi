@@ -138,7 +138,7 @@ describe("InteractiveMode scoped-setting caller compatibility", () => {
 
 	it("keeps post-auth default model selection on the global-setting setter", async () => {
 		// Given: authentication completes while the session still has the unknown placeholder model.
-		const defaultModel = { provider: "openai", id: "gpt-6.1-sol" };
+		const defaultModel = { provider: "openai", id: "gpt-6.2-sol" };
 		const setModel = vi.fn(async () => undefined);
 		const setSessionModel = vi.fn(async () => undefined);
 		const fakeThis = {
@@ -201,6 +201,7 @@ function createSettingsManagerStub() {
 		getOutputPad: () => 0,
 		getAutocompleteMaxVisible: () => 10,
 		getQuietStartup: () => false,
+		getTipsEnabled: () => true,
 		getClearOnShrink: () => false,
 		getTerminalMouse: () => "whilePending",
 		getShowTerminalProgress: () => false,

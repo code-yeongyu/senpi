@@ -28,7 +28,7 @@ import {
 	loadHostChildTrustHandOff,
 } from "../../../src/modes/rpc/host-lifecycle-launch.ts";
 import { initialHostEnvironment } from "../../../src/modes/rpc/host-spawn-environment.ts";
-import { serverMarker } from "../engine-trust-fixtures.ts";
+import { emptyMarker, serverMarker } from "../engine-trust-fixtures.ts";
 
 const TRUST_NAMES = [...ENGINE_TRUST_RESTORE_NAMES, ENGINE_TRUST_MARKER_ENV, ENGINE_TRUST_HOP_ENV];
 const fixture = join(import.meta.dirname, "../../fixtures/host-child-trust-handoff.ts");
@@ -99,9 +99,38 @@ describe("a supervisor's host child and the adopted engine trust generation (sen
 		expect(classifyTrustArrival(child, process.platform)).toEqual(addressed);
 	});
 
+	it("applies the hand-off over the real base, including removals and Windows aliases (#6325)", async () => {
+		for (const marker of [serverMarker, emptyMarker]) {
+			recordAdoptedEngineTrust(marker);
+			const options = await childOptions();
+			vi.stubEnv("node_extra_ca_certs", "old.pem");
+			vi.stubEnv("SENPI_ENGINE_TRUST_HOP", "1");
+			vi.stubEnv("NODE_USE_SYSTEM_CA", "1");
+			vi.stubEnv("BUN_OPTIONS", "--smol");
+			vi.stubEnv("TEST_UNRELATED", "kept");
+			const child = hostChildEnvironment(options, undefined, "win32");
+			expect(child.TEST_UNRELATED).toBe("kept");
+			expect(child.BUN_OPTIONS).toBeUndefined();
+			expect(child.NODE_USE_SYSTEM_CA).toBeUndefined();
+			expect(child.node_extra_ca_certs).toBeUndefined();
+			expect(child.NODE_EXTRA_CA_CERTS).toBe(marker === emptyMarker ? undefined : marker.file);
+			expect(classifyTrustArrival(child, "win32")).toEqual({
+				hop: false,
+				marker: { kind: "addressed", marker: { ...marker, restore: {} } },
+			});
+			expect(process.env.BUN_OPTIONS).toBe("--smol");
+		}
+	});
+
 	it("reaches a host child spawned through spawnHostChild, which arrives addressed and never as an import", async () => {
 		const adopted = await spawnedChildArrivals(serverMarker);
 		expect(adopted, adopted.stderr).toMatchObject({ code: 0, arrivals: [addressed] });
+
+		const empty = await spawnedChildArrivals(emptyMarker);
+		expect(empty, empty.stderr).toMatchObject({
+			code: 0,
+			arrivals: [{ hop: false, marker: { kind: "addressed", marker: { ...emptyMarker, restore: {} } } }],
+		});
 
 		const none = await spawnedChildArrivals(undefined);
 		expect(none, none.stderr).toMatchObject({ code: 0, arrivals: [{ hop: false, marker: { kind: "none" } }] });

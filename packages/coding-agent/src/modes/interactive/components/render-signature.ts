@@ -145,7 +145,7 @@ function summarizeSignatureValue(
 	}
 
 	const summarized: Record<string, RenderSignatureValue> = {};
-	const entries = Object.entries(value).sort(([left], [right]) => left.localeCompare(right));
+	const entries = Object.entries(value).sort(compareEntryKeys);
 	for (const [key, item] of entries.slice(0, SIGNATURE_OBJECT_KEY_LIMIT)) {
 		summarized[key] = summarizeSignatureValue(item, key, depth + 1, seen);
 	}
@@ -155,6 +155,11 @@ function summarizeSignatureValue(
 	}
 	seen.delete(value);
 	return summarized;
+}
+
+/** Orders object entries by key. Module scope: a summarized object no longer allocates its own comparator. */
+function compareEntryKeys(left: readonly [string, unknown], right: readonly [string, unknown]): number {
+	return left[0].localeCompare(right[0]);
 }
 
 function hasJsonSerializer(value: object): value is { toJSON: (key: string) => unknown } {

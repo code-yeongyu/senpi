@@ -24,7 +24,13 @@ import type {
 	ExtensionContext,
 	ToolDefinition,
 } from "../../src/core/extensions/types.ts";
-import type { CustomEntry, CustomMessageEntry, SessionEntry } from "../../src/core/session-manager.ts";
+import { convertToLlm } from "../../src/core/messages.ts";
+import {
+	SessionManager,
+	type CustomEntry,
+	type CustomMessageEntry,
+	type SessionEntry,
+} from "../../src/core/session-manager.ts";
 import { createHarness, getMessageText, type Harness } from "./harness.ts";
 
 const harnesses: Harness[] = [];
@@ -70,14 +76,12 @@ function todoResults(
 	);
 }
 
-function stateAsks(harness: Harness): Array<string | undefined> {
-	return harness.sessionManager
-		.getBranch()
-		.flatMap((entry) =>
-			entry.type === "custom" && entry.customType === TODO_STATE_ENTRY_TYPE
-				? [(entry.data as { ask?: TodoAsk }).ask?.text]
-				: [],
-		);
+async function stateAsks(harness: Harness): Promise<Array<string | undefined>> {
+	return (await harness.sessionManager.getBranch()).flatMap((entry) =>
+		entry.type === "custom" && entry.customType === TODO_STATE_ENTRY_TYPE
+			? [(entry.data as { ask?: TodoAsk }).ask?.text]
+			: [],
+	);
 }
 
 const STAMP = "2026-09-24T00:00:00.000Z";
@@ -130,7 +134,7 @@ describe("todo Ask anchor through the real AgentSession", () => {
 		await promptWithTodo(harness, "switch to the signup flow", { op: "init", items: ["Audit signup"] });
 
 		// then
-		expect(stateAsks(harness)).toEqual(["fix the login bug", "switch to the signup flow"]);
+		expect(await stateAsks(harness)).toEqual(["fix the login bug", "switch to the signup flow"]);
 	}, 20_000);
 
 	it("keeps the anchor across start, done, and append", async () => {
@@ -147,7 +151,7 @@ describe("todo Ask anchor through the real AgentSession", () => {
 		);
 
 		// then
-		expect(stateAsks(harness)).toEqual(["fix the login bug", "fix the login bug", "fix the login bug"]);
+		expect(await stateAsks(harness)).toEqual(["fix the login bug", "fix the login bug", "fix the login bug"]);
 		expect(todoResults(harness).map((result) => result.details?.ask?.text)).toEqual([
 			"fix the login bug",
 			"fix the login bug",
@@ -164,7 +168,7 @@ describe("todo Ask anchor through the real AgentSession", () => {
 		await promptWithTodo(harness, "[Answer to question q-1]\nCSV", { op: "init", items: ["Write the CSV encoder"] });
 
 		// then
-		expect(stateAsks(harness)).toEqual(["build the export feature", "build the export feature"]);
+		expect(await stateAsks(harness)).toEqual(["build the export feature", "build the export feature"]);
 	}, 20_000);
 
 	it("names Now and Next after an out-of-order start", async () => {
@@ -295,12 +299,15 @@ describe("todo compaction snapshot", () => {
 	function contextFor(branch: SessionEntry[]): ExtensionContext {
 		return {
 			sessionManager: { getBranch: () => branch, getEntries: () => branch },
+			isProjectTrusted: () => true,
 		} as unknown as ExtensionContext;
 	}
 
-	it("carries the ask into the snapshot and re-emits it on restore", () => {
+	it("carries the ask into the snapshot and re-emits it on restore", async () => {
 		// given
-		const snapshot = createTodoSnapshot(contextFor([userEntry("u-1", ASK.text), stateEntry("s-1", PHASES, ASK)]));
+		const snapshot = await createTodoSnapshot(
+			contextFor([userEntry("u-1", ASK.text), stateEntry("s-1", PHASES, ASK)]),
+		);
 		const snapshotEntry: CustomEntry = {
 			type: "custom",
 			id: "snap-1",
@@ -315,7 +322,7 @@ describe("todo compaction snapshot", () => {
 		} as unknown as ExtensionAPI;
 
 		// when
-		restoreTodosIfMissing(pi, contextFor([snapshotEntry]));
+		await restoreTodosIfMissing(pi, contextFor([snapshotEntry]));
 
 		// then
 		expect(snapshot.ask).toEqual(ASK);
@@ -384,4 +391,100 @@ describe("todo surfaces outside the tool text", () => {
 		// then
 		expect(rendered?.render(200)[0]?.trimEnd()).toBe("<dim>Ask: migrate the billing service</dim>");
 	});
+});
+
+// #8723: the provider sees progress, but replay still starts from the full saved results.
+it("sends mutation receipts to the provider while keeping full todo history and view", async () => {
+	const harness = await createHarness({ extensionFactories: [todotoolsExtension], persistSession: true });
+	harnesses.push(harness);
+	const items = Array.from({ length: 64 }, (_, i) => `Check fixture ${i} with a distinct task label`);
+	await promptWithTodo(
+		harness,
+		"check fixtures",
+		{ op: "init", items },
+		...items.slice(0, 13).map((task) => ({ op: "done", task })),
+		{ op: "view" },
+	);
+	const history = todoResults(harness);
+	const request =
+		harness.faux
+			.getCallLog()
+			.at(-1)
+			?.context.messages.filter((m) => m.role === "toolResult" && m.toolName === "todo")
+			.map(getMessageText) ?? [];
+	expect(history).toHaveLength(15);
+	expect(request).toHaveLength(15);
+	expect(history.every((result) => !result.isError && result.text.includes(items[63]))).toBe(true);
+	expect(request[14]).toBe(history[14].text);
+	const file = harness.sessionManager.getSessionFile();
+	if (!file) throw new Error("Missing persisted session");
+	const replay = (await SessionManager.open(file).buildSessionContext()).messages;
+	const saved = replay.filter((m) => m.role === "toolResult" && m.toolName === "todo");
+	expect(saved.map(getMessageText)).toEqual(history.map((result) => result.text));
+	expect(
+		convertToLlm(replay)
+			.filter((m) => m.role === "toolResult" && m.toolName === "todo")
+			.map(getMessageText),
+	).toEqual(request);
+	const last = saved[13];
+	if (last.role !== "toolResult") throw new Error("Missing mutation");
+	const edited = { ...last, content: [{ type: "text" as const, text: "replacement" }] };
+	expect(convertToLlm([edited]).map(getMessageText)).toEqual(["replacement"]);
+	const withReminder = {
+		...last,
+		content: [{ type: "text" as const, text: `${history[13].text}\n<system-reminder>\nkeep\n</system-reminder>` }],
+	};
+	expect(convertToLlm([withReminder]).map(getMessageText)).toEqual([
+		`${request[13]}\n<system-reminder>\nkeep\n</system-reminder>`,
+	]);
+	const withAppendedBlock = {
+		...last,
+		content: [...last.content, { type: "text" as const, text: "<system-reminder>\nkeep block\n</system-reminder>" }],
+	};
+	expect(convertToLlm([withAppendedBlock]).map(getMessageText)).toEqual([
+		`${request[13]}\n<system-reminder>\nkeep block\n</system-reminder>`,
+	]);
+	expect(convertToLlm([{ ...last, isError: true }]).map(getMessageText)).toEqual([history[13].text]);
+	expect(request.slice(0, 14).some((text) => text.includes(items[63]))).toBe(false);
+	// senpi#9355: Ask appears on handoff-moment receipts (init = list-created) and view, not routine mid-phase mutations.
+	expect(request[0]).toContain("Ask: check fixtures");
+	expect(request[0]).toContain("NOW: " + items[0]);
+	expect(request[0]).toContain('0/64 DONE · PHASE 1/1 "Tasks" 0/64');
+	expect(request[13]).not.toContain("Ask: check fixtures");
+	expect(request[13]).toContain("NOW: " + items[13]);
+	expect(request[13]).toContain("NEXT: " + items[14]);
+	expect(request[13]).toContain('13/64 DONE · PHASE 1/1 "Tasks" 13/64');
+});
+
+// senpi#9355: phase-closed and all-closed handoff receipts keep the Ask line while routine steps omit it.
+it("includes Ask on phase-closed and all-closed receipts and omits it on routine steps", async () => {
+	const harness = await createTodoHarness();
+	await promptWithTodo(
+		harness,
+		"ship the patch",
+		{
+			op: "init",
+			list: [
+				{ phase: "Build", items: ["Step one", "Step two"] },
+				{ phase: "Check", items: ["Step three"] },
+			],
+		},
+		{ op: "done" },
+		{ op: "done" },
+		{ op: "done" },
+	);
+	const request =
+		harness.faux
+			.getCallLog()
+			.at(-1)
+			?.context.messages.filter((m) => m.role === "toolResult" && m.toolName === "todo")
+			.map(getMessageText) ?? [];
+	expect(request).toHaveLength(4);
+	expect(request[0]).toContain("Ask: ship the patch");
+	expect(request[1]).not.toContain("Ask: ship the patch");
+	expect(request[1]).toContain('1/3 DONE · PHASE 1/2 "Build" 1/2');
+	expect(request[2]).toContain("Ask: ship the patch");
+	expect(request[2]).toContain('2/3 DONE · PHASE 2/2 "Check" 0/1');
+	expect(request[3]).toContain("Ask: ship the patch");
+	expect(request[3]).toContain('3/3 DONE · PHASE 2/2 "Check" 1/1');
 });

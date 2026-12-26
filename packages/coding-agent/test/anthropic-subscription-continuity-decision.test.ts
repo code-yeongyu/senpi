@@ -59,10 +59,27 @@ describe("claude-sdk-oauth native continuity decisions", () => {
 		expect(decideNativeContinuity(input())).toEqual({ kind: "delta", from: 2 });
 	});
 
+	// senpi#9761: Claude Code would keep sending a changed tool text from its own record of the conversation.
+	it.each([
+		["a live session", {}, "requery", "reattach"],
+		["a live session", {}, "reseed", "flatten"],
+		["a restored session", { entry: undefined, binding: restored() }, "reseed", "flatten"],
+		["a rewritten answer", { entry: resident({ pendingForkReason: "assistant_rewritten" }) }, "reseed", "flatten"],
+	] as const)("on %s (%o), a changed tool text that needs a %s gets a %s", (_, state, changedToolTextRemedy, kind) => {
+		expect(decideNativeContinuity(input({ ...state, changedToolTextRemedy }))).toMatchObject({
+			kind,
+			reason: "toolset_changed",
+		});
+	});
+
 	it("bootstraps when there is neither a live entry nor a persisted binding", () => {
 		expect(decideNativeContinuity(input({ entry: undefined, binding: undefined }))).toEqual({
 			kind: "bootstrap",
 		});
+		// A first turn has nothing to resume, so a missing transcript does not demote it to a flatten.
+		expect(
+			decideNativeContinuity(input({ entry: undefined, binding: undefined, transcriptAvailable: false })),
+		).toEqual({ kind: "bootstrap" });
 	});
 
 	it("reattaches to the same session when the query is gone but the binding survives", () => {
@@ -164,11 +181,14 @@ describe("claude-sdk-oauth native continuity decisions", () => {
 			decideNativeContinuity(input({ accountName: "secondary" })),
 			decideNativeContinuity(input({ modelId: "other" })),
 			decideNativeContinuity(input({ fingerprint: { systemPromptHash: "x", toolsetHash: "y" } })),
-			decideNativeContinuity(input({ entry: resident({ pendingForkReason: "compaction" }) })),
+			decideNativeContinuity(input({ entry: resident({ taintedReason: "abort" }) })),
 		].map((decision) => decision.kind);
 
-		expect(kinds.slice(0, -1)).not.toContain("flatten");
-		expect(kinds.at(-1)).toBe("flatten");
+		expect(kinds).not.toContain("flatten");
+		expect(decideNativeContinuity(input({ entry: resident({ pendingForkReason: "compaction" }) }))).toEqual({
+			kind: "flatten",
+			reason: "tainted_compaction",
+		});
 	});
 
 	it("flattens with registry_miss when a diverged binding has no assistant boundary", () => {

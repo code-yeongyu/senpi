@@ -58,6 +58,7 @@ describe("forced tool_choice refused by a thinking model (#3324)", () => {
 				if (request.tool_choice !== undefined) throw new HttpStatusError(400, OPENCODE_GO_THINKING_REFUSAL);
 				return "ok";
 			},
+			prime: async (result) => result,
 		});
 		expect(result).toBe("ok");
 		expect(params.tool_choice).toBeUndefined();

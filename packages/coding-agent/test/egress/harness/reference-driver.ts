@@ -244,6 +244,10 @@ export async function createReferenceDriver(
 	let followUps = 0;
 	const drainedBy: number[] = [];
 	const rowMessages = new WeakSet<object>();
+	// Input a stopped recovery held back (#6249): it waits, undialed, for the next prompt, which carries it ahead of
+	// itself in submit order (#6308). Each message maps to its inbox entry until its input row lands.
+	let held: InboxEntry[] = [];
+	const heldInputs = new WeakMap<object, InboxEntry>();
 	const latchHistory: LatchRecord[] = [];
 	const plannedFaults: PlannedFault[] = [];
 	const classifications: CommitClassification[] = [];
@@ -583,6 +587,10 @@ export async function createReferenceDriver(
 			if (message.role !== "user" || rowMessages.has(message)) continue;
 			appendRow({ kind: "input", message });
 			rowMessages.add(message);
+			const entry = heldInputs.get(message);
+			if (entry === undefined) continue;
+			entry.consumedBy = generation;
+			consumeJournal.push({ messageId: entry.id, generation, rowIndex: rows.length - 1 });
 		}
 	}
 
@@ -622,14 +630,17 @@ export async function createReferenceDriver(
 		// this rule; the hand still dedupes a recovered call by (sessionId, toolCallId).
 		const recovery = await recoverCommittedTools(next);
 		const pending = inbox.filter((entry) => entry.consumedBy === undefined);
+		// #6249: a stop during recovery ends the step. Its aborted results are committed and nothing is dialed
+		// after it, exactly as a stop of a live step never redials. Queued input is held for the next prompt, which
+		// carries it ahead of itself (#6308): queued on the instance, it would reach the model after that prompt.
+		if (recovery.stopped) {
+			held = pending;
+			return;
+		}
 		for (const entry of pending) {
 			if (entry.kind === "steering") await next.session.steer(entry.text);
 			else await next.session.followUp(entry.text);
 		}
-		// #6249: a stop during recovery ends the step. Its aborted results are committed and nothing is dialed
-		// after it, exactly as a stop of a live step never redials. Queued input is still handed to the rebuilt
-		// instance above, so it waits there for the next prompt, as it does after a live stop.
-		if (recovery.stopped) return;
 		// Re-admission: history ending in input the model has not answered (no committed row) dials again,
 		// and so does a recovered tool result, which the model owes an answer to.
 		if (
@@ -821,8 +832,20 @@ export async function createReferenceDriver(
 		setResponses: first.setResponses,
 		appendResponses: first.appendResponses,
 		async prompt(text: string) {
+			const carried = held.splice(0);
+			const message = (body: string): AgentMessage => ({
+				role: "user",
+				content: [{ type: "text", text: body }],
+				timestamp: Date.now(),
+			});
+			const carriedMessages = carried.map((entry) => {
+				const queued = message(entry.text);
+				heldInputs.set(queued, entry);
+				return queued;
+			});
 			try {
-				await current.session.prompt(text);
+				if (carriedMessages.length === 0) await current.session.prompt(text);
+				else await current.agent.prompt([...carriedMessages, message(text)]);
 			} catch (error) {
 				if (!isStepCommitError(error)) throw error;
 			}

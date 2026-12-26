@@ -1,8 +1,9 @@
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { Text } from "@earendil-works/pi-tui";
 import { describe, expect, it } from "vitest";
+import { AssistantMessageComponent } from "../../src/modes/interactive/components/assistant-message.ts";
 import { ToolExecutionComponent } from "../../src/modes/interactive/components/tool-execution.ts";
-import { explorationSurface, invoke } from "./exploration-surface-harness.ts";
+import { explorationSurface, invoke, runTool } from "./exploration-surface-harness.ts";
 
 // senpi#1870 / senpi#2042: presentation must not take ownership of call IDs or tool results.
 describe("exploration lifecycle boundaries", () => {
@@ -166,6 +167,32 @@ describe("exploration lifecycle boundaries", () => {
 			});
 			expect(surface.text()).toContain("List .");
 			expect(surface.text().match(/Explor(ed|ing)/g)).toHaveLength(3);
+		} finally {
+			surface.cleanup();
+		}
+	});
+
+	it("folds an answer that becomes a hidden-thinking detail in place into the group before it", async () => {
+		// Given: two grouped reads, then a thinking-only answer shown with its thinking
+		const surface = await explorationSurface(false);
+		try {
+			for (const id of ["a", "b"]) await runTool(surface, { id, toolName: "read", args: { path: `${id}.ts` } });
+			invoke(surface.mode, "addMessageToChat", {
+				...fauxAssistantMessage(""),
+				content: [{ type: "thinking", thinking: "weighing which file to read next" }],
+			});
+			const shown = surface.text();
+
+			// When: the settings toggle hides thinking on the existing answer in place, before the chat is rebuilt
+			for (const child of surface.chat.children) {
+				if (child instanceof AssistantMessageComponent) child.setHideThinkingBlock(true);
+			}
+			const hidden = surface.text();
+
+			// Then: the next frame groups the answer exactly as projecting the same children from scratch does
+			surface.chat.invalidate();
+			expect(hidden).not.toBe(shown);
+			expect(hidden).toBe(surface.text());
 		} finally {
 			surface.cleanup();
 		}

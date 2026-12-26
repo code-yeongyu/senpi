@@ -1,9 +1,10 @@
-import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, type Stats } from "node:fs";
-import { lstat, open } from "node:fs/promises";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from "node:fs";
+import type { FileFacts } from "@code-yeongyu/senpi-machine-ops";
 import { join } from "node:path";
 import { MOVED_BREADCRUMB_FILE, type MovedBreadcrumb, parseMovedBreadcrumb } from "./breadcrumb.ts";
 import { logGuardEvent } from "./guard-log.ts";
-import { DESKTOP_HOME_MARKER_FILE, parseDesktopHomeMarker } from "./home-marker.ts";
+import { fileFacts, type Lookup } from "./lookups.ts";
+import { DESKTOP_HOME_MARKER_FILE, type DesktopHomeMarker, parseDesktopHomeMarker } from "./home-marker.ts";
 import { matchMovedPrefix, type PathPlatform } from "./path-match.ts";
 
 export interface MovedPath {
@@ -16,7 +17,7 @@ export interface MovedPath {
 export const MAX_HOPS = 3;
 
 /** A breadcrumb or marker is a few hundred bytes; anything larger is not one and is never read. */
-export const MAX_TRUST_FILE_BYTES = 64 * 1024;
+const MAX_TRUST_FILE_BYTES = 64 * 1024;
 
 const jsonByFile = new Map<string, { readonly stamp: string; readonly value: unknown }>();
 
@@ -35,8 +36,8 @@ function parseJson(text: string): unknown {
  * plant one in a shared folder such as `/tmp` (senpi#2898); a hard link of the user's own breadcrumb there is refused
  * by `trustedFolder`. Windows has no uid/mode to check; there the marker's homeId binding is the only guard.
  */
-function trustStamp(stats: Stats): string | undefined {
-	if (!stats.isFile() || stats.size > MAX_TRUST_FILE_BYTES) return undefined;
+function trustStamp(stats: FileFacts): string | undefined {
+	if (!stats.file || stats.size > MAX_TRUST_FILE_BYTES) return undefined;
 	if (process.platform !== "win32" && (stats.uid !== process.getuid?.() || (stats.mode & 0o022) !== 0))
 		return undefined;
 	return `${stats.mtimeMs}:${stats.size}:${stats.ino}`;
@@ -51,16 +52,24 @@ function trustStamp(stats: Stats): string | undefined {
 const OPEN_FLAGS = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
 const NEEDS_LSTAT_FIRST = constants.O_NONBLOCK === undefined;
 
-function remembered(file: string, stamp: string, read: () => Buffer): unknown {
+function remembered(file: string, stamp: string, read: () => string): unknown {
 	const cached = jsonByFile.get(file);
 	if (cached?.stamp === stamp) return cached.value;
-	const value = parseJson(read().toString("utf8"));
+	const value = parseJson(read());
 	jsonByFile.set(file, { stamp, value });
 	return value;
 }
 
+/** A trusted file's parsed JSON and which file it was (`dev:ino`), so a later step can require the same file. */
+export interface TrustedJson {
+	readonly value: unknown;
+	readonly identity: string;
+}
+
+const fileIdentity = (stats: Pick<FileFacts, "dev" | "ino">): string => `${stats.dev}:${stats.ino}`;
+
 /** One small JSON file the guard may trust, re-read only when it changed; `undefined` when absent, unreadable or untrusted. */
-export function readJsonFileSync(file: string): unknown {
+export function readJsonFileSync(file: string): TrustedJson | undefined {
 	let fd: number;
 	try {
 		if (NEEDS_LSTAT_FIRST && !lstatSync(file).isFile()) return undefined;
@@ -70,40 +79,38 @@ export function readJsonFileSync(file: string): unknown {
 	}
 	try {
 		const stats = fstatSync(fd);
-		const stamp = trustStamp(stats);
+		const stamp = trustStamp(fileFacts(stats));
 		if (stamp === undefined) return undefined;
-		return remembered(file, stamp, () => {
+		const value = remembered(file, stamp, () => {
 			const buffer = Buffer.alloc(stats.size);
-			return buffer.subarray(0, readSync(fd, buffer, 0, stats.size, 0));
+			return buffer.toString("utf8", 0, readSync(fd, buffer, 0, stats.size, 0));
 		});
+		return { value, identity: fileIdentity(stats) };
 	} finally {
 		closeSync(fd);
 	}
 }
 
-export async function readJsonFileAsync(file: string): Promise<unknown> {
-	if (
-		NEEDS_LSTAT_FIRST &&
-		!(await lstat(file).then(
-			(stats) => stats.isFile(),
-			() => false,
-		))
-	)
-		return undefined;
-	const handle = await open(file, OPEN_FLAGS).catch(() => undefined);
-	if (!handle) return undefined;
-	try {
-		const stats = await handle.stat();
-		const stamp = trustStamp(stats);
-		if (stamp === undefined) return undefined;
-		const cached = jsonByFile.get(file);
-		if (cached?.stamp === stamp) return cached.value;
-		const buffer = Buffer.alloc(stats.size);
-		const { bytesRead } = await handle.read(buffer, 0, stats.size, 0);
-		return remembered(file, stamp, () => buffer.subarray(0, bytesRead));
-	} finally {
-		await handle.close();
-	}
+/**
+ * The failures that are an answer (senpi#9424): nothing exists there, or a file stands where a folder would have to be, so
+ * nothing can exist below it. Every other failure leaves the question open.
+ */
+export const isAbsent = (error: unknown): boolean => {
+	const code = (error as { code?: unknown } | null)?.code;
+	return code === "ENOENT" || code === "ENOTDIR";
+};
+
+function undefinedIfAbsent(error: unknown): undefined {
+	if (!isAbsent(error)) throw error;
+	return undefined;
+}
+
+export async function readJsonFileAsync(file: string, ask: Lookup): Promise<TrustedJson | undefined> {
+	const found = await ask("read", file, MAX_TRUST_FILE_BYTES).catch(undefinedIfAbsent);
+	const stamp = found && trustStamp(found.facts);
+	if (!found || stamp === undefined) return undefined;
+	const value = remembered(file, stamp, () => found.text ?? "");
+	return { value, identity: fileIdentity(found.facts) };
 }
 
 export const breadcrumbFile = (dir: string): string => join(dir, MOVED_BREADCRUMB_FILE);
@@ -113,6 +120,10 @@ function ignoreBreadcrumb(file: string, reason: string): undefined {
 	logGuardEvent("debug", "breadcrumb_ignored", { file, reason });
 	return undefined;
 }
+
+/** Whether the breadcrumb names a home under the user's home; see `movedToInHome`. */
+export const isInHome = (breadcrumb: MovedBreadcrumb, homes: readonly string[], platform: PathPlatform): boolean =>
+	homes.some((home) => matchMovedPrefix(breadcrumb.movedTo, home, [[]], platform));
 
 /**
  * Every OmO desktop data home lives under the user's home (`~/.omo/desktop`, `~/.omo-app`; plan 1.1), so a
@@ -127,9 +138,27 @@ export function movedToInHome(
 	homes: readonly string[],
 	platform: PathPlatform,
 ): boolean {
-	if (homes.some((home) => matchMovedPrefix(breadcrumb.movedTo, home, [[]], platform))) return true;
+	if (isInHome(breadcrumb, homes, platform)) return true;
 	ignoreBreadcrumb(breadcrumbFile(dir), "movedTo is outside the user's home");
 	return false;
+}
+
+/** `dev:ino` of the file at `file`, opened without following a link; `undefined` when it cannot be opened. */
+export async function fileIdentityAsync(file: string, ask: Lookup): Promise<string | undefined> {
+	const found = await ask("read", file, 0).catch(undefinedIfAbsent);
+	return found && fileIdentity(found.facts);
+}
+
+/**
+ * The `folder` step's answer. The async probe (every tool call) examines the walked folder at its realpath and reports
+ * the identity of the breadcrumb found there (`bound`). The synchronous resolver serves only synchronous callers on
+ * the session path, which may not take on new synchronous work, so it answers with the folder's own stats and leaves
+ * the read unbound (senpi#2934).
+ */
+export interface FolderReply {
+	readonly stats: FileFacts;
+	readonly bound: boolean;
+	readonly breadcrumbIdentity?: string | undefined;
 }
 
 /**
@@ -142,12 +171,24 @@ export function movedToInHome(
  * link's own `lstat`, so a symlink is refused: another user could repoint it between the breadcrumb read and this
  * check. A folder that could not be examined is untrusted. Windows has no uid/mode to check.
  */
-export function trustedFolder(dir: string, stats: Stats | undefined): boolean {
-	if (stats === undefined) return false;
-	if (process.platform === "win32") return true;
-	if (stats.isDirectory() && stats.uid === process.getuid?.() && (stats.mode & 0o022) === 0) return true;
-	ignoreBreadcrumb(breadcrumbFile(dir), "its folder is shared or not the user's");
+export function trustedFolder(dir: string, folder: FolderReply | undefined, read: TrustedJson | undefined): boolean {
+	if (folder === undefined || read === undefined) return false;
+	const problem = folderProblem(folder, read);
+	if (problem === undefined) return true;
+	ignoreBreadcrumb(breadcrumbFile(dir), problem);
 	return false;
+}
+
+/** Why the folder may not hold the breadcrumb that was read, or `undefined` when it may; see `trustedFolder`. */
+export function folderProblem(folder: FolderReply, read: TrustedJson): string | undefined {
+	if (process.platform === "win32") return undefined;
+	const { stats } = folder;
+	const owned = stats.directory && stats.uid === process.getuid?.() && (stats.mode & 0o022) === 0;
+	// senpi#2934: where the resolver bound the read to the folder that passed, the breadcrumb there must be the file
+	// that was read, so a link above the folder repointed between the read and this check cannot pair the two.
+	const sameFile = !folder.bound || folder.breadcrumbIdentity === read.identity;
+	if (!owned) return "its folder is shared or not the user's";
+	return sameFile ? undefined : "the breadcrumb read is not the one in the folder that was checked";
 }
 
 export function parsedBreadcrumb(dir: string, raw: unknown): MovedBreadcrumb | undefined {
@@ -167,7 +208,7 @@ export function trustedBreadcrumb(
 	markerRaw: unknown,
 	platform: PathPlatform,
 ): MovedBreadcrumb | undefined {
-	if (matchMovedPrefix(breadcrumb.movedTo, dir, [[]], platform))
+	if (movedIntoItself(dir, breadcrumb, platform))
 		return ignoreBreadcrumb(breadcrumbFile(dir), "movedTo is the breadcrumb's own folder or inside it");
 	const marker = parseDesktopHomeMarker(markerRaw);
 	if (marker.kind === "newer") {
@@ -177,10 +218,24 @@ export function trustedBreadcrumb(
 		});
 		return undefined;
 	}
-	if (marker.kind !== "valid" || marker.homeId !== breadcrumb.homeId)
+	if (!isMarkerOf(marker, breadcrumb))
 		return ignoreBreadcrumb(breadcrumbFile(dir), "movedTo holds no desktop home marker with this homeId");
 	return breadcrumb;
 }
+
+const movedIntoItself = (dir: string, breadcrumb: MovedBreadcrumb, platform: PathPlatform): boolean =>
+	matchMovedPrefix(breadcrumb.movedTo, dir, [[]], platform) !== undefined;
+
+const isMarkerOf = (marker: DesktopHomeMarker, breadcrumb: MovedBreadcrumb): boolean =>
+	marker.kind === "valid" && marker.homeId === breadcrumb.homeId;
+
+/** The decision of `trustedBreadcrumb` without a log line. */
+export const isBoundToHome = (
+	dir: string,
+	breadcrumb: MovedBreadcrumb,
+	markerRaw: unknown,
+	platform: PathPlatform,
+): boolean => !movedIntoItself(dir, breadcrumb, platform) && isMarkerOf(parseDesktopHomeMarker(markerRaw), breadcrumb);
 
 /** The listed prefix `canonical` lies under, with its mapped path; the caller still checks the prefix is not live again. */
 export function movedMatch(

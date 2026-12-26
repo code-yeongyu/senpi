@@ -1,32 +1,29 @@
-import { resolve } from "node:path";
-import { RESOLUTION_TIMED_OUT, withResolutionDeadline } from "../../../tools/bounded-realpath.ts";
 import type { ExtensionAPI, ToolCallEventResult } from "../../types.ts";
 import { extractPatchedPaths } from "../gpt-apply-patch/text.ts";
-import { type MovedPath, movedPathReason } from "./breadcrumb-trust.ts";
-import { commandPaths } from "./command-paths.ts";
+import { movedPathReason } from "./breadcrumb-trust.ts";
+import { absoluteAsWritten, commandPaths, isOwnStream } from "./command-paths.ts";
+import { knownMove } from "./known-moves.ts";
 import { logGuardEvent } from "./guard-log.ts";
-import { knownMove, knownPrefixKeys, looksMoved } from "./known-moves.ts";
-import { createMovedPathProbe, type MovedPathProbe, pathExists, STEP_DEADLINE_MS } from "./resolve-async.ts";
+import { LookupTimeout, lookupFailure } from "./lookups.ts";
+import { createMovedPathProbe } from "./resolve-async.ts";
+import { networkPathProblem } from "./network-paths.ts";
 import { MOVED_PATH_TOOL_CLASSES } from "./tool-classes.ts";
 
-/**
- * Bounds on one call's check (senpi#2898): at most `MAX_PROBED_PATHS` paths get filesystem resolution, within
- * `CALL_DEADLINE_MS`. Neither fails open: paths past the cap, and every path when the deadline passes, are still
- * refused by text when they lie under a prefix of a breadcrumb trusted earlier in this process.
- */
-export const MAX_PROBED_PATHS = 64;
-const CALL_DEADLINE_MS = 4 * STEP_DEADLINE_MS;
-/** Strings an unclassified tool's arguments contribute; text scanning only, no filesystem work per string. */
+/** Paths checked at once. Their lookups still run one after the other (`lookup-gate.ts`). */
+const CHECK_BATCH = 16;
+/** Strings an unclassified tool's arguments may hold; a call with more is refused as a whole, never scanned in part. */
 const MAX_ARGUMENT_STRINGS = 4096;
 
 interface Target {
 	readonly path: string;
 	/** A read-only target counts only when it is missing (the hint case). */
 	readonly onlyIfMissing: boolean;
+	/** The path may be plain text, see `CommandPath`. */
+	readonly guess?: boolean;
 }
 
 function allStrings(value: unknown, found: string[] = []): string[] {
-	if (found.length >= MAX_ARGUMENT_STRINGS) return found;
+	if (found.length > MAX_ARGUMENT_STRINGS) return found;
 	if (typeof value === "string") found.push(value);
 	else if (Array.isArray(value)) for (const item of value) allStrings(item, found);
 	else if (typeof value === "object" && value !== null)
@@ -39,15 +36,24 @@ function stringsOf(value: unknown): string[] {
 	return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
 }
 
-function targets(toolName: string, input: Record<string, unknown>, cwd: string): Target[] {
+/** The paths a call names, or `undefined` when it holds more text than is scanned. */
+function targets(toolName: string, input: Record<string, unknown>, cwd: string): Target[] | undefined {
 	const toolClass = MOVED_PATH_TOOL_CLASSES[toolName];
 	const of = (paths: readonly string[], onlyIfMissing = false): Target[] =>
-		paths.map((path) => ({ path: resolve(cwd, path), onlyIfMissing }));
+		paths.map((path) => ({ path: absoluteAsWritten(cwd, path), onlyIfMissing }));
+	const named = (text: string, isCommand: boolean): Target[] =>
+		commandPaths(text, cwd)
+			.filter(({ path }) => !isOwnStream(path))
+			.map(({ path, guess }) => ({
+				path: absoluteAsWritten(cwd, path),
+				onlyIfMissing: false,
+				guess: guess || !isCommand,
+			}));
 	switch (toolClass?.kind) {
 		case "patch":
 			return of(extractPatchedPaths(stringsOf(input.input).join("\n")));
 		case "command":
-			return of([cwd, ...commandPaths(stringsOf(input[toolClass.field]).join("\n"), cwd)]);
+			return [...of([cwd]), ...named(stringsOf(input[toolClass.field]).join("\n"), true)];
 		case "paths":
 			return [
 				...of(toolClass.write.flatMap((field) => stringsOf(input[field]))),
@@ -56,59 +62,77 @@ function targets(toolName: string, input: Record<string, unknown>, cwd: string):
 					true,
 				),
 			];
-		case undefined:
-			return of(commandPaths(allStrings(input).join("\n"), cwd));
+		case undefined: {
+			const strings = allStrings(input);
+			return strings.length > MAX_ARGUMENT_STRINGS ? undefined : named(strings.join("\n"), false);
+		}
 		case "filesystem-policy":
 		case "none":
 			return [];
 	}
 }
 
-function firstKnownMove(list: readonly Target[], probe: MovedPathProbe): MovedPath | undefined {
-	for (const target of list) {
-		if (probe.cleared(target.path)) continue;
-		const moved = knownMove(target.path);
-		if (moved) return moved;
-	}
-	return undefined;
+const tooMuchTextReason = (): string =>
+	`Could not check whether this call names a folder that moved: it holds more than ${MAX_ARGUMENT_STRINGS} text values. Nothing was run. Split it into smaller calls.`;
+
+/** The refusal of a call because `path` could not be checked: where it moved, if an earlier call found out, else why. */
+function uncheckedReason(path: string, why: string): string {
+	const moved = knownMove(path);
+	return moved
+		? movedPathReason(moved)
+		: `Could not check whether ${path} is in a folder that moved: ${why}. Nothing was run.`;
 }
 
-async function checkTargets(list: readonly Target[]): Promise<MovedPath | undefined> {
-	// Probe order: targets under a listed prefix trusted earlier, then ones only under a legacy root, then the rest, so
-	// unlisted legacy paths cannot push a known prefix (re-used or moved) past the probe budget.
-	const rank = (target: Target) => (knownPrefixKeys(target.path).length > 0 ? 0 : looksMoved(target.path) ? 1 : 2);
-	const ordered = list
-		.map((target) => ({ target, rank: rank(target) }))
-		.sort((a, b) => a.rank - b.rank)
-		.map((entry) => entry.target);
-	const probe = createMovedPathProbe();
-	const unprobed: Target[] = [];
-	let probes = 0;
-	const probing = (async () => {
-		for (const target of ordered) {
-			if (probe.stopped) return undefined;
-			// One decision per listed prefix: a prefix found re-used clears every later target under it, at no cost.
-			if (probe.cleared(target.path)) continue;
-			if (probes >= MAX_PROBED_PATHS) {
-				unprobed.push(target);
-				continue;
+const STOPPED = "The call was stopped before its paths were checked.";
+
+/**
+ * Why the call must not run, or `undefined` when it may. The one rule (senpi#9424): it may only when every path it names
+ * was checked to the end and none has moved. There is no limit on the number of paths nor on the time all of them take
+ * (senpi#9549); one whose lookup fails or does not answer refuses the whole call.
+ */
+async function refusal(list: readonly Target[], signal?: AbortSignal): Promise<string | undefined> {
+	if (signal?.aborted) return STOPPED;
+	const { resolve: whereMoved, exists, hasMovedFolder, close } = createMovedPathProbe();
+	let stop = (): void => {};
+	const stopped = new Promise<void>((resolve) => {
+		stop = resolve;
+	});
+	signal?.addEventListener("abort", stop, { once: true });
+	try {
+		const network = await Promise.race([
+			networkPathProblem(
+				list.map(({ path }) => path),
+				hasMovedFolder,
+			),
+			stopped,
+		]);
+		if (signal?.aborted) return STOPPED;
+		if (network) return uncheckedReason(network.path, network.why);
+		let moved: string | undefined;
+		let failed: string | undefined;
+		const checkTarget = async (target: Target): Promise<void> => {
+			try {
+				if (!target.onlyIfMissing || !(await exists(target.path))) {
+					const found = await whereMoved(target.path, target.guess);
+					if (found) moved ??= movedPathReason(found);
+				}
+			} catch (error) {
+				if (error instanceof LookupTimeout) logGuardEvent("debug", "call_bound_reached", { bound: "deadline" });
+				failed ??= uncheckedReason(target.path, lookupFailure(error));
+				// The call is refused whatever the others say, and each of them may still wait for a lookup.
+				stop();
 			}
-			probes++;
-			if (target.onlyIfMissing && (await pathExists(target.path))) continue;
-			const moved = await probe.resolve(target.path);
-			if (moved) return moved;
-		}
-		return undefined;
-	})();
-	const result = await withResolutionDeadline(probing, CALL_DEADLINE_MS);
-	if (result === RESOLUTION_TIMED_OUT) probe.stop();
-	if (probe.timedOut) logGuardEvent("debug", "call_bound_reached", { bound: "step", count: String(ordered.length) });
-	if (unprobed.length > 0)
-		logGuardEvent("debug", "call_bound_reached", { bound: "paths", count: String(ordered.length) });
-	// After any step timeout the probed targets' answers are incomplete too, so all of them get the text check.
-	if (result !== RESOLUTION_TIMED_OUT) return result ?? firstKnownMove(probe.timedOut ? ordered : unprobed, probe);
-	logGuardEvent("debug", "call_bound_reached", { bound: "deadline", count: String(ordered.length) });
-	return firstKnownMove(ordered, probe);
+		};
+		const checking = (async () => {
+			for (let start = 0; start < list.length && !signal?.aborted && !moved && !failed; start += CHECK_BATCH)
+				await Promise.all(list.slice(start, start + CHECK_BATCH).map(checkTarget));
+		})();
+		await Promise.race([checking, stopped]);
+		return moved ?? failed ?? (signal?.aborted ? STOPPED : undefined);
+	} finally {
+		signal?.removeEventListener("abort", stop);
+		close();
+	}
 }
 
 /**
@@ -120,13 +144,14 @@ async function checkTargets(list: readonly Target[]): Promise<MovedPath | undefi
 export default function movedPathGuardExtension(pi: ExtensionAPI): void {
 	pi.registerFilesystemPolicy({
 		check: async ({ operation, canonicalPath }) => {
-			const moved = await checkTargets([{ path: canonicalPath, onlyIfMissing: operation !== "write" }]);
-			return moved ? { allow: false, reason: movedPathReason(moved) } : { allow: true };
+			const reason = await refusal([{ path: canonicalPath, onlyIfMissing: operation !== "write" }]);
+			return reason === undefined ? { allow: true } : { allow: false, reason };
 		},
 	});
 
 	pi.on("tool_call", async (event, ctx): Promise<ToolCallEventResult | undefined> => {
-		const moved = await checkTargets(targets(event.toolName, event.input, ctx.cwd));
-		return moved ? { block: true, reason: movedPathReason(moved) } : undefined;
+		const named = targets(event.toolName, event.input, ctx.cwd);
+		const reason = named ? await refusal(named, ctx.signal) : tooMuchTextReason();
+		return reason === undefined ? undefined : { block: true, reason };
 	});
 }

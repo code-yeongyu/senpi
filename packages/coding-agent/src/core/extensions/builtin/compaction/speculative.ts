@@ -1,4 +1,5 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
+import { observeSummaryRetries } from "../../../delivery-timing.ts";
 import {
 	type AssistantMessage,
 	hasCredentialHeaders,
@@ -32,17 +33,22 @@ import {
 } from "../../../compaction/warm-anchor.ts";
 import { CredentialFailoverError, TURN_RETRY_SUPPRESSION_PREFIX } from "../../../credential-pool/failover.ts";
 import { convertToLlm } from "../../../messages.ts";
+import { appendChunkLog, renderLog } from "../../../compaction/chunks/chunk-log.ts";
+import { parseChunkAnswer } from "../../../compaction/chunks/chunk-schema.ts";
+import type { BudgetConfig, Chunk, Slots } from "../../../compaction/chunks/chunk-core.ts";
+import { serializeConversation } from "../../../compaction/utils.ts";
 import type { ModelRegistry, ResolvedRequestAuth } from "../../../model-registry.ts";
-import type { ReadonlySessionManager } from "../../../session-manager.ts";
-import type { ApplyCompactionResult, ContextUsage, ProviderRequestPreparation } from "../../types.ts";
-import { pruneToolResults } from "./emergency-prune.ts";
+import type { ReadonlySessionManager, SessionEntry } from "../../../session-manager.ts";
+import type { ApplyCompactionResult, ContextUsage, ExtensionContext, ProviderRequestPreparation } from "../../types.ts";
+import { shortenOldestToolResults } from "./emergency-prune.ts";
 import {
 	allowOverflowRetry,
 	boundSummarizationInput,
-	SUMMARIZATION_INPUT_BUDGET_RATIO,
+	estimateTotalTokens,
+	summarizationHistoryBudget,
 	SummarizationOverflowExhaustedError,
 	shrinkSummarizationInputForOverflowRetry,
-} from "./overflow-retry.ts";
+} from "../../../compaction/overflow-retry.ts";
 import { computeEffectiveKeepRecentTokens, computeEffectiveThreshold } from "./policy.ts";
 import { buildPrompt, type MergedCompactionPromptVariant } from "./prompts.ts";
 import {
@@ -57,12 +63,7 @@ import { allowSummarizationRetry, DEFAULT_SUMMARIZATION_RETRY_POLICY } from "./s
 
 import { extractTaskIntent, resolveInheritedTaskIntent } from "./task-intent.ts";
 
-export {
-	createEmergencyPruneLatch,
-	type EmergencyPruneLatch,
-	hardLimitEmergencyPrune,
-	truncateContextMessages,
-} from "./emergency-prune.ts";
+export { createEmergencyPruneLatch, type EmergencyPruneLatch, hardLimitEmergencyPrune } from "./emergency-prune.ts";
 
 import { computeStructuralYield } from "./yield.ts";
 
@@ -85,10 +86,12 @@ export interface SpeculativeCompactionContext {
 	getCompactionSettings?(): CompactionPreparation["settings"];
 	getCompactionModel?(): Model<any> | undefined;
 	getMessageRevision(): number;
+	getImageSettings?(): { blockImages: boolean; maxHistoricalImages?: number };
 	getSystemPrompt?(): string;
 	getSystemPromptStablePrefix?(): string | undefined;
 	prepareProviderRequest?(messages: AgentMessage[]): Promise<ProviderRequestPreparation>;
 	isIdle?(): boolean;
+	recordUsage?: ExtensionContext["recordUsage"];
 	applyCompaction(
 		precomputed: CompactionResult,
 		options: {
@@ -106,15 +109,17 @@ export interface SpeculativeCompactionSnapshot {
 	model: Model<any>;
 	contextWindow: number;
 	preparation: CompactionPreparation;
-	branchEntries?: ReturnType<ReadonlySessionManager["getBranch"]>;
+	branchEntries?: SessionEntry[];
 	promptVariant: MergedCompactionPromptVariant;
 	origin?: "speculative" | "blocking" | "core-route";
 	customInstructions?: string;
+	/** The provider already refused a remote request of this compaction as too large: send no pictures. */
+	withoutImages?: boolean;
 	/** Agent system prompt; used to make the summarization request look like normal agent traffic. */
 	systemPrompt?: string;
 	/** The turn's stable prefix of `systemPrompt`, so the summary request splits it like the turn (senpi#4447). */
 	systemPromptStablePrefix?: string;
-	/** Agent tool definitions; forwarded so the request shape matches normal agent traffic. */
+	/** Agent tool definitions for Anthropic tool history replay. */
 	tools?: Tool[];
 }
 
@@ -172,7 +177,7 @@ const UPSTREAM_STREAM_TRUNCATED_PATTERN = /(?:^|[^A-Za-z0-9_])upstream_stream_tr
  * mirrored from that classifier rather than imported, because
  * `deterministic-fallback.ts` imports this module.
  */
-function isRetryableSummaryAttempt(error: unknown): boolean {
+export function isRetryableSummaryAttempt(error: unknown): boolean {
 	if (error instanceof StreamDurationBudgetError || error instanceof StreamIdleTimeoutError) return false;
 	if (error instanceof SummarizationTotalBudgetError) return false;
 	if (error instanceof SummarizationOverflowExhaustedError) return false;
@@ -220,28 +225,30 @@ export class SummaryGenerationError extends Error {
 
 export function getPromptVariant(options: {
 	reason: string;
-	preparation: { previousSummary?: string; isSplitTurn: boolean };
+	preparation: { previousSummary?: string; isSplitTurn: boolean; settings?: { strategy?: string } };
 }): MergedCompactionPromptVariant {
+	if (options.preparation.settings?.strategy === "append-only") return "append-only";
 	if (options.reason === "branch") return "branch";
 	if (options.preparation.previousSummary) return "update";
 	if (options.preparation.isSplitTurn) return "turn_prefix";
 	return "default";
 }
 
-export function createSpeculativeCompactionSnapshot(
+export async function createSpeculativeCompactionSnapshot(
 	context: SpeculativeCompactionContext,
 	options: {
 		customInstructions?: string;
 		generation: number;
 		origin?: "speculative" | "blocking" | "core-route";
 		tools?: Tool[];
+		withoutImages?: boolean;
 	},
-): SpeculativeCompactionSnapshot | undefined {
+): Promise<SpeculativeCompactionSnapshot | undefined> {
 	const model = context.model;
 	if (!model) return undefined;
 
 	const expectedRevision = context.getMessageRevision();
-	const branchEntries = context.sessionManager.getBranch();
+	const branchEntries = await context.sessionManager.getBranch();
 	const contextWindow = context.getContextUsage()?.contextWindow ?? model.contextWindow ?? DEFAULT_CONTEXT_WINDOW;
 	const settings = context.getCompactionSettings?.() ?? DEFAULT_COMPACTION_SETTINGS;
 	const thresholdRatio = computeEffectiveThreshold(contextWindow);
@@ -264,6 +271,18 @@ export function createSpeculativeCompactionSnapshot(
 	};
 }
 
+/** For the retry after an overflow: old tool results are shortened first, whole messages go only when that is not enough. */
+function halveSummarizationInput(
+	messages: AgentMessage[],
+	contextWindow: number,
+	promptTokens: number,
+): AgentMessage[] | undefined {
+	const half = Math.floor(estimateTotalTokens(messages) / 2);
+	const shortened = shortenOldestToolResults(messages, half);
+	if (estimateTotalTokens(shortened) <= half) return shortened;
+	return shrinkSummarizationInputForOverflowRetry(shortened, contextWindow, promptTokens);
+}
+
 /**
  * Generate a compaction summary for the snapshot. Resolves `undefined` only
  * when the request was aborted (caller signal or an aborted stream); every
@@ -280,11 +299,15 @@ export async function runExtensionCompaction(
 ): Promise<CompactionResult | undefined> {
 	if (signal?.aborted) return undefined;
 	// A provider is authenticated for summarization by a resolved key, a credential
-	// request header, or ambient request-time auth. The ambient marker comes from the
+	// request header, or auth its client applies at request time (a stored or ambient
+	// AWS profile, ADC, a bearer token env; senpi#3840). Both markers come from the
 	// same provider resolution normal turns use; an unconfigured keyed provider still
 	// has none of these and is rejected before a request.
 	const authenticated = (resolved: ResolvedRequestAuth | undefined): boolean =>
-		resolved?.ok === true && Boolean(resolved.apiKey || hasCredentialHeaders(resolved.headers) || resolved.ambient);
+		resolved?.ok === true &&
+		Boolean(
+			resolved.apiKey || hasCredentialHeaders(resolved.headers) || resolved.ambient || resolved.requestTimeAuth,
+		);
 	const session = { sessionId: context.sessionManager.getSessionId() };
 	let selectedModel = context.getCompactionModel?.() ?? snapshot.model;
 	let auth = await context.modelRegistry?.getApiKeyAndHeaders(selectedModel, session);
@@ -310,8 +333,12 @@ export async function runExtensionCompaction(
 
 	const prompt = buildPrompt({
 		variant: requestSnapshot.promptVariant,
-		previousSummary: requestSnapshot.preparation.previousSummary,
-		taskIntent: resolveInheritedTaskIntent(requestSnapshot.branchEntries ?? []),
+		previousSummary:
+			requestSnapshot.promptVariant === "append-only" ? undefined : requestSnapshot.preparation.previousSummary,
+		taskIntent:
+			requestSnapshot.promptVariant === "append-only"
+				? undefined
+				: resolveInheritedTaskIntent(requestSnapshot.branchEntries ?? []),
 		customInstructions: requestSnapshot.customInstructions,
 	});
 	const promptTokens = approxTokens(prompt.user);
@@ -320,7 +347,7 @@ export async function runExtensionCompaction(
 		...requestSnapshot.preparation.turnPrefixMessages,
 	];
 	let messages = boundSummarizationInput(
-		pruneToolResults(sourceMessages, requestSnapshot.contextWindow, SUMMARIZATION_INPUT_BUDGET_RATIO),
+		shortenOldestToolResults(sourceMessages, summarizationHistoryBudget(requestSnapshot.contextWindow, promptTokens)),
 		requestSnapshot.contextWindow,
 		promptTokens,
 	);
@@ -332,15 +359,16 @@ export async function runExtensionCompaction(
 	);
 	const overflowRetryStartMs = Date.now();
 	let overflowAttempts = 0;
-	const summarizationToolsOffered = (requestSnapshot.tools?.length ?? 0) > 0;
 	const reasoningOverrideOffered = hasSummarizationReasoningOverride(requestSnapshot.model);
-	let toolUseRetrySpent = false;
 	let reasoningOverrideRetrySpent = false;
+	let appendOnlyValidationRetrySpent = false;
+	let withoutImages = snapshot.withoutImages ?? false;
 
 	while (true) {
 		if (signal?.aborted) return undefined;
 		let response: Message | undefined;
 		const currentMessages = messages;
+		const sent = { images: false };
 		const retryStartedMs = Date.now();
 		// Only the routes that block the user's turn retry here. The speculative
 		// warm-up owns its own bounded retry (`idle-retry.ts`) with idle/breaker
@@ -365,11 +393,14 @@ export async function runExtensionCompaction(
 				async () => {
 					const attempt = await generateSummaryMessage({
 						context,
-						forbidToolCalls: toolUseRetrySpent,
 						// Re-clamped per attempt, not per loop turn: a retry that starts
 						// near the deadline gets only what is left, and none starts past it.
 						maxDurationMs: deadline.attemptBudgetMs(attemptBudgetMs),
 						messages: currentMessages,
+						withoutImages,
+						onImagesSent: () => {
+							sent.images = true;
+						},
 						onProgress,
 						prompt,
 						signal,
@@ -404,6 +435,7 @@ export async function runExtensionCompaction(
 					isRetryableSummaryAttempt(error),
 				DEFAULT_SUMMARIZATION_RETRY_POLICY,
 				signal,
+				observeSummaryRetries(),
 			);
 		} catch (error) {
 			if (signal?.aborted) return undefined;
@@ -412,10 +444,15 @@ export async function runExtensionCompaction(
 		if (!response) return undefined;
 
 		if (isAssistantMessage(response) && isContextOverflow(response, requestSnapshot.contextWindow)) {
+			// Pictures are most of the bytes: they go first, and the text stays whole (senpi#9482).
+			if (sent.images) {
+				withoutImages = true;
+				continue;
+			}
 			overflowAttempts++;
 			const elapsedMs = Date.now() - overflowRetryStartMs;
 			const retryMessages = allowOverflowRetry(overflowAttempts, elapsedMs)
-				? shrinkSummarizationInputForOverflowRetry(messages, requestSnapshot.contextWindow, promptTokens)
+				? halveSummarizationInput(messages, requestSnapshot.contextWindow, promptTokens)
 				: undefined;
 			if (!retryMessages) {
 				throw new SummarizationOverflowExhaustedError(overflowAttempts, elapsedMs);
@@ -443,18 +480,9 @@ export async function runExtensionCompaction(
 			);
 		}
 
-		const summary = getSummaryText(response);
+		let summary = getSummaryText(response);
 		if (!summary) {
 			const stopReason = isAssistantMessage(response) ? response.stopReason : "unknown";
-			// A summarizer can hijack the forwarded agent tools and answer with a
-			// bare tool call (observed on chatgpt-subscription gpt-5.6-sol, 2026-08-31),
-			// which used to surface as a terminal empty-summary failure. Spend one
-			// retry with tool calling forbidden; the tools stay in the request
-			// because Anthropic rejects tool_use history without the tools param.
-			if (stopReason === "toolUse" && summarizationToolsOffered && !toolUseRetrySpent) {
-				toolUseRetrySpent = true;
-				continue;
-			}
 			// Some OpenAI-completions relays complete with a normal stop but zero
 			// text when the summarization prompt pins an explicit reasoning effort
 			// (GLM-5.3-flash behind a custom relay, 2026-09-17: HTTP 200 carrying
@@ -475,9 +503,103 @@ export async function runExtensionCompaction(
 			);
 		}
 
+		if (requestSnapshot.promptVariant === "append-only" && !appendOnlyValidationRetrySpent) {
+			const sourceText = serializeConversation(convertToLlm(sourceMessages));
+			const previousLog = requestSnapshot.preparation.previousChunkLog;
+			const parsed = parseChunkAnswer(
+				summary,
+				sourceText,
+				previousLog?.nextSeq ?? 1,
+				previousLog?.chunks.flatMap((chunk) => chunk.todo.map((item) => item.id)) ?? [],
+			);
+			if (!parsed.slots) {
+				appendOnlyValidationRetrySpent = true;
+				const retryAttempt = await generateSummaryMessage({
+					context,
+					maxDurationMs: deadline.attemptBudgetMs(attemptBudgetMs),
+					messages: currentMessages,
+					withoutImages,
+					onProgress,
+					prompt: {
+						...prompt,
+						user: `${prompt.user}\nValidation errors from the previous answer: ${parsed.errors.join("; ")}\nReturn the corrected JSON object now.`,
+					},
+					signal,
+					snapshot: requestSnapshot,
+					auth: {
+						apiKey: auth.apiKey,
+						headers: auth.headers,
+						extraBody: auth.extraBody,
+					},
+					...(reasoningOverrideRetrySpent ? { omitReasoningOptions: true } : {}),
+				});
+				if (retryAttempt && isAssistantMessage(retryAttempt)) {
+					if (retryAttempt.stopReason === "aborted") return undefined;
+					const retrySummary = getSummaryText(retryAttempt);
+					if (retrySummary) summary = retrySummary;
+				}
+			}
+		}
+
 		// Informational only: the core rejects an applied compaction that would
 		// still overflow (_wouldCompactionOverflow). Rejecting here based on the
 		// size of the *discarded* input made large sessions uncompactable.
+		if (requestSnapshot.promptVariant === "append-only") {
+			const sourceText = serializeConversation(convertToLlm(sourceMessages));
+			const previousLog = requestSnapshot.preparation.previousChunkLog;
+			const nextSeq = previousLog?.nextSeq ?? 1;
+			const knownTodoIds = previousLog?.chunks.flatMap((chunk) => chunk.todo.map((item) => item.id)) ?? [];
+			const parsed = parseChunkAnswer(summary, sourceText, nextSeq, knownTodoIds);
+			const slots: Slots = parsed.slots ?? {
+				goal: [],
+				decisions: [],
+				facts: [],
+				done: [],
+				todo: [],
+				forbidden: [],
+				opaque: [summary],
+			};
+			const budget: BudgetConfig = {
+				maxLive: 8,
+				batch: 5,
+				cap: Math.max(
+					1,
+					Math.floor(
+						(requestSnapshot.preparation.settings.summaryCapRatio ?? 0.6) * requestSnapshot.contextWindow,
+					),
+				),
+				lowWater: Math.max(
+					1,
+					Math.floor(
+						(requestSnapshot.preparation.settings.summaryCapRatio ?? 0.6) * 0.75 * requestSnapshot.contextWindow,
+					),
+				),
+			};
+			const chunkLog = appendChunkLog(
+				previousLog,
+				slots,
+				requestSnapshot.preparation.anchor ?? "",
+				budget,
+				(chunk: Chunk) => Math.ceil(Buffer.byteLength(JSON.stringify(chunk), "utf8") / 4),
+			);
+			summary = renderLog(chunkLog);
+			const tokenEstimate = estimateContextTokens(convertToLlm(messages)).tokens + approxTokens(summary);
+			const taskIntent =
+				requestSnapshot.preparation.anchor ?? resolveInheritedTaskIntent(requestSnapshot.branchEntries ?? []);
+			return {
+				summary,
+				firstKeptEntryId: snapshot.preparation.firstKeptEntryId,
+				tokensBefore: snapshot.preparation.tokensBefore,
+				details: {
+					schema: SUMMARY_SCHEMA,
+					promptVariant: snapshot.promptVariant,
+					tokenEstimate,
+					chunkLog,
+					...(taskIntent ? { taskIntent } : {}),
+				},
+			};
+		}
+
 		const tokenEstimate = estimateContextTokens(convertToLlm(messages)).tokens + approxTokens(summary);
 		const parsedSummary = extractTaskIntent(summary);
 		const taskIntent = parsedSummary.taskIntent ?? resolveInheritedTaskIntent(snapshot.branchEntries ?? []);
@@ -517,16 +639,16 @@ export async function applyGeneratedCompaction(
 	}
 	if (!snapshot || !compaction) return { applied: false, reason: "unavailable" };
 
-	if (snapshot.generation !== getCurrentGeneration()) {
-		return { applied: false, reason: "stale" };
-	}
-
 	const revisionUnchanged = snapshot.expectedRevision === context.getMessageRevision();
 	const warmAnchor = createWarmAnchorSnapshot(snapshot.preparation.firstKeptEntryId, snapshot.branchEntries ?? []);
 	if (
 		!revisionUnchanged &&
-		(!warmAnchor || !isWarmSummaryAnchorValid(warmAnchor, context.sessionManager.getBranch()))
+		(!warmAnchor || !isWarmSummaryAnchorValid(warmAnchor, await context.sessionManager.getBranch()))
 	) {
+		return { applied: false, reason: "stale" };
+	}
+	// Checked after the branch read, so a job invalidated while that read was pending is never applied.
+	if (snapshot.generation !== getCurrentGeneration()) {
 		return { applied: false, reason: "stale" };
 	}
 

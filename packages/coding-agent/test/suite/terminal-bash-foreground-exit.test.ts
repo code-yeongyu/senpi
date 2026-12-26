@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TerminalManager } from "../../src/core/extensions/builtin/terminal/manager.ts";
 import { createPtyBashTool } from "../../src/core/extensions/builtin/terminal/tools/bash.ts";
 import type { TerminalToolContext } from "../../src/core/extensions/builtin/terminal/tools/context.ts";
@@ -31,6 +31,25 @@ describe("terminal bash foreground exit", () => {
 		await manager.teardown();
 		await rm(dir, { recursive: true, force: true });
 	});
+
+	it("launches one command session for a foreground shell builtin", async () => {
+		const launches = vi.spyOn(manager, "create");
+		const result = await createPtyBashTool(ctx).execute("one-shell", { command: "true" });
+		expect(result.isError).toBeFalsy();
+		expect(launches).toHaveBeenCalledTimes(1);
+	});
+
+	it.each([
+		{ command: "true", isError: false },
+		{ command: "exit 3", isError: true },
+	])(
+		"carries the duration of `$command`, which the live and the replayed card paint",
+		async ({ command, isError }) => {
+			const result = await createPtyBashTool(ctx).execute("timed", { command });
+			expect(result.isError ?? false).toBe(isError);
+			expect(result.details).toMatchObject({ durationMs: expect.any(Number) });
+		},
+	);
 
 	it("nothing signals a normally-returning foreground job's process group: a ready nohup child stays alive across the call", async () => {
 		const tool = createPtyBashTool(ctx);

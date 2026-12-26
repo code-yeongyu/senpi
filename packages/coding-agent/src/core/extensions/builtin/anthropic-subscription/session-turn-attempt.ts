@@ -1,17 +1,31 @@
 import { BoundedAsyncQueue, SESSION_STREAM_QUEUE_CAPACITY } from "./bounded-queue.ts";
+import { type ContinuityTurnCost, continuityTurnCost } from "./continuity-turn-cost.ts";
 import { sdkResultFailure } from "./errors.ts";
 import type { SDKMessage, SDKUserMessage } from "./sdk-boundary.ts";
-import { bindingFromEntry, type ContinuityBinding, forgetBinding, rememberBinding } from "./session-reattach.ts";
+import { logContinuityEvent } from "./session-observability.ts";
+import {
+	bindingFromEntry,
+	type ContinuityBinding,
+	forgetBinding,
+	isEndedEntry,
+	keepBindingThenClose,
+	rememberBinding,
+} from "./session-reattach.ts";
 import {
 	type AnthropicSubscriptionSessionEntry,
 	closeSession,
+	getSession,
 	isCurrentGeneration,
 	sessionRegistry,
 } from "./session-registry.ts";
-import { submitSessionTurn, waitForTurnAdmission } from "./session-registry-pump.ts";
+import {
+	ConcurrentSessionTurnAdmissionError,
+	submitSessionTurn,
+	waitForTurnAdmission,
+} from "./session-registry-pump.ts";
 import { recordSyncedStream, sentHashPrefixDigest } from "./session-sync.ts";
 
-type StagedContinuityDecision = { emit(): void };
+type StagedContinuityDecision = { emit(cost?: ContinuityTurnCost): void };
 
 /** Pending while the attempt that submitted the entry's latest turn has not yet recorded what that turn sent. */
 const attemptBookkeeping = new WeakMap<AnthropicSubscriptionSessionEntry, Promise<void>>();
@@ -22,7 +36,7 @@ const attemptBookkeeping = new WeakMap<AnthropicSubscriptionSessionEntry, Promis
  * continuity and the delta only after this, so the delta starts after the earlier turn's message instead of
  * sending it again (senpi#5015 review).
  */
-export async function waitForActiveTurn(
+async function waitForActiveTurn(
 	entry: AnthropicSubscriptionSessionEntry,
 	signal: AbortSignal | undefined,
 ): Promise<void> {
@@ -33,6 +47,57 @@ export async function waitForActiveTurn(
 	}
 }
 
+/**
+ * Holds a new attempt until the live model switch `model_select` started has settled, so a prompt sent right after
+ * `set_model` runs on the selected model and continuity reads the confirmed `modelId` (senpi#6411). Bounded like
+ * `waitForActiveTurn`: a switch Claude Code never confirms retires that process, keeping the lineage on the selected
+ * model, so the turn reattaches instead of hanging. Returns the switch it waited for.
+ */
+async function waitForModelSwitch(
+	entry: AnthropicSubscriptionSessionEntry,
+	signal: AbortSignal | undefined,
+): Promise<AnthropicSubscriptionSessionEntry["pendingModelSwitch"]> {
+	const pending = entry.pendingModelSwitch;
+	if (!pending) return undefined;
+	let outcome: "admitted" | "aborted";
+	try {
+		outcome = await waitForTurnAdmission(entry.senpiSessionId, pending.done, signal);
+	} catch (error) {
+		if (!(error instanceof ConcurrentSessionTurnAdmissionError)) throw error;
+		if (isCurrentGeneration(entry.senpiSessionId, entry.generation)) {
+			logContinuityEvent("claude_sdk_oauth_model_switch_timeout", { modelId: pending.modelId });
+			keepBindingThenClose(entry.senpiSessionId, "model_switch_timeout");
+		}
+		return pending;
+	}
+	if (outcome === "aborted") throw new Error("Anthropic Subscription turn aborted while waiting for the model switch");
+	return pending;
+}
+
+/**
+ * Runs `admit` once the session's previous turn and pending model switch have settled. `admit` awaits, and a switch
+ * issued meanwhile would otherwise run while this turn does (senpi#6412 review), so admission repeats until no switch
+ * other than the one already awaited is pending; a switch issued after admission applies to the next turn. Each wait
+ * keeps its own admission bound and the abort signal.
+ */
+export async function admitSettledTurn<T>(
+	sessionId: string,
+	signal: AbortSignal | undefined,
+	admit: () => Promise<T>,
+): Promise<T> {
+	for (;;) {
+		const entry = getSession(sessionId);
+		let awaited: AnthropicSubscriptionSessionEntry["pendingModelSwitch"];
+		if (entry) {
+			await waitForActiveTurn(entry, signal);
+			awaited = await waitForModelSwitch(entry, signal);
+		}
+		const admitted = await admit();
+		const pending = getSession(sessionId)?.pendingModelSwitch;
+		if (pending === undefined || pending === awaited) return admitted;
+	}
+}
+
 function successfulTurn(messages: readonly SDKMessage[]): boolean {
 	return messages.some(
 		(message) =>
@@ -40,10 +105,18 @@ function successfulTurn(messages: readonly SDKMessage[]): boolean {
 	);
 }
 
-function recordAssistantUuid(entry: AnthropicSubscriptionSessionEntry, sentCount: number, message: SDKMessage): void {
-	if (message.type === "assistant" && message.parent_tool_use_id === null) {
-		entry.assistantUuidByIndex.set(sentCount, message.uuid);
-	}
+function carriesToolResult(message: Extract<SDKMessage, { type: "user" }>): boolean {
+	const content = message.message.content;
+	return Array.isArray(content) && content.some((block) => block.type === "tool_result");
+}
+
+/**
+ * The boundary is the answer's last row. For a tool call that is the host's denial, the user row after the assistant
+ * row: a fork at the assistant row drops it, and Claude Code then reports the tool result as missing (senpi#6700).
+ */
+function recordAnswerBoundary(entry: AnthropicSubscriptionSessionEntry, sentCount: number, message: SDKMessage): void {
+	if (message.type !== "assistant" && !(message.type === "user" && carriesToolResult(message))) return;
+	if (message.parent_tool_use_id === null && message.uuid) entry.assistantUuidByIndex.set(sentCount, message.uuid);
 }
 
 /**
@@ -51,8 +124,8 @@ function recordAssistantUuid(entry: AnthropicSubscriptionSessionEntry, sentCount
  * message on the lineage un-answered: `recordSyncedStream` never ran, so the
  * entry still points at the PRE-TURN boundary. Remembering the binding at that
  * boundary, tagged with the attempted turn's full sent-stream digest, lets the
- * SAME turn's retry fork past the orphaned message instead of appending it
- * twice (issue #723 retry storm). In-memory only — nothing here is persisted.
+ * next request fork past the orphaned message instead of appending behind it
+ * (issue #723 retry storm, senpi#9533). In-memory only — nothing here is persisted.
  */
 /** Claude Code answered "No conversation found with session ID": the bound id is dead, never resume it again. */
 const RESUME_TARGET_MISSING = /no conversation found with session id/i;
@@ -88,6 +161,7 @@ function publishBinding(
 	entry: AnthropicSubscriptionSessionEntry,
 	binding: Parameters<typeof rememberBinding>[0],
 ): void {
+	if (isEndedEntry(entry)) return;
 	rememberBinding({ ...binding, sdkSessionIdConfirmed: entry.sdkSessionIdConfirmed });
 }
 
@@ -112,8 +186,14 @@ function rememberUnansweredAttempt(
 	hashes: readonly string[],
 	servedLineage: ContinuityBinding | undefined,
 ): void {
-	if (servedLineage !== undefined && servedLineage.accountName !== entry.accountName) rememberBinding(servedLineage);
-	else rememberRetryCheckpoint(entry, hashes);
+	if (isEndedEntry(entry)) return;
+	if (servedLineage === undefined || servedLineage.accountName === entry.accountName) {
+		rememberRetryCheckpoint(entry, hashes);
+		return;
+	}
+	// An attempt that resumed the same transcript may have recorded a tool there before it failed.
+	const sameTranscript = servedLineage.sdkSessionId === entry.sdkSessionId;
+	rememberBinding(sameTranscript ? { ...servedLineage, promptRecord: entry.promptRecord } : servedLineage);
 }
 
 export function createSessionTurnAttempt(
@@ -162,7 +242,7 @@ export function createSessionTurnAttempt(
 				message,
 				signal,
 				onMessage: (sdkMessage) => {
-					recordAssistantUuid(entry, hashes.length, sdkMessage);
+					recordAnswerBoundary(entry, hashes.length, sdkMessage);
 					queue.push(sdkMessage);
 				},
 				writable: () =>
@@ -192,7 +272,7 @@ export function createSessionTurnAttempt(
 				// exactly one continuity observation - this retained attempt, or the
 				// single terminal observation residentSessionMessages emits when every
 				// attempt fails.
-				staged.emit();
+				staged.emit(continuityTurnCost(turn.messages));
 			} catch (error) {
 				// The queue failed (completion rejected: pump failure, query end,
 				// attribution error). The payload was still pushed, so the retry needs

@@ -1,5 +1,23 @@
 # changes
 
+## 2026-12-19 - Align chord pins with Bun 1.5 (senpi#9020)
+
+### What changed
+
+- `packages/chord/package.json`: refresh the Vitest runner.
+
+### Why
+
+- Keep exact pins consistent with the root dependency graph and reproducible installer locks.
+
+### Why an extension could not handle it
+
+- Package managers resolve these pins before extensions load.
+
+### Expected merge conflict zones
+
+- Concurrent updates to dependency versions in `packages/chord/package.json`.
+
 ## 2026-10-10 - Test-run temporary storage has an owner (senpi#3064)
 
 ### What changed

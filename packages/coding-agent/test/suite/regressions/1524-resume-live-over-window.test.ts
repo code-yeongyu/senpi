@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentSession } from "../../../src/core/agent-session.ts";
 import { estimateTokens } from "../../../src/core/compaction/compaction.ts";
 import {
@@ -9,7 +9,8 @@ import {
 	projectModelUsabilityBudget,
 } from "../../../src/core/extensions/builtin/compaction/model-usability-budget.ts";
 import { createAgentSession } from "../../../src/core/sdk.ts";
-import type { CompactionEntry, SessionEntry } from "../../../src/core/session-manager.ts";
+import { SessionLineSplitter } from "../../../src/core/session-entry-file.ts";
+import { type CompactionEntry, type SessionEntry, SessionManager } from "../../../src/core/session-manager.ts";
 import { createHarness, type Harness } from "../harness.ts";
 
 /**
@@ -27,7 +28,7 @@ interface SeedResult {
 	liveTokens: number;
 }
 
-function seedOversizedTranscript(harness: Harness, turns: number): SeedResult {
+async function seedOversizedTranscript(harness: Harness, turns: number): Promise<SeedResult> {
 	const model = harness.getModel();
 	let timestamp = 1;
 	for (let turn = 0; turn < turns; turn++) {
@@ -65,8 +66,8 @@ function seedOversizedTranscript(harness: Harness, turns: number): SeedResult {
 			model: model.id,
 		});
 	}
-	const entries = harness.sessionManager.getEntries();
-	const messages = harness.sessionManager.buildSessionContext().messages;
+	const entries = await harness.sessionManager.getEntries();
+	const messages = (await harness.sessionManager.buildSessionContext()).messages;
 	return {
 		messageEntries: entries.filter((entry) => entry.type === "message").length,
 		liveTokens: messages.reduce((total, message) => total + estimateTokens(message), 0),
@@ -77,8 +78,8 @@ function compactionEntries(entries: SessionEntry[]): CompactionEntry[] {
 	return entries.filter((entry): entry is CompactionEntry => entry.type === "compaction");
 }
 
-function messageEntryCount(harness: Harness): number {
-	return harness.sessionManager.getEntries().filter((entry) => entry.type === "message").length;
+async function messageEntryCount(harness: Harness): Promise<number> {
+	return (await harness.sessionManager.getEntries()).filter((entry) => entry.type === "message").length;
 }
 
 function persistedMessageEntryCount(harness: Harness): number {
@@ -148,7 +149,7 @@ describe("#1524 resume when live context exceeds the context window", () => {
 			persistSession: true,
 		});
 		harnesses.push(harness);
-		const seed = seedOversizedTranscript(harness, 24);
+		const seed = await seedOversizedTranscript(harness, 24);
 		expect(seed.liveTokens).toBeGreaterThan(CONTEXT_WINDOW);
 		return { harness, seed };
 	}
@@ -163,7 +164,7 @@ describe("#1524 resume when live context exceeds the context window", () => {
 		expect(contextTokens).toBeLessThanOrEqual(ORDINARY_REQUEST_CONTEXT_BUDGET);
 		expect(uncompactedRequirement(harness, resumed.session, contextTokens)).toBeLessThanOrEqual(CONTEXT_WINDOW);
 		expect(persistedMessageEntryCount(harness)).toBe(seed.messageEntries);
-		const entries = harness.sessionManager.getEntries();
+		const entries = await harness.sessionManager.getEntries();
 		expect(entries.filter((entry) => entry.type === "message")).toHaveLength(seed.messageEntries);
 		const compactions = compactionEntries(entries);
 		expect(compactions).toHaveLength(1);
@@ -172,16 +173,49 @@ describe("#1524 resume when live context exceeds the context window", () => {
 		resumed.session.dispose();
 	});
 
+	// #8937: a paged transcript has no resident copy of the first user message. The resume plan already read it.
+	it("pins the original brief on paged resume without scanning the transcript again", async () => {
+		const { harness } = await oversizedHarness();
+		const file = harness.sessionManager.getSessionFile();
+		if (!file) throw new Error("expected a persisted session");
+		const first = (await harness.sessionManager.getBranch()).find(
+			(entry) => entry.type === "message" && entry.message.role === "user",
+		);
+		if (first?.type !== "message") throw new Error("expected the original brief");
+		harness.sessionManager.dispose();
+		const sessionManager = await SessionManager.openAsync(file);
+		const scans = vi.spyOn(SessionLineSplitter.prototype, "finish");
+		try {
+			const resumed = await createAgentSession({
+				cwd: harness.tempDir,
+				agentDir: join(harness.tempDir, "paged-agent"),
+				model: harness.getModel(),
+				sessionManager,
+			});
+			try {
+				const checkpoint = compactionEntries(await sessionManager.getBranch()).at(-1);
+				expect(checkpoint?.details).toMatchObject({ origin: "resume-admission" });
+				expect(checkpoint?.firstUserMessage).toEqual({ entryId: first.id, message: first.message });
+				expect(scans).not.toHaveBeenCalled();
+			} finally {
+				resumed.session.dispose();
+			}
+		} finally {
+			scans.mockRestore();
+			sessionManager.dispose();
+		}
+	});
+
 	it("reopening an already reduced session does not add another reduction", async () => {
 		const { harness } = await oversizedHarness();
 
 		const first = await resume(harness, "resume-agent");
 		first.session.dispose();
-		const afterFirst = compactionEntries(harness.sessionManager.getEntries()).length;
+		const afterFirst = compactionEntries(await harness.sessionManager.getEntries()).length;
 		const second = await resume(harness, "resume-agent-2");
 		second.session.dispose();
 
-		expect(compactionEntries(harness.sessionManager.getEntries())).toHaveLength(afterFirst);
+		expect(compactionEntries(await harness.sessionManager.getEntries())).toHaveLength(afterFirst);
 	});
 
 	it("refuses without touching history when the fixed overhead cannot fit", async () => {
@@ -195,12 +229,12 @@ describe("#1524 resume when live context exceeds the context window", () => {
 			content: [{ type: "text", text: "overflowing ".repeat(20_000) }],
 			timestamp: 1,
 		});
-		const before = messageEntryCount(harness);
+		const before = await messageEntryCount(harness);
 
 		await expect(resume(harness, "tiny-agent")).rejects.toBeInstanceOf(ModelUsabilityBudgetError);
 
-		expect(messageEntryCount(harness)).toBe(before);
-		expect(compactionEntries(harness.sessionManager.getEntries())).toHaveLength(0);
+		expect(await messageEntryCount(harness)).toBe(before);
+		expect(compactionEntries(await harness.sessionManager.getEntries())).toHaveLength(0);
 	});
 
 	it("keeps refusing when the user disabled compaction", async () => {
@@ -208,11 +242,11 @@ describe("#1524 resume when live context exceeds the context window", () => {
 		const agentDir = join(harness.tempDir, "disabled-agent");
 		mkdirSync(agentDir, { recursive: true });
 		writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ compaction: { enabled: false } }));
-		const before = messageEntryCount(harness);
+		const before = await messageEntryCount(harness);
 
 		await expect(resume(harness, "disabled-agent")).rejects.toBeInstanceOf(ModelUsabilityBudgetError);
 
-		expect(messageEntryCount(harness)).toBe(before);
-		expect(compactionEntries(harness.sessionManager.getEntries())).toHaveLength(0);
+		expect(await messageEntryCount(harness)).toBe(before);
+		expect(compactionEntries(await harness.sessionManager.getEntries())).toHaveLength(0);
 	});
 });

@@ -5,12 +5,22 @@ import type { ServiceTier } from "../../core/extensions/builtin/service-tier.ts"
 import type { SessionKind } from "../../core/extensions/types.ts";
 
 import type { PendingInputUpdate } from "../../core/pending-input-session.ts";
+import type { ThreadSettledBy } from "../../core/session-settled.ts";
+import type { RpcBackgroundSet } from "./rpc-result-types.ts";
 
 export type RpcExtensionEvent = {
 	type: "extension_event";
 	name: string;
 	data: unknown;
 };
+
+/**
+ * The session's live background set changed (senpi#7862); sent only to a client that declared `background_set`, once
+ * when it subscribes (the snapshot) and on every change after. Each record is the whole set.
+ */
+export interface RpcBackgroundSetEvent extends RpcBackgroundSet {
+	type: "background_set";
+}
 
 /** Emitted when the effective session thinking level changes. */
 export interface RpcThinkingLevelChangedEvent {
@@ -88,6 +98,10 @@ export interface RpcServiceTierChangedEvent {
  */
 export interface RpcSessionReplacedEvent {
 	type: "session_replaced";
+	/** Previous durable identity; older hosts omit this pair. */
+	replacedSessionId?: string;
+	/** Previous backing file, if the session had one. */
+	replacedSessionFile?: string;
 	/**
 	 * Durable session id of the session now bound to this connection.
 	 *
@@ -146,6 +160,7 @@ export type RpcSessionReleasedEvent = {
  * Never required in decoders.
  *
  * - `client_close`: an attached client sent `close_session`.
+ * - `last_detach`: the last attachment left a non-retained session. A saved transcript can reopen here.
  * - `idle_evicted`: the idle sweep ended a session that was not retained.
  * - `host_shutdown`: the host process is exiting (SIGTERM / idle-exit / empty-host).
  * - `replaced`: the live session behind this handle was swapped (`session_replaced` is the
@@ -161,12 +176,15 @@ export type RpcSessionReleasedEvent = {
  */
 export type RpcSessionClosedReason =
 	| "client_close"
+	| "last_detach"
 	| "idle_evicted"
 	| "host_shutdown"
 	| "replaced"
 	| "handoff_parked"
 	| "session_dir_removed"
 	| "released"
+	/** A memory-only session (`persistence: "none"`) ended by a handoff: nothing reopens it, open a new one (senpi#7567). */
+	| "not_persisted"
 	| "error";
 
 /** Terminal record of a closed routing handle. `reason` is absent on older hosts and older records. */
@@ -201,6 +219,19 @@ export interface RpcLoadedSurfacesChangedEvent {
 	type: "loaded_surfaces_changed";
 }
 
+/** Emitted after `set_session_settled` writes the session's Done flag; `settledBy` is present only while settled. */
+export interface RpcSessionSettledChangedEvent {
+	type: "session_settled_changed";
+	settled: boolean;
+	settledBy?: ThreadSettledBy;
+}
+
+/** Emitted after `set_session_archived` writes the session's archived flag; `archived` is the flag now in force. */
+export interface RpcSessionArchivedChangedEvent {
+	type: "session_archived_changed";
+	archived: boolean;
+}
+
 /** Emitted after an account is added, removed, pinned, or blocked by refresh failure. */
 export interface RpcAuthAccountsChangedEvent {
 	type: "auth_accounts_changed";
@@ -229,6 +260,15 @@ export interface RpcOpenQueuedEvent {
 	in_flight: number;
 }
 
+/** Emitted once per process when an account's sign-in (its refresh grant) ends within three days (senpi#5350). */
+export interface RpcAccountSignInEndingEvent {
+	type: "account_sign_in_ending";
+	provider: string;
+	account: string;
+	/** ISO time the sign-in ends. */
+	ends_at: string;
+}
+
 /** Emitted when the SDK failover engine advances to a different account slot. */
 export interface RpcAccountFailoverEvent {
 	type: "account_failover";
@@ -236,4 +276,6 @@ export interface RpcAccountFailoverEvent {
 	from: string;
 	to: string;
 	reason: string;
+	/** Present when the switch happened on a request without a session (a background request). */
+	background?: true;
 }

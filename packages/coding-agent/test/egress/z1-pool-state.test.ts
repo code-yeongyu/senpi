@@ -1,13 +1,19 @@
 import { createHash } from "node:crypto";
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AssistantMessage, AssistantMessageEvent } from "@earendil-works/pi-ai";
 import type { PooledCredential } from "@earendil-works/pi-ai/auth/pool/slots";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { type RotationSources, streamWithCredentialRotation } from "../../src/core/credential-pool/rotation-stream.ts";
-import { CredentialSlotRepository, type CredentialSlotState } from "../../src/core/credential-pool/state-store.ts";
+import {
+	BLOCK_LOG_FILENAME,
+	CredentialSlotRepository,
+	type CredentialSlotState,
+} from "../../src/core/credential-pool/state-store.ts";
 import type { PoolState } from "../../src/core/egress/pool-state.ts";
+import { CredentialStoreBusyError } from "../../src/core/lockfile-policy.ts";
 
 /**
  * senpi#5835 (CK10a, Z1): rotation reads and writes pool health only through the `PoolState` port. The fused
@@ -22,7 +28,6 @@ const COOLDOWN_CAP_MS = 600_000;
 const STATE_FILE = "credential-pool-state.json";
 
 type Plan = Readonly<Record<string, "ok" | "limit">>;
-const PROBE_LEASE_TTL_MS = 30_000;
 const EXHAUSTED_AT = NOW + 2_000;
 const RECOVERED_AT = NOW + COOLDOWN_CAP_MS + 10_000;
 
@@ -203,8 +208,8 @@ describe("credential-pool rotation through the PoolState port (senpi#5835, Z1)",
 		dir = mkdtempSync(join(tmpdir(), "z1-pool-state-"));
 	});
 
-	afterEach(() => {
-		rmSync(dir, { recursive: true, force: true });
+	afterEach(async () => {
+		await rm(dir, { recursive: true, force: true });
 	});
 
 	async function fileSequence(lane: Lane) {
@@ -220,7 +225,8 @@ describe("credential-pool rotation through the PoolState port (senpi#5835, Z1)",
 	test.each(["stored", "env"] as const)("%s lane: the file-backed pool keeps today's sequence", async (lane) => {
 		const { traces, files } = await fileSequence(lane);
 
-		expect(files).toEqual([STATE_FILE]);
+		// The file-backed pool also records each block in its local block log (senpi#3216).
+		expect(files).toEqual([BLOCK_LOG_FILENAME, STATE_FILE].sort());
 		expect(traces).toEqual(golden(lane));
 	});
 
@@ -230,6 +236,41 @@ describe("credential-pool rotation through the PoolState port (senpi#5835, Z1)",
 
 		expect(traces).toEqual(golden(lane));
 	});
+
+	// senpi#5894: the port's error contract. A non-file state reports a transient outage as
+	// CredentialStoreBusyError and the request degrades exactly as with a locked state file: the health
+	// write is skipped and failover carries on. Any other rejection still fails the request.
+	test.each([
+		{ error: new CredentialStoreBusyError("hosted-pool-state", 0), outcome: "done" },
+		{
+			error: new Error("pool state backend refused the write"),
+			outcome: "throw: pool state backend refused the write",
+		},
+	])("a non-file PoolState rejecting health writes with $error.name", async ({ error, outcome }) => {
+		const memory = new MemoryPoolState();
+		memory.mutateSlotState = () => Promise.reject(error);
+		const attempts: string[] = [];
+		const plan: Plan = { a: "limit", b: "ok", c: "ok" };
+		let result = "none";
+		try {
+			for await (const event of streamWithCredentialRotation({
+				sources: poolSources("stored", memory, { now: NOW }),
+				affinityKey: "z1-pool-session",
+				runAttempt: (slot) => {
+					attempts.push(slot.name);
+					return plan[slot.name] === "ok" ? answer() : limited();
+				},
+			})) {
+				if (event.type === "done") result = "done";
+			}
+		} catch (thrown) {
+			result = `throw: ${thrown instanceof Error ? thrown.message : String(thrown)}`;
+		}
+
+		expect(result).toBe(outcome);
+		expect(attempts).toEqual(outcome === "done" ? ["a", "b"] : ["a"]);
+		expect(memory.providers).toEqual({});
+	});
 });
 
 function cooling(blockedUntil: number, revision: number) {
@@ -237,6 +278,8 @@ function cooling(blockedUntil: number, revision: number) {
 		stateVersion: 1,
 		blockedUntil,
 		blockReason: "rate_limit",
+		// A rate-limit block records when it began (senpi#3803): each one here was written one cooldown before its end.
+		blockedAt: blockedUntil - COOLDOWN_BASE_MS,
 		failureCount: 1,
 		credentialRevision: `<revision#${revision}>`,
 	};
@@ -247,7 +290,6 @@ function golden(lane: Lane): StepTrace[] {
 	const a = cooling(NOW + COOLDOWN_BASE_MS, 1);
 	const b = cooling(NOW + COOLDOWN_BASE_MS, 2);
 	const c = cooling(EXHAUSTED_AT + COOLDOWN_BASE_MS, 3);
-	const probe = (id: number) => ({ id: `<lease#${id}>`, expiresAt: RECOVERED_AT + PROBE_LEASE_TTL_MS });
 	return [
 		{ step: "limited accounts fail over", attempts: ["a", "b", "c"], outcome: "done", health: health({ a, b }) },
 		{ step: "cooling accounts are skipped", attempts: ["c"], outcome: "done", health: health({ a, b }) },
@@ -263,8 +305,9 @@ function golden(lane: Lane): StepTrace[] {
 			outcome: "done",
 			health: health({
 				a: { stateVersion: 3, credentialRevision: "<revision#1>", lastSuccessAt: RECOVERED_AT },
-				b: { ...b, stateVersion: 2, lease: probe(4) },
-				c: { ...c, stateVersion: 2, lease: probe(5) },
+				// The listing leased b and c too; the request never tried them, so it hands both back (senpi#5894).
+				b: { ...b, stateVersion: 3 },
+				c: { ...c, stateVersion: 3 },
 			}),
 		},
 	];

@@ -10,11 +10,26 @@ export interface FakeModelRequest {
 	readonly model: string | undefined;
 	readonly apiKeyHeader: string | undefined;
 	readonly text: string;
+	/** The newest text block of the request's last message. */
+	readonly latest: string;
+	/** The text of the tool results the request's last message carries. */
+	readonly latestToolResult: string;
 }
 
 export interface FakeModelServer {
 	readonly origin: string;
 	readonly requests: readonly FakeModelRequest[];
+	/**
+	 * Resolves with the first request (already received or later) that matches; rejects after `timeoutMs`, or with
+	 * `signal`'s reason once it aborts (the wait's timer and subscription end with it).
+	 */
+	waitForRequest(
+		match: (request: FakeModelRequest, index: number) => boolean,
+		timeoutMs: number,
+		signal?: AbortSignal,
+	): Promise<FakeModelRequest>;
+	/** Answers every request `holdOnLastMessage` is holding, and holds none from here on. */
+	releaseHeld(): void;
 	close(): Promise<void>;
 }
 
@@ -102,8 +117,12 @@ function hasToolResult(body: unknown): boolean {
 	);
 }
 
-// A prompt containing "tool-call-read" gets one `read` call on `probe.txt`, then plain text once its result is back.
-function writeAnthropicToolUseSse(res: ServerResponse, model: string): void {
+interface ToolCall {
+	readonly name: string;
+	readonly input: Record<string, unknown>;
+}
+
+function writeAnthropicToolUseSse(res: ServerResponse, model: string, call: ToolCall): void {
 	res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
 	const send = (event: string, data: Record<string, unknown>) => {
 		res.write(`event: ${event}\n`);
@@ -123,16 +142,25 @@ function writeAnthropicToolUseSse(res: ServerResponse, model: string): void {
 	});
 	send("content_block_start", {
 		index: 0,
-		content_block: { type: "tool_use", id: "toolu_fake_read", name: "read", input: {} },
+		content_block: { type: "tool_use", id: `toolu_fake_${call.name}`, name: call.name, input: {} },
 	});
 	send("content_block_delta", {
 		index: 0,
-		delta: { type: "input_json_delta", partial_json: JSON.stringify({ path: "probe.txt" }) },
+		delta: { type: "input_json_delta", partial_json: JSON.stringify(call.input) },
 	});
 	send("content_block_stop", { index: 0 });
 	send("message_delta", { delta: { stop_reason: "tool_use", stop_sequence: null }, usage: { output_tokens: 1 } });
 	send("message_stop", {});
 	res.end();
+}
+
+function latestToolResultText(body: unknown): string {
+	const last = isRecord(body) && Array.isArray(body.messages) ? body.messages.at(-1) : undefined;
+	const content = isRecord(last) ? last.content : undefined;
+	if (!Array.isArray(content)) return "";
+	return content
+		.map((part: unknown) => (isRecord(part) && part.type === "tool_result" ? textFromContent(part.content) : ""))
+		.join("\n");
 }
 
 /** The newest text block: consecutive user messages may arrive merged into one message with several blocks. */
@@ -146,11 +174,18 @@ function latestText(body: unknown): string {
 export async function startFakeModelServer(
 	options: {
 		multiDelta?: boolean;
+		/** One tool call before this session's first tool result, then the normal text response. */
+		firstTool?: (request: FakeModelRequest) => ToolCall | undefined;
 		/** Never answer a request whose newest text block contains this text (the turn stays open until close). */
 		holdOnLastMessage?: string;
+		/** Never answer a request this matches (the turn stays open until close or `releaseHeld`). */
+		holdWhen?: (request: FakeModelRequest) => boolean;
 	} = {},
 ): Promise<FakeModelServer> {
 	const requests: FakeModelRequest[] = [];
+	const waiters = new Set<(request: FakeModelRequest) => void>();
+	const held: Array<() => void> = [];
+	let holding = options.holdOnLastMessage !== undefined || options.holdWhen !== undefined;
 	const server = createServer((req, res) => {
 		const chunks: Buffer[] = [];
 		req.on("data", (chunk: Buffer) => {
@@ -161,14 +196,28 @@ export async function startFakeModelServer(
 			const body: unknown = raw ? JSON.parse(raw) : {};
 			const model = isRecord(body) && typeof body.model === "string" ? body.model : undefined;
 			const text = requestText(body);
-			requests.push({
+			const request: FakeModelRequest = {
 				url: req.url,
 				model,
 				apiKeyHeader: typeof req.headers["x-api-key"] === "string" ? req.headers["x-api-key"] : undefined,
 				text,
-			});
+				latest: latestText(body),
+				latestToolResult: latestToolResultText(body),
+			};
+			requests.push(request);
+			for (const waiter of waiters) waiter(request);
 			if (req.url?.includes("/messages")) {
-				if (options.holdOnLastMessage !== undefined && latestText(body).includes(options.holdOnLastMessage)) return;
+				if (
+					holding &&
+					((options.holdOnLastMessage !== undefined && latestText(body).includes(options.holdOnLastMessage)) ||
+						options.holdWhen?.(request) === true)
+				) {
+					held.push(() => {
+						if (!res.destroyed)
+							writeAnthropicSse(res, responseTextFor(body), model ?? MOCK_MODEL, options.multiDelta);
+					});
+					return;
+				}
 				// Deterministic slow lane: prompts containing "hold-open-<ms>" keep the
 				// response (and therefore the session's streaming state) open for <ms>.
 				const holdOpenMs = /hold-open-(\d+)/.exec(requestText(body))?.[1];
@@ -181,9 +230,14 @@ export async function startFakeModelServer(
 					}, Number(holdOpenMs));
 					return;
 				}
-				if (requestText(body).includes("tool-call-read") && !hasToolResult(body)) {
-					writeAnthropicToolUseSse(res, model ?? MOCK_MODEL);
-					return;
+				if (!hasToolResult(body)) {
+					const call =
+						options.firstTool?.(request) ??
+						(text.includes("tool-call-read") ? { name: "read", input: { path: "probe.txt" } } : undefined);
+					if (call) {
+						writeAnthropicToolUseSse(res, model ?? MOCK_MODEL, call);
+						return;
+					}
 				}
 				writeAnthropicSse(res, responseTextFor(body), model ?? MOCK_MODEL, options.multiDelta);
 				return;
@@ -197,6 +251,34 @@ export async function startFakeModelServer(
 	return {
 		origin: `http://127.0.0.1:${port}`,
 		requests,
+		waitForRequest: (match, timeoutMs, signal) => {
+			const seen = requests.find((request, index) => match(request, index));
+			if (seen !== undefined) return Promise.resolve(seen);
+			if (signal?.aborted) return Promise.reject(signal.reason);
+			return new Promise((resolve, reject) => {
+				const settle = (outcome: { request: FakeModelRequest } | { error: unknown }): void => {
+					clearTimeout(timer);
+					waiters.delete(waiter);
+					signal?.removeEventListener("abort", onAbort);
+					if ("error" in outcome) reject(outcome.error);
+					else resolve(outcome.request);
+				};
+				const timer = setTimeout(
+					() => settle({ error: new Error(`no model request matched within ${timeoutMs} ms`) }),
+					timeoutMs,
+				);
+				const onAbort = (): void => settle({ error: signal?.reason });
+				const waiter = (request: FakeModelRequest): void => {
+					if (match(request, requests.indexOf(request))) settle({ request });
+				};
+				waiters.add(waiter);
+				signal?.addEventListener("abort", onAbort, { once: true });
+			});
+		},
+		releaseHeld: () => {
+			holding = false;
+			for (const answer of held.splice(0)) answer();
+		},
 		close: () =>
 			new Promise<void>((resolveClose, rejectClose) => {
 				// `server.close()` waits for every open connection to end. The slow lane

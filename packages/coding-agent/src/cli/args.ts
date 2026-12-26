@@ -4,7 +4,7 @@
  */
 
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
-import { legacyProviderIdRejection } from "@earendil-works/pi-ai";
+import { legacyProviderIdRejection } from "@earendil-works/pi-ai/legacy-provider-ids";
 import chalk from "chalk";
 import { APP_NAME, CONFIG_DIR_NAME, ENV_AGENT_DIR, ENV_SESSION_DIR } from "../config.ts";
 import type { ExtensionFlag } from "../core/extensions/types.ts";
@@ -117,7 +117,7 @@ export function resolveSessionRuntime(
 	return parsed.listen !== undefined && parsed.listen !== "stdio://" ? "in-process" : "worker";
 }
 
-const VALID_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+const VALID_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max", "persistent"] as const;
 
 export function isValidThinkingLevel(level: string): level is ThinkingLevel {
 	return VALID_THINKING_LEVELS.some((candidate) => candidate === level);
@@ -128,7 +128,10 @@ export function normalizeSessionName(value: string): string | undefined {
 	return name.length > 0 ? name : undefined;
 }
 
-export function parseArgs(args: string[], options: { grokNeoEnabled?: boolean } = {}): Args {
+export function parseArgs(
+	args: string[],
+	options: { grokNeoEnabled?: boolean; booleanExtensionFlags?: ReadonlySet<string> } = {},
+): Args {
 	const grokNeoEnabled = options.grokNeoEnabled ?? isGrokNeoEnabled();
 	const result: Args = {
 		messages: [],
@@ -376,7 +379,12 @@ export function parseArgs(args: string[], options: { grokNeoEnabled?: boolean } 
 			} else {
 				const flagName = arg.slice(2);
 				const next = args[i + 1];
-				if (next !== undefined && !next.startsWith("-") && !next.startsWith("@")) {
+				if (
+					!options.booleanExtensionFlags?.has(flagName) &&
+					next !== undefined &&
+					!next.startsWith("-") &&
+					!next.startsWith("@")
+				) {
 					result.unknownFlags.set(flagName, next);
 					i++;
 				} else {
@@ -486,7 +494,8 @@ ${chalk.bold("Options:")}
   --export <file>                Export session file to HTML and exit
   --list-models [search]         List available models (with optional fuzzy search)
   --print-prompt-sizes           Print first-turn sizes as JSON with zero model calls; MCP attach is skipped
-                                 (servers listed); third-party session_start hooks still run (named)
+                                 (servers listed); third-party session_start hooks (named) and trusted SessionStart command hooks
+                                 (not named) still run
   --list-tips                    List all tips as JSON
   --verbose                      Force verbose startup (overrides quietStartup setting)
   --tui-mode <mode>              TUI mode: regular (default) or fullscreen

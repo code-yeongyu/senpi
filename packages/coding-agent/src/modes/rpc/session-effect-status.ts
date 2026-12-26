@@ -26,6 +26,8 @@ export interface SessionEffectStatusRecord {
 	readonly effectId: string;
 	readonly kind: EffectStatus["kind"];
 	readonly state: EffectStatus["state"];
+	readonly modelRequest?: EffectStatus["modelRequest"];
+	readonly durableSessionId?: string;
 	readonly disposition?: string;
 	readonly outcome?: EffectStatus["outcome"];
 	readonly by?: EffectStatus["by"];
@@ -46,6 +48,9 @@ export function effectStatusRecord(
 		effectId: status.effectId,
 		kind: status.kind,
 		state: status.state,
+		...(status.modelRequest === undefined
+			? {}
+			: { modelRequest: status.modelRequest, durableSessionId: status.durableSessionId }),
 		...(status.disposition === undefined ? {} : { disposition: status.disposition }),
 		...(status.outcome === undefined ? {} : { outcome: status.outcome }),
 		...(status.by === undefined ? {} : { by: status.by }),
@@ -62,6 +67,34 @@ export interface SessionEffectSink {
 	flush(session: AgentSession, statuses: readonly EffectStatus[]): void;
 }
 
+type TranscriptKey = AgentSession["sessionManager"];
+
+interface LatestEffect {
+	/** The transcript the receipt belongs to: a session that moved to another one knows nothing of it yet. */
+	readonly transcript: TranscriptKey;
+	/** `undefined` when the transcript holds no receipt. */
+	readonly status: EffectStatus | undefined;
+}
+
+/** The newest receipt each session's transcript holds. */
+const latestEffects = new WeakMap<AgentSession, LatestEffect>();
+
+/** The newest receipt of the session's current transcript, once one was written or the transcript was read for it. */
+export function knownLatestEffect(session: AgentSession): LatestEffect | undefined {
+	const known = latestEffects.get(session);
+	return known?.transcript === session.sessionManager ? known : undefined;
+}
+
+/** What a read of `transcript` found; a receipt written meanwhile is newer and stays. */
+export function primeLatestEffect(
+	session: AgentSession,
+	transcript: TranscriptKey,
+	status: EffectStatus | undefined,
+): void {
+	if (session.sessionManager !== transcript || knownLatestEffect(session) !== undefined) return;
+	latestEffects.set(session, { transcript, status });
+}
+
 const sinks = new Set<SessionEffectSink>();
 const pending = new WeakMap<AgentSession, EffectStatus[]>();
 const dirty = new Map<AgentSession, SessionEffectSink>();
@@ -73,6 +106,8 @@ let scheduled = false;
  * transition is dropped rather than held for the life of the process.
  */
 export function noteSessionEffect(session: AgentSession, status: EffectStatus): void {
+	// Every receipt is written through here, so the newest one is known without reading the transcript again.
+	latestEffects.set(session, { transcript: session.sessionManager, status });
 	let owner: SessionEffectSink | undefined;
 	for (const sink of sinks) {
 		if (!sink.owns(session)) continue;

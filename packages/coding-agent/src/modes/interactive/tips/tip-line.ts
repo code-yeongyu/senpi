@@ -7,9 +7,13 @@ import { Spacer, Text } from "@earendil-works/pi-tui";
  * `Text` component's own vertical padding, which would also pad the bottom and double up with the
  * trailing spacers these surfaces already own.
  */
-export function appendTipLine(container: Container, tipLine: string): Text {
-	container.addChild(new Spacer(1));
+export function appendTipLine(container: Container, tipLine: string): (visible: boolean) => void {
+	const spacer = new Spacer(1);
+	container.addChild(spacer);
 	const tip = new Text(tipLine, 1, 0);
 	container.addChild(tip);
-	return tip;
+	return (visible) => {
+		spacer.setLines(visible ? 1 : 0);
+		tip.setText(visible ? tipLine : "");
+	};
 }

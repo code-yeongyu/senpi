@@ -1,7 +1,14 @@
 import { Buffer } from "node:buffer";
 import process from "node:process";
 import { loadNativePty, type NativePtyLoadResult, type NativePtyUnavailableDiagnostic } from "./native-loader.ts";
+import { preferAsOomVictim } from "./oom-score.ts";
 import { PipeFallbackSession, shouldUsePipeFallback } from "./pipe-fallback.ts";
+import {
+	type DescendantSnapshot,
+	signalDescendants,
+	signalSurvivingDescendants,
+	snapshotDescendants,
+} from "./process-descendants.ts";
 import { stopLeftoverGroup } from "./process-tree.ts";
 import { createBunTerminalSession, isBunTerminalEnabled } from "./session-bun.ts";
 import {
@@ -10,7 +17,7 @@ import {
 	normalizeOperationResult,
 	normalizeTerminalExit,
 	notStartedOperation,
-	settledExitWithin,
+	settledWithin,
 } from "./session-exit.ts";
 import { getNativeSessionFactory } from "./session-native.ts";
 import { defaultCommand, normalizeRawTailBytes, toNativeOptions, toPipeFallbackOptions } from "./session-options.ts";
@@ -44,6 +51,7 @@ export class TerminalSession {
 	private readonly env: Readonly<Record<string, string | undefined>>;
 	private readonly runtimeVersions: import("./session-bun.ts").BunRuntimeVersions;
 	private readonly bunRuntime: import("./session-bun.ts").BunRuntime | undefined;
+	private readonly onTreeKillFallback: TerminalSessionDependencies["onTreeKillFallback"];
 	private readonly rawOutput: RawOutputTail;
 	private readonly dataHandlers = new Set<TerminalSessionDataHandler>();
 	private readonly exitHandlers = new Set<() => void>();
@@ -55,6 +63,9 @@ export class TerminalSession {
 	// boolean) keeps repeated kills idempotent while still letting an escalation
 	// (e.g. SIGKILL after an ignored SIGTERM) reach the process.
 	private lastSignal: TerminalSessionSignal | null = null;
+	/** The descendants the last tree kill signalled, kept so an escalation still reaches those that were reparented. */
+	private signalledDescendants: DescendantSnapshot | undefined;
+	private programsUnaccounted: string | undefined;
 	private unsubscribeBackendData: (() => void) | null = null;
 
 	constructor(options: TerminalSessionOptions = {}, dependencies: TerminalSessionDependencies = {}) {
@@ -69,6 +80,7 @@ export class TerminalSession {
 		this.runtimeVersions =
 			dependencies.runtimeVersions ?? (process.versions as import("./session-bun.ts").BunRuntimeVersions);
 		this.bunRuntime = dependencies.bunRuntime;
+		this.onTreeKillFallback = dependencies.onTreeKillFallback;
 		this.rawOutput = new RawOutputTail(normalizeRawTailBytes(options.rawTailBytes));
 	}
 
@@ -111,6 +123,16 @@ export class TerminalSession {
 
 	get exitResult(): TerminalSessionExit | null {
 		return this.settledExit;
+	}
+
+	/** See TerminalSessionHandle.stopLookupMs. */
+	get stopLookupMs(): number | undefined {
+		return this.backendHandle?.stopLookupMs;
+	}
+
+	/** After a registry stop: why it could not account for every program the command started (see settlePrograms). */
+	get programsMayRemain(): string | undefined {
+		return this.programsUnaccounted;
 	}
 
 	get rawTail(): Buffer {
@@ -156,6 +178,7 @@ export class TerminalSession {
 		if (backendHandle === null || backendValue === null) {
 			throw new Error("Terminal session backend did not initialize");
 		}
+		preferAsOomVictim(this.pid);
 
 		if (backendValue === "native" && backendHandle.onData) {
 			this.unsubscribeBackendData = backendHandle.onData((chunk) => this.emitData(chunk));
@@ -217,8 +240,37 @@ export class TerminalSession {
 		return result;
 	}
 
-	stop(): TerminalSessionOperationResult {
-		return this.kill();
+	stop(): Promise<TerminalSessionOperationResult> {
+		return this.killTree();
+	}
+
+	/**
+	 * kill() plus every descendant of the running command, found by the parent chain rather than the process
+	 * group: a child that left the group (`timeout` calls setpgid, `setsid`, daemons) is signalled too (senpi#7863).
+	 * The snapshot is taken right before the signals and bounded in time; when it cannot be read the group kill
+	 * still goes out and the note says so. Pids from an earlier tree kill are signalled again only while they are
+	 * provably the same processes. On Windows the backend does it: native ends the shell, and closing its console
+	 * ends the programs attached to it; the pipe fallback ends the descendants it can prove.
+	 */
+	async killTree(signal: TerminalSessionSignal = "SIGTERM"): Promise<TerminalSessionOperationResult> {
+		const pid = this.pid;
+		if (process.platform === "win32" || pid === undefined) return this.kill(signal);
+		// Only an unsettled root is still unreaped, so only then does its pid still name the command's shell.
+		const rootLive = this.settledExit === null;
+		const snapshot = rootLive ? await snapshotDescendants(pid) : undefined;
+		const result = this.kill(signal);
+		if (snapshot !== undefined) signalDescendants(snapshot, signal);
+		const earlier = this.signalledDescendants;
+		if (snapshot !== undefined) this.signalledDescendants = snapshot;
+		if (earlier !== undefined && earlier !== snapshot) await signalSurvivingDescendants(earlier, signal);
+		if (rootLive && snapshot === undefined) {
+			this.onTreeKillFallback?.({ pid, signal });
+			return {
+				...result,
+				note: `${result.note} Descendant snapshot unavailable; signalled the process group only.`,
+			};
+		}
+		return result;
 	}
 
 	/**
@@ -234,14 +286,14 @@ export class TerminalSession {
 		}
 		if (this.backendHandle === null) return null;
 
-		this.kill(options.signal ?? "SIGTERM");
+		await this.killTree(options.signal ?? "SIGTERM");
 		const graceful = await this.exitWithin(normalizeGraceMs(options.graceMs, DEFAULT_TERMINATE_GRACE_MS));
 		if (graceful !== null) {
 			await this.stopLeftover(options);
 			return graceful;
 		}
 
-		this.kill(FORCE_SIGNAL);
+		await this.killTree(FORCE_SIGNAL);
 		return await this.exitWithin(normalizeGraceMs(options.forcedGraceMs, DEFAULT_FORCED_GRACE_MS));
 	}
 
@@ -255,6 +307,11 @@ export class TerminalSession {
 		const graceMs = normalizeGraceMs(options.graceMs, DEFAULT_TERMINATE_GRACE_MS);
 		const forcedGraceMs = normalizeGraceMs(options.forcedGraceMs, DEFAULT_FORCED_GRACE_MS);
 		await stopLeftoverGroup(handle, options.signal ?? "SIGTERM", graceMs, forcedGraceMs);
+	}
+
+	/** Waits up to `graceMs` for what the last kill found out about the programs the command started (senpi#9454). */
+	async settlePrograms(graceMs: number): Promise<void> {
+		this.programsUnaccounted = await this.backendHandle?.programsUnaccounted?.(graceMs);
 	}
 
 	async waitExit(): Promise<TerminalSessionExit> {
@@ -274,9 +331,7 @@ export class TerminalSession {
 	}
 
 	private exitWithin(graceMs: number): Promise<TerminalSessionExit | null> {
-		return this.settledExit !== null
-			? Promise.resolve(this.settledExit)
-			: settledExitWithin(this.exitPromise, graceMs);
+		return this.settledExit !== null ? Promise.resolve(this.settledExit) : settledWithin(this.exitPromise, graceMs);
 	}
 
 	private settleExit(exit: TerminalSessionExit): TerminalSessionExit {

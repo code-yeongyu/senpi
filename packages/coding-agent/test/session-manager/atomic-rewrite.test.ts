@@ -15,6 +15,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { EventLoopSlicer } from "../../src/core/event-loop-slicer.ts";
 import { SessionManager } from "../../src/core/session-manager.ts";
 
 /**
@@ -23,7 +24,7 @@ import { SessionManager } from "../../src/core/session-manager.ts";
  * then fails with ENOSPC, the way a full volume answers a large write.
  */
 const disk = vi.hoisted(() => {
-	const state = { bytesLeft: Number.POSITIVE_INFINITY };
+	const state = { bytesLeft: Number.POSITIVE_INFINITY, failDirectorySync: false };
 	function withBudget(actual: typeof FsModule): typeof FsModule {
 		const writeFileSync: typeof actual.writeFileSync = (file, data, options) => {
 			if (typeof file !== "number" || state.bytesLeft === Number.POSITIVE_INFINITY) {
@@ -45,7 +46,14 @@ const disk = vi.hoisted(() => {
 				syscall: "write",
 			});
 		};
-		return { ...actual, writeFileSync };
+		return {
+			...actual,
+			writeFileSync,
+			fsyncSync(fd) {
+				if (state.failDirectorySync && actual.fstatSync(fd).isDirectory()) throw new Error("directory sync failed");
+				actual.fsyncSync(fd);
+			},
+		};
 	}
 	return { state, withBudget };
 });
@@ -109,7 +117,39 @@ describe("SessionManager whole-file rewrite", () => {
 
 	afterEach(() => {
 		disk.state.bytesLeft = Number.POSITIVE_INFINITY;
+		disk.state.failDirectorySync = false;
 		rmSync(dir, { recursive: true, force: true });
+	});
+
+	it.skipIf(process.platform === "win32")("reports when the migration landed but directory sync failed", () => {
+		disk.state.failDirectorySync = true;
+		expect(() => SessionManager.open(file, dir)).toThrow(expect.objectContaining({ committed: true }));
+		expect(readFileSync(file, "utf8")).toBe(migratedV2());
+	});
+
+	it.skipIf(!POSIX_PERMISSIONS_APPLY)("reads a read-only legacy file without changing it", () => {
+		const original = readFileSync(file);
+		chmodSync(file, 0o444);
+		expect(SessionManager.open(file, dir).getHeader()?.version).toBe(3);
+		expect(readFileSync(file)).toEqual(original);
+	});
+
+	it("does not migrate while an independent writer owns the file", () => {
+		const original = readFileSync(file);
+		mkdirSync(`${file}.lock`);
+		expect(SessionManager.open(file, dir).getHeader()?.version).toBe(3);
+		expect(readFileSync(file)).toEqual(original);
+	});
+
+	it("refuses a same-length change while loading a legacy file", async () => {
+		const replacement = readFileSync(file, "utf8").replace("hello", "peer!");
+		const slicer = new EventLoopSlicer({ budgetMs: 0 });
+		vi.spyOn(slicer, "yield").mockImplementationOnce(async () => {
+			writeFileSync(file, replacement);
+		});
+		await expect(SessionManager.openAsync(file, dir, dir, undefined, slicer)).rejects.toThrow(/changed/i);
+		expect(readFileSync(file, "utf8")).toBe(replacement);
+		expect(tempFilesIn(dir)).toEqual([]);
 	});
 
 	it("keeps an old-version transcript byte-identical when the migration rewrite fails part-way", () => {
@@ -146,22 +186,26 @@ describe("SessionManager whole-file rewrite", () => {
 		expect(tempFilesIn(dir)).toEqual([]);
 	});
 
+	// senpi#8483: opening the original with "w" would destroy it before the first migration write.
 	it.skipIf(!POSIX_PERMISSIONS_APPLY)(
-		"migrates a writable transcript in place when its directory refuses new files",
+		"preserves a writable transcript until its directory permits an atomic migration",
 		() => {
-			// Given a writable version-2 transcript inside a directory that takes no new entries
+			const original = readFileSync(file);
 			chmodSync(dir, 0o555);
 			try {
-				// When opening it runs the version migration
 				const session = SessionManager.open(file, dir);
-
-				// Then it migrates exactly as the in-place rewrite did, with nothing left beside it
 				expect(session.getHeader()?.version).toBe(3);
-				expect(readFileSync(file, "utf8")).toBe(migratedV2());
+				expect(() => session.appendCustomEntry("note", {})).toThrow("Session migration deferred");
+				expect(readFileSync(file)).toEqual(original);
 				expect(tempFilesIn(dir)).toEqual([]);
+				session.dispose();
 			} finally {
 				chmodSync(dir, 0o755);
 			}
+			const reopened = SessionManager.open(file, dir);
+			expect(reopened.getHeader()?.version).toBe(3);
+			expect(readFileSync(file, "utf8")).toBe(migratedV2());
+			expect(tempFilesIn(dir)).toEqual([]);
 		},
 	);
 

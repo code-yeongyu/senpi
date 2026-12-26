@@ -1,5 +1,6 @@
 import { fileURLToPath } from "node:url";
 import { configDefaults, defineConfig, mergeConfig } from "vitest/config";
+import { vitestMaxWorkers } from "../../scripts/heavy-run-workers.mjs";
 import { quarantineVitestAgentDir } from "../../scripts/vitest-agent-dir-quarantine.mjs";
 import baseConfig, { workspaceSourcePaths } from "../../vitest.base.ts";
 
@@ -22,7 +23,14 @@ export default mergeConfig(
 			],
 			// test/manual-qa/ holds real-surface QA drivers, not default-suite tests (test/AGENTS.md).
 			// Run one explicitly with SENPI_MANUAL_QA=1 npx vitest run test/manual-qa/<file>.
-			exclude: [...configDefaults.exclude, ...(process.env.SENPI_MANUAL_QA ? [] : ["test/manual-qa/**"])],
+			exclude: [
+				...configDefaults.exclude,
+				...(process.env.SENPI_MANUAL_QA ? [] : ["test/manual-qa/**"]),
+				// Only an explicit path opts in, even when the executable is missing at collection.
+				...(process.argv.some((arg) => arg.replaceAll("\\", "/").split("/").includes("shell-conformance"))
+					? []
+					: ["test/shell-conformance/**"]),
+			],
 			// Tests run offline by default; opt in with allowNetwork() from test/test-network-env.ts.
 			// Vitest runs on Node, so the Node.js runtime notice is off unless a test unstubs it.
 			env: { PI_OFFLINE: "1", PI_SKIP_RUNTIME_NOTICE: "1" },
@@ -47,10 +55,10 @@ export default mergeConfig(
 			// single-fork wall time (measured: 1364s at maxWorkers 1, ~60% import). One
 			// worker was the deterministic-hang fix; two is the measured sweet spot between
 			// that safety and suite wall time. Plain local `npm test` (no `CI`) keeps the
-			// default pool for speed.
+			// default pool for speed. A heavy-run budget (HEAVY_RUN_WORKERS) only lowers this bound.
 			...(process.env.CI || process.env.GITHUB_ACTIONS
-				? { pool: "forks" as const, maxWorkers: 2, teardownTimeout: 20000 }
-				: {}),
+				? { pool: "forks" as const, maxWorkers: vitestMaxWorkers(2), teardownTimeout: 20000 }
+				: { maxWorkers: vitestMaxWorkers() }),
 			server: {
 				deps: {
 					external: [/@silvia-odwyer\/photon-node/],

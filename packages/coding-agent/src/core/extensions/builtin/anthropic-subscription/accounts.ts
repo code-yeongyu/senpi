@@ -31,6 +31,7 @@ export type EnvAccountSlot = SlotBlockState & {
 /** The local-only profile `claude auth status` reported; never logged or sent to telemetry. */
 export type ClaudeCliAccountProfile = {
 	email?: string;
+	orgId?: string;
 	orgName?: string;
 	subscriptionType?: string;
 	checkedAt: number;
@@ -41,6 +42,9 @@ export type ClaudeCliAccountCheck = {
 	model: string;
 	outcome: "ok" | "failed";
 	reason?: string;
+	/** Provider diagnostics, redacted before they enter the credential store. */
+	message?: string;
+	status?: number;
 	at: number;
 };
 

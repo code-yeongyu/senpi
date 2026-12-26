@@ -15,6 +15,7 @@ import {
 	type TerminalEventSinks,
 	TerminalSessionBundle,
 } from "../../src/core/extensions/builtin/terminal/session-bundle.ts";
+import { resolveTerminalSettings } from "../../src/core/extensions/builtin/terminal/settings.ts";
 import type { TerminalExitView } from "../../src/core/extensions/builtin/terminal/tools/context.ts";
 import type { ExtensionAPI, ExtensionContext } from "../../src/core/extensions/types.ts";
 
@@ -165,25 +166,53 @@ describe("background session age events", () => {
 		terminal.bind(sinks);
 		expect(ages.map((event) => [event.id, event.ageMinutes])).toEqual([["bash_1", 40]]);
 	});
+
+	// senpi#6252: a parked reap_failed is a one-shot failure notice, not a superseded age notice.
+	it("while parked keeps a reap_failed notice even when a later running notice arrives", () => {
+		const { sinks, ages } = recordingSinks();
+		const terminal = bundle();
+		terminal.bind(sinks);
+		terminal.notifyBackgroundStart("bash_1", "soak", Date.now(), { autoReapMinutes: 60 });
+		terminal.park();
+		vi.advanceTimersByTime(60 * MINUTE);
+		terminal.notifyBackgroundReapFailed("bash_1", 60, "EPERM: operation not permitted");
+		vi.advanceTimersByTime(10 * MINUTE);
+
+		terminal.bind(sinks);
+		expect(ages).toEqual([
+			expect.objectContaining({
+				kind: "reap_failed",
+				id: "bash_1",
+				autoReapMinutes: 60,
+				reason: "EPERM: operation not permitted",
+			}),
+			expect.objectContaining({ kind: "running", id: "bash_1", ageMinutes: 70, autoReapMinutes: null }),
+		]);
+	});
 });
 
 describe("background age delivery through the extension sinks", () => {
-	function harness() {
+	function harness(terminal = bundle(), options: { loopRemote?: boolean; notify?: "wake" | "off" } = {}) {
 		const emitted: Array<{ via: "events" | "rpc"; name: string; data: unknown }> = [];
 		const messages: Array<{ content: string; options: unknown }> = [];
 		const notices: Array<{ text: string; level: string }> = [];
 		const pi = {
 			events: { emit: (name: string, data: unknown) => emitted.push({ via: "events", name, data }) },
 			rpc: { emit: (name: string, data: unknown) => emitted.push({ via: "rpc", name, data }) },
+			isLoopRemote: () => options.loopRemote === true,
 		} as unknown as ExtensionAPI;
 		const ctx = {
 			mode: "tui",
 			model: { provider: "faux", id: "faux" },
 			ui: { notify: (text: string, level: string) => notices.push({ text, level }) },
+			isProjectTrusted: () => true,
 		} as unknown as ExtensionContext;
 		const state = {
 			ctx,
 			parked: false,
+			agentBusy: false,
+			settings: resolveTerminalSettings(undefined),
+			bundle: terminal,
 			manifestWriter: null,
 			ensurePersistence: null,
 			recordedBackgroundIds: new Set<string>(),
@@ -191,14 +220,14 @@ describe("background age delivery through the extension sinks", () => {
 			notifier: new TerminalNotifier({
 				sendMessage: (message, options) => messages.push({ content: message.content, options }),
 				getContext: () => ctx,
-				getMode: () => "wake",
+				getMode: () => options.notify ?? "wake",
 			}),
 		} as unknown as TerminalExtensionState;
-		const terminal = bundle();
-		terminal.bind(bundleSinks(pi, state));
+		const sinks = bundleSinks(pi, state);
+		terminal.bind(sinks);
 		const ageEvents = () =>
 			emitted.filter((entry) => entry.name === TERMINAL_BACKGROUND_AGE_EVENT).map((entry) => entry.via);
-		return { terminal, emitted, messages, notices, ageEvents };
+		return { terminal, state, sinks, emitted, messages, notices, ageEvents };
 	}
 
 	it("tells the agent, the TUI and RPC drivers that a session is still running and how to stop it", () => {
@@ -217,6 +246,75 @@ describe("background age delivery through the extension sinks", () => {
 		expect(messages[0]?.options).toEqual({ triggerTurn: true, deliverAs: "steer" });
 		expect(notices).toHaveLength(1);
 		expect(notices[0]?.text).toContain("bash_7");
+	});
+
+	it("wakes at once for a failed auto-reap even while the goal timer would wake the session", () => {
+		const { terminal, messages } = harness();
+		terminal.goalTimerArmed = true;
+		terminal.notifyBackgroundStart("bash_9", "soak", Date.now(), { autoReapMinutes: 5 });
+		vi.advanceTimersByTime(5 * MINUTE);
+		terminal.notifyBackgroundReapFailed("bash_9", 5, "EPERM: operation not permitted");
+		expect(messages.map((message) => message.options)).toEqual([{ triggerTurn: true, deliverAs: "steer" }]);
+	});
+
+	it("does not count a paused monitor as something that will wake the session", () => {
+		const { terminal, messages } = harness();
+		const entry = { id: "bash_2", description: "deploy", startedAtMs: T0 };
+		const snapshot = vi.spyOn(terminal.monitors, "snapshot");
+		terminal.notifyBackgroundStart("bash_1", "soak", Date.now());
+		snapshot.mockReturnValue([{ ...entry, paused: false }]);
+		vi.advanceTimersByTime(10 * MINUTE);
+		terminal.unseenAgeIds.clear();
+		snapshot.mockReturnValue([{ ...entry, paused: true }]);
+		vi.advanceTimersByTime(30 * MINUTE);
+		expect(messages.map((message) => message.options)).toEqual([
+			{ triggerTurn: false },
+			{ triggerTurn: true, deliverAs: "steer" },
+		]);
+	});
+
+	it("wakes at the next notice when the extension was reloaded after one was recorded without a turn", () => {
+		const first = harness();
+		first.terminal.goalTimerArmed = true;
+		first.terminal.notifyBackgroundStart("bash_1", "soak", Date.now());
+		vi.advanceTimersByTime(10 * MINUTE);
+		expect(first.messages.map((message) => message.options)).toEqual([{ triggerTurn: false }]);
+
+		first.terminal.park();
+		const reloaded = harness(first.terminal);
+		vi.advanceTimersByTime(MINUTE);
+		expect(reloaded.messages).toEqual([]);
+		vi.advanceTimersByTime(29 * MINUTE);
+		expect(reloaded.messages.map((message) => message.options)).toEqual([{ triggerTurn: true, deliverAs: "steer" }]);
+	});
+
+	it.each([
+		["a turn is already running", { agentBusy: true }, {}],
+		["it runs on a remote hand", {}, { loopRemote: true }],
+	])("delivers the notice as before when %s", (_when, patch, options) => {
+		const { terminal, state, messages } = harness(bundle(), options);
+		Object.assign(state, patch);
+		terminal.goalTimerArmed = true;
+		terminal.notifyBackgroundStart("bash_1", "soak", Date.now());
+		vi.advanceTimersByTime(10 * MINUTE);
+		expect(messages.map((message) => message.options)).toEqual([{ triggerTurn: true, deliverAs: "steer" }]);
+	});
+
+	it.each([
+		["wake" as const, [{ triggerTurn: false }, { triggerTurn: false }, { triggerTurn: true, deliverAs: "steer" }]],
+		["off" as const, []],
+	])("when the last live monitor is paused, notify %s sends %j for two recorded notices", (notify, sent) => {
+		const { terminal, sinks, messages } = harness(bundle(), { notify });
+		const entry = { id: "bash_3", description: "deploy", startedAtMs: T0 };
+		const snapshot = vi.spyOn(terminal.monitors, "snapshot").mockReturnValue([{ ...entry, paused: false }]);
+		terminal.notifyBackgroundStart("bash_1", "soak", Date.now());
+		terminal.notifyBackgroundStart("bash_2", "build", Date.now());
+		vi.advanceTimersByTime(10 * MINUTE);
+
+		snapshot.mockReturnValue([{ ...entry, paused: true }]);
+		sinks.onMonitorState(terminal.monitors.snapshot());
+		vi.advanceTimersByTime(MINUTE);
+		expect(messages.map((message) => message.options)).toEqual(sent);
 	});
 
 	it("says a session was stopped by auto-reap, in the completion notice and as a typed event", () => {
@@ -265,5 +363,16 @@ describe("background age delivery through the extension sinks", () => {
 			.filter((entry) => entry.via === "rpc" && entry.name === TERMINAL_BACKGROUND_AGE_EVENT)
 			.map((entry) => Reflect.get(Object(entry.data), "kind"));
 		expect(rpcKinds).toEqual(["reap_failed", "running"]);
+
+		// senpi#6252: the later running notice no longer promises an auto-reap that will not happen.
+		const running = emitted.find(
+			(entry) =>
+				entry.via === "rpc" &&
+				entry.name === TERMINAL_BACKGROUND_AGE_EVENT &&
+				Reflect.get(Object(entry.data), "kind") === "running",
+		);
+		expect(Reflect.get(Object(running?.data), "autoReapMinutes")).toBeNull();
+		expect(messages).toHaveLength(2);
+		expect(messages[1]?.content).toContain("Nothing stops it automatically");
 	});
 });

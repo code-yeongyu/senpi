@@ -6,8 +6,8 @@
 import { type FSWatcher, watch } from "node:fs";
 import type { FileHandle } from "node:fs/promises";
 import { basename, join } from "node:path";
-import { canonicalWatchPath, probeDirectoryOpenable } from "../../../../utils/fs-watch.ts";
-import { realpathWithoutOpen } from "../../../../utils/paths.ts";
+import { canonicalWatchPath, closeWatcher, probeDirectoryOpenable } from "../../../../utils/fs-watch.ts";
+import { realpathWithoutOpenAsync } from "../permission-system/path-facts.ts";
 import { checkFileOnce } from "./file-monitor-check.ts";
 import { RegistrationGuard } from "./file-monitor-guard.ts";
 import { type FileMonitorRecord, newFileRecord, type RegisterFileMonitorOptions } from "./file-monitor-record.ts";
@@ -93,7 +93,7 @@ export class FileMonitorSource {
 		const id = `watch_${this.#nextFileId++}`;
 		let watcher: FSWatcher;
 		try {
-			const activationParent = realpathWithoutOpen(parent);
+			const activationParent = await realpathWithoutOpenAsync(parent);
 			if (activationParent !== approvedParent) {
 				throw new Error(`Cannot watch file: parent directory changed during registration: ${parent}`);
 			}
@@ -122,7 +122,7 @@ export class FileMonitorSource {
 		};
 		const cleanupRegistration = () => {
 			if (registrationCleaned) return;
-			watcher.close();
+			closeWatcher(watcher);
 			finishRegistration();
 			this.#guard.finish(pending);
 		};
@@ -175,7 +175,7 @@ export class FileMonitorSource {
 			},
 		});
 		this.#files.set(id, record);
-		if (this.#parked) record.watch.pause();
+		if (this.#parked || record.paused) record.watch.pause();
 		finishRegistration();
 		this.#guard.finish(pending, true);
 		if (registrationError || this.#disposed || lifecycle !== this.#lifecycle) {
@@ -214,7 +214,7 @@ export class FileMonitorSource {
 		record.settled = true;
 		record.watch.stop();
 		clearTimeout(record.deadline);
-		record.watcher.close();
+		closeWatcher(record.watcher);
 		record.release();
 		this.#files.delete(record.id);
 		this.#host.changed();
@@ -233,6 +233,12 @@ export class FileMonitorSource {
 	async #checkFile(id: string): Promise<void> {
 		const record = this.#files.get(id);
 		if (!record || record.settled || record.paused || this.#parked) return;
+		if (record.deferredRestore) {
+			const deliver = record.deferredRestore;
+			delete record.deferredRestore;
+			deliver();
+			if (record.settled || record.paused || this.#parked) return;
+		}
 		if (record.checking) {
 			record.dirty = true;
 			return;

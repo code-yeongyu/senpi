@@ -3,6 +3,8 @@ import {
 	type EditorOptions,
 	type EditorTheme,
 	isWarpWslSession,
+	isWindowsTerminalNativeSession,
+	isWindowsTerminalWslSession,
 	type TUI,
 	truncateToWidth,
 	visibleWidth,
@@ -140,10 +142,20 @@ export class CustomEditor extends Editor {
 			return;
 		}
 
-		// Warp on WSL sends an empty bracketed paste for a clipboard bitmap.
+		// A remapped completion page key takes precedence over app actions while the menu is open.
+		if (
+			this.isShowingAutocomplete() &&
+			(this.keybindings.matches(data, "tui.select.pageUp") || this.keybindings.matches(data, "tui.select.pageDown"))
+		) {
+			super.handleInput(data);
+			return;
+		}
+
+		// Windows Terminal, and Warp on WSL, send an empty bracketed paste for a clipboard bitmap.
 		if (
 			this.keybindings.matches(data, "app.clipboard.pasteImage") ||
-			(data === "\x1b[200~\x1b[201~" && isWarpWslSession())
+			(data === "\x1b[200~\x1b[201~" &&
+				(isWarpWslSession() || isWindowsTerminalWslSession() || isWindowsTerminalNativeSession()))
 		) {
 			this.onPasteImage?.();
 			return;

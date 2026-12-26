@@ -11,6 +11,7 @@
 import { lstat, readdir, readFile, rmdir, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { ProcessIdentityUnreadableError, processMatchesPidFile } from "../../utils/process-identity.ts";
+import { hostScratchNames } from "./host-scratch-scan.ts";
 import { ALIAS_LINK, ALIAS_OWNER, ALIAS_PREFIX, bindAliasRoots, readAliasOwnerStartTime } from "./host-socket-bind.ts";
 
 const ALIAS_NAME = new RegExp(`^${ALIAS_PREFIX}[A-Za-z0-9]{6}$`);
@@ -22,8 +23,8 @@ export async function reapOrphanedBindAliases(): Promise<void> {
 }
 
 export async function reapOrphanedBindAliasesIn(root: string): Promise<void> {
-	const names = await readdir(root).catch(() => [] as string[]);
-	const candidates = names.filter((name) => ALIAS_NAME.test(name)).slice(0, MAX_ALIASES_PER_ROOT);
+	const { aliases } = await hostScratchNames(root).catch(() => ({ aliases: [] }));
+	const candidates = aliases.filter((name) => ALIAS_NAME.test(name)).slice(0, MAX_ALIASES_PER_ROOT);
 	await Promise.all(candidates.map((name) => reapIfOrphaned(join(root, name)).catch(() => undefined)));
 }
 

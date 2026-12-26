@@ -1,9 +1,11 @@
+import type { TelemetryConsent } from "../../core/telemetry-consent.ts";
 import { randomUUID } from "node:crypto";
 import { Container, setKeybindings, Text, type Component, type Focusable, type TUI } from "@earendil-works/pi-tui";
 import { KeybindingsManager } from "../../core/keybindings.ts";
 import type { RpcSessionState } from "../rpc/rpc-types.ts";
-import { AttachClient, AttachRefusedError, type AttachRecord } from "./attach-client.ts";
+import { AttachClient, AttachRefusedError, AttachRequestTimeoutError, type AttachRecord } from "./attach-client.ts";
 import { AttachDialogs } from "./attach-dialogs.ts";
+import { type AttachStartup, applyAttachStartup } from "./attach-startup.ts";
 import { createChatViewport } from "./chat-viewport.ts";
 import { CustomEditor } from "./components/custom-editor.ts";
 import { RecordRenderer } from "./record-renderer.ts";
@@ -33,6 +35,36 @@ export function validateAttachTerminal(inputIsTTY: boolean | undefined, outputIs
 	if (!inputIsTTY || !outputIsTTY) throw new Error("--attach requires an interactive terminal on stdin and stdout");
 }
 
+const HISTORY_RETRY_BASE_MS = 1_000;
+const HISTORY_RETRY_MAX_MS = 5_000;
+
+function sleepWithAbort(ms: number, signal: AbortSignal): Promise<boolean> {
+	if (signal.aborted) return Promise.resolve(false);
+	if (ms <= 0) return Promise.resolve(true);
+	return new Promise((resolve) => {
+		const onAbort = (): void => {
+			clearTimeout(timer);
+			resolve(false);
+		};
+		const timer = setTimeout(() => {
+			signal.removeEventListener("abort", onAbort);
+			resolve(true);
+		}, ms);
+		signal.addEventListener("abort", onAbort, { once: true });
+	});
+}
+
+export interface AttachedTuiOptions {
+	readonly answerDeadlineMs?: number;
+	readonly telemetryConsent?: TelemetryConsent;
+	/** Per-attempt deadline for idempotent `get_entries` history reads; defaults to `requestDeadlineMs`. */
+	readonly historyRequestDeadlineMs?: number;
+	/** Initial backoff after a timed-out history read before retrying (doubles up to `historyRetryMaxMs`). */
+	readonly historyRetryBaseMs?: number;
+	/** Maximum backoff between timed-out history read retries. */
+	readonly historyRetryMaxMs?: number;
+}
+
 /** The RPC presentation owns no session runtime, provider, session file, or host process. */
 export class AttachedTui extends Container implements Focusable {
 	readonly transcript = new RecordRenderer();
@@ -52,11 +84,21 @@ export class AttachedTui extends Container implements Focusable {
 	private streaming = false;
 	private before: string | undefined;
 	private loadingHistory: Promise<void> | undefined;
+	private historyAbort: AbortController | undefined;
 	private buffering: AttachRecord[] | undefined = [];
+	/** This terminal user's own telemetry answer, sent as a caller of the session it attaches to (senpi#7446). */
+	private readonly telemetryConsent: TelemetryConsent | undefined;
+	private readonly historyRequestDeadlineMs: number | undefined;
+	private readonly historyRetryBaseMs: number;
+	private readonly historyRetryMaxMs: number;
 
-	constructor(ui: TUI, finish: () => void, options: { readonly answerDeadlineMs?: number } = {}) {
+	constructor(ui: TUI, finish: () => void, options: AttachedTuiOptions = {}) {
 		super();
 		this.ui = ui;
+		this.telemetryConsent = options.telemetryConsent;
+		this.historyRequestDeadlineMs = options.historyRequestDeadlineMs;
+		this.historyRetryBaseMs = options.historyRetryBaseMs ?? HISTORY_RETRY_BASE_MS;
+		this.historyRetryMaxMs = options.historyRetryMaxMs ?? HISTORY_RETRY_MAX_MS;
 		const keys = KeybindingsManager.create();
 		setKeybindings(keys);
 		this.editor = new CustomEditor(ui, getEditorTheme(), keys);
@@ -76,6 +118,8 @@ export class AttachedTui extends Container implements Focusable {
 			},
 			(reason) => {
 				this.connected = false;
+				this.historyAbort?.abort(new Error(reason ? `Disconnected: ${reason}` : "Disconnected"));
+				this.historyAbort = undefined;
 				this.dialogs.dispose();
 				ui.setFocus(this);
 				this.showStatus(reason ? `Disconnected: ${reason}` : "Disconnected");
@@ -123,7 +167,7 @@ export class AttachedTui extends Container implements Focusable {
 		this.editor.focused = value;
 	}
 
-	async connect(address: string, ref: string): Promise<void> {
+	async connect(address: string, ref: string, startup?: AttachStartup): Promise<void> {
 		const path = address.startsWith("unix://") ? address.slice(7) : address;
 		if (!path || path.includes("://") || /^\\\\\.\\pipe\\/i.test(path))
 			throw new Error("--attach needs a local socket path or a named pipe's logical filesystem path");
@@ -159,18 +203,22 @@ export class AttachedTui extends Container implements Focusable {
 				type: "attach_session",
 				sessionId: row.sessionId,
 				durableSessionId: row.durableSessionId,
+				...(this.telemetryConsent !== undefined ? { telemetry: { consent: this.telemetryConsent } } : {}),
 			});
 			this.attached = true;
 			const subscribed = await this.client.request({
 				type: "subscribe_sessions",
 				sessions: { ids: [row.sessionId] },
 				mirror: "all",
+				// senpi#5638: settles carry who answered, so a dialog another device answered can say so here.
+				dialogs: true,
 			});
 			const state = await this.client.request({ type: "get_state", sessionId: row.sessionId, observe: true });
 			if (state.command !== "get_state") throw new Error("Expected session state");
 			this.state = state.data;
 			this.streaming = state.data.isStreaming;
 			await this.loadHistory();
+			if (this.closing || !this.connected) return;
 			for (const dialog of [...(state.data.pendingDialogs ?? []), ...(state.data.pendingQuestions ?? [])])
 				this.dialogs.accept(dialog);
 			this.showStatus(this.streaming ? "Running" : "Attached");
@@ -180,6 +228,7 @@ export class AttachedTui extends Container implements Focusable {
 			const buffered = this.buffering ?? [];
 			this.buffering = undefined;
 			for (const record of buffered) this.record(record);
+			if (startup) await applyAttachStartup((command) => this.client.request(command), row.sessionId, startup);
 		} catch (error) {
 			// What failed is the cause: a release that also fails must not replace it (senpi#4271 review).
 			try {
@@ -200,18 +249,53 @@ export class AttachedTui extends Container implements Focusable {
 	}
 
 	private async readHistory(): Promise<void> {
-		if (!this.sessionId || !this.connected) return;
-		const response = await this.client.request({
-			type: "get_entries",
-			sessionId: this.sessionId,
-			tail: 100,
-			before: this.before,
-			observe: true,
-		});
-		if (response.command !== "get_entries") throw new Error("Expected history entries");
-		this.before = response.data.next_before;
-		this.transcript.prepend(response.data.entries);
-		this.ui.requestRender();
+		if (!this.sessionId || !this.connected || this.closing) return;
+		const sessionId = this.sessionId;
+		const before = this.before;
+		const controller = new AbortController();
+		this.historyAbort = controller;
+		try {
+			for (let attempt = 1; ; attempt++) {
+				if (!this.connected || this.closing || controller.signal.aborted) return;
+				if (attempt > 1) this.showStatus(`Loading history (retry ${attempt}, still waiting)...`);
+				try {
+					const response = await this.client.request(
+						{
+							type: "get_entries",
+							sessionId,
+							tail: 100,
+							before,
+							observe: true,
+						},
+						{
+							deadlineMs: this.historyRequestDeadlineMs,
+							signal: controller.signal,
+						},
+					);
+					if (this.closing) return;
+					if (response.command !== "get_entries") throw new Error("Expected history entries");
+					this.before = response.data.next_before;
+					this.transcript.prepend(response.data.entries);
+					this.ui.requestRender();
+					return;
+				} catch (error) {
+					if (this.closing) return;
+					// senpi#8484: history reads are idempotent; keep the session attached and retry with capped backoff
+					// while late responses to timed-out request ids are dropped by AttachClient.
+					if (error instanceof AttachRequestTimeoutError && this.connected) {
+						this.showStatus(`Loading history (attempt ${attempt} timed out, retrying)...`);
+						const delayMs = Math.min(this.historyRetryMaxMs, this.historyRetryBaseMs * 2 ** (attempt - 1));
+						const waited = await sleepWithAbort(delayMs, controller.signal);
+						if (this.closing) return;
+						if (!waited || !this.connected) throw new Error("Disconnected; history load interrupted");
+						continue;
+					}
+					throw error;
+				}
+			}
+		} finally {
+			if (this.historyAbort === controller) this.historyAbort = undefined;
+		}
 	}
 
 	async submit(text: string): Promise<void> {
@@ -243,6 +327,8 @@ export class AttachedTui extends Container implements Focusable {
 	async close(): Promise<void> {
 		if (this.closing) return;
 		this.closing = true;
+		this.historyAbort?.abort(new Error("Closed"));
+		this.historyAbort = undefined;
 		this.dialogs.dispose();
 		try {
 			if (this.connected && this.attached && this.sessionId)
@@ -270,6 +356,9 @@ export class AttachedTui extends Container implements Focusable {
 			case "secret_input_settled":
 				this.dialogs.resolve(record.id);
 				break;
+			case "ui_request_settled":
+				this.dialogs.resolve(record.uiRequestId, record.answeredBy);
+				break;
 			case "session_status":
 				this.streaming = record.status === "running";
 				this.showStatus(record.status);
@@ -282,6 +371,11 @@ export class AttachedTui extends Container implements Focusable {
 			case "agent_settled":
 				this.streaming = false;
 				this.showStatus("Attached");
+				break;
+			case "model_changed":
+				// #6059: a switch another client of the session made (the desktop) shows here live.
+				if (this.state) this.state = { ...this.state, model: record.model, thinkingLevel: record.thinkingLevel };
+				this.showStatus(this.streaming ? "Running" : "Attached");
 				break;
 			default:
 				break;
@@ -298,8 +392,9 @@ export class AttachedTui extends Container implements Focusable {
 	}
 
 	private showStatus(value: string): void {
+		const model = this.state?.model ? ` - ${this.state.model.provider}/${this.state.model.id}` : "";
 		this.statusText.setText(
-			theme.fg("muted", `${value}${this.state?.sessionName ? ` - ${this.state.sessionName}` : ""}`),
+			theme.fg("muted", `${value}${this.state?.sessionName ? ` - ${this.state.sessionName}` : ""}${model}`),
 		);
 		this.ui.requestRender();
 	}

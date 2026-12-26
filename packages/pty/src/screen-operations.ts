@@ -12,6 +12,7 @@ export interface WriteOperation {
 
 export interface ReplayOperation {
 	readonly kind: "replay";
+	/** May run past the replay budget between cuts; `TerminalScreen` cuts it exactly before writing it. */
 	payload: string;
 	settled: Promise<void> | null;
 	readonly settlers: OperationSettler[];
@@ -45,7 +46,7 @@ export function settleOperation(settlers: OperationSettler[], error: Error | nul
 	}
 }
 
-export function trackSettler(settlers: OperationSettler[]): Promise<void> {
+function trackSettler(settlers: OperationSettler[]): Promise<void> {
 	return new Promise<void>((resolve, reject) => {
 		settlers.push({ resolve, reject });
 	});

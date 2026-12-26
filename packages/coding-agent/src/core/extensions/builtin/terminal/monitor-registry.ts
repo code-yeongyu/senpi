@@ -129,14 +129,21 @@ export class MonitorRegistry {
 	}
 
 	/** Emit one restored-watch line through the SAME sink a live watch uses (coalescing, wake budget). */
-	emitFileLine(id: string, line: string): boolean {
-		return this.#files.get(id) !== undefined && this.emitLine(id, line);
+	emitFileLine(id: string, line: string, onDelivered?: () => void): boolean {
+		const record = this.#files.get(id);
+		if (!record || record.settled) return false;
+		const deliver = () => {
+			if (this.emitLine(id, line)) onDelivered?.();
+		};
+		if (record.paused || this.#files.parked) record.deferredRestore = deliver;
+		else deliver();
+		return true;
 	}
 
 	/** Inject one line into a live command or file watch's event stream (e.g. a restore notice). */
 	emitLine(id: string, line: string): boolean {
 		const record = this.#commands.get(id) ?? this.#files.get(id) ?? this.#rpc?.get(id);
-		if (!record || record.settled) return false;
+		if (!record || record.settled || record.paused) return false;
 		this.#emitForRecord(record, { type: "line", id: record.id, description: record.description, line });
 		return true;
 	}

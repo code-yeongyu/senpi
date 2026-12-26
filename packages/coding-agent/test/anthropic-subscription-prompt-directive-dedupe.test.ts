@@ -68,7 +68,8 @@ describe("Claude SDK OAuth prompt directive dedupe", () => {
 			messages: [
 				userMsg(`${OPEN}${BODY}${CLOSE}`, 1),
 				userMsg(`do X\n${OPEN}${BODY}${CLOSE}`, 2),
-				userMsg("current", 3),
+				assistantMessage([{ type: "text", text: "ok" }], 3),
+				userMsg("current", 4),
 			],
 		};
 		const { blocks } = dedupeUltraworkBlocks(buildPromptBlocks(context));

@@ -6,6 +6,7 @@
  */
 
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { OAuthAuthorizationError } from "../../utils/oauth-authorization-error.ts";
 import { oauthErrorHtml, oauthSuccessHtml } from "../../utils/oauth-page.ts";
 import type { ProviderAuthInteraction } from "../types.ts";
 
@@ -128,11 +129,10 @@ export async function startOAuthCallbackServer<T>(
 				sendPage(response, 409, oauthErrorHtml("This sign-in has already been handled."));
 				return;
 			}
-			const error = url.searchParams.get("error");
-			if (error) {
-				const description = url.searchParams.get("error_description") ?? error;
-				sendPage(response, 400, oauthErrorHtml(`${providerName} authorization failed.`, description));
-				finish({ error: new Error(`${providerName} authorization failed: ${description}`) });
+			if (url.searchParams.get("error")) {
+				const refusal = new OAuthAuthorizationError(providerName, url.searchParams);
+				sendPage(response, 400, oauthErrorHtml(`${providerName} authorization failed.`, refusal.message));
+				finish({ error: refusal });
 				return;
 			}
 			const code = url.searchParams.get("code");
@@ -185,20 +185,52 @@ export async function startOAuthCallbackServer<T>(
 	};
 }
 
+/** Why a pasted answer is not this sign-in's, as the next prompt says it; undefined when it is. */
+export type PasteRefusal = (input: string) => string | undefined;
+
+export const FOREIGN_SIGN_IN_PASTE =
+	"This address belongs to an earlier sign-in. Paste the one from the tab you just opened";
+
+/** A person never gets here; a prompt that a script answers with the same wrong text would ask forever. */
+const MAX_PASTE_ATTEMPTS = 10;
+
+/**
+ * Ask for the code or redirect URL until `refuse` has nothing against the answer (senpi#9574). It only
+ * decides whether to ask again: the last attempt's answer is returned as it is, so callers still check it.
+ */
+export async function promptForPaste(
+	interaction: ProviderAuthInteraction,
+	prompt: { message: string; placeholder: string },
+	options: { signal: AbortSignal; listening: boolean; refuse: PasteRefusal },
+): Promise<string> {
+	let message = prompt.message;
+	for (let attempt = 1; ; attempt++) {
+		const input = await interaction.prompt({ type: "manual_code", ...prompt, message, signal: options.signal });
+		const refusal = options.refuse(input);
+		if (refusal === undefined || attempt === MAX_PASTE_ATTEMPTS) return input;
+		if (options.signal.aborted) throw new Error("Login cancelled");
+		message = `${refusal}${options.listening ? ", or finish in the browser" : ""}:`;
+	}
+}
+
 /**
  * Wait for the browser callback, or for the user to paste the code or redirect URL when the browser
  * cannot reach the loopback server (for example over SSH). Without a callback server only the manual
- * prompt is used.
+ * prompt is used. While `refuse` names a reason the user is asked again and the server keeps listening.
  */
 export async function waitForCallbackOrManualInput<T>(
 	interaction: ProviderAuthInteraction,
 	callback: OAuthCallbackServer<T> | undefined,
 	prompt: { message: string; placeholder: string },
+	refuse: PasteRefusal = () => undefined,
 ): Promise<{ type: "callback"; value: T } | { type: "manual"; input: string }> {
 	const manualAbort = new AbortController();
 	let manualError: Error | undefined;
-	const manual = interaction
-		.prompt({ type: "manual_code", ...prompt, signal: manualAbort.signal })
+	const manual = promptForPaste(interaction, prompt, {
+		signal: AbortSignal.any([manualAbort.signal, interaction.signal]),
+		listening: callback !== undefined,
+		refuse,
+	})
 		.then((input) => {
 			callback?.cancel();
 			return input;
