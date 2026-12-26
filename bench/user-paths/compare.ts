@@ -11,6 +11,7 @@ import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { installCleanupHooks, repoRoot } from "../../.agents/skills/senpi-qa/scripts/lib/common.mjs";
 import { commitOf, engineOf, isolateEnvironment, loadPaths, outputOf, RUN_LIMIT_MS } from "./cli-support.ts";
+import { exitCodeOf, incompleteRows } from "./completeness.ts";
 import { comparePath, type ComparePath, type CompareReport, summarizeCompare } from "./compare-report.ts";
 import { renderCompareTable } from "./compare-table.ts";
 import { errorText, UsageError } from "./errors.ts";
@@ -154,8 +155,8 @@ async function main(): Promise<number> {
 	};
 	await Bun.write(options.out, `${JSON.stringify(report, null, "\t")}\n`);
 	if (options.table !== undefined) await Bun.write(options.table, renderCompareTable(report));
-	const failed = compared.some((path) => path.samples.length === 0 || path.samples.some((row) => !row.ok));
-	return failed ? 1 : 0;
+	for (const line of incompleteRows(compared, options.mode)) console.log(`INCOMPLETE ${line}`);
+	return exitCodeOf(compared, options.mode);
 }
 
 try {

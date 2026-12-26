@@ -13,6 +13,7 @@ import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { installCleanupHooks, repoRoot } from "../../.agents/skills/senpi-qa/scripts/lib/common.mjs";
 import { commitOf, engineOf, isolateEnvironment, loadPaths, outputOf, RUN_LIMIT_MS } from "./cli-support.ts";
+import { exitCodeOf, incompleteRows } from "./completeness.ts";
 import { errorText, UsageError } from "./errors.ts";
 import { currentHost } from "./host.ts";
 import type { PathDefinition } from "./path.ts";
@@ -136,7 +137,8 @@ async function main(): Promise<number> {
 	const text = `${JSON.stringify(report, null, "\t")}\n`;
 	await Bun.write(options.out, text);
 	if (options.table !== undefined) await Bun.write(options.table, renderTable([parseRun(text, options.out)]));
-	return reports.some(({ samples }) => samples.length === 0 || samples.some((row) => !row.ok)) ? 1 : 0;
+	for (const line of incompleteRows(reports, options.mode)) console.log(`INCOMPLETE ${line}`);
+	return exitCodeOf(reports, options.mode);
 }
 
 try {
