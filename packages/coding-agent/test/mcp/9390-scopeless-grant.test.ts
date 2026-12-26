@@ -93,19 +93,25 @@ describe("a sign-in whose token responses name no scope (senpi#9390)", () => {
 		});
 	});
 
-	it("proves a grant without a scope, and none whose scope is malformed", () => {
+	it("records that a sign-in named no scope, and lets only a renewal of it carry that on", () => {
 		const root = makeRoot("9390-proof", cleanup);
 		const context = { serverName: "fx", serverUrl: "https://mcp.test/", agentDir: root.agentDir, clientId: "client" };
 		const grant = { accessToken: "a", refreshToken: "r", issuer: "https://as.test", resource: "https://mcp.test/" };
 
-		const scopeless = withGrantAuthorization(grant, context);
-		expect(validGrantProof(scopeless, context)?.scope).toBeNull();
-		expect(validGrantProof({ ...scopeless, scope: "read" }, context)).toBeUndefined();
-		expect(withGrantAuthorization({ ...grant, scope: 'bad"scope' }, context).authorization?.proof).toBeUndefined();
+		const signedIn = withGrantAuthorization(grant, context, undefined);
+		expect(validGrantProof(signedIn, context)?.scope).toBeNull();
+		expect(validGrantProof({ ...signedIn, scope: "read" }, context)).toBeUndefined();
+		expect(withGrantAuthorization(grant, context, 'bad"scope').authorization?.proof).toBeUndefined();
 
-		const renewed = withGrantAuthorization({ ...grant, accessToken: "b" }, context, scopeless);
-		expect(renewed.authorization?.id).toBe(scopeless.authorization?.id);
-		const widened = withGrantAuthorization({ ...grant, accessToken: "c", scope: "read" }, context, scopeless);
-		expect(widened.authorization?.id).not.toBe(scopeless.authorization?.id);
+		const renewed = withGrantAuthorization({ ...grant, accessToken: "b" }, context, undefined, signedIn);
+		expect(renewed.authorization?.id).toBe(signedIn.authorization?.id);
+		const malformed = withGrantAuthorization({ ...grant, accessToken: "c" }, context, 'bad"scope', signedIn);
+		expect(malformed.authorization?.id).not.toBe(signedIn.authorization?.id);
+		expect(malformed.authorization?.proof).toBeUndefined();
+		const widened = withGrantAuthorization({ ...grant, accessToken: "d", scope: "read" }, context, "read", signedIn);
+		expect(widened.authorization?.id).not.toBe(signedIn.authorization?.id);
+
+		const unproven = { ...grant, authorization: { version: 1 as const, id: "0b7e4b52-6c1d-4c1f-9a51-2f1a0c9d7e11" } };
+		expect(withGrantAuthorization(grant, context, undefined, unproven).authorization?.proof).toBeUndefined();
 	});
 });

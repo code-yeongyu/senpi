@@ -217,7 +217,7 @@ export class McpRefreshManager {
 						scope: tokens.scope === undefined ? proof?.refreshScope : tokens.scope,
 					},
 				);
-				const committed = withGrantAuthorization(next, this.#provider.grantContext, current);
+				const committed = withGrantAuthorization(next, this.#provider.grantContext, tokens.scope, current);
 				this.#provider.store.writeUnlocked(committed);
 				const result = storedAuthToTokens(committed);
 				if (result === undefined) throw new OAuthFlowError("needs_auth", "MCP refresh returned no access token.");
