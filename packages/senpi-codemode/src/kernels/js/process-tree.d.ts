@@ -9,6 +9,8 @@ export interface TerminateProcessTreesOptions {
 	readonly settled?: Promise<unknown>;
 	/** When set, only roots `ps` still lists as direct children of this pid are signalled (guards against pid reuse). */
 	readonly ownerPid?: number;
+	/** Told what kept a tree from being checked or killed on Windows. */
+	readonly report: (message: string) => void;
 }
 
 export function isProcessAlive(pid: number): boolean;

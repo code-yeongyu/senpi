@@ -97,7 +97,7 @@ export async function terminateProcessTrees(roots, options) {
 	if (liveRoots.length === 0) return;
 	if (process.platform === "win32") {
 		const listing = listWindowsRows();
-		for (const pid of liveRoots) await killWindowsTree(pid, listing);
+		for (const pid of liveRoots) await killWindowsTree(pid, { listing, report: options.report });
 		return;
 	}
 	const table = await readProcessTable();
