@@ -104,10 +104,13 @@ export interface ParkedListing {
 	readonly settledBy?: ThreadSettledBy;
 }
 
-const recordDir = (daemonDir: string): string => join(daemonDir, "handover-parked");
+export const handoverParkedDir = (daemonDir: string): string => join(daemonDir, "handover-parked");
 
 const entryFile = (daemonDir: string, sessionPath: string): string =>
-	join(recordDir(daemonDir), `${createHash("sha256").update(sessionPath, "utf8").digest("hex").slice(0, 16)}.json`);
+	join(
+		handoverParkedDir(daemonDir),
+		`${createHash("sha256").update(sessionPath, "utf8").digest("hex").slice(0, 16)}.json`,
+	);
 
 let mutationChain: Promise<void> = Promise.resolve();
 
@@ -152,7 +155,7 @@ export function isHandoverParkedEntry(value: unknown): value is HandoverParkedEn
 }
 
 async function writeEntryFile(daemonDir: string, entry: HandoverParkedEntry): Promise<void> {
-	await mkdir(recordDir(daemonDir), { recursive: true, mode: 0o700 });
+	await mkdir(handoverParkedDir(daemonDir), { recursive: true, mode: 0o700 });
 	const file = entryFile(daemonDir, entry.sessionPath);
 	const tmp = `${file}.${process.pid}.${Math.random().toString(16).slice(2, 10)}.tmp`;
 	await writeFile(tmp, `${JSON.stringify(entry, null, 2)}\n`, { mode: 0o600 });
@@ -189,13 +192,13 @@ async function readEntryFile(file: string): Promise<HandoverParkedEntry | undefi
 export async function readHandoverParkedSessions(daemonDir: string): Promise<readonly HandoverParkedEntry[]> {
 	let names: string[];
 	try {
-		names = (await readdir(recordDir(daemonDir))).filter((name) => name.endsWith(".json"));
+		names = (await readdir(handoverParkedDir(daemonDir))).filter((name) => name.endsWith(".json"));
 	} catch {
 		return [];
 	}
 	const entries: HandoverParkedEntry[] = [];
 	for (const name of names) {
-		const entry = await readEntryFile(join(recordDir(daemonDir), name));
+		const entry = await readEntryFile(join(handoverParkedDir(daemonDir), name));
 		if (entry !== undefined) entries.push(entry);
 	}
 	return entries;

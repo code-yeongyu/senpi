@@ -2855,10 +2855,18 @@ which prints the bare socket path).
   the removed entry lists it as `skipped: [{ path, type: "directory" }]`. Because the directory goes last, a
   removal that fails part-way leaves the endpoint listed for the next gc. Everything else is kept with its
   reason: `live_generation`, `live_claim`, `reachable`, `credential_unavailable` (Windows: the socket secret
-  is missing or invalid, so the pipe it names cannot be proven silent), `locked` (an ensure held the lock for 2 s),
+  is missing or invalid, so the pipe it names cannot be proven silent), `parked_work` (a session its host had loaded
+  when it ended has work to resume, see below), `locked` (an ensure held the lock for 2 s),
   `legacy_layout` (a flat directory without `layout.json` - a legacy host's, never touched), `unknown_identity`
   (nothing names the socket, so its lock cannot be taken), or `failed` (reading the evidence or removing threw;
   the entry carries `error`) - and a `failed` endpoint never stops gc from going on to the others.
+  `parked_work` keeps the sessions of a killed host for the next host on its socket (senpi#9728). gc reads the
+  endpoint's `handover-parked/` records by the restore's own rule ("Retained sessions across a host restart") and
+  keeps the endpoint while one of them would be reopened. A record it cannot read counts as work. Work is kept for 7
+  days after the record or the session file last changed, whichever is later, and a record it cannot read for 7 days
+  after that record last changed; past that the endpoint is collected, the
+  transcript stays, and only the automatic reopen is lost. After reading the records gc proves the endpoint silent
+  once more, so a host that bound meanwhile keeps it.
   One RUNNING host is different (#3268): a host of an OLDER engine runs that engine's idle decision, so when that
   decision is stuck no newer build can end it from inside. For an endpoint otherwise kept as `live_generation` or
   `reachable`, gc (`senpi host gc` and the budgeted pass `ensureHost` schedules) also judges, still under the
