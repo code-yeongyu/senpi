@@ -45,6 +45,7 @@ const dirs: string[] = [];
 
 afterEach(async () => {
 	vi.restoreAllMocks();
+	vi.unstubAllEnvs();
 	for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true });
 });
 
@@ -138,6 +139,26 @@ describe("Given a settings file with a problem", () => {
 		await startSession(ctx);
 
 		expect(notices).toEqual([expect.stringContaining('languages.pyInterpreter "/nonexistent/senpi/python3"')]);
+	});
+
+	// senpi#9778: session startup must use the active agent directory to find the interpreter setting.
+	it("When the active agent directory names a missing Python interpreter, then session startup reports it", async () => {
+		const root = await mkdtemp(join(tmpdir(), "senpi-codemode-agent-settings-"));
+		dirs.push(root);
+		vi.stubEnv("HOME", root);
+		vi.stubEnv("USERPROFILE", root);
+		const cwd = join(root, "project");
+		const agentDir = join(root, ".omo", "agent");
+		const interpreter = join(root, "missing-python");
+		await mkdir(cwd);
+		await mkdir(agentDir, { recursive: true });
+		await writeFile(join(agentDir, "codemode.json"), JSON.stringify({ languages: { pyInterpreter: interpreter } }));
+		const notices: string[] = [];
+		const ctx = context(cwd, { hasUI: true, notify: (message) => notices.push(message) }, false);
+
+		await startSession({ ...ctx, agentDir });
+
+		expect(notices).toEqual([expect.stringContaining(`languages.pyInterpreter "${interpreter}"`)]);
 	});
 
 	it("When the settings file is valid and complete, then the user gets no warning", async () => {

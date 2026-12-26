@@ -145,19 +145,22 @@ describe("codemode settings", () => {
 		try {
 			const projectDir = join(root, "project");
 			const homeDir = join(root, "home");
+			const agentDir = join(homeDir, ".omo", "agent");
 			await mkdir(join(projectDir, ".senpi"), { recursive: true });
+			await mkdir(agentDir, { recursive: true });
 			await mkdir(join(homeDir, ".senpi", "agent"), { recursive: true });
 			await writeFile(
 				join(projectDir, ".senpi", "codemode.json"),
 				JSON.stringify({ languages: { py: false, rb: true }, parallelPoolWidth: 9, maxDetachedCells: 2 }),
 			);
+			await writeFile(join(agentDir, "codemode.json"), JSON.stringify({ runBudgetSeconds: 200 }));
 			await writeFile(
 				join(homeDir, ".senpi", "agent", "codemode.json"),
 				JSON.stringify({ languages: { js: false, jl: true }, cellTimeoutSeconds: 12 }),
 				{},
 			);
 
-			const loaded = await loadCodemodeSettings({ projectTrusted: true, cwd: projectDir, homeDir });
+			const loaded = await loadCodemodeSettings({ projectTrusted: true, cwd: projectDir, agentDir, homeDir });
 
 			expect(loaded.source).toBe(join(projectDir, ".senpi", "codemode.json"));
 			expect(loaded.warnings).toEqual([]);
@@ -192,7 +195,12 @@ describe("codemode settings", () => {
 				{},
 			);
 
-			const loaded = await loadCodemodeSettings({ projectTrusted: true, cwd: projectDir, homeDir });
+			const loaded = await loadCodemodeSettings({
+				projectTrusted: true,
+				cwd: projectDir,
+				agentDir: join(homeDir, ".omo", "agent"),
+				homeDir,
+			});
 
 			expect(loaded.source).toBe(join(homeDir, ".senpi", "agent", "codemode.json"));
 			expect(loaded.settings).toEqual({
@@ -208,6 +216,86 @@ describe("codemode settings", () => {
 				statusEvents: true,
 				statusTicker: true,
 				memory: defaultCodemodeSettings.memory,
+			});
+		} finally {
+			await rm(root, { recursive: true, force: true });
+		}
+	});
+
+	it.each([
+		{ name: "prefers active config over legacy", sharedDirectory: false, seconds: 200 },
+		{ name: "ignores shared project config", sharedDirectory: true, seconds: 100 },
+	])("$name when the project is not trusted", async ({ sharedDirectory, seconds }) => {
+		const root = await mkdtemp(join(tmpdir(), "senpi-codemode-config-"));
+		try {
+			const cwd = join(root, "project");
+			const homeDir = join(root, "home");
+			const projectConfigDir = join(cwd, ".senpi");
+			const legacyDir = join(homeDir, ".senpi", "agent");
+			const agentDir = sharedDirectory ? projectConfigDir : join(homeDir, ".omo", "agent");
+			for (const [dir, runBudgetSeconds] of [
+				[projectConfigDir, 300],
+				[legacyDir, 100],
+				...(sharedDirectory ? [] : ([[agentDir, 200]] as const)),
+			] as const) {
+				await mkdir(dir, { recursive: true });
+				await writeFile(join(dir, "codemode.json"), JSON.stringify({ runBudgetSeconds }));
+			}
+
+			const loaded = await loadCodemodeSettings({ projectTrusted: false, cwd, agentDir, homeDir });
+
+			expect(loaded.settings.runBudgetSeconds).toBe(seconds);
+		} finally {
+			await rm(root, { recursive: true, force: true });
+		}
+	});
+
+	it.each(process.platform === "win32" ? [""] : ["", " "])(
+		"uses legacy settings instead of resolving a blank agent directory (%j) against the working directory",
+		async (agentDir) => {
+			const root = await mkdtemp(join(tmpdir(), "senpi-codemode-config-"));
+			try {
+				const relativeConfigDir = join(root, agentDir);
+				const legacyDir = join(root, ".senpi", "agent");
+				await mkdir(relativeConfigDir, { recursive: true });
+				await mkdir(legacyDir, { recursive: true });
+				await writeFile(join(relativeConfigDir, "codemode.json"), JSON.stringify({ runBudgetSeconds: 200 }));
+				await writeFile(join(legacyDir, "codemode.json"), JSON.stringify({ runBudgetSeconds: 100 }));
+
+				const cwd = vi.spyOn(process, "cwd").mockReturnValue(root);
+				try {
+					const loaded = await loadCodemodeSettings({ projectTrusted: false, agentDir, homeDir: root });
+
+					expect(loaded.settings.runBudgetSeconds).toBe(100);
+				} finally {
+					cwd.mockRestore();
+				}
+			} finally {
+				await rm(root, { recursive: true, force: true });
+			}
+		},
+	);
+
+	it.each([
+		{ invalid: "{not-json", warning: "Invalid JSON" },
+		{ invalid: JSON.stringify({ languages: { pyInterpreter: false } }), warning: "Invalid codemode settings" },
+	])("reports $warning without falling back to legacy settings", async ({ invalid, warning }) => {
+		const root = await mkdtemp(join(tmpdir(), "senpi-codemode-config-"));
+		try {
+			const agentDir = join(root, ".omo", "agent");
+			const legacyDir = join(root, ".senpi", "agent");
+			const activeFile = join(agentDir, "codemode.json");
+			await mkdir(agentDir, { recursive: true });
+			await mkdir(legacyDir, { recursive: true });
+			await writeFile(activeFile, invalid);
+			await writeFile(join(legacyDir, "codemode.json"), JSON.stringify({ runBudgetSeconds: 100 }));
+
+			const loaded = await loadCodemodeSettings({ projectTrusted: false, agentDir, homeDir: root });
+
+			expect(loaded).toEqual({
+				settings: defaultCodemodeSettings,
+				source: activeFile,
+				warnings: [expect.stringContaining(`${warning} in ${activeFile}`)],
 			});
 		} finally {
 			await rm(root, { recursive: true, force: true });
