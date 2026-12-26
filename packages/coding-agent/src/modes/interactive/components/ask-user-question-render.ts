@@ -65,7 +65,10 @@ export function renderSubmitSummary(state: AskUserQuestionState): string[] {
 		const prefix = highlighted ? theme.fg("accent", "→ ") : "  ";
 		const answer = state.answers()[question.id];
 		if (!answer) return `${prefix}${theme.fg("warning", `${question.header}: unanswered`)}`;
-		const value = answer.selected.length > 0 ? answer.selected.join(", ") : (answer.text ?? "");
+		const picks = answer.selected.join(", ");
+		const note = question.multiSelect ? answer.text : undefined;
+		const value =
+			answer.selected.length === 0 ? (answer.text ?? "") : note === undefined ? picks : `${picks}; ${note}`;
 		return `${prefix}${question.header}: ${value}`;
 	});
 }

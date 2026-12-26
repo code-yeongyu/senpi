@@ -1,3 +1,39 @@
+## 2026-12-26 - Input that names how to join is queued during a mid-turn compaction (senpi#9593)
+
+### What changed
+
+- `agent-session.ts`: `prompt()` with a `streamingBehavior` is queued while a running turn compacts, as `steer()` and `followUp()` do. Without a running turn, or without a `streamingBehavior`, it is still refused.
+
+### Why
+
+- Clients that send "steer, or start if idle" lost their message there.
+
+### Why an extension could not handle it
+
+- The refusal is part of the session's own admission.
+
+### Expected merge conflict zones
+
+- LOW: the compaction check at the start of `_prompt`, and `canQueueWhileStreaming`.
+
+## 2026-12-20 - Default login device ID (senpi#9090)
+
+### What changed
+
+- `packages/coding-agent/src/core/model-runtime.ts` and `packages/coding-agent/src/core/settings-manager.ts` share one readonly lazy installation-device callback. Runtime login uses it as the default only when no explicit callback is supplied; fresh RPC `AuthStorage.login` references the session callback property, while reauthorization uses the attached runtime callback. Micro and mini attach their settings at runtime creation.
+
+### Why
+
+- `packages/coding-agent/src/core/model-runtime.ts` previously defaulted only the app name. Both GPT account commands reached the provider without the required installation ID.
+
+### Why an extension could not handle it
+
+- `packages/coding-agent/src/core/model-runtime.ts` and `packages/coding-agent/src/modes/rpc/connection-handler.ts` are core-owned authentication boundaries. Fresh RPC login must use session settings even when its runtime was created without settings.
+
+### Expected merge conflict zones
+
+- LOW: `SettingsManager.getInstallationDeviceId`, `ModelRuntime.login`, and RPC login option forwarding.
+
 ## 2026-12-26 - Taking back queued input leaves other messages queued (senpi#9591)
 
 ### What changed

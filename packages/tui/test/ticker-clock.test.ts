@@ -2,7 +2,7 @@ import assert from "node:assert";
 import { describe, it, type TestContext } from "node:test";
 import { Text } from "../src/components/text.ts";
 import type { Terminal } from "../src/terminal.ts";
-import { TICKER_GRID_MS, TickerClock } from "../src/ticker-clock.ts";
+import { steadyInterval, TICKER_GRID_MS, TickerClock } from "../src/ticker-clock.ts";
 import { TUI } from "../src/tui.ts";
 
 interface TickerSpec {
@@ -366,5 +366,32 @@ describe("TickerClock", () => {
 		assert.ok(timers.length > 0);
 		for (const timer of timers) assert.equal(timer?.hasRef(), false);
 		assert.equal(clearTimeoutCalls.mock.calls.at(-1)?.arguments[0], timers.at(-1));
+	});
+});
+
+describe("steadyInterval", () => {
+	it("keeps its rate when every timer fires late, and skips the steps of a blocked event loop", (t) => {
+		let now = 0;
+		let pending: { readonly run: () => void; readonly delay: number } | undefined;
+		t.mock.method(performance, "now", () => now);
+		t.mock.method(globalThis, "setTimeout", (run: () => void, delay: number) => {
+			pending = { run, delay };
+			return { unref: () => {} };
+		});
+		let steps = 0;
+		const fire = (lateMs: number): void => {
+			const timer = pending;
+			assert.ok(timer);
+			now += timer.delay + lateMs;
+			timer.run();
+		};
+		steadyInterval(10, () => steps++);
+		for (let count = 0; count < 200; count++) fire(0.7);
+		assert.strictEqual(steps, 200);
+		assert.ok(Math.abs(now - 2000) < 2, `200 steps of 10 ms took ${now} ms`);
+
+		fire(55);
+		assert.strictEqual(steps, 201);
+		assert.strictEqual(pending?.delay, 10, "the step the block covered does not run late");
 	});
 });

@@ -12,6 +12,44 @@
 
 ### Removed
 
+## [2026.12.26-4] - 2026-12-26
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- The "Streaming fps" setting no longer applies in fullscreen, except over SSH, where it stays an upper limit (at most 60 fps): scrolling and streamed text follow the refresh rate of the display the terminal is on, and use less CPU. It still sets the rate of regular mode
+
+### Fixed
+
+- Herdr's sidebar labels OmO and Senpi panes with their command (`omo`, `senpi`) instead of the session name ([#4582](https://github.com/code-yeongyu/senpi/pull/4582))
+- A login prompt that is still waiting for input stays visible when a later login step (a browser URL, a device code, setup details) arrives, so a Claude browser login shows the paste-code prompt again ([#5425](https://github.com/code-yeongyu/senpi/pull/5425))
+- A session close whose binding dispose throws synchronously no longer leaves the close grace timer armed, and router registry test fakes now carry `closeGraceMs` so close tests exercise the normal grace path ([#6205](https://github.com/code-yeongyu/senpi/pull/6205), fixes #5929)
+- Typing a note after ticking options on a multi-select `ask_user_question` no longer drops the ticked options: the overlay, its live draft and the answer the model receives carry both ([#8643](https://github.com/code-yeongyu/senpi/pull/8643))
+- Claude subscription flat history no longer includes other models' thinking.
+- `/gpt-account add` and `/gpt-account reauthorize` now use the installation's device ID so Sign in with ChatGPT can open the authorization page ([#9091](https://github.com/code-yeongyu/senpi/pull/9091)).
+- Switching between regular and fullscreen mode keeps the configured frame rate
+- A message sent with a `streamingBehavior` during a compaction in the middle of a turn is queued instead of refused ([#9772](https://github.com/code-yeongyu/senpi/pull/9772))
+- Long conversations on Claude Code's own login are read back from Claude's prompt cache instead of being written again on every turn ([#9776](https://github.com/code-yeongyu/senpi/pull/9776))
+
+### Removed
+
+## [2026.12.26-3] - 2026-12-26
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Claude subscription without a stored session: a turn with 10 or more parallel tool calls no longer misses the prompt cache ([#9771](https://github.com/code-yeongyu/senpi/pull/9771))
+
+### Removed
+
 ## [2026.12.26-2] - 2026-12-26
 
 ### Breaking Changes

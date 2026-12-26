@@ -31,6 +31,18 @@ describe("Herdr restart launcher", () => {
 		});
 	});
 
+	it.each(["omo", "senpi"])("labels a %s pane with its command, not the session name (omo#11397)", async (command) => {
+		launcher.command = command;
+		const f = await herdrReporterFixture();
+		await f.start();
+		f.setTitle("Renamed");
+		await f.emit("session_info_changed", { name: "Renamed" });
+		expect(f.requests.filter((r) => r.method === "pane.report_metadata").map((r) => r.params)).toMatchObject([
+			{ title: "Reporter QA", display_agent: command },
+			{ title: "Renamed", display_agent: command },
+		]);
+	});
+
 	// herdr keys prompt delivery and resume on the agents it knows, so the protocol agent stays pi
 	// and the brand travels in a display-only pane token that herdr's pane and agent APIs expose.
 	it.each(["omo", "pi"])("names the %s brand in the app pane token and clears it on quit", async (command) => {

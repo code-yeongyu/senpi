@@ -9,6 +9,7 @@ import {
 	claudeTranscriptPath,
 	writeSeedTranscript,
 } from "../src/core/extensions/builtin/anthropic-subscription/history-transcript.ts";
+import { buildPromptBlocks } from "../src/core/extensions/builtin/anthropic-subscription/prompt-bridge.ts";
 
 const SESSION_ID = "6f1d7c1e-3d0a-4c39-9f5e-0b8a3e2f4a11";
 const FOREIGN_TOOL_CALL_ID = "call_x|fc_y";
@@ -37,7 +38,7 @@ const usage: AssistantMessage["usage"] = {
 	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 };
 
-function threeTurnHistory(): Context {
+function threeTurnHistory(modelId = model.id): Context {
 	return {
 		systemPrompt: "system prompt is not part of the transcript",
 		messages: [
@@ -75,7 +76,7 @@ function threeTurnHistory(): Context {
 				],
 				api: "claude-sdk-oauth",
 				provider: "anthropic-subscription",
-				model: "claude-sonnet-4-6",
+				model: modelId,
 				usage,
 				stopReason: "stop",
 				timestamp: 1_790_000_003_000,
@@ -111,17 +112,22 @@ describe("anthropic-subscription seeded Claude Code transcript", () => {
 		rmSync(root, { recursive: true, force: true });
 	});
 
-	async function seedAndRead(cwd: string) {
-		const seed = buildSeedTranscript(threeTurnHistory(), { sessionId: SESSION_ID, cwd, model, cacheTtl: "1h" });
+	async function seedAndRead(cwd: string, id = model.id) {
+		const seed = buildSeedTranscript(threeTurnHistory(id), {
+			sessionId: SESSION_ID,
+			cwd,
+			model: { ...model, id, name: id },
+			cacheTtl: "1h",
+		});
 		const path = writeSeedTranscript(configDir, cwd, seed.entries);
 		const messages = await getSessionMessages(SESSION_ID, { dir: cwd });
 		return { seed, path, messages };
 	}
 
-	it("writes the history before the final user message as native frames the SDK reads back in order", async () => {
+	it.each([model.id, "opus", "sonnet", "fable"])("omits foreign thinking in native frames for %s", async (id) => {
 		const cwd = join(root, "work");
 		mkdirSync(cwd);
-		const { seed, path, messages } = await seedAndRead(cwd);
+		const { seed, path, messages } = await seedAndRead(cwd, id);
 
 		expect(path).toBe(claudeTranscriptPath(configDir, cwd, SESSION_ID));
 		expect(statSync(path).mode & 0o777).toBe(0o600);
@@ -129,10 +135,9 @@ describe("anthropic-subscription seeded Claude Code transcript", () => {
 		expect(messages.map((message) => message.uuid)).toEqual(seed.entries.map((entry) => entry.uuid));
 
 		const firstAssistant = blocksOf(messages[1]?.message);
-		// Thinking from another provider is never replayed as a thinking block (its signature is foreign).
-		expect(firstAssistant.map((block) => block.type)).toEqual(["text", "text", "tool_use"]);
-		expect(firstAssistant[0]).toEqual({ type: "text", text: "Plan from another model." });
-		const toolUse = firstAssistant[2];
+		expect(firstAssistant.map((block) => block.type)).toEqual(["text", "tool_use"]);
+		expect(firstAssistant[0]).toEqual({ type: "text", text: "I will read it." });
+		const toolUse = firstAssistant[1];
 		expect(toolUse?.name).toBe("Read");
 		expect(toolUse?.input).toEqual({ path: "shot.png" });
 		const toolUseId = String(toolUse?.id);
@@ -172,6 +177,14 @@ describe("anthropic-subscription seeded Claude Code transcript", () => {
 		expect(seed.payloadBytes).toBe(
 			Buffer.byteLength(JSON.stringify(seed.entries.map((entry) => entry.message)), "utf8"),
 		);
+	});
+
+	it("excludes foreign thinking from the flat fallback while retaining the visible answer", () => {
+		const blocks = buildPromptBlocks(threeTurnHistory(), undefined, undefined, { model });
+		const text = blocks.map((block) => (block.type === "text" ? block.text : "")).join("");
+		expect(text).not.toContain("Plan from another model.");
+		expect(text).toContain("I will read it.");
+		expect(text).toContain("The screenshot shows a login form.");
 	});
 
 	it("rebuilds the same history to byte-identical entries", () => {
