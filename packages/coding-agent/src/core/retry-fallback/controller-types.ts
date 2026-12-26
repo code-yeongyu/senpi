@@ -29,7 +29,11 @@ export type FallbackReason = "transient" | "hard-error" | "billing";
 export type FallbackScope = "turn" | "session";
 /** Absent: the original recovered after its cooldown. `fallback-unusable`: the fallback itself could not serve. */
 export type FallbackRevertCause = "fallback-unusable";
-export type CircuitFailure = Pick<AssistantMessage, "errorMessage" | "errorCause"> & { retryAfterMs?: number };
+export type CircuitFailure = Pick<AssistantMessage, "errorMessage" | "errorCause"> & {
+	retryAfterMs?: number;
+	/** The reset still ahead that the failed answer's limit stated (`statedLimitReset`). */
+	limitResetAt?: number;
+};
 /** A rung the switch refused during a fallback walk: its selector and the guard's message. */
 export interface FallbackRungRefusal {
 	readonly model: string;
@@ -59,6 +63,8 @@ export interface RetryFallbackControllerDeps {
 		getServiceTier?(model: Model<Api>): string | undefined;
 	};
 	cooldowns: SelectorCooldowns;
+	/** Whether going back to `model` would first shorten the conversation, the waiting prompt included. */
+	returnWouldCompact?(model: Model<Api>, promptTokens: number): boolean;
 	/** Chain-entry circuits shared with every session in the process on the same agent dir. */
 	circuits?: FallbackCircuitAccess;
 	logger: FallbackLogger;
@@ -75,6 +81,7 @@ export interface RetryFallbackControllerDeps {
 					reason: FallbackReason;
 					scope: FallbackScope;
 					limit?: UsageLimitScope;
+					limitResetAt?: number;
 			  }
 			| { type: "retry_fallback_reverted"; from: string; to: string; cause?: FallbackRevertCause }
 			| {

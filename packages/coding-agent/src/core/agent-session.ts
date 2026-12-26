@@ -240,6 +240,7 @@ import {
 	type ModelUsabilityBudgetProjection,
 	projectModelUsabilityBudget,
 } from "./extensions/builtin/compaction/model-usability-budget.ts";
+import { estimatePendingPromptTokens } from "./extensions/builtin/compaction/extension-wiring.ts";
 import { resolveEffectiveReserveTokens, shouldTriggerCompaction } from "./extensions/builtin/compaction/policy.ts";
 import {
 	isAutomaticCompactionBlocked,
@@ -473,7 +474,7 @@ import {
 	usageLimitScope,
 } from "./retry-fallback/usage-limit.ts";
 import { type FallbackRungFailure, recordRungFailure } from "./retry-fallback/exhaustion.ts";
-import { limitResetAt } from "./retry-fallback/limit-reset.ts";
+import { limitResetAt, statedLimitReset } from "./retry-fallback/limit-reset.ts";
 import { validateFallbackChains } from "./retry-fallback/validate.ts";
 import { nextRetryWait, type RetryWait } from "./retry-wait.ts";
 import {
@@ -918,6 +919,11 @@ export type AgentSessionEvent =
 			scope: "turn" | "session";
 			/** Set when a usage limit caused the switch: `model` binds one model, `account` the whole provider. */
 			limit?: "model" | "account";
+			/**
+			 * Under `turn`: when the limit on `from` resets (epoch ms), if it said so. A return that would shorten the
+			 * conversation waits until then (senpi#9751).
+			 */
+			limitResetAt?: number;
 	  }
 	| { type: "retry_fallback_succeeded"; model: string; chainKey: string }
 	| {
@@ -2451,6 +2457,7 @@ export class AgentSession {
 				});
 				this._modelSwitchMarkers.record({ from, to: `${model.provider}/${model.id}`, reason });
 			},
+			returnWouldCompact: (model, promptTokens) => this._wouldCompactOn(model, promptTokens),
 			isCandidateRefusal: (error) => error instanceof ModelUsabilityBudgetError,
 			emit: (event) => {
 				this._emit(event);
@@ -5732,6 +5739,7 @@ export class AgentSession {
 			onCleared: (sel: string) => {
 				this._selectorCooldowns.clear(sel);
 				this._fallbackCircuits.close(sel);
+				this._retryFallback.forgetStatedReset(sel);
 			},
 			emit: (event) => {
 				if (event.type === "retry_probe_scheduled") {
@@ -7760,7 +7768,10 @@ export class AgentSession {
 		// Turn boundary: restore the primary model if the fallback cooldown expired.
 		if (!this.isStreaming) {
 			try {
-				await this._maybeRestoreFallbackPrimary();
+				await this._maybeRestoreFallbackPrimary(
+					"turn",
+					estimatePendingPromptTokens({ prompt: text, images: options?.images }),
+				);
 				const guarded = this._guardAccountHolds(attributionOf(options));
 				claudeRecheckProvider = guarded instanceof Promise ? await guarded : guarded;
 			} catch (error) {
@@ -11474,22 +11485,70 @@ export class AgentSession {
 	 * transcript stays intact in the session file.
 	 */
 	private async _reduceForSwitchTarget(model: Model<Api>, charge: SwitchFitCharge): Promise<SwitchFitCharge> {
-		if (!this._getCompactionSettings(model).enabled) return charge;
-		// senpi#3447: on a downswitch the repair decision, the slice and the guard
-		// charge one measure, so the figure handed to the guard is the one the decision
-		// used. A rung that is not a downswitch carries no fit charge; it is still
-		// repaired on the plain estimate, and the guard is still handed no charge.
-		const tokenScale = charge.downswitch ? this._switchTokenScale(charge.liveContextTokens) : 1;
+		const cut = this._projectSwitchCut(model, charge);
+		if (!cut) return charge;
+		const { projection, tokenScale } = cut;
 		const charged = (figure: number): SwitchFitCharge =>
 			charge.downswitch ? { downswitch: true, liveContextTokens: figure } : charge;
-		const projection = this._projectSwitchFit(model, tokenScale);
-		if (projection.usable || projection.verdict !== "fits-after-compaction")
-			return charged(projection.liveContextTokens);
+		if (!cut.needed) return charged(projection.liveContextTokens);
 		const source = await this.sessionManager.getBranch(undefined, { forCompaction: true });
 		const plan = planResumeSlice({ entries: source, projection, tokenScale });
 		if (!plan) return charged(projection.liveContextTokens);
 		await this.applyResumeSlice(plan, source);
 		return charged(this._projectSwitchFit(model, tokenScale).liveContextTokens);
+	}
+
+	/** Whether the transcript must be cut before `model` can hold it; undefined when compaction is off for it. */
+	private _projectSwitchCut(
+		model: Model<Api>,
+		charge: SwitchFitCharge,
+	): { projection: ModelUsabilityBudgetProjection; tokenScale: number; needed: boolean } | undefined {
+		if (!this._getCompactionSettings(model).enabled) return undefined;
+		// senpi#3447: on a downswitch the repair decision, the slice and the guard
+		// charge one measure, so the figure handed to the guard is the one the decision
+		// used. A rung that is not a downswitch carries no fit charge; it is still
+		// repaired on the plain estimate, and the guard is still handed no charge.
+		const tokenScale = charge.downswitch ? this._switchTokenScale(charge.liveContextTokens) : 1;
+		const projection = this._projectSwitchFit(model, tokenScale);
+		return { projection, tokenScale, needed: !projection.usable && projection.verdict === "fits-after-compaction" };
+	}
+
+	/**
+	 * An explicit user prompt passes the proactive policy in the compaction
+	 * extension's before_agent_start, which automatic continuations never emit.
+	 * Sampling the same predicate here makes both routes compact at the same
+	 * usage instead of letting a continuation ride past the threshold up to the
+	 * hard valve (#7921 case 4).
+	 */
+	private _compactionPressure(
+		model: Model<Api>,
+		contextTokens: number,
+	): { atHardLimit: boolean; overProactiveThreshold: boolean } {
+		const { contextWindow } = model;
+		const settings = this._getCompactionSettings(model);
+		return {
+			atHardLimit: shouldCompact(contextTokens, contextWindow, settings),
+			overProactiveThreshold: shouldTriggerCompaction(
+				{
+					tokens: contextTokens,
+					contextWindow,
+					percent: contextWindow > 0 ? (contextTokens / contextWindow) * 100 : 0,
+				},
+				contextWindow,
+				settings,
+			),
+		};
+	}
+
+	/** Whether a prompt on `model` would first shorten the conversation: cut to fit, or compacted at its threshold. */
+	private _wouldCompactOn(model: Model<Api>, promptTokens = 0): boolean {
+		if (model.contextWindow <= 0) return false;
+		if (this._projectSwitchCut(model, this._getSwitchFitCharge(model))?.needed) return true;
+		const contextTokens =
+			this._estimatePrePromptContextTokens(this._persistedContextMessages(), this._pendingQueuedInputMessages()) +
+			promptTokens;
+		const { atHardLimit, overProactiveThreshold } = this._compactionPressure(model, contextTokens);
+		return atHardLimit || overProactiveThreshold;
 	}
 
 	/**
@@ -11652,6 +11711,11 @@ export class AgentSession {
 		}
 		this._pendingModelSwitch = undefined;
 
+		// Under `turn` a return can wait past this switch (senpi#9751), so the pick ends the fallback, as in `_setModel`.
+		if (this.settingsManager.getRetryFallbackSettings().revertPolicy === "turn") {
+			this._probeBackScheduler.cancel("manual-model-change");
+			this._retryFallback.clearForManualModelChange(pending.model);
+		}
 		try {
 			await this._switchActiveModel(pending.model, {
 				persistDefault: pending.persistDefault,
@@ -11975,9 +12039,12 @@ export class AgentSession {
 		}
 	}
 
-	private async _maybeRestoreFallbackPrimary(boundary: "turn" | "continuation" = "turn"): Promise<void> {
+	private async _maybeRestoreFallbackPrimary(
+		boundary: "turn" | "continuation" = "turn",
+		promptTokens = 0,
+	): Promise<void> {
 		try {
-			await this._retryFallback.maybeRestorePrimary(boundary);
+			await this._retryFallback.maybeRestorePrimary(boundary, promptTokens);
 			await this._retryFallback.rerouteAroundOpenCircuit();
 		} catch (error) {
 			this._retryFallback.clear();
@@ -14251,21 +14318,7 @@ export class AgentSession {
 		const contextTokens = this._estimatePrePromptContextTokens(
 			this._persistedContextInMemory() ?? (await this._readPersistedContext()),
 		);
-		// An explicit user prompt passes the proactive policy in the compaction
-		// extension's before_agent_start, which automatic continuations never emit.
-		// Sampling the same predicate here makes both routes compact at the same
-		// usage instead of letting a continuation ride past the threshold up to the
-		// hard valve (#7921 case 4).
-		const atHardLimit = shouldCompact(contextTokens, model.contextWindow, settings);
-		const overProactiveThreshold = shouldTriggerCompaction(
-			{
-				tokens: contextTokens,
-				contextWindow: model.contextWindow,
-				percent: model.contextWindow > 0 ? (contextTokens / model.contextWindow) * 100 : 0,
-			},
-			model.contextWindow,
-			settings,
-		);
+		const { atHardLimit, overProactiveThreshold } = this._compactionPressure(model, contextTokens);
 		if (!atHardLimit && !overProactiveThreshold) return false;
 
 		const compacted = await this._runPrePromptCompaction(this._findLastAssistantMessage(), true, "pre_prompt");
@@ -16107,6 +16160,7 @@ export class AgentSession {
 				const switched = await this._retryFallback.tryFallback(reason, {
 					...failure,
 					errorCause: message.errorCause,
+					limitResetAt: statedLimitReset(message, this._fallbackWallNow()),
 				});
 				if (switched) this._resetSameModelAttemptTime();
 				return switched;

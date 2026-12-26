@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentSessionEvent } from "../src/core/agent-session.ts";
+import { formatResetTime } from "../src/core/retry-fallback/usage-limit.ts";
 import { runPrintMode } from "../src/modes/print-mode.ts";
 
 const outputGuard = vi.hoisted((): { stdout: string[] } => ({ stdout: [] }));
@@ -100,6 +101,15 @@ describe("print-mode fallback notice", () => {
 			"Model fallback: anthropic/claude-opus-4-6 -> openai/gpt-4o (billing, this turn only)",
 		);
 		expect(stdout).toBe("");
+	});
+
+	it("names the reset that can hold the return instead of this turn only", async () => {
+		const limitResetAt = Date.UTC(2026, 11, 28, 6, 0);
+		const { errorSpy } = await runWithEvents("text", [{ ...applied, limitResetAt }]);
+
+		expect(errorSpy).toHaveBeenCalledWith(
+			`Model fallback: anthropic/claude-opus-4-6 -> openai/gpt-4o (billing, this turn, or until the limit resets (${formatResetTime(limitResetAt)}) if going back before would shorten the conversation)`,
+		);
 	});
 
 	it("writes retry_fallback_applied to stderr in json mode and keeps the stdout JSON event", async () => {

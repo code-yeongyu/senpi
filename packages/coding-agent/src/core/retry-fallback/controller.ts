@@ -47,6 +47,11 @@ export class RetryFallbackController {
 	// The model a configuration error just failed on: none of its rungs is tried in that walk, rescans included
 	// (senpi#8557). Another thinking level of a model the route does not serve fails the same way.
 	private configFailedModel: string | undefined;
+	/**
+	 * The reset each limited model stated, by selector. It outlives an episode: the account guard starts the next one
+	 * without a new failure.
+	 */
+	private readonly statedResets = new Map<string, number>();
 	// Entries this session itself saw fail out of a chain: only these (or an entry spent for everyone)
 	// may move the session off its model at a turn boundary (senpi#3467).
 	private readonly ownFailures = new Set<string>();
@@ -249,8 +254,10 @@ export class RetryFallbackController {
 	 * the circuit's 30-minute ceiling) is not restored before that hold ends (senpi#3347).
 	 * At a turn boundary, a changed credential on the original's provider first releases
 	 * its billing pin and parks (senpi#4099).
+	 * Under `turn`, a return that would shorten the conversation waits for the reset the original's limit stated, unless
+	 * the fallback itself is known unusable (senpi#9751).
 	 */
-	async maybeRestorePrimary(boundary: "turn" | "continuation" = "turn"): Promise<boolean> {
+	async maybeRestorePrimary(boundary: "turn" | "continuation" = "turn", promptTokens = 0): Promise<boolean> {
 		const revertPolicy = this.deps.getSettings().revertPolicy;
 		const heldForNetworkBlip = this.heldForNetworkBlip && boundary === "continuation";
 		if (boundary === "turn") this.heldForNetworkBlip = false;
@@ -262,9 +269,11 @@ export class RetryFallbackController {
 		if (!model) return false;
 		if (revertPolicy === "turn") {
 			if (boundary !== "turn" || !this.deps.isAuthAvailable(model.provider)) return false;
+			if (await this.waitsForReset(model, state, current.model, promptTokens)) return false;
 			return await this.revertTo(model, state, current, false);
 		}
-		if (boundary === "turn") await releaseOnCredentialChange(state, model, this.deps, this.unusable);
+		if (boundary === "turn" && state.pinnedByBilling)
+			await releaseOnCredentialChange(state, model, this.deps, this.unusable);
 		releaseOnLimitReset(state, model, this.deps, this.unusable);
 		if (state.pinned || !this.deps.isAuthAvailable(model.provider)) return false;
 		const stranded = this.unusable.isUnusable(current.model) && !this.unusable.isUnusable(model);
@@ -274,6 +283,39 @@ export class RetryFallbackController {
 		)
 			return false;
 		return await this.revertTo(model, state, current, stranded);
+	}
+
+	/**
+	 * Whether a return would shorten the conversation for an original that says it is still limited. A new sign-in ends
+	 * the wait, and so does a model picked by hand while the sign-in is read.
+	 */
+	private async waitsForReset(
+		original: Model<Api>,
+		state: ActiveFallbackState,
+		fallback: Model<Api>,
+		promptTokens: number,
+	): Promise<boolean> {
+		if (this.resetAhead(state.originalSelector) === undefined) return false;
+		if (this.unusable.isUnusable(fallback) || !this.deps.returnWouldCompact?.(original, promptTokens)) return false;
+		if (!(await releaseOnCredentialChange(state, original, this.deps, this.unusable))) return true;
+		this.forgetStatedResets(original.provider);
+		return this.state !== state;
+	}
+
+	/** The reset the limit on `selector` stated, while it is ahead. */
+	private resetAhead(selector: string): number | undefined {
+		const resetAt = this.statedResets.get(selector);
+		return resetAt !== undefined && this.deps.cooldowns.wallClock() < resetAt ? resetAt : undefined;
+	}
+
+	/** `selector` is known to serve again, whatever reset its limit stated. */
+	forgetStatedReset(selector: string): void {
+		this.statedResets.delete(selector);
+	}
+
+	private forgetStatedResets(provider: string): void {
+		for (const selector of this.statedResets.keys())
+			if (selector.startsWith(`${provider}/`)) this.forgetStatedReset(selector);
 	}
 
 	private async revertTo(
@@ -346,6 +388,7 @@ export class RetryFallbackController {
 	 */
 	noteProviderAccountsChanged(provider: string): void {
 		this.unusable.clearProvider(provider, this.deps.registry.getAll());
+		this.forgetStatedResets(provider);
 	}
 
 	/**
@@ -354,6 +397,7 @@ export class RetryFallbackController {
 	 */
 	noteServed(selector: string): void {
 		this.ownFailures.delete(selector);
+		this.forgetStatedReset(selector);
 		this.probes.accept(selector);
 		const slash = selector.indexOf("/");
 		if (slash > 0)
@@ -443,6 +487,8 @@ export class RetryFallbackController {
 		this.blipModel = blip && current ? formatSelector(current.model) : undefined;
 		if (this.blipModel) this.turnBlips.add(this.blipModel);
 		this.configFailedModel = failure.modelConfig && current ? formatSelector(current.model) : undefined;
+		if (current && failure.limitResetAt !== undefined)
+			this.statedResets.set(formatSelector(current.model), failure.limitResetAt);
 		try {
 			return await this.walkFallback(reason, failure, failureObserved);
 		} finally {
@@ -570,7 +616,12 @@ export class RetryFallbackController {
 		};
 		const scope = revertPolicy === "turn" ? "turn" : "session";
 		const limited = limit === undefined ? {} : { limit };
-		const applied = { from, to, chainKey: candidate.chainKey, reason, scope, ...limited } as const;
+		const resetAt = this.resetAhead(this.state.originalSelector);
+		const held =
+			scope === "turn" && from === this.state.originalSelector && resetAt !== undefined
+				? { limitResetAt: resetAt }
+				: {};
+		const applied = { from, to, chainKey: candidate.chainKey, reason, scope, ...limited, ...held } as const;
 		this.deps.logger.info("fallback_applied", applied);
 		this.deps.emit({ type: "retry_fallback_applied", ...applied });
 	}
