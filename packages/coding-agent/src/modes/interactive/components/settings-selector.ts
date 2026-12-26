@@ -575,7 +575,8 @@ export class SettingsSelectorComponent extends Container {
 			{
 				id: "streaming-fps",
 				label: "Streaming fps",
-				description: "Maximum frame rate for smooth streaming",
+				description:
+					"Maximum frame rate in regular mode and over SSH; local fullscreen follows the display's refresh rate",
 				currentValue: String(config.smoothStreamingFps),
 				values: ["30", "60", "90", "120"],
 			},

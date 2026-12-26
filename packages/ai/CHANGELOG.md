@@ -12,6 +12,20 @@
 
 ### Removed
 
+## [2026.12.26-3] - 2026-12-26
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- The OpenGateway model catalog now matches the gateway: it updates limits, prices, or capabilities for 2 models.
+
+### Fixed
+
+### Removed
+
 ## [2026.12.26-2] - 2026-12-26
 
 ### Breaking Changes

@@ -7,7 +7,9 @@ import {
 	type UserMessage,
 } from "@earendil-works/pi-ai";
 import {
+	type Component,
 	Container,
+	nextRenderRevision,
 	resetMainScreenHistoryLines,
 	ScrollView,
 	type Terminal,
@@ -17,6 +19,7 @@ import {
 } from "@earendil-works/pi-tui";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ExplorationTranscriptContainer } from "../../src/modes/interactive/components/exploration-transcript-container.ts";
+import { ProgressiveTranscriptContainer } from "../../src/modes/interactive/components/progressive-transcript-container.ts";
 import { ToolExecutionComponent } from "../../src/modes/interactive/components/tool-execution.ts";
 import { DormantTranscriptRun } from "../../src/modes/interactive/components/transcript-run.ts";
 import type { InteractiveMode } from "../../src/modes/interactive/interactive-mode.ts";
@@ -630,6 +633,85 @@ describe("the fullscreen transcript keeps only the rows near its viewport", () =
 		} finally {
 			windowed.tui.stop();
 			reference.tui.stop();
+		}
+	});
+});
+
+describe("far messages in fullscreen", () => {
+	/** Two rows; `held` while it keeps what it rendered. */
+	class HoldingMessage implements Component {
+		held = false;
+		private revision = nextRenderRevision();
+		private label: string;
+		constructor(label: string) {
+			this.label = label;
+		}
+		setLabel(label: string): void {
+			this.label = label;
+			this.invalidate();
+		}
+		render(): string[] {
+			this.held = true;
+			return [this.label, ""];
+		}
+		invalidate(): void {
+			this.held = false;
+			this.revision = nextRenderRevision();
+		}
+		getRenderRevision(): number {
+			return this.revision;
+		}
+	}
+
+	it("hold no rendered output after any frame, however the frame before it came about", () => {
+		const transcript = new ProgressiveTranscriptContainer({
+			tailBudget: 1000,
+			warmChunkSize: 1000,
+			requestRender: () => {},
+			viewport: () => ({
+				scrollTop: view.scrollTop,
+				height: view.viewportHeight,
+				followingEnd: view.isFollowingEnd,
+			}),
+		});
+		const messages = Array.from({ length: 600 }, (_, index) => new HoldingMessage(`message ${index}`));
+		for (const message of messages) transcript.addChild(message);
+		const view = new ScrollView(transcript, { follow: "end", primary: true });
+		const tui = new TuiAltScreen(new RecordingTerminal(), false);
+		tui.setLayoutRoot(view);
+		tui.start();
+		const frame = (step: string): void => {
+			tui.renderNow();
+			const top = view.scrollTop;
+			const end = messages.length * 2;
+			const far = messages.flatMap((message, index) => {
+				const row = index * 2;
+				const near = row > top - 130 && row < top + 160;
+				return message.held && !near && row < end - 200 ? [index] : [];
+			});
+			expect(far, step).toEqual([]);
+		};
+		try {
+			frame("first frame");
+			messages.at(-1)?.setLabel("streamed");
+			frame("the last message grows");
+			messages[5]?.setLabel("changed far away");
+			frame("a far message changes");
+			messages.at(-1)?.setLabel("streamed more");
+			frame("the last message grows again");
+			for (const lines of [-300, -300, 200, -1200, 700]) {
+				view.scrollBy(lines);
+				frame(`scrolled by ${lines}`);
+				messages.at(-1)?.setLabel(`streamed at ${lines}`);
+				frame(`grows after a scroll by ${lines}`);
+			}
+			// The second render finds every message unchanged since the first.
+			transcript.render(WIDTH);
+			transcript.render(WIDTH);
+			messages.at(-1)?.setLabel("streamed after a whole render");
+			frame("rendered outside a frame");
+		} finally {
+			tui.stop();
 		}
 	});
 });

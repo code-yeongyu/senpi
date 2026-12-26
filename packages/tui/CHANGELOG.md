@@ -12,6 +12,20 @@
 
 ### Removed
 
+## [2026.12.26-3] - 2026-12-26
+
+### Breaking Changes
+
+### Added
+
+- Detect Rex terminal (`TERM_PROGRAM=rex` and `TERM=xterm-rex`) for Kitty graphics (including Unicode placeholders and tmux passthrough) and OSC 8 hyperlinks ([#7152](https://github.com/code-yeongyu/senpi/pull/7152))
+
+### Changed
+
+### Fixed
+
+### Removed
+
 ## [2026.12.26-2] - 2026-12-26
 
 ### Breaking Changes
