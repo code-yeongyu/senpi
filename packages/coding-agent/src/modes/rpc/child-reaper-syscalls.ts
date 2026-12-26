@@ -6,6 +6,9 @@
  *     (darwin: libproc `proc_listchildpids`, which lists zombies too; linux:
  *     a `/proc/<pid>/stat` ppid scan). Never a `ps` spawn - a reaper that
  *     spawns children to find children is the bug it is meant to fix (#1507).
+ *     The linux scan reads every process on the machine, so it runs only once
+ *     `waitid(P_ALL, ..., WNOWAIT)` says some child has exited; until then the
+ *     list is empty. A zombie keeps its name there, so nothing is lost.
  *   - `isWaitable` is the ORACLE: `waitid(P_PID, pid, WEXITED|WNOHANG|WNOWAIT)`
  *     peeks at the exit status WITHOUT consuming it, so an observation never
  *     steals a child from the thread that owns it. `proc_pidinfo` is NOT used
@@ -37,6 +40,7 @@ export interface ChildReaperSyscalls {
 }
 
 /** waitid/waitpid option bits and idtype, which differ between the two platforms. */
+const P_ALL = 0;
 const P_PID = 1;
 const WNOHANG = 0x01;
 const WEXITED = 0x04;
@@ -73,15 +77,19 @@ export async function loadChildReaperSyscalls(platform = process.platform): Prom
 	const status = new Int32Array(1);
 	const peekOptions = WEXITED | WNOHANG | WNOWAIT[supported];
 	const siPidOffset = SI_PID_OFFSET[supported];
+	/** Pid of an exited child whose status is still unclaimed, or 0; it stays unclaimed. */
+	const peek = (idType: number, pid: number): number => {
+		// Zeroed before every call: with WNOHANG the kernel leaves si_pid at 0
+		// when no such child has exited, and that is the whole signal.
+		info.fill(0);
+		return wait.symbols.waitid(idType, pid, ptr(info), peekOptions) === 0 ? infoView.getInt32(siPidOffset, true) : 0;
+	};
 	return {
-		listDirectChildren: supported === "darwin" ? darwinChildren(dlopen, FFIType, ptr) : linuxChildren,
-		isWaitable(pid) {
-			// Zeroed before every call: with WNOHANG the kernel leaves si_pid at 0
-			// when the child has not exited, and that is the whole signal.
-			info.fill(0);
-			const result = wait.symbols.waitid(P_PID, pid, ptr(info), peekOptions);
-			return result === 0 && infoView.getInt32(siPidOffset, true) === pid;
-		},
+		listDirectChildren:
+			supported === "darwin"
+				? darwinChildren(dlopen, FFIType, ptr)
+				: () => (peek(P_ALL, 0) === 0 ? [] : linuxChildren()),
+		isWaitable: (pid) => peek(P_PID, pid) === pid,
 		reapExited(pid) {
 			if (pid <= 0) throw new Error(`child reaper refuses to wait on pid ${pid}`);
 			return wait.symbols.waitpid(pid, ptr(status), WNOHANG) === pid;
