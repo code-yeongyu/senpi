@@ -96,6 +96,8 @@ export interface BundledShellOptions {
 	readText: (path: string) => string | undefined;
 	/** Return stat.size for existing paths (including directories), undefined for missing paths. */
 	fileSize: (path: string) => number | undefined;
+	/** The first of `files` in `dir` whose content is not the pinned one, undefined when none is known to differ. */
+	damagedFile?: (dir: string, files: Files) => string | undefined;
 	canStart?: (bashPath: string) => { ok: true } | { ok: false; code: string };
 	expected: { version: string; artifacts: Partial<Record<Host, { files: Files }>> } | null;
 }
@@ -118,7 +120,7 @@ function inspect(
 	dir: string,
 	install: BundledShellInstall,
 	host: Host,
-	{ readText, fileSize, expected, canStart }: BundledShellOptions,
+	{ readText, fileSize, expected, damagedFile, canStart }: BundledShellOptions,
 ): BundledShellResult {
 	const invalid = (reason: string): BundledShellFailure => ({ kind: "invalid", dir, reason, install });
 	if (!expected) return { kind: "missing", searched: [] };
@@ -137,6 +139,10 @@ function inspect(
 		const pinned = expected.artifacts[host]?.files[name]?.size;
 		if (actual !== pinned) return invalid(`${name}: ${actual} bytes, pin ${expected.version} expects ${pinned}`);
 	}
+	const pinnedFiles = expected.artifacts[host]?.files;
+	const damaged = pinnedFiles && damagedFile?.(dir, pinnedFiles);
+	if (damaged !== undefined)
+		return invalid(`${damaged}: its content was changed or damaged and does not match pin ${expected.version}`);
 	const bash = join(dir, "bash.exe");
 	const probe = canStart?.(bash);
 	if (probe && !probe.ok)

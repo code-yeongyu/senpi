@@ -79,7 +79,9 @@ You can upgrade with npm, bun or pnpm while a bundled shell is running. The inst
 
 The bundled programs are not signed. Antivirus software can move them to quarantine, and Smart App Control can refuse to start them. Senpi itself still starts.
 
-If a file is gone, the error names it, for example `Missing bash.exe; antivirus software may have quarantined the file`. If Windows refuses to start the shell, the error says `refused to start` and ends like this:
+If a file is gone, the error names it, for example `Missing bash.exe; antivirus software may have quarantined the file`. If a file was changed or damaged, the error names it too, and senpi does not start the shell. Senpi compares the files with their checksums before it uses the shell for the first time, and again after one of them changed. That reads about 76 MB. It keeps the result in `.senpi-verified` in the shell folder. If it cannot write there, it checks once each time senpi runs.
+
+If Windows refuses to start the shell, the error says `refused to start` and ends like this:
 
 ```text
 Your antivirus software or Smart App Control may have blocked <path>\bash.exe; install Git for Windows or set shellPath to avoid the bundled shell.
