@@ -8,7 +8,6 @@ import {
 	type SimpleStreamOptions,
 } from "@earendil-works/pi-ai";
 import { LONG_CONTEXT_FALLBACK_DIAGNOSTIC, LONG_CONTEXT_FALLBACK_NOTICE } from "../../../provider-notices.ts";
-import { projectRepeatedText } from "../../../repeated-text.ts";
 import { getSessionClaudeAccountPin } from "./account-command.ts";
 import { accountLabel } from "./account-context.ts";
 import { queryWithAuthLane } from "./auth-lane.ts";
@@ -36,6 +35,7 @@ import { type PromptCacheTtl, pinOneShotPromptCacheTtl } from "./prompt-cache-tt
 import { dedupeUltraworkBlocks } from "./prompt-directive-dedupe.ts";
 import { refusalError, sdkRefusalOf } from "./refusal.ts";
 import { getSdkBoundary, loadClaudeAgentSdk, type SDKMessage, type SdkQueryHandle } from "./sdk-boundary.ts";
+import { sentOncePerRequest } from "./sent-once.ts";
 import { createSessionUuid } from "./session-registry.ts";
 import { type ContinuityObservation, emitContinuityObservation } from "./session-observability.ts";
 import { forgetBinding, getBinding } from "./session-reattach.ts";
@@ -72,7 +72,7 @@ export function streamAnthropicSubscription(
 	recheckedAccounts?: Set<string>,
 ): AssistantMessageEventStream {
 	// The lane forwards every tool result whole, live and when it replays the history, so a repeated text can point back.
-	const context: Context = { ...received, messages: projectRepeatedText(received.messages) };
+	const context: Context = { ...received, messages: sentOncePerRequest(received.messages, options?.sessionId, options?.cwd) };
 	const stream = createAssistantMessageEventStream();
 	void (async () => {
 		const output = emptyOutput(model);

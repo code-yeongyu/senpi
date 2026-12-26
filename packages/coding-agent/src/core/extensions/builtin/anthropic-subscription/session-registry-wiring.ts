@@ -1,6 +1,5 @@
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { convertToLlm } from "../../../messages.ts";
-import { projectRepeatedText } from "../../../repeated-text.ts";
 import { BUILTIN_PATH_PREFIX } from "../../../source-info.ts";
 import type { ExtensionAPI, ExtensionContext } from "../../types.ts";
 import { ANTHROPIC_SUBSCRIPTION_PROVIDER_ID } from "./account-management.ts";
@@ -40,6 +39,7 @@ import {
 	releaseSessionWhenIdle,
 	switchSessionModel,
 } from "./session-registry.ts";
+import { sentOncePerRequest } from "./sent-once.ts";
 import { sentMessageHashes, sentMessages } from "./session-sync.ts";
 
 /** This extension's id in the builtin list, which keeps the old name (AGENTS.md, NAMES). */
@@ -185,7 +185,7 @@ export function registerSessionRegistry(
 		const sessionFile = ctx.sessionManager.getSessionFile?.();
 		if (!sessionFile || !pi.appendEntry) return;
 		const context = await ctx.sessionManager.buildSessionContext();
-		const sent = projectRepeatedText(convertToLlm(context.messages));
+		const sent = sentOncePerRequest(convertToLlm(context.messages), sessionId, ctx.cwd);
 		const hashes = sentMessageHashes(sentMessages({ ...context, messages: sent }));
 		const committedAssistantHash = assistantContentHash(event.message);
 		const recordFor = (markerEntryId: string) => {
