@@ -7648,7 +7648,11 @@ export class AgentSession {
 			throw error;
 		}
 
-		if (options?.source !== "extension" && this._compactionAbortController !== undefined) {
+		if (
+			options?.source !== "extension" &&
+			this._compactionAbortController !== undefined &&
+			!(this.isStreaming && options?.streamingBehavior !== undefined)
+		) {
 			options?.preflightResult?.(false);
 			throw new Error(
 				"Cannot submit a prompt while compaction is in progress. Wait for compaction to finish and retry.",
@@ -7730,8 +7734,14 @@ export class AgentSession {
 		// its follow-up queue and acknowledge immediately instead of waiting on the
 		// wake's session-work barrier (senpi#9274). Ordinary user-turn prompts remain fail-closed.
 		const queueBehavior = options?.streamingBehavior ?? (wakeTurnActive ? "followUp" : undefined);
+		// A compaction in the middle of a turn returns to that turn, which then takes its queue: input that names how to
+		// join is queued, as steer() and followUp() do (senpi#9593).
+		const compactsMidTurn =
+			this.isStreaming && this._compactionAbortController !== undefined && options?.streamingBehavior !== undefined;
 		const canQueueWhileStreaming =
-			(this.isStreaming || startWasPending || wakeTurnActive) && !this.isCompacting && queueBehavior !== undefined;
+			(this.isStreaming || startWasPending || wakeTurnActive) &&
+			(!this.isCompacting || compactsMidTurn) &&
+			queueBehavior !== undefined;
 		// Auto-compaction claims only _autoCompactionAbortController, which the
 		// admission guard above deliberately ignores so background compaction never
 		// rejects typed input. Without a queue route that message matched no branch
