@@ -101,7 +101,9 @@ describe("Provider localOnly preservation (#9783)", () => {
 
 		const runtime = await createRuntime(models.path);
 		await runtime.registerNativeProvider(nativePlain);
-		expect(Object.hasOwn(runtime.getProvider("native-plain")!, "localOnly")).toBe(false);
+		const nativePlainProvider = runtime.getProvider("native-plain");
+		if (!nativePlainProvider) throw new Error("expected native-plain provider");
+		expect(Object.hasOwn(nativePlainProvider, "localOnly")).toBe(false);
 
 		await runtime.registerProvider("ext-plain", {
 			baseUrl: EXTENSION_HOST,
@@ -109,7 +111,9 @@ describe("Provider localOnly preservation (#9783)", () => {
 			api: "openai-completions",
 			models: [chatDefinition("m1")],
 		});
-		expect(Object.hasOwn(runtime.getProvider("ext-plain")!, "localOnly")).toBe(false);
+		const extPlainProvider = runtime.getProvider("ext-plain");
+		if (!extPlainProvider) throw new Error("expected ext-plain provider");
+		expect(Object.hasOwn(extPlainProvider, "localOnly")).toBe(false);
 	});
 
 	it("preserves localOnly through withVirtualModels", () => {
