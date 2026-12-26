@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.26-12] - 2026-12-26
 
 ### Breaking Changes
 
@@ -9,6 +9,8 @@
 ### Changed
 
 ### Fixed
+
+- An RPC host no longer grows to many gigabytes while a model streams a reply of very many blocks, such as thinking blocks without text ([#9833](https://github.com/code-yeongyu/senpi/pull/9833))
 
 ### Removed
 
