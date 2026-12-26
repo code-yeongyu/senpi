@@ -144,6 +144,16 @@ jobs:
 
           cp "${binary_assets[@]}" "${GITHUB_WORKSPACE}/release-assets/"
 
+          # A smaller copy of each program (senpi#9611): the same files under pi/, packed with zstd. The build left every
+          # platform unpacked from its archive above, so the two cannot differ.
+          for platform in darwin-arm64 darwin-x64 linux-x64 linux-arm64 windows-x64 windows-arm64; do
+            started=${SECONDS}
+            mv "${platform}" pi
+            tar -cf - pi | zstd -q -12 -T0 -o "${GITHUB_WORKSPACE}/release-assets/pi-${platform}.tar.zst"
+            mv pi "${platform}"
+            echo "pi-${platform}.tar.zst: $(stat -c %s "${GITHUB_WORKSPACE}/release-assets/pi-${platform}.tar.zst") bytes in $((SECONDS - started)) s"
+          done
+
           cd "${GITHUB_WORKSPACE}/release-assets"
           release_assets=(
             pi-darwin-arm64.tar.gz
@@ -152,6 +162,12 @@ jobs:
             pi-linux-arm64.tar.gz
             pi-windows-x64.zip
             pi-windows-arm64.zip
+            pi-darwin-arm64.tar.zst
+            pi-darwin-x64.tar.zst
+            pi-linux-x64.tar.zst
+            pi-linux-arm64.tar.zst
+            pi-windows-x64.tar.zst
+            pi-windows-arm64.tar.zst
             pi-coding-agent-install-package.json
             pi-coding-agent-install-package-lock.json
           )
@@ -230,6 +246,7 @@ jobs:
           else
             tar -xf "${archive}" -C extracted
           fi
+          echo "platform=${platform}" >> "${GITHUB_OUTPUT}"
           echo "root=${root}" >> "${GITHUB_OUTPUT}"
           echo "binary=${binary}" >> "${GITHUB_OUTPUT}"
 
@@ -238,6 +255,18 @@ jobs:
         run: |
           "${{ steps.binary.outputs.binary }}" --help
           "${{ steps.binary.outputs.binary }}" --version
+
+      - name: Smoke-test the zstd archive
+        shell: bash
+        env:
+          PLATFORM: ${{ steps.binary.outputs.platform }}
+          EXTRACTED: ${{ steps.binary.outputs.root }}
+        run: |
+          set -euo pipefail
+          mkdir -p extracted-zstd
+          zstd -dc "release-assets/pi-${PLATFORM}.tar.zst" | tar -xf - -C extracted-zstd
+          diff -r "${EXTRACTED}" extracted-zstd/pi
+          extracted-zstd/pi/pi --version
 
   # stage-github-release, publish-npm and finalize-release run GitHub-hosted like build. They hold only this run's GITHUB_TOKEN with the permissions below and no OIDC grant; npm itself publishes from publish-npm.yml.
   # senpi#3457: staging uploads the private draft beside the smoke matrix instead of after it (the upload took 4.6 min
@@ -275,6 +304,12 @@ jobs:
             pi-linux-arm64.tar.gz
             pi-windows-x64.zip
             pi-windows-arm64.zip
+            pi-darwin-arm64.tar.zst
+            pi-darwin-x64.tar.zst
+            pi-linux-x64.tar.zst
+            pi-linux-arm64.tar.zst
+            pi-windows-x64.tar.zst
+            pi-windows-arm64.tar.zst
             pi-coding-agent-install-package.json
             pi-coding-agent-install-package-lock.json
             SHA256SUMS
@@ -302,6 +337,12 @@ jobs:
             pi-linux-arm64.tar.gz
             pi-windows-x64.zip
             pi-windows-arm64.zip
+            pi-darwin-arm64.tar.zst
+            pi-darwin-x64.tar.zst
+            pi-linux-x64.tar.zst
+            pi-linux-arm64.tar.zst
+            pi-windows-x64.tar.zst
+            pi-windows-arm64.tar.zst
             pi-coding-agent-install-package.json
             pi-coding-agent-install-package-lock.json
             SHA256SUMS
