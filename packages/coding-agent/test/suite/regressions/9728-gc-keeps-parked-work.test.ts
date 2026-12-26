@@ -4,7 +4,7 @@
  * that record with it, so nothing was reopened. gc now keeps an endpoint for exactly the parks a restore would reopen.
  */
 import { existsSync } from "node:fs";
-import { readdir, utimes, writeFile } from "node:fs/promises";
+import { mkdir, readdir, rm, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createHostDaemonPaths } from "../../../src/modes/rpc/host-daemon-paths.ts";
@@ -115,6 +115,19 @@ describe.skipIf(process.platform === "win32")("gc and the work a killed host lef
 		const { qa, record } = await parked("gpu");
 		await writeFile(record, "{ torn");
 		expect(await verdict(qa)).toEqual(KEPT);
+	});
+
+	it.each([
+		["keeps an endpoint for a fresh record that cannot be opened", 0, KEPT],
+		["removes an endpoint whose record cannot be opened and is 35 days old", 35, REMOVED],
+	] as const)("%s", async (_what, days, expected) => {
+		const { qa, record } = await parked("gpo");
+		// A directory in the record's place: its time can be read, its text cannot, on every system and for root too.
+		await rm(record);
+		await mkdir(record);
+		const written = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+		await utimes(record, written, written);
+		expect(await verdict(qa)).toEqual(expected);
 	});
 
 	it("keeps work for the horizon after the session last wrote, however old its record is", async () => {

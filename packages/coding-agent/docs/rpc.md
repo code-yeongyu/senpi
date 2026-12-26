@@ -2863,7 +2863,8 @@ which prints the bare socket path).
   `parked_work` keeps the sessions of a killed host for the next host on its socket (senpi#9728). gc reads the
   endpoint's `handover-parked/` records by the restore's own rule ("Retained sessions across a host restart") and
   keeps the endpoint while one of them would be reopened. A record it cannot read counts as work. Work is kept for 7
-  days after the record or the session file last changed, whichever is later; past that the endpoint is collected, the
+  days after the record or the session file last changed, whichever is later, and a record it cannot read for 7 days
+  after that record last changed; past that the endpoint is collected, the
   transcript stays, and only the automatic reopen is lost. After reading the records gc proves the endpoint silent
   once more, so a host that bound meanwhile keeps it.
   One RUNNING host is different (#3268): a host of an OLDER engine runs that engine's idle decision, so when that

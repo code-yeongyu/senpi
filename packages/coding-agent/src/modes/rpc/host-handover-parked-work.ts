@@ -56,7 +56,10 @@ async function changedAt(path: string): Promise<number | undefined> {
 	}
 }
 
-/** Whether a park of `daemonDir` has work a next host would resume. What cannot be read counts as work. */
+/**
+ * Whether a park of `daemonDir` has work a next host would resume. What cannot be read counts as work, within the same
+ * horizon as long as its record's own time can be read.
+ */
 export async function holdsParkedWork(daemonDir: string, now: number = Date.now()): Promise<boolean> {
 	const dir = handoverParkedDir(daemonDir);
 	let names: string[];
@@ -78,22 +81,26 @@ async function isWork(
 	classify: ReturnType<typeof parkClassifier>,
 	now: number,
 ): Promise<boolean> {
+	const oldest = now - PARKED_WORK_HORIZON_MS;
+	let changed: number | undefined;
 	try {
 		const recordedAt = await changedAt(file);
 		if (recordedAt === undefined) return false;
-		const oldest = now - PARKED_WORK_HORIZON_MS;
+		changed = recordedAt;
 		const entry = parse(await readFile(file, "utf8"));
 		if (entry === undefined) return recordedAt >= oldest;
 		if (!servedWhenHostEnded(entry) || endedTaskStatus(entry) !== undefined) return false;
 		// The restore counts a file behind an unmounted automount as gone; looking at it here would mount it.
 		if (automountTriggerPathSync(entry.sessionPath) !== undefined) return false;
 		const writtenAt = await changedAt(entry.sessionPath);
-		if (writtenAt === undefined || Math.max(recordedAt, writtenAt) < oldest) return false;
+		if (writtenAt === undefined) return false;
+		changed = Math.max(recordedAt, writtenAt);
+		if (changed < oldest) return false;
 		const id = (await sessionIdFromFile(entry.sessionPath)) ?? entry.durableSessionId;
 		if (id !== undefined && (await readSessionRetirement(agentDir, id))) return false;
 		return (await classify(entry.sessionPath, id)).kind !== "no_work";
 	} catch {
-		return true;
+		return changed === undefined || changed >= oldest;
 	}
 }
 
