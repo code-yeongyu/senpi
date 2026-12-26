@@ -10,7 +10,7 @@ import { spawnOAuthIdp } from "./fixtures/spawn-idp.ts";
 
 assertWorkspaceBuildPrerequisite(import.meta.url);
 
-const TOOL = "mcp_fx_echo";
+const TOOL = "mcp_fx_tool_1";
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(() => cleanupRoots(cleanup));
 
