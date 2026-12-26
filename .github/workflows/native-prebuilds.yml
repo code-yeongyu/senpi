@@ -14,8 +14,12 @@ on:
         default: ''
     outputs:
       ready:
-        description: "'true' when every target's prebuild was reused or built in this run (see job ready)"
-        value: ${{ jobs.ready.outputs.ready }}
+        # A caller cannot read this workflow's result from needs.<job>.result: when every target is reused, build and
+        # save are skipped, and a skipped job inside a called workflow can surface to the caller as a non-success
+        # result. GitHub evaluates this without a runner; as a job of its own the answer waited for one in both runs of
+        # every release (7.4 and 4.8 min in v2026.12.23, for 3 s of work each).
+        description: "'true' when every target's prebuild was reused or built in this run, else empty"
+        value: ${{ jobs.plan.result == 'success' && jobs.build.result == (jobs.plan.outputs.missing_count == '0' && 'skipped' || 'success') && 'true' || '' }}
   workflow_dispatch:
     inputs:
       macos_runner:
@@ -625,33 +629,3 @@ jobs:
         with:
           path: .native-prebuild-cache/native-prebuild-linux-arm64
           key: ${{ fromJSON(needs.plan.outputs.keys)['native-prebuild-linux-arm64'] }}
-
-  # A caller cannot read this workflow's result from needs.<job>.result: when every target is reused,
-  # build and save are skipped, and a skipped job inside a called workflow can surface to the caller as
-  # a non-success result. This job always runs and states the outcome as an output instead.
-  ready:
-    name: Native prebuilds ready
-    needs: [plan, build]
-    if: ${{ always() }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      ready: ${{ steps.result.outputs.ready }}
-    steps:
-      - name: Check plan and build results
-        id: result
-        env:
-          PLAN_RESULT: ${{ needs.plan.result }}
-          BUILD_RESULT: ${{ needs.build.result }}
-          MISSING_COUNT: ${{ needs.plan.outputs.missing_count }}
-        run: |
-          set -euo pipefail
-
-          echo "plan=${PLAN_RESULT} build=${BUILD_RESULT} missing_count=${MISSING_COUNT}"
-          test "${PLAN_RESULT}" = success || { echo "::error::plan did not succeed"; exit 1; }
-          if [[ "${MISSING_COUNT}" == "0" ]]; then
-            test "${BUILD_RESULT}" = skipped || { echo "::error::build ran although every target was reused"; exit 1; }
-          else
-            test "${BUILD_RESULT}" = success || { echo "::error::build did not succeed"; exit 1; }
-          fi
-          echo "ready=true" >> "${GITHUB_OUTPUT}"
