@@ -331,6 +331,15 @@ const RETRYABLE_PROVIDER_ERROR_PATTERN = buildProviderErrorPattern([
 	// failures can arrive mid-stream without an HTTP 503 in the message.
 	"subscription_sharing_usage_unavailable",
 	"subscription_sharing_user_unavailable",
+
+	// Devin's agent backend answers transient server-side incidents with this
+	// catch-all invalid_argument. Production Connect end-stream trailers carried
+	// exactly "There is an issue with this request, please try a different model."
+	// while neighbouring identical requests in the same conversations succeeded
+	// minutes later (observed 2026-12-22/24). The sentence is the only signal the
+	// backend exposes, so the bounded retry policy absorbs the transient burst;
+	// unrelated validation text still falls through as non-retryable.
+	"there is an issue with this request, please try a different model",
 ]);
 
 /**
