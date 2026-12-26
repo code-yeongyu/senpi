@@ -1,5 +1,5 @@
 import type { StreamFn } from "@earendil-works/pi-agent-core";
-import { getCurrentTools, wrapStreamWithModelRecovery } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, getCurrentTools, wrapStreamWithModelRecovery } from "@earendil-works/pi-ai";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { CLAUDE_SDK_OAUTH_API_ID } from "../../../src/core/extensions/builtin/anthropic-subscription/api-id.ts";
 import { decideNativeContinuity } from "../../../src/core/extensions/builtin/anthropic-subscription/session-continuity.ts";
@@ -65,7 +65,7 @@ describe("manual compaction on the Claude subscription lane", () => {
 		},
 	);
 
-	it("starts a fresh SDK transcript with the summary after accepted manual compaction", async () => {
+	it.each([false, true])("starts a fresh SDK transcript with the summary (edited answer: %s)", async (edited) => {
 		await installSingleAccountLane();
 		const queries = installScriptedSdk((sessionId, userUuid, submission) => {
 			const answer = queries.at(-1)?.options?.forkSession ? "summary-fixture" : `answer-${submission}`;
@@ -118,13 +118,23 @@ describe("manual compaction on the Claude subscription lane", () => {
 		const before = getSession(sessionId);
 		expect(before?.assistantUuidByIndex.size).toBe(2);
 		const oldSdkSessionId = before?.sdkSessionId;
+		if (edited) {
+			const entries = await harness.sessionManager.getEntries();
+			const answer = entries.find((entry) => JSON.stringify(entry).includes("answer-1"));
+			harness.sessionManager.appendContextEdit(answer?.id ?? "", { content: "corrected-answer" });
+			harness.agent.state.messages = (await harness.sessionManager.buildSessionContext()).messages;
+			harness.setResponses([fauxAssistantMessage("<summary>separate-summary</summary>")]);
+		}
 		await harness.session.compact();
 		await harness.session.prompt("next-turn-fixture");
 
 		expect(getSession(sessionId)?.sdkSessionId).not.toBe(oldSdkSessionId);
-		expect(queries.map((query) => query.options?.forkSession === true)).toEqual([false, true, false]);
-		const payload = getMessageText(queries[2]?.submitted[0]?.message);
-		expect(payload).toContain("summary-fixture");
+		// Claude Code still holds the first wording of an edited answer, so the separate request writes that summary.
+		expect(queries.map((query) => query.options?.forkSession === true)).toEqual(
+			edited ? [false, false] : [false, true, false],
+		);
+		const payload = getMessageText(queries.at(-1)?.submitted[0]?.message);
+		expect(payload).toContain(edited ? "separate-summary" : "summary-fixture");
 		expect(payload).not.toContain(discarded);
 	});
 });

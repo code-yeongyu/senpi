@@ -13,7 +13,7 @@ import {
 } from "../../../compaction/stream-watchdog.ts";
 import { beginDeliveryOperation } from "../../../delivery-timing.ts";
 import { convertToLlm, IMAGE_ELISION_PLACEHOLDER } from "../../../messages.ts";
-import { buildSessionProjection } from "../../../session-manager.ts";
+import { buildSessionProjection, type SessionEntry } from "../../../session-manager.ts";
 import { CLAUDE_SDK_OAUTH_API_ID } from "../anthropic-subscription/api-id.ts";
 import { admitContextToolResults } from "./orchestration.ts";
 import type { SpeculativeCompactionContext, SpeculativeCompactionSnapshot } from "./speculative.ts";
@@ -53,28 +53,33 @@ function calledWith(message: AgentMessage): string[] {
 	);
 }
 
-/** Words that describe one message and no other, both in the conversation and in the request that carries it. */
+/** Words that describe one message and no other, and that message's place in the request. */
+interface KeptMark {
+	readonly words: string;
+	readonly position: number;
+}
+
+/** The words have to fit exactly one message of the conversation and one of the request that carries it. */
 function markOf(
 	message: AgentMessage,
 	conversation: readonly AgentMessage[],
 	sent: readonly Message[],
-): string | undefined {
-	const isUnique = (matches: (other: AgentMessage) => boolean) =>
-		conversation.filter(matches).length === 1 && sent.filter(matches).length === 1;
+): KeptMark | undefined {
+	const unique = (words: string, matches: (other: AgentMessage) => boolean): KeptMark | undefined =>
+		conversation.filter(matches).length === 1 && sent.filter(matches).length === 1
+			? { words, position: sent.findIndex(matches) }
+			: undefined;
 	// One line: a provider lane may shorten a repeated output below its heading after this text is written.
 	const text = openingText(message)?.split("\n", 1)[0]?.slice(0, OPENING_CHARACTERS);
-	if (text !== undefined) {
-		return isUnique((other) => openingText(other)?.startsWith(text) === true)
-			? `begins with ${JSON.stringify(text)}`
-			: undefined;
-	}
+	if (text !== undefined)
+		return unique(`begins with ${JSON.stringify(text)}`, (other) => openingText(other)?.startsWith(text) === true);
 	const value = calledWith(message)
 		.reduce((longest, other) => (other.length > longest.length ? other : longest), "")
 		.slice(0, OPENING_CHARACTERS);
 	if (value.trim() === "") return undefined;
-	return isUnique((other) => calledWith(other).some((argument) => argument.includes(value)))
-		? `calls a tool with ${JSON.stringify(value)} in its arguments`
-		: undefined;
+	return unique(`calls a tool with ${JSON.stringify(value)} in its arguments`, (other) =>
+		calledWith(other).some((argument) => argument.includes(value)),
+	);
 }
 
 /**
@@ -85,7 +90,7 @@ function keptRangeMark(
 	kept: readonly AgentMessage[],
 	conversation: readonly AgentMessage[],
 	sent: readonly Message[],
-): string {
+): KeptMark {
 	for (const message of kept) {
 		const mark = markOf(message, conversation, sent);
 		if (mark !== undefined) return mark;
@@ -144,15 +149,30 @@ function holdsWhole(
 	});
 }
 
+/** Whether an answer was edited or left out since the last compaction, after which the provider session starts anew. */
+function editsAnswer(branch: readonly SessionEntry[]): boolean {
+	const answers = new Set(
+		branch.flatMap((entry) => (entry.type === "message" && entry.message.role === "assistant" ? [entry.id] : [])),
+	);
+	return branch
+		.slice(branch.findLastIndex((entry) => entry.type === "compaction") + 1)
+		.some((entry) => entry.type === "context_edit" && answers.has(entry.targetId));
+}
+
 /** The instruction for the request that carries `sent`. Throws when that request cannot give the whole summary. */
 function questionFor(snapshot: SpeculativeCompactionSnapshot, instruction: string, sent: readonly Message[]): string {
+	// Claude Code answers from its own transcript, which holds an edited answer in its first wording.
+	if (snapshot.model.api === CLAUDE_SDK_OAUTH_API_ID && editsAnswer(snapshot.branchEntries ?? []))
+		throw new Error("an answer was edited");
 	const { entries, messages } = buildSessionProjection(snapshot.branchEntries ?? []);
 	const firstKept = entries.findIndex(({ sourceEntry }) => sourceEntry.id === snapshot.preparation.firstKeptEntryId);
 	if (firstKept < 0) throw new Error("the first kept entry is not in the conversation");
 	const range = entries.slice(0, firstKept).flatMap((entry) => entry.messages);
 	const kept = entries.slice(firstKept).flatMap((entry) => entry.messages);
-	if (!holdsWhole(range, sent, snapshot)) throw new Error("the turn's request no longer holds the whole range");
-	return instruction + rangeNote(keptRangeMark(kept, messages, sent));
+	const mark = keptRangeMark(kept, messages, sent);
+	if (!holdsWhole(range, sent.slice(0, mark.position), snapshot))
+		throw new Error("the turn's request no longer holds the whole range before the mark");
+	return instruction + rangeNote(mark.words);
 }
 
 /** Adapted from the extension @vibewriter-hand shared in senpi#9600. */

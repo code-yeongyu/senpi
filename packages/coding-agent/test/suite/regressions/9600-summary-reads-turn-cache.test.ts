@@ -6,6 +6,7 @@ import {
 	fauxText,
 	fauxToolCall,
 	getCurrentTools,
+	type Message,
 	type SimpleStreamOptions,
 	type TranscriptContext,
 	createAssistantMessageEventStream,
@@ -547,6 +548,38 @@ describe("a compaction summary reads the conversation's prompt cache (senpi#9600
 		await ask("third question");
 		expect((await compact(summary())).map(toolNames)).toEqual([[]]);
 	});
+
+	it.each([
+		["holds the whole range", true, (sent: Message[], _at: number) => sent],
+		[
+			"moved a message behind the kept part",
+			false,
+			(sent: Message[], at: number) => [...sent.toSpliced(at, 1), sent[at]],
+		],
+		[
+			"lost a message whose words the kept part repeats",
+			false,
+			(sent: Message[], at: number) => sent.toSpliced(at, 1),
+		],
+	])(
+		"asks on the conversation only when the part before the mark is whole: the request %s",
+		async (_what, whole, change) => {
+			const { harness, ask, compact } = await openSession("anthropic-messages", 24);
+			const { agent } = harness.session;
+			const convert = agent.convertToLlm;
+			agent.convertToLlm = async (messages) => {
+				const sent = await convert(messages);
+				const at = sent.findIndex((message) => message.role === "user" && contentText(message.content) === "go on");
+				return at < 0 ? sent : change(sent, at).filter((message) => message !== undefined);
+			};
+			await ask("go on");
+			await ask("second question");
+			await ask("go on and finish the report");
+			const [request] = await compact(summary());
+			expect(toolNames(request)).toEqual(whole ? ["lookup", "bash"] : []);
+			if (whole) expect(lastText(request)).toContain('begins with "go on and finish the report"');
+		},
+	);
 
 	it("takes the text of a dropped answer out of the progress preview", async () => {
 		const { harness, ask, compact } = await openSession("openai-completions");
