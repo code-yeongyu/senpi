@@ -97,6 +97,17 @@ describe("streaming reveal pacing helpers", () => {
 		},
 	);
 
+	test.each([90, 500, 1_400])(
+		"#given a provider that grows one content array at %s units per second #when it streams #then the text on screen keeps up",
+		(rate) => {
+			vi.useFakeTimers();
+			const result = runStreamScenario({ rate, cadenceMs: 20, durationMs: 5_000, inPlace: true });
+			const targetReserve = (rate * TARGET_BUFFER_MS) / 1000;
+
+			expect(result.finalTail).toBeLessThanOrEqual(targetReserve + result.maxChunk + 2);
+		},
+	);
+
 	test("#given a sustained fast provider #when streaming for ten seconds #then the immediate final tail remains bounded", () => {
 		vi.useFakeTimers();
 		const result = runStreamScenario({ rate: 500, cadenceMs: 20, durationMs: 10_000 });
