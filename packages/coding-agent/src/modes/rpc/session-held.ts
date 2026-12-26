@@ -87,7 +87,7 @@ export async function readProcessStarts(
 	});
 	if (stdout === undefined) return undefined;
 	const starts = new Map<number, number>();
-	for (const line of stdout.split("\n")) {
+	for (const line of stdout.split(/\r?\n/)) {
 		const row = /^\s*(\d+)\s+(.+)$/.exec(line);
 		if (!row) continue;
 		const start = processStartTimeMs(windows ? row[2] : `${row[2]} UTC`);

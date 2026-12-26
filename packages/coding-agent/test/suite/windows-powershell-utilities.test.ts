@@ -61,7 +61,15 @@ describe.skipIf(process.platform === "win32")("PowerShell on Windows", () => {
 			},
 			[TREE_ROW],
 		],
-		["session holder snapshot", `70 ${FILETIME}`, () => readProcessStarts(), new Map([[70, START_MS]])],
+		[
+			"session holder snapshot",
+			`70 ${FILETIME}\r\n71 ${FILETIME}\r`,
+			() => readProcessStarts(),
+			new Map([
+				[70, START_MS],
+				[71, START_MS],
+			]),
+		],
 		["process start time", FILETIME, () => readProcessStartMs(70), START_MS],
 		[
 			"process identity",
