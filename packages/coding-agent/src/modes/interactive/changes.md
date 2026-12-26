@@ -1,3 +1,21 @@
+## 2026-12-26 - Alt+Up and Esc take back only typed messages (senpi#9591)
+
+### What changed
+
+- `interactive-mode.ts`: `clearAllQueues` takes back only typed input.
+
+### Why
+
+- Both keys dropped messages of other sessions and waiting notices.
+
+### Why an extension could not handle it
+
+- The keys belong to the built-in editor.
+
+### Expected merge conflict zones
+
+- LOW: `clearAllQueues`.
+
 ## 2026-12-26 - The notice names a rebuild after a changed tool definition (senpi#9761)
 
 ### What changed

@@ -1569,7 +1569,13 @@ export class ModelRuntime implements Models {
 				providerId,
 				type,
 				{ ...interaction, signal },
-				{ ...options, appName: options?.appName ?? APP_NAME },
+				{
+					...options,
+					appName: options?.appName ?? APP_NAME,
+					...(options?.getDeviceId === undefined && this.settingsManager !== undefined
+						? { getDeviceId: this.settingsManager.getInstallationDeviceId }
+						: {}),
+				},
 			);
 			if (this.poolStatePath !== undefined) {
 				const { retireLoginSlotHealth } = await import("./credential-pool/login-health.ts");

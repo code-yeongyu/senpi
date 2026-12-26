@@ -12,6 +12,20 @@
 
 ### Removed
 
+## [2026.12.26-2] - 2026-12-26
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Alt+Up and Esc no longer drop messages from other sessions and notices that wait in the queue ([#9770](https://github.com/code-yeongyu/senpi/pull/9770))
+
+### Removed
+
 ## [2026.12.26] - 2026-12-26
 
 ### Breaking Changes
