@@ -23,6 +23,8 @@ export interface TerminalRuntimeOptions extends TerminalSessionOptions {
 	readonly goLine?: string;
 	/** What the caller asked to run; the session's own command is the shell that runs it. */
 	readonly requestedCommand?: string;
+	/** The way out named when the shell itself fails (an automatic Windows WSL launcher with a bundled shell). */
+	readonly failureHint?: string;
 	readonly onTreeKillFallback?: TerminalSessionDependencies["onTreeKillFallback"];
 }
 
@@ -52,6 +54,7 @@ export class TerminalRuntimeSession {
 	readonly session: TerminalSession;
 	readonly command: string;
 	readonly requestedCommand: string;
+	readonly failureHint?: string;
 	readonly startedAtMs: number;
 	private readonly argv: readonly string[];
 	private screen: TerminalScreen | null;
@@ -77,6 +80,7 @@ export class TerminalRuntimeSession {
 		this.goLineEcho = options.goLine === undefined ? undefined : new GoLineEchoFilter(options.goLine);
 		this.command = command;
 		this.requestedCommand = options.requestedCommand ?? command;
+		this.failureHint = options.failureHint;
 		this.argv = [options.command ?? command, ...(options.args ?? [])];
 		this.screen = new pty.TerminalScreen({
 			cols: options.cols,
@@ -160,13 +164,21 @@ export class TerminalRuntimeSession {
 		return this.session.exited;
 	}
 
+	/** How the session ended. The error of a shell that did not start also names the way out, for every reader. */
 	get exitResult(): TerminalSessionExit | null {
-		return this.session.exitResult;
+		const exit = this.session.exitResult;
+		if (exit?.error === undefined || this.failureHint === undefined) return exit;
+		return { ...exit, error: { ...exit.error, message: `${exit.error.message}. ${this.failureHint}` } };
 	}
 
 	/** After a stop: why senpi could not account for every program the command started (Windows pipe fallback). */
 	get programsMayRemain(): string | undefined {
 		return this.session.programsMayRemain;
+	}
+
+	/** Which Windows pipe-fallback path this session took: a Job Object or the unowned lookup fallback. */
+	get windowsJobOwnership(): import("@earendil-works/pi-pty").WindowsJobOwnership | undefined {
+		return this.session.windowsJobOwnership;
 	}
 
 	/** Total decoded chars produced so far (including any dropped from the front). */

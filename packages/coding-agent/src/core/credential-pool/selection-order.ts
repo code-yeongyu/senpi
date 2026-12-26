@@ -1,7 +1,17 @@
 import { applyAccountOrder } from "@earendil-works/pi-ai/auth/pool/select";
 import type { AccountLimits } from "../subscription-limits/limit-store.ts";
-import { windowModel } from "../subscription-limits/limit-windows.ts";
+import { type LimitWindow, windowModel } from "../subscription-limits/limit-windows.ts";
 import { modelBlockApplies } from "./model-scope.ts";
+
+const WEEKLY_WINDOW_MINUTES = 7 * 24 * 60;
+const WEEKLY_TIE_MAX_PERCENTAGE_POINTS = 5;
+const WEEKLY_TIE_MAX_READING_AGE_MS = 15 * 60_000;
+const WEEKLY_TIE_EARLY_RESET_MS = 24 * 60 * 60_000;
+
+type WeeklyCapacity = {
+	readonly usedPercent: number;
+	readonly resetsAt: number;
+};
 
 export type AccountStrategy = "cache-affine" | "fill-first" | "round-robin";
 
@@ -15,6 +25,89 @@ export function parseAccountStrategy(value: unknown, field: string): AccountStra
 		default:
 			throw new Error(`${field} must be "cache-affine", "fill-first", or "round-robin"`);
 	}
+}
+
+function freshLimits(limits: AccountLimits | undefined, now: number): AccountLimits | undefined {
+	if (limits === undefined) return undefined;
+	for (const window of limits.windows) {
+		if (window.resetsAt !== undefined && Date.parse(window.resetsAt) <= now) continue;
+		const reportedAt = Date.parse(limits.windowReportedAt?.[window.id] ?? limits.reportedAt);
+		if (!Number.isFinite(reportedAt) || now - reportedAt > WEEKLY_TIE_MAX_READING_AGE_MS) {
+			return undefined;
+		}
+	}
+	return limits;
+}
+
+function weeklyCapacity(limits: AccountLimits, now: number): WeeklyCapacity | undefined {
+	let selected: WeeklyCapacity | undefined;
+	for (const window of limits.windows) {
+		if (window.windowMinutes !== WEEKLY_WINDOW_MINUTES || !Number.isFinite(window.usedPercent)) continue;
+		const resetsAt = window.resetsAt === undefined ? Number.NaN : Date.parse(window.resetsAt);
+		if (!Number.isFinite(resetsAt) || resetsAt <= now) continue;
+		if (
+			selected === undefined ||
+			window.usedPercent > selected.usedPercent ||
+			(window.usedPercent === selected.usedPercent && resetsAt < selected.resetsAt)
+		) {
+			selected = { usedPercent: window.usedPercent, resetsAt };
+		}
+	}
+	return selected;
+}
+
+function hasComparableUsage(limits: AccountLimits, now: number): boolean {
+	return limits.windows.every(
+		(window) =>
+			(window.resetsAt !== undefined && Date.parse(window.resetsAt) <= now) ||
+			(Number.isFinite(window.usedPercent) && window.usedPercent < 95),
+	);
+}
+
+function usageIsTied(first: AccountLimits, second: AccountLimits, now: number): boolean {
+	if (!hasComparableUsage(first, now) || !hasComparableUsage(second, now)) return false;
+	const usage = (limits: AccountLimits): Map<string, number> => {
+		const result = new Map<string, number>();
+		for (const window of limits.windows) {
+			if (window.resetsAt !== undefined && Date.parse(window.resetsAt) <= now) continue;
+			result.set(window.id, Math.max(result.get(window.id) ?? 0, Math.floor(window.usedPercent)));
+		}
+		return result;
+	};
+	const firstUsage = usage(first);
+	const secondUsage = usage(second);
+	const ids = new Set([...firstUsage.keys(), ...secondUsage.keys()]);
+	return [...ids].every(
+		(id) => Math.abs((firstUsage.get(id) ?? 0) - (secondUsage.get(id) ?? 0)) <= WEEKLY_TIE_MAX_PERCENTAGE_POINTS,
+	);
+}
+
+function preferEarlierWeeklyReset<T extends { readonly name: string }>(
+	ordered: readonly T[],
+	limits: readonly AccountLimits[],
+	now: number,
+): readonly T[] {
+	if (ordered.length < 2) return ordered;
+	const [first, second] = ordered;
+	if (first === undefined || second === undefined) return ordered;
+	const firstLimits = freshLimits(
+		limits.find((limit) => limit.account === first.name),
+		now,
+	);
+	const secondLimits = freshLimits(
+		limits.find((limit) => limit.account === second.name),
+		now,
+	);
+	if (firstLimits === undefined || secondLimits === undefined || !usageIsTied(firstLimits, secondLimits, now)) {
+		return ordered;
+	}
+	const firstCapacity = weeklyCapacity(firstLimits, now);
+	const secondCapacity = weeklyCapacity(secondLimits, now);
+	if (firstCapacity === undefined || secondCapacity === undefined) return ordered;
+	if (secondCapacity.resetsAt >= firstCapacity.resetsAt || secondCapacity.resetsAt > now + WEEKLY_TIE_EARLY_RESET_MS) {
+		return ordered;
+	}
+	return [second, first, ...ordered.slice(2)];
 }
 
 /** All strategies share the user's stored order; only cache-affine uses HRW as its base. */
@@ -61,7 +154,15 @@ export type SlotHeadroom = {
 	held?: string;
 	/** The account an earlier headroom skip moved this session to; it only breaks a headroom tie (senpi#5100). */
 	remembered?: string;
+	/** Break a new session's usage tie toward the weekly window that resets within 24 hours (senpi#6970). */
+	weeklyResetTieBreak?: boolean;
 };
+
+/** A window scoped to a model family counts only for a request on that family. */
+function windowApplies(window: LimitWindow, model: string | undefined): boolean {
+	const family = windowModel(window);
+	return family === undefined || (model !== undefined && modelBlockApplies(family, model));
+}
 
 /**
  * Reported usage is a preference, not a block. Preserve the normal order when no account has headroom, and ignore
@@ -72,7 +173,7 @@ export type SlotHeadroom = {
  */
 export function preferHeadroom<T extends { readonly name: string }>(
 	ordered: readonly T[],
-	{ providerId, limits, now, held, remembered: headroomMemory, model }: SlotHeadroom,
+	{ providerId, limits, now, held, remembered: headroomMemory, model, weeklyResetTieBreak }: SlotHeadroom,
 ): readonly T[] {
 	const preferred = ordered.find((account) => account.name === held);
 	const normal =
@@ -82,22 +183,33 @@ export function preferHeadroom<T extends { readonly name: string }>(
 			.filter(
 				(limit) =>
 					limit.provider === providerId &&
-					limit.windows.some((window) => {
-						const family = windowModel(window);
-						return (
-							(family === undefined || (model !== undefined && modelBlockApplies(family, model))) &&
+					limit.windows.some(
+						(window) =>
+							windowApplies(window, model) &&
 							window.usedPercent >= 95 &&
-							windowStillLive(window.resetsAt, limit.reportedAt, now)
-						);
-					}),
+							windowStillLive(window.resetsAt, limit.reportedAt, now),
+					),
 			)
 			.map((limit) => limit.account),
 	);
 	const withHeadroom = normal.filter((account) => !nearLimit.has(account.name));
-	if (withHeadroom.length === 0) return normal;
-	if (withHeadroom[0] === normal[0]) return withHeadroom;
+	const tieBreak = (selected: readonly T[]): readonly T[] =>
+		weeklyResetTieBreak && preferred === undefined
+			? preferEarlierWeeklyReset(
+					selected,
+					limits
+						.filter((limit) => limit.provider === providerId)
+						.map((limit) => ({
+							...limit,
+							windows: limit.windows.filter((window) => windowApplies(window, model)),
+						})),
+					now,
+				)
+			: selected;
+	if (withHeadroom.length === 0) return tieBreak(normal);
+	if (withHeadroom[0] === normal[0]) return tieBreak(withHeadroom);
 	const remembered = withHeadroom.find((account) => account.name === headroomMemory);
 	return remembered === undefined
-		? withHeadroom
+		? tieBreak(withHeadroom)
 		: [remembered, ...withHeadroom.filter((account) => account !== remembered)];
 }

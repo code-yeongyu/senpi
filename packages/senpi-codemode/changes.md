@@ -1,5 +1,43 @@
 # senpi-codemode fork changes
 
+## 2026-12-25 - One Windows tree kill for the worker and the host, and it reports failures (senpi#9446)
+
+### What changed
+
+- `packages/senpi-codemode/src/kernels/js/windows-tree-kill-shared.mjs`, `packages/senpi-codemode/src/kernels/js/windows-tree-kill-shared.d.mts` (new): the tree kill both sides import.
+- `packages/senpi-codemode/src/kernels/js/windows-tree-kill.js`, `packages/senpi-codemode/src/kernels/js/windows-tree-kill.d.ts`, `packages/senpi-codemode/src/kernels/js/windows-tree-kill-host.ts`: only what differs between worker and host.
+- `packages/senpi-codemode/src/kernels/js/process-tree.js`, `packages/senpi-codemode/src/kernels/js/process-tree.d.ts`, `packages/senpi-codemode/src/kernels/js/worker-runtime.js`, `packages/senpi-codemode/src/kernels/js/worker-scope.js`: pass the report to the cell's stderr.
+
+### Why
+
+- A failed list or kill was silent, and the list was slower than its limit on Windows arm64.
+
+### Why an extension could not handle it
+
+- This is the codemode extension.
+
+### Expected merge conflict zones
+
+- LOW: fork-only package.
+
+## 2026-12-25 - A cell gets the outcome a binding settled during an abort (senpi#9693)
+
+### What changed
+
+- `packages/senpi-codemode/src/bridge/host-call-contract.ts`: `dispatchBinding` rejects an aborted call one turn of the event loop later, and no longer checks the signal after the binding answered.
+
+### Why
+
+- The cell was told that its call was cancelled although the binding had acted and answered.
+
+### Why an extension could not handle it
+
+- The bridge sits between the kernel and the binding's extension.
+
+### Expected merge conflict zones
+
+- LOW: the race in `dispatchBinding`.
+
 ## 2026-12-24 - A session reload waits for running eval cells (senpi#9581)
 
 ### What changed

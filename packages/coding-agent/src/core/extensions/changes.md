@@ -1,3 +1,61 @@
+## 2026-12-26 - Expose read-only `pi.getToolSearchCatalog()` on `ExtensionAPI` (senpi#9784)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/types.ts`: added `ToolSearchCatalogEntry`, `ExtensionAPI.getToolSearchCatalog(): readonly ToolSearchCatalogEntry[]`, and `ExtensionRuntimeState.getToolSearchCatalog`.
+- `packages/coding-agent/src/core/extensions/loader.ts`: defaulted `runtime.getToolSearchCatalog` to `() => []` and exposed `pi.getToolSearchCatalog()` behind `assertActive()`.
+- `packages/coding-agent/src/core/extensions/extension-load-key.ts`: added `bindToolSearchCatalogForExtensionLoad(api, readCatalog)` backed by the existing `loadKeys` `WeakMap` (no new globals and no `loader.ts` -> `builtin/` import cycle).
+- `packages/coding-agent/src/core/extensions/index.ts` and `packages/coding-agent/src/index.ts`: re-exported `type ToolSearchCatalogEntry`.
+- `packages/coding-agent/test/extension-tool-search-catalog.test.ts`: added coverage for inactive `[]`, MCP/extension snapshots, defensive cloning, disposed service fallback, and stale-context rejection.
+
+### Why
+
+- External provider extensions need deferred `tool_search` group and source metadata (for example to surface sibling tools from the same MCP or extension group), which previously required importing internal unexported `getToolSearchServiceForExtension`.
+
+### Why an extension could not handle it
+
+- Only the host owns the extension load's `ExtensionAPI` contract and `ToolSearchService` registry; external extensions are barred from importing internal `builtin/tool-search/service.ts` helpers.
+
+### Expected merge conflict zones
+
+- LOW: `ExtensionAPI` / `ExtensionRuntimeState` in `packages/coding-agent/src/core/extensions/types.ts` and `packages/coding-agent/src/index.ts` type re-exports.
+
+## 2026-12-25 - An eval binding's settled outcome survives an abort (senpi#9693)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/eval-bindings.ts`: `dispatch()` checks for an abort only before it calls the handler, and returns the handler's outcome or error as it is.
+
+### Why
+
+- An abort that arrived while the handler finished replaced its answer with `AbortError`, so the caller was told that nothing was done although the handler had acted.
+
+### Why an extension could not handle it
+
+- The registry sits between the binding's extension and its caller.
+
+### Expected merge conflict zones
+
+- LOW: `EvalBindingRegistry.dispatch()`.
+
+## 2026-12-25 - Extension grants are described without examples
+
+### What changed
+
+- `types.ts`: the comment on `session.grants` names no extension grant.
+
+### Why
+
+- A grant the engine does not enforce has an effect only where an extension checks it.
+
+### Why an extension could not handle it
+
+- The text and the constants are the engine's own.
+
+### Expected merge conflict zones
+
+- LOW: the changed comment.
+
 ## 2026-12-25 - A command context's replacement names its generation (senpi#9665)
 
 ### What changed

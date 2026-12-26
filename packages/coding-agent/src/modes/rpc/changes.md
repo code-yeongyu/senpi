@@ -1,3 +1,190 @@
+## 2026-12-27 - A session entry keeps one runtime across a switch to another folder (senpi#9686)
+
+### What changed
+
+- `session-registry-switch.ts`: `createEntrySwitchSession` no longer wraps the switched session in a second `AgentSessionRuntime`.
+- `session-registry-open.ts`, `session-registry-opening.ts`: the runtime factory and the follow callback it needed are no longer passed on.
+
+### Why
+
+- A replacement waiting behind the switch ran on the retired object and reported success for a session that was not live.
+
+### Why an extension could not handle it
+
+- The registry entry and its runtime are private to the host.
+
+### Expected merge conflict zones
+
+- LOW: `createEntrySwitchSession` and its call in `session-registry-opening.ts`.
+
+## 2026-12-22 - Model and sign-in commands see a changed auth.json (senpi#6511)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/handlers-model.ts`: `set_model` and `cycle_model` refresh a changed credential store first.
+- `packages/coding-agent/src/modes/rpc/connection-handler.ts`: `get_auth_providers` and `get_model_thinking_level` do the same.
+
+### Why
+
+- A client that signs in through another process got `model_not_found` and a signed-out row from the open session.
+
+### Why an extension could not handle it
+
+- These commands are answered by the RPC connection, not by an extension.
+
+### Expected merge conflict zones
+
+- LOW: the first lines of those four command branches.
+
+## 2026-12-25 - A launch's key record appears in `rpc/keys` complete or not at all (senpi#7739)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/rpc-public-key.ts`: `RpcPublicEndpoint.publish()` writes and syncs the record as `.<launch id>.<pid>.tmp` and gives it its name with `link()`, which still never replaces an existing file. A file system without hard links gets the record created in place, as `ensureEndpointIdentity` does for `endpoint.json`. A dispose during the publication leaves no record. `gcRpcPublicKeys` removes a temporary file whose writer is not running.
+- `packages/coding-agent/src/modes/rpc/socket-transport.ts`: `syncDirectory` is exported for it.
+
+### Why
+
+- The record was created under its final name and filled afterwards, with a process lookup in between, so a reader that listed the directory could find it empty. A host-side access step refused such a record as not JSON, and its gateway could not reach the engine for about a minute.
+
+### Why an extension could not handle it
+
+- The host publishes the record before it answers any connection, before a session or extension exists.
+
+### Expected merge conflict zones
+
+- LOW: `RpcPublicEndpoint` and `gcRpcPublicKeys` in `packages/coding-agent/src/modes/rpc/rpc-public-key.ts`.
+
+## 2026-12-26 - A host that ended is gone before anybody collects it (senpi#9813)
+
+### What changed
+
+- `host-ensure-stop.ts`: `resolvePidFileOwnership` uses `processIsRunning`, which knows processes that ended and are not collected yet.
+
+### Why
+
+- In a container without an init nobody collects a dead host for a while. It counted as unknown, and the next start was refused with `host_stopping`.
+
+### Why an extension could not handle it
+
+- The decision belongs to starting and stopping the RPC host.
+
+### Expected merge conflict zones
+
+- LOW: `resolvePidFileOwnership`.
+
+## 2026-12-26 - A connected client can ask for `move_session` `copy` (senpi#9805)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/session-attachment-gate.ts`: `attachmentGate` lets `move_session` pass.
+
+### Why
+
+- `move_session` names the session it works on by `sessionPath`. Its one `sessionId` field is the id a `copy` is to be made under; no session has it yet, so every copy asked over a connection was refused with `session_not_attached`.
+
+### Why an extension could not handle it
+
+- The gate judges a command before any session or extension sees it.
+
+### Expected merge conflict zones
+
+- LOW: the exemptions inside `attachmentGate`.
+
+## 2026-12-26 - The process list is read on Windows (senpi#3070)
+
+### What changed
+
+- `session-held.ts`: `readProcessStarts` asks without a module and accepts Windows line endings.
+
+### Why
+
+- The list was always empty on Windows, so every holder cost a PowerShell start of its own.
+
+### Why an extension could not handle it
+
+- These look-ups belong to the core and to the RPC host.
+
+### Expected merge conflict zones
+
+- LOW: `readProcessStarts`.
+
+## 2026-12-26 - A waiting set_model is visible and survives a compaction's pause (senpi#9649)
+
+### What changed
+
+- `effect-ledger.ts`, `model-apply.ts`, `handlers-model.ts`: a waiting selection carries its target; an `agent_end` that a compaction caused does not cancel it.
+- `rpc-session-state.ts`: `pendingModelSwitch` names that target.
+
+### Why
+
+- Clients could not see that a switch was waiting, and a pause was taken for a stop.
+
+### Why an extension could not handle it
+
+- This is the RPC surface itself.
+
+### Expected merge conflict zones
+
+- LOW: `waitForIdle`.
+
+## 2026-12-20 - Share the installation device-ID callback with fresh RPC login (senpi#9090)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/connection-handler.ts` references the session's readonly device-ID callback for fresh `AuthStorage.login`; reauthorization relies on the attached runtime callback.
+
+### Why
+
+- Fresh RPC login cannot use `ModelRuntime.login`, but it must resolve the session's installation identity without adding a second runtime settings edge. The session callback keeps RPC correct when the runtime was created without settings.
+
+### Why an extension could not handle it
+
+- `login_start` is an RPC-owned command and directly selects between `ModelRuntime.login` and `AuthStorage.login`.
+
+### Expected merge conflict zones
+
+- LOW: the `startLogin` login option forwarding in `packages/coding-agent/src/modes/rpc/connection-handler.ts`.
+
+## 2026-11-08 - A synchronously throwing dispose no longer leaks the close grace timer (senpi#5929)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/session-router-close.ts`: `disposeWithinGrace` wraps `binding.dispose()` in an async wrapper (same shape as `abortForHostShutdownWithin`), so a synchronous throw becomes a rejection and the race's `finally` still clears the grace timer; the error still reaches `finalizeClose`'s catch and is logged.
+- `packages/coding-agent/test/suite/regressions/issue-5929-close-grace-timer.test.ts`: new. Drives `finalizeClose` under fake timers with a synchronously throwing dispose and asserts no timer stays armed.
+- Registry fakes in `test/suite/rpc-multi-session-close.test.ts`, `test/rpc-multi-session.test.ts`, `test/rpc-open-bypath-record-clear.test.ts`, `test/rpc-tool-media-session-scope.test.ts` now carry `closeGraceMs: 2_000`, so those tests exercise the normal grace path instead of the ~0 ms late path.
+
+### Why
+
+- A dispose that throws synchronously (for example from `toolSpans.closeAll()` in `session-binding.ts`) left the grace timer armed for up to `closeGraceMs` while the error was already handled, and registry fakes without `closeGraceMs` armed `setTimeout(..., undefined)`, so their tests only passed because dispose settled before the first macrotask.
+
+### Why an extension could not handle it
+
+- The close path's grace window and the registry's `closeGraceMs` live in the RPC host core, before any extension loads.
+
+### Expected merge conflict zones
+
+- LOW: the `disposeWithinGrace` body in `session-router-close.ts`.
+
+## 2026-12-25 - Remembered permission rules can be listed and removed (senpi#8870)
+
+### What changed
+
+- `remembered-permissions.ts`: reads and changes the store without blocking the host, under that lock; the host commands `list_remembered_permissions` and `remove_remembered_permission`, capability `remembered_permissions`, class `device_admin`.
+- `rpc-host-command-types.ts`, `rpc-host-response-types.ts`, `session-command-router.ts`, `session-router-routing.ts`, `method-classes.ts`, `method-classes-schema-host.ts`, `method-effects.ts`, `host-capabilities.ts`: their entries.
+
+### Why
+
+- A client must show a person the "Always allow" rules of a project and take them back, without editing the store file.
+
+### Why an extension could not handle it
+
+- The store and the sessions' copies belong to the permission system, and host commands are the engine's own.
+
+### Expected merge conflict zones
+
+- LOW: the command tables.
+
 ## 2026-12-25 - get_available_models rows carry releaseDate (senpi#9674)
 
 ### What changed

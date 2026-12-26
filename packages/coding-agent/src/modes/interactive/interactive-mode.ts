@@ -56,6 +56,7 @@ import {
 	type Ticker,
 	TruncatedText,
 	type TUI,
+	TRANSCRIPT_RENDER,
 	TuiAltScreen,
 	TuiMainScreen,
 	tickerClock,
@@ -1324,6 +1325,12 @@ export class InteractiveMode {
 	private requestStreamingRender(): void {
 		this.ui.requestRender();
 	}
+	/** Fullscreen reveals streamed text at the rate it renders; the main screen at the configured one. */
+	private streamingRevealFps(): number {
+		return this.renderer instanceof TuiAltScreen
+			? this.renderer.maxRenderFps
+			: this.settingsManager.getSmoothStreamingFps();
+	}
 	private applySmoothStreamingRenderFps(): void {
 		const fps = this.settingsManager.getSmoothStreaming()
 			? this.settingsManager.getSmoothStreamingFps()
@@ -1496,19 +1503,19 @@ export class InteractiveMode {
 		this.ui = createInteractiveTuiReference(() => this.renderer);
 		this.streamingReveal = new StreamingRevealController({
 			getSmoothStreaming: () => this.settingsManager.getSmoothStreaming(),
-			getSmoothStreamingFps: () => this.settingsManager.getSmoothStreamingFps(),
+			getSmoothStreamingFps: () => this.streamingRevealFps(),
 			getHideThinkingBlock: () => this.hideThinkingBlock,
-			requestRender: () => this.ui.requestRender(),
+			requestRender: () => this.ui.requestRender(false, TRANSCRIPT_RENDER),
 		});
 		this.toolArgsReveal = new ToolArgsRevealController({
 			getSmoothStreaming: () => this.settingsManager.getSmoothStreaming(),
-			getSmoothStreamingFps: () => this.settingsManager.getSmoothStreamingFps(),
-			requestRender: () => this.ui.requestRender(),
+			getSmoothStreamingFps: () => this.streamingRevealFps(),
+			requestRender: () => this.ui.requestRender(false, TRANSCRIPT_RENDER),
 		});
 		this.toolResultReveal = new ToolResultRevealController({
 			getSmoothStreaming: () => this.settingsManager.getSmoothStreaming(),
-			getSmoothStreamingFps: () => this.settingsManager.getSmoothStreamingFps(),
-			requestRender: () => this.ui.requestRender(),
+			getSmoothStreamingFps: () => this.streamingRevealFps(),
+			requestRender: () => this.ui.requestRender(false, TRANSCRIPT_RENDER),
 		});
 		this.applySmoothStreamingRenderFps();
 		this.ui.setClearOnShrink(this.settingsManager.getClearOnShrink());
@@ -1520,7 +1527,7 @@ export class InteractiveMode {
 		const transcript = new ExplorationTranscriptContainer({
 			tailBudget: DEFAULT_TAIL_BUDGET,
 			warmChunkSize: DEFAULT_WARM_CHUNK_SIZE,
-			requestRender: () => this.ui.requestRender(),
+			requestRender: () => this.ui.requestRender(false, TRANSCRIPT_RENDER),
 			historyMarker: (hidden) => theme.fg("muted", ` ${defaultHistoryMarker(hidden)}`),
 			viewport: () => this.transcriptViewport(),
 		});
@@ -1913,6 +1920,7 @@ export class InteractiveMode {
 		nextUi.invalidate();
 		nextUi.setFocus(focus);
 		if (!startRenderer) return true;
+		this.applySmoothStreamingRenderFps();
 		nextUi.start();
 		this.resumeQuestionMouseCapture();
 		this.themeController.rebindTui();
@@ -8389,7 +8397,8 @@ export class InteractiveMode {
 			enqueueOrder: number;
 		}>;
 	} {
-		const clearedNative = this.session.clearQueue(options);
+		// Only what was typed here comes back; other sessions' messages and notices stay queued (senpi#9591).
+		const clearedNative = this.session.clearQueue({ ...options, inputOnly: true });
 		const { steering, followUp } = clearedNative;
 		const nativeMessages = clearedNative.ordered ?? [
 			...steering.map((text, enqueueOrder) => ({
@@ -8926,13 +8935,12 @@ export class InteractiveMode {
 					},
 					onSmoothStreamingFpsChange: (fps) => {
 						this.settingsManager.setSmoothStreamingFps(fps);
+						// The reveals read the renderer's rate, so it changes first.
+						this.applySmoothStreamingRenderFps();
 						this.toolArgsReveal.refresh();
 						this.toolResultReveal.refresh();
-						if (this.settingsManager.getSmoothStreaming()) {
-							this.applySmoothStreamingRenderFps();
-							if (this.streamingMessage) {
-								this.streamingReveal.setTarget(this.streamingMessage);
-							}
+						if (this.settingsManager.getSmoothStreaming() && this.streamingMessage) {
+							this.streamingReveal.setTarget(this.streamingMessage);
 						}
 					},
 					onMermaidRenderingModeChange: (mode) => {
@@ -10605,16 +10613,11 @@ export class InteractiveMode {
 	): Promise<void> {
 		// A replacement recorded by another login path must not be reported as this one's.
 		this.session.modelRegistry.authStorage.takeReplacement(providerId);
-		await this.session.modelRuntime.login(
-			providerId,
-			method,
-			{
-				signal: dialog.signal,
-				prompt: (prompt) => this.showAuthPrompt(dialog, prompt),
-				notify: (event) => this.notifyAuthDialog(dialog, event),
-			},
-			{ getDeviceId: () => this.settingsManager.getOrCreateDeviceId() },
-		);
+		await this.session.modelRuntime.login(providerId, method, {
+			signal: dialog.signal,
+			prompt: (prompt) => this.showAuthPrompt(dialog, prompt),
+			notify: (event) => this.notifyAuthDialog(dialog, event),
+		});
 		// A login of the other kind replaced the stored one: say where it went (senpi#3448).
 		const replacement = this.session.modelRegistry.authStorage.takeReplacement(providerId);
 		if (replacement) this.showWarning(describeCredentialReplacement(providerId, replacement));

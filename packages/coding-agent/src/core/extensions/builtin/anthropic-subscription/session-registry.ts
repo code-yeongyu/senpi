@@ -8,6 +8,7 @@ import {
 	switchEntryModel,
 } from "./session-entry-annotations.ts";
 import { recordPendingCloseCause } from "./session-observability.ts";
+import type { PromptRecord } from "./session-prompt-record.ts";
 import { SessionReapScheduler, type SessionRegistryReapHandle } from "./session-reaper.ts";
 import {
 	type AnthropicSubscriptionSessionState,
@@ -101,6 +102,7 @@ export interface AnthropicSubscriptionSessionEntry {
 	modelId: string;
 	toolsetHash: string;
 	systemPromptHash: string;
+	promptRecord?: PromptRecord;
 	query: SdkQueryHandle;
 	inputController: SessionInputController;
 	pumpTask: Promise<void> | null;
@@ -133,6 +135,8 @@ export interface CreateSessionRegistryEntryInput {
 	modelId: string;
 	toolsetHash: string;
 	systemPromptHash: string;
+	/** What Claude Code's record of this lineage holds with this query; without it the query ignores any record. */
+	promptRecord?: PromptRecord;
 	options: Options;
 	resume?: { sdkSessionId: string; atUuid?: string };
 }
@@ -169,8 +173,8 @@ export function createSessionUuid(now = Date.now()): `${string}-${string}-${stri
 
 /**
  * By default Claude Code records a conversation's first system prompt and tool descriptions in its transcript and
- * ignores different ones passed on a later resume. Every resident query opts out, not only one that resumes on a
- * changed prompt: a query that records or reads the record brings the old text back.
+ * ignores different ones passed on a later resume. A query opts out unless every recorded text is still current, and
+ * so does every later one on its lineage: a query that records or reads the record brings the old text back.
  */
 function unrecordedSystemPrompt(systemPrompt: Options["systemPrompt"]): Options["systemPrompt"] {
 	if (systemPrompt === undefined) return undefined;
@@ -249,7 +253,9 @@ export class AnthropicSubscriptionSessionRegistry {
 			prompt: inputController,
 			options: {
 				...input.options,
-				systemPrompt: unrecordedSystemPrompt(input.options.systemPrompt),
+				systemPrompt: input.promptRecord?.inUse
+					? input.options.systemPrompt
+					: unrecordedSystemPrompt(input.options.systemPrompt),
 				...lineageOptions,
 				extraArgs: { ...input.options.extraArgs, "replay-user-messages": "" },
 			},

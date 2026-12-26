@@ -95,6 +95,12 @@ function normalizeToolResultImageData(messages: Message[]): Message[] {
 	});
 }
 
+/** A delimited "claude" in a model ID, except in compatibility labels such as "claude-code" or "claude-api-compatible". */
+const CLAUDE_MODEL_ID = /(?:^|[.:_-])claude(?:$|[.:_-](?!code(?:$|[.:_-])|(?:[a-z\d]+[.:_-])?compat))/i;
+/** Profile names are free text, so "Claude" counts only on its own or before a version or model family. */
+const CLAUDE_PROFILE_NAME =
+	/(?:^|[\W_])(?:anthropic)?claude[\W_]*(?:$|v?\d|(?:opus|sonnet|haiku|fable|mythos)(?![a-z]))/i;
+
 /**
  * Normalize tool call ID for cross-provider compatibility.
  * OpenAI Responses API generates IDs that are 450+ chars with special characters like `|`.
@@ -118,6 +124,20 @@ export function transformMessages<TApi extends Api>(
 	const normalizeSameModelToolCallIds = options.normalizeSameModelToolCallIds ?? false;
 	const googleReplay =
 		model.api === "google-generative-ai" || model.api === "google-vertex" || model.api === "google-interactions";
+	// The SDK resolves Claude aliases after history is built. A provider key alone does not
+	// select that transport: a configured Messages override can serve other model families.
+	const targetId = model.upstreamModelId?.trim() || model.id.trim();
+	// Only consult a profile name when the Bedrock ARN hides the backing model.
+	const claudeProfile =
+		model.api === "bedrock-converse-stream" &&
+		targetId.includes(":application-inference-profile/") &&
+		CLAUDE_PROFILE_NAME.test(model.name);
+	// The last ID segment names the model; earlier segments are gateway or account namespaces.
+	const claudeReplay =
+		model.api === "claude-sdk-oauth" ||
+		CLAUDE_MODEL_ID.test(targetId.slice(targetId.lastIndexOf("/") + 1)) ||
+		claudeProfile;
+	const dropForeignThinking = googleReplay || claudeReplay;
 
 	// First pass: transform messages (unsupported image downgrade, thinking blocks, tool call ID normalization)
 	const transformed = imageAwareMessages.map((msg) => {
@@ -147,8 +167,7 @@ export function transformMessages<TApi extends Api>(
 
 			const transformedContent = assistantMsg.content.flatMap((block) => {
 				if (block.type === "thinking") {
-					// Google would interpret downgraded reasoning as a visible model reply.
-					if (googleReplay && !isSameModel) return [];
+					if (!isSameModel && dropForeignThinking) return [];
 					// Redacted thinking is opaque encrypted content, only valid for the same model.
 					// Drop it for cross-model to avoid API errors.
 					if (block.redacted) {
@@ -184,8 +203,11 @@ export function transformMessages<TApi extends Api>(
 					const toolCall = block as ToolCall;
 					let normalizedToolCall: ToolCall = { ...toolCall };
 
-					if ((!isSameModel || !preserveProviderState) && toolCall.thoughtSignature) {
-						delete (normalizedToolCall as { thoughtSignature?: string }).thoughtSignature;
+					if (!isSameModel || !preserveProviderState) {
+						delete normalizedToolCall.thoughtSignature;
+					}
+					if (!isSameModel || !preserveProviderState || model.api !== "openai-completions") {
+						delete normalizedToolCall.openAICompletionsGoogleThoughtSignature;
 					}
 
 					if ((!isSameModel || normalizeSameModelToolCallIds) && normalizeToolCallId) {

@@ -76,7 +76,7 @@ function texts(blocks: readonly ContentBlockParam[]): string[] {
 }
 
 function countText(blocks: readonly ContentBlockParam[], text: string): number {
-	return texts(blocks).filter((candidate) => candidate === text).length;
+	return texts(blocks).join("").split(text).length - 1;
 }
 
 function labelsBeforeImages(blocks: readonly ContentBlockParam[]): string[] {
@@ -161,7 +161,7 @@ describe("anthropic-subscription cold seed replays tool-read images as tool outp
 		]);
 		expect(countText(blocks, SEE_ATTACHED)).toBe(0);
 		for (let n = 0; n < 5; n++) {
-			expect(texts(blocks)).toContain(
+			expect(texts(blocks).join("")).toContain(
 				`[tool output] ${coldSeedImageText.toolImage({ kind: "tool", toolName: READ, toolCallId: `read-${n}` })}`,
 			);
 		}
@@ -268,7 +268,7 @@ describe("anthropic-subscription cold seed replays tool-read images as tool outp
 
 		expect(images(blocks)).toEqual([SCREENSHOT]);
 		for (const id of ["empty", "garbled"]) {
-			expect(texts(blocks)).toContain(
+			expect(texts(blocks).join("")).toContain(
 				`[tool output] ${coldSeedImageText.unreadable({ kind: "tool", toolName: READ, toolCallId: id })}`,
 			);
 		}
@@ -293,7 +293,7 @@ describe("anthropic-subscription cold seed replays tool-read images as tool outp
 		]);
 		for (const id of ["wrapped", "url-safe", "unpadded"]) {
 			const origin: ReplayedImageOrigin = { kind: "tool", toolName: READ, toolCallId: id };
-			expect(texts(blocks)).toContain(`[tool output] ${coldSeedImageText.duplicate(origin, USER)}`);
+			expect(texts(blocks).join("")).toContain(`[tool output] ${coldSeedImageText.duplicate(origin, USER)}`);
 		}
 	});
 

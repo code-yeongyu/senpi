@@ -222,6 +222,8 @@ async function fakeMessagesApi(options: FakeMessagesApiOptions) {
 
 export type LaneOptions = FakeMessagesApiOptions & {
 	ttl?: "5m" | "1h";
+	/** Claude Code announces an added tool at the end of the conversation only for some models. */
+	modelId?: string;
 };
 
 export async function lane(provider: Record<string, unknown>, options: LaneOptions = {}) {
@@ -246,9 +248,10 @@ export async function lane(provider: Record<string, unknown>, options: LaneOptio
 		join(process.env.SENPI_CODING_AGENT_DIR ?? "", "settings.json"),
 		JSON.stringify({ claudeSdkOauthProvider: { tokenInjection: "ambient", ...provider } }),
 	);
-	const send = (context: Context, sessionId: string) => {
+	const claudeModel: Model<Api> = { ...model, id: options.modelId ?? model.id, baseUrl: api.url };
+	const send = (context: Context, sessionId: string, modelId = claudeModel.id) => {
 		sessionIds.push(sessionId);
-		return streamAnthropicSubscription({ ...model, baseUrl: api.url }, context, {
+		return streamAnthropicSubscription({ ...claudeModel, id: modelId }, context, {
 			cwd,
 			sessionId,
 			streamKind: "main",
@@ -256,7 +259,7 @@ export async function lane(provider: Record<string, unknown>, options: LaneOptio
 			env: { CLAUDE_CODE_PROMPT_CACHE_TTL: ttl },
 		}).result();
 	};
-	return { requests: api.requests, refused: api.refused, send, cwd, claudeConfigDir };
+	return { requests: api.requests, refused: api.refused, send, claudeModel, cwd, claudeConfigDir };
 }
 
 export function continuityDetails(result: AssistantMessage): Record<string, unknown>[] {

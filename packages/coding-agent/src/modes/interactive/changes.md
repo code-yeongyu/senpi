@@ -1,3 +1,149 @@
+## 2026-12-25 - A streamed answer is parsed for Mermaid only when it has a fence (senpi#9707)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/mermaid.ts`: the text is looked through for a Mermaid fence before the Markdown parser runs on it.
+
+### Why
+
+- Every frame of a streamed answer parsed the whole text again to find out that it holds no diagram.
+
+### Why an extension could not handle it
+
+- The transcript component calls this while it renders.
+
+### Expected merge conflict zones
+
+- LOW: the start of the segment function.
+
+## 2026-12-14 - Removing a session removes its codemode artifacts (senpi#3508)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/session-selector.ts`: `deleteSessionFile()` removes the session's `<session>-artifacts/` directory once the session file is gone and reports `artifactsError` when it cannot; the selector names a leftover artifacts directory like a leftover image directory.
+
+### Why
+
+- Eval output from a session the user deleted on purpose stayed on disk.
+
+### Why an extension could not handle it
+
+- Session deletion is a core session-file lifecycle path; no extension event fires after the session file is removed.
+
+### Expected merge conflict zones
+
+- LOW: the `deleteSessionFile()` return shape and the selector's delete status message.
+
+## 2026-12-23 - Streamed text follows the fullscreen render rate
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: fullscreen reveals text at `TuiAltScreen.maxRenderFps`, the reveal controllers ask for transcript-only frames, and a renderer created by a mode switch gets the configured rate.
+- `packages/coding-agent/src/modes/interactive/streaming-reveal.ts`, `tool-args-reveal.ts`, `tool-result-reveal.ts`: they tick on `steadyInterval`.
+- `packages/coding-agent/src/modes/interactive/components/progressive-transcript-container.ts`: a frame checks only messages that changed or left the kept range for output to release, and the pointer lookup no longer allocates per message.
+- `packages/coding-agent/src/modes/interactive/components/settings-selector.ts`: the "Streaming fps" description names the mode it applies to.
+
+### Why
+
+- The setting capped fullscreen at 120 fps, a mode switch fell back to 60 fps, and late reveal timers showed a reply at about 96 fps on a 100Hz display.
+
+### Why an extension could not handle it
+
+- The reveal controllers, the transcript container and the renderer switch are internal to interactive mode.
+
+### Expected merge conflict zones
+
+- LOW: the reveal controller options in `interactive-mode.ts`; `releaseFarOutput` and `handleMouse` in `progressive-transcript-container.ts`.
+
+## 2026-12-20 - Use the runtime installation ID for interactive login (senpi#9090)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts` delegates device ID resolution to the session runtime.
+
+### Why
+
+- The callback in `packages/coding-agent/src/modes/interactive/interactive-mode.ts` covered the login dialog but missed account commands.
+
+### Why an extension could not handle it
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts` calls the runtime directly from the dialog.
+
+### Expected merge conflict zones
+
+- LOW: `loginProvider` in `packages/coding-agent/src/modes/interactive/interactive-mode.ts`.
+
+## 2026-12-14 - A multi-select own answer keeps the ticked options (senpi#8211)
+
+### What changed
+- `packages/coding-agent/src/modes/interactive/components/ask-user-question-state.ts`: `setOwnAnswer()` clears the selection only for a single-select question; on a multi-select question the typed text is stored beside the ticked options.
+- `packages/coding-agent/src/modes/interactive/components/ask-user-question.ts`: `emitProgress()` sends the ticked options with the live own-answer text of a multi-select question instead of `selected: []`.
+- `packages/coding-agent/src/modes/interactive/components/ask-user-question-render.ts`: the Submit review row shows `picks; note` for a multi-select question.
+
+### Why
+Typing after ticking options opened the own-answer editor, and committing it silently dropped every tick, so the agent saw only the note (senpi#8211).
+
+### Why an extension could not handle it
+The overlay state and its response builder are the TUI's own ask-user surface; no extension hook sits between a key press and the stored selection.
+
+### Expected merge conflict zones
+- LOW: `setOwnAnswer()` in `ask-user-question-state.ts`, `emitProgress()` in `ask-user-question.ts`, `renderSubmitSummary()` in `ask-user-question-render.ts`.
+
+## 2026-11-02 - A later login step keeps an open prompt (senpi#5425)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/login-dialog.ts`: `showPrompt` and `showManualInput` remember the rows they add above the input while the prompt waits for input; submit and cancel forget them. `showAuth`, `showDeviceCode` and `showDetails` replace the dialog content through `replaceContent`, which clears the dialog, adds the new step, then puts a prompt that is still waiting back below it with its input and its own hint (not a waiting or info hint shown after it). With no open prompt the dialog behaves as before.
+- `packages/coding-agent/test/suite/regressions/5433-extension-oauth-prompt-input.test.ts`: a table case for an auth URL, a device code and setup details that arrive while a prompt is open, and a case where a waiting hint replaced the prompt hint before the auth step.
+
+### Why
+
+- In a Claude browser login, `claude auth login` prints its paste-code fallback URL (the paste-code prompt opens) before its `$BROWSER` helper reports the browser URL (`showAuth`). `showAuth` cleared the open prompt, so the user saw no place to paste the code. With the browser on another machine (SSH, WSL, a remote terminal) its localhost callback cannot reach the CLI, and the login could only time out.
+
+### Why an extension could not handle it
+
+- The order of the two URLs comes from the CLI's helper process and a file watch, so the extension cannot guarantee it; the dialog that discards the prompt is the interactive `LoginDialogComponent`, not an extension surface.
+
+### Expected merge conflict zones
+
+- LOW: `showAuth`, `showDeviceCode`, `showDetails`, `showManualInput` and `showPrompt` in `login-dialog.ts`.
+
+## 2026-12-26 - Alt+Up and Esc take back only typed messages (senpi#9591)
+
+### What changed
+
+- `interactive-mode.ts`: `clearAllQueues` takes back only typed input.
+
+### Why
+
+- Both keys dropped messages of other sessions and waiting notices.
+
+### Why an extension could not handle it
+
+- The keys belong to the built-in editor.
+
+### Expected merge conflict zones
+
+- LOW: `clearAllQueues`.
+
+## 2026-12-26 - The notice names a rebuild after a changed tool definition (senpi#9761)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/continuity-notice.ts`: a `flatten` with reason `toolset_changed` reads "Session context rebuilt after a tool's definition changed".
+
+### Why
+
+- The Claude subscription provider now rebuilds the session in this one case on purpose. The default text says that continuity was lost.
+
+### Why an extension could not handle it
+
+- The label table belongs to the interactive mode's own component.
+
+### Expected merge conflict zones
+
+- LOW: the `REBUILD_LABELS` table.
+
 ## 2026-12-25 - An extension's switch keeps its origin in the terminal (senpi#9665)
 
 ### What changed

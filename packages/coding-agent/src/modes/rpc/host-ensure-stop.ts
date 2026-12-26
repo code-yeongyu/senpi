@@ -8,7 +8,7 @@ import type { ChildProcess } from "node:child_process";
 import {
 	type DaemonPidFile,
 	ProcessIdentityUnreadableError,
-	processIsLive,
+	processIsRunning,
 	processMatchesPidFile,
 	readProcessStartTime,
 } from "../../utils/process-identity.ts";
@@ -167,13 +167,14 @@ type PidFileOwnership = "owns" | "gone" | "unknown";
 // budget inside processMatchesPidFile would only multiply their wall time. A probe
 // that fails against a LIVE pid is "unknown" — it proves nothing about ownership, so
 // signalling on it would be unsafe and treating it as "gone" would abandon a host that
-// may still be running. A failed probe against a dead pid is "gone".
+// may still be running. A failed probe against a dead pid is "gone", also while nobody has collected the dead process:
+// in a container without an init that lasts, and the next start then waited for a host that had ended.
 export async function resolvePidFileOwnership(
 	pidFile: DaemonPidFile,
 	readStartTime: (pid: number) => Promise<string | undefined> = readProcessStartTime,
 ): Promise<PidFileOwnership> {
 	try {
-		return (await processMatchesPidFile(pidFile, readStartTime, processIsLive, { attempts: 1 })) ? "owns" : "gone";
+		return (await processMatchesPidFile(pidFile, readStartTime, processIsRunning, { attempts: 1 })) ? "owns" : "gone";
 	} catch (error: unknown) {
 		if (error instanceof ProcessIdentityUnreadableError) return "unknown";
 		throw error;

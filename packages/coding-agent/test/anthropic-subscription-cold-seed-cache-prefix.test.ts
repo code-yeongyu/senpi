@@ -183,4 +183,31 @@ describe("anthropic-subscription cold seed keeps the cached history across turn 
 		expect(firstDivergence(last, next)).toBeGreaterThan(breakpointIndex(last));
 		expect(usage.cacheRead).toBeGreaterThan(usage.cacheWrite * 10);
 	});
+
+	it.each([1, 10, 25, 60])(
+		"a turn with %i parallel tool calls still reads the history cached before it (senpi#2988)",
+		(calls) => {
+			const ask: Message[] = [...earlierTurns(12), { role: "user", content: "Read them all", timestamp: 100 }];
+			const parallel = Array.from({ length: calls }, (_, n) => `read-${n}`);
+			const results = parallel.map((id): Message => ({
+				role: "toolResult",
+				toolCallId: id,
+				toolName: "read",
+				content: [{ type: "text", text: `contents of ${id}` }],
+				isError: false,
+				timestamp: 102,
+			}));
+			const calling = assistant(
+				parallel.map((id) => ({ type: "toolCall", id, name: "read", arguments: { path: `${id}.txt` } })),
+				101,
+			);
+			const first: Message[] = [...ask, ...screenshotCall("warm-up", screenshot(1), 100)];
+			const before = rebuild(first);
+			const after = rebuild([...first, calling, ...results]);
+			const cache = new PromptCacheSimulator();
+			cache.request(before);
+
+			expect(cache.request(after).cacheRead).toBeGreaterThan(10_000);
+		},
+	);
 });

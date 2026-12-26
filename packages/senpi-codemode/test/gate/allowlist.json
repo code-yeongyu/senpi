@@ -8884,6 +8884,21 @@
 			"reason": "senpi#9529: interrupting a Python cell also stops the programs that cell started. Two small modules read the programs under the kernel and decide which of them the cell started; the Python transport imports both. Seven ownership contracts cover a reused pid, earlier programs and unreadable tables, and eight live-kernel contracts cover the interrupt itself and the close or reset after it. No prompt, schema, helper or baseline change.",
 			"changes": []
 		},
+		"senpi#9446": {
+			"additions": [
+				"imports/extension/packages/senpi-codemode/src/kernels/js/windows-tree-kill-shared.mjs",
+				"imports/firstKernel/packages/senpi-codemode/src/kernels/js/windows-tree-kill-shared.mjs",
+				"legacyContracts/test/windows-tree-kill.test.ts/codemode Windows tree kill, system programs start by full path, and a clean kill reports nothing",
+				"legacyContracts/test/windows-tree-kill.test.ts/codemode Windows tree kill, system programs a failed listing is reported and only then falls back to /T",
+				"legacyContracts/test/windows-tree-kill.test.ts/codemode Windows tree kill, system programs a taskkill that cannot be started is reported unless nothing was left",
+				"legacyContracts/test/windows-tree-kill.test.ts/codemode Windows tree kill, system programs a taskkill that is refused is reported unless nothing was left",
+				"legacyContracts/test/windows-tree-kill.test.ts/codemode Windows tree kill, system programs a taskkill that finds the tree already gone is reported unless nothing was left",
+				"legacyContracts/test/windows-tree-kill.test.ts/codemode Windows tree kill, system programs the listing is refused with the reason, never answered as empty",
+				"legacyContracts/test/windows-tree-kill.test.ts/codemode Windows tree kill, system programs the host writes each problem to the session log"
+			],
+			"reason": "senpi#9446: the worker and the host copy of the Windows tree kill become one module that both import. It starts PowerShell and taskkill by full path and reports a list or a kill that failed. Seven contracts cover the paths, the reports and the case with nothing left. No prompt, schema, helper or invariant changes.",
+			"changes": []
+		},
 		"senpi#9538": {
 			"additions": [
 				"legacyContracts/test/py-slow-host.test.ts/Python cell calls to a slow host have no socket timeout, neither their own nor the process's default",
@@ -8900,6 +8915,14 @@
 				"legacyContracts/test/eval-detached-settlement.test.ts/detached eval settlement counts an ended cell whose result never settles as unfinished for ten minutes only"
 			],
 			"reason": "senpi#9581: a session reload waits for unfinished eval cells. Four contracts cover a detached cell that holds the reload, a cell that never ends and lets it through at its own deadline, a cell whose two writes each run once, and an ended cell whose result never settles. No prompt, schema, helper or import changes.",
+			"changes": []
+		},
+		"senpi#9693": {
+			"additions": [
+				"legacyContracts/test/host-call-contract.test.ts/host binding lifetime returns the outcome a binding settled while its call was being aborted (transport)",
+				"legacyContracts/test/host-call-contract.test.ts/host binding lifetime returns the outcome a binding settled while its call was being aborted (turn)"
+			],
+			"reason": "senpi#9693: a cell gets the outcome that a binding settled in the same turn of the event loop as the abort. Two contracts cover an abort from the transport and one from the end of the turn.",
 			"changes": []
 		}
 	}

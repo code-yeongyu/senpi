@@ -31,7 +31,7 @@ Provider that runs turns through the `@anthropic-ai/claude-agent-sdk` subprocess
 
 ## CONTINUITY INVARIANTS
 
-- Resume first. A live session continues with a delta, a reattach or a fork. Re-sending the whole history (`flatten`) is only for a senpi compaction, a divergence with no safe assistant boundary, or a switch to an account whose transcript root is not shared (the `config-dir` lane, senpi#2891).
+- Resume first. A live session continues with a delta, a reattach or a fork. Re-sending the whole history (`flatten`) is only for a senpi compaction, a divergence with no safe assistant boundary, a switch to an account whose transcript root is not shared (the `config-dir` lane, senpi#2891), or a changed text of a tool that was added mid-conversation (senpi#9761).
 - A persisted restart reattaches only when the private sidecar, session marker, committed assistant, sent prefix and SDK transcript agree. A changed model flattens it. A changed prompt or toolset reattaches with that reason (oh-my-openagent#7884), and so does a changed account on a shared-root lane (senpi#1432).
 - The SDK ledger is authoritative for divergence, decided at the `message_end` commit boundary. A result-only turn is a supported shape, not a divergence.
 - The fork point is the last assistant boundary strictly before the divergence. When a live answer calls tools, that boundary is its last host denial row, not the assistant row (senpi#6700).
@@ -49,7 +49,8 @@ Provider that runs turns through the `@anthropic-ai/claude-agent-sdk` subprocess
 - Bump `HOST_TOOL_POLICY_FINGERPRINT` in `tools.ts` when tool-denial copy or hooks change, so resident sessions do not keep the old reason.
 - senpi tools are exposed as an SDK MCP server but always denied on the SDK side; senpi executes them.
 - `full` (default) and `override` prompt modes load no Claude setting sources, so CLAUDE.md is not injected twice. The CLI still prepends its own preamble: `full` means senpi's prompt arrives intact, not alone. `preset-append` is deprecated.
-- Every resident query passes `systemPrompt` with `snapshot: false`. By default Claude Code records the first prompt and tool descriptions in its transcript and ignores different ones on resume, so a change would never go out.
+- Claude Code records the first prompt and the tool descriptions in its transcript and ignores different ones on resume (senpi#9641). The record also lets it announce an added tool at the end of the conversation, which keeps the cached prefix (senpi#9761). `session-prompt-record.ts` tracks what the record holds. A query leaves it on only while every text in it is current, and passes `snapshot: false` from the first change on. It is never on where Claude Code records a text that senpi does not give: preset mode, setting sources, claude.ai connectors.
+- `snapshot: false` does not replace the text of a tool that was announced later. Only a new transcript does.
 - `prompt-directive-dedupe.ts` collapses repeated `<ultrawork-mode>` blocks in re-sent history and never mutates `context.messages`.
 
 ## ACCOUNTS, ENVIRONMENT AND PROCESSES

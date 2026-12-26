@@ -1,3 +1,61 @@
+## 2026-12-26 - A slice without a summary keeps the largest part that fits (senpi#9737)
+
+### What changed
+
+- `resume-slice.ts`: `planResumeSlice` searches for the largest target that fits instead of halving it, on either side of the budget when the provider reported the token scale, and counts the session's first message, which every compaction keeps.
+- `switch-admission.ts`: `pendingSwitchKeepRecentTokens` takes the transcript in both units.
+
+### Why
+
+- Halving kept about half of what fitted.
+
+### Why an extension could not handle it
+
+- This is the builtin compaction's own planning.
+
+### Expected merge conflict zones
+
+- LOW: fork-only files.
+
+## 2026-12-25 - No tool result vanishes from a summary's input (senpi#9716)
+
+### What changed
+
+- `summarization-turn-order.ts`: the part before the first user message stays; a short user turn goes in front instead.
+- `emergency-prune.ts`, `tool-truncation.ts`, `speculative.ts`: for a summary's input, results are shortened from the oldest on, and only until the whole input fits its budget. A request refused as too long is retried with shorter results before whole messages are dropped.
+
+### Why
+
+- What one compaction kept word for word was missing from the input of the next, so it was in no summary.
+
+### Why an extension could not handle it
+
+- This is the builtin compaction's own request.
+
+### Expected merge conflict zones
+
+- MEDIUM: `normalizeSummarizationTurnOrder` and the call that bounds the summary's input in `speculative.ts`.
+
+## 2026-12-25 - A long run no longer waits for its summary at the hard limit (senpi#9643)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/compaction/index.ts`: `turn_end` starts the speculative summary after a tool step once the context is within two leads of the hard limit, and never earlier than a prompt would. `claimWarmSummaryForCoreRoute` takes a summary whose cut is earlier than core's when the reason is `threshold` or `pre_prompt`, its anchor is still valid and the result fits (`assessWarmCandidateFit`, and `wouldCompactionOverflow` under the current reserve). A summary that core had to wait for is checked again with its finished text; one that does not fit is dropped and core asks for its own. No summary starts in a run on Cursor models, which core never compacts at the limit, or on a window too small to keep what the run adds until then.
+- `packages/coding-agent/src/core/extensions/builtin/compaction/yield.ts`: `withTokensBefore` gives a reused summary the size at the time of the compaction, in the entry and in its yield.
+- A manual `/compact`, a provider overflow and an extension's compaction keep the same-cut rule.
+
+### Why
+
+- The later requests of a run pass no `before_agent_start`, so nothing started a summary before core compacted the run at the hard limit. A summary that did exist was refused, because the run had moved the cut on since. The run waited for a new one, usually about a minute.
+
+### Why an extension could not handle it
+
+- This is the builtin compaction extension's own policy.
+
+### Expected merge conflict zones
+
+- MEDIUM: `claimWarmSummaryForCoreRoute` and the `turn_end` handler in `index.ts`.
+
 ## 2026-12-25 - Every summary call of a compaction writes a usage row (senpi#7686)
 
 ### What changed

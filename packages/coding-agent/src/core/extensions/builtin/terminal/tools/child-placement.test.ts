@@ -82,7 +82,7 @@ describe("terminal child background relay", () => {
 	// back on the start wake (for the age events) and the reap itself on the exit wake (for the notice).
 	it("carries the auto-reap setting to the child and the reap back to the server hooks", () => {
 		const started: unknown[][] = [];
-		const reaped: Array<number | undefined> = [];
+		const reaped: Array<Pick<TerminalExitView, "autoReapedAfterMinutes" | "programsWarning">> = [];
 		const failed: unknown[][] = [];
 		const hooks = {
 			cwd: "/w",
@@ -91,7 +91,8 @@ describe("terminal child background relay", () => {
 			backgroundAutoReapMinutes: 45,
 			getEnv: () => ({}),
 			onBackgroundStart: (...args: unknown[]) => started.push(args),
-			onBackgroundExit: (_id: string, runtime: TerminalExitView) => reaped.push(runtime.autoReapedAfterMinutes),
+			onBackgroundExit: (_id: string, { autoReapedAfterMinutes, programsWarning }: TerminalExitView) =>
+				reaped.push({ autoReapedAfterMinutes, programsWarning }),
 			onBackgroundReapFailed: (...args: unknown[]) => failed.push(args),
 		} as Partial<TerminalToolContext> as TerminalToolContext;
 		const bash = terminalChildJob(hooks, TERMINAL_CHILD_JOB_KINDS.bash);
@@ -121,9 +122,12 @@ describe("terminal child background relay", () => {
 				exit: { exitCode: null, signal: "SIGTERM", cancelled: true, timedOut: false },
 				output: "",
 				autoReapedAfterMinutes: 45,
+				programsWarning: "Programs it started may still be running.",
 			},
 			1,
 		);
-		expect(reaped).toEqual([45]);
+		expect(reaped).toEqual([
+			{ autoReapedAfterMinutes: 45, programsWarning: "Programs it started may still be running." },
+		]);
 	});
 });

@@ -5,6 +5,7 @@ import { dirname, join, resolve } from "node:path";
 import type { Api, AssistantMessage, Context, Message, Model } from "@earendil-works/pi-ai";
 import type { AnthropicMessageParams } from "@earendil-works/pi-ai/api/anthropic-messages";
 import { bundledClaudeCodeVersion } from "./executable-version.ts";
+import { splitNewTurn } from "./new-turn.ts";
 import type { PromptCacheTtl } from "./prompt-cache-ttl.ts";
 import { mapPiToolNameToSdk } from "./tools.ts";
 
@@ -120,12 +121,10 @@ function hasToolResult(content: MessageParam["content"]): boolean {
 /**
  * Build the history of `context` as a Claude Code session transcript, so a query resumed from it sends the history as
  * native turns: tool calls as `tool_use`, results as `tool_result` with their images, and thinking per the Anthropic
- * replay rules (`toAnthropicMessageParams`). A final user message is not seeded; it is the prompt of the resumed
- * query. Pure and deterministic: the same history and options give byte-identical entries.
+ * replay rules (`toAnthropicMessageParams`). The new turn is not seeded; it is the prompt of the resumed query. Pure and deterministic: the same history and options give byte-identical entries.
  */
 export function buildSeedTranscript(context: Context, options: SeedTranscriptOptions): SeedTranscript {
-	const finalMessage = context.messages.at(-1);
-	const historyLength = finalMessage?.role === "user" ? context.messages.length - 1 : context.messages.length;
+	const { historyLength } = splitNewTurn(context.messages);
 	const history: Message[] = [];
 	for (let index = 0; index < historyLength; index++) {
 		const message = context.messages[index];

@@ -107,6 +107,8 @@ export const RPC_METHOD_EFFECT = {
 	check_reload_veto: "other",
 	resolve_path: "read",
 	find_session: "other",
+	list_remembered_permissions: "read",
+	remove_remembered_permission: "other",
 	login_start: "other",
 	login_cancel: "other",
 	login_api_key: "other",
