@@ -231,7 +231,7 @@ describe.skipIf(skipWithoutSupervisedHost("7044-refused-requester-cannot-drain")
 			expect(await waitForPidGone(host.firstPid, 60_000)).toBe(true);
 		});
 
-		it("still completes an admitted handoff, draining the incumbent through its grant", async () => {
+		it("still completes an admitted handoff, and the incumbent drains", async () => {
 			const host = await rig("admitted");
 			const result = await handoffHost({
 				socket: host.qa.socket,
@@ -244,7 +244,13 @@ describe.skipIf(skipWithoutSupervisedHost("7044-refused-requester-cannot-drain")
 			expect(result).toMatchObject({ action: "handoff" });
 			if (result.action === "handoff") pids.push(result.pid);
 			expect((await probeSandboxHost(host.qa))?.instanceId).not.toBe(host.instanceId);
-			await waitForLog(stderrLog(host), /draining for the admitted handoff/g, 1);
+			// The incumbent may notice that the successor took the socket before it is shown the grant, and then drains
+			// itself (#2854). The case above holds it to the grant alone.
+			await waitForLog(
+				stderrLog(host),
+				/draining for the admitted handoff|another generation owns the public socket; draining/g,
+				1,
+			);
 			expect(await waitForPidGone(host.firstPid, 60_000)).toBe(true);
 		});
 
