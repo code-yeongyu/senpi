@@ -153,6 +153,7 @@ import {
 	type RequestPrefix,
 	resolveThresholdContextTokens,
 	shouldCompact,
+	trustedUsageIndex,
 } from "./compaction/index.ts";
 import { CompactionLifecycleCoordinator, type CompactionLifecycleState } from "./compaction/lifecycle.ts";
 import { isTurnStuckOnContextOverflow } from "./compaction/stuck-overflow.ts";
@@ -11553,6 +11554,23 @@ export class AgentSession {
 	 */
 	private _persistedContextInMemory(): AgentMessage[] | undefined {
 		const branch = this.sessionManager.getBranchStructure();
+		return this._withBodiesInMemory(buildSessionContext(branch, this.sessionManager.getLeafId()).messages);
+	}
+
+	/**
+	 * The persisted context as a token estimate reads it, without IO; undefined when a body it reads is only in the file.
+	 * A trusted usage measured every message up to its own, so those come as their structure, without a body (senpi#9702).
+	 */
+	private _persistedProjectionToEstimate(): SessionProjection | undefined {
+		const branch = this.sessionManager.getBranchStructure();
+		const projection = buildSessionProjection(branch, this.sessionManager.getLeafId());
+		const unmeasuredFrom = (trustedUsageIndex(projection, branch) ?? -1) + 1;
+		const unmeasured = this._withBodiesInMemory(projection.messages.slice(unmeasuredFrom));
+		return unmeasured && { ...projection, messages: [...projection.messages.slice(0, unmeasuredFrom), ...unmeasured] };
+	}
+
+	/** `structure` (whole projected entries) with its bodies, or undefined when one is only in the session file. */
+	private _withBodiesInMemory(structure: readonly AgentMessage[]): AgentMessage[] | undefined {
 		const store = this.sessionManager.getResidentStore();
 		const runtimeByEntry = new Map<string, AgentMessage[]>();
 		for (const message of this._runtimeMessages()) {
@@ -11561,7 +11579,7 @@ export class AgentSession {
 		}
 		const seenPerEntry = new Map<string, number>();
 		let missing = false;
-		const messages = buildSessionContext(branch, this.sessionManager.getLeafId()).messages.map((message) => {
+		const messages = structure.map((message) => {
 			const entryId = getSessionContextEntryId(message);
 			const position = entryId === undefined ? 0 : (seenPerEntry.get(entryId) ?? 0);
 			if (entryId !== undefined) seenPerEntry.set(entryId, position + 1);
@@ -11576,11 +11594,6 @@ export class AgentSession {
 			return runtime ?? message;
 		});
 		return missing ? undefined : messages;
-	}
-
-	/** The session's context: from memory when it is all there, otherwise read with its bodies (senpi#3968). */
-	private async _readPersistedContext(): Promise<AgentMessage[]> {
-		return this._persistedContextInMemory() ?? (await this.sessionManager.buildSessionContext()).messages;
 	}
 
 	/** The leaf's projection: its structure from the branch, its messages the runtime's context (senpi#3968). */
@@ -13732,7 +13745,7 @@ export class AgentSession {
 			return compacted;
 		}
 		const contextTokens = this._estimatePrePromptContextTokens(
-			this._persistedContextInMemory() ?? (await this._readPersistedContext()),
+			this._persistedProjectionToEstimate() ?? (await this.sessionManager.buildSessionProjection()),
 		);
 
 		// Under a virtual selection, the physical model of the latest response supplies the limits;
@@ -13761,28 +13774,16 @@ export class AgentSession {
 		throw new RequiredCompactionError();
 	}
 
-	/** Share resume's branch provenance rule without projecting trusted usage on every request. */
-	private _estimatePrePromptContextTokens(persisted: readonly AgentMessage[], additions: readonly AgentMessage[] = []): number {
-		// Structure from the branch, text from the session's context (senpi#3968).
-		const branch = this.sessionManager.getBranchStructure();
-		const messages = [...persisted, ...additions];
-		const estimate = estimateContextTokens(messages);
-		const usageMessage = estimate.lastUsageIndex === null ? undefined : messages[estimate.lastUsageIndex];
-		const usageEntryId = usageMessage ? getSessionContextEntryId(usageMessage) : undefined;
-		// No trusted usage measures the request prefix: project it (senpi#3159).
-		let needsProjection = estimate.lastUsageIndex === null;
-		for (let i = branch.length - 1; i >= 0 && !needsProjection; i--) {
-			const entry = branch[i];
-			if (usageEntryId !== undefined && entry.id === usageEntryId) break;
-			if (entry.type === "compaction" || entry.type === "context_edit") {
-				needsProjection = true;
-				break;
-			}
-		}
-		if (!needsProjection) return estimate.tokens;
-
-		const projection = buildSessionProjection(branch, this.sessionManager.getLeafId());
-		return estimateProjectedContextTokens({ ...projection, messages }, branch, this._requestPrefix()).tokens;
+	/** Tokens of the persisted context and `additions`, by resume's branch provenance rule (senpi#3159). */
+	private _estimatePrePromptContextTokens(
+		persisted: SessionProjection,
+		additions: readonly AgentMessage[] = [],
+	): number {
+		return estimateProjectedContextTokens(
+			{ ...persisted, messages: [...persisted.messages, ...additions] },
+			this.sessionManager.getBranchStructure(),
+			this._requestPrefix(),
+		).tokens;
 	}
 
 	/** The system prompt and tool schemas the next provider request carries ahead of the transcript. */
@@ -13834,7 +13835,7 @@ export class AgentSession {
 		const settings = this._getCompactionSettings();
 		const reserveTokens = resolveEffectiveReserveTokens(model.contextWindow, settings);
 		// The session's context is read again after a compaction, from memory when it is all there (senpi#3968).
-		let persisted = this._persistedContextInMemory() ?? (await this._readPersistedContext());
+		let persisted = this._persistedProjectionToEstimate() ?? (await this.sessionManager.buildSessionProjection());
 		const isOversized = (): boolean => {
 			const contextTokens = this._estimatePrePromptContextTokens(persisted, [
 				...messages,
@@ -13855,7 +13856,7 @@ export class AgentSession {
 		const compacted = await this._runPrePromptCompaction(lastAssistantMessage, false, "pre_prompt");
 		if (!compacted && this._isCompactionDelegated()) return;
 		if (!compacted && this._hasSupersedingCompactionClaim()) return;
-		persisted = this._persistedContextInMemory() ?? (await this._readPersistedContext());
+		persisted = this._persistedProjectionToEstimate() ?? (await this.sessionManager.buildSessionProjection());
 		if (!compacted && !isOversized() && this._isCompactionOnCooldown()) return;
 		if (!compacted || isOversized()) {
 			throw new RequiredCompactionError();
@@ -14065,7 +14066,7 @@ export class AgentSession {
 		if (inlineReason || !usageScope.usageMatchesProjection) {
 			// A loaded entry's structure holds no text to count: the messages come from the session's context (senpi#7775).
 			contextTokens = this._estimatePrePromptContextTokens(
-				this._persistedContextInMemory() ?? (await this._readPersistedContext()),
+				this._persistedProjectionToEstimate() ?? (await this.sessionManager.buildSessionProjection()),
 			);
 		} else {
 			const directContextTokens = assistantMessage.usage ? calculateContextTokens(assistantMessage.usage) : 0;
@@ -14274,7 +14275,7 @@ export class AgentSession {
 		if (!model || !settings.enabled) return false;
 
 		const contextTokens = this._estimatePrePromptContextTokens(
-			this._persistedContextInMemory() ?? (await this._readPersistedContext()),
+			this._persistedProjectionToEstimate() ?? (await this.sessionManager.buildSessionProjection()),
 		);
 		// An explicit user prompt passes the proactive policy in the compaction
 		// extension's before_agent_start, which automatic continuations never emit.
@@ -16606,7 +16607,7 @@ export class AgentSession {
 		const model = this.model;
 		const compactionSettings = this._getCompactionSettings();
 		const contextTokens = this._estimatePrePromptContextTokens(
-			this._persistedContextInMemory() ?? (await this._readPersistedContext()),
+			this._persistedProjectionToEstimate() ?? (await this.sessionManager.buildSessionProjection()),
 		);
 		if (
 			compactionSettings.enabled &&

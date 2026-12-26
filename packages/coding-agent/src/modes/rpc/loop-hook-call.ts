@@ -206,6 +206,7 @@ function readOnlySession(
 		getUsageTotals: unbound("getUsageTotals"),
 		getLeafId: carried === undefined ? unbound("getLeafId") : durable("getLeafId", () => carried.leafId),
 		getLeafEntry: unbound("getLeafEntry"),
+		isOnBranch: unbound("isOnBranch"),
 		getEntry: unbound("getEntry"),
 		getLabel: unbound("getLabel"),
 		getBranch: unbound("getBranch"),

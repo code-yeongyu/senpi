@@ -12,6 +12,20 @@
 
 ### Removed
 
+## [2026.12.26-6] - 2026-12-26
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Ollama Cloud models whose `/api/show` lists `max` in `thinking.values` now offer the `max` thinking level, including tag ids such as `deepseek-v4.1-flash:1214` ([#8847](https://github.com/code-yeongyu/senpi/issues/8847)).
+
+### Removed
+
 ## [2026.12.26-5] - 2026-12-26
 
 ### Breaking Changes

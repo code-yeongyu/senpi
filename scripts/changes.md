@@ -1,3 +1,21 @@
+## 2026-12-25 - The TLA fault script checks every model, side by side (senpi#9421)
+
+### What changed
+
+- `scripts/check-tla-mutations.mjs`: faults for `pty-registry-lifecycle`, `tui-control-retirement`, `openai-ws-cache` and `codemode-idle-park-closed`. Each model runs in its own worker thread, and a failing model no longer stops the others.
+
+### Why
+
+- Four models without faults stopped the script before it checked any model.
+
+### Why an extension could not handle it
+
+- This is a repository validation script.
+
+### Expected merge conflict zones
+
+- NONE: the script is fork-only.
+
 ## 2026-12-22 - The bundled session worker reaches the real Bun runtime modules
 
 ### What changed
