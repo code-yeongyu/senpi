@@ -140,7 +140,7 @@ describe("codemode settings", () => {
 		}
 	});
 
-	it("uses trusted project config before active agent and legacy config", async () => {
+	it("uses project config before global config before defaults", async () => {
 		const root = await mkdtemp(join(tmpdir(), "senpi-codemode-config-"));
 		try {
 			const projectDir = join(root, "project");
@@ -183,7 +183,7 @@ describe("codemode settings", () => {
 		}
 	});
 
-	it("falls back to legacy config when project and active agent config are missing", async () => {
+	it("falls back to global config when project config is missing", async () => {
 		const root = await mkdtemp(join(tmpdir(), "senpi-codemode-config-"));
 		try {
 			const projectDir = join(root, "project");
@@ -223,8 +223,8 @@ describe("codemode settings", () => {
 	});
 
 	it.each([
-		{ name: "prefers the active agent file over the legacy file", sharedDirectory: false, seconds: 200 },
-		{ name: "does not read the project file as user settings", sharedDirectory: true, seconds: 100 },
+		{ name: "prefers active config over legacy", sharedDirectory: false, seconds: 200 },
+		{ name: "ignores shared project config", sharedDirectory: true, seconds: 100 },
 	])("$name when the project is not trusted", async ({ sharedDirectory, seconds }) => {
 		const root = await mkdtemp(join(tmpdir(), "senpi-codemode-config-"));
 		try {

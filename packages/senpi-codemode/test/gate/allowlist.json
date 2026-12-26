@@ -8901,6 +8901,19 @@
 			],
 			"reason": "senpi#9581: a session reload waits for unfinished eval cells. Four contracts cover a detached cell that holds the reload, a cell that never ends and lets it through at its own deadline, a cell whose two writes each run once, and an ended cell whose result never settles. No prompt, schema, helper or import changes.",
 			"changes": []
+		},
+		"senpi#9778": {
+			"additions": [
+				"legacyContracts/test/config.test.ts/codemode settings prefers active config over legacy when the project is not trusted",
+				"legacyContracts/test/config.test.ts/codemode settings ignores shared project config when the project is not trusted",
+				"legacyContracts/test/config.test.ts/codemode settings uses legacy settings instead of resolving a blank agent directory (\"\") against the working directory",
+				"legacyContracts/test/config.test.ts/codemode settings uses legacy settings instead of resolving a blank agent directory (\" \") against the working directory",
+				"legacyContracts/test/config.test.ts/codemode settings reports Invalid JSON without falling back to legacy settings",
+				"legacyContracts/test/config.test.ts/codemode settings reports Invalid codemode settings without falling back to legacy settings",
+				"legacyContracts/test/settings-reach-user.test.ts/Given a settings file with a problem When the active agent directory names a missing Python interpreter, then session startup reports it"
+			],
+			"reason": "senpi#9778: Codemode honors the active agent directory. Seven contracts cover precedence, project trust, empty and whitespace-only paths, invalid settings, and interpreter configuration at session startup. No baseline change.",
+			"changes": []
 		}
 	}
 }
