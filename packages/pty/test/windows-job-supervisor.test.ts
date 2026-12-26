@@ -368,7 +368,8 @@ describe("Windows job supervisor: resolution and isolation", () => {
 		},
 	);
 
-	it("keeps the embedded source in a compiled Bun build", () => {
+	// Compiling takes 2 to 3 s on a hosted Windows machine and has taken more than vitest's default of 5.
+	it("keeps the embedded source in a compiled Bun build", { timeout: 60_000 }, () => {
 		if (spawnSync("bun", ["--version"], { encoding: "utf8" }).status !== 0) return;
 		const directory = mkdtempSync(join(tmpdir(), "senpi-job-embed-"));
 		try {
