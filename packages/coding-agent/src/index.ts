@@ -491,6 +491,7 @@ export {
 	sessionEntryToContextMessages,
 	type ThinkingLevelChangeEntry,
 } from "./core/session-manager.ts";
+export { parseSettingsJson } from "./core/settings-json.ts";
 export {
 	type CompactionModelOverride,
 	type CompactionSettings,
@@ -500,8 +501,14 @@ export {
 	type PackageSource,
 	type QuietStartup,
 	type RetrySettings,
+	resolveSettingsSource,
+	type Settings,
+	type SettingsFormat,
 	SettingsManager,
 	type SettingsManagerCreateOptions,
+	type SettingsScope,
+	type SettingsSourceReason,
+	type SettingsSourceSelection,
 	type TuiMode,
 } from "./core/settings-manager.ts";
 // Skills
