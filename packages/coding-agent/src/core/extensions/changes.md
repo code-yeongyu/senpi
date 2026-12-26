@@ -1,3 +1,21 @@
+## 2026-12-25 - Extension grants are described without examples
+
+### What changed
+
+- `types.ts`: the comment on `session.grants` names no extension grant.
+
+### Why
+
+- A grant the engine does not enforce has an effect only where an extension checks it.
+
+### Why an extension could not handle it
+
+- The text and the constants are the engine's own.
+
+### Expected merge conflict zones
+
+- LOW: the changed comment.
+
 ## 2026-12-25 - A command context's replacement names its generation (senpi#9665)
 
 ### What changed

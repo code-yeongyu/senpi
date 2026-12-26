@@ -78,8 +78,8 @@ export type EffectBegin = { readonly replay: EffectStatus } | { readonly record:
 export class EffectLedger {
 	private readonly records = new Map<string, RpcEffectRecord>();
 	private modelTail?: Promise<unknown>;
-	/** Cancels only a queued selection, never the turn it waits for. */
-	waitingModel?: () => void;
+	/** A selection that waits for the running turn or compaction; `cancel` drops only it, never what it waits for. */
+	waitingModel?: { readonly target: { readonly provider: string; readonly id: string }; readonly cancel: () => void };
 
 	/** Serialize model admission and idle delivery across connections, not across durable sessions. */
 	async orderModel<T>(work: () => Promise<T>): Promise<T> {
@@ -140,6 +140,12 @@ export class EffectLedger {
 					ledger.transition(record.effectId, "failed", { outcome: EFFECT_OUTCOMES.setModelDroppedByReplace });
 			}
 		});
+	}
+
+	/** The model a waiting selection will switch to, WITHOUT opening a ledger. */
+	static waitingModelOf(session: AgentSession): { provider: string; id: string } | undefined {
+		const target = ledgers.get(session)?.waitingModel?.target;
+		return target && { ...target };
 	}
 
 	static forSession(session: AgentSession): EffectLedger {

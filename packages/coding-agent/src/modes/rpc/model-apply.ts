@@ -24,7 +24,13 @@ interface Delivery {
 export function deliverModel(
 	session: AgentSession,
 	ledger: EffectLedger | undefined,
-	request: { id?: string; effectId?: string; expectedDurableSessionId?: string },
+	request: {
+		id?: string;
+		effectId?: string;
+		expectedDurableSessionId?: string;
+		provider: string;
+		modelId: string;
+	},
 	sessionId: string | undefined,
 	record: (update: ReceiptUpdate) => EffectStatus | undefined,
 	select: (delivery?: Delivery) => Promise<RpcResponse>,
@@ -46,6 +52,7 @@ export function deliverModel(
 				waitForIdle(
 					session,
 					ledger,
+					{ provider: request.provider, id: request.modelId },
 					current,
 					(outcome) => {
 						record({ state: "failed", patch: { outcome } });
@@ -69,6 +76,7 @@ export function deliverModel(
 function waitForIdle(
 	session: AgentSession,
 	ledger: EffectLedger,
+	target: { readonly provider: string; readonly id: string },
 	current: () => boolean,
 	cancel: (outcome: EffectOutcome) => void,
 	resume: () => Promise<RpcResponse>,
@@ -76,22 +84,42 @@ function waitForIdle(
 	const clear = () => {
 		unsubscribe();
 		removeDispose();
-		if (ledger.waitingModel === supersede) ledger.waitingModel = undefined;
+		if (ledger.waitingModel === waiting) ledger.waitingModel = undefined;
 	};
 	const supersede = () => {
 		clear();
 		if (current()) cancel(EFFECT_OUTCOMES.setModelSuperseded);
 	};
+	const waiting = { target, cancel: supersede };
 	const removeDispose = session.onDispose(clear);
 	const wake = () => {
 		void ledger.orderModel(async () => {
-			if (ledger.waitingModel !== supersede) return;
+			if (ledger.waitingModel !== waiting) return;
 			clear();
 			if (current()) await resume();
 		});
 	};
+	// Compaction settling without an active streaming turn does not emit agent_idle (senpi#3931).
+	// Waiting on session work means a set_model deferred during compaction applies once compaction
+	// AND any continuation holding _sessionWorkBarrier settle (preserving applyIdleSessionModel's
+	// busy-while-hasSessionWork contract from senpi#8771).
+	const wakeAfterSessionWork = () => {
+		void session.waitForSessionWork().then(
+			() => {
+				if (ledger.waitingModel === waiting) wake();
+			},
+			() => {
+				if (ledger.waitingModel !== waiting) return;
+				clear();
+				if (current()) cancel({ kind: "error" });
+			},
+		);
+	};
 	const unsubscribe = session.subscribe((event) => {
-		if (
+		// A compaction pauses the run it goes on with; nobody stopped the turn this selection waits for (senpi#9649).
+		if (event.type === "agent_end" && session.currentAbortSource === "system" && session.isCompacting) {
+			wakeAfterSessionWork();
+		} else if (
 			event.type === "session_abort" ||
 			(event.type === "agent_end" && (event.aborted || session.currentAbortSource !== undefined))
 		) {
@@ -103,21 +131,6 @@ function waitForIdle(
 			wake();
 		}
 	});
-	ledger.waitingModel = supersede;
-	// Compaction settling without an active streaming turn does not emit agent_idle (senpi#3931).
-	// Waiting on session work means a set_model deferred during compaction applies once compaction
-	// AND any continuation holding _sessionWorkBarrier settle (preserving applyIdleSessionModel's
-	// busy-while-hasSessionWork contract from senpi#8771).
-	if (!session.isStreaming && session.isCompacting) {
-		void session.waitForSessionWork().then(
-			() => {
-				if (ledger.waitingModel === supersede) wake();
-			},
-			() => {
-				if (ledger.waitingModel !== supersede) return;
-				clear();
-				if (current()) cancel({ kind: "error" });
-			},
-		);
-	}
+	ledger.waitingModel = waiting;
+	if (!session.isStreaming && session.isCompacting) wakeAfterSessionWork();
 }

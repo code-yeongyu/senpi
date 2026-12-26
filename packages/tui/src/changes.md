@@ -1,3 +1,50 @@
+## 2026-12-23 - Fullscreen paints at the display's refresh rate, with less work per frame
+
+### What changed
+
+- `packages/tui/src/frame-scheduler.ts`, `packages/tui/src/tui.ts`: `FrameScheduler` replaces the five paths that each kept the render flags and timer. Frames that follow each other sit on a fixed grid, so late timers no longer add up. A forced frame also waits for the terminal to take earlier output. In fullscreen, a frame for typed input waits for its slot.
+- `packages/tui/src/tui-alt-screen.ts`, `packages/tui/src/display-refresh-rate.ts`: fullscreen paints at the refresh rate of the display the terminal is on. It reads the rate at start, on focus, on a resize and at most every five seconds while keys arrive. `setMaxRenderFps` is an upper limit over SSH and does not apply otherwise; `maxRenderFps` reports the resulting rate. An unknown rate (SSH, Linux, Windows) counts as 60Hz.
+- `packages/tui/src/scroll-region.ts`: a scroll has the terminal move the rows it already shows and writes only the others. Frames with images keep the full write.
+- `packages/tui/src/layout.ts`, `packages/tui/src/tui.ts`: `requestRender(false, TRANSCRIPT_RENDER)` asks for a frame that changes only the primary scroll view; everything around it keeps what it rendered last. Any other request renders everything.
+- `packages/tui/src/components/markdown.ts`: a reply that grows lexes only the text after its settled blocks. Link definitions, tabs, display math and stateful HTML tags lex the whole text as before.
+- `packages/tui/src/ticker-clock.ts`: `steadyInterval`, an interval timer whose lateness does not add up. The clock's tickers faster than its grid use it.
+- `packages/tui/src/native-platform.ts`: the helper type gains `getDisplayRefreshRate`.
+- `packages/tui/src/index.ts`: exports `TRANSCRIPT_RENDER` and `steadyInterval`.
+- `packages/tui/src/wheel-scroll.ts`: the SSH check moved to `ssh-session.ts`.
+
+### Why
+
+- Frames were out of step with displays other than 60Hz and 120Hz, and a scroll rewrote every transcript row and rendered the whole dock again.
+
+### Why an extension could not handle it
+
+- The render scheduler, the alternate screen and the Markdown lexer are internal to the TUI.
+
+### Expected merge conflict zones
+
+- MEDIUM: `requestRender`, `scheduleRender`, `start` and `stop` in `tui.ts`; `paintScreen` in `tui-alt-screen.ts`.
+- LOW: `renderLayoutFrame` in `layout.ts`; the lex call in `markdown.ts`.
+
+## 2026-11-21 - Detect Rex terminal Kitty graphics and OSC 8 hyperlinks (senpi#7152)
+
+### What changed
+
+- `packages/tui/src/tmux-image-capability.ts`: adds `isRexTermName` (matching `rex`, `xterm-rex`, and `xterm-rex-*` without matching unrelated substrings) and adds `"rex"` to `TmuxKittyTerminal`, `parseTmuxKittyTerminalOverride`, and `identifyTmuxKittyClient` with placeholder placement.
+- `packages/tui/src/terminal-capabilities.ts`: `detectTerminalCapabilities` recognizes Rex via `TERM_PROGRAM=rex` (outside `tmux`/`screen`) or `isRexTermName(TERM)` and returns `{ images: "kitty", trueColor: true, hyperlinks: true, kittyUnicodePlaceholders: true }`. `outerKittyGraphicsMode` also classifies Rex termnames as `"placeholder"`.
+- `packages/tui/src/terminal-image.ts`: `detectCapabilitiesFromEnvironment` recognizes Rex via `TERM_PROGRAM=rex` or `isRexTermName(TERM)` and returns `{ images: "kitty", trueColor: true, hyperlinks: true }`.
+
+### Why
+
+- Rex (libghostty-backed terminal multiplexer) sets `TERM_PROGRAM=rex` locally and `TERM=xterm-rex` locally and over SSH (when `TERM_PROGRAM` is not forwarded). Without recognition, both detectors fell back to `{ images: null, hyperlinks: false }`, disabling inline Kitty graphics and clickable OSC 8 links even though Rex supports both including Kitty Unicode virtual placements (`U=1`).
+
+### Why an extension could not handle it
+
+- Terminal capability detection lives in `packages/tui` and runs before extensions load; extensions cannot register built-in terminal matchers in `detectCapabilitiesFromEnvironment`, `detectTerminalCapabilities`, or `decideTmuxImageCapability`.
+
+### Expected merge conflict zones
+
+- LOW: the Ghostty neighbourhood in `packages/tui/src/terminal-capabilities.ts`, `packages/tui/src/terminal-image.ts`, and `packages/tui/src/tmux-image-capability.ts`.
+
 ## 2026-12-24 - A slow `@` file search shows what it found, then every match (senpi#9571)
 
 ### What changed

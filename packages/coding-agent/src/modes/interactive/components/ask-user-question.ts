@@ -214,9 +214,12 @@ export class AskUserQuestionComponent extends Container implements Focusable {
 		if (this.state.focus === "own-answer") {
 			const live = this.ownAnswerInput.getValue().trim();
 			if (live !== "") {
+				const question = this.state.activeQuestion;
+				// A multi-select draft keeps its ticked options beside the typed note (senpi#8211).
+				const selected = question.multiSelect ? this.state.selectedFor(question.id) : [];
 				draft.answers = {
 					...draft.answers,
-					[this.state.activeQuestion.id]: { selected: [], text: live },
+					[question.id]: { selected, text: live },
 				};
 			}
 		}

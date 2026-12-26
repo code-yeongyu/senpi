@@ -187,8 +187,13 @@ function rememberUnansweredAttempt(
 	servedLineage: ContinuityBinding | undefined,
 ): void {
 	if (isEndedEntry(entry)) return;
-	if (servedLineage !== undefined && servedLineage.accountName !== entry.accountName) rememberBinding(servedLineage);
-	else rememberRetryCheckpoint(entry, hashes);
+	if (servedLineage === undefined || servedLineage.accountName === entry.accountName) {
+		rememberRetryCheckpoint(entry, hashes);
+		return;
+	}
+	// An attempt that resumed the same transcript may have recorded a tool there before it failed.
+	const sameTranscript = servedLineage.sdkSessionId === entry.sdkSessionId;
+	rememberBinding(sameTranscript ? { ...servedLineage, promptRecord: entry.promptRecord } : servedLineage);
 }
 
 export function createSessionTurnAttempt(

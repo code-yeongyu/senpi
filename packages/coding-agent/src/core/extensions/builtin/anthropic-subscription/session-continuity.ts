@@ -50,6 +50,8 @@ export type ContinuityDecisionInput = {
 	invalidationReason?: string;
 	/** Digest of the access token this turn's attempt authenticates with. */
 	credentialDigest?: string;
+	/** Set when a tool text Claude Code recorded for this lineage has changed: how the new one reaches the model. */
+	changedToolTextRemedy?: "requery" | "reseed";
 };
 
 export type ContinuityDecision =
@@ -286,13 +288,20 @@ function decideFromBinding(input: ContinuityDecisionInput, binding: ContinuityBi
 /**
  * Resume-first except after senpi compaction, which replaces the SDK transcript
  * with the compacted context. Only compaction, a missing transcript, an
- * unrecoverable boundary, a model identity drift, or account
+ * unrecoverable boundary, a changed text of a tool added mid-conversation, a model identity drift, or account
  * drift on the config-dir lane on a persisted binding reaches `flatten`; every other
  * divergence resolves to `fork` (same lineage, new branch) or `reattach` (same
  * session, new query).
  */
 export function decideNativeContinuity(input: ContinuityDecisionInput): ContinuityDecision {
-	return withRecordedInvalidation(decideFromState(input), input);
+	return withRecordedInvalidation(withCurrentToolTexts(decideFromState(input), input), input);
+}
+
+/** Claude Code sends an announced tool as recorded whatever a resumed query passes, so only a new transcript drops it. */
+function withCurrentToolTexts(decision: ContinuityDecision, input: ContinuityDecisionInput): ContinuityDecision {
+	if (input.changedToolTextRemedy !== "reseed") return decision;
+	if (decision.kind !== "reattach" && decision.kind !== "fork") return decision;
+	return { kind: "flatten", reason: "toolset_changed" };
 }
 
 function decideFromState(input: ContinuityDecisionInput): ContinuityDecision {
@@ -347,6 +356,11 @@ function decideFromState(input: ContinuityDecisionInput): ContinuityDecision {
 			from: entry.sentCount,
 			reason: "credential_refreshed",
 		};
+	}
+
+	// A live model switch changes the text of Claude Code's built-in tools without a drift above.
+	if (input.changedToolTextRemedy !== undefined) {
+		return { kind: "reattach", sdkSessionId: entry.sdkSessionId, from: entry.sentCount, reason: "toolset_changed" };
 	}
 
 	return { kind: "delta", from: entry.sentCount };

@@ -1,3 +1,79 @@
+## 2026-12-26 - A waiting set_model is visible and survives a compaction's pause (senpi#9649)
+
+### What changed
+
+- `effect-ledger.ts`, `model-apply.ts`, `handlers-model.ts`: a waiting selection carries its target; an `agent_end` that a compaction caused does not cancel it.
+- `rpc-session-state.ts`: `pendingModelSwitch` names that target.
+
+### Why
+
+- Clients could not see that a switch was waiting, and a pause was taken for a stop.
+
+### Why an extension could not handle it
+
+- This is the RPC surface itself.
+
+### Expected merge conflict zones
+
+- LOW: `waitForIdle`.
+
+## 2026-12-20 - Share the installation device-ID callback with fresh RPC login (senpi#9090)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/connection-handler.ts` references the session's readonly device-ID callback for fresh `AuthStorage.login`; reauthorization relies on the attached runtime callback.
+
+### Why
+
+- Fresh RPC login cannot use `ModelRuntime.login`, but it must resolve the session's installation identity without adding a second runtime settings edge. The session callback keeps RPC correct when the runtime was created without settings.
+
+### Why an extension could not handle it
+
+- `login_start` is an RPC-owned command and directly selects between `ModelRuntime.login` and `AuthStorage.login`.
+
+### Expected merge conflict zones
+
+- LOW: the `startLogin` login option forwarding in `packages/coding-agent/src/modes/rpc/connection-handler.ts`.
+
+## 2026-11-08 - A synchronously throwing dispose no longer leaks the close grace timer (senpi#5929)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/session-router-close.ts`: `disposeWithinGrace` wraps `binding.dispose()` in an async wrapper (same shape as `abortForHostShutdownWithin`), so a synchronous throw becomes a rejection and the race's `finally` still clears the grace timer; the error still reaches `finalizeClose`'s catch and is logged.
+- `packages/coding-agent/test/suite/regressions/issue-5929-close-grace-timer.test.ts`: new. Drives `finalizeClose` under fake timers with a synchronously throwing dispose and asserts no timer stays armed.
+- Registry fakes in `test/suite/rpc-multi-session-close.test.ts`, `test/rpc-multi-session.test.ts`, `test/rpc-open-bypath-record-clear.test.ts`, `test/rpc-tool-media-session-scope.test.ts` now carry `closeGraceMs: 2_000`, so those tests exercise the normal grace path instead of the ~0 ms late path.
+
+### Why
+
+- A dispose that throws synchronously (for example from `toolSpans.closeAll()` in `session-binding.ts`) left the grace timer armed for up to `closeGraceMs` while the error was already handled, and registry fakes without `closeGraceMs` armed `setTimeout(..., undefined)`, so their tests only passed because dispose settled before the first macrotask.
+
+### Why an extension could not handle it
+
+- The close path's grace window and the registry's `closeGraceMs` live in the RPC host core, before any extension loads.
+
+### Expected merge conflict zones
+
+- LOW: the `disposeWithinGrace` body in `session-router-close.ts`.
+
+## 2026-12-25 - Remembered permission rules can be listed and removed (senpi#8870)
+
+### What changed
+
+- `remembered-permissions.ts`: reads and changes the store without blocking the host, under that lock; the host commands `list_remembered_permissions` and `remove_remembered_permission`, capability `remembered_permissions`, class `device_admin`.
+- `rpc-host-command-types.ts`, `rpc-host-response-types.ts`, `session-command-router.ts`, `session-router-routing.ts`, `method-classes.ts`, `method-classes-schema-host.ts`, `method-effects.ts`, `host-capabilities.ts`: their entries.
+
+### Why
+
+- A client must show a person the "Always allow" rules of a project and take them back, without editing the store file.
+
+### Why an extension could not handle it
+
+- The store and the sessions' copies belong to the permission system, and host commands are the engine's own.
+
+### Expected merge conflict zones
+
+- LOW: the command tables.
+
 ## 2026-12-25 - get_available_models rows carry releaseDate (senpi#9674)
 
 ### What changed

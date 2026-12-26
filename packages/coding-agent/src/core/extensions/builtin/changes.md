@@ -1,3 +1,17 @@
+## 2026-12-14 - Multi-select answers report the user's note beside the picks (senpi#8211)
+
+### What changed
+- `packages/coding-agent/src/core/extensions/builtin/ask-user/format.ts`: new `noteBesidePicks()`; `answerBody()` takes the question instead of its options and renders `picks; <note>` for a multi-select answer whose text is not one of the picks, the note placed through `words.typed`; `selectedAnswers()` appends the note to the codex details. Single-select answers and answers to questions missing from the request render as before.
+
+### Why
+A picked option made the formatter ignore typed text, so a note typed beside ticked options never reached the model even when the answer carried it.
+
+### Why an extension could not handle it
+This is the ask-user builtin's own result formatter.
+
+### Expected merge conflict zones
+- LOW: `typedText()`, `answerBody()`, `selectedAnswers()` and their call sites in `format.ts`.
+
 ## 2026-12-25 - The moved-path guard skips the names below a missing folder (senpi#9642)
 
 ### What changed

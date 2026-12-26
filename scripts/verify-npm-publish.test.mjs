@@ -31,6 +31,12 @@ const json = (response, status, body) => {
 
 const packageName = "@code-yeongyu/senpi";
 const version = "2026.12.20-99";
+/** Both documents of a listed version in one, naming its file on the registry that answers. */
+const listing = (request) => ({
+	version,
+	"dist-tags": { latest: version },
+	dist: { tarball: `http://${request.headers.host}/file.tgz` },
+});
 
 describe("npm publish registry readback", () => {
 	it("fails closed when the registry stays missing or stale through the deadline", async () => {
@@ -44,9 +50,9 @@ describe("npm publish registry readback", () => {
 	});
 
 	it("waits through two stale polls, then succeeds on HTTP 200 plus matching latest", async () => {
-		await withRegistry((_request, response, count) => {
+		await withRegistry((request, response, count) => {
 			if (count <= 4) return json(response, 200, { "dist-tags": { latest: "old" } });
-			return json(response, 200, { version, "dist-tags": { latest: version } });
+			return json(response, 200, listing(request));
 		}, async (registry, requests) => {
 			const result = await verifyNpmPublish({ packages: [packageName], version, registry, deadlineMs: 500, pollIntervalMs: 1 });
 			assert.equal(result.version, version);
@@ -65,8 +71,29 @@ describe("npm publish registry readback", () => {
 	});
 	const served = (attested) => (request, response) => {
 		if (request.url.includes("/-/npm/v1/attestations/")) return json(response, 200, provenance(attested));
-		return json(response, 200, { version, "dist-tags": { latest: version } });
+		return json(response, 200, listing(request));
 	};
+
+	it("waits for the tarball of a version that is already listed as latest", async () => {
+		let asked = 0;
+		await withRegistry((request, response) => {
+			if (!request.url.startsWith("/file.tgz")) return json(response, 200, listing(request));
+			asked += 1;
+			return json(response, asked < 3 ? 404 : 200, {});
+		}, async (registry) => {
+			const result = await verifyNpmPublish({ packages: [packageName], version, registry, deadlineMs: 5_000, pollIntervalMs: 1 });
+			assert.equal(result.attempts, 3);
+		});
+	});
+
+	it("fails closed when the tarball never appears", async () => {
+		await withRegistry((request, response) => json(response, request.url.startsWith("/file.tgz") ? 404 : 200, listing(request)), async (registry) => {
+			await assert.rejects(
+				verifyNpmPublish({ packages: [packageName], version, registry, deadlineMs: 35, pollIntervalMs: 5 }),
+				/listed, tarball HTTP 404/,
+			);
+		});
+	});
 
 	it("fails when published provenance names a commit other than the release tag's", async () => {
 		await withRegistry(served("b".repeat(40)), async (registry) => {
