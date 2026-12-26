@@ -12,7 +12,7 @@ export type Opened = { sessionId: string; state: { sessionFile: string } };
 export const NO_ID = "00000000-0000-7000-8000-000000000000";
 /** Host commands carry no `sessionId` routing envelope; every other method is routed to the fresh session. */
 const HOST_METHODS = new Set(
-	"get_protocol_info open_session park_session claim_session close_session release_session unload_session detach_connection get_subscription_limits list_sessions find_session retire_session subscribe_sessions unsubscribe_sessions set_session_context set_telemetry_consent warm attach_session release_attachment reclaim_session move_session list_hands select_hand".split(
+	"get_protocol_info open_session park_session claim_session close_session release_session unload_session detach_connection get_subscription_limits list_sessions find_session list_remembered_permissions remove_remembered_permission retire_session subscribe_sessions unsubscribe_sessions set_session_context set_telemetry_consent warm attach_session release_attachment reclaim_session move_session list_hands select_hand".split(
 		" ",
 	),
 );
@@ -35,7 +35,7 @@ export const TODAY: { readonly [M in RpcCommand["type"]]: string } = {
 		'{"sessionId":"$SID","reason":"takeover"} => ok{attachments,dropped,released,session_id,session_path}',
 	unload_session: '{"sessionId":"$SID"} => ok{outcome,sessionPath}',
 	detach_connection: "ok{deferred,deferredReasons}",
-	get_subscription_limits: "ok{accounts}",
+	get_subscription_limits: "ok{accounts,readings}",
 	list_sessions: "ok{sessions}",
 	list_session_spawns:
 		'{"sessionId":"$SID","watch":false} => ok{active,durableSessionId,exited,hostGeneration,hostInstanceId,omittedActive,omittedExited,seq,streamId}',
@@ -56,6 +56,8 @@ export const TODAY: { readonly [M in RpcCommand["type"]]: string } = {
 		'{"sessionPath":"$PATH","durableSessionId":"$NO","expectedHostInstance":"$NO"} => no:session_identity_mismatch:session_identity_mismatch',
 	move_session: '{"op":"status","moveId":"$NO"} => ok{reason,state}',
 	find_session: '{"durableSessionId":"$NO"} => ok{unknown}',
+	list_remembered_permissions: '{"cwd":"$TMP"} => ok{rules}',
+	remove_remembered_permission: '{"cwd":"$TMP","all":true} => ok{removed}',
 	retire_session: '{"durableSessionId":"$NO"} => no:session_not_found:session_not_found',
 	prompt: '{"message":"Hello."} => ok{disposition,turnId}',
 	release_tool_barrier: '{"barrierId":"$NO"} => ok{released}',

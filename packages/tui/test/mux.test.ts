@@ -2,7 +2,17 @@ import assert from "node:assert";
 import { afterEach, describe, it } from "node:test";
 import { isMultiplexerSession, useLegacyMuxRender, viewportRenderEnabled } from "../src/mux.ts";
 
-const ENV_KEYS = ["TMUX", "TMUX_PANE", "STY", "ZELLIJ", "PI_TUI_LEGACY_MUX_RENDER", "PI_TUI_VIEWPORT_RENDER"] as const;
+const ENV_KEYS = [
+	"TMUX",
+	"TMUX_PANE",
+	"STY",
+	"ZELLIJ",
+	"HERDR_PANE_ID",
+	"HC_TERMINAL_ID",
+	"HERDR_ENV",
+	"PI_TUI_LEGACY_MUX_RENDER",
+	"PI_TUI_VIEWPORT_RENDER",
+] as const;
 
 type EnvKey = (typeof ENV_KEYS)[number];
 
@@ -35,13 +45,16 @@ afterEach(() => {
 
 describe("isMultiplexerSession", () => {
 	it("returns true when each multiplexer environment variable is set alone", () => {
-		for (const key of ["TMUX", "TMUX_PANE", "STY", "ZELLIJ"] as const) {
+		for (const key of ["TMUX", "TMUX_PANE", "STY", "ZELLIJ", "HERDR_PANE_ID", "HC_TERMINAL_ID"] as const) {
 			clearEnv();
 
 			process.env[key] = "x";
 
 			assert.equal(isMultiplexerSession(), true, key);
 		}
+		clearEnv();
+		process.env.HERDR_ENV = "1";
+		assert.equal(isMultiplexerSession(), true, "HERDR_ENV=1");
 	});
 
 	it("returns false when multiplexer environment variables are unset", () => {
@@ -50,12 +63,15 @@ describe("isMultiplexerSession", () => {
 		assert.equal(isMultiplexerSession(), false);
 	});
 
-	it("returns false for empty multiplexer environment strings", () => {
+	it("returns false for empty multiplexer environment strings and non-1 HERDR_ENV", () => {
 		clearEnv();
 		process.env.TMUX = "";
 		process.env.TMUX_PANE = "";
 		process.env.STY = "";
 		process.env.ZELLIJ = "";
+		process.env.HERDR_PANE_ID = "";
+		process.env.HC_TERMINAL_ID = "";
+		process.env.HERDR_ENV = "0";
 
 		assert.equal(isMultiplexerSession(), false);
 	});

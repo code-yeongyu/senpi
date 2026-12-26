@@ -36,6 +36,7 @@ export class RetryFallbackController {
 	private readonly deps: RetryFallbackControllerDeps;
 	private readonly triedSelectors = new Set<string>();
 	private state: ActiveFallbackState | undefined;
+	private requested: Model<Api> | undefined;
 	private lastExhaustedChainKey: string | undefined;
 	// A fallback forced by a network blip serves out its turn; only the next turn boundary reverts it.
 	private heldForNetworkBlip = false;
@@ -173,13 +174,30 @@ export class RetryFallbackController {
 
 	/** Before agent_end no hold has been recorded yet. Preview it rather than excluding the whole gateway. */
 	canTryAfterLimit(message: AssistantMessage): boolean {
-		const failed = { provider: message.provider, id: message.model };
+		const failed = this.askedModel(message);
 		const preview = this.unusable.previewLimit(failed, message);
 		return this.nextCandidate(false, false, undefined, preview) !== undefined;
 	}
 
 	limitScope(message: AssistantMessage): UsageLimitScope | undefined {
-		return this.unusable.scope({ provider: message.provider, id: message.model }, message);
+		return this.unusable.scope(this.askedModel(message), message);
+	}
+
+	/** Notes the model each request is prepared for, so its response is credited there even after a switch. */
+	noteRequested(model: Model<Api>): void {
+		this.requested = model;
+	}
+
+	/**
+	 * The model `message` answers for. A provider names the request id, which a catalog alias such as `x-fast` shares
+	 * with `x`, so a response that names it belongs to the alias the request was prepared for (senpi#9580).
+	 */
+	askedModel(message: AssistantMessage): Pick<Model<Api>, "provider" | "id"> {
+		const { requested } = this;
+		return requested?.provider === message.provider &&
+			this.deps.registry.getUpstreamModelId?.(requested) === message.model
+			? requested
+			: { provider: message.provider, id: message.model };
 	}
 
 	/**
@@ -393,6 +411,21 @@ export class RetryFallbackController {
 		return true;
 	}
 
+	/**
+	 * Whether the current model's circuit is open from a failure this session recorded (or an
+	 * exhausted verdict every session shares), so its first provider-health failure must return to the
+	 * chain instead of spending the same-model retry budget (senpi#9431). Under the default `turn`
+	 * revert policy the next turn starts on the chosen model; that request is the probe.
+	 */
+	knownOpenFailureOnCurrentModel(): boolean {
+		if (this.deps.getSettings().retryReasons || !this.deps.circuits) return false;
+		const current = this.deps.getCurrentSelector();
+		if (!current) return false;
+		const base = formatSelector(current.model);
+		if (!this.ownFailures.has(base) && !this.probes.isExhausted(base)) return false;
+		return this.probes.governs(base);
+	}
+
 	async tryFallback(
 		reason: FallbackReason,
 		failure: CircuitFailure & { refusedProvider?: string; modelConfig?: boolean },
@@ -532,6 +565,7 @@ export class RetryFallbackController {
 			originalThinkingLevel: prior?.originalThinkingLevel ?? current.thinkingLevel,
 			lastAppliedThinkingLevel: thinking,
 			...pin,
+			rungsNameTiers: prior?.rungsNameTiers ?? this.namesBothTiers(current.model, candidate.chainKey),
 			...(pinnedUntil === undefined ? {} : { pinnedUntil }),
 		};
 		const scope = revertPolicy === "turn" ? "turn" : "session";
@@ -539,6 +573,51 @@ export class RetryFallbackController {
 		const applied = { from, to, chainKey: candidate.chainKey, reason, scope, ...limited } as const;
 		this.deps.logger.info("fallback_applied", applied);
 		this.deps.emit({ type: "retry_fallback_applied", ...applied });
+	}
+
+	/** Whether `model` is a `-fast` model and the chain names the base model it is paired with. */
+	private namesBothTiers(model: Model<Api>, chainKey: string): boolean {
+		return (this.canonicalChains()[chainKey] ?? []).some((entry) => {
+			const selector = parseFallbackSelector(entry, this.deps.registry);
+			const rung = selector && this.deps.registry.find(selector.provider, selector.id);
+			const fast = rung && fastSiblingOption(this.deps.registry, rung).fastSibling;
+			return fast?.provider === model.provider && fast.id === model.id;
+		});
+	}
+
+	/** Whether the session's own list of reasons, if it has one, lets a request that failed this way change models. */
+	permitsFallback(errorMessage: string): boolean {
+		const reasons = this.deps.getSettings().retryReasons;
+		return reasons === undefined || permitsSessionFallback(reasons, errorMessage);
+	}
+
+	/**
+	 * Ordered usable fallback models for `current` when a request outside the turns fails: a compaction, a branch
+	 * summary or a session title (senpi#9308).
+	 * Read-only: never mutates the active fallback episode or session model.
+	 */
+	compactionFallbackCandidates(current: Model<Api>, thinkingLevel?: ThinkingLevel, maxCandidates = 4): Model<Api>[] {
+		const chainKey = this.managedChainKey({ model: current, thinkingLevel });
+		if (!chainKey) return [];
+		const entries = this.canonicalChains()[chainKey];
+		if (!entries) return [];
+		const currentBase = baseSelector(current);
+		const seen = new Set<string>([currentBase]);
+		const out: Model<Api>[] = [];
+		for (const entry of entries) {
+			const selector = parseFallbackSelector(entry, this.deps.registry);
+			if (!selector) continue;
+			const base = baseSelector(selector);
+			if (seen.has(base)) continue;
+			seen.add(base);
+			const model = this.deps.registry.find(selector.provider, selector.id);
+			if (!model) continue;
+			if (!this.deps.isAuthAvailable(model.provider)) continue;
+			if (this.unusable.isUnusable(model)) continue;
+			out.push(model);
+			if (out.length >= maxCandidates) break;
+		}
+		return out;
 	}
 
 	/**

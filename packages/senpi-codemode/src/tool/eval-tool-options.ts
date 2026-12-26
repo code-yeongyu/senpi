@@ -6,6 +6,7 @@ import type {
 	KernelPreludeContribution,
 	ToolDefinition,
 } from "@code-yeongyu/senpi";
+import type { BindingSession } from "../bridge/host-call-contract.ts";
 import type { EvalSchemaToolInfo } from "../bridges/schema-bridge.ts";
 import type { CompletionRequest, CompletionResult } from "../completion/handler.ts";
 import type { ResolvedCodemodeSettings } from "../config/settings.ts";
@@ -30,6 +31,7 @@ import type {
 } from "./types.ts";
 
 export interface CreateEvalToolOptions {
+	readonly bindings?: BindingSession;
 	readonly enabledLanguages: EnabledEvalLanguages;
 	readonly kernelManager: EvalKernelManager;
 	/** Idle time an interactive (detach-behavior) call blocks the agent loop before the cell detaches. */

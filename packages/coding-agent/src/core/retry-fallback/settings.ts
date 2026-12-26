@@ -24,6 +24,11 @@ export interface RetrySettings {
 	baseDelayMs?: number;
 	/** Hard ceiling on one agent-level retry wait, applied after profile/hint/jitter planning; default: 60000. */
 	maxAgentDelayMs?: number;
+	/**
+	 * Total provider attempt time one turn may spend on one model's failed attempts before the
+	 * fallback chain is tried; default: 300000 (one default first-byte window). 0 disables.
+	 */
+	maxSameModelWaitMs?: number;
 	provider?: ProviderRetrySettings;
 	providers?: Record<string, import("./profile-override.ts").RetryPolicyOverride>;
 	modelFallback?: boolean;
@@ -48,6 +53,8 @@ export interface ResolvedRetryFallbackSettings {
 	revertPolicy: FallbackRevertPolicy;
 	modelConfigFallback: boolean;
 	retryReasons?: readonly SessionRetryReason[];
+	/** True when the chains came from a session-only policy profile (open_session.retryFallback, set_retry_fallback, applyOverrides). */
+	sessionPolicy: boolean;
 }
 
 /**
@@ -61,24 +68,26 @@ export interface ResolvedRetryFallbackSettings {
  * vendor mid-turn and could rank a guaranteed-refusal OAuth lane first. There is still
  * deliberately no wildcard lane.
  *
- * Opus 5.5 is the one chain that leaves Anthropic, by the owner's order (senpi#6699): Fable 5.2
+ * Opus 5.6 and 5.5 are the chains that leave Anthropic, by the owner's order (senpi#6699): Fable 5.2
  * at medium effort, then Kimi K3.1 Pro at max (its highest level), and nothing after. No Opus
  * rung follows, since Anthropic meters Opus on its own quota window and a rate limit on
- * Opus 5.5 also holds every other Opus rung on that account (senpi#6385).
+ * one Opus release also holds every other Opus rung on that account (senpi#6385). Fable and Astra
+ * chains keep Opus 5.5 behind 5.6 for providers whose catalog has no 5.6 row yet.
  *
  * Rungs stay on current-generation Opus: a Claude session must never step down to
  * `claude-opus-4-8` or `claude-opus-4-6` (senpi#3727).
  */
 export const DEFAULT_FALLBACK_CHAINS: FallbackChains = {
 	// Fable rungs carry no explicit level so fallback inherits the session's current thinking effort (senpi#4103).
-	"claude-fable-5-2": ["claude-opus-5-5", "claude-opus-5"],
-	"claude-fable-5-1": ["claude-opus-5-5", "claude-opus-5"],
-	"claude-fable-5": ["claude-opus-5-5", "claude-opus-5"],
+	"claude-fable-5-2": ["claude-opus-5-6", "claude-opus-5-5", "claude-opus-5"],
+	"claude-fable-5-1": ["claude-opus-5-6", "claude-opus-5-5", "claude-opus-5"],
+	"claude-fable-5": ["claude-opus-5-6", "claude-opus-5-5", "claude-opus-5"],
+	"claude-opus-5-6": ["claude-fable-5-2:medium", "kimi-k3.1-pro:max"],
 	"claude-opus-5-5": ["claude-fable-5-2:medium", "kimi-k3.1-pro:max"],
 	// A spent OpenAI account ended every GPT Astra turn with no fallback at all (senpi#8758). The older Astra on the
 	// same account is skipped once that account is known spent, so the chain still reaches another vendor.
-	"gpt-6.3-astra": ["gpt-6.2-astra", "claude-opus-5-5"],
-	"gpt-6.2-astra": ["claude-opus-5-5"],
+	"gpt-6.3-astra": ["gpt-6.2-astra", "claude-opus-5-6", "claude-opus-5-5"],
+	"gpt-6.2-astra": ["claude-opus-5-6", "claude-opus-5-5"],
 };
 
 function cloneDefaultFallbackChains(): Record<string, readonly string[]> {
@@ -140,6 +149,7 @@ export function resolveRetryFallbackSettings(
 				? settings.fallbackRevertPolicy
 				: "turn",
 		modelConfigFallback: settings?.modelConfigFallback === true,
+		sessionPolicy: options.sessionPolicy === true,
 		...(options.sessionPolicy && settings?.retryReasons ? { retryReasons: settings.retryReasons } : {}),
 	};
 }
@@ -150,6 +160,7 @@ export function resolveAbortServerSideFallback(settings: RetrySettings | undefin
 
 export const DEFAULT_HINTED_WAIT_CAP_MS = 300_000;
 export const DEFAULT_PROBE_BACK_MAX_MS = 3_600_000;
+export const DEFAULT_MAX_SAME_MODEL_WAIT_MS = 300_000;
 
 export interface ResolvedHintPolicySettings {
 	hintedWaitCapMs: number;

@@ -1,3 +1,4 @@
+import { flushStartupCompileCache } from "../../compile-cache.ts";
 /** Starting a fresh generation for `ensureHost`: settings first, then the supervisor, its pidfile, its readiness. */
 import { spawn } from "node:child_process";
 import { spawnWithPrivateFds } from "../../private-fd-spawn.ts";
@@ -225,6 +226,9 @@ export async function startHost(
 	} finally {
 		await stderr.close();
 	}
+	// Overlap any inherited Bun compile-cache flush with the newly spawned daemon's boot so
+	// subsequent host output and exit pay zero extra cold-flush latency (#9252).
+	if (testOptions === undefined) flushStartupCompileCache();
 	const result = await driveStartupToReady({ attempt, socket, childExit, presenterEnrollment, isCompatible });
 	if (result.ready) {
 		await clearStartupIntent(paths.dir);

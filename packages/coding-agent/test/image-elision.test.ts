@@ -3,6 +3,10 @@ import type { Message } from "@earendil-works/pi-ai";
 import { describe, expect, it } from "vitest";
 import { elidedImageIds, imageContentId } from "../src/core/image-elision-placeholder.ts";
 import {
+	limitInputImages,
+	type OpenAiRemoteInputItem,
+} from "../src/core/extensions/builtin/compaction/openai-remote-convert.ts";
+import {
 	BLOCKED_IMAGE_PLACEHOLDER,
 	convertToLlmForTransport,
 	elideOldImages,
@@ -189,6 +193,66 @@ describe("elideOldImages", () => {
 		expect(result[2].content).toEqual([{ type: "text", text: ELIDED }]);
 		expect(result[4].content).toEqual([img("recent-history")]);
 		expect(result[6].content).toEqual([img("current-a"), img("current-b")]);
+	});
+
+	it("holds the byte budget and the historical limit together", () => {
+		const messages = [
+			toolResult(img("A".repeat(10))),
+			{ role: "assistant", content: [{ type: "text", text: "seen" }] } as unknown as Message,
+			toolResult(img("B".repeat(60))),
+			toolResult(img("C".repeat(60))),
+		];
+
+		const result = elideOldImages(messages, { budgetBytes: 60, maxHistoricalImages: 8 });
+
+		expect(result.map((message) => (message.content as Array<{ type: string }>)[0].type)).toEqual([
+			"text",
+			"text",
+			"text",
+			"image",
+		]);
+	});
+
+	it("limits images in OpenAI input items, a native checkpoint's items included", () => {
+		const image = (data: string) => ({
+			type: "input_image" as const,
+			detail: "auto" as const,
+			image_url: `data:image/png;base64,${data}`,
+		});
+		const items: OpenAiRemoteInputItem[] = [
+			{ type: "message", role: "user", content: [image("A".repeat(100))] },
+			{ type: "context_compaction", encrypted_content: "checkpoint" },
+			{ type: "function_call_output", call_id: "c1", output: [image("B".repeat(100))] },
+			{ role: "user", content: [image("C".repeat(100))] },
+		];
+
+		const result = limitInputImages(items, { blockImages: false, budgetBytes: 150, alwaysKeepNewest: 0 });
+
+		expect(result).toEqual([
+			{
+				type: "message",
+				role: "user",
+				content: [
+					{
+						type: "input_text",
+						text: `${IMAGE_ELISION_PLACEHOLDER} (image id: ${imageContentId("A".repeat(100))})`,
+					},
+				],
+			},
+			items[1],
+			{
+				type: "function_call_output",
+				call_id: "c1",
+				output: [
+					{
+						type: "input_text",
+						text: `${IMAGE_ELISION_PLACEHOLDER} (image id: ${imageContentId("B".repeat(100))})`,
+					},
+				],
+			},
+			items[3],
+		]);
+		expect(JSON.stringify(limitInputImages(items, { blockImages: true }))).not.toContain("input_image");
 	});
 
 	it("preserves tool result identity when an historical image is elided", () => {

@@ -14,6 +14,8 @@ const CODEX_USAGE_URL = "https://chatgpt.com/backend-api/wham/usage";
 export type UsageProvider = "anthropic-subscription" | "chatgpt-subscription";
 
 export interface UsageReading {
+	/** A full plan meter need not prevent the next request (#9180). */
+	readonly codexPlanAllowed?: true;
 	readonly windows: readonly LimitWindow[];
 	readonly plan?: string;
 }
@@ -130,6 +132,32 @@ export function claudeWindowsFromUsage(payload: unknown): LimitWindow[] {
 	return windows;
 }
 
+function amount(value: unknown): number | undefined {
+	return finite(typeof value === "string" && value.trim() !== "" ? Number(value) : value);
+}
+
+// The plan verdict does not cover separately metered features. Never infer funding from a balance alone.
+function codexPlanAllowed(
+	data: Record<string, unknown> | undefined,
+	rate: Record<string, unknown> | undefined,
+): boolean {
+	if (rate?.limit_reached === false) return rate.allowed === true;
+	if (rate?.limit_reached !== true) return false;
+	const credits = record(data?.credits);
+	if (credits?.has_credits !== true && credits?.unlimited !== true) return false;
+	if (credits.overage_limit_reached === true) return false;
+	const spend = record(data?.spend_control);
+	if (spend?.reached !== undefined) return spend.reached === false;
+	const cap = record(spend?.individual_limit);
+	// Absolute amounts are more precise than the rounded percentage.
+	const used = amount(cap?.used);
+	const limit = amount(cap?.limit);
+	if (used !== undefined && limit !== undefined) return used < limit;
+	const remaining = amount(cap?.remaining);
+	if (remaining !== undefined) return remaining > 0;
+	return (amount(cap?.used_percent) ?? 0) < 100;
+}
+
 export function codexUsage(payload: unknown): UsageReading {
 	const data = record(payload);
 	const rateLimit = record(data?.rate_limit);
@@ -150,7 +178,11 @@ export function codexUsage(payload: unknown): UsageReading {
 		});
 	}
 	const plan = data?.plan_type;
-	return { windows, ...(typeof plan === "string" && plan !== "" ? { plan } : {}) };
+	return {
+		windows,
+		...(codexPlanAllowed(data, rateLimit) ? { codexPlanAllowed: true as const } : {}),
+		...(typeof plan === "string" && plan !== "" ? { plan } : {}),
+	};
 }
 
 /** The ChatGPT account id lives in the access token's claims; a token that will not decode sends none. */

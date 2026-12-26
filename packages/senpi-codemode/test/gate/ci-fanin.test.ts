@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import { Type } from "typebox";
 import { Check } from "typebox/value";
 import { expect, it } from "vitest";
-import { HEAVY_JOBS, PLATFORM_JOBS } from "../../../../scripts/ci-platform-scope.mjs";
+import { BUNDLED_SHELL_JOB, HEAVY_JOBS, PLATFORM_JOBS } from "../../../../scripts/ci-platform-scope.mjs";
 import { runProcess } from "../../scripts/gate-process.ts";
 
 const root = fileURLToPath(new URL("../../../..", import.meta.url));
@@ -51,14 +51,14 @@ async function runGate(run: string, needs: Record<string, { result: string }>, o
 // A main push run: the platform and heavy sets are on, and prompt-eq-scope selects no cases (senpi#8311).
 const fullRun: Outputs = {
 	"platform-scope": { full: "true", heavy: "true" },
-	"prompt-eq-scope": { cases: "", coding_agent: "false" },
+	"prompt-eq-scope": { cases: "", coding_agent: "false", bundled_shell: "false" },
 };
 // A pull request run: the light set (senpi#7904), with or without prompt EQ cases selected.
 const lightRun = (cases: string): Outputs => ({
 	"platform-scope": { full: "false", heavy: "false" },
-	"prompt-eq-scope": { cases, coding_agent: "false" },
+	"prompt-eq-scope": { cases, coding_agent: "false", bundled_shell: "false" },
 });
-const lightSkips = new Set<string>([...HEAVY_JOBS, ...PLATFORM_JOBS]);
+const lightSkips = new Set<string>([BUNDLED_SHELL_JOB, ...HEAVY_JOBS, ...PLATFORM_JOBS]);
 
 it.skipIf(process.platform === "win32")("full CI rejects each skipped job", async () => {
 	const job = await fanIn();

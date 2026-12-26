@@ -1,5 +1,23 @@
 # changes
 
+## 2026-12-22 - Mini passes the bundled Windows shell locator (senpi#9395)
+
+### What changed
+
+- `packages/coding-agent/src/experimental/mini/server/run.ts`, `packages/coding-agent/src/experimental/mini/worker/run.ts`: construct `NodeExecutionEnv` with `locateBundledWindowsShell`.
+
+### Why
+
+- The harness package does not depend on the shell packages, so its host supplies the locator.
+
+### Why an extension could not handle it
+
+- These are the construction sites of the execution environment.
+
+### Expected merge conflict zones
+
+- LOW: one import and one constructor call per file.
+
 ## 2026-12-08 - Mini worker logins carry the installation device id (senpi#5107)
 
 ### What changed

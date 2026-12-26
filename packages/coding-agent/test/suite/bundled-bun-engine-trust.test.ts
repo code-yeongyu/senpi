@@ -1,9 +1,9 @@
 /**
  * Security contract (omo#10762, design r13 5.6): the bundled `bun`/`bunx` shim of an engine that
- * adopted a trust generation sets that generation and the owned default-input closure only for its
- * own exec, clears Bun's system-store switches for a server launch, and prints the degraded-import
- * notice once per fallback generation. A shim the writer cannot encode fails instead of running
- * the engine's own entrypoint without its trust.
+ * adopted a trust generation sets that generation and the default-input closure for its own exec,
+ * and so for the programs it starts, clears Bun's system-store switches for a server launch, and
+ * prints the degraded-import notice once per fallback generation. A shim the writer cannot encode
+ * fails instead of running the engine's own entrypoint without its trust.
  */
 import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -50,7 +50,8 @@ describe("bundled bun shim of an adopted generation (POSIX)", () => {
 			[
 				"#!/bin/sh",
 				"unset NODE_USE_SYSTEM_CA BUN_OPTIONS",
-				`BUN_BE_BUN=1 NODE_EXTRA_CA_CERTS='${serverMarker.file}' SSL_CERT_FILE='${defaults?.file}' SSL_CERT_DIR='${defaults?.dir}' exec '/opt/omo/bin/omo' "$@"`,
+				// senpi#5522: programs this Bun starts inherit the closure, so its file is the generation, not the empty one.
+				`BUN_BE_BUN=1 NODE_EXTRA_CA_CERTS='${serverMarker.file}' SSL_CERT_FILE='${serverMarker.file}' SSL_CERT_DIR='${defaults?.dir}' exec '/opt/omo/bin/omo' "$@"`,
 				"",
 			].join("\n"),
 		);
@@ -78,7 +79,7 @@ describe("bundled bun shim of an adopted generation (POSIX)", () => {
 		const fake = join(base, "fake-engine.sh");
 		writeFileSync(
 			fake,
-			'#!/bin/sh\nset_or_unset() { if [ -n "$1" ]; then printf set; else printf unset; fi; }\nprintf "%s|%s|%s|%s|%s|%s\\n" "$BUN_BE_BUN" "$NODE_EXTRA_CA_CERTS" "$(set_or_unset "$NODE_USE_SYSTEM_CA")" "$(set_or_unset "$BUN_OPTIONS")" "$SSL_CERT_DIR" "$*"\n',
+			'#!/bin/sh\nset_or_unset() { if [ -n "$1" ]; then printf set; else printf unset; fi; }\nprintf "%s|%s|%s|%s|%s|%s|%s\\n" "$BUN_BE_BUN" "$NODE_EXTRA_CA_CERTS" "$(set_or_unset "$NODE_USE_SYSTEM_CA")" "$(set_or_unset "$BUN_OPTIONS")" "$SSL_CERT_FILE" "$SSL_CERT_DIR" "$*"\n',
 		);
 		chmodSync(fake, 0o755);
 		const trust = {
@@ -103,7 +104,9 @@ describe("bundled bun shim of an adopted generation (POSIX)", () => {
 				encoding: "utf8",
 			});
 			expect(run.status).toBe(0);
-			expect(run.stdout).toBe(`1||unset|unset|${trust.defaults?.dir}|${name === "bunx" ? "x " : ""}test\n`);
+			expect(run.stdout).toBe(
+				`1||unset|unset|${trust.defaults?.file}|${trust.defaults?.dir}|${name === "bunx" ? "x " : ""}test\n`,
+			);
 			if (name === "bun") expect(run.stderr).toContain("(helper-timeout)");
 			else expect(run.stderr).toBe("");
 			expect(readFileSync(join(dir, name), "utf8")).toContain("unset NODE_EXTRA_CA_CERTS\n");
@@ -117,7 +120,9 @@ describe("bundled bun shim of an adopted generation (POSIX)", () => {
 		if (dir === undefined) throw new Error("no shim directory");
 		const runs = [1, 2].map(() => spawnSync(join(dir, "bun"), ["test", "a b"], { env: ambient, encoding: "utf8" }));
 		expect(runs.map((run) => run.status)).toEqual([0, 0]);
-		expect(runs[0]?.stdout).toBe(`1|${trust.file}|unset|unset|${serverMarker.defaults?.dir}|test a b\n`);
+		expect(runs[0]?.stdout).toBe(
+			`1|${trust.file}|unset|unset|${trust.file}|${serverMarker.defaults?.dir}|test a b\n`,
+		);
 		expect(runs[0]?.stderr).toContain("(helper-timeout)");
 		expect(runs[0]?.stderr).toContain(engineTrustAction("helper-timeout").text);
 		expect(runs[1]?.stderr).toBe("");
@@ -132,7 +137,7 @@ describe("bundled bun shim of an adopted generation (POSIX)", () => {
 		try {
 			const run = spawnSync(join(dir, "bun"), ["x"], { env: ambient, encoding: "utf8" });
 			expect(run.status).toBe(0);
-			expect(run.stdout).toBe(`1|${trust.file}|unset|unset|${serverMarker.defaults?.dir}|x\n`);
+			expect(run.stdout).toBe(`1|${trust.file}|unset|unset|${trust.file}|${serverMarker.defaults?.dir}|x\n`);
 		} finally {
 			chmodSync(dir, 0o755);
 		}
@@ -200,7 +205,8 @@ describe("bundled bun shim of an adopted generation (Windows .cmd)", () => {
 				'set "BUN_OPTIONS="',
 				'set "BUN_BE_BUN=1"',
 				'set "NODE_EXTRA_CA_CERTS=C:\\Users\\u\\100%%\\aaaa.pem"',
-				'set "SSL_CERT_FILE=C:\\t\\empty.pem"',
+				// senpi#5522: the generation, as in the POSIX shim.
+				'set "SSL_CERT_FILE=C:\\Users\\u\\100%%\\aaaa.pem"',
 				'set "SSL_CERT_DIR=C:\\t\\empty.d"',
 				'"C:\\omo\\omo.exe" %*',
 				"exit /b %ERRORLEVEL%",

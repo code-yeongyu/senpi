@@ -115,10 +115,7 @@ export class SessionLifecycleController {
 				this.ownTask = report;
 		}
 		// Before crash recovery reads consumed custody as an interrupted run (senpi#4848).
-		this.obligations.settleEndedRuns(
-			this.ledger.runId,
-			this.ledger.runId !== undefined && this.ledger.runId === options.endedRunId,
-		);
+		this.obligations.settleEndedRuns(this.ledger.runId, this.ledger.restoredRunOver);
 	}
 
 	get snapshot(): SessionLifecycle {
@@ -149,8 +146,21 @@ export class SessionLifecycleController {
 
 	/** The host's clean stop cut the running run short: record it interrupted, as a kill leaves it (senpi#7020). */
 	cutByHostShutdown(): void {
-		this.ledger.interrupted = true;
-		this.ledger.checkpoint();
+		this.ledger.cutRun();
+	}
+
+	/** A person's abort: the run is over, also when its continuation after a restart was still being admitted. */
+	endByPerson(): boolean {
+		const ended = this.ledger.endRunByPerson(this.restartContinues);
+		this.restartContinues = false;
+		return ended;
+	}
+
+	/** The continuation of a compacted run neither started nor waits under a hold: the run ends here, as a stall. */
+	compactionContinuationMissing(): void {
+		if (this.ledger.compacting !== "paused") return;
+		this.ledger.dropCompacting("paused");
+		this.recompute();
 	}
 
 	/** The interrupted run was the engine's and a host restart cut it: its continuation needs no person (senpi#7020). */
@@ -216,6 +226,8 @@ export class SessionLifecycleController {
 		this.runAdmitted = false;
 		const seq = this.ledger.snapshot.seq;
 		this.ledger.runActive = false;
+		// The run settled without the retry its compaction was for.
+		this.ledger.dropCompacting("retry");
 		this.idleBoundaryPassed = true;
 		const runId = this.ledger.runId;
 		if (runId) this.obligations.settleRun(runId);

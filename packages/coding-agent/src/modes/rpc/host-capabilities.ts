@@ -68,6 +68,7 @@ import {
 	PARK_CLAIM_CAPABILITY,
 } from "./custom-capability.ts";
 import { EFFECT_LEDGER_CAPABILITY } from "./effect-record.ts";
+import { EXPECTED_SESSION_CAPABILITY } from "./session-identity-guard.ts";
 import { MACHINE_OP_CAPABILITY, MACHINE_OP_IDENTITY_GUARD_CAPABILITY } from "./machine-op/wire.ts";
 import { SESSION_MODEL_APPLY_CAPABILITY, SESSION_MODEL_SCOPE_CAPABILITY } from "./rpc-session-command-types.ts";
 import { STEER_WHEN_IDLE_CAPABILITY, USER_ACTIVITY_CAPABILITY } from "./rpc-types.ts";
@@ -111,6 +112,9 @@ const RESOLVE_PATH_CAPABILITY = "resolve_path";
 /** `find_session`: which session file of this host carries a durable id, read-only (senpi#6429). */
 const FIND_SESSION_CAPABILITY = "find_session";
 
+/** `list_remembered_permissions` and `remove_remembered_permission` (senpi#8870). */
+const REMEMBERED_PERMISSIONS_CAPABILITY = "remembered_permissions";
+
 /** `set_permission_preset`: a live session's approval mode can be set and is echoed back (classic and multi-session). */
 export const SET_PERMISSION_PRESET_CAPABILITY = "set_permission_preset_v1";
 
@@ -152,6 +156,7 @@ export function multiSessionHostCapabilities(options: {
 			// Every multi-session host keeps the agent directory whose session files this looks in, whichever runtime its
 			// sessions use: the router reads the host's own directory when the session registry carries none.
 			FIND_SESSION_CAPABILITY,
+			REMEMBERED_PERMISSIONS_CAPABILITY,
 			STEER_WHEN_IDLE_CAPABILITY,
 			CONTINUE_FROM_LEAF_CAPABILITY,
 			ABORT_KEEP_QUEUED_CAPABILITY,
@@ -163,6 +168,7 @@ export function multiSessionHostCapabilities(options: {
 			PROVIDER_ACCOUNT_TEST_CAPABILITY,
 			ACCOUNT_RESET_CAPABILITY,
 			QUEUED_MESSAGE_REVISION_CAPABILITY,
+			EXPECTED_SESSION_CAPABILITY,
 			TOOL_BARRIER_CAPABILITY,
 			USER_ACTIVITY_CAPABILITY,
 			SESSION_MODEL_SCOPE_CAPABILITY,

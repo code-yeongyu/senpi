@@ -4,6 +4,15 @@
 // https://github.com/can1357/oh-my-pi
 
 export { captureListAsk } from "./todo-ask.ts";
+export { applyTodoCommand } from "./todo-call-apply.ts";
+export { type RecoveryCall, type TodoCommand, type TodoDecision } from "./todo-call-command.ts";
+export {
+	type TodoCallRead,
+	type TodoReadAlias,
+	type TodoReadField,
+	readTodoCall,
+} from "./todo-call-read.ts";
+export { type TodoResolved, resolveTodoCall } from "./todo-call-resolve.ts";
 export {
 	type AskNowNext,
 	describeAskNowNext,
@@ -22,13 +31,16 @@ export {
 	sanitizeTodoText,
 } from "./todo-format.ts";
 export {
-	appendItems,
-	applyEntry,
-	applyOpsToPhases,
-	applyParams,
-	initPhases,
-	removeTasks,
-} from "./todo-operations.ts";
+	NEAR_MARGIN,
+	NEAR_THRESHOLD,
+	SUGGESTION_FLOOR,
+	matchPhase,
+	matchTask,
+	type PhaseMatch,
+	similarity,
+	stripDisplayTags,
+	type TaskMatch,
+} from "./todo-near-match.ts";
 export {
 	findPhaseByName,
 	findTaskByContent,
@@ -36,7 +48,6 @@ export {
 	nextActionableTask,
 	normalizeInProgressTask,
 } from "./todo-query.ts";
-export { getTaskTargets, resolvePhaseOrError, resolveTaskOrError } from "./todo-resolution.ts";
 export {
 	clonePhases,
 	cloneTask,
@@ -57,7 +68,6 @@ export {
 	type TodoAsk,
 	type TodoCompletionTransition,
 	type TodoItem,
-	type TodoOpEntry,
 	type TodoOperation,
 	type TodoPhase,
 	type TodoState,
@@ -67,7 +77,6 @@ export {
 } from "./todo-types.ts";
 export {
 	getTodoWidgetLines,
-	
 	type TodoWidgetModel,
 	type TodoWidgetRow,
 } from "./todo-widget.ts";

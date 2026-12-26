@@ -1,3 +1,412 @@
+## 2026-12-25 - Remembered permission rules can be listed and removed (senpi#8870)
+
+### What changed
+
+- `remembered-permissions.ts`: reads and changes the store without blocking the host, under that lock; the host commands `list_remembered_permissions` and `remove_remembered_permission`, capability `remembered_permissions`, class `device_admin`.
+- `rpc-host-command-types.ts`, `rpc-host-response-types.ts`, `session-command-router.ts`, `session-router-routing.ts`, `method-classes.ts`, `method-classes-schema-host.ts`, `method-effects.ts`, `host-capabilities.ts`: their entries.
+
+### Why
+
+- A client must show a person the "Always allow" rules of a project and take them back, without editing the store file.
+
+### Why an extension could not handle it
+
+- The store and the sessions' copies belong to the permission system, and host commands are the engine's own.
+
+### Expected merge conflict zones
+
+- LOW: the command tables.
+
+## 2026-12-25 - get_available_models rows carry releaseDate (senpi#9674)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/rpc-client.ts`: `ModelInfo` gains optional `releaseDate?: string`, matching the row `availableModelsData()` already builds by spreading the model.
+
+### Why
+
+- RPC clients need the release date to sort available models.
+
+### Why an extension could not handle it
+
+- The command reply and client type belong to the host's RPC protocol.
+
+### Expected merge conflict zones
+
+- LOW: `ModelInfo` in `packages/coding-agent/src/modes/rpc/rpc-client.ts`.
+
+## 2026-12-25 - A host that has finished its shutdown ends (senpi#8453)
+
+### What changed
+
+- `host-stop-intent.ts`, `host-generation-paths.ts`, `multi-session-host.ts`: the socket host writes `host-finished.json` into its generation directory right before it exits.
+- `host-lifecycle-drain.ts`: the watch that hears drain requests hears this report too, so a supervisor opens no further OS watch.
+- `host-lifecycle-shutdown.ts`, `host-lifecycle.ts`: the supervisor ends a host that is still there 5 seconds after that report (and tries again every 30 seconds if that has no effect), and records the exit the host reported.
+
+### Why
+
+- `process.exit()` waits for Node's thread pool. One file operation that never returned kept a finished host and its supervisor alive.
+
+### Why an extension could not handle it
+
+- The host's exit and its supervisor are outside of what extensions can reach.
+
+### Expected merge conflict zones
+
+- LOW: the exit listener in `host-lifecycle.ts` and the end of `shutdown` in `multi-session-host.ts`.
+
+## 2026-12-25 - Every record can name the session it expects (senpi#9665)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/session-identity-guard.ts` (new): `expectedDurableSessionId` compared with the session behind the routing id, and the capability `expected_durable_session_v1`.
+- `packages/coding-agent/src/modes/rpc/host-capabilities.ts`: the host lists the capability.
+- `packages/coding-agent/src/modes/rpc/session-router-routing.ts`: the comparison for records the host answers itself.
+- `packages/coding-agent/src/modes/rpc/connection-handler.ts`: the comparison again, right before a session runs the record.
+- `packages/coding-agent/src/modes/rpc/session-registry-switch.ts`: such a switch does not enter the entry's queue.
+- `packages/coding-agent/src/modes/rpc/session-unload.ts`, `packages/coding-agent/src/modes/rpc/session-attachment-commands.ts`, `packages/coding-agent/src/modes/rpc/session-held.ts`: an unload compares again at its second look-up; the durable id is read in one place.
+- `packages/coding-agent/src/modes/rpc/predecessor-attach.ts`: a predecessor's refusal of a dialog answer is passed on.
+- `packages/coding-agent/src/modes/rpc/predecessor-routes.ts`, `packages/coding-agent/src/modes/rpc/predecessor-peer.ts`: such a record is not sent to an older generation that would ignore the field.
+- `packages/coding-agent/src/modes/rpc/method-classes-schema-fields.ts`, `packages/coding-agent/src/modes/rpc/method-classes-schema-session.ts`, `packages/coding-agent/src/modes/rpc/rpc-session-command-types.ts`, `packages/coding-agent/src/modes/rpc/method-classes-schema-host.ts`, `packages/coding-agent/src/modes/rpc/rpc-host-command-types.ts`, `packages/coding-agent/src/modes/rpc/rpc-question-types.ts`, `packages/coding-agent/src/modes/rpc/rpc-relocation-types.ts`, `packages/coding-agent/src/modes/rpc/host-conditional-drain.ts`: the field on every inbound record.
+- `packages/coding-agent/src/modes/rpc/handlers-model.ts`: `settingsRevision` alone selects the tracked `set_model`, because the expected session is now a field of every record.
+
+### Why
+
+- A routing id stays valid while its session is replaced. A client could check the session once when it attached, but not for each later record.
+
+### Why an extension could not handle it
+
+- The host routes and answers records before any extension sees them.
+
+### Expected merge conflict zones
+
+- LOW: the gate chain in `admitted` (`session-router-routing.ts`) and the start of `handleInputLine` (`connection-handler.ts`).
+
+## 2026-12-25 - get_subscription_limits answers `readings` (senpi#9661)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/session-router-host-reads.ts`, `packages/coding-agent/src/modes/rpc/connection-handler.ts`: `get_subscription_limits` answers `readings` beside the unchanged `accounts`.
+- `packages/coding-agent/src/modes/rpc/rpc-host-response-types.ts`: the answer's type names it.
+
+### Why
+
+- A client could not tell an empty list that is still being read from one that is final.
+
+### Why an extension could not handle it
+
+- The command is part of the host's own protocol.
+
+### Expected merge conflict zones
+
+- LOW: the `get_subscription_limits` cases.
+
+## 2026-12-24 - Session workers keep the compile cache without passing it on (senpi#9540)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/worker-compile-cache.ts` (new), `packages/coding-agent/src/modes/rpc/session-worker.ts`, `packages/coding-agent/src/modes/rpc/loopless-worker.ts`: the first import of a worker drops the engine's directory from the worker's copy of the environment.
+- `packages/coding-agent/src/modes/rpc/session-worker-start.ts`, `packages/coding-agent/src/modes/rpc/loopless-worker-client.ts`: start their worker with the options that name it.
+
+### Why
+
+- Node turns the cache on in a worker only through `NODE_COMPILE_CACHE`, which the engine no longer publishes.
+
+### Why an extension could not handle it
+
+- The host starts the workers.
+
+### Expected merge conflict zones
+
+- LOW: the first import of the two worker entries.
+
+## 2026-12-24 - An attach waits for any running load of its session (senpi#9599)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/session-router-dormant.ts`: `wakeByDurableId` waits for the running open of the session, whoever started it. The record of client loads added for senpi#9597 is gone.
+- `packages/coding-agent/src/modes/rpc/session-registry-attach.ts`: `openInProgressWaitMs` is exported.
+
+### Why
+
+- An attach that arrived while the host restored the session after a restart, or while an `open_session` was loading it, was refused with `unknown_session`; the same attach worked a moment later.
+
+### Why an extension could not handle it
+
+- The host routes attaches before any session exists.
+
+### Expected merge conflict zones
+
+- LOW: `wake` and `wakeByDurableId` in `packages/coding-agent/src/modes/rpc/session-router-dormant.ts`.
+
+## 2026-12-24 - An attach finds a parked session that another attach has just loaded (senpi#9597)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/session-router-dormant.ts`: `wakeByDurableId` joins the load another attach has begun, or answers with the loaded session, when no park has the durable id any more.
+
+- An attach with an old handle and the right durable id now also reaches a session that was loaded here long before; it was refused with `unknown_session` or `session_identity_mismatch`. All checks of an attach still run for the handle it reaches.
+- Not joined: an `open_session` for the same path that is still opening. Such an attach is refused as before.
+
+### Why
+
+- Two clients that attached to one parked session at once raced: the second looked for the park after the first had begun or finished loading it, and was refused.
+
+### Why an extension could not handle it
+
+- The host routes attaches before any session exists.
+
+### Expected merge conflict zones
+
+- LOW: `wake` and `wakeByDurableId` in `packages/coding-agent/src/modes/rpc/session-router-dormant.ts`.
+
+## 2026-12-23 - `host stop --drain` answers once the sessions are held (senpi#9528)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/multi-session-host.ts`, `packages/coding-agent/src/modes/rpc/session-command-router.ts`: a draining host puts its hold on every open session before anything else.
+- `packages/coding-agent/src/modes/rpc/host-drain-channels.ts`, `packages/coding-agent/src/modes/rpc/host-generation-paths.ts`: it then writes `drain-held.json` into its generation.
+- `packages/coding-agent/src/modes/rpc/host-stop-intent.ts`, `packages/coding-agent/src/modes/rpc/host-lifecycle-drain.ts`, `packages/coding-agent/src/modes/rpc/host-stop-drain.ts`: a generation whose `drain-watch.json` says `reportsHeld` is waited for, at most 1.5 seconds.
+- `packages/coding-agent/src/modes/rpc/session-teardown.ts`, `packages/coding-agent/src/modes/rpc/session-worker.ts`: closing a session aborts it as the engine's own close.
+
+### Why
+
+- A caller that ended the host right after the answer could be faster than the holds. The cut then read as a crash, and the person's run waited instead of continuing.
+
+### Why an extension could not handle it
+
+- The drain request and its answer belong to the host.
+
+### Expected merge conflict zones
+
+- LOW: `drainForHandoff` in `packages/coding-agent/src/modes/rpc/multi-session-host.ts`.
+- LOW: `packages/coding-agent/src/modes/rpc/host-stop-drain.ts`.
+
+## 2026-12-22 - `get_auth_providers` names a refused key reference (senpi#9465)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/connection-handler.ts`, `packages/coding-agent/src/modes/rpc/rpc-session-state-types.ts`: the `status` of an API-key row carries `configReferenceReason`, `timed-out` when the file does not answer in a second; the other rows still arrive.
+
+### Why
+
+- A key read through a `$file` reference was reported as ready while the engine would refuse the file; a client learned of it only from the failed turn's text.
+
+### Why an extension could not handle it
+
+- `get_auth_providers` is a core RPC command.
+
+### Expected merge conflict zones
+
+- LOW: the `get_auth_providers` case in `packages/coding-agent/src/modes/rpc/connection-handler.ts`.
+
+## 2026-12-22 - The host supervisor starts the real worker directly (senpi#9422, PR #9472)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/host-child-runtime.ts` (new): decides, with the rules `cli.js` uses, which runtime the host child runs on and whether it must be told not to relaunch itself.
+- `packages/coding-agent/src/modes/rpc/host-lifecycle-launch.ts`, `host-lifecycle.ts`: the supervisor starts the child with that decision.
+- `packages/coding-agent/src/modes/rpc/host-daemon-env.ts`: a newly ensured host does not inherit the marker.
+
+### Why
+
+- From plain Node with Bun installed, or with runtime flags, `cli.js` started a second copy of itself. `host-child.pid` named the waiting copy, so a stuck worker survived a stop.
+
+### Why an extension could not handle it
+
+- The host starts its child before any extension is loaded.
+
+### Expected merge conflict zones
+
+- LOW: `spawnHostChild` and `hostChildEnvironment` in `host-lifecycle-launch.ts`.
+
+## 2026-12-22 - `open_session` uses the guard's new lookup (senpi#9424, PR #9428)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/open-session-folder.ts`: bounds the guard's probe by the call's deadline and closes it; without an answer it takes the registry's own walk, as before after a timeout.
+
+### Why
+
+- The guard's probe no longer has a deadline of its own and may hold a helper process.
+
+### Why an extension could not handle it
+
+- The RPC host decides a session's folder before extensions run.
+
+### Expected merge conflict zones
+
+- LOW: fork-only file.
+
+## 2026-12-21 - Decouple session-router-errors.ts from session-registry.ts (senpi#9368)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/session-router-errors.ts`: import `RpcSessionRegistryError` from `./session-registry-types.ts` instead of `./session-registry.ts`, matching sibling RPC router modules.
+
+### Why
+
+- Importing `RpcSessionRegistryError` through `session-registry.ts` pulled 78 unnecessary modules into the interactive startup graph (#9215).
+
+### Why an extension could not handle it
+
+- `session-router-errors.ts` is a core RPC router module resolved statically at import time.
+
+### Expected merge conflict zones
+
+- LOW: single import line at the top of `packages/coding-agent/src/modes/rpc/session-router-errors.ts`.
+
+## 2026-12-21 - Restore strict agent.state.messages projection and populate RPC test mocks (senpi#9346)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/rpc-session-state.ts` and `packages/coding-agent/src/modes/rpc/connection-handler.ts`: restore direct `session.agent.state.messages` access without falling back to `session.messages`.
+- Populated `agent.state.messages` in all 13 lightweight RPC test mock sessions.
+
+### Why
+
+- Prevents production RPC state projection from ever silently re-exposing the synchronous disk blob rehydration path in `session.messages` removed in `#9335`.
+
+### Why an extension could not handle it
+
+- `buildRpcSessionState()` and `connection-handler.ts` are core RPC state handlers.
+
+### Expected merge conflict zones
+
+- LOW: `rpc-session-state.ts:103`, `connection-handler.ts:2054`.
+
+## 2026-12-21 - Guard agent.state.messages lookup in RPC state projection (senpi#9341)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/rpc-session-state.ts` and `packages/coding-agent/src/modes/rpc/connection-handler.ts`: use `session.agent?.state?.messages ?? session.messages` so lightweight mock RPC sessions without `agent.state` keep working while real `AgentSession` instances still avoid blob rehydration.
+
+### Why
+
+- Fixes `open_failed: Cannot read properties of undefined (reading 'length')` across multi-session RPC test harnesses on `0a94765ee3`.
+
+### Why an extension could not handle it
+
+- `buildRpcSessionState()` and `connection-handler.ts` are core RPC state handlers.
+
+### Expected merge conflict zones
+
+- LOW: `rpc-session-state.ts:103`, `connection-handler.ts:2054`.
+
+## 2026-12-21 - Avoid synchronous blob rehydration in get_state and custom-message check (senpi#9335)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/rpc-session-state.ts` and `packages/coding-agent/src/modes/rpc/connection-handler.ts`: read `session.agent.state.messages.length` and `session.agent.state.messages.some(...)` instead of `session.messages`.
+
+### Why
+
+- Accessing `session.messages` invoked `_runtimeMessages()`, synchronously running `readFileSync` + `cloneObject` to re-hydrate spilled resident blobs just to count messages or inspect roles on every `get_state` after idle settle.
+
+### Why an extension could not handle it
+
+- `buildRpcSessionState()` and `connection-handler.ts` are core RPC state handlers.
+
+### Expected merge conflict zones
+
+- LOW: `rpc-session-state.ts:103`, `connection-handler.ts:2054`.
+
+## 2026-12-20 - Buffer compact classic stdout deltas (senpi#9231)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/connection-handler.ts` lets the stdout sink select its event buffer, after checking for a structured record writer.
+- `packages/coding-agent/src/modes/rpc/event-output-buffer.ts` shares one scheduler and flush barrier across buffer representations.
+- `packages/coding-agent/src/modes/rpc/rpc-stdout-sink.ts` freezes compact assistant deltas at enqueue and preserves flush-time projection for other events.
+
+### Why
+
+- Serializing the growing assistant message twice in every update and then reparsing it delayed tool execution. The client only consumes the compact delta.
+
+### Why an extension could not handle it
+
+- Only the RPC connection and stdout sink control serialization, reply ordering, backpressure and shutdown after an invalid stream event.
+
+### Expected merge conflict zones
+
+- LOW: the event buffer factory and stdout projection in the RPC transport. Keep structured records ahead of the classic buffer and preserve the flush barrier.
+
+## 2026-12-21 - Pass aggressive spill flag on host memory pressure release (senpi#9327)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/session-registry.ts`: pass `{ aggressive: true }` to `releaseSettledSessionMemory()` when host pressure or pre-GC trim asks open sessions to shed resident memory.
+
+### Why
+
+- Ensures host memory pressure and pre-GC trim spill resident strings down to 0 bytes while normal idle settle keeps a 1 MiB hot cap.
+
+### Why an extension could not handle it
+
+- `RpcSessionRegistry.releaseSettledMemory()` is invoked directly by core RPC host observers.
+
+### Expected merge conflict zones
+
+- LOW: `RpcSessionRegistry.releaseSettledMemory()`.
+
+## 2026-12-21 - Cap busy-host GC trim cooldown and release settled session memory under pressure (senpi#9321)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/host-zero-session-trim.ts`: cap `busyIntervalElapsed()` at `MAX_BUSY_TRIM_INTERVAL_MS = 120_000` and add `onBeforeTrim` / `setBeforeTrim` hook invoked before full GC collection.
+- `packages/coding-agent/src/modes/rpc/session-registry.ts`: add `releaseSettledMemory()` iterating live `entries` directly without sync callers.
+- `packages/coding-agent/src/modes/rpc/session-command-router.ts` and `packages/coding-agent/src/modes/rpc/session-router-context.ts`: expose `releaseSettledMemory()` through the router context.
+- `packages/coding-agent/src/modes/rpc/host-observers.ts`: invoke `router.releaseSettledMemory()` on `HostMemorySampler` memory pressure and before `ZeroSessionTrimmer` full collections.
+
+### Why
+
+- A single multi-second GC pause could lock out `ZeroSessionTrimmer` for tens of minutes (`lastPauseMs * 200`), and `HostMemorySampler` pressure previously only toggled a flag without asking open sessions to release settled caches/resident blobs.
+
+### Why an extension could not handle it
+
+- `ZeroSessionTrimmer`, `HostMemorySampler`, and `RpcSessionRegistry` are core RPC host lifecycle internals.
+
+### Expected merge conflict zones
+
+- LOW: `ZeroSessionTrimmer.busyIntervalElapsed()`, `startHostObservers()`, `RpcSessionRegistry`.
+
+## 2026-12-21 - Defer RPC set_model during compaction and wake via waitForIdle (senpi#9316)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/handlers-model.ts`: defer `set_model` when `isStreaming || isCompacting` (never deferring on unrelated background work).
+- `packages/coding-agent/src/modes/rpc/model-apply.ts`: await `session.waitForIdle()` when deferred during compaction so deferred model switches resume once compaction settles or settle `failed` (`error`) if `waitForIdle()` rejects before disposal.
+
+### Why
+
+- RPC `set_model` requests sent during pre-prompt or manual compaction were immediately refused with `busy` instead of deferring cleanly until compaction settled.
+
+### Why an extension could not handle it
+
+- `handlers-model.ts` and `model-apply.ts` implement the RPC `set_model` effect admission and idle-delivery state machine.
+
+### Expected merge conflict zones
+
+- LOW: `runSetModel()` deferral check and `waitForIdle()`.
+
+## 2026-12-20 - Tool child cancellation survives caller deadlines (senpi#9196)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/tool-child/job-supervisor.ts`: keep cancellation timers separate from pending callers. A deadline neither restarts nor drops an earlier cancellation.
+
+### Why
+
+- The client settles the caller during deadline rejection. That left a new cancellation beyond the reach of acknowledgements and shutdown, or stopped an existing cancellation before the child acknowledged it.
+
+### Why an extension could not handle it
+
+- The RPC supervisor owns the timers and receives the child's acknowledgements.
+
+### Expected merge conflict zones
+
+- LOW: the fork-only tool child supervisor.
+
 ## 2026-12-20 - Expose launch receipts only to an attached socket (senpi#3529)
 
 ### What changed

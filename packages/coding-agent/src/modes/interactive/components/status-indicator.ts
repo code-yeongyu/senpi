@@ -7,6 +7,7 @@ import {
 	truncateToWidth,
 	visibleWidth,
 } from "@earendil-works/pi-tui";
+import { waitingUntilText } from "../../../core/retry-wait.ts";
 import { theme } from "../theme/theme.ts";
 import { CountdownTimer } from "./countdown-timer.ts";
 import { keyText } from "./keybinding-hints.ts";
@@ -73,12 +74,13 @@ export class RetryStatusIndicator extends StatusIndicator {
 		reason?: string,
 	) {
 		const cause = reason === undefined ? "" : ` (${reason})`;
+		const waiting = waitingUntilText(delayMs);
 		const retryMessage = (seconds: number) =>
 			providerTrouble
-				? `The model provider may be having trouble${cause}. Retrying... (${attempt}/${maxAttempts}, ${seconds > 0 ? `in ${seconds}s` : "now"}; ${keyText("app.interrupt")} to cancel)`
-				: `Retrying (${attempt}/${maxAttempts}) in ${seconds}s... (${keyText("app.interrupt")} to cancel)`;
+				? `The model provider may be having trouble${cause}. ${waiting ?? "Retrying..."} (${attempt}/${maxAttempts}, ${seconds > 0 ? `in ${seconds}s` : "now"}; ${keyText("app.interrupt")} to cancel)`
+				: `${waiting === undefined ? "" : `${waiting}. `}Retrying (${attempt}/${maxAttempts}) in ${seconds}s... (${keyText("app.interrupt")} to cancel)`;
 		const compactMessage = (seconds: number) =>
-			`Retrying ${attempt}/${maxAttempts} ${seconds > 0 ? `in ${seconds}s` : "now"} (${keyText("app.interrupt")} cancel)${reason === undefined ? "" : `: ${reason}`}`;
+			`${waiting ?? "Retrying"} ${attempt}/${maxAttempts} ${seconds > 0 ? `in ${seconds}s` : "now"} (${keyText("app.interrupt")} cancel)${reason === undefined ? "" : `: ${reason}`}`;
 		const retryIndicator =
 			indicator === undefined
 				? undefined

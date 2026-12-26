@@ -6,7 +6,7 @@ Interactive mode orchestrates the `senpi` TUI. `interactive-mode.ts` owns startu
 
 ```text
 interactive-mode.ts     Main lifecycle and event-to-UI coordinator
-startup-tools.ts        Non-blocking fd/rg capability probe
+attach*.ts              `senpi --attach`: presents a session owned by another process over its RPC endpoint
 working-status.ts       Animated working text/frames
 session-info-format.ts  Session/cost/token summaries
 streaming-reveal*.ts    Paced reveal of streamed assistant content
@@ -44,13 +44,13 @@ changes.md              Fork-specific interactive behavior
 ## INVARIANTS
 
 - Preserve memoization in high-frequency assistant/tool renderers; bypassing it causes flicker and excess redraws.
-- Startup tool discovery remains non-blocking. Version and package-update checks start asynchronously after the first frame; never await them during startup.
+- fd/rg discovery (`ensureTool`) may download, so it runs only after the TUI is mounted. The version and package-update checks start asynchronously; never await them during startup.
 - Preserve the animated Working row, elapsed time, active-tool label, and interrupt hint.
 - All keys route through `../../core/keybindings.ts`; no inline key literals.
-- Components return styled text through TUI helpers. Arbitrary ANSI styling/output escapes are forbidden; preserve only established terminal-protocol markers such as the OSC 133 zones in `components/assistant-message.ts`.
+- Components return styled text through TUI helpers. Arbitrary ANSI styling/output escapes are forbidden; preserve only established terminal-protocol markers such as the OSC 133 zones in `components/assistant-message.ts` and `components/user-message.ts`.
 - Themes remain JSON assets and are copied by package build scripts; do not symlink them.
-- Selectors resolve `Promise<T | null>` where `null` means canceled.
-- The TUI always runs its own local session; it never joins a multi-session host. Other sessions reach it only through a control endpoint an extension registers (`session-control-*.ts`, docs/rpc.md "Interactive sessions expose a control endpoint"); a TUI with no registrant opens no socket.
+- Dialogs resolve `undefined` when canceled (`select`, `input` and `editor` in `../../core/extensions/types.ts`).
+- A normal TUI always runs its own local session; it never joins a multi-session host. `senpi --attach` is the separate presentation-only mode, and quitting it never ends the session it shows. Other sessions reach a TUI only through a control endpoint an extension registers (`session-control-*.ts`, docs/rpc.md "Interactive sessions expose a control endpoint"); a TUI with no registrant opens no socket.
 - External deliveries never overtake the user: every editor submission holds admission until its input reaches the runtime (a ticket per submission, a hold per prompt/command). A draft still in the editor never holds a delivery: an idle session starts the delivery's own turn and leaves the draft untouched (senpi#7043). A new submit path must claim or release its ticket.
 
 ## ANTI-PATTERNS

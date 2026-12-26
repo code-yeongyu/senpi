@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
 import { on, once } from "node:events";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { createInterface } from "node:readline";
@@ -65,10 +65,26 @@ beforeAll(() => {
 	expect(graph.status, graph.stderr).toBe(0);
 }, 550_000);
 
+/** What is left in `scratch` and which processes run from it or were started with its path. */
+function whoHoldsScratch(): string {
+	const name = scratch.split(/[\\/]/).at(-1);
+	const query = `Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and "$($_.ExecutablePath) $($_.CommandLine)" -like '*${name}*' } | ForEach-Object { "$($_.ProcessId), parent $($_.ParentProcessId), since $($_.CreationDate): $($_.CommandLine)" }`;
+	const processes = spawnSync("powershell", ["-NoProfile", "-Command", query], { encoding: "utf8", timeout: 30_000 });
+	// A query that failed must not read as "nobody holds it".
+	const found = processes.error ? `the query failed: ${processes.error.message}` : processes.stdout || processes.stderr || "none";
+	const left = readdirSync(scratch, { recursive: true }).slice(0, 40);
+	return `Left in the folder:\n${left.join("\n")}\nProcesses that name it:\n${found}`;
+}
+
 afterAll(() => {
 	rmSync(probeEntry, { force: true });
-	rmSync(scratch, { recursive: true, force: true });
-});
+	try {
+		rmSync(scratch, { recursive: true, force: true });
+	} catch (error) {
+		// senpi#5704: a program of the tests outlived them. Name it, so that its owner can be made to end it.
+		throw process.platform === "win32" ? new Error(`${error}\n${whoHoldsScratch()}`, { cause: error }) : error;
+	}
+}, 60_000);
 
 // #1946: the Windows job has already built pi.exe. Exercise its lazy Devin loader in both RPC isolates.
 if (process.platform === "win32") registerCompiledProviderCases(binary, scratch, [2]);

@@ -11,6 +11,7 @@ import type {
 	UserMessage,
 } from "@earendil-works/pi-ai";
 import { getCurrentSystemMessage, normalizeProviderId } from "@earendil-works/pi-ai";
+import { reportsContextUsage } from "@earendil-works/pi-ai/utils/estimate";
 import { beginDeliveryPhase } from "./delivery-timing.ts";
 import { SESSION_CONTROL_DELIVERY_TYPE } from "./extensions/session-control-types.ts";
 import { randomBytes, randomUUID } from "crypto";
@@ -219,6 +220,7 @@ export function getSessionContextEntryId(message: AgentMessage): string | undefi
  * the clone path — the source is only read, never written (senpi#2525).
  */
 export function inheritSessionContextEntryId<T extends AgentMessage>(derived: T, source: AgentMessage): T {
+	if (derived === source) return derived;
 	const fromProperty = Object.getOwnPropertyDescriptor(source, SESSION_CONTEXT_ENTRY_ID)?.value;
 	const entryId = getSessionContextEntryId(source) ?? (typeof fromProperty === "string" ? fromProperty : undefined);
 	if (entryId === undefined) return derived;
@@ -983,6 +985,22 @@ function projectContextEntry(entry: SessionEntry, edit: ContextEditEntry | undef
 	});
 }
 
+/**
+ * Tell the summary how many retained answers follow it. Only the record order knows: the clock may have moved
+ * back between a retained answer and the summary.
+ */
+function annotateRetainedAnswers(projectedEntries: ProjectedSessionEntry[], path: SessionEntry[]): void {
+	const head = projectedEntries[0];
+	if (head?.sourceEntry.type !== "compaction") return;
+	const recordedAfter = path.length - path.indexOf(head.sourceEntry) - 1;
+	const retained = projectedEntries
+		.slice(1, projectedEntries.length - recordedAfter)
+		.flatMap((entry) => entry.messages);
+	for (const message of head.messages) {
+		if (message.role === "compactionSummary") message.retainedAnswers = retained.filter(reportsContextUsage).length;
+	}
+}
+
 /** One pass over the path: the projection plus the fork's full context settings. */
 function projectSession(
 	entries: SessionEntry[],
@@ -1039,6 +1057,7 @@ function projectSession(
 			entry.messages = entry.messages.filter((_, offset) => !refused.has(firstIndex + offset));
 		}
 	}
+	annotateRetainedAnswers(projectedEntries, path);
 	return {
 		projection: {
 			entries: projectedEntries,
@@ -1733,6 +1752,8 @@ export class SessionManager {
 		};
 		this.deferredMigration = undefined;
 		this.fileEntries = [header];
+		this.writeGuard.reset();
+		this.compactEntriesCache = null;
 		this.callKeys.clear();
 		this.transcriptFile.reset();
 		this.transcriptBytes = new WeakMap();
@@ -2090,6 +2111,24 @@ export class SessionManager {
 	 */
 	getResidentStore(): ResidentStringStore {
 		return this.residentStore;
+	}
+
+	/**
+	 * Brings strings whose blob is gone back into the resident store, from the session file: it is the authority for every
+	 * string the store ever spilled (senpi#1631). Reads the file once, however many strings are missing, and resolves the
+	 * ids it does not hold.
+	 */
+	async restoreResidentStrings(ids: ReadonlySet<string>): Promise<ReadonlySet<string>> {
+		const wanted = new Set(ids);
+		if (this.sessionFile === undefined) return wanted;
+		const slicer = new EventLoopSlicer();
+		for (const entry of await sessionEntryLoader(this.sessionFile, slicer)) {
+			if (wanted.size === 0) break;
+			this.disposal.signal.throwIfAborted();
+			if (slicer.due) await slicer.yield();
+			this.residentStore.restore(entry, wanted);
+		}
+		return wanted;
 	}
 
 	getResidentStoreStats(): ResidentStoreStats {
@@ -3016,6 +3055,8 @@ export class SessionManager {
 		unregisterSessionWriter(this);
 		// A spill still writing could recreate the directory after it is removed here: stop it, remove now, and
 		// remove again once it has settled, so the session's directory is final when whenBlobsReleased() resolves.
+		this.writeGuard.reset();
+		this.compactEntriesCache = null;
 		this.residentStore.stopSpills();
 		this._releaseBlobsDirUnlessShared();
 		this.blobsReleased = this.residentStore.whenSpillsSettled().then(() => this._releaseBlobsDirUnlessShared());
@@ -3110,6 +3151,8 @@ export class SessionManager {
 		this.fileEntries = [header, ...retained]
 			.filter((entry): entry is FileEntry => entry !== undefined)
 			.map((entry) => this._resident(entry));
+		this.writeGuard.reset();
+		this.compactEntriesCache = null;
 		runSync(this._buildIndex());
 		this.mutationCount++;
 	}

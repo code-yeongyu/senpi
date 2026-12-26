@@ -123,12 +123,6 @@ export function parseClaudeCliLogin(parsed: unknown, now: number): ClaudeCliLogi
 	return { kind: "token", accessToken, ...end };
 }
 
-/** The file store's current access token; undefined unless it holds a live one (the CLI renews it on its next turn). */
-export async function readClaudeCliAccessToken(accountDir: string, now: number): Promise<string | undefined> {
-	const login = await readClaudeCliLogin(accountDir, now);
-	return login.kind === "token" ? login.accessToken : undefined;
-}
-
 /** The root the accounts share: an inherited `CLAUDE_CONFIG_DIR`, else `~/.claude`. */
 export function claudeCliSharedRoot(env: NodeJS.ProcessEnv): string {
 	const inherited = env.CLAUDE_CONFIG_DIR;

@@ -151,6 +151,7 @@ interface ModelsDevModel {
 	structured_output?: boolean;
 	reasoning?: boolean;
 	reasoning_options?: ModelsDevReasoningOption[];
+	release_date?: string;
 	status?: string;
 	limit?: {
 		context?: number;
@@ -366,8 +367,10 @@ const ANTHROPIC_ALLOWED_FALLBACK_MODELS = {
 	"claude-fable-5-2": ["claude-opus-4-8", "claude-opus-5"],
 	"claude-fable-5-1": ["claude-opus-4-8", "claude-opus-5"],
 	"claude-fable-5": ["claude-opus-4-8", "claude-opus-5"],
+	"claude-opus-5-6": ["claude-opus-4-8", "claude-opus-5", "claude-opus-5-5"],
 	"claude-opus-5-5": ["claude-opus-4-8", "claude-opus-5"],
 	"claude-opus-5": ["claude-opus-4-8"],
+	"claude-sonnet-5-6": ["claude-sonnet-5", "claude-sonnet-5-5"],
 	"claude-sonnet-5-5": ["claude-sonnet-5"],
 } satisfies Record<string, string[]>;
 
@@ -498,7 +501,11 @@ const ANT_LING_RING_THINKING_LEVEL_MAP = {
 	xhigh: "xhigh",
 } as const;
 
-const BEDROCK_INFERENCE_PROFILE_ONLY_MODEL_IDS = new Set(["anthropic.claude-opus-5", "anthropic.claude-opus-5-5"]);
+const BEDROCK_INFERENCE_PROFILE_ONLY_MODEL_IDS = new Set([
+	"anthropic.claude-opus-5",
+	"anthropic.claude-opus-5-5",
+	"anthropic.claude-opus-5-6",
+]);
 const MODELS_DEV_OPENAI_UNSUPPORTED_MODEL_IDS = new Set(["gpt-5.6"]);
 const OPENAI_TOOL_SEARCH_MODEL_IDS = new Set([
 	"gpt-5.4",
@@ -780,6 +787,7 @@ const GITHUB_COPILOT_EXTENDED_CONTEXT_MODELS = new Set([
 	"claude-opus-4.8",
 	"claude-opus-5",
 	"claude-opus-5.5",
+	"claude-opus-5.6",
 	"claude-sonnet-4.6",
 	"claude-sonnet-5",
 	"gpt-5.3-codex",
@@ -847,6 +855,79 @@ function applyDeprecatedUpstreamMetadata(model: Model<Api>): void {
 function recordModelsDevReasoningOptions(provider: string, id: string, sourceModel: ModelsDevModel): void {
 	if (sourceModel.reasoning_options !== undefined) {
 		modelsDevReasoningOptions.set(`${provider}:${id}`, sourceModel.reasoning_options);
+	}
+}
+
+const MODELS_DEV_SOURCE_PROVIDERS: Readonly<Record<string, readonly string[]>> = {
+	fireworks: ["fireworks-ai"],
+	"kimi-coding": ["kimi-for-coding"],
+	"qwen-token-plan": ["alibaba-token-plan"],
+	"qwen-token-plan-cn": ["alibaba-token-plan-cn"],
+	"qwen-token-plan-individual": ["alibaba-token-plan"],
+	together: ["together", "togetherai", "together-ai"],
+	zai: ["zai-coding-plan"],
+	"zai-coding-cn": ["zhipuai-coding-plan"],
+};
+
+function modelsDevReleaseDate(data: ModelsDevCatalog, provider: string, id: string): string | undefined {
+	const releaseDate = (providerId: string, modelId: string): string | undefined => {
+		const value = data[providerId]?.models?.[modelId]?.release_date;
+		return typeof value === "string" && value.length > 0 ? value : undefined;
+	};
+	for (const sourceProvider of MODELS_DEV_SOURCE_PROVIDERS[provider] ?? [provider]) {
+		const value = releaseDate(sourceProvider, id);
+		if (value !== undefined) return value;
+	}
+	// Cloudflare AI Gateway strips the OpenAI/Anthropic source prefix from passthrough rows
+	// and mirrors Workers AI rows under the `workers-ai/` prefix.
+	if (provider === "cloudflare-ai-gateway") {
+		for (const prefix of ["openai/", "anthropic/"]) {
+			const value = releaseDate("cloudflare-ai-gateway", `${prefix}${id}`);
+			if (value !== undefined) return value;
+		}
+		if (id.startsWith("workers-ai/")) {
+			return releaseDate("cloudflare-workers-ai", id.slice("workers-ai/".length));
+		}
+	}
+	return undefined;
+}
+
+// Hand-listed rows that serve another vendor's models under the same id.
+const MODELS_DEV_VENDOR_PROVIDERS: Readonly<Record<string, string>> = {
+	"chatgpt-subscription": "openai",
+	deepseek: "deepseek",
+};
+
+function modelsDevVendorReleaseDate(data: ModelsDevCatalog, provider: string, id: string): string | undefined {
+	const vendor = MODELS_DEV_VENDOR_PROVIDERS[provider];
+	if (vendor === undefined) return undefined;
+	const value = data[vendor]?.models?.[id]?.release_date;
+	return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
+function applyModelsDevReleaseDateMetadata(
+	data: ModelsDevCatalog,
+	models: readonly Model<Api>[],
+	modelsDevBuiltModels: ReadonlySet<object>,
+	nvidiaNimModelIds: ReadonlyMap<string, string>,
+): void {
+	for (const model of models) {
+		const builtFromModelsDev = modelsDevBuiltModels.has(model);
+		let releaseDate = builtFromModelsDev
+			? modelsDevReleaseDate(data, model.provider, model.id)
+			: modelsDevVendorReleaseDate(data, model.provider, model.id);
+		// NVIDIA emits the live NIM id, which can differ from the models.dev key.
+		if (releaseDate === undefined && builtFromModelsDev && model.provider === "nvidia") {
+			for (const [sourceId, source] of Object.entries(data.nvidia?.models ?? {})) {
+				const liveId =
+					nvidiaNimModelIds.get(sourceId) ?? nvidiaNimModelIds.get(normalizeNvidiaModelId(sourceId));
+				if (liveId === model.id) {
+					releaseDate = source.release_date;
+					break;
+				}
+			}
+		}
+		if (releaseDate !== undefined && releaseDate.length > 0) model.releaseDate = releaseDate;
 	}
 }
 
@@ -955,13 +1036,13 @@ const MID_CONVO_EFFORT_UNSUPPORTED_ANTHROPIC_MODELS = new Set(["openrouter:anthr
 function supportsAnthropicMidConvoEffort(modelId: string): boolean {
 	const id = modelId.toLowerCase().replace(/^~?anthropic\//, "");
 	return (
-		/^claude-opus-5(?:[.-]5)?(?:-\d{8})?$/.test(id) ||
-		/^claude-(?:sonnet|haiku)-5[.-]5(?:-\d{8})?$/.test(id) ||
+		/^claude-opus-5(?:[.-][56])?(?:-\d{8})?$/.test(id) ||
+		/^claude-(?:sonnet-5[.-][56]|haiku-5[.-]5)(?:-\d{8})?$/.test(id) ||
 		/^claude-(?:fable|mythos)-5[.-][12](?:-\d{8})?$/.test(id)
 	);
 }
 
-// Opus 5.5 and Sonnet 5.5 reject `thinking: {type: "disabled"}` and `{type: "enabled"}` alike (400:
+// Opus 5.5 / 5.6 and Sonnet 5.5 / 5.6 reject `thinking: {type: "disabled"}` and `{type: "enabled"}` alike (400:
 // `"thinking.type.disabled" is not supported for this model`); only adaptive thinking is accepted.
 // Haiku 5.5 rejects `enabled` too, but its effort docs accept `disabled` at effort `high` or below (400 only
 // at `xhigh` / `max`, and a differing per-message effort while disabled is a 400). Exposing that real
@@ -971,10 +1052,7 @@ function isAnthropicAdaptiveOnlyModel(modelId: string): boolean {
 	return (
 		modelId.includes("fable-5") ||
 		modelId.includes("mythos-5") ||
-		modelId.includes("opus-5-5") ||
-		modelId.includes("opus-5.5") ||
-		modelId.includes("sonnet-5-5") ||
-		modelId.includes("sonnet-5.5") ||
+		/(?:opus|sonnet)-5[.-][56](?!\d)/.test(modelId) ||
 		modelId.includes("haiku-5-5") ||
 		modelId.includes("haiku-5.5")
 	);
@@ -982,8 +1060,8 @@ function isAnthropicAdaptiveOnlyModel(modelId: string): boolean {
 
 function supportsAnthropicMidConvoSystemMessages(modelId: string): boolean {
 	return (
-		/^claude-opus-(?:4[.-]8|5(?:[.-]5)?)(?:-\d{8})?$/.test(modelId) ||
-		/^claude-(?:sonnet|haiku)-5[.-]5(?:-\d{8})?$/.test(modelId) ||
+		/^claude-opus-(?:4[.-]8|5(?:[.-][56])?)(?:-\d{8})?$/.test(modelId) ||
+		/^claude-(?:sonnet-5[.-][56]|haiku-5[.-]5)(?:-\d{8})?$/.test(modelId) ||
 		/^claude-(?:fable|mythos)-5(?:[.-][12])?(?:-\d{8})?$/.test(modelId)
 	);
 }
@@ -2257,7 +2335,13 @@ function processFireworksModels(provider: ModelsDevProvider | undefined): Model<
 	return models;
 }
 
-async function loadModelsDevData(): Promise<Model<any>[]> {
+interface LoadedModelsDevData {
+	models: Model<any>[];
+	data: ModelsDevCatalog;
+	nvidiaNimModelIds: Map<string, string>;
+}
+
+async function loadModelsDevData(): Promise<LoadedModelsDevData> {
 	try {
 		console.log("Fetching models from models.dev API...");
 		const response = await fetch("https://models.dev/api.json");
@@ -3310,11 +3394,11 @@ async function loadModelsDevData(): Promise<Model<any>[]> {
 		}
 
 		console.log(`Loaded ${models.length} tool-capable models from models.dev`);
-		return models;
+		return { models, data, nvidiaNimModelIds };
 	} catch (error) {
 		console.error("Failed to load models.dev data:", error);
 		if (generatorOptions.strict) throw error;
-		return [];
+		return { models: [], data: {}, nvidiaNimModelIds: new Map<string, string>() };
 	}
 }
 
@@ -3484,7 +3568,7 @@ async function generateModels() {
 	// AI Gateway: OpenAI-compatible catalog with tool-capable models
 	// Radius: its unauthenticated public catalog; authenticated clients overlay it at runtime
 	// OpenGateway: the fork's gateway catalog (generate-models-opengateway.ts)
-	const modelsDevModels = await loadModelsDevData();
+	const { models: modelsDevModels, data: modelsDevData, nvidiaNimModelIds } = await loadModelsDevData();
 	const modelsDevClassifierModels = await loadModelsDevClassifierModels();
 	const openRouterCatalog = await fetchOpenRouterModels();
 	const aiGatewayCatalog = await fetchAiGatewayModels();
@@ -3655,13 +3739,15 @@ async function generateModels() {
 			candidate.maxTokens = Math.min(candidate.maxTokens, CLAUDE_HAIKU_55_BANDED_MAX_TOKENS);
 		}
 
-		// models.dev may list Opus 5.5, Sonnet 5.5 and Haiku 5.5 before their effort metadata is complete.
+		// models.dev may list these Claude releases before their effort metadata is complete.
 		if (
 			(candidate.provider === "anthropic" &&
-				(candidate.id === "claude-opus-5-5" ||
+				(candidate.id === "claude-opus-5-6" ||
+					candidate.id === "claude-opus-5-5" ||
+					candidate.id === "claude-sonnet-5-6" ||
 					candidate.id === "claude-sonnet-5-5" ||
 					candidate.id === "claude-haiku-5-5")) ||
-			(candidate.provider === "github-copilot" && candidate.id === "claude-opus-5.5")
+			(candidate.provider === "github-copilot" && /^claude-(?:opus-5\.[56]|sonnet-5\.6)$/.test(candidate.id))
 		) {
 			mergeThinkingLevelMap(candidate, {
 				off: null,
@@ -4418,6 +4504,8 @@ async function generateModels() {
 			maxTokens: 30000,
 		});
 	}
+
+	applyModelsDevReleaseDateMetadata(modelsDevData, allModels, new Set<object>(modelsDevModels), nvidiaNimModelIds);
 
 	// Azure Foundry deploys these with larger context windows than OpenAI's own short-tier defaults.
 	// See models-sold-directly-by-azure docs.

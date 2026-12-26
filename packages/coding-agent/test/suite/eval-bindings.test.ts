@@ -38,9 +38,20 @@ const legacy: ExtensionFactory = (api) =>
 		execute: async () => ({ content: [], details: {} }),
 	});
 
+const kernelGlobalNames = ["display", "__internal", "wait", "class", "JSON", "undefined", "constructor"];
+// senpi#9352: Python 3 builtins (functions, types, constants and exceptions) plus the opt-in JS `scope` helper.
+const pythonBuiltinNames = (
+	"scope len open range list str dict int set map filter type id input sum min max abs sorted enumerate " +
+	"zip next iter getattr setattr hasattr isinstance issubclass object vars globals locals compile exec " +
+	"eval help repr format bin hex oct ord chr any all bytes bytearray tuple float bool complex frozenset " +
+	"memoryview slice reversed divmod pow hash callable classmethod staticmethod property print super " +
+	"round ascii breakpoint aiter anext dir delattr BaseException Exception ValueError TypeError KeyError " +
+	"RuntimeError OSError StopIteration NotImplemented Ellipsis"
+).split(" ");
+
 describe("standalone eval bindings", () => {
-	it.each(["display", "__internal", "wait", "class", "JSON", "undefined", "constructor"])(
-		"reserves kernel global %s",
+	it.each([...kernelGlobalNames, ...pythonBuiltinNames])(
+		"reserves kernel global or Python builtin %s",
 		async (name) => {
 			await expect(loader()((api) => api.registerEvalBinding({ ...fixture, name }))).rejects.toMatchObject({
 				code: "reserved",

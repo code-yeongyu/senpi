@@ -18,6 +18,7 @@ import type {
 	SessionAffinityFormat,
 } from "./openai-responses-compat.ts";
 import type { ProviderDiagnostic } from "./provider-diagnostic.ts";
+import type { ConfigReferenceReason } from "./utils/config-reference-error.ts";
 import type { AssistantMessageDiagnostic } from "./utils/diagnostics.ts";
 import type { AssistantMessageEventStream } from "./utils/event-stream.ts";
 
@@ -777,6 +778,13 @@ export interface UserMessage {
 	timestamp: number; // Unix timestamp in milliseconds
 	/** Optional JSON-serializable metadata, persisted with the session entry and forwarded on RPC (e.g. an ask-user answer's origin). */
 	details?: Record<string, unknown>;
+	/** Request-only hint for adapters with explicit prompt-cache breakpoints. */
+	promptCacheBreakpoint?: true;
+	/**
+	 * Set on a compaction summary: how many of the usage-reporting answers after it are older than it.
+	 * Request-only hint for context estimation, which cannot tell this from times once the clock moved back.
+	 */
+	retainedAnswers?: number;
 }
 
 /** A durable Responses configuration change projected into the message stream. */
@@ -836,11 +844,13 @@ export interface AssistantMessage {
 	 * Redaction-safe cause: a provider limit, a model id its route does not serve (`model_config`,
 	 * never retried or fallen back), or local account labels requiring sign-in. `poolEmpty` marks a proxy's
 	 * "unknown provider for model": the route lists the model but its credential pool was momentarily empty.
+	 * `config_reference`: no request was sent, because a config reference the request needs was refused (senpi#9465).
 	 */
 	errorCause?:
 		| { type: "usage_limit"; scope: "account" | "model" }
 		| { type: "model_config"; model: string; poolEmpty?: true }
-		| { type: "sign_in_required"; accountNames: readonly string[] };
+		| { type: "sign_in_required"; accountNames: readonly string[] }
+		| { type: "config_reference"; reason: ConfigReferenceReason };
 	/** Structured provider failure family, minted only by a provider adapter from structured error metadata. */
 	providerDiagnostic?: ProviderDiagnostic;
 	/**
@@ -1542,6 +1552,8 @@ export interface BaseModel<TApi extends string> {
 	inputLimits?: ModelInputLimits;
 	cost: ModelCost;
 	headers?: Record<string, string>;
+	/** Release date from models.dev, verbatim (for example "2026-10-07"). Absent when the source has none. */
+	releaseDate?: string;
 }
 
 export interface ImagesModelCost extends ModelCost {

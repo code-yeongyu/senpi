@@ -1,5 +1,42 @@
 # core/tools changes
 
+## 2026-12-24 - A finished shell command carries its duration in the result details (senpi#9577)
+
+### What changed
+
+- `packages/coding-agent/src/core/tools/bash-schema.ts`: `BashToolDetails` gains `durationMs?: number`.
+- `packages/coding-agent/src/core/tools/bash-core.ts`: `createShellToolCore` sets `details.durationMs` on every result that reached an exit code, zero or not. The model-facing content and `structuredContent` do not change.
+
+### Why
+
+- The shell card painted its `Took` row from a clock only the live card had. A card replayed from the session had no row, so a run with a bash call never matched its replay and never went dormant.
+
+### Why an extension could not handle it
+
+- The built-in shell tool core measures the command and builds its result.
+
+### Expected merge conflict zones
+
+- LOW: the three `return` statements after the exit code is known in `bash-core.ts`.
+
+## 2026-12-22 - `resolveFilesystemPath` is re-exported (senpi#9424, PR #9428)
+
+### What changed
+
+- `packages/coding-agent/src/core/tools/filesystem-policy.ts`: also re-exports `resolveFilesystemPath`, one resolution without a deadline of its own.
+
+### Why
+
+- The moved-path guard has to know when the thread behind a lookup is free again.
+
+### Why an extension could not handle it
+
+- The guard imports the resolver through this path, as its tests replace it there.
+
+### Expected merge conflict zones
+
+- LOW: one export line.
+
 ## 2026-12-18 - Native grep ABI mismatch falls back to rg in auto mode (senpi#3532)
 
 ### What changed
