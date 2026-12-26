@@ -84,7 +84,8 @@ async function whileTyping(sample: Sample): Promise<Measurement> {
 
 export const path: PathDefinition = {
 	id: "compaction",
-	rank: 19,
+	rank: 11,
+	ranked: "Compaction",
 	action:
 		"Run /compact in a session of 2,000 messages. until-request: Enter byte written until the fake server has received the request for the summary. while-typing: Enter byte written until the first character typed after it shows (wallMs), and the longest any character typed until that request waited to show (longestKeyMs)",
 	async run(session) {

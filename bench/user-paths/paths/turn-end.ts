@@ -22,7 +22,8 @@ async function endTurn(sample: Sample): Promise<Measurement> {
 
 export const path: PathDefinition = {
 	id: "turn-end",
-	rank: 5,
+	rank: 6,
+	ranked: "Turn end",
 	action:
 		"Get the prompt back: last byte of the final answer sent until a character typed at that moment shows (wallMs) and until omo stops using CPU (idleMs)",
 	run: (session) => session.sample({ variant: "short-answer", turns: [ANSWER] }, endTurn),

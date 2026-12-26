@@ -13,6 +13,7 @@ async function launchToEcho(omo: OmoTerminal): Promise<number> {
 export const path: PathDefinition = {
 	id: "launch",
 	rank: 1,
+	ranked: "Launch",
 	action: "Start omo and type: process start until the first typed character shows in the composer",
 	async run(session) {
 		await session.sample({ variant: "cold" }, async (sample) => {

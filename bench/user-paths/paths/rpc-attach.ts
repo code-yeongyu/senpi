@@ -125,7 +125,8 @@ async function streamToAll(): Promise<Measurement> {
 
 export const path: PathDefinition = {
 	id: "rpc-attach",
-	rank: 18,
+	rank: 14,
+	ranked: "RPC host",
 	action:
 		"Use omo over its socket. attach: host process start, for the second time in the same home, until a new client process has the answer to get_state. 1000-events-4-clients: the fake server has the request until the last of 4 clients has all 1,000 text events of the answer",
 	async run(session) {

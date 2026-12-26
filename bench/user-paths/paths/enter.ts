@@ -66,6 +66,7 @@ async function secondPrompt(sample: Sample, history: number): Promise<Measuremen
 export const path: PathDefinition = {
 	id: "enter",
 	rank: 3,
+	ranked: "Enter to request sent",
 	action:
 		"Send a prompt: Enter byte written until the fake server has received the full model request. First prompt: default omo configuration (memory reflection as shipped, no warm-up). Second prompt, reflection off: the next prompt in the same session after one answered warm-up prompt, with memory.reflection.enabled=false in the sample's .omo/omo.json",
 	async run(session) {

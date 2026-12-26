@@ -14,7 +14,8 @@ function opencodeCli(home: CommandHome): readonly string[] {
 
 export const path: PathDefinition = {
 	id: "opencode-version",
-	rank: 23,
+	rank: 17,
+	ranked: "CLI help and version",
 	action:
 		"Run the OpenCode edition CLI (dist/cli/index.js) with --version: process start until the process has exited with the version printed",
 	run: (session) =>

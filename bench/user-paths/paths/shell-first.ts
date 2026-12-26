@@ -44,7 +44,8 @@ async function firstShell(sample: Sample, history: number): Promise<Measurement>
 
 export const path: PathDefinition = {
 	id: "shell-first",
-	rank: 21,
+	rank: 5,
+	ranked: "Tool call",
 	action:
 		"Run the first shell command after a model answer: last byte of the answer carrying the tool call until the fake server has received the request with the command's output. fromEnterMs is the Enter byte until that request and answerMs the answer itself",
 	async run(session) {

@@ -67,7 +67,8 @@ async function saveMemory(sample: Sample): Promise<Measurement> {
 
 export const path: PathDefinition = {
 	id: "memory-save",
-	rank: 25,
+	rank: 18,
+	ranked: "OpenCode and Codex plugin init and hooks",
 	action:
 		"Save one memory entry through the memory tool in a session whose memory journal holds 50,000 rows: last byte of the answer carrying the memory call until the fake server has received the request with the tool result. fromEnterMs is the Enter byte until that request",
 	run: (session) => session.sample({ variant: "50000-journal-rows", turns: TURNS }, saveMemory),

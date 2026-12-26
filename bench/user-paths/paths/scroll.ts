@@ -60,6 +60,7 @@ async function scroll(sample: Sample): Promise<Measurement> {
 export const path: PathDefinition = {
 	id: "scroll",
 	rank: 7,
+	ranked: "Long transcript scroll and resize",
 	action:
 		"Page through the transcript in fullscreen mode: Page Up or Page Down byte written until the frame that shows the next page is read",
 	run: (session) => session.sample({ variant: `${TRANSCRIPT}-messages` }, scroll),

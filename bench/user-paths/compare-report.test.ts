@@ -4,7 +4,7 @@ import { renderCompareTable } from "./compare-table.ts";
 import type { PathDefinition } from "./path.ts";
 import { SCHEMA_VERSION, type SampleRow } from "./report.ts";
 
-const demo: PathDefinition = { id: "demo", rank: 3, action: "Do the demo", run: async () => {} };
+const demo: PathDefinition = { id: "demo", rank: 1, ranked: "Launch", action: "Do the demo", run: async () => {} };
 const host = { class: "8 vCPU, 8 GiB, x86_64, Linux test", cpuCount: 8, memoryGiB: 8, arch: "x86_64", kernel: "test", cpu: "test" };
 
 function sideRows(

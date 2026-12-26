@@ -66,7 +66,8 @@ async function runChild(sample: Sample): Promise<Measurement> {
 
 export const path: PathDefinition = {
 	id: "child-task",
-	rank: 10,
+	rank: 8,
+	ranked: "Child task",
 	action:
 		"Hand work to a background child task: last byte of the answer with the task call sent until the fake server has received the child's first request (wallMs), and last byte of the child's answer sent until it has received the request that tells the parent (wakeMs)",
 	run: (session) => session.sample({ variant: "one-background-child", turns: TURNS }, runChild),

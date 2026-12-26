@@ -41,6 +41,7 @@ async function runCells(sample: Sample): Promise<Measurement> {
 export const path: PathDefinition = {
 	id: "eval-cell",
 	rank: 9,
+	ranked: "Eval cell",
 	action:
 		"Run one one-line JavaScript cell of a 10-cell turn: last byte of the answer with the cell sent until the fake server has received the request with its result (roundTripMs), minus the run time omo recorded for the cell (wallMs)",
 	run: (session) => session.sample({ variant: "one-line-js", turns: callTurns(CALLS) }, runCells),

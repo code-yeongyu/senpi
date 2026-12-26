@@ -25,7 +25,8 @@ async function resume(sample: Sample): Promise<Measurement> {
 
 export const path: PathDefinition = {
 	id: "resume",
-	rank: 12,
+	rank: 10,
+	ranked: "Session resume and open",
 	action:
 		"Open an existing session of 5,000 messages, with omo started before in the same home: process start until a character typed at the first empty composer shows (wallMs); composerMs is when that composer appeared, historyMs when the last answer of the history did",
 	run: (session) => session.sample({ variant: "5000-messages" }, resume),

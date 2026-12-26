@@ -65,7 +65,8 @@ async function takeTurns(sample: Sample, bytes: number): Promise<Measurement> {
 
 export const path: PathDefinition = {
 	id: "session-turn",
-	rank: 22,
+	rank: 10,
+	ranked: "Session resume and open",
 	action:
 		"Run one turn of a seeded session, six turns in a row: Enter byte until omo is idle after the fake model's answer. wallMs and turn1Ms..turn6Ms are the six turns; promptMs is Enter until the fake server has the request and settleMs the end of the answer until omo is idle. The session holds about 7, 25 or 106 MB",
 	async run(session) {

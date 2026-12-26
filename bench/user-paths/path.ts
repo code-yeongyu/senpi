@@ -1,11 +1,14 @@
 import type { LargeSession } from "./large-session.ts";
 import type { OmoTerminal } from "./terminal.ts";
+import type { RankedPathName } from "./ranked-paths.ts";
 
 /** One user action to measure. Each file under paths/ exports one of these as `path`; run.ts finds it by itself. */
 export interface PathDefinition {
 	readonly id: string;
-	/** Position in the run and in the report, lowest first. */
+	/** Position in the run and in the report, lowest first: the plan's rank of the ranked path it measures. */
 	readonly rank: number;
+	/** The plan's ranked user path this driver measures, by name. */
+	readonly ranked: RankedPathName;
 	/** What the user does, and which two observed moments bound the wall time. */
 	readonly action: string;
 	/** Takes one sample of every variant. The driver calls it --runs times. */

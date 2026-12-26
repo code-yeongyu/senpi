@@ -52,7 +52,8 @@ async function reload(sample: Sample): Promise<Measurement> {
 
 export const path: PathDefinition = {
 	id: "reload",
-	rank: 15,
+	rank: 16,
+	ranked: "Config reload",
 	action:
 		"Save omo.jsonc while typing: file written until the screen reports the finished reload; keysLost counts the characters typed meanwhile that never show",
 	run: (session) => session.sample({ variant: "user-config" }, reload),

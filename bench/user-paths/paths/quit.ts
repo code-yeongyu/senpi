@@ -46,7 +46,8 @@ async function quit(sample: Sample): Promise<Measurement> {
 
 export const path: PathDefinition = {
 	id: "quit",
-	rank: 13,
+	rank: 15,
+	ranked: "Quit",
 	action:
 		"Leave omo after one answered prompt: Ctrl+D byte written until no process of the sample runs (wallMs) and until omo itself has exited (omoExitMs). cpuMs and peakRssMb are wait4's figures for the engine process (the driver's direct child) at its exit, CPU counted from the mark's /proc reading to that total; counts are /proc before the exit and wait4 switches",
 	run: (session) => session.sample({ variant: "after-one-turn", turns: [{ text: ANSWER }] }, quit),

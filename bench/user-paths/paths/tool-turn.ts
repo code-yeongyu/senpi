@@ -76,7 +76,8 @@ async function takeTurn(sample: Sample): Promise<Measurement> {
 
 export const path: PathDefinition = {
 	id: "tool-turn",
-	rank: 4,
+	rank: 5,
+	ranked: "Tool call",
 	action:
 		"Run one tool call of a 20-call turn: last byte of the answer with the call sent until the fake server has received the request with its result",
 	run: (session) => session.sample({ variant: "read-and-bash", turns: TURNS }, takeTurn),

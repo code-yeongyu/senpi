@@ -2,6 +2,7 @@ import { realpathSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import { UsageError } from "./errors.ts";
 import type { PathDefinition } from "./path.ts";
+import { isRankedPathName, mismatchedRanks, missingRankedPaths } from "./ranked-paths.ts";
 
 /** What one run of a path may spend on all its samples; a 106 MB session takes minutes. */
 export const RUN_LIMIT_MS = 600_000;
@@ -16,6 +17,8 @@ export function isPathDefinition(value: unknown): value is PathDefinition {
 		typeof value.id === "string" &&
 		"rank" in value &&
 		typeof value.rank === "number" &&
+		"ranked" in value &&
+		isRankedPathName(value.ranked) &&
 		"action" in value &&
 		typeof value.action === "string" &&
 		"run" in value &&
@@ -31,7 +34,13 @@ export async function loadPaths(wanted: string): Promise<readonly PathDefinition
 		if (!isPathDefinition(loaded.path)) throw new UsageError(`paths/${file} does not export a PathDefinition as "path"`);
 		all.push(loaded.path);
 	}
-	all.sort((a, b) => a.rank - b.rank);
+	all.sort((a, b) => a.rank - b.rank || a.id.localeCompare(b.id));
+	if (wanted === "all") {
+		const missing = missingRankedPaths(all);
+		if (missing.length > 0) throw new UsageError(`no driver for the ranked path ${missing.join(", ")}`);
+		const wrong = mismatchedRanks(all);
+		if (wrong.length > 0) throw new UsageError(`wrong rank: ${wrong.join("; ")}`);
+	}
 	if (wanted === "all") return all;
 	const ids = wanted.split(",");
 	const unknown = ids.filter((id) => !all.some((path) => path.id === id));

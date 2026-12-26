@@ -48,7 +48,8 @@ async function stayOpen(sample: Sample): Promise<Measurement> {
 
 export const path: PathDefinition = {
 	id: "idle",
-	rank: 14,
+	rank: 12,
+	ranked: "Idle session",
 	action:
 		"Leave omo open for 20 seconds: from the first idle moment after startup until 20 seconds later, when a typed character must still show. idleCpuMsPerMinute, processStartsPerMinute and wakeUpsPerMinute scale the window to one minute",
 	run: (session) => session.sample({ variant: "empty" }, stayOpen),

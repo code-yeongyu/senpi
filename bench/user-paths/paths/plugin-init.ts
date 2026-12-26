@@ -87,7 +87,8 @@ async function runHook(): Promise<Measurement> {
 
 export const path: PathDefinition = {
 	id: "plugin-init",
-	rank: 20,
+	rank: 18,
+	ranked: "OpenCode and Codex plugin init and hooks",
 	action:
 		"Start omo inside another harness, for the second time in the same home. opencode-plugin: start of a Bun process that imports the plugin until its hooks are back. codex-session-start-hook: start of the registered hook command until it has exited with the project's rule",
 	async run(session) {

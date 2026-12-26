@@ -136,7 +136,8 @@ async function streamAnswer(sample: Sample): Promise<Measurement> {
 
 export const path: PathDefinition = {
 	id: "stream",
-	rank: 6,
+	rank: 4,
+	ranked: "Streaming to screen",
 	action:
 		"Read an answer as it streams in: fake server writes a chunk until the first frame that shows its last word, or a later one, is read",
 	run: (session) =>

@@ -20,6 +20,7 @@ async function typeKeys(omo: OmoTerminal): Promise<Measurement> {
 export const path: PathDefinition = {
 	id: "key",
 	rank: 2,
+	ranked: "Key press to glyph",
 	action: "Type one character: key byte written until the frame that shows it is read",
 	async run(session) {
 		await session.sample({ variant: "empty" }, (sample) => typeKeys(sample.open()));

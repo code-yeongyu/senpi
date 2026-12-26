@@ -61,7 +61,8 @@ async function measureCalls(sample: Sample): Promise<Measurement> {
 
 export const path: PathDefinition = {
 	id: "mcp-call",
-	rank: 11,
+	rank: 13,
+	ranked: "MCP",
 	action:
 		"Use a local stdio MCP server. connect: Enter byte of /mcp reconnect written until omo shows the server as connected. call: last byte of the answer with one call of a 10-call turn sent until the fake server has received the request with its result",
 	async run(session) {

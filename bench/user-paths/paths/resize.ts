@@ -84,7 +84,8 @@ async function resize(sample: Sample): Promise<Measurement> {
 
 export const path: PathDefinition = {
 	id: "resize",
-	rank: 8,
+	rank: 7,
+	ranked: "Long transcript scroll and resize",
 	action:
 		"Change the terminal width between 120 and 80 columns: size-change signal sent until the frame with the transcript wrapped to the new width is read, which nothing changes afterwards",
 	run: (session) => session.sample({ variant: `${TRANSCRIPT}-messages` }, resize),
