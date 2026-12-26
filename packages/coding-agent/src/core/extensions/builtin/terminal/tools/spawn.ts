@@ -86,6 +86,13 @@ export async function spawnCommandSession(
 	}
 
 	const session = created.runtime.session;
+	const ownership = session.windowsJobOwnership;
+	if (ownership?.kind === "fallback" && ownership.reason !== undefined) {
+		(ctx.sessionLogger ?? createSessionLogger(getAgentDir())).warn("bash_windows_job_fallback", {
+			reason: ownership.reason,
+			command: request.command,
+		});
+	}
 	if (request.sessionId !== undefined && session.pid !== undefined) {
 		const attestation = attestSessionSpawn(request.sessionId, session.pid);
 		session.onExit(() => void attestation.release());
