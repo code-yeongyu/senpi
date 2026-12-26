@@ -5,6 +5,7 @@ import {
 	gitBashCandidates,
 	mayHaveWslDistribution,
 	noBashShellMessage,
+	wslLauncherFailureHint,
 } from "@earendil-works/pi-agent-core/node";
 import { locateBundledWindowsShell } from "./bundled-shell.ts";
 import type { ShellCaller, ShellConfig } from "./shell.ts";
@@ -37,7 +38,13 @@ export function resolveWindowsBashShell(
 	if (installed && installed.commandTransport !== "stdin") return installed;
 	// A config command written for the platform shell would change meaning under bash, so it moves only when asked to.
 	const bundled: BundledShellResult = caller === "config" ? { kind: "missing", searched: [] } : locateBundled();
-	if (installed && (bundled.kind !== "found" || mayHaveWslDistribution())) return installed;
+	// A WSL launcher known to have no distribution counts as no shell, so a corrupt bundle reaches its recovery message.
+	if (installed && (caller === "config" || mayHaveWslDistribution())) {
+		// The launcher is kept first, so its failure tells the user the way out when a usable bundle exists.
+		return caller !== "config" && bundled.kind === "found"
+			? { ...installed, failureHint: wslLauncherFailureHint() }
+			: installed;
+	}
 	if (bundled.kind === "found") return getBashShellConfig(bundled.bash);
 	throw new Error(noBashShellMessage({ gitBashSearched, bundled }));
 }

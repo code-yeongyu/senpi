@@ -4,11 +4,19 @@
  * the session's process group lives (this process, or the tool child), through `manager.stop`: the same TERM-then-KILL
  * stop `kill_bash` uses. Its one timer is unref'd and cleared when the session exits; with no opt-in none is armed.
  * A reap counts only when that stop resolved and the session really exited; a stop that rejects or leaves the session
- * running is reported once (`onBackgroundReapFailed`) and never retried, and the session keeps running.
+ * running is reported once (`onBackgroundReapFailed`) and never retried, and the session keeps running. A reap that ended
+ * the shell but maybe not its programs counts, and the exit report carries that warning.
  */
 import { getAgentDir } from "../../../../../config.ts";
 import { createSessionLogger } from "../../../../session-log.ts";
 import type { TerminalRuntimeSession } from "../runtime-session.ts";
+import {
+	type StoppedSession,
+	stoppedSession,
+	stopWarning,
+	type TerminalStopResult,
+	whenStopKnown,
+} from "../stop-result.ts";
 import type { TerminalExitView, TerminalToolContext } from "./context.ts";
 
 const MINUTE_MS = 60_000;
@@ -42,12 +50,31 @@ export function backgroundStart(
 	};
 }
 
-function reapedView(runtime: TerminalExitView, minutes: number): TerminalExitView {
+function exitView(
+	runtime: TerminalRuntimeSession,
+	outcome: StoppedSession,
+	reapedAfterMinutes: number | undefined,
+): TerminalExitView {
 	return {
 		exitResult: runtime.exitResult,
-		autoReapedAfterMinutes: minutes,
+		...(reapedAfterMinutes === undefined ? {} : { autoReapedAfterMinutes: reapedAfterMinutes }),
+		programsWarning: stopWarning(outcome),
 		fullOutput: () => runtime.fullOutput(),
 	};
+}
+
+/** Why a reap's stop did not end the session; undefined when it did. */
+function reapFailure(id: string, stopped: TerminalStopResult): string | undefined {
+	switch (stopped.kind) {
+		case "ended":
+		case "start_error":
+		case "programs_may_remain":
+			return undefined;
+		case "not_found":
+			return `the terminal manager has no session ${id} to stop`;
+		case "still_running":
+			return "the session was still running after the stop (TERM, then KILL)";
+	}
 }
 
 export function trackBackgroundSession(
@@ -64,10 +91,7 @@ export function trackBackgroundSession(
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	const reap = async (age: number): Promise<void> => {
 		const failure = await ctx.manager.stop(id).then(
-			(stopped) => {
-				if (!stopped) return `the terminal manager has no session ${id} to stop`;
-				return runtime.exited ? undefined : "the session was still running after the stop (TERM, then KILL)";
-			},
+			(stopped) => reapFailure(id, stopped),
 			(error: unknown) => (error instanceof Error ? error.message : String(error)),
 		);
 		if (failure === undefined) {
@@ -99,12 +123,9 @@ export function trackBackgroundSession(
 	runtime.session.onExit(() => {
 		if (timer !== undefined) clearTimeout(timer);
 		timer = undefined;
-		const report = (): void =>
-			ctx.onBackgroundExit?.(
-				id,
-				reapedAfterMinutes === undefined ? runtime : reapedView(runtime, reapedAfterMinutes),
-			);
-		if (reaping === undefined) report();
-		else void reaping.then(report);
+		const report = (outcome: StoppedSession): void =>
+			ctx.onBackgroundExit?.(id, exitView(runtime, outcome, reapedAfterMinutes));
+		if (reaping !== undefined) void reaping.then(() => report(stoppedSession(runtime)));
+		else whenStopKnown(runtime, report);
 	});
 }

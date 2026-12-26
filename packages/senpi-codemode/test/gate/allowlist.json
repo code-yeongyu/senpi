@@ -8901,6 +8901,14 @@
 			],
 			"reason": "senpi#9581: a session reload waits for unfinished eval cells. Four contracts cover a detached cell that holds the reload, a cell that never ends and lets it through at its own deadline, a cell whose two writes each run once, and an ended cell whose result never settles. No prompt, schema, helper or import changes.",
 			"changes": []
+		},
+		"senpi#9693": {
+			"additions": [
+				"legacyContracts/test/host-call-contract.test.ts/host binding lifetime returns the outcome a binding settled while its call was being aborted (transport)",
+				"legacyContracts/test/host-call-contract.test.ts/host binding lifetime returns the outcome a binding settled while its call was being aborted (turn)"
+			],
+			"reason": "senpi#9693: a cell gets the outcome that a binding settled in the same turn of the event loop as the abort. Two contracts cover an abort from the transport and one from the end of the turn.",
+			"changes": []
 		}
 	}
 }

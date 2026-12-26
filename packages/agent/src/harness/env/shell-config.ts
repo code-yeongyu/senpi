@@ -4,11 +4,13 @@ import { ExecutionError, err, ok, type Result } from "../types.ts";
 import {
 	type BashShellConfig,
 	type BundledShellResult,
+	chooseBashMatch,
 	explicitWindowsShell,
 	getBashShellConfig,
 	gitBashCandidates,
 	mayHaveWslDistribution,
 	noBashShellMessage,
+	wslLauncherFailureHint,
 } from "./windows-bash.ts";
 
 type RunCommand = (
@@ -27,13 +29,19 @@ async function defaultPathExists(path: string): Promise<boolean> {
 }
 
 async function findBashOnPath(pathExists: typeof defaultPathExists, runCommand: RunCommand): Promise<string | null> {
-	const result =
-		process.platform === "win32"
-			? await runCommand("where", ["bash.exe"], 5000)
-			: await runCommand("which", ["bash"], 5000);
+	const windows = process.platform === "win32";
+	const result = windows ? await runCommand("where", ["bash.exe"], 5000) : await runCommand("which", ["bash"], 5000);
 	if (result.status !== 0 || !result.stdout) return null;
-	const firstMatch = result.stdout.trim().split(/\r?\n/)[0];
-	return firstMatch && (await pathExists(firstMatch)) ? firstMatch : null;
+	const matches = result.stdout
+		.split(/\r?\n/)
+		.map((line) => line.trim())
+		.filter(Boolean);
+	if (!windows) return matches[0] && (await pathExists(matches[0])) ? matches[0] : null;
+	const existing: string[] = [];
+	for (const match of matches) {
+		if (await pathExists(match)) existing.push(match);
+	}
+	return chooseBashMatch(existing);
 }
 
 /** Finds the bundled Windows shell. The package that depends on the shell packages supplies it with their pin. */
@@ -84,7 +92,10 @@ export async function getShellConfig(
 		// Only the WSL launcher reads its command from stdin. It is installed without a distribution too (senpi#9497).
 		if (installed && installed.commandTransport !== "stdin") return ok(installed);
 		const bundled = locateBundled();
-		if (installed && (bundled.kind !== "found" || mayHaveWslDistribution())) return ok(installed);
+		// A WSL launcher known to have no distribution counts as no shell, so a corrupt bundle reaches its recovery message.
+		if (installed && mayHaveWslDistribution()) {
+			return ok(bundled.kind === "found" ? { ...installed, failureHint: wslLauncherFailureHint() } : installed);
+		}
 		if (bundled.kind === "found") return ok(getBashShellConfig(bundled.bash));
 		return err(new ExecutionError("shell_unavailable", noBashShellMessage({ gitBashSearched: candidates, bundled })));
 	}

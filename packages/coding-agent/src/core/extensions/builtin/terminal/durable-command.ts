@@ -183,6 +183,8 @@ export function createRestartableCommandHandler(deps: RestartableCommandDeps): R
 
 		const startedAt = Date.now();
 		if (await exitsWithin(spawned.runtime, graceMs)) {
+			const failedStart = spawned.runtime.exitResult?.error;
+			if (failedStart) return lost(failedStart.message, orphan);
 			const code = spawned.runtime.exitResult?.exitCode ?? null;
 			if (code === 0) return { outcome: "completed", ...(orphan !== undefined ? { orphan } : {}) };
 			const output = firstOutputLine(spawned.runtime);

@@ -23,7 +23,7 @@ import { connectAuthenticatedRpcSocket } from "../../src/modes/rpc/rpc-auth-clie
 import { hermeticProviderEnv, MOCK_MODEL, MOCK_PROVIDER } from "./rpc-hermetic.ts";
 
 export { MOCK_MODEL, MOCK_PROVIDER } from "./rpc-hermetic.ts";
-export { processAlive, reapProcessesUnder, waitForPidGone } from "./spawned-host-reaper.ts";
+export { processAlive, reapGenerations, reapProcessesUnder, waitForPidGone } from "./spawned-host-reaper.ts";
 
 export type WireRecord = Record<string, unknown>;
 

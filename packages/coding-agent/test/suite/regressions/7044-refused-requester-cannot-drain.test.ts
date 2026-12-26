@@ -21,6 +21,7 @@ import {
 	type JsonlPeer,
 	openedSessionId,
 	processAlive,
+	reapGenerations,
 	reapProcessesUnder,
 	supervisorLaunch,
 	waitForPidGone,
@@ -46,7 +47,7 @@ afterEach(async () => {
 		await model.close();
 	}
 	for (const peer of peers.splice(0)) peer.destroy();
-	for (const pid of pids.splice(0)) if (signalGeneration(pid, "SIGKILL")) await waitForPidGone(pid, 20_000);
+	await reapGenerations(pids.splice(0));
 	for (const rig of rigs.splice(0)) {
 		await reapProcessesUnder(rig.qa.root);
 		await rm(rig.qa.root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });

@@ -8,10 +8,19 @@ import process from "node:process";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeTempDir } from "../../../../../scripts/vitest-temp.ts";
 import { TerminalManager } from "../../../src/core/extensions/builtin/terminal/manager.ts";
+import {
+	type MonitorEndedEvent,
+	type MonitorEvent,
+	MonitorRegistry,
+} from "../../../src/core/extensions/builtin/terminal/monitor-registry.ts";
 import { KILLED_SESSION_EXIT_GRACE_MS } from "../../../src/core/extensions/builtin/terminal/shared.ts";
 import { createPtyBashTool } from "../../../src/core/extensions/builtin/terminal/tools/bash.ts";
-import type { TerminalToolContext } from "../../../src/core/extensions/builtin/terminal/tools/context.ts";
+import type {
+	TerminalExitView,
+	TerminalToolContext,
+} from "../../../src/core/extensions/builtin/terminal/tools/context.ts";
 import { createKillBashTool } from "../../../src/core/extensions/builtin/terminal/tools/kill-bash.ts";
+import { createMonitorTool } from "../../../src/core/extensions/builtin/terminal/tools/monitor.ts";
 import { spawnCommandSession } from "../../../src/core/extensions/builtin/terminal/tools/spawn.ts";
 import { DEFAULT_SESSION_SHUTDOWN_HANDLER_TIMEOUT_MS } from "../../../src/core/settings-manager.ts";
 
@@ -45,7 +54,11 @@ class FakeShell extends EventEmitter {
 		return this.exitCode === null && this.signalCode === null;
 	}
 
+	/** Set for a shell that no signal ends. */
+	survives = false;
+
 	readonly kill = (signal: NodeJS.Signals): boolean => {
+		if (this.survives) return false;
 		this.signalCode = signal;
 		queueMicrotask(() => this.emit("close", null, signal));
 		return true;
@@ -61,6 +74,8 @@ class FakeShell extends EventEmitter {
 class FakeWindowsHost {
 	readonly shells: FakeShell[] = [];
 	readonly shellStarted = Promise.withResolvers<void>();
+	/** Why the next shells cannot be started. */
+	startError: string | undefined;
 	readonly outcomes: Record<Step, Outcome> = { identity: "works", listing: "works", taskkill: "works" };
 	/** Switched off by policy: cscript.exe exits at once and PowerShell is asked instead. */
 	scriptHostOff = false;
@@ -119,6 +134,15 @@ class FakeWindowsHost {
 
 	readonly spawn = (file: string, args: readonly string[]): EventEmitter => {
 		if (!file.endsWith("taskkill.exe")) {
+			if (this.startError !== undefined) {
+				const failed = Object.assign(new EventEmitter(), { exitCode: null, signalCode: null, kill: () => false });
+				const error = new Error(this.startError);
+				queueMicrotask(() => {
+					failed.emit("error", error);
+					failed.emit("close", -4058, null);
+				});
+				return failed;
+			}
 			const shell = new FakeShell(FIRST_SHELL_PID + this.shells.length);
 			this.shells.push(shell);
 			this.shellStarted.resolve();
@@ -328,6 +352,20 @@ describe("kill_bash on the Windows pipe fallback (#9454)", () => {
 		expectDoubt(await killed, host.shell(), "npm run dev", reason);
 	});
 
+	it("does not count a session that survived the forced stop as killed when all are killed", async () => {
+		await openSession("npm run good");
+		const stuck = await openSession("npm run stuck");
+		host.shell(1).survives = true;
+		vi.useFakeTimers();
+
+		const killed = kill({ all: true });
+		await vi.advanceTimersByTimeAsync(STOP_GRACE_MS + FORCED_GRACE_MS);
+
+		expect(await killed).toBe(
+			`Killed 1 session(s).\n- ${stuck}: its shell (process id ${host.shell(1).pid}) did not report an exit after a forced stop.`,
+		);
+	});
+
 	it("names only the live session it is unsure about when all are killed", async () => {
 		await openSession("echo finished");
 		host.shell(0).exitByItself();
@@ -401,3 +439,163 @@ describe("bash timeout on the Windows pipe fallback (#9691)", () => {
 		expect(host.shell().running).toBe(false);
 	});
 });
+
+describe("the exit report of a background session on the Windows pipe fallback", () => {
+	/** Starts `npm run dev` through the bash tool; `exited` is what its exit reports. */
+	function start(input: { run_in_background: true } | { timeout: number }) {
+		const exit = Promise.withResolvers<TerminalExitView>();
+		const ctx = { ...toolContext(), onBackgroundExit: (_id: string, view: TerminalExitView) => exit.resolve(view) };
+		const started = createPtyBashTool(ctx).execute("bash", { command: "npm run dev", ...input });
+		return { started, exited: exit.promise };
+	}
+
+	it.each<[string, Outcome, string | undefined]>([
+		["names what a kill could not end", "fails", "listing the running programs failed: query failed; query failed"],
+		["has no warning after a kill that ended everything", "works", undefined],
+	])("%s", async (_case, listing, reason) => {
+		host.outcomes.listing = listing;
+		const { started, exited } = start({ run_in_background: true });
+		await started;
+		await kill({ all: true });
+
+		const { programsWarning } = await exited;
+
+		if (reason === undefined) expect(programsWarning).toBeUndefined();
+		else expectDoubt(programsWarning ?? "", host.shell(), "npm run dev", reason);
+	});
+
+	it("names what a timeout could not end after the command moved to the background", async () => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+		host.outcomes.listing = "fails";
+		const { started, exited } = start({ timeout: 90 });
+		await host.shellStarted.promise;
+		await settle();
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect((await started).details).toMatchObject({ auto_detached: true });
+		await vi.advanceTimersByTimeAsync(30_000);
+
+		const view = await exited;
+
+		expect(view.exitResult?.timedOut).toBe(true);
+		const reason = "listing the running programs failed: query failed; query failed";
+		expectDoubt(view.programsWarning ?? "", host.shell(), "npm run dev", reason);
+	});
+
+	it("has no warning when the command ended by itself, although nothing was looked up", async () => {
+		const { started, exited } = start({ run_in_background: true });
+		await started;
+		host.shell().exitByItself();
+
+		expect((await exited).programsWarning).toBeUndefined();
+	});
+});
+
+const LISTING_FAILED = "listing the running programs failed: query failed; query failed";
+
+describe("an aborted bash command on the Windows pipe fallback", () => {
+	/** Aborts `npm run dev` once its shell runs; every answer that is due by then has arrived. */
+	async function abortRunning(): Promise<string> {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+		const controller = new AbortController();
+		const done = createPtyBashTool(toolContext())
+			.execute("bash", { command: "npm run dev" }, controller.signal)
+			.then((result) => result.content.map((part) => (part.type === "text" ? part.text : "")).join("\n"));
+		await host.shellStarted.promise;
+		await settle();
+		controller.abort();
+		await settle();
+		return done;
+	}
+
+	it("answers only that it was aborted once every program was handed to taskkill", async () => {
+		expect(await abortRunning()).toBe("Command aborted");
+		expect(host.endedPids).toEqual([String(host.shell().pid + 1000)]);
+	});
+
+	it("says that programs may still run when they could not be looked for", async () => {
+		host.outcomes.listing = "fails";
+
+		const text = await abortRunning();
+
+		expect(text).toContain("Command aborted");
+		expectDoubt(text, host.shell(), "npm run dev", LISTING_FAILED);
+	});
+});
+
+describe("a monitor on the Windows pipe fallback", () => {
+	const DEADLINE_MS = 60_000;
+
+	async function startMonitor() {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+		const events: MonitorEvent[] = [];
+		const ended: MonitorEndedEvent[] = [];
+		const monitorRegistry = new MonitorRegistry((event) => events.push(event), {
+			onEnded: (event) => ended.push(event),
+		});
+		const started = await createMonitorTool({ ...toolContext(), monitorRegistry }).execute("monitor", {
+			description: "ci watch",
+			command: "npm run watch",
+			timeout_ms: DEADLINE_MS,
+		});
+		expect(started.isError).toBeFalsy();
+		await settle();
+		const summaries = () => events.flatMap((event) => (event.type === "summary" ? [event.summary] : []));
+		return { monitorRegistry, ended, summaries };
+	}
+
+	async function passDeadline(): Promise<void> {
+		await vi.advanceTimersByTimeAsync(DEADLINE_MS);
+		await settle();
+	}
+
+	it("says only that it was killed at its deadline once every program was handed to taskkill", async () => {
+		const { summaries } = await startMonitor();
+
+		await passDeadline();
+
+		expect(summaries()).toEqual(["watcher killed at deadline (timed_out)"]);
+		expect(host.endedPids).toEqual([String(host.shell().pid + 1000)]);
+	});
+
+	it("names what its deadline could not end", async () => {
+		host.outcomes.listing = "fails";
+		const { summaries, ended } = await startMonitor();
+
+		await passDeadline();
+
+		expect(summaries()).toEqual([expect.stringContaining("watcher killed at deadline (timed_out)")]);
+		expectDoubt(summaries()[0] ?? "", host.shell(), "npm run watch", LISTING_FAILED);
+		expect(ended.map((event) => event.reason)).toEqual(["timeout"]);
+	});
+
+	it("stays listed until its stop is known, and a disposal meanwhile ends it once without a summary", async () => {
+		host.outcomes.taskkill = "held";
+		const { monitorRegistry, summaries, ended } = await startMonitor();
+		await passDeadline();
+		// The shell ends on its own while taskkill has not answered yet.
+		host.shell().exitByItself();
+		await settle();
+		expect(monitorRegistry.snapshot()).toHaveLength(1);
+		expect(summaries()).toEqual([]);
+
+		monitorRegistry.dispose();
+		host.release();
+		await settle();
+
+		expect(summaries()).toEqual([]);
+		expect(ended.map((event) => event.reason)).toEqual(["disposed"]);
+	});
+});
+
+it.each(["spawn bash.exe ENOENT", "the supervisor ended, so the command may have started and was ended with its job"])(
+	"a bash command whose start failed or is uncertain on Windows is an error that says why: %s",
+	async (reason) => {
+		host.startError = reason;
+
+		const result = await createPtyBashTool(toolContext()).execute("bash", { command: "npm run deploy" });
+
+		expect(result.isError).toBe(true);
+		expect(result.details).toMatchObject({ status: "start_error" });
+		expect(result.content.map((part) => (part.type === "text" ? part.text : "")).join("\n")).toContain(reason);
+	},
+);
