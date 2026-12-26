@@ -32,15 +32,24 @@ async function stayOpen(sample: Sample): Promise<Measurement> {
 	const after = sleepsByThread(await processesOf(sample));
 	const wakeUps = [...after].reduce((sum, [thread, sleeps]) => sum + sleeps - (before.get(thread) ?? 0), 0);
 	const measured = omo.measure(from, [elapsedMs], { wakeUpsPerSecond: [(wakeUps * 1000) / elapsedMs] });
+	const minutes = elapsedMs / 60_000;
+	const cpu = measured.metrics.cpuMs?.[0];
+	const starts = measured.metrics.processesStarted?.[0];
+	const perMinute: Record<string, readonly number[]> = {
+		...(cpu === undefined ? {} : { idleCpuMsPerMinute: [cpu / minutes] }),
+		...(starts === undefined ? {} : { processStartsPerMinute: [starts / minutes] }),
+		wakeUpsPerMinute: [(wakeUps / elapsedMs) * 60_000],
+	};
+	const result: Measurement = { actions: measured.actions, metrics: { ...measured.metrics, ...perMinute } };
 	omo.type(KEY);
 	await omo.composerShows(KEY);
-	return measured;
+	return result;
 }
 
 export const path: PathDefinition = {
 	id: "idle",
 	rank: 14,
 	action:
-		"Leave omo open for 20 seconds: from the first idle moment after startup until 20 seconds later, when a typed character must still show",
+		"Leave omo open for 20 seconds: from the first idle moment after startup until 20 seconds later, when a typed character must still show. idleCpuMsPerMinute, processStartsPerMinute and wakeUpsPerMinute scale the window to one minute",
 	run: (session) => session.sample({ variant: "empty" }, stayOpen),
 };
