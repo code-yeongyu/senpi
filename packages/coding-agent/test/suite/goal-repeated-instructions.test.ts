@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Message } from "@earendil-works/pi-ai";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { ANTHROPIC_SUBSCRIPTION_COMPACT_ENTRY_TYPE } from "../../src/core/extensions/builtin/compaction/lane-policy.ts";
 import { readGoal, writeGoal } from "../../src/core/extensions/builtin/goal/store.ts";
 import { goalStoreRef } from "../../src/core/extensions/builtin/goal/store-ref.ts";
 import { convertToLlm } from "../../src/core/messages.ts";
@@ -153,6 +154,18 @@ describe("goal instructions repeated in one request on the Claude subscription l
 		await process.wake();
 
 		expect(carried(await request(session))).toEqual([OBJECTIVE, "short"]);
+	});
+
+	it("are whole for the first wake after Claude Code compacted its own transcript", async () => {
+		const { session, process } = await working();
+		await process.wake();
+		await process.wake();
+
+		session.appendCustomEntry(ANTHROPIC_SUBSCRIPTION_COMPACT_ENTRY_TYPE, { uuid: "boundary" });
+		await process.wake();
+		await process.wake();
+
+		expect(carried(await request(session))).toEqual([OBJECTIVE, "short", OBJECTIVE, "short"]);
 	});
 
 	it("are whole for the first wake after the session is reopened or forked", async () => {
