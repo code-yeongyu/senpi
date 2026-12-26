@@ -36,7 +36,7 @@ const authorizationSchema = Type.Object({
 			issuer: Type.String({ minLength: 1 }),
 			resource: Type.String({ minLength: 1 }),
 			clientIdentity: Type.String({ pattern: "^[0-9a-f]{64}$" }),
-			scope: Type.String({ minLength: 1 }),
+			scope: Type.Union([Type.String({ minLength: 1 }), Type.Null()]),
 			refreshScope: Type.Optional(Type.String({ minLength: 1 })),
 		}),
 	),
@@ -150,7 +150,7 @@ export function mergeOAuthTokenResponse(
 	};
 	const next = mergeTokensIntoStoredAuth(base, tokens);
 	return fresh
-		? withGrantAuthorization({ ...next, refreshScope: next.scope }, context)
+		? withGrantAuthorization({ ...next, refreshScope: next.scope }, context, tokens.scope)
 		: { ...next, authorization: { version: 1, id: randomUUID() } };
 }
 
@@ -207,19 +207,27 @@ export function validGrantProof(record: McpGrantRecord, context: McpGrantContext
 	const authorization: unknown = record.authorization;
 	if (!Check(authorizationSchema, authorization) || authorization.proof === undefined) return undefined;
 	const proof = authorization.proof;
-	const binding = grantBinding(record, context);
+	const granted = grantBinding(record, context);
+	const binding = { ...granted, scope: record.scope === undefined ? null : granted.scope };
 	if (Object.entries(binding).some(([key, value]) => Reflect.get(proof, key) !== value)) return undefined;
 	return proof.credentialIdentity === credentialCommitment(record, context, authorization.id) ? proof : undefined;
 }
 
-/** Only the refresh transaction passes a predecessor, read while holding its existing token-store lock. */
+/**
+ * Only the refresh transaction passes a predecessor, read while holding its existing token-store lock. `responseScope` is
+ * the scope as the token response named it. Without one, a sign-in is proven to have named none (`null`), and a refresh
+ * only carries that on: after an unproven predecessor nobody knows what the sign-in had named (senpi#9390).
+ */
 export function withGrantAuthorization(
 	record: McpStoredAuth,
 	context: McpGrantContext,
+	responseScope: string | undefined,
 	previous?: McpStoredAuth,
 ): McpStoredAuth {
 	const predecessor = previous === undefined ? undefined : validGrantProof(previous, context);
-	const binding = grantBinding(record, context);
+	const granted = grantBinding(record, context);
+	const namedNone = responseScope === undefined && (previous === undefined || predecessor?.scope === null);
+	const binding = { ...granted, scope: granted.scope ?? (namedNone ? null : undefined) };
 	const sameBinding =
 		predecessor !== undefined &&
 		Object.entries(binding).every(([key, value]) => Reflect.get(predecessor, key) === value);
