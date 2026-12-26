@@ -10976,8 +10976,10 @@ export class AgentSession {
 	 * Clear all queued messages and return them. The non-enumerable `ordered`
 	 * view preserves legacy object equality and native queue semantics.
 	 * @param options.abortWillFollow Mark a non-empty drain so an immediately following abort can emit session_abort.
+	 * @param options.inputOnly Take back only queued input. Messages of other sessions and notices stay queued: their
+	 * senders were told so, and nobody else would deliver them (senpi#9591).
 	 */
-	clearQueue(options: { abortWillFollow: boolean } = { abortWillFollow: false }): ClearedQueue {
+	clearQueue(options: { abortWillFollow?: boolean; inputOnly?: boolean } = {}): ClearedQueue {
 		const steering = [...this._steeringMessages];
 		const followUp = [...this._followUpMessages];
 		const ordered = [...this._queuedInputOrder].sort((a, b) => a.enqueueOrder - b.enqueueOrder);
@@ -10990,6 +10992,7 @@ export class AgentSession {
 		this._steeringMessages = [];
 		this._followUpMessages = [];
 		this._queuedInputOrder = [];
+		const inputs = new Set(this._queuedMessages.values());
 		this._queuedMessages.clear();
 		const recorded = this._pendingInputs.recordCleared(
 			ordered.flatMap((input) => (input.clientMessageId === undefined ? [] : [input.clientMessageId])),
@@ -11003,12 +11006,18 @@ export class AgentSession {
 		this._queueClearRecorded = recorded;
 		this._postCompactionDeferredSteeringMessages = [];
 		this._postCompactionDeferredFollowUpMessages = [];
-		const clearedDeliveries = this._queuedDeliveryTickets();
-		const clearedMessages = this.agent.peekQueuedMessages({ all: true });
-		this.agent.clearAllQueues();
-		this._releaseQueuedDeliveries(clearedDeliveries, "cleared");
-		this._settleRemovedCarriers(clearedMessages);
-		this.externalAdmission.dropQueued();
+		const queued = this.agent.peekQueuedMessages({ all: true });
+		if (options.inputOnly) {
+			const removed = queued.filter((message) => inputs.has(message));
+			for (const message of removed) this.agent.removeQueuedMessage(message);
+			this._settleRemovedCarriers(removed);
+		} else {
+			const clearedDeliveries = this._queuedDeliveryTickets();
+			this.agent.clearAllQueues();
+			this._releaseQueuedDeliveries(clearedDeliveries, "cleared");
+			this._settleRemovedCarriers(queued);
+			this.externalAdmission.dropQueued();
+		}
 		this._emitQueueUpdate();
 		const cleared = { steering, followUp } as ClearedQueue;
 		Object.defineProperty(cleared, "ordered", {
