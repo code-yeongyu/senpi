@@ -595,8 +595,10 @@ export default function goalExtension(pi: ExtensionAPI): void {
 		goal: Goal,
 		limitWait = false,
 	): Promise<void> {
+		const repeatableText = await monitorContinuation.repeatableInstructions(ctx, goal);
 		const continuedGoal = await queueGoalContinuation(extensionApi, ctx, goal, {
 			continuationPending,
+			repeatableText,
 			idleReplyStreak: monitorContinuation.idleReplyStreak(),
 			markContinuationPending: () => {
 				continuationPending = true;

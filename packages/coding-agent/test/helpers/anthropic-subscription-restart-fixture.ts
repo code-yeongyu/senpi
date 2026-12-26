@@ -28,6 +28,7 @@ export type BranchEntry = {
 	parentId?: string;
 	customType?: string;
 	content?: unknown;
+	details?: unknown;
 	display?: boolean;
 	data?: unknown;
 	message?: unknown;
@@ -116,6 +117,7 @@ function contextEntries(branch: BranchEntry[]): SessionEntry[] {
 export function context(sessionFile: string, branch: BranchEntry[]): ExtensionContext {
 	const entries = (): SessionEntry[] => contextEntries(branch);
 	return {
+		cwd: process.cwd(),
 		sessionManager: {
 			getSessionId: () => SESSION_ID,
 			getSessionFile: () => sessionFile,

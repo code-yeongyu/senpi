@@ -1,3 +1,4 @@
+import type { RepeatableText } from "../../../repeated-text.ts";
 import { hasGpt6AstraSignal } from "../prompt-preset/matchers.ts";
 import type { Goal } from "./types.ts";
 
@@ -16,6 +17,25 @@ function isGpt6AstraReceiver(modelId: string | undefined): boolean {
 
 export function buildContinuationPrompt(goal: Goal, options: ContinuationPromptOptions = {}): string {
 	if (isGpt6AstraReceiver(options.modelId)) return buildGpt6AstraContinuationPrompt(goal);
+	return [continuationObjective(goal), continuationUsage(goal), continuationRules()].join("\n\n");
+}
+
+/**
+ * Where `content`, a prompt `buildContinuationPrompt` ends, holds the text every continuation of the goal repeats: all
+ * but the usage lines. A short prompt (GPT-6 Astra, truncation recovery) declares nothing.
+ */
+export function repeatableContinuationText(content: string, goal: Goal, source: string): RepeatableText[] {
+	const objective = continuationObjective(goal);
+	const rules = continuationRules();
+	const prompt = [objective, continuationUsage(goal), rules].join("\n\n");
+	if (!content.endsWith(prompt)) return [];
+	return [
+		{ source, start: content.length - prompt.length, length: objective.length },
+		{ source, start: content.length - rules.length, length: rules.length },
+	];
+}
+
+function continuationObjective(goal: Goal): string {
 	return [
 		"Continue working toward the active thread goal.",
 		"",
@@ -24,11 +44,19 @@ export function buildContinuationPrompt(goal: Goal, options: ContinuationPromptO
 		"<untrusted_objective>",
 		escapeXmlText(goal.objective),
 		"</untrusted_objective>",
-		"",
+	].join("\n");
+}
+
+function continuationUsage(goal: Goal): string {
+	return [
 		"Usage so far:",
 		`- Time spent pursuing goal: ${goal.timeUsedSeconds} seconds`,
 		`- Tokens used: ${goal.tokensUsed}`,
-		"",
+	].join("\n");
+}
+
+function continuationRules(): string {
+	return [
 		"Continuation behavior:",
 		"- This goal persists across turns. Keep the full objective intact; if it cannot be finished now, make concrete progress toward the requested end state and leave the goal active. Do not redefine success around a smaller or easier task.",
 		"- Avoid repeating work that is already done. Use the current worktree and external state as authoritative; inspect the current state instead of relying on memory of earlier work.",

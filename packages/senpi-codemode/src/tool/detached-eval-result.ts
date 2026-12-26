@@ -6,6 +6,7 @@ import type {
 } from "./detached-cell-manager.ts";
 import { interruptionStateNote } from "./interrupt-note.ts";
 import { type QueuedWait, queuedWaitDetachClause, queuedWaitPhrase } from "./queued-wait.ts";
+import { repeatableCellOutput } from "./repeatable-cell-output.ts";
 import type {
 	EvalCellResult,
 	EvalControlInput,
@@ -106,8 +107,9 @@ export function createDetachedControlResult(snapshot: EvalDetachedCellSnapshot):
 	const terminationNote =
 		snapshot.state === "cancelled" ? interruptionStateNote(snapshot.language, snapshot.stateRetained) : undefined;
 	const output = textContent(snapshot.result);
+	const heading = `Eval cell ${snapshot.cellId} (${snapshot.language}) is ${snapshot.state}.`;
 	const text = [
-		`Eval cell ${snapshot.cellId} (${snapshot.language}) is ${snapshot.state}.`,
+		heading,
 		output.length === 0 ? "(no buffered output)" : output,
 		...(terminationNote === undefined ? [] : [terminationNote]),
 		...(snapshot.interruptNote === undefined ? [] : [snapshot.interruptNote.trim()]),
@@ -117,6 +119,7 @@ export function createDetachedControlResult(snapshot: EvalDetachedCellSnapshot):
 		details: {
 			...snapshot.result.details,
 			...(snapshot.state === "failed" ? { isError: true } : {}),
+			repeatableText: repeatableCellOutput(snapshot.cellId, heading, output),
 		},
 	};
 }

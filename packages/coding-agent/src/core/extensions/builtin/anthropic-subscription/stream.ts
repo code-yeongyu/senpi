@@ -26,6 +26,7 @@ import { resolveQuerySettingsEnv } from "./claude-settings-env.ts";
 import { sdkAssistantFailure, sdkResultFailure, sdkResultFailureUsage } from "./errors.ts";
 import { type ClaudeCodeRun, defaultExecutableDeps, resolveClaudeCodeRun } from "./executable.ts";
 import { loadHistoryTranscript } from "./history-transcript.lazy.ts";
+import { projectLaneRepeats } from "./lane-repeats.ts";
 import { estimateLongContextFallbackTokens } from "./long-context-budget.ts";
 import { buildAnthropicSubscriptionQueryOptions } from "./options.ts";
 import { buildDeferredPromptStream, buildPromptBlocks } from "./prompt-bridge.ts";
@@ -66,7 +67,7 @@ export const NATIVE_COMPACTION_WHILE_SENPI_OWNS =
 
 export function streamAnthropicSubscription(
 	model: Model<Api>,
-	context: Context,
+	received: Context,
 	options?: SimpleStreamOptions,
 	recheckedAccounts?: Set<string>,
 ): AssistantMessageEventStream {
@@ -110,6 +111,12 @@ export function streamAnthropicSubscription(
 		let nativeCompactionStopped = false;
 
 		try {
+			// The lane forwards every tool result whole, live and when it replays the history, so a repeated text can
+			// point back.
+			const context: Context = {
+				...received,
+				messages: projectLaneRepeats(received.messages, options?.cwd, options?.sessionId),
+			};
 			// The lane sends through the Claude Code subprocess, not an HTTP payload, so the request hook sees the turn's
 			// context (read-only) before anything starts and can refuse it (senpi#8465).
 			await options?.onPayload?.(
@@ -123,7 +130,8 @@ export function streamAnthropicSubscription(
 			const resolvedTools = resolveSdkTools(context);
 			const affinityKey = options?.affinitySessionId ?? options?.sessionId;
 			const sessionKey = options?.sessionId ? toolWatch.sessionKey(options.sessionId) : undefined;
-			if (sessionKey) toolWatch.reconcileWithContext(sessionKey, context);
+			// The watch can replay a result in a later request, which may no longer show the text a line points at.
+			if (sessionKey) toolWatch.reconcileWithContext(sessionKey, received);
 			const toolWatchNote = toolWatch.buildPromptNote(sessionKey, context, resolvedTools.customToolNameToSdk);
 			const projectTrusted = projectTrustFor({ sessionId: options?.sessionId, cwd });
 			const providerSettings = loadAnthropicSubscriptionProviderSettingsFromDisk(cwd, projectTrusted);
