@@ -302,15 +302,22 @@ describe("returning to a smaller original model after a fallback", () => {
 		expect(requests()).toEqual(["faux-1"]);
 	});
 
-	it("returns on the next turn after its account signed in from another process", async () => {
-		const { harness, original, requests } = await onFallback("turn", STATED_RESET);
+	it.each(["turn", "cooldown-expiry"] as const)(
+		"returns on the next turn after its account signed in from another process (%s)",
+		async (policy) => {
+			const resetsAt = Math.round(Date.now() / 1000) + 7_200;
+			const { harness, original, requests } = await onFallback(
+				policy,
+				`429 {"error":{"type":"usage_limit_reached","message":"The usage limit has been reached","resets_at":${resetsAt}}}`,
+			);
 
-		original.limited = false;
-		harness.authStorage.set("faux", { type: "api_key", key: "synthetic-relogin-key" });
-		await harness.session.prompt("signed in");
+			original.limited = false;
+			harness.authStorage.set("faux", { type: "api_key", key: "synthetic-relogin-key" });
+			await harness.session.prompt("signed in");
 
-		expect(requests()).toEqual(["faux-1"]);
-	});
+			expect(requests()).toEqual(["faux-1"]);
+		},
+	);
 
 	it.each([
 		"overloaded_error",
@@ -413,7 +420,7 @@ describe("returning to a smaller original model after a fallback", () => {
 		expect(requests().at(-1)).toBe("faux-1");
 	});
 
-	it.each(["turn", "cooldown-expiry", "never"] as const)(
+	it.each(["turn", "never"] as const)(
 		"keeps a pick that waits for its compaction, also after the original's reset (%s)",
 		async (policy) => {
 			const { harness, original, requests } = await onFallback(policy, STATED_RESET);

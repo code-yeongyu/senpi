@@ -11711,9 +11711,11 @@ export class AgentSession {
 		}
 		this._pendingModelSwitch = undefined;
 
-		// As in `_setModel`: a model picked by hand abandons any active fallback window, also when it had to wait.
-		this._probeBackScheduler.cancel("manual-model-change");
-		this._retryFallback.clearForManualModelChange(pending.model);
+		// Under `turn` a return can wait past this switch (senpi#9751), so the pick ends the fallback, as in `_setModel`.
+		if (this.settingsManager.getRetryFallbackSettings().revertPolicy === "turn") {
+			this._probeBackScheduler.cancel("manual-model-change");
+			this._retryFallback.clearForManualModelChange(pending.model);
+		}
 		try {
 			await this._switchActiveModel(pending.model, {
 				persistDefault: pending.persistDefault,

@@ -254,8 +254,8 @@ export class RetryFallbackController {
 	 * the circuit's 30-minute ceiling) is not restored before that hold ends (senpi#3347).
 	 * At a turn boundary, a changed credential on the original's provider first releases
 	 * its billing pin and parks (senpi#4099).
-	 * Under every policy, a return that would shorten the conversation waits for the reset the original's limit stated,
-	 * unless the fallback itself is known unusable (senpi#9751).
+	 * Under `turn`, a return that would shorten the conversation waits for the reset the original's limit stated, unless
+	 * the fallback itself is known unusable (senpi#9751).
 	 */
 	async maybeRestorePrimary(boundary: "turn" | "continuation" = "turn", promptTokens = 0): Promise<boolean> {
 		const revertPolicy = this.deps.getSettings().revertPolicy;
@@ -279,10 +279,7 @@ export class RetryFallbackController {
 		const stranded = this.unusable.isUnusable(current.model) && !this.unusable.isUnusable(model);
 		if (
 			!stranded &&
-			(heldForNetworkBlip ||
-				this.unusable.isUnusable(model) ||
-				(await this.waitsForReset(model, state, current.model, promptTokens)) ||
-				!this.originalRecovered(state, revertPolicy))
+			(heldForNetworkBlip || this.unusable.isUnusable(model) || !this.originalRecovered(state, revertPolicy))
 		)
 			return false;
 		return await this.revertTo(model, state, current, stranded);
