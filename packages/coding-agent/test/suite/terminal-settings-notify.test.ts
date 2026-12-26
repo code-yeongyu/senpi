@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { TerminalNotifier, type TerminalNotifierDeps } from "../../src/core/extensions/builtin/terminal/notify.ts";
-import type { TerminalRuntimeSession } from "../../src/core/extensions/builtin/terminal/runtime-session.ts";
+import type { TerminalExitView } from "../../src/core/extensions/builtin/terminal/tools/context.ts";
 import {
 	resolveTerminalSettings,
 	TERMINAL_SETTINGS_DEFAULTS,
@@ -10,7 +10,7 @@ const exitedRuntime = {
 	exited: true,
 	exitResult: { exitCode: 0, timedOut: false, cancelled: false, signal: null, backend: "native" },
 	fullOutput: () => "done\n",
-} as unknown as TerminalRuntimeSession;
+} as unknown as TerminalExitView;
 
 type CapturedNotification = {
 	readonly message: Parameters<TerminalNotifierDeps["sendMessage"]>[0];
@@ -112,7 +112,7 @@ describe("terminal notifier completion payload", () => {
 			exited: true,
 			exitResult: { exitCode, timedOut: false, cancelled: false, signal: null, backend: "native" },
 			fullOutput: () => output,
-		}) as unknown as TerminalRuntimeSession;
+		}) as unknown as TerminalExitView;
 
 	it("embeds the exit code and final output tail instead of a bash_output instruction", () => {
 		// Given: a finished background session that produced output.

@@ -136,10 +136,21 @@ export class TerminalSessionBundle {
 		if (runtime === null) throw new Error(`${id} runs on the session's tool child, which this stop does not reach`);
 		this.#interruptStops.set(id, turnId === undefined ? {} : { turnId });
 		const stopped = await this.manager.stop(id);
-		if (stopped && runtime.exited) return;
-		this.#interruptStops.delete(id);
-		if (!stopped) throw new Error(`the terminal manager has no session ${id} to stop`);
-		throw new Error(`${id} was still running after the stop (TERM, then KILL)`);
+		switch (stopped.kind) {
+			case "ended":
+			case "start_error":
+			case "programs_may_remain":
+				// The session itself ended; its exit notice, which the next turn reads, carries any warning.
+				return;
+			case "not_found":
+				this.#interruptStops.delete(id);
+				throw new Error(`the terminal manager has no session ${id} to stop`);
+			case "still_running":
+				this.#interruptStops.delete(id);
+				throw new Error(`${id} was still running after the stop (TERM, then KILL)`);
+			default:
+				stopped satisfies never;
+		}
 	}
 
 	/** The auto-reap's stop did not end a session still on the schedule: one notice; its age notices go on. */
@@ -167,7 +178,9 @@ export class TerminalSessionBundle {
 		this.unseenAgeIds.delete(id);
 		if (subject && runtime.autoReapedAfterMinutes !== undefined) {
 			const reaped = { ...subject, autoReapMinutes: runtime.autoReapedAfterMinutes };
-			this.#dispatchAge(backgroundAgeEvent("reaped", reaped, Date.now()));
+			const event = backgroundAgeEvent("reaped", reaped, Date.now());
+			const { programsWarning } = runtime;
+			this.#dispatchAge(programsWarning === undefined ? event : { ...event, programsWarning });
 		}
 		if (this.#backgrounds.delete(id)) this.#sinks?.onBackgroundState(this.backgroundSnapshot());
 		if (this.#sinks) {
@@ -230,6 +243,7 @@ function stoppedByInterruptView(runtime: TerminalExitView, stop: { readonly turn
 			? {}
 			: { autoReapedAfterMinutes: runtime.autoReapedAfterMinutes }),
 		stoppedByInterrupt: stop,
+		programsWarning: runtime.programsWarning,
 		fullOutput: () => runtime.fullOutput(),
 	};
 }
