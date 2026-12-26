@@ -148,6 +148,13 @@ export interface McpServerCounters {
 	reconnectCount: number;
 }
 
+/** True when the entry's current catalog was obtained through a live connection (not a shipped seed or saved file). */
+export function catalogConfirmedByConnection(
+	entry: Pick<McpConnectionEntry, "cachedCatalog" | "confirmedCatalog">,
+): boolean {
+	return entry.cachedCatalog !== undefined && entry.confirmedCatalog === entry.cachedCatalog;
+}
+
 /**
  * Held by a startup connect from its start until it hands the server's catalog
  * to a registration pass. While it owns registration, other passes register the
@@ -182,6 +189,10 @@ export interface McpConnectionEntry {
 	readonly credentialsCurrent?: () => boolean;
 	readonly onCredentialsChanged?: () => Promise<void>;
 	cachedCatalog?: McpCachedServerCatalog;
+	/** The catalog object last obtained through a live connection's tools/list (not a seed or saved cache). */
+	confirmedCatalog?: McpCachedServerCatalog;
+	/** The declaring extension shipped a seedCatalog for this server. */
+	seededCatalog?: boolean;
 	cacheRefreshedAfterConnect: boolean;
 	catalogGeneration?: number;
 	startupCatalogClaim?: McpStartupCatalogClaim;

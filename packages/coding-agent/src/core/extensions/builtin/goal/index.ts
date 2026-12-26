@@ -1,13 +1,9 @@
 import { MANUAL_CONTINUE_CUSTOM_TYPE } from "../../../manual-continue.ts";
-import {
-	buildDeadlineStopNotice,
-	type DeadlineStopData,
-	deadlineStopPendingSinceLastTurn,
-	TURN_DEADLINE_ENTRY_TYPE,
-} from "../../../turn-deadline.ts";
+import { buildDeadlineStopNotice, type DeadlineStopData, TURN_DEADLINE_ENTRY_TYPE } from "../../../turn-deadline.ts";
 import { noticeEntryRenderer } from "../../notice/index.ts";
 import type { AgentEndEvent, ExtensionAPI, ExtensionContext } from "../../types.ts";
 import { continueGoalAfterAgentEnd } from "./agent-end-continuation.ts";
+import { forgetGoalBranchFacts, readGoalBranchFacts } from "./branch-facts.ts";
 import { GOAL_CACHE_WARMUP_ENTRY_TYPE } from "./cache-warm.ts";
 import { isSameGoalCacheWarmCard, renderGoalCacheWarmupEntry } from "./cache-warm-renderer.ts";
 import { registerGoalCommand } from "./command-registration.ts";
@@ -205,6 +201,7 @@ export default function goalExtension(pi: ExtensionAPI): void {
 		}) ?? (() => {});
 
 	pi.on("session_start", async (event, ctx) => {
+		forgetGoalBranchFacts(ctx.sessionManager);
 		ctx.ui.setStatus("todo-waiting", undefined);
 		// A reset or session switch replaces the UI surface; clear a footer this generation showed.
 		clearGoalWakeFooter(ctx);
@@ -227,8 +224,7 @@ export default function goalExtension(pi: ExtensionAPI): void {
 								input: await collectTurnEndLivenessInput(ctx, end, {
 									goal,
 									todoOutcome: lastTodoOutcome,
-									deadlineStop:
-										deadlineStopPendingSinceLastTurn(await ctx.sessionManager.getBranch()) !== undefined,
+									deadlineStop: (await readGoalBranchFacts(ctx.sessionManager)).deadlineStop !== undefined,
 									continuationPending,
 									monitor: monitorContinuation,
 								}),
@@ -351,6 +347,7 @@ export default function goalExtension(pi: ExtensionAPI): void {
 	});
 
 	pi.on("session_tree", async (_event, ctx) => {
+		forgetGoalBranchFacts(ctx.sessionManager);
 		ctx.ui.setStatus("todo-waiting", undefined);
 		todoOwedBackstop.resetChain();
 		await syncGoalWakeMode(ctx);
@@ -453,7 +450,7 @@ export default function goalExtension(pi: ExtensionAPI): void {
 			goal = continuationGoal;
 			syncContinuationGoal(ctx, goal);
 		}
-		const deadlineStop = deadlineStopPendingSinceLastTurn(await ctx.sessionManager.getBranch()) !== undefined;
+		const deadlineStop = (await readGoalBranchFacts(ctx.sessionManager)).deadlineStop !== undefined;
 		const todoOutcome = deadlineStop
 			? undefined
 			: await todoOwedBackstop.afterAgentEnd({

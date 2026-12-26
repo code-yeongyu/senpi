@@ -467,11 +467,16 @@ export type NewSessionHandler = (options?: {
 	parentSession?: string;
 	setup?: (sessionManager: SessionManager) => Promise<void>;
 	withSession?: (ctx: ReplacedSessionContext) => Promise<void>;
+	startedBy?: ExtensionRunner;
 }) => Promise<{ cancelled: boolean }>;
 
 export type ForkHandler = (
 	entryId: string,
-	options?: { position?: "before" | "at"; withSession?: (ctx: ReplacedSessionContext) => Promise<void> },
+	options?: {
+		position?: "before" | "at";
+		withSession?: (ctx: ReplacedSessionContext) => Promise<void>;
+		startedBy?: ExtensionRunner;
+	},
 ) => Promise<{ cancelled: boolean }>;
 
 export type NavigateTreeHandler = ExtensionCommandContextActions["navigateTree"];
@@ -486,7 +491,7 @@ export type EditAssistantMessageHandler = (
 
 export type SwitchSessionHandler = (
 	sessionPath: string,
-	options?: { withSession?: (ctx: ReplacedSessionContext) => Promise<void> },
+	options?: { withSession?: (ctx: ReplacedSessionContext) => Promise<void>; startedBy?: ExtensionRunner },
 ) => Promise<{ cancelled: boolean }>;
 
 export type ReloadHandler = () => Promise<void>;
@@ -784,6 +789,7 @@ export class ExtensionRunner {
 	private updateCompactionFn: ExtensionContextActions["updateCompaction"] = undefined;
 	private endCompactionFn: ExtensionContextActions["endCompaction"] = undefined;
 	private getMessageRevisionFn: () => number = () => 0;
+	private recordUsageFn: ExtensionContextActions["recordUsage"] = undefined;
 	private applyCompactionFn: ExtensionContextActions["applyCompaction"] = async () => ({
 		applied: false,
 		reason: "rejected",
@@ -1077,6 +1083,7 @@ export class ExtensionRunner {
 		this.endCompactionFn = contextActions.endCompaction;
 		this.getMessageRevisionFn = contextActions.getMessageRevision;
 		this.applyCompactionFn = contextActions.applyCompaction;
+		this.recordUsageFn = contextActions.recordUsage;
 		this.getSystemPromptFn = contextActions.getSystemPrompt;
 		this.getSystemPromptStablePrefixFn = contextActions.getSystemPromptStablePrefix ?? (() => undefined);
 		this.getLoadedHookSourcesFn = contextActions.getLoadedHookSources;
@@ -2272,6 +2279,10 @@ export class ExtensionRunner {
 				runner.assertActive();
 				return runner.getMessageRevisionFn();
 			},
+			recordUsage: (kind, model, usage) => {
+				runner.assertActive();
+				runner.recordUsageFn?.(kind, model, usage);
+			},
 			applyCompaction: (precomputed, options) => {
 				runner.assertActive();
 				return runner.applyCompactionFn(precomputed, { ...options, signal: options.signal ?? compactionSignal });
@@ -2415,11 +2426,11 @@ export class ExtensionRunner {
 		};
 		context.newSession = (options) => {
 			this.assertActive();
-			return this.newSessionHandler(options);
+			return this.newSessionHandler({ ...options, startedBy: this });
 		};
 		context.fork = (entryId, options) => {
 			this.assertActive();
-			return this.forkHandler(entryId, options);
+			return this.forkHandler(entryId, { ...options, startedBy: this });
 		};
 		context.navigateTree = (targetId, options) => {
 			this.assertActive();
@@ -2437,7 +2448,7 @@ export class ExtensionRunner {
 		};
 		context.switchSession = (sessionPath, options) => {
 			this.assertActive();
-			return this.switchSessionHandler(sessionPath, options);
+			return this.switchSessionHandler(sessionPath, { ...options, startedBy: this });
 		};
 		context.reload = () => {
 			this.assertActive();

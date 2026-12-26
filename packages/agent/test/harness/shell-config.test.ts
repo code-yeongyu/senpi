@@ -182,7 +182,7 @@ it("forced bundled wins and reports a missing bundled shell", async () => {
 		runCommand,
 		undefined,
 		async () => false,
-		() => ({ kind: "missing", searched: ["beside", "package"] }),
+		() => ({ kind: "missing", searched: ["beside", "package"], install: "npm" }),
 	);
 	expect(missing.ok).toBe(false);
 	if (missing.ok) throw new Error("expected error");
@@ -204,7 +204,7 @@ it("lists Git Bash and bundled paths when everything is unavailable", async () =
 		runCommand,
 		undefined,
 		async () => false,
-		() => ({ kind: "missing", searched: ["beside", "package"] }),
+		() => ({ kind: "missing", searched: ["beside", "package"], install: "npm" }),
 	);
 	expect(result.ok).toBe(false);
 	if (result.ok) throw new Error("expected error");

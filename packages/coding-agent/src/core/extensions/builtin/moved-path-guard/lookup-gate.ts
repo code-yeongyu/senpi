@@ -29,7 +29,8 @@ function createLookupGate(): LookupGate {
 		inFlight = undefined;
 		clearTimeout(patience);
 		patience = undefined;
-		waiting.shift()?.(true);
+		// All of them look again: the first takes the place, and the others wait for that one with a limit of their own.
+		for (const each of waiting.splice(0)) each(true);
 	};
 	/** Waits for the lookup in flight; false when it takes too long. */
 	const wait = (since: number): Promise<boolean> => {

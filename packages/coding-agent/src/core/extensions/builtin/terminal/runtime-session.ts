@@ -11,6 +11,7 @@ import { SecretOutputRedactor } from "../../../tools/secret-output-redactor.ts";
 import { GoLineEchoFilter } from "./go-line-echo.ts";
 import type { ChildProcessIdentity } from "./process-identity.ts";
 import { loadPty } from "./pty.lazy.ts";
+import { SessionOutputBuffer } from "./session-output-buffer.ts";
 import { DEFAULT_SCROLLBACK, MAX_SESSION_OUTPUT_CHARS } from "./shared.ts";
 
 const pty = await loadPty();
@@ -61,8 +62,7 @@ export class TerminalRuntimeSession {
 	private readonly redactor: SecretOutputRedactor | undefined;
 	private readonly goLineEcho: GoLineEchoFilter | undefined;
 	private redactionIdleTimer: ReturnType<typeof setTimeout> | undefined;
-	private buffer = "";
-	private droppedChars = 0;
+	private readonly output = new SessionOutputBuffer(MAX_SESSION_OUTPUT_CHARS);
 	private consumed = 0;
 	private readonly outputListeners = new Set<(chunk: string) => void>();
 	private readonly disposeListeners = new Set<() => void>();
@@ -109,6 +109,7 @@ export class TerminalRuntimeSession {
 				const held = this.goLineEcho?.flush() ?? "";
 				const tail = this.identityOutput.push(held + this.decoder.decode()) + this.identityOutput.finish();
 				this.ingest(this.redactor ? this.redactor.push(tail) + this.redactor.finish() : tail);
+				this.output.trim();
 				// Best-effort like every screen write (#837): a failed release leaves an empty final screen, never an unhandled rejection.
 				void this.releaseScreen()
 					.catch(() => {})
@@ -170,18 +171,13 @@ export class TerminalRuntimeSession {
 
 	/** Total decoded chars produced so far (including any dropped from the front). */
 	get totalChars(): number {
-		return this.droppedChars + this.buffer.length;
+		return this.output.total;
 	}
 
 	private ingest(text: string): void {
 		if (text.length === 0) return;
 		if (this.screen) this.ownScreenWrite(this.screen.feed(text));
-		this.buffer += text;
-		if (this.buffer.length > MAX_SESSION_OUTPUT_CHARS) {
-			const overflow = this.buffer.length - MAX_SESSION_OUTPUT_CHARS;
-			this.buffer = this.buffer.slice(overflow);
-			this.droppedChars += overflow;
-		}
+		this.output.append(text);
 		for (const listener of this.outputListeners) {
 			try {
 				listener(text);
@@ -205,16 +201,17 @@ export class TerminalRuntimeSession {
 
 	/** Return output produced since the last read and advance the read cursor. */
 	readDelta(): DeltaRead {
-		const start = Math.max(this.consumed, this.droppedChars);
-		const dropped = Math.max(0, this.droppedChars - this.consumed);
-		const text = this.buffer.slice(start - this.droppedChars);
+		const droppedSoFar = this.output.dropped;
+		const start = Math.max(this.consumed, droppedSoFar);
+		const dropped = Math.max(0, droppedSoFar - this.consumed);
+		const text = this.output.text.slice(start - droppedSoFar);
 		this.consumed = this.totalChars;
 		return { text, droppedChars: dropped };
 	}
 
 	/** Full retained decoded output (`view:"log"`), without advancing the cursor. */
 	fullOutput(): string {
-		return this.buffer;
+		return this.output.text;
 	}
 
 	snapshot(): TerminalScreenSnapshot {
@@ -229,7 +226,7 @@ export class TerminalRuntimeSession {
 	/**
 	 * The screen is a best-effort projection; a rejected feed/resize must never
 	 * become an unhandled rejection that kills the host process (#837), and
-	 * `buffer` remains the source of truth for reads. The screen hands every
+	 * `output` remains the source of truth for reads. The screen hands every
 	 * caller coalesced into one queued operation the same memoized promise, so
 	 * attach the rejection handler once per distinct promise - re-attaching per
 	 * PTY chunk would grow promise reactions without bound while a replay is

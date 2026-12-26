@@ -897,7 +897,7 @@ Opt in only when the handler has no side effects in a preview: it returns the sa
 
 Set `systemPromptCache` on the result to say whether your change to `systemPrompt` is the same in every session (`"stable"`) or differs between sessions, turns or commits (`"volatile"`, e.g. a memory block or per-prompt hook output). Builtin extensions default to `"stable"`, every other extension to `"volatile"`. senpi sends the prompt up to the first volatile change as its own cached prefix where the provider supports it (Anthropic: a separate `system` block holding the system cache breakpoint), so a new session in the same working directory reads tools and that prefix from cache even when its tail differs (the base prompt names the cwd, so sessions in different directories do not share it); the rendered prompt text is unchanged (senpi#4447). Extensions that build their own provider request from `ctx.getSystemPrompt()` pass `ctx.getSystemPromptStablePrefix()` as `systemPromptStablePrefix` so that request splits the prompt the same way.
 
-A session opened with `open_session.persona.grants` that omits `extensions.prompt` (senpi#7944) keeps extension prompt text only from handlers registered with `{ policySafe: true }` on `before_agent_start` and `model_select`; every other handler still runs, and its returned `systemPrompt` and `message` are discarded. Declare it only when the text is your extension's own fixed copy, never files, memory, user configuration or other per-user context. Read the session's policy as `ctx.session?.grants`: `undefined` for an unrestricted session, otherwise a fresh `ReadonlySet<string>` of the grants the opener gave, verbatim, on every event including `session_start`. Enforce your own names with `grants === undefined || grants.has("memory.read")`.
+A session opened with `open_session.persona.grants` that omits `extensions.prompt` (senpi#7944) keeps extension prompt text only from handlers registered with `{ policySafe: true }` on `before_agent_start` and `model_select`; every other handler still runs, and its returned `systemPrompt` and `message` are discarded. Declare it only when the text is your extension's own fixed copy, never files, memory, user configuration or other per-user context. Read the session's policy as `ctx.session?.grants`: `undefined` for an unrestricted session, otherwise a fresh `ReadonlySet<string>` of the grants the opener gave, verbatim, on every event including `session_start`. Enforce your own names with `grants === undefined || grants.has("<name>")`; a name no extension checks has no effect.
 
 Register with `{ runLast: true }` to run after every `before_agent_start` handler registered without it, whatever order the extensions loaded in; run-last handlers keep their registration order among themselves, on real turns and previews alike. Builtin run-last handlers run after every other extension's run-last handlers: the builtin MCP extension uses this so `<mcp_instructions>` always closes the system prompt, even after your own run-last addition (senpi#4448). Because those instructions are also declared `"volatile"`, every stable addition, including one from an extension that loads after MCP, lands before them inside the cached prefix.
 
@@ -1700,6 +1700,8 @@ ctx.compact({
 });
 ```
 
+Compaction stops the active run. Set `continuesRun: true` when `onComplete` sends the message that goes on with that run. The session then records the run as interrupted until its next turn starts, so a host that ends in between does not lose it.
+
 ### ctx.getSystemPrompt()
 
 Returns senpi's current system prompt string.
@@ -2453,6 +2455,9 @@ pi.sendMessage({
   the batch is kept whole or not at all: if that write fails the promise rejects and no item is kept; otherwise the batch is
   delivered as one message and every receipt names that message's entry (`message_persisted`). A held item's notice
   is delivered on its own when the session resumes, and a later wake from the same producer never replaces it.
+  A batch that a user abort overtakes before it is admitted, or while `agent_settled` handlers run, and one sent while
+  the aborted turn is still ending, is still kept and answered, but starts no turn: the next turn sees it. Until that
+  turn has ended, the ticket of a batch sent in that time is in delivery, so a re-send of it is refused.
   A host without item custody (an embedder's runtime) delivers the batch as a plain message and the promise
   answers `undefined`, as an engine without `items` would. The itemized return type also admits `void`, so an
   `ExtensionAPI` implementation or test double written with a single `sendMessage(...): void` signature stays

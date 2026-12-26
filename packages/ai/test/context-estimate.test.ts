@@ -108,6 +108,23 @@ describe("context token estimation", () => {
 		});
 	});
 
+	it("tells retained answers from new ones by their order after a marked summary, not by their times", () => {
+		const retained = [
+			{ role: "user", content: "summary", timestamp: 200, retainedAnswers: 1 },
+			createAssistant(1_000, 9_500),
+			{ role: "user", content: "later than every new message", timestamp: 1_100 },
+		] satisfies TranscriptContext["messages"];
+
+		expect(estimateContextTokens(normalizeContext({ messages: retained })).lastUsageIndex).toBeNull();
+		expect(
+			estimateContextTokens(normalizeContext({ messages: [createAssistant(100, 9_500), ...retained] }))
+				.lastUsageIndex,
+		).toBeNull();
+		expect(estimateContextTokens(normalizeContext({ messages: [...retained, createAssistant(400, 2_000)] }))).toEqual(
+			{ tokens: 2_000, usageTokens: 2_000, trailingTokens: 0, lastUsageIndex: 3 },
+		);
+	});
+
 	it.each([Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 0, -1])(
 		"replaces invalid model maxTokens %s with the safe available context",
 		(maxTokens) => {

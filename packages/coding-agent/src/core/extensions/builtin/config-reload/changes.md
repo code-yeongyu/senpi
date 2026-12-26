@@ -1,5 +1,23 @@
 # config-reload Extension Changes
 
+## 2026-12-25 - File watches stay open when a quit ends the process (senpi#9646)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/config-reload/watch-event-source.ts`: an unsubscribe during the process's own exit cancels the subscription but neither closes the watch nor terminates the watch worker.
+
+### Why
+
+- On macOS a watch closed right before `process.exit` makes Bun's exit wait for fseventsd, so the shell prompt came back seconds after the resume line.
+
+### Why an extension could not handle it
+
+- This is the builtin extension's own event source.
+
+### Expected merge conflict zones
+
+- LOW: the unsubscribe function in `createFsWatchEventSource`.
+
 ## 2026-12-23 - Named config entries are stat-polled on macOS instead of watching their directory (senpi#9524)
 
 ### What changed

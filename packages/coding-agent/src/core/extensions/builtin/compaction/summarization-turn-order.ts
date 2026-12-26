@@ -1,5 +1,7 @@
 import type { Message } from "@earendil-works/pi-ai";
 
+const LEADING_USER_TURN = "[Earlier messages are not included here.]";
+
 /**
  * Normalizes a summarization request's final message list so strict
  * turn-alternation providers (Gemini) accept it. Gemini rejects a functionCall
@@ -12,8 +14,7 @@ import type { Message } from "@earendil-works/pi-ai";
  *
  * This runs on the converted LLM message list (after convertToLlm, where
  * context-excluded entries are already dropped and roles are final), and the
- * caller re-runs pair repair on the result so the leading drop cannot leave an
- * orphaned toolResult behind. Two repairs, in order:
+ * caller re-runs pair repair on the result. Two repairs, in order:
  *
  * 1. Adjacent assistant messages are merged into one (content concatenated).
  *    Messages with stopReason error/aborted are left alone: downstream
@@ -23,12 +24,9 @@ import type { Message } from "@earendil-works/pi-ai";
  *    (stopReason, usage): these messages are outbound request payloads only,
  *    where usage is never read and stopReason is consumed solely as the
  *    error/aborted drop filter this merge already excludes.
- * 2. Everything before the first user message is dropped. Budget pruning has
- *    already judged the oldest content expendable; a leading assistant /
- *    toolResult fragment would only produce a provider rejection. The list
- *    passes through unchanged when no user message exists, and when the only
- *    user message is the trailing summarization instruction itself — dropping
- *    there would summarize nothing, so both paths are defensive only.
+ * 2. A list that does not start with a user turn gets a short one in front.
+ *    Nothing is dropped for it: after a compaction inside a run, the kept part
+ *    starts with an assistant message, and no summary holds that part yet.
  */
 export function normalizeSummarizationTurnOrder(messages: Message[]): Message[] {
 	const merged: Message[] = [];
@@ -43,13 +41,13 @@ export function normalizeSummarizationTurnOrder(messages: Message[]): Message[] 
 		}
 		merged.push(message);
 	}
-	const firstUserIndex = merged.findIndex((message) => message.role === "user");
-	if (firstUserIndex === -1) return merged;
-	// When the only user turn is the trailing summarization instruction, the
-	// drop would leave a summary of nothing; keeping the content preserves the
-	// pre-normalization behavior for that narrow case on every provider.
-	if (firstUserIndex === merged.length - 1) return merged;
-	return merged.slice(firstUserIndex);
+	const start = merged.findIndex((message) => message.role !== "system");
+	const first = merged[start];
+	if (first === undefined) return merged;
+	const conversation = merged.slice(start);
+	return first.role === "user"
+		? conversation
+		: [{ role: "user", content: LEADING_USER_TURN, timestamp: first.timestamp }, ...conversation];
 }
 
 function mergeAssistantPair(first: Message, second: Message): Message | undefined {

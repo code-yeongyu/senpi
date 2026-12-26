@@ -25,6 +25,10 @@ export interface HostGenerationPaths {
 	readonly childDrainRequestFile: string;
 	/** The supervisor's marker that it reads drain requests, naming its pid. */
 	readonly drainWatchFile: string;
+	/** Written by the host child once a drain holds its open sessions: from then on a cut run is a planned cut. */
+	readonly drainHeldFile: string;
+	/** Written by the host child as its last act, right before it exits: nothing of its shutdown is left to do. */
+	readonly childFinishedFile: string;
 	/** The newest stall the host's loop-lag watchdog measured (host-stalled-evidence.ts). */
 	readonly stalledFile: string;
 	/** The host loop's heartbeat: refreshed on every healthy watchdog tick. */
@@ -46,6 +50,8 @@ export function generationPaths(paths: HostDaemonDirectory, instanceId: string):
 		drainRequestFile: join(dir, "drain-request.json"),
 		childDrainRequestFile: join(dir, "host-drain-request.json"),
 		drainWatchFile: join(dir, "drain-watch.json"),
+		drainHeldFile: join(dir, "drain-held.json"),
+		childFinishedFile: join(dir, "host-finished.json"),
 		stalledFile: join(dir, "host-stalled.json"),
 		aliveFile: join(dir, "host-alive.json"),
 		stopProgressFile: join(dir, "stop-progress.json"),

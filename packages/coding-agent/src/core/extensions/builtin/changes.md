@@ -1,3 +1,116 @@
+## 2026-12-25 - The moved-path guard skips the names below a missing folder (senpi#9642)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/walk.ts`: `movedPathWalk` takes an optional `firstMissing` and starts above that folder, unless the home lies below it.
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/resolve-async.ts`: the probe passes the missing folder it already knows, and `locationOfGuess` joins the names after the last `..` once.
+
+### Why
+
+- The probe already answered every breadcrumb below a missing folder without a lookup, but it still built one path per name for it.
+
+### Why an extension could not handle it
+
+- This is the built-in guard.
+
+### Expected merge conflict zones
+
+- LOW: `movedOnce` in `walk.ts`, `whereMoved` and `locationOfGuess` in `resolve-async.ts`.
+
+## 2026-12-24 - service-tier keeps no fast-mode state of its own (senpi#9580)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/service-tier.ts`: the extension drops its copies of the fast-mode flag and of the remembered tier, and sends the tier the session computes. Before each turn, a session started on a `-fast` model runs on that model if its chain names the base model at that moment, else on the base model in fast mode. That also covers a chain sent with `set_retry_fallback` or edited later. Turning fast mode off while the base model answers as the fallback selects the base model. The handler does nothing in a preview and is registered `previewSafe`, so prompt sizes and the prompt-cache prewarm keep working.
+
+### Why
+
+- On the base model with fast mode on, the fallback controller took the base entry of the chain for the rung in flight and skipped the standard tier.
+
+### Why an extension could not handle it
+
+- This is the extension that owns the swap and `/fast`.
+
+### Expected merge conflict zones
+
+- MEDIUM: the `session_start`, `model_select` and `before_provider_request` handlers and `applyFastMode` in `service-tier.ts`.
+
+## 2026-12-24 - Check the first slow lookup off the file pool (senpi#9608)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/lookups.ts`: ask the gate's helper for the same lookup after 250 ms, within the original two seconds.
+
+### Why
+
+- A busy file pool delayed the first lookup even when the helper could answer it.
+
+### Why an extension could not handle it
+
+- The built-in guard owns the gate and the refusal decision.
+
+### Expected merge conflict zones
+
+- LOW: `createCallLookups`.
+
+## 2026-12-24 - The guard's lookups leave out the new identity lookup (senpi#9596)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/lookups.ts`: the type of its lookups excludes `identity`. No behaviour changes.
+
+### Why
+
+- The lookup helper answers one more question, which this guard does not ask.
+
+### Why an extension could not handle it
+
+- It is a type inside this builtin.
+
+### Expected merge conflict zones
+
+- LOW: the `Lookup` type and `HERE` in `lookups.ts`.
+
+## 2026-12-24 - The moved-path guard limits each lookup, not the whole call (senpi#9549, senpi#9556)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/lookups.ts`: every lookup in this process has 2 s. `waitsFor` is gone.
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/index.ts`, `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/resolve-async.ts`: a call has no deadline of its own. Its check ends when it is stopped and at the first lookup that fails, and starts no further file access then. The question whether a folder moved here has no shared deadline either.
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/lookup-gate.ts`: when a lookup ends, every one that waits looks again, so none waits behind another that hangs.
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/command-paths.ts`: a command's own standard streams are not looked up.
+- `packages/machine-ops/src/files/lookup-helper.ts`: the helper has 10 s to start, and one that ended between two lookups is replaced.
+
+### Why
+
+- On a slow disk or a busy machine ordinary commands were refused although every lookup answered.
+
+### Why an extension could not handle it
+
+- The guard is a built-in extension.
+
+### Expected merge conflict zones
+
+- LOW: `refusal` in `index.ts` and `createCallLookups` in `lookups.ts`.
+
+## 2026-11-09 - A required question answered only in part refuses the gated action (senpi#2966)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/ask-user/format.ts`: `formatBody` now routes a required call to the gated branch whenever any question is unanswered, including settlements of `answered` and `comment-submitted`. `formatGatedNoAnswer` renders the partial case as "The user answered only part of the question.", the answered lines as real answers, an `Unanswered:` line naming the unanswered questions, and the partial-specific refusal "The unanswered question still gates the action: do not take the action it gates until it is answered. Keep that action pending and end the turn.". A comment-only reply to a required question still gates, but its reason line says "The user left a comment without answering the question." and the comment itself survives in the rendering and in `words`, exactly as the non-gated `comment-submitted` branch renders it. A fully answered required call and all non-required renderings are unchanged. A typed message that answers a required question while it waits (`resolvedBy: "typed_message"`, senpi#3774) is the answer itself and is never gated.
+
+### Why
+
+- A required multi-question call that settled as `answered` with some questions still in `unanswered` read as an ordinary partial answer, with no instruction to hold the gated action, so the model could act on a question the user never answered (senpi#2966).
+
+### Why an extension could not handle it
+
+- The answer text is rendered by the ask-user builtin itself before the model sees the tool result; no extension hook rewrites tool-result text after formatting.
+
+### Expected merge conflict zones
+
+- LOW: the gated-branch condition in `formatBody` and the partial-answer branch in `formatGatedNoAnswer`.
+
 ## 2026-12-23 - Account commands know stored accounts while auth.json is locked (senpi#9434, PR #9459)
 
 ### What changed

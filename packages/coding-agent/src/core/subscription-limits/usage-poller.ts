@@ -11,7 +11,14 @@ import { join } from "node:path";
 import { AuthStorage } from "../auth-storage.ts";
 import { readClaudeCliKeychainToken } from "../extensions/builtin/anthropic-subscription/claude-cli-keychain.ts";
 import { type SubscriptionLimitStore, subscriptionLimits, TOKEN_EXPIRED } from "./limit-store.ts";
-import { listPollAccounts, type PollAccount, SIGN_IN_NEEDED } from "./usage-accounts.ts";
+import {
+	listPollAccounts,
+	listUnaskableAccounts,
+	type PollAccount,
+	SIGN_IN_NEEDED,
+	type UnaskableAccount,
+	type UnreadReason,
+} from "./usage-accounts.ts";
 import {
 	type CachedReading,
 	claimedBy,
@@ -42,10 +49,27 @@ const FILL_WAIT_MS = 3_000;
 /** Intervals to wait before asking again about a login only `/login` can fix. */
 const SIGNED_OUT_INTERVALS = 5;
 
+/** How far this process is with the signed-in accounts' usage, beside the store's records (senpi#9661). */
+export interface UsageReadings {
+	/** `reading` while an account's first look is not through; `failed` when the looks themselves cannot run. */
+	readonly state: "reading" | "finished" | "failed";
+	readonly reason?: "not_polling" | "accounts_unreadable" | "poll_failed";
+	/** Stored accounts without a record in the store. Names only. */
+	readonly unread: readonly {
+		readonly provider: UsageProvider;
+		readonly account: string;
+		readonly reason: UnreadReason;
+	}[];
+}
+
 export interface UsagePollerDeps {
 	readonly store: SubscriptionLimitStore;
 	readonly cachePath: string;
 	readonly listAccounts: () => Promise<PollAccount[]>;
+	/** The stored accounts `listAccounts` leaves out. */
+	readonly listUnaskable?: () => Promise<UnaskableAccount[]>;
+	/** Why the accounts listed last are not known to be all: the account store could not be read, or is still locked. */
+	readonly accountsUnsure?: () => "unreadable" | "locked" | undefined;
 	readonly fetch: UsageFetch;
 	readonly now: () => number;
 }
@@ -55,6 +79,15 @@ export class UsagePoller {
 	/** The cached reading each account last handed the store, so an unchanged reading is not re-announced. */
 	readonly #adopted = new Map<string, number>();
 	#pass: Promise<void> | undefined;
+	/** What the latest pass knew; undefined before the first one listed the accounts. */
+	#seen:
+		| {
+				readonly accounts: ReadonlyMap<string, PollAccount>;
+				readonly unaskable: readonly UnaskableAccount[];
+				readonly cached: UsageCacheFile["accounts"];
+		  }
+		| undefined;
+	#failure: "accounts_unreadable" | "poll_failed" | undefined;
 
 	constructor(deps: UsagePollerDeps) {
 		this.#deps = deps;
@@ -72,9 +105,43 @@ export class UsagePoller {
 		this.#pass = this.#poll(signal, refresh);
 		try {
 			await this.#pass;
+			this.#failure = undefined;
+		} catch (error) {
+			this.#failure ??= "poll_failed";
+			throw error;
 		} finally {
 			this.#pass = undefined;
 		}
+	}
+
+	/** Answered from the latest pass, without a read of its own. */
+	readings(): UsageReadings {
+		const seen = this.#seen;
+		const shown = new Set(this.#deps.store.snapshot().map((record) => usageKey(record.provider, record.account)));
+		const unread = [
+			...[...(seen?.accounts ?? [])].flatMap(([key, account]) =>
+				shown.has(key)
+					? []
+					: [
+							{
+								provider: account.provider,
+								account: account.account,
+								reason: unreadReason(account, seen?.cached[key]),
+							},
+						],
+			),
+			...(seen?.unaskable ?? []).filter((account) => !shown.has(usageKey(account.provider, account.account))),
+		];
+		// An unreadable store lists no accounts instead of failing: that must never pass for "nobody is signed in".
+		const unsure = this.#deps.accountsUnsure?.();
+		const failure = this.#failure ?? (unsure === "unreadable" ? "accounts_unreadable" : undefined);
+		if (failure !== undefined) return { state: "failed", reason: failure, unread };
+		const listed = (seen?.accounts.size ?? 0) + (seen?.unaskable.length ?? 0) > 0;
+		const reading =
+			seen === undefined ||
+			(unsure === "locked" && !listed) ||
+			unread.some((account) => account.reason === "reading");
+		return { state: reading ? "reading" : "finished", unread };
 	}
 
 	/**
@@ -96,9 +163,10 @@ export class UsagePoller {
 		signal: AbortSignal,
 		refresh: { readonly provider: UsageProvider; readonly blankOnly?: true } | undefined,
 	): Promise<void> {
-		const accounts = new Map((await this.#deps.listAccounts()).map((account) => [keyOf(account), account]));
+		const [accounts, unaskable] = await this.#list();
 		const path = this.#deps.cachePath;
 		const before = readUsageCache(path);
+		this.#seen = { accounts, unaskable, cached: before.accounts };
 		this.#adopt(before, accounts);
 		const now = this.#deps.now();
 		const due = [...accounts].flatMap(([key, account]) =>
@@ -125,7 +193,18 @@ export class UsagePoller {
 		);
 		const after = withResults(readUsageCache(path), results, token);
 		writeUsageCache(path, after);
+		this.#seen = { accounts, unaskable, cached: after.accounts };
 		this.#adopt(after, accounts);
+	}
+
+	async #list(): Promise<[ReadonlyMap<string, PollAccount>, readonly UnaskableAccount[]]> {
+		try {
+			const accounts = new Map((await this.#deps.listAccounts()).map((account) => [keyOf(account), account]));
+			return [accounts, (await this.#deps.listUnaskable?.()) ?? []];
+		} catch (error) {
+			this.#failure = "accounts_unreadable";
+			throw error;
+		}
 	}
 
 	#adopt(cache: UsageCacheFile, accounts: ReadonlyMap<string, PollAccount>): void {
@@ -206,6 +285,16 @@ function isBlankDue(cache: UsageCacheFile, key: string, now: number, provider: U
 	return now >= reading.nextAt - interval + FILL_MIN_AGE_MS;
 }
 
+/** A token renewed after a look that found none is asked with next, so that account counts as being read. */
+function unreadReason(account: PollAccount, reading: CachedReading | undefined): UnreadReason {
+	if (reading === undefined) return "reading";
+	// Answered, but with no limits to show: the store keeps no record of that.
+	if (reading.pending !== true) return "no_limits";
+	if (reading.keychainUnreadable) return "keychain_unreadable";
+	if (account.expired === undefined) return "no_token";
+	return account.expired() ? "token_expired" : "reading";
+}
+
 function keyOf(account: PollAccount): string {
 	return usageKey(account.provider, account.account);
 }
@@ -232,7 +321,12 @@ export type UsageRefreshOutcome = "refreshed" | "unavailable" | "timed_out";
 export type UsageRefresher = (provider: UsageProvider) => Promise<UsageRefreshOutcome>;
 
 let running:
-	| { stop(): void; refresh(provider: UsageProvider): Promise<void>; fill(provider: UsageProvider): Promise<boolean> }
+	| {
+			stop(): void;
+			refresh(provider: UsageProvider): Promise<void>;
+			fill(provider: UsageProvider): Promise<boolean>;
+			readings(): UsageReadings;
+	  }
 	| undefined;
 /** Serves a refresh where this process runs no poller: a session isolate forwards it to its host (senpi#3803). */
 let served: UsageRefresher | undefined;
@@ -261,6 +355,11 @@ export async function refreshSubscriptionUsage(provider: string): Promise<UsageR
 		return "refreshed";
 	}
 	return served === undefined ? "unavailable" : served(provider);
+}
+
+/** `get_subscription_limits`' `readings`; a process that polls nothing (print mode, `--offline`) says so. */
+export function subscriptionUsageReadings(): UsageReadings {
+	return running?.readings() ?? { state: "failed", reason: "not_polling", unread: [] };
 }
 
 /**
@@ -308,6 +407,9 @@ export function startSubscriptionUsagePolling(options: {
 			const named = await listPollAccounts({ ...sources, store: { read: async (id) => storage.get(id) } });
 			return [...named.map((account) => ({ ...account, displayOnly: true as const })), ...live];
 		},
+		listUnaskable: () => listUnaskableAccounts({ ...sources, store: { read: async (id) => storage.get(id) } }),
+		accountsUnsure: () =>
+			storage.getLoadError() !== undefined ? "unreadable" : storage.isCredentialStoreBusy() ? "locked" : undefined,
 		fetch: fetchUsageJson,
 		now: Date.now,
 	});
@@ -334,6 +436,7 @@ export function startSubscriptionUsagePolling(options: {
 				options.report(`senpi subscription limits: usage refresh failed: ${String(error)}`);
 				return true;
 			}),
+		readings: () => poller.readings(),
 	};
 	return running;
 }

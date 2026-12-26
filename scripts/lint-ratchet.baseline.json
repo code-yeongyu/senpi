@@ -2674,7 +2674,7 @@
     "senpi-testing/no-module-mock": 1
   },
   "packages/coding-agent/test/suite/moved-path-guard-step-timeouts.test.ts": {
-    "senpi-testing/no-module-mock": 2
+    "senpi-testing/no-module-mock": 1
   },
   "packages/coding-agent/test/suite/moved-path-guard-trust-race.test.ts": {
     "senpi-testing/no-module-mock": 1

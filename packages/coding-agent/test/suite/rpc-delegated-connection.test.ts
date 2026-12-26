@@ -53,7 +53,8 @@ import {
 // senpi#8834 adds realtime (drive); the shared host refuses this stdio-only command.
 // senpi#8949 adds cancel_for_run (drive).
 // senpi#3529 adds list_session_spawns (device_admin).
-const DIGEST_ON_BASE = "4e51fc56f25e4d3f557069832169181ab80478dce419f0790c66e136d4a766c6";
+// senpi#8870 adds list_remembered_permissions and remove_remembered_permission (device_admin).
+const DIGEST_ON_BASE = "8095cf62e4d748721bf668f83b7fa3198ab95beb756eb17586bb840eee71f888";
 const FORWARDABLE = [
 	"observe",
 	"drive",

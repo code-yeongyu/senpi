@@ -17,6 +17,7 @@ import {
 	searchResponseError,
 	searchResponseFormat,
 } from "./providers.ts";
+import { readResponseBody } from "./response-body.ts";
 import { attemptRouteLabel, providerEntryLabel, routeAttemptEntries } from "./route-attempts.ts";
 import type {
 	BuiltSearchRequest,
@@ -277,7 +278,7 @@ async function performProviderSearch(
 	try {
 		const prepared = await prepareSearchRequest(config, request, async (built) => {
 			const handshake = await fetch(built.url, requestInit(built, abort.signal));
-			return { status: handshake.status, url: handshake.url || built.url, body: await handshake.text() };
+			return { status: handshake.status, url: handshake.url || built.url, body: await readResponseBody(handshake) };
 		});
 		if ("challenge" in prepared) return challengeFailure(prepared.challenge);
 		let built: BuiltSearchRequest = prepared;
@@ -286,7 +287,7 @@ async function performProviderSearch(
 			const page: FetchedPage = {
 				status: response.status,
 				url: response.url || built.url,
-				body: await response.text(),
+				body: await readResponseBody(response),
 			};
 
 			const challenge = detectSearchChallenge(config.provider, page);

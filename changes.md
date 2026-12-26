@@ -1,5 +1,101 @@
 # changes — senpi-monorepo root
 
+## 2026-12-25 - One version of each HTML parsing dependency (senpi#9748)
+
+### What changed
+
+- `package.json`, `package-lock.json`, `bun.lock`: overrides set `htmlparser2` to 12.0.0 and `domutils` to 4.1.2.
+
+### Why
+
+- The lockfiles held two versions of `domutils`.
+
+### Why an extension could not handle it
+
+- The root manifest decides the versions of the workspace.
+
+### Expected merge conflict zones
+
+- LOW: the `overrides` list and the lockfiles.
+
+## 2026-12-24 - Share the slow lookup race with the moved-path guard (senpi#9608)
+
+### What changed
+
+- `packages/machine-ops/src/files/off-pool-lookup.ts` and `packages/machine-ops/src/index.ts`: expose the race used by `answerOffPool` separately from the choice of helper and deadline.
+- `packages/machine-ops/src/files/lookup-helper.ts`: distinguish a synchronous helper launch failure from a filesystem error on the requested path.
+
+### Why
+
+- A caller with its own helper must not start another or mistake a missing executable for a missing file.
+
+### Why an extension could not handle it
+
+- The operation layer owns helper startup and the race.
+
+### Expected merge conflict zones
+
+- LOW: `answerOffPool` and `createLookupHelper`.
+
+## 2026-12-24 - A verified PTY prebuild is not probed again for each command (senpi#9609)
+
+### What changed
+
+- `packages/pty/src/quarantine.ts`: `isQuarantinedNativeFile()` remembers the device, inode, size and ctime of a file whose `xattr` probe found no quarantine mark, and skips the probe while they are unchanged. A mark, a failed probe, a file with a `._` file beside it and a file that changed less than 2 s ago are never remembered.
+- `scripts/realm-census.json`: classifies the new `unmarkedFiles` binding.
+
+### Why
+
+- Every `TerminalSession` ran `spawnSync("/usr/bin/xattr")`, which blocked the thread at the start of each shell command on macOS.
+
+### Why an extension could not handle it
+
+- The probe runs inside the PTY loader, before any extension hook.
+
+### Expected merge conflict zones
+
+- LOW: `packages/pty/` is fork-only.
+
+## 2026-12-24 - A busy thread pool no longer refuses file operations as if a mount were silent (senpi#9596)
+
+### What changed
+
+- `packages/machine-ops/src/files/off-pool-lookup.ts` (new): `answerOffPool()` asks the lookup helper process too when a lookup of this process takes longer than 250 ms, and takes the first answer. One helper per realm, ended a second after its last use.
+- `packages/machine-ops/src/policy/filesystem.ts`: the first walk of `canonicalizeFilesystemPath()` goes through it. The open(2)-free walk and both deadlines stay for the case that the helper has no answer.
+- `packages/machine-ops/src/files/identity-access.ts`: device and inode are asked the same way. An unanswered lookup of a protected name still refuses the call; the refusal names the file, and says that nothing was opened and that the call can be sent again.
+- `packages/machine-ops/src/files/automount-realpath.ts`, `packages/machine-ops/src/files/lookup-helper.ts`: the helper answers `identity`, device and inode as text, because a JSON number rounds a 64-bit inode. It gives no answer for a name of the asking process (`/proc/self`, `/proc/thread-self`, `/dev/fd/N`, links that lead there); the lookup in the process itself answers those.
+
+### Why
+
+- A lookup also waits for a free thread of the runtime's shared pool. With that pool busy, ordinary writes were refused after a few seconds, naming a protected file that has nothing to do with them.
+
+### Why an extension could not handle it
+
+- The lookups run inside the file operations, before any extension sees the call.
+
+### Expected merge conflict zones
+
+- LOW: `canonicalizeFilesystemPath` in `filesystem.ts`, `metadata` and `checkIdentityAccess` in `identity-access.ts`.
+
+## 2026-12-24 - Terminal sessions started together no longer fail at the session cap (senpi#9595)
+
+### What changed
+
+- `packages/pty/src/registry.ts`, `packages/pty/src/registry-types.ts`: `enforceCapacityForCreate` recounts after every wait. Each create claims an exited entry that no one evicts yet, waits when running evictions already cover the need, and refuses only when neither is left. `evict()` runs the cleanup of an entry once for every create and `sweepExited({ remove: true })` that wants its slot; a failed run can be tried again. `pruneExitedUntilAtMost` is folded into it.
+- `specs/tla/pty-registry-lifecycle.tla.ts`: two slots, live, exited and evicting entries, concurrent creates and a sweep. New invariants: `admittedCreateIsNeverRefused` and `liveNeverOvercommitted`.
+
+### Why
+
+- Each `create()` fixed how far it would prune before it waited for a cleanup. A second `create()` that reserved a slot during that wait made the first one's last check fail, so it was refused although every slot held an exited session.
+
+### Why an extension could not handle it
+
+- `SessionRegistry` owns the slots and the order of the prune.
+
+### Expected merge conflict zones
+
+- LOW: `enforceCapacityForCreate`, `evict` and `sweepExited` in `packages/pty/src/registry.ts`.
+
 ## 2026-12-22 - The Windows stop test opens ping without Get-Process (senpi#9486)
 
 ### What changed

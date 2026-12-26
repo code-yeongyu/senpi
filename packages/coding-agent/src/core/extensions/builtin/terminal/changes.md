@@ -1,3 +1,80 @@
+## 2026-12-26 - A background age notice waits for a wake that is coming (senpi#9759)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/terminal/extension-state.ts`: `ageNoticeStartsTurn` decides whether a `running` age notice starts a turn. In an idle session with an unpaused monitor or an armed goal timer it does not, unless the session's previous notice was also recorded and no turn has started since. A running turn, a remote hand and `reap_failed` keep the old delivery. `wakeForLostSource` wakes the session once when the last monitor or the goal timer goes away and starts no turn itself.
+- `packages/coding-agent/src/core/extensions/builtin/terminal/extension.ts`: follows `goal_continuation_timer_state`; `agent_start` clears the recorded notices.
+- `packages/coding-agent/src/core/extensions/builtin/terminal/session-bundle.ts`: `unseenAgeIds` and `goalTimerArmed` live on the bundle, so a reload neither forgets a recorded notice nor reads as a cancelled timer.
+- `packages/coding-agent/src/core/extensions/builtin/terminal/notify.ts`: a delivery with `startTurn: false` is recorded in the history without a turn.
+
+### Why
+
+- The notice woke an idle model at 10, 40, 70 minutes although a monitor or the goal was about to wake it, and there was usually nothing to do.
+- `deliverAs: "nextTurn"` is not used because only a person's prompt consumes it; an unattended session would never see the notice.
+
+### Why an extension could not handle it
+
+- This is the built-in terminal extension.
+
+### Expected merge conflict zones
+
+- LOW: `onMonitorState` and `onBackgroundAge` in `extension-state.ts`, `notifyAge` in `notify.ts`, the `session_start` and `agent_start` handlers in `extension.ts`.
+
+## 2026-12-25 - File watches stay open when a quit ends the process (senpi#9646)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/terminal/file-monitor-source.ts`: a settled file monitor and a cancelled registration close their watch through `closeWatcher`.
+
+### Why
+
+- On macOS a watch closed right before `process.exit` makes Bun's exit wait for fseventsd, so the shell prompt came back seconds after the resume line.
+
+### Why an extension could not handle it
+
+- This is the builtin extension's own watch.
+
+### Expected merge conflict zones
+
+- LOW: `cleanupRegistration` and `#settleFile` in `file-monitor-source.ts`.
+
+## 2026-12-24 - Kept command output is cut once per quarter limit, not once per chunk (senpi#9579)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/terminal/session-output-buffer.ts`: new `SessionOutputBuffer`, the last 1,000,000 chars of a session and the count of the chars dropped before them. It may hold a quarter more between cuts; every read cuts first.
+- `packages/coding-agent/src/core/extensions/builtin/terminal/runtime-session.ts`: `TerminalRuntimeSession` keeps its output there and cuts it once more on exit.
+
+### Why
+
+- Past the limit every PTY chunk cut and copied the whole kept text again.
+
+### Why an extension could not handle it
+
+- This is the built-in terminal extension.
+
+### Expected merge conflict zones
+
+- LOW: `ingest()`, `readDelta()` and `fullOutput()` in `runtime-session.ts`.
+
+## 2026-12-24 - A finished foreground command carries its duration in the result details (senpi#9577)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/terminal/tools/bash.ts`: `runForeground` sets `details.durationMs` on every result that reached an exit code, zero or not, as the shared shell core does. The text the model reads does not change. A failed command without a trust annotation now has `details`; it had none.
+
+### Why
+
+- Interactive sessions run this `bash`, not the one built from the shared shell core. Its live card painted `Took` from its own clock, a replayed card had no row, and a run with a bash call never went dormant.
+
+### Why an extension could not handle it
+
+- This is the built-in terminal extension.
+
+### Expected merge conflict zones
+
+- LOW: the end of `runForeground` in `tools/bash.ts`.
+
 ## 2026-12-23 - kill_bash reports a stopped monitor as killed when its state dir cannot be removed (senpi#2883)
 
 ### What changed
