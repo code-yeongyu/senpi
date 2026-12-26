@@ -384,9 +384,56 @@ faults["shell-conformance-case"] = [
 ];
 
 faults["shell-resolve"].push(
-	['if (bundled !== "absent" && starts === 0) starts++', 'if (bundled !== "absent") starts++', "startProbedOnce", "attempt"],
+	[
+		'if ((bundled === "ok" || bundled === "corrupt") && cached === "none") {',
+		'if (bundled === "ok" || bundled === "corrupt") {',
+		"startProbedOnce",
+		"attempt",
+	],
+	[
+		'      refused = "yes"\n',
+		'      refused = "yes"\n      cached = "blocked"\n',
+		"allowedShellIsUsed",
+		"command",
+	],
+	[
+		'if (onPath === "wsl-empty" && withBundled && startUsable()) return "bundled"',
+		'if (onPath === "wsl-empty" && withBundled && startUsable()) return "wsl-bash"',
+		"emptyLauncherNeverHidesBundled",
+		"resolve",
+	],
+	[
+		'if ((onPath === "wsl" || onPath === "wsl-broken") && caller !== "kernel") return "wsl-bash"',
+		'if ((onPath === "wsl" || onPath === "wsl-broken" || onPath === "wsl-empty") && caller !== "kernel") return "wsl-bash"',
+		"emptyLauncherNeverRuns",
+		"resolve",
+	],
+	[
+		'return bundled === "ok" ? "bundled" : "none"',
+		'return "none"',
+		"brokenWslFailureNamesBundled",
+		"resolve",
+	],
+	[
+		'if (onPath === "wsl-empty" && withBundled && startUsable()) return "bundled"',
+		'if ((onPath === "wsl" || onPath === "wsl-empty") && withBundled && startUsable()) return "bundled"',
+		"workingSetupsUnchanged",
+		"resolve",
+	],
+	[
+		'if (pathMore === "real" || pathMore === "alias-real") return "real"',
+		'if (false) return "real"',
+		"laterBashBeatsLauncher",
+		"resolve",
+	],
+	[
+		'if (pathMore === "real" || pathMore === "alias-real") return "real"',
+		'if (pathMore !== "none") return "real"',
+		"aliasIsNotRealBash",
+		"resolve",
+	],
 	['  if (now === "error") {\n    reports++', '  if (now === "error") {\n    attempts++\n    reports++', "unavailableShellRunsNothing", "attempt"],
-	['    finished = "yes"\n    return', "    return", "unavailableShellReportedOnce", "attempt"], ...[["false", "emptyLauncherNeverHidesBundled"], ['pathBash !== "none"', "workingSetupsUnchanged"]].map(([condition, rule]) => ['pathBash === "wsl-empty" && withBundled', `${condition} && withBundled`, rule, "resolve"]),
+	['    finished = "yes"\n    return', "    return", "unavailableShellReportedOnce", "attempt"],
 );
 
 faults["cut-run-continuation"] = [

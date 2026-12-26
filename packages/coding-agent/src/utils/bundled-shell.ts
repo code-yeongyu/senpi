@@ -22,15 +22,15 @@ type SpawnProbe = (
  * can refuse an unsigned one. A slow first start is not a refusal.
  */
 export function createStartProbe(spawn: SpawnProbe): (bashPath: string) => StartAnswer {
-	const answers = new Map<string, StartAnswer>();
+	const allowed = new Set<string>();
 	return (bashPath) => {
-		const known = answers.get(bashPath);
-		if (known) return known;
+		if (allowed.has(bashPath)) return { ok: true };
 		const { error } = spawn(bashPath, ["-c", "exit 0"], { timeout: 10_000, windowsHide: true, stdio: "ignore" });
-		const answer: StartAnswer =
-			error && error.code !== "ETIMEDOUT" ? { ok: false, code: error.code ?? error.message } : { ok: true };
-		answers.set(bashPath, answer);
-		return answer;
+		// A refusal is checked again on the next command: security software can allow the file while senpi runs.
+		// A good answer is kept for the process.
+		if (error && error.code !== "ETIMEDOUT") return { ok: false, code: error.code ?? error.message };
+		allowed.add(bashPath);
+		return { ok: true };
 	};
 }
 

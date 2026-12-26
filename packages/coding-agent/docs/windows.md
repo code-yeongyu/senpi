@@ -10,7 +10,7 @@ The `bash` tool, terminal sessions, and the `!` and `!!` editor commands use the
 2. The path in the `SENPI_GIT_BASH_PATH` environment variable.
 3. The bundled shell, if `SENPI_WINDOWS_SHELL` is `bundled`.
 4. Git Bash: `Git\bin\bash.exe` in `C:\Program Files`, then in `C:\Program Files (x86)`.
-5. `bash.exe` on PATH, for example from Cygwin or MSYS2. Only the first one counts. If it is `C:\Windows\System32\bash.exe`, which starts WSL, see [WSL](#wsl).
+5. `bash.exe` on PATH, for example from Cygwin or MSYS2. Senpi uses the first match that is not a WSL launcher: `C:\Windows\System32\bash.exe` (or `Sysnative`), or the Microsoft Store alias `%LOCALAPPDATA%\Microsoft\WindowsApps\bash.exe`. If only WSL launchers are on PATH, see [WSL](#wsl).
 6. The bundled shell.
 
 If nothing matches, the command fails, and the error lists what you can do.
@@ -19,9 +19,11 @@ If `shellPath` or `SENPI_GIT_BASH_PATH` points to a missing file, the command fa
 
 ### WSL
 
-Windows can have `C:\Windows\System32\bash.exe` without any Linux distribution, and then it cannot run a command. If it is the first `bash.exe` on PATH, senpi uses it only when WSL has a distribution, and the bundled shell otherwise. This holds even if another `bash.exe` comes later on PATH; to use that one, set `shellPath`.
+Windows can have `C:\Windows\System32\bash.exe` (or the Store alias in `%LOCALAPPDATA%\Microsoft\WindowsApps\bash.exe`) without any Linux distribution, and then it cannot run a command. A real `bash.exe` later on PATH wins over both launchers. When every match on PATH is a WSL launcher, senpi uses the first one only when WSL has a distribution, and the bundled shell otherwise.
 
-To find out, senpi reads the default distribution of your Windows user from the registry, once per process. This does not start WSL. If senpi cannot read the registry, or if there is no bundled shell to use instead, it uses WSL. If you install your first distribution while senpi runs, restart senpi.
+To find out, senpi reads the default distribution of your Windows user from the registry, once per process. This does not start WSL. If senpi cannot read the registry, it uses WSL. A WSL that is known to have no distribution counts as no shell: if the bundled shell cannot be used either, the command fails with the bundled shell recovery message. If you install your first distribution while senpi runs, restart senpi.
+
+Senpi keeps a registered WSL launcher first and does not probe it, since starting WSL starts its virtual machine. If the launcher itself fails and a usable bundled shell is installed, the error names `SENPI_WINDOWS_SHELL=bundled`; set it to use the bundled shell. A failing command inside a working WSL does not get that hint.
 
 ### Environment Variables
 
@@ -85,7 +87,7 @@ Your antivirus software or Smart App Control may have blocked <path>\bash.exe; i
 
 The error lists the ways out for your kind of install. If you choose another Bash on PATH or Git for Windows while `SENPI_WINDOWS_SHELL` is `bundled`, also remove that variable.
 
-Senpi remembers a refusal until it exits. If you allow the program in your security software, restart senpi.
+Senpi keeps a successful start for the rest of the process. If Windows refuses to start the shell, senpi tries again on the next command, so allowing the program in your security software works without a restart.
 
 ## Config Commands
 

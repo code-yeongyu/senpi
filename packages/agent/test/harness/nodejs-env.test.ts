@@ -10,6 +10,7 @@ import { NodeExecutionEnv } from "../../src/harness/env/nodejs.ts";
 import { FileError, getOrThrow, type ShellExecOptions, type ShellOutputView } from "../../src/harness/types.ts";
 import { applyShellOutputUpdate } from "../../src/harness/utils/output-capture.ts";
 import { executeShellWithCapture } from "../../src/harness/utils/shell-output.ts";
+import { bundledShellIn } from "./shell-resolve-model.ts";
 import { createTempDir } from "./session-test-utils.ts";
 import { windowsTreeKillArgs } from "../../../../scripts/windows-process-tree.mjs";
 
@@ -52,6 +53,49 @@ async function collectShellOutput(
 		context,
 	);
 	return { result, output };
+}
+
+async function withFakeWslLauncher(
+	script: string,
+	mode: number,
+	run: (env: NodeExecutionEnv, root: string) => Promise<void>,
+): Promise<void> {
+	if (process.platform === "win32") return;
+	const root = createTempDir();
+	const shellPath = "C:\\Windows\\System32\\bash.exe";
+	const bin = join(root, "bin");
+	const env = new NodeExecutionEnv({ cwd: root, locateBundled: () => bundledShellIn("ok") });
+	getOrThrow(
+		await env.writeFile(
+			"bin/where",
+			"#!/bin/sh\nprintf 'C:\\\\Windows\\\\System32\\\\bash.exe\\r\\n'\n",
+			BACKGROUND_CONTEXT,
+		),
+	);
+	await chmod(join(bin, "where"), 0o755);
+	getOrThrow(await env.writeFile(shellPath, script, BACKGROUND_CONTEXT));
+	await chmod(join(root, shellPath), mode);
+	const originalCwd = process.cwd();
+	const originalPath = process.env.PATH;
+	const originalShellMode = process.env.SENPI_WINDOWS_SHELL;
+	const originalGitBash = process.env.SENPI_GIT_BASH_PATH;
+	const platformDescriptor = Object.getOwnPropertyDescriptor(process, "platform");
+	try {
+		process.chdir(root);
+		process.env.PATH = `${bin}${delimiter}${root}${delimiter}${originalPath ?? ""}`;
+		delete process.env.SENPI_WINDOWS_SHELL;
+		delete process.env.SENPI_GIT_BASH_PATH;
+		Object.defineProperty(process, "platform", { configurable: true, value: "win32" });
+		await run(env, root);
+	} finally {
+		process.chdir(originalCwd);
+		process.env.PATH = originalPath;
+		if (originalShellMode === undefined) delete process.env.SENPI_WINDOWS_SHELL;
+		else process.env.SENPI_WINDOWS_SHELL = originalShellMode;
+		if (originalGitBash === undefined) delete process.env.SENPI_GIT_BASH_PATH;
+		else process.env.SENPI_GIT_BASH_PATH = originalGitBash;
+		if (platformDescriptor) Object.defineProperty(process, "platform", platformDescriptor);
+	}
 }
 
 function toBashSingleQuotedArg(value: string): string {
@@ -451,6 +495,39 @@ describe("NodeExecutionEnv", () => {
 				Object.defineProperty(process, "platform", platformDescriptor);
 			}
 		}
+	});
+
+	it("names the bundled shell when the WSL launcher itself fails", async () => {
+		await withFakeWslLauncher(
+			'#!/bin/sh\nprintf "Error code: Wsl/Service/WSL_E_DISTRO_NOT_FOUND\\n" >&2\nexit 1\n',
+			0o755,
+			async (env) => {
+				const collected = await collectShellOutput(env, "echo hi", undefined, BACKGROUND_CONTEXT);
+				expect(getOrThrow(collected.result).exitCode).toBe(1);
+				expect(collected.output?.text).toContain("Error code: Wsl/Service/WSL_E_DISTRO_NOT_FOUND");
+				expect(collected.output?.text).toContain("SENPI_WINDOWS_SHELL=bundled");
+			},
+		);
+	});
+
+	it("leaves the hint off a normal failing WSL command", async () => {
+		await withFakeWslLauncher('#!/bin/sh\nprintf "no match\\n" >&2\nexit 1\n', 0o755, async (env) => {
+			const collected = await collectShellOutput(env, "echo hi", undefined, BACKGROUND_CONTEXT);
+			expect(getOrThrow(collected.result).exitCode).toBe(1);
+			expect(collected.output?.text).toContain("no match");
+			expect(collected.output?.text).not.toContain("SENPI_WINDOWS_SHELL=bundled");
+		});
+	});
+
+	it("names the bundled shell when the WSL launcher cannot start", async () => {
+		await withFakeWslLauncher("#!/bin/sh\nexit 0\n", 0o644, async (env) => {
+			const collected = await collectShellOutput(env, "echo hi", undefined, BACKGROUND_CONTEXT);
+			expect(collected.result.ok).toBe(false);
+			if (!collected.result.ok) {
+				expect(collected.result.error).toMatchObject({ code: "spawn_error" });
+				expect(collected.result.error.message).toContain("SENPI_WINDOWS_SHELL=bundled");
+			}
+		});
 	});
 
 	it.skipIf(process.platform !== "win32")(
