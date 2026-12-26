@@ -414,8 +414,6 @@ def write(path: str | Path, content: str) -> Path:
 # The bridge is a loopback call: urllib's default opener would route it through a configured proxy
 # (the environment everywhere, the registry on Windows), which a 127.0.0.1 request must never use.
 _BRIDGE_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-# Ordinary bridge calls keep this socket timeout; only `__wait__` passes its own bound (see `_bridge_wait_post`).
-_BRIDGE_SOCKET_TIMEOUT_SECONDS = 60
 _WAIT_SOCKET_GRACE_SECONDS = 30
 
 
@@ -424,7 +422,9 @@ _WAIT_SOCKET_GRACE_SECONDS = 30
 CURRENT_CELL_TOKEN: contextvars.ContextVar[str | None] = contextvars.ContextVar("senpi_cell_token", default=None)
 
 
-def bridge_post(path: str, payload: dict[str, Any], *, socket_timeout: float | None = _BRIDGE_SOCKET_TIMEOUT_SECONDS) -> Any:
+def bridge_post(path: str, payload: dict[str, Any], *, socket_timeout: float | None = None) -> Any:
+    # No socket cap by default: the host's own tool timeouts bound a call, and the cell timer is paused meanwhile. SIGINT
+    # (cancel, the cell's hard limit) interrupts the read, and a host that is gone closes the loopback connection.
     cell_token = CURRENT_CELL_TOKEN.get()
     if path == "/call" and cell_token is not None and "cellToken" not in payload:
         payload = {**payload, "cellToken": cell_token}
@@ -1393,7 +1393,7 @@ def _handle_call(tool_name: str, args: dict[str, Any]) -> Any:
 
 
 def _bridge_wait_post(args: dict[str, Any], timeout: float | None) -> Any:
-    # A long-lived request: no 60 s socket cap. An explicit timeout bounds it (plus grace for the host's
+    # A long-lived request. An explicit timeout bounds it (plus grace for the host's
     # reply); without one only the cell's own end does: SIGINT from the host (cancel, the cell's hard limit,
     # which the eval timeout can raise) interrupts the blocking read, which closes the socket and so the
     # host-side subscription.

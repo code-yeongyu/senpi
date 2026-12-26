@@ -1,3 +1,260 @@
+## 2026-12-25 - The expired account sign-in tests also run on Windows (senpi#5350)
+
+### What changed
+
+- `.github/workflows/ci.yml`: the `windows-combined` job runs the three `5350-login-expired-*` test files.
+
+### Why
+
+- A subscription account whose sign-in was refused stays listed and asks for a new sign-in. The report of an account that vanished overnight came from Windows, and only the Linux shards ran these files.
+
+### Why an extension could not handle it
+
+- It is the CI.
+
+### Expected merge conflict zones
+
+- LOW: the last test step of `windows-combined`.
+
+## 2026-12-24 - CI and the native prebuilds use one exact Rust version (senpi#9621)
+
+### What changed
+
+- `rust-toolchain.toml`: `channel` is `1.100.1` instead of `stable`.
+- `.github/workflows/ci.yml`, `.github/workflows/native-prebuilds.yml`, `.github/workflows/pty-prebuild-refresh.yml`: the steps that installed `stable` install the version `rust-toolchain.toml` names.
+- `scripts/rust-toolchain-pin.test.mjs` (new): the version is exact, and no workflow installs a toolchain by a floating name.
+
+### Why
+
+- Rust 1.101.0 came out on 2026-12-24. Its rustfmt lays out one line differently, which failed the format check on `main`. Its compiler passes the linker an option for arm64 Linux that the pinned Zig does not know, which stopped the npm publish of v2026.12.24-7.
+
+### Why an extension could not handle it
+
+- This is the build and the CI.
+
+### Expected merge conflict zones
+
+- LOW: the `Setup Rust` steps.
+
+## 2026-12-22 - CI opens a worker session in a binary compiled from the bundle
+
+### What changed
+
+- `.github/workflows/ci.yml`: the `Node bundle isolation and RPC smoke` step also runs `scripts/standalone-bundled-session-worker.test.ts`.
+
+### Why
+
+- The bundle emptied `bun/runtime-modules` for every importer, the session worker included. A standalone binary compiled from the published bundle therefore failed every `open_session` in the worker runtime with "registerBunRuntimeModules is not a function" (oh-my-openagent#16291).
+
+### Why an extension could not handle it
+
+- It is the package build, and the failure happens before a session loads any extension.
+
+### Expected merge conflict zones
+
+- LOW: that step's test list.
+
+## 2026-12-23 - One more bundled shell case on Windows (senpi#9497)
+
+### What changed
+
+- `.github/workflows/ci.yml`: the bundled shell end-to-end step expects seven executed tests.
+
+### Why
+
+- The new case runs with the WSL launcher on PATH and no distribution, which the Windows runners have.
+
+### Why an extension could not handle it
+
+- This is repository CI.
+
+### Expected merge conflict zones
+
+- LOW: the `--expect` count of the bundled shell step.
+
+## 2026-12-22 - The network path rule is tested on real Windows (PR #9463)
+
+### What changed
+
+- `.github/workflows/ci.yml`: `Windows combined` runs the network path tests of the moved-path guard, with an alias of the runner in its hosts file.
+
+### Why
+
+- Network paths and the way Windows looks names up exist only there (senpi#9445).
+
+### Why an extension could not handle it
+
+- This is repository CI.
+
+### Expected merge conflict zones
+
+- LOW: the step list of `windows-combined`.
+
+## 2026-12-22 - Every Linux CI job runs on GitHub-hosted runners (senpi#9084)
+
+### What changed
+- `.github/workflows/changelog-gate.yml`, `.github/workflows/ci-checkpoint.yml`, `.github/workflows/ci.yml`, `.github/workflows/model-catalog-refresh.yml`, `.github/workflows/npm-audit.yml`, `.github/workflows/opengateway-catalog-refresh.yml`, `.github/workflows/publish-model-catalog.yml`, `.github/workflows/read-summary-binary-parity.yml`, `.github/workflows/registry-packages-published.yml`, `.github/workflows/review-evidence.yml`, `.github/workflows/session-worker-compile.yml`, `.github/workflows/shell-e2e.yml`, `.github/workflows/shell-notices.yml`, `.github/workflows/shell-pin-verify.yml`, `.github/workflows/verify-package-managers.yml`: every remaining `instabox-*` Linux job (CI, changelog gate, review evidence, checkpoint, audits, catalog refreshes, parity, session worker, shell checks) runs on GitHub-hosted Ubuntu. `codemode-tests` uses `ubuntu-24.04`, because `setup-python` has no Python 3.9 for the Ubuntu 26.04 image.
+- `.github/AGENTS.md`, `.github/actionlint.yaml`: the runner rule is updated, and the now unused InstaBox label list is removed.
+- `scripts/workflow-runner-policy.test.mjs`, `scripts/ci-platform-scope.test.mjs`, `scripts/workflow-text.test-support.mjs`: a job that starts a paid runner while no switch is set now fails; the list of jobs excused from InstaBox is gone. The macOS/Windows switch is unchanged.
+
+### Why
+- This repository is public, so GitHub-hosted runners are free, while each dedicated Linux runner start is billed. The release path moved in senpi#9453; this moves the rest.
+
+### Why an extension could not handle it
+- GitHub Actions picks runners before any extension runs.
+
+### Expected merge conflict zones
+- LOW: job-level `runs-on` lines, the runner comment in `ci.yml`, and the runner policy test.
+
+## 2026-12-22 - The main CI's Linux jobs run on GitHub-hosted runners (PR #9455)
+
+### What changed
+
+- `.github/workflows/ci.yml`, `.github/workflows/ci-checkpoint.yml`, `.github/workflows/changelog-gate.yml`, `.github/workflows/review-evidence.yml`: every Linux job runs on `ubuntu-latest` instead of an InstaBox size; `codemode-tests` runs on `ubuntu-24.04`, because `setup-python` offers no Python 3.9 for 26.04. `Static checks` may take 15 minutes instead of 6.
+- `scripts/ci-prompt-eq-scope.mjs`: `full_ci` also selects a lockfile or an install input, so such a pull request runs everything main runs. `coding_agent` also selects the source of a package `packages/coding-agent` loads at run time, so such a pull request runs the coding-agent shards and the workspace tests.
+- `scripts/ci-platform-scope.mjs`, `.github/workflows/ci.yml`, `.github/workflows/ci-pr.yml`: comments describe the wider selection.
+
+### Why
+
+- Merges and a release waited for InstaBox runners. Hosted runners are free for a public repository. The shared hosted queue was the reason for the opposite move on 2026-12-14 (senpi#7894) and can come back.
+- A pull request that changed a lockfile or a shared package got the light run, so a break in the big suites showed only on main.
+
+### Why an extension could not handle it
+
+- This is repository CI.
+
+### Expected merge conflict zones
+
+- MEDIUM: the `runs-on` lines of these four files.
+- LOW: the path rules in `scripts/ci-prompt-eq-scope.mjs`.
+
+## 2026-12-22 - The kill_bash report tests run on Windows (senpi#9454)
+
+### What changed
+
+- `.github/workflows/ci.yml`: the "Terminal extension + shell resolution tests" step of `Windows combined` and `macOS combined` also runs `test/suite/regressions/9454-kill-bash-programs-may-remain.test.ts`.
+
+### Why
+
+- The tests simulate a Windows host and ran only on Linux. On a real Windows runner all nine failed, and no job showed it. Both jobs keep the same command, which a test requires.
+
+### Why an extension could not handle it
+
+- Repository CI.
+
+### Expected merge conflict zones
+
+- LOW: the file list of that step.
+
+## 2026-12-22 - The guard's long-name test runs on macOS (senpi#9424, PR #9428)
+
+### What changed
+
+- `.github/workflows/ci.yml`: the macOS-only RPC regression step also runs `9424-moved-path-guard-long-names.test.ts`.
+
+### Why
+
+- APFS counts characters, so a 300-byte Korean name can be a real link there; Linux cannot show that case.
+
+### Why an extension could not handle it
+
+- This is repository CI.
+
+### Expected merge conflict zones
+
+- LOW: that one step.
+
+## 2026-12-22 - The release path runs on GitHub-hosted runners (PR #9453)
+
+### What changed
+
+- `.github/workflows/publish-npm.yml`, `.github/workflows/build-binaries.yml`, `.github/workflows/native-prebuilds.yml`: every Linux job runs on `ubuntu-latest` instead of an InstaBox size. macOS and Windows jobs are unchanged.
+
+### Why
+
+- The npm publish of 2026.12.22-7 waited more than 35 minutes for an InstaBox runner. Hosted runners are free for a public repository.
+
+### Why an extension could not handle it
+
+- This is repository CI.
+
+### Expected merge conflict zones
+
+- MEDIUM: the `runs-on` lines of these three files.
+
+## 2026-12-22 - Claude model support is checked daily; two workflows are gone (PR #9451)
+
+### What changed
+
+- `.github/workflows/model-catalog-refresh.yml`: new job `claude-code-support` runs both modes of `scripts/check-claude-code-model-support.mjs`.
+- `.github/workflows/releasability.yml`, `.github/workflows/perf-trend.yml`: deleted.
+
+### Why
+
+- Both workflows had been off since 2026-10-30. Two Releasability checks ran nowhere else; Perf Trend could not fail.
+
+### Why an extension could not handle it
+
+- Repository tooling, outside the runtime.
+
+### Expected merge conflict zones
+
+- LOW: the job list of `model-catalog-refresh.yml`.
+
+## 2026-12-22 - The bundled shell runs on Windows x64 and arm64 in CI (senpi#9101, PR #9426)
+
+### What changed
+
+- `.github/workflows/ci.yml`: the new job `bundled-shell-windows` runs the bundled shell suite on x64 and arm64 and fails unless all six cases ran. It runs in the full set and on a pull request that reaches the shell.
+
+### Why
+
+- Only a Windows machine can start the installed shell.
+
+### Why an extension could not handle it
+
+- It is CI configuration.
+
+### Expected merge conflict zones
+
+- LOW: the new job after `windows-combined`, the outputs of `prompt-eq-scope` and the job list of the fan-in.
+
+## 2026-12-22 - Run TUI write backpressure and private TTY isolation tests on macOS combined (senpi#3926, PR #9405)
+
+### What changed
+
+- `.github/workflows/ci.yml`: added `tui_backpressure_macos` step to `macos-combined` running `packages/tui/test/write-backpressure-pty.test.ts` and `packages/tui/test/write-backpressure-isolation.test.ts` on macOS.
+
+### Why
+
+- Verifying the macOS terminal lookup + `st_rdev` matching, shared `O_NONBLOCK` isolation on Bun/Node, FIFO ordering, and closed-terminal `EIO` propagation requires real darwin PTY execution in addition to Linux.
+
+### Why an extension could not handle it
+
+- CI workflow steps live directly in `.github/workflows/ci.yml`.
+
+### Expected merge conflict zones
+
+- LOW: `.github/workflows/ci.yml` `macos-combined` job next to `agent_dir_guard`.
+
+## 2026-12-22 - Run Windows ConPTY resize scrollback test in windows-combined (senpi#3405, PR #9402)
+
+### What changed
+
+- `.github/workflows/ci.yml`: added step `tui_windows_resize_conpty` to `windows-combined` running `packages/tui/test/windows-resize-pty.test.ts` on real Windows ConPTY.
+
+### Why
+
+- Verifying non-multiplexer Windows resize scrollback preservation requires real ConPTY (`CreatePseudoConsole` / `ResizePseudoConsole`) on a Windows runner, not only a Linux `process.platform` override.
+
+### Why an extension could not handle it
+
+- CI workflow steps live directly in `.github/workflows/ci.yml`.
+
+### Expected merge conflict zones
+
+- LOW: `.github/workflows/ci.yml` `windows-combined` job next to `tui_main_screen_mouse`.
+
 ## 2026-12-22 - Action pins move to current releases (senpi#9415)
 
 ### What changed

@@ -128,7 +128,8 @@ async function outcome<S extends TSchema>(tool: AgentTool<S>, params: Static<S>,
 		.split(dir)
 		.join("<DIR>")
 		.replace(/pi-bash-[0-9a-f]{16}\.log/g, "pi-bash-<ID>.log")
-		.replace(/"wall_time_seconds":[0-9.]+/, '"wall_time_seconds":0');
+		.replace(/"wall_time_seconds":[0-9.]+/, '"wall_time_seconds":0')
+		.replace(/"durationMs":[0-9]+/, '"durationMs":0');
 	return { text, spill: spill === undefined ? undefined : readFileSync(spill, "utf-8") };
 }
 

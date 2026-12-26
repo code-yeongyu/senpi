@@ -69,13 +69,6 @@
 		{
 			"file": "src/core/auth-storage.ts",
 			"api": "readFileSync",
-			"symbol": "load",
-			"count": 1,
-			"note": "auth.json (KB-scale)"
-		},
-		{
-			"file": "src/core/auth-storage.ts",
-			"api": "readFileSync",
 			"symbol": "readStoredCredential",
 			"count": 1,
 			"note": "auth.json (KB-scale)"

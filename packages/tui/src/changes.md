@@ -1,3 +1,143 @@
+## 2026-12-24 - A slow `@` file search shows what it found, then every match (senpi#9571)
+
+### What changed
+
+- `packages/tui/src/autocomplete.ts`: the recursive `fd` walks behind `@` suggestions are no longer stopped after 800 ms. After `PARTIAL_RESULTS_AFTER_MS` (800 ms) the matches found so far go to the new optional `onPartial` callback of `AutocompleteProvider.getSuggestions`, once, and the walks go on; the returned suggestions hold every match, as before #9536. `RECURSIVE_WALK_LIMIT_MS` is gone. Ranking moved from `getFuzzyFileSuggestions` into `rankFileSuggestions`, unchanged, so both lists use it.
+- `packages/tui/src/components/editor.ts`: a typed request shows the partial list and replaces it when the search ends. The row the user moved to stays selected, and stays listed if the whole list ranks it out. An explicit Tab, or an accept on an outdated list, passes no `onPartial` and waits for every match.
+
+### Why
+
+- Since #9536, `@name` could miss a file more than 4 levels deep in a tree too large to read in 800 ms.
+
+### Why an extension could not handle it
+
+- The walk is a private step of the built-in `CombinedAutocompleteProvider`, and replacing a shown list is private to the editor component.
+
+### Expected merge conflict zones
+
+- MEDIUM: `walkDirectoryWithFd`, `getRecursiveEntries` and `getFuzzyFileSuggestions` in `packages/tui/src/autocomplete.ts`.
+- LOW: `runAutocompleteRequest` and `applyAutocompleteSuggestions` in `packages/tui/src/components/editor.ts`.
+
+## 2026-12-23 - The recursive `@` file walk is bounded, reads shallow folders first and is reused while typing (senpi#2740)
+
+### What changed
+
+- In a tree too large to read in 800 ms, `@name` no longer finds every file deeper than 4 levels. `@folder/name` still finds them.
+- `packages/tui/src/autocomplete.ts`: the recursive `fd` walk behind `@` suggestions uses `RECURSIVE_WALK_THREADS` (3) threads instead of one per core. It reads `SHALLOW_WALK_DEPTH` (4) levels first, then every depth. Both walks share `RECURSIVE_WALK_LIMIT_MS` (800 ms); when it runs out, the paths already printed are offered. A walk that listed every match is kept for `WALK_REUSE_MS` (10 s); a longer query for the same folder narrows it in memory instead of starting `fd` again. The one-level walk still runs for every request.
+- `packages/tui/src/components/editor.ts`: after each key or click the editor drops a waiting (debounced or queued) or running autocomplete request whose text or cursor position no longer matches. Before, a space, a deletion or a cursor move left it to run while no list was shown.
+
+### Why
+
+- A query with fewer than 100 matches read the whole start folder, and every keystroke started that walk again.
+
+### Why an extension could not handle it
+
+- The walk is a private step of the built-in `CombinedAutocompleteProvider`, and the request lifecycle is private to the editor component.
+
+### Expected merge conflict zones
+
+- MEDIUM: `walkDirectoryWithFd` and `getFuzzyFileSuggestions` in `packages/tui/src/autocomplete.ts`.
+- LOW: the first lines of `handleInput` and the code above `cancelAutocompleteRequest` in `packages/tui/src/components/editor.ts`.
+
+## 2026-12-23 - A terminal can wait for its last write (senpi#9545)
+
+### What changed
+
+- `packages/tui/src/terminal.ts`: `waitForLastWrite(timeoutMs)` settles after `stop()` once everything written is out, or gives up after the bound.
+- `packages/tui/src/terminal-backpressure.ts`, `packages/tui/src/private-tty-writer.ts`: a disposed writer reports whether its queue got out or the terminal refused it.
+
+### Why
+
+- A process exit drops what is still queued, the sequences that restore the terminal included.
+
+### Why an extension could not handle it
+
+- The terminal's writers are below the extension API.
+
+### Expected merge conflict zones
+
+- LOW: `dispose` in both writers.
+
+## 2026-12-23 - Native Windows Terminal sessions are recognized (senpi#8493)
+
+### What changed
+
+- `packages/tui/src/terminal.ts`: new `isWindowsTerminalNativeSession` holds on `win32` with a non-blank `WT_SESSION` and no SSH or multiplexer. The SSH and multiplexer check moved out of `isDirectWslInteropSession` into a private `isDirectTerminalSession` that both use.
+- `packages/tui/src/index.ts`: exports `isWindowsTerminalNativeSession`.
+
+### Why
+
+- Windows Terminal sends an empty bracketed paste for Ctrl+V on an image-only clipboard on native Windows too, and nothing could tell that session apart.
+
+### Why an extension could not handle it
+
+- Terminal detection is part of `packages/tui`, and the editor needs it before extensions see the input.
+
+### Expected merge conflict zones
+
+- LOW: next to `isDirectWslInteropSession` and `isWindowsTerminalWslSession` in `packages/tui/src/terminal.ts`.
+
+## 2026-12-22 - Coalesce scheduled TUI frames under stdout write backpressure (senpi#3926, PR #9405)
+
+### What changed
+
+- `packages/tui/src/terminal-backpressure.ts`: added `WriteBackpressureTracker` to record `false` returns from terminal writes, wait for a single `drain` event, and clean up on `dispose()`.
+- `packages/tui/src/private-tty-writer.ts`: new; on Bun/POSIX it writes to its own descriptor of the terminal behind fd 1 without blocking and hands the rest to an async `fs.write` once the terminal is full. If the terminal cannot be reopened, the ordinary blocking path stays.
+- `packages/tui/src/stdout-tty.ts`: new; finds and reopens that terminal and checks it by `st_rdev`. macOS derives `/dev/ttysNNN` from the device number. No process is started; when the path does not match, the ordinary blocking path stays.
+- `packages/tui/src/terminal.ts`: added optional `isWriteBackpressured()`, `onWriteDrain()` and `waitForWriteDrain()` to `Terminal`, wired `WriteBackpressureTracker` into `ProcessTerminal.rawWrite()`, the external stdout guard and `stop()`. `stop()` restores raw mode only after the drain while output is blocked, because `setRawMode()` waits for the output queue.
+- `packages/tui/src/tui.ts`: deferred `scheduleRender()` and `commitExpeditedRender()` while stdout is backpressured and flushed one coalesced frame on `drain`; cancelled pending drain waits in `stop()`.
+
+### Why
+
+- After #7353 removed `ESC[3J` from Windows catch-up replay, `ProcessTerminal.rawWrite()` still discarded `process.stdout.write() === false`, letting streaming updates queue unbounded superseded frames into a stalled stdout/ConPTY stream.
+
+### Why an extension could not handle it
+
+- Frame scheduling and stdout write backpressure live inside `ProcessTerminal` and `TuiBase`.
+
+### Expected merge conflict zones
+
+- LOW: `packages/tui/src/terminal.ts` around `rawWrite` and `stop`; `packages/tui/src/tui.ts` around `scheduleRender`, `commitExpeditedRender`, and `stop`.
+
+## 2026-12-22 - Reuse uploaded Kitty image data during main-screen scrollback replay (senpi#8496, PR #9404)
+
+### What changed
+
+- `packages/tui/src/terminal-image.ts`: added `deleteKittyImagePlacement(imageId)` (`a=d,d=i`) to remove visible Kitty placements without freeing uploaded image data.
+- `packages/tui/src/main-screen-kitty-cache.ts`: added `MainScreenKittyCache` to track uploaded `(imageId, transmissionGeneration)` entries on the main screen and emit placement-only `a=p` commands for retained images during scrollback replay while freeing removed images with `a=d,d=I`.
+- `packages/tui/src/tui.ts`: wired `MainScreenKittyCache` into `renderScrollbackReplay()`, `fullRender()`, `deleteKittyImages()`, `resetForcedRenderState()`, and `stop()`.
+
+### Why
+
+- `renderScrollbackReplay()` unconditionally emitted `a=d,d=I` and retransmitted every image's full base64 `a=T` payload, amplifying image-heavy session replays to ~208 MB per replay.
+
+### Why an extension could not handle it
+
+- Scrollback replay and Kitty image lifecycle commands are assembled inside `TuiBase`.
+
+### Expected merge conflict zones
+
+- LOW: `packages/tui/src/tui.ts` around `renderScrollbackReplay`, `deleteKittyImages`, `fullRender`, and `stop`; `packages/tui/src/terminal-image.ts` next to `deleteKittyImage`.
+
+## 2026-12-22 - Repaint only the viewport on non-mux Windows terminal resize (senpi#3405, PR #9402)
+
+### What changed
+
+- `packages/tui/src/mux.ts`: added `shouldPreserveScrollbackOnResize(preserveMuxScrollback, platform)` returning `true` for multiplexer sessions and `win32`.
+- `packages/tui/src/tui.ts`: width-change and height-change branches in `doRender()` use `shouldPreserveScrollbackOnResize(preserveMuxScrollback)` so non-multiplexer Windows resizes take `renderMuxViewportRepaint` instead of `fullRender`.
+
+### Why
+
+- Because `fullRender` skips `ESC[3J` on `win32`, every width or height resize in bare Windows Terminal emitted `ESC[2J ESC[H` followed by the entire transcript, appending another full copy to scrollback on every resize.
+
+### Why an extension could not handle it
+
+- Resize handling is internal to `TuiBase.doRender()` and is not exposed to extensions.
+
+### Expected merge conflict zones
+
+- LOW: `packages/tui/src/tui.ts` width-change and height-change branches of `doRender()`, and `packages/tui/src/mux.ts`.
+
 ## 2026-12-22 - Recognize herdr and Herdr.app panes as multiplexer sessions (senpi#6247, PR #9401)
 
 ### What changed

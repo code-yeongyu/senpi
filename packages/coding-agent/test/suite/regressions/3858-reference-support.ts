@@ -12,10 +12,9 @@ export const ROTATED = "synthetic/3858 credential?+beta";
 export type Reference = { $file: string } | { $env: string } | { $concat: unknown[] };
 
 export function referenceRoot() {
-	// External macOS scratch volumes may have group-writable mount points.
-	// Successful file-read fixtures need a secure ancestor chain independently
-	// of the runtime's TMPDIR; mkdtemp creates an owner-only directory here.
-	const parent = process.platform === "darwin" ? "/Users/Shared" : tmpdir();
+	// The product refuses a file below a folder others may write, and the caller's TMPDIR may be one.
+	// These parents are sticky and owned by root, which it accepts; mkdtemp creates an owner-only directory.
+	const parent = { darwin: "/Users/Shared", win32: tmpdir() }[process.platform as string] ?? "/tmp";
 	const root = mkdtempSync(join(parent, "config-reference-3858-"));
 	return {
 		root,

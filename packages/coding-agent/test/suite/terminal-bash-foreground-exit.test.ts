@@ -39,6 +39,18 @@ describe("terminal bash foreground exit", () => {
 		expect(launches).toHaveBeenCalledTimes(1);
 	});
 
+	it.each([
+		{ command: "true", isError: false },
+		{ command: "exit 3", isError: true },
+	])(
+		"carries the duration of `$command`, which the live and the replayed card paint",
+		async ({ command, isError }) => {
+			const result = await createPtyBashTool(ctx).execute("timed", { command });
+			expect(result.isError ?? false).toBe(isError);
+			expect(result.details).toMatchObject({ durationMs: expect.any(Number) });
+		},
+	);
+
 	it("nothing signals a normally-returning foreground job's process group: a ready nohup child stays alive across the call", async () => {
 		const tool = createPtyBashTool(ctx);
 		const ready = join(dir, "ready");

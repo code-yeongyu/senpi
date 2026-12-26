@@ -7,10 +7,9 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
 /**
  * The CLI pays a V8 compile cost for its whole module graph on every launch, and `cli.ts` spawns
- * `cli-main.js` as a child process, so the child re-pays it too. `enableStartupCompileCache()`
- * turns on Node's on-disk code cache and — because Node does NOT export `NODE_COMPILE_CACHE`
- * into `process.env` itself — publishes the resolved base directory so spawned children inherit
- * the same cache instead of writing their own.
+ * `cli-main.js` as a child process in some launches. `enableStartupCompileCache()` turns on Node's
+ * on-disk code cache in each engine process. It never publishes the directory: what the engine
+ * starts for the user must not write its compiled code there (senpi#9540).
  *
  * These tests drive the real seam through child processes: the cache directory is an observable
  * artifact, so they assert on it rather than on how the module calls Node.
@@ -140,13 +139,16 @@ console.log("SURVIVED");
 			expect(report.effective?.startsWith(cacheDir)).toBe(true);
 		});
 
-		test("#when no cache directory is configured #then the seam still publishes an inheritable default", () => {
-			const result = runDriver({ NODE_COMPILE_CACHE: undefined, TMPDIR: hostDir });
+		test("#when no cache directory is configured #then every engine process finds the same one and none publishes it", () => {
+			const env = { NODE_COMPILE_CACHE: undefined, TMPDIR: hostDir, TEMP: hostDir, TMP: hostDir };
+			const first = runDriver(env);
+			const second = runDriver(env);
 
-			expect(result.status, result.stderr).toBe(0);
-			const report = parseReport(result.stdout);
-			expect(report.inherited).not.toBeNull();
-			expect(report.effective?.startsWith(report.inherited ?? "\u0000")).toBe(true);
+			expect(first.status, first.stderr).toBe(0);
+			const report = parseReport(first.stdout);
+			expect(report.inherited).toBeNull();
+			expect(report.effective).not.toBeNull();
+			expect(parseReport(second.stdout)).toEqual(report);
 		});
 	});
 

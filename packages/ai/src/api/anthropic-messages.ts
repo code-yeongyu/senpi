@@ -1985,16 +1985,18 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 			}
 			output.stopReason = options?.signal?.aborted ? "aborted" : "error";
 			let errorMessage = error instanceof Error ? error.message : JSON.stringify(error);
-			// When a 429 SDK error carries response headers, extract the server's
+			// When a 429 or 503 SDK error carries response headers, extract the server's
 			// retry-after hint and append the canonical marker so the orchestration
-			// layer can recover the full delay.
-			if (error instanceof Error && (error as { status?: unknown }).status === 429) {
+			// layer can recover the full delay. A 503 names its wait only in the headers;
+			// its text is not rate-limit prose.
+			const status = error instanceof Error ? (error as { status?: unknown }).status : undefined;
+			if (status === 429 || status === 503) {
 				const sdkHeaders = (error as { headers?: Headers }).headers;
 				if (sdkHeaders instanceof Headers) {
 					const hintMs = extract429RetryAfterMs({
 						status: 429,
 						headers: sdkHeaders,
-						bodyText: errorMessage,
+						bodyText: status === 429 ? errorMessage : "",
 					});
 					if (hintMs !== undefined) {
 						errorMessage = appendRetryAfterMsMarker(errorMessage, hintMs);

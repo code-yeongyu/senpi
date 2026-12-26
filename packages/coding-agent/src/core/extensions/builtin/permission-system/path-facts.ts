@@ -1,5 +1,6 @@
 import type { BigIntStats } from "node:fs";
 import { promises as fs } from "node:fs";
+import { parse, sep } from "node:path";
 import {
 	type OpenFreeResolution,
 	type OpenFreeWalkIo,
@@ -18,6 +19,18 @@ export const PATH_FACT_DEADLINE_MS = 5000;
 const MAX_FACT_ROUNDS = 256;
 
 export type FactKind = "lstat" | "stat" | "readlink" | "readdir" | "realpath";
+
+/**
+ * The longest start of an absolute `path` that a system call takes, cut between two names: `stat` of more fails. A climb
+ * to the existing ancestors starts here, since for a long quoted text each lookup of more would keep the whole text up to
+ * its name. A missing folder is no reason to stop: a file system can answer below a folder it does not list.
+ */
+export function longestLookup(path: string): string {
+	// Bytes on macOS and Linux, UTF-16 units on Windows. A text has at least as many bytes as units.
+	const limit = process.platform === "darwin" ? 1024 : process.platform === "win32" ? 32_767 : 4096;
+	return path.length <= limit ? path : path.slice(0, Math.max(path.lastIndexOf(sep, limit), parse(path).root.length));
+}
+
 type Fact = { readonly ok: true; readonly value: unknown } | { readonly ok: false; readonly code: string };
 
 /** A probe the facts did not hold yet: thrown by a synchronous reader so its caller ends like on an I/O error. */
@@ -107,6 +120,16 @@ export class PathFacts {
 
 	realpath(path: string): string {
 		return this.#read("realpath", path) as string;
+	}
+
+	/** Whether `realpath` answers; a pending fact answers false. */
+	resolves(path: string): boolean {
+		try {
+			this.realpath(path);
+			return true;
+		} catch {
+			return false;
+		}
 	}
 
 	/** The open-free walker's calls, answered from these facts; a walk over fetched facts is remembered. */

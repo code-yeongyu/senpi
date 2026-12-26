@@ -78,7 +78,7 @@ jobs:
     # Runs before everything else in publish-only, so an empty version fails here with a clear message instead of as a
     # checkout of refs/tags/v in native-prebuilds (which would also skip the release job and any later guard).
     if: ${{ inputs.publish-only == true && inputs.shell_run_id == '' }}
-    runs-on: instabox-small
+    runs-on: ubuntu-latest
     # 3-5 s in its recent runs.
     timeout-minutes: 5
     # It only checks an input, so it gets read-only contents and nothing else (least privilege, senpi#6642).
@@ -107,13 +107,13 @@ jobs:
       # The native addons ship in the same npm tarball, so they are built from the same tagged commit as the JS.
       ref: refs/tags/v${{ inputs.version }}
 
-  # senpi#7894: builds, validates and packs the tagged commit on InstaBox. It holds no OIDC grant and no token; the
+  # senpi#7894: builds, validates and packs the tagged commit. It holds no OIDC grant and no token; the
   # release job below publishes what it packed. A cache hit can skip native build jobs, so check the ready output even
   # when the call was skipped.
   pack:
     needs: native-prebuilds
     if: ${{ always() && inputs.publish-only == true && needs.native-prebuilds.outputs.ready == 'true' }}
-    runs-on: instabox-large
+    runs-on: ubuntu-latest
     permissions:
       actions: read
       contents: read
@@ -267,7 +267,7 @@ jobs:
       - name: Reset auto-generated and npm-install drift files (not part of release diff)
         run: git checkout -- packages/ai/src/models.generated.ts package-lock.json
 
-      # senpi#7894: this job builds and validates on InstaBox and writes the tarballs; the release job publishes them with
+      # senpi#7894: this job builds, validates and writes the tarballs; the release job publishes them with
       # npm OIDC and installs, builds and runs nothing. A tag cut before this split has no --pack-dir in its publish.mjs.
       - name: Pack prepared version
         id: pack
@@ -529,7 +529,7 @@ jobs:
     name: Bundled shell availability
     needs: shell-release
     if: ${{ inputs.shell_run_id != '' && inputs.dry_run != true && needs.shell-release.result == 'success' }}
-    runs-on: instabox-small
+    runs-on: ubuntu-latest
     permissions:
       contents: read
     timeout-minutes: 55
@@ -559,7 +559,7 @@ jobs:
   verify-npm-readback:
     needs: release
     if: ${{ inputs.publish-only == true && inputs.dry_run != true && needs.release.result == 'success' }}
-    runs-on: instabox-small
+    runs-on: ubuntu-latest
     permissions:
       contents: read
     timeout-minutes: 50
@@ -591,12 +591,12 @@ jobs:
           set -euo pipefail
           NPM_PUBLISH_GIT_COMMIT="$(git rev-parse --verify "refs/tags/v${NPM_PUBLISH_VERSION}^{commit}")" node scripts/verify-npm-publish.mjs
 
-  # A fresh InstaBox VM per stamp, destroyed after the job. Keep caches restore-only and upload no artifact but the
+  # A fresh GitHub-hosted VM per stamp, destroyed after the job. Keep caches restore-only and upload no artifact but the
   # release refs bundle.
   stamp:
     needs: [preflight, forced-rest, forced-shard]
     if: ${{ always() && inputs.publish-only != true && needs.preflight.result == 'success' && (inputs.force_tests != true || (needs.forced-rest.result == 'success' && needs.forced-shard.result == 'success')) }}
-    runs-on: instabox-large
+    runs-on: ubuntu-latest
     permissions:
       actions: read
       checks: read
@@ -800,8 +800,8 @@ jobs:
             jq -r '.packages[] | "| \(.tarball) | \(.sha256) |"' "$dir/manifest.json"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # senpi#7894: this InstaBox job never holds the push token. It bundles the release branch and tag it stamped; the
-      # push-release job (GitHub-hosted) checks the bundle's sha256 and pushes them with the token.
+      # senpi#7894: this job never holds the push token. It bundles the release branch and tag it stamped; the
+      # push-release job checks the bundle's sha256 and pushes them with the token.
       - name: Bundle release refs
         id: bundle
         if: inputs.publish-only != true && inputs.dry_run != true && github.ref == 'refs/heads/main'
@@ -947,9 +947,9 @@ jobs:
           done
 
 
-  # senpi#7894: the early check that the push token is set, on GitHub-hosted Ubuntu so the token never reaches an
-  # InstaBox machine (preflight used to read it there; a runner receives every secret its job references). It runs only
-  # for a live release on main and beside the stamp, never in front of it: the stamp must not wait in the hosted queue.
+  # senpi#7894: the early check that the push token is set, in a job of its own: a runner receives every secret its job
+  # references, and the jobs that build must not get it. It runs only
+  # for a live release on main and beside the stamp, never in front of it: the stamp does not depend on it.
   # A missing token fails the run here while the stamp runs; push-release, which needs this job, then never pushes.
   push-credential:
     name: Release push credential
@@ -974,7 +974,7 @@ jobs:
   finalize-github-release:
     needs: [release, verify-npm-readback]
     if: ${{ inputs.publish-only == true && inputs.dry_run != true && inputs.build_run_id != '' && needs.release.result == 'success' && needs.verify-npm-readback.result == 'success' }}
-    runs-on: instabox-small
+    runs-on: ubuntu-latest
     concurrency:
       group: release-finalize-v${{ inputs.version }}
       cancel-in-progress: false
@@ -1011,7 +1011,7 @@ jobs:
   preflight:
     name: Release preflight
     if: ${{ inputs.publish-only != true && inputs.shell_run_id == '' }}
-    runs-on: instabox-small
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       actions: read
@@ -1109,7 +1109,7 @@ jobs:
     name: Forced suite (rest)
     needs: preflight
     if: ${{ inputs.force_tests == true && inputs.publish-only != true }}
-    runs-on: instabox-large
+    runs-on: ubuntu-latest
     timeout-minutes: 40
     permissions:
       contents: read
@@ -1204,7 +1204,7 @@ jobs:
     name: Forced suite (coding-agent ${{ matrix.shard }}/6)
     needs: preflight
     if: ${{ inputs.force_tests == true && inputs.publish-only != true }}
-    runs-on: instabox-large
+    runs-on: ubuntu-latest
     timeout-minutes: 40
     permissions:
       contents: read

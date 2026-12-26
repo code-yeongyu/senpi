@@ -446,13 +446,15 @@ export class PythonKernel {
 		if (this.#transport !== transport) return;
 		if (result.memory !== undefined) this.#lastMemory = result.memory;
 		const pending = this.#pending.get(result.cellId);
+		const programsStopped = pending?.interruptReason === undefined ? undefined : transport.stopCellPrograms();
 		if (pending) {
 			const annotated = this.#memory?.annotate(result) ?? result;
 			(pending.input.onMessage ?? this.#options.onMessage)?.(annotated);
 			this.#settleRun(pending, annotated);
 		}
 		// A result frame from the live runner proves the process survived the interrupt.
-		if (pending?.resolveStateRetained) pending.resolveStateRetained(true);
+		// The stop is reported once the cell's programs are gone too.
+		if (pending?.resolveStateRetained) void programsStopped?.then(() => pending.resolveStateRetained?.(true));
 		this.#recycleOverCeilingWhenIdle();
 	}
 

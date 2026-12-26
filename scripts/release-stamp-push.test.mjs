@@ -40,9 +40,9 @@ test("only a live stamp on main receives the push token, and only after the chec
 	// success() skipped the push with them and the release ended green with no tag (2026.12.15-2).
 	assert.match(pusher.if, /^\$\{\{ always\(\) && /);
 	assert.match(stamp.if, /^\$\{\{ always\(\) && /);
-	// The stamp never waits in the GitHub-hosted queue: every job it needs runs on InstaBox.
+	// The stamp never waits for InstaBox: every job it needs is GitHub-hosted.
 	const { jobs } = parse(source);
-	for (const need of stamp.needs) assert.match(jobs[need]["runs-on"], /^instabox-/, `stamp waits on ${need}`);
+	for (const need of stamp.needs) assert.equal(jobs[need]["runs-on"], "ubuntu-latest", `stamp waits on ${need}`);
 	assert.equal(pusher["runs-on"], "ubuntu-latest");
 	assert.deepEqual(pusher.permissions, { contents: "read" });
 	assert.equal(step(pusher, "Checkout").with["persist-credentials"], false);

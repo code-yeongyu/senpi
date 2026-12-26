@@ -2,6 +2,7 @@ import { VERSION } from "../../config.ts";
 import { readSessionRetirements, RetirementFault } from "../../core/session-retirement.ts";
 import { sharedPathIdentityResolver } from "../../core/extensions/builtin/permission-system/path-identity-host.ts";
 import { subscriptionLimits } from "../../core/subscription-limits/limit-store.ts";
+import { subscriptionUsageReadings } from "../../core/subscription-limits/usage-poller.ts";
 import { HAND_SELECTION_CAPABILITY } from "./custom-capability.ts";
 import { multiSessionHostCapabilities } from "./host-capabilities.ts";
 import { advertisedCompactCapabilities } from "./compact-negotiation.ts";
@@ -66,7 +67,7 @@ export function answerSubscriptionLimits(
 		type: "response",
 		command: "get_subscription_limits",
 		success: true,
-		data: { accounts: subscriptionLimits.snapshot() },
+		data: { accounts: subscriptionLimits.snapshot(), readings: subscriptionUsageReadings() },
 	};
 }
 

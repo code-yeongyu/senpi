@@ -180,7 +180,11 @@ function withExternalDirectoryRequests(
 		{
 			permission: "external_directory",
 			patterns: externalPaths.map(({ target }) => target),
-			always: externalPaths.map(({ inputPath, target }) => toParentDirectoryPattern(target, scope, inputPath)),
+			// A folder whose own name holds a `*` or `?` would be remembered for its neighbours too.
+			always: externalPaths
+				.map(({ inputPath, target }) => toParentDirectoryPattern(target, scope, inputPath))
+				.filter((pattern, at) => pattern !== externalPaths[at]?.target || !/[*?]/.test(pattern))
+				.filter((pattern) => !/[*?]/.test(pattern.replace(/[\\/]\*$/, ""))),
 			...(ruleAliases.length ? { ruleAliases } : {}),
 			...(externalPaths.some(({ inputPath, target }) => inputPath !== target)
 				? { originalPaths: externalPaths.map(({ inputPath }) => inputPath) }

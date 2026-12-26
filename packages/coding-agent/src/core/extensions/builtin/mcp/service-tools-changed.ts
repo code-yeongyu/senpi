@@ -118,7 +118,10 @@ export async function refreshMcpToolsOnListChanged(
 		const identity = mcpRegistrationIdentity(catalog, refreshed ?? registeredCatalog);
 		const initial = targets();
 		const stale = connectOnly ? initial.filter((target) => target.registeredIdentity() !== identity) : initial;
-		if (lease && refreshed) entry.cachedCatalog = refreshed;
+		if (lease && refreshed) {
+			entry.cachedCatalog = refreshed;
+			entry.confirmedCatalog = refreshed;
+		}
 		// Persisting the live catalog is best effort: a failed write is reported after registration, never before it
 		// (senpi#2875).
 		let persistenceFailure: unknown;
@@ -127,6 +130,7 @@ export async function refreshMcpToolsOnListChanged(
 				const next = refreshed ?? (await collect());
 				if (!ownsCatalog()) return;
 				entry.cachedCatalog = next;
+				entry.confirmedCatalog = next;
 				await writeMcpCachedServer(entry.agentDir, entry.name, next, ownsCatalog).catch((error: unknown) => {
 					persistenceFailure = error;
 				});

@@ -46,7 +46,12 @@ import {
 	resolveCompactionOwner,
 	resumeModeSource,
 } from "./settings.ts";
-import { applyStreamEvent, createSdkResponseTracker } from "./stream-events.ts";
+import {
+	applyStreamEvent,
+	createSdkResponseTracker,
+	settleOpenToolArguments,
+	type ToolArgumentParsers,
+} from "./stream-events.ts";
 import { ClaudeSignInRequiredError } from "./sign-in-again.ts";
 import { withAuthGuidance } from "./stream-guidance.ts";
 import { emptyOutput, errorMessage, mapStopReason, type StreamBlock, updateUsage } from "./stream-protocol.ts";
@@ -67,6 +72,7 @@ export function streamAnthropicSubscription(
 	void (async () => {
 		const output = emptyOutput(model);
 		const blocks: StreamBlock[] = [];
+		const argumentParsers: ToolArgumentParsers = new Map();
 		const responses = createSdkResponseTracker();
 		let sdkQuery: SdkQueryHandle | undefined;
 		let closed = false;
@@ -364,7 +370,15 @@ export function streamAnthropicSubscription(
 				if (message.type === "stream_event") {
 					sawStreamEvent = true;
 					applyStreamEvent(
-						{ model, output, blocks, stream, customToolNameToPi: resolvedTools.customToolNameToPi, responses },
+						{
+							model,
+							output,
+							blocks,
+							argumentParsers,
+							stream,
+							customToolNameToPi: resolvedTools.customToolNameToPi,
+							responses,
+						},
 						message.event,
 					);
 				} else if (message.type === "assistant") {
@@ -414,11 +428,16 @@ export function streamAnthropicSubscription(
 				}
 			}
 
+			settleOpenToolArguments(argumentParsers);
 			if (wasAborted || options?.signal?.aborted) {
 				output.stopReason = "aborted";
 				output.errorMessage = "Operation aborted";
 				stream.push({ type: "error", reason: "aborted", error: output });
 			} else {
+				// The commit boundary compares the last update with the message that ends the turn, so it has to see these.
+				for (const block of argumentParsers.keys()) {
+					stream.push({ type: "toolcall_delta", contentIndex: blocks.indexOf(block), delta: "", partial: output });
+				}
 				stream.push({
 					type: "done",
 					reason: output.stopReason === "toolUse" ? "toolUse" : output.stopReason === "length" ? "length" : "stop",
@@ -432,6 +451,7 @@ export function streamAnthropicSubscription(
 			// just compacted natively. Drop it, so the next turn rebuilds the resident session from
 			// senpi's own history instead of resuming that rewritten transcript.
 			if (nativeCompactionStopped && options?.sessionId) forgetBinding(options.sessionId);
+			settleOpenToolArguments(argumentParsers);
 			output.stopReason = options?.signal?.aborted ? "aborted" : "error";
 			// A failed result still bills its tokens; managed and resident lanes
 			// throw before the result reaches this loop, so account for it here.

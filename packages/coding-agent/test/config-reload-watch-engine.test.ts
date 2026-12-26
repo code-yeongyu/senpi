@@ -7,7 +7,9 @@ import {
 	readFileSync,
 	renameSync,
 	rmSync,
+	unwatchFile,
 	utimesSync,
+	watchFile,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -437,6 +439,46 @@ describe("config reload watch engine", () => {
 		expect(onError).toHaveBeenCalledWith(expect.any(Error), unreadablePath);
 		expect(onRealChange).toHaveBeenCalledWith({ changedPaths: [readablePath], created: [], deleted: [] });
 	});
+
+	// senpi#9524: FSEvents serves a directory watch every write in the tree below it.
+	it.each(["dir", "dir-recursive"] as const)(
+		"watches only the named entries of a %s target on macOS, never the whole directory",
+		async (kind) => {
+			const projectDir = mkdtempSync(join(tmpdir(), "senpi-config-reload-watch-"));
+			tempDir = projectDir;
+			const configDir = join(projectDir, ".senpi");
+			const directoryWatches: unknown[] = [];
+			const created = new Promise<readonly string[]>((resolve) => {
+				createEngine({
+					targets: [{ id: "presence", kind, path: projectDir, allowList: [".senpi"] }],
+					subscribe: createFsWatchEventSource(undefined, {
+						platform: "darwin",
+						createRecursiveWorker: () => ({
+							on() {
+								return this;
+							},
+							postMessage: (message) => directoryWatches.push(message),
+							terminate: async () => 0,
+						}),
+					}),
+					onRealChange: (change) => resolve(change.created),
+				});
+			});
+			expect(directoryWatches).toEqual([]);
+
+			// fs.watchFile reports a missing path once, after its first stat, to every listener on that path.
+			await new Promise<void>((resolve) => {
+				const armed = (): void => {
+					unwatchFile(configDir, armed);
+					resolve();
+				};
+				watchFile(configDir, armed);
+			});
+			mkdirSync(configDir);
+
+			expect(await created).toEqual([configDir]);
+		},
+	);
 
 	it("uses the production fs.watch adapter for recursive directory events", async () => {
 		tempDir = mkdtempSync(join(tmpdir(), "senpi-config-reload-watch-"));

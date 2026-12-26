@@ -1,3 +1,224 @@
+## 2026-12-22 - The bundled session worker reaches the real Bun runtime modules
+
+### What changed
+
+- `scripts/build-coding-agent-bundle.mjs`: the split main build keeps `bun/runtime-modules`, so the worker's import is a lazy edge to the `./bun-runtime` entry. The single-file builds still omit it, so Node never loads that graph. `scripts/standalone-bundled-session-worker.test.ts` compiles a binary from the built bundle and opens a worker session in it.
+
+### Why
+
+- The bundle emptied `bun/runtime-modules` for every importer, the session worker included. A standalone binary compiled from the published bundle therefore failed every `open_session` in the worker runtime with "registerBunRuntimeModules is not a function" (oh-my-openagent#16291).
+
+### Why an extension could not handle it
+
+- It is the package build, and the failure happens before a session loads any extension.
+
+### Expected merge conflict zones
+
+- LOW: the bundle build options.
+
+## 2026-12-23 - The compiled-binary check selects the bundled Windows shell job (senpi#9554)
+
+### What changed
+
+- `scripts/ci-prompt-eq-scope.mjs`: `BUNDLED_SHELL_PATHS` names `packages/coding-agent/src/bun-global-launcher.ts`.
+
+### Why
+
+- The shell locator now loads that file.
+
+### Why an extension could not handle it
+
+- The script runs in CI.
+
+### Expected merge conflict zones
+
+- NONE: fork-only script.
+
+## 2026-12-23 - Faults for the cut-run model (senpi#9528)
+
+### What changed
+
+- `scripts/check-tla-mutations.mjs`: 15 faults for `cut-run-continuation`, each caught by the rule it breaks.
+- `scripts/realm-census.json`: the two constant sets of `host-restart-continuation.ts`.
+
+### Why
+
+- The model decides which run continues after a cut, so each of its rules needs a proof that it can fail.
+
+### Why an extension could not handle it
+
+- This is a repository check.
+
+### Expected merge conflict zones
+
+- LOW: the end of the `faults` table.
+
+## 2026-12-23 - Two faults for the WSL launcher rule (senpi#9497)
+
+### What changed
+
+- `scripts/check-tla-mutations.mjs`: `shell-resolve` gets the old order and a rule that takes a working WSL away. `scripts/realm-census.json` classifies the kept registry answer.
+
+### Why
+
+- The model had no state for a launcher that cannot run a command.
+
+### Why an extension could not handle it
+
+- This is repository tooling.
+
+### Expected merge conflict zones
+
+- LOW: the `shell-resolve` faults.
+
+## 2026-12-22 - Windows archives carry the process listing script (senpi#9474)
+
+### What changed
+
+- `scripts/build-binaries.sh`: copies `windows-process-list.jscript` to `native/` beside the Windows executables.
+
+### Why
+
+- `cscript.exe` needs a real file, and the modules of a compiled executable are not files.
+
+### Why an extension could not handle it
+
+- Release packaging.
+
+### Expected merge conflict zones
+
+- LOW: the end of the staging loop in `build-binaries.sh`.
+
+## 2026-12-22 - A shared directory no longer closes an open revert (senpi#9478)
+
+### What changed
+
+- `scripts/auto-revert-staleness.mjs`: a later commit counts as the repair of a reverted one only by a reference, a fix-forward mark or a file both changed, no longer by a shared directory.
+
+### Why
+
+- Any merge that touched `scripts/` would have closed the revert of an unrelated change while main was still red.
+
+### Why an extension could not handle it
+
+- This is repository CI.
+
+### Expected merge conflict zones
+
+- LOW: `isFixForwardCommit` in `scripts/auto-revert-staleness.mjs`.
+
+## 2026-12-22 - A pinned release merges back over a dependency change on main (senpi#9462)
+
+### What changed
+
+- `scripts/release-pin.mjs`: when main changed a manifest or lockfile after the merge base, `syncPinnedReleaseIntoMain` takes these files from main and lets the caller stamp the version again and rebuild the lockfiles.
+- `scripts/release.mjs`: passes its own stamping steps for that.
+
+### Why
+
+- The version stamp and a dependency change edit the same lines, so the merge conflicted and release 2026.12.22-8 failed after all its tests had passed.
+
+### Why an extension could not handle it
+
+- This is release tooling.
+
+### Expected merge conflict zones
+
+- LOW: `syncPinnedReleaseIntoMain` in `scripts/release-pin.mjs`.
+
+## 2026-12-22 - The Windows suite list names the kill_bash report tests (senpi#9454)
+
+### What changed
+
+- `scripts/ci-macos-combined.test.mjs`: the expected command of the `terminal_extension` step contains the added file.
+
+### Why
+
+- The list pins what each Windows step runs.
+
+### Why an extension could not handle it
+
+- Repository validation scripts.
+
+### Expected merge conflict zones
+
+- LOW: the `terminal-cross-os` entry.
+
+## 2026-12-22 - Faults for the Windows stop report model (senpi#9454)
+
+### What changed
+
+- `scripts/check-tla-mutations.mjs`: nine faults for `windows-stop-report`, each tied to the invariant it breaks.
+- `scripts/windows-process-tree.test.mjs`: an identified root's unknown tree is `undefined`, not an empty list.
+
+### Why
+
+- The stop can only be honest when "nothing left" and "could not find out" differ.
+
+### Why an extension could not handle it
+
+- Repository validation scripts.
+
+### Expected merge conflict zones
+
+- LOW: `scripts/check-tla-mutations.mjs` where another model's faults are added.
+
+## 2026-12-22 - Any red "Check and test" on the commit refuses the release (senpi#9425, PR #9429)
+
+### What changed
+
+- `scripts/release-test-gate.mjs`: `planCiEvidence` looks at every "Check and test" run of the commit; a red one stops the release whichever run is newer.
+
+### Why
+
+- A push run and a checkpoint run test the same commit, and a newer green one hid a red one.
+
+### Why an extension could not handle it
+
+- This is repository release tooling.
+
+### Expected merge conflict zones
+
+- LOW: fork-only script.
+
+## 2026-12-22 - The Claude Code model check reads the current binary format (PR #9451)
+
+### What changed
+
+- `scripts/check-claude-code-model-support.mjs`: `--strict` finds ids stored without separators and dated ids in their Vertex spelling; `--sdk-currency` fails when a newer SDK has been out for more than 28 days, and at once on a security advisory for the pinned SDK or its Claude Code.
+
+### Why
+
+- The check called 5 known ids unknown, and requiring the pin to be npm's latest would have been red on 80 of 83 nights.
+
+### Why an extension could not handle it
+
+- Repository tooling, outside the runtime.
+
+### Expected merge conflict zones
+
+- LOW: `checkCatalog` and `checkSdkCurrency`.
+
+## 2026-12-22 - A pull request that reaches the bundled shell must pass its Windows proof (senpi#9101, senpi#9103, PR #9426)
+
+### What changed
+
+- `scripts/ci-prompt-eq-scope.mjs`: writes `bundled_shell`, true when the diff changes the shell's pin or packages, their entry in a lockfile, or the code that finds the shell.
+- `scripts/ci-platform-scope.mjs`: the fan-in accepts a skipped `bundled-shell-windows` only when `bundled_shell` is `false` and the run is not full.
+- `scripts/check-tla-mutations.mjs`: faults for the new model `specs/tla/shell-proof-gate.tla.ts`.
+
+### Why
+
+- Only Windows can run the shell, and a pull request ran no Windows job, so a broken shell showed up after the merge.
+
+### Why an extension could not handle it
+
+- It selects CI jobs.
+
+### Expected merge conflict zones
+
+- LOW: the selection output and the fan-in's exclusions.
+
 ## 2026-12-22 - The conformance case model has registered faults (senpi#9394)
 
 ### What changed

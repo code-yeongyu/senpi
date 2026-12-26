@@ -105,6 +105,12 @@ export class AgentAbortProvenance {
 		this.#sourceJoinedBoundary = false;
 	}
 
+	/** Ends an abort that stopped a continuation before its run: no agent_end carries its source, and the next run is not its. */
+	endWithoutRun(): void {
+		this.#source = undefined;
+		this.#sourceJoinedBoundary = false;
+	}
+
 	joinOpenBoundary(source: AgentAbortSource): JoinedAbort | undefined {
 		if (!this.#agentEndBoundaryOpen && this.#agentEndEvent === undefined) return undefined;
 		return this.join(source, false);

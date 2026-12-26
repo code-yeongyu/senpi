@@ -19,6 +19,9 @@
  * would terminate it. `waitMs` turns the request into "drained and gone": the answer then says whether
  * the process exited within the bound, judged only on positive evidence (the pid is gone, or now
  * names a different process); an identity that cannot be read is not an exit.
+ *
+ * The answer waits, briefly, until the generation holds its open sessions (`drain-held.json`): only a run cut after
+ * that continues at the next open (senpi#8500), so a caller that ends the host next must not outrun it.
  */
 import {
 	ProcessIdentityUnreadableError,
@@ -37,6 +40,7 @@ import { handoffSupport } from "./host-decision.ts";
 import { provenLegacyOwner } from "./host-legacy.ts";
 import { probeProtocolInfo } from "./host-probe.ts";
 import { isIdentityRefusal, probeOrIdentityRefusal } from "./host-identity-refusal.ts";
+import { readJsonObject } from "./host-state-json.ts";
 import { readDrainWatch, writeDrainRequest } from "./host-stop-intent.ts";
 import { isRecord, requestOnSocket } from "./host-socket-request.ts";
 import type { ConditionalDrainRefusal } from "./host-conditional-drain.ts";
@@ -65,6 +69,9 @@ export type DrainHostResult =
 	| { readonly action: "refuse"; readonly reason: RpcEndpointAuthErrorCode; readonly detail: string };
 
 const EXIT_POLL_MS = 100;
+/** A healthy host holds its sessions within milliseconds of the request; a stalled one must not stall its asker. */
+const HELD_WAIT_MS = 1_500;
+const HELD_POLL_MS = 10;
 
 export async function drainHost(paths: HostDaemonPaths, options: DrainHostOptions): Promise<DrainHostResult> {
 	const named = options.instanceId;
@@ -120,7 +127,8 @@ export async function drainHost(paths: HostDaemonPaths, options: DrainHostOption
 /** Writes the drain request of the generation `instanceId` when its watch names the proven `pid`; false otherwise. */
 async function askThroughRequest(paths: HostDaemonPaths, instanceId: string, pid: number): Promise<boolean> {
 	const generation = generationPaths(paths, instanceId);
-	if ((await readDrainWatch(generation.drainWatchFile))?.pid !== pid) return false;
+	const watch = await readDrainWatch(generation.drainWatchFile);
+	if (watch?.pid !== pid) return false;
 	await writeDrainRequest(generation.drainRequestFile, {
 		sender: { pid: process.pid, kind: "stop" },
 		reason: "operator_drain",
@@ -129,7 +137,15 @@ async function askThroughRequest(paths: HostDaemonPaths, instanceId: string, pid
 		// already drained, and the caller's exit check reports it.
 		if ((cause as NodeJS.ErrnoException).code !== "ENOENT") throw cause;
 	});
+	if (watch.reportsHeld === true) await waitForHeld(generation.drainHeldFile, pid);
 	return true;
+}
+
+/** Until the generation reported its holds, or left: a generation that is gone parked every session itself. */
+async function waitForHeld(file: string, pid: number): Promise<void> {
+	const deadline = Date.now() + HELD_WAIT_MS;
+	while ((await readJsonObject(file)) === undefined && processIsLive(pid) && Date.now() < deadline)
+		await new Promise((resolve) => setTimeout(resolve, HELD_POLL_MS));
 }
 
 async function drained(

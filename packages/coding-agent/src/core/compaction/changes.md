@@ -1,3 +1,40 @@
+## 2026-12-23 - A failed summary carries the provider's own message
+
+### What changed
+
+- `packages/coding-agent/src/core/compaction/compaction.ts`, `packages/coding-agent/src/core/compaction/compaction-execution.ts`: the error of a failed summary has the provider's message as its `cause`.
+- `packages/coding-agent/src/core/compaction/branch-summarization.ts`: `BranchSummaryResult.providerError` holds it.
+
+### Why
+
+- The error text starts with a label such as "Summarization failed:", which hides the status from the rule that decides whether a session may change models.
+
+### Why an extension could not handle it
+
+- The summaries are requested below the extension API.
+
+### Expected merge conflict zones
+
+- LOW: the two `getSummarizationFailure` call sites and `BranchSummaryResult`.
+
+## 2026-12-22 - A refused cache-friendly summary continues as text (senpi#9482)
+
+### What changed
+
+- `packages/coding-agent/src/core/compaction/compaction.ts` and `packages/coding-agent/src/core/compaction/compaction-execution.ts`: when the provider refuses a summary that replays the native context as too large, the source context is dropped and the bounded text summary, which carries no images, is sent. The text source is prepared only when it is used.
+
+### Why
+
+- The bounded overflow retry covered only the text request, so a 413 on the native one failed the compaction.
+
+### Why an extension could not handle it
+
+- The core summary requests are built and retried inside `compact()`.
+
+### Expected merge conflict zones
+
+- MEDIUM: `generateSummaryWithUsage` in `packages/coding-agent/src/core/compaction/compaction.ts` and `generateTurnPrefixSummary` in `packages/coding-agent/src/core/compaction/compaction-execution.ts`.
+
 ## 2026-12-21 - Cache wire token estimates structurally and prune old tool groups in one pass (senpi#9336)
 
 ### What changed

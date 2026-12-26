@@ -13,6 +13,7 @@ import { activeBoundary } from "./auth-lane-boundary.ts";
 import { accountDirFor, isValidAccountDirId } from "./claude-cli-account-dir.ts";
 import { readClaudeSignInEnd } from "./claude-cli-linked-login.ts";
 import { linkedSignInOwner } from "../../../linked-sign-in.ts";
+import { fillSubscriptionUsage } from "../../../subscription-limits/usage-poller.ts";
 import { join } from "node:path";
 import { type AccountSlot, type AnthropicSubscriptionCredential, emptyCredential, listAccounts } from "./accounts.ts";
 import { selectAccount } from "./affinity.ts";
@@ -33,6 +34,9 @@ export interface ClaudeAccountCommandDeps {
 }
 
 const ANTHROPIC_SUBSCRIPTION_PROVIDER_LABEL = "Anthropic Subscription";
+/** Why the account list has no usage for an account while a look is still under way. */
+const CHECKING = "checking now; run /claude-account again shortly";
+const STORE_LOCKED = "waiting: another process is using auth.json; run /claude-account again shortly";
 
 function asCredential(value: Credential | undefined): AnthropicSubscriptionCredential | undefined {
 	return value?.type === "oauth" ? (value as AnthropicSubscriptionCredential) : undefined;
@@ -97,6 +101,8 @@ export function registerClaudeAccountCommand(pi: ExtensionAPI, deps: ClaudeAccou
 		requiresArguments: false,
 		handler: async (rawArgs, ctx) => {
 			if (await accountDisplayNameCommand(ctx, ANTHROPIC_SUBSCRIPTION_PROVIDER_ID, rawArgs)) return;
+			// While another process holds auth.json's lock, memory may be empty: "not loaded", not "none" (senpi#9434).
+			await ctx.modelRegistry.authStorage.readWhileBusy();
 			const args = parseArgs(rawArgs);
 			const action = args[0] ?? "list";
 			if (action === "list") {
@@ -136,6 +142,7 @@ async function showAccounts(
 	settings: AnthropicSubscriptionProviderSettings,
 	environment: CommandEnvironment,
 ): Promise<void> {
+	const filled = await fillSubscriptionUsage(ANTHROPIC_SUBSCRIPTION_PROVIDER_ID);
 	const { credential, accounts } = readAccounts(ctx, environment);
 	const cliPin = getSessionClaudeAccountPin(ctx.sessionManager.getSessionId());
 	const pinned = resolveClaudeAccountPin(cliPin, settings.pinnedAccount, credential?.pinned);
@@ -166,6 +173,9 @@ async function showAccounts(
 			affinityError,
 			now: Date.now(),
 			signInEnds,
+			...(filled
+				? {}
+				: { blankLimits: ctx.modelRegistry.authStorage.isCredentialStoreBusy() ? STORE_LOCKED : CHECKING }),
 		}),
 		"info",
 	);
@@ -301,6 +311,10 @@ async function unpinAccount(ctx: ExtensionCommandContext): Promise<void> {
 		ctx.ui.notify("No stored Anthropic Subscription account pin is set.", "info");
 		return;
 	}
-	await pinProviderAccount(ctx.modelRegistry.authStorage, ANTHROPIC_SUBSCRIPTION_PROVIDER_ID, null);
-	ctx.ui.notify("Unpinned Anthropic Subscription account.", "info");
+	try {
+		await pinProviderAccount(ctx.modelRegistry.authStorage, ANTHROPIC_SUBSCRIPTION_PROVIDER_ID, null);
+		ctx.ui.notify("Unpinned Anthropic Subscription account.", "info");
+	} catch (error) {
+		ctx.ui.notify(error instanceof Error ? error.message : String(error), "error");
+	}
 }

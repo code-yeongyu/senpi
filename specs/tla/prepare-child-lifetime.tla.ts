@@ -1,39 +1,53 @@
-// #9254: parent launch and runtime-snapshot prepare-child lifetime binding.
+// #9254, #9418: parent launch and runtime-snapshot prepare-child lifetime binding.
 // Catchable endings (SIGINT/SIGTERM/SIGHUP) close the pipe, kill the child, and
 // join its exit before the parent exits. Uncatchable parent SIGKILL closes the
-// inherited lifetime pipe / delivers PR_SET_PDEATHSIG(SIGKILL) asynchronously;
-// the out-of-loop watchdog kills an armed/writing child and the ppid re-check
-// closes the spawn-to-arm race without any post-death writes.
+// inherited lifetime pipe, and the out-of-loop watchdog kills the child after it.
+// Under Node the child blocks until that watchdog is armed, re-checks its parent
+// and only then works; a watchdog that does not arm ends it without any work.
+// Excluded: the time an armed watchdog needs to act, in which a write that is
+// already under way can still finish.
 type ParentState = "running" | "joiningChild" | "exitedCatchable" | "sigkilled"
-type ChildState = "spawning" | "armed" | "writing" | "exited"
+type ChildState = "spawning" | "arming" | "working" | "exited"
 
 let parent: ParentState = "running"
 let child: ChildState = "spawning"
 let pipeClosed = false
-let postDeathWrites = 0
+let watchdogArmed = false
+let startedAfterParentDeath = false
 
-export function childArmsLifetimeWatch() {
+export function childChecksParent() {
 	if (child !== "spawning") return
-	// Re-check ppid immediately after arming PR_SET_PDEATHSIG / lifetime pipe watchdog:
-	// if parent already died (pipeClosed or exited), exit immediately without writing.
-	if (pipeClosed || parent === "sigkilled" || parent === "exitedCatchable") {
+	child = pipeClosed ? "exited" : "arming"
+}
+
+export function watchdogPollsPipe() {
+	if (child !== "arming" || watchdogArmed) return
+	// The first poll sees an EOF that is already there and kills the blocked child instead of reporting armed.
+	if (pipeClosed) {
 		child = "exited"
 		return
 	}
-	child = "armed"
+	watchdogArmed = true
 }
 
-export function childStartsWrite() {
-	if (child !== "armed" || pipeClosed) return
-	if (parent === "sigkilled" || parent === "exitedCatchable") {
-		postDeathWrites += 1
+export function childGivesUpUnarmed() {
+	if (child !== "arming" || watchdogArmed) return
+	child = "exited"
+}
+
+export function childStartsWork() {
+	if (child !== "arming" || !watchdogArmed) return
+	// Re-check ppid once the watchdog is armed.
+	if (parent === "sigkilled") {
+		child = "exited"
 		return
 	}
-	child = "writing"
+	startedAfterParentDeath = pipeClosed && parent === "sigkilled"
+	child = "working"
 }
 
 export function childFinishesNormally() {
-	if (child !== "armed" && child !== "writing") return
+	if (child !== "working") return
 	child = "exited"
 }
 
@@ -55,13 +69,13 @@ export function parentExitsAfterJoin() {
 
 export function parentSigkilled() {
 	if (parent !== "running" && parent !== "joiningChild") return
-	// Kernel closes inherited pipe write end; child termination happens asynchronously in watchdogKillsChild.
+	// Kernel closes the inherited pipe's write end; the child ends asynchronously in watchdogKillsChild.
 	parent = "sigkilled"
 	pipeClosed = true
 }
 
 export function watchdogKillsChild() {
-	if (!pipeClosed || child === "exited" || child === "spawning") return
+	if (!pipeClosed || !watchdogArmed || child === "exited") return
 	child = "exited"
 }
 
@@ -69,6 +83,10 @@ export function invariant_catchableExitReapsChildFirst() {
 	return parent !== "exitedCatchable" || child === "exited"
 }
 
-export function invariant_noPostDeathWrites() {
-	return postDeathWrites === 0
+export function invariant_workNeedsArmedWatchdog() {
+	return child !== "working" || watchdogArmed
+}
+
+export function invariant_noWorkStartsAfterParentDeath() {
+	return !startedAfterParentDeath
 }

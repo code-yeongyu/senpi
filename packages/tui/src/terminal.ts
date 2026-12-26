@@ -6,6 +6,7 @@ import { isNativeModifierPressed } from "./native-modifiers.ts";
 import { getNativePlatformHelper } from "./native-platform.ts";
 import { observeProcessStderrWrites } from "./stderr-observer.ts";
 import { StdinBuffer } from "./stdin-buffer.ts";
+import { WriteBackpressureTracker } from "./terminal-backpressure.ts";
 import { queryTmuxCursorPosition } from "./tmux-cursor-query.ts";
 import type { TmuxExecFile } from "./tmux-image-probe.ts";
 import { readTmuxReflow, type TmuxReflow } from "./tmux-reflow.ts";
@@ -119,6 +120,11 @@ function interopSocketExists(socketPath: string): boolean {
 	}
 }
 
+/** No SSH or multiplexer between the terminal and senpi, so an inherited terminal marker describes this terminal. */
+function isDirectTerminalSession(env: NodeJS.ProcessEnv): boolean {
+	return !(isMultiplexerSession(env) || env.SSH_CONNECTION?.trim() || env.SSH_CLIENT?.trim() || env.SSH_TTY?.trim());
+}
+
 /**
  * A terminal running directly on this WSL instance: Linux, no SSH or multiplexer between the terminal and
  * senpi, and a validated WSL interop socket. Callers check their terminal marker first, so ordinary
@@ -129,10 +135,7 @@ function isDirectWslInteropSession(
 	platform: NodeJS.Platform,
 	socketExists: (socketPath: string) => boolean,
 ): boolean {
-	if (platform !== "linux") return false;
-	if (isMultiplexerSession(env) || env.SSH_CONNECTION?.trim() || env.SSH_CLIENT?.trim() || env.SSH_TTY?.trim()) {
-		return false;
-	}
+	if (platform !== "linux" || !isDirectTerminalSession(env)) return false;
 	const interopPath = env.WSL_INTEROP?.trim();
 	return interopPath !== undefined && /^\/run\/WSL\/\d+_interop$/.test(interopPath) && socketExists(interopPath);
 }
@@ -153,6 +156,14 @@ export function isWindowsTerminalWslSession(
 	socketExists: (socketPath: string) => boolean = interopSocketExists,
 ): boolean {
 	return Boolean(env.WT_SESSION?.trim()) && isDirectWslInteropSession(env, platform, socketExists);
+}
+
+/** Windows Terminal (`WT_SESSION`) hosting native Windows senpi directly. */
+export function isWindowsTerminalNativeSession(
+	env: NodeJS.ProcessEnv = process.env,
+	platform: NodeJS.Platform = process.platform,
+): boolean {
+	return platform === "win32" && Boolean(env.WT_SESSION?.trim()) && isDirectTerminalSession(env);
 }
 
 export function normalizeWarpWslShiftEnterInput(
@@ -210,6 +221,21 @@ export interface Terminal {
 
 	// Write output to terminal
 	write(data: string): void;
+
+	/** True when the underlying stdout stream returned false and has not yet emitted drain. */
+	isWriteBackpressured?(): boolean;
+
+	/** Subscribe once to the next stdout drain event; returns an unsubscribe function. */
+	onWriteDrain?(listener: () => void): () => void;
+
+	/** Wait up to `timeoutMs` for a backpressured stdout stream to drain; resolves false on timeout. */
+	waitForWriteDrain?(timeoutMs: number): Promise<boolean>;
+
+	/**
+	 * After stop(): wait up to `timeoutMs` until everything written is out; resolves false on timeout or when the terminal is gone. A process exit
+	 * drops what is still queued, the sequences that restore the terminal included (senpi#9545).
+	 */
+	waitForLastWrite?(timeoutMs: number): Promise<boolean>;
 
 	// Get terminal dimensions
 	get columns(): number;
@@ -304,7 +330,8 @@ export class ProcessTerminal implements Terminal {
 	private readonly tmuxExecFile?: TmuxExecFile;
 	private onExternalStdoutWrite?: (text: string) => void;
 	private originalStdoutWrite?: typeof process.stdout.write;
-	private rawStdoutWrite?: (data: string) => void;
+	private rawStdoutWrite?: (data: string) => boolean;
+	private readonly backpressure = new WriteBackpressureTracker(process.stdout);
 	private readonly observeExternalStderrWrites: (listener: () => void) => () => void;
 	private stopExternalStderrObservation?: () => void;
 	private readonly externalWriteObservers = new Set<() => void>();
@@ -448,13 +475,47 @@ export class ProcessTerminal implements Terminal {
 	private rawWrite(data: string): void {
 		const isStopped = this.inputHandler === undefined;
 		if (isStopped) this.armStdoutErrorHandler(true);
-		const writer = this.rawStdoutWrite ?? ((chunk: string) => process.stdout.write(chunk));
-		writeTerminalOutput(writer, data);
+		const fallback = this.rawStdoutWrite ?? ((chunk: string) => process.stdout.write(chunk));
+		this.backpressure.write(data, (chunk) => {
+			let accepted = true;
+			writeTerminalOutput((text) => {
+				accepted = fallback(text);
+			}, chunk);
+			return accepted;
+		});
+	}
+
+	isWriteBackpressured(): boolean {
+		return this.backpressure.isBackpressured();
+	}
+
+	onWriteDrain(listener: () => void): () => void {
+		return this.backpressure.onDrain(listener);
+	}
+
+	waitForWriteDrain(timeoutMs: number): Promise<boolean> {
+		return this.backpressure.waitForDrain(timeoutMs);
+	}
+
+	async waitForLastWrite(timeoutMs: number): Promise<boolean> {
+		// The terminal can close during the wait, which outlasts the handler stop() leaves behind.
+		this.armStdoutErrorHandler(false);
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const timeout = new Promise<boolean>((resolve) => {
+			timer = setTimeout(() => resolve(false), timeoutMs);
+		});
+		const written = await Promise.race([this.backpressure.lastWrite(), timeout]);
+		clearTimeout(timer);
+		this.scheduleStdoutErrorHandlerCleanup();
+		return written;
 	}
 
 	private installExternalStdoutGuard(): void {
 		const handler = this.onExternalStdoutWrite;
-		if ((!handler && this.externalWriteObservers.size === 0) || this.originalStdoutWrite) {
+		if (
+			(!handler && this.externalWriteObservers.size === 0 && !this.backpressure.hasPrivateStream()) ||
+			this.originalStdoutWrite
+		) {
 			return;
 		}
 		this.originalStdoutWrite = process.stdout.write;
@@ -470,11 +531,16 @@ export class ProcessTerminal implements Terminal {
 			const encoding = typeof encodingOrCallback === "string" ? encodingOrCallback : undefined;
 			const text = typeof chunk === "string" ? chunk : Buffer.from(chunk).toString(encoding);
 			if (/^\x1b]52;c;(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?\x07(?![\s\S])/.test(text)) {
-				return rawWrite(text, cb);
+				if (this.backpressure.hasPrivateStream()) {
+					return this.backpressure.writeWithCallback(text, cb);
+				}
+				const accepted = rawWrite(text, cb);
+				if (accepted === false) this.backpressure.recordWriteResult(false);
+				return accepted;
 			}
 			if (!handler || this.forwardingExternalWrite) {
 				this.noteExternalWrite();
-				rawWrite(text);
+				this.backpressure.write(text, (chunk) => rawWrite(chunk));
 				cb?.(null);
 				return true;
 			}
@@ -483,7 +549,7 @@ export class ProcessTerminal implements Terminal {
 				handler(text);
 			} catch {
 				this.noteExternalWrite();
-				rawWrite(text);
+				this.backpressure.write(text, (chunk) => rawWrite(chunk));
 			} finally {
 				this.forwardingExternalWrite = false;
 			}
@@ -513,6 +579,7 @@ export class ProcessTerminal implements Terminal {
 	}
 
 	start(onInput: (data: string) => void, onResize: () => void): void {
+		this.backpressure.enableNonBlocking();
 		this.installExternalStdoutGuard();
 		this.installExternalStderrObserver();
 		this.keyboardNegotiationSettled = !keyboardEnhancementEnabled();
@@ -883,17 +950,33 @@ export class ProcessTerminal implements Terminal {
 		// where Ctrl+D could close the parent shell over SSH.
 		process.stdin.pause();
 
-		// Restore raw mode state
+		// Restore raw mode state. On POSIX (notably macOS libuv and Bun), setRawMode(false)
+		// uses tcsetattr(TCSADRAIN/TCSAFLUSH), which blocks in the kernel until the PTY output
+		// queue empties. When stdout is currently backpressured, defer restoring raw mode until
+		// drain (or let process-exit TCSANOW reset it) so stop() cannot wedge on an unreadable terminal.
+		let deferredRawRestore: (() => void) | undefined;
 		if (this.wasRaw !== undefined && process.stdin.setRawMode) {
-			try {
-				process.stdin.setRawMode(this.wasRaw);
-			} catch (error) {
-				if (!isDeadTerminalError(error)) throw error;
-			}
+			const targetRaw = this.wasRaw;
 			this.wasRaw = undefined;
+			if (this.backpressure.isBackpressured()) {
+				deferredRawRestore = () => {
+					try {
+						process.stdin.setRawMode?.(targetRaw);
+					} catch (error) {
+						if (!isDeadTerminalError(error)) throw error;
+					}
+				};
+			} else {
+				try {
+					process.stdin.setRawMode(targetRaw);
+				} catch (error) {
+					if (!isDeadTerminalError(error)) throw error;
+				}
+			}
 		}
 
 		this.removeExternalStdoutGuard();
+		this.backpressure.dispose(deferredRawRestore);
 
 		this.scheduleStdinErrorHandlerCleanup();
 		this.scheduleStdoutErrorHandlerCleanup();

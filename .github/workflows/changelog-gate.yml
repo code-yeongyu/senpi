@@ -12,15 +12,14 @@ concurrency:
   group: changelog-gate-${{ github.ref }}
   cancel-in-progress: true
 
-# Runners (senpi#7894): InstaBox for this repository's own runs, GitHub-hosted Ubuntu for a fork pull request; Windows
-# and macOS rows keep their own label (scripts/workflow-runner-policy.test.mjs).
+# GitHub-hosted for every run, like ci.yml (scripts/workflow-runner-policy.test.mjs).
 jobs:
   # User-facing PRs must ship a package CHANGELOG.md fragment block (or carry the
   # `no-changelog` label) and cover every upstream-owned production change in
   # its exact nearest changes.md tracker with all four canonical sections.
   changelog-gate:
     name: Changelog gate
-    runs-on: ${{ (github.event.pull_request.head.repo.full_name || github.repository) == github.repository && 'instabox-small' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - name: Checkout

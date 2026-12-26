@@ -1945,7 +1945,7 @@ describe("ExtensionRunner", () => {
 	});
 
 	describe("command context", () => {
-		it("passes fork options through to the bound handler", async () => {
+		it("passes fork options and the asking generation through to the bound handler", async () => {
 			const runtime = createExtensionRuntime();
 			const runner = new ExtensionRunner([], runtime, tempDir, sessionManager, modelRegistry);
 			const fork = vi.fn(async () => ({ cancelled: false }));
@@ -1963,10 +1963,10 @@ describe("ExtensionRunner", () => {
 
 			const commandContext = runner.createCommandContext();
 			await commandContext.fork("entry-1");
-			expect(fork).toHaveBeenCalledWith("entry-1", undefined);
+			expect(fork).toHaveBeenCalledWith("entry-1", { startedBy: runner });
 
 			await commandContext.fork("entry-2", { position: "at" });
-			expect(fork).toHaveBeenLastCalledWith("entry-2", { position: "at" });
+			expect(fork).toHaveBeenLastCalledWith("entry-2", { position: "at", startedBy: runner });
 		});
 	});
 

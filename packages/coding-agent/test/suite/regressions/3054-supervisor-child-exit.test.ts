@@ -448,6 +448,41 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")("
 		});
 	});
 
+	describe("with a finished-gate-exit fixture", () => {
+		const prepared = rigBeforeEach("finished-gate-exit");
+
+		/** The supervisor's bound on a finished host that does not exit, let run out; its exit is then held back. */
+		async function endFinishedHost(r: RigHandle): Promise<number> {
+			const before = r.messages.length;
+			await requestDrain(r);
+			const bound = await r.wait("wait", before, (message) => message.ms === 5_000);
+			r.child.send({ type: "expire", id: bound.id });
+			await r.wait("exit-held", before);
+			return before;
+		}
+
+		// senpi#8453: the host reported a clean end and only its process was left, so ending that process is no crash.
+		it("ends a finished host that does not exit, as the clean exit it reported", async () => {
+			const r = prepared();
+			const before = await endFinishedHost(r);
+			r.child.send({ type: "release-exit" });
+
+			expect(await r.exited, r.stderr()).toEqual([0, null]);
+			expect(signalsSince(r, before)).toEqual(["SIGKILL"]);
+			expect(await readHostCrashRecords(r.paths.dir)).toEqual([]);
+		});
+
+		it("keeps that verdict when the end it caused is never observed as an exit", async () => {
+			const r = prepared();
+			await endFinishedHost(r);
+			await firstGoneObservation(r);
+			await expireLivenessRecheck(r);
+
+			expect(await r.exited, r.stderr()).toEqual([0, null]);
+			expect(await readHostCrashRecords(r.paths.dir)).toEqual([]);
+		});
+	});
+
 	describe("with a wrapped-gate-exit fixture", () => {
 		const prepared = rigBeforeEach("wrapped-gate-exit");
 

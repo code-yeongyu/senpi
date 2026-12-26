@@ -2,7 +2,12 @@ import { spawnSync } from "node:child_process";
 import { readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname } from "node:path";
-import { type BundledShellResult, locateBundledShell } from "@earendil-works/pi-agent-core/node";
+import {
+	type BundledShellInstall,
+	type BundledShellResult,
+	locateBundledShell,
+} from "@earendil-works/pi-agent-core/node";
+import { isBunBinary } from "../bun-global-launcher.ts";
 import { BUNDLED_SHELL_PIN } from "./bundled-shell-pin.generated.ts";
 
 type StartAnswer = { ok: true } | { ok: false; code: string };
@@ -41,12 +46,22 @@ function shellPackageDir(name: string): string | undefined {
 	}
 }
 
+/**
+ * omo's compiled binary unpacks its runtime, the shell included, at start; senpi's own comes in an archive. omo sets
+ * `OMO_NATIVE` for its npm install too, so the variable counts only in a compiled binary.
+ */
+function shellInstall(): BundledShellInstall {
+	if (!isBunBinary) return "npm";
+	return process.env.OMO_NATIVE === "1" ? "unpacking" : "archive";
+}
+
 /** The one place every caller learns whether this Windows host has a usable bundled shell. */
 export function locateBundledWindowsShell(): BundledShellResult {
 	return locateBundledShell({
 		platform: process.platform,
 		arch: process.arch,
 		execPath: process.execPath,
+		install: shellInstall(),
 		expected: BUNDLED_SHELL_PIN,
 		packageDir: shellPackageDir,
 		readText(path) {

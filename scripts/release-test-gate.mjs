@@ -11,6 +11,26 @@ export const REQUIRED_CHECK_NAME = "Check and test";
 
 const SUPERSEDED_CONCLUSIONS = new Set(["cancelled", "stale", "skipped"]);
 
+/** What one "Check and test" run alone means for the release. */
+function planForRun(short, run) {
+	if (run.status !== "completed") {
+		return { action: "wait", reason: `"${REQUIRED_CHECK_NAME}" for ${short} is ${run.status}` };
+	}
+	if (run.conclusion === "success") {
+		return { action: "reuse", reason: `${short} has a green "${REQUIRED_CHECK_NAME}" run; it is the release's test evidence` };
+	}
+	if (run.conclusion === "failure" && run.workflowConclusion === "cancelled") {
+		return { action: "superseded", reason: `the CI run for ${short} was cancelled, most likely by a newer push` };
+	}
+	if (run.conclusion === "failure" && run.workflowStatus !== undefined && run.workflowStatus !== "completed") {
+		return { action: "wait", reason: `"${REQUIRED_CHECK_NAME}" for ${short} failed; waiting for its workflow run to finish to tell a cancellation from a red CI` };
+	}
+	if (SUPERSEDED_CONCLUSIONS.has(run.conclusion ?? "")) {
+		return { action: "superseded", reason: `"${REQUIRED_CHECK_NAME}" for ${short} was ${run.conclusion}` };
+	}
+	return { action: "stop", reason: `"${REQUIRED_CHECK_NAME}" for ${short} concluded ${run.conclusion}` };
+}
+
 /**
  * What the release does with the "Check and test" runs CI reported for `sha` (senpi#2943). That fan-in check
  * succeeds only when every CI shard and required job passed, so a green one is the release's test evidence and
@@ -18,6 +38,8 @@ const SUPERSEDED_CONCLUSIONS = new Set(["cancelled", "stale", "skipped"]);
  * The fan-in runs `if: always()`, so when a newer push cancels the workflow run the fan-in still runs and reports
  * `failure`. The lookup therefore attaches the workflow run's own status and conclusion to a failed fan-in, and a
  * failure inside a cancelled workflow run is "superseded", not a red CI.
+ * A main commit can have a push run and a checkpoint run (senpi#7914). Any red one stops the release, whichever is newer
+ * (senpi#9425); a rerun replaces its own run's result in what GitHub reports, so rerunning the red run can clear it.
  * @param {{sha: string, checkRuns: Array<{name: string, status: string, conclusion: string|null, head_sha: string, id?: number, workflowStatus?: string, workflowConclusion?: string|null}>|null}} input
  *   checkRuns === null means the lookup failed (offline, gh missing, API error).
  * @returns {{action: "reuse"|"wait"|"stop"|"superseded", reason: string}}
@@ -32,22 +54,13 @@ export function planCiEvidence({ sha, checkRuns }) {
 		.map(({ run }) => run);
 	const latest = runs.at(-1);
 	if (!latest) return { action: "wait", reason: `no "${REQUIRED_CHECK_NAME}" run for ${short} yet` };
-	if (latest.status !== "completed") {
-		return { action: "wait", reason: `"${REQUIRED_CHECK_NAME}" for ${short} is ${latest.status}` };
-	}
-	if (latest.conclusion === "success") {
-		return { action: "reuse", reason: `${short} has a green "${REQUIRED_CHECK_NAME}" run; it is the release's test evidence` };
-	}
-	if (latest.conclusion === "failure" && latest.workflowConclusion === "cancelled") {
-		return { action: "superseded", reason: `the CI run for ${short} was cancelled, most likely by a newer push` };
-	}
-	if (latest.conclusion === "failure" && latest.workflowStatus !== undefined && latest.workflowStatus !== "completed") {
-		return { action: "wait", reason: `"${REQUIRED_CHECK_NAME}" for ${short} failed; waiting for its workflow run to finish to tell a cancellation from a red CI` };
-	}
-	if (SUPERSEDED_CONCLUSIONS.has(latest.conclusion ?? "")) {
-		return { action: "superseded", reason: `"${REQUIRED_CHECK_NAME}" for ${short} was ${latest.conclusion}` };
-	}
-	return { action: "stop", reason: `"${REQUIRED_CHECK_NAME}" for ${short} concluded ${latest.conclusion}` };
+	const plans = runs.map((run) => planForRun(short, run));
+	// A red run settles it; a failure that may still be a cancellation has to settle before any green run counts.
+	return (
+		plans.find(({ action }) => action === "stop") ??
+		plans.find(({ action }, index) => action === "wait" && runs[index].status === "completed") ??
+		plans.at(-1)
+	);
 }
 
 /**

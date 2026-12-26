@@ -165,7 +165,7 @@ describe("pi-messages", () => {
 		});
 	});
 
-	it("does not send the request-local prompt-cache breakpoint hint on the wire (senpi#3242)", async () => {
+	it("does not send the request-local hints on the wire (senpi#3242)", async () => {
 		const { baseUrl, requests } = await startServer({
 			events: [{ type: "start" }, { type: "done", reason: "stop", usage }],
 		});
@@ -181,13 +181,18 @@ describe("pi-messages", () => {
 			promptCacheBreakpoint: true as const,
 		};
 		const hinted: Context = {
-			messages: [...context.messages, assistant, { role: "user", content: "Next", timestamp: 2 }],
+			messages: [
+				...context.messages,
+				assistant,
+				{ role: "user", content: "Next", timestamp: 2, retainedAnswers: 1 },
+			],
 		};
 		await stream(createModel(baseUrl), normalizeContext(hinted), { apiKey: "test-key" }).result();
 
 		const sent = (requests[0].body as { context: { messages: Record<string, unknown>[] } }).context.messages;
 		expect(sent[1]).not.toHaveProperty("promptCacheBreakpoint");
 		expect(sent[1]).toMatchObject({ role: "assistant", content: [{ type: "text", text: "earlier answer" }] });
+		expect(sent[2]).toEqual({ role: "user", content: "Next", timestamp: 2 });
 	});
 
 	it("forwards parsed wire events in order before converting them", async () => {

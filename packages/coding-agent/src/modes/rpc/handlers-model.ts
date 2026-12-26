@@ -82,7 +82,7 @@ function switchModel(
 
 export async function runSetModel(ctx: EffectCommandContext, command: Command<"set_model">): Promise<RpcResponse> {
 	const { effectId, provider, modelId, settingsRevision, expectedDurableSessionId, id } = command;
-	if (settingsRevision !== undefined || expectedDurableSessionId !== undefined) {
+	if (settingsRevision !== undefined) {
 		if (
 			command.scope !== "session" ||
 			!validModelApplyId(effectId) ||

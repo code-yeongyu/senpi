@@ -175,10 +175,10 @@ describe("reconcileAutoReverts (senpi#9378)", () => {
 		assert.equal(keptRes.closed.length, 0);
 		assert.equal(keptRes.kept.length, 1);
 
-		// Fix-forward #9374 landed (sibling golden dir, even without mentioning #9372): disables auto-merge and closes #9373.
+		// Fix-forward #9374 landed and names #9372 in its title: disables auto-merge and closes #9373.
 		const fixForwardFixture = makeFakeIo({
 			mainRecords: [
-				logRecord(FIX_FORWARD, `${UNRELATED} ${SIDE}`, "Merge pull request #9374 from code-yeongyu/fix/e29-golden", "test(qa): drop stream scratch keys from remaining EQ goldens"),
+				logRecord(FIX_FORWARD, `${UNRELATED} ${SIDE}`, "Merge pull request #9374 from code-yeongyu/fix/e29-golden", "test(qa): drop stream scratch keys from remaining EQ goldens (main red after #9372)"),
 				logRecord(UNRELATED, `${CULPRIT} ${SIDE}`, "Merge pull request #9369 from code-yeongyu/fix/cold-pty"),
 				logRecord(CULPRIT, `${GREEN_BASE} ${SIDE}`, "Merge pull request #9372 from code-yeongyu/fix/e30"),
 			],
@@ -191,6 +191,61 @@ describe("reconcileAutoReverts (senpi#9378)", () => {
 		assert.equal(closedRes.closed[0].kind, "fix_forward");
 		const closeCall = fixForwardFixture.calls.find(([t, a, b]) => t === "gh" && a === "pr" && b === "close");
 		assert.match(closeCall[closeCall.indexOf("--comment") + 1], new RegExp(FIX_FORWARD.slice(0, 12)));
+	});
+
+	it("keeps a revert PR open when a later merge only shares a directory with the culprit (senpi#9478)", () => {
+		const fixture = makeFakeIo({
+			mainRecords: [
+				logRecord(UNRELATED, `${CULPRIT} ${SIDE}`, "Merge pull request #9476 from code-yeongyu/fix/9474-kill-bash-arm64"),
+				logRecord(CULPRIT, `${GREEN_BASE} ${SIDE}`, "Merge pull request #9429 from code-yeongyu/fix/release-preflight-any-red"),
+			],
+			runs: [{ head_sha: CULPRIT, status: "completed", conclusion: "failure" }],
+			openPrs: [{
+				number: 9475,
+				url: `https://github.com/${REPO}/pull/9475`,
+				title: "Revert #9429: main CI went red after it",
+				headRefName: `auto-revert/${CULPRIT}`,
+				body: `Automatic revert of #9429 (${CULPRIT}).`,
+				autoMergeRequest: null,
+			}],
+			filesBySha: {
+				[CULPRIT]: [
+					".senpi/skills/release.md",
+					"changes/unreleased/9429.md",
+					"scripts/release-test-gate.mjs",
+					"scripts/release-test-gate.test.mjs",
+				],
+				[UNRELATED]: [
+					"changes/unreleased/9476.md",
+					"packages/pty/runtime/windows-process-tree.mjs",
+					"scripts/windows-process-tree.test.mjs",
+				],
+			},
+		});
+		const res = reconcileAutoReverts({ GITHUB_REPOSITORY: REPO }, fixture.io);
+		assert.deepEqual(res.closed, []);
+		assert.deepEqual(res.kept.map((pr) => pr.number), [9475]);
+		assert.equal(fixture.calls.some(([tool, a, b]) => tool === "gh" && a === "pr" && b === "close"), false);
+	});
+
+	it("matches a later commit that changes a file of the culprit, but not one that shares only a change log with it", () => {
+		const decide = (commitPaths) =>
+			evaluateStaleness({
+				targetSha: CULPRIT,
+				culpritPr: 9372,
+				revertPr: 9373,
+				mainHistory: [
+					{ sha: FIX_FORWARD, parents: [CULPRIT, SIDE], subject: "Merge pull request #9374 from code-yeongyu/fix/x", body: "" },
+					{ sha: CULPRIT, parents: [GREEN_BASE, SIDE], subject: "Merge pull request #9372 from code-yeongyu/fix/e30", body: "" },
+				],
+				latestRuns: { [CULPRIT]: { conclusion: "failure", html_url: null } },
+				targetPaths: ["packages/ai/src/api/openai-completions.ts", "packages/ai/CHANGELOG.md"],
+				pathsBySha: { [FIX_FORWARD]: commitPaths },
+			});
+		const match = decide(["packages/ai/src/other.ts", "packages/ai/src/api/openai-completions.ts"]);
+		assert.equal(match.kind, "fix_forward");
+		assert.equal(match.detail, "touches packages/ai/src/api/openai-completions.ts");
+		assert.equal(decide(["packages/ai/CHANGELOG.md"]).stale, false);
 	});
 
 	it("matches a fix-forward commit that explicitly references the culprit PR even with disjoint paths", () => {

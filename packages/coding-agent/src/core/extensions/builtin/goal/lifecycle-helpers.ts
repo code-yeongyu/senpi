@@ -6,7 +6,7 @@ import { createSessionLogger } from "../../../session-log.ts";
 import type { SessionEntry } from "../../../session-manager.ts";
 import { isRecord } from "../../../work-custody-record.ts";
 import type { ExtensionAPI, ExtensionContext } from "../../types.ts";
-import { getLatestPhasesFromBranchEntries } from "../todotools/state.ts";
+import { readGoalBranchFacts } from "./branch-facts.ts";
 import {
 	buildGoalContinuationSignature,
 	evaluateGoalContinuation,
@@ -107,9 +107,9 @@ export async function buildCurrentGoalContinuationSignature(
 	goal: Goal,
 	lastAssistantText: string,
 ): Promise<string> {
-	const entries = await ctx.sessionManager.getBranch();
-	const openTodos = openTodoTaskContents(entries).length;
-	const totalTodos = getLatestPhasesFromBranchEntries(entries).reduce((count, phase) => count + phase.tasks.length, 0);
+	const { phases } = (await readGoalBranchFacts(ctx.sessionManager)).todo;
+	const openTodos = openTodoTaskContents(phases).length;
+	const totalTodos = phases.reduce((count, phase) => count + phase.tasks.length, 0);
 	return buildGoalContinuationSignature(goal, openTodos, totalTodos, hashAssistantText(lastAssistantText));
 }
 

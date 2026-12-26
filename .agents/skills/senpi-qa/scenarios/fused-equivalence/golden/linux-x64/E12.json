@@ -5590,6 +5590,32 @@
       "delta": "E12-SUMMARY of the conversation"
      },
      {
+      "type": "entry_appended",
+      "entry": {
+       "type": "usage",
+       "id": "<id:22>",
+       "parentId": "<id:21>",
+       "timestamp": "<ts:entry.timestamp:18>",
+       "kind": "compaction",
+       "provider": "mock",
+       "model": "mock-model",
+       "usage": {
+        "input": 1,
+        "output": 1,
+        "cacheRead": 0,
+        "cacheWrite": 0,
+        "totalTokens": 2,
+        "cost": {
+         "input": 0,
+         "output": 0,
+         "cacheRead": 0,
+         "cacheWrite": 0,
+         "total": 0
+        }
+       }
+      }
+     },
+     {
       "type": "compaction_end",
       "reason": "manual",
       "aborted": true,
@@ -5640,9 +5666,9 @@
          "deadlineStop": false
         }
        },
-       "id": "<id:22>",
-       "parentId": "<id:21>",
-       "timestamp": "<ts:entry.timestamp:18>"
+       "id": "<id:23>",
+       "parentId": "<id:22>",
+       "timestamp": "<ts:entry.timestamp:19>"
       }
      },
      {
@@ -5716,9 +5742,9 @@
          "deadlineStop": false
         }
        },
-       "id": "<id:23>",
-       "parentId": "<id:22>",
-       "timestamp": "<ts:entry.timestamp:19>"
+       "id": "<id:24>",
+       "parentId": "<id:23>",
+       "timestamp": "<ts:entry.timestamp:20>"
       }
      },
      {
@@ -5759,6 +5785,32 @@
       "type": "compaction_progress",
       "reason": "manual",
       "delta": "E12-SUMMARY of the conversation"
+     },
+     {
+      "type": "entry_appended",
+      "entry": {
+       "type": "usage",
+       "id": "<id:25>",
+       "parentId": "<id:24>",
+       "timestamp": "<ts:entry.timestamp:21>",
+       "kind": "compaction",
+       "provider": "mock",
+       "model": "mock-model",
+       "usage": {
+        "input": 1,
+        "output": 1,
+        "cacheRead": 0,
+        "cacheWrite": 0,
+        "totalTokens": 2,
+        "cost": {
+         "input": 0,
+         "output": 0,
+         "cacheRead": 0,
+         "cacheWrite": 0,
+         "total": 0
+        }
+       }
+      }
      },
      {
       "type": "compaction_end",
@@ -5841,9 +5893,9 @@
          }
         }
        },
-       "id": "<id:24>",
-       "parentId": "<id:25>",
-       "timestamp": "<ts:entry.timestamp:20>"
+       "id": "<id:26>",
+       "parentId": "<id:27>",
+       "timestamp": "<ts:entry.timestamp:22>"
       }
      },
      {
@@ -5856,9 +5908,9 @@
         "todos": [],
         "capturedAt": "<ts:data.capturedAt:1>"
        },
-       "id": "<id:26>",
-       "parentId": "<id:24>",
-       "timestamp": "<ts:entry.timestamp:21>"
+       "id": "<id:28>",
+       "parentId": "<id:26>",
+       "timestamp": "<ts:entry.timestamp:23>"
       }
      },
      {
@@ -5876,9 +5928,9 @@
         "cwd": "<sandbox>/work",
         "reason": "compact"
        },
-       "id": "<id:27>",
-       "parentId": "<id:26>",
-       "timestamp": "<ts:entry.timestamp:22>"
+       "id": "<id:29>",
+       "parentId": "<id:28>",
+       "timestamp": "<ts:entry.timestamp:24>"
       }
      },
      {
@@ -5891,9 +5943,9 @@
         "invalidated": true,
         "reason": "compaction"
        },
-       "id": "<id:28>",
-       "parentId": "<id:27>",
-       "timestamp": "<ts:entry.timestamp:23>"
+       "id": "<id:30>",
+       "parentId": "<id:29>",
+       "timestamp": "<ts:entry.timestamp:25>"
       }
      },
      {
@@ -5938,9 +5990,9 @@
          "deadlineStop": false
         }
        },
-       "id": "<id:29>",
-       "parentId": "<id:28>",
-       "timestamp": "<ts:entry.timestamp:24>"
+       "id": "<id:31>",
+       "parentId": "<id:30>",
+       "timestamp": "<ts:entry.timestamp:26>"
       }
      },
      {
@@ -6119,9 +6171,9 @@
         "reason": "startup"
        },
        "startupBookkeeping": true,
-       "id": "<id:30>",
-       "parentId": "<id:29>",
-       "timestamp": "<ts:entry.timestamp:25>"
+       "id": "<id:32>",
+       "parentId": "<id:31>",
+       "timestamp": "<ts:entry.timestamp:27>"
       }
      },
      {
@@ -6184,9 +6236,9 @@
          "deadlineStop": false
         }
        },
-       "id": "<id:31>",
-       "parentId": "<id:30>",
-       "timestamp": "<ts:entry.timestamp:26>"
+       "id": "<id:33>",
+       "parentId": "<id:32>",
+       "timestamp": "<ts:entry.timestamp:28>"
       }
      },
      {
@@ -6255,7 +6307,7 @@
   ],
   "O7": {
    "nonEmpty": true,
-   "count": 32,
+   "count": 34,
    "durableIdStable": true,
    "entries": [
     {
@@ -6807,6 +6859,29 @@
      "timestamp": "<ts:entries.timestamp:22>"
     },
     {
+     "type": "usage",
+     "id": "<id:23>",
+     "parentId": "<id:22>",
+     "timestamp": "<ts:entries.timestamp:23>",
+     "kind": "compaction",
+     "provider": "mock",
+     "model": "mock-model",
+     "usage": {
+      "input": 1,
+      "output": 1,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "totalTokens": 2,
+      "cost": {
+       "input": 0,
+       "output": 0,
+       "cacheRead": 0,
+       "cacheWrite": 0,
+       "total": 0
+      }
+     }
+    },
+    {
      "type": "custom",
      "customType": "session-lifecycle",
      "data": {
@@ -6846,9 +6921,9 @@
        "deadlineStop": false
       }
      },
-     "id": "<id:23>",
-     "parentId": "<id:22>",
-     "timestamp": "<ts:entries.timestamp:23>"
+     "id": "<id:24>",
+     "parentId": "<id:23>",
+     "timestamp": "<ts:entries.timestamp:24>"
     },
     {
      "type": "custom",
@@ -6885,15 +6960,38 @@
        "deadlineStop": false
       }
      },
-     "id": "<id:24>",
-     "parentId": "<id:23>",
-     "timestamp": "<ts:entries.timestamp:24>"
+     "id": "<id:25>",
+     "parentId": "<id:24>",
+     "timestamp": "<ts:entries.timestamp:25>"
+    },
+    {
+     "type": "usage",
+     "id": "<id:26>",
+     "parentId": "<id:25>",
+     "timestamp": "<ts:entries.timestamp:26>",
+     "kind": "compaction",
+     "provider": "mock",
+     "model": "mock-model",
+     "usage": {
+      "input": 1,
+      "output": 1,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "totalTokens": 2,
+      "cost": {
+       "input": 0,
+       "output": 0,
+       "cacheRead": 0,
+       "cacheWrite": 0,
+       "total": 0
+      }
+     }
     },
     {
      "type": "compaction",
-     "id": "<id:25>",
-     "parentId": "<id:24>",
-     "timestamp": "<ts:entries.timestamp:25>",
+     "id": "<id:27>",
+     "parentId": "<id:26>",
+     "timestamp": "<ts:entries.timestamp:27>",
      "summary": "E12-SUMMARY of the conversation",
      "firstKeptEntryId": "<id:19>",
      "tokensBefore": 2,
@@ -6977,9 +7075,9 @@
        }
       }
      },
-     "id": "<id:26>",
-     "parentId": "<id:25>",
-     "timestamp": "<ts:entries.timestamp:26>"
+     "id": "<id:28>",
+     "parentId": "<id:27>",
+     "timestamp": "<ts:entries.timestamp:28>"
     },
     {
      "type": "custom",
@@ -6989,9 +7087,9 @@
       "todos": [],
       "capturedAt": "<ts:data.capturedAt:1>"
      },
-     "id": "<id:27>",
-     "parentId": "<id:26>",
-     "timestamp": "<ts:entries.timestamp:27>"
+     "id": "<id:29>",
+     "parentId": "<id:28>",
+     "timestamp": "<ts:entries.timestamp:29>"
     },
     {
      "type": "custom",
@@ -7000,9 +7098,9 @@
       "cwd": "<sandbox>/work",
       "reason": "compact"
      },
-     "id": "<id:28>",
-     "parentId": "<id:27>",
-     "timestamp": "<ts:entries.timestamp:28>"
+     "id": "<id:30>",
+     "parentId": "<id:29>",
+     "timestamp": "<ts:entries.timestamp:30>"
     },
     {
      "type": "custom",
@@ -7012,9 +7110,9 @@
       "invalidated": true,
       "reason": "compaction"
      },
-     "id": "<id:29>",
-     "parentId": "<id:28>",
-     "timestamp": "<ts:entries.timestamp:29>"
+     "id": "<id:31>",
+     "parentId": "<id:30>",
+     "timestamp": "<ts:entries.timestamp:31>"
     },
     {
      "type": "custom",
@@ -7056,9 +7154,9 @@
        "deadlineStop": false
       }
      },
-     "id": "<id:30>",
-     "parentId": "<id:29>",
-     "timestamp": "<ts:entries.timestamp:30>"
+     "id": "<id:32>",
+     "parentId": "<id:31>",
+     "timestamp": "<ts:entries.timestamp:32>"
     },
     {
      "type": "custom",
@@ -7068,9 +7166,9 @@
       "reason": "startup"
      },
      "startupBookkeeping": true,
-     "id": "<id:31>",
-     "parentId": "<id:30>",
-     "timestamp": "<ts:entries.timestamp:31>"
+     "id": "<id:33>",
+     "parentId": "<id:32>",
+     "timestamp": "<ts:entries.timestamp:33>"
     },
     {
      "type": "custom",
@@ -7112,9 +7210,9 @@
        "deadlineStop": false
       }
      },
-     "id": "<id:32>",
-     "parentId": "<id:31>",
-     "timestamp": "<ts:entries.timestamp:32>"
+     "id": "<id:34>",
+     "parentId": "<id:33>",
+     "timestamp": "<ts:entries.timestamp:34>"
     }
    ]
   },
