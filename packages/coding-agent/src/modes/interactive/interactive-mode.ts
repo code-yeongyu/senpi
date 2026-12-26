@@ -8389,7 +8389,8 @@ export class InteractiveMode {
 			enqueueOrder: number;
 		}>;
 	} {
-		const clearedNative = this.session.clearQueue(options);
+		// Only what was typed here comes back; other sessions' messages and notices stay queued (senpi#9591).
+		const clearedNative = this.session.clearQueue({ ...options, inputOnly: true });
 		const { steering, followUp } = clearedNative;
 		const nativeMessages = clearedNative.ordered ?? [
 			...steering.map((text, enqueueOrder) => ({
