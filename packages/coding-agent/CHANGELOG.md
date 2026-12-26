@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.26-6] - 2026-12-26
 
 ### Breaking Changes
 
@@ -9,6 +9,8 @@
 ### Changed
 
 ### Fixed
+
+- On Windows without the native terminal module, a bash command that times out no longer leaves the programs it started running, and its result says so when senpi could not end them ([#9692](https://github.com/code-yeongyu/senpi/pull/9692))
 
 ### Removed
 
