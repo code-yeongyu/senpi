@@ -24,6 +24,8 @@ export type AffinityOptions = {
 	/** The user's account order (senpi#3591): tried after the pin and the session's own account, before HRW. */
 	accountOrder?: readonly string[];
 	readonly accountStrategy?: AccountStrategy;
+	/** For new sessions only, prefer a similarly used weekly window that resets within 24 hours. */
+	readonly weeklyResetTieBreak?: boolean;
 	now?: number;
 	/** The requested model; an account blocked only for another model stays eligible for it. */
 	model?: string;
@@ -213,6 +215,7 @@ function selectUnblocked(
 		now,
 		held: preferred?.name,
 		model: options.model,
+		weeklyResetTieBreak: options.weeklyResetTieBreak === true && (options.accountOrder ?? []).length === 0,
 	})[0];
 }
 

@@ -18,6 +18,11 @@ export interface AccountLimits {
 	readonly windows: readonly LimitWindow[];
 	/** ISO time of the last account reading, or of the model reading when there is no account window. */
 	readonly reportedAt: string;
+	/**
+	 * ISO report time of each window whose own time differs from `reportedAt`. A partial response updates only the
+	 * windows it names, so an older window kept beside them must not pass for as fresh as `reportedAt`.
+	 */
+	readonly windowReportedAt?: Readonly<Record<string, string>>;
 	/** The plan the provider's usage endpoint names (`pro`, `max`, ...), when it names one. */
 	readonly plan?: string;
 	/** Only the usage poll can attest to plan capacity; a turn header must not refresh it. */
@@ -70,6 +75,8 @@ export class SubscriptionLimitStore {
 		const changedAt = now.toISOString();
 		const modelOnly = !windows.some(isAccountWindow);
 		this.#noteTimes(key, windows, changedAt);
+		const reportedAt = modelOnly && previous?.windows.some(isAccountWindow) ? previous.reportedAt : changedAt;
+		const named = new Set(windows.map((window) => window.id));
 		this.#write(
 			key,
 			previous,
@@ -77,7 +84,10 @@ export class SubscriptionLimitStore {
 				provider,
 				account,
 				windows: [...merged.values()],
-				reportedAt: modelOnly && previous?.windows.some(isAccountWindow) ? previous.reportedAt : changedAt,
+				reportedAt,
+				...differingTimes(merged.keys(), reportedAt, (id) =>
+					previous === undefined || named.has(id) ? changedAt : windowTimeOf(previous, id),
+				),
 				...(modelOnly && previous?.error !== undefined ? { error: previous.error } : {}),
 				...(previous?.plan === undefined ? {} : { plan: previous.plan }),
 			},
@@ -160,8 +170,13 @@ export class SubscriptionLimitStore {
 		if (newer.length === 0) return;
 		for (const window of newer) held.set(window.id, window);
 		this.#noteTimes(key, newer, at);
-		const { updatedAt: _changedAt, revision: _revision, ...base } = previous;
-		this.#write(key, previous, { ...base, windows: [...held.values()] });
+		const { updatedAt: _changedAt, revision: _revision, windowReportedAt: _times, ...base } = previous;
+		const taken = new Set(newer.map((window) => window.id));
+		this.#write(key, previous, {
+			...base,
+			windows: [...held.values()],
+			...differingTimes(held.keys(), base.reportedAt, (id) => (taken.has(id) ? at : windowTimeOf(previous, id))),
+		});
 	}
 
 	/**
@@ -260,6 +275,20 @@ export class SubscriptionLimitStore {
 	}
 }
 
+function windowTimeOf(limits: AccountLimits, id: string): string {
+	return limits.windowReportedAt?.[id] ?? limits.reportedAt;
+}
+
+/** The `windowReportedAt` of a record: only the windows whose time is not the record's own, absent when none is. */
+function differingTimes(
+	ids: Iterable<string>,
+	reportedAt: string,
+	timeOf: (id: string) => string,
+): Pick<AccountLimits, "windowReportedAt"> {
+	const times = [...ids].map((id) => [id, timeOf(id)] as const).filter(([, time]) => time !== reportedAt);
+	return times.length === 0 ? {} : { windowReportedAt: Object.fromEntries(times) };
+}
+
 /** When the record last really changed: never bumped, so a poll compares against a real time. */
 function changedAtOf(limits: MirroredLimits): string {
 	return limits.updatedAt ?? limits.reportedAt;
@@ -296,6 +325,7 @@ function combineConcurrent(a: MirroredLimits, b: MirroredLimits): MirroredLimits
 		return concurrentRecord(
 			a,
 			newer.windows,
+			newer.windowReportedAt,
 			newer.plan,
 			later(a.error, b.error),
 			newer.reportedAt,
@@ -304,9 +334,17 @@ function combineConcurrent(a: MirroredLimits, b: MirroredLimits): MirroredLimits
 	}
 	const windows = new Map(a.windows.map((window) => [window.id, window]));
 	for (const window of b.windows) windows.set(window.id, later(windows.get(window.id), window) ?? window);
+	const timeIn = (record: MirroredLimits, id: string): string | undefined =>
+		record.windows.some((window) => window.id === id) ? windowTimeOf(record, id) : undefined;
+	const { windowReportedAt } = differingTimes(
+		windows.keys(),
+		a.reportedAt,
+		(id) => later(timeIn(a, id), timeIn(b, id)) ?? a.reportedAt,
+	);
 	return concurrentRecord(
 		a,
 		[...windows.values()],
+		windowReportedAt,
 		later(a.plan, b.plan),
 		later(a.error, b.error),
 		a.reportedAt,
@@ -318,6 +356,7 @@ function combineConcurrent(a: MirroredLimits, b: MirroredLimits): MirroredLimits
 function concurrentRecord(
 	a: MirroredLimits,
 	windows: readonly MirroredLimits["windows"][number][],
+	windowReportedAt: Readonly<Record<string, string>> | undefined,
 	plan: string | undefined,
 	error: string | undefined,
 	reportedAt: string,
@@ -330,6 +369,7 @@ function concurrentRecord(
 		windows: [...windows].sort((x, y) => (x.id < y.id ? -1 : x.id > y.id ? 1 : 0)),
 		reportedAt,
 		...(codexPlanAllowed ? { codexPlanAllowed: true as const } : {}),
+		...(windowReportedAt === undefined ? {} : { windowReportedAt }),
 		...(plan === undefined ? {} : { plan }),
 		...(error === undefined ? {} : { error }),
 		...(updatedAt === reportedAt ? {} : { updatedAt }),
