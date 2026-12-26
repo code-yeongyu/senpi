@@ -219,9 +219,8 @@ export class EvalBindingRegistry {
 		if (!binding) throw new EvalBindingError(name, "unknown");
 		const signal = AbortSignal.any([this.#retired.signal, scope.signal]);
 		signal.throwIfAborted();
-		const result = await binding.dispatch(input, { ...scope, signal });
-		signal.throwIfAborted();
-		return result;
+		// Not checked again after this: the handler has acted by then, and an abort must not hide its answer (senpi#9693).
+		return binding.dispatch(input, { ...scope, signal });
 	}
 
 	invalidate(): void {
