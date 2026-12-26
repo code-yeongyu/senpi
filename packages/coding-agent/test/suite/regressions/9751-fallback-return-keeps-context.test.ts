@@ -301,7 +301,7 @@ describe("returning to a smaller original model after a fallback", () => {
 		});
 	});
 
-	it("waits for the latest stated reset, over a later failure without one, and for nothing after an answer", async () => {
+	it("waits for the latest stated reset, over a later failure without one, for nothing after an answer, and for a limit only a compaction met", async () => {
 		const model = (id: string): Model<Api> => ({
 			id,
 			name: id,
@@ -357,8 +357,17 @@ describe("returning to a smaller original model after a fallback", () => {
 
 		await fail(Number.POSITIVE_INFINITY);
 		expect(await returnsAt(10_000)).toBe(false);
+		await fail(now - 1);
+		expect(await returnsAt(10_000)).toBe(true);
+		await fail(Number.POSITIVE_INFINITY);
+		expect(await returnsAt(10_000)).toBe(false);
 		controller.noteServed("original/original");
 		expect(await returnsAt(10_001)).toBe(true);
+
+		await fail(undefined);
+		controller.noteHealthFailure(models[0], undefined, { errorMessage: STATED_RESET });
+		expect(await returnsAt(10_120)).toBe(false);
+		expect(await returnsAt(10_122)).toBe(true);
 	});
 
 	it("returns on the next turn after its account changed in this process", async () => {

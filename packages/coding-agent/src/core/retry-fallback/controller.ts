@@ -300,7 +300,9 @@ export class RetryFallbackController {
 	 */
 	private async canReturnTo(model: Model<Api>, state: ActiveFallbackState, promptTokens: number): Promise<boolean> {
 		if (!this.deps.returnWouldCompact?.(model, promptTokens)) return true;
-		return this.limitHasLifted(state.originalSelector) || (await this.releaseOnSignIn(state, model));
+		// The hold also knows a limit no turn of the original met: a compaction's, or a sibling's.
+		const lifted = this.limitHasLifted(state.originalSelector) && !this.unusable.isUnusable(model);
+		return lifted || (await this.releaseOnSignIn(state, model));
 	}
 
 	private resetIsAhead(selector: string): boolean {

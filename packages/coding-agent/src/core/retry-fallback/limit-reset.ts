@@ -72,5 +72,6 @@ export function limitAfterFailure(
 ): number | undefined {
 	if (failed === undefined) return known;
 	const namesNoneAhead = failed === Number.POSITIVE_INFINITY || failed <= wallNow;
-	return namesNoneAhead && known !== undefined && known > wallNow ? known : failed;
+	const knownAhead = known !== undefined && known !== Number.POSITIVE_INFINITY && known > wallNow;
+	return namesNoneAhead && knownAhead ? known : failed;
 }
