@@ -175,6 +175,55 @@ describe("AgentSession dynamic tool registration", () => {
 		session.dispose();
 	});
 
+	it("answers questions about an unchanged tool registry without projecting its tools again", async () => {
+		const settingsManager = SettingsManager.create(tempDir, agentDir);
+		const sessionManager = SessionManager.inMemory();
+		let register: ((name: string) => void) | undefined;
+		const resourceLoader = new DefaultResourceLoader({
+			cwd: tempDir,
+			agentDir,
+			settingsManager,
+			extensionFactories: [
+				(pi) => {
+					register = (name) =>
+						pi.registerTool({
+							name,
+							label: name,
+							description: `Looks up ${name}`,
+							parameters: Type.Object({}),
+							exposure: "search",
+							execute: async () => ({ content: [{ type: "text", text: "ok" }], details: {} }),
+						});
+					register("lookup_weather");
+				},
+			],
+		});
+		await resourceLoader.reload();
+		const { session } = await createAgentSession({
+			cwd: tempDir,
+			agentDir,
+			model: catalogModel("anthropic", "anthropic-messages"),
+			settingsManager,
+			sessionManager,
+			resourceLoader,
+		});
+		const names = () => session.getAllTools().map((tool) => tool.name);
+		// The first question about a lazy tool registers the search tool, so the list is settled after it.
+		expect(session.resolveToolCallName("Lookup-Weather")).toBe("lookup_weather");
+		const known = names();
+		expect(known).toContain("lookup_weather");
+
+		const tools = session.getAllTools();
+		expect(session.getAllTools().every((tool, index) => tool === tools[index])).toBe(true);
+		tools.length = 0;
+		expect(names()).toEqual(known);
+
+		register?.("lookup_traffic");
+		expect(names()).toEqual([...known, "lookup_traffic"]);
+		expect(session.resolveToolCallName("Lookup-Traffic")).toBe("lookup_traffic");
+		session.dispose();
+	});
+
 	it("returns source metadata for SDK custom tools", async () => {
 		const settingsManager = SettingsManager.create(tempDir, agentDir);
 		const sessionManager = SessionManager.inMemory();

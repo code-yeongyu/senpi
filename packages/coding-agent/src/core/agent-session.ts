@@ -329,7 +329,7 @@ import type {
 	SessionHoldRecord,
 	ToolChildJob,
 } from "./extensions/types.ts";
-import { normalizeToolExposure, RUNTIME_EXTENSION_PATH, SESSION_CONTROL_DELIVERY_TYPE } from "./extensions/types.ts";
+import { RUNTIME_EXTENSION_PATH, SESSION_CONTROL_DELIVERY_TYPE } from "./extensions/types.ts";
 import { createUserActivitySource, emitUserActivity, type UserActivityKind } from "./extensions/user-activity.ts";
 import { extensionFailureFields } from "./extensions/user-facing-error.ts";
 import { deliveryIdOf, isNoticeDelivery, writtenDeliveryIds } from "./delivery-ids.ts";
@@ -6637,8 +6637,7 @@ export class AgentSession {
 	 * Get all configured tools with normalized exposure metadata and source metadata.
 	 */
 	getAllTools(): ToolInfo[] {
-		return toolInfosOf(
-			this._toolDefinitions,
+		return toolInfosOf(this._toolDefinitions, () =>
 			registeredEvalOnlyToolNames(
 				armedEvalOnlyToolNames(this._evalOnlyToolNames, this._toolRegistry),
 				this._toolRegistry,
@@ -6791,9 +6790,8 @@ export class AgentSession {
 
 	private _callableToolNames(): string[] {
 		const names = this.agent.state.tools.map((tool) => tool.name);
-		for (const [name, { definition }] of this._toolDefinitions) {
-			const exposure = normalizeToolExposure(definition);
-			if (exposure.exposure === "search" && exposure.allowLazyActivation) names.push(name);
+		for (const tool of this.getAllTools()) {
+			if (tool.exposure === "search" && tool.allowLazyActivation) names.push(tool.name);
 		}
 		return [...names, ...this._toolSearchCatalogNames()];
 	}
