@@ -67,6 +67,7 @@ import {
 	readForkSource,
 	terminateFinalSessionLine,
 } from "./session-entry-file.ts";
+import { removeSessionArtifacts } from "./session-artifacts.ts";
 import { SessionBodyReader } from "./session-body-reader.ts";
 import { findSessionBrief, type SessionBrief } from "./session-brief.ts";
 import { EntryIdSet } from "./session-entry-id-set.ts";
@@ -570,6 +571,7 @@ export type ReadonlySessionManager = Pick<
 	| "getUsageTotals"
 	| "getLeafId"
 	| "getLeafEntry"
+	| "isOnBranch"
 	| "getEntry"
 	| "getLabel"
 	| "getBranch"
@@ -2253,6 +2255,7 @@ export class SessionManager {
 		this.ownedHeaderFile = undefined;
 		this.flushed = false;
 		this.transcriptFile.reset();
+		await removeSessionArtifacts(sessionFile);
 		return true;
 	}
 
@@ -3325,6 +3328,11 @@ export class SessionManager {
 	 */
 	getBranchStructure(): SessionEntry[] {
 		return this._structuralBranch();
+	}
+
+	/** Whether the entry is on the path from the current leaf to the root. Reads no body (senpi#9701). */
+	isOnBranch(entryId: string): boolean {
+		return this.hasBranchEntry((entry) => entry.id === entryId);
 	}
 
 	/** The leaf entry with its bodies, read from the session file (senpi#3968). */

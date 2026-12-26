@@ -284,8 +284,8 @@ describe("PipeFallbackSession Windows process-tree cleanup", () => {
 			"root alive and listed",
 			{ alive: true, rows: OURS, identity: "200" },
 			[
-				["/F", "/PID", "101", "/PID", "104"],
 				["owned handle", "SIGTERM"],
+				["/F", "/PID", "101", "/PID", "104"],
 			],
 		],
 		[

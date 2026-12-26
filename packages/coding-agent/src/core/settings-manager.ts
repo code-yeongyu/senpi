@@ -891,6 +891,7 @@ export class InMemorySettingsStorage implements SettingsStorage {
 }
 
 export class SettingsManager {
+	readonly getInstallationDeviceId = (): string => this.getOrCreateDeviceId();
 	private storage: SettingsStorage;
 	private globalSettings: Settings;
 	private projectSettings: Settings;

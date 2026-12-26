@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { availableParallelism } from "node:os";
 import { isAbsolute } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { isMainThread, parentPort, Worker, workerData } from "node:worker_threads";
 
 // #9118: Change one transition at a time. Require both the invariant and the action that exposes the fault.
 const faults = {
@@ -354,15 +356,46 @@ faults["shell-timeout"] = [
 ];
 
 faults["windows-stop-report"] = [
-	['  if (identity === "recorded") lookup = "listing"\n  else lookupFails()\n}\n\n// Nothing', '  if (identity === "recorded") lookup = "listing"\n  else {\n    lookup = "ended"\n    shell = "ended"\n  }\n}\n\n// Nothing', "endedMeansListedAndHandedOver", "reportLookup"],
-	['    lookupFails()\n    return\n  }\n  listingRead = true', '    lookup = "ended"\n    shell = "ended"\n    return\n  }\n  listingRead = true', "endedMeansListedAndHandedOver", "reportLookup"],
-	['    lookupFails()\n    return\n  }\n  handedOver = true', '    lookup = "ended"\n    return\n  }\n  handedOver = true', "endedMeansListedAndHandedOver", "reportLookup"],
-	['    stop = "done"\n    answer = "mayStillRun"\n    return', '    stop = "done"\n    answer = "ended"\n    return', "endedMeansListedAndHandedOver", "requestStop"],
+	['  shell = "ended"\n  lookup = "listing"', '  lookup = "listing"', "stoppedMeansGone", "reportLookup"],
+	['  if (grandchildKnown) grandchild = "ended"\n', '  if (grandchildKnown) grandchild = "ended"\n  if (childKnown) {\n    lookup = "ended"\n    return\n  }\n', "stoppedMeansGone", "reportLookup"],
+	['  lookup = grandchildNamed || strangerNamed ? "unattributed" : "ended"', '  lookup = strangerNamed ? "unattributed" : "ended"', "stoppedMeansGone", "reportLookup"],
+	['    taskkillFailed = true\n    lookup = "listing"', '    lookup = "ended"', "stoppedMeansGone", "reportLookup"],
+	['  if (child === "running") child = "ended"\n', "", "stoppedMeansGone", "reportOwned"],
+	['  if (stop === "normal") {\n    stop = "forced"\n    return\n  }\n  if (stop === "timeout") answer', '  if (stop === "timeout") answer', "ownedStopDoubtsOnlyASurvivor", "graceEnds"],
+	['  if (outcome === "failed") {\n    lookupFails()\n    return\n  }\n  if (taskkillFailed', '  if (outcome === "failed") {\n    lookupFails()\n    answer = "ended"\n    return\n  }\n  if (taskkillFailed', "failedLookupIsSaid", "listingAnswers"],
 	['  cutOff = true\n  answer = "mayStillRun"', '  cutOff = true\n  answer = "ended"', "failedLookupIsSaid", "graceEnds"],
 	['answer = lookup === "ended" ? "ended" : "mayStillRun"', 'answer = "mayStillRun"', "doubtHasAReason", "reportLookup"],
+	['  lookup = grandchildNamed || strangerNamed ? "unattributed" : "ended"', '  lookup = grandchildNamed || strangerNamed ? "unattributed" : "ended"\n  grandchildNamed = false', "unattributedIsNamed", "listingAnswers"],
+	['strangerNamed = stranger === "running" && strangerKind === "candidate"', 'strangerNamed = stranger === "running" && strangerKind !== "older"', "onlyCandidatesAreNamed", "listingAnswers"],
+	['strangerNamed = stranger === "running" && strangerKind === "candidate"', 'strangerNamed = stranger === "running" && strangerKind !== "otherSession"', "onlyCandidatesAreNamed", "listingAnswers"],
+	['  const linked = child === "running" || childKnown', '  const linked = child === "running"', "knownFamilyIsNeverDoubted", "listingAnswers"],
+	['    childKnown = childKnown || child === "running"\n', '    childKnown = childKnown || child === "running"\n    strangerListed = stranger === "running"\n', "strangerIsNeverEnded", "taskkillAnswers"],
 	['    stop = "forced"\n    shell = "ended"\n', '    stop = "forced"\n', "forcedStopEndsShellAtOnce", "graceEnds"],
 	['if (stop === "normal" && shell === "running") {', "if (false) {", "answeredStopEndedShell", "graceEnds"],
+	['    answer = "stillStopping"', '    cutOff = true\n    answer = "mayStillRun"', "answeredStopEndedShell", "graceEnds"],
 	['  cutOff = true\n  answer = "mayStillRun"\n  stop = "done"', "  cutOff = true", "answerComesWithinTheGraces", "graceEnds"],
+	['    cutOff = true\n    answer = "mayStillRun"\n  } else answer', '    answer = "ended"\n  } else answer', "stoppedMeansGone", "graceEnds"],
+	['  if (outcome === "notStarted") {\n    lookupFails()', '  if (outcome === "notStarted") {\n    lookup = "ended"', "stoppedMeansGone", "reportLookup"],
+];
+
+faults["windows-job-start"] = [
+	["  if (!messageSent) pipeEnded = true\n  decide()", '  if (!messageSent) pipeEnded = true\n  if (outcome === "none" && !sawStarted && !sawLaunchError && !stopped) startDirectly()\n  decide()', "commandRunsAtMostOnce", "senpiNoticesProcessGone"],
+	['  else if (sawSupervisorError || !messageSent) startDirectly()\n  else outcome = "mayHaveStarted"', "  else startDirectly()", "commandRunsAtMostOnce", "readingTimeRunsOut"],
+	['    report("started")\n    step = "watching"\n    return\n  }\n  report("lateError")', '    report("started")\n    step = "watching"\n    return\n  }\n  report("supervisorError")', "commandRunsAtMostOnce", "senpiReadsEndOfPipe"],
+	['    report("started")\n    step = "watching"\n    return\n  }\n  report("lateError")', '    report("started")\n    step = "watching"\n    return\n  }\n  report("launchError")', "startFailureMeansNothingRan", "senpiReadsEndOfPipe"],
+	['  report("launchError")\n  step = "gone"', '  report("exit")\n  step = "gone"', "exitMeansItRan", "senpiReadsReport"],
+	["  if (!messageSent) pipeEnded = true\n  decide()", "  if (!messageSent) pipeEnded = true", "everySessionSettles", "senpiNoticesProcessGone"],
+	['  if (!processGone || pipeEnded || outcome !== "none") return\n  pipeEnded = true\n  decide()', '  if (!processGone || pipeEnded || outcome !== "none") return\n  pipeEnded = true', "everySessionSettles", "readingTimeRunsOut"],
+	['  else if (sawLateError) outcome = "mayHaveStarted"\n  else if (sawStarted)', "  else if (sawLateError) startDirectly()\n  else if (sawStarted)", "commandRunsAtMostOnce", "senpiReadsEndOfPipe"],
+];
+
+faults["windows-session-quit"] = [
+	['  if (host === "gone") end()\n  else step = "watching"', '  step = "watching"', "quitLeavesNothingRunning", "everythingSettles"],
+	['  opened = host === "gone" ? "stranger" : "host"', '  opened = "stranger"', "quitLeavesNothingRunning", "everythingSettles"],
+	["  inJob = true\n", "", "nothingRunsUnowned", "supervisorStartsShell"],
+	['  if (program === "running" && inJob) program = "ended"\n', "", "nothingRunsUnowned", "hostEndsSupervisor"],
+	["  else exitReported = true", "  else {\n    exitReported = true\n    handleHeld = false\n  }", "leftoversStayReachable", "supervisorReportsExit"],
+	['!exitReported || program === "running") return', "!exitReported) return", "leftoversKeepRunning", "supervisorFindsJobEmpty"],
 ];
 
 faults["eval-turn-hold"] = [
@@ -380,9 +413,56 @@ faults["shell-conformance-case"] = [
 ];
 
 faults["shell-resolve"].push(
-	['if (bundled !== "absent" && starts === 0) starts++', 'if (bundled !== "absent") starts++', "startProbedOnce", "attempt"],
+	[
+		'if ((bundled === "ok" || bundled === "corrupt") && cached === "none") {',
+		'if (bundled === "ok" || bundled === "corrupt") {',
+		"startProbedOnce",
+		"attempt",
+	],
+	[
+		'      refused = "yes"\n',
+		'      refused = "yes"\n      cached = "blocked"\n',
+		"allowedShellIsUsed",
+		"command",
+	],
+	[
+		'if (onPath === "wsl-empty" && withBundled && startUsable()) return "bundled"',
+		'if (onPath === "wsl-empty" && withBundled && startUsable()) return "wsl-bash"',
+		"emptyLauncherNeverHidesBundled",
+		"resolve",
+	],
+	[
+		'if ((onPath === "wsl" || onPath === "wsl-broken") && caller !== "kernel") return "wsl-bash"',
+		'if ((onPath === "wsl" || onPath === "wsl-broken" || onPath === "wsl-empty") && caller !== "kernel") return "wsl-bash"',
+		"emptyLauncherNeverRuns",
+		"resolve",
+	],
+	[
+		'return bundled === "ok" ? "bundled" : "none"',
+		'return "none"',
+		"brokenWslFailureNamesBundled",
+		"resolve",
+	],
+	[
+		'if (onPath === "wsl-empty" && withBundled && startUsable()) return "bundled"',
+		'if ((onPath === "wsl" || onPath === "wsl-empty") && withBundled && startUsable()) return "bundled"',
+		"workingSetupsUnchanged",
+		"resolve",
+	],
+	[
+		'if (pathMore === "real" || pathMore === "alias-real") return "real"',
+		'if (false) return "real"',
+		"laterBashBeatsLauncher",
+		"resolve",
+	],
+	[
+		'if (pathMore === "real" || pathMore === "alias-real") return "real"',
+		'if (pathMore !== "none") return "real"',
+		"aliasIsNotRealBash",
+		"resolve",
+	],
 	['  if (now === "error") {\n    reports++', '  if (now === "error") {\n    attempts++\n    reports++', "unavailableShellRunsNothing", "attempt"],
-	['    finished = "yes"\n    return', "    return", "unavailableShellReportedOnce", "attempt"], ...[["false", "emptyLauncherNeverHidesBundled"], ['pathBash !== "none"', "workingSetupsUnchanged"]].map(([condition, rule]) => ['pathBash === "wsl-empty" && withBundled', `${condition} && withBundled`, rule, "resolve"]),
+	['    finished = "yes"\n    return', "    return", "unavailableShellReportedOnce", "attempt"],
 );
 
 faults["cut-run-continuation"] = [
@@ -509,16 +589,75 @@ faults["longsession-memory-and-rpc-liveness"] = [
 	["\truntimeTokenized = true", "", "runtimeMessagesTokenizedAfterRelease", "idleSettleRelease"],
 ];
 
-assert.deepEqual(
-	models.map(({ id }) => id).sort(),
-	Object.keys(faults).sort(),
-	"Expected controls for every registered model and no extras",
+// parksOnlyWhenIdle follows from noInFlightLeak, which is reported first, so the park fault names that one.
+// Each of these breaks one more rule that no fault above reaches.
+faults["shell-resolve"].push(
+	[
+		'return installed(caller !== "config")',
+		'return installed(caller !== "config" || pathMatch() === "wsl-empty")',
+		"configNeverMovesOnItsOwn",
+		"resolve",
+	],
+	[
+		'"system"\n  if (mode === "bundled") return',
+		'mode === "bundled" && bundled === "ok" ? "bundled" : "system"\n  if (mode === "bundled") return',
+		"bundledOnlyOnWindows",
+		"resolve",
+	],
+	[
+		"function next() {\n  const path = explicit()\n",
+		'function next() {\n  const path = mode === "bundled" && platform === "win32" ? "unset" : explicit()\n',
+		"explicitPathKeepsItsMeaning",
+		"resolve",
+	],
+	[
+		'if (mode === "bundled") return bundled === "ok" ? "bundled" : "error"',
+		'if (mode === "bundled" && bundled === "ok") return "bundled"',
+		"explicitModeIsHonest",
+		"resolve",
+	],
+	['  if (withBundled && startUsable()) return "bundled"\n', "", "errorOnlyWithoutAnyShell", "resolve"],
 );
 
-const modulePath = process.env.TLA_PACKAGE_PATH ?? "tla";
-const tla = await import(isAbsolute(modulePath) ? pathToFileURL(modulePath).href : modulePath);
+faults["codemode-idle-park-closed"] = [
+	['  waiting = "none"\n  inFlight--\n', '  waiting = "none"\n', "noInFlightLeak", "runRejects"],
+	['  waiting = "cancelled"\n  inFlight--\n', '  waiting = "cancelled"\n', "noInFlightLeak", "cancelWaiting"],
+	['  waiting = "cancelled"\n  inFlight--\n  phase = "ready"', '  inFlight--\n  phase = "ready"', "waitingCellSettles", "cancelWaiting"],
+	['if (phase !== "ready" || inFlight !== 0) return', 'if (phase === "parked") return', "parksOnlyWhenIdle", "park"],
+];
 
-async function check(source, fileName, checkDeadlock) {
+faults["openai-ws-cache"] = [
+	["  if (!busy) {\n    open = false;", "  if (true) {\n    open = false;", "leasedSocketStaysOpen", "codexHintMismatch"],
+	["  if (busy) return;\n  open = false;", "  open = false;", "leasedSocketStaysOpen", "expireFirst"],
+	["  busy = false;\n  open = false;\n  if (cache === 1) cache = 0;", "  busy = false;\n  open = false;\n  cache = 0;", "replacementKeepsItsSlot", "releaseFirst"],
+	["  if (busy) return;\n  open = false;\n  if (cache === 1) cache = 0;", "  if (busy) return;\n  open = false;\n  cache = 0;", "replacementKeepsItsSlot", "expireFirst"],
+];
+
+faults["tui-control-retirement"] = [
+	['if (owner === "next" && phase.first !== "closed") return', "", "oneSubscriber", "begin"],
+	['if (active === owner) active = "none"', 'if (active === owner && !failed) active = "none"', "failureCannotPin", "settled"],
+	['  release(owner)\n  phase[owner] = "closing"', '  phase[owner] = "closing"', "firstReleased", "settled"],
+	["  if (failed) {\n    release(owner)", '  if (failed) {\n    if (owner === "first") release(owner)', "nextReleased", "opened"],
+	["if (retired[owner]) close(owner)", "if (false) close(owner)", "noRetiredOwner", "handoff"],
+	['  if (phase[owner] === "owned") close(owner)\n}\n\nexport function begin', "}\n\nexport function begin", "noRetiredOwner", "retire"],
+	['  active = owner\n  phase[owner] = "returning"', '  phase[owner] = "returning"', "liveSuccessor", "handoff"],
+	["  if (retired[owner] || !subscribed[owner]) return", "  if (!subscribed[owner]) return", "noStaleDrain", "drain"],
+	["  if (retired[owner] || !subscribed[owner]) return", "  if (retired[owner]) return", "noStaleDrain", "drain"],
+];
+
+faults["pty-registry-lifecycle"] = [
+	["  if (overflow <= 0) {", "  if (overflow <= 1) {", "capacityNeverExceeded", "finishCreate"],
+	["if (live + checking + evictingForCreate + ready >= maxSessions) {", "if (live + checking + ready >= maxSessions) {", "liveNeverOvercommitted", "startCreate"],
+	["  if (evictingForCreate === 0) return\n  evictingForCreate--\n  checking++", "  evictingForCreate--\n  checking++", "reservationIsReleased", "finishCreateEviction"],
+	["  } else if (evicting === 0) {", "  } else {", "admittedCreateIsNeverRefused", "checkCreate"],
+	["  detachedFailure = true\n  stoppedFirst = true", "  detachedFailure = true", "detachedFailureStillStopsShell", "stopFirst"],
+	["  if (!detachedCleanedFirst || removedFirst) return", "  if ((!detachedCleanedFirst && !stopFailureFirst) || removedFirst) return", "noRemoveBeforeDetachedCleanup", "removeFirst"],
+	["  if (!teardown || !removedFirst || !removedSecond) return", "  if (!teardown || !killedSecond || (!killedFirst && !stopFailureFirst)) return", "stopFailureStillCleansDetached", "finishTeardown"],
+	["  if ((!killedFirst && !stopFailureFirst) || detachedCleanedFirst) return", "  if (!teardown || detachedCleanedFirst) return", "completedTeardownKilledOrFailedStop", "finishTeardown"],
+	["  if (!teardown || !removedFirst || !removedSecond) return", "  if (!teardown || !detachedCleanedFirst || !killedSecond) return", "completedTeardownRemovedEveryEntry", "finishTeardown"],
+];
+
+async function check(tla, source, fileName, checkDeadlock) {
 	const compiled = await tla.compile({ source, fileName });
 	const options = { ...compiled, workers: 1 };
 	if (checkDeadlock === true) {
@@ -527,21 +666,67 @@ async function check(source, fileName, checkDeadlock) {
 	return tla.check(options);
 }
 
-for (const { id, spec, checkDeadlock } of models) {
-	assert.ok(faults[id].length > 0, `${id}: no mutations`);
+async function checkModel({ id, spec, checkDeadlock }) {
+	const modulePath = process.env.TLA_PACKAGE_PATH ?? "tla";
+	const tla = await import(isAbsolute(modulePath) ? pathToFileURL(modulePath).href : modulePath);
 	const source = readFileSync(spec, "utf8");
-	const baseline = await check(source, spec, checkDeadlock);
+	const baseline = await check(tla, source, spec, checkDeadlock);
 	assert.equal(baseline.status, "success", `${id}: baseline failed: ${baseline.failure?.message ?? baseline.status}`);
+	const lines = [];
 	for (const [before, after, property, action] of faults[id]) {
 		const label = `${id}: ${before} -> ${after}`;
 		const parts = source.split(before);
 		assert.equal(parts.length, 2, `${label}: expected exactly one mutation target`);
-		const result = await check(parts.join(after), spec, checkDeadlock);
+		const result = await check(tla, parts.join(after), spec, checkDeadlock);
 		assert.equal(result.status, "invariant-violation", `${label}: expected ${property}, got ${result.status}`);
 		const { name, trace } = result.violation;
 		assert.equal(name, property, `${label}: unexpected invariant`);
 		const actions = trace.slice(1).map((step) => step.action);
 		assert.equal(actions.at(-1), action, `${label}: unexpected counterexample`);
-		console.log(`${label}: ${name} via ${actions.join(" -> ")}`);
+		lines.push(`${label}: ${name} via ${actions.join(" -> ")}`);
 	}
+	return lines;
+}
+
+function checkInWorker(model) {
+	return new Promise((resolve, reject) => {
+		const worker = new Worker(fileURLToPath(import.meta.url), { workerData: model });
+		worker.once("message", resolve);
+		worker.once("error", reject);
+		// A no-op once the promise settled; otherwise the worker ended without an answer.
+		worker.once("exit", (code) => reject(new Error(`${model.id}: the checker exited with code ${code}`)));
+	});
+}
+
+if (isMainThread) {
+	assert.deepEqual(
+		models.map(({ id }) => id).sort(),
+		Object.keys(faults).sort(),
+		"Expected controls for every registered model and no extras",
+	);
+	for (const { id } of models) assert.ok(faults[id].length > 0, `${id}: no mutations`);
+
+	// One model per worker: models share nothing, and a failing one must not hide the others.
+	const startedAt = Date.now();
+	const waiting = [...models];
+	let caught = 0;
+	const checkNext = async () => {
+		for (let model = waiting.shift(); model; model = waiting.shift()) {
+			try {
+				const lines = await checkInWorker(model);
+				caught += lines.length;
+				console.log(lines.join("\n"));
+			} catch (error) {
+				process.exitCode = 1;
+				console.error(error);
+			}
+		}
+	};
+	const workers = Math.min(availableParallelism(), models.length);
+	await Promise.all(Array.from({ length: workers }, checkNext));
+	console.log(
+		`${caught} faults caught in ${models.length} models, ${workers} at a time, in ${Math.round((Date.now() - startedAt) / 1000)} s`,
+	);
+} else {
+	parentPort.postMessage(await checkModel(workerData));
 }

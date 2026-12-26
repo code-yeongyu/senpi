@@ -155,7 +155,8 @@ describe("olderEngineDetail", () => {
 
 // senpi#7040: compiled omo builds through 5.1.78 advertised their omo version as the ordinal ([5,1,78,0,0]) while
 // every other build advertises senpi CalVer, so [2026,11,18] read as newer than a later engine. Only two CalVer
-// ordinals name positions in one release order; a pair with any other ordinal is never ordered and never handed off.
+// ordinals name positions in one release order; a pair with any other ordinal is never ordered, and it is handed off only
+// between two copies of one build (senpi#7646).
 describe("ordinals outside senpi CalVer", () => {
 	const omoVersion = identity("5.1.78");
 	const calver = identity("2026.11.18");
@@ -169,6 +170,16 @@ describe("ordinals outside senpi CalVer", () => {
 	it("refuses a handoff across vocabularies in either direction", () => {
 		expect(olderEngineDetail(calver, omoVersion)).toContain("5.1.78");
 		expect(olderEngineDetail(omoVersion, calver)).toContain("5.1.78");
+	});
+
+	// senpi#7646: an omo release advertises its omo version, so a host restarted on the same build was refused as older.
+	it("hands a host over to the identical build, and to no other build it cannot order", () => {
+		expect(olderEngineDetail(omoVersion, engineIdentityOf("5.1.78", [5, 1, 78, 0, 0]))).toBeUndefined();
+		expect(olderEngineDetail(identity("5.1.79"), omoVersion)).toContain("cannot be ordered");
+		// Dev builds without an epoch all share the ordinal [0,0,0,0,0], so it does not make two of them one build.
+		expect(
+			olderEngineDetail(identity("0.0.0-omob.2a41028.6cbd012"), identity("0.0.0-omob.6d05a3b.1975499")),
+		).toContain("cannot be ordered");
 	});
 });
 

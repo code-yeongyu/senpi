@@ -382,6 +382,57 @@ export function lexMarkdownTokens(
 		: markdownParser.lexer(text.replace(/\t/g, "   "), lexOptions);
 }
 
+/** One lexed state of a text that grows. */
+export interface LexedMarkdown {
+	readonly text: string;
+	readonly tokens: Token[];
+}
+
+/** Blocks that a blank line ends for good, whatever text follows it. */
+const BLANK_LINE_ENDS: ReadonlySet<string> = new Set(["paragraph", "heading", "hr", "table", "code"]);
+/** Blocks that are settled once one of {@link BLANK_LINE_ENDS} follows them; HTML and math are always lexed again. */
+const SETTLED_BY_NEXT: ReadonlySet<string> = new Set([...BLANK_LINE_ENDS, "space", "list", "blockquote"]);
+/** Opens block math, which a later delimiter may close across blank lines. */
+const BLOCK_MATH_OPENER = /\$\$|\\\[/;
+
+function definesLinks(tokens: Token[]): boolean {
+	const links: unknown = Reflect.get(tokens, "links");
+	return typeof links !== "object" || links === null || Object.keys(links).length > 0;
+}
+
+/** The leading blocks of `last` that no longer text can change, with where they end. */
+function settledBlocks(last: LexedMarkdown): { readonly tokens: Token[]; readonly end: number } | undefined {
+	const { text, tokens } = last;
+	let count = 0;
+	let end = 0;
+	let offset = 0;
+	for (let index = 0; index < tokens.length - 1; index++) {
+		const token = tokens[index];
+		if (token === undefined || !SETTLED_BY_NEXT.has(token.type)) break;
+		// The lexer rewrites tabs and carriage returns, so a block that held one cannot be located in the text.
+		if (!text.startsWith(token.raw, offset)) break;
+		offset += token.raw.length;
+		if (token.type === "space" && BLANK_LINE_ENDS.has(tokens[index - 1]?.type ?? "")) {
+			count = index + 1;
+			end = offset;
+		}
+	}
+	if (count === 0 || definesLinks(tokens)) return undefined;
+	const settled = text.slice(0, end);
+	if (BLOCK_MATH_OPENER.test(settled) || LEXER_STATE_TAG.test(settled)) return undefined;
+	return { tokens: tokens.slice(0, count), end };
+}
+
+/** {@link lexMarkdownTokens} for a `text` that usually extends `last`: only what follows its settled blocks is lexed. */
+export function lexGrownMarkdown(text: string, last: LexedMarkdown | undefined): Token[] {
+	const settled = last !== undefined && text.startsWith(last.text) ? settledBlocks(last) : undefined;
+	if (settled === undefined) return lexMarkdownTokens(text);
+	const tail = lexMarkdownTokens(text.slice(settled.end));
+	// A definition resolves references in every block, the settled ones included.
+	if (definesLinks(tail)) return lexMarkdownTokens(text);
+	return Object.assign([...settled.tokens, ...tail], { links: Reflect.get(tail, "links") });
+}
+
 const MAX_HIGHLIGHT_BYTES = 200_000;
 const MAX_HIGHLIGHT_LINES = 2000;
 const MIB = 1024 * 1024;
@@ -651,6 +702,8 @@ export class Markdown implements Component {
 	private collectSources = false;
 	/** The text is a stream state that a longer text replaces next; see `setText`. */
 	private streaming = false;
+	/** The last stream state's tokens, for the longer text that follows it. */
+	private lastLexed?: LexedMarkdown;
 	/** While a stream state renders: the code block it is still growing, whose highlight is not cached. */
 	private growingCodeBlock?: Token;
 	/**
@@ -771,10 +824,15 @@ export class Markdown implements Component {
 		if (cachedParse?.source === text) {
 			tokens = cachedParse.tokens;
 		} else {
-			tokens = lexMarkdownTokens(text, { collectSources: this.collectSources });
+			tokens =
+				this.streaming && !this.collectSources
+					? lexGrownMarkdown(text, this.lastLexed)
+					: lexMarkdownTokens(text, { collectSources: this.collectSources });
 			trimPartialClosingFences(tokens);
 			if (parseKey !== undefined) selectedParseCache.set(parseKey, { source: text, tokens });
 		}
+
+		this.lastLexed = this.streaming ? { text, tokens } : undefined;
 
 		// Convert tokens to styled terminal output
 		this.activeSourceDocument = this.collectSources

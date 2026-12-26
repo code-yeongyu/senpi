@@ -198,12 +198,13 @@ export async function dispatchBinding(
 		parent,
 		async (signal) => {
 			const stopped = Promise.withResolvers<never>();
-			const abort = () => stopped.reject(cancelled(signal));
+			// A binding that has acted can settle in the same turn of the event loop as the abort; that outcome wins (senpi#9693).
+			const abort = () => {
+				setImmediate(() => stopped.reject(cancelled(signal)));
+			};
 			signal.addEventListener("abort", abort, { once: true });
 			try {
-				const result = await Promise.race([dispatch(name, input, { ...scope, signal }), stopped.promise]);
-				if (signal.aborted) throw cancelled(signal);
-				return bounded(result);
+				return bounded(await Promise.race([dispatch(name, input, { ...scope, signal }), stopped.promise]));
 			} finally {
 				signal.removeEventListener("abort", abort);
 			}

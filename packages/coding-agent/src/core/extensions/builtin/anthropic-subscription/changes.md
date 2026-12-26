@@ -1,3 +1,78 @@
+## 2026-11-18 - Claude weekly-reset ties can prefer capacity that expires soon (#6970)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/settings.ts`: load the opt-in `anthropicSubscriptionProvider.weeklyResetTieBreak` boolean with normal project-over-global precedence and a default of `false`.
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/affinity.ts`, `auth-lane.ts`, and `account-command.ts`: pass the setting only through new-session selection. A usable resident account, a pin, or explicit stored account order is never displaced.
+- `packages/coding-agent/test/suite/regressions/claude-weekly-reset-tie-break.test.ts` (new): cover setting precedence, the five-point tie, 15-minute freshness, 24-hour reset horizon, multiple weekly windows, short-window disagreement, near-limit accounts, resident affinity, stored order, and blocked accounts.
+
+### Why
+
+- When otherwise tied weekly allowances reset at different times, the account expiring first can serve a new session without changing existing sessions or the failover/block model.
+
+### Why an extension could not handle it
+
+- This is the builtin Claude provider's private account-selection policy and settings surface.
+
+### Expected merge conflict zones
+
+- LOW: the account-policy fields in `settings.ts` and the `selectAccount` option assembly in `auth-lane.ts` and `account-command.ts`.
+
+## 2026-12-26 - Claude Code's own login gets a cache lifetime by its kind (senpi#2988)
+
+### What changed
+
+- `ambient-login.ts` (new): asks Claude Code for its account before the first request with a history; one hour for a subscription, five minutes otherwise.
+- `auth-lane.ts`, `stream.ts`, `prompt-cache-ttl.ts`: use that lifetime on the ambient lane when none is set by hand.
+
+### Why
+
+- Without a known lifetime the history was not marked, so it was written to the cache again on every turn.
+
+### Why an extension could not handle it
+
+- This is the built-in Claude subscription extension itself.
+
+### Expected merge conflict zones
+
+- LOW: `queryWithAuthLane`'s ambient attempt.
+
+## 2026-12-18 - Filter foreign thinking in flat Claude subscription history
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/prompt-bridge.ts` excludes foreign thinking using the target supplied by `stream.ts` and `session-stream.ts` for one-shot and resident replay.
+
+### Why
+
+- The flat fallback otherwise copies foreign thinking into the user prompt even when native frames omit it.
+
+### Why an extension could not handle it
+
+- The subscription extension itself owns flat serialization. It now checks the source before joining text.
+
+### Expected merge conflict zones
+
+- Flat prompt construction, cache options and cold-seed sizing in the subscription extension.
+
+## 2026-12-26 - Results of one tool turn share a text block in a rebuilt prompt (senpi#2988)
+
+### What changed
+
+- `prompt-bridge.ts`: neighbouring text of consecutive tool results is joined into one block. The text the model reads is the same.
+
+### Why
+
+- The API finds an earlier cache entry only within 20 blocks before a breakpoint. Each result added two blocks, so a turn with 10 or more parallel calls missed the cache.
+
+### Why an extension could not handle it
+
+- The prompt is built inside the subscription lane.
+
+### Expected merge conflict zones
+
+- LOW: the tool result branch of `buildPromptBlocks`.
+
 ## 2026-12-26 - An added or removed tool keeps the cached conversation (senpi#9761)
 
 ### What changed

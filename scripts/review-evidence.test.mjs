@@ -40,6 +40,7 @@ function review(models, ...args) {
     assert.ifError(result.error);
     return {
       status: result.status,
+      log: result.stdout,
       report: JSON.parse(readFileSync(json, "utf8")),
       card: readFileSync(md, "utf8"),
     };
@@ -105,6 +106,40 @@ test(
 );
 
 // #9157: keep one compiler occupied while the other consumes the remaining work.
+for (const [name, checker, reason] of [
+  [
+    "never answers",
+    "export const compile = () => new Promise(() => setInterval(() => {}, 1000));",
+    "no result within the limit of 0.5 s",
+  ],
+  [
+    "fails",
+    'export const compile = () => { process.stderr.write("the checker says why\\n"); process.exit(3); };',
+    "the checker says why",
+  ],
+]) {
+  test(`the log names a model whose checker ${name}, and the reason`, (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "review-checker-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const checkerPath = join(dir, "checker.mjs");
+    writeFileSync(checkerPath, checker);
+    writeFileSync(join(dir, "slow.tla.ts"), "");
+    // Only the checker that never answers may meet the limit; the other one has to start and speak first.
+    const limit = name === "never answers" ? "500" : "20000";
+    const { status, report, log } = review(
+      [{ id: "slow", spec: join(dir, "slow.tla.ts"), watch: [] }],
+      "--all",
+      "--tla-module",
+      checkerPath,
+      "--model-time-limit-ms",
+      limit,
+    );
+    assert.equal(status, 1);
+    assert.equal(report.tla.models[0].error, reason);
+    assert.ok(log.split("\n").includes(`review-evidence: slow: ${reason}`), log);
+  });
+}
+
 test("push checks refill two slots without reordering or losing results", async () => {
   const first = Promise.withResolvers();
   const last = Promise.withResolvers();

@@ -1,5 +1,13 @@
 import type { Component, Terminal, TUI, WheelScrollLines } from "@earendil-works/pi-tui";
-import { Container, getKeybindings, isViewportTUI, ScrollView, setKeybindings, Text } from "@earendil-works/pi-tui";
+import {
+	Container,
+	getKeybindings,
+	isViewportTUI,
+	ScrollView,
+	setKeybindings,
+	Text,
+	TuiMainScreen,
+} from "@earendil-works/pi-tui";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { VirtualTerminal } from "../../tui/test/virtual-terminal.ts";
 import { KeybindingsManager } from "../src/core/keybindings.ts";
@@ -132,6 +140,8 @@ describe("createInteractiveTui", () => {
 					settingsManager: {
 						getFullscreenCopyOnSelect: () => boolean;
 						getFullscreenWheelScrollLines: () => WheelScrollLines;
+						getSmoothStreaming: () => boolean;
+						getSmoothStreamingFps: () => number;
 					};
 				};
 			};
@@ -145,7 +155,12 @@ describe("createInteractiveTui", () => {
 		const context = Object.assign(Object.create(InteractiveMode.prototype), {
 			runtimeHost: {
 				session: {
-					settingsManager: { getFullscreenCopyOnSelect: () => true, getFullscreenWheelScrollLines: () => "auto" },
+					settingsManager: {
+						getFullscreenCopyOnSelect: () => true,
+						getFullscreenWheelScrollLines: () => "auto",
+						getSmoothStreaming: () => true,
+						getSmoothStreamingFps: () => 90,
+					},
 				},
 			},
 			renderer,
@@ -201,6 +216,11 @@ describe("switchTuiMode component lifecycle", () => {
 		renderer.setFocus(component);
 
 		type SwitchContext = {
+			runtimeHost: {
+				session: {
+					settingsManager: { getSmoothStreaming: () => boolean; getSmoothStreamingFps: () => number };
+				};
+			};
 			renderer: ReturnType<typeof createInteractiveTui>;
 			ui: TUI;
 			fullscreenLayoutRoot: Component;
@@ -209,6 +229,9 @@ describe("switchTuiMode component lifecycle", () => {
 			extensionTerminalInputSubscriptions: Set<never>;
 		};
 		const context = Object.assign(Object.create(InteractiveMode.prototype), {
+			runtimeHost: {
+				session: { settingsManager: { getSmoothStreaming: () => true, getSmoothStreamingFps: () => 90 } },
+			},
 			renderer,
 			ui: undefined as unknown as TUI,
 			fullscreenLayoutRoot: component,
@@ -232,6 +255,13 @@ describe("switchTuiMode component lifecycle", () => {
 		// rendering static frames forever.
 		expect(dispose).not.toHaveBeenCalled();
 		expect(context.renderer.children).toEqual([component]);
+
+		// A renderer starts at its default rate, so the switch has to hand it the configured one.
+		const setMaxRenderFps = vi.spyOn(TuiMainScreen.prototype, "setMaxRenderFps");
+		expect(switchTuiMode.call(context, "regular", false)).toBe(true);
+		expect(setMaxRenderFps).toHaveBeenCalledWith(90);
+		setMaxRenderFps.mockRestore();
+		context.renderer.stop();
 	});
 });
 

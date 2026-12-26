@@ -1,3 +1,22 @@
+## 2026-12-26 - A slice without a summary keeps the largest part that fits (senpi#9737)
+
+### What changed
+
+- `resume-slice.ts`: `planResumeSlice` searches for the largest target that fits instead of halving it, on either side of the budget when the provider reported the token scale, and counts the session's first message, which every compaction keeps.
+- `switch-admission.ts`: `pendingSwitchKeepRecentTokens` takes the transcript in both units.
+
+### Why
+
+- Halving kept about half of what fitted.
+
+### Why an extension could not handle it
+
+- This is the builtin compaction's own planning.
+
+### Expected merge conflict zones
+
+- LOW: fork-only files.
+
 ## 2026-12-25 - No tool result vanishes from a summary's input (senpi#9716)
 
 ### What changed

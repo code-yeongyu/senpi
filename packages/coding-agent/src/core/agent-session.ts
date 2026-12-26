@@ -143,6 +143,7 @@ import {
 	calculateContextTokens,
 	collectEntriesForBranchSummary,
 	compact,
+	contextKeepBudgetTokens,
 	estimateContextTokens,
 	estimateProjectedContextTokens,
 	estimateTokens,
@@ -152,6 +153,7 @@ import {
 	type RequestPrefix,
 	resolveThresholdContextTokens,
 	shouldCompact,
+	trustedUsageIndex,
 } from "./compaction/index.ts";
 import { CompactionLifecycleCoordinator, type CompactionLifecycleState } from "./compaction/lifecycle.ts";
 import { isTurnStuckOnContextOverflow } from "./compaction/stuck-overflow.ts";
@@ -327,7 +329,7 @@ import type {
 	SessionHoldRecord,
 	ToolChildJob,
 } from "./extensions/types.ts";
-import { normalizeToolExposure, RUNTIME_EXTENSION_PATH, SESSION_CONTROL_DELIVERY_TYPE } from "./extensions/types.ts";
+import { RUNTIME_EXTENSION_PATH, SESSION_CONTROL_DELIVERY_TYPE } from "./extensions/types.ts";
 import { createUserActivitySource, emitUserActivity, type UserActivityKind } from "./extensions/user-activity.ts";
 import { extensionFailureFields } from "./extensions/user-facing-error.ts";
 import { deliveryIdOf, isNoticeDelivery, writtenDeliveryIds } from "./delivery-ids.ts";
@@ -1996,7 +1998,7 @@ export class AgentSession {
 	private _pendingModelSwitch: PendingModelSwitch | undefined;
 	// Reported tokens per estimated token when the pending switch was admitted (senpi#3447).
 	private _pendingSwitchTokenScale = 1;
-	private _resumeSlice: ResumeSlicePlan | undefined;
+	private _resumeSliceEvent: Extract<AgentSessionEvent, { type: "resume_context_reduced" }> | undefined;
 	// A retry continuation immediately follows an accepted compaction. Its first
 	// response must not retrigger threshold compaction from stale provider usage.
 	private _skipNextPostRetryCompactionCheck = false;
@@ -5972,9 +5974,7 @@ export class AgentSession {
 				notice: this._resumeCompactionRequirement.notice,
 			});
 		}
-		if (this._resumeSlice !== undefined) {
-			listener(this._resumeSliceEvent(this._resumeSlice));
-		}
+		if (this._resumeSliceEvent !== undefined) listener(this._resumeSliceEvent);
 		if (this._standingRecovery !== undefined) listener(this._standingRecovery);
 		for (const source of this.settingsManager.getSelectedSettingsSources()) {
 			listener({ type: "settings_source_selected", ...source });
@@ -6637,8 +6637,7 @@ export class AgentSession {
 	 * Get all configured tools with normalized exposure metadata and source metadata.
 	 */
 	getAllTools(): ToolInfo[] {
-		return toolInfosOf(
-			this._toolDefinitions,
+		return toolInfosOf(this._toolDefinitions, () =>
 			registeredEvalOnlyToolNames(
 				armedEvalOnlyToolNames(this._evalOnlyToolNames, this._toolRegistry),
 				this._toolRegistry,
@@ -6791,9 +6790,8 @@ export class AgentSession {
 
 	private _callableToolNames(): string[] {
 		const names = this.agent.state.tools.map((tool) => tool.name);
-		for (const [name, { definition }] of this._toolDefinitions) {
-			const exposure = normalizeToolExposure(definition);
-			if (exposure.exposure === "search" && exposure.allowLazyActivation) names.push(name);
+		for (const tool of this.getAllTools()) {
+			if (tool.exposure === "search" && tool.allowLazyActivation) names.push(tool.name);
 		}
 		return [...names, ...this._toolSearchCatalogNames()];
 	}
@@ -7648,7 +7646,11 @@ export class AgentSession {
 			throw error;
 		}
 
-		if (options?.source !== "extension" && this._compactionAbortController !== undefined) {
+		if (
+			options?.source !== "extension" &&
+			this._compactionAbortController !== undefined &&
+			!(this.isStreaming && options?.streamingBehavior !== undefined)
+		) {
 			options?.preflightResult?.(false);
 			throw new Error(
 				"Cannot submit a prompt while compaction is in progress. Wait for compaction to finish and retry.",
@@ -7730,8 +7732,14 @@ export class AgentSession {
 		// its follow-up queue and acknowledge immediately instead of waiting on the
 		// wake's session-work barrier (senpi#9274). Ordinary user-turn prompts remain fail-closed.
 		const queueBehavior = options?.streamingBehavior ?? (wakeTurnActive ? "followUp" : undefined);
+		// A compaction in the middle of a turn returns to that turn, which then takes its queue: input that names how to
+		// join is queued, as steer() and followUp() do (senpi#9593).
+		const compactsMidTurn =
+			this.isStreaming && this._compactionAbortController !== undefined && options?.streamingBehavior !== undefined;
 		const canQueueWhileStreaming =
-			(this.isStreaming || startWasPending || wakeTurnActive) && !this.isCompacting && queueBehavior !== undefined;
+			(this.isStreaming || startWasPending || wakeTurnActive) &&
+			(!this.isCompacting || compactsMidTurn) &&
+			queueBehavior !== undefined;
 		// Auto-compaction claims only _autoCompactionAbortController, which the
 		// admission guard above deliberately ignores so background compaction never
 		// rejects typed input. Without a queue route that message matched no branch
@@ -11495,9 +11503,13 @@ export class AgentSession {
 		if (projection.usable || projection.verdict !== "fits-after-compaction")
 			return charged(projection.liveContextTokens);
 		const source = await this.sessionManager.getBranch(undefined, { forCompaction: true });
-		const plan = planResumeSlice({ entries: source, projection, tokenScale });
+		const plan = planResumeSlice({
+			entries: source,
+			projection,
+			...(charge.downswitch ? { tokenScale } : {}),
+		});
 		if (!plan) return charged(projection.liveContextTokens);
-		await this.applyResumeSlice(plan, source);
+		await this.applyResumeSlice(plan, source, model);
 		return charged(this._projectSwitchFit(model, tokenScale).liveContextTokens);
 	}
 
@@ -11540,6 +11552,23 @@ export class AgentSession {
 	 */
 	private _persistedContextInMemory(): AgentMessage[] | undefined {
 		const branch = this.sessionManager.getBranchStructure();
+		return this._withBodiesInMemory(buildSessionContext(branch, this.sessionManager.getLeafId()).messages);
+	}
+
+	/**
+	 * The persisted context as a token estimate reads it, without IO; undefined when a body it reads is only in the file.
+	 * A trusted usage measured every message up to its own, so those come as their structure, without a body (senpi#9702).
+	 */
+	private _persistedProjectionToEstimate(): SessionProjection | undefined {
+		const branch = this.sessionManager.getBranchStructure();
+		const projection = buildSessionProjection(branch, this.sessionManager.getLeafId());
+		const unmeasuredFrom = (trustedUsageIndex(projection, branch) ?? -1) + 1;
+		const unmeasured = this._withBodiesInMemory(projection.messages.slice(unmeasuredFrom));
+		return unmeasured && { ...projection, messages: [...projection.messages.slice(0, unmeasuredFrom), ...unmeasured] };
+	}
+
+	/** `structure` (whole projected entries) with its bodies, or undefined when one is only in the session file. */
+	private _withBodiesInMemory(structure: readonly AgentMessage[]): AgentMessage[] | undefined {
 		const store = this.sessionManager.getResidentStore();
 		const runtimeByEntry = new Map<string, AgentMessage[]>();
 		for (const message of this._runtimeMessages()) {
@@ -11548,7 +11577,7 @@ export class AgentSession {
 		}
 		const seenPerEntry = new Map<string, number>();
 		let missing = false;
-		const messages = buildSessionContext(branch, this.sessionManager.getLeafId()).messages.map((message) => {
+		const messages = structure.map((message) => {
 			const entryId = getSessionContextEntryId(message);
 			const position = entryId === undefined ? 0 : (seenPerEntry.get(entryId) ?? 0);
 			if (entryId !== undefined) seenPerEntry.set(entryId, position + 1);
@@ -11563,11 +11592,6 @@ export class AgentSession {
 			return runtime ?? message;
 		});
 		return missing ? undefined : messages;
-	}
-
-	/** The session's context: from memory when it is all there, otherwise read with its bodies (senpi#3968). */
-	private async _readPersistedContext(): Promise<AgentMessage[]> {
-		return this._persistedContextInMemory() ?? (await this.sessionManager.buildSessionContext()).messages;
 	}
 
 	/** The leaf's projection: its structure from the branch, its messages the runtime's context (senpi#3968). */
@@ -11631,24 +11655,28 @@ export class AgentSession {
 		if (pending === undefined) return false;
 		if (!this.model) throw new RequiredCompactionError();
 
+		// The post-compaction transcript has no reported usage yet, so it is charged
+		// at the ratio the switch was admitted on (senpi#3447).
+		const tokenScale = this._pendingSwitchTokenScale;
+		const context = this._switchContextMessages();
 		await this._runPrePromptCompaction(
 			assistantMessage,
 			skipAbortedCheck,
 			inlineReason,
 			false,
 			false,
-			pendingSwitchKeepRecentTokens(pending.projection),
+			pendingSwitchKeepRecentTokens(pending.projection, {
+				chargedTokens: chargeContextTokens(context, tokenScale),
+				keepBudgetTokens: contextKeepBudgetTokens(context),
+			}),
 		);
 
-		// The post-compaction transcript has no reported usage yet, so it is charged
-		// at the ratio the switch was admitted on (senpi#3447).
-		const tokenScale = this._pendingSwitchTokenScale;
 		let projection = this._projectSwitchFit(pending.model, tokenScale);
 		if (!projection.usable) {
 			const source = await this.sessionManager.getBranch(undefined, { forCompaction: true });
 			const plan = planResumeSlice({ entries: source, projection, tokenScale });
 			if (plan) {
-				await this.applyResumeSlice(plan, source);
+				await this.applyResumeSlice(plan, source, pending.model);
 				projection = this._projectSwitchFit(pending.model, tokenScale);
 			}
 		}
@@ -11720,8 +11748,11 @@ export class AgentSession {
 		this._resumeCompactionRequirement = createResumeCompactionRequirement(projection);
 	}
 
-	/** Reduce an over-window restored context deterministically while the recorded transcript stays intact. */
-	async applyResumeSlice(plan: ResumeSlicePlan, source?: SessionEntry[]): Promise<void> {
+	/**
+	 * Reduce an over-window context deterministically while the recorded transcript stays intact. `switchedTo` is the
+	 * model a switch or a fallback fits it to; a restored session names none.
+	 */
+	async applyResumeSlice(plan: ResumeSlicePlan, source?: SessionEntry[], switchedTo?: Model<Api>): Promise<void> {
 		// The restored context this slice replaces is the agent's, so its user turns name the reply language.
 		this.sessionManager.appendCompaction(
 			plan.summary,
@@ -11734,23 +11765,19 @@ export class AgentSession {
 			source,
 		);
 		this.agent.state.messages = (await this.sessionManager.buildSessionContext()).messages;
-		this._resumeSlice = plan;
+		this._resumeSliceEvent = {
+			type: "resume_context_reduced",
+			tokensBefore: plan.tokensBefore,
+			tokensAfter: plan.tokensAfter,
+			droppedEntries: plan.droppedEntries,
+			notice: resumeSliceNotice(plan, switchedTo),
+		};
 		this._sessionLogger.info("resume_context_reduced", {
 			count: plan.droppedEntries,
 			tokensBefore: plan.tokensBefore,
 			tokensAfter: plan.tokensAfter,
 		});
-		this._emit(this._resumeSliceEvent(plan));
-	}
-
-	private _resumeSliceEvent(plan: ResumeSlicePlan): AgentSessionEvent {
-		return {
-			type: "resume_context_reduced",
-			tokensBefore: plan.tokensBefore,
-			tokensAfter: plan.tokensAfter,
-			droppedEntries: plan.droppedEntries,
-			notice: resumeSliceNotice(plan),
-		};
+		this._emit(this._resumeSliceEvent);
 	}
 
 	private _getSwitchFitCharge(model: Model<Api>): SwitchFitCharge {
@@ -13716,7 +13743,7 @@ export class AgentSession {
 			return compacted;
 		}
 		const contextTokens = this._estimatePrePromptContextTokens(
-			this._persistedContextInMemory() ?? (await this._readPersistedContext()),
+			this._persistedProjectionToEstimate() ?? (await this.sessionManager.buildSessionProjection()),
 		);
 
 		// Under a virtual selection, the physical model of the latest response supplies the limits;
@@ -13745,28 +13772,16 @@ export class AgentSession {
 		throw new RequiredCompactionError();
 	}
 
-	/** Share resume's branch provenance rule without projecting trusted usage on every request. */
-	private _estimatePrePromptContextTokens(persisted: readonly AgentMessage[], additions: readonly AgentMessage[] = []): number {
-		// Structure from the branch, text from the session's context (senpi#3968).
-		const branch = this.sessionManager.getBranchStructure();
-		const messages = [...persisted, ...additions];
-		const estimate = estimateContextTokens(messages);
-		const usageMessage = estimate.lastUsageIndex === null ? undefined : messages[estimate.lastUsageIndex];
-		const usageEntryId = usageMessage ? getSessionContextEntryId(usageMessage) : undefined;
-		// No trusted usage measures the request prefix: project it (senpi#3159).
-		let needsProjection = estimate.lastUsageIndex === null;
-		for (let i = branch.length - 1; i >= 0 && !needsProjection; i--) {
-			const entry = branch[i];
-			if (usageEntryId !== undefined && entry.id === usageEntryId) break;
-			if (entry.type === "compaction" || entry.type === "context_edit") {
-				needsProjection = true;
-				break;
-			}
-		}
-		if (!needsProjection) return estimate.tokens;
-
-		const projection = buildSessionProjection(branch, this.sessionManager.getLeafId());
-		return estimateProjectedContextTokens({ ...projection, messages }, branch, this._requestPrefix()).tokens;
+	/** Tokens of the persisted context and `additions`, by resume's branch provenance rule (senpi#3159). */
+	private _estimatePrePromptContextTokens(
+		persisted: SessionProjection,
+		additions: readonly AgentMessage[] = [],
+	): number {
+		return estimateProjectedContextTokens(
+			{ ...persisted, messages: [...persisted.messages, ...additions] },
+			this.sessionManager.getBranchStructure(),
+			this._requestPrefix(),
+		).tokens;
 	}
 
 	/** The system prompt and tool schemas the next provider request carries ahead of the transcript. */
@@ -13818,7 +13833,7 @@ export class AgentSession {
 		const settings = this._getCompactionSettings();
 		const reserveTokens = resolveEffectiveReserveTokens(model.contextWindow, settings);
 		// The session's context is read again after a compaction, from memory when it is all there (senpi#3968).
-		let persisted = this._persistedContextInMemory() ?? (await this._readPersistedContext());
+		let persisted = this._persistedProjectionToEstimate() ?? (await this.sessionManager.buildSessionProjection());
 		const isOversized = (): boolean => {
 			const contextTokens = this._estimatePrePromptContextTokens(persisted, [
 				...messages,
@@ -13839,7 +13854,7 @@ export class AgentSession {
 		const compacted = await this._runPrePromptCompaction(lastAssistantMessage, false, "pre_prompt");
 		if (!compacted && this._isCompactionDelegated()) return;
 		if (!compacted && this._hasSupersedingCompactionClaim()) return;
-		persisted = this._persistedContextInMemory() ?? (await this._readPersistedContext());
+		persisted = this._persistedProjectionToEstimate() ?? (await this.sessionManager.buildSessionProjection());
 		if (!compacted && !isOversized() && this._isCompactionOnCooldown()) return;
 		if (!compacted || isOversized()) {
 			throw new RequiredCompactionError();
@@ -14049,7 +14064,7 @@ export class AgentSession {
 		if (inlineReason || !usageScope.usageMatchesProjection) {
 			// A loaded entry's structure holds no text to count: the messages come from the session's context (senpi#7775).
 			contextTokens = this._estimatePrePromptContextTokens(
-				this._persistedContextInMemory() ?? (await this._readPersistedContext()),
+				this._persistedProjectionToEstimate() ?? (await this.sessionManager.buildSessionProjection()),
 			);
 		} else {
 			const directContextTokens = assistantMessage.usage ? calculateContextTokens(assistantMessage.usage) : 0;
@@ -14258,7 +14273,7 @@ export class AgentSession {
 		if (!model || !settings.enabled) return false;
 
 		const contextTokens = this._estimatePrePromptContextTokens(
-			this._persistedContextInMemory() ?? (await this._readPersistedContext()),
+			this._persistedProjectionToEstimate() ?? (await this.sessionManager.buildSessionProjection()),
 		);
 		// An explicit user prompt passes the proactive policy in the compaction
 		// extension's before_agent_start, which automatic continuations never emit.
@@ -15183,12 +15198,15 @@ export class AgentSession {
 					},
 				},
 				compact: (options) => {
+					void (async () => {
+					for (let invalidatedReruns = 0; ; invalidatedReruns++) {
+					this._compactionInvalidated = false;
 					const admission = this._claimPendingCompactionAdmission();
 					const controller = admission.controller;
 					const requestId = randomUUID();
-					void (async () => {
 						let outcome: "completed" | "failed" | "aborted" = "failed";
 						let compactionCompleted = false;
+						let rerun = false;
 						// Delivered once, after the operation settles: a throwing callback is the caller's own failure, never
 						// a second terminal callback or a compaction failure (senpi#7482 review).
 						let terminal:
@@ -15263,6 +15281,30 @@ export class AgentSession {
 								}
 							}
 						}
+						// A model change cancelled the summary a paused run waits for: it is made again on the new model, or the
+						// run would end without an answer (senpi#9649). The caller hears of the last attempt only.
+						if (
+							options?.continuesRun &&
+							outcome === "aborted" &&
+							this._compactionInvalidated &&
+							this._pendingCompactionAdmission === admission &&
+							invalidatedReruns < MAX_INVALIDATED_COMPACTION_RERUNS &&
+							!ledger.endedByPerson &&
+							!this._disposed
+						) {
+							this._sessionLogger.info("compaction_rerun_after_invalidation", {
+								reason: "extension",
+								rerun: invalidatedReruns + 1,
+							});
+							rerun = true;
+							continue;
+						}
+						if (options?.continuesRun && outcome === "aborted" && this._compactionInvalidated && !ledger.endedByPerson)
+							this._emit({
+								type: "continuation_error",
+								errorMessage:
+									"The model changed again while the conversation was being summarized, so your last message was not answered. Send it again.",
+							});
 						// Aborted after the summary was written: the caller must not go on with the run.
 						if (options?.continuesRun && terminal?.kind === "complete" && ledger.endedByPerson)
 							terminal = { kind: "error", error: new CompactionAbortError() };
@@ -15281,8 +15323,10 @@ export class AgentSession {
 							}
 							this._releasePendingCompactionAdmission(admission, outcome);
 							if (compactionCompleted) this._resumeQueuedMessagesAfterCompaction();
-							if (options?.continuesRun) this._settleCompactedRun();
+							if (options?.continuesRun && !rerun) this._settleCompactedRun();
 						}
+						return;
+					}
 					})();
 				},
 				beginCompaction: (options) => this._beginExtensionCompactionFeedback(options.reason),
@@ -16561,7 +16605,7 @@ export class AgentSession {
 		const model = this.model;
 		const compactionSettings = this._getCompactionSettings();
 		const contextTokens = this._estimatePrePromptContextTokens(
-			this._persistedContextInMemory() ?? (await this._readPersistedContext()),
+			this._persistedProjectionToEstimate() ?? (await this.sessionManager.buildSessionProjection()),
 		);
 		if (
 			compactionSettings.enabled &&

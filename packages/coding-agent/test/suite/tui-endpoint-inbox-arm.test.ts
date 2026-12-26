@@ -28,6 +28,7 @@ vi.mock("../../src/core/extensions/builtin/config-reload/watch-event-source.ts",
 	};
 });
 
+import { execFileSync } from "node:child_process";
 import { readdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -111,6 +112,51 @@ describe.skipIf(process.platform === "win32")("tui endpoint: inbox watch arms af
 		expect(event.reasons).toContain("inbox");
 		expect(passes).toEqual([[], ["d-early"]]);
 		expect(deliveries(inboxDir)).toEqual([]);
+	});
+
+	// A sandbox that refuses FSEvents (macOS Seatbelt without com.apple.FSEvents) never confirms the watch;
+	// the inbox must still report new entries without waiting for an unrelated wake edge.
+	it("polls the inbox quietly when the watch never confirms", async () => {
+		const inboxDir = await mkdtemp(join(tmpdir(), "senpi-inbox-poll-"));
+		cleanups.push(() => rm(inboxDir, { recursive: true, force: true }));
+		const errors: unknown[] = [];
+		const changed = Promise.withResolvers<void>();
+		watchSeam.deaf = true;
+		const watch = await watchInbox(
+			inboxDir,
+			() => changed.resolve(),
+			(error) => errors.push(error),
+		);
+		cleanups.push(() => watch.stop());
+		await within(watch.armed, 10_000, "arming to run out");
+
+		writeFileSync(join(inboxDir, "d-late"), "message");
+
+		await within(changed.promise, 3_000, "the poll to report the entry");
+		expect(errors).toEqual([]);
+	});
+
+	// An entry created in the same clock tick as the last check does not change the directory's mtime.
+	it("reports an entry that left the inbox's mtime as the last check read it", async () => {
+		const inboxDir = await mkdtemp(join(tmpdir(), "senpi-inbox-tick-"));
+		cleanups.push(() => rm(inboxDir, { recursive: true, force: true }));
+		const changed = Promise.withResolvers<void>();
+		watchSeam.deaf = true;
+		const watch = await watchInbox(
+			inboxDir,
+			() => changed.resolve(),
+			(error) => changed.reject(error),
+		);
+		cleanups.push(() => watch.stop());
+		await within(watch.armed, 10_000, "arming to run out");
+
+		const sameTick = `${inboxDir}.mtime`;
+		cleanups.push(() => rm(sameTick, { force: true }));
+		execFileSync("touch", ["-r", inboxDir, sameTick]);
+		writeFileSync(join(inboxDir, "d-same-tick"), "message");
+		execFileSync("touch", ["-r", sameTick, inboxDir]);
+
+		await within(changed.promise, 3_000, "the poll to report the entry");
 	});
 
 	it("stops arming quietly when the watch is stopped before it was confirmed", async () => {
