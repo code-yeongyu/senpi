@@ -34,6 +34,9 @@ const WORKSPACE = {
  */
 const BUDGETS = {
 	"packages/ai": {
+		// senpi#9150: the help fast path imports the legacy-provider-id rejection from this leaf; the package
+		// root it used before drags index.ts and its provider/API graph into every help launch.
+		"./legacy-provider-ids": { maxFiles: 1 },
 		"./models": {
 			// Fork: models.ts also carries credential-pool slots, models-store and catalog max lookup (21 files at the v1.0.0 sync).
 			// +1 (senpi#2893): utils/oauth-refresh-error.ts, the typed transient/permanent refresh classification auth/resolve.ts raises.
@@ -55,7 +58,14 @@ const BUDGETS = {
 			// (a rate limit with the soonest unblock time), read through provider-diagnostic.ts, which validates it
 			// against utils/provider-diagnostic-vocabulary.ts from utils/provider-diagnostic-carrier.ts. All three are
 			// dependency-free leaves. Measured with senpi#4099 in the graph: 36 files.
-			maxFiles: 36,
+			// +1 (senpi#8286): provider-diagnostic-account-pool.ts, the dependency-free leaf provider-diagnostic.ts validates
+			// an all-blocked pool's per-account list and next step with. Measured: 37 files.
+			// +2 (senpi#5107): auth/sign-out-gate.ts, the dependency-free leaf that scopes a running sign-out to one account,
+			// and auth/refused-refresh.ts, which clears a refused refresh token using only modules already in this graph.
+			// Measured: 39 files.
+			// +1 (senpi#3407): auth/oauth-refresh-continuity.ts, the dependency-free leaf oauth-refresh.ts binds a completed
+			// refresh to its tokens and compares the accounts of two credentials with. Measured: 40 files.
+			maxFiles: 40,
 			forbid: ["providers/", "models.generated.ts", "index.ts", "utils/validation.ts", "utils/typebox-helpers.ts"],
 		},
 		"./utils/*": {
@@ -64,7 +74,9 @@ const BUDGETS = {
 			// provider-error.ts and the three redactor modules (secret-redaction, secret-classifier, secret-lexer).
 			// S02c adds the two capture leaves described above. Measured: event-stream 8 files,
 			// provider-error 4; every other ./utils/* entry stays at 3.
-			overrides: { "./utils/event-stream": 8, "./utils/provider-error": 4 },
+			// senpi#2928: prompt-cache-ttl 4 adds utils/claude-sampling.ts, the one Claude sampling-rejection predicate the
+			// generator and the openai-completions compat detection share.
+			overrides: { "./utils/event-stream": 8, "./utils/provider-error": 4, "./utils/prompt-cache-ttl": 4 },
 			forbid: ["providers/", "api/", "index.ts"],
 		},
 	},
@@ -74,7 +86,8 @@ const BUDGETS = {
 		"./read-folders": { maxFiles: 10, forbid: ["packages/ai/", "agent-loop.ts", "harness/runtime/", "harness/env/"] },
 		"./harness/context": { maxFiles: 6, forbid: ["harness/runtime/", "harness/execution/", "packages/ai/"] },
 		// 6: windows-process-tree.ts, the leaf that plans Windows tree kills by creation time (senpi#2999).
-		"./harness/env/nodejs": { maxFiles: 6, forbid: ["packages/ai/", "harness/runtime/"] },
+		// 8: windows-bash.ts and shell-config.ts split Windows bash discovery and shell resolution (senpi#9098).
+		"./harness/env/nodejs": { maxFiles: 8, forbid: ["packages/ai/", "harness/runtime/"] },
 		"./harness/session": { maxFiles: 25, forbid: ["harness/runtime/", "harness/execution/", "packages/ai/src/index.ts"] },
 	},
 };

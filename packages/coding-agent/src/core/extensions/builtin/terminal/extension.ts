@@ -14,9 +14,11 @@ import {
 	replayTerminalState,
 	sessionKeyOf,
 	type TerminalExtensionState,
+	wakeForLostSource,
 } from "./extension-state.ts";
 import { currentLeaseToken, releaseTerminalLease, retireLeaseToken } from "./manifest-lease.ts";
 import { MonitorNotifier, type MonitorSpillResult } from "./monitor-notify.ts";
+import { monitorsDurable, publishMonitorWakeState } from "./monitor-wake-state.ts";
 import { appendMonitorOverflow } from "./monitor-overflow-file.ts";
 import { terminalStateDir } from "./monitor-state-dir.ts";
 import { MONITOR_STATUS_KEY } from "./monitor-status.ts";
@@ -34,6 +36,7 @@ import { createBashInputTool } from "./tools/bash-input.ts";
 import { createBashOutputTool } from "./tools/bash-output.ts";
 import { createBashResizeTool } from "./tools/bash-resize.ts";
 import { TERMINAL_CHILD_JOB_KINDS, terminalChildJob } from "./tools/child-placement.ts";
+import { stopAllTerminalWork } from "./stop-all.ts";
 import { createKillBashTool } from "./tools/kill-bash.ts";
 import { resolveForegroundWindowSeconds } from "./tools/foreground-window.ts";
 import { bindTerminalManifestWriter, createMonitorTool } from "./tools/monitor.ts";
@@ -126,8 +129,8 @@ function bindNotifiers(pi: ExtensionAPI, state: TerminalExtensionState): void {
 
 export function registerTerminalExtension(pi: ExtensionAPI): void {
 	let reducedMotion = false;
-	let agentBusy = false;
 	let stopReplay: (() => void) | undefined;
+	let stopGoalTimer: (() => void) | undefined;
 	const state: TerminalExtensionState = {
 		bundle: null,
 		settings: TERMINAL_SETTINGS_DEFAULTS,
@@ -145,7 +148,7 @@ export function registerTerminalExtension(pi: ExtensionAPI): void {
 			},
 			// Pulse only in the TUI while the agent idles on its monitors; a busy turn already has
 			// the working spinner, and non-TUI hosts would just receive extra status events.
-			animate: () => !reducedMotion && !agentBusy && state.ctx?.mode === "tui",
+			animate: () => !reducedMotion && !state.agentBusy && state.ctx?.mode === "tui",
 		}),
 		ctx: undefined,
 		shellPath: undefined,
@@ -159,7 +162,10 @@ export function registerTerminalExtension(pi: ExtensionAPI): void {
 		digestSlot: createDigestSlot(),
 		generation: 0,
 		restoreInFlight: Promise.resolve(),
+		onMonitorDurability: () => publishMonitorWakeState(pi, state),
 		parked: false,
+		agentBusy: false,
+		lostWakeTimer: undefined,
 	};
 	bindNotifiers(pi, state);
 	const toolCtx = buildToolContext(pi, state);
@@ -177,19 +183,32 @@ export function registerTerminalExtension(pi: ExtensionAPI): void {
 	pi.registerTool(createMonitorTool(toolCtx));
 	registerRestoreDigestRenderer(pi);
 
+	// A full stop (oh-my-openagent#14390): every session and watch ends, and the restore manifest is emptied so a
+	// reopen brings none of them back (the same record a graceful close leaves). A restore still in flight finishes
+	// first, as on a close, so no restored monitor is adopted after the manifest was emptied.
+	pi.on("session_stop", async () => {
+		await state.restoreInFlight;
+		const described = new Map(state.bundle?.backgroundSnapshot().map((entry) => [entry.id, entry.description]));
+		const { monitors, shells, failed } = await stopAllTerminalWork(toolCtx);
+		await state.manifestWriter?.recordClosed();
+		const named = shells.map((shell) => ({ ...shell, label: described.get(shell.id) ?? shell.label }));
+		return { stopped: [...monitors, ...named], failed };
+	});
+
 	pi.on("session_start", async (event, ctx) => {
 		state.ctx = ctx;
-		const settingsManager = SettingsManager.create(ctx.cwd, ctx.agentDir);
+		const settingsManager = SettingsManager.create(ctx.cwd, ctx.agentDir, { projectTrusted: ctx.isProjectTrusted() });
 		state.settings = loadTerminalSettings(settingsManager);
 		state.shellPath = settingsManager.getShellPath();
 		reducedMotion = settingsManager.getReducedMotion();
-		agentBusy = false;
+		state.agentBusy = false;
 		bindNotifiers(pi, state);
 		const sessionKey = sessionKeyOf(ctx);
 		if (event.reason === "reload") {
 			const claimed = sessionKey === undefined ? undefined : claimParkedBundle(sessionKey);
 			if (claimed) {
-				await state.bundle?.teardown();
+				// A reload that failed starts this same instance again: it claims back the bundle it parked (senpi#9485).
+				if (state.bundle !== claimed) await state.bundle?.teardown();
 				state.bundle = claimed;
 			}
 		} else {
@@ -199,35 +218,50 @@ export function registerTerminalExtension(pi: ExtensionAPI): void {
 		}
 		state.bundle ??= createBundle(state);
 		state.bundle.monitors.setRunawayGuard(state.settings.monitorRunaway);
+		stopGoalTimer?.();
+		stopGoalTimer = pi.events?.on("goal_continuation_timer_state", (data) => {
+			if (!state.bundle) return;
+			state.bundle.goalTimerArmed =
+				typeof data === "object" && data !== null && "armed" in data && data.armed === true;
+			wakeForLostSource(state);
+		});
 		state.bundle.bind(bundleSinks(pi, state));
 		stopReplay?.();
 		stopReplay = pi.events?.on(EXTENSION_RPC_SUBSCRIBED_CHANNEL, (reply) => {
-			if (typeof reply === "function" && state.bundle) replayTerminalState(state.bundle, (event) => reply(event));
+			if (typeof reply === "function" && state.bundle)
+				replayTerminalState(state.bundle, monitorsDurable(state), (event) => reply(event));
 		});
 		const holdsLease = sessionKey !== undefined && currentLeaseToken(encodedSessionId(sessionKey)) !== undefined;
 		if (event.reason === "reload" && holdsLease) {
 			// Park/claim and the lease stay untouched: the same pid keeps holding it. The
 			// reload generation only rebinds the recorder so manifest coverage continues.
 			if (sessionKey !== undefined && terminalStateDir(ctx) !== undefined) {
-				const writer = new TerminalManifestWriter({ session: ctx.sessionManager });
+				const writer = new TerminalManifestWriter({
+					session: ctx.sessionManager,
+					onPersistFailure: state.onMonitorDurability,
+				});
 				// SF-2: seed from disk so the first post-reload write keeps the pre-reload entries.
 				await writer.seedFromDisk();
 				state.manifestWriter = writer;
 				state.recordedBackgroundIds.clear();
 				bindTerminalManifestWriter(sessionKey, writer);
+				state.onMonitorDurability();
 			}
-		} else if (sessionKey !== undefined) {
+		} else if (sessionKey !== undefined && event.sizesOnly !== true) {
+			// A sizes-only startup (`--print-prompt-sizes`) inspects; it never takes the session's terminal lease or
+			// restores (and possibly kills) the processes its manifest names (senpi#4104).
 			await startPersistence({ pi, state, toolCtx, sessionKey });
 		}
 		syncToolset(pi, state);
 	});
 
 	pi.on("agent_start", () => {
-		agentBusy = true;
+		state.agentBusy = true;
+		state.bundle?.unseenAgeIds.clear();
 	});
 
 	pi.on("agent_end", () => {
-		agentBusy = false;
+		state.agentBusy = false;
 	});
 
 	pi.on("session_parked", () => {
@@ -249,7 +283,7 @@ export function registerTerminalExtension(pi: ExtensionAPI): void {
 	});
 
 	pi.on("input", (event) => {
-		if (event.source === "extension") return;
+		if (event.source === "extension" || event.source === "session_control") return;
 		state.monitorNotifier?.noteActivity();
 		flushRestoreDigest(pi, state);
 		const resumed = state.bundle?.monitors.resume() ?? [];
@@ -273,12 +307,15 @@ export function registerTerminalExtension(pi: ExtensionAPI): void {
 				})}`,
 			};
 		},
-		{ previewSafe: true },
+		{ previewSafe: true, policySafe: true },
 	);
 
 	pi.on("session_shutdown", async (event, ctx) => {
 		stopReplay?.();
 		stopReplay = undefined;
+		stopGoalTimer?.();
+		stopGoalTimer = undefined;
+		clearTimeout(state.lostWakeTimer);
 		state.monitorNotifier?.dispose();
 		state.monitorNotifier = null;
 		state.notifier = null;

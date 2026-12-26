@@ -113,6 +113,126 @@ export function blendWorkingStatusShimmerRgbColor(
 	};
 }
 
+/** The theme reads of the working-status shimmer; the interactive `theme` provides them. */
+export interface WorkingStatusShimmerTheme {
+	readonly name?: string;
+	getColorMode(): string;
+	getFgAnsi(color: "dim" | "text"): string;
+	fg(color: "dim" | "text", text: string): string;
+	bold(text: string): string;
+}
+
+const RGB_FOREGROUND_PATTERN = /\x1b\[38;2;(\d+);(\d+);(\d+)m/;
+
+const DARK_DEFAULT_WORKING_TEXT_RGB: WorkingStatusRgbColor = {
+	r: 229,
+	g: 229,
+	b: 231,
+};
+const LIGHT_DEFAULT_WORKING_TEXT_RGB: WorkingStatusRgbColor = {
+	r: 17,
+	g: 17,
+	b: 17,
+};
+const DARK_DEFAULT_WORKING_BASE_RGB: WorkingStatusRgbColor = {
+	r: 102,
+	g: 102,
+	b: 102,
+};
+const LIGHT_DEFAULT_WORKING_BASE_RGB: WorkingStatusRgbColor = {
+	r: 118,
+	g: 118,
+	b: 118,
+};
+
+function parseAnsiRgbForeground(ansi: string): WorkingStatusRgbColor | undefined {
+	const match = RGB_FOREGROUND_PATTERN.exec(ansi);
+	const red = match?.[1];
+	const green = match?.[2];
+	const blue = match?.[3];
+	if (red === undefined || green === undefined || blue === undefined) {
+		return undefined;
+	}
+	return {
+		r: Number.parseInt(red, 10),
+		g: Number.parseInt(green, 10),
+		b: Number.parseInt(blue, 10),
+	};
+}
+
+function truecolorShimmerPrefix(color: WorkingStatusRgbColor): string {
+	return `\x1b[1m\x1b[38;2;${color.r};${color.g};${color.b}m`;
+}
+
+type WorkingStatusShimmerPalette = {
+	readonly name: string | undefined;
+	readonly dimAnsi: string;
+	readonly textAnsi: string;
+	readonly highlight: WorkingStatusRgbColor;
+	readonly base: WorkingStatusRgbColor;
+	/** Escape of a character at intensity 0, which every character outside the shimmer band uses. */
+	readonly restPrefix: string;
+};
+
+/**
+ * Colors the shimmer of the working and hook rows. `frameShimmer()` reads the theme once per frame: a frame
+ * styles all its characters synchronously, so the theme cannot change between them. The truecolor palette
+ * parsed from the theme is kept while the values it is parsed from (theme name, `dim` and `text` escapes)
+ * stay the same.
+ */
+export class WorkingStatusShimmer {
+	private readonly theme: WorkingStatusShimmerTheme;
+	private palette: WorkingStatusShimmerPalette | undefined;
+
+	constructor(theme: WorkingStatusShimmerTheme) {
+		this.theme = theme;
+	}
+
+	/** The shimmer of one frame: `text` at `intensity`, 0 outside the band and up to 1 at its center. */
+	frameShimmer(): (text: string, intensity: number) => string {
+		const theme = this.theme;
+		if (theme.getColorMode() !== "truecolor") {
+			return (text, intensity) => {
+				if (intensity < 0.2) {
+					return theme.fg("dim", text);
+				}
+				if (intensity < 0.6) {
+					return theme.fg("text", text);
+				}
+				return theme.bold(theme.fg("text", text));
+			};
+		}
+		const { highlight, base, restPrefix } = this.truecolorPalette();
+		return (text, intensity) => {
+			const prefix =
+				intensity === 0
+					? restPrefix
+					: truecolorShimmerPrefix(blendWorkingStatusShimmerRgbColor(highlight, base, intensity * 0.9));
+			return `${prefix}${text}\x1b[39m\x1b[22m`;
+		};
+	}
+
+	private truecolorPalette(): WorkingStatusShimmerPalette {
+		const name = this.theme.name;
+		const dimAnsi = this.theme.getFgAnsi("dim");
+		const textAnsi = this.theme.getFgAnsi("text");
+		const cached = this.palette;
+		if (cached !== undefined && cached.name === name && cached.dimAnsi === dimAnsi && cached.textAnsi === textAnsi) {
+			return cached;
+		}
+		const lightTheme = name?.toLowerCase().includes("light") ?? false;
+		const highlight =
+			parseAnsiRgbForeground(dimAnsi) ??
+			(lightTheme ? LIGHT_DEFAULT_WORKING_BASE_RGB : DARK_DEFAULT_WORKING_BASE_RGB);
+		const base =
+			parseAnsiRgbForeground(textAnsi) ??
+			(lightTheme ? LIGHT_DEFAULT_WORKING_TEXT_RGB : DARK_DEFAULT_WORKING_TEXT_RGB);
+		const restPrefix = truecolorShimmerPrefix(blendWorkingStatusShimmerRgbColor(highlight, base, 0));
+		this.palette = { name, dimAnsi, textAnsi, highlight, base, restPrefix };
+		return this.palette;
+	}
+}
+
 function formatWorkingStatusTextFrame(
 	statusMessage: string,
 	animationElapsedMs: number,

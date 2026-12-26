@@ -1,3 +1,4 @@
+import { BaselineAnswer } from "./compact-admission-baseline.ts";
 import { withReceipt } from "./command-authority.ts";
 import { normalizeJsonValue } from "./json-normal-value.ts";
 import { serializeJsonLine } from "./jsonl.ts";
@@ -105,11 +106,33 @@ export class SessionEventWriter extends SessionEventWriterDestinations {
 	}
 
 	/**
+	 * The answer a request of `peer` writes through an admission baseline. Handed to a baseline the queue holds, it is
+	 * noted as the request's answer; when that baseline ended before it handed the answer out, the answer is written the
+	 * ordinary way, for the socket the request was made on (senpi#6587).
+	 */
+	baselineAnswer(peer: string, socketEpoch = this.socketEpochOf(peer)): BaselineAnswer {
+		return new BaselineAnswer(
+			(answer) => this.answered.taken(peer, answer),
+			(answer) => {
+				// Not for a socket that replaced the request's, nor for a peer with no queue: nothing there asked.
+				if (this.socketEpochOf(peer) !== socketEpoch || this.fanout.get(peer) === undefined) return false;
+				const watch = this.answered.watch(peer, typeof answer.id === "string" ? answer.id : undefined);
+				this.enqueueControl(answer, peer).catch((cause: unknown) => {
+					process.stderr.write(`senpi rpc answer of an ended baseline not written: ${String(cause)}\n`);
+				});
+				const taken = watch.answered();
+				watch.done();
+				return taken;
+			},
+		);
+	}
+
+	/**
 	 * Queue one session record for a single attached connection, outside the session's stream: it is neither retained
 	 * for later attachments nor delivered to the session's other connections. It is written only while that same
-	 * attachment still holds the session, checked again when the record leaves the queue.
+	 * attachment still holds the session and any narrower grant still applies, checked at dequeue.
 	 */
-	enqueueForAttachment(sessionId: string, connection: string, value: object): void {
+	enqueueForAttachment(sessionId: string, connection: string, value: object, allowed?: () => boolean): void {
 		if (this.sealedSessions.has(sessionId)) return;
 		const held = this.fanout.attachmentOf(connection, sessionId, false, undefined);
 		const target = this.fanout.get(connection);
@@ -121,7 +144,7 @@ export class SessionEventWriter extends SessionEventWriterDestinations {
 			undefined,
 			false,
 			held,
-			held,
+			allowed ? () => held() && allowed() : held,
 		);
 		this.requestFlush();
 	}
@@ -178,7 +201,7 @@ export class SessionEventWriter extends SessionEventWriterDestinations {
 	 * about the host. If the connection is gone the record is dropped rather than queued - a
 	 * position is worthless to a client that already left.
 	 */
-	sendOpenQueued(connection: string, record: RpcOpenQueuedEvent): void {
+	sendOpenQueued(connection: string | undefined, record: RpcOpenQueuedEvent): void {
 		// Reconstruct so desktop `refresh-senpi-events.ts` sees a literal `type:` site in this file.
 		const wire: RpcRecord = {
 			type: "queued",
@@ -186,7 +209,15 @@ export class SessionEventWriter extends SessionEventWriterDestinations {
 			position: record.position,
 			in_flight: record.in_flight,
 		};
-		const target = this.fanout.get(connection);
+		const target = connection === undefined ? undefined : this.fanout.get(connection);
+		if (connection === undefined && this.fanout.isEmpty()) {
+			const line = serializeJsonLine(wire);
+			if (this.exceedsStdioCapacity(line)) return;
+			this.records.append(this.controlQueue, wire);
+			this.markReady(this.controlQueue);
+			this.requestFlush();
+			return;
+		}
 		if (target === undefined) return;
 		target.actor.enqueue(serializeJsonLine(wire));
 		this.requestFlush();

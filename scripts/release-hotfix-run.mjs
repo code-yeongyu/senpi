@@ -58,7 +58,7 @@ export function finishHotfix({ hotfix, version, dryRun, runCommand, capture, git
 	} else {
 		log(`secret scan of the hotfix delta ${hotfix.base}..HEAD`);
 		try {
-			runCommand("gitleaks", ["git", "--no-banner", "--redact", `--log-opts=${hotfix.baseSha}..HEAD`, "."]);
+			runCommand("gitleaks", ["git", "--no-banner", "--redact", "--config", "scripts/hotfix-gitleaks.toml", `--log-opts=${hotfix.baseSha}..HEAD`, "."]);
 		} catch (error) {
 			throw new Error(`gitleaks found a secret (or could not run) in ${hotfix.base}..HEAD; nothing was pushed`, { cause: error });
 		}

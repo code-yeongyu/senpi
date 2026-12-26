@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // senpi#7839: the hotfix inputs of publish-npm.yml. Release security contract: only admin or maintain starts a hotfix,
 // it must carry a reason and an incident, it never mixes with the pinned, forced or publish-only paths, and the picks
-// preflight admitted are what the release job builds. These tests run the steps' own scripts, never a copy of them.
+// preflight admitted are what the stamp job builds. These tests run the steps' own scripts, never a copy of them.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -13,7 +13,7 @@ import { evaluateExpression, jobStep, workflowJob } from "./workflow-text.test-s
 
 const workflow = readFileSync(new URL("../.github/workflows/publish-npm.yml", import.meta.url), "utf8");
 const preflight = workflowJob(workflow, "preflight");
-const release = workflowJob(workflow, "release");
+const release = workflowJob(workflow, "stamp");
 const admission = jobStep(preflight, "Admit the hotfix dispatch");
 const scriptOf = (step) => step.match(/run: \|\n([\s\S]*)/)?.[1].replace(/^ {10}/gm, "");
 const INCIDENT = "https://github.com/code-yeongyu/senpi/issues/7839";
@@ -32,7 +32,6 @@ function runAdmission(overrides = {}) {
 		HOTFIX_REASON: "crash at start",
 		HOTFIX_INCIDENT: INCIDENT,
 		RELEASE_SHA: "",
-		CI_BASIS_RECEIPT: "",
 		FORCE_TESTS: "false",
 		ACTOR: "owner",
 		TRIGGERING_ACTOR: "lane",
@@ -66,7 +65,6 @@ describe("hotfix admission step", () => {
 			[{ HOTFIX_REASON: "  " }, "hotfix_reason is empty"],
 			[{ HOTFIX_INCIDENT: "https://example.com/x" }, "hotfix_incident must be an issue URL"],
 			[{ RELEASE_SHA: "a".repeat(40) }, "cannot be combined with sha"],
-			[{ CI_BASIS_RECEIPT: "r" }, "cannot be combined with ci_basis_receipt"],
 			[{ FORCE_TESTS: "true" }, "cannot be combined with force_tests"],
 			[{ FAKE_WRITE_LOGIN: "lane" }, "lane has the 'write' role"],
 			[{ ACTOR: "bad login!" }, "is missing or not a GitHub login"],
@@ -80,7 +78,7 @@ describe("hotfix admission step", () => {
 	});
 });
 
-describe("hotfix wiring through preflight and the release job", () => {
+describe("hotfix wiring through preflight and the stamp job", () => {
 	it("passes the admitted base and picks from preflight to release.mjs, and installs a checksummed gitleaks first", () => {
 		assert.match(preflight, /hotfix_picks: \$\{\{ steps\.preflight\.outputs\.hotfix_picks \}\}/);
 		assert.match(jobStep(preflight, "Run the first-minute checks"), /ARGS\+=\(--hotfix-prs "\$HOTFIX_PRS" --hotfix-base "\$HOTFIX_BASE"\)/);

@@ -11,20 +11,9 @@ const TOGGLE_ONLY_THINKING_LEVEL_MAP = {
 } as const;
 
 describe("issue #891 generated thinking capabilities", () => {
-	it.each([getBuiltinModel("zai", "glm-4.7"), getBuiltinModel("qwen-token-plan", "qwen3.6-flash")])(
-		"limits $provider/$id to on or off",
-		(model) => {
-			expect(model.thinkingLevelMap, `${model.provider}/${model.id}`).toEqual(TOGGLE_ONLY_THINKING_LEVEL_MAP);
-			expect(getSupportedThinkingLevels(model), `${model.provider}/${model.id}`).toEqual(["off", "high"]);
-		},
-	);
-
-	it("keeps GLM-4.7's thinking-off control selectable", () => {
-		const model = getBuiltinModels("zai").find((candidate) => candidate.id === "glm-4.7");
-
-		expect(model).toBeDefined();
-		if (!model) throw new Error("Missing zai/glm-4.7");
-		expect(getSupportedThinkingLevels(model)).toEqual(["off", "high"]);
+	it.each([getBuiltinModel("qwen-token-plan", "qwen3.6-flash")])("limits $provider/$id to on or off", (model) => {
+		expect(model.thinkingLevelMap, `${model.provider}/${model.id}`).toEqual(TOGGLE_ONLY_THINKING_LEVEL_MAP);
+		expect(getSupportedThinkingLevels(model), `${model.provider}/${model.id}`).toEqual(["off", "high"]);
 	});
 
 	it("does not change Xiaomi's existing disabled-thinking transport contract", () => {

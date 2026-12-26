@@ -1,19 +1,39 @@
 import type { ExtensionAPI, ExtensionUIContext } from "../../types.ts";
 import type { ToolSearchService } from "../tool-search/service.ts";
-import { cachedToolsToCatalogEntries } from "./catalog.ts";
+import { cachedToolsToCatalogEntries, type McpToolCatalogEntry } from "./catalog.ts";
 import type { ResolvedMcpConfig } from "./config-schema.ts";
 import { computeMcpExposurePolicy } from "./expose/policy.ts";
 import type { McpSessionRegistration } from "./expose/session.ts";
 import { registerDirectMcpTools } from "./expose/session.ts";
 import { ensureMcpToolCallConnection } from "./health.ts";
 import { createMcpInvocationResolver } from "./invocation.ts";
+import type { McpToolsRefreshTarget } from "./service-tools-changed.ts";
 import type { McpConnectionEntry } from "./service-types.ts";
 import type { McpRequestOrigin } from "./request-origin.ts";
 import { connectAndRefreshMcpCatalog, prepareMcpAuthentication } from "./startup-race.ts";
 
 type McpToolRegistrar = Pick<ExtensionAPI, "getActiveTools" | "setActiveTools" | "registerTool">;
 
+/** Reuse definitions only within this binding and only for a server change.
+ * Read the registration at publish time so concurrent changes see the newest definitions. */
+export function mcpRefreshTarget(
+	binding: {
+		readonly pi: McpToolRegistrar;
+		readonly registeredIdentities: ReadonlyMap<string, string>;
+		readonly registration: McpSessionRegistration | undefined;
+	},
+	entry: McpConnectionEntry,
+	publish: (previous: McpSessionRegistration | undefined) => Promise<void>,
+): McpToolsRefreshTarget {
+	return {
+		pi: binding.pi,
+		registeredIdentity: () => binding.registeredIdentities.get(entry.key),
+		register: () => publish(binding.registration),
+	};
+}
+
 export interface McpServiceDirectToolRegistrationOptions {
+	readonly previous?: McpSessionRegistration;
 	readonly requestOrigin?: (
 		entry: McpConnectionEntry,
 		caller?: { readonly sessionManager?: object },
@@ -26,6 +46,14 @@ export interface McpServiceDirectToolRegistrationOptions {
 	readonly sessionManager?: object;
 	readonly servesSession?: (sessionManager: object | undefined) => boolean;
 	readonly publishCurrent?: () => Promise<void>;
+	/** The mapped tool names this session registered for one server (server-side tool name -> model name). */
+	readonly registeredToolNames?: (server: string) => ReadonlyMap<string, string>;
+	/** Activate registered tools by name in this session (search mode promotions). */
+	readonly activateTools?: (names: readonly string[]) => void;
+	/** This session's active tool names, read now. */
+	readonly activeToolNames?: () => readonly string[];
+	/** The registered gateway tool name for a proxy-exposed server, when one is registered. */
+	readonly proxyGatewayName?: (server: string) => string | undefined;
 }
 
 export async function registerMcpServiceDirectTools(
@@ -42,7 +70,42 @@ export async function registerMcpServiceDirectTools(
 			const serverConfig = config.servers[entry.name]?.config;
 			const claim = entry.startupCatalogClaim;
 			const startupCatalogPending = claim?.ownsRegistration() === true;
-			const invocation = createMcpInvocationResolver({
+			const offeredCatalog =
+				entry.credentialsCurrent?.() === false
+					? undefined
+					: startupCatalogPending
+						? claim?.cachedCatalog
+						: entry.cachedCatalog;
+			const catalogUnconfirmed = offeredCatalog !== undefined && offeredCatalog !== entry.confirmedCatalog;
+			let invocation: ReturnType<typeof createMcpInvocationResolver>;
+			const currentEntries = (): readonly McpToolCatalogEntry[] => {
+				if (
+					serverConfig === undefined ||
+					entry.credentialsCurrent?.() === false ||
+					entry.cachedCatalog === undefined ||
+					!entry.cacheRefreshedAfterConnect ||
+					entry.catalogGeneration !== entry.connection.generation ||
+					entry.connection.state !== "connected"
+				) {
+					return [];
+				}
+				return cachedToolsToCatalogEntries(
+					entry.name,
+					entry.cachedCatalog,
+					entry.connection,
+					serverConfig.requestTimeoutMs,
+					() => connectAndRefreshMcpCatalog(entry, serverConfig),
+					{
+						agentDir: entry.agentDir,
+						artifacts: entry.artifacts,
+						ensureFresh: () => entry.authPlan?.refresh?.ensureFresh().then(() => undefined) ?? Promise.resolve(),
+						outputGuard: config.settings.outputGuard,
+						invocation,
+						requestOrigin: (caller) => options.requestOrigin?.(entry, caller),
+					},
+				);
+			};
+			invocation = createMcpInvocationResolver({
 				owner: entry,
 				sink: { logger: entry.logger },
 				configuration: entry.configHash,
@@ -50,6 +113,9 @@ export async function registerMcpServiceDirectTools(
 				sessionManager: options.sessionManager,
 				servesSession: options.servesSession,
 				isCurrent: () => entry.isCurrent?.() !== false && options.isCurrent?.(entry) !== false,
+				seededCatalog: entry.seededCatalog === true,
+				listRead: () => entry.cacheRefreshedAfterConnect && entry.catalogGeneration === entry.connection.generation,
+				activateTools: options.activateTools,
 				ready: async () => {
 					if (!(await prepareMcpAuthentication(entry))) return;
 					if (entry.isCurrent?.() === false || options.isCurrent?.(entry) === false) return;
@@ -69,46 +135,36 @@ export async function registerMcpServiceDirectTools(
 					await options.publishCurrent?.();
 				},
 				current: (tool) => {
-					if (
-						serverConfig === undefined ||
-						entry.credentialsCurrent?.() === false ||
-						entry.cachedCatalog === undefined ||
-						!entry.cacheRefreshedAfterConnect ||
-						entry.catalogGeneration !== entry.connection.generation ||
-						entry.connection.state !== "connected"
-					) {
-						return undefined;
-					}
-					const current = cachedToolsToCatalogEntries(
-						entry.name,
-						entry.cachedCatalog,
-						entry.connection,
-						serverConfig.requestTimeoutMs,
-						() => connectAndRefreshMcpCatalog(entry, serverConfig),
-						{
-							agentDir: entry.agentDir,
-							artifacts: entry.artifacts,
-							ensureFresh: () =>
-								entry.authPlan?.refresh?.ensureFresh().then(() => undefined) ?? Promise.resolve(),
-							outputGuard: config.settings.outputGuard,
-							invocation,
-							requestOrigin: (caller) => options.requestOrigin?.(entry, caller),
-						},
-					);
-					return computeMcpExposurePolicy(current, serverConfig, config.settings).filteredEntries.find(
+					if (serverConfig === undefined) return undefined;
+					return computeMcpExposurePolicy(currentEntries(), serverConfig, config.settings).filteredEntries.find(
 						(candidate) => candidate.tool === tool,
 					);
+				},
+				visibleTools: () => {
+					if (serverConfig === undefined) return [];
+					const policy = computeMcpExposurePolicy(currentEntries(), serverConfig, config.settings);
+					if (policy.mode === "proxy") {
+						const gatewayTool = options.proxyGatewayName?.(entry.name);
+						return policy.filteredEntries.map((candidate) => ({
+							entry: candidate,
+							name: candidate.tool,
+							callableNow: true,
+							...(gatewayTool === undefined ? {} : { gatewayTool }),
+						}));
+					}
+					const names = options.registeredToolNames?.(entry.name) ?? new Map<string, string>();
+					const active = options.activeToolNames === undefined ? undefined : new Set(options.activeToolNames());
+					return policy.filteredEntries.map((candidate) => {
+						const name = names.get(candidate.tool) ?? candidate.tool;
+						return { entry: candidate, name, callableNow: active === undefined ? true : active.has(name) };
+					});
 				},
 			});
 			return {
 				agentDir: entry.agentDir,
 				artifacts: entry.artifacts,
-				cachedCatalog:
-					entry.credentialsCurrent?.() === false
-						? undefined
-						: startupCatalogPending
-							? claim?.cachedCatalog
-							: entry.cachedCatalog,
+				cachedCatalog: offeredCatalog,
+				catalogUnconfirmed,
 				startupCatalogPending,
 				localCatalogOnly: true,
 				invocation,
@@ -123,6 +179,6 @@ export async function registerMcpServiceDirectTools(
 			};
 		}),
 		toolSearchService,
-		{ refreshActiveSetWhenEmpty: options.refreshActiveSetWhenEmpty },
+		{ refreshActiveSetWhenEmpty: options.refreshActiveSetWhenEmpty, previous: options.previous },
 	);
 }

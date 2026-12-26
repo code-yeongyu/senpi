@@ -1,5 +1,6 @@
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it } from "vitest";
+import { contextKeepBudgetTokens } from "../../../src/core/compaction/compaction.ts";
 import { pendingSwitchKeepRecentTokens } from "../../../src/core/extensions/builtin/compaction/switch-admission.ts";
 import { buildRpcSessionState } from "../../../src/modes/rpc/rpc-session-state.ts";
 import { createHarness, type Harness } from "../harness.ts";
@@ -7,6 +8,9 @@ import { createHarness, type Harness } from "../harness.ts";
 async function seedLiveContext(harness: Harness, tokens: number): Promise<void> {
 	const timestamp = Date.now();
 	const model = harness.getModel();
+	// The large live context is what the compaction summarizes, not the session's brief: compaction pins the first
+	// user message verbatim (oh-my-openagent#9570), so a small brief leads.
+	harness.sessionManager.appendMessage({ role: "user", content: "session brief", timestamp: timestamp - 4 });
 	harness.sessionManager.appendMessage({
 		role: "user",
 		content: [{ type: "text", text: "large live context ".repeat(30_000) }],
@@ -168,9 +172,14 @@ describe("#1873 deferred model switch", () => {
 		const target = harness.getModel("372k");
 		if (!target) throw new Error("missing ordering fixture");
 		await harness.session.setModel(target);
-		const pendingKeepRecent = harness.session.pendingModelSwitch
-			? pendingSwitchKeepRecentTokens(harness.session.pendingModelSwitch.projection)
-			: undefined;
+		const projection = harness.session.pendingModelSwitch?.projection;
+		if (!projection) throw new Error("missing pending projection");
+		// The cut adds up estimates, the projection charges what the provider reported (senpi#9737).
+		const messages = harness.session.agent.state.messages;
+		const pendingKeepRecent = pendingSwitchKeepRecentTokens(projection, {
+			chargedTokens: projection.liveContextTokens,
+			keepBudgetTokens: contextKeepBudgetTokens(messages),
+		});
 		const requestedOn: string[] = [];
 		harness.setResponses([
 			(_context, _options, _state, model) => {

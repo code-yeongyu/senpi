@@ -18,7 +18,7 @@ function inspection() {
 	return {
 		platform: "win32" as NodeJS.Platform,
 		bun: "1.4.4",
-		proven: { bun: "1.4.4" } as { readonly bun: string } | false,
+		proven: { bun: ["1.4.4"] } as { readonly bun: readonly string[] } | false,
 		ipc: null as number | null | undefined,
 		isSocket: vi.fn(() => false),
 		isPipe: vi.fn(() => true),
@@ -168,8 +168,8 @@ describe("Windows private descriptor pairs (#4859)", () => {
 
 	it.each([
 		{ label: "false proof", proven: false as const, bun: "1.4.4" },
-		{ label: "version mismatch", proven: { bun: "1.4.4" }, bun: "1.4.5" },
-		{ label: "no Bun version", proven: { bun: "1.4.4" }, bun: undefined },
+		{ label: "version mismatch", proven: { bun: ["1.4.4"] }, bun: "1.4.5" },
+		{ label: "no Bun version", proven: { bun: ["1.4.4"] }, bun: undefined },
 	])("gate $label refuses pairs after receipt clearing without type inspection", ({ label: _label, ...gate }) => {
 		const runtime = { ...inspection(), ...gate };
 		expect(parseTable('{"a":[5,6]}', runtime).entries.get("a")).toBeNull();
@@ -329,8 +329,10 @@ describe("Windows private descriptor pairs (#4859)", () => {
 		const imports = [...source.matchAll(/^import .*?["']([^"']+)["'];/gm)].map((match) => match[1]);
 		// The startup stub sits between them: it spawns nothing, and it must release its filler pipes before the
 		// table is adopted (senpi#4602). The OSC 7577 hand-off precedes all of them: its in-place exec keeps
-		// inherited descriptors and re-runs whatever was evaluated before it (senpi#7493).
-		expect(imports.slice(0, 4)).toEqual([
+		// inherited descriptors and re-runs whatever was evaluated before it (senpi#7493). The dependency-free cwd guard
+		// comes first, as in the npm entry below: it spawns nothing (senpi#4170).
+		expect(imports.slice(0, 5)).toEqual([
+			"../valid-cwd.ts",
 			"../program-resume-startup.ts",
 			"./sandbox-env-setup.ts",
 			"../modes/rpc/host-startup-beacon.ts",

@@ -11,6 +11,8 @@ import {
 } from "../../src/modes/rpc/socket-transport.ts";
 
 export interface EndpointOptions {
+	/** Parent-owned directory for the endpoint socket; when set, the caller owns directory cleanup. */
+	readonly directory?: string;
 	/** Commands left unanswered, as a stalled endpoint would. */
 	readonly hold?: readonly string[];
 	/** Commands refused with the given error. */
@@ -19,13 +21,22 @@ export interface EndpointOptions {
 	readonly retained?: boolean;
 	/** The reply to an `extension_ui_response`: success by default, a refusal's error, or none at all. */
 	readonly answer?: (command: Record<string, unknown>) => { readonly error: string } | "none" | undefined;
+	/** Custom handler for `get_entries` (e.g. delayed or out-of-order responses for retry testing). */
+	readonly onGetEntries?: (
+		command: Record<string, unknown>,
+		attempt: number,
+		respond: (data: unknown) => void,
+	) => void;
 }
 
 export async function endpoint(options: EndpointOptions = {}) {
-	const directory = await mkdtemp(join(process.platform === "win32" ? tmpdir() : "/tmp", "attach-"));
+	const owned = options.directory === undefined;
+	const directory =
+		options.directory ?? (await mkdtemp(join(process.platform === "win32" ? tmpdir() : "/tmp", "attach-")));
 	const path = join(directory, "t-0123456789abcdef.sock");
 	const secret = await createSocketSecret(`${path}.secret`);
 	const commands: Array<Record<string, unknown>> = [];
+	let getEntriesAttempts = 0;
 	let peer: Socket | undefined;
 	const server = createServer((socket) => {
 		peer = socket;
@@ -54,7 +65,24 @@ export async function endpoint(options: EndpointOptions = {}) {
 					case "get_state":
 						data = { sessionId: "durable", cwd: "/fixture", isStreaming: false, pendingDialogs: [] };
 						break;
-					case "get_entries":
+					case "get_entries": {
+						getEntriesAttempts += 1;
+						if (options.onGetEntries) {
+							options.onGetEntries(command, getEntriesAttempts, (customData) => {
+								if (!socket.destroyed)
+									socket.write(
+										serializeJsonLine({
+											type: "response",
+											id: command.id,
+											command: command.type,
+											success: true,
+											data: customData,
+										}),
+									);
+							});
+							server.emit("command", command);
+							return;
+						}
 						data = {
 							entries: [
 								{
@@ -69,6 +97,7 @@ export async function endpoint(options: EndpointOptions = {}) {
 							next_before: command.before ? undefined : "history",
 						};
 						break;
+					}
 					case "subscribe_sessions":
 						data = {
 							subscriptionId: "sub",
@@ -117,7 +146,11 @@ export async function endpoint(options: EndpointOptions = {}) {
 	const close = async () => {
 		peer?.destroy();
 		await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
-		await rm(directory, { recursive: true, force: true });
+		if (owned) await rm(directory, { recursive: true, force: true });
+		else {
+			await rm(path, { force: true });
+			await rm(`${path}.secret`, { force: true });
+		}
 	};
 	return {
 		close,

@@ -21,6 +21,7 @@ import {
 	loadAnthropicSubscriptionProviderSettingsFromDisk,
 } from "./settings.ts";
 import { streamAnthropicSubscription } from "./stream.ts";
+import { projectTrustFor } from "../../../session-project-trust.ts";
 
 export { ANTHROPIC_SUBSCRIPTION_PROVIDER_ID } from "./account-management.ts";
 export type AnthropicSubscriptionExtensionDeps = {
@@ -41,6 +42,7 @@ export const anthropicSubscriptionModels = (longContext = longContextAvailable()
 		reasoning: model.reasoning,
 		input: model.input,
 		cost: model.cost,
+		...(model.releaseDate === undefined ? {} : { releaseDate: model.releaseDate }),
 		contextWindow: plannedContextWindow(model, longContext),
 		maxTokens: model.maxTokens,
 		thinkingLevelMap: {
@@ -70,6 +72,13 @@ export function registerAnthropicSubscriptionExtension(
 	deps: AnthropicSubscriptionExtensionDeps = {},
 ): void {
 	const cwd = requireAnthropicSubscriptionCwd(pi.cwd);
+	// The bound session's decided trust, looked up by its id (never through a context a disposed session leaves behind);
+	// before a session binds, or after it is gone, the launch flag or the saved decision.
+	let sessionId: string | undefined;
+	pi.on("session_start", (_event, ctx) => {
+		sessionId = ctx.sessionManager.getSessionId();
+	});
+	const projectTrusted = (): boolean => projectTrustFor({ sessionId, cwd });
 	registerClaudeAccountCommand(pi);
 	registerSessionRegistry(pi);
 	const limitRecheck = registerLimitRecheck(pi);
@@ -94,7 +103,7 @@ export function registerAnthropicSubscriptionExtension(
 			try {
 				const settings = deps.readSettings
 					? deps.readSettings()
-					: loadAnthropicSubscriptionProviderSettingsFromDisk(cwd);
+					: loadAnthropicSubscriptionProviderSettingsFromDisk(cwd, projectTrusted());
 				return settings.enabled !== false;
 			} catch {
 				return true;
@@ -112,7 +121,7 @@ export function registerAnthropicSubscriptionExtension(
 				try {
 					const settings = deps.readSettings
 						? deps.readSettings()
-						: loadAnthropicSubscriptionProviderSettingsFromDisk(cwd);
+						: loadAnthropicSubscriptionProviderSettingsFromDisk(cwd, projectTrusted());
 					return { tokenInjection: settings.tokenInjection, enabled: settings.enabled };
 				} catch {
 					return undefined;
@@ -121,8 +130,10 @@ export function registerAnthropicSubscriptionExtension(
 			claudeCli: {
 				cwd: () => cwd,
 				providerSettings: () =>
-					deps.readSettings ? deps.readSettings() : loadAnthropicSubscriptionProviderSettingsFromDisk(cwd),
-				defaultModel: () => claudeCliDefaultModel(cwd),
+					deps.readSettings
+						? deps.readSettings()
+						: loadAnthropicSubscriptionProviderSettingsFromDisk(cwd, projectTrusted()),
+				defaultModel: () => claudeCliDefaultModel(cwd, projectTrusted()),
 			},
 		}),
 	});

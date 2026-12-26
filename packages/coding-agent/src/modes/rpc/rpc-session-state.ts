@@ -6,9 +6,11 @@ import { sanitizeProviderDiagnostic } from "@earendil-works/pi-ai";
 import type { AgentAbortSource } from "../../core/agent-abort-provenance.ts";
 import type { AgentSession } from "../../core/agent-session.ts";
 import { permissionModeOf } from "../../core/permission-mode.ts";
+import { sessionQuiescence } from "../../core/session-quiescence.ts";
 import { ProjectTrustStore } from "../../core/trust-manager.ts";
 import { clientFacingIdentity } from "./client-admission-record.ts";
 import { sessionQuestionBridges } from "./connection-question-bridge.ts";
+import { EffectLedger } from "./effect-ledger.ts";
 import { observeLifecycle } from "./lifecycle-delivery.ts";
 import type { RpcSessionState } from "./rpc-types.ts";
 import { sessionUiAnswerLedger } from "./ui-answer-ledger.ts";
@@ -36,12 +38,13 @@ export function buildRpcSessionState(session: AgentSession, lastAbortSource?: Ag
 	}
 	const projectTrusted = new ProjectTrustStore(session.agentDir).get(cwd) === true;
 	const lastProviderDiagnostic = sanitizeProviderDiagnostic(session.agent.state.providerDiagnostic);
-	return {
+	const state: RpcSessionState = {
 		answeredUiRequests: sessionUiAnswerLedger(session).snapshot(),
 		paused: session.paused ?? false,
 		pausedNoticeCount: session.pausedNoticeCount ?? 0,
 		holds: session.holds ?? [],
 		...(session.engineTurnCap === undefined ? {} : { engineTurnCap: session.engineTurnCap }),
+		...(session.blockedByHistory === undefined ? {} : { blockedByHistory: session.blockedByHistory }),
 		lifecycle: observeLifecycle(session.lifecycle),
 		pendingQuestions: sessionQuestionBridges.get(session)?.pendingQuestions(),
 		pendingDialogs: sessionDialogRequests.get(session)?.snapshot() ?? [],
@@ -52,7 +55,7 @@ export function buildRpcSessionState(session: AgentSession, lastAbortSource?: Ag
 					provider: session.pendingModelSwitch.model.provider,
 					id: session.pendingModelSwitch.model.id,
 				}
-			: null,
+			: (EffectLedger.waitingModelOf(session) ?? null),
 		thinkingLevel: session.thinkingLevel,
 		...(session.thinkingSelection ? { thinkingSelection: session.thinkingSelection } : {}),
 		...(session.thinkingLevelSource === undefined ? {} : { thinkingLevelSource: session.thinkingLevelSource }),
@@ -65,12 +68,15 @@ export function buildRpcSessionState(session: AgentSession, lastAbortSource?: Ag
 		serviceTier: session.effectiveServiceTier,
 		fastMode: session.isFastModeActive(),
 		isStreaming: session.isStreaming,
+		activity: session.ownedActivity,
 		pausedHeldInputCount: session.pausedHeldInputCount,
 		runPaused: session.runPaused,
 		pause: session.pauseView,
 		isCompacting: session.isCompacting,
 		retryAttempt: session.retryAttempt,
 		...(session.retryWait === undefined ? {} : { retryWait: session.retryWait }),
+		// Read live: the interactive settings handler reassigns it mid-session.
+		streamStartTimeoutMs: session.agent.streamStartTimeoutMs ?? 0,
 		isBashRunning: session.isBashRunning,
 		steeringMode: session.steeringMode,
 		followUpMode: session.followUpMode,
@@ -79,6 +85,10 @@ export function buildRpcSessionState(session: AgentSession, lastAbortSource?: Ag
 		sessionName: session.sessionName,
 		cwd,
 		projectTrusted,
+		effectiveProjectTrust: {
+			trusted: session.settingsManager.isProjectTrusted(),
+			basis: session.settingsManager.getProjectTrustBasis(),
+		},
 		...(unwritten?.some(
 			(entry) =>
 				entry.type !== "model_change" &&
@@ -91,11 +101,18 @@ export function buildRpcSessionState(session: AgentSession, lastAbortSource?: Ag
 		followUp: typeof session.getFollowUpMessages === "function" ? [...session.getFollowUpMessages()] : [],
 		ordered: typeof session.getQueuedInputs === "function" ? session.getQueuedInputs().map(clientFacingIdentity) : [],
 		autoCompactionEnabled: session.autoCompactionEnabled,
-		messageCount: session.messages.length,
+		messageCount: session.agent.state.messages.length,
 		pendingMessageCount: session.pendingMessageCount,
 		usageTotals: session.sessionManager.getUsageTotals(),
 		contextUsage: typeof session.getContextUsage === "function" ? session.getContextUsage() : undefined,
 		favoriteModels: session.favoriteModels?.map((entry) => ({ ...entry })) ?? [],
 		scopedModels: session.scopedModels?.map((entry) => ({ ...entry })) ?? [],
 	};
+	state.quiescence = sessionQuiescence(state, {
+		inputAdmissionPending: session.externalAdmission?.hasInputWork ?? false,
+		pendingDelivery:
+			(session.externalAdmission?.hasPendingDeliveries ?? false) || (session.hasPendingBashMessages ?? false),
+		retrying: session.isRetrying ?? false,
+	});
+	return state;
 }

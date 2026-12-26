@@ -214,6 +214,9 @@ export async function recordContinuationDelivered(
 	return withGoalFileLock(ref, async (held) => {
 		const goal = await readGoalFile(ref);
 		if (!goal || (expectedGoalId !== undefined && goal.id !== expectedGoalId)) return null;
+		// A timer can hold a snapshot from before another caller persisted the stop (#5160).
+		// Only a resume may clear that stop, never delivery of the old wake.
+		if (goal.continuationStoppedDetail?.reason === "awaiting-input") return null;
 		const counted = options.countUnattended === false ? 0 : 1;
 		const next: Goal = {
 			...goal,

@@ -134,11 +134,13 @@ export class RecordRenderer extends Container {
 				const text =
 					typeof message.content === "string"
 						? message.content
-						: message.content.map((part) => (part.type === "text" ? part.text : "[image]")).join("\n");
+						: message.content.map((part) => (part.type === "text" ? part.text : `[${part.type}]`)).join("\n");
 				return new UserMessageComponent(text);
 			}
 			case "toolResult": {
-				const text = message.content.map((part) => (part.type === "text" ? part.text : "[image]")).join("\n");
+				const text = message.content
+					.map((part) => (part.type === "text" ? part.text : `[${part.type}]`))
+					.join("\n");
 				const result = new Container();
 				result.addChild(new Text(theme.fg("muted", message.toolName), 1, 0));
 				result.addChild(new Markdown(text, 1, 0, sharedMarkdownTheme()));

@@ -7,6 +7,7 @@ import {
 	DEFAULT_RUN_BUDGET_SECONDS,
 } from "../config/settings.ts";
 import type { WakeSourceState } from "../extension/wake-source-state.ts";
+import { DEFAULT_MAX_PAUSE_GRACE_MS } from "../timeouts/idle-timeout.ts";
 import type { CellDeadlineExpiry } from "./cell-deadlines.ts";
 import type {
 	EvalDetachedCellManagerOptions,
@@ -21,6 +22,7 @@ import {
 } from "./detached-cell-state.ts";
 import { detachedStatusEntries, detachedWakeSourceState } from "./detached-cell-status.ts";
 import { DetachedNotificationQueue } from "./detached-notification-queue.ts";
+import { closestCellId, EvalCellNotFoundError } from "./eval-cell-not-found.ts";
 import { SettlingCells } from "./detached-settling.ts";
 import { createManagedCell, type LiveResultProvider, type ManagedCell } from "./managed-cell.ts";
 import { SettledImageSpill } from "./settled-image-spill.ts";
@@ -36,55 +38,6 @@ export type {
 	EvalDetachedCellStatusEntry,
 } from "./detached-cell-contract.ts";
 
-export class EvalCellNotFoundError extends Error {
-	readonly code = "eval_cell_not_found";
-
-	constructor(cellId: string, suggestion?: string) {
-		super(
-			suggestion === undefined
-				? `Unknown detached eval cell "${cellId}"`
-				: `Unknown detached eval cell "${cellId}"; did you mean "${suggestion}"?`,
-		);
-		this.name = "EvalCellNotFoundError";
-	}
-}
-
-function editDistance(a: string, b: string): number {
-	let previous = Array.from({ length: b.length + 1 }, (_, index) => index);
-	for (let i = 1; i <= a.length; i++) {
-		const current = [i];
-		for (let j = 1; j <= b.length; j++) {
-			const substitution = (previous[j - 1] ?? 0) + (a[i - 1] === b[j - 1] ? 0 : 1);
-			current.push(Math.min((previous[j] ?? 0) + 1, (current[j - 1] ?? 0) + 1, substitution));
-		}
-		previous = current;
-	}
-	return previous[b.length] ?? 0;
-}
-
-/**
- * The one known id within a quarter of the mistyped id's length (at least 1 edit), or undefined when
- * none is that close or two or more tie for closest, so a suggestion never picks between candidates.
- */
-function closestCellId(cellId: string, known: Iterable<string>): string | undefined {
-	const limit = Math.max(1, Math.floor(cellId.length / 4));
-	let best: string | undefined;
-	let bestDistance = Number.POSITIVE_INFINITY;
-	let tied = false;
-	for (const candidate of known) {
-		const distance = editDistance(cellId, candidate);
-		if (distance > limit) continue;
-		if (distance < bestDistance) {
-			best = candidate;
-			bestDistance = distance;
-			tied = false;
-		} else if (distance === bestDistance) {
-			tied = true;
-		}
-	}
-	return tied ? undefined : best;
-}
-
 export class EvalDetachedCellManager {
 	readonly #onStatusChange: ((entries: readonly EvalDetachedCellStatusEntry[]) => void) | undefined;
 	readonly #onWakeSourceState: ((state: WakeSourceState) => void) | undefined;
@@ -93,6 +46,8 @@ export class EvalDetachedCellManager {
 	readonly #detached = new Map<string, ManagedCell>();
 	/** Ended cells whose final result is still settling, by id; a new cell under the id supersedes the old one. */
 	readonly #amending = new Map<string, ManagedCell>();
+	/** Ended detached cells whose completion notice was not handed to the notifier yet, with the time each ended. */
+	readonly #unannounced = new Map<ManagedCell, number>();
 	readonly #settling = new SettlingCells<ManagedCell>(() => this.#emitWakeSourceState([...this.#detached.values()]));
 	readonly #terminalSnapshots: TerminalSnapshotStore;
 	readonly #notificationQueue: DetachedNotificationQueue;
@@ -100,6 +55,9 @@ export class EvalDetachedCellManager {
 	readonly #hardLimitSeconds: number;
 	readonly #runBudgetSeconds: number;
 	readonly #maxDetachedCells: number;
+	readonly #registerRunJob: EvalDetachedCellManagerOptions["registerRunJob"];
+	/** The release of each detached cell's turn job, dropped once the cell ended. */
+	readonly #runJobs = new Map<string, () => void>();
 
 	constructor(options: EvalDetachedCellManagerOptions = {}) {
 		this.#onStatusChange = options.onStatusChange;
@@ -109,6 +67,7 @@ export class EvalDetachedCellManager {
 		this.#hardLimitSeconds = options.hardLimitSeconds ?? DEFAULT_HARD_LIMIT_SECONDS;
 		this.#runBudgetSeconds = options.runBudgetSeconds ?? DEFAULT_RUN_BUDGET_SECONDS;
 		this.#maxDetachedCells = options.maxDetachedCells ?? DEFAULT_MAX_DETACHED_CELLS;
+		this.#registerRunJob = options.registerRunJob;
 		const artifactsDir = options.artifactsDir;
 		this.#terminalSnapshots = new TerminalSnapshotStore({
 			byteBudget: options.retainedResultsBytes ?? DEFAULT_RETAINED_RESULTS_MB * 1024 * 1024,
@@ -192,6 +151,13 @@ export class EvalDetachedCellManager {
 		cell.detached = true;
 		cell.wasDetached = true;
 		this.#detached.set(cell.cellId, cell);
+		const release = this.#registerRunJob?.({
+			kind: "eval_cell",
+			id: cell.cellId,
+			...(cell.input.summary ? { description: cell.input.summary } : {}),
+			stop: () => this.#stopWithTurn(cell),
+		});
+		if (release !== undefined) this.#runJobs.set(cell.cellId, release);
 		this.#emitStatus();
 		return true;
 	}
@@ -235,6 +201,35 @@ export class EvalDetachedCellManager {
 		return this.#snapshot(live);
 	}
 
+	/**
+	 * Stop every detached cell at once, each through {@link stop}, and settle with each cell's outcome in start order.
+	 * `notice` decides what a stopped cell's completion notice does: `next-turn` (a client's background stop) waits for
+	 * the next turn instead of starting one, `wake` delivers it as usual, and `none` (a full session stop,
+	 * oh-my-openagent#14390) queues none, so the stop never wakes the session it just stopped.
+	 */
+	async stopAllDetached(
+		reason: string,
+		{ notice = "next-turn" }: { readonly notice?: "next-turn" | "wake" | "none" } = {},
+	): Promise<readonly { readonly cellId: string; readonly summary?: string; readonly error?: unknown }[]> {
+		const cells = [...this.#detached.values()].sort((a, b) => a.startedAtMs - b.startedAtMs);
+		for (const cell of cells) {
+			if (notice === "next-turn") cell.noticeNextTurn = true;
+			if (notice === "none") cell.notificationQueued = true;
+		}
+		// Dequeue first: interrupting an active run can synchronously start its next waiter.
+		for (const cell of cells) if (cell.state === "queued") this.#cancelQueued(cell, reason);
+		const results = await Promise.allSettled(cells.map(async (cell) => await this.stop(cell.cellId, reason)));
+		if (cells.length === 0) this.#emitWakeSourceState([]);
+		return cells.map((cell, index) => {
+			const result = results[index];
+			return {
+				cellId: cell.cellId,
+				...(cell.input.summary ? { summary: cell.input.summary } : {}),
+				...(result?.status === "rejected" ? { error: result.reason } : {}),
+			};
+		});
+	}
+
 	peek(cellId: string): EvalDetachedCellSnapshot {
 		const live = this.#cells.get(cellId);
 		return live === undefined ? this.#terminal(cellId) : this.#snapshot(live);
@@ -256,6 +251,20 @@ export class EvalDetachedCellManager {
 		return { live: this.liveCells(), recent: this.#terminalSnapshots.list() };
 	}
 
+	/**
+	 * Cells a teardown would cut short: live, being interrupted, or ended with their completion notice still owed. An
+	 * ended cell counts for a bounded time only: a write hook that never returns would keep its notice back forever.
+	 */
+	unfinishedCells(): readonly { readonly cellId: string; readonly language: EvalLanguage }[] {
+		const live = [...this.#cells.values()].filter((cell) => detachedCellIsActive(cell.state));
+		const owed = [...this.#unannounced]
+			.filter(([, endedAtMs]) => this.#now() - endedAtMs < DEFAULT_MAX_PAUSE_GRACE_MS)
+			.map(([cell]) => cell);
+		return [...new Set([...live, ...this.#interrupting.values(), ...owed])]
+			.sort((a, b) => a.startedAtMs - b.startedAtMs)
+			.map((cell) => ({ cellId: cell.cellId, language: cell.input.language }));
+	}
+
 	/** The cell's final snapshot: once it ended and its result has its written files. */
 	async waitForTerminal(cellId: string): Promise<EvalDetachedCellSnapshot> {
 		const cell = this.#cells.get(cellId) ?? this.#amending.get(cellId);
@@ -266,15 +275,7 @@ export class EvalDetachedCellManager {
 	}
 
 	async dispose(): Promise<void> {
-		const detached = [...this.#detached.values()];
-		// Dequeue first: interrupting an active run can synchronously start its next waiter.
-		for (const cell of detached) {
-			if (cell.state === "queued") this.#cancelQueued(cell, "Session ended; detached eval cell cancelled");
-		}
-		await Promise.allSettled(
-			detached.map(async (cell) => await this.stop(cell.cellId, "Session ended; detached eval cell cancelled")),
-		);
-		if (detached.length === 0) this.#emitWakeSourceState([]);
+		await this.stopAllDetached("Session ended; detached eval cell cancelled", { notice: "wake" });
 		await this.#notificationQueue.flush();
 		this.#cells.clear();
 		this.#terminalSnapshots.clear();
@@ -303,20 +304,26 @@ export class EvalDetachedCellManager {
 		this.#cells.delete(cell.cellId);
 		this.#refreshTerminalSnapshot(cell);
 		if (cell.wasDetached) {
+			this.#runJobs.get(cell.cellId)?.();
+			this.#runJobs.delete(cell.cellId);
 			this.#detached.delete(cell.cellId);
-			const settling =
-				cell.finalResult === undefined || cell.notificationQueued
-					? undefined
-					: { ready: cell.finalResult, onDelivered: this.#settling.hold(cell) };
+			const ready = cell.notificationQueued ? undefined : cell.finalResult;
+			const release = ready === undefined ? undefined : this.#settling.hold(cell);
 			this.#emitStatus();
 			if (!cell.notificationQueued) {
 				cell.notificationQueued = true;
+				this.#unannounced.set(cell, this.#now());
 				this.#notificationQueue.enqueue({
 					snapshot: async () => {
 						await cell.interruptOutcome?.promise;
 						return this.#snapshot(cell);
 					},
-					...settling,
+					nextTurn: () => cell.noticeNextTurn,
+					...(ready === undefined ? {} : { ready }),
+					onDelivered: () => {
+						this.#unannounced.delete(cell);
+						release?.();
+					},
 				});
 			}
 		}
@@ -341,6 +348,12 @@ export class EvalDetachedCellManager {
 			return;
 		}
 		await this.#cancel(cell, expiry.error.message);
+	}
+
+	/** Its interrupted turn stops the cell (`interrupt { background: "stop" }`): the notice waits for the next turn. */
+	async #stopWithTurn(cell: ManagedCell): Promise<void> {
+		cell.noticeNextTurn = true;
+		await this.stop(cell.cellId, "Stopped with its interrupted turn");
 	}
 
 	#cancelQueued(cell: ManagedCell, reason: string, error = new Error(reason)): void {

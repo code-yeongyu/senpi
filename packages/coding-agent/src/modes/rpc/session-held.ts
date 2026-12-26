@@ -6,6 +6,7 @@ import { holderGenerationEnded } from "./host-stalled-evidence.ts";
 import type { RpcInboundRecord } from "./rpc-types.ts";
 import { RPC_ERROR_SESSION_HELD } from "./rpc-types.ts";
 import type { RpcSessionBinding } from "./session-binding.ts";
+import { hostedDurableId } from "./session-identity-guard.ts";
 import { type RpcSessionEntry, RpcSessionRegistryError } from "./session-registry-types.ts";
 
 // Admission is conservative: a new command must pass the guard unless it is explicitly
@@ -25,6 +26,7 @@ const READ_ONLY_OR_CONTROL = new Set<RpcInboundRecord["type"]>([
 	"resolve_path",
 	"get_fork_messages",
 	"get_entries",
+	"read_extension_state",
 	"get_tree",
 	"get_last_assistant_text",
 	"get_messages",
@@ -140,6 +142,30 @@ export function sessionHeldCheck(
 	};
 }
 
+/**
+ * Whether a live standalone process - one that runs the session itself, like a TUI, not a session of another host -
+ * holds it: the holders `sessionHeldCheck` refuses an open for, without a host endpoint. Such a session is that
+ * process's, so this host must not record, keep or restore a park of it, or every later start of this endpoint adopts
+ * it again (oh-my-openagent#16533). A session another host holds is left to the paths that wait for that host.
+ */
+export async function heldByStandaloneProcess(
+	sessionFile: string,
+	sessionId: string | undefined,
+	resolveDaemonPids?: (observedStarts: ReadonlyMap<number, number | undefined>) => Promise<readonly number[]>,
+): Promise<boolean> {
+	try {
+		await sessionHeldCheck(resolveDaemonPids)(sessionFile, sessionId);
+		return false;
+	} catch (cause) {
+		if (!(cause instanceof RpcSessionRegistryError) || cause.code !== RPC_ERROR_SESSION_HELD) throw cause;
+		const holders = cause.detail?.holders;
+		return (
+			Array.isArray(holders) &&
+			holders.some((holder) => typeof holder === "object" && holder !== null && !("host_instance" in holder))
+		);
+	}
+}
+
 /** The session-command admission boundary shared by in-process and worker hosts. */
 export async function dispatchSessionBinding(
 	command: RpcInboundRecord,
@@ -154,7 +180,7 @@ export async function dispatchSessionBinding(
 		const state = entry.worker?.snapshot?.state;
 		await assertSessionNotHeld(
 			entry.runtime?.session.sessionFile ?? state?.sessionFile ?? entry.sessionPath,
-			entry.runtime?.session.sessionId ?? state?.sessionId ?? entry.durableSessionId,
+			hostedDurableId(entry),
 		);
 		if ("sessionPath" in command) await assertSessionNotHeld(command.sessionPath);
 	}

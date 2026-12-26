@@ -162,9 +162,9 @@ describe("google-shared convertMessages — Gemini 3 unsigned tool calls", () =>
 		const callParts = contents[1]?.parts ?? [];
 		expect(callParts).toHaveLength(2);
 		expect(callParts.every((part) => part.functionCall === undefined)).toBe(true);
-		expect(callParts[0]?.text).toBe('[Tool Call: bash (id: call_1)]\nArguments: {\n  "command": "echo hi"\n}');
-		expect(callParts[1]?.text).toContain("[Tool Call: bash (id: call_2)]");
-		expect(callParts[1]?.text).toContain('"command": "ls -la"');
+		expect(callParts[0]?.text).toBe('Previously used bash (id: call_1) with input {"command":"echo hi"}.');
+		expect(callParts[1]?.text).toContain("Previously used bash (id: call_2)");
+		expect(callParts[1]?.text).toContain('"command":"ls -la"');
 		const resultParts = contents[2]?.parts ?? [];
 		expect(resultParts).toHaveLength(2);
 		expect(resultParts.every((part) => part.functionResponse === undefined)).toBe(true);
@@ -181,7 +181,7 @@ describe("google-shared convertMessages — Gemini 3 unsigned tool calls", () =>
 		const parts = contents.flatMap((content) => content.parts ?? []);
 		expect(parts.some((part) => part.functionCall !== undefined)).toBe(false);
 		expect(parts.some((part) => part.functionResponse !== undefined)).toBe(false);
-		expect(parts.filter((part) => part.text?.startsWith("[Tool Call: bash (id: call_"))).toHaveLength(2);
+		expect(parts.filter((part) => part.text?.startsWith("Previously used bash (id: call_"))).toHaveLength(2);
 		expect(parts.filter((part) => part.text?.startsWith("[Tool Result: bash (id: call_"))).toHaveLength(2);
 	});
 
@@ -247,8 +247,8 @@ describe("google-shared convertMessages — Gemini 3 unsigned tool calls", () =>
 		const modelTurn = contents.find((c) => c.role === "model");
 		const functionCalls = modelTurn?.parts?.filter((p) => p.functionCall !== undefined) ?? [];
 		expect(functionCalls).toHaveLength(0);
-		expect(modelTurn?.parts?.[0]?.text).toContain("[Tool Call: bash (id: call_1)]");
-		expect(modelTurn?.parts?.[1]?.text).toContain("[Tool Call: bash (id: call_2)]");
+		expect(modelTurn?.parts?.[0]?.text).toContain("Previously used bash (id: call_1)");
+		expect(modelTurn?.parts?.[1]?.text).toContain("Previously used bash (id: call_2)");
 
 		const userTurn = contents[2];
 		expect(userTurn?.parts?.[0]?.text).toBe("[Tool Result: bash (id: call_1)]\nresult 1");
@@ -283,11 +283,11 @@ describe("google-shared convertMessages — Gemini 3 unsigned tool calls", () =>
 		expect(parts.some((part) => part.functionCall !== undefined)).toBe(false);
 		expect(parts.some((part) => part.functionResponse !== undefined)).toBe(false);
 		expect(contents[1]?.parts?.[0]?.text).toBe(
-			'[Tool Call: bash (id: call_old)]\nArguments: {\n  "command": "echo old"\n}',
+			'Previously used bash (id: call_old) with input {"command":"echo old"}.',
 		);
 		expect(contents[2]?.parts?.[0]?.text).toBe("[Tool Result: bash (id: call_old)]\nold output");
 		expect(contents[3]?.parts?.[0]?.text).toBe(
-			'[Tool Call: bash (id: call_new)]\nArguments: {\n  "command": "echo new"\n}',
+			'Previously used bash (id: call_new) with input {"command":"echo new"}.',
 		);
 		expect(contents[4]?.parts?.[0]?.text).toBe("[Tool Result: bash (id: call_new)]\nnew output");
 		expect(JSON.stringify(contents)).not.toContain("skip_thought_signature_validator");
@@ -318,13 +318,13 @@ describe("google-shared convertMessages — Gemini 3 unsigned tool calls", () =>
 
 		const contents = convertMessages(model, normalizeContext(context));
 		// Both sides of the image boundary are historical unsigned calls and replay as text.
-		expect(contents[1]?.parts?.[0]?.text).toContain("[Tool Call: bash (id: call_old)]");
+		expect(contents[1]?.parts?.[0]?.text).toContain("Previously used bash (id: call_old)");
 		expect(contents[1]?.parts?.[0]?.functionCall).toBeUndefined();
 		const currentStep = contents[3];
 		expect(currentStep?.role).toBe("model");
 		expect(currentStep?.parts?.[0]?.functionCall).toBeUndefined();
 		expect(currentStep?.parts?.[0]?.text).toBe(
-			'[Tool Call: bash (id: call_new)]\nArguments: {\n  "command": "echo new"\n}',
+			'Previously used bash (id: call_new) with input {"command":"echo new"}.',
 		);
 		const currentResult = contents[4];
 		expect(currentResult?.role).toBe("user");
@@ -350,7 +350,7 @@ describe("google-shared convertMessages — Gemini 3 unsigned tool calls", () =>
 		const contents = convertMessages(model, normalizeContext(context));
 		const modelTurn = contents.find((content) => content.role === "model");
 		expect(modelTurn?.parts?.[0]?.functionCall).toBeUndefined();
-		expect(modelTurn?.parts?.[0]?.text).toContain("[Tool Call: bash (id: call_1)]");
+		expect(modelTurn?.parts?.[0]?.text).toContain("Previously used bash (id: call_1)");
 	});
 
 	it("appends inlineData image parts for image-only tool results in text replay", () => {

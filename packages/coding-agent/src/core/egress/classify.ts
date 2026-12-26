@@ -66,6 +66,7 @@ function compatFields(): readonly string[] {
 		"vercelGatewayRouting.order[]",
 		"zaiToolStream",
 		"supportsStrictMode",
+		"mixedStrictTools",
 		"toolCallFormat",
 		"sendSessionAffinityHeaders",
 		"deferredToolsMode",
@@ -97,6 +98,7 @@ const THINKING_LEVEL_MAP = [
 	"thinkingLevelMap.high",
 	"thinkingLevelMap.xhigh",
 	"thinkingLevelMap.max",
+	"thinkingLevelMap.persistent",
 ] as const;
 const INPUT_LIMITS = [
 	"inputLimits.maxRequestBytes",
@@ -113,6 +115,7 @@ function modelDefinition(): Readonly<Record<string, FieldClass>> {
 		...fields("public", [
 			"id",
 			"name",
+			"releaseDate",
 			"upstreamModelId",
 			"serviceTier",
 			"promptPreset",
@@ -127,6 +130,7 @@ function modelDefinition(): Readonly<Record<string, FieldClass>> {
 			"promptCache.short",
 			"promptCache.long",
 			"contextWindow",
+			"discoveredContextWindow",
 			"maxTokens",
 			"cacheRetention",
 			...compatFields().map((field) => `compat.${field}`),
@@ -143,6 +147,7 @@ function modelOverride(): Readonly<Record<string, FieldClass>> {
 	return {
 		...fields("public", [
 			"name",
+			"releaseDate",
 			"promptPreset",
 			"recoverTextToolCalls",
 			"reasoning",

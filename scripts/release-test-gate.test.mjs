@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { replacedBeforeStart } from "./release-ci-evidence.mjs";
 import { awaitCiEvidence, planCiEvidence } from "./release-test-gate.mjs";
 
 const CHECK_NAME = "Check and test";
@@ -55,9 +56,22 @@ describe("planCiEvidence (senpi#2943)", () => {
 		assert.equal(planCiEvidence({ sha: "c1", checkRuns: [checkRun("c0", "completed", "success")] }).action, "wait");
 	});
 
-	it("uses the newest run when CI ran more than once on the sha", () => {
-		const checkRuns = [checkRun("c1", "completed", "failure"), checkRun("c1", "completed", "success")];
-		assert.equal(planCiEvidence({ sha: "c1", checkRuns }).action, "reuse");
+	// senpi#9425: a push run and a checkpoint run test the same commit in separate groups.
+	it("stops on a red run whatever another run on the sha says, in either order", () => {
+		const red = { ...checkRun("c1", "completed", "failure"), workflowStatus: "completed", workflowConclusion: "failure" };
+		for (const other of [checkRun("c1", "completed", "success"), checkRun("c1", "in_progress"), supersededFanIn("c1")]) {
+			assert.equal(planCiEvidence({ sha: "c1", checkRuns: [red, other] }).action, "stop");
+			assert.equal(planCiEvidence({ sha: "c1", checkRuns: [other, red] }).action, "stop");
+		}
+	});
+
+	it("waits when a failed run beside a green one may still turn out cancelled", () => {
+		const unsettled = { ...checkRun("c1", "completed", "failure"), workflowStatus: "in_progress", workflowConclusion: null };
+		assert.equal(planCiEvidence({ sha: "c1", checkRuns: [unsettled, checkRun("c1", "completed", "success")] }).action, "wait");
+	});
+
+	it("reuses a green run beside a cancelled one, which is not red", () => {
+		assert.equal(planCiEvidence({ sha: "c1", checkRuns: [supersededFanIn("c1"), checkRun("c1", "completed", "success")] }).action, "reuse");
 	});
 });
 
@@ -180,11 +194,40 @@ describe("awaitCiEvidence (senpi#2943)", () => {
 		assert.deepEqual(calls.merges, []);
 	});
 
+	// senpi#7914: a newer push replaced the commit's own push run before it started; the checkpoint run then proves the
+	// same commit, and its green "Check and test" is the same evidence. A replaced run is never counted as green.
+	it("waits past a replaced push run and releases on the checkpoint run's green Check and test", () => {
+		const replaced = replacedBeforeStart("c1", [{ status: "completed", conclusion: "cancelled" }]);
+		const { deps } = world({
+			timeline: [
+				{ sha: "c1", at: 0, until: 90_000, runs: replaced },
+				{ sha: "c1", at: 90_000, runs: [...replaced, checkRun("c1", "completed", "success")] },
+			],
+		});
+		assert.equal(planCiEvidence({ sha: "c1", checkRuns: replaced }).action, "superseded");
+		assert.equal(awaitCiEvidence({ timeoutMs: 600_000, pollMs: 30_000 }, deps), "c1");
+	});
+
 	it("fails with a clear message instead of running the suite serially when no evidence arrives in time", () => {
 		const { deps } = world({ runs: { c1: [] } });
 		assert.throws(
 			() => awaitCiEvidence({ timeoutMs: 90_000, pollMs: 30_000 }, deps),
 			/no Check and test result for c1 within 2 min/,
 		);
+	});
+});
+
+// senpi#7910: a newer main push replaces a main run still waiting in the queue; it ends cancelled with no job, so no
+// "Check and test" check run ever reports for that commit.
+describe("a main run replaced before it started", () => {
+	it("is superseded, so the release follows main instead of waiting for a check run that never comes", () => {
+		const checkRuns = replacedBeforeStart("c1", [{ status: "completed", conclusion: "cancelled" }]);
+		assert.equal(planCiEvidence({ sha: "c1", checkRuns }).action, "superseded");
+	});
+
+	it("still waits while the run is queued, and never turns a missing or failed run into superseded", () => {
+		for (const runs of [[{ status: "queued", conclusion: null }], [{ status: "completed", conclusion: "failure" }], [], undefined]) {
+			assert.equal(planCiEvidence({ sha: "c1", checkRuns: replacedBeforeStart("c1", runs) }).action, "wait", JSON.stringify(runs));
+		}
 	});
 });

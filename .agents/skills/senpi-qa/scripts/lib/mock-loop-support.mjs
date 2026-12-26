@@ -87,20 +87,20 @@ export function writeMockModelsJson(agentDir, server, apiName, modelOverrides = 
 	});
 	const configuredModels = [{ id: preset.modelId, ...modelDefaults, ...modelOverrides }, ...additionalModels];
 	const modelIds = new Set();
-	for (const model of configuredModels) {
+	const providers = new Map();
+	for (const { provider = preset.provider, ...model } of configuredModels) {
+		if (typeof provider !== "string" || !/^[^\s/]+$/.test(provider)) {
+			throw new Error("mock provider must be a non-empty name without whitespace or slashes");
+		}
+		// All providers share one mock server, which records requests by model id.
 		if (modelIds.has(model.id)) throw new Error(`mock models must not repeat id ${model.id}`);
 		modelIds.add(model.id);
+		if (!providers.has(provider)) {
+			providers.set(provider, { baseUrl, apiKey: preset.apiKey, api: apiName, models: [] });
+		}
+		providers.get(provider).models.push(model);
 	}
-	const config = {
-		providers: {
-			[preset.provider]: {
-				baseUrl,
-				apiKey: preset.apiKey,
-				api: apiName,
-				models: configuredModels,
-			},
-		},
-	};
+	const config = { providers: Object.fromEntries(providers) };
 	writeFileSync(join(agentDir, "models.json"), JSON.stringify(config, null, 2));
 	if (retry !== undefined) {
 		if (!retry || typeof retry !== "object" || Array.isArray(retry)) {

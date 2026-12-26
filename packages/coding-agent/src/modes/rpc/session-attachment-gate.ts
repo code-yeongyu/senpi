@@ -30,6 +30,7 @@ export const ATTACH_GATE_EXEMPT: ReadonlySet<RpcCommand["type"]> = new Set<RpcCo
 	"get_snapshot",
 	"get_messages",
 	"get_entries",
+	"read_extension_state",
 	"get_tree",
 	"get_fork_messages",
 	"get_last_assistant_text",
@@ -38,6 +39,8 @@ export const ATTACH_GATE_EXEMPT: ReadonlySet<RpcCommand["type"]> = new Set<RpcCo
 	"get_loaded_surfaces",
 	"get_available_models",
 	"get_available_thinking_levels",
+	// senpi#4171: the per-model level, an observing read like the available levels (method class `observe`).
+	"get_model_thinking_level",
 	"get_fast_mode",
 	"get_session_stats",
 	"get_pending_inputs",
@@ -48,6 +51,7 @@ export const ATTACH_GATE_EXEMPT: ReadonlySet<RpcCommand["type"]> = new Set<RpcCo
 	"memory_report",
 	"eval_cells.list",
 	"eval_cells.peek",
+	"list_background",
 	"check_reload_veto",
 	"resolve_path",
 	// Folder reads the desktop's settings panes send through the relay's folder route, which holds no session.
@@ -116,7 +120,8 @@ export function attachmentGate(host: RouterContext, command: RpcCommand): RpcRes
 	// senpi#6305: the forwarder's peer lane delivers an agent's message without ever attaching; only its admit passes.
 	if (command.type === "admit_external_message" && host.connectionRoles.grantedByForwarder(owner, "peer_agent"))
 		return undefined;
-	if (host.allowUnattached !== true)
+	// The migration flag predates subprocess observation; it never grants access to a process inventory.
+	if (host.allowUnattached !== true || command.type === "list_session_spawns")
 		return error(command.id, command.type, "session_not_attached", {
 			reason: "this connection is not attached to that session",
 			action: "attach first with attach_session { sessionId, durableSessionId } or open_session { sessionPath }",

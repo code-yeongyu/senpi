@@ -1,8 +1,10 @@
+import type { UsageReadings } from "../../core/subscription-limits/usage-poller.ts";
 import type { RpcUnloadAnswer } from "./rpc-effect-answer-types.ts";
 import type { RpcSubscriptionLimitsEvent } from "./rpc-host-lifecycle-types.ts";
 import type { RpcProtocolInfo } from "./rpc-protocol-info-types.ts";
 import type { RpcSessionState } from "./rpc-session-state-types.ts";
 import type { SessionStatusRecord } from "./session-status.ts";
+import type { RpcSessionSpawnSnapshot } from "./session-spawn-inventory.ts";
 
 /**
  * Whether the machines a session depends on are reachable (C2, K7; senpi#5652). Only a headless host built with a
@@ -16,6 +18,12 @@ export interface RpcSessionPresence {
 	readonly waitingOn: readonly { readonly machine: string; readonly role: "owner" | "hand" }[];
 	readonly held: number;
 }
+
+/**
+ * Why `detach_connection` still counts a session for the detaching connection (senpi#3283): `turn_running` releases
+ * when the session's running turn settles, `host_draining` when the drain releases it.
+ */
+export type RpcDetachDeferredReason = "turn_running" | "host_draining";
 
 export type RpcHostCommandResponse =
 	| {
@@ -71,7 +79,20 @@ export type RpcHostCommandResponse =
 			type: "response";
 			command: "open_session";
 			success: true;
-			data: { sessionId: string; state: RpcSessionState; attached?: boolean; presence?: RpcSessionPresence };
+			data: {
+				sessionId: string;
+				/** The session's durable id (its file's header id), the id `session_opened`, `list_sessions` and a wake carry (omo#13600). */
+				durableSessionId: string;
+				state: RpcSessionState;
+				attached?: boolean;
+				presence?: RpcSessionPresence;
+				/** Whether this connection answers the run's prompts (senpi#7572, `prompt_answerer`). */
+				answerer?: boolean;
+				/** The new run's answer key, in this reply only: keep it in memory, never in a file or the environment. */
+				answerKey?: string;
+				/** Why nobody can answer the run: the host reopened it after a handover (close and reopen for a new key). */
+				answererUnavailable?: "host_handover";
+			};
 	  }
 	| { id?: string; type: "response"; command: "close_session"; success: true; data: Record<string, never> }
 	| {
@@ -94,7 +115,10 @@ export type RpcHostCommandResponse =
 			 */
 			data: {
 				released: true;
+				/** The file of the session that was sealed. */
 				session_path: string;
+				/** The durable id of the session that was sealed (the id its `session_released` entry records). */
+				session_id: string;
 				attachments: number;
 				dropped: { deliveries: readonly string[]; user_messages: readonly string[] };
 			};
@@ -121,6 +145,22 @@ export type RpcHostCommandResponse =
 	| {
 			id?: string;
 			type: "response";
+			command: "list_remembered_permissions";
+			success: true;
+			/** Each rule once, in the order the answers were given. */
+			data: { rules: { permission: string; pattern: string }[] };
+	  }
+	| {
+			id?: string;
+			type: "response";
+			command: "remove_remembered_permission";
+			success: true;
+			/** How many rules went; 0 when the named one was not there. */
+			data: { removed: number };
+	  }
+	| {
+			id?: string;
+			type: "response";
 			command: "retire_session";
 			success: true;
 			/** The session's retirement record; `alreadyRetired` when an earlier retirement is the one kept. */
@@ -134,8 +174,9 @@ export type RpcHostCommandResponse =
 			/**
 			 * Sessions that still count this connection: releasing it would end a turn still running (it
 			 * releases when the turn settles), or the host is draining. Empty when every attachment is gone.
+			 * `deferredReasons` names why each of them still counts it.
 			 */
-			data: { deferred: string[] };
+			data: { deferred: string[]; deferredReasons: Record<string, RpcDetachDeferredReason> };
 	  }
 	| {
 			id?: string;
@@ -143,7 +184,7 @@ export type RpcHostCommandResponse =
 			command: "get_subscription_limits";
 			success: true;
 			/** An account nothing has reported for is absent: unknown, never 0%. */
-			data: { accounts: ReadonlyArray<Omit<RpcSubscriptionLimitsEvent, "type">> };
+			data: { accounts: ReadonlyArray<Omit<RpcSubscriptionLimitsEvent, "type">>; readings: UsageReadings };
 	  }
 	| {
 			id?: string;
@@ -159,6 +200,8 @@ export type RpcHostCommandResponse =
 					durableSessionId?: string;
 					sessionPath?: string;
 					cwd: string;
+					worktree?: string;
+					branch?: string;
 					name?: string;
 					status: "opening" | "open" | "closing" | "closed";
 					/** Live client attachments; `0` is a retained session with no client attached. */
@@ -178,6 +221,13 @@ export type RpcHostCommandResponse =
 				 */
 				handover?: { pending: number; predecessor_draining: boolean };
 			};
+	  }
+	| {
+			id?: string;
+			type: "response";
+			command: "list_session_spawns";
+			success: true;
+			data: RpcSessionSpawnSnapshot;
 	  }
 	| {
 			id?: string;

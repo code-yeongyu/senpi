@@ -1,3 +1,41 @@
+## 2026-12-23 - The Darwin helper reports the display refresh rate
+
+### What changed
+
+- `packages/tui/native/darwin/src/darwin-platform.m`: `getDisplayRefreshRate` resolves to the rate of the display that shows the terminal's window, read on a worker thread.
+- `packages/tui/native/darwin/prebuilds/darwin-arm64/darwin-platform.node`, `packages/tui/native/darwin/prebuilds/darwin-x64/darwin-platform.node`: rebuilt from that source.
+- `packages/tui/native/napi.h`: the `napi_create_double` type.
+
+### Why
+
+- Fullscreen derives its render rate from the display.
+
+### Why an extension could not handle it
+
+- The helper is a native module of the TUI package.
+
+### Expected merge conflict zones
+
+- LOW: the export list in `darwin-platform.m`; the prebuilds conflict with any other rebuild.
+
+## 2026-12-19 - Align tui pins with Bun 1.5 (senpi#9020)
+
+### What changed
+
+- `packages/tui/package.json`: refresh the terminal color library.
+
+### Why
+
+- Keep exact pins consistent with the root dependency graph and reproducible installer locks.
+
+### Why an extension could not handle it
+
+- Package managers resolve these pins before extensions load.
+
+### Expected merge conflict zones
+
+- Concurrent updates to dependency versions in `packages/tui/package.json`.
+
 ## 2026-10-10 - Test-run temporary storage has an owner (senpi#3064)
 
 ### What changed

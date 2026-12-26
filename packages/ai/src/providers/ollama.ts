@@ -19,6 +19,8 @@ type OllamaTagsModel = {
 type OllamaShowResponse = {
 	capabilities: string[];
 	modelInfo: Record<string, unknown>;
+	/** `thinking.values` from /api/show: the reasoning levels Ollama accepts for this model. */
+	thinkingValues: unknown[];
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -73,6 +75,7 @@ function parseShowResponse(value: unknown): OllamaShowResponse {
 	return {
 		capabilities: value.capabilities.filter((entry): entry is string => typeof entry === "string"),
 		modelInfo: isRecord(value.model_info) ? value.model_info : {},
+		thinkingValues: isRecord(value.thinking) && Array.isArray(value.thinking.values) ? value.thinking.values : [],
 	};
 }
 
@@ -97,6 +100,9 @@ function toOllamaModel(
 		provider: "ollama",
 		baseUrl: `${host}/v1`,
 		reasoning: show.capabilities.includes("thinking"),
+		// Ollama advertises `max` per model; tag ids (`name:1214`) miss the exact-id catalog lookup,
+		// so carry the advertised tier explicitly. Other levels stay map-less (unchanged inference).
+		...(show.thinkingValues.includes("max") ? { thinkingLevelMap: { max: "max" } } : {}),
 		input: show.capabilities.includes("vision") ? ["text", "image"] : ["text"],
 		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 		contextWindow: getContextWindow(show.modelInfo),

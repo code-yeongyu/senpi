@@ -15,7 +15,8 @@ import type { TerminalToolContext, TerminalToolResult } from "../src/core/extens
  * (NO_COLOR / TERM=dumb / cat pagers / git editor + prompt opt-outs) so
  * cooperative tools never emit the escape soup — and git never opens an
  * editor or credential prompt — in the first place; background interactive
- * sessions keep the user's real TERM and git settings.
+ * sessions keep the user's real TERM and git prompt settings. Both modes
+ * default missing pagers to cat.
  */
 
 function resultText(result: TerminalToolResult): string {
@@ -83,6 +84,17 @@ describe.skipIf(process.platform === "win32")("PTY bash tool model-facing output
 		expect(visible.map((part) => part.text).join("\n")).not.toContain("earlier output dropped");
 	});
 
+	it("marks the empty-output placeholder model-only so programmatic callers see no text (senpi#7209)", async () => {
+		const tool = createPtyBashTool(ctx);
+		const result = await withTimeout(
+			tool.execute("call-empty", { command: "true" }, undefined, undefined, undefined),
+			30000,
+			"empty foreground command",
+		);
+		expect(result.isError).toBeFalsy();
+		expect(result.content).toEqual([{ type: "text", text: "(no output)", audience: "model" }]);
+	});
+
 	it("strips ANSI sequences and collapses spinner frames in foreground results", async () => {
 		const tool = createPtyBashTool(ctx);
 		const frame = `\\r\\x1b[K\\x1b[36m⣾\\x1b[0m`;
@@ -99,13 +111,16 @@ describe.skipIf(process.platform === "win32")("PTY bash tool model-facing output
 	});
 
 	it("injects a non-interactive environment for foreground commands", async () => {
-		const tool = createPtyBashTool({ ...ctx, getEnv: () => ({ ...process.env, TERM: "xterm-256color" }) });
+		const tool = createPtyBashTool({
+			...ctx,
+			getEnv: () => ({ ...process.env, TERM: "xterm-256color", PAGER: undefined, GIT_PAGER: undefined }),
+		});
 		const result = await withTimeout(
 			tool.execute(
 				"call-env",
 				{
 					command:
-						'printf \'%s|%s|%s|%s|%s|%s\' "$NO_COLOR" "$TERM" "$PAGER" "$GH_PAGER" "$GIT_EDITOR" "$GIT_TERMINAL_PROMPT"',
+						'printf \'%s|%s|%s|%s|%s|%s|%s\' "$NO_COLOR" "$TERM" "$PAGER" "$GIT_PAGER" "$GH_PAGER" "$GIT_EDITOR" "$GIT_TERMINAL_PROMPT"',
 				},
 				undefined,
 				undefined,
@@ -114,25 +129,47 @@ describe.skipIf(process.platform === "win32")("PTY bash tool model-facing output
 			30000,
 			"env probe",
 		);
-		expect(resultText(result)).toContain("1|dumb|cat|cat|true|0");
+		expect(resultText(result)).toContain("1|dumb|cat|cat|cat|true|0");
 	});
 
-	it("does not inject the non-interactive environment into background sessions", async () => {
+	// senpi#8946: an explicit pager, including an empty string, takes precedence over the default.
+	it.each([
+		{ pager: "custom", gitPager: undefined, expected: "custom|cat" },
+		{ pager: undefined, gitPager: "", expected: "cat|" },
+	])("respects independent pager choices ($expected)", async ({ pager, gitPager, expected }) => {
+		const tool = createPtyBashTool({
+			...ctx,
+			getEnv: () => ({ ...process.env, PAGER: pager, GIT_PAGER: gitPager }),
+		});
+		const result = await withTimeout(
+			tool.execute("call-pagers", { command: 'set -u; printf "%s|%s" "$PAGER" "$GIT_PAGER"' }),
+			30000,
+			"pager choices",
+		);
+		expect(resultText(result).trim()).toBe(expected);
+	});
+
+	// senpi#8946: the background command must also exit without a pager waiting for input.
+	it("defaults background pagers while preserving terminal and git prompt settings", async () => {
+		const exited = Promise.withResolvers<string>();
 		const tool = createPtyBashTool({
 			...ctx,
 			getEnv: () => ({
 				...process.env,
 				TERM: "xterm-256color",
+				PAGER: undefined,
+				GIT_PAGER: undefined,
 				GIT_EDITOR: "nvim",
 				GIT_TERMINAL_PROMPT: "1",
 			}),
+			onBackgroundExit: (_id, runtime) => exited.resolve(runtime.fullOutput()),
 		});
-		const result = await withTimeout(
+		await withTimeout(
 			tool.execute(
 				"call-bg",
 				{
 					command:
-						'printf \'TERM=%s GIT_EDITOR=%s GIT_TERMINAL_PROMPT=%s\' "$TERM" "$GIT_EDITOR" "$GIT_TERMINAL_PROMPT"',
+						'printf \'TERM=%s GIT_EDITOR=%s GIT_TERMINAL_PROMPT=%s PAGER=%s GIT_PAGER=%s\' "$TERM" "$GIT_EDITOR" "$GIT_TERMINAL_PROMPT" "$PAGER" "$GIT_PAGER"',
 					run_in_background: true,
 				},
 				undefined,
@@ -142,8 +179,7 @@ describe.skipIf(process.platform === "win32")("PTY bash tool model-facing output
 			30000,
 			"background env probe",
 		);
-		expect(resultText(result)).toContain("TERM=xterm-256color");
-		expect(resultText(result)).toContain("GIT_EDITOR=nvim");
-		expect(resultText(result)).toContain("GIT_TERMINAL_PROMPT=1");
+		const output = await withTimeout(exited.promise, 30000, "background exit");
+		expect(output.trim()).toBe("TERM=xterm-256color GIT_EDITOR=nvim GIT_TERMINAL_PROMPT=1 PAGER=cat GIT_PAGER=cat");
 	});
 });

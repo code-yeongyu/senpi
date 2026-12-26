@@ -1,7 +1,21 @@
+import { rmSync } from "node:fs";
 import type { Api, Context, Model, SimpleStreamOptions } from "@earendil-works/pi-ai";
 import { initializationOrAbort } from "./auth-attempt.ts";
 import { type AuthenticatedAttemptInput, queryWithAuthLane } from "./auth-lane.ts";
-import { coldSeedCalibration, coldSeedOverflow, estimateColdSeedTokens } from "./cold-seed-budget.ts";
+import {
+	coldSeedCalibration,
+	coldSeedOverflow,
+	estimateColdSeedTokens,
+	fixedOverheadOverflow,
+} from "./cold-seed-budget.ts";
+import {
+	buildColdSeedFrames,
+	framesApply,
+	type SeedRejection,
+	seedConfigDir,
+	withRejectionFallbackOnce,
+} from "./cold-seed-frames.ts";
+import { loadHistoryTranscript } from "./history-transcript.lazy.ts";
 import { buildPromptBlocks } from "./prompt-bridge.ts";
 import { dedupeUltraworkBlocks, serializedPayloadBytes } from "./prompt-directive-dedupe.ts";
 import type { SDKMessage, SDKUserMessage } from "./sdk-boundary.ts";
@@ -14,13 +28,22 @@ import {
 	consumePendingCloseCause,
 	emitContinuityObservation,
 	observeSessionSyncDecision,
+	recordPendingCloseCause,
 	sanitizeTerminalFailure,
 	stageContinuityDecision,
 } from "./session-observability.ts";
-import { bindingFromEntry, bindingInvalidationReason, getBinding } from "./session-reattach.ts";
+import {
+	changedToolTextRemedy,
+	currentToolTexts,
+	givesEveryRecordedText,
+	newPromptRecord,
+	nextPromptRecord,
+} from "./session-prompt-record.ts";
+import { bindingFromEntry, bindingInvalidationReason, forgetBinding, getBinding } from "./session-reattach.ts";
 import {
 	type AnthropicSubscriptionSessionEntry,
 	closeSession,
+	createSessionUuid,
 	getOrCreateSession,
 	getSession,
 	isIdleExpired,
@@ -30,11 +53,12 @@ import {
 	buildDeltaPromptBlocks,
 	configFingerprint,
 	sentHashesForEntry,
+	sentHashPrefixDigest,
 	sentMessageHashes,
 	sentMessages,
 } from "./session-sync.ts";
 import { admitSettledTurn, createSessionTurnAttempt } from "./session-turn-attempt.ts";
-import type { AnthropicSubscriptionProviderSettings } from "./settings.ts";
+import { type AnthropicSubscriptionProviderSettings, resolveColdSeedReplay } from "./settings.ts";
 
 export type ResidentSessionStreamInput = {
 	model: Model<Api>;
@@ -54,7 +78,20 @@ export type ResidentSessionStreamInput = {
 	onContinuityDecision?: (observation: ContinuityObservation) => void;
 	/** Called once per attempt, before dispatch, with whether it re-sends the whole history and that re-send's bytes/4 estimate. */
 	onDispatchShape?: (coldSeed: boolean, estimatedTokens?: number) => void;
+	/**
+	 * Called once when the API rejected the turn's request before any output, and the turn re-seeds: a native-frame
+	 * seed it refused (senpi#1977), or cache breakpoints it refused (senpi#8628).
+	 */
+	onSeedRejected?: (rejection: SeedRejection) => void;
+	/**
+	 * Set by that fallback: this turn re-sends the whole history for this reason, whatever continuity would decide, as
+	 * native frames unless `flat`.
+	 */
+	reseed?: { reason: "frames_seed_rejected" | "cache_breakpoint_rejected"; flat: boolean };
 };
+
+/** The seeded transcript the latest attempt of a turn wrote, so a rejected seed can be cleaned up. */
+type FramesDispatch = { transcriptPath?: string };
 
 function userMessage(content: SDKUserMessage["message"]["content"]): SDKUserMessage["message"] {
 	return { role: "user", content } as SDKUserMessage["message"];
@@ -92,8 +129,11 @@ function entrySnapshot(entry: AnthropicSubscriptionSessionEntry, hashes: readonl
 async function createResidentAttempt(
 	input: ResidentSessionStreamInput,
 	auth: AuthenticatedAttemptInput,
+	dispatch: FramesDispatch,
 ): Promise<ReturnType<typeof createSessionTurnAttempt>> {
 	const sessionId = input.streamOptions.sessionId!;
+	const fixedOverflow = fixedOverheadOverflow(input.model, input.context, coldSeedCalibration(sessionId));
+	if (fixedOverflow) throw fixedOverflow;
 	const messages = sentMessages(input.context);
 	const hashes = sentMessageHashes(messages);
 	// Continuity and the delta are read from the settled previous turn, never from one still in flight.
@@ -102,6 +142,8 @@ async function createResidentAttempt(
 	);
 	const existing = getSession(sessionId);
 	const fingerprint = configFingerprint(auth.options, input.context, auth.authLane, auth.accountName);
+	const toolTexts = currentToolTexts(auth.options, input.context, input.model.id);
+	const seesEveryText = givesEveryRecordedText(auth.options);
 	const residentHashes = existing ? (sentHashesForEntry(existing) ?? hashes) : hashes;
 	const servedLineage = getBinding(sessionId);
 	const lineageSeat = existing?.accountName ?? servedLineage?.accountName ?? binding?.accountName;
@@ -122,23 +164,31 @@ async function createResidentAttempt(
 		idleExpired: existing ? isIdleExpired(existing) : false,
 		invalidationReason: bindingInvalidationReason(sessionId),
 		credentialDigest: auth.credentialDigest,
+		changedToolTextRemedy: changedToolTextRemedy((existing ?? binding)?.promptRecord, toolTexts),
 	});
 	const firstTurn =
 		existing === undefined && getBinding(sessionId) === undefined && !contextHasPriorAssistantMessage(input.context);
 	let observedReason =
 		"reason" in decision ? decision.reason : decision.kind === "bootstrap" ? "registry_miss" : undefined;
 	let observedKind: "incremental" | "resume" | "cold-seed" = OBSERVED_KIND[decision.kind];
-	let entry: AnthropicSubscriptionSessionEntry;
+	// A cold seed creates its entry only after the seed is sized (and written), so the spawn can resume it.
+	let entry: AnthropicSubscriptionSessionEntry | undefined;
 	let from = 0;
 	let flatten = decision.kind === "flatten" || decision.kind === "bootstrap";
 
-	if (decision.kind === "delta" && existing) {
+	if (input.reseed !== undefined) {
+		if (existing) closeSession(sessionId, input.reseed.reason);
+		observedKind = "cold-seed";
+		observedReason = input.reseed.reason;
+		flatten = true;
+	} else if (decision.kind === "delta" && existing) {
 		entry = existing;
 		from = decision.from;
 	} else if (decision.kind === "reattach" || decision.kind === "fork") {
 		const source = getBinding(sessionId) ?? (existing ? bindingFromEntry(existing, residentHashes) : undefined);
+		// The marker describes what the source lineage holds, so the lineage this request starts does not inherit it.
 		const binding = source
-			? (({ sentPrefixHash: _persistedPrefix, ...rest }) => ({
+			? (({ sentPrefixHash: _persistedPrefix, unansweredTurnDigest: _sourceLeftover, ...rest }) => ({
 					...rest,
 					sentCount: decision.from,
 					sentHashes: hashes.slice(0, decision.from),
@@ -147,6 +197,11 @@ async function createResidentAttempt(
 					modelId: input.model.id,
 					systemPromptHash: fingerprint.systemPromptHash,
 					toolsetHash: fingerprint.toolsetHash,
+					promptRecord: nextPromptRecord(
+						source.promptRecord,
+						!seesEveryText || source.systemPromptHash !== fingerprint.systemPromptHash,
+						toolTexts,
+					),
 					...(decision.kind === "fork" ? { lastAssistantUuid: decision.atUuid } : {}),
 				}))(source)
 			: undefined;
@@ -166,24 +221,73 @@ async function createResidentAttempt(
 			observedKind = "cold-seed";
 			observedReason = "resume_initialization_failed";
 			flatten = true;
-			entry = getOrCreateSession({
-				senpiSessionId: sessionId,
-				accountName: auth.accountName,
-				modelId: input.model.id,
-				...fingerprint,
-				options: auth.options,
-			});
 		}
-	} else {
-		if (existing) closeSession(sessionId, observedReason ?? "registry_miss");
-		entry = getOrCreateSession({
-			senpiSessionId: sessionId,
-			accountName: auth.accountName,
-			modelId: input.model.id,
-			...fingerprint,
-			options: auth.options,
-		});
+	} else if (existing) {
+		closeSession(sessionId, observedReason ?? "registry_miss");
 	}
+
+	const cwd = auth.options.cwd;
+	const configDir = seedConfigDir(auth.options.env);
+	const historyTranscript =
+		flatten &&
+		input.reseed?.flat !== true &&
+		resolveColdSeedReplay(input.providerSettings) === "frames" &&
+		cwd !== undefined &&
+		configDir !== undefined &&
+		framesApply(input.context)
+			? await loadHistoryTranscript()
+			: undefined;
+	// No senpi breakpoint in a resident seed: the transcript persists, and the marker would ride every later request
+	// beside the ones Claude Code places itself (senpi#8628).
+	const framesSeed =
+		historyTranscript && cwd !== undefined
+			? buildColdSeedFrames(historyTranscript, input.context, {
+					sdkSessionId: createSessionUuid(),
+					cwd,
+					model: input.model,
+					customToolNameToSdk: input.customToolNameToSdk,
+					...(input.toolWatchNote === undefined ? {} : { toolWatchNote: input.toolWatchNote }),
+				})
+			: undefined;
+	const flattenResult =
+		flatten && framesSeed === undefined
+			? dedupeUltraworkBlocks(
+					buildPromptBlocks(input.context, input.customToolNameToSdk, input.toolWatchNote, { model: input.model }),
+				)
+			: undefined;
+	const estimatedTokens = framesSeed
+		? estimateColdSeedTokens(input.context, framesSeed.estimateBlocks)
+		: flattenResult
+			? estimateColdSeedTokens(input.context, flattenResult.blocks)
+			: undefined;
+	input.onDispatchShape?.(flatten, estimatedTokens);
+	const overBudget =
+		estimatedTokens !== undefined
+			? coldSeedOverflow(input.model, estimatedTokens, coldSeedCalibration(sessionId))
+			: undefined;
+	if (overBudget) {
+		// Never dispatch a re-send that cannot fit: the SDK cannot compact a single
+		// exchange, so the overflow must reach senpi's own compaction instead. The
+		// calibration learned from this session's earlier rejection sizes it the way
+		// the API counts, so a compacted re-send that is still too long is refused
+		// here instead of costing another round trip. Nothing was spawned or written yet.
+		recordPendingCloseCause(sessionId, "cold_seed_over_budget");
+		throw overBudget;
+	}
+	if (framesSeed && historyTranscript && cwd !== undefined) {
+		dispatch.transcriptPath = historyTranscript.writeSeedTranscript(configDir, cwd, framesSeed.entries);
+	}
+	entry ??= getOrCreateSession({
+		senpiSessionId: sessionId,
+		accountName: auth.accountName,
+		modelId: input.model.id,
+		...fingerprint,
+		promptRecord: seesEveryText ? newPromptRecord(toolTexts) : undefined,
+		options: auth.options,
+		...(framesSeed ? { resume: { sdkSessionId: framesSeed.sdkSessionId } } : {}),
+	});
+	// The seeded lineage is resumable at every replayed assistant, so a later divergence can fork instead of re-seeding.
+	for (const [index, uuid] of framesSeed?.assistantUuidBySentCount ?? []) entry.assistantUuidByIndex.set(index, uuid);
 	// A claude-cli account checks what its CLI initialized with before any prompt is pushed (senpi#4436).
 	if (auth.verifyInitialization && entry.query.initializationResult) {
 		try {
@@ -201,29 +305,16 @@ async function createResidentAttempt(
 	// Every branch above either reuses a subprocess whose token matched (delta)
 	// or spawned one with auth.options, so the entry now runs on this token.
 	entry.credentialDigest = auth.credentialDigest;
-
-	const flattenResult = flatten
-		? dedupeUltraworkBlocks(buildPromptBlocks(input.context, input.customToolNameToSdk, input.toolWatchNote))
-		: undefined;
-	const estimatedTokens = flattenResult ? estimateColdSeedTokens(input.context, flattenResult.blocks) : undefined;
-	input.onDispatchShape?.(flattenResult !== undefined, estimatedTokens);
-	const overBudget =
-		estimatedTokens !== undefined
-			? coldSeedOverflow(input.model, estimatedTokens, coldSeedCalibration(sessionId))
+	const blocks = framesSeed
+		? framesSeed.prompt
+		: flattenResult
+			? flattenResult.blocks
+			: buildDeltaPromptBlocks(messages.slice(from), input.customToolNameToSdk);
+	const payloadBytes = framesSeed
+		? framesSeed.payloadBytes
+		: flattenResult
+			? serializedPayloadBytes(flattenResult.blocks)
 			: undefined;
-	if (overBudget) {
-		// Never dispatch a re-send that cannot fit: the SDK cannot compact a single
-		// exchange, so the overflow must reach senpi's own compaction instead. The
-		// calibration learned from this session's earlier rejection sizes it the way
-		// the API counts, so a compacted re-send that is still too long is refused
-		// here instead of costing another round trip.
-		closeSession(sessionId, "cold_seed_over_budget");
-		throw overBudget;
-	}
-	const blocks = flattenResult
-		? flattenResult.blocks
-		: buildDeltaPromptBlocks(messages.slice(from), input.customToolNameToSdk);
-	const payloadBytes = flattenResult ? serializedPayloadBytes(flattenResult.blocks) : undefined;
 	const divergedPath =
 		observedReason === "assistant_rewritten" ? (existing?.pendingForkDivergedPath ?? undefined) : undefined;
 	const staged = stageContinuityDecision(
@@ -239,6 +330,7 @@ async function createResidentAttempt(
 					? { collapsedDirectives: flattenResult.collapsedDirectives }
 					: {}),
 				...(divergedPath === undefined ? {} : { divergedPath }),
+				...(flatten ? { replayMode: framesSeed ? ("frames" as const) : ("flat" as const) } : {}),
 			}),
 			...seat,
 		},
@@ -260,8 +352,33 @@ async function createResidentAttempt(
 }
 
 export async function* residentSessionMessages(input: ResidentSessionStreamInput): AsyncGenerator<SDKMessage> {
+	const dispatch: FramesDispatch = {};
 	try {
-		yield* residentAuthLaneMessages(input);
+		yield* withRejectionFallbackOnce(
+			residentAuthLaneMessages(input, dispatch),
+			() => dispatch.transcriptPath !== undefined,
+			(rejection) => {
+				input.onSeedRejected?.(rejection);
+				const seedPath = dispatch.transcriptPath;
+				// A refused breakpoint on a lineage the turn resumed comes from its stored transcript: a seed from
+				// v2026.12.8-12.12 kept senpi's marker there, and Claude Code sends it uncounted (senpi#8628). The lineage is
+				// dropped and re-seeded once, as native frames, which carry no senpi marker. A seed refused itself goes flat.
+				const reseed = {
+					reason:
+						rejection.kind === "frames"
+							? ("frames_seed_rejected" as const)
+							: ("cache_breakpoint_rejected" as const),
+					flat: rejection.kind === "frames" || seedPath !== undefined,
+				};
+				const sessionId = input.streamOptions.sessionId;
+				if (sessionId !== undefined) {
+					closeSession(sessionId, reseed.reason);
+					forgetBinding(sessionId);
+				}
+				if (seedPath !== undefined) rmSync(seedPath, { force: true });
+				return residentAuthLaneMessages({ ...input, reseed }, {});
+			},
+		);
 	} catch (error) {
 		// Every attempt failed: the turn yields exactly one terminal observation. It is `failed`,
 		// not `flatten`: nothing was re-sent, and the retry checkpoint still resumes the lineage.
@@ -274,7 +391,10 @@ export async function* residentSessionMessages(input: ResidentSessionStreamInput
 	}
 }
 
-function residentAuthLaneMessages(input: ResidentSessionStreamInput): AsyncIterable<SDKMessage> {
+function residentAuthLaneMessages(
+	input: ResidentSessionStreamInput,
+	dispatch: FramesDispatch,
+): AsyncIterable<SDKMessage> {
 	const sessionId = input.streamOptions.sessionId;
 	const preferredAccount =
 		sessionId === undefined ? undefined : (getSession(sessionId)?.accountName ?? getBinding(sessionId)?.accountName);
@@ -289,11 +409,12 @@ function residentAuthLaneMessages(input: ResidentSessionStreamInput): AsyncItera
 		model: input.model.id,
 		pinnedAccount: input.pinnedAccount,
 		...(preferredAccount === undefined ? {} : { preferredAccount }),
+		turnKey: sentHashPrefixDigest(sentMessageHashes(sentMessages(input.context))),
 		buildOptions: input.buildOptions,
 		contextTokens: input.contextTokens,
 		outputReserveTokens: input.outputReserveTokens,
 		...(input.onLongContextFallback === undefined ? {} : { onLongContextFallback: input.onLongContextFallback }),
 		onAttemptStart: input.onAttemptStart,
-		createAttempt: (auth) => createResidentAttempt(input, auth),
+		createAttempt: (auth) => createResidentAttempt(input, auth, dispatch),
 	});
 }

@@ -96,31 +96,32 @@ describe("senpi#2949 a question that gates an action", () => {
 		expect(text).toContain("do not take the action it gates");
 	});
 
-	it("keeps today's exact text for a question that is not required", () => {
+	it("keeps the optional question's continuation policy on timeout", () => {
 		// given the same settlements on an ordinary question
 		const expected: Record<string, string> = {
 			timed_out:
-				"The user did not answer within 1 minutes. (사용자가 답변을 안하고 timeout 으로 종료됨)\nContinue the work to completion on your best judgment; do not ask this question again this turn.",
+				"The user did not answer within 1 minute.\nContinue the work to completion on your best judgment; do not ask this question again this turn.",
 			timed_out_with_draft:
-				"The user did not answer within 1 minutes. (사용자가 답변을 안하고 timeout 으로 종료됨)\nBefore going idle the user had selected: Approve: Yes\nContinue the work to completion on your best judgment; do not ask this question again this turn.",
+				"The user did not answer within 1 minute.\nBefore going idle the user had selected: Approve: Yes\nContinue the work to completion on your best judgment; do not ask this question again this turn.",
 			cancelled: "The user dismissed the question.",
 			"orphaned-after-restart":
 				"The pending question could not be resumed after a restart; continue on best judgment.",
 			unavailable: "This session has no user attached (subagent or headless); decide on best judgment.",
 		};
 
-		// then each renders exactly as main does
+		// then only the timeout calls for continuing without asking again this turn
 		for (const [label, response] of Object.entries(noAnswer)) {
 			expect(formatResultText("codex", response, QUESTIONS, false)).toBe(expected[label]);
 		}
 	});
 
-	it("keeps the owner's timeout marker on a required question", () => {
+	it("reports an English timeout and leaves the required action pending", () => {
 		// given a required question that timed out
 		const text = formatResultText("claude", noAnswer.timed_out, QUESTIONS, true);
 
-		// then the Korean idle-timeout marker is still there
-		expect(text).toContain("(사용자가 답변을 안하고 timeout 으로 종료됨)");
+		expect(text).toBe(
+			"The user did not answer within 1 minute.\nNo answer: do not take the action it gates. Keep that action pending and end the turn.",
+		);
 	});
 
 	it("accepts an optional required flag in both tool variants and carries it on the request", () => {

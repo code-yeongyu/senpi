@@ -50,6 +50,29 @@ function fileOf(session: SessionManager): string {
 }
 
 describe("a SessionManager bound to the durable store (S20b)", () => {
+	it.each(["repair", "reopen"])("preserves a peer append before stale projection on %s", async (mode) => {
+		const { session } = await durableSession();
+		session.appendMessage(userMsg("question"));
+		await session.settleDurableProjection();
+		const path = fileOf(session);
+		chmodSync(path, 0o444);
+		const missing = session.appendMessage(assistantMsg("store only"));
+		chmodSync(path, 0o644);
+		const other = SessionManager.open(path);
+		const peer = other.appendMessage(userMsg("peer"));
+		other.dispose();
+		if (mode === "repair") {
+			session.appendCustomEntry("note", { after: true });
+			await session.settleDurableProjection();
+		} else {
+			await durableSession(path);
+		}
+		const ids = (await SessionManager.open(path).getEntries()).map((entry) => entry.id);
+		expect(ids).toEqual(expect.arrayContaining([missing, peer]));
+		expect(new Set(ids).size).toBe(ids.length);
+		expect(await storeImage(session.getSessionId())).toBe(readFileSync(path, "utf8"));
+	});
+
 	it("commits every write to the store and projects the JSONL byte for byte", async () => {
 		const { session, warnings } = await durableSession();
 
@@ -145,6 +168,27 @@ describe("a SessionManager bound to the durable store (S20b)", () => {
 		const image = await storeImage(session.getSessionId());
 		expect(image).toContain("written while the bind was pending");
 		expect(readFileSync(fileOf(session), "utf8")).toBe(image);
+	});
+
+	// senpi#8483: a bind racing an append must not replace the full store with the compacted tail.
+	it("preserves every original row when a custody append races binding a compacted session", async () => {
+		const session = SessionManager.create(dir, dir);
+		session.appendMessage(userMsg("before the window"));
+		session.appendCustomEntry("session-lifecycle", { seq: 1 });
+		const keep = session.appendMessage(assistantMsg("kept reply"));
+		session.appendCompaction("summary", keep, 42);
+		const path = fileOf(session);
+		const prefix = readFileSync(path, "utf8");
+
+		const bound = session.bindDurableStore({ store: openMemoryStore(medium), epoch: 1 });
+		const custody = session.appendCustomEntry("work-custody", { id: "delivery" });
+		await bound;
+		await session.settleDurableProjection();
+
+		const image = await storeImage(session.getSessionId());
+		expect(image).toBe(readFileSync(path, "utf8"));
+		expect(image.startsWith(prefix)).toBe(true);
+		expect(SessionManager.open(path).getLeafId()).toBe(custody);
 	});
 
 	it("refuses to attach the binding when the manager moved to a new session while the bind was pending", async () => {

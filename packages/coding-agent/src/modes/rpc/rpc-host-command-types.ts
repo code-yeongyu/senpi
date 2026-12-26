@@ -17,6 +17,7 @@ import type { RpcExtensionUIProgress, RpcExtensionUIResponse } from "./rpc-quest
 import type { RpcHostResponse } from "./rpc-relocation-types.ts";
 import type { RpcSessionCommand } from "./rpc-session-command-types.ts";
 import type { RpcMoveSessionCommand } from "./session-move-wire.ts";
+import type { ConditionalDrainCommand } from "./host-conditional-drain.ts";
 
 /** Every established command accepts an additive routing envelope. */
 type RpcCommandBody =
@@ -46,6 +47,14 @@ type RpcCommandBody =
 			 */
 			expectedHostInstance?: string;
 			sessionPath?: string;
+			/**
+			 * Fork this session instead of creating a blank one (capability `open_session_fork`, omo#13031): a durable id
+			 * a session file of this host carries, or an absolute session file path. The open answers the fork, a new
+			 * session (its id `durableSessionId` when given) whose history is the source's up to now; the source is only
+			 * read. An id no session file here carries refuses `fork_source_not_local`; a path with no readable session
+			 * file refuses `fork_source_not_found`. It cannot be combined with `sessionPath`.
+			 */
+			forkFrom?: string;
 			/**
 			 * The folder the session works in. Omitted, a `sessionPath` at which a session file exists opens where that
 			 * file's header says (capability `open_session_header_cwd`); a header folder that is not on this host refuses
@@ -87,6 +96,11 @@ type RpcCommandBody =
 			 * `invalid_launch_profile`.
 			 */
 			auto_title?: boolean;
+			/**
+			 * Whether only this run's designated answerer resolves its prompts (senpi#7572); absent, the host's default. The
+			 * reply of an open that creates a run carries `answerKey` (once) and `answerer`. Requires `prompt_answerer`.
+			 */
+			designatedAnswerer?: boolean;
 			/**
 			 * The durable session id to CREATE this session with, so a caller that already has a
 			 * stable record id for the conversation keeps ONE identity instead of maintaining a
@@ -130,7 +144,9 @@ type RpcCommandBody =
 			/**
 			 * The instructions and tool policy THIS session runs with (e.g. a task child's agent): `appendSystemPrompt` is
 			 * literal text appended to its system prompt, `tools` the only tools it may have (empty = none),
-			 * `excludeTools` tools it never has. It narrows the host's own flags and never widens them, follows the
+			 * `excludeTools` tools it never has, `grants` the session's policy (present: only those grants hold;
+			 * capability `session_grants`, senpi#7944). It narrows the host's own
+			 * flags and never widens them, follows the
 			 * session through a successor's reopen, and an attach naming a different one is refused with
 			 * `session_path_in_use` (`persona_mismatch`). Requires the host capability `session_persona`; a malformed
 			 * value is refused with `invalid_launch_profile`.
@@ -199,6 +215,14 @@ type RpcCommandBody =
 			target?: string;
 			interrupt?: boolean;
 			force?: boolean;
+			/**
+			 * The DURABLE id of the session the caller means (`get_state`'s `sessionId`, `durableSessionId` in the open answer),
+			 * never the handle `sessionId`. When the session behind the route has another durable id, nothing is released and
+			 * the answer is `session_mismatch`. A value that is empty, over 512 characters or not a session id is refused
+			 * `invalid_session_id`; only an absent field
+			 * means no expectation. Honoured when the host advertises `release_session_expect_id`.
+			 */
+			expectSessionId?: string;
 	  }
 	| {
 			id?: string;
@@ -231,6 +255,11 @@ type RpcCommandBody =
 			 */
 			graceful?: boolean;
 			waitMs?: number;
+			/**
+			 * Answer what this unload would do now and do nothing (senpi#6443): every standing blocker, and what it
+			 * would interrupt. Nothing is interrupted, unloaded or recorded. Advertised as `unload_session_dry_run`.
+			 */
+			dryRun?: boolean;
 	  }
 	| {
 			id?: string;
@@ -259,6 +288,22 @@ type RpcCommandBody =
 	  }
 	| {
 			id?: string;
+			/** The project's remembered "Always allow" rules (senpi#8870). Capability `remembered_permissions`. */
+			type: "list_remembered_permissions";
+			/** The project's absolute folder; no session needs to be open there. */
+			cwd: string;
+	  }
+	| {
+			id?: string;
+			/** Forgets one remembered rule, or with `all` every one; open sessions of the project ask again. */
+			type: "remove_remembered_permission";
+			cwd: string;
+			permission?: string;
+			pattern?: string;
+			all?: true;
+	  }
+	| {
+			id?: string;
 			/**
 			 * Retires the session this host holds only as a file under `durableSessionId`, without opening it
 			 * (oh-my-openagent#15268). A session an engine of this host holds is refused `session_live`.
@@ -277,6 +322,14 @@ type RpcCommandBody =
 			include_workers?: boolean;
 			/** An observing read, as on `get_protocol_info`. */
 			observe?: boolean;
+	  }
+	| {
+			id?: string;
+			/** Snapshot and optional per-connection stream of subprocesses owned by one attached in-process session. */
+			type: "list_session_spawns";
+			sessionId: string;
+			/** Subscribe this connection to launch/identified/exit events; false removes its watch. */
+			watch?: boolean;
 	  }
 	| {
 			id?: string;
@@ -372,12 +425,21 @@ export type RpcCommand = (
 			kind?: SessionKind;
 			context?: Record<string, string>;
 	  }
-	| (Omit<Extract<RpcCommandBody, { type: "open_session" }>, "type" | "cwd" | "reopenRetired"> & {
+	| (Omit<Extract<RpcCommandBody, { type: "open_session" }>, "type" | "cwd" | "forkFrom" | "reopenRetired"> & {
 			/** Consume one ready park. A miss returns `claimed: false` and never builds a session. */
 			type: "claim_session";
 			cwd: string;
 	  })
-) & { readonly admissionId?: string };
+) & {
+	readonly admissionId?: string;
+	/** The session the sender means; another one behind `sessionId` refuses the record `session_identity_mismatch`. */
+	readonly expectedDurableSessionId?: string;
+};
 
 /** Stdin records: session/host commands plus extension-UI replies and progress, and host-request answers. */
-export type RpcInboundRecord = RpcCommand | RpcExtensionUIResponse | RpcExtensionUIProgress | RpcHostResponse;
+export type RpcInboundRecord =
+	| RpcCommand
+	| ConditionalDrainCommand
+	| RpcExtensionUIResponse
+	| RpcExtensionUIProgress
+	| RpcHostResponse;

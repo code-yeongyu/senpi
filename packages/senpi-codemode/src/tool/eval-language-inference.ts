@@ -1,26 +1,14 @@
 import type { EvalLanguage } from "./types.ts";
 
-/** Why an omitted run language was filled: the only enabled kernel, or unambiguous code markers (senpi#5154). */
-export type EvalLanguageInferenceBasis = "only-enabled-language" | "code-markers";
+/**
+ * Why an omitted run language was filled: the only enabled kernel, unambiguous code markers (senpi#5154), or the only
+ * language the session has run so far (senpi#9338).
+ */
+export type EvalLanguageInferenceBasis = "only-enabled-language" | "code-markers" | "session-language";
 
 export interface EvalLanguageInference {
 	readonly language: EvalLanguage;
 	readonly basis: EvalLanguageInferenceBasis;
-}
-
-/** The argument key validation sets when it filled the language, so execution can tell the model. */
-export const EVAL_LANGUAGE_INFERRED_KEY = "language_inferred";
-
-// Argument objects whose language this module's validator filled; only these may carry a trusted inference marker.
-const filledArguments = new WeakSet<object>();
-
-export function markEvalLanguageFilled(args: object): void {
-	filledArguments.add(args);
-}
-
-/** True only when argument validation filled this object's language; a caller-sent marker is never trusted. */
-export function wasEvalLanguageFilled(args: object): boolean {
-	return filledArguments.has(args);
 }
 
 interface LanguageSignals {
@@ -92,25 +80,34 @@ export function classifyEvalCode(code: string): "js" | "py" | undefined {
 
 /**
  * The language an omitted run language may be filled with: the only enabled kernel, or, when exactly js and py are
- * enabled, the classified code. Any other case returns undefined and the caller keeps its teaching error.
+ * enabled, the classified code, or else the only language the session has run (`startedLanguages`) when the code shows
+ * no sign of the other one: that kernel holds the state such a cell most likely means. Any other case returns undefined
+ * and the caller keeps its teaching error.
  */
 export function inferEvalLanguage(
 	code: unknown,
 	languages: readonly EvalLanguage[],
+	startedLanguages: readonly EvalLanguage[] = [],
 ): EvalLanguageInference | undefined {
 	const [only] = languages;
 	if (languages.length === 1 && only !== undefined) return { language: only, basis: "only-enabled-language" };
 	if (languages.length !== 2 || !languages.includes("js") || !languages.includes("py")) return undefined;
 	if (typeof code !== "string") return undefined;
-	const language = classifyEvalCode(code);
-	return language === undefined ? undefined : { language, basis: "code-markers" };
+	const classified = classifyEvalCode(code);
+	if (classified !== undefined) return { language: classified, basis: "code-markers" };
+	const [session] = startedLanguages;
+	if (startedLanguages.length !== 1 || (session !== "js" && session !== "py")) return undefined;
+	if (signals(code, session === "js" ? "py" : "js").any) return undefined;
+	return { language: session, basis: "session-language" };
 }
 
-export function isEvalLanguageInferenceBasis(value: unknown): value is EvalLanguageInferenceBasis {
-	return value === "only-enabled-language" || value === "code-markers";
-}
+const BASIS_LABELS: Readonly<Record<EvalLanguageInferenceBasis, string>> = {
+	"only-enabled-language": "ONLY ENABLED",
+	"code-markers": "CODE MARKERS",
+	"session-language": "SESSION",
+};
 
-/** The line an inferred-language result leads with, so the model sees the fill and passes language next time. */
+/** The line an inferred-language result leads with: short and loud, so the model sees which language ran and why. */
 export function evalLanguageInferredNote(language: EvalLanguage, basis: EvalLanguageInferenceBasis): string {
-	return `${EVAL_LANGUAGE_INFERRED_KEY}: ${language} (${basis}). This eval run omitted language; pass language explicitly.`;
+	return `**LANGUAGE OMITTED: RAN AS ${language.toUpperCase()} (${BASIS_LABELS[basis]}). PASS LANGUAGE.**`;
 }

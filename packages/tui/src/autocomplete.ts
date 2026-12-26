@@ -151,20 +151,48 @@ function buildCompletionValue(
 	return `${openQuote}${path}${closeQuote}`;
 }
 
+const MAX_WALK_RESULTS = 100;
+// A query with few matches never reaches MAX_WALK_RESULTS, so it reads the whole tree. After this time the matches
+// found so far are offered while the walk goes on.
+const PARTIAL_RESULTS_AFTER_MS = 800;
+// fd starts one thread per core; they contend in the kernel and double the CPU cost of a large tree.
+const RECURSIVE_WALK_THREADS = 3;
+// fd does not walk in depth order, so an early list can miss a shallow file. This depth is read first.
+const SHALLOW_WALK_DEPTH = 4;
+const WALK_REUSE_MS = 10_000;
+// Characters that mean the same to fd's regex engine and to JavaScript's.
+const REUSABLE_QUERY = /^[\p{L}\p{N}_. -]*$/u;
+
+interface WalkEntry {
+	path: string;
+	isDirectory: boolean;
+}
+
+interface WalkResult {
+	entries: WalkEntry[];
+	/** Every match is listed: the walk was not aborted or cut by its result limit. */
+	complete: boolean;
+}
+
+/** The entries fd would list for `query`, out of a complete walk for a prefix of it (file name match, smart case). */
+function narrowWalkEntries(entries: WalkEntry[], query: string): WalkEntry[] {
+	const pattern = new RegExp(query, /\p{Lu}/u.test(query) ? "u" : "iu");
+	return entries.filter((entry) => pattern.test(basename(entry.path)));
+}
+
 // Use fd to walk directory tree (fast, respects .gitignore)
 async function walkDirectoryWithFd(
 	baseDir: string,
 	fdPath: string,
 	query: string,
-	maxResults: number,
 	signal: AbortSignal,
-	maxDepth?: number,
-): Promise<Array<{ path: string; isDirectory: boolean }>> {
+	options: { maxDepth?: number; threads?: number; onEntries?: (entries: WalkEntry[]) => void },
+): Promise<WalkResult> {
 	const args = [
 		"--base-directory",
 		baseDir,
 		"--max-results",
-		String(maxResults),
+		String(MAX_WALK_RESULTS),
 		"--type",
 		"f",
 		"--type",
@@ -179,8 +207,12 @@ async function walkDirectoryWithFd(
 		".git/**",
 	];
 
-	if (maxDepth !== undefined) {
-		args.push("--max-depth", String(maxDepth));
+	if (options.maxDepth !== undefined) {
+		args.push("--max-depth", String(options.maxDepth));
+	}
+
+	if (options.threads !== undefined) {
+		args.push("--threads", String(options.threads));
 	}
 
 	if (toDisplayPath(query).includes("/")) {
@@ -193,48 +225,42 @@ async function walkDirectoryWithFd(
 
 	return await new Promise((resolve) => {
 		if (signal.aborted) {
-			resolve([]);
+			resolve({ entries: [], complete: false });
 			return;
 		}
 
 		const child = spawn(fdPath, args, {
 			stdio: ["ignore", "pipe", "pipe"],
 		});
-		let stdout = "";
+		const results: WalkEntry[] = [];
+		let lineCount = 0;
+		let partialLine = "";
 		let resolved = false;
 
-		const finish = (results: Array<{ path: string; isDirectory: boolean }>) => {
+		const finish = (entries: WalkEntry[], complete: boolean) => {
 			if (resolved) return;
 			resolved = true;
-			signal.removeEventListener("abort", onAbort);
-			resolve(results);
+			signal.removeEventListener("abort", killChild);
+			resolve({ entries, complete });
 		};
 
-		const onAbort = () => {
+		const killChild = () => {
 			// A child that never started has no pid; on Node < 24.22 / 26.10 its kill() signals our own process group.
 			if (child.pid !== undefined && child.exitCode === null) {
 				child.kill("SIGKILL");
 			}
 		};
 
-		signal.addEventListener("abort", onAbort, { once: true });
+		signal.addEventListener("abort", killChild, { once: true });
 		child.stdout.setEncoding("utf-8");
 		child.stdout.on("data", (chunk: string) => {
-			stdout += chunk;
-		});
-		child.on("error", () => {
-			finish([]);
-		});
-		child.on("close", (code) => {
-			if (signal.aborted || code !== 0 || !stdout) {
-				finish([]);
-				return;
-			}
-
-			const lines = stdout.trim().split("\n").filter(Boolean);
-			const results: Array<{ path: string; isDirectory: boolean }> = [];
+			const lines = (partialLine + chunk).split("\n");
+			partialLine = lines.pop() ?? "";
+			const entries: WalkEntry[] = [];
 
 			for (const line of lines) {
+				if (!line) continue;
+				lineCount += 1;
 				const displayLine = toDisplayPath(line);
 				const hasTrailingSeparator = displayLine.endsWith("/");
 				const normalizedPath = hasTrailingSeparator ? displayLine.slice(0, -1) : displayLine;
@@ -242,13 +268,25 @@ async function walkDirectoryWithFd(
 					continue;
 				}
 
-				results.push({
+				entries.push({
 					path: displayLine,
 					isDirectory: hasTrailingSeparator,
 				});
 			}
 
-			finish(results);
+			results.push(...entries);
+			options.onEntries?.(entries);
+		});
+		child.on("error", () => {
+			finish([], false);
+		});
+		child.on("close", (code) => {
+			if (signal.aborted || code !== 0) {
+				finish([], false);
+				return;
+			}
+
+			finish(results, lineCount < MAX_WALK_RESULTS);
 		});
 	});
 }
@@ -294,11 +332,12 @@ export interface AutocompleteProvider {
 
 	// Get autocomplete suggestions for current text/cursor position
 	// Returns null if no suggestions available
+	// A slow search may call `onPartial` with what it found so far; the returned suggestions replace it
 	getSuggestions(
 		lines: string[],
 		cursorLine: number,
 		cursorCol: number,
-		options: { signal: AbortSignal; force?: boolean },
+		options: { signal: AbortSignal; force?: boolean; onPartial?: (suggestions: AutocompleteSuggestions) => void },
 	): Promise<AutocompleteSuggestions | null>;
 
 	// Apply the selected item
@@ -330,22 +369,36 @@ export class CombinedAutocompleteProvider implements AutocompleteProvider {
 	private commands: (SlashCommand | AutocompleteItem)[];
 	private basePath: string;
 	private fdPath: string | null;
+	private lastCompleteWalk: { baseDir: string; query: string; entries: WalkEntry[]; at: number } | undefined;
+	private skillNames:
+		| { commands: readonly (SlashCommand | AutocompleteItem)[]; names: ReadonlySet<string> }
+		| undefined;
 
 	constructor(commands: (SlashCommand | AutocompleteItem)[] = [], basePath: string, fdPath: string | null = null) {
-		this.commands = commands;
+		// Own the list: a caller mutating its array afterwards must not leave the skill-name set stale.
+		this.commands = [...commands];
 		this.basePath = basePath;
 		this.fdPath = fdPath;
 	}
 
 	getMentionRanges(line: string): readonly MentionRange[] {
-		return findDollarSkillMentions(line, knownSkillNames(this.commands)).map(({ start, end }) => ({ start, end }));
+		return findDollarSkillMentions(line, this.skillNameSet()).map(({ start, end }) => ({ start, end }));
+	}
+
+	/** Skill names of the command list, rebuilt whenever that list is replaced; the editor asks on every render. */
+	private skillNameSet(): ReadonlySet<string> {
+		const cached = this.skillNames;
+		if (cached?.commands === this.commands) return cached.names;
+		const names = knownSkillNames(this.commands);
+		this.skillNames = { commands: this.commands, names };
+		return names;
 	}
 
 	async getSuggestions(
 		lines: string[],
 		cursorLine: number,
 		cursorCol: number,
-		options: { signal: AbortSignal; force?: boolean },
+		options: { signal: AbortSignal; force?: boolean; onPartial?: (suggestions: AutocompleteSuggestions) => void },
 	): Promise<AutocompleteSuggestions | null> {
 		const currentLine = lines[cursorLine] || "";
 		const textBeforeCursor = currentLine.slice(0, cursorCol);
@@ -353,9 +406,11 @@ export class CombinedAutocompleteProvider implements AutocompleteProvider {
 		const atPrefix = this.extractAtPrefix(textBeforeCursor);
 		if (atPrefix) {
 			const { rawPrefix, isQuotedPrefix } = parsePathPrefix(atPrefix);
+			const { onPartial } = options;
 			const suggestions = await this.getFuzzyFileSuggestions(rawPrefix, {
 				isQuotedPrefix,
 				signal: options.signal,
+				onPartial: onPartial && ((items) => onPartial({ items, prefix: atPrefix })),
 			});
 			if (suggestions.length === 0) return null;
 
@@ -827,22 +882,70 @@ export class CombinedAutocompleteProvider implements AutocompleteProvider {
 		return score;
 	}
 
-	private async getBaseDirSuggestions(
+	/**
+	 * Matches at any depth, shallow ones first. When the walks take long, `onPartial` gets what they found so far, and
+	 * again with each further find until it returns true: it had something to show.
+	 * Typing on after a complete walk narrows its entries instead of walking again.
+	 */
+	private async getRecursiveEntries(
+		fdPath: string,
 		baseDir: string,
 		query: string,
 		signal: AbortSignal,
-	): Promise<Array<{ path: string; isDirectory: boolean }>> {
-		if (!this.fdPath || signal.aborted) {
-			return [];
+		onPartial?: (entries: WalkEntry[]) => boolean,
+	): Promise<WalkEntry[]> {
+		const reusable = REUSABLE_QUERY.test(query);
+		const last = this.lastCompleteWalk;
+		if (
+			reusable &&
+			last?.baseDir === baseDir &&
+			query.startsWith(last.query) &&
+			performance.now() - last.at < WALK_REUSE_MS
+		) {
+			return narrowWalkEntries(last.entries, query);
 		}
 
-		return await walkDirectoryWithFd(baseDir, this.fdPath, query, 100, signal, 1);
+		const at = performance.now();
+		const found: WalkEntry[] = [];
+		let offered: WalkEntry[] | undefined;
+		let due = false;
+		const offer = () => {
+			if (!onPartial || !due || offered || signal.aborted) return;
+			const entries = [...found];
+			if (onPartial(entries)) offered = entries;
+		};
+		const timer = setTimeout(() => {
+			due = true;
+			offer();
+		}, PARTIAL_RESULTS_AFTER_MS);
+		const options = {
+			threads: RECURSIVE_WALK_THREADS,
+			onEntries: (entries: WalkEntry[]) => {
+				found.push(...entries);
+				offer();
+			},
+		};
+
+		try {
+			const shallow = await walkDirectoryWithFd(baseDir, fdPath, query, signal, {
+				...options,
+				maxDepth: SHALLOW_WALK_DEPTH,
+			});
+			const deep = await walkDirectoryWithFd(baseDir, fdPath, query, signal, options);
+			if (reusable && deep.complete) {
+				this.lastCompleteWalk = { baseDir, query, entries: deep.entries, at };
+			}
+			// A walk that fails lists nothing; what was already offered stays.
+			return [...shallow.entries, ...deep.entries, ...(offered ?? [])];
+		} finally {
+			clearTimeout(timer);
+		}
 	}
 
 	// Fuzzy file search using fd (fast, respects .gitignore)
 	private async getFuzzyFileSuggestions(
 		query: string,
-		options: { isQuotedPrefix: boolean; signal: AbortSignal },
+		options: { isQuotedPrefix: boolean; signal: AbortSignal; onPartial?: (items: AutocompleteItem[]) => void },
 	): Promise<AutocompleteItem[]> {
 		if (!this.fdPath || options.signal.aborted) {
 			return [];
@@ -852,69 +955,80 @@ export class CombinedAutocompleteProvider implements AutocompleteProvider {
 			const scopedQuery = this.resolveScopedFuzzyQuery(query);
 			const fdBaseDir = scopedQuery?.baseDir ?? this.basePath;
 			const fdQuery = scopedQuery?.query ?? query;
-			const baseDirEntries = await this.getBaseDirSuggestions(fdBaseDir, fdQuery, options.signal);
-			const recursiveEntries = await walkDirectoryWithFd(fdBaseDir, this.fdPath, fdQuery, 100, options.signal);
-			const seenPaths = new Set(baseDirEntries.map((entry) => entry.path));
-			const entries = [
-				...baseDirEntries,
-				...recursiveEntries.filter((entry) => {
-					if (seenPaths.has(entry.path)) return false;
-					seenPaths.add(entry.path);
-					return true;
-				}),
-			];
-			if (options.signal.aborted) {
-				return [];
-			}
-
-			const scoredEntries = entries
-				.map((entry) => ({
-					...entry,
-					score: fdQuery ? this.scoreEntry(entry.path, fdQuery, entry.isDirectory) : 1,
-				}))
-				.filter((entry) => entry.score > 0);
-
-			scoredEntries.sort((a, b) => {
-				const scoreDiff = b.score - a.score;
-				if (scoreDiff !== 0) return scoreDiff;
-
-				const aDepth = toDisplayPath(a.path).split("/").filter(Boolean).length;
-				const bDepth = toDisplayPath(b.path).split("/").filter(Boolean).length;
-				const depthDiff = aDepth - bDepth;
-				if (depthDiff !== 0) return depthDiff;
-
-				const lengthDiff = a.path.length - b.path.length;
-				if (lengthDiff !== 0) return lengthDiff;
-
-				return a.path.localeCompare(b.path);
-			});
-			const topEntries = scoredEntries.slice(0, 20);
-
-			const suggestions: AutocompleteItem[] = [];
-			for (const { path: entryPath, isDirectory } of topEntries) {
-				const pathWithoutSlash = isDirectory ? entryPath.slice(0, -1) : entryPath;
-				const displayPath = scopedQuery
-					? this.scopedPathForDisplay(scopedQuery.displayBase, pathWithoutSlash)
-					: pathWithoutSlash;
-				const entryName = basename(pathWithoutSlash);
-				const completionPath = isDirectory ? `${displayPath}/` : displayPath;
-				const value = buildCompletionValue(completionPath, {
-					isDirectory,
-					isAtPrefix: true,
-					isQuotedPrefix: options.isQuotedPrefix,
-				});
-
-				suggestions.push({
-					value,
-					label: entryName + (isDirectory ? "/" : ""),
-					description: displayPath,
-				});
-			}
-
-			return suggestions;
+			const { entries: baseDirEntries } = await walkDirectoryWithFd(
+				fdBaseDir,
+				this.fdPath,
+				fdQuery,
+				options.signal,
+				{ maxDepth: 1 },
+			);
+			const suggest = (recursiveEntries: WalkEntry[]) =>
+				this.rankFileSuggestions(
+					[...baseDirEntries, ...recursiveEntries],
+					fdQuery,
+					scopedQuery?.displayBase,
+					options.isQuotedPrefix,
+				);
+			const { onPartial } = options;
+			const recursiveEntries = await this.getRecursiveEntries(
+				this.fdPath,
+				fdBaseDir,
+				fdQuery,
+				options.signal,
+				onPartial &&
+					((entries) => {
+						const items = suggest(entries);
+						if (items.length > 0) onPartial(items);
+						return items.length > 0;
+					}),
+			);
+			return options.signal.aborted ? [] : suggest(recursiveEntries);
 		} catch {
 			return [];
 		}
+	}
+
+	/** The best 20 of `entries` for `query`, each path once. */
+	private rankFileSuggestions(
+		entries: WalkEntry[],
+		query: string,
+		displayBase: string | undefined,
+		isQuotedPrefix: boolean,
+	): AutocompleteItem[] {
+		const uniqueEntries = [...new Map(entries.map((entry) => [entry.path, entry])).values()];
+		const scoredEntries = uniqueEntries
+			.map((entry) => ({
+				...entry,
+				score: query ? this.scoreEntry(entry.path, query, entry.isDirectory) : 1,
+			}))
+			.filter((entry) => entry.score > 0);
+
+		scoredEntries.sort((a, b) => {
+			const scoreDiff = b.score - a.score;
+			if (scoreDiff !== 0) return scoreDiff;
+
+			const aDepth = toDisplayPath(a.path).split("/").filter(Boolean).length;
+			const bDepth = toDisplayPath(b.path).split("/").filter(Boolean).length;
+			const depthDiff = aDepth - bDepth;
+			if (depthDiff !== 0) return depthDiff;
+
+			const lengthDiff = a.path.length - b.path.length;
+			if (lengthDiff !== 0) return lengthDiff;
+
+			return a.path.localeCompare(b.path);
+		});
+
+		return scoredEntries.slice(0, 20).map(({ path: entryPath, isDirectory }) => {
+			const pathWithoutSlash = isDirectory ? entryPath.slice(0, -1) : entryPath;
+			const displayPath =
+				displayBase === undefined ? pathWithoutSlash : this.scopedPathForDisplay(displayBase, pathWithoutSlash);
+			const completionPath = isDirectory ? `${displayPath}/` : displayPath;
+			return {
+				value: buildCompletionValue(completionPath, { isDirectory, isAtPrefix: true, isQuotedPrefix }),
+				label: basename(pathWithoutSlash) + (isDirectory ? "/" : ""),
+				description: displayPath,
+			};
+		});
 	}
 
 	// Check if we should trigger file completion (called on Tab key)

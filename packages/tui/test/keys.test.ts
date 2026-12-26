@@ -13,6 +13,7 @@ import {
 	parseKey,
 	setKittyProtocolActive,
 } from "../src/keys.ts";
+import { matchesKeyBeforeMemo, PARITY_INPUTS, parityKeyIds } from "./keys-parity.ts";
 
 function withEnv(name: string, value: string | undefined, fn: () => void): void {
 	const previous = process.env[name];
@@ -384,6 +385,46 @@ describe("matchesKey", () => {
 			assert.strictEqual(parseKey("\x1by"), "alt+y");
 			setKittyProtocolActive(false);
 		});
+	});
+});
+
+describe("matchesKey against the matcher before memoization", () => {
+	const keyIds = parityKeyIds();
+
+	function assertParity(inputs: readonly string[]): void {
+		const mismatches: string[] = [];
+		const check = (data: string, keyId: string, kittyActive: boolean): void => {
+			const actual = matchesKey(data, keyId as KeyId);
+			if (actual !== matchesKeyBeforeMemo(data, keyId)) {
+				mismatches.push(`kitty ${kittyActive}, ${JSON.stringify(data)} as ${JSON.stringify(keyId)}: ${actual}`);
+			}
+		};
+		for (const kittyActive of [false, true]) {
+			setKittyProtocolActive(kittyActive);
+			try {
+				// One key event checked against every key id, as KeybindingsManager.matches does: the data repeats.
+				for (const data of inputs) {
+					for (const keyId of keyIds) check(data, keyId, kittyActive);
+				}
+				// New data on every call: the key id repeats and the data does not.
+				for (const keyId of keyIds) {
+					for (const data of inputs) check(data, keyId, kittyActive);
+				}
+			} finally {
+				setKittyProtocolActive(false);
+			}
+		}
+		assert.strictEqual(mismatches.length, 0, mismatches.slice(0, 10).join("\n"));
+	}
+
+	it("returns the same result for every key id and input, with the Kitty protocol off and on", () => {
+		withEnv("WT_SESSION", undefined, () => assertParity(PARITY_INPUTS));
+	});
+
+	it("returns the same result for raw backspace bytes in a local Windows Terminal", () => {
+		withEnvVars({ WT_SESSION: "parity", SSH_CONNECTION: undefined, SSH_CLIENT: undefined, SSH_TTY: undefined }, () =>
+			assertParity(["\x08", "\x7f", "\x1b\b", "\x1b\x7f"]),
+		);
 	});
 });
 

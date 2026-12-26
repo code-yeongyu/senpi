@@ -17,7 +17,9 @@ import {
 	RpcSessionRegistryError,
 	sessionIdentity,
 } from "./session-registry.ts";
+import { assertDurableIdAvailable } from "./session-registry-claims.ts";
 import { releaseWithinGrace } from "./session-teardown.ts";
+import { adoptRuntimePersona } from "./session-entry-persona.ts";
 import type { SessionWorkerClient } from "./session-worker-client.ts";
 import {
 	closedByWorkerDeath,
@@ -173,6 +175,13 @@ export async function openWorkerSession(
 				worker.quarantine();
 				return attached;
 			}
+			// The worker resolved any alias and did not attach. Reject a conflicting header
+			// before the worker starts a second runtime or publishes a snapshot for it.
+			const admittedId = options?.admittedSessionId;
+			if (admittedId !== undefined && admittedId !== requestedDurableId) {
+				assertDurableIdAvailable(host.entries.values(), admittedId, entry);
+				entry.durableSessionId = admittedId;
+			}
 			const predecessor = await claims.claim(path);
 			timer.mark("claim");
 			if (predecessor)
@@ -189,6 +198,8 @@ export async function openWorkerSession(
 		}
 		const snapshot = await worker.commit();
 		timer.mark("commit");
+		if (snapshot.state.sessionId !== entry.durableSessionId)
+			assertDurableIdAvailable(host.entries.values(), snapshot.state.sessionId, entry);
 		if (compactUpdatesEnabled() && profile.persistence !== "none")
 			await worker.acceptance?.generations.bind(snapshot.state.sessionId);
 		if (entry.state !== "opening")
@@ -197,6 +208,7 @@ export async function openWorkerSession(
 				: new RpcSessionRegistryError("open_failed", workerFailure.replace(/^open_failed: /, ""));
 		entry.durableSessionId = snapshot.state.sessionId;
 		entry.cwd = snapshot.state.cwd;
+		adoptRuntimePersona(entry, snapshot.persona);
 		entry.state = "open";
 		return host.openResult(handle, entry);
 	} catch (cause) {

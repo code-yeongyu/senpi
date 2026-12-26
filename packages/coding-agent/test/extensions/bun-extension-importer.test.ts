@@ -1,9 +1,20 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	statfsSync,
+	statSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
+import { attributesReflectWrites } from "../../src/core/extensions/extension-source-identity.ts";
+import { pinMtime, untilFilesystemClockPasses } from "./source-clock.ts";
 
 const importerPath = fileURLToPath(new URL("../../src/core/extensions/bun-extension-importer.ts", import.meta.url));
 const roots: string[] = [];
@@ -153,6 +164,56 @@ const importer = await createBunExtensionImporter({}, {}, { preparedCache: { dir
 assert.deepEqual((await importer.import(entry, { default: true }))(), ["helper", "second"]);
 `),
 		);
+	});
+
+	// senpi#3726: a warm host start re-hashed every extension source to find its prepared entry. A source whose stat
+	// identity is the one the entry recorded is served without hashing it; any edit still misses. The fast path holds
+	// only where stat attributes reflect every write (senpi#6261); elsewhere (Windows, macOS, network mounts) the
+	// warm start re-hashes, so the entry whose digest no longer matches is prepared again.
+	it("recognises an unchanged source by its stat identity on a warm start where stat is trusted, and re-hashes it elsewhere", () => {
+		// Given: an extension whose cache entry was written a minute after its last edit (past the racy window).
+		const root = fixture('export default () => "first";');
+		const entry = join(root, "extension.ts");
+		// A whole-second mtime, so restoring it after the edit below leaves `mtimeNs` byte-identical.
+		pinMtime(entry);
+		const cacheDir = join(root, "prepared-cache");
+		const later = `const realNow = Date.now;
+Date.now = () => realNow() + 60_000;
+const importer = await createBunExtensionImporter({}, {}, { preparedCache: { dir: ${JSON.stringify(cacheDir)}, release: "test" } });`;
+		run(root, `${later}\nassert.equal((await importer.import(entry, { default: true }))(), "first");`);
+		// No content digest matches the entries now, so only the stat identity can say the source is unchanged.
+		for (const name of readdirSync(cacheDir)) {
+			const path = join(cacheDir, name);
+			writeFileSync(
+				path,
+				JSON.stringify({ ...JSON.parse(readFileSync(path, "utf8")), fingerprint: "0".repeat(64) }),
+			);
+		}
+
+		// When / Then: a warm start serves the entry without preparing the source again on a trusted filesystem, and
+		// hashes (so misses the zeroed digest and prepares again) on any other.
+		const statTrusted = attributesReflectWrites(process.platform, statfsSync(root).type);
+		run(
+			root,
+			`let prepared = 0;
+const RealTranspiler = Bun.Transpiler;
+Bun.Transpiler = new Proxy(RealTranspiler, { construct(target, args) { prepared++; return Reflect.construct(target, args); } });
+${later}
+assert.equal((await importer.import(entry, { default: true }))(), "first");
+assert.equal(prepared > 0, ${!statTrusted}, ${JSON.stringify(statTrusted ? "re-prepared an unchanged source" : "served a mismatched entry without hashing the source")});`,
+		);
+
+		// When: a same-size edit restores the old mtime, once the filesystem clock has passed the recorded ctime.
+		const before = statSync(entry, { bigint: true });
+		untilFilesystemClockPasses(root, before.ctimeNs);
+		writeFileSync(entry, 'export default () => "other";');
+		pinMtime(entry);
+		const after = statSync(entry, { bigint: true });
+		expect([after.size, after.ino, after.mtimeNs]).toEqual([before.size, before.ino, before.mtimeNs]);
+		expect(after.ctimeNs).not.toBe(before.ctimeNs);
+
+		// Then: only the moved ctime tells the edit apart; it misses the fast path and the new source loads.
+		run(root, `${later}\nassert.equal((await importer.import(entry, { default: true }))(), "other");`);
 	});
 
 	it("shares static and computed dynamic relative imports within a generation", () => {
@@ -331,6 +392,75 @@ const factory = await importer.import(entry, { default: true });
 assert.deepEqual(factory(), ["reassigned", "reassigned", true, "late"]);
 `,
 		);
+	});
+
+	// es-module-lexer grows its heap to fit the largest source it lexes; the importer drops each lexer after preparing.
+	it("drops the lexer heap once an import settles and prepares the same bytes with the next lexer", () => {
+		// Given: an ESM dependency large enough to grow the lexer heap to 8 MiB, and a CommonJS package.
+		const root = fixture(
+			'import { big } from "big"; import lib from "cjs-lib"; export default () => [big.length, lib.thing];',
+		);
+		packageFixture(root, "big", `export const big = "${"x".repeat(1_200_000)}";\n`);
+		const directory = join(root, "node_modules", "cjs-lib");
+		mkdirSync(directory, { recursive: true });
+		writeFileSync(join(directory, "package.json"), JSON.stringify({ name: "cjs-lib", main: "index.js" }));
+		writeFileSync(join(directory, "index.js"), 'exports.thing = "thing";\n');
+		// When: one generation prepares the graph cold, then a second prepares it again into its own cache.
+		run(
+			root,
+			`
+const collect = () => { for (let i = 0; i < 3; i++) Bun.gc(true); return process.memoryUsage().arrayBuffers; };
+const before = collect();
+for (const name of ["first", "second"]) {
+	const importer = createBunExtensionImporter({}, {}, { preparedCache: { dir: join(root, name), release: "test" } });
+	assert.deepEqual((await importer.import(entry, { default: true }))(), [1_200_000, "thing"]);
+	// Then: no lexer heap outlives the import.
+	assert.ok(collect() - before < 2 ** 20, "the lexer heap outlived the import");
+}
+`,
+		);
+		// Then: the lexer loaded after the first one was dropped prepared every module byte for byte the same.
+		const entries = (name: string) =>
+			readdirSync(join(root, name))
+				.sort()
+				.map((file) => [file, readFileSync(join(root, name, file), "utf8")]);
+		expect(entries("first")).toHaveLength(3);
+		expect(entries("second")).toEqual(entries("first"));
+	});
+
+	it("prepares a module imported after its generation's import settled, and again in a reloaded generation", () => {
+		// Given: an entry that imports a large module only when called, and that module's CommonJS dependency.
+		const root = fixture("export default (name: string) => import(name);");
+		writeFileSync(
+			join(root, "lazy.ts"),
+			`import lib from "cjs-lib";\nexport const big: string = "${"x".repeat(1_200_000)}";\nexport const thing = lib.thing;\n`,
+		);
+		const directory = join(root, "node_modules", "cjs-lib");
+		mkdirSync(directory, { recursive: true });
+		writeFileSync(join(directory, "package.json"), JSON.stringify({ name: "cjs-lib", main: "index.js" }));
+		writeFileSync(join(directory, "index.js"), 'exports.thing = "thing";\n');
+		// When: the first generation loads the module after its import settled, then a fresh generation imports it.
+		run(
+			root,
+			`
+const collect = () => { for (let i = 0; i < 3; i++) Bun.gc(true); return process.memoryUsage().arrayBuffers; };
+const first = createBunExtensionImporter({}, {}, { preparedCache: { dir: join(root, "first"), release: "test" } });
+const load = await first.import(entry, { default: true });
+const before = collect();
+const late = await load("./lazy.ts");
+assert.deepEqual([late.big.length, late.thing], [1_200_000, "thing"]);
+// Then: the lexer that prepared it is gone as well.
+assert.ok(collect() - before < 2 ** 20, "the lexer heap outlived the load");
+const reloaded = createBunExtensionImporter({}, {}, { preparedCache: { dir: join(root, "second"), release: "test" } });
+const again = await reloaded.importNamespace(join(root, "lazy.ts"));
+assert.deepEqual([again.big.length, again.thing], [1_200_000, "thing"]);
+`,
+		);
+		// Then: the late load prepared the module and its dependency byte for byte as the reloaded generation did.
+		const second = readdirSync(join(root, "second")).sort();
+		expect(second).toHaveLength(2);
+		for (const file of second)
+			expect(readFileSync(join(root, "first", file), "utf8")).toBe(readFileSync(join(root, "second", file), "utf8"));
 	});
 
 	it("propagates transform and resolution errors when extension input is malformed", () => {

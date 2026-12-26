@@ -48,8 +48,11 @@ function toolResultMessage(callId: string, timestamp: number) {
 	};
 }
 
-function createModelContext(messagesToSummarize: ReturnType<typeof Array.prototype.concat.call>) {
-	const registration = registerFauxProvider({ models: [{ id: "gateway-model", contextWindow: CONTEXT_WINDOW }] });
+function createModelContext(
+	messagesToSummarize: ReturnType<typeof Array.prototype.concat.call>,
+	contextWindow = CONTEXT_WINDOW,
+) {
+	const registration = registerFauxProvider({ models: [{ id: "gateway-model", contextWindow }] });
 	const model = registration.getModel();
 	const sessionManager = SessionManager.inMemory();
 	const modelRegistry = Object.create(null) as SpeculativeCompactionContext["modelRegistry"];
@@ -60,7 +63,7 @@ function createModelContext(messagesToSummarize: ReturnType<typeof Array.prototy
 		model,
 		sessionManager,
 		modelRegistry,
-		getContextUsage: () => ({ tokens: 0, percent: 0, contextWindow: CONTEXT_WINDOW }),
+		getContextUsage: () => ({ tokens: 0, percent: 0, contextWindow }),
 		getMessageRevision: () => 1,
 		applyCompaction: vi.fn(async () => ({ applied: true as const, reason: "ok" as const })),
 	} as unknown as SpeculativeCompactionContext;
@@ -68,7 +71,7 @@ function createModelContext(messagesToSummarize: ReturnType<typeof Array.prototy
 		generation: 1,
 		expectedRevision: 1,
 		model,
-		contextWindow: CONTEXT_WINDOW,
+		contextWindow,
 		preparation: {
 			firstKeptEntryId: "keep",
 			messagesToSummarize,
@@ -111,6 +114,82 @@ describe("compaction summarization request turn order (Gemini function-call rule
 		for (let index = 1; index < roles.length; index++) {
 			expect(!(roles[index - 1] === "assistant" && roles[index] === "assistant")).toBe(true);
 		}
+	});
+
+	// After a compaction inside a run, what it kept starts with an assistant message; the next one summarizes that part.
+	it.each([
+		{ label: "and a later user message", rest: [textMessage("user", "thanks", 5)] },
+		{ label: "and no user message at all", rest: [] },
+	])(
+		"Given a history that starts with a tool call $label When compaction runs Then the summary request holds its result",
+		async ({ rest }) => {
+			const history = [
+				toolCallingAssistant("reading the file", "call-1", 1),
+				{ ...toolResultMessage("call-1", 2), content: [{ type: "text" as const, text: "the port is 4711" }] },
+				textMessage("assistant", "noted", 3),
+				...rest,
+			];
+			const { registration, context, snapshot } = createModelContext(history);
+			registration.setResponses([() => fauxAssistantMessage("A compact summary.")]);
+
+			expect(await runExtensionCompaction(context, snapshot)).toBeDefined();
+
+			const sent = registration.getCallLog()[0]?.context.messages;
+			expect(JSON.stringify(sent)).toContain("the port is 4711");
+			expect(requestRoles(registration, 0).slice(0, 3)).toEqual(["user", "assistant", "toolResult"]);
+		},
+	);
+
+	it("Given a provider that refuses the summary request as too long When it is retried Then the results are shortened and none is missing", async () => {
+		const steps = ["a", "b", "c", "d", "e", "f"];
+		const history = [
+			textMessage("user", "read every part", 0),
+			...steps.flatMap((step, index) => [
+				toolCallingAssistant(`part ${step}`, step, index * 2 + 1),
+				{
+					...toolResultMessage(step, index * 2 + 2),
+					content: [{ type: "text" as const, text: `<${step}>${`${step}-word `.repeat(1_000)}</${step}>` }],
+				},
+			]),
+		];
+		const { registration, context, snapshot } = createModelContext(history, 20_000);
+		registration.setResponses([
+			() =>
+				fauxAssistantMessage("", {
+					stopReason: "error",
+					errorMessage: "prompt is too long: 21000 tokens > 20000 maximum",
+				}),
+			() => fauxAssistantMessage("A compact summary."),
+		]);
+
+		expect(await runExtensionCompaction(context, snapshot)).toBeDefined();
+
+		const sent = JSON.stringify(registration.getCallLog()[1]?.context.messages);
+		expect(steps.filter((step) => !sent.includes(`<${step}>`))).toEqual([]);
+	});
+
+	// About 15,000 tokens of results against an input budget of 60% of a 20,000 token window (senpi#9716).
+	it("Given results that are too large together When compaction runs Then the oldest are shortened, the newest stays whole and none is missing", async () => {
+		const steps = ["a", "b", "c", "d", "e"];
+		const history = [
+			textMessage("user", "read every part", 0),
+			...steps.flatMap((step, index) => [
+				toolCallingAssistant(`part ${step}`, step, index * 2 + 1),
+				{
+					...toolResultMessage(step, index * 2 + 2),
+					content: [{ type: "text" as const, text: `<${step}>${`${step}-word `.repeat(1_700)}</${step}>` }],
+				},
+			]),
+		];
+		const { registration, context, snapshot } = createModelContext(history, 20_000);
+		registration.setResponses([() => fauxAssistantMessage("A compact summary.")]);
+
+		expect(await runExtensionCompaction(context, snapshot)).toBeDefined();
+
+		const sent = JSON.stringify(registration.getCallLog()[0]?.context.messages);
+		expect(steps.filter((step) => !sent.includes(`<${step}>`))).toEqual([]);
+		expect(sent).toContain(`<e>${"e-word ".repeat(1_700)}</e>`);
+		expect(sent).not.toContain("a-word ".repeat(1_700));
 	});
 
 	it("Given an overflow retry whose shrink drops the leading user message When compaction runs Then every attempt still starts with a user message", async () => {

@@ -14,6 +14,7 @@ import {
 	formatResultDetails,
 	formatUserMessage,
 	showsPartialAnswers,
+	askUserAnswerDetails,
 } from "./format.ts";
 import {
 	ASK_USER_ASKED_EVENT,
@@ -42,6 +43,7 @@ import {
 	type QuestionResponse,
 	toCanonical,
 } from "./schema.ts";
+import { IMAGE_ONLY_ANSWER, QuestionAnsweredByMessage, TYPED_MESSAGE, typedMessageImages } from "./typed-message.ts";
 
 export interface AskUserState {
 	timedOut: boolean;
@@ -66,6 +68,7 @@ function result(
 					text ??
 					formatModelAnswer(response, request.requestId, request.questions, request.required === true).text,
 			},
+			...(typedMessageImages.get(response) ?? []),
 		],
 		details: formatResultDetails(variant, response, request.requestId, request.questions, request.required === true),
 	};
@@ -88,7 +91,13 @@ export function deliverAnswer(
 ): void {
 	if (response.status === "cancelled" && !showsPartialAnswers(response)) return;
 	const content = formatUserMessage(response, request.requestId, request.questions, request.required === true);
-	const options = { deliverAs: ctx.isIdle() ? ("followUp" as const) : ("steer" as const) };
+	// The agent asked for this answer: it goes ahead of anything the user queued meanwhile (senpi#3785).
+	// The origin marks the frame as an engine answer, unlike identical text a user typed (senpi#3888).
+	const options = {
+		deliverAs: ctx.isIdle() ? ("followUp" as const) : ("steer" as const),
+		ahead: true,
+		details: askUserAnswerDetails(request.requestId),
+	};
 	if (response.status === "answered" || response.status === "comment-submitted") releaseQuestionInput(ctx);
 	pi.sendUserMessage(content, options);
 	if (response.status === "cancelled") return;
@@ -161,7 +170,9 @@ export function startQuestion(
 		// bridge that is still waiting learns the outcome only from this abort.
 		// Carry the resolved status as the abort reason: a bare abort reads as a
 		// dismissal, and the RPC bridge would broadcast a timeout as "cancelled".
-		const abortReason: QuestionResponse["status"] = response.status;
+		// A typed message answered without the UI, so the UI gets the whole response.
+		const abortReason: QuestionResponse["status"] | QuestionAnsweredByMessage =
+			response.resolvedBy === TYPED_MESSAGE ? new QuestionAnsweredByMessage(response) : response.status;
 		controller.abort(abortReason);
 	};
 	const pending = createPendingQuestion({
@@ -208,6 +219,16 @@ export function startQuestion(
 			if (!request.waitForAnswer) emitWake(pi, sessionId);
 			emitQuestionBlocked(pi, request);
 			attach();
+		},
+		answerWithMessage(text, images) {
+			if (settled || !request.waitForAnswer) return false;
+			const comment = text.trim() || (images?.length ? IMAGE_ONLY_ANSWER : "");
+			if (!comment) return false;
+			const response = pending.submit(draft.answers, comment, TYPED_MESSAGE);
+			if (response === false || response.resolvedBy !== TYPED_MESSAGE) return false;
+			if (images?.length) typedMessageImages.set(response, images);
+			finish(response);
+			return true;
 		},
 	});
 	pi.appendEntry<AskUserQuestionEntry>(ASK_USER_QUESTION_ENTRY, {

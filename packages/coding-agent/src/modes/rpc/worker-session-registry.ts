@@ -158,7 +158,7 @@ export class WorkerSessionRegistry {
 		// Reply on a bounded deadline, but keep entry, attachments and reservations until exit.
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		await Promise.race([
-			entry.worker.close(this.closeGraceMs),
+			entry.worker.close(this.closeGraceMs, entry.closeCause),
 			new Promise<void>((resolve) => {
 				timer = setTimeout(() => {
 					if (entry.state !== "closed") entry.state = "quarantined";
@@ -241,12 +241,13 @@ export class WorkerSessionRegistry {
 					reason: "approvals_label_unsupported",
 				},
 			);
-		// Same rule as RpcSessionRegistry: an attach that names a surface moves the live session to it.
-		if (promptSurface !== undefined && promptSurface !== entry.profile.promptSurface) {
+		// Same rule as RpcSessionRegistry and the preset below: an attach that names a surface or engine sends it even when
+		// the record already names it, since only the worker sees its live session (senpi#2852).
+		if (promptSurface !== undefined) {
 			entry.profile = frozenProfile({ ...entry.profile, promptSurface });
 			await entry.worker.setPromptSurface(promptSurface);
 		}
-		if (browserEngine !== undefined && browserEngine !== entry.profile.browserEngine) {
+		if (browserEngine !== undefined) {
 			entry.profile = frozenProfile({ ...entry.profile, browserEngine });
 			await entry.worker.setBrowserEngine(browserEngine);
 		}

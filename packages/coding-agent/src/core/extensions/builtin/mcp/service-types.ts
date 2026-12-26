@@ -78,7 +78,7 @@ export type McpWireStatusSnapshot = {
 	readonly servers: readonly McpWireStatusServer[];
 };
 
-export type McpSessionContext = Pick<ExtensionContext, "cwd" | "isProjectTrusted"> & {
+export type McpSessionContext = Pick<ExtensionContext, "cwd" | "isProjectTrusted" | "refreshProjectTrust"> & {
 	ui?: ExtensionUIContext;
 	/** False on a context whose host offers no UI: its `ui` never collects a form (print mode, headless hosts). */
 	hasUI?: boolean;
@@ -133,6 +133,8 @@ export interface McpServerSnapshot {
 	generation: number | null;
 	pid: number | null;
 	lastError: string | null;
+	/** Why an `invalid` entry never connects (X-7); null otherwise. */
+	problem: string | null;
 	/** Tools the server lists that the latest catalog leaves out because their schema cannot be offered. */
 	skippedTools: string[];
 	uptimeMs: number | null;
@@ -144,6 +146,13 @@ export interface McpServerCounters {
 	errorCount: number;
 	totalLatencyMs: number;
 	reconnectCount: number;
+}
+
+/** True when the entry's current catalog was obtained through a live connection (not a shipped seed or saved file). */
+export function catalogConfirmedByConnection(
+	entry: Pick<McpConnectionEntry, "cachedCatalog" | "confirmedCatalog">,
+): boolean {
+	return entry.cachedCatalog !== undefined && entry.confirmedCatalog === entry.cachedCatalog;
 }
 
 /**
@@ -180,6 +189,10 @@ export interface McpConnectionEntry {
 	readonly credentialsCurrent?: () => boolean;
 	readonly onCredentialsChanged?: () => Promise<void>;
 	cachedCatalog?: McpCachedServerCatalog;
+	/** The catalog object last obtained through a live connection's tools/list (not a seed or saved cache). */
+	confirmedCatalog?: McpCachedServerCatalog;
+	/** The declaring extension shipped a seedCatalog for this server. */
+	seededCatalog?: boolean;
 	cacheRefreshedAfterConnect: boolean;
 	catalogGeneration?: number;
 	startupCatalogClaim?: McpStartupCatalogClaim;

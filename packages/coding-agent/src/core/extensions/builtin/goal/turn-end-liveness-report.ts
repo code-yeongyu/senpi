@@ -1,5 +1,6 @@
 import { createSessionLogger } from "../../../session-log.ts";
 import type { AgentEndEvent, ExtensionAPI, ExtensionContext } from "../../types.ts";
+import { readGoalBranchFacts } from "./branch-facts.ts";
 import { lastAssistantText } from "./lifecycle-helpers.ts";
 import type { MonitorAwareGoalContinuation } from "./monitor-continuation.ts";
 import { providerRetryAt } from "./provider-retry.ts";
@@ -35,11 +36,16 @@ function personInputQueued(ctx: ExtensionContext): boolean {
 	return ctx.hasQueuedPersonInput?.() === true;
 }
 
-/** senpi#3860's hold ledger, when the engine exposes it: true while every engine-originated wake is held. */
-function engineTurnsHeld(ctx: ExtensionContext): boolean {
-	if (!("engineTurnsHeld" in ctx)) return false;
-	const probe = ctx.engineTurnsHeld;
-	return typeof probe === "function" && probe.call(ctx) === true;
+function ledgerHold(ctx: ExtensionContext): TurnEndLivenessInput["ledgerHold"] {
+	// A run fence alone does not hold the session. Classify the reason only after the engine reports a hold.
+	if (!ctx.engineTurnsHeld?.()) return undefined;
+	const holds = ctx.getPauseState?.().holds;
+	// Prefer a person's Stop, then an inherited Stop, over a fence or the unattended fallback.
+	return (
+		(["session_hold", "inherited_hold", "run_fence"] as const).find((kind) =>
+			holds?.some((hold) => hold.kind === kind),
+		) ?? "unattended"
+	);
 }
 
 /** Builds the decision input from session state; shared with lifecycle consumers so there is one collector. */
@@ -49,7 +55,7 @@ export async function collectTurnEndLivenessInput(
 	state: TurnEndLivenessState,
 ): Promise<TurnEndLivenessInput> {
 	const { goal, todoOutcome, monitor } = state;
-	const openTodos = openTodoTaskContents(await ctx.sessionManager.getBranch()).length;
+	const openTodos = openTodoTaskContents((await readGoalBranchFacts(ctx.sessionManager)).todo.phases).length;
 	const openWork: OpenWork =
 		goal?.status === "active"
 			? { kind: "active-goal", goalId: goal.id }
@@ -60,7 +66,8 @@ export async function collectTurnEndLivenessInput(
 	const timer = monitor.scheduledContinuation();
 	if (timer !== undefined) expectations.push({ kind: "armed-timer", timer });
 	if (monitor.hasStagedRecovery()) expectations.push({ kind: "recovery-staged" });
-	if (ctx.hasPendingMessages()) {
+	const { continuation } = event;
+	if ((continuation === undefined || continuation === "queued") && ctx.hasPendingMessages()) {
 		expectations.push(personInputQueued(ctx) ? { kind: "user-input-queued" } : { kind: "pending-messages" });
 	}
 	if (calledAskUser(event.messages) || endsWithQuestion(lastAssistantText(event.messages))) {
@@ -69,9 +76,10 @@ export async function collectTurnEndLivenessInput(
 	return {
 		isChildSession: ctx.sessionManager.getHeader?.()?.parentSession !== undefined,
 		mode: ctx.mode,
-		ledgerHold: engineTurnsHeld(ctx) ? "unattended" : undefined,
-		endedBy: classifyTurnEnd(event),
-		willRetry: event.willRetry === true,
+		ledgerHold: ledgerHold(ctx),
+		endedBy: classifyTurnEnd(continuation === undefined ? event : { ...event, willRetry: false }),
+		willRetry: continuation === undefined ? event.willRetry === true : continuation === "retry",
+		requiredCompaction: continuation === "required-compaction",
 		deadlineStop: state.deadlineStop,
 		goalStopped: goal?.status === "paused" || goal?.status === "blocked",
 		openWork,

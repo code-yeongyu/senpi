@@ -16,10 +16,12 @@ export class HostAdmission {
 	private replies: Promise<void> = Promise.resolve();
 	private info: Readonly<Record<string, unknown>>;
 	private readonly census: HostSessionCensus | undefined;
+	private readonly reclaimable: (() => boolean) | undefined;
 
-	constructor(info: Readonly<Record<string, unknown>>, census?: HostSessionCensus) {
+	constructor(info: Readonly<Record<string, unknown>>, census?: HostSessionCensus, reclaimable?: () => boolean) {
 		this.info = info;
 		this.census = census;
+		this.reclaimable = reclaimable;
 	}
 
 	get stopping(): boolean {
@@ -39,7 +41,8 @@ export class HostAdmission {
 	protocol(): Readonly<Record<string, unknown>> {
 		if (this.stopped) return { ...this.info, lifecycle: "stopping" };
 		const child = this.unresponsiveChild;
-		if (child === undefined) return { ...this.info, lifecycle: "ready" };
+		if (child === undefined)
+			return { ...this.info, lifecycle: "ready", ...(this.reclaimable?.() && { reclaim_reason: "owner_gone" }) };
 		return { ...this.info, lifecycle: "unresponsive", unresponsive: unresponsiveData(child) };
 	}
 
@@ -133,6 +136,25 @@ export function hostUnresponsiveResponse(id: unknown, command: string, admission
 		error: "host_unresponsive: the host process is alive but stopped answering new connections; the request was not delivered",
 		errorCode: "host_unresponsive",
 		errorData: { instanceId: admission.protocol().instanceId, ...(child ? unresponsiveData(child) : {}) },
+	};
+}
+
+/** Why a connection has no hop to the host; `retryAfterMs` when the host answered that it is busy (senpi#7168). */
+export type HopFailure = { readonly detail: string; readonly retryAfterMs?: number };
+
+/**
+ * The host is alive but could not take this connection in its pre-auth budget (senpi#7168): the request was never
+ * delivered, and the same request may be retried after `retry_after_ms`.
+ */
+export function hostBusyResponse(id: unknown, command: string, detail: string, retryAfterMs: number): object {
+	return {
+		...(typeof id === "string" ? { id } : {}),
+		type: "response",
+		command,
+		success: false,
+		error: `host_busy: ${detail}`,
+		errorCode: "host_busy",
+		errorData: { reason: "internal_connection_busy", detail, retry_after_ms: retryAfterMs },
 	};
 }
 

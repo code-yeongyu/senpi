@@ -19,6 +19,7 @@ import {
 	generationScratch,
 	JsonlPeer,
 	reapProcessesUnder,
+	standInThatReports,
 	supervisorLaunch,
 	type WireRecord,
 } from "./rpc-generation-support.ts";
@@ -51,10 +52,15 @@ async function describeBuild(hostArgs: readonly string[]): Promise<HandoverBuild
 	return { hostArgs, runtimeBuildId: await computeRuntimeBuildId({ profile: profile.core }) };
 }
 
-export async function startHandoverRig(label: string, modelOrigin?: string): Promise<HandoverRig> {
+/** `env` adds to build A's daemon environment (a host tuning variable). */
+export async function startHandoverRig(
+	label: string,
+	modelOrigin?: string,
+	env: Readonly<Record<string, string>> = {},
+): Promise<HandoverRig> {
 	const qa = generationScratch(label);
 	try {
-		return await startRigIn(qa, modelOrigin);
+		return await startRigIn(qa, modelOrigin, env);
 	} catch (error) {
 		await reapProcessesUnder(qa.root);
 		await rm(qa.root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
@@ -62,7 +68,11 @@ export async function startHandoverRig(label: string, modelOrigin?: string): Pro
 	}
 }
 
-async function startRigIn(qa: GenerationScratch, modelOrigin: string | undefined): Promise<HandoverRig> {
+async function startRigIn(
+	qa: GenerationScratch,
+	modelOrigin: string | undefined,
+	env: Readonly<Record<string, string>>,
+): Promise<HandoverRig> {
 	writeRpcModelsJson(qa.agentDir, modelOrigin ?? "http://127.0.0.1:1");
 	const buildA = await describeBuild(pluginBuild(qa, "build-a"));
 	const buildB = await describeBuild(pluginBuild(qa, "build-b"));
@@ -71,7 +81,7 @@ async function startRigIn(qa: GenerationScratch, modelOrigin: string | undefined
 		agentDir: qa.agentDir,
 		policy: { idleExitMs: 600_000 },
 		hostArgs: [...buildA.hostArgs],
-		env: generationEnv(qa),
+		env: { ...generationEnv(qa), ...env },
 		_test: { readinessTimeoutMs: 60_000, launch: supervisorLaunch },
 	});
 	const host = await probeSandboxHost(qa);
@@ -104,7 +114,7 @@ export function beginHandoverCommand(rig: HandoverRig, overrides: WireRecord = {
 
 /** A launch whose successor exits at once: the readiness the handoff waits for never comes. */
 export function failingLaunch(): WireRecord {
-	return { command: process.execPath, args: ["-e", "process.exit(1)"] };
+	return { command: process.execPath, args: ["-e", standInThatReports("process.exit(1)"), "--"] };
 }
 
 export async function connect(rig: HandoverRig, peers: JsonlPeer[]): Promise<JsonlPeer> {

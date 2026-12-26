@@ -6,12 +6,21 @@ import type { SessionKind } from "../../core/extensions/types.ts";
 
 import type { PendingInputUpdate } from "../../core/pending-input-session.ts";
 import type { ThreadSettledBy } from "../../core/session-settled.ts";
+import type { RpcBackgroundSet } from "./rpc-result-types.ts";
 
 export type RpcExtensionEvent = {
 	type: "extension_event";
 	name: string;
 	data: unknown;
 };
+
+/**
+ * The session's live background set changed (senpi#7862); sent only to a client that declared `background_set`, once
+ * when it subscribes (the snapshot) and on every change after. Each record is the whole set.
+ */
+export interface RpcBackgroundSetEvent extends RpcBackgroundSet {
+	type: "background_set";
+}
 
 /** Emitted when the effective session thinking level changes. */
 export interface RpcThinkingLevelChangedEvent {
@@ -151,6 +160,7 @@ export type RpcSessionReleasedEvent = {
  * Never required in decoders.
  *
  * - `client_close`: an attached client sent `close_session`.
+ * - `last_detach`: the last attachment left a non-retained session. A saved transcript can reopen here.
  * - `idle_evicted`: the idle sweep ended a session that was not retained.
  * - `host_shutdown`: the host process is exiting (SIGTERM / idle-exit / empty-host).
  * - `replaced`: the live session behind this handle was swapped (`session_replaced` is the
@@ -166,6 +176,7 @@ export type RpcSessionReleasedEvent = {
  */
 export type RpcSessionClosedReason =
 	| "client_close"
+	| "last_detach"
 	| "idle_evicted"
 	| "host_shutdown"
 	| "replaced"
@@ -249,6 +260,15 @@ export interface RpcOpenQueuedEvent {
 	in_flight: number;
 }
 
+/** Emitted once per process when an account's sign-in (its refresh grant) ends within three days (senpi#5350). */
+export interface RpcAccountSignInEndingEvent {
+	type: "account_sign_in_ending";
+	provider: string;
+	account: string;
+	/** ISO time the sign-in ends. */
+	ends_at: string;
+}
+
 /** Emitted when the SDK failover engine advances to a different account slot. */
 export interface RpcAccountFailoverEvent {
 	type: "account_failover";
@@ -256,4 +276,6 @@ export interface RpcAccountFailoverEvent {
 	from: string;
 	to: string;
 	reason: string;
+	/** Present when the switch happened on a request without a session (a background request). */
+	background?: true;
 }

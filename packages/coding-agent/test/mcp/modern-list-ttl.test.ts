@@ -75,12 +75,12 @@ it("refreshes a modern tools list once an access finds it past its ttlMs, and ne
 
 	// 2. Access past the ttl schedules one refresh, and the added tool registers.
 	await vi.advanceTimersByTimeAsync(101);
-	await turnStart();
+	await Promise.all([turnStart(), turnStart(), turnStart()]);
 	await vi.advanceTimersByTimeAsync(1000);
 	// The re-list is real network I/O: let it settle on real timers.
 	vi.useRealTimers();
 	await waitForCondition(() => pi.getAllTools().some((tool) => tool.name === "mcp_fixture_added"), 10_000);
-	expect(toolsLists).toBeGreaterThan(startupLists);
+	expect(toolsLists).toBe(startupLists + 1);
 	expect(resourceLists).toBe(startupRefreshes + 1);
 	const refreshedLists = toolsLists;
 

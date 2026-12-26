@@ -11,7 +11,7 @@ const usage = {
 	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 };
 
-export function sessionLines(dir: string, keyed: boolean): readonly object[] {
+export function sessionLines(dir: string, keyed: boolean, sessionId = "s-5374"): readonly object[] {
 	const part = (id: string, key: string) => ({
 		type: "toolCall",
 		id,
@@ -35,7 +35,7 @@ export function sessionLines(dir: string, keyed: boolean): readonly object[] {
 		},
 	});
 	return [
-		{ type: "session", version: 3, id: "s-5374", timestamp: "2026-11-02T00:00:00.000Z", cwd: dir },
+		{ type: "session", version: 3, id: sessionId, timestamp: "2026-11-02T00:00:00.000Z", cwd: dir },
 		{
 			type: "message",
 			id: "a1",
@@ -58,11 +58,11 @@ export function sessionLines(dir: string, keyed: boolean): readonly object[] {
 	];
 }
 
-export function writeSession(dir: string, keyed: boolean, name = "session.jsonl"): string {
+export function writeSession(dir: string, keyed: boolean, name = "session.jsonl", sessionId?: string): string {
 	const file = join(dir, name);
 	writeFileSync(
 		file,
-		`${sessionLines(dir, keyed)
+		`${sessionLines(dir, keyed, sessionId)
 			.map((line) => JSON.stringify(line))
 			.join("\n")}\n`,
 	);

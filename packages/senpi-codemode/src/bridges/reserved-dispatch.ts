@@ -1,9 +1,11 @@
-import type { AgentToolResult, EvalHandleHost } from "@code-yeongyu/senpi";
+import type { AgentToolResult, EvalHandleHost, SecretFillRequest, SecretFillResolution } from "@code-yeongyu/senpi";
+import { BINDING_CALL, type BindingCell, dispatchBinding } from "../bridge/host-call-contract.ts";
 import {
 	RESERVED_AGENT_TOOL,
 	RESERVED_OUTPUT_TOOL,
 	RESERVED_PACKAGES_INSTALL_TOOL,
 	RESERVED_SCHEMA_TOOL,
+	RESERVED_SECRET_FILL_TOOL,
 } from "../bridge/reserved.ts";
 import { type PackagesInstallEnvironments, runPackagesInstall } from "../environments/packages-install.ts";
 import type { HandleRegistry } from "../handles/handle-registry.ts";
@@ -14,6 +16,8 @@ import { type MarshalledToolResult, type OutputExecuteTool, runEvalOutput } from
 import { type EvalSchemaToolInfo, runEvalSchema } from "./schema-bridge.ts";
 
 export interface ReservedDispatchContext {
+	readonly bindingCell?: BindingCell | undefined;
+	readonly cellToken?: string | undefined;
 	readonly callId: string;
 	readonly args: unknown;
 	readonly executeTool: AgentExecuteTool & OutputExecuteTool & ExecuteTool;
@@ -29,6 +33,8 @@ export interface ReservedDispatchContext {
 	readonly evalHandleHost?: EvalHandleHost;
 	/** The calling cell's session environments; `packages.install()` fails with environment_installer_unavailable without one. */
 	readonly environments?: PackagesInstallEnvironments;
+	/** The session's `ctx.resolveSecretForFill`; only the JS kernel's own route carries it, others answer `unavailable`. */
+	readonly resolveSecretForFill?: (request: SecretFillRequest, signal?: AbortSignal) => Promise<SecretFillResolution>;
 }
 
 class SchemaUnavailableError extends Error {
@@ -41,15 +47,19 @@ class SchemaUnavailableError extends Error {
 
 export function isReservedToolName(toolName: string): boolean {
 	return (
+		toolName === BINDING_CALL ||
 		toolName === RESERVED_AGENT_TOOL ||
 		toolName === RESERVED_OUTPUT_TOOL ||
 		toolName === RESERVED_SCHEMA_TOOL ||
 		toolName === RESERVED_PACKAGES_INSTALL_TOOL ||
+		toolName === RESERVED_SECRET_FILL_TOOL ||
 		isHandleToolName(toolName)
 	);
 }
 
 export async function runReservedTool(toolName: string, context: ReservedDispatchContext): Promise<unknown> {
+	if (toolName === BINDING_CALL)
+		return await dispatchBinding(context.bindingCell, context.cellToken, context.args, context.signal);
 	if (isHandleToolName(toolName)) {
 		return await runHandleTool(toolName, context.args, {
 			registry: context.handles,
@@ -78,10 +88,29 @@ export async function runReservedTool(toolName: string, context: ReservedDispatc
 	if (toolName === RESERVED_PACKAGES_INSTALL_TOOL) {
 		return await runPackagesInstall(context.args, context.environments ?? {}, context.signal);
 	}
+	if (toolName === RESERVED_SECRET_FILL_TOOL) {
+		return await runSecretFill(context.args, context.resolveSecretForFill, context.signal);
+	}
 	if (toolName === RESERVED_SCHEMA_TOOL) {
 		const listTools = context.listTools;
 		if (listTools === undefined) throw new SchemaUnavailableError();
 		return runEvalSchema(context.args, { listTools });
 	}
 	throw new Error(`runReservedTool received a non-reserved tool name: ${toolName}`);
+}
+
+function stringField(args: unknown, key: string): string {
+	const value: unknown = typeof args === "object" && args !== null ? Reflect.get(args, key) : undefined;
+	if (typeof value !== "string") throw new TypeError(`${RESERVED_SECRET_FILL_TOOL} needs a string ${key}`);
+	return value;
+}
+
+async function runSecretFill(
+	args: unknown,
+	resolve: ReservedDispatchContext["resolveSecretForFill"],
+	signal: AbortSignal | undefined,
+): Promise<SecretFillResolution> {
+	const request = { ref: stringField(args, "ref"), origin: stringField(args, "origin") };
+	if (resolve === undefined) return { ok: false, code: "unavailable" };
+	return await resolve(request, signal);
 }

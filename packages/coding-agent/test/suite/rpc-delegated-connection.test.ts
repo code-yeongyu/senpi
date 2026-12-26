@@ -1,3 +1,4 @@
+// allow: SIZE_OK - One exhaustive method/grant corpus compares delegated replies against the same local baseline.
 /**
  * senpi#5632: a connection that proved the endpoint's launch key may declare, before its first ordinary record, that
  * it acts for a principal with a set of granted method classes (`declare_delegation`). From then on the ENGINE checks
@@ -45,7 +46,15 @@ import {
 // senpi#6429 adds one device_admin command to the table, find_session, which moves the digest.
 // senpi#7446 adds one thread command, set_telemetry_consent, which moves the digest.
 // oh-my-openagent#15268 adds one thread command, retire_session, which moves the digest.
-const DIGEST_ON_BASE = "4075fa718eb3fc2c6a0b2336786361a810730aacbc27691a2adc35066ab9420d";
+// senpi#6819 adds drain_if_idle (device_admin).
+// senpi#7085 moves open_session's rule to version 3 (forkFrom makes an open device_admin), which moves it again.
+// senpi#7107 adds one observe command, read_extension_state, which moves the digest.
+// senpi#7862 adds one observe command, list_background, which moves the digest.
+// senpi#8834 adds realtime (drive); the shared host refuses this stdio-only command.
+// senpi#8949 adds cancel_for_run (drive).
+// senpi#3529 adds list_session_spawns (device_admin).
+// senpi#8870 adds list_remembered_permissions and remove_remembered_permission (device_admin).
+const DIGEST_ON_BASE = "8095cf62e4d748721bf668f83b7fa3198ab95beb756eb17586bb840eee71f888";
 const FORWARDABLE = [
 	"observe",
 	"drive",
@@ -56,6 +65,7 @@ const FORWARDABLE = [
 /** The `connection_local` methods that reach beyond the asking connection: they need `device_admin`. */
 /** DS2b section 2c: the `connection_local` records that need a grant on a delegated connection; the rest act on it alone. */
 const CONNECTION_LOCAL_NEEDS: Partial<Record<RpcMethodType, RpcMethodClass>> = {
+	drain_if_idle: "device_admin",
 	subscribe_sessions: "observe",
 	record_user_activity: "drive",
 	release_session: "device_admin",
@@ -66,10 +76,11 @@ const CONNECTION_LOCAL_NEEDS: Partial<Record<RpcMethodType, RpcMethodClass>> = {
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g;
 
 /**
- * The three inbound types that are not `RpcCommand`s answer a request by its `id`; each gets a record here, typed so a
+ * Inbound types outside `RpcCommand` each get a record here, typed so a
  * new non-command inbound type fails tsc until it has one.
  */
 const NON_COMMAND: { readonly [K in Exclude<RpcMethodType, RpcCommand["type"]>]: (sessionId: string) => WireRecord } = {
+	drain_if_idle: () => ({ instanceId: NO_ID }),
 	extension_ui_response: (sessionId) => ({ sessionId, uiRequestId: NO_ID, value: "x" }),
 	extension_ui_progress: (sessionId) => ({ sessionId, answers: {} }),
 	host_response: (sessionId) => ({ sessionId, data: {} }),
@@ -315,6 +326,37 @@ describe("senpi#5632: delegated connections are decided by the engine's own clas
 		expect(await peer.send({ type: "get_state", sessionId: session.sessionId })).toMatchObject({ success: true });
 	});
 
+	// senpi#3529: narrowing affects an existing watch, not just subsequent requests.
+	it("stops sending subprocess identities to a watcher that gave up device_admin", async () => {
+		const opened = (await opener.send({ type: "open_session" })).data as Opened;
+		const { sessionId } = opened;
+		const peer = await host.proven();
+		expect(await declare(peer, FORWARDABLE)).toMatchObject({ success: true });
+		expect(await peer.send({ type: "open_session", sessionPath: opened.state.sessionFile })).toMatchObject({
+			success: true,
+			data: { sessionId },
+		});
+		const watch = { type: "list_session_spawns", sessionId, watch: true };
+		expect(await peer.send(watch)).toMatchObject({ success: true, data: { seq: 0 } });
+		const bash = { type: "bash", sessionId, command: "echo observed" };
+		const firstDone = peer.frame((event) => event.type === "session_spawn" && event.seq === 3);
+		expect(await opener.send(bash)).toMatchObject({ success: true, data: { exitCode: 0 } });
+		expect(await firstDone).toMatchObject({ sessionId, spawn: { spawnId: 1 } });
+		expect(await declare(peer, ["observe"])).toMatchObject({ success: true });
+		const leaked: WireRecord[] = [];
+		const off = peer.subscribe((event) => {
+			if (event.type === "session_spawn") leaked.push(event);
+		});
+		try {
+			expect(await peer.send(watch)).toMatchObject({ errorCode: "delegation_not_granted" });
+			expect(await opener.send(bash)).toMatchObject({ success: true, data: { exitCode: 0 } });
+			expect(await peer.send({ type: "get_state", sessionId })).toMatchObject({ success: true });
+			expect(leaked).toEqual([]);
+		} finally {
+			off();
+		}
+	});
+
 	it("refuses a first declaration after any record other than get_protocol_info and authenticate", async () => {
 		const peer = await host.proven();
 		expect(await peer.send({ type: "get_protocol_info" })).toMatchObject({ success: true });
@@ -380,6 +422,19 @@ describe("senpi#5632: delegated connections are decided by the engine's own clas
 			success: true,
 			data: { class: "device_admin", version: 1, digest: RPC_METHOD_CLASSES_DIGEST },
 		});
+		// senpi#6318: a single-field rule is answered as data a forwarder can apply itself; any other rule is not.
+		const setModel = await peer.send({ type: "classify_record", record: { type: "set_model", scope: "session" } });
+		expect(setModel).toMatchObject({
+			success: true,
+			data: {
+				class: "drive",
+				static: false,
+				rule: 1,
+				rule_data: { version: 1, field: "scope", map: { session: "drive" }, default: "device_admin" },
+			},
+		});
+		const prompt = await peer.send({ type: "classify_record", record: { type: "prompt", message: "hi" } });
+		expect(prompt.data).not.toHaveProperty("rule_data");
 		expect(await peer.send({ type: "classify_record", record: { type: "x5632_not_a_method" } })).toMatchObject({
 			success: true,
 			data: { class: null },

@@ -12,6 +12,7 @@ import {
 	spinner,
 	style,
 } from "./render-blocks.ts";
+import { queuedWaitPhrase } from "./queued-wait.ts";
 import { formatThroughputBadge } from "./render-status.ts";
 import { cellOutputSection, cellStatusSection } from "./render-tail.ts";
 import { formatRuntimeBadge } from "./runtime-label.ts";
@@ -44,7 +45,13 @@ function isLiveCellStatus(status: CellStatus): boolean {
 }
 
 export function hasLiveCell(details: EvalToolDetails | undefined): boolean {
-	return (details?.cells ?? []).some((cell) => isLiveCellStatus(cell.status) && cell.startedAt !== undefined);
+	return liveCellStartedAt(details) !== undefined;
+}
+
+/** When the first running cell started; undefined when no cell runs. */
+export function liveCellStartedAt(details: EvalToolDetails | undefined): number | undefined {
+	return (details?.cells ?? []).find((cell) => isLiveCellStatus(cell.status) && cell.startedAt !== undefined)
+		?.startedAt;
 }
 
 export function cellPresentation(status: CellStatus, spinnerFrame: number | undefined): StatusPresentation {
@@ -177,7 +184,7 @@ export function cellHeader(cell: EvalCellResult, environment: RenderEnvironment,
 	if (cell.queuedBehind !== undefined && cell.queuedBehind.length > 0)
 		segments.push(`queued behind ${cell.queuedBehind.map(sanitizeTerminalLabel).join(", ")}`);
 	else if (cell.queuedBehind !== undefined && cell.status === "queued")
-		segments.push(`waiting for the ${cell.language} kernel to be ready`);
+		segments.push(queuedWaitPhrase(cell.language, cell.waitingFor));
 	const throughputBadge = badges.throughput === undefined ? undefined : formatThroughputBadge(badges.throughput);
 	if (throughputBadge !== undefined) segments.push(throughputBadge);
 	if (runtimeBadge !== "") segments.push(runtimeBadge.trimStart());

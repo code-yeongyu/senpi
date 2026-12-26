@@ -24,6 +24,8 @@ export interface HostProtocolInfo {
 	 * child stopped answering new connections (oh-my-openagent#14659): it refuses new work until a successor takes over.
 	 */
 	readonly lifecycle?: HostLifecycle;
+	/** Supervisor observation only, never permission for another process to stop this host. */
+	readonly reclaim_reason?: "owner_gone";
 	/** Present exactly when `lifecycle` is `unresponsive`: since when, and when the child last answered (ISO 8601). */
 	readonly unresponsive?: { readonly since: string; readonly last_answered_at: string | null };
 	readonly protocolVersion: number;
@@ -32,17 +34,25 @@ export interface HostProtocolInfo {
 	readonly capabilities: readonly string[];
 	/** Which host PROCESS answered. A handoff is complete exactly when this value changes. */
 	readonly instanceId?: string;
+	/** The asking connection's own id on a multi-session host; absent on classic and older hosts. */
+	readonly connectionId?: string;
 	/** Which generation of the daemon that process is; `0` until the first handoff. */
 	readonly generation?: number;
 	readonly engineVersion?: string;
 	readonly engineOrdinal?: EngineOrdinal;
 	readonly launch_profile?: RpcLaunchProfile;
+	/** Takeover progress on the cheap probe, even when a full listing cannot answer. */
+	readonly restoring?: true;
 	/** Whether the answering host's memory sampler reads pressure right now; absent on classic and older hosts. */
 	readonly memory_pressure?: boolean;
 	/** The permission system's path identity resolver as the host reports it; absent on older hosts. */
 	readonly path_identity_resolver?: PathIdentityResolverStatus;
 	/** Content digest of the runtime the host loaded at startup (`sha256:<64 hex>`); absent on older hosts. */
 	readonly runtimeBuildId?: string;
+	/** The runtime root the host runs (senpi#7086); absent on older hosts. */
+	readonly installPath?: string;
+	/** Whether that runtime root is still on disk when the host answered; absent on older hosts. */
+	readonly installPresent?: boolean;
 	/** The agent directory the host reads and writes; absent on older hosts. Only a client of the same dir may replace it. */
 	readonly agentDir?: string;
 	/** The conditional idle handover this host holds, as it reported it. */
@@ -79,16 +89,21 @@ export function parseHostProtocolInfo(data: unknown): HostProtocolInfo | undefin
 		serverVersion: data.serverVersion,
 		capabilities: data.capabilities,
 		...(lifecycle !== undefined && { lifecycle }),
+		...(lifecycle === "ready" && data.reclaim_reason === "owner_gone" && { reclaim_reason: data.reclaim_reason }),
 		...(lifecycle === "unresponsive" && unresponsive !== undefined && { unresponsive }),
 		...(typeof data.instanceId === "string" && { instanceId: data.instanceId }),
+		...(typeof data.connectionId === "string" && { connectionId: data.connectionId }),
 		...(typeof data.generation === "number" &&
 			Number.isSafeInteger(data.generation) && { generation: data.generation }),
 		...(typeof data.engineVersion === "string" && { engineVersion: data.engineVersion }),
 		...(ordinal && { engineOrdinal: ordinal }),
 		...(launchProfile && { launch_profile: launchProfile }),
+		...(data.restoring === true && { restoring: true }),
 		...(typeof data.memory_pressure === "boolean" && { memory_pressure: data.memory_pressure }),
 		...(pathIdentityResolver !== undefined && { path_identity_resolver: pathIdentityResolver }),
 		...(runtimeBuildId !== undefined && { runtimeBuildId }),
+		...(typeof data.installPath === "string" && data.installPath !== "" && { installPath: data.installPath }),
+		...(typeof data.installPresent === "boolean" && { installPresent: data.installPresent }),
 		...(typeof data.agentDir === "string" && data.agentDir !== "" && { agentDir: data.agentDir }),
 		...(isRecord(data.handover) && { handover: data.handover }),
 	};
@@ -103,11 +118,14 @@ export function parseEngineOrdinal(value: unknown): EngineOrdinal | undefined {
 
 function parseLaunchProfile(value: unknown): RpcLaunchProfile | undefined {
 	if (!isRecord(value) || typeof value.profile_id !== "string" || !isRecord(value.core)) return undefined;
-	const { extensions, multi_session, session_runtime } = value.core;
+	const { extensions, multi_session, session_runtime, no_extensions } = value.core;
 	if (!Array.isArray(extensions) || !extensions.every((entry) => typeof entry === "string")) return undefined;
 	if (typeof multi_session !== "boolean") return undefined;
 	if (session_runtime !== "in-process" && session_runtime !== "worker") return undefined;
-	return { profile_id: value.profile_id, core: { extensions, multi_session, session_runtime } };
+	return {
+		profile_id: value.profile_id,
+		core: { extensions, multi_session, session_runtime, ...(no_extensions === true && { no_extensions: true }) },
+	};
 }
 
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {

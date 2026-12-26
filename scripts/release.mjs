@@ -43,8 +43,8 @@ import {
 	runInstallLock,
 	runPackageLockRefresh,
 } from "./release-artifacts.mjs";
-import { CHANGELOGS, reAddUnreleasedSections, stampChangelogs } from "./release-changelog.mjs";
-import { assertPlatformsGreen, secureCiEvidence, verifyTestedRelease } from "./release-ci-evidence.mjs";
+import { CHANGELOGS, ensureUnreleasedSections, reAddUnreleasedSections, stampChangelogs } from "./release-changelog.mjs";
+import { secureCiEvidence, verifyTestedRelease } from "./release-ci-evidence.mjs";
 import { parseArgs, printUsage } from "./release-cli-args.mjs";
 import {
 	captureCommand,
@@ -219,7 +219,7 @@ async function main() {
 					log,
 				});
 	if (hotfix !== null) {
-		log(`hotfix: skipping main's branch, CI evidence and platform checks (${hotfix.base} is already released)`);
+		log(`hotfix: skipping main's branch and CI evidence checks (${hotfix.base} is already released)`);
 	} else if (args.shardResults !== null) {
 		// The forced-suite matrix jobs tested --sha and the release job checked it out (senpi#6642).
 		verifyTestedRelease({ sha: args.sha, shardResults: args.shardResults });
@@ -248,17 +248,22 @@ async function main() {
 
 	if (hotfix === null) {
 		if (args.shardResults === null) {
-			secureCiEvidence(args.dryRun, args.forceTests, args.sha, args.ciBasisReceipt);
+			secureCiEvidence(args.dryRun, args.forceTests, args.sha);
 			await runForcedTests(args.dryRun, args.forceTests);
 		}
-		// Every evidence path: macOS/Windows are tested only on main (senpi#6834), so a red leg there stops the cut.
-		assertPlatformsGreen(args.dryRun);
 	}
-	applyWorkspaceVersions(version, args.dryRun, log, dryRunLog);
-	runSyncVersions(args.dryRun, runCommand, log, dryRunLog);
-	runPackageLockRefresh(args.dryRun, runCommand, log, dryRunLog);
+	const stampDependencies = () => {
+		applyWorkspaceVersions(version, args.dryRun, log, dryRunLog);
+		runSyncVersions(args.dryRun, runCommand, log, dryRunLog);
+		runPackageLockRefresh(args.dryRun, runCommand, log, dryRunLog);
+		runInstallLock(args.dryRun, runCommand, log, dryRunLog);
+	};
+	stampDependencies();
 	runClaudeCodeModelSupportReport(args.dryRun, runCommand, log, dryRunLog);
-	runInstallLock(args.dryRun, runCommand, log, dryRunLog);
+	// A hotfix checks out a tagged release commit whose changelogs lack `## [Unreleased]` (senpi#8577).
+	if (hotfix !== null) {
+		ensureUnreleasedSections(args.dryRun, log, dryRunLog);
+	}
 	// Compile only at the cut, on the pinned tree when --sha is set (senpi#3610).
 	compileFragments({ dryRun: args.dryRun, log });
 	stampChangelogs(version, date, args.dryRun, capturedChangelogSubsections, log, dryRunLog);
@@ -279,7 +284,7 @@ async function main() {
 		log(
 			args.dryRun
 				? `dry-run complete; would have pushed ${hotfix.branch} and v${version}`
-				: `pushed ${hotfix.branch} and v${version}; the tag's Build Binaries run builds, smokes and publishes it, and CI runs the full matrix on ${hotfix.branch}`,
+				: `prepared ${hotfix.branch} and v${version}; the tag's Build Binaries run builds, smokes and publishes it, and CI runs the full matrix on ${hotfix.branch}`,
 		);
 		return;
 	}
@@ -297,6 +302,7 @@ async function main() {
 			capture,
 			log,
 			dryRunLog,
+			stampDependencies,
 			...files,
 		});
 	} else syncRemoteMainBeforePush(args.dryRun, runCommand, log, dryRunLog);

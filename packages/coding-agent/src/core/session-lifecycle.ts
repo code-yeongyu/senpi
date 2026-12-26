@@ -4,6 +4,7 @@ import type { Goal } from "./extensions/builtin/goal/types.ts";
 import { LifecycleChildren } from "./lifecycle-children.ts";
 import { LifecycleLedger, type LifecyclePersistence } from "./lifecycle-ledger.ts";
 import { projectWaitItems } from "./lifecycle-wait-items.ts";
+import type { PendingHumanInput } from "./pending-human-input.ts";
 import { type DeadlineStopCapture, type RunStopFacts, sameStop, stopDetail } from "./lifecycle-stop.ts";
 import type { SessionActivitySnapshot } from "./session-activity.ts";
 import { lifecycleState, lifecycleTerminal } from "./session-lifecycle-reducer.ts";
@@ -114,10 +115,7 @@ export class SessionLifecycleController {
 				this.ownTask = report;
 		}
 		// Before crash recovery reads consumed custody as an interrupted run (senpi#4848).
-		this.obligations.settleEndedRuns(
-			this.ledger.runId,
-			this.ledger.runId !== undefined && this.ledger.runId === options.endedRunId,
-		);
+		this.obligations.settleEndedRuns(this.ledger.runId, this.ledger.restoredRunOver);
 	}
 
 	get snapshot(): SessionLifecycle {
@@ -148,8 +146,21 @@ export class SessionLifecycleController {
 
 	/** The host's clean stop cut the running run short: record it interrupted, as a kill leaves it (senpi#7020). */
 	cutByHostShutdown(): void {
-		this.ledger.interrupted = true;
-		this.ledger.checkpoint();
+		this.ledger.cutRun();
+	}
+
+	/** A person's abort: the run is over, also when its continuation after a restart was still being admitted. */
+	endByPerson(): boolean {
+		const ended = this.ledger.endRunByPerson(this.restartContinues);
+		this.restartContinues = false;
+		return ended;
+	}
+
+	/** The continuation of a compacted run neither started nor waits under a hold: the run ends here, as a stall. */
+	compactionContinuationMissing(): void {
+		if (this.ledger.compacting !== "paused") return;
+		this.ledger.dropCompacting("paused");
+		this.recompute();
 	}
 
 	/** The interrupted run was the engine's and a host restart cut it: its continuation needs no person (senpi#7020). */
@@ -164,10 +175,14 @@ export class SessionLifecycleController {
 		if (this.ledger.snapshot.seq > 0) this.ledger.checkpoint();
 	}
 
-	humanInput(at: string): void {
+	humanInput(at: string, pending?: PendingHumanInput): void {
 		this.admittingHuman = true;
+		// Prepares the next run's origin at once; `admissionSettled` clears it again when no run follows.
 		this.pendingHuman ||= !this.ledger.runActive;
-		this.ledger.humanInput(at);
+		// Input into an open epoch is written at once, to supersede a standing settle request durably (senpi#3980). Input
+		// that opens a new epoch is counted only once kept: one cancelled before acceptance leaves no record (senpi#8514).
+		if (pending === undefined || this.ledger.writesHumanInputAtOnce) this.ledger.humanInput(at);
+		else pending.onSettled((kept) => kept && this.ledger.humanInput(at));
 	}
 
 	/** A turn was admitted and its run is about to start. */
@@ -211,6 +226,8 @@ export class SessionLifecycleController {
 		this.runAdmitted = false;
 		const seq = this.ledger.snapshot.seq;
 		this.ledger.runActive = false;
+		// The run settled without the retry its compaction was for.
+		this.ledger.dropCompacting("retry");
 		this.idleBoundaryPassed = true;
 		const runId = this.ledger.runId;
 		if (runId) this.obligations.settleRun(runId);
@@ -367,7 +384,9 @@ export class SessionLifecycleController {
 				.reduce((sum, record) => sum + (record.activeCount ?? 1), 0),
 		);
 		const input = this.liveness;
-		let continuationQueued = input?.willRetry === true || input?.continuationQueued !== undefined;
+		// The run owns its retry wait. A prediction from agent_end expires when that run reaches idle.
+		let continuationQueued =
+			(this.ledger.runActive && input?.willRetry === true) || input?.continuationQueued !== undefined;
 		let questionToUser = false;
 		for (const expectation of input ? effectiveWakes(input) : []) {
 			switch (expectation.kind) {
@@ -478,7 +497,10 @@ export class SessionLifecycleController {
 					: undefined;
 		const waits: LifecycleWaits = {
 			children,
-			background,
+			// Named like childReports: a record re-serializes this list, so an unbounded one grew each record with
+			// the run's queued deliveries and the transcript with their square (senpi#5612).
+			background: background.slice(0, 32),
+			...(background.length > 32 ? { backgroundOmitted: background.length - 32 } : {}),
 			human,
 			...(childSources.length ? { childSources } : {}),
 			...(childReports.length ? { childReports } : {}),

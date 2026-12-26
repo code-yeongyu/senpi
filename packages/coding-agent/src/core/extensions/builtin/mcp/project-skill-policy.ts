@@ -14,9 +14,11 @@ import {
 	resolveGrantsStorePath,
 } from "./env-grants-store.ts";
 import { ConnectError } from "./errors.ts";
+import { projectTrustedNow } from "./project-trust-admission.ts";
 import { projectMcpEnvironment } from "./project-env.ts";
 import type { McpSessionContext, McpSessionOptions } from "./service-types.ts";
 import { inheritMcpSharingScope } from "./sharing-policy.ts";
+import { untrustedSkillServerRefusal } from "./skill-server.ts";
 import { parseSkillMcpDeclarations, type SkillServerRegistration } from "./skills.ts";
 
 export interface ProjectMcpMaterialization {
@@ -30,6 +32,8 @@ export interface ProjectMcpAuthority {
 	readonly policyDigest: string;
 	readonly provenanceDigest: string;
 	readonly initial: ProjectMcpMaterialization;
+	/** Refuses while the project is untrusted; awaited before each start and each request (`admitRequest`). */
+	readonly admit: () => Promise<void>;
 	resolve(signal: AbortSignal, allowDecision?: boolean): Promise<ProjectMcpMaterialization>;
 }
 const policies = new WeakMap<McpServerConfig | McpServerDeclaredConfig, ProjectMcpAuthority>();
@@ -40,8 +44,14 @@ export const getProjectMcpAuthority = (
 export function effectiveGrantNames(snapshot: GrantSnapshot, identity: string): readonly string[] {
 	return snapshot.grants[identity]?.names ?? [];
 }
-interface PolicyOwner {
-	readonly context: McpSessionContext;
+export interface ProjectSkillPolicyOwner {
+	/**
+	 * The live session the policy acts for, read on every use: the policy outlives the session that prepared it on its
+	 * server's connection. With none, every start and request is refused and no grant is asked.
+	 */
+	readonly context: () => McpSessionContext | undefined;
+	/** The project the skill declared the server from, a value: a released session's context is never read for it. */
+	readonly cwd: string;
 	readonly options: McpSessionOptions;
 	readonly ui: () =>
 		| { select: Parameters<typeof selectMcpGrant>[0]; notify?: (message: string, kind: "info" | "error") => void }
@@ -80,13 +90,24 @@ function identityFor(name: string, declaration: SkillServerRegistration, cwd: st
 export async function prepareProjectSkillServer(
 	name: string,
 	original: SkillServerRegistration,
-	owner: PolicyOwner,
+	owner: ProjectSkillPolicyOwner,
 	existing?: ResolvedMcpServer,
 ): Promise<ResolvedMcpServer> {
 	const storePath = resolveGrantsStorePath(owner.options.agentDir);
-	const trusted = owner.options.projectTrusted ?? owner.context.isProjectTrusted();
+	// A project skill starts a server only while its project is trusted (senpi#8433); checked again before each start.
+	// The attach-time snapshot alone would miss trust withdrawn later in the session, so the live context must agree too.
+	const refuseUntrusted = async () => {
+		const context = owner.context();
+		if (context !== undefined && (owner.options.projectTrusted ?? true) && (await projectTrustedNow(context))) return;
+		throw new ConnectError(untrustedSkillServerRefusal(original.skillName, name), {
+			serverName: name,
+			phase: "create",
+			retriable: false,
+		});
+	};
+	await refuseUntrusted();
 	let declaration = currentRegistration(name, original);
-	let identity = identityFor(name, declaration, owner.context.cwd);
+	let identity = identityFor(name, declaration, owner.cwd);
 	const previous = existing?.config === undefined ? undefined : policies.get(existing.config);
 	const provenanceDigest = declarationDigest({
 		provenance: declaration.provenance,
@@ -103,20 +124,22 @@ export async function prepareProjectSkillServer(
 			identity,
 			projectMcpEnvironment(
 				plainMcpDeclaration(name, declaration.raw),
-				trusted,
+				true,
 				effectiveGrantNames(snapshot, identity),
 				owner.options.env,
 			).withheld,
 		);
 		return existing;
 	}
-	const project = declaration.provenance?.projectRoot ?? skillProjectRoot(owner.context.cwd);
-	const select = () =>
-		owner.context.mode === "tui"
+	const project = declaration.provenance?.projectRoot ?? skillProjectRoot(owner.cwd);
+	const select = () => {
+		const context = owner.context();
+		return context?.mode === "tui"
 			? owner.ui()?.select
-			: getMcpGrantPresentation(owner.context.sessionManager?.getSessionId?.());
+			: getMcpGrantPresentation(context?.sessionManager?.getSessionId?.());
+	};
 	const calculate = (raw: SkillServerRegistration["raw"], names: readonly string[]) =>
-		projectMcpEnvironment(plainMcpDeclaration(name, raw), trusted, names, owner.options.env);
+		projectMcpEnvironment(plainMcpDeclaration(name, raw), true, names, owner.options.env);
 	const decide = async (current: SkillServerRegistration, digest: string, signal?: AbortSignal) => {
 		const key = `${storePath}\0${digest}`;
 		let pending = decisions.get(key);
@@ -133,7 +156,7 @@ export async function prepareProjectSkillServer(
 				);
 				if (!granted || signal?.aborted) return;
 				const latest = currentRegistration(name, current);
-				if (identityFor(name, latest, owner.context.cwd) !== digest) return;
+				if (identityFor(name, latest, owner.cwd) !== digest) return;
 				try {
 					await addGrant(storePath, digest, { project, skill: current.skillName, server: name }, withheld);
 					owner.ui()?.notify?.(`Saved MCP environment grant for ${name}: ${withheld.join(", ")}`, "info");
@@ -158,7 +181,7 @@ export async function prepareProjectSkillServer(
 	for (;;) {
 		await decide(declaration, identity);
 		const latest = currentRegistration(name, declaration);
-		const latestIdentity = identityFor(name, latest, owner.context.cwd);
+		const latestIdentity = identityFor(name, latest, owner.cwd);
 		declaration = latest;
 		if (latestIdentity === identity) break;
 		identity = latestIdentity;
@@ -174,7 +197,7 @@ export async function prepareProjectSkillServer(
 			directTools: [],
 			exposure: "search",
 		};
-		if (config.type === "stdio") config.cwd = resolve(owner.context.cwd, config.cwd ?? ".");
+		if (config.type === "stdio") config.cwd = resolve(owner.cwd, config.cwd ?? ".");
 		inheritMcpSharingScope(declaration.raw, config);
 		return { config, env: policy.env, grantedNames: currentNames };
 	};
@@ -184,6 +207,7 @@ export async function prepareProjectSkillServer(
 		identity,
 		storePath,
 		initial,
+		admit: refuseUntrusted,
 		provenanceDigest: declarationDigest({
 			provenance: declaration.provenance,
 			allowedSet: declaration.allowedSet?.digest,
@@ -191,8 +215,9 @@ export async function prepareProjectSkillServer(
 		policyDigest: declarationDigest({ names, generation: snapshot.generation }),
 		resolve: async (signal, allowDecision = true) => {
 			signal.throwIfAborted();
+			await refuseUntrusted();
 			const latest = currentRegistration(name, declaration);
-			if (identityFor(name, latest, owner.context.cwd) !== identity) {
+			if (identityFor(name, latest, owner.cwd) !== identity) {
 				throw new ConnectError("Project MCP declaration changed; reload its skills", {
 					serverName: name,
 					phase: "create",
@@ -206,7 +231,7 @@ export async function prepareProjectSkillServer(
 			signal.throwIfAborted();
 			const current = await read(storePath);
 			signal.throwIfAborted();
-			if (identityFor(name, currentRegistration(name, declaration), owner.context.cwd) !== identity) {
+			if (identityFor(name, currentRegistration(name, declaration), owner.cwd) !== identity) {
 				throw new ConnectError("Project MCP declaration changed; reload its skills", {
 					serverName: name,
 					phase: "create",

@@ -17,7 +17,7 @@ import { FakeChild } from "./py-kernel/fixtures.ts";
 const HANDOFF = [
 	"SENPI_RPC_HOST_DAEMON_DIR",
 	"SENPI_RPC_HOST_INSTANCE_ID",
-	"SENPI_RPC_INTERNAL_KEY_STDIN",
+	"SENPI_RPC_INTERNAL_KEY_FD",
 	"SENPI_RPC_CLIENT_CAPABILITIES",
 ] as const;
 const ORIGIN = "SENPI_RPC_ORIGIN_HOST_INSTANCE";
@@ -26,7 +26,7 @@ const inheritedEnv = () => childEnvironmentOf(process.env);
 function stubHost(): void {
 	vi.stubEnv("SENPI_RPC_HOST_DAEMON_DIR", "/synthetic/daemon");
 	vi.stubEnv("SENPI_RPC_HOST_INSTANCE_ID", "synthetic-host");
-	vi.stubEnv("SENPI_RPC_INTERNAL_KEY_STDIN", "1");
+	vi.stubEnv("SENPI_RPC_INTERNAL_KEY_FD", "3");
 	vi.stubEnv("SENPI_RPC_CLIENT_CAPABILITIES", "extension_events");
 	vi.stubEnv("ISSUE_5635_KEEP", "keep");
 }

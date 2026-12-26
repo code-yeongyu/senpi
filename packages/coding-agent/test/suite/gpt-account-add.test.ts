@@ -7,6 +7,7 @@ import { chatgptSubscriptionProvider } from "@earendil-works/pi-ai/providers/cha
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AuthStorage } from "../../src/core/auth-storage.ts";
 import { ModelRuntime } from "../../src/core/model-runtime.ts";
+import { SettingsManager } from "../../src/core/settings-manager.ts";
 import { subscribeProviderAccountEvents } from "../../src/core/extensions/builtin/anthropic-subscription/account-events.ts";
 import gptAccountExtension, { type GptAccountExtensionDeps } from "../../src/core/extensions/builtin/gpt-account.ts";
 import {
@@ -83,8 +84,9 @@ describe("/gpt-account add", () => {
 			}));
 			const sibling = projectSlot(storage.get("chatgpt-subscription"), "work");
 			const provider = chatgptSubscriptionProvider();
-			const login = vi.fn<OAuthAuth["login"]>(async (_interaction, options) => {
-				expect(options?.reauthorize).toEqual(selected);
+			const settingsManager = SettingsManager.create(dir, dir);
+			const deviceId = settingsManager.getOrCreateDeviceId();
+			const login = vi.fn<OAuthAuth["login"]>(async () => {
 				if (reject) throw new Error("ChatGPT reauthorization returned a different account");
 				return { ...selected, access: "synthetic-new" };
 			});
@@ -93,6 +95,7 @@ describe("/gpt-account add", () => {
 				modelsPath: null,
 				agentDir: dir,
 				allowModelNetwork: false,
+				settingsManager,
 			});
 			await runtime.registerNativeProvider({
 				...provider,
@@ -103,6 +106,10 @@ describe("/gpt-account add", () => {
 			const loginIdBefore = storage.get(provider.id)?.loginId;
 			await registeredGptCommand().handler("reauthorize default", ctx);
 			expect(login).toHaveBeenCalledOnce();
+			// senpi#9090: the command catches provider errors, so assert outside the callback.
+			const options = login.mock.calls[0]?.[1];
+			expect(options?.getDeviceId?.()).toBe(deviceId);
+			expect(options?.reauthorize).toEqual(selected);
 			expect(projectSlot(storage.get(provider.id), "default")).toMatchObject({
 				access: reject ? selected.access : "synthetic-new",
 			});
@@ -121,6 +128,48 @@ describe("/gpt-account add", () => {
 			expect(notices.some((notice) => notice.type === "error")).toBe(reject);
 		},
 	);
+
+	// senpi#9090: `/gpt-account add` must inherit the installation device id from ModelRuntime.login.
+	it("passes the installation device id through the real add command", async () => {
+		const settingsManager = SettingsManager.create(dir, dir);
+		const deviceId = settingsManager.getOrCreateDeviceId();
+		const login = vi.fn<OAuthAuth["login"]>(async () => {
+			return {
+				type: "oauth",
+				route: "siwc",
+				issuer: "https://auth.openai.com",
+				subject: "synthetic-subject",
+				clientId: "oaiapp_synthetic",
+				access: "synthetic-new",
+				refresh: "synthetic-new-refresh",
+				expires: 4102444800000,
+			};
+		});
+		const runtime = await ModelRuntime.create({
+			credentials: storage,
+			modelsPath: null,
+			agentDir: dir,
+			allowModelNetwork: false,
+			settingsManager,
+		});
+		const provider = chatgptSubscriptionProvider();
+		await runtime.registerNativeProvider({
+			...provider,
+			auth: { oauth: { ...defined(provider.auth.oauth, "oauth"), login } },
+		});
+		const { ctx, notices } = createLoginContext(async () => {});
+		Object.assign(ctx.modelRegistry, { modelRuntime: runtime });
+
+		await registeredGptCommand().handler("add", ctx);
+
+		expect(login).toHaveBeenCalledOnce();
+		expect(login.mock.calls[0]?.[1]?.getDeviceId?.()).toBe(deviceId);
+		expect(notices.some((notice) => notice.type === "error")).toBe(false);
+		expect(notices.at(-1)).toMatchObject({
+			message: "ChatGPT Subscription OAuth account added.",
+			type: "info",
+		});
+	});
 
 	// #5003 W12: the command must append through Models.login, not replace or log out the pool.
 	it("adds a registration through the shared login while keeping saved accounts", async () => {

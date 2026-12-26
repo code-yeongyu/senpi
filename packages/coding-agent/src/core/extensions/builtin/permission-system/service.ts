@@ -1,5 +1,6 @@
+import { rulePermissionMatches } from "./tool-name-aliases.ts";
 import { Wildcard } from "./wildcard.ts";
-import { decideTarget, type Decision, type DecisionOptions } from "./decide-target.ts";
+import { decideTarget, type Decision, type DecisionOptions, fullAccessAnswersAsks } from "./decide-target.ts";
 import { createLocalEventEmitter, type PermissionEventEmitter } from "./events.ts";
 import { decideExternalPaths } from "./external-spellings.ts";
 import {
@@ -25,8 +26,9 @@ import { PendingRequests } from "./pending-requests.ts";
 import { RuleIdentityCache, type RuleIdentityEntry } from "./rule-identity-cache.ts";
 import { approvedFileVersion, approvedStoreRealPath, loadApproved } from "./storage.ts";
 import {
+	type ActivePermissionPreset,
 	DeniedError,
-	type PermissionPresetName,
+	type PermissionPresetLayer,
 	type ReplyInput,
 	type Request,
 	type Rule,
@@ -64,10 +66,12 @@ export class PermissionService {
 		staticRuleset: Ruleset,
 		approved: Ruleset,
 		emitter: PermissionEventEmitter = createLocalEventEmitter(),
-		preset?: PermissionPresetName,
+		preset?: ActivePermissionPreset,
 		projectDir?: string,
 		agentDir?: string,
 		resolver?: PathIdentityResolver,
+		/** The store's version from before `approved` was read, so a change since then is seen (senpi#8870). */
+		loadedAt?: { readonly version: string | undefined },
 	) {
 		this.staticRuleset = [...staticRuleset];
 		this.approved = [...approved];
@@ -86,8 +90,9 @@ export class PermissionService {
 		this.agentDir = agentDir;
 		this.protectedStorePath =
 			agentDir !== undefined && projectDir !== undefined ? approvedStoreRealPath(agentDir, projectDir) : undefined;
-		this.approvedVersion =
-			agentDir === undefined || projectDir === undefined ? undefined : approvedFileVersion(agentDir, projectDir);
+		if (loadedAt !== undefined) this.approvedVersion = loadedAt.version;
+		else if (agentDir !== undefined && projectDir !== undefined)
+			this.approvedVersion = approvedFileVersion(agentDir, projectDir);
 		// The resolver is shared by every session of the process and outlives this service, so the
 		// subscription is released by dispose(); an unreleased one keeps the service's emitter and
 		// its extension generation reachable across every reload. It is taken last: a constructor that
@@ -95,7 +100,7 @@ export class PermissionService {
 		this.releaseResolverState = resolver?.onState((event) => this.emitter.emitResolverState(event)) ?? (() => {});
 	}
 
-	private readonly preset?: PermissionPresetName;
+	private readonly preset?: ActivePermissionPreset;
 	private readonly projectDir?: string;
 	private readonly agentDir?: string;
 	private readonly protectedStorePath?: string;
@@ -110,6 +115,11 @@ export class PermissionService {
 		this.releaseResolverState();
 	}
 
+	/** No preset: nothing collapses, and the layer is the most restrictive one (senpi#6918). */
+	private get presetLayer(): PermissionPresetLayer {
+		return this.preset?.layer ?? "project";
+	}
+
 	identityWanted(permission: string): boolean {
 		return identityWanted(this.resolver, [...this.staticRuleset, ...this.approvedFor()], permission);
 	}
@@ -122,6 +132,24 @@ export class PermissionService {
 		const answers = this.answers.get(scope);
 		if (answers) answers.push(rule);
 		else this.answers.set(scope, [rule]);
+	}
+
+	/** Takes over the answers the service before this one still holds; a re-read of the store leaves them alone. */
+	carryAnswers(previous: PermissionService): void {
+		for (const [scope, answers] of previous.answers) this.answers.set(scope, [...answers]);
+	}
+
+	/**
+	 * These answers are in the project's store now, which every decision re-reads. Their copies here go, so that a rule
+	 * a person removes from the store asks again in the session that gave the answer, too (senpi#8870).
+	 */
+	answersStored(rules: readonly Rule[]): void {
+		const stored = new Set(rules.map((rule) => JSON.stringify([rule.permission, rule.pattern])));
+		for (const [scope, answers] of this.answers)
+			this.answers.set(
+				scope,
+				answers.filter((rule) => !stored.has(JSON.stringify([rule.permission, rule.pattern]))),
+			);
 	}
 
 	/** The shared approved rules, then the given session's answers; with no session, every session's answers. */
@@ -228,22 +256,41 @@ export class PermissionService {
 		const facts = options.facts ?? currentPathFacts();
 		const decision = withPathFacts(facts, () => {
 			if (permission === "external_directory") {
-				return decideExternalPaths(target, options.ruleAliases ?? [], (spelling, resolved, canonicalCase) =>
-					this.decideTarget(
-						approved,
-						permission,
-						spelling,
-						options,
-						resolved,
-						spelling !== resolved,
-						canonicalCase,
-					),
+				return decideExternalPaths(
+					target,
+					options.ruleAliases ?? [],
+					(spelling, resolved, canonicalCase) =>
+						this.decideTarget(
+							approved,
+							permission,
+							spelling,
+							options,
+							resolved,
+							spelling !== resolved,
+							canonicalCase,
+						),
+					this.allowsEveryExternalPath(approved, options),
 				);
 			}
 			return this.decideTarget(approved, permission, options.ruleAliases ?? target, options);
 		});
 		// A decision that read a fact not fetched yet is incomplete: it may deny, never allow (senpi#4565).
 		return facts.incomplete && decision.action === "allow" ? { action: "ask", rules: decision.rules } : decision;
+	}
+
+	/**
+	 * Whether the rules allow any external path at all. Where full access answers the asks, only a deny rule could decide
+	 * otherwise. Elsewhere every rule that covers `external_directory` has to allow, and one of them has to cover every
+	 * path, since a path no rule matches is asked for. This says nothing about the approvals store: `decideTarget` refuses
+	 * it (`protectedStorePath`) whatever the rules say.
+	 */
+	private allowsEveryExternalPath(approved: Ruleset, options: DecisionOptions): boolean {
+		const rules = [...this.staticRuleset, ...approved].filter((rule) =>
+			rulePermissionMatches("external_directory", rule.permission),
+		);
+		if (fullAccessAnswersAsks(this.preset?.name, this.presetLayer, options))
+			return rules.every((rule) => rule.action !== "deny");
+		return rules.every((rule) => rule.action === "allow") && rules.some((rule) => rule.pattern === "*");
 	}
 
 	private decideTarget(
@@ -258,7 +305,8 @@ export class PermissionService {
 		const context = {
 			staticRuleset: this.staticRuleset,
 			approved,
-			preset: this.preset,
+			preset: this.preset?.name,
+			presetLayer: this.presetLayer,
 			protectedStorePath: this.protectedStorePath,
 			identityMatcher: (candidate: string, identity: IdentityInput | undefined) =>
 				this.identityMatcher(candidate, identity),
@@ -327,6 +375,7 @@ export class PermissionService {
 		if (identity) this.requestIdentities.set(info.id, identity);
 		const options: DecisionOptions = {
 			approveBlanketAsk,
+			autoApproveAsk,
 			presetBound,
 			ruleAliases,
 			originalPaths: info.originalPaths,
@@ -350,9 +399,7 @@ export class PermissionService {
 				deniedPatterns.push(pattern);
 				continue;
 			}
-			if (action === "ask" && !autoApproveAsk) {
-				needsAsk = true;
-			}
+			if (action === "ask") needsAsk = true;
 		}
 
 		if (deniedPatterns.length > 0) {

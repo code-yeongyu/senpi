@@ -1,5 +1,115 @@
 # config-reload Extension Changes
 
+## 2026-12-25 - File watches stay open when a quit ends the process (senpi#9646)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/config-reload/watch-event-source.ts`: an unsubscribe during the process's own exit cancels the subscription but neither closes the watch nor terminates the watch worker.
+
+### Why
+
+- On macOS a watch closed right before `process.exit` makes Bun's exit wait for fseventsd, so the shell prompt came back seconds after the resume line.
+
+### Why an extension could not handle it
+
+- This is the builtin extension's own event source.
+
+### Expected merge conflict zones
+
+- LOW: the unsubscribe function in `createFsWatchEventSource`.
+
+## 2026-12-23 - Named config entries are stat-polled on macOS instead of watching their directory (senpi#9524)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/config-reload/watch-engine.ts`: the subscription for a target's root passes the target's `allowList` to the event source as `entries`.
+- `packages/coding-agent/src/core/extensions/builtin/config-reload/watch-event-source.ts`: on macOS a subscription with `entries` runs `fs.watchFile` on those paths once per second and opens no directory watch. Linux and Windows are unchanged.
+
+### Why
+
+- FSEvents has no non-recursive mode, so a watch on the working directory made `fseventsd` serve every write in the whole tree to every session, only to learn whether `.senpi` appeared.
+
+### Why an extension could not handle it
+
+- `config-reload` is the extension; the watch source is private to it.
+
+### Expected merge conflict zones
+
+- LOW: both files are fork-only.
+
+## 2026-12-16 - Revert config-reload paused status (senpi#2981)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/config-reload/log.ts` returns to its pre-#8808/#6320 state.
+- Reverted senpi#6320 (rotation-lock owners, paused-sink wording); #2981 is reopened to reland without synchronous lock reads on the session path.
+
+### Why
+
+- Main CI run 49751874904 failed its RPC session-path sync guards (no-sync-in-session-path, no-sync-callers-in-session-path) and lint:ratchet; making the new paths asynchronous is a redesign, so the change was reverted to unblock the release.
+
+### Why an extension could not handle it
+
+- This reverts core code that has no extension hook.
+
+### Expected merge conflict zones
+
+- `config-reload/log.ts`.
+
+## 2026-11-10 - The config-reload log status says `paused`, not `disabled` (senpi#2981)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/config-reload/log.ts`: `ConfigReloadLogStatus.disabled` is renamed to `paused`, documented as the retry-window pause after a write failure. No production code reads the field; only tests did, and all of them are updated.
+
+### Why
+
+- `disabled` misstated the state: the sink only pauses for `LOG_SINK_RETRY_MS` and then retries on its own (senpi#2981 item 4).
+
+### Why an extension could not handle it
+
+- The config-reload logger is this builtin's own sink; no extension API owns its status shape.
+
+### Expected merge conflict zones
+
+- LOW: the `ConfigReloadLogStatus` interface and its two return sites only.
+
+## 2026-11-27 - config-reload log redacts resolved reference values (senpi#6337, senpi#7551)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/config-reload/log.ts`: `safeText` calls `redactLogText` before truncating; the local `SENSITIVE_TEXT` copy is gone. `reason`, `message`, ids and paths in `config-reload.log` are covered.
+
+### Why
+
+- The writer matched only header and query-string shapes, so a resolved reference value echoed into a reload reason or a watcher error message was written as is.
+
+### Why an extension could not handle it
+
+- The log is the config-reload builtin's own sink, written synchronously from inside its watcher.
+
+### Expected merge conflict zones
+
+- LOW: the import block and `safeText`.
+
+## 2026-12-14 - Flush watched edits after settlement (#8681)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/config-reload/index.ts` chains the pending flush onto delivery completion when the host supplies it.
+
+### Why
+
+- A veto alone delays the pending edit until the next recheck.
+
+### Why an extension could not handle it
+
+- The built-in watcher owns pending edits and needs the host's settlement signal.
+
+### Expected merge conflict zones
+
+- The `agent_settled` handler in `packages/coding-agent/src/core/extensions/builtin/config-reload/index.ts`.
+
 ## 2026-11-30 - A removed global-default shim no longer reloads every session (senpi#7830)
 
 ### What changed

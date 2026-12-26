@@ -52,8 +52,9 @@ export abstract class SessionEventWriterState {
 		this.locality,
 	);
 	readonly workerSecurityBridge: boolean = false;
-	protected readonly controlQueue: RecordQueue = { latestByKey: new Map(), ready: false };
-	protected readonly readyQueues: RecordQueue[] = [];
+	protected readonly controlQueue: RecordQueue = { latestByKey: new Map() };
+	protected readyHead?: RecordQueue;
+	protected readyTail?: RecordQueue;
 	protected readonly sealedSessions = new Set<string>();
 	/** Sessions whose lifecycle records stay on their attached connections (`kind: "worker"`). */
 	protected readonly workerSessions = new Set<string>();
@@ -93,6 +94,9 @@ export abstract class SessionEventWriterState {
 
 	get pendingCloseRecordCount(): number {
 		return this.reservedCloseRecords;
+	}
+	pendingQuestionCount(sessionId: string): number {
+		return this.fanout.pendingQuestionCount(sessionId) ?? 0;
 	}
 
 	get pendingCloseByteLength(): number {

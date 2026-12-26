@@ -51,6 +51,33 @@ class MockTerminalSession implements SessionRegistrySession {
 	}
 }
 
+/** An exited session whose leftover stop ends only when the test releases it. */
+class HeldCleanupSession extends MockTerminalSession {
+	leftoverStops = 0;
+	readonly leftoverAsked = Promise.withResolvers<void>();
+	readonly released = Promise.withResolvers<void>();
+
+	stopLeftover(): Promise<void> {
+		this.leftoverStops += 1;
+		this.leftoverAsked.resolve();
+		return this.released.promise;
+	}
+}
+
+/** A registry at its cap whose every slot holds an exited session with a held cleanup. */
+async function registryOfHeldExits(maxSessions: number) {
+	const registry = new SessionRegistry<MockTerminalSession>({
+		maxSessions,
+		createSession: ({ command }) => new MockTerminalSession(command),
+	});
+	const held = Array.from({ length: maxSessions }, () => new HeldCleanupSession("bash"));
+	for (const session of held) {
+		await registry.create({ session });
+		session.exit();
+	}
+	return { registry, held };
+}
+
 describe("SessionRegistry", () => {
 	it("uses bash_N ids and prunes least-recently-used exited sessions at the default cap", async () => {
 		const created: MockTerminalSession[] = [];
@@ -101,6 +128,129 @@ describe("SessionRegistry", () => {
 
 		expect(createCalls).toBe(2);
 		expect(registry.size).toBe(2);
+	});
+
+	it("reserves capacity before concurrent session factories settle", async () => {
+		let releaseFirst: () => void = () => {
+			throw new Error("first factory was not invoked");
+		};
+		let createCalls = 0;
+		const registry = new SessionRegistry<MockTerminalSession>({
+			maxSessions: 1,
+			createSession({ command }) {
+				createCalls += 1;
+				return new Promise<MockTerminalSession>((resolve) => {
+					releaseFirst = () => resolve(new MockTerminalSession(command));
+				});
+			},
+		});
+
+		const first = registry.create({ command: "bash" });
+		const second = registry.create({ command: "bash" });
+		await expect(second).rejects.toBeInstanceOf(SessionRegistryCapacityError);
+		expect(createCalls).toBe(1);
+		releaseFirst();
+		await expect(first).resolves.toMatchObject({ id: "bash_1" });
+		await registry.teardown();
+	});
+
+	it("makes room for every concurrent create that replaces an exited session", async () => {
+		const registry = new SessionRegistry<MockTerminalSession>({
+			maxSessions: 3,
+			createSession: ({ command }) => new MockTerminalSession(command),
+		});
+		for (let index = 0; index < 3; index += 1) (await registry.create({ command: "bash" })).session.exit();
+
+		const created = await Promise.all([1, 2, 3].map(() => registry.create({ command: "bash" })));
+
+		expect(created.map(({ id }) => id)).toEqual(["bash_4", "bash_5", "bash_6"]);
+		expect(registry.size).toBe(3);
+		await expect(registry.create({ command: "bash" })).rejects.toBeInstanceOf(SessionRegistryCapacityError);
+		await registry.teardown();
+	});
+
+	it("stops the leftovers of an evicted session once when creates and a sweep want its slot together", async () => {
+		const { registry, held } = await registryOfHeldExits(2);
+
+		const creates = [registry.create({ command: "bash" }), registry.create({ command: "bash" })];
+		const sweep = registry.sweepExited({ remove: true });
+		for (const session of held) session.released.resolve();
+
+		await Promise.all([...creates, sweep]);
+		expect(held.map((session) => session.leftoverStops)).toEqual([1, 1]);
+		expect(registry.size).toBe(2);
+		await registry.teardown();
+	});
+
+	it("lets each concurrent create clear its own slot and waits for the slower cleanup", async () => {
+		const { registry, held } = await registryOfHeldExits(2);
+		const [slow, fast] = held as [HeldCleanupSession, HeldCleanupSession];
+
+		const creates = Promise.all([registry.create({ command: "bash" }), registry.create({ command: "bash" })]);
+		await Promise.all([slow.leftoverAsked.promise, fast.leftoverAsked.promise]);
+		fast.released.resolve();
+		await fast.released.promise;
+		slow.released.resolve();
+
+		expect((await creates).map(({ id }) => id).sort()).toEqual(["bash_3", "bash_4"]);
+		expect(registry.size).toBe(2);
+		await registry.teardown();
+	});
+
+	it("keeps a slot another eviction is about to free instead of evicting one more session", async () => {
+		const { registry, held } = await registryOfHeldExits(3);
+		const [first, second, third] = held as [HeldCleanupSession, HeldCleanupSession, HeldCleanupSession];
+
+		const creates = Promise.all([registry.create({ command: "bash" }), registry.create({ command: "bash" })]);
+		await Promise.all([first.leftoverAsked.promise, second.leftoverAsked.promise]);
+		second.released.resolve();
+		await second.released.promise;
+		first.released.resolve();
+
+		await creates;
+		expect(third.leftoverStops).toBe(0);
+		expect(registry.get("bash_3")).not.toBeNull();
+		third.released.resolve();
+		await registry.teardown();
+	});
+
+	it("refuses only the creates that live sessions leave no slot for", async () => {
+		const registry = new SessionRegistry<MockTerminalSession>({
+			maxSessions: 4,
+			createSession: ({ command }) => new MockTerminalSession(command),
+		});
+		const before = await Promise.all([1, 2, 3, 4].map(() => registry.create({ command: "bash" })));
+		before[0]?.session.exit();
+		before[2]?.session.exit();
+
+		const results = await Promise.allSettled([1, 2, 3].map(() => registry.create({ command: "bash" })));
+
+		expect(results.map(({ status }) => status)).toEqual(["fulfilled", "fulfilled", "rejected"]);
+		expect((results[2] as PromiseRejectedResult).reason).toBeInstanceOf(SessionRegistryCapacityError);
+		expect([registry.get("bash_2")?.state, registry.get("bash_4")?.state]).toEqual(["live", "live"]);
+		await registry.teardown();
+	});
+
+	it("tries the cleanup of a slot again after it failed once", async () => {
+		const session = new MockTerminalSession("bash");
+		let attempts = 0;
+		Object.assign(session, {
+			stopLeftover: async () => {
+				attempts += 1;
+				if (attempts === 1) throw new Error("cleanup failed");
+			},
+		});
+		const registry = new SessionRegistry<MockTerminalSession>({
+			maxSessions: 1,
+			createSession: ({ command }) => new MockTerminalSession(command),
+		});
+		await registry.create({ session });
+		session.exit();
+
+		await expect(registry.create({ command: "bash" })).rejects.toThrow("cleanup failed");
+		await expect(registry.create({ command: "bash" })).resolves.toMatchObject({ id: "bash_2" });
+		expect(attempts).toBe(2);
+		await registry.teardown();
 	});
 
 	it("stops all sessions and tracked detached children idempotently", async () => {

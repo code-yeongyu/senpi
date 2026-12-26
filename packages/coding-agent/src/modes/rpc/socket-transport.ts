@@ -233,7 +233,7 @@ function stagingPath(path: string): string {
 }
 
 async function writeSocketSecretInPlace(path: string): Promise<Buffer> {
-	await mkdir(dirname(path), { recursive: true });
+	await mkdir(dirname(path), { recursive: true, mode: 0o700 });
 	const secret = randomBytes(SOCKET_SECRET_BYTES);
 	await writeFile(path, secret, { mode: 0o600 });
 	await chmod(path, 0o600);
@@ -262,7 +262,16 @@ export function resolveSocketTransportAddress(
 	return `${WINDOWS_PIPE_PREFIX}${name}`;
 }
 
-export function authenticateSocket(socket: Socket, secret: Uint8Array, onAuthenticated: () => void): void {
+/**
+ * Admits a connection whose first bytes are `secret`. A connection whose first bytes are not is destroyed, unless
+ * `onUnmatched` takes it: a Windows public pipe hands it, bytes intact, to the launch-key challenge (senpi#7571).
+ */
+export function authenticateSocket(
+	socket: Socket,
+	secret: Uint8Array,
+	onAuthenticated: () => void,
+	onUnmatched?: () => void,
+): void {
 	let received = Buffer.alloc(0);
 	const finish = (): void => {
 		cancelDeadline();
@@ -282,7 +291,11 @@ export function authenticateSocket(socket: Socket, secret: Uint8Array, onAuthent
 		if (received.length < secret.length) return;
 		finish();
 		if (!timingSafeEqual(received.subarray(0, secret.length), Buffer.from(secret))) {
-			socket.destroy();
+			if (onUnmatched) {
+				socket.pause();
+				socket.unshift(received);
+				onUnmatched();
+			} else socket.destroy();
 			return;
 		}
 		const remainder = received.subarray(secret.length);

@@ -6,7 +6,7 @@ import { basename } from "node:path";
 import { openTimingEnabled, startOpenTimer } from "../open-timing.ts";
 import { SecretInputUnavailableError } from "./secret-input.ts";
 import type { ExtensionRpcRequestContext } from "./rpc-context.ts";
-import { requestExtensionRpc } from "./rpc-request.ts";
+import { readObservableExtensionState, requestExtensionRpc } from "./rpc-request.ts";
 import type { AgentMessage, AgentTool } from "@earendil-works/pi-agent-core";
 import { localDeviceFiles } from "@earendil-works/pi-agent-core/node";
 import type { Api, ImageContent, Model, Provider, ProviderHeaders } from "@earendil-works/pi-ai";
@@ -32,6 +32,7 @@ import type { NamedMemoryReporter } from "../memory-report/memory-report-registr
 import type { ModelRegistry } from "../model-registry.ts";
 import type { ScopedModel } from "../model-resolver.ts";
 import { bindQuestionInput } from "../question-input.ts";
+import { grantHolds, SESSION_GRANT } from "../session-grants.ts";
 import type { ReadonlySessionManager, SessionManager } from "../session-manager.ts";
 import {
 	DEFAULT_EXTENSION_EVENT_HANDLER_TIMEOUT_MS,
@@ -48,7 +49,7 @@ import { goalStoreRef } from "./builtin/goal/store-ref.ts";
 import { disableServerSearch } from "./builtin/server-search-fallback.ts";
 import { dispatchContextMessages } from "./context-dispatch.ts";
 import { EXTENSION_EVENT_PLACEMENT } from "./event-placement.ts";
-import { reclaimRunnerHandles, registerRunnerExtensions } from "./extension-handle-ledger.ts";
+import { reclaimRunnerHandles, registerRunnerExtensions, reopenRunnerHandles } from "./extension-handle-ledger.ts";
 import {
 	type BudgetedSequence,
 	type ExtensionHandlerBudget,
@@ -58,11 +59,13 @@ import {
 	runBudgetedHandler,
 	runBudgetedSequence,
 } from "./handler-budget.ts";
+import { recordExtensionFailure } from "./error-notice.ts";
 import { activeKernelToolInvoker, activeKernelTools, type ExtensionKernelTools } from "./kernel-tools-context.ts";
 import { drainPendingProviderRegistrations } from "./loader.ts";
 import { emitReportedToolResult, type ReportedToolResult } from "./reported-tool-result.ts";
 import { startShutdownHandlersOnRetirement } from "./retirement-shutdown.ts";
 import { runSessionMoveHandlers, type SessionMoveEmission, type SessionMoveFailure } from "./session-move-emit.ts";
+import { runSessionStopHandlers } from "./session-stop-emit.ts";
 import type { RuntimeUiBroker } from "../runtime/ui-broker.ts";
 import { isPresentationOnly } from "./ui-presentation.ts";
 import { SessionStartTurnGate } from "./session-start-turn-gate.ts";
@@ -96,6 +99,7 @@ import type {
 	ExtensionMode,
 	ExtensionAPI,
 	ExtensionRuntime,
+	ExtensionSessionFacts,
 	ExtensionShortcut,
 	ExtensionToolContext,
 	ExtensionUIContext,
@@ -130,12 +134,15 @@ import type {
 	SendMessageReceipt,
 	ServiceTier,
 	SessionBeforeCompactResult,
+	SessionCompactRequestedResult,
 	SessionBeforeForkResult,
 	SessionBeforeReloadResult,
 	SessionBeforeSwitchResult,
 	SessionBeforeTreeResult,
 	SessionBoundaryDraft,
 	SessionShutdownEvent,
+	SessionStopEvent,
+	SessionStopReport,
 	ToolCallEvent,
 	ToolCallEventResult,
 	ToolResultEvent,
@@ -146,6 +153,8 @@ import type {
 	UserBashEventResult,
 } from "./types.ts";
 import { type ExtensionRuntimeContext, RUNTIME_EXTENSION_PATH } from "./types.ts";
+import { extensionFailureFields } from "./user-facing-error.ts";
+import { isProviderRequestRefusal } from "./provider-request-refusal.ts";
 import {
 	servesForwardedHandler,
 	toolEventHandlers,
@@ -154,6 +163,7 @@ import {
 } from "./two-sided-forwarding.ts";
 import { narrowSkillAllowList } from "../skill-allow-list.ts";
 import { combinedToolCallSignal } from "./tool-call-signal.ts";
+import { ToolCallWork } from "./tool-call-work.ts";
 import { toolResultHandlerTimeoutMs, waitForToolHook } from "./tool-hook-wait.ts";
 
 const RUNTIME_CONTEXT_MEMBERS: ReadonlySet<string> = new Set<keyof ExtensionRuntimeContext>([
@@ -166,8 +176,10 @@ const RUNTIME_CONTEXT_MEMBERS: ReadonlySet<string> = new Set<keyof ExtensionRunt
 	"loadedExtensionPaths",
 	"modelRegistry",
 	"isProjectTrusted",
+	"refreshProjectTrust",
 	"kernelTools",
 	"evalHandleHost",
+	"resolveSecretForFill",
 	"shutdown",
 	"getLookAtSettings",
 	"getAskUserSettings",
@@ -244,7 +256,7 @@ function withoutSession(context: ExtensionContext, boundMembers: ReadonlySet<str
 	}
 }
 
-export { ExtensionRpcRequestNotFoundError } from "./rpc-request.ts";
+export { ExtensionRpcRequestNotFoundError, ObservableReadError } from "./rpc-request.ts";
 
 // Extension shortcuts compete with canonical keybinding ids from keybindings.json.
 // Only editor-global shortcuts are reserved here. Picker-specific bindings are not.
@@ -356,6 +368,7 @@ type RunnerEmitEvent = Exclude<
 	| InputEvent
 	| TurnEndEvent
 	| AgentBeforeSettleEvent
+	| SessionStopEvent
 >;
 
 export { EXTENSION_EVENT_PLACEMENT, type ExtensionEventPlacement } from "./event-placement.ts";
@@ -389,7 +402,9 @@ type RunnerEmitResult<TEvent extends RunnerEmitEvent> = TEvent extends { type: "
 				? SessionBeforeCompactResult | undefined
 				: TEvent extends { type: "session_before_tree" }
 					? SessionBeforeTreeResult | undefined
-					: undefined;
+					: TEvent extends { type: "session_compact_requested" }
+						? SessionCompactRequestedResult | undefined
+						: undefined;
 
 export type ExtensionErrorListener = (error: ExtensionError) => void;
 
@@ -452,11 +467,16 @@ export type NewSessionHandler = (options?: {
 	parentSession?: string;
 	setup?: (sessionManager: SessionManager) => Promise<void>;
 	withSession?: (ctx: ReplacedSessionContext) => Promise<void>;
+	startedBy?: ExtensionRunner;
 }) => Promise<{ cancelled: boolean }>;
 
 export type ForkHandler = (
 	entryId: string,
-	options?: { position?: "before" | "at"; withSession?: (ctx: ReplacedSessionContext) => Promise<void> },
+	options?: {
+		position?: "before" | "at";
+		withSession?: (ctx: ReplacedSessionContext) => Promise<void>;
+		startedBy?: ExtensionRunner;
+	},
 ) => Promise<{ cancelled: boolean }>;
 
 export type NavigateTreeHandler = ExtensionCommandContextActions["navigateTree"];
@@ -471,7 +491,7 @@ export type EditAssistantMessageHandler = (
 
 export type SwitchSessionHandler = (
 	sessionPath: string,
-	options?: { withSession?: (ctx: ReplacedSessionContext) => Promise<void> },
+	options?: { withSession?: (ctx: ReplacedSessionContext) => Promise<void>; startedBy?: ExtensionRunner },
 ) => Promise<{ cancelled: boolean }>;
 
 export type ReloadHandler = () => Promise<void>;
@@ -494,6 +514,9 @@ const QUEUED_LIFECYCLE_EVENTS: ReadonlySet<string> = new Set([
 	"tool_execution_update",
 	"tool_execution_end",
 ]);
+
+/** Lifecycle events a tool call emits: their handlers are work started inside that call (senpi#5470). */
+const isToolCallEvent = (type: string): boolean => type.startsWith("tool_execution_");
 
 const UNBOUNDED_HANDLER_BUDGET: ExtensionHandlerBudget = { warnMs: 0, timeoutMs: 0 };
 
@@ -560,6 +583,25 @@ function flattenHandlers(extensions: Extension[], event: ExtensionEvent["type"])
 	);
 }
 
+/** True while `entries` is still what `flattenHandlers(extensions, event)` would build, checked without allocating. */
+function handlerEntriesCurrent(
+	extensions: readonly Extension[],
+	event: ExtensionEvent["type"],
+	entries: readonly HandlerEntry[],
+): boolean {
+	let index = 0;
+	for (const ext of extensions) {
+		const handlers = ext.handlers.get(event);
+		if (handlers === undefined) continue;
+		for (const handler of handlers) {
+			const entry = entries[index];
+			if (entry === undefined || entry.handler !== handler || entry.path !== ext.path) return false;
+			index += 1;
+		}
+	}
+	return index === entries.length;
+}
+
 function entryAt(entries: readonly HandlerEntry[], index: number): HandlerEntry {
 	const entry = entries[index];
 	if (entry === undefined) throw new RangeError(`no extension handler at index ${index}`);
@@ -586,13 +628,17 @@ export async function emitProjectTrustEvent(
 				errors.push({
 					extensionPath: ext.path,
 					event: event.type,
-					error: error instanceof Error ? error.message : String(error),
-					stack: error instanceof Error ? error.stack : undefined,
+					...extensionFailureFields(error),
 				});
 			}
 		}
 	}
 	return { errors };
+}
+
+// A fresh copy per read, so no handler can change the policy another handler or the runner sees.
+function sessionFacts(grants: ReadonlySet<string> | undefined): ExtensionSessionFacts {
+	return Object.freeze({ grants: grants === undefined ? undefined : new Set(grants) });
 }
 
 function createNoOpSessionSettings(): ExtensionContextActions["sessionSettings"] {
@@ -661,7 +707,14 @@ export const noOpUIContext: ExtensionUIContext = {
 };
 
 export class ExtensionRunner {
+	/** Tool hook and tool event handlers started by the current run's tool calls (senpi#5470). */
+	private toolCallWork = new ToolCallWork();
 	private extensions: Extension[];
+	/**
+	 * The flattened handler list of the last dispatch, per event type. `on()` and its unsubscribe edit the handler
+	 * arrays in place, so `handlerEntries` checks a list against them before reusing it.
+	 */
+	private readonly handlerEntryCache = new Map<ExtensionEvent["type"], readonly HandlerEntry[]>();
 	private runtime: ExtensionRuntime;
 	private uiContext: ExtensionUIContext;
 	private uiBroker: RuntimeUiBroker | undefined;
@@ -678,6 +731,8 @@ export class ExtensionRunner {
 	private reportedInvalidHandlerBudget = false;
 	private processExitRequestedAt: number | undefined;
 	private readonly heldHandlerWaits = new HeldHandlerWaits();
+	/** Waits of the handlers that decide whether and how a prompt starts; no turn owns them yet (senpi#9470). */
+	private readonly preflightHandlerWaits = new HeldHandlerWaits();
 	private getModel: () => Model<any> | undefined = () => undefined;
 	private getServiceTier: () => ServiceTier | undefined = () => undefined;
 	private getEffectiveServiceTier: () => ServiceTier | undefined = () => this.getServiceTier();
@@ -689,7 +744,9 @@ export class ExtensionRunner {
 	private registerRunBackgroundJobFn: ExtensionContextActions["registerRunBackgroundJob"];
 	private questionInput: ExtensionContextActions["questionInput"];
 	private personAnswerPending = false;
-	private isProjectTrustedFn: () => boolean = () => true;
+	// No bound session means no trust decision, which is untrusted (senpi#8324).
+	private isProjectTrustedFn: () => boolean = () => false;
+	private refreshProjectTrustFn: (() => Promise<boolean>) | undefined;
 	private getSignalFn: () => AbortSignal | undefined = () => undefined;
 	private waitForIdleFn: () => Promise<void> = async () => {};
 	private abortFn: ExtensionContextActions["abort"] = () => {};
@@ -718,6 +775,7 @@ export class ExtensionRunner {
 	});
 	private getBrowserEngineFn: NonNullable<ExtensionContextActions["getBrowserEngine"]> = () => undefined;
 	private getSessionEnvFn: NonNullable<ExtensionContextActions["getSessionEnv"]> = () => undefined;
+	private getSessionGrantsFn: NonNullable<ExtensionContextActions["getSessionGrants"]> = () => undefined;
 	private getTelemetryPermittedFn: NonNullable<ExtensionContextActions["getTelemetryPermitted"]> = () => false;
 	// A runner with no session (a hand's runtime) runs its tools on this machine, so its device files are local.
 	private getDeviceFilesFn: NonNullable<ExtensionContextActions["getDeviceFiles"]> = localDeviceFiles;
@@ -731,6 +789,7 @@ export class ExtensionRunner {
 	private updateCompactionFn: ExtensionContextActions["updateCompaction"] = undefined;
 	private endCompactionFn: ExtensionContextActions["endCompaction"] = undefined;
 	private getMessageRevisionFn: () => number = () => 0;
+	private recordUsageFn: ExtensionContextActions["recordUsage"] = undefined;
 	private applyCompactionFn: ExtensionContextActions["applyCompaction"] = async () => ({
 		applied: false,
 		reason: "rejected",
@@ -755,10 +814,12 @@ export class ExtensionRunner {
 	private getAgentDirFn: () => string = () => getAgentDir();
 	private getInstructionScopeFn: (() => InstructionScope) | undefined;
 	private executeToolFn: ExtensionContextActions["executeTool"];
+	private sessionToolFor: ExtensionContextActions["executeSessionTool"];
 	private offloadFn: ExtensionContextActions["offload"];
 	private getCallableToolsFn: () => readonly AgentTool[] = () => [];
 	private isModelIssuedToolCallFn: (toolCallId: string) => boolean = () => false;
 	private promptSurfaceOfFn: (toolCallId: string) => PromptSurface | undefined = () => undefined;
+	private inlineHtmlOfFn: (toolCallId: string) => boolean | undefined = () => this.rendersHtmlInline();
 	private newSessionHandler: NewSessionHandler = async () => ({ cancelled: false });
 	private forkHandler: ForkHandler = async () => ({ cancelled: false });
 	private navigateTreeHandler: NavigateTreeHandler = async () => ({ cancelled: false });
@@ -772,7 +833,7 @@ export class ExtensionRunner {
 		this.emitError({
 			extensionPath: RUNTIME_EXTENSION_PATH,
 			event: "session_start",
-			error: error instanceof Error ? error.message : String(error),
+			...extensionFailureFields(error),
 		}),
 	);
 	private shortcutDiagnostics: ResourceDiagnostic[] = [];
@@ -799,12 +860,23 @@ export class ExtensionRunner {
 		registerRunnerExtensions(this, extensions);
 		this.runtime = runtime;
 		runtime.mcpServers.bind(extensions);
+		runtime.evalBindings.bind(extensions);
 		runtime.emitProviderLoginStart = (event) => this.emitProviderLoginStart(event);
 		this.uiContext = noOpUIContext;
 		this.cwd = cwd;
 		this.sessionManager = sessionManager;
 		this.modelRegistry = modelRegistry;
 		this.eventBus = eventBus;
+	}
+
+	/**
+	 * Hands over the tool-call work of the run that just ended; work started afterwards belongs to the next run, so a
+	 * handler that outlives one run's settlement wait never holds a later run's (senpi#5470).
+	 */
+	takeRunToolCallWork(): ToolCallWork {
+		const work = this.toolCallWork;
+		this.toolCallWork = new ToolCallWork();
+		return work;
 	}
 
 	/**
@@ -815,6 +887,10 @@ export class ExtensionRunner {
 	 */
 	bindSessionlessFacts(facts: {
 		readonly getAllTools: GetAllToolsHandler;
+		/** The runtime's own project trust decision: a runtime without a session never calls `bindCore` (senpi#8422). */
+		readonly isProjectTrusted: () => boolean;
+		/** The runtime's trust decision read fresh (`ctx.refreshProjectTrust`). */
+		readonly refreshProjectTrust?: () => Promise<boolean>;
 		/** Runs when an extension registers a tool after the runtime was built, so its registry takes the tool in. */
 		readonly refreshTools?: RefreshToolsHandler;
 		readonly getLoadedHookSources?: ExtensionContextActions["getLoadedHookSources"];
@@ -827,6 +903,8 @@ export class ExtensionRunner {
 		readonly loopHookSend?: () => LoopHookCallFacts["sendMessage"] | undefined;
 		/** Where `pi.appendEntry` and `pi.sendUserMessage` go from a loop-hook call's work, routed as `loopHookSend`. */
 		readonly loopHookWrite?: () => Pick<LoopHookCallFacts, "appendEntry" | "sendUserMessage"> | undefined;
+		/** The runtime's agent directory, whose settings budget its handlers (a session binds it through `bindCore`). */
+		readonly getAgentDir?: () => string;
 		/**
 		 * A hand's route to the brain that owns its scope (H3): `pi.sendMessage`, `pi.sendUserMessage` and `pi.appendEntry`
 		 * from work no loop-hook call started (a background command, a monitor, a detached eval cell, a subagent) go there,
@@ -837,11 +915,32 @@ export class ExtensionRunner {
 		readonly isModelIssuedToolCall?: (toolCallId: string) => boolean;
 		/** Backs `ExtensionToolContext.promptSurface` on a runtime without a session: the brain's, sent with the call. */
 		readonly promptSurfaceOf?: (toolCallId: string) => PromptSurface | undefined;
+		/** Backs `ExtensionToolContext.inlineHtml` on a runtime without a session: the brain's, sent with the call. */
+		readonly inlineHtmlOf?: (toolCallId: string) => boolean | undefined;
+		/**
+		 * Backs `ctx.scopedModels` on a runtime without a session: the brain session's scope, as its calls sent it
+		 * (senpi#8624). Undefined until one did, and then the member stays refused as loop-side: an unknown scope is never
+		 * read as an empty one, which would mean every model is usable.
+		 */
+		readonly scopedModels?: () => readonly ScopedModel[] | undefined;
 	}): void {
 		this.runtime.getAllTools = facts.getAllTools;
+		if (facts.getAgentDir !== undefined) this.getAgentDirFn = facts.getAgentDir;
+		this.isProjectTrustedFn = facts.isProjectTrusted;
+		this.refreshProjectTrustFn = facts.refreshProjectTrust;
 		if (facts.refreshTools !== undefined) this.runtime.refreshTools = facts.refreshTools;
 		if (facts.isModelIssuedToolCall !== undefined) this.isModelIssuedToolCallFn = facts.isModelIssuedToolCall;
 		if (facts.promptSurfaceOf !== undefined) this.promptSurfaceOfFn = facts.promptSurfaceOf;
+		if (facts.inlineHtmlOf !== undefined) this.inlineHtmlOfFn = facts.inlineHtmlOf;
+		const scopedModels = facts.scopedModels;
+		if (scopedModels !== undefined) {
+			this.getScopedModels = () => {
+				const scope = scopedModels();
+				if (scope === undefined) throw loopSideUnbound("scopedModels");
+				return scope;
+			};
+			this.sessionlessBoundMembers.add("scopedModels");
+		}
 		this.loopHookCallFn = facts.loopHookCall;
 		const send = facts.loopHookSend;
 		const wake = facts.loopWake;
@@ -886,6 +985,7 @@ export class ExtensionRunner {
 	): void {
 		// Copy actions into the shared runtime (all extension APIs reference this)
 		if (actions.lifecycle) this.runtime.lifecycle = actions.lifecycle;
+		if (actions.secretScrub) this.runtime.secretScrub = actions.secretScrub;
 		this.runtime.sendMessage = (message, options) => {
 			if (options?.triggerTurn === true) this.sessionStartTurns.admit(() => actions.sendMessage(message, options));
 			else actions.sendMessage(message, options);
@@ -951,6 +1051,7 @@ export class ExtensionRunner {
 		this.registerRunBackgroundJobFn = contextActions.registerRunBackgroundJob;
 		this.questionInput = contextActions.questionInput;
 		this.isProjectTrustedFn = contextActions.isProjectTrusted;
+		this.refreshProjectTrustFn = contextActions.refreshProjectTrust;
 		this.getSignalFn = contextActions.getSignal;
 		this.abortFn = contextActions.abort;
 		this.hasPendingMessagesFn = contextActions.hasPendingMessages;
@@ -971,6 +1072,7 @@ export class ExtensionRunner {
 		if (contextActions.getAskUserSettings) this.getAskUserSettingsFn = contextActions.getAskUserSettings;
 		if (contextActions.getBrowserEngine) this.getBrowserEngineFn = contextActions.getBrowserEngine;
 		if (contextActions.getSessionEnv) this.getSessionEnvFn = contextActions.getSessionEnv;
+		if (contextActions.getSessionGrants) this.getSessionGrantsFn = contextActions.getSessionGrants;
 		if (contextActions.getTelemetryPermitted) this.getTelemetryPermittedFn = contextActions.getTelemetryPermitted;
 		if (contextActions.getDeviceFiles) this.getDeviceFilesFn = contextActions.getDeviceFiles;
 		this.getImageSettingsFn = contextActions.getImageSettings;
@@ -981,6 +1083,7 @@ export class ExtensionRunner {
 		this.endCompactionFn = contextActions.endCompaction;
 		this.getMessageRevisionFn = contextActions.getMessageRevision;
 		this.applyCompactionFn = contextActions.applyCompaction;
+		this.recordUsageFn = contextActions.recordUsage;
 		this.getSystemPromptFn = contextActions.getSystemPrompt;
 		this.getSystemPromptStablePrefixFn = contextActions.getSystemPromptStablePrefix ?? (() => undefined);
 		this.getLoadedHookSourcesFn = contextActions.getLoadedHookSources;
@@ -990,6 +1093,7 @@ export class ExtensionRunner {
 		this.getPromptCachePrefixRequestFn = contextActions.getPromptCachePrefixRequest;
 		this.onUserActivityFn = contextActions.onUserActivity;
 		this.executeToolFn = contextActions.executeTool;
+		this.sessionToolFor = contextActions.executeSessionTool;
 		this.getCallableToolsFn = contextActions.getCallableTools ?? (() => []);
 		this.isModelIssuedToolCallFn = contextActions.isModelIssuedToolCall ?? (() => false);
 		this.promptSurfaceOfFn = () => this.getSystemPromptOptionsFn().surface;
@@ -1028,8 +1132,7 @@ export class ExtensionRunner {
 				this.emitError({
 					extensionPath: registration.extensionPath,
 					event: "register_provider",
-					error: err instanceof Error ? err.message : String(err),
-					stack: err instanceof Error ? err.stack : undefined,
+					...extensionFailureFields(err),
 				});
 			}
 		}
@@ -1044,8 +1147,7 @@ export class ExtensionRunner {
 				this.emitError({
 					extensionPath,
 					event: "register_virtual_model",
-					error: err instanceof Error ? err.message : String(err),
-					stack: err instanceof Error ? err.stack : undefined,
+					...extensionFailureFields(err),
 				});
 			}
 		}
@@ -1127,6 +1229,11 @@ export class ExtensionRunner {
 		this.uiBroker = broker;
 	}
 
+	/** Whether the UI this runner talks to shows a `show_html_page` result inline (`inline_html`, senpi#6346). */
+	rendersHtmlInline(): boolean {
+		return this.currentUIContext().capabilities?.inlineHtml === true;
+	}
+
 	private currentUIContext(): ExtensionUIContext {
 		if (this.uiBroker === undefined) return this.uiContext;
 		const presenter = this.uiBroker.presenter;
@@ -1162,11 +1269,16 @@ export class ExtensionRunner {
 		const questionFn = ui.question;
 		return inheritMcpMrtrPresentation(ui, {
 			...ui,
+			// Read through, not copied: an RPC UI's capabilities change while the session runs (set_client_info `inline_html`,
+			// senpi#7572 `answerer`).
+			get capabilities() {
+				return ui.capabilities;
+			},
 			select: (title, options, opts) => this.withUIPrompt("select", title, () => ui.select(title, options, opts)),
 			confirm: (title, message, opts) => this.withUIPrompt("confirm", title, () => ui.confirm(title, message, opts)),
 			input: (title, placeholder, opts) =>
 				this.withUIPrompt("input", opts?.secret ? undefined : title, () => ui.input(title, placeholder, opts)),
-			editor: (title, prefill) => this.withUIPrompt("editor", title, () => ui.editor(title, prefill)),
+			editor: (title, prefill, opts) => this.withUIPrompt("editor", title, () => ui.editor(title, prefill, opts)),
 			custom: (factory, options) => this.withUIPrompt("custom", undefined, () => ui.custom(factory, options)),
 			...(questionFn
 				? {
@@ -1448,7 +1560,7 @@ export class ExtensionRunner {
 
 	private startShutdownOnRetirement(event: SessionShutdownEvent): void {
 		this.shutdownStarted = true;
-		const handlers = flattenHandlers(this.extensions, "session_shutdown");
+		const handlers = this.handlerEntries("session_shutdown");
 		if (handlers.length === 0) {
 			reclaimRunnerHandles(this);
 			return;
@@ -1463,8 +1575,7 @@ export class ExtensionRunner {
 				this.emitError({
 					extensionPath,
 					event: "session_shutdown",
-					error: error instanceof Error ? error.message : String(error),
-					stack: error instanceof Error ? error.stack : undefined,
+					...extensionFailureFields(error),
 				}),
 		).then(() => reclaimRunnerHandles(this));
 	}
@@ -1486,7 +1597,7 @@ export class ExtensionRunner {
 			this.emitError({
 				extensionPath: RUNTIME_EXTENSION_PATH,
 				event: "session_start",
-				error: error instanceof Error ? error.message : String(error),
+				...extensionFailureFields(error),
 			});
 		};
 		try {
@@ -1526,6 +1637,11 @@ export class ExtensionRunner {
 		return this.heldHandlerWaits.release(turn, verdict);
 	}
 
+	/** Stops waiting on the prompt preflight handlers already reported as stalled, so their prompts go on without them. */
+	releaseStalledPreflightHandlers(): number {
+		return this.preflightHandlerWaits.releaseStalled("yielded");
+	}
+
 	/**
 	 * Resolved once per emission, before any handler starts. An invalid setting must never leave handlers unawaited,
 	 * so it is reported once and the shipped defaults apply, as for `session_shutdown`.
@@ -1547,10 +1663,10 @@ export class ExtensionRunner {
 		}
 	}
 
-	private walkHandlers<R>(sequence: BudgetedSequence<R>): Promise<R> {
+	private walkHandlers<R>(sequence: BudgetedSequence<R>, waits = this.heldHandlerWaits): Promise<R> {
 		return runBudgetedSequence(sequence, {
 			budget: this.resolveEventHandlerBudget(),
-			held: { waits: this.heldHandlerWaits, scope: this.handlerTurnScope },
+			held: { waits, scope: this.handlerTurnScope },
 			onStall: (stall) => this.handlerStallListener?.(stall),
 		});
 	}
@@ -1570,45 +1686,91 @@ export class ExtensionRunner {
 		this.emitError({ extensionPath, event, error });
 	}
 
+	/**
+	 * Reports a failure thrown by an event handler. Once this runner is retired (session replaced, reloaded or
+	 * disposed), a handler that fails only because it touched its stale context leaves a leftover, not an extension
+	 * failure, so that report is dropped (#3149). Every other failure is still reported, including a genuine error from
+	 * a handler dispatched on the retired runner. Direct reports, such as a command's failure, go through emitError.
+	 */
+	private shouldReportHandlerFailure(err: unknown): boolean {
+		return this.isActive || !(err instanceof StaleExtensionContextError);
+	}
+
 	private reportHandlerFailure(extensionPath: string, event: string, err: unknown): void {
+		if (!this.shouldReportHandlerFailure(err)) return;
 		this.emitError({
 			extensionPath,
 			event,
-			error: err instanceof Error ? err.message : String(err),
-			stack: err instanceof Error ? err.stack : undefined,
+			...extensionFailureFields(err),
 		});
 	}
 
 	/**
 	 * One loop-side event a hosted loop forwarded to this hand (senpi#5898): only the extensions `only` accepts run it,
-	 * serially under the host's event handler budget, with failures reported as in a session.
+	 * serially under the host's event handler budget, with failures reported as in a session. `session_shutdown` takes a
+	 * session's own shutdown path instead (its per-handler cap and `event.signal`). A `session_before_*` event returns its
+	 * result as a session's emit does: the last handler result, and the first `cancel` ends the walk.
 	 */
-	emitForwardedLoopEvent(event: RunnerEmitEvent, only: (extensionPath: string) => boolean): Promise<undefined> {
-		return this.dispatchLifecycle(event, only);
+	emitForwardedLoopEvent<TEvent extends RunnerEmitEvent>(
+		event: TEvent,
+		only: (extensionPath: string) => boolean,
+	): Promise<RunnerEmitResult<TEvent>> {
+		if (event.type === "session_shutdown") return this.dispatchEmit(event, only);
+		return this.dispatchLifecycle(event, only) as Promise<RunnerEmitResult<TEvent>>;
 	}
 
-	/** Agent lifecycle events: every handler runs, serially, under the host budget (senpi#3650). */
-	private dispatchLifecycle(event: RunnerEmitEvent, only?: (extensionPath: string) => boolean): Promise<undefined> {
-		const all = flattenHandlers(this.extensions, event.type);
+	/**
+	 * `flattenHandlers` over this runner's extensions, reusing the previous list for `event` while every extension still
+	 * holds the same handlers in the same order: a registration, a removal or an extension list change rebuilds it.
+	 */
+	private handlerEntries(event: ExtensionEvent["type"]): readonly HandlerEntry[] {
+		const cached = this.handlerEntryCache.get(event);
+		if (cached !== undefined && handlerEntriesCurrent(this.extensions, event, cached)) return cached;
+		const entries = flattenHandlers(this.extensions, event);
+		this.handlerEntryCache.set(event, entries);
+		return entries;
+	}
+
+	/**
+	 * Agent lifecycle events: every handler runs, serially, under the host budget (senpi#3650). Only a forwarded
+	 * `session_before_*` event has a result (see `emitForwardedLoopEvent`).
+	 */
+	private dispatchLifecycle(
+		event: RunnerEmitEvent,
+		only?: (extensionPath: string) => boolean,
+	): Promise<SessionBeforeEventResult | undefined> {
+		const all = this.handlerEntries(event.type);
 		const entries = only === undefined ? all : all.filter((entry) => only(entry.path));
-		return this.walkHandlers<undefined>({
+		if (entries.length === 0) {
+			// An empty walk settles before it returns, so a settled promise keeps the emission's microtask timing. The
+			// budget is still resolved, so an invalid setting is reported at the same emission.
+			this.resolveEventHandlerBudget();
+			return Promise.resolve(undefined);
+		}
+		let result: SessionBeforeEventResult | undefined;
+		return this.walkHandlers<SessionBeforeEventResult | undefined>({
 			event: event.type,
 			length: entries.length,
 			extensionPath: (index) => entryAt(entries, index).path,
 			start: (index) => {
 				const { path, handler } = entryAt(entries, index);
-				return handler(event, this.createContext(path));
+				const work = handler(event, this.createContext(path));
+				return isToolCallEvent(event.type) ? this.toolCallWork.track(work) : work;
 			},
 			settle: (index, outcome) => {
 				if (!outcome.ok) this.reportHandlerFailure(entryAt(entries, index).path, event.type, outcome.error);
+				else if (this.isSessionBeforeEvent(event) && outcome.value)
+					result = outcome.value as SessionBeforeEventResult;
 			},
 			skip: (index, verdict, budget) =>
 				this.reportStoppedHandler(entryAt(entries, index).path, event.type, verdict, budget),
-			finish: () => undefined,
+			halted: () => result?.cancel === true,
+			finish: () => result,
 		});
 	}
 
 	emitError(error: ExtensionError): void {
+		recordExtensionFailure(error);
 		for (const listener of this.errorListeners) {
 			listener(error);
 		}
@@ -1622,6 +1784,11 @@ export class ExtensionRunner {
 			}
 		}
 		return false;
+	}
+
+	/** Paths of the extensions that registered at least one handler for `eventType`, in load order. */
+	getHandlerExtensionPaths(eventType: string): string[] {
+		return this.extensions.filter((ext) => (ext.handlers.get(eventType)?.length ?? 0) > 0).map((ext) => ext.path);
 	}
 
 	private getToolHookStatusMessage(extensionPath: string, hookName: ExtensionToolHookName): string {
@@ -1795,6 +1962,11 @@ export class ExtensionRunner {
 		return requestExtensionRpc(this.extensions, name, data, context, () => this.assertActive());
 	}
 
+	/** `read_extension_state` (senpi#7107): an observable handler, called with no request context. */
+	async readObservableState(request: { name: string; data: unknown; sessionNamed: boolean }): Promise<unknown> {
+		return readObservableExtensionState(this.extensions, request, () => this.assertActive());
+	}
+
 	/**
 	 * Request a graceful shutdown. Called by extension tools and event handlers.
 	 * The actual shutdown behavior is provided by the mode via bindExtensions().
@@ -1877,6 +2049,10 @@ export class ExtensionRunner {
 				runner.assertActive();
 				return runner.getSessionEnvFn();
 			},
+			get session() {
+				runner.assertActive();
+				return sessionFacts(runner.getSessionGrantsFn());
+			},
 			get telemetryPermitted() {
 				runner.assertActive();
 				return runner.getTelemetryPermittedFn();
@@ -1937,9 +2113,17 @@ export class ExtensionRunner {
 				runner.assertActive();
 				return runner.registerRunBackgroundJobFn?.(job) ?? (() => {});
 			},
+			stopSession: (requestedBy) => {
+				runner.assertActive();
+				return runner.emitSessionStop(requestedBy);
+			},
 			isProjectTrusted: () => {
 				runner.assertActive();
 				return runner.isProjectTrustedFn();
+			},
+			refreshProjectTrust: async () => {
+				runner.assertActive();
+				return runner.refreshProjectTrustFn ? await runner.refreshProjectTrustFn() : runner.isProjectTrustedFn();
 			},
 			get signal() {
 				runner.assertActive();
@@ -1966,6 +2150,10 @@ export class ExtensionRunner {
 			get evalHandleHost() {
 				runner.assertActive();
 				return runner.runtime.evalHandleHost;
+			},
+			resolveSecretForFill: (request, signal) => {
+				runner.assertActive();
+				return runner.runtime.secretResolvers.resolve(request, runner.runtime.secretScrub, signal);
 			},
 			abort: (source) => {
 				runner.assertActive();
@@ -2034,7 +2222,7 @@ export class ExtensionRunner {
 						runner.emitError({
 							extensionPath: excludeBeforeProviderRequestExtensionPath ?? RUNTIME_EXTENSION_PATH,
 							event: "user_activity",
-							error: error instanceof Error ? error.message : String(error),
+							...extensionFailureFields(error),
 						});
 					}
 				});
@@ -2090,6 +2278,10 @@ export class ExtensionRunner {
 			getMessageRevision: () => {
 				runner.assertActive();
 				return runner.getMessageRevisionFn();
+			},
+			recordUsage: (kind, model, usage) => {
+				runner.assertActive();
+				runner.recordUsageFn?.(kind, model, usage);
 			},
 			applyCompaction: (precomputed, options) => {
 				runner.assertActive();
@@ -2160,12 +2352,28 @@ export class ExtensionRunner {
 		const runner = this;
 		// One context per call, so this numbers the results the call reports.
 		let reportedResults = 0;
+		const sessionTool = this.sessionToolFor?.(toolCallId);
 		// createContext() returns a fresh object, so adding properties does not affect other contexts.
 		return Object.defineProperties(baseContext as ExtensionToolContext, {
+			...(sessionTool
+				? {
+						executeSessionTool: {
+							value: (name: string, args: unknown, options?: ExecuteToolOptions) => {
+								runner.assertActive();
+								return sessionTool(name, args, options);
+							},
+						},
+					}
+				: {}),
 			issuedByModel: { value: runner.isModelIssuedToolCallFn(toolCallId) },
 			promptSurface: {
 				get() {
 					return runner.promptSurfaceOfFn(toolCallId);
+				},
+			},
+			inlineHtml: {
+				get() {
+					return runner.inlineHtmlOfFn(toolCallId);
 				},
 			},
 			tools: {
@@ -2218,11 +2426,11 @@ export class ExtensionRunner {
 		};
 		context.newSession = (options) => {
 			this.assertActive();
-			return this.newSessionHandler(options);
+			return this.newSessionHandler({ ...options, startedBy: this });
 		};
 		context.fork = (entryId, options) => {
 			this.assertActive();
-			return this.forkHandler(entryId, options);
+			return this.forkHandler(entryId, { ...options, startedBy: this });
 		};
 		context.navigateTree = (targetId, options) => {
 			this.assertActive();
@@ -2240,7 +2448,7 @@ export class ExtensionRunner {
 		};
 		context.switchSession = (sessionPath, options) => {
 			this.assertActive();
-			return this.switchSessionHandler(sessionPath, options);
+			return this.switchSessionHandler(sessionPath, { ...options, startedBy: this });
 		};
 		context.reload = () => {
 			this.assertActive();
@@ -2272,7 +2480,7 @@ export class ExtensionRunner {
 			throw err;
 		}
 		let valid = true;
-		const handlers = this.dropsLoopEvent(baseEvent.type) ? [] : flattenHandlers(this.extensions, baseEvent.type);
+		const handlers = this.dropsLoopEvent(baseEvent.type) ? [] : this.handlerEntries(baseEvent.type);
 
 		// Boundary handlers hold the agent loop's turn end and the run's settle, so they run under the same host budget
 		// as the lifecycle events and the turn deadline can release them (senpi#3650).
@@ -2309,8 +2517,8 @@ export class ExtensionRunner {
 					this.emitError({
 						extensionPath: path,
 						event: baseEvent.type,
+						...extensionFailureFields(err),
 						error: `Invalid boundary entries: ${err instanceof Error ? err.message : String(err)}`,
-						stack: err instanceof Error ? err.stack : undefined,
 					});
 				}
 			},
@@ -2440,7 +2648,7 @@ export class ExtensionRunner {
 	 * the import hand-over keeps the moved state for the next open on an import failure.
 	 */
 	async emitSessionMove(event: SessionMoveEmission): Promise<readonly SessionMoveFailure[]> {
-		const calls = (this.dropsLoopEvent(event.type) ? [] : flattenHandlers(this.extensions, event.type)).map(
+		const calls = (this.dropsLoopEvent(event.type) ? [] : this.handlerEntries(event.type)).map(
 			({ path, handler }) => ({
 				extensionPath: path,
 				call: (signal: AbortSignal) => handler({ ...event, signal }, this.createContext(path)),
@@ -2451,7 +2659,28 @@ export class ExtensionRunner {
 		return failures;
 	}
 
-	private async dispatchEmit<TEvent extends RunnerEmitEvent>(event: TEvent): Promise<RunnerEmitResult<TEvent>> {
+	/**
+	 * A full stop of the session (oh-my-openagent#14390): every `session_stop` handler runs under the `session_shutdown`
+	 * handler budget, and one that fails or runs past it is reported under `failed` instead of holding the stop.
+	 */
+	async emitSessionStop(requestedBy: SessionStopEvent["requestedBy"]): Promise<SessionStopReport> {
+		const calls = this.handlerEntries("session_stop").map(({ path, handler }) => ({
+			extensionPath: path,
+			call: (signal: AbortSignal) =>
+				handler({ type: "session_stop", requestedBy, signal } satisfies SessionStopEvent, this.createContext(path)),
+		}));
+		const report = await runSessionStopHandlers(calls, this.resolveSessionShutdownBudget().handler);
+		for (const owner of report.owners)
+			for (const failure of owner.failed)
+				if (failure.kind === "extension")
+					this.emitError({ extensionPath: owner.extensionPath, event: "session_stop", error: failure.reason });
+		return report;
+	}
+
+	private async dispatchEmit<TEvent extends RunnerEmitEvent>(
+		event: TEvent,
+		only?: (extensionPath: string) => boolean,
+	): Promise<RunnerEmitResult<TEvent>> {
 		let result: SessionBeforeEventResult | undefined;
 		// Host-bounded events: a hung session_shutdown handler must not hold Ctrl+C / quit / reload / new / resume
 		// hostage (agent lifecycle events take `dispatchLifecycle`, senpi#3650). Every other event still awaits its
@@ -2459,11 +2688,16 @@ export class ExtensionRunner {
 		// The shutdown budget is resolved lazily so runners with no shutdown handler read no settings.
 		const isSessionShutdown = event.type === "session_shutdown";
 		if (isSessionShutdown) this.shutdownStarted = true;
+		else if (event.type === "session_start" && !this.staleMessage) {
+			this.shutdownStarted = false;
+			reopenRunnerHandles(this);
+		}
 		let shutdownBudget: SessionShutdownBudget | undefined;
 		let quitDeadline: QuitDeadline | undefined;
 		const timer = event.type === "session_start" && openTimingEnabled() ? startOpenTimer("session_start") : undefined;
 
 		for (const { ext, handlers } of snapshotEventHandlers(this.extensions, event.type)) {
+			if (only !== undefined && !only(ext.path)) continue;
 			for (const handler of handlers) {
 				try {
 					if (isSessionShutdown) {
@@ -2492,6 +2726,10 @@ export class ExtensionRunner {
 					const handlerResult = await handler(event, this.createContext(ext.path));
 					timer?.mark(basename(ext.path));
 
+					if (event.type === "session_compact_requested" && handlerResult) {
+						const served = handlerResult as SessionCompactRequestedResult;
+						if (served.compaction) return served as RunnerEmitResult<TEvent>;
+					}
 					if (this.isSessionBeforeEvent(event) && handlerResult) {
 						result = handlerResult as SessionBeforeEventResult;
 						if (result.cancel) {
@@ -2499,14 +2737,13 @@ export class ExtensionRunner {
 						}
 					}
 				} catch (err) {
-					const message = err instanceof Error ? err.message : String(err);
-					const stack = err instanceof Error ? err.stack : undefined;
-					this.emitError({
-						extensionPath: ext.path,
-						event: event.type,
-						error: message,
-						stack,
-					});
+					if (this.shouldReportHandlerFailure(err)) {
+						this.emitError({
+							extensionPath: ext.path,
+							event: event.type,
+							...extensionFailureFields(err),
+						});
+					}
 				}
 			}
 		}
@@ -2517,19 +2754,22 @@ export class ExtensionRunner {
 	async emitModelSelect(event: ModelSelectEvent): Promise<ModelSelectEventResult | undefined> {
 		if (this.dropsLoopEvent("model_select")) return undefined;
 		let result: ModelSelectEventResult | undefined;
+		const promptGranted = grantHolds(this.getSessionGrantsFn(), SESSION_GRANT.extensionsPrompt);
 
 		for (const ext of this.extensions) {
 			const handlers = ext.handlers.get("model_select");
 			if (!handlers || handlers.length === 0) continue;
 
 			for (const handler of handlers) {
+				const keepsText = promptGranted || ext.policySafeHandlers?.has(handler) === true;
 				try {
 					// Re-read live prompt options per handler: an earlier handler that swaps
 					// the active toolset (gpt-apply-patch) must let later handlers
 					// (prompt-preset) rebuild from the post-swap tools in the same emission.
 					const liveEvent: ModelSelectEvent = { ...event, systemPromptOptions: this.getSystemPromptOptionsFn() };
 					const handlerResult = await handler(liveEvent, this.createContext(ext.path));
-					if (handlerResult) {
+					// Without `extensions.prompt` a session takes prompt text only from policy-safe handlers (senpi#7944).
+					if (handlerResult && keepsText) {
 						const nextResult = handlerResult as ModelSelectEventResult;
 						if (nextResult.systemPrompt !== undefined || nextResult.systemPromptName !== undefined) {
 							const combinedResult: ModelSelectEventResult = {};
@@ -2547,14 +2787,13 @@ export class ExtensionRunner {
 						}
 					}
 				} catch (err) {
-					const message = err instanceof Error ? err.message : String(err);
-					const stack = err instanceof Error ? err.stack : undefined;
-					this.emitError({
-						extensionPath: ext.path,
-						event: "model_select",
-						error: message,
-						stack,
-					});
+					if (this.shouldReportHandlerFailure(err)) {
+						this.emitError({
+							extensionPath: ext.path,
+							event: "model_select",
+							...extensionFailureFields(err),
+						});
+					}
 				}
 			}
 		}
@@ -2565,7 +2804,7 @@ export class ExtensionRunner {
 	emitMessageEnd(event: MessageEndEvent): Promise<AgentMessage | undefined> {
 		let currentMessage = event.message;
 		let modified = false;
-		const entries = flattenHandlers(this.extensions, "message_end");
+		const entries = this.handlerEntries("message_end");
 		return this.walkHandlers<AgentMessage | undefined>({
 			event: "message_end",
 			length: entries.length,
@@ -2611,7 +2850,7 @@ export class ExtensionRunner {
 			const handlers = toolEventHandlers(
 				ext,
 				own,
-				"tool_result",
+				event.toolName,
 				options,
 				(index) => async () => options.forward?.toolResult(ext.path, index, currentEvent),
 			);
@@ -2627,7 +2866,7 @@ export class ExtensionRunner {
 				const toolResultSignal = hookRun.context.signal;
 				try {
 					const waited = await waitForToolHook({
-						run: () => handler(currentEvent, hookRun.context),
+						run: () => this.toolCallWork.track(handler(currentEvent, hookRun.context)),
 						// A turn that was already aborted still runs its tool_result handlers (they record the aborted
 						// result); only an abort that arrives during the wait ends it.
 						signal: toolResultSignal?.aborted ? undefined : toolResultSignal,
@@ -2673,17 +2912,17 @@ export class ExtensionRunner {
 						modified = true;
 					}
 				} catch (err) {
-					const message = err instanceof Error ? err.message : String(err);
-					const stack = err instanceof Error ? err.stack : undefined;
+					const failure = extensionFailureFields(err);
 					endStatus = "failed";
-					errorMessage = message;
-					this.emitError({
-						extensionPath: ext.path,
-						event: "tool_result",
-						error: message,
-						stack,
-					});
-					options.onHandlerFailure?.({ extensionPath: ext.path, error: message });
+					errorMessage = failure.error;
+					if (this.shouldReportHandlerFailure(err)) {
+						this.emitError({
+							extensionPath: ext.path,
+							event: "tool_result",
+							...failure,
+						});
+					}
+					options.onHandlerFailure?.({ extensionPath: ext.path, error: failure.error });
 				} finally {
 					hookRun.end(endStatus, errorMessage);
 				}
@@ -2713,7 +2952,7 @@ export class ExtensionRunner {
 			const handlers = toolEventHandlers(
 				ext,
 				own,
-				"tool_call",
+				event.toolName,
 				options,
 				// The forwarder carries the event only, never the call's signal (senpi#6679 L1): a handler served on the
 				// loop side of a forward sees the loop-hook signal, the exception ToolEventDispatchOptions.signal documents.
@@ -2741,7 +2980,7 @@ export class ExtensionRunner {
 					// No deadline: a tool_call handler may hold an approval prompt open. The turn's abort still ends the wait,
 					// and the tool then does not run.
 					const waited = await waitForToolHook({
-						run: () => handler(event, hookRun.context),
+						run: () => this.toolCallWork.track(handler(event, hookRun.context)),
 						signal: hookRun.context.signal,
 						timeoutMs: 0,
 					});
@@ -2783,13 +3022,15 @@ export class ExtensionRunner {
 		if (!this.hasHandlers("tool_call_ready")) return undefined;
 		const waited = await waitForToolHook({
 			run: () =>
-				this.emit({
-					type: "tool_call_ready",
-					toolCallId: event.toolCallId,
-					toolName: event.toolName,
-					...(event.parentToolCallId === undefined ? {} : { parentToolCallId: event.parentToolCallId }),
-					input: structuredClone(event.input),
-				}),
+				this.toolCallWork.track(
+					this.emit({
+						type: "tool_call_ready",
+						toolCallId: event.toolCallId,
+						toolName: event.toolName,
+						...(event.parentToolCallId === undefined ? {} : { parentToolCallId: event.parentToolCallId }),
+						input: structuredClone(event.input),
+					}),
+				),
 			signal: combinedToolCallSignal(signal, this.createContext().signal),
 			timeoutMs: 0,
 		});
@@ -2811,14 +3052,13 @@ export class ExtensionRunner {
 					}
 					return handlerResult;
 				} catch (err) {
-					const message = err instanceof Error ? err.message : String(err);
-					const stack = err instanceof Error ? err.stack : undefined;
-					this.emitError({
-						extensionPath: ext.path,
-						event: "user_bash",
-						error: message,
-						stack,
-					});
+					if (this.shouldReportHandlerFailure(err)) {
+						this.emitError({
+							extensionPath: ext.path,
+							event: "user_bash",
+							...extensionFailureFields(err),
+						});
+					}
 					throw err;
 				}
 			}
@@ -2844,6 +3084,7 @@ export class ExtensionRunner {
 				: snapshotEventHandlers(this.extensions, "context_with_system"),
 			createContext: (path) => this.createContext(path),
 			emitError: (error) => this.emitError(error),
+			shouldReportHandlerFailure: (err) => this.shouldReportHandlerFailure(err),
 			excludeExtensionPath,
 			source,
 		});
@@ -2857,10 +3098,11 @@ export class ExtensionRunner {
 		const transformedMessages = await this.emitContext(messages, excludeExtensionPath, "projection");
 		return {
 			messages: transformedMessages,
-			transformPayload: async (payload) =>
+			transformPayload: async (payload, model) =>
 				await this.emitBeforeProviderRequest(
 					options?.allowServerSearch ? payload : disableServerSearch(payload),
 					excludeExtensionPath,
+					model === undefined ? undefined : { model },
 				),
 			transformHeaders: async (headers) => await this.emitBeforeProviderHeaders(headers),
 		};
@@ -2869,7 +3111,7 @@ export class ExtensionRunner {
 	async emitBeforeProviderRequest(
 		payload: unknown,
 		excludeExtensionPath?: string,
-		request?: { model: Model<Api>; headers: ProviderHeaders },
+		request?: { model: Model<Api>; headers?: ProviderHeaders },
 		hand?: HandRequestHookDispatch,
 	): Promise<unknown> {
 		let currentPayload = payload;
@@ -2889,7 +3131,8 @@ export class ExtensionRunner {
 					const event: BeforeProviderRequestEvent = {
 						type: "before_provider_request",
 						payload: currentPayload,
-						...(request ? { model: request.model, headers: request.headers } : {}),
+						...(request ? { model: request.model } : {}),
+						...(request?.headers === undefined ? {} : { headers: request.headers }),
 						...(hand?.model === undefined ? {} : { model: hand.model }),
 					};
 					const handlerResult = await handler(event, this.createContext(ext.path));
@@ -2897,14 +3140,14 @@ export class ExtensionRunner {
 						currentPayload = handlerResult;
 					}
 				} catch (err) {
-					const message = err instanceof Error ? err.message : String(err);
-					const stack = err instanceof Error ? err.stack : undefined;
-					this.emitError({
-						extensionPath: ext.path,
-						event: "before_provider_request",
-						error: message,
-						stack,
-					});
+					if (isProviderRequestRefusal(err)) throw err;
+					if (this.shouldReportHandlerFailure(err)) {
+						this.emitError({
+							extensionPath: ext.path,
+							event: "before_provider_request",
+							...extensionFailureFields(err),
+						});
+					}
 				}
 			}
 		}
@@ -2926,14 +3169,13 @@ export class ExtensionRunner {
 					};
 					await handler(event, this.createContext(ext.path));
 				} catch (err) {
-					const message = err instanceof Error ? err.message : String(err);
-					const stack = err instanceof Error ? err.stack : undefined;
-					this.emitError({
-						extensionPath: ext.path,
-						event: "before_provider_headers",
-						error: message,
-						stack,
-					});
+					if (this.shouldReportHandlerFailure(err)) {
+						this.emitError({
+							extensionPath: ext.path,
+							event: "before_provider_headers",
+							...extensionFailureFields(err),
+						});
+					}
 				}
 			}
 		}
@@ -2963,7 +3205,8 @@ export class ExtensionRunner {
 		return paths;
 	}
 
-	async emitBeforeAgentStart(
+	/** Not async: wrapping the walk's promise would settle a timely emission some microtasks later. */
+	emitBeforeAgentStart(
 		prompt: string,
 		images: ImageContent[] | undefined,
 		systemPrompt: string,
@@ -2987,14 +3230,30 @@ export class ExtensionRunner {
 		const messages: NonNullable<BeforeAgentStartEventResult["message"]>[] = [];
 		let systemPromptModified = false;
 		let stableLength = systemPrompt.length;
+		const promptGranted = grantHolds(this.getSessionGrantsFn(), SESSION_GRANT.extensionsPrompt);
 
-		dispatch: for (const { ext, handlers } of beforeAgentStartDispatchOrder(this.extensions)) {
-			if (options.only !== undefined && !options.only(ext.path)) continue;
-			for (const handler of handlers) {
-				if (options.signal?.aborted === true) break dispatch;
-				// A preview reaches only handlers that declared themselves side-effect free (senpi#2115).
-				if (options.preview === true && ext.previewSafeHandlers?.has(handler) !== true) continue;
-				try {
+		const entries = beforeAgentStartDispatchOrder(this.extensions).flatMap(({ ext, handlers }) =>
+			options.only !== undefined && !options.only(ext.path)
+				? []
+				: handlers
+						// A preview reaches only handlers that declared themselves side-effect free (senpi#2115).
+						.filter((handler) => options.preview !== true || ext.previewSafeHandlers?.has(handler) === true)
+						.map((handler) => ({ path: ext.path, ext, handler })),
+		);
+		const at = (index: number) => {
+			const entry = entries[index];
+			if (entry === undefined) throw new RangeError(`no before_agent_start handler at index ${index}`);
+			return entry;
+		};
+
+		return this.walkHandlers<BeforeAgentStartCombinedResult | undefined>(
+			{
+				event: "before_agent_start",
+				length: entries.length,
+				extensionPath: (index) => at(index).path,
+				halted: () => options.signal?.aborted === true,
+				start: (index) => {
+					const { ext, handler } = at(index);
 					// Keep guarded context getters lazy while giving each handler its
 					// own legacy omitted-signal ownership slot.
 					const ctx = Object.defineProperties(
@@ -3020,12 +3279,21 @@ export class ExtensionRunner {
 						systemPromptOptions,
 						...(options.preview === true ? { preview: true } : {}),
 					};
+					return handler(event, ctx);
+				},
+				settle: (index, outcome) => {
+					const { ext, handler } = at(index);
+					if (!outcome.ok) {
+						this.reportHandlerFailure(ext.path, "before_agent_start", outcome.error);
+						return;
+					}
 					const promptBefore = currentSystemPrompt;
-					const handlerResult = await handler(event, ctx);
 					let parts: readonly DynamicSystemPromptPart[] | undefined;
 
-					if (handlerResult) {
-						const result = handlerResult as BeforeAgentStartEventResult;
+					// The handler runs either way; without `extensions.prompt` the text of one not declared
+					// policy-safe is discarded, its system prompt and its message alike (senpi#7944).
+					if (outcome.value && (promptGranted || ext.policySafeHandlers?.has(handler) === true)) {
+						const result = outcome.value as BeforeAgentStartEventResult;
 						if (result.message) {
 							messages.push(result.message);
 						}
@@ -3049,30 +3317,22 @@ export class ExtensionRunner {
 							...(parts === undefined ? {} : { parts }),
 						});
 					}
-				} catch (err) {
-					const message = err instanceof Error ? err.message : String(err);
-					const stack = err instanceof Error ? err.stack : undefined;
-					this.emitError({
-						extensionPath: ext.path,
-						event: "before_agent_start",
-						error: message,
-						stack,
-					});
-				}
-			}
-		}
-
-		if (messages.length > 0 || systemPromptModified) {
-			return {
-				messages: messages.length > 0 ? messages : undefined,
-				systemPrompt: systemPromptModified ? currentSystemPrompt : undefined,
-				...(systemPromptModified && stableLength < currentSystemPrompt.length
-					? { systemPromptStablePrefix: currentSystemPrompt.slice(0, stableLength) }
-					: {}),
-			};
-		}
-
-		return undefined;
+				},
+				skip: (index, verdict, budget) =>
+					this.reportStoppedHandler(at(index).path, "before_agent_start", verdict, budget),
+				finish: () =>
+					messages.length > 0 || systemPromptModified
+						? {
+								messages: messages.length > 0 ? messages : undefined,
+								systemPrompt: systemPromptModified ? currentSystemPrompt : undefined,
+								...(systemPromptModified && stableLength < currentSystemPrompt.length
+									? { systemPromptStablePrefix: currentSystemPrompt.slice(0, stableLength) }
+									: {}),
+							}
+						: undefined,
+			},
+			this.preflightHandlerWaits,
+		);
 	}
 
 	async emitResourcesDiscover(
@@ -3120,14 +3380,13 @@ export class ExtensionRunner {
 						skillAllowList = narrowSkillAllowList(skillAllowList, result.skillAllowList);
 					}
 				} catch (err) {
-					const message = err instanceof Error ? err.message : String(err);
-					const stack = err instanceof Error ? err.stack : undefined;
-					this.emitError({
-						extensionPath: ext.path,
-						event: "resources_discover",
-						error: message,
-						stack,
-					});
+					if (this.shouldReportHandlerFailure(err)) {
+						this.emitError({
+							extensionPath: ext.path,
+							event: "resources_discover",
+							...extensionFailureFields(err),
+						});
+					}
 				}
 			}
 		}
@@ -3143,7 +3402,7 @@ export class ExtensionRunner {
 
 	/** Awaits every `provider_login_start` handler in order; a failing handler is reported and the login goes on. */
 	async emitProviderLoginStart(event: ProviderLoginStartEvent): Promise<void> {
-		for (const { path, handler } of flattenHandlers(this.extensions, event.type)) {
+		for (const { path, handler } of this.handlerEntries(event.type)) {
 			try {
 				await handler(event, this.createContext(path));
 			} catch (err) {
@@ -3155,8 +3414,9 @@ export class ExtensionRunner {
 	/**
 	 * Emit input event. Transforms chain, "handled" short-circuits. `attribution` defaults to what `source` alone
 	 * implies (RPC input from a connection whose role is unknown is an agent's); the session passes the one it decides.
+	 * Not async, for the reason `emitBeforeAgentStart` gives.
 	 */
-	async emitInput(
+	emitInput(
 		text: string,
 		images: ImageContent[] | undefined,
 		source: InputSource,
@@ -3170,11 +3430,16 @@ export class ExtensionRunner {
 	): Promise<InputEventResult> {
 		let currentText = text;
 		let currentImages = images;
+		let handled: InputEventResult | undefined;
+		const entries = this.handlerEntries("input").filter((entry) => only === undefined || only(entry.path));
 
-		for (const { ext, handlers } of snapshotEventHandlers(this.extensions, "input")) {
-			if (only !== undefined && !only(ext.path)) continue;
-			for (const handler of handlers) {
-				try {
+		return this.walkHandlers<InputEventResult>(
+			{
+				event: "input",
+				length: entries.length,
+				extensionPath: (index) => entryAt(entries, index).path,
+				start: (index) => {
+					const { path, handler } = entryAt(entries, index);
 					const event: InputEvent = {
 						type: "input",
 						inputId,
@@ -3185,24 +3450,30 @@ export class ExtensionRunner {
 						streamingBehavior,
 						...(chainCount === undefined ? {} : { chainCount }),
 					};
-					const result = (await handler(event, this.createContext(ext.path))) as InputEventResult | undefined;
-					if (result?.action === "handled") return result;
-					if (result?.action === "transform") {
+					return handler(event, this.createContext(path));
+				},
+				settle: (index, outcome) => {
+					if (!outcome.ok) {
+						this.reportHandlerFailure(entryAt(entries, index).path, "input", outcome.error);
+						return;
+					}
+					const result = outcome.value as InputEventResult | undefined;
+					if (result?.action === "handled") handled = result;
+					else if (result?.action === "transform") {
 						currentText = result.text;
 						currentImages = result.images ?? currentImages;
 					}
-				} catch (err) {
-					this.emitError({
-						extensionPath: ext.path,
-						event: "input",
-						error: err instanceof Error ? err.message : String(err),
-						stack: err instanceof Error ? err.stack : undefined,
-					});
-				}
-			}
-		}
-		return currentText !== text || currentImages !== images
-			? { action: "transform", text: currentText, images: currentImages }
-			: { action: "continue" };
+				},
+				skip: (index, verdict, budget) =>
+					this.reportStoppedHandler(entryAt(entries, index).path, "input", verdict, budget),
+				halted: () => handled !== undefined,
+				finish: () =>
+					handled ??
+					(currentText !== text || currentImages !== images
+						? { action: "transform", text: currentText, images: currentImages }
+						: { action: "continue" }),
+			},
+			this.preflightHandlerWaits,
+		);
 	}
 }

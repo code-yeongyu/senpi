@@ -1,36 +1,52 @@
 import { mkdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { builtinExtensions } from "../../src/core/extensions/builtin/index.ts";
 import { createHarness, type Harness } from "./harness.ts";
-import { createMovedLayout, MOVED_WORKTREE, type MovedLayout, runTool } from "./moved-path-guard-fixtures.ts";
+import {
+	createMovedLayout,
+	MOVED_WORKTREE,
+	type MovedLayout,
+	runTool,
+	stallHelperWhen,
+} from "./moved-path-guard-fixtures.ts";
 
 // code-yeongyu/senpi#2898 fifth review M-2, sixth review MEDIUM-1: a trusted breadcrumb's old root is walked in its
 // realpath spelling while commands name `~/.t3/...`. When `$HOME` or `~/.t3` itself is a symlink those differ, and the
 // text fallback and the probe ranking must match both, or a moved target past the probe budget or after a step timeout
 // is allowed. Node's `os.homedir()` follows a runtime $HOME change (Bun's does not), so these run under vitest/node.
 
-const stall = vi.hoisted(() => ({ breadcrumb: "" }));
+const stall = vi.hoisted(() => ({ breadcrumb: "", release: [] as Array<(error: Error) => void> }));
 
 // A path spelled with SLOW never finishes canonicalizing, standing in for a wedged mount (seventh review LOW-B).
 vi.mock("../../src/core/tools/filesystem-policy.ts", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("../../src/core/tools/filesystem-policy.ts")>();
 	return {
 		...actual,
-		canonicalizeFilesystemPath: (path: string) =>
-			path.includes("SLOW") ? new Promise<string>(() => {}) : actual.canonicalizeFilesystemPath(path),
+		resolveFilesystemPath: (path: string) =>
+			path.includes("SLOW")
+				? new Promise<string>((_resolve, reject) => stall.release.push(reject))
+				: actual.resolveFilesystemPath(path),
 	};
 });
 
-vi.mock("../../src/core/extensions/builtin/moved-path-guard/breadcrumb-trust.ts", async (importOriginal) => {
-	const actual =
-		await importOriginal<typeof import("../../src/core/extensions/builtin/moved-path-guard/breadcrumb-trust.ts")>();
+// The breadcrumb never opens, so the guard's own limit on a lookup decides.
+vi.mock("node:fs/promises", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("node:fs/promises")>();
 	return {
 		...actual,
-		readJsonFileAsync: (file: string) =>
-			file === stall.breadcrumb ? new Promise<unknown>(() => {}) : actual.readJsonFileAsync(file),
+		open: (...args: Parameters<typeof actual.open>) =>
+			args[0] === stall.breadcrumb
+				? new Promise<never>((_resolve, reject) => stall.release.push(reject))
+				: actual.open(...args),
 	};
 });
+
+// A wedged mount answers neither this process nor the guard's helper (senpi#9608).
+const stallHelper = () =>
+	stallHelperWhen(
+		(op, path) => (op === "canonical" && path.includes("SLOW")) || (op === "read" && path === stall.breadcrumb),
+	);
 
 const guard = builtinExtensions.find((entry) => entry.id === "moved-path-guard");
 const UNLISTED = Array.from({ length: 70 }, (_, index) => `~/.t3/unlisted/d${index}`).join(" ");
@@ -43,9 +59,15 @@ describe.each([
 	const layouts: MovedLayout[] = [];
 	const harnesses: Harness[] = [];
 	const extras: string[] = [];
+	let restoreHelper: () => void;
 
+	beforeEach(() => {
+		restoreHelper = stallHelper();
+	});
 	afterEach(() => {
+		restoreHelper();
 		stall.breadcrumb = "";
+		for (const release of stall.release.splice(0)) release(new Error("the mount answered"));
 		vi.unstubAllEnvs();
 		while (harnesses.length > 0) harnesses.pop()?.cleanup();
 		while (extras.length > 0) rmSync(extras.pop() ?? "", { recursive: true, force: true });
@@ -108,24 +130,24 @@ describe.each([
 		expect(result.text).toContain(join(layout.newWorktree, "c"));
 	});
 
-	// Seventh review LOW-B: when the path's own canonicalization times out the walk meets the old root by its called
-	// spelling, which is the symlink itself for a symlinked ~/.t3; the folder check follows it to the real folder.
 	it("refuses a first call whose canonical step times out", async () => {
-		const { layout, harness } = await setup(false, false);
+		const { harness } = await setup(false, false);
 
 		const result = await runTool(harness, "bash", { command: `touch ~/.t3/${MOVED_WORKTREE}/SLOW` });
 
 		expect(result.outcome).toBe("blocked");
-		expect(result.text).toContain(join(layout.newWorktree, "SLOW"));
+		expect(result.text).toContain("Could not check");
 	});
 
-	it("allows a re-used worktree whose breadcrumb read times out after it was found re-used", async () => {
+	it("refuses a re-used worktree while its breadcrumb read times out, without calling it moved", async () => {
 		const { harness, stallBreadcrumb } = await setup(true);
 		stallBreadcrumb();
 
 		const result = await runTool(harness, "bash", { command: `touch ~/.t3/${MOVED_WORKTREE}/src/b.ts` });
 
-		expect(result.outcome).toBe("ok");
+		// senpi#9424: what could not be checked to the end is refused, whatever an earlier call found.
+		expect(result.outcome).toBe("blocked");
+		expect(result.text).toContain("Could not check");
 	});
 });
 
@@ -134,9 +156,15 @@ describe.each([
 describe("moved-path-guard called spelling of an old root (#2898)", () => {
 	const layouts: MovedLayout[] = [];
 	const harnesses: Harness[] = [];
+	let restoreHelper: () => void;
 
+	beforeEach(() => {
+		restoreHelper = stallHelper();
+	});
 	afterEach(() => {
+		restoreHelper();
 		stall.breadcrumb = "";
+		for (const release of stall.release.splice(0)) release(new Error("the mount answered"));
 		while (harnesses.length > 0) harnesses.pop()?.cleanup();
 		while (layouts.length > 0) layouts.pop()?.cleanup();
 	});
@@ -166,7 +194,10 @@ describe("moved-path-guard called spelling of an old root (#2898)", () => {
 			command: "touch ~/.t3/unlisted/q ~/code/userdata/omo-sessions/x",
 		});
 
-		expect(result.outcome).toBe("ok");
+		// Refused for the path whose breadcrumb did not answer (senpi#9424); the live one is not called moved.
+		expect(result.outcome).toBe("blocked");
+		expect(result.text).toContain("Could not check");
+		expect(result.text).toContain(join(".t3", "unlisted", "q"));
 	});
 
 	// Seventh-review delta check: the folder step follows a symlink only at a legacy root under the home. Anywhere else
@@ -187,6 +218,9 @@ describe("moved-path-guard called spelling of an old root (#2898)", () => {
 
 		const result = await runTool(harness, "bash", { command: `touch ~/elsewhere/${MOVED_WORKTREE}/SLOW` });
 
-		expect(result.outcome).toBe("ok");
+		// Refused because the link stayed unresolved (senpi#9430), not because the breadcrumb behind it was believed.
+		expect(result.outcome).toBe("blocked");
+		expect(result.text).toContain("Could not check");
+		expect(result.text).not.toContain(layout.newRoot);
 	});
 });

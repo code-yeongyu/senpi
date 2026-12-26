@@ -325,6 +325,32 @@ describe("attached interactive TUI", () => {
 		await until((text) => text.includes("Allow operation?") && !text.includes("Requested from"));
 	});
 
+	// senpi#5638: a dialog another device answered leaves this view and says which device answered it.
+	it("dismisses a dialog answered on another device and names that device", async () => {
+		const { host, until, screen } = await attached();
+		expect(host.commands.find((record) => record.type === "subscribe_sessions")).toMatchObject({ dialogs: true });
+		host.send(permissionRequest);
+		await until((text) => text.includes("Allow operation?"));
+		host.send({
+			type: "ui_request_settled",
+			sessionId: "live",
+			uiRequestId: "permission",
+			disposition: "answered",
+			answeredBy: { deviceId: "dev-1", deviceName: "Work laptop" },
+		});
+		await until((text) => !text.includes("Allow operation?"));
+		expect(screen()).toContain("Answered on Work laptop");
+	});
+
+	it("dismisses a dialog settled without an answering device and names none", async () => {
+		const { host, until, screen } = await attached();
+		host.send(permissionRequest);
+		await until((text) => text.includes("Allow operation?"));
+		host.send({ type: "ui_request_settled", sessionId: "live", uiRequestId: "permission", disposition: "cancelled" });
+		await until((text) => !text.includes("Allow operation?"));
+		expect(screen()).not.toContain("Answered on");
+	});
+
 	it("keeps typed text when the endpoint refuses a prompt", async () => {
 		const { view, until, screen } = await attached({ refuse: { prompt: "session_busy" } });
 		for (const key of "Keep this text") view.handleInput(key);
@@ -338,5 +364,125 @@ describe("attached interactive TUI", () => {
 		view.render(60);
 		const update = await host.waitFor((record) => record.type === "set_client_info" && record.width === 60);
 		expect(update).not.toHaveProperty("capabilities");
+	});
+
+	// senpi#8484: slow history reads cross the per-attempt deadline, retry with backoff while staying attached,
+	// drop late responses without duplicating entries or subscriptions, and stay cancellable.
+	it("retries timed-out get_entries while staying attached and drops late responses without duplicates (#8484)", async () => {
+		initTheme("dark");
+		let replyAttempt1: ((data: unknown) => void) | undefined;
+		const seenStatuses: string[] = [];
+		const host = await endpoint({
+			onGetEntries: (_command, attempt, respond) => {
+				if (attempt === 1) {
+					replyAttempt1 = respond;
+					return;
+				}
+				respond({
+					entries: [
+						{
+							type: "message",
+							id: "tail-1",
+							parentId: null,
+							timestamp: "2026-01-01",
+							message: { role: "user", content: "Delayed tail entry", timestamp: 10 },
+						},
+					],
+					leafId: "tail-1",
+					next_before: "tail-1",
+				});
+			},
+		});
+		cleanups.push(host.close);
+		const ui = new TUI(new VirtualTerminal(80, 24));
+		const view = new AttachedTui(ui, () => {}, {
+			historyRequestDeadlineMs: 40,
+			historyRetryBaseMs: 15,
+			historyRetryMaxMs: 30,
+		});
+		cleanups.push(() => view.close());
+		ui.requestRender = () => {
+			seenStatuses.push(view.render(80).join("\n"));
+		};
+
+		await view.connect(host.path, "durable");
+		// Deliver a late response for the timed-out attempt 1 AFTER attempt 2 already succeeded.
+		replyAttempt1?.({
+			entries: [
+				{
+					type: "message",
+					id: "stale-late",
+					parentId: null,
+					timestamp: "2026-01-01",
+					message: { role: "user", content: "Stale late entry", timestamp: 9 },
+				},
+				{
+					type: "message",
+					id: "tail-1",
+					parentId: null,
+					timestamp: "2026-01-01",
+					message: { role: "user", content: "Delayed tail entry", timestamp: 10 },
+				},
+			],
+			leafId: "tail-1",
+			next_before: "stale-late",
+		});
+		// A subsequent RPC round-trip on the same FIFO socket proves the late response has been read and dropped.
+		await view.submit("Follow-up after slow history");
+		expect(await host.command("prompt")).toMatchObject({ message: "Follow-up after slow history" });
+
+		const getEntries = host.commands.filter((record) => record.type === "get_entries");
+		expect(getEntries).toHaveLength(2);
+		expect(getEntries[0]?.id).not.toBe(getEntries[1]?.id);
+		expect(host.commands.filter((record) => record.type === "attach_session")).toHaveLength(1);
+		expect(host.commands.filter((record) => record.type === "subscribe_sessions")).toHaveLength(1);
+		expect(host.commands.filter((record) => record.type === "release_attachment")).toHaveLength(0);
+		expect(seenStatuses.some((text) => text.includes("Loading history"))).toBe(true);
+
+		const rendered = view.render(80).join("\n");
+		expect(rendered).toContain("Attached");
+		expect(rendered.split("Delayed tail entry")).toHaveLength(2);
+		expect(rendered).not.toContain("Stale late entry");
+	});
+
+	it("cancels retrying history load immediately when closed (#8484)", async () => {
+		initTheme("dark");
+		const host = await endpoint({ hold: ["get_entries"] });
+		cleanups.push(host.close);
+		const ui = new TUI(new VirtualTerminal(80, 24));
+		ui.requestRender = () => {};
+		const view = new AttachedTui(ui, () => {}, {
+			historyRequestDeadlineMs: 30,
+			historyRetryBaseMs: 20,
+			historyRetryMaxMs: 50,
+		});
+		cleanups.push(() => view.close());
+
+		const connecting = view.connect(host.path, "durable");
+		// Wait until at least one retry has been sent after crossing the deadline.
+		await host.waitFor(
+			(record) =>
+				record.type === "get_entries" && host.commands.filter((entry) => entry.type === "get_entries").length >= 2,
+		);
+		const started = Date.now();
+		await view.close();
+		await connecting;
+		expect(Date.now() - started).toBeLessThan(1_000);
+		expect(host.commands.filter((record) => record.type === "release_attachment")).toHaveLength(1);
+	});
+
+	it("does not retry non-timeout get_entries refusals (#8484)", async () => {
+		initTheme("dark");
+		const host = await endpoint({ refuse: { get_entries: "not_found" } });
+		cleanups.push(host.close);
+		const ui = new TUI(new VirtualTerminal(80, 24));
+		ui.requestRender = () => {};
+		const view = new AttachedTui(ui, () => {}, {
+			historyRequestDeadlineMs: 50,
+			historyRetryBaseMs: 10,
+		});
+		cleanups.push(() => view.close());
+		await expect(view.connect(host.path, "durable")).rejects.toThrow("not_found");
+		expect(host.commands.filter((record) => record.type === "get_entries")).toHaveLength(1);
 	});
 });

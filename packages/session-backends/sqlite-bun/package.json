@@ -22,9 +22,9 @@
 		"bun": ">=1.4.0"
 	},
 	"dependencies": {
-		"@earendil-works/pi-agent-core": "^2026.11.30-3"
+		"@earendil-works/pi-agent-core": "^2026.12.26-5"
 	},
 	"devDependencies": {
-		"vitest": "5.0.1"
+		"vitest": "5.1.2"
 	}
 }

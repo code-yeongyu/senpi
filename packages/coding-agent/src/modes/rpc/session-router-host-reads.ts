@@ -1,7 +1,8 @@
 import { VERSION } from "../../config.ts";
-import { readSessionRetirement, RetirementFault } from "../../core/session-retirement.ts";
+import { readSessionRetirements, RetirementFault } from "../../core/session-retirement.ts";
 import { sharedPathIdentityResolver } from "../../core/extensions/builtin/permission-system/path-identity-host.ts";
 import { subscriptionLimits } from "../../core/subscription-limits/limit-store.ts";
+import { subscriptionUsageReadings } from "../../core/subscription-limits/usage-poller.ts";
 import { HAND_SELECTION_CAPABILITY } from "./custom-capability.ts";
 import { multiSessionHostCapabilities } from "./host-capabilities.ts";
 import { advertisedCompactCapabilities } from "./compact-negotiation.ts";
@@ -9,7 +10,9 @@ import { pathIdentityResolverStatus } from "./path-identity-status.ts";
 import { hostGeneration, hostInstanceId, protocolIdentity } from "./protocol-identity.ts";
 import type { RpcCommand, RpcResponse } from "./rpc-types.ts";
 import type { RouterContext } from "./session-router-context.ts";
-import { sessionMemory } from "./session-router-observation.ts";
+import { dormantRows, listableParks } from "./session-router-dormant.ts";
+import { listingMemory } from "./session-router-observation.ts";
+import { supportsSessionSpawns } from "./session-spawn-command.ts";
 
 /**
  * Host-level read routes: answered from host state alone, before any session lookup or worker forwarding.
@@ -22,6 +25,7 @@ export function answerProtocolInfo(
 	const hostCapabilities = multiSessionHostCapabilities({
 		warm: host.registry.warm !== undefined,
 		parkClaim: host.registry.supportsParkClaim === true,
+		sessionSpawns: supportsSessionSpawns(host),
 		toolRuntime: host.defaults.toolRuntime ?? "in-process",
 		negotiated: host.connectionOptions?.capabilities ?? [],
 		mcpPresenters: host.writer.mcpPresenters !== undefined,
@@ -41,11 +45,18 @@ export function answerProtocolInfo(
 				host.writer.currentConnection() !== undefined && host.compactAvailable(),
 			),
 			mode: "multi",
+			// The asking connection's own id, the value `raisedBy` and effect receipts name it by (senpi#5393).
+			...connectionIdentity(host.writer.currentConnection()),
 			...protocolIdentity(host.defaults.agentDir),
+			...(host.inheritedHandover !== undefined && { restoring: true }),
 			memory_pressure: host.memoryPressure,
 			path_identity_resolver: pathIdentityResolverStatus(sharedPathIdentityResolver()),
 		},
 	};
+}
+
+function connectionIdentity(connectionId: string | undefined): { connectionId?: string } {
+	return connectionId === undefined ? {} : { connectionId };
 }
 
 export function answerSubscriptionLimits(
@@ -56,7 +67,7 @@ export function answerSubscriptionLimits(
 		type: "response",
 		command: "get_subscription_limits",
 		success: true,
-		data: { accounts: subscriptionLimits.snapshot() },
+		data: { accounts: subscriptionLimits.snapshot(), readings: subscriptionUsageReadings() },
 	};
 }
 
@@ -66,17 +77,29 @@ export async function answerListSessions(
 ): Promise<RpcResponse> {
 	// Worker sessions are machine-driven work: a client sees them only by asking, and
 	// the opaque context blob travels only on that listing, never to every connection.
+	// The parks are read first and the loaded rows after, with no await between those rows and the dormant ones: a
+	// session that registers while the parks are read is listed once, by its loaded row (senpi#7615).
+	let parks: Awaited<ReturnType<typeof listableParks>>;
+	try {
+		// A park whose retirement cannot be read is answered like a row's (senpi#8094).
+		parks = await listableParks(host);
+	} catch (cause) {
+		if (!(cause instanceof RetirementFault)) throw cause;
+		return retirementFaultAnswer(command, cause);
+	}
 	const rows = host.registry.list();
 	const presence = host.defaults.sessionPresence;
+	const memory = listingMemory(rows.length ? host.hostMemoryView : undefined);
 	const withMemory = [
 		...rows.map((row) => ({
 			...row,
 			generation: hostGeneration(process.env),
 			hostInstanceId: host.defaults.hostContext?.host_instance ?? hostInstanceId(),
-			memory: sessionMemory(host, row.sessionId),
+			memory: memory(row.sessionId),
 			...(presence && row.durableSessionId !== undefined ? { presence: presence.view(row.durableSessionId) } : {}),
 		})),
 		...host.routes.rows().filter((r) => !rows.some((row) => row.sessionId === r.sessionId)),
+		...dormantRows(host, parks, rows),
 	];
 	const sessions =
 		command.include_workers === true
@@ -85,26 +108,20 @@ export async function answerListSessions(
 	const agentDir = host.registry.agentDir ?? host.defaults.agentDir;
 	let listed: typeof sessions;
 	try {
-		listed = await Promise.all(
-			sessions.map(async (row) => {
-				const retirement =
-					agentDir && row.sessionPath && row.durableSessionId
-						? await readSessionRetirement(agentDir, row.durableSessionId)
-						: undefined;
-				return retirement ? { ...row, retirement } : row;
-			}),
-		);
+		const retirements = agentDir
+			? await readSessionRetirements(
+					agentDir,
+					sessions.flatMap((row) => (row.sessionPath && row.durableSessionId ? [row.durableSessionId] : [])),
+				)
+			: undefined;
+		listed = sessions.map((row) => {
+			const retirement =
+				row.sessionPath && row.durableSessionId ? retirements?.get(row.durableSessionId) : undefined;
+			return retirement ? { ...row, retirement } : row;
+		});
 	} catch (cause) {
 		if (!(cause instanceof RetirementFault)) throw cause;
-		return {
-			id: command.id,
-			type: "response",
-			command: command.type,
-			success: false,
-			error: cause.code,
-			errorCode: cause.code,
-			errorData: cause.detail,
-		};
+		return retirementFaultAnswer(command, cause);
 	}
 	return {
 		id: command.id,
@@ -112,7 +129,7 @@ export async function answerListSessions(
 		command: "list_sessions",
 		success: true,
 		data: {
-			sessions: listed,
+			sessions: await host.writer.status.observeWorktrees(listed),
 			// senpi#7020: a successor still taking over its predecessor's sessions lists only part of them so far.
 			...(host.inheritedHandover === undefined
 				? {}
@@ -123,5 +140,21 @@ export async function answerListSessions(
 						},
 					}),
 		},
+	};
+}
+
+/** A `list_sessions` refused because a retirement marker could not be read: the fault's own code and detail. */
+function retirementFaultAnswer(
+	command: Extract<RpcCommand, { type: "list_sessions" }>,
+	cause: RetirementFault,
+): RpcResponse {
+	return {
+		id: command.id,
+		type: "response",
+		command: command.type,
+		success: false,
+		error: cause.code,
+		errorCode: cause.code,
+		errorData: cause.detail,
 	};
 }

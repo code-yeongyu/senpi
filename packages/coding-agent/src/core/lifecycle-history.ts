@@ -1,15 +1,18 @@
+import { type AssistantMessage, isContextOverflow, isCursorPayloadResourceExhausted } from "@earendil-works/pi-ai";
+import { newInput, startsEngineRun } from "./host-restart-continuation.ts";
 import { readChildReport, replacesChildReport } from "./lifecycle-children.ts";
 import { readLifecycleRecord } from "./lifecycle-record.ts";
 import { EntryIdSet } from "./session-entry-id-set.ts";
 import type { HistoryReducer } from "./session-history-reduce.ts";
 import type { ChildLifecycleReport } from "./session-lifecycle-types.ts";
 import type { SessionEntry } from "./session-manager.ts";
-import { custodyIsOpen, isRecord, readWorkCustody } from "./work-custody-record.ts";
+import { custodyIsHeldExternal, custodyIsOpen, isRecord, readWorkCustody } from "./work-custody-record.ts";
 
 /**
  * What lifecycle restoration reads, not the journal it is read from (senpi#7596, senpi#7784), bounded by what is live:
  * - per session, the `session-lifecycle` record with the highest `seq` (the first of equal ones);
- * - per session and record id, the last `work-custody` record while that custody is open. A record that closes leaves
+ * - per session and record id, the last `work-custody` record while that custody is open or holds an external delivery
+ *   until a Resume (senpi#7513). A record that closes leaves
  *   the fold and, when it holds a ticket, its ticket joins the session's closed tickets, all admission reads of a closed
  *   record. A ticket a later record opens again leaves them. Open records keep the order their custody opened in, the
  *   order the custody registry lists them in;
@@ -72,7 +75,7 @@ export class LifecycleFold {
 		if (record === undefined) return;
 		const key = `${sessionId}:${record.id}`;
 		const tickets = this.closedSet(sessionId);
-		if (custodyIsOpen(record)) {
+		if (custodyIsOpen(record) || custodyIsHeldExternal(record)) {
 			this.custody.set(key, entry);
 			if (record.ticketId !== undefined) tickets.delete(record.ticketId);
 			return;
@@ -107,14 +110,21 @@ export const lifecycleHistory: HistoryReducer<LifecycleFold> = {
 };
 
 /**
- * The latest run a lifecycle record opened, and whether the transcript holds that run's end (senpi#7016): its last
- * context entry is an assistant answer that asks for no tool call. The agent loop writes that answer before the
- * idle record that clears `runActive`, so a process killed in between (SIGKILL included) leaves the run recorded as
- * active although it ended. A tool call without its result, a tool result, or an input after the answer means work
- * was in flight.
+ * How the latest run a lifecycle record opened ended, as the transcript holds it (senpi#7016): its last context entry
+ * is an assistant message that asks for no tool call. The agent loop writes that message before the idle record that
+ * clears `runActive`, so a process killed in between (SIGKILL included) leaves the run recorded as active although it
+ * ended. A tool call without its result, a tool result, or an input after the message means work was in flight.
+ * `person`: the run answers a person, as `restartVerdict` reads it. A retry, a compaction's resume and a restart's
+ * continuation go on with the same run. `overflowed`: the newest response of any run failed because its context did not
+ * fit.
  */
-export const lastRunEnd: HistoryReducer<{ runId?: string; ended: boolean }> = {
-	initial: () => ({ ended: false }),
+export const lastRunEnd: HistoryReducer<{
+	runId?: string;
+	end?: TranscriptRunEnd;
+	person?: boolean;
+	overflowed?: boolean;
+}> = {
+	initial: () => ({}),
 	add: (state, entry) => {
 		if (entry.type === "custom" && entry.customType === "session-lifecycle") {
 			const data = entry.data;
@@ -125,11 +135,38 @@ export const lastRunEnd: HistoryReducer<{ runId?: string; ended: boolean }> = {
 				data.runId !== state.runId
 			) {
 				state.runId = data.runId;
-				state.ended = false;
+				if (state.end === "answered") state.person = false;
+				state.end = undefined;
 			}
-		} else if (entry.type === "message")
-			state.ended = entry.message.role === "assistant" && entry.message.stopReason !== "toolUse";
-		else if (entry.type === "custom_message") state.ended = false;
+		} else if (entry.type === "message") {
+			state.end = entry.message.role === "assistant" ? endOf(entry.message) : undefined;
+			if (entry.message.role === "assistant") state.overflowed = state.end === "overflowed";
+		} else if (entry.type === "custom_message") state.end = undefined;
+		if (startsEngineRun(entry)) state.person = false;
+		else if (newInput(entry) === "person") state.person = true;
 		return state;
 	},
 };
+
+/**
+ * - `answered`: final, whatever a lifecycle record says.
+ * - `truncated`: the output limit cut the answer; final unless the engine was compacting to ask again.
+ * - `overflowed`: the context did not fit; the engine compacts and asks again.
+ * - `failed`: any other provider failure. - `aborted`: ends the run unless a record says the engine cut it.
+ */
+export type TranscriptRunEnd = "answered" | "truncated" | "overflowed" | "failed" | "aborted";
+
+function endOf(message: AssistantMessage): TranscriptRunEnd | undefined {
+	switch (message.stopReason) {
+		case "aborted":
+			return "aborted";
+		case "toolUse":
+			return undefined;
+		case "length":
+			return "truncated";
+		case "error":
+			return isContextOverflow(message) || isCursorPayloadResourceExhausted(message, 0) ? "overflowed" : "failed";
+		default:
+			return "answered";
+	}
+}

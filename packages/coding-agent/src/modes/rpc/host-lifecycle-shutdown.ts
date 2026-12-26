@@ -18,6 +18,7 @@ import { waitOutStalledChild } from "./host-lifecycle-stall-wait.ts";
 import {
 	CHILD_KILL_EXIT_TIMEOUT_MS,
 	CHILD_STOP_TIMEOUT_MS,
+	type HostChildFinished,
 	layeredSupervisorIntent,
 	readStopIntent,
 	writeStopIntent,
@@ -42,6 +43,8 @@ export interface SupervisorState {
 	publicSocketIdentity: SocketFileIdentity | undefined;
 	/** Another generation's entry replaced the public socket this one bound: its registration is the replacer's now. */
 	endpointReplaced: boolean;
+	/** Set once this supervisor ended a child that had finished its shutdown: the exit code that child reported (senpi#8453). */
+	endedAfterFinish?: number;
 	/** The child's pid no longer names it although no exit was observed: it is never signalled again (senpi#7525). */
 	childGone: boolean;
 }
@@ -140,6 +143,31 @@ export async function performShutdown(context: SupervisorShutdown, reason: strin
 		// never leave the supervisor resident or the host orphaned.
 		process.exit(exitCode);
 	}
+}
+
+/**
+ * A child that reported its shutdown done has `CHILD_STOP_TIMEOUT_MS` to leave by itself. After that only a blocked
+ * thread holds it, and it is ended (senpi#8453). A file operation of its thread pool that is slow but still moving is cut
+ * then, too: nobody waits for its result any more, but the file it writes may stay incomplete.
+ */
+export function endFinishedChild(
+	context: Pick<SupervisorShutdown, "child" | "identity" | "state">,
+	finished: HostChildFinished,
+): void {
+	const { child, identity, state } = context;
+	if (finished.pid !== child.pid) return;
+	const end = async (): Promise<void> => {
+		// A kill that could not be sent or has no effect yet is repeated, but rarely.
+		for (let waitMs = CHILD_STOP_TIMEOUT_MS; !(await waitForChildExit(child, waitMs));) {
+			if (state.shuttingDown || state.childGone) return;
+			if (state.endedAfterFinish === undefined)
+				supervisorLog(`host child pid ${child.pid} finished its shutdown but did not exit; ending it`);
+			waitMs = CHILD_KILL_EXIT_TIMEOUT_MS;
+			state.endedAfterFinish = finished.exitCode;
+			await signalProvenChild(child, identity, "SIGKILL");
+		}
+	};
+	void end().catch((cause: unknown) => supervisorLog(`cannot end the finished host child: ${errorMessage(cause)}`));
 }
 
 /**
@@ -255,19 +283,22 @@ function waitForChildExit(child: ChildProcess, timeoutMs: number): Promise<boole
 }
 
 /**
- * External stop (ensureHost replacement, tests, QA) must clean up like idle exit; SIGUSR1 is the
- * gentler request - finish what you are doing and leave - that a generation handoff and
- * `stopHost({ drain: true })` both send to a host from before the drain request. It exists on POSIX
- * only: on win32 the drain arrives as a drain request (host-stop-intent.ts), never as a signal.
+ * External stop (ensureHost replacement, tests, QA) must clean up like idle exit. SIGUSR1 used to be the gentler
+ * request - finish what you are doing and leave - and any process of the same user could send it, so a requester the
+ * host had refused could drain it anyway (senpi#7044). It is no longer a drain request: a drain arrives as a drain
+ * request (host-stop-intent.ts), written by `host stop --drain` or by this generation's own host for a handoff it
+ * admitted. The signal keeps a handler only because its default disposition would terminate the supervisor.
  */
-export function registerSupervisorSignals(
-	shutdown: (reason: string, exitCode: number) => Promise<never>,
-	drain: () => void,
-): void {
+export function registerSupervisorSignals(shutdown: (reason: string, exitCode: number) => Promise<never>): void {
 	for (const signal of process.platform === "win32" ? (["SIGTERM"] as const) : (["SIGTERM", "SIGHUP"] as const)) {
 		process.on(signal, () => {
 			void shutdown(`signal:${signal}`, signal === "SIGHUP" ? 129 : 143);
 		});
 	}
-	if (process.platform !== "win32") process.on("SIGUSR1", drain);
+	if (process.platform === "win32") return;
+	process.on("SIGUSR1", () => {
+		supervisorLog(
+			"ignored SIGUSR1: a drain is requested, not signalled (a handoff is admitted by the host); still serving",
+		);
+	});
 }

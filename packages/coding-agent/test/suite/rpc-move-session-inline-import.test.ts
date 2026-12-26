@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { SessionManager } from "../../src/core/session-manager.ts";
+import type { RpcMoveRecord } from "../../src/modes/rpc/session-move-wire.ts";
 import { move } from "./rpc-move-session-support.ts";
 import {
 	changed,
@@ -66,21 +67,21 @@ describe("move_session import with files (senpi#6267)", () => {
 		).toMatchObject({ success: true, data: { ownership: "moved" } });
 	});
 
-	it.each<[string, (files: InlineFile[]) => InlineFile[], Record<string, string>]>([
+	it.each<[string, (files: InlineFile[]) => InlineFile[], RpcMoveRecord]>([
 		[
 			"a file whose bytes changed in transit",
 			(files) => files.map((file) => (file.path === SESSION_FILE ? changed(file) : file)),
-			{ state: "failed", reason: "bundle_invalid" },
+			{ state: "failed", reason: "bundle_invalid", final: true },
 		],
 		[
 			"a file sent with a sha256 that is not its bytes'",
 			(files) => files.map((file) => (file.path === SIDECAR_FILE ? { ...file, sha256: "0".repeat(64) } : file)),
-			{ state: "failed", reason: "bundle_invalid" },
+			{ state: "failed", reason: "bundle_invalid", final: true },
 		],
 		[
 			"a file the manifest lists but the request leaves out",
 			(files) => files.filter((file) => file.path !== SIDECAR_FILE),
-			{ state: "failed", reason: "bundle_invalid" },
+			{ state: "failed", reason: "bundle_invalid", final: true },
 		],
 		[
 			// The manifest names the move, so a manifest that cannot be trusted settles no move's record.

@@ -1,5 +1,9 @@
 import { accessSync, constants } from "node:fs";
-import { automountTriggerPathSync } from "@code-yeongyu/senpi-machine-ops";
+import {
+	automountTriggerPathSync,
+	FilesystemNotAnsweringError,
+	filesystemAnswer,
+} from "@code-yeongyu/senpi-machine-ops";
 import { access } from "node:fs/promises";
 import { normalizePath, resolvePath } from "../../utils/paths.ts";
 import {
@@ -21,11 +25,13 @@ function fileExists(filePath: string): boolean {
 	}
 }
 
+/** Whether `filePath` exists; a filesystem that does not answer is not an absence, so its error propagates (senpi#6736). */
 export async function pathExists(filePath: string): Promise<boolean> {
 	try {
-		await access(filePath, constants.F_OK);
+		await filesystemAnswer(access(filePath, constants.F_OK), filePath);
 		return true;
-	} catch {
+	} catch (error) {
+		if (error instanceof FilesystemNotAnsweringError) throw error;
 		return false;
 	}
 }

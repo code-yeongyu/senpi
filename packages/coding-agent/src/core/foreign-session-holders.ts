@@ -10,10 +10,15 @@ import {
 	type SessionHolderProbes,
 } from "./session-holders.ts";
 import { dropStartClaim } from "./session-start-claim.ts";
+import type { SessionHeader } from "./session-manager.ts";
 import { parseEntryLine } from "./session-record.ts";
 
-/** Read only the header, asynchronously: checking admission must not load or mutate a transcript. */
 export async function sessionIdFromFile(sessionFile: string): Promise<string | undefined> {
+	return (await sessionHeaderFromFile(sessionFile))?.id;
+}
+
+/** Read only the header, asynchronously: checking admission must not load or mutate a transcript. */
+export async function sessionHeaderFromFile(sessionFile: string): Promise<SessionHeader | undefined> {
 	try {
 		// Admission must not consume a pipe: its reader belongs to the session runtime.
 		if (!(await stat(sessionFile)).isFile()) return undefined;
@@ -23,7 +28,7 @@ export async function sessionIdFromFile(sessionFile: string): Promise<string | u
 			for await (const line of lines) {
 				const entry = parseEntryLine(line);
 				if (entry === null) continue;
-				return entry.type === "session" && typeof entry.id === "string" ? entry.id : undefined;
+				return entry.type === "session" && typeof entry.id === "string" ? entry : undefined;
 			}
 			return undefined;
 		} finally {

@@ -30,6 +30,8 @@ import { isIdentityRefusal, probeOrIdentityRefusal } from "./host-identity-refus
 import type { RpcEndpointAuthErrorCode } from "./rpc-auth-proof.ts";
 import { rpcKeyRoot, withRpcKeyRoot } from "./rpc-auth-client.ts";
 import type { HostProtocolInfo } from "./host-protocol-info.ts";
+import { allGenerationsOccupancy, type StopAllResult, stopAllGenerations } from "./host-stop-all.ts";
+import { readGenerationRows } from "./host-generations.ts";
 import { type DrainHostResult, drainHost } from "./host-stop-drain.ts";
 import { compareStopGeneration, type HostStopGeneration } from "./host-stop-generation.ts";
 import { writeStopIntent } from "./host-stop-intent.ts";
@@ -40,6 +42,8 @@ export interface StopHostOptions {
 	readonly agentDir?: string;
 	/** Ask the host to finish its work and exit instead of terminating it (host-stop-drain.ts). */
 	readonly drain?: boolean;
+	/** With a named drain: the child refuses busy or attached generations without closing admission. */
+	readonly ifIdle?: boolean;
 	/** With `drain`: the generation to ask, by instance id, instead of the one the pointer names. */
 	readonly instanceId?: string;
 	/** With `drain`: wait up to this long for the generation to exit, and report `exited`. */
@@ -72,7 +76,7 @@ export type StopHostResult =
 	  };
 
 /**
- * Ends a running generation. `drain` is always permitted - it ends no work, it only stops the
+ * Ends a running generation. An unconditional `drain` is always permitted - it ends no work, it only stops the
  * host from taking new work - while a hard stop requires either an empty host or `force`, so an
  * operator never silently kills another client's sessions.
  */
@@ -101,6 +105,11 @@ async function stopHostLocked(options: StopHostOptions): Promise<StopHostResult>
 		socket: options.socket,
 		...(options.agentDir ? { agentDir: options.agentDir } : {}),
 	});
+	if (options.ifIdle === true) {
+		if (options.drain !== true || options.instanceId === undefined)
+			throw new TypeError("stopHost: ifIdle requires drain and instanceId");
+		return drainHost(paths, { ...options, ifIdle: true });
+	}
 	// A pointer an earlier prune dropped is given back to the one proven live generation (senpi#1911).
 	await electPointer(paths);
 	const expected = options.expectedGeneration;
@@ -146,6 +155,48 @@ async function stopHostLocked(options: StopHostOptions): Promise<StopHostResult>
 	// Its circuit breaker deliberately leaves these records intact while the child might be alive.
 	if (!delivered) await releaseGeneration(paths, { instanceId: target.instanceId, pid: target.pid });
 	return { action: "stopped", pid: target.pid };
+}
+
+/** The hard-stop options that apply to every generation at once: no named, bound or drained generation. */
+export type StopAllHostsOptions = Omit<
+	StopHostOptions,
+	"drain" | "ifIdle" | "instanceId" | "waitMs" | "expectedGeneration"
+>;
+
+/**
+ * Hard-stops every proven live generation of the endpoint, not only the current one (senpi#8511), behind the same
+ * occupancy gate as a single hard stop. Under the ensure lock, so an ensure or handoff cannot publish a generation
+ * this stop never sees.
+ */
+export function stopAllHosts(options: StopAllHostsOptions): Promise<StopAllResult | StopRefusal> {
+	return withRpcKeyRoot(rpcKeyRoot({}, options.agentDir), async () => {
+		const release = await acquireHostEnsureLock(options.socket, startupEnvelope(childStalledStopMaxMs()).lockWait);
+		try {
+			return await stopAllLocked(options);
+		} finally {
+			await release();
+		}
+	});
+}
+
+async function stopAllLocked(options: StopAllHostsOptions): Promise<StopAllResult | StopRefusal> {
+	const paths = createHostDaemonPaths({
+		socket: options.socket,
+		...(options.agentDir ? { agentDir: options.agentDir } : {}),
+	});
+	const timeoutMs = options.timeoutMs ?? 10_000;
+	const host = await probeOrIdentityRefusal(() => probeProtocolInfo(options.socket, timeoutMs));
+	if (isIdentityRefusal(host)) return { action: "refuse", reason: host.refused, detail: host.detail };
+	const sessions = await probeOrIdentityRefusal(() => probeSessionCount(options.socket, timeoutMs));
+	if (isIdentityRefusal(sessions)) return { action: "refuse", reason: sessions.refused, detail: sessions.detail };
+	if (options.force !== true) {
+		const occupied = allGenerationsOccupancy(await readGenerationRows(paths), host !== undefined, sessions);
+		if (occupied !== undefined) return { action: "refuse", reason: occupied };
+	}
+	return stopAllGenerations(paths, options.socket, {
+		signal: signalGeneration,
+		...(options.immediate === true && { immediate: true }),
+	});
 }
 
 type StopRefusal = Extract<StopHostResult, { action: "refuse" }>;
@@ -208,8 +259,10 @@ async function recheckedTarget(
 		if (current?.socket !== undefined && !sameEndpoint(current.socket, socket)) return undefined;
 		if (!(await startedBeforeRegistration(expected.pid, generationPaths(paths, expected.instanceId).pidFile)))
 			return undefined;
-		if (host?.instanceId !== undefined && host.instanceId !== expected.instanceId)
-			return { action: "refuse", reason: "stale_generation" };
+		if (host !== undefined) {
+			if (!host.instanceId) return undefined;
+			if (host.instanceId !== expected.instanceId) return { action: "refuse", reason: "stale_generation" };
+		}
 	}
 	return { pid: expected.pid, instanceId: expected.instanceId };
 }

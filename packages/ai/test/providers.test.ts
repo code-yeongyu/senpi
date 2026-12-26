@@ -76,7 +76,7 @@ describe("builtin providers", () => {
 			} else expect(list.length).toBeGreaterThan(0);
 			expect(list.every((m) => m.provider === provider.id)).toBe(true);
 		}
-		expect(getBuiltinModel("radius", "balanced")).toMatchObject({
+		expect(getBuiltinModel("radius", "claude-sonnet-5-5")).toMatchObject({
 			api: "pi-messages",
 			provider: "radius",
 		});
@@ -302,7 +302,13 @@ describe("builtin providers", () => {
 				);
 			}
 		}
-		expect(models.getModel("github-copilot", "kimi-k3")?.compat).not.toHaveProperty("supportsMidConvoToolAdditions");
+		const copilotCompletions = models
+			.getModels("github-copilot")
+			.filter((model) => model.api === "openai-completions");
+		expect(copilotCompletions.length).toBeGreaterThan(0);
+		for (const model of copilotCompletions) {
+			expect(model, `github-copilot/${model.id}`).not.toHaveProperty("compat.supportsMidConvoToolAdditions");
+		}
 		expect(models.getModel("openrouter", "openai/gpt-5.6-terra")?.compat).not.toHaveProperty(
 			"supportsMidConvoToolAdditions",
 		);

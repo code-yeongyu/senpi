@@ -1,3 +1,5 @@
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import type { Component } from "@earendil-works/pi-tui";
 import { Container } from "@earendil-works/pi-tui";
 import { describe, expect, it } from "vitest";
@@ -326,6 +328,102 @@ describe("ProgressiveTranscriptContainer", () => {
 		const head = rebuilt.slice(0, LARGE_TRANSCRIPT - TAIL_BUDGET);
 		expect(head.every((component) => component.renderCount > 0)).toBe(true);
 		expect(container.isFullyHydrated).toBe(true);
+	});
+
+	// Retention contract: a prefix rebuilt around a changed child must not keep the child's earlier renders alive. The
+	// joined prefix holds what it was joined from until a selection reads its line sources, so joining the previous
+	// prefix kept every earlier generation and every render it joined. It runs under Bun for `Bun.gc`.
+	it("frees a changed child's earlier renders and pre-resize renders, and keeps each row's line source", () => {
+		const containerPath = fileURLToPath(
+			new URL("../../src/modes/interactive/components/progressive-transcript-container.ts", import.meta.url),
+		);
+		const sourcesPath = fileURLToPath(new URL("../../../tui/src/selection-source.ts", import.meta.url));
+		const output = execFileSync(
+			"bun",
+			[
+				"--eval",
+				`
+import { nextRenderRevision } from "@earendil-works/pi-tui";
+import { getLineSources, setLineSources } from ${JSON.stringify(sourcesPath)};
+import { ProgressiveTranscriptContainer } from ${JSON.stringify(containerPath)};
+const watchedRenders = [];
+class Sourced {
+	revision = nextRenderRevision();
+	constructor(name) { this.name = name; this.document = { text: name, enclosures: [] }; }
+	getRenderRevision() { return this.revision; }
+	change() { this.revision = nextRenderRevision(); }
+	render() {
+		const lines = [this.name + " a", this.name + " b"];
+		setLineSources(lines, lines.map(() => ({ document: this.document, ranges: [] })));
+		if (this.name === "watched") watchedRenders.push(new WeakRef(lines));
+		return lines;
+	}
+	invalidate() {}
+}
+const container = new ProgressiveTranscriptContainer({ tailBudget: 40, warmChunkSize: 200, requestRender: () => {} });
+const watched = new Sourced("watched");
+for (const name of ["one", "two", "three"]) container.addChild(new Sourced(name));
+container.addChild(watched);
+for (const name of ["four", "five"]) container.addChild(new Sourced(name));
+container.render(80);
+container.render(80);
+// When: the child changes eight times; each change paints it in the tail, and the next paint joins it to the prefix again.
+for (let round = 0; round < 8; round++) {
+	watched.change();
+	container.render(80);
+	container.render(80);
+}
+const lines = container.render(80);
+// A second transcript is resized and back, as a terminal is: its renders from before the resize must go with them.
+const resizeRenders = [];
+class Plain {
+	revision = nextRenderRevision();
+	constructor(name) { this.name = name; }
+	getRenderRevision() { return this.revision; }
+	render(width) {
+		const lines = [this.name + " " + width];
+		setLineSources(lines, [{ document: { text: this.name, enclosures: [] }, ranges: [] }]);
+		resizeRenders.push(new WeakRef(lines));
+		return lines;
+	}
+	invalidate() {}
+}
+const resizing = new ProgressiveTranscriptContainer({ tailBudget: 40, warmChunkSize: 200, requestRender: () => {} });
+for (let index = 0; index < 6; index++) resizing.addChild(new Plain("plain" + index));
+for (const width of [80, 80, 80, 100, 80]) resizing.render(width);
+// Collect before reading sources: reading them copies what a join recorded and lets go of what it was joined from.
+Bun.gc(true);
+const alive = watchedRenders.filter((ref) => ref.deref() !== undefined).length;
+const resizedAlive = resizeRenders.filter((ref) => ref.deref() !== undefined).length;
+const sources = getLineSources(lines) ?? [];
+const misplaced = lines.filter((line, row) => sources[row]?.document.text !== line.split(" ")[0]).length;
+console.log(JSON.stringify({ rows: lines.length, misplaced, alive, resizedAlive }));
+`,
+			],
+			{ cwd: fileURLToPath(new URL("../..", import.meta.url)), encoding: "utf8", timeout: 60_000 },
+		);
+		const result = JSON.parse(output.trim().split("\n").at(-1) ?? "{}") as {
+			rows: number;
+			misplaced: number;
+			alive: number;
+			resizedAlive: number;
+		};
+		// Then: every row maps to the child that rendered it; of the changed child's nine renders only the current one (and
+		// at most one a conservative stack scan keeps) is alive; and the resized transcript keeps its six current renders, not
+		// the six from before the resize as well.
+		expect(result.rows).toBe(12);
+		expect(result.misplaced).toBe(0);
+		expect(result.alive).toBeLessThanOrEqual(2);
+		expect(result.resizedAlive).toBeLessThanOrEqual(8);
+	});
+
+	it("shows the new rows of a child without a revision that returns its previous array changed in place", () => {
+		const container = createProgressive(() => {});
+		const rows = ["first"];
+		container.addChild({ render: () => rows, invalidate: () => {} });
+		expect(container.render(WIDTH)).toEqual(["first"]);
+		rows[0] = "second";
+		expect(container.render(WIDTH)).toEqual(["second"]);
 	});
 
 	it("forwards theme invalidation to every child, warmed or not", () => {

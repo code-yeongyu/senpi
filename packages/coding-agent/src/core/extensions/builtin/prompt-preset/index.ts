@@ -9,7 +9,7 @@ import type {
 	ExtensionContext,
 	ExtensionHandler,
 } from "../../types.ts";
-import { resolveActivePresetName } from "./active-preset.ts";
+import { hasUserSystemPrompt, resolveActivePresetName } from "./active-preset.ts";
 import { resolvePreset } from "./presets.ts";
 import { loadPromptPresetSettings } from "./settings.ts";
 
@@ -53,11 +53,9 @@ function eventOptionsToBuilderInput(
 }
 
 function getSettings(ctx: ExtensionContext): ReturnType<typeof loadPromptPresetSettings> {
-	return loadPromptPresetSettings(SettingsManager.create(ctx.cwd));
-}
-
-function hasUserSystemPrompt(options: SystemPromptOptionsLike | undefined): boolean {
-	return Boolean(options?.customPrompt);
+	return loadPromptPresetSettings(
+		SettingsManager.create(ctx.cwd, undefined, { projectTrusted: ctx.isProjectTrusted() }),
+	);
 }
 
 function withUserAppends(presetPrompt: string, options: SystemPromptOptionsLike | undefined): string {
@@ -113,22 +111,32 @@ export default function promptPresetExtension(pi: ExtensionAPI): void {
 			],
 		};
 	};
-	pi.on("before_agent_start", onBeforeAgentStart, { previewSafe: true });
+	pi.on("before_agent_start", onBeforeAgentStart, { previewSafe: true, policySafe: true });
 
 	pi.on("session_start", async (_event, ctx) => {
 		setStartupHeader(ctx);
 	});
 
-	pi.on("model_select", async (event, ctx) => {
-		// Returning null resets to the base prompt, which already carries the
-		// user's custom prompt and appends.
-		if (hasUserSystemPrompt(event.systemPromptOptions)) {
-			return { systemPrompt: null };
-		}
-		const preset = resolvePreset(event.model, getSettings(ctx), eventOptionsToBuilderInput(event, ctx, event.model));
-		return {
-			systemPrompt: preset ? withUserAppends(preset.prompt, event.systemPromptOptions) : null,
-			systemPromptName: preset?.name,
-		};
-	});
+	// Policy-safe: the preset is built from the session's own prompt options, which a session's grants already
+	// empty of context files and skills (senpi#7944).
+	pi.on(
+		"model_select",
+		async (event, ctx) => {
+			// Returning null resets to the base prompt, which already carries the
+			// user's custom prompt and appends.
+			if (hasUserSystemPrompt(event.systemPromptOptions)) {
+				return { systemPrompt: null };
+			}
+			const preset = resolvePreset(
+				event.model,
+				getSettings(ctx),
+				eventOptionsToBuilderInput(event, ctx, event.model),
+			);
+			return {
+				systemPrompt: preset ? withUserAppends(preset.prompt, event.systemPromptOptions) : null,
+				systemPromptName: preset?.name,
+			};
+		},
+		{ policySafe: true },
+	);
 }

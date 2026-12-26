@@ -18,6 +18,7 @@
 
 import type { AssistantMessage, Model, StreamFunction, ToolCall, TranscriptContext } from "../types.ts";
 import { AssistantMessageEventStream } from "../utils/event-stream.ts";
+import { parseStreamingJson } from "../utils/json-parse.ts";
 import {
 	AssignModelRequestSchema,
 	AssignModelResponseSchema,
@@ -109,6 +110,8 @@ async function run(
 			...(options?.maxTokens !== undefined ? { maxTokens: options.maxTokens } : {}),
 			...(options?.temperature !== undefined ? { temperature: options.temperature } : {}),
 		});
+		// The request hook sees the request before it is sent and can refuse it; the protobuf frame is not rewritten.
+		await options?.onPayload?.(request, model);
 		const response = await fetch(session.chatBaseUrl + DEVIN_CHAT_MESSAGE_PATH, {
 			method: "POST",
 			headers: DEVIN_CHAT_HEADERS,
@@ -254,6 +257,7 @@ function finalizeBlocks(output: AssistantMessage, events: AssistantMessageEventS
 	for (const [, entry] of state.toolCalls) {
 		const block = output.content[entry.contentIndex];
 		if (block?.type === "toolCall") {
+			block.arguments = parseStreamingJson(entry.argumentParser.raw);
 			events.push({ type: "toolcall_end", contentIndex: entry.contentIndex, toolCall: block, partial: output });
 		}
 	}
