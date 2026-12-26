@@ -81,7 +81,8 @@ function evenIfRefused<T>(pid: number, access: () => T, asRoot: string): T | str
 		return whileRunning(pid, access);
 	} catch (error) {
 		if (errorCode(error) !== "EACCES") throw error;
-		return whileRunning(pid, () => runAsRoot("reading a protected process", `[ ! -e /proc/${pid} ] || ${asRoot}`));
+		const script = `[ ! -e /proc/${pid} ] || ${asRoot} 2>/dev/null || true`;
+		return whileRunning(pid, () => runAsRoot("reading a protected process", script));
 	}
 }
 

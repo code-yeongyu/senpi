@@ -112,7 +112,9 @@ function readDirect(pid: number): { readonly counters?: ProcessCounters; readonl
  * sudo call takes milliseconds. A zombie refuses /proc/<pid>/io to its own user too, and is readable as root.
  */
 function readThroughRoot(pid: number): ProcessCounters | undefined {
-	const script = `[ -d /proc/${pid} ] || exit 0; cat /proc/${pid}/io; for f in /proc/${pid}/task/*/status; do cat "$f"; done`;
+	// A process or one of its threads can end between the check and the cat; the reading then stops at what is
+	// still there, so a thread that ended is counted only for the switches it had by then.
+	const script = `[ -d /proc/${pid} ] || exit 0; cat /proc/${pid}/io 2>/dev/null || exit 0; for f in /proc/${pid}/task/*/status; do cat "$f" 2>/dev/null || true; done`;
 	const text = runAsRoot(`reading the counters of process ${pid}`, script);
 	if (text.trim() === "") return undefined;
 	const switches = {
