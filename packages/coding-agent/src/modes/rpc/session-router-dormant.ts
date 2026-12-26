@@ -8,7 +8,12 @@ import { constants } from "node:fs";
 import { access, stat } from "node:fs/promises";
 import { sessionHeaderFromFile } from "../../core/foreign-session-holders.ts";
 import { parseThreadSettledBy } from "../../core/session-settled.ts";
-import { describeRetirementFailure, readSessionRetirement, RetirementFault } from "../../core/session-retirement.ts";
+import {
+	afterRunningOpen,
+	describeRetirementFailure,
+	readSessionRetirement,
+	RetirementFault,
+} from "../../core/session-retirement.ts";
 import { EMPTY_SESSION_CONTEXT } from "../../core/extensions/types.ts";
 import {
 	clearParkedSessionIfUnchanged,
@@ -23,6 +28,7 @@ import { publishedSessionContext } from "./session-context-patch.ts";
 import { claimDormantClose, dormantClosing, dormantHandle, dormantPathOf } from "./session-dormant-handles.ts";
 import { canonicalSessionPath } from "./session-path-key.ts";
 import { outsideThisMachine } from "./session-path-on-this-machine.ts";
+import { openInProgressWaitMs } from "./session-registry-attach.ts";
 import type { RpcSessionRow } from "./session-registry-types.ts";
 import type { RouterContext } from "./session-router-context.ts";
 import { error } from "./session-router-errors.ts";
@@ -272,16 +278,21 @@ export function wakeForCommand(
 
 /**
  * The handle of the parked session `durableSessionId` names once it is loaded here (an attach by durable id with a
- * handle from another generation); undefined when no park names it.
+ * handle from another generation); undefined when neither a park nor a loaded session has it. A session that is being
+ * loaded is listed and no longer parked, so without a park this waits for its open to end, whether another attach
+ * (senpi#9597), an `open_session` or the host's own restore (senpi#9599) started it.
  */
 export async function wakeByDurableId(host: RouterContext, durableSessionId: string): Promise<string | undefined> {
 	const park = (await parksNotLoaded(host)).parks.find((entry) => entry.durableSessionId === durableSessionId);
-	if (park === undefined) return undefined;
-	const refused = await wake(host, park);
-	if (refused !== undefined) {
-		const why = refused.success === false ? refused.error : "open_failed";
-		process.stderr.write(`senpi rpc attach could not load parked session ${park.sessionPath}: ${why}\n`);
-		return undefined;
+	if (park === undefined) {
+		await afterRunningOpen({ pending: host.opensByDurableId, graceMs: openInProgressWaitMs() }, durableSessionId);
+	} else {
+		const refused = await wake(host, park);
+		if (refused !== undefined) {
+			const why = refused.success === false ? refused.error : "open_failed";
+			process.stderr.write(`senpi rpc attach could not load parked session ${park.sessionPath}: ${why}\n`);
+			return undefined;
+		}
 	}
 	return host.registry.list().find((row) => row.durableSessionId === durableSessionId)?.sessionId;
 }

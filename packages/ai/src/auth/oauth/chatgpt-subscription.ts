@@ -18,7 +18,7 @@ import { OAuthTokenEndpointError } from "../../utils/oauth-refresh-error.ts";
 import { getProviderEnvValue } from "../../utils/provider-env.ts";
 import { getWireIdentity } from "../../wire-identity.ts";
 import type { OAuthAuth, OAuthCredential, ProviderAuthInteraction } from "../types.ts";
-import { waitForCallbackOrManualInput } from "./callback-server.ts";
+import { FOREIGN_SIGN_IN_PASTE, waitForCallbackOrManualInput } from "./callback-server.ts";
 import { type ChatGptCallback, startChatGptCallback } from "./chatgpt-subscription-callback.ts";
 import { pollOAuthDeviceCodeFlow } from "./device-code.ts";
 import { generatePKCE } from "./pkce.ts";
@@ -364,10 +364,19 @@ async function loginChatGptSubscription(interaction: ProviderAuthInteraction): P
 				: "Another sign-in on this computer is holding the login ports, so the browser cannot hand the result back here. After you sign in, copy the address from the browser and paste it below.",
 		});
 
-		const result = await waitForCallbackOrManualInput(interaction, callback?.server, {
-			message: "Complete login in your browser, or paste the authorization code / redirect URL here:",
-			placeholder: redirectUri,
-		});
+		const result = await waitForCallbackOrManualInput(
+			interaction,
+			callback?.server,
+			{
+				message: "Complete login in your browser, or paste the authorization code / redirect URL here:",
+				placeholder: redirectUri,
+			},
+			(input) => {
+				const parsed = parseAuthorizationInput(input);
+				if (parsed.state) return parsed.state === state ? undefined : FOREIGN_SIGN_IN_PASTE;
+				return parsed.code ? undefined : "Paste the authorization code or the full redirect URL from the browser";
+			},
+		);
 		let code: string | undefined;
 		if (result.type === "callback") {
 			code = result.value;

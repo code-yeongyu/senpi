@@ -14,11 +14,12 @@ describe("move_session session_open_here holders (senpi#8900)", () => {
 		opened(await a.open("conn-a", { cwd: repoA, sessionPath, retain_on_disconnect: true }), 0);
 
 		const refused = await moveAs(a, "conn-a", { op: "export", sessionPath, moveId: "m-1", target: "device-b" });
+		const hosted = a.registry.list().find((row) => row.sessionPath === sessionPath);
 
 		expect(refused).toMatchObject({
 			success: false,
 			error: "session_open_here",
-			errorData: { holders: { self: 1, other: 0 } },
+			errorData: { holders: { self: 1, other: 0 }, sessionId: hosted?.sessionId },
 		});
 	});
 

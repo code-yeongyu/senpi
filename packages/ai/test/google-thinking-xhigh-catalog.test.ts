@@ -129,6 +129,23 @@ describe("Google xhigh resolution", () => {
 		expect(getSupportedThinkingLevels(model)).not.toContain("xhigh");
 	});
 
+	// senpi#9025: a catalog refresh can add a native level model with no version in its id.
+	it.each(["google-generative-ai", "google-vertex"] as const)(
+		"sends discrete levels for an unversioned %s model advertising native XHIGH",
+		async (api) => {
+			const model = syntheticModel(api, "named-release", { high: "high", xhigh: "XHIGH" });
+
+			expect((await captureThinkingConfig(model, "xhigh"))?.thinkingConfig).toEqual({
+				includeThoughts: true,
+				thinkingLevel: "XHIGH",
+			});
+			expect((await captureThinkingConfig(model, "high"))?.thinkingConfig).toEqual({
+				includeThoughts: true,
+				thinkingLevel: "HIGH",
+			});
+		},
+	);
+
 	it.each(["google-generative-ai", "google-vertex"] as const)(
 		"uses the high token budget for xhigh on the %s budget path",
 		async (api) => {

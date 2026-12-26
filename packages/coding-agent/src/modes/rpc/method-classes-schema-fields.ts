@@ -102,6 +102,7 @@ export const RetryFallback = Type.Object({
 	modelFallback: Bool,
 	fallbackChains: Type.Record(Id, Type.Immutable(Strings), { maxProperties: RPC_INBOUND_LIMITS.recordKeys }),
 	modelConfigFallback: OptBool,
+	retryReasons: Opt(Type.Immutable(Type.Array(literals("rate_limit", "overloaded", "server_error"), { maxItems: 3 }))),
 });
 /** `open_session.persona`; `sessionPersonaError` (`core/session-persona.ts`) holds the prompt and list caps. */
 export const SessionPersona = Type.Object(
@@ -125,11 +126,17 @@ export const QuestionAnswers = Type.Record(
 );
 
 /**
- * A host-level record: `id`, the compact caller's `admissionId` routing envelope (S15a-1, senpi#4272) and its own
- * fields. A record whose own fields require `admissionId` (`cancel_attempt`, `reset_stream`) overrides the envelope.
+ * A host-level record: `id`, the compact caller's `admissionId` routing envelope (S15a-1, senpi#4272), the session its
+ * sender expects (`session-identity-guard.ts`) and its own fields. A record whose own fields require `admissionId` (`cancel_attempt`, `reset_stream`) overrides the envelope.
  */
 export const command = <const T extends string, const P extends TProperties>(type: T, properties: P) =>
-	Type.Object({ id: OptId, admissionId: OptId, type: Type.Literal(type), ...properties });
+	Type.Object({
+		id: OptId,
+		admissionId: OptId,
+		expectedDurableSessionId: OptId,
+		type: Type.Literal(type),
+		...properties,
+	});
 
 /** A session record: every one accepts the routing envelope's `sessionId`. */
 export const session = <const T extends string, const P extends TProperties>(type: T, properties: P) =>
@@ -140,4 +147,10 @@ export const session = <const T extends string, const P extends TProperties>(typ
  * optional envelope `command` adds would widen that field, so these are built without it.
  */
 export const admissionSession = <const T extends string, const P extends TProperties>(type: T, properties: P) =>
-	Type.Object({ id: OptId, type: Type.Literal(type), sessionId: OptId, ...properties });
+	Type.Object({
+		id: OptId,
+		expectedDurableSessionId: OptId,
+		type: Type.Literal(type),
+		sessionId: OptId,
+		...properties,
+	});

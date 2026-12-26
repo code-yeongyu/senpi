@@ -1,3 +1,111 @@
+## 2026-12-25 - Models carry an optional releaseDate (senpi#9674)
+
+### What changed
+
+- `packages/ai/src/types.ts`: `BaseModel` gains optional `releaseDate?: string`, kept verbatim from models.dev (for example `"2026-10-07"`).
+
+### Why
+
+- Clients such as desktop model pickers need the release date on engine-reported model rows; `get_available_models` spreads the model.
+
+### Why an extension could not handle it
+
+- The shared model shape is the package's provider contract.
+
+### Expected merge conflict zones
+
+- LOW: `BaseModel` in `packages/ai/src/types.ts`.
+
+## 2026-12-25 - `UserMessage.retainedAnswers` (senpi#9666)
+
+### What changed
+
+- `packages/ai/src/types.ts`: a request-only field on a compaction summary, holding how many of the usage-reporting answers after it are retained.
+
+### Why
+
+- The estimate sees only messages, and neither their order nor their times tell where the retained part ends.
+
+### Why an extension could not handle it
+
+- The message type belongs to the package.
+
+### Expected merge conflict zones
+
+- LOW: the `UserMessage` interface in `types.ts`.
+
+## 2026-12-23 - The wait a server names is read on a 503 and in a stream error (senpi#9495)
+
+### What changed
+
+- `packages/ai/src/utils/retry-hint.ts`: `parseRetryAfterMsMarker` also reads the marker at the end of a `message` field of a JSON error. A marker in the middle of a message is still ignored.
+
+### Why
+
+- The retry sent the request again after the default backoff instead of the named wait.
+
+### Why an extension could not handle it
+
+- The marker is read inside `packages/ai`.
+
+### Expected merge conflict zones
+
+- LOW: `parseRetryAfterMsMarker`.
+
+## 2026-12-22 - The API provider registry can be captured and put back (part of senpi#9485)
+
+### What changed
+
+- `packages/ai/src/api-registry.ts`: `captureApiProviders()` remembers the entries of the active registry and returns a function that puts them back. `packages/ai/src/compat.ts` exports it.
+
+### Why
+
+- A session reload clears the registry before it loads the next extensions. When that load fails, the extensions still running need their providers back.
+
+### Why an extension could not handle it
+
+- The registry is private to `packages/ai`, and an extension is not told about a load that failed.
+
+### Expected merge conflict zones
+
+- LOW: `packages/ai/src/api-registry.ts` next to `clearApiProviders`, and the export list in `packages/ai/src/compat.ts`.
+
+## 2026-12-22 - `errorCause` gains `config_reference` (senpi#9465)
+
+### What changed
+
+- `packages/ai/src/types.ts`: the `errorCause` union of `AssistantMessage` gains `{ type: "config_reference"; reason: ConfigReferenceReason }`.
+
+### Why
+
+- A key read through a `$file` reference was reported as ready while the engine would refuse the file; a client learned of it only from the failed turn's text.
+
+### Why an extension could not handle it
+
+- The union is the message type of the package.
+
+### Expected merge conflict zones
+
+- LOW: the `errorCause` union in `packages/ai/src/types.ts`.
+
+## 2026-12-21 - Add request-local cache breakpoint metadata (senpi#9268)
+
+### What changed
+
+- `packages/ai/src/types.ts`: adds the request-local prompt cache breakpoint marker to user messages.
+
+### Why
+
+- The immutable append-only summary prefix needs an explicit, typed cache boundary shared by all provider adapters.
+
+### Why an extension could not handle it
+
+- The marker is part of the shared provider message contract.
+
+### Expected merge conflict zones
+
+- LOW: user message metadata in `packages/ai/src/types.ts`.
+
 ## 2026-12-18 - Claude models that reject sampling get none on OpenAI-compatible routes (senpi#2928)
 
 ### What changed

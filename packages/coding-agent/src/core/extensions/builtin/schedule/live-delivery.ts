@@ -10,6 +10,7 @@
 
 import { type FSWatcher, watch } from "node:fs";
 import { join } from "node:path";
+import { closeWatcher } from "../../../../utils/fs-watch.ts";
 import type { ExtensionAPI, ExtensionContext } from "../../types.ts";
 import type { Delivery } from "./delivery-contract.ts";
 import { DEFERRED_RETRY_MS, runDueJobs } from "./runner.ts";
@@ -172,7 +173,7 @@ export function registerLiveDelivery(pi: ExtensionAPI, deps: LiveDeliveryDeps): 
 		if (session === undefined) return;
 		session.stopped = true;
 		session.timer.cancel();
-		session.watcher?.close();
+		closeWatcher(session.watcher);
 		// Settle a pass still in flight first: once the lease is gone an outside runner may treat its claim as abandoned.
 		await tail;
 		await session.release();

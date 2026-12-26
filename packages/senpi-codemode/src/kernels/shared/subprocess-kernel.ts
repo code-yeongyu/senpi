@@ -287,6 +287,7 @@ export class SubprocessKernel {
 			this.globals.reset(message.memoryGlobals === true);
 			this.startup?.stop();
 			this.processReady = true;
+			this.options.onKernelStarted?.();
 			this.runs.handleMessage(message, this.onMessage);
 			this.pumpRuns();
 			return;

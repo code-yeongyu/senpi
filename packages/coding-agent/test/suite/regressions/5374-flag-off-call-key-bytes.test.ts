@@ -8,12 +8,19 @@ afterEach(() => {
 
 // RULING-126 (1a) (senpi#5374): the call key is session-file data, never a wire mode. With the flag off, a session whose
 // file carries call keys answers get_messages and get_entries with exactly the bytes the same session without them
-// answers, and a second client attaching to it is replayed nothing that names a call key.
+// answers, and a second client attaching to it is replayed nothing that names a call key. The two files carry
+// different durable session IDs: both sessions stay live, and a host refuses a second live session with an ID already
+// in use (#8975).
 it("RULING-126 (1a) #5374 flag-off history and attach bytes are identical with and without persisted call keys", async () => {
 	vi.stubEnv("SENPI_ENGINE_SOCKET_COMPACT_UPDATES", "0");
 	await using host = await statusHost();
 	const shown = async (keyed: boolean) => {
-		const sessionPath = writeSession(host.cwd, keyed, keyed ? "keyed.jsonl" : "plain.jsonl");
+		const sessionPath = writeSession(
+			host.cwd,
+			keyed,
+			keyed ? "keyed.jsonl" : "plain.jsonl",
+			keyed ? "s-5374-keyed" : "s-5374-plain",
+		);
 		const client = host.client(keyed ? "keyed" : "plain");
 		const opened = await client.request({ type: "open_session", cwd: host.cwd, sessionPath });
 		const sessionId = String(dataOf(opened).sessionId);

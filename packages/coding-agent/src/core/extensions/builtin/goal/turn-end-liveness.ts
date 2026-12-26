@@ -44,6 +44,8 @@ export interface TurnEndLivenessInput {
 	readonly willRetry: boolean;
 	/** A turn-deadline stop is never auto-continued; it waits for user input. */
 	readonly deadlineStop: boolean;
+	/** The run settled with a queued input blocked by a required compaction. */
+	readonly requiredCompaction?: boolean;
 	/** Paused or blocked goal: it waits for a person by design. */
 	readonly goalStopped: boolean;
 	readonly openWork: OpenWork;
@@ -65,6 +67,7 @@ export type HeldReason =
 	| "child-session"
 	| "non-interactive"
 	| "deadline-stop"
+	| "required-compaction"
 	| "goal-stopped";
 
 export type StalledReason = "budget" | "provider-error" | "aborted" | "no-wake";
@@ -124,6 +127,7 @@ function hasQueuedUserInput(input: TurnEndLivenessInput): boolean {
 function heldReason(input: TurnEndLivenessInput): HeldReason | undefined {
 	if (input.deadlineStop) return "deadline-stop";
 	if (input.endedBy === "user-abort") return "user-abort";
+	if (input.requiredCompaction) return "required-compaction";
 	if (input.ledgerHold !== undefined) return input.ledgerHold;
 	if (input.isChildSession) return "child-session";
 	if (input.goalStopped) return "goal-stopped";

@@ -43,6 +43,7 @@ describe("multi-session RPC protocol info", () => {
 					"subscription_limits",
 					"resolve_path",
 					"find_session", // senpi#6429: which session file carries a durable id, read-only.
+					"remembered_permissions", // senpi#8870: list and remove a project's "Always allow" rules.
 					"steer_when_idle",
 					"continue_from_leaf",
 					"abort_keep_queued",
@@ -53,6 +54,7 @@ describe("multi-session RPC protocol info", () => {
 					"provider_account_test",
 					"account_reset",
 					"queued_message_revision",
+					"expected_durable_session_v1", // every record may name the session it expects behind its routing id.
 					"tool_barrier",
 					"user_activity",
 					"session_model_scope", // senpi#5933: set_model honours scope "session".
@@ -115,6 +117,7 @@ describe("multi-session RPC protocol info", () => {
 					"inline_html", // senpi#6346: show_html_page says the page was shown only to a client that declared this.
 					"session_env",
 					"retry_fallback_profile",
+					"retry_fallback_reasons",
 					"session_persona",
 					"session_persona_durable", // senpi#7979: the persona is recorded in the session file.
 					"session_grants", // senpi#7944: persona.grants is the session's own policy.

@@ -2,6 +2,7 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { AgentSession } from "./agent-session.ts";
 import { collectGoalLifecycleFacts, onGoalLifecycleChange } from "./extensions/builtin/goal/lifecycle-facts.ts";
 import { goalStoreRef } from "./extensions/builtin/goal/store-ref.ts";
+import { classifyTurnEnd } from "./extensions/builtin/goal/turn-end-liveness.ts";
 import { collectTurnEndLivenessInput } from "./extensions/builtin/goal/turn-end-liveness-report.ts";
 import type { Goal } from "./extensions/builtin/goal/types.ts";
 import type { ExtensionRunner } from "./extensions/runner.ts";
@@ -57,15 +58,21 @@ export class LifecycleSessionBinding {
 	private disposed = false;
 	private pendingReplay = new Map<string, "send" | "cancel-duplicate">();
 
+	/** The restored transcript's newest response failed because its context did not fit. */
+	readonly restoredOverflow: boolean;
+
 	constructor(session: AgentSession, host: LifecycleBindingHost) {
 		this.session = session;
 		this.host = host;
 		this.sessionId = session.sessionId;
 		// Folded when the session was created (senpi#3968), so the binding is built synchronously without IO.
 		const runEnd = primedHistory(session.sessionManager, lastRunEnd);
+		this.restoredOverflow = runEnd.overflowed === true;
 		const restoration = primedHistory(session.sessionManager, lifecycleHistory);
 		this.controller = new SessionLifecycleController({
-			...(runEnd.ended && runEnd.runId !== undefined ? { endedRunId: runEnd.runId } : {}),
+			...(runEnd.end !== undefined && runEnd.runId !== undefined
+				? { runEnd: { runId: runEnd.runId, end: runEnd.end, person: runEnd.person === true } }
+				: {}),
 			sessionId: session.sessionId,
 			spawnedBy: session.sessionManager.getHeader()?.spawnedBy,
 			closedTickets: restoration.closedTickets(session.sessionId),
@@ -266,6 +273,11 @@ export class LifecycleSessionBinding {
 				if (isRetiredRead(error)) return;
 				throw error;
 			}
+		}
+		// A retry can be cancelled or refused without another agent_end. Keep the outcome of the
+		// attempt alongside the prediction so idle can settle it if no successor starts.
+		if (input?.willRetry && this.lastEnd?.willRetry) {
+			input = { ...input, endedBy: classifyTurnEnd({ ...this.lastEnd, willRetry: false }) };
 		}
 		if (input && saved)
 			input = {

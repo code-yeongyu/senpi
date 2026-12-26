@@ -67,15 +67,20 @@ export async function forceKillTerminalSession(session: SessionRegistrySession):
 	return false;
 }
 
-export async function waitForTerminalSessionExit(session: SessionRegistrySession, graceMs?: number): Promise<boolean> {
+/** One grace for both the exit and the answer about the session's programs, so asking for it never adds a wait. */
+export async function waitForTerminalSessionStop(session: SessionRegistrySession, graceMs: number): Promise<boolean> {
+	const [exited] = await Promise.all([
+		waitForTerminalSessionExit(session, graceMs),
+		session.settlePrograms?.(graceMs),
+	]);
+	return exited;
+}
+
+async function waitForTerminalSessionExit(session: SessionRegistrySession, graceMs: number): Promise<boolean> {
 	if (isTerminalSessionExited(session)) return true;
 	// Invoke via the session object (not a detached reference) so `this` is preserved.
 	const wait = session.waitExit ? session.waitExit() : session.wait ? session.wait() : null;
 	if (wait === null) return false;
-	if (graceMs === undefined) {
-		await wait;
-		return isTerminalSessionExited(session);
-	}
 	let graceTimer: ReturnType<typeof setTimeout> | undefined;
 	try {
 		const exitSettled = await Promise.race([

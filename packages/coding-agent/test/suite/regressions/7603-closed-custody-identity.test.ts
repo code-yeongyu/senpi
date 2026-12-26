@@ -128,7 +128,7 @@ it("keeps only a closed record's ticket in the fold and the registry, and writes
 
 	const { controller, written } = await restore(manager);
 	controller.obligations.settleRun("current-run");
-	// The session file and its event stream are unchanged: the closing record carries what the consumed record held.
+	// Closing records keep identity and provenance while omitting the already-persisted delivery payload (senpi#9305).
 	expect(written).toHaveLength(1);
 	expect(written[0]).toMatchObject({
 		id: "custody-consumed",
@@ -136,10 +136,10 @@ it("keeps only a closed record's ticket in the fold and the registry, and writes
 		kind: "background",
 		state: "settled",
 		ticketId: "ticket-consumed",
-		payload,
 		runId: "current-run",
 		transcriptEntryId: "entry-consumed",
 	});
+	expect(written[0]?.payload).toBeUndefined();
 	// Memory is what shrinks: the registry no longer holds the settled record, and its ticket still answers closed.
 	expect(controller.obligations.active.map((record) => record.id)).not.toContain("custody-consumed");
 	expect(controller.obligations.admission("ticket-consumed")).toBe("closed");

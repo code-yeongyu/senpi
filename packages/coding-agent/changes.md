@@ -1,3 +1,222 @@
+## 2026-12-25 - HTML parsing dependencies refreshed (senpi#9748)
+
+### What changed
+
+- `package.json`: `htmlparser2` 12.0.0 is a direct development dependency; the root manifest pins `htmlparser2` and `domutils` to one version each.
+
+### Why
+
+- The web search reads the depth of a page with the same parser that `linkedom` uses.
+
+### Why an extension could not handle it
+
+- The manifest and the lockfiles belong to the package.
+
+### Expected merge conflict zones
+
+- LOW: the dependency lists and the lockfiles.
+
+## 2026-12-22 - senpi depends on the bundled Windows shell (senpi#9103, PR #9426)
+
+### What changed
+
+- `packages/coding-agent/package.json`: `optionalDependencies` names `@code-yeongyu/senpi-shell-win32-x64` and `@code-yeongyu/senpi-shell-win32-arm64` at exactly 1.0.0.
+
+### Why
+
+- A Windows machine without any bash had no working `bash` tool.
+
+### Why an extension could not handle it
+
+- Package managers read the dependency before senpi runs.
+
+### Expected merge conflict zones
+
+- LOW: the new `optionalDependencies` block.
+
+## 2026-12-22 - Refresh non-major dependencies in packages/coding-agent (senpi#9416)
+
+### What changed
+
+- `packages/coding-agent/package.json`: bumped `@modelcontextprotocol/sdk` (`1.32.2` -> `1.32.3`), `typebox` (`1.4.10` -> `1.4.11`), and `minimatch` (`11.0.13` -> `11.0.19`). Held `marked` at `18.0.13` because `18.4.2` breaks `packages/tui/test/markdown-selection-copy.test.ts`.
+
+### Why
+
+- Keep MCP SDK, schema validation, and glob matching dependencies current after #9189 without regressing TUI markdown rendering.
+
+### Why an extension could not handle it
+
+- Core runtime dependency pins and installer lockfile generation belong to `packages/coding-agent`.
+
+### Expected merge conflict zones
+
+- LOW: `dependencies` and `devDependencies` entries in `packages/coding-agent/package.json`.
+
+## 2026-12-22 - Claude Agent SDK 0.3.355 (senpi#9393)
+
+### What changed
+
+- `packages/coding-agent/package.json`, `packages/coding-agent/install-lock/package-lock.json`: `@anthropic-ai/claude-agent-sdk` 0.3.337 to 0.3.355.
+- `packages/coding-agent/docs/settings.md`: document the new default chains.
+
+### Why
+
+- The bundled Claude Code must know `claude-opus-5-6` for the subscription lane.
+
+### Why an extension could not handle it
+
+- A package dependency.
+
+### Expected merge conflict zones
+
+- LOW: the SDK version line and generated locks.
+
+## 2026-12-21 - Resolve shared append-only compaction chunks in builds (senpi#9268)
+
+### What changed
+
+- `packages/coding-agent/tsconfig.build.json`: resolves the shared chunk declarations emitted by `packages/agent`.
+
+### Why
+
+- Production builds must typecheck against the same chunk core used by runtime and tla-ts.
+
+### Why an extension could not handle it
+
+- Build-time TypeScript configuration is repository-owned.
+
+### Expected merge conflict zones
+
+- LOW: coding-agent build path mappings.
+
+## 2026-12-20 - TypeScript 7.1 toolchain refresh (senpi#9189)
+
+### What changed
+
+- `packages/coding-agent/package.json`: upgraded the workspace TypeScript devDependency from 7.0.2 to 7.1.2.
+
+### Why
+
+- Keep the CLI workspace aligned with the root TypeScript 7.1 compiler.
+
+### Why an extension could not handle it
+
+- Workspace dependency resolution occurs before runtime extensions load.
+
+### Expected merge conflict zones
+
+- MEDIUM: `packages/coding-agent/package.json` development dependency pins.
+
+## 2026-12-20 - Add bundled shell conformance workflow (senpi#9097)
+
+### What changed
+
+- `packages/coding-agent/test/shell-conformance/`: adds a bounded, explicit executable conformance suite covering neutral shell behavior and Windows-specific cases.
+- `packages/coding-agent/vitest.config.ts` excludes the suite unless invoked by path.
+
+### Why
+
+- The bundled Windows shell needs a repeatable gate that compares neutral behavior with Git Bash and proves the git-free path without weakening existing shell resolution.
+
+### Why an extension could not handle it
+
+- The suite must control the runner, registry state, executable artifact, native PTY addon and workflow environment before the shell starts.
+
+### Expected merge conflict zones
+
+- LOW: the new conformance test directory and workflow file are isolated from existing shell resolution code.
+
+## 2026-12-20 - Include the subprocess watch in the socket examples (senpi#3529)
+
+### What changed
+
+- `packages/coding-agent/scripts/rpc-inbound-samples.ts` supplies a watch request for the generated socket fixture.
+
+### Why
+
+- The request needs an attached session and an optional boolean, not a process ID.
+
+### Why an extension could not handle it
+
+- Protocol fixtures are compiled from the engine's method table before any extension runs.
+
+### Expected merge conflict zones
+
+- The host request samples and generated socket corpus.
+
+## 2026-12-19 - Keep subscription catalog verification intact (senpi#9030)
+
+### What changed
+
+- `packages/coding-agent/package.json` and the Bun, npm and CLI installer locks retain the last verifiable agent SDK and matching platform binaries.
+
+### Why
+
+- The newer SDK no longer exposes the rows used by the independent long-context catalog check.
+
+### Why an extension could not handle it
+
+- The CLI resolves its installed SDK before loading user extensions.
+
+### Expected merge conflict zones
+
+- SDK entries and their platform dependencies in the three lockfiles.
+
+## 2026-12-19 - Align coding-agent pins with Bun 1.5 (senpi#9020)
+
+### What changed
+
+- `packages/coding-agent/package.json`: refresh installer overrides, the agent and MCP SDKs, HTTP client, text rendering and test tools.
+- `packages/coding-agent/install-lock/package.json`: regenerate the CLI installer manifest with the matching overrides.
+
+### Why
+
+- Keep exact pins consistent with the root dependency graph and reproducible installer locks.
+
+### Why an extension could not handle it
+
+- Package managers resolve these pins before extensions load.
+
+### Expected merge conflict zones
+
+- Concurrent updates to dependency versions in `packages/coding-agent/package.json`.
+
+## 2026-12-19 - Document overlapping opens during restore (senpi#9005)
+
+### What changed
+
+- `packages/coding-agent/docs/rpc.md` explains the local wait and the fresh marker check for each open.
+
+### Why
+
+- Clients may encounter a session that is already listed but still completing its restore.
+
+### Why an extension could not handle it
+
+- The RPC host owns the admission policy described in `packages/coding-agent/docs/rpc.md`.
+
+### Expected merge conflict zones
+
+- Retain the distinction between a local wait and a live filesystem owner in `packages/coding-agent/docs/rpc.md`.
+
+## 2026-12-18 - Document durable session ID reuse (senpi#8975)
+
+### What changed
+
+- `packages/coding-agent/docs/rpc.md` describes ID conflicts on create and resume, reuse after close and path selection for parked files.
+
+### Why
+
+- Clients need a way to choose between files that have the same header ID.
+
+### Why an extension could not handle it
+
+- The RPC guide describes a host protocol guarantee.
+
+### Expected merge conflict zones
+
+- LOW near the open options in `packages/coding-agent/docs/rpc.md`.
+
 ## 2026-12-14 - Update CLI tooling and the sandbox example (senpi#8674)
 
 ### What changed

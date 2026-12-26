@@ -43,8 +43,8 @@ export const defaultModelPerProvider: Record<string, string> = {
 	"alibaba-token-plan": "qwen3.7-max",
 	"amazon-bedrock": "us.anthropic.claude-opus-5-5",
 	"ant-ling": "Ring-2.6-1T",
-	"anthropic-subscription": "claude-opus-5-5",
-	anthropic: "claude-opus-5-5",
+	"anthropic-subscription": "claude-opus-5-6",
+	anthropic: "claude-opus-5-6",
 	bai: "gpt-5.6-sol",
 	openai: "gpt-6.2-sol",
 	"azure-openai-responses": "gpt-5.4",
@@ -55,7 +55,7 @@ export const defaultModelPerProvider: Record<string, string> = {
 	cursor: "auto",
 	// Radius resolves its catalog after discovery. Its router aliases (balanced, cheap, precise) left the catalog on
 	// 2026-12-15 (senpi#8508), so the default is a concrete model it serves, the same one Anthropic defaults to.
-	radius: "claude-opus-5-5",
+	radius: "claude-opus-5-6",
 	nvidia: "nvidia/nemotron-3-ultra-550b-a55b",
 	deepseek: "deepseek-v4-pro",
 	google: "gemini-3.1-pro-preview",

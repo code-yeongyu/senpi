@@ -51,7 +51,10 @@ import {
 // senpi#7107 adds one observe command, read_extension_state, which moves the digest.
 // senpi#7862 adds one observe command, list_background, which moves the digest.
 // senpi#8834 adds realtime (drive); the shared host refuses this stdio-only command.
-const DIGEST_ON_BASE = "d9d87f7763dec19dcb56b7c5903e959897d6e3253b380d994ca376d12eac5907";
+// senpi#8949 adds cancel_for_run (drive).
+// senpi#3529 adds list_session_spawns (device_admin).
+// senpi#8870 adds list_remembered_permissions and remove_remembered_permission (device_admin).
+const DIGEST_ON_BASE = "8095cf62e4d748721bf668f83b7fa3198ab95beb756eb17586bb840eee71f888";
 const FORWARDABLE = [
 	"observe",
 	"drive",
@@ -321,6 +324,37 @@ describe("senpi#5632: delegated connections are decided by the engine's own clas
 			errorData: { class: "drive" },
 		});
 		expect(await peer.send({ type: "get_state", sessionId: session.sessionId })).toMatchObject({ success: true });
+	});
+
+	// senpi#3529: narrowing affects an existing watch, not just subsequent requests.
+	it("stops sending subprocess identities to a watcher that gave up device_admin", async () => {
+		const opened = (await opener.send({ type: "open_session" })).data as Opened;
+		const { sessionId } = opened;
+		const peer = await host.proven();
+		expect(await declare(peer, FORWARDABLE)).toMatchObject({ success: true });
+		expect(await peer.send({ type: "open_session", sessionPath: opened.state.sessionFile })).toMatchObject({
+			success: true,
+			data: { sessionId },
+		});
+		const watch = { type: "list_session_spawns", sessionId, watch: true };
+		expect(await peer.send(watch)).toMatchObject({ success: true, data: { seq: 0 } });
+		const bash = { type: "bash", sessionId, command: "echo observed" };
+		const firstDone = peer.frame((event) => event.type === "session_spawn" && event.seq === 3);
+		expect(await opener.send(bash)).toMatchObject({ success: true, data: { exitCode: 0 } });
+		expect(await firstDone).toMatchObject({ sessionId, spawn: { spawnId: 1 } });
+		expect(await declare(peer, ["observe"])).toMatchObject({ success: true });
+		const leaked: WireRecord[] = [];
+		const off = peer.subscribe((event) => {
+			if (event.type === "session_spawn") leaked.push(event);
+		});
+		try {
+			expect(await peer.send(watch)).toMatchObject({ errorCode: "delegation_not_granted" });
+			expect(await opener.send(bash)).toMatchObject({ success: true, data: { exitCode: 0 } });
+			expect(await peer.send({ type: "get_state", sessionId })).toMatchObject({ success: true });
+			expect(leaked).toEqual([]);
+		} finally {
+			off();
+		}
 	});
 
 	it("refuses a first declaration after any record other than get_protocol_info and authenticate", async () => {

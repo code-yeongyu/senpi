@@ -93,6 +93,10 @@ export class ExplorationTranscriptContainer extends Container implements Transcr
 		this.display.setRetention(materializer === undefined ? undefined : this);
 	}
 
+	override renderedChildren(width: number) {
+		return this.display.renderedChildren(width);
+	}
+
 	override render(width: number): string[] {
 		this.display.children = this.project();
 		return renderAtFrameRow(this.display, width, claimFrameRow(this));
@@ -345,6 +349,7 @@ export class ExplorationTranscriptContainer extends Container implements Transcr
 			const next = displayAt < 0 ? undefined : this.display.children[displayAt + 1];
 			const shownBefore = this.display.children.length;
 			this.children.splice(index, 1, ...children);
+			this.materializer?.landed(run.source);
 			this.projection = undefined;
 			this.display.children = this.project();
 			if (displayAt >= 0) {
@@ -390,6 +395,7 @@ export class ExplorationTranscriptContainer extends Container implements Transcr
 		this.restoreQueue = [];
 		this.settleAllLandings();
 		super.clear();
+		this.materializer?.cleared();
 	}
 
 	override detachAll(): void {

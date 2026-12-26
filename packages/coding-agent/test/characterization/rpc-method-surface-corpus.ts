@@ -12,7 +12,7 @@ export type Opened = { sessionId: string; state: { sessionFile: string } };
 export const NO_ID = "00000000-0000-7000-8000-000000000000";
 /** Host commands carry no `sessionId` routing envelope; every other method is routed to the fresh session. */
 const HOST_METHODS = new Set(
-	"get_protocol_info open_session park_session claim_session close_session release_session unload_session detach_connection get_subscription_limits list_sessions find_session retire_session subscribe_sessions unsubscribe_sessions set_session_context set_telemetry_consent warm attach_session release_attachment reclaim_session move_session list_hands select_hand".split(
+	"get_protocol_info open_session park_session claim_session close_session release_session unload_session detach_connection get_subscription_limits list_sessions find_session list_remembered_permissions remove_remembered_permission retire_session subscribe_sessions unsubscribe_sessions set_session_context set_telemetry_consent warm attach_session release_attachment reclaim_session move_session list_hands select_hand".split(
 		" ",
 	),
 );
@@ -35,8 +35,10 @@ export const TODAY: { readonly [M in RpcCommand["type"]]: string } = {
 		'{"sessionId":"$SID","reason":"takeover"} => ok{attachments,dropped,released,session_id,session_path}',
 	unload_session: '{"sessionId":"$SID"} => ok{outcome,sessionPath}',
 	detach_connection: "ok{deferred,deferredReasons}",
-	get_subscription_limits: "ok{accounts}",
+	get_subscription_limits: "ok{accounts,readings}",
 	list_sessions: "ok{sessions}",
+	list_session_spawns:
+		'{"sessionId":"$SID","watch":false} => ok{active,durableSessionId,exited,hostGeneration,hostInstanceId,omittedActive,omittedExited,seq,streamId}',
 	subscribe_sessions: "ok{hostGeneration,hostInstanceId,seq,snapshot,subscriptionId}",
 	unsubscribe_sessions:
 		'{"subscriptionId":"$NO"} => no:unknown_subscription:unknown_subscription: this connection holds no subscription with that id',
@@ -54,6 +56,8 @@ export const TODAY: { readonly [M in RpcCommand["type"]]: string } = {
 		'{"sessionPath":"$PATH","durableSessionId":"$NO","expectedHostInstance":"$NO"} => no:session_identity_mismatch:session_identity_mismatch',
 	move_session: '{"op":"status","moveId":"$NO"} => ok{reason,state}',
 	find_session: '{"durableSessionId":"$NO"} => ok{unknown}',
+	list_remembered_permissions: '{"cwd":"$TMP"} => ok{rules}',
+	remove_remembered_permission: '{"cwd":"$TMP","all":true} => ok{removed}',
 	retire_session: '{"durableSessionId":"$NO"} => no:session_not_found:session_not_found',
 	prompt: '{"message":"Hello."} => ok{disposition,turnId}',
 	release_tool_barrier: '{"barrierId":"$NO"} => ok{released}',
@@ -70,6 +74,8 @@ export const TODAY: { readonly [M in RpcCommand["type"]]: string } = {
 	withdraw_held_input: '{"inputId":"$NO"} => no::hold_input_requires_interactive_client',
 	pause_for_run:
 		'{"parentSessionId":"$NO","parentPauseSeq":1,"runRef":{"kind":"task","id":"$NO"}} => no::task_parent_required: only the connection that owns this task child may pause or resume it for a run',
+	cancel_for_run:
+		'{"parentSessionId":"$NO","parentPauseSeq":1,"runRef":{"kind":"task","id":"$NO"}} => no::task_parent_required: only the task parent may cancel its run hold',
 	resume_for_run:
 		'{"parentSessionId":"$NO","parentPauseSeq":1,"resumeId":"$NO","childSeqCutoff":0} => no::task_parent_required: only the connection that owns this task child may pause or resume it for a run',
 	abort_compaction: "ok",
@@ -86,7 +92,7 @@ export const TODAY: { readonly [M in RpcCommand["type"]]: string } = {
 	admit_external_message:
 		'{"deliveryId":"$NO","text":"X14 delivery.","deliverAs":"followUp","whenIdle":"queue"} => ok{kind,queuePosition,turnId}',
 	get_state:
-		"ok{activity,answeredUiRequests,autoCompactionEnabled,contextUsage,cwd,effectivePermissionPreset,effectiveProjectTrust,entries,fastMode,favoriteModels,followUp,followUpMode,holds,isBashRunning,isCompacting,isStreaming,lifecycle,messageCount,model,ordered,pause,paused,pausedHeldInputCount,pausedNoticeCount,pendingDialogs,pendingMessageCount,pendingModelSwitch,pendingQuestions,permissionPreset,permissionPresetSource,permissionPresetStatus,projectTrusted,retryAttempt,runPaused,scopedModels,sessionFile,sessionId,sessionModelThinkingLevels,steering,steeringMode,streamStartTimeoutMs,thinkingLevel,thinkingLevelSource,usageTotals}",
+		"ok{activity,answeredUiRequests,autoCompactionEnabled,contextUsage,cwd,effectivePermissionPreset,effectiveProjectTrust,entries,fastMode,favoriteModels,followUp,followUpMode,holds,isBashRunning,isCompacting,isStreaming,lifecycle,messageCount,model,ordered,pause,paused,pausedHeldInputCount,pausedNoticeCount,pendingDialogs,pendingMessageCount,pendingModelSwitch,pendingQuestions,permissionPreset,permissionPresetSource,permissionPresetStatus,projectTrusted,quiescence,retryAttempt,runPaused,scopedModels,sessionFile,sessionId,sessionModelThinkingLevels,steering,steeringMode,streamStartTimeoutMs,thinkingLevel,thinkingLevelSource,usageTotals}",
 	get_snapshot: '{"tail":0} => ok{entries,history_truncated,markerId,next_before,state}',
 	request_self_settle: "ok{epoch,humanInputRevision,reason,recorded}",
 	get_effect_status: '{"effectId":"$NO"} => ok{found,searched}',

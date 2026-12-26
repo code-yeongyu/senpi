@@ -1,5 +1,23 @@
 # changes
 
+## 2026-12-18 - Restore edit tools from the original branch (senpi#8934)
+
+### What changed
+
+- `extension.ts` projects only swap records on the selected path and honors an invalid or empty replacement.
+
+### Why
+
+- A record on a sibling must never grant tools to the resumed conversation. Streaming every message made this check scale with transcript bytes.
+
+### Why an extension could not handle it
+
+- This builtin owns its edit-tool swap records and activation policy.
+
+### Expected merge conflict zones
+
+- Edit-tool selection at session start.
+
 ## 2026-12-16 - The streaming apply_patch box restyles, wraps and pads only what a delta changed (senpi#8806)
 
 ### What changed

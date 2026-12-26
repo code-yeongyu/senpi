@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import { stream as streamAnthropic } from "../src/api/anthropic-messages.ts";
 import { stream as streamCompletions } from "../src/api/openai-completions.ts";
 import { stream as streamResponses } from "../src/api/openai-responses.ts";
-import { getModel } from "../src/compat.ts";
 import type { AssistantMessage, AssistantMessageEventStream, Context } from "../src/types.ts";
 import { classifyErrorMessage } from "../src/utils/retry.ts";
 
@@ -27,7 +26,7 @@ async function failure(events: AssistantMessageEventStream): Promise<AssistantMe
 describe("GitHub Copilot failures are explained, not bare statuses (#2297)", () => {
 	it("names an empty-body 403 on the Responses API and records its status", async () => {
 		const error = await failure(
-			streamResponses(getModel("github-copilot", "gpt-5.6-sol"), normalizeContext(context), {
+			streamResponses(catalogModel("github-copilot", "openai-responses"), normalizeContext(context), {
 				apiKey: "tid=test",
 				fetch: replying(() => new Response("", { status: 403, headers: { "x-github-request-id": REQUEST_ID } })),
 			}),
@@ -53,7 +52,7 @@ describe("GitHub Copilot failures are explained, not bare statuses (#2297)", () 
 
 	it("calls a 402 and a 429 quota_exceeded a quota, not an access problem", async () => {
 		const paymentRequired = await failure(
-			streamCompletions(getModel("github-copilot", "kimi-k3"), normalizeContext(context), {
+			streamCompletions(catalogModel("github-copilot", "openai-completions"), normalizeContext(context), {
 				apiKey: "tid=test",
 				fetch: replying(() =>
 					Response.json(
@@ -64,7 +63,7 @@ describe("GitHub Copilot failures are explained, not bare statuses (#2297)", () 
 			}),
 		);
 		const tooMany = await failure(
-			streamCompletions(getModel("github-copilot", "kimi-k3"), normalizeContext(context), {
+			streamCompletions(catalogModel("github-copilot", "openai-completions"), normalizeContext(context), {
 				apiKey: "tid=test",
 				fetch: replying(
 					() =>

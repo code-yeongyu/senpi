@@ -1375,6 +1375,10 @@ export class TreeSelectorComponent extends Container implements Focusable {
 	public onCopy?: (text: string | undefined) => void;
 	public onEditMessage?: (entryId: string) => void;
 
+	get capturesViewportInput(): boolean {
+		return this.labelInput === null;
+	}
+
 	// Focusable implementation - propagate to labelInput when active for IME cursor positioning
 	private _focused = false;
 	get focused(): boolean {

@@ -30,6 +30,7 @@ const STANDARD_RETRY_SCENARIOS = {
 		error: { status: 400, message: CREDIT_BALANCE_ERROR_MESSAGE },
 		errorCount: 1,
 		marker: "SENPI-QA-RETRY-BILLING-SWAP-3f0a",
+		accountExhausted: true,
 		primaryAttempts: 1,
 		fallbackAttempts: 1,
 	},
@@ -132,6 +133,14 @@ async function checkStandardRetryScenario(checks, scenarioName, apiName, driveTu
 	if (!scenario) throw new Error(`unknown retry scenario ${scenarioName}`);
 	const preset = API_PRESETS[apiName];
 	const fallbackModelId = `${preset.modelId}-fallback`;
+	// Keep a sibling first in the chain to prove that account exhaustion skips its entire provider.
+	const mockModels = scenario.accountExhausted
+		? [
+				{ id: `${preset.modelId}-sibling`, provider: preset.provider },
+				{ id: fallbackModelId, provider: `${preset.provider}-backup` },
+			]
+		: [{ id: fallbackModelId, provider: preset.provider }];
+	const modelRef = (id) => `${mockModels.find((model) => model.id === id)?.provider ?? preset.provider}/${id}`;
 	const expectedModels = [
 		...Array(scenario.primaryAttempts).fill(preset.modelId),
 		...Array(scenario.fallbackAttempts).fill(fallbackModelId),
@@ -140,26 +149,27 @@ async function checkStandardRetryScenario(checks, scenarioName, apiName, driveTu
 		apiName,
 		turns: [...Array(scenario.errorCount).fill({ error: scenario.error }), { text: scenario.marker }],
 		prompt: `Return ${scenario.marker} after recovering from the scripted provider error.`,
-		mockModels: [{ id: fallbackModelId }],
+		mockModels,
 		retry: {
 			enabled: true,
 			maxRetries: 3,
 			baseDelayMs: 0,
 			provider: { maxRetries: 0, maxRetryDelayMs: 60000 },
-			fallbackChains: { [`${preset.provider}/${preset.modelId}`]: [`${preset.provider}/${fallbackModelId}`] },
+			fallbackChains: { [modelRef(preset.modelId)]: mockModels.map((model) => modelRef(model.id)) },
 		},
 		timeoutMs: 60000,
 	});
 	try {
 		const requests = server.requests.filter((request) => request.url?.includes(preset.path));
 		const modelSequence = requests.map((request) => request.model);
-		const counts = new Map();
+		const counts = new Map([preset.modelId, ...mockModels.map((model) => model.id)].map((id) => [id, 0]));
+		const sequence = modelSequence.map(modelRef);
 		for (const modelId of modelSequence) counts.set(modelId, (counts.get(modelId) ?? 0) + 1);
 		const transcript = [
 			`scenario=${scenarioName}`,
 			`attempts=${modelSequence.length}`,
-			`sequence=${modelSequence.map((modelId, index) => `${index + 1}:${preset.provider}/${modelId}`).join(",") || "none"}`,
-			`modelAttempts=${[preset.modelId, fallbackModelId].map((modelId) => `${preset.provider}/${modelId}:${counts.get(modelId) ?? 0}`).join(",")}`,
+			`sequence=${sequence.map((ref, index) => `${index + 1}:${ref}`).join(",") || "none"}`,
+			`modelAttempts=${[...counts].map(([id, count]) => `${modelRef(id)}:${count}`).join(",")}`,
 			`switched=${modelSequence.includes(fallbackModelId) ? "yes" : "no"}`,
 		];
 		process.stdout.write(`SENPI_QA_RETRY_TRANSCRIPT ${transcript.join(" ")}\n`);
@@ -175,7 +185,7 @@ async function checkStandardRetryScenario(checks, scenarioName, apiName, driveTu
 						scenario: scenarioName,
 						api: apiName,
 						attempts: modelSequence.length,
-						sequence: modelSequence.map((modelId) => `${preset.provider}/${modelId}`),
+						sequence,
 						modelAttempts: Object.fromEntries(counts),
 						switched: modelSequence.includes(fallbackModelId),
 						markerReturned,

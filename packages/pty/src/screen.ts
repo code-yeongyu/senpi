@@ -197,9 +197,9 @@ export class TerminalScreen {
 	private coalesceFeedIntoReplay(payload: string): Promise<void> {
 		const tail = this.operations[this.operations.length - 1];
 		if (tail !== undefined && tail.kind === "replay") {
-			const previousLength = tail.payload.length;
-			tail.payload = this.boundReplayPayload(tail.payload + payload);
-			this.pendingChars += tail.payload.length - previousLength;
+			const previousLength = this.pendingLength(tail);
+			tail.payload = this.extendReplayPayload(tail.payload, payload);
+			this.pendingChars += this.pendingLength(tail) - previousLength;
 			return sharedSettler(tail);
 		}
 		const operation: ReplayOperation = {
@@ -235,6 +235,26 @@ export class TerminalScreen {
 		return this.enqueue(operation, sharedSettler(operation));
 	}
 
+	/**
+	 * Cutting a replay to its budget copies and rescans all of it, so a flood cuts once per quarter budget
+	 * instead of on every chunk (senpi#9579). Text past the budget is always sanitized, chunk by chunk, so
+	 * {@link boundReplayPayload} yields the same text as a cut after every chunk.
+	 */
+	private extendReplayPayload(replay: string, payload: string): string {
+		const budget = this.maxReplayHistoryLength;
+		const overBudget = replay.length > budget;
+		const extended = replay + (overBudget ? sanitizeString(payload) : payload);
+		if (extended.length > budget + budget / 4) return this.boundReplayPayload(extended);
+		return overBudget || extended.length <= budget ? extended : sanitizeString(extended);
+	}
+
+	/** What an operation counts toward {@link MAX_PENDING_WRITE_CHARS}: the chars xterm will be given. */
+	private pendingLength(operation: ScreenOperation): number {
+		if (operation.kind === "resize") return operation.replay.length;
+		if (operation.kind === "write") return operation.payload.length;
+		return Math.min(operation.payload.length, this.maxReplayHistoryLength);
+	}
+
 	private boundReplayPayload(payload: string): string {
 		if (payload.length <= this.maxReplayHistoryLength) return payload;
 		return sanitizedTail(payload, this.maxReplayHistoryLength);
@@ -247,7 +267,7 @@ export class TerminalScreen {
 			while (!this.disposed) {
 				const operation = this.operations.shift();
 				if (operation === undefined) return;
-				this.pendingChars -= operation.kind === "resize" ? operation.replay.length : operation.payload.length;
+				this.pendingChars -= this.pendingLength(operation);
 				try {
 					await this.run(operation);
 					settleOperation(operation.settlers, null);
@@ -268,7 +288,7 @@ export class TerminalScreen {
 				return;
 			case "replay":
 				this.terminal.reset();
-				await this.raceDisposal(this.write(operation.payload));
+				await this.raceDisposal(this.write(this.boundReplayPayload(operation.payload)));
 				return;
 			case "resize":
 				this.terminal.dispose();

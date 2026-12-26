@@ -1,3 +1,156 @@
+## 2026-12-25 - No tool result vanishes from a summary's input (senpi#9716)
+
+### What changed
+
+- `summarization-turn-order.ts`: the part before the first user message stays; a short user turn goes in front instead.
+- `emergency-prune.ts`, `tool-truncation.ts`, `speculative.ts`: for a summary's input, results are shortened from the oldest on, and only until the whole input fits its budget. A request refused as too long is retried with shorter results before whole messages are dropped.
+
+### Why
+
+- What one compaction kept word for word was missing from the input of the next, so it was in no summary.
+
+### Why an extension could not handle it
+
+- This is the builtin compaction's own request.
+
+### Expected merge conflict zones
+
+- MEDIUM: `normalizeSummarizationTurnOrder` and the call that bounds the summary's input in `speculative.ts`.
+
+## 2026-12-25 - A long run no longer waits for its summary at the hard limit (senpi#9643)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/compaction/index.ts`: `turn_end` starts the speculative summary after a tool step once the context is within two leads of the hard limit, and never earlier than a prompt would. `claimWarmSummaryForCoreRoute` takes a summary whose cut is earlier than core's when the reason is `threshold` or `pre_prompt`, its anchor is still valid and the result fits (`assessWarmCandidateFit`, and `wouldCompactionOverflow` under the current reserve). A summary that core had to wait for is checked again with its finished text; one that does not fit is dropped and core asks for its own. No summary starts in a run on Cursor models, which core never compacts at the limit, or on a window too small to keep what the run adds until then.
+- `packages/coding-agent/src/core/extensions/builtin/compaction/yield.ts`: `withTokensBefore` gives a reused summary the size at the time of the compaction, in the entry and in its yield.
+- A manual `/compact`, a provider overflow and an extension's compaction keep the same-cut rule.
+
+### Why
+
+- The later requests of a run pass no `before_agent_start`, so nothing started a summary before core compacted the run at the hard limit. A summary that did exist was refused, because the run had moved the cut on since. The run waited for a new one, usually about a minute.
+
+### Why an extension could not handle it
+
+- This is the builtin compaction extension's own policy.
+
+### Expected merge conflict zones
+
+- MEDIUM: `claimWarmSummaryForCoreRoute` and the `turn_end` handler in `index.ts`.
+
+## 2026-12-25 - Every summary call of a compaction writes a usage row (senpi#7686)
+
+### What changed
+
+- `summary-usage.ts`: one `usage` row of kind `compaction` per answered call; none when the provider reports no usage.
+- `speculative-summary.ts`, `openai-remote.ts`: the summary stream, OpenAI's Responses stream and the compact endpoint record through it. The endpoint's usage is read and priced here.
+
+### Why
+
+- The calls behind a compaction left no usage in the session file, so session statistics missed them.
+
+### Why an extension could not handle it
+
+- Extensions could append custom entries only, which no usage total counts.
+
+### Expected merge conflict zones
+
+- LOW: the stream runner in `openai-remote.ts`.
+
+## 2026-12-23 - The context reduction says that it goes on with the run (senpi#9528)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/compaction/context-reduction-handoff.ts`: the handoff passes `continuesRun` and exports the custom type of its resume message.
+
+### Why
+
+- A host that ended between the handoff's abort and its resume left the run without an answer.
+
+### Why an extension could not handle it
+
+- This is the built-in extension that owns the handoff.
+
+### Expected merge conflict zones
+
+- LOW: `createReductionHandoff`.
+
+## 2026-12-22 - Compaction requests keep their images under the transport budget (senpi#9482)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/compaction/speculative-summary.ts`: the summary request is converted with `convertToLlmForTransport`, so it follows the byte budget, `images.blockImages` and `images.maxHistoricalImages`.
+- `packages/coding-agent/src/core/extensions/builtin/compaction/speculative.ts`: after an overflow of a request with images, the same text is sent once more without images; only then does the history shrink.
+- `packages/coding-agent/src/core/extensions/builtin/compaction/openai-remote-convert.ts`: `limitInputImages` applies the policy to finished input items, including those of an earlier native checkpoint.
+- `packages/coding-agent/src/core/extensions/builtin/compaction/openai-remote.ts` and `packages/coding-agent/src/core/extensions/builtin/compaction/openai-remote-responses-v2.ts`: all three transports send limited items. A too-large answer is reported as `requestTooLarge` on `remote_fallback`, and the next transport goes without images.
+- `packages/coding-agent/src/core/extensions/builtin/compaction/index.ts`: the local summary after such an answer also goes without images.
+
+### Why
+
+- Every one of these requests carried the images of the whole history, and each fallback repeated them.
+
+### Why an extension could not handle it
+
+- This is the builtin compaction extension.
+
+### Expected merge conflict zones
+
+- LOW: fork-only files `packages/coding-agent/src/core/extensions/builtin/compaction/speculative-summary.ts`, `packages/coding-agent/src/core/extensions/builtin/compaction/speculative.ts`, `packages/coding-agent/src/core/extensions/builtin/compaction/openai-remote-convert.ts`, `packages/coding-agent/src/core/extensions/builtin/compaction/openai-remote.ts`, `packages/coding-agent/src/core/extensions/builtin/compaction/openai-remote-responses-v2.ts` and `packages/coding-agent/src/core/extensions/builtin/compaction/index.ts`.
+
+## 2026-12-20 - Distinguish unavailable recovery from applied compaction (senpi#9083)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/compaction/degradation-monitor.ts` counts empty completions, not tool work or terminal failures. Unavailable recovery suggests checking tool results before trying manual compaction or another model.
+
+### Why
+
+- A provider error after two empty replies triggered unnecessary compaction. Missing summaries also produced the same notice as applied summaries.
+
+### Why an extension could not handle it
+
+- The builtin alone owns the consecutive reply counter and receives the blocking recovery result.
+
+### Expected merge conflict zones
+
+- LOW: the message classifier and recovery notification in `degradation-monitor.ts`.
+
+## 2026-12-18 - Use one branch read for warm summary admission (senpi#8985)
+
+### What changed
+
+- Store the original warm anchor on the job and assess validity and fit together. Ineligible turns avoid the read.
+- Preserve exact projection for edits, refusals and recovery. Keep the complete branch when the provider's byte budget needs earlier reply-language evidence or a host lacks range reads.
+
+### Why
+
+- Separate reads for admission and validity loaded the same bodies twice. A summary finishing during validation also needs a consistent snapshot of its job state.
+
+### Why an extension could not handle it
+
+- The built-in compaction extension owns job selection and admission. Its host must select the retained range before resolving the bodies.
+
+### Expected merge conflict zones
+
+- `index.ts` idle decisions, `speculative-job.ts`, `warm-candidate.ts` and `rejected-recovery.ts`.
+
+## 2026-12-18 - Apply a warm summary once when the session settles (senpi#5510)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/compaction/speculative-job.ts` tracks whether the job has an idle apply in progress. `packages/coding-agent/src/core/extensions/builtin/compaction/index.ts` reserves it before calling the host and releases it in `finally`.
+
+### Why
+
+- Both generation and settlement can offer the same summary before the host returns. A refused or failed offer must leave the summary available for the next prompt.
+
+### Why an extension could not handle it
+
+- These two triggers share the builtin's private warm job. Other extensions cannot coordinate them.
+
+### Expected merge conflict zones
+
+- The guards in `tryIdleApply` and initialization in `trackSpeculativeJob`. Preserve the existing warm hold on refusal.
+
 ## 2026-11-26 - Forward the session ID during compaction (senpi#3406)
 
 ### What changed

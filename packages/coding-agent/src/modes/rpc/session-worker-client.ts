@@ -1,3 +1,4 @@
+import type { HostShutdownCause } from "../../core/extensions/types.ts";
 import type { TelemetryCallersVerdict } from "../../core/telemetry-consent.ts";
 import type { BrowserEngine } from "../../core/browser-engine.ts";
 import type { PromptSurface } from "../../core/dynamic-prompt/types.ts";
@@ -292,9 +293,9 @@ export class SessionWorkerClient {
 	}
 
 	/** Deadline requests termination, but only the actual exit callback releases ownership. */
-	close(graceMs: number): Promise<void> {
+	close(graceMs: number, cause?: HostShutdownCause): Promise<void> {
 		if (this.stopped || this.closeTimer) return this.exited;
-		this.post({ type: "close" });
+		this.post({ type: "close", cause });
 		this.closeTimer = setTimeout(() => this.quarantine(), graceMs);
 		return this.exited;
 	}

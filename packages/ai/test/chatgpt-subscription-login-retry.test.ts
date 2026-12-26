@@ -131,3 +131,100 @@ describe("ChatGPT browser login retry (#3623)", () => {
 		}
 	});
 });
+
+// senpi#9574: a paste that is not this sign-in's answer is asked again instead of ending the login.
+describe("ChatGPT browser login after a wrong paste (#9574)", () => {
+	let authUrl: URL;
+	let messages: string[];
+
+	beforeEach(async () => {
+		ports = [await freePort(), await freePort()];
+		vi.stubEnv(PORTS_ENV, ports.join(","));
+		stubTokenExchange();
+		messages = [];
+	});
+
+	afterEach(() => {
+		vi.unstubAllEnvs();
+		vi.unstubAllGlobals();
+	});
+
+	/** A login whose user pastes `first`, then does `then` when asked again. */
+	function loginPasting(
+		first: () => string,
+		then: (signal: AbortSignal | undefined) => Promise<string>,
+		signal = new AbortController().signal,
+	) {
+		return chatgptSubscriptionOAuth.login({
+			signal,
+			notify: (event) => {
+				if (event.type === "auth_url") authUrl = new URL(event.url);
+			},
+			prompt: async (prompt) => {
+				if (prompt.type === "select") return "browser";
+				messages.push(prompt.message);
+				return messages.length === 1 ? first() : then(prompt.signal);
+			},
+		});
+	}
+
+	const pasted = (query: string) => `http://localhost:${ports[0]}/auth/callback${query}`;
+	const ownState = () => authUrl.searchParams.get("state") ?? "";
+
+	it("keeps the listener open, so the browser still finishes", async () => {
+		const login = loginPasting(
+			() => pasted("?code=stale&state=earlier-attempt"),
+			(signal) =>
+				new Promise<string>((_resolve, reject) => {
+					signal?.addEventListener("abort", () => reject(new Error("prompt closed")), { once: true });
+					redirect(authUrl).then((status) => expect(status).toBe(200), reject);
+				}),
+		);
+		await expect(login).resolves.toMatchObject({ accountId: "acct" });
+		expect(messages).toHaveLength(2);
+		expect(messages[1]).toContain("belongs to an earlier sign-in");
+	});
+
+	it.each([
+		["another sign-in's code and state", "stale#earlier-attempt"],
+		["an address without a code or a state", "http://localhost/auth/callback"],
+		["nothing", ""],
+	])("takes the right address after a paste of %s", async (_name, wrong) => {
+		const login = loginPasting(
+			() => wrong,
+			async () => pasted(`?code=pasted-code&state=${ownState()}`),
+		);
+		await expect(login).resolves.toMatchObject({ accountId: "acct" });
+		expect(messages).toHaveLength(2);
+	});
+
+	it("still ends on a declined sign-in that carries its own state", async () => {
+		const login = loginPasting(
+			() => pasted(`?error=access_denied&state=${ownState()}`),
+			async () => {
+				throw new Error("asked again");
+			},
+		);
+		await expect(login).rejects.toThrow("Missing authorization code");
+	});
+
+	it("never accepts a foreign state, however often it is pasted", async () => {
+		const wrong = () => pasted("?code=stale&state=earlier-attempt");
+		await expect(loginPasting(wrong, async () => wrong())).rejects.toThrow("State mismatch");
+	});
+
+	it("stops asking when the sign-in is cancelled", async () => {
+		const cancel = new AbortController();
+		const wrong = () => pasted("?code=stale&state=earlier-attempt");
+		const login = loginPasting(
+			wrong,
+			async () => {
+				cancel.abort();
+				return wrong();
+			},
+			cancel.signal,
+		);
+		await expect(login).rejects.toThrow();
+		expect(messages).toHaveLength(2);
+	});
+});

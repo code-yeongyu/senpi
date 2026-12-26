@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
 import { cleanupTempDirs, settleBeforeRemoval, trackTempDir } from "../../../../scripts/vitest-temp.ts";
+import { createCompactionLogger, flushCompactionLogs } from "../../src/core/extensions/builtin/compaction/log.ts";
 import { createFallbackLogger } from "../../src/core/retry-fallback/log.ts";
 import { createHarness, type Harness } from "./harness.ts";
 
@@ -48,6 +49,22 @@ describe("harness teardown (senpi#3570)", () => {
 		await cleanupTempDirs();
 		// The removal is awaited behind every fallback logger's settle, so it cannot finish first.
 		expect(loggerSettled).toBe(true);
+		expect(existsSync(harness.tempDir)).toBe(false);
+	});
+
+	it("waits for the compaction log before removing the directory", async () => {
+		const harness = await createHarness();
+		let written = false;
+		// Large enough that the write takes many turns of the event loop, while an empty directory is gone after a few.
+		createCompactionLogger(join(harness.tempDir, "agent"), { mirrorToStderr: false }).info("skip_cap", {
+			reason: "x ".repeat(4_000_000),
+		});
+		void flushCompactionLogs().then(() => {
+			written = true;
+		});
+		harness.cleanup();
+		await cleanupTempDirs();
+		expect(written).toBe(true);
 		expect(existsSync(harness.tempDir)).toBe(false);
 	});
 

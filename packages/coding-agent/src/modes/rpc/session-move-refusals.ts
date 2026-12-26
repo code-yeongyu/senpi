@@ -42,5 +42,8 @@ export async function refuseOpenHere(
 	);
 	const here = hosted.find((entry) => entry.real === sessionFile);
 	if (here !== undefined)
-		throw new MoveRefusal(RPC_ERROR_SESSION_OPEN_HERE, detail, { holders: port.holdersOf(here.sessionId) });
+		throw new MoveRefusal(RPC_ERROR_SESSION_OPEN_HERE, detail, {
+			holders: port.holdersOf(here.sessionId),
+			sessionId: here.sessionId,
+		});
 }

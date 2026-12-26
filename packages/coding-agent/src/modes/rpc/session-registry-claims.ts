@@ -2,11 +2,25 @@
  * The registry's path claims: the in-process reservation set and the cross-generation claim
  * (`host-reservations.ts`) follow whatever file each entry's runtime is actually writing.
  */
+import { SessionSpawnInventory } from "./session-spawn-inventory.ts";
 import { replacementLaunchProfile } from "../../core/opener-approvals.ts";
 import { SESSION_PATH_RETRY_AFTER_MS, type SessionPathReservations } from "./host-reservations.ts";
 import { canonicalSessionPath } from "./session-path-key.ts";
 import { canonicalSessionPathAsync, outsideThisMachine } from "./session-path-on-this-machine.ts";
 import { type RpcSessionEntry, RpcSessionRegistryError } from "./session-registry-types.ts";
+
+/** Check and publish the identity in the same turn. A resume can learn its id after its entry was reserved. */
+export function assertDurableIdAvailable(
+	entries: Iterable<RpcSessionEntry>,
+	id: string,
+	opening?: RpcSessionEntry,
+): void {
+	for (const entry of entries) {
+		if (entry === opening || entry.speculative || entry.state === "closed") continue;
+		if ((entry.worker?.snapshot?.state.sessionId ?? entry.durableSessionId) === id)
+			throw new RpcSessionRegistryError("session_id_in_use");
+	}
+}
 
 /** Opens between their in-process reservation and their entry, by path: their cross-generation claim is in flight. */
 export type PendingClaims = Map<string, Promise<void>>;
@@ -181,6 +195,11 @@ export function followRunningSession(
 	if (entry.durableSessionId !== undefined && entry.durableSessionId !== sessionId) {
 		const profile = replacementLaunchProfile(entry.profile);
 		if (profile !== undefined) entry.profile = profile;
+	}
+	// A routing handle can survive a replacement. Old launch receipts settle only on their original stream.
+	if (entry.spawns && entry.spawns.durableSessionId !== sessionId) {
+		entry.spawns.retire();
+		entry.spawns = new SessionSpawnInventory(entry, sessionId);
 	}
 	entry.durableSessionId = sessionId;
 	entry.cwd = manager.getCwd();

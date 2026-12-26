@@ -1,5 +1,23 @@
 # Tool Search Builtin Changes
 
+## 2026-12-18 - Index tool promotions during file load (senpi#8934)
+
+### What changed
+
+- `activation-history.ts` registers the existing promotion reducer. `engine/marker-candidates.ts` excludes plain lines that cannot contain the marker. Escaped lines still use the parsed entry.
+
+### Why
+
+- Replaying the catalog used to read each transcript line even when no tool had been promoted.
+
+### Why an extension could not handle it
+
+- The tool-search builtin owns both marker formats and registration identities.
+
+### Expected merge conflict zones
+
+- Promotion parsing and catalog rehydration.
+
 ## 2026-11-23 - Native tool-search default: first-party Anthropic endpoint only, Mythos included (senpi#7257)
 
 ### What changed

@@ -6,7 +6,7 @@ import {
 	type ConfigValue,
 } from "@earendil-works/pi-ai/utils/config-reference";
 import { warnOpaqueConfigEnvironment } from "./config-reference-env.ts";
-import { readConfigReferenceFile } from "./config-reference-file.ts";
+import { type ConfigReferenceFileReader, readConfigReferenceFile } from "./config-reference-file.ts";
 import { rememberResolvedReferenceValue } from "./config-reference-redaction.ts";
 
 export interface ConfigReferenceContext {
@@ -45,6 +45,7 @@ export async function resolveConfigReference(
 	value: ConfigReference,
 	context?: ConfigReferenceContext,
 	env?: Readonly<Record<string, string | undefined>>,
+	readFile: ConfigReferenceFileReader = readConfigReferenceFile,
 ): Promise<string> {
 	const source = configReferenceContext(value, context);
 	assertConfigReferenceAuthority(value, source);
@@ -52,7 +53,7 @@ export async function resolveConfigReference(
 	// trusted source to unknown or extension-supplied objects.
 	if (source === undefined) throw new ConfigReferenceError("configuration value", value, "forbidden");
 	if ("$file" in value) {
-		const text = await readConfigReferenceFile({
+		const text = await readFile({
 			field: source.field,
 			reference: value,
 			baseDir: source.baseDir ?? dirname(source.origin),
@@ -70,7 +71,7 @@ export async function resolveConfigReference(
 	}
 	const parts: string[] = [];
 	for (const part of value.$concat) {
-		parts.push(typeof part === "string" ? part : await resolveConfigReference(part, source, env));
+		parts.push(typeof part === "string" ? part : await resolveConfigReference(part, source, env, readFile));
 	}
 	const result = parts.join("");
 	if (result === "") throw new ConfigReferenceError(source.field, value, "empty");

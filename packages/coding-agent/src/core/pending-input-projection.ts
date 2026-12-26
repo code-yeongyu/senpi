@@ -101,6 +101,43 @@ export function projectPendingInput(input: PendingInput): PendingInputProjection
 	}
 }
 
+const DELIVERY_ID_PREFIX = "delivery:";
+
+/** A message another session sent that waits in this session's queue; the delivery ledger owns it, not the journal. */
+export interface QueuedDelivery {
+	readonly deliveryId: string;
+	readonly text: string;
+	readonly mode: PendingInputMode;
+}
+
+export function isDeliveryProjection(input: PendingInputProjection): boolean {
+	return input.clientMessageId.startsWith(DELIVERY_ID_PREFIX);
+}
+
+/** A delivery stays its sender's, so a surface can copy it but never edit or remove it. */
+export function projectDelivery(
+	{ deliveryId, text, mode }: QueuedDelivery,
+	state: "queued" | "delivered" | "removed",
+): PendingInputProjection {
+	const queued = queuedStatus(mode);
+	const status = {
+		queued: { statusCode: queued.code, statusText: queued.text },
+		delivered: { statusCode: "delivered", statusText: "" },
+		removed: { statusCode: "removed", statusText: "Removed" },
+	} as const;
+	return {
+		clientMessageId: `${DELIVERY_ID_PREFIX}${deliveryId}`,
+		text,
+		requestedMode: mode,
+		revision: 1,
+		supersededVersions: [],
+		state,
+		...status[state],
+		actions: state === "delivered" ? [] : ["copy"],
+		pendingDecoration: state === "queued",
+	};
+}
+
 function queuedStatus(mode: PendingInputMode): { readonly code: PendingInputStatusCode; readonly text: string } {
 	return mode === "steer"
 		? { code: "queued_steer", text: "Steering - reaches the agent at its next step" }

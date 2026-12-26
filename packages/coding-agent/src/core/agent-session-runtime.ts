@@ -25,6 +25,7 @@ import {
 } from "./permission-mode.ts";
 import type { CreateAgentSessionResult } from "./sdk.ts";
 import { assertSessionCwdExists } from "./session-cwd.ts";
+import { foldAtLoad, type HistoryReducer } from "./session-history-reduce.ts";
 import type { SessionHolderEndpoint } from "./session-hold-errors.ts";
 import { holdSessionFile, type SessionHold } from "./session-holders.ts";
 import { SessionManager } from "./session-manager.ts";
@@ -127,6 +128,8 @@ export interface SessionRetryFallbackProfile {
 	readonly fallbackChains: Readonly<Record<string, readonly string[]>>;
 	/** `retry.modelConfigFallback` for this session; omitted keeps the settings value. */
 	readonly modelConfigFallback?: boolean;
+	/** Omitted allows the usual fallback policy. An empty list disallows all switches. */
+	readonly retryReasons?: readonly import("./retry-fallback/session-reasons.ts").SessionRetryReason[];
 }
 
 /** Overlays a session's fallback policy on its settings in memory: never saved, never shared. */
@@ -137,6 +140,7 @@ export function applyRetryFallbackProfile(
 	settingsManager.applyOverrides({
 		retry: {
 			modelFallback: profile.modelFallback,
+			retryReasons: profile.retryReasons ? [...profile.retryReasons] : null,
 			fallbackChains: Object.fromEntries(
 				Object.entries(profile.fallbackChains).map(([key, entries]) => [key, [...entries]]),
 			),
@@ -165,6 +169,22 @@ export type CreateAgentSessionRuntimeFactory = (options: {
 /**
  * Thrown when /import references a JSONL file path that does not exist.
  */
+/** Who asked for a replacement, and which session it is meant for. */
+export interface ReplacementOrigin {
+	/** Refused with `ExpectedSessionReplacedError` when another session is live by then. */
+	readonly expectedSessionId?: string;
+	/** The extension generation whose command context asked. */
+	readonly startedBy?: ExtensionRunner;
+}
+
+/** A replacement named the session it is meant for, and another one was live when its turn came. */
+export class ExpectedSessionReplacedError extends Error {
+	constructor() {
+		super("The session this replacement was meant for is no longer live");
+		this.name = "ExpectedSessionReplacedError";
+	}
+}
+
 export class SessionImportFileNotFoundError extends Error {
 	readonly filePath: string;
 
@@ -304,14 +324,14 @@ export class AgentSessionRuntime {
 		// While a replacement is in flight (or after one failed) the live session is the disposed one:
 		// nothing may rebuild it. The preset is recorded above, and apply() syncs the next replacement to
 		// it before that one goes live. There is no flag to clear: the check is the session itself.
-		if (this._session !== this._disposedSession) {
+		if (!this._retiredSessions.has(this._session)) {
 			this.syncFullAccessTrust(this._session, preset);
 			applyClientPermissionMode(this._session, preset, { announce: true });
 		}
 	}
 
-	/** The session teardownCurrent disposed; it stays the live session only until apply() installs a replacement. */
-	private _disposedSession: AgentSession | undefined;
+	/** Sessions teardownCurrent disposed; one stays the live session only until apply() installs a replacement. */
+	private readonly _retiredSessions = new WeakSet<AgentSession>();
 
 	/**
 	 * Keeps a Full-access-only project trust in step with the preset (senpi#3414, #3420). Leaving Full
@@ -333,7 +353,7 @@ export class AgentSessionRuntime {
 					session.sessionManager.getCwd(),
 				);
 				// The session may have been retired while the decision was read; a retired session is never rebuilt.
-				if (session === this._disposedSession) return;
+				if (this._retiredSessions.has(session)) return;
 				// The trust always follows the preset. The session is rebuilt only when that can change what it loads: a
 				// session whose loader never saw gated content under trust, in a folder that has none now, has nothing to
 				// load or unload either way, and a rebuild would only race the prompt that follows the preset change.
@@ -402,6 +422,7 @@ export class AgentSessionRuntime {
 	setRetryFallback(profile: SessionRetryFallbackProfile): void {
 		const retryFallback = Object.freeze({
 			modelFallback: profile.modelFallback,
+			...(profile.retryReasons ? { retryReasons: Object.freeze([...profile.retryReasons]) } : {}),
 			fallbackChains: Object.freeze(
 				Object.fromEntries(
 					Object.entries(profile.fallbackChains).map(([key, entries]) => [key, Object.freeze([...entries])]),
@@ -496,6 +517,42 @@ export class AgentSessionRuntime {
 		return { cancelled: result?.cancel === true };
 	}
 
+	private replacement: Promise<unknown> = Promise.resolve();
+	private replacementsInTurn = 0;
+
+	/** Whether the session of the extension generation that asks is being replaced, or already was. */
+	isReplacing(startedBy: ExtensionRunner | undefined): boolean {
+		return startedBy !== undefined && (this.replacementsInTurn > 0 || startedBy !== this.session.extensionRunner);
+	}
+
+	/**
+	 * Runs what follows a replacement's before-handlers, one replacement at a time, up to the installed session. The
+	 * live session is compared with `expectedSessionId` in here, before anything is read or written for the new one:
+	 * another replacement can finish while the handlers of this one run. The handlers and `finishSessionReplacement`
+	 * stay outside, because an extension may start a replacement of its own from either.
+	 *
+	 * An extension's replacement never waits. Its session is on its way out as soon as another one has its turn, and
+	 * that one may be waiting for the very handler this call came from. It is answered as cancelled (`undefined`).
+	 */
+	private async replaceInTurn<T>(
+		{ expectedSessionId, startedBy }: ReplacementOrigin,
+		replace: () => Promise<T>,
+	): Promise<{ readonly value: T } | undefined> {
+		if (this.isReplacing(startedBy)) return undefined;
+		this.replacementsInTurn++;
+		const turn = this.replacement
+			.then(async () => {
+				if (expectedSessionId !== undefined && this.session.sessionId !== expectedSessionId)
+					throw new ExpectedSessionReplacedError();
+				return { value: await replace() };
+			})
+			.finally(() => {
+				this.replacementsInTurn--;
+			});
+		this.replacement = turn.catch(() => undefined);
+		return turn;
+	}
+
 	private async teardownCurrent(
 		reason: SessionShutdownEvent["reason"],
 		targetSessionFile?: string,
@@ -540,7 +597,7 @@ export class AgentSessionRuntime {
 		this.beforeSessionInvalidate?.();
 		const replaced = this.session.sessionManager;
 		this.session.dispose();
-		this._disposedSession = this.session;
+		this._retiredSessions.add(this.session);
 		// As in dispose(): the replaced session's tool child has stopped and its commands are swept before replacement.
 		await this.session.whenToolChildClosed();
 		// Nothing writes to the replaced manager once its session is disposed, so the
@@ -616,7 +673,7 @@ export class AgentSessionRuntime {
 			cwdOverride?: string;
 			withSession?: (ctx: ReplacedSessionContext) => Promise<void>;
 			projectTrustContextFactory?: (cwd: string) => ProjectTrustContext;
-		},
+		} & ReplacementOrigin,
 	): Promise<{ cancelled: boolean }> {
 		assertSessionPersistable(this._launchProfile, "switch to a session file");
 		resetTimings("switch");
@@ -626,69 +683,77 @@ export class AgentSessionRuntime {
 		}
 		time("beforeSwitch", "switch");
 
-		const previousSessionFile = this.session.sessionFile;
-		const sessionManager = SessionManager.open(sessionPath, undefined, options?.cwdOverride);
-		await sessionManager.adoptHomeSessionDir();
-		await assertSessionCwdExists(sessionManager, this.cwd);
-		// Held before the current session is torn down: a session being moved fails the switch here.
-		const hold = await holdActiveSession(
-			sessionManager,
-			await wasFlushed(sessionManager),
-			this._launchProfile?.holderEndpoint,
-		);
-		time("open", "switch");
-		try {
-			await this.teardownCurrent("resume", sessionManager.getSessionFile(), sessionManager.getSessionId());
-			await this.apply(
-				await this.createRuntime({
-					cwd: sessionManager.getCwd(),
-					agentDir: this.services.agentDir,
-					sessionManager,
-					sessionStartEvent: { type: "session_start", reason: "resume", previousSessionFile },
-					projectTrustContext: options?.projectTrustContextFactory?.(sessionManager.getCwd()),
-					launchProfile: replacementLaunchProfile(this._launchProfile),
-				}),
-				hold,
+		const replaced = await this.replaceInTurn(options ?? {}, async () => {
+			const previousSessionFile = this.session.sessionFile;
+			const sessionManager = SessionManager.open(sessionPath, undefined, options?.cwdOverride);
+			await sessionManager.adoptHomeSessionDir();
+			await assertSessionCwdExists(sessionManager, this.cwd);
+			// Held before the current session is torn down: a session being moved fails the switch here.
+			const hold = await holdActiveSession(
+				sessionManager,
+				await sessionManager.reduceHistory(hasAssistantReply),
+				this._launchProfile?.holderEndpoint,
 			);
-		} catch (error) {
-			if (this._sessionHold !== hold) hold?.release();
-			throw error;
-		}
+			time("open", "switch");
+			try {
+				await this.teardownCurrent("resume", sessionManager.getSessionFile(), sessionManager.getSessionId());
+				await this.apply(
+					await this.createRuntime({
+						cwd: sessionManager.getCwd(),
+						agentDir: this.services.agentDir,
+						sessionManager,
+						sessionStartEvent: { type: "session_start", reason: "resume", previousSessionFile },
+						projectTrustContext: options?.projectTrustContextFactory?.(sessionManager.getCwd()),
+						launchProfile: replacementLaunchProfile(this._launchProfile),
+					}),
+					hold,
+				);
+			} catch (error) {
+				if (this._sessionHold !== hold) hold?.release();
+				throw error;
+			}
+		});
+		if (replaced === undefined) return { cancelled: true };
 		time("apply", "switch");
 		await this.finishSessionReplacement(options?.withSession);
 		time("rebind", "switch");
 		return { cancelled: false };
 	}
 
-	async newSession(options?: {
-		parentSession?: string;
-		setup?: (sessionManager: SessionManager) => Promise<void>;
-		withSession?: (ctx: ReplacedSessionContext) => Promise<void>;
-	}): Promise<{ cancelled: boolean }> {
+	async newSession(
+		options?: {
+			parentSession?: string;
+			setup?: (sessionManager: SessionManager) => Promise<void>;
+			withSession?: (ctx: ReplacedSessionContext) => Promise<void>;
+		} & ReplacementOrigin,
+	): Promise<{ cancelled: boolean }> {
 		const beforeResult = await this.emitBeforeSwitch("new");
 		if (beforeResult.cancelled) {
 			return beforeResult;
 		}
 
-		const previousSessionFile = this.session.sessionFile;
-		const sessionDir = this.session.sessionManager.getHomeSessionDir();
-		const sessionManager = this.session.sessionManager.isPersisted()
-			? SessionManager.create(this.cwd, sessionDir)
-			: SessionManager.inMemory(this.cwd);
-		if (options?.parentSession) {
-			sessionManager.newSession({ parentSession: options.parentSession });
-		}
+		const replaced = await this.replaceInTurn(options ?? {}, async () => {
+			const previousSessionFile = this.session.sessionFile;
+			const sessionDir = this.session.sessionManager.getHomeSessionDir();
+			const sessionManager = this.session.sessionManager.isPersisted()
+				? SessionManager.create(this.cwd, sessionDir)
+				: SessionManager.inMemory(this.cwd);
+			if (options?.parentSession) {
+				sessionManager.newSession({ parentSession: options.parentSession });
+			}
 
-		await this.teardownCurrent("new", sessionManager.getSessionFile(), sessionManager.getSessionId());
-		await this.apply(
-			await this.createRuntime({
-				cwd: this.cwd,
-				agentDir: this.services.agentDir,
-				sessionManager,
-				sessionStartEvent: { type: "session_start", reason: "new", previousSessionFile },
-				launchProfile: replacementLaunchProfile(this._launchProfile),
-			}),
-		);
+			await this.teardownCurrent("new", sessionManager.getSessionFile(), sessionManager.getSessionId());
+			await this.apply(
+				await this.createRuntime({
+					cwd: this.cwd,
+					agentDir: this.services.agentDir,
+					sessionManager,
+					sessionStartEvent: { type: "session_start", reason: "new", previousSessionFile },
+					launchProfile: replacementLaunchProfile(this._launchProfile),
+				}),
+			);
+		});
+		if (replaced === undefined) return { cancelled: true };
 		if (options?.setup) {
 			await options.setup(this.session.sessionManager);
 			await this.session.refreshContext();
@@ -699,97 +764,102 @@ export class AgentSessionRuntime {
 
 	async fork(
 		entryId: string,
-		options?: { position?: "before" | "at"; withSession?: (ctx: ReplacedSessionContext) => Promise<void> },
+		options?: {
+			position?: "before" | "at";
+			withSession?: (ctx: ReplacedSessionContext) => Promise<void>;
+		} & ReplacementOrigin,
 	): Promise<{ cancelled: boolean; selectedText?: string }> {
 		const position = options?.position ?? "before";
 		const beforeResult = await this.emitBeforeFork(entryId, { position });
 		if (beforeResult.cancelled) {
 			return { cancelled: true };
 		}
-		let targetLeafId: string | null;
-		let selectedText: string | undefined;
+		const replaced = await this.replaceInTurn(options ?? {}, async () => {
+			let targetLeafId: string | null;
+			let selectedText: string | undefined;
 
-		const selectedEntry = await this.session.sessionManager.getEntry(entryId);
-		if (!selectedEntry) {
-			throw new Error("Invalid entry ID for forking");
-		}
-
-		if (position === "at") {
-			targetLeafId = selectedEntry.id;
-		} else {
-			if (selectedEntry.type !== "message" || selectedEntry.message.role !== "user") {
+			const selectedEntry = await this.session.sessionManager.getEntry(entryId);
+			if (!selectedEntry) {
 				throw new Error("Invalid entry ID for forking");
 			}
-			targetLeafId = selectedEntry.parentId;
-			selectedText = extractUserMessageText(selectedEntry.message.content);
-		}
 
-		const previousSessionFile = this.session.sessionFile;
-		if (this.session.sessionManager.isPersisted()) {
-			const currentSessionFile = this.session.sessionFile;
-			if (!currentSessionFile) {
-				throw new Error("Persisted session is missing a session file");
+			if (position === "at") {
+				targetLeafId = selectedEntry.id;
+			} else {
+				if (selectedEntry.type !== "message" || selectedEntry.message.role !== "user") {
+					throw new Error("Invalid entry ID for forking");
+				}
+				targetLeafId = selectedEntry.parentId;
+				selectedText = extractUserMessageText(selectedEntry.message.content);
 			}
-			const sessionDir = this.session.sessionManager.getHomeSessionDir();
-			if (!targetLeafId) {
-				const sessionManager = SessionManager.create(this.cwd, sessionDir);
-				sessionManager.newSession({ parentSession: currentSessionFile });
+
+			const previousSessionFile = this.session.sessionFile;
+			if (this.session.sessionManager.isPersisted()) {
+				const currentSessionFile = this.session.sessionFile;
+				if (!currentSessionFile) {
+					throw new Error("Persisted session is missing a session file");
+				}
+				const sessionDir = this.session.sessionManager.getHomeSessionDir();
+				if (!targetLeafId) {
+					const sessionManager = SessionManager.create(this.cwd, sessionDir);
+					sessionManager.newSession({ parentSession: currentSessionFile });
+					await this.teardownCurrent("fork", sessionManager.getSessionFile(), sessionManager.getSessionId());
+					await this.apply(
+						await this.createRuntime({
+							cwd: this.cwd,
+							agentDir: this.services.agentDir,
+							sessionManager,
+							sessionStartEvent: { type: "session_start", reason: "fork", previousSessionFile },
+							launchProfile: replacementLaunchProfile(this._launchProfile),
+						}),
+					);
+					return selectedText;
+				}
+
+				if (!existsSync(currentSessionFile)) {
+					throw new Error("This session has not been saved yet. Send a message before cloning or forking it.");
+				}
+				const sessionManager = SessionManager.open(currentSessionFile, sessionDir);
+				const forkedSessionPath = await sessionManager.createBranchedSession(targetLeafId);
+				if (!forkedSessionPath) {
+					throw new Error("Failed to create forked session");
+				}
 				await this.teardownCurrent("fork", sessionManager.getSessionFile(), sessionManager.getSessionId());
 				await this.apply(
 					await this.createRuntime({
-						cwd: this.cwd,
+						cwd: sessionManager.getCwd(),
 						agentDir: this.services.agentDir,
 						sessionManager,
 						sessionStartEvent: { type: "session_start", reason: "fork", previousSessionFile },
 						launchProfile: replacementLaunchProfile(this._launchProfile),
 					}),
 				);
-				await this.finishSessionReplacement(options?.withSession);
-				return { cancelled: false, selectedText };
+				return selectedText;
 			}
 
-			if (!existsSync(currentSessionFile)) {
-				throw new Error("This session has not been saved yet. Send a message before cloning or forking it.");
+			const sessionManager = this.session.sessionManager;
+			// The in-memory fork reuses this manager and gets its new id only after the old turn is torn down,
+			// so the replacement is named without an id it does not have yet.
+			await this.teardownCurrent("fork");
+			if (!targetLeafId) {
+				sessionManager.newSession({ parentSession: previousSessionFile });
+			} else {
+				await sessionManager.createBranchedSession(targetLeafId);
 			}
-			const sessionManager = SessionManager.open(currentSessionFile, sessionDir);
-			const forkedSessionPath = await sessionManager.createBranchedSession(targetLeafId);
-			if (!forkedSessionPath) {
-				throw new Error("Failed to create forked session");
-			}
-			await this.teardownCurrent("fork", sessionManager.getSessionFile(), sessionManager.getSessionId());
 			await this.apply(
 				await this.createRuntime({
-					cwd: sessionManager.getCwd(),
+					cwd: this.cwd,
 					agentDir: this.services.agentDir,
 					sessionManager,
 					sessionStartEvent: { type: "session_start", reason: "fork", previousSessionFile },
 					launchProfile: replacementLaunchProfile(this._launchProfile),
 				}),
 			);
-			await this.finishSessionReplacement(options?.withSession);
-			return { cancelled: false, selectedText };
-		}
-
-		const sessionManager = this.session.sessionManager;
-		// The in-memory fork reuses this manager and gets its new id only after the old turn is torn down,
-		// so the replacement is named without an id it does not have yet.
-		await this.teardownCurrent("fork");
-		if (!targetLeafId) {
-			sessionManager.newSession({ parentSession: previousSessionFile });
-		} else {
-			await sessionManager.createBranchedSession(targetLeafId);
-		}
-		await this.apply(
-			await this.createRuntime({
-				cwd: this.cwd,
-				agentDir: this.services.agentDir,
-				sessionManager,
-				sessionStartEvent: { type: "session_start", reason: "fork", previousSessionFile },
-				launchProfile: replacementLaunchProfile(this._launchProfile),
-			}),
-		);
+			return selectedText;
+		});
+		if (replaced === undefined) return { cancelled: true };
 		await this.finishSessionReplacement(options?.withSession);
-		return { cancelled: false, selectedText };
+		return { cancelled: false, selectedText: replaced.value };
 	}
 
 	/**
@@ -799,7 +869,11 @@ export class AgentSessionRuntime {
 	 * @throws {SessionImportFileNotFoundError} When the input path does not exist.
 	 * @throws {MissingSessionCwdError} When the imported session cwd cannot be resolved and no override is provided.
 	 */
-	async importFromJsonl(inputPath: string, cwdOverride?: string): Promise<{ cancelled: boolean }> {
+	async importFromJsonl(
+		inputPath: string,
+		cwdOverride?: string,
+		expectedSessionId?: string,
+	): Promise<{ cancelled: boolean }> {
 		assertSessionPersistable(this._launchProfile, "import a session file");
 		const resolvedPath = resolvePath(inputPath);
 		if (!existsSync(resolvedPath)) {
@@ -825,24 +899,26 @@ export class AgentSessionRuntime {
 			return beforeResult;
 		}
 
-		const previousSessionFile = this.session.sessionFile;
-		reserveSessionWrite(destinationPath);
-		if (!sourceAlreadyStored) {
-			copyFileSync(resolvedPath, destinationPath, constants.COPYFILE_EXCL);
-		}
+		await this.replaceInTurn({ expectedSessionId }, async () => {
+			const previousSessionFile = this.session.sessionFile;
+			reserveSessionWrite(destinationPath);
+			if (!sourceAlreadyStored) {
+				copyFileSync(resolvedPath, destinationPath, constants.COPYFILE_EXCL);
+			}
 
-		const sessionManager = SessionManager.open(destinationPath, sessionDir, cwdOverride);
-		await assertSessionCwdExists(sessionManager, this.cwd);
-		await this.teardownCurrent("resume", sessionManager.getSessionFile(), sessionManager.getSessionId());
-		await this.apply(
-			await this.createRuntime({
-				cwd: sessionManager.getCwd(),
-				agentDir: this.services.agentDir,
-				sessionManager,
-				sessionStartEvent: { type: "session_start", reason: "resume", previousSessionFile },
-				launchProfile: replacementLaunchProfile(this._launchProfile),
-			}),
-		);
+			const sessionManager = SessionManager.open(destinationPath, sessionDir, cwdOverride);
+			await assertSessionCwdExists(sessionManager, this.cwd);
+			await this.teardownCurrent("resume", sessionManager.getSessionFile(), sessionManager.getSessionId());
+			await this.apply(
+				await this.createRuntime({
+					cwd: sessionManager.getCwd(),
+					agentDir: this.services.agentDir,
+					sessionManager,
+					sessionStartEvent: { type: "session_start", reason: "resume", previousSessionFile },
+					launchProfile: replacementLaunchProfile(this._launchProfile),
+				}),
+			);
+		});
 		await this.finishSessionReplacement();
 		return { cancelled: false };
 	}
@@ -897,14 +973,12 @@ export class AgentSessionRuntime {
 
 // A persisted session is written to disk with its first assistant message, so one that has an
 // assistant message and no file was moved away after it was read.
-// Streamed, and stopped at the first assistant message: `getEntries()` held every body of the session at once on every
-// open (omo#15434).
-async function wasFlushed(sessionManager: SessionManager): Promise<boolean> {
-	for await (const entry of sessionManager.entries()) {
-		if (entry.type === "message" && entry.message.role === "assistant") return true;
-	}
-	return false;
-}
+// The reply may precede the last compaction. Remember its presence while the loader sees the whole file.
+const hasAssistantReply: HistoryReducer<boolean> = {
+	initial: () => false,
+	add: (seen, entry) => seen || (entry.type === "message" && entry.message.role === "assistant"),
+};
+foldAtLoad(hasAssistantReply);
 
 async function holdActiveSession(
 	sessionManager: SessionManager,
@@ -964,7 +1038,7 @@ export async function holdRuntimeSession(
 	sessionManager: SessionManager,
 	holderEndpoint?: SessionHolderEndpoint,
 ): Promise<SessionHold | undefined> {
-	return holdActiveSession(sessionManager, await wasFlushed(sessionManager), holderEndpoint);
+	return holdActiveSession(sessionManager, await sessionManager.reduceHistory(hasAssistantReply), holderEndpoint);
 }
 
 export {
