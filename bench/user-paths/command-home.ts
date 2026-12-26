@@ -217,9 +217,10 @@ export async function sampleOmoCommand(
 	session: PathSession,
 	args: readonly string[],
 	check: (output: string) => boolean,
+	base: (home: CommandHome) => readonly string[] = (home) => home.omo,
 ): Promise<void> {
 	const run = async (home: CommandHome): Promise<Measurement> => {
-		const { output, measured } = await home.run([...home.omo, ...args]);
+		const { output, measured } = await home.run([...base(home), ...args]);
 		if (!check(output)) throw new BenchError(`omo ${args.join(" ")} printed ${JSON.stringify(output.slice(0, 500))}`);
 		return measured;
 	};
