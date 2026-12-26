@@ -73,6 +73,19 @@ function markCacheBreakpoint(blocks: ContentBlockParam[], historyStart: number, 
 	}
 }
 
+/**
+ * Join neighbouring text blocks from `from` on. The API finds an earlier cache entry only within 20 blocks before a
+ * breakpoint, so the results of one wide tool turn may not each add blocks of their own (senpi#2988).
+ */
+function joinTextBlocks(blocks: ContentBlockParam[], from: number): void {
+	for (let index = blocks.length - 1; index > from; index--) {
+		const block = blocks[index];
+		const previous = blocks[index - 1];
+		if (block?.type !== "text" || previous?.type !== "text") continue;
+		blocks.splice(index - 1, 2, { type: "text", text: previous.text + block.text });
+	}
+}
+
 export function buildPromptBlocks(
 	context: Context,
 	customToolNameToSdk?: ReadonlyMap<string, string>,
@@ -100,7 +113,10 @@ export function buildPromptBlocks(
 		const replayedImages = replayHistoryImages(history, (name) => mapPiToolNameToSdk(name, customToolNameToSdk), {
 			inProgressTurn: continuesTurn,
 		});
+		let afterToolResult = false;
 		for (const [index, message] of history.entries()) {
+			const continuesToolResults = afterToolResult;
+			afterToolResult = message.role === "toolResult";
 			if (message.role === "user") {
 				pushPrefix("USER:");
 				if (!appendContentBlocks(blocks, replayedImages.history.get(index) ?? message.content))
@@ -121,6 +137,7 @@ export function buildPromptBlocks(
 			if (!appendContentBlocks(blocks, replayedImages.history.get(index) ?? message.content))
 				pushText("(see attached image)");
 			neutralizeToolResultText(blocks, toolResultStart);
+			joinTextBlocks(blocks, toolResultStart - (continuesToolResults ? 2 : 1));
 		}
 		if (options.cacheBreakpoint !== undefined) markCacheBreakpoint(blocks, historyStart, options.cacheBreakpoint);
 		pushText(CONVERSATION_HISTORY_CLOSER);
