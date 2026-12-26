@@ -1236,8 +1236,7 @@ export function createCliRuntimeFactory(
 		markSwitch("createSession");
 		timer.mark("create_session");
 		const cliThinkingOverride = runtimeParsed.thinking !== undefined || cliThinkingFromModel;
-		// A session reopened on its fallback keeps that level for the return to the original.
-		if (created.session.model && cliThinkingOverride && created.session.fallbackOriginalSelector === undefined) {
+		if (created.session.model && cliThinkingOverride) {
 			// senpi#2395: re-apply the level the CLI asked for, so a clamp keeps its requested level and reason.
 			const selection = created.session.thinkingSelection as ClampedThinkingSelection | undefined;
 			created.session.setThinkingLevel(selection?.requested ?? created.session.thinkingLevel);

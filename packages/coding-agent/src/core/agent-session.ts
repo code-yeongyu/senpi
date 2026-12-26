@@ -474,7 +474,7 @@ import {
 	usageLimitScope,
 } from "./retry-fallback/usage-limit.ts";
 import { type FallbackRungFailure, recordRungFailure } from "./retry-fallback/exhaustion.ts";
-import { limitAfterFailure, limitedUntil, limitResetAt } from "./retry-fallback/limit-reset.ts";
+import { limitResetAt, statedLimitReset } from "./retry-fallback/limit-reset.ts";
 import { validateFallbackChains } from "./retry-fallback/validate.ts";
 import { nextRetryWait, type RetryWait } from "./retry-wait.ts";
 import {
@@ -520,7 +520,6 @@ import {
 	SessionManager,
 	type SessionRecoveryCause,
 	sessionEntryToContextMessages,
-	trailingFallbackWindow,
 } from "./session-manager.ts";
 import { findSessionBrief } from "./session-brief.ts";
 import { PAGE_ID_MARK, RESIDENT_STRING_PREFIX } from "./session-resident-store.ts";
@@ -2437,13 +2436,12 @@ export class AgentSession {
 			cooldowns: this._selectorCooldowns,
 			circuits: this._fallbackCircuits,
 			logger: fallbackLogger,
-			switchModel: async (model, thinking, reason, originalLoginId) => {
+			switchModel: async (model, thinking, reason) => {
 				const from = this.model ? `${this.model.provider}/${this.model.id}` : undefined;
 				await this._switchActiveModel(model, {
 					persistDefault: false,
 					appendSessionEntry: true,
 					entryReason: reason,
-					originalLoginId,
 					origin: { source: reason },
 					emitModelSelect: true,
 					modelSelectSource: reason,
@@ -5736,7 +5734,7 @@ export class AgentSession {
 			onCleared: (sel: string) => {
 				this._selectorCooldowns.clear(sel);
 				this._fallbackCircuits.close(sel);
-				this._retryFallback.noteLimitLifted(sel);
+				this._retryFallback.forgetStatedReset(sel);
 			},
 			emit: (event) => {
 				if (event.type === "retry_probe_scheduled") {
@@ -11548,67 +11546,6 @@ export class AgentSession {
 		return atHardLimit || overProactiveThreshold;
 	}
 
-	/** Until when the answers `branch` records leave `selector` limited, by the rules an open session follows. */
-	private _recordedLimit(selector: string, branch: readonly SessionEntry[]): number | undefined {
-		let until: number | undefined;
-		for (const entry of branch) {
-			if (entry.type !== "message" || entry.message.role !== "assistant") continue;
-			const { message } = entry;
-			const asked = this._retryFallback.askedModel(message);
-			const failed = message.stopReason === "error";
-			const spentAccount =
-				failed &&
-				selector.startsWith(`${asked.provider}/`) &&
-				this._retryFallback.limitScope(message) === "account";
-			if (baseSelector(asked) !== selector && !spentAccount) continue;
-			if (failed)
-				until = limitAfterFailure(until, limitedUntil(message, message.timestamp), message.timestamp);
-			else if (message.stopReason !== "aborted") until = undefined;
-		}
-		return until;
-	}
-
-	/**
-	 * Continue a session that was closed on its fallback there, when the original would have to shorten the conversation.
-	 * The return then follows the same rules as in a session that stayed open. An original that is not limited,
-	 * or a fallback that cannot hold the conversation either, leaves the session on its original.
-	 */
-	async resumeOnFallback(): Promise<void> {
-		const original = this.model;
-		const window = trailingFallbackWindow(this.sessionManager.getBranchStructure());
-		if (!original || !window) return;
-		if (original.provider !== window.original.provider || original.id !== window.original.modelId) return;
-		const fallback = this._modelRuntime.getModel(window.current.provider, window.current.modelId);
-		if (!fallback || !this._wouldCompactOn(original)) return;
-		try {
-			this._assertSwitchFits(fallback, this._getSwitchFitCharge(fallback));
-		} catch (error) {
-			if (error instanceof ModelUsabilityBudgetError) return;
-			throw error;
-		}
-		// Credits answers recorded under a shared request id to the original, not to its alias sibling (senpi#9580).
-		this._retryFallback.noteRequested(original);
-		const limited = this._recordedLimit(formatSelector(original), await this.sessionManager.getBranch());
-		if (limited === undefined || this._fallbackWallNow() >= limited) return;
-		const thinking = await this._retryFallback.resumeEpisode(
-			{ model: original, thinkingLevel: this.thinkingLevel },
-			fallback,
-			limited,
-			window.originalLoginId,
-		);
-		if (thinking === undefined) return;
-		await this._switchActiveModel(fallback, {
-			persistDefault: false,
-			appendSessionEntry: false,
-			origin: { source: "fallback" },
-			emitModelSelect: false,
-			modelSelectSource: "fallback",
-			invalidateCompaction: true,
-			ephemeralThinkingLevel: thinking,
-			allowDeferral: false,
-		});
-	}
-
 	/**
 	 * Reported tokens per estimated token, never below 1 (senpi#3447): the reported
 	 * live context when it is above the per-message estimate, the estimate otherwise.
@@ -11978,26 +11915,22 @@ export class AgentSession {
 	 * observable on one path and invisible on its sibling.
 	 */
 	private _assertModelUsableForSwitch(model: Model<Api>, charge: SwitchFitCharge): void {
+		const admission = this._modelSwitchAdmission();
 		try {
-			this._assertSwitchFits(model, charge);
+			// #1873: a live switch only has to fit the next single request. Speculation
+			// runs after the switch is admitted and cannot shrink a transcript it has not
+			// been admitted to yet - the reasoning #1339 applied to resume, which this
+			// extends to the switch path. The cold-start floor (`start`) keeps charging
+			// the lead, because there it is a property of the model, not of a transcript.
+			this.assertModelUsable(model, charge.liveContextTokens, {
+				admission,
+				includeSpeculationLead: admission === "start",
+				keptFirstMessageTokens: admission === "switch" ? this._switchKeptFirstMessageTokens(charge) : 0,
+			});
 		} catch (error) {
 			this._recordRejectedModelChange(model, error);
 			throw error;
 		}
-	}
-
-	private _assertSwitchFits(model: Model<Api>, charge: SwitchFitCharge): void {
-		const admission = this._modelSwitchAdmission();
-		// #1873: a live switch only has to fit the next single request. Speculation
-		// runs after the switch is admitted and cannot shrink a transcript it has not
-		// been admitted to yet - the reasoning #1339 applied to resume, which this
-		// extends to the switch path. The cold-start floor (`start`) keeps charging
-		// the lead, because there it is a property of the model, not of a transcript.
-		this.assertModelUsable(model, charge.liveContextTokens, {
-			admission,
-			includeSpeculationLead: admission === "start",
-			keptFirstMessageTokens: admission === "switch" ? this._switchKeptFirstMessageTokens(charge) : 0,
-		});
 	}
 
 	private async _setModel(
@@ -12104,8 +12037,7 @@ export class AgentSession {
 		promptTokens = 0,
 	): Promise<void> {
 		try {
-			// A model picked by hand waits for this turn's compaction, and a return would discard it.
-			if (!this._pendingModelSwitch) await this._retryFallback.maybeRestorePrimary(boundary, promptTokens);
+			await this._retryFallback.maybeRestorePrimary(boundary, promptTokens);
 			await this._retryFallback.rerouteAroundOpenCircuit();
 		} catch (error) {
 			this._retryFallback.clear();
@@ -12119,7 +12051,6 @@ export class AgentSession {
 			persistDefault: boolean;
 			appendSessionEntry: boolean;
 			entryReason?: "fallback" | "fallback-revert";
-			originalLoginId?: string;
 			/** Recorded on the `model_change` entry, the event and the session log (senpi#2870). */
 			origin: ModelChangeOrigin;
 			emitModelSelect: boolean;
@@ -12230,7 +12161,7 @@ export class AgentSession {
 					opts.entryReason,
 					previousModel?.provider,
 					previousModel?.id,
-					{ origin: opts.origin, duringTurn, originalLoginId: opts.originalLoginId },
+					{ origin: opts.origin, duringTurn },
 				);
 			}
 			if (opts.persistDefault) this.settingsManager.setDefaultModelAndProvider(model.provider, model.id);
@@ -16222,7 +16153,7 @@ export class AgentSession {
 				const switched = await this._retryFallback.tryFallback(reason, {
 					...failure,
 					errorCause: message.errorCause,
-					limitedUntil: limitedUntil(message, this._fallbackWallNow()),
+					limitResetAt: statedLimitReset(message, this._fallbackWallNow()),
 				});
 				if (switched) this._resetSameModelAttemptTime();
 				return switched;

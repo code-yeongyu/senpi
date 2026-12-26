@@ -9,10 +9,11 @@ type RecoveryDeps = Pick<RetryFallbackControllerDeps, "recoveryRevision" | "cool
  * A billing pin assumes the original's account cannot recover by retrying it. A sign-in changes
  * that account, so when the original provider's login id moved since the episode began, the
  * billing pin and the original's cooldown, unusable mark and circuit are released and the
- * existing revert path tries it once; answers whether that happened. A still-dead original falls back again and pins with the
- * fresh id. The caller reads the store at a turn boundary only while a billing pin holds or a
- * return that would shorten the conversation waits; the other read records the starting id when an
- * episode begins. A token refresh keeps the id or drops it to "", and
+ * existing revert path tries it once; answers whether that happened. A still-dead original falls
+ * back again and pins with the fresh id. The caller reads the store at a turn boundary only while a
+ * billing pin holds or a return waits for a stated reset; the other read is `applyCandidate`
+ * (controller.ts), once when an episode begins at its first fallback switch, to record the starting
+ * id. A token refresh keeps the id or drops it to "", and
  * an id that is gone ("") is no sign-in, so neither releases (senpi#4099).
  */
 export async function releaseOnCredentialChange(

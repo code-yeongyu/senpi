@@ -312,8 +312,6 @@ export interface ModelChangeEntry extends SessionEntryBase {
 	/** The model active before a fallback window, retained for restart restoration. */
 	originalProvider?: string;
 	originalModelId?: string;
-	/** On a `fallback`: the random id of the original provider's sign-in, so a reopen notices a newer one. */
-	originalLoginId?: string;
 	/** What made the switch (senpi#2870); omitted by entries written before it was recorded. */
 	source?: ModelChangeSource;
 	/** Who issued it, where known: an extension path, an RPC client, the picker used. */
@@ -857,45 +855,6 @@ function getSessionContextSettings(
 	}
 
 	return { thinkingLevel, thinkingSelection, configurationUpdate, model };
-}
-
-interface FallbackWindow {
-	readonly original: { readonly provider: string; readonly modelId: string };
-	readonly current: { readonly provider: string; readonly modelId: string };
-	readonly originalLoginId: string | undefined;
-}
-
-/** The fallback `path` ends in, when no return, manual switch or later answer from the original closed it. */
-export function trailingFallbackWindow(path: readonly SessionEntry[]): FallbackWindow | undefined {
-	let window: FallbackWindow | undefined;
-	for (const entry of path) {
-		if (window && entry.type === "message" && entry.message.role === "assistant") {
-			const { stopReason, model } = entry.message;
-			const provider = normalizeProviderId(entry.message.provider);
-			const { original, current } = window;
-			// A provider may answer under another id than the catalog's: such an answer is the original's when only it fits.
-			const byOriginal =
-				provider === original.provider &&
-				(model === original.modelId || (provider !== current.provider && model !== current.modelId));
-			if (byOriginal && stopReason !== "error" && stopReason !== "aborted") window = undefined;
-			continue;
-		}
-		if (entry.type !== "model_change") continue;
-		if (entry.reason !== "fallback") {
-			window = undefined;
-			continue;
-		}
-		if (!window && !(entry.originalProvider && entry.originalModelId)) continue;
-		window = {
-			original: window?.original ?? {
-				provider: normalizeProviderId(entry.originalProvider ?? ""),
-				modelId: entry.originalModelId ?? "",
-			},
-			current: { provider: normalizeProviderId(entry.provider), modelId: entry.modelId },
-			originalLoginId: entry.originalLoginId ?? window?.originalLoginId,
-		};
-	}
-	return window;
 }
 
 /**
@@ -2994,11 +2953,7 @@ export class SessionManager {
 		reason?: "fallback" | "fallback-revert",
 		originalProvider?: string,
 		originalModelId?: string,
-		attribution?: {
-			readonly origin: ModelChangeOrigin;
-			readonly duringTurn: boolean;
-			readonly originalLoginId?: string;
-		},
+		attribution?: { readonly origin: ModelChangeOrigin; readonly duringTurn: boolean },
 	): string {
 		const entry: ModelChangeEntry = {
 			type: "model_change",
@@ -3010,7 +2965,6 @@ export class SessionManager {
 			reason,
 			originalProvider,
 			originalModelId,
-			...(attribution?.originalLoginId === undefined ? {} : { originalLoginId: attribution.originalLoginId }),
 			...(attribution === undefined ? {} : { source: attribution.origin.source }),
 			...(attribution?.origin.actor === undefined ? {} : { actor: attribution.origin.actor }),
 			...(attribution?.duringTurn ? { duringTurn: true } : {}),

@@ -31,8 +31,8 @@ export type FallbackScope = "turn" | "session";
 export type FallbackRevertCause = "fallback-unusable";
 export type CircuitFailure = Pick<AssistantMessage, "errorMessage" | "errorCause"> & {
 	retryAfterMs?: number;
-	/** Until when the failed answer's limit holds the model (`limitedUntil`); absent when it is no limit. */
-	limitedUntil?: number;
+	/** The reset still ahead that the failed answer's limit stated (`statedLimitReset`). */
+	limitResetAt?: number;
 };
 /** A rung the switch refused during a fallback walk: its selector and the guard's message. */
 export interface FallbackRungRefusal {
@@ -68,13 +68,7 @@ export interface RetryFallbackControllerDeps {
 	/** Chain-entry circuits shared with every session in the process on the same agent dir. */
 	circuits?: FallbackCircuitAccess;
 	logger: FallbackLogger;
-	/** `originalLoginId`: the original provider's login id when the episode began, kept for a reopened session. */
-	switchModel(
-		model: Model<Api>,
-		thinking: ThinkingLevel,
-		reason: "fallback" | "fallback-revert",
-		originalLoginId?: string,
-	): Promise<void>;
+	switchModel(model: Model<Api>, thinking: ThinkingLevel, reason: "fallback" | "fallback-revert"): Promise<void>;
 	/** True when `switchModel` refused this candidate itself (e.g. its window cannot hold the session), so the next rung may still fit. */
 	isCandidateRefusal?(error: unknown): boolean;
 	emit(

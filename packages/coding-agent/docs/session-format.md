@@ -286,8 +286,6 @@ Emitted when the user switches models mid-session. The latest entry is the selec
 
 `source` says what made the switch: `command` (a typed `/model`), `picker` (the model or favorites picker), `cycle` (the favorites cycle key), `control` (a terminal's control endpoint), `rpc` (RPC `set_model`, `cycle_model` and `set_fast_mode`; `actor` names the latter two), `app-server` (retained for historical entries from the retired compatibility mode), `extension` (`actor` is the extension path), `provider-login`, `fallback`, `fallback-revert`, `held-switch` (a switch held until compaction made room; `actor` names what first asked for it), `restore`, or `sdk` (an SDK caller that named none). `actor` says who issued it where that is known. `duringTurn: true` marks a switch that landed while a turn was streaming; the terminal shows those as a transcript row. Entries written before these fields existed omit them. A `thinking_level_change` written because a switch re-applied the model's level carries the same `triggerSource` and `triggerActor`.
 
-A switch to a fallback model has `"reason":"fallback"`, and the return `"reason":"fallback-revert"`. `originalLoginId` on a fallback is the random id of the original provider's last sign-in (empty when there was none), never key material; a reopened session compares it to notice a newer sign-in.
-
 ### ThinkingLevelChangeEntry
 
 Emitted when the user changes the thinking/reasoning level.
