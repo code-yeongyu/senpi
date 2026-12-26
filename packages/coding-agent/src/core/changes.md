@@ -1,3 +1,21 @@
+## 2026-12-26 - Taking back queued input leaves other messages queued (senpi#9591)
+
+### What changed
+
+- `agent-session.ts`: `clearQueue({ inputOnly: true })` removes only queued input. Without the option it empties every queue, as before.
+
+### Why
+
+- A message of another session or a notice was dropped with the typed ones, although its sender had been told that it is queued.
+
+### Why an extension could not handle it
+
+- The queues belong to the session.
+
+### Expected merge conflict zones
+
+- LOW: `clearQueue`.
+
 ## 2026-12-25 - Extension grants are described without examples
 
 ### What changed
