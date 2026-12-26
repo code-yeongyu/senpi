@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { type FSWatcher, watch } from "node:fs";
 import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
+import { closeWatcher } from "../utils/fs-watch.ts";
 import { errorCode } from "./extensions/builtin/terminal/lease-file.ts";
 import { sessionFenceFile } from "./session-write-fence.ts";
 
@@ -175,7 +176,7 @@ export function stopKeepingHolderRecord(record: string): void {
 	heldRecords.delete(record);
 	for (const [path, { watcher, records }] of watches) {
 		if (!records.delete(record) || records.size > 0) continue;
-		watcher.close();
+		closeWatcher(watcher);
 		watches.delete(path);
 	}
 	if (heldRecords.size > 0 || pendingPutBack === undefined) return;

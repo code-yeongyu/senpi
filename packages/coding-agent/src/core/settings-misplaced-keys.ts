@@ -11,6 +11,7 @@ const RETRY_KEY_HINTS = {
 	maxRetries: true,
 	baseDelayMs: true,
 	maxAgentDelayMs: true,
+	maxSameModelWaitMs: true,
 	provider: false,
 	providers: false,
 	modelFallback: true,

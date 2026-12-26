@@ -1,3 +1,168 @@
+## 2026-12-25 - Extension grants are described without examples
+
+### What changed
+
+- `types.ts`: the comment on `session.grants` names no extension grant.
+
+### Why
+
+- A grant the engine does not enforce has an effect only where an extension checks it.
+
+### Why an extension could not handle it
+
+- The text and the constants are the engine's own.
+
+### Expected merge conflict zones
+
+- LOW: the changed comment.
+
+## 2026-12-25 - A command context's replacement names its generation (senpi#9665)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/runner.ts`, `packages/coding-agent/src/core/extensions/types.ts`: a command context's replacement says which extension generation asked (`startedBy`).
+
+### Why
+
+- The runtime has to tell an extension whose session is being replaced from a client: the extension's replacement is cancelled, a client's waits its turn.
+
+### Why an extension could not handle it
+
+- The runner hands the call on; an extension cannot know that its session is being replaced.
+
+### Expected merge conflict zones
+
+- LOW: the `newSession`, `fork` and `switchSession` lines in `createCommandContext`.
+
+## 2026-12-25 - Every summary call of a compaction writes a usage row (senpi#7686)
+
+### What changed
+
+- `types.ts`, `runner.ts`: `ctx.recordUsage(kind, model, usage)`.
+
+### Why
+
+- The calls behind a compaction left no usage in the session file, so session statistics missed them.
+
+### Why an extension could not handle it
+
+- Extensions could append custom entries only, which no usage total counts.
+
+### Expected merge conflict zones
+
+- LOW: the context action lists in `types.ts` and `runner.ts`.
+
+## 2026-12-23 - `ctx.compact({ continuesRun })` (senpi#9528)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/types.ts`: `CompactOptions.continuesRun` says that the caller goes on with the stopped run in `onComplete`. The session records that run as cut until then.
+
+### Why
+
+- The session cannot know from the abort alone that a continuation is owed, so a host that ended meanwhile lost the run.
+
+### Why an extension could not handle it
+
+- Only the session core writes the lifecycle record a reopen reads.
+
+### Expected merge conflict zones
+
+- LOW: `CompactOptions`.
+
+## 2026-12-22 - `getImageSettings` returns the historical image limit (senpi#9482)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/types.ts`: `getImageSettings()` has an optional `maxHistoricalImages`.
+
+### Why
+
+- The builtin compaction applies the same image settings as a turn.
+
+### Why an extension could not handle it
+
+- This is the extension contract itself.
+
+### Expected merge conflict zones
+
+- LOW: the two `getImageSettings` members in `packages/coding-agent/src/core/extensions/types.ts`.
+
+## 2026-12-22 - input and before_agent_start handlers run under the event handler budget (senpi#9470)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/runner.ts`: `emitInput` and `emitBeforeAgentStart` use the budgeted handler walk, with waits of their own that `releaseStalledPreflightHandlers()` releases.
+- `packages/coding-agent/src/core/extensions/handler-budget.ts`: `HeldHandlerWaits.releaseStalled()` releases only handlers whose warning was already reported.
+
+### Why
+
+- Both events were awaited without a limit or a log line while the prompt held its start claim.
+
+### Why an extension could not handle it
+
+- The host decides how long it waits for a handler.
+
+### Expected merge conflict zones
+
+- MEDIUM: the bodies of `emitInput` and `emitBeforeAgentStart` in `packages/coding-agent/src/core/extensions/runner.ts`.
+- LOW: `HeldHandlerWaits` in `packages/coding-agent/src/core/extensions/handler-budget.ts`.
+
+## 2026-12-21 - Treat finalized runtime snapshots as stat-identity settled on first launch (senpi#9368)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/extension-source-identity.ts`: add `isInFinalizedRuntimeSnapshot()` (memoized ancestor check for a valid `runtime-snapshot.json` marker outside `.tmp-*` staging directories) so freshly materialized files inside a finalized immutable runtime snapshot settle immediately for stat-identity caching while preserving `RACY_TIMESTAMP_MS` (2,000 ms) for user-edited and staging files.
+- `scripts/realm-census.json`: classify `extension-source-identity.ts#finalizedSnapshotDir` as `per-copy-safe`.
+
+### Why
+
+- Once cold Bun startup completes in under 2 seconds, newly materialized snapshot files were still within `RACY_TIMESTAMP_MS`, causing all 250 `cache/extension-modules/*.json` entries to omit `identity` on cold launch and be re-hashed and rewritten on Warm #1 (+39.9 ms). Finalized snapshots are atomically renamed and immutable, so settling their stat identity immediately eliminates all 250 Warm #1 cache rewrites without weakening staleness detection for user-edited files (#9215).
+
+### Why an extension could not handle it
+
+- `extension-source-identity.ts` runs inside the extension loader's prepared-source cache before extension factories execute.
+
+### Expected merge conflict zones
+
+- LOW: `sourceIdentityOf()` and `forgetVerifiedSources()` in `extension-source-identity.ts`, plus one entry in `scripts/realm-census.json`.
+
+## 2026-12-21 - Reserve Python builtins and scope in eval bindings (senpi#9357)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/kernel-prelude.ts`: `isKernelGlobalReserved` reserves public Python 3 builtins and the opt-in JS `scope` helper, so standalone eval bindings and tool kernel preludes cannot shadow them.
+
+### Why
+
+- A binding or prelude named `len`, `open`, `list`, `Exception` or `scope` was accepted and silently replaced the Python builtin in every Python cell or the JS `scope()` helper.
+
+### Why an extension could not handle it
+
+- Only the host's eval-binding registry and kernel-prelude projection own the reserved-name check for every language.
+
+### Expected merge conflict zones
+
+- LOW: the reserved-name sets and `isKernelGlobalReserved` in `packages/coding-agent/src/core/extensions/kernel-prelude.ts`.
+
+## 2026-12-20 - Assemble Bun import replacements once (senpi#9247)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/bun-extension-importer.ts` walks sorted import edits from left to right and joins the untouched source spans with their replacements.
+
+### Why
+
+- Rebuilding the entire module around each import delayed the first editable prompt for large extensions.
+
+### Why an extension could not handle it
+
+- The Bun importer prepares the module before extension code runs.
+
+### Expected merge conflict zones
+
+- LOW: edit assembly in `prepare`. Keep all offsets relative to the original source and strip the shebang after the join.
+
 ## 2026-12-20 - Expose resource lifetimes to eval bindings
 
 ### What changed

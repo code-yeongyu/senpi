@@ -30,6 +30,8 @@ import type { RpcHostTrimmedEvent } from "./rpc-host-lifecycle-types.ts";
 
 export const ZERO_SESSION_TRIM_TICK_MS = 1_000;
 export const ZERO_SESSION_TRIM_MIN_INTERVAL_MS = 60_000;
+/** Upper bound on busy-host GC trim cooldown so one long GC pause cannot lock out trims for minutes (senpi#7966). */
+export const MAX_BUSY_TRIM_INTERVAL_MS = 120_000;
 /** With sessions still open, a collection runs only once the footprint grew this much past the last one's result. */
 export const TRIM_GROWTH_BYTES = 2 * 1024 * 1024 * 1024;
 /** A busy-host trim waits at least this many times the previous collection's pause. */
@@ -47,6 +49,8 @@ export interface ZeroSessionTrimmerOptions {
 	readonly readFootprint?: () => ProcessFootprint;
 	/** Runs one full collection; `false` when the runtime exposes none. */
 	readonly collect?: () => boolean;
+	/** Optional hook to release resident session memory right before a full collection (senpi#7966). */
+	readonly onBeforeTrim?: () => void;
 }
 
 interface PendingTrim {
@@ -77,11 +81,18 @@ export class ZeroSessionTrimmer {
 	private baselineBytes: number;
 	private timer: ReturnType<typeof setTimeout> | undefined;
 	private started = false;
+	private beforeTrim: (() => void) | undefined;
 
 	constructor(options: ZeroSessionTrimmerOptions) {
 		this.options = options;
 		this.now = options.now ?? Date.now;
 		this.baselineBytes = this.readFootprint().bytes;
+		this.beforeTrim = options.onBeforeTrim;
+	}
+
+	/** Installs or replaces the pre-collection hook invoked right before full GC (senpi#7966). */
+	setBeforeTrim(fn: (() => void) | undefined): void {
+		this.beforeTrim = fn;
 	}
 
 	/**
@@ -175,12 +186,15 @@ export class ZeroSessionTrimmer {
 	}
 
 	private busyIntervalElapsed(): boolean {
-		return this.intervalElapsed(
+		const intervalMs = Math.min(
+			MAX_BUSY_TRIM_INTERVAL_MS,
 			Math.max(ZERO_SESSION_TRIM_MIN_INTERVAL_MS, this.lastPauseMs * DECLINE_TRIM_PAUSE_FACTOR),
 		);
+		return this.intervalElapsed(intervalMs);
 	}
 
 	private trim(sessions: number): void {
+		this.beforeTrim?.();
 		const beforeBytes = this.readFootprint().bytes;
 		const monotonicNow = this.options.monotonicNow ?? performance.now.bind(performance);
 		const startedAt = monotonicNow();

@@ -47,6 +47,7 @@ import {
 import { createEvalTool } from "./tool/eval-tool.ts";
 import { renderEvalCall, renderEvalResult } from "./tool/render.ts";
 import type { NestedToolRenderers } from "./tool/tool-widgets.ts";
+import type { EvalLanguage } from "./tool/types.ts";
 import { observeModelWrites } from "./written-files/model-writes.ts";
 
 // session_before_switch / session_before_fork are veto points another extension can cancel, so they never
@@ -57,6 +58,7 @@ type SessionLifecycleEvent = (typeof SESSION_LIFECYCLE_EVENTS)[number];
 
 type CodemodeEvent =
 	| SessionLifecycleEvent
+	| "session_before_reload"
 	| "session_stop"
 	| "model_select"
 	| "turn_start"
@@ -303,7 +305,25 @@ export default function senpiCodemode(pi: CodemodeExtensionAPI, options: SenpiCo
 		await previousCells?.dispose();
 		const generation = manager.beginReplacement();
 		const handles = new HandleRegistry({ ownerSessionId: ctx.sessionManager.getSessionId() });
-		const runtime = await createRuntime(pi, ctx, event, complete, options, handles);
+		const runtime = await createRuntime(
+			pi,
+			ctx,
+			event,
+			complete,
+			{
+				...(options.createSessionManager === undefined
+					? {}
+					: { createSessionManager: options.createSessionManager }),
+				...(bindings === undefined
+					? {}
+					: {
+							onKernelStarted: (language: EvalLanguage) => {
+								if (language === "js" || language === "py") bindings.resetKernel(language);
+							},
+						}),
+			},
+			handles,
+		);
 		const replaced = await manager.replace(generation, runtime.manager);
 		if (!replaced) {
 			handles.dispose();
@@ -338,6 +358,16 @@ export default function senpiCodemode(pi: CodemodeExtensionAPI, options: SenpiCo
 		registerEvalForRuntime(runtime, activeModelId, cellManager, handles);
 	};
 	pi.on("session_start", async (event, ctx) => await recovery.runStart(event, ctx));
+	// A reload disposes every kernel, so it would cut a running cell between two of its side effects.
+	pi.on("session_before_reload", () => {
+		const cells = activeCells?.unfinishedCells() ?? [];
+		if (cells.length === 0) return undefined;
+		const names = cells.map((cell) => `${cell.cellId} (${cell.language})`).join(", ");
+		return {
+			cancel: true,
+			reason: `${cells.length} eval cell(s) not finished: ${names} - wait for them to finish or stop them (eval action "stop") before reloading.`,
+		};
+	});
 	pi.on("session_shutdown", async (event) => {
 		if (isReloadShutdownEvent(event)) recovery.sessionReloadShutdown();
 		else recovery.sessionEnded();

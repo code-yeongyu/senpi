@@ -1,5 +1,23 @@
 # Tool Call Middleware Changes
 
+## 2026-12-23 - Tool calls written as text read their arguments once (senpi#9550)
+
+### What changed
+
+- `packages/ai/src/tool-call-middleware/stream-wrapper-shared.ts`: `StreamMessageProjection` keeps one `StreamingJsonAccumulator` per open call. `finalizeDanglingToolCalls` takes the arguments of an unfinished call from one full parse of its text.
+
+### Why
+
+- Every piece parsed all of the text so far.
+
+### Why an extension could not handle it
+
+- The projection wraps the provider stream inside `packages/ai`.
+
+### Expected merge conflict zones
+
+- LOW: `startToolCall`, `updateToolCall` and `endToolCall` in `stream-wrapper-shared.ts`.
+
 ## 2026-12-17 - Text protocol input (#8834)
 ### What changed
 - `packages/ai/src/tool-call-middleware/context-transformer.ts` projects unsupported media before text formatting.

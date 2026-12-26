@@ -35,6 +35,34 @@ describe("PythonKernel lifecycle regressions", () => {
 		}
 	});
 
+	it("notifies for every fresh interpreter spawn, including reset", async () => {
+		const children = [new FakeChild(), new FakeChild()];
+		let spawned = 0;
+		const started = PythonKernel.start({
+			interpreterPath: "python3",
+			sessionId: "spawn-notify-session",
+			cwd: process.cwd(),
+			connection: { port: 1, token: "t" },
+			onKernelStarted: () => {
+				spawned++;
+			},
+			spawnProcess: () => {
+				const child = children.shift();
+				if (child === undefined) throw new Error("unexpected Python spawn");
+				return child;
+			},
+		});
+		children[0]?.emitMessage({ type: "ready" });
+		const kernel = await started;
+		try {
+			expect(spawned).toBe(1);
+			await kernel.reset();
+			expect(spawned).toBe(2);
+		} finally {
+			await kernel.close();
+		}
+	});
+
 	it("starts work after a timeout only after the retired child is replaced", async () => {
 		vi.useFakeTimers();
 		const first = new FakeChild({ autoReady: false, autoRun: false });

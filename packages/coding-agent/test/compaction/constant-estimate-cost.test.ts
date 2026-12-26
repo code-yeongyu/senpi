@@ -1,6 +1,7 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { UserMessage } from "@earendil-works/pi-ai";
 import { describe, expect, it } from "vitest";
+import { weightedChars } from "../../src/core/string-token-weight.ts";
 import { markTransientMessage } from "../../src/core/compaction/estimate-cache-key.ts";
 import { estimateTokens } from "../../src/core/compaction/index.ts";
 import { estimateTotalTokens } from "../../src/core/compaction/overflow-retry.ts";
@@ -73,5 +74,11 @@ describe("constant-time base token estimates (senpi#8979)", () => {
 		expect(estimateTokens(message)).toBe(128);
 		message.content = "/".repeat(512);
 		expect(estimateTokens(message)).toBe(512);
+	});
+
+	it("weights a 10 MB unbroken base64 string iteratively without blowing the V8 regex stack", () => {
+		const size = 10 * 1024 * 1024;
+		const huge = "A".repeat(size);
+		expect(weightedChars(huge)).toBe(size * 4);
 	});
 });

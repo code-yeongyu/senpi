@@ -2,6 +2,24 @@
 
 Vendored from [`code-yeongyu/pi-webfetch`](https://github.com/code-yeongyu/pi-webfetch) (see `external-versions.json`).
 
+## 2026-12-25 - A fetched page has a depth limit (senpi#9748)
+
+### What changed
+
+- `parse-web-document.ts`: a page is converted up to 512 nested levels. The `html` format returns it unconverted, as before.
+
+### Why
+
+- Both web tools read pages with the same limits.
+
+### Why an extension could not handle it
+
+- The builtin web fetch converts these pages itself.
+
+### Expected merge conflict zones
+
+- LOW: the first lines of `parseWebDocument`.
+
 ## 2026-12-15 - webfetch loads undici on its first request (senpi#8711)
 
 ### What changed

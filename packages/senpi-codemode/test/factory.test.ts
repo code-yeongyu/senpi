@@ -35,6 +35,7 @@ describe("senpi-codemode extension factory", () => {
 			"tool_execution_end",
 			"turn_start",
 			"session_start",
+			"session_before_reload",
 			"session_shutdown",
 			"turn_end",
 			"session_compact",

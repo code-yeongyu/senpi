@@ -1,7 +1,6 @@
 # test
 
 Vitest contracts for the codemode package plus the port-coverage parity ledger.
-Earned by score 15 — contract layer and fixture hub (95 code files, ~12k LOC).
 
 ## WHERE TO LOOK
 
@@ -9,7 +8,7 @@ Earned by score 15 — contract layer and fixture hub (95 code files, ~12k LOC).
 | --- | --- |
 | Shared fakes, fixtures | `eval/fakes.ts` (`FakeKernel`, `FakeManager`), `eval-render-fixtures.ts` |
 | Render contracts | `eval-render*.test.ts` family, `json-tree.test.ts`, `tool-widgets.test.ts` |
-| Kernel contracts | `js-kernel*.test.ts`, `py-kernel*.test.ts`, `rb-kernel.test.ts`, `kernels/rb/`, `jl-kernel.test.ts` |
+| Kernel contracts | `js-kernel*.test.ts`, `py-kernel*.test.ts`, `rb-kernel.test.ts`, `jl-kernel.test.ts`, `kernels/` |
 | Detach, interrupt, timeouts | `eval-detach*.test.ts`, `eval-tool-interrupt.test.ts`, `timeouts.test.ts`, `eval-hard-limit.test.ts` |
 | Bridge protocol, servers | `bridge-protocol.test.ts`, `bridge-server*.test.ts`, `agent-bridge.test.ts`, `schema-bridge.test.ts` |
 | Extension/session lifecycle | `extension.test.ts`, `session-manager*.test.ts`, `factory.test.ts` |
@@ -24,11 +23,11 @@ Earned by score 15 — contract layer and fixture hub (95 code files, ~12k LOC).
   `test/eval/` and `eval-render-fixtures.ts`, and fixture modules shared across test
   directories live under `test/fixtures/<name>/` (e.g. `task-fixture/`).
 - Async behavior is asserted via promise resolution/rejection and fake timers
-  (`vi.useFakeTimers`, `advanceTimersByTime`); `setTimeout` appears only in
+  (`vi.useFakeTimers`, `advanceTimersByTime`); use `setTimeout` only in
   intentional crash/deadline fixtures; `vi.waitFor` stays event/state based.
 - Titles are behavior-oriented, often Given/When; parity suites compare
   JS/Python/Julia/runtime output and error behavior.
-- `SIZE_OK` allowance marks the intentionally large parity suite.
+- An `allow: SIZE_OK` header marks a kernel suite that is large on purpose.
 
 ## ANTI-PATTERNS
 

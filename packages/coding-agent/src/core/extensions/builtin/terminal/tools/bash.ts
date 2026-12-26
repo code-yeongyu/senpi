@@ -434,16 +434,18 @@ async function runForeground(
 		return errorResult(`${output ? `${output}\n\n` : ""}Command timed out after ${input.timeout} seconds`);
 	}
 	const status = describeExit(runtime);
+	// The shell card paints `Took` from this, so a card replayed from the session shows the row the live card showed.
+	const durationMs = Date.now() - startedAt;
 	if (exit && exit.exitCode !== 0 && exit.exitCode !== null) {
 		const text = `${output ? `${output}\n\n` : ""}Command exited with code ${exit.exitCode}`;
 		const annotation = annotateShellTrust({ exitCode: exit.exitCode, output: runtime.fullOutput() });
-		if (annotation === undefined) return errorResult(text);
+		if (annotation === undefined) return textResult(text, { details: { durationMs }, isError: true });
 		return textResult(annotation.text === undefined ? text : `${text}\n\n${annotation.text}`, {
-			details: { trust: annotation.trust },
+			details: { durationMs, trust: annotation.trust },
 			isError: true,
 		});
 	}
-	const details = { status, ...(formatted.truncated ? { truncation: formatted.truncation } : {}) };
+	const details = { status, durationMs, ...(formatted.truncated ? { truncation: formatted.truncation } : {}) };
 	if (!output) return { content: [emptyOutputPlaceholder()], details };
 	return noticedResult(output, [formatted.marker], { details });
 }

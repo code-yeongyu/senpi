@@ -5,8 +5,6 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
 	appendApproved,
 	approvedStorePath,
-	clearApproved,
-	compactApproved,
 	loadApproved,
 } from "../../src/core/extensions/builtin/permission-system/storage.ts";
 import type { Rule } from "../../src/core/extensions/builtin/permission-system/types.ts";
@@ -107,61 +105,6 @@ describe("permission storage", () => {
 
 			// then
 			expect(fs.existsSync(approvedStorePath(agentDir, projectDir))).toBe(false);
-		});
-	});
-
-	describe("clearApproved", () => {
-		it("deletes the store file", () => {
-			// given
-			appendApproved(agentDir, projectDir, [ALLOW_BASH]);
-			const storePath = approvedStorePath(agentDir, projectDir);
-			expect(fs.existsSync(storePath)).toBe(true);
-
-			// when
-			clearApproved(agentDir, projectDir);
-
-			// then
-			expect(fs.existsSync(storePath)).toBe(false);
-		});
-
-		it("does not throw when the store does not exist", () => {
-			// when/then
-			expect(() => clearApproved(agentDir, projectDir)).not.toThrow();
-		});
-	});
-
-	describe("compactApproved", () => {
-		it("removes duplicate rules keeping the last occurrence", () => {
-			// given
-			appendApproved(agentDir, projectDir, [
-				ALLOW_BASH,
-				{ permission: "bash", pattern: "git *", action: "allow" },
-				ALLOW_READ,
-			]);
-
-			// when
-			compactApproved(agentDir, projectDir);
-
-			// then
-			expect(loadApproved(agentDir, projectDir)).toEqual([ALLOW_BASH, ALLOW_READ]);
-		});
-
-		it("keeps rules with different permissions but the same pattern", () => {
-			// given
-			appendApproved(agentDir, projectDir, [{ permission: "bash", pattern: "*", action: "allow" }, ALLOW_READ]);
-
-			// when
-			compactApproved(agentDir, projectDir);
-
-			// then
-			const result = loadApproved(agentDir, projectDir);
-			expect(result).toContainEqual({ permission: "bash", pattern: "*", action: "allow" });
-			expect(result).toContainEqual(ALLOW_READ);
-		});
-
-		it("does nothing when the store does not exist", () => {
-			// when/then
-			expect(() => compactApproved(agentDir, projectDir)).not.toThrow();
 		});
 	});
 });

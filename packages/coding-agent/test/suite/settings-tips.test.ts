@@ -35,6 +35,20 @@ describe("SettingsManager tips settings", () => {
 		expect(SettingsManager.inMemory({ tips: false }).getTipsEnabled()).toBe(false);
 	});
 
+	it("persists both visibility choices without resetting tip history", async () => {
+		const cwd = createProjectDir();
+		const manager = SettingsManager.create(cwd);
+		manager.setTipShown("welcome-tip", 1_700_000_000_000);
+		for (const enabled of [false, true]) {
+			manager.setTipsEnabled(enabled);
+			expect(manager.getTipsEnabled()).toBe(enabled);
+			await manager.flush();
+			const reopened = SettingsManager.create(cwd);
+			expect(reopened.getTipsEnabled()).toBe(enabled);
+			expect(reopened.getTipsHistory()).toEqual({ "welcome-tip": 1_700_000_000_000 });
+		}
+	});
+
 	it("round-trips and persists tips history in the quarantined agent directory", async () => {
 		const manager = SettingsManager.create(createProjectDir());
 		const history = {

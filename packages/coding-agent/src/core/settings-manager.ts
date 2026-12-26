@@ -62,6 +62,7 @@ import {
 import type { RetryPolicyOverride } from "./retry-fallback/profile-override.ts";
 import { validateRetryProviderOverrides } from "./retry-fallback/profile-override.ts";
 import {
+	DEFAULT_MAX_SAME_MODEL_WAIT_MS,
 	type FallbackRevertPolicy,
 	type ResolvedHintPolicySettings,
 	type ResolvedRetryFallbackSettings,
@@ -2016,6 +2017,30 @@ export class SettingsManager {
 		) as ModelServiceTier | undefined;
 	}
 
+	/** `/fast` and other sessions write through separate managers. Read only their published state, without a reload. */
+	async readModelServiceTier(provider: string, modelId: string): Promise<ModelServiceTier | undefined> {
+		if (!this.storage.withStateLockAsync) return this.getModelServiceTier(provider, modelId);
+		const key = modelMemoryKey(provider, modelId);
+		if (Object.hasOwn(this.projectSettings.modelServiceTiers ?? {}, key)) {
+			return this.getModelServiceTier(provider, modelId);
+		}
+		let content: string | undefined;
+		try {
+			await this.storage.withStateLockAsync((current) => {
+				content = current;
+				return undefined;
+			});
+			if (!content) return undefined;
+			const state = SettingsManager.migrateSettings(parseSettingsJson(content));
+			return readModelMemoryEntry(state.modelServiceTiers, key, MODEL_SERVICE_TIER_VALUES) as
+				| ModelServiceTier
+				| undefined;
+		} catch (error) {
+			this.recordError("global", error);
+			return this.getModelServiceTier(provider, modelId);
+		}
+	}
+
 	/** Remember (or with `undefined`, forget) this model's service tier in GLOBAL settings. */
 	setModelServiceTier(provider: string, modelId: string, tier: ModelServiceTier | undefined): void {
 		const key = modelMemoryKey(provider, modelId);
@@ -2107,6 +2132,17 @@ export class SettingsManager {
 	/** True when the user explicitly configured retry.maxAgentDelayMs in settings (not the shipped default). */
 	isRetryMaxAgentDelayMsConfigured(): boolean {
 		return this.settings.retry?.maxAgentDelayMs !== undefined;
+	}
+
+	/**
+	 * Provider attempt time one turn may spend on one model's failed attempts before trying the
+	 * fallback chain (senpi#9420). `retry.maxSameModelWaitMs`; 0 disables the cap.
+	 */
+	getSameModelRetryBudgetMs(): number {
+		const configured = this.settings.retry?.maxSameModelWaitMs;
+		return typeof configured === "number" && Number.isFinite(configured) && configured >= 0
+			? configured
+			: DEFAULT_MAX_SAME_MODEL_WAIT_MS;
 	}
 
 	getRetrySettings(): {
@@ -2554,6 +2590,12 @@ export class SettingsManager {
 
 	getTipsEnabled(): boolean {
 		return this.settings.tips ?? true;
+	}
+
+	setTipsEnabled(enabled: boolean): void {
+		this.globalSettings.tips = enabled;
+		this.markModified("tips");
+		this.save();
 	}
 
 	getReducedMotion(): boolean {

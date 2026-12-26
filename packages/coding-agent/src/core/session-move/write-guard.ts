@@ -48,4 +48,12 @@ export class SessionWriteGuard {
 		}
 		return this.verdict;
 	}
+
+	/** Drops the cached entry-array reference when the session replaces, trims, or disposes its mirror (senpi#9305). */
+	reset(): void {
+		this.source = undefined;
+		this.seen = 0;
+		this.sessionId = undefined;
+		this.verdict = { writable: true };
+	}
 }
