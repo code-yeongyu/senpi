@@ -95,6 +95,13 @@ export class IdentityOutputStream {
 		const firstOpen = Math.min(...open.map((s) => s.start));
 		this.humanHeld = !end && open.length > 0 && all.length - firstOpen <= HOLD;
 		if (this.humanHeld) hold = Math.min(hold, firstOpen);
+		// A masked value the hold would split is released whole: its bytes are replaced anyway, and a held remainder
+		// would be found and masked again on the next release, printing the mask twice.
+		for (const s of found) {
+			const bound = this.humanHeld ? firstOpen : all.length;
+			if (s.replacement === IDENTITY_MASK && s.start >= base && s.start < hold && s.end > hold && s.end <= bound)
+				hold = s.end;
+		}
 		const masks: Span[] = [...found, ...open];
 		if (end && tail.value !== undefined)
 			masks.push({ start: tail.value, end: all.length, replacement: IDENTITY_MASK });

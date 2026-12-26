@@ -41,6 +41,8 @@ function fixture(input: { readonly selector?: string; readonly project?: boolean
 		PATH: process.env.PATH,
 		HOME: home,
 		USERPROFILE: home,
+		// Bun 1.5 reads the account database for userInfo(). Model the harness recording this synthetic home.
+		SENPI_TEST_AGENT_DIR_GUARD_HOME: home,
 		PI_OFFLINE: "1",
 		BUN_RUNTIME_TRANSPILER_CACHE_PATH: sharedTranspilerCache(),
 		NODE_COMPILE_CACHE: join(root, "compile-cache"),
@@ -222,7 +224,7 @@ describe("read-only agent-directory command", () => {
 			},
 		);
 
-		// senpi#8527: Bun answers `$HOME` for the account lookup, so the harness records the real home and the guard
+		// senpi#8527: older Bun versions answer `$HOME` for the account lookup, so the harness records the real home and the guard
 		// protects that one too. A redirected `$HOME` must not hide the account's config directory.
 		it("refuses the recorded account home's config directory when HOME points elsewhere", () => {
 			const box = fixture({ branded: true });

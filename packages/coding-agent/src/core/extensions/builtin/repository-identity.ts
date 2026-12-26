@@ -6,7 +6,7 @@ import {
 	readRepositoryIdentity,
 	sameRepositoryIdentity,
 } from "../../repository-identity.ts";
-import type { ReadonlySessionManager } from "../../session-manager.ts";
+import { foldAtLoad, type HistoryReducer } from "../../session-history-reduce.ts";
 import type { ExtensionAPI } from "../types.ts";
 
 // Records which git repository a session's cwd belongs to, so a session whose repository was later
@@ -20,7 +20,7 @@ export function createRepositoryIdentityExtension(run?: GitRunner) {
 			if (ctx.sessionManager.getSessionFile() === undefined) return;
 			const identity = await readRepositoryIdentity(ctx.cwd, run);
 			if (current !== generation || identity === undefined) return;
-			if (sameRepositoryIdentity(await latestRecordedIdentity(ctx.sessionManager), identity)) return;
+			if (sameRepositoryIdentity(await ctx.sessionManager.reduceHistory(latestRecordedIdentity), identity)) return;
 			pi.appendEntry(REPOSITORY_IDENTITY_ENTRY_TYPE, identity, { startupBookkeeping: true });
 		});
 
@@ -30,14 +30,13 @@ export function createRepositoryIdentityExtension(run?: GitRunner) {
 	};
 }
 
-async function latestRecordedIdentity(sessionManager: ReadonlySessionManager): Promise<RepositoryIdentity | undefined> {
-	let recorded: RepositoryIdentity | undefined;
-	for await (const entry of sessionManager.entries()) {
-		if (entry.type === "custom" && entry.customType === REPOSITORY_IDENTITY_ENTRY_TYPE) {
-			recorded = parseRepositoryIdentity(entry.data) ?? recorded;
-		}
-	}
-	return recorded;
-}
+const latestRecordedIdentity: HistoryReducer<RepositoryIdentity | undefined> = {
+	initial: () => undefined,
+	add: (recorded, entry) =>
+		entry.type === "custom" && entry.customType === REPOSITORY_IDENTITY_ENTRY_TYPE
+			? (parseRepositoryIdentity(entry.data) ?? recorded)
+			: recorded,
+};
+foldAtLoad(latestRecordedIdentity);
 
 export default createRepositoryIdentityExtension();

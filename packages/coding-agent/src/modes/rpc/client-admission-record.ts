@@ -35,6 +35,14 @@ const admissionIdentitySchema = clientMessageIdentitySchema.extend({
 });
 
 const preparedInputSchema = clientMessageIdentitySchema.extend({
+	content: z
+		.array(
+			z.union([
+				z.object({ type: z.literal("audio"), data: z.string(), mimeType: z.string() }),
+				z.object({ type: z.literal("video"), data: z.string(), mimeType: z.string() }),
+			]),
+		)
+		.optional(),
 	text: z.string(),
 	images: z.array(z.object({ type: z.literal("image"), data: z.string(), mimeType: z.string() })).optional(),
 	mode: z.enum(["steer", "followUp"]),
@@ -81,6 +89,9 @@ export function clientInputFingerprint(command: RpcClientInput): string {
 		clientTurnId: command.clientTurnId,
 		...(command.type === "prompt"
 			? {
+					...(command.content?.length
+						? { content: command.content.map(({ type, data, mimeType }) => ({ type, data, mimeType })) }
+						: {}),
 					streamingBehavior: command.streamingBehavior,
 					thinkingLevel: command.thinkingLevel,
 					sessionTitlePrompt: command.sessionTitlePrompt,

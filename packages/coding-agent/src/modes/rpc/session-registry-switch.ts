@@ -19,6 +19,8 @@ export function createEntrySwitchSession(
 	reserveTarget: (sessionPath: string) => Promise<() => void>,
 ): SessionRuntime["switchSession"] {
 	return (sessionPath, options) => {
+		// Not queued: the replacement that has its turn may be waiting for the extension handler this call came from.
+		if (entry.runtime?.isReplacing(options?.startedBy)) return Promise.resolve({ cancelled: true });
 		const operation = entry.lifecycleMutex.then(async () => {
 			if (entry.state !== "open" || !entry.runtime) {
 				throw new RpcSessionRegistryError("unknown_session");

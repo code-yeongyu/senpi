@@ -5,9 +5,14 @@ import type { ToolExecutionRenderState } from "./tool-execution-types.ts";
 
 const PENDING_RENDER_FRAME_INTERVAL_MS = 80;
 
+/** Edit-like cards spin while their arguments stream in. */
+export function streamsEditLikeArgs(toolName: string, argsComplete: boolean): boolean {
+	return !argsComplete && ["edit", "write", "apply_patch"].includes(toolName);
+}
+
 /** A card spins while edit-like arguments stream in, or while a partial task or progress result is showing. */
 export function toolCardSpins(toolName: string, card: ToolExecutionRenderState): boolean {
-	const isStreamingArgs = !card.argsComplete && ["edit", "write", "apply_patch"].includes(toolName);
+	const isStreamingArgs = streamsEditLikeArgs(toolName, card.argsComplete);
 	const isPartialTask = card.isPartial && toolName === "task" && card.result !== undefined;
 	const isPartialProgress =
 		card.isPartial && card.result !== undefined && readToolProgress(card.result.details) !== undefined;
@@ -31,6 +36,8 @@ export interface ToolExecutionAnimationHost {
 	invalidate(): void;
 	/** Rebuild the card's display and ask the terminal for a frame. */
 	redraw(): void;
+	/** Whether the card draws the spinner frame: a step it does not draw changes nothing on screen. */
+	drawsSpinnerFrame(): boolean;
 }
 
 /** A tool card's spinner and todo-strike tickers and the frame they advance. */
@@ -85,6 +92,7 @@ export class ToolExecutionAnimation {
 		if (this.#spinner) return;
 		this.#spinner = tickerClock.every(PENDING_RENDER_FRAME_INTERVAL_MS, () => {
 			this.#frame = ((this.#frame ?? -1) + 1) % 10;
+			if (!this.#host.drawsSpinnerFrame()) return;
 			this.#host.invalidate();
 			this.#host.redraw();
 		});

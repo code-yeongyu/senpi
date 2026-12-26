@@ -12,6 +12,1484 @@
 
 ### Removed
 
+## [2026.12.26-5] - 2026-12-26
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.26-4] - 2026-12-26
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.26-3] - 2026-12-26
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.26-2] - 2026-12-26
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.26] - 2026-12-26
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.25-7] - 2026-12-25
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.25-6] - 2026-12-25
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.25-5] - 2026-12-25
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.25-4] - 2026-12-25
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.25-3] - 2026-12-25
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.25-2] - 2026-12-25
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.25] - 2026-12-25
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.24-12] - 2026-12-24
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.24-11] - 2026-12-24
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- A config reload no longer cuts an `eval` cell that is still running. It waits until every cell ended and its notification was delivered, and `/reload` names the unfinished cells ([#9581](https://github.com/code-yeongyu/senpi/issues/9581))
+
+### Removed
+
+## [2026.12.24-10] - 2026-12-24
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.24-9] - 2026-12-24
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.24-8] - 2026-12-24
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.24-7] - 2026-12-24
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.24-6] - 2026-12-24
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.24-5] - 2026-12-24
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.24-4] - 2026-12-24
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.24-3] - 2026-12-24
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.24-2] - 2026-12-24
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.24] - 2026-12-24
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.23-12] - 2026-12-23
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.23-11] - 2026-12-23
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.23-10] - 2026-12-23
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Tool, agent and completion calls from a Python `eval` cell no longer fail after 60 seconds with `TimeoutError` ([#9538](https://github.com/code-yeongyu/senpi/issues/9538))
+
+### Removed
+
+## [2026.12.23-9] - 2026-12-23
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.23-8] - 2026-12-23
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Stopping a Python eval cell, or its time limit, now also stops the programs that cell started on macOS and Linux. Variables and programs from earlier cells are kept ([#9534](https://github.com/code-yeongyu/senpi/pull/9534))
+
+### Removed
+
+## [2026.12.23-7] - 2026-12-23
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- `completion()` in `eval` answers on models served by an extension-registered provider, such as `anthropic-subscription` ([#9535](https://github.com/code-yeongyu/senpi/pull/9535))
+
+### Removed
+
+## [2026.12.23-6] - 2026-12-23
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.23-5] - 2026-12-23
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.23-4] - 2026-12-23
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.23-3] - 2026-12-23
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.23-2] - 2026-12-23
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.23] - 2026-12-23
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.22-10] - 2026-12-22
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.22-9] - 2026-12-22
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.22-8] - 2026-12-22
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.22-7] - 2026-12-22
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- An interactive `eval` call with `on_timeout: "error"` no longer holds the turn until its cell ends. It detaches after the foreground window (60 s by default), or at once when a message is queued, and the cell keeps running under its `timeout` ([#9412](https://github.com/code-yeongyu/senpi/issues/9412)).
+
+### Removed
+
+## [2026.12.22-6] - 2026-12-22
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.22-5] - 2026-12-22
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.22-4] - 2026-12-22
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.22-3] - 2026-12-22
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.22-2] - 2026-12-22
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.22-1] - 2026-12-22
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.22] - 2026-12-22
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.21-13] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.21-12] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+- Added `writtenFiles` settings (`scan`, `timeoutMs`, `pathLimit`, `exclude`) and `SENPI_CODEMODE_WRITTEN_FILES_SCAN` to disable or narrow written-files workspace scanning while keeping write hooks for explicit `write()` / `tool.write` / `tool.edit` calls ([#9384](https://github.com/code-yeongyu/senpi/pull/9384))
+
+### Changed
+
+### Fixed
+
+- Bounded written-files settlement diffing and source-file sniffing under the shared scan deadline so slow settlements cannot stall follow-up eval cells on `"reading the workspace's files"`, deduplicated per-scan `realpath` lookups, and allowed read-only Python f-string cells (`print(f"...")`) to skip workspace scanning ([#9384](https://github.com/code-yeongyu/senpi/pull/9384))
+
+### Removed
+
+## [2026.12.21-11] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.21-10] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.21-9] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Closed subprocess kernel runs now reject asynchronously so idle parking releases in-flight state and queued cells settle cleanly ([#9317](https://github.com/code-yeongyu/senpi/pull/9317))
+
+### Removed
+
+## [2026.12.21-8] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+- An `eval` run that omits `language` and whose code fits both js and py now runs in the only language the session has run so far, instead of being refused ([#9340](https://github.com/code-yeongyu/senpi/pull/9340))
+
+### Changed
+
+### Fixed
+
+- Python kernel stdout frame parsing now scans each incoming character once instead of rescanning the accumulated buffer ([#9318](https://github.com/code-yeongyu/senpi/pull/9318))
+- An `eval` run call that carries an empty `cell_id` now runs instead of failing argument validation; `peek` and `stop` still require a non-empty `cell_id` ([#9334](https://github.com/code-yeongyu/senpi/pull/9334))
+- The result of an `eval` run whose language was inferred now leads with a line naming the language that ran; the line was lost between validation and execution ([#9340](https://github.com/code-yeongyu/senpi/pull/9340))
+- Eval bindings now see `scope.lifecycle.kernel` abort and a fresh signal issue whenever a language's kernel is reset or implicitly replaced (crash/exit, idle-park wake, JS worker recovery) ([#9358](https://github.com/code-yeongyu/senpi/pull/9358))
+
+### Removed
+
+## [2026.12.21-7] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.21-6] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.21-5] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- The bundled `bun` skill says where a result is platform-specific: on Windows `proc.kill()` ends a child without running its SIGTERM handler, and `bun compile --trim` removes little there ([#9301](https://github.com/code-yeongyu/senpi/pull/9301))
+
+### Fixed
+
+### Removed
+
+## [2026.12.21-4] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- The bundled `bun` skill covers Bun 1.5 (`bun compile`, `bun lint`, Vitest files under `bun test`, `Bun.diff`, zip archives, `bun build --dts`, the production defaults of `Bun.serve()` and `bun build`), drops traps that no longer reproduce, and is 10% smaller to read ([#9294](https://github.com/code-yeongyu/senpi/pull/9294))
+
+### Fixed
+
+### Removed
+
+## [2026.12.21-3] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.21-2] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- Eval kernels use the validated bundled Windows shell on Windows while preserving existing shell precedence ([#9104](https://github.com/code-yeongyu/senpi/pull/9104))
+
+### Fixed
+
+### Removed
+
+## [2026.12.21] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.20-15] - 2026-12-21
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.20-14] - 2026-12-20
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.20-13] - 2026-12-20
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.20-12] - 2026-12-20
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Omit standalone eval globals and their prompt documentation when the host lacks binding dispatch.
+- Disposing an agent session after a JavaScript or Python eval no longer keeps Node running when the final wake notification fails.
+
+### Removed
+
+## [2026.12.20-11] - 2026-12-20
+
+### Breaking Changes
+
+### Added
+
+- JavaScript and Python bindings receive one-shot cleanup signals and can discard cached observations after accepted compaction without losing turn handles.
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.20-10] - 2026-12-20
+
+### Breaking Changes
+
+### Added
+
+- Standalone JavaScript and Python bindings can call the host with `tool.__eval_binding__({name, input})` and `tool["__eval_binding__"](name=name, input=value)` respectively. Calls accept JSON and return JSON (1 MiB) or a validated image (4 MiB encoded), with a 55-second deadline.
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.20-9] - 2026-12-20
+
+### Breaking Changes
+
+### Added
+
+- Eval includes standalone binding documentation and JavaScript and Python bootstraps alongside active tool preludes.
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.20-7] - 2026-12-20
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.20-6] - 2026-12-20
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.20-5] - 2026-12-20
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.20-4] - 2026-12-20
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.20-3] - 2026-12-20
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.20-2] - 2026-12-20
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.20] - 2026-12-20
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.19-12] - 2026-12-19
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.19-11] - 2026-12-19
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.19-10] - 2026-12-19
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.19-9] - 2026-12-19
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- JavaScript cells that run in a separate process in a compiled app now load the same kill guard as worker threads ([#9045](https://github.com/code-yeongyu/senpi/pull/9045))
+
+### Removed
+
+## [2026.12.19-8] - 2026-12-19
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- Updated the Babel parser and schema library ([#9020](https://github.com/code-yeongyu/senpi/pull/9020))
+
+### Fixed
+
+- JavaScript eval cells in process mode now work in a compiled app without Bun or Node installed. A user's own Bun still takes precedence ([#9044](https://github.com/code-yeongyu/senpi/pull/9044))
+
+### Removed
+
+## [2026.12.19-7] - 2026-12-19
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Queued eval cells stay cancellable during a kernel restart. New cells keep their place in line, and a retry immediately after a failed restart can run ([#9006](https://github.com/code-yeongyu/senpi/pull/9006))
+
+### Removed
+
+## [2026.12.19-6] - 2026-12-19
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.19-5] - 2026-12-19
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.19-4] - 2026-12-19
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.19-3] - 2026-12-19
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.19-2] - 2026-12-19
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.19] - 2026-12-19
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.18-12] - 2026-12-18
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.18-11] - 2026-12-18
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.18-10] - 2026-12-18
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.18-9] - 2026-12-18
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.18-8] - 2026-12-18
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.18-7] - 2026-12-18
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.18-6] - 2026-12-18
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.18-5] - 2026-12-18
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.18-4] - 2026-12-18
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.18-3] - 2026-12-18
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.18-2] - 2026-12-18
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- The Python kernel needs Python 3.10 or newer: an older `python3` is skipped in favour of a newer candidate, and otherwise Python is reported unavailable with the version found, instead of failing every cell with `No module named 'importlib.readers'` ([#8869](https://github.com/code-yeongyu/senpi/pull/8869))
+
+### Removed
+
+## [2026.12.18] - 2026-12-18
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.17-11] - 2026-12-17
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.17-10] - 2026-12-17
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.17-9] - 2026-12-17
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.17-8] - 2026-12-17
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.17-7] - 2026-12-17
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.17-6] - 2026-12-17
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.17-5] - 2026-12-17
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.17-4] - 2026-12-17
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.17-3] - 2026-12-17
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.17-2] - 2026-12-17
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.17] - 2026-12-17
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.16-10] - 2026-12-16
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.16-9] - 2026-12-16
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- `completion()` on a hand no longer fails reading the session's request preparation, which a hand does not have ([#8828](https://github.com/code-yeongyu/senpi/pull/8828))
+
+### Removed
+
+## [2026.12.16-8] - 2026-12-16
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.16-7] - 2026-12-16
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.16-6] - 2026-12-16
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.16-5] - 2026-12-16
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.16-4] - 2026-12-16
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.16-3] - 2026-12-16
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.16-2] - 2026-12-16
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.16] - 2026-12-16
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
 ## [2026.12.15-7] - 2026-12-15
 
 ### Breaking Changes

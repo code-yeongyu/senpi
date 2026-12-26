@@ -1366,7 +1366,16 @@ export function calculateCost(model: AnyModel, usage: Usage, atMs: number = Date
 	return usage.cost;
 }
 
-const EXTENDED_THINKING_LEVELS: ModelThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+const EXTENDED_THINKING_LEVELS: ModelThinkingLevel[] = [
+	"off",
+	"minimal",
+	"low",
+	"medium",
+	"high",
+	"xhigh",
+	"max",
+	"persistent",
+];
 const OPENAI_THINKING_APIS: Api[] = [
 	"openai-completions",
 	"openai-responses",
@@ -1388,6 +1397,9 @@ const GPT_6_NO_NONE_EFFORT_MODEL_IDS = ["gpt-6-astra", "gpt-6.1-sol", "gpt-6.2-a
 
 /** Infer documented OpenAI reasoning controls only when generated metadata is absent. */
 export function inferOpenAIThinkingLevelMap<TApi extends Api>(model: Model<TApi>): ThinkingLevelMap | undefined {
+	if (model.api === "openai-responses" && (model.id === "gpt-6.3-astra" || model.id === "gpt-6.3-astra-fast")) {
+		return { persistent: "disabled", ...(model.thinkingLevelMap ?? GPT_6_ASTRA_THINKING_LEVEL_MAP) };
+	}
 	if (model.thinkingLevelMap !== undefined) return model.thinkingLevelMap;
 	if (
 		OPENAI_THINKING_APIS.includes(model.api) &&
@@ -1406,8 +1418,10 @@ export function inferThinkingLevelMap<TApi extends Api>(model: Model<TApi>): Thi
 export function getSupportedThinkingLevels<TApi extends Api>(model: Model<TApi>): ModelThinkingLevel[] {
 	if (!model.reasoning) return ["off"];
 
+	const map = inferThinkingLevelMap(model);
 	return EXTENDED_THINKING_LEVELS.filter((level) => {
-		const mapped = inferThinkingLevelMap(model)?.[level];
+		const mapped = map?.[level];
+		if (level === "persistent") return model.api === "openai-responses" && mapped === "disabled";
 		if (mapped === null) return false;
 		if (level === "xhigh") return supportsXhigh(model);
 		if (level === "max") return supportsMax(model);

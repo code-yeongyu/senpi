@@ -1,6 +1,7 @@
 import { getMcpMrtrPresentation, type McpMrtrPresentation } from "../../../mcp-mrtr-presentations.ts";
 import type { ExtensionUIContext } from "../../types.ts";
 import type { ResolvedMcpConfig } from "./config-schema.ts";
+import type { McpElicitationUiProvider } from "./elicitation.ts";
 import { McpMrtrError } from "./modern/errors.ts";
 import { createMcpRequestOrigin, type McpRequestOrigin } from "./request-origin.ts";
 import type { McpConnectionEntry, McpSessionContext } from "./service-types.ts";
@@ -28,6 +29,39 @@ export interface McpScopedBinding {
 	readonly scopes: Map<object, McpBindingScope>;
 	/** Its own context's elicitation UI, so a scoped call of that context opens its form there and not in a peer's. */
 	readonly ui: () => McpScopeUi | undefined;
+}
+
+/** Where a connection's declarer shows private forms: its binding, or the host UI an attach that bound none passed. */
+export type McpFormsDeclarer = { readonly binding: McpScopedBinding } | { readonly ui: object | undefined };
+
+/**
+ * The legacy form readiness a connection negotiates (senpi#4210): its declarer's private presenter while that declarer
+ * is live, then the last one it showed, which the host owns, so a release changes nothing the connection negotiated.
+ * The binding is held weakly and its context never: a connection keeps no released session alive and never reads a
+ * retired ctx.ui. A peer's presenter is never taken, so private forms never move to another identity. `hostUi` answers
+ * the forms no presenter enforces.
+ */
+export function declarerFormsProvider(
+	declarer: McpFormsDeclarer,
+	hostUi: () => McpScopeUi | undefined,
+): McpElicitationUiProvider {
+	const declared = "binding" in declarer ? new WeakRef(declarer.binding) : undefined;
+	const ui = "ui" in declarer ? declarer.ui : undefined;
+	let shown = "binding" in declarer ? declarer.binding.presentation : undefined;
+	const privateForms = () => {
+		if (declared === undefined) return ui === undefined ? undefined : getMcpMrtrPresentation(ui)?.privateForms;
+		const live = declared.deref();
+		if (live !== undefined && !live.lifetime.signal.aborted) shown = live.presentation;
+		return shown?.privateForms;
+	};
+	return Object.assign(() => hostUi(), {
+		enforced: () => privateForms() !== undefined,
+		subscribe: (listener: () => void) => privateForms()?.subscribe?.(listener) ?? (() => {}),
+		eligible: () => {
+			const forms = privateForms();
+			return forms === undefined || forms.capture()?.ready() === true;
+		},
+	});
 }
 
 /** A context's elicitation UI, read per request: a host that offers none answers no form (`hasUI` false). */
@@ -74,12 +108,19 @@ export function bindingServesScopeSession(binding: McpScopedBinding, sessionId: 
 }
 
 /**
- * The scope a call belongs to while its binding serves several. A binding serving its own context alone resolves to
- * none, and its requests carry no scope: the single-session path is unchanged.
+ * The scope a call belongs to: a form its server sends opens there, never in the session that started a turn last. A
+ * binding that serves one session is that scope itself, also while no other session is live, because one can join
+ * while the call runs (senpi#3001). One that serves several looks the caller up.
  */
 function callerScope(binding: McpScopedBinding, caller: McpCaller | undefined) {
+	if (binding.scopes.size === 0)
+		return {
+			key: binding.context.sessionManager ?? binding,
+			presentation: binding.presentation,
+			ui: binding.ui,
+		};
 	const key = caller?.sessionManager;
-	if (binding.scopes.size === 0 || key === undefined) return undefined;
+	if (key === undefined) return undefined;
 	const joined = binding.scopes.get(key);
 	if (joined !== undefined) return { key, presentation: joined.presentation, ui: joined.ui };
 	return key === binding.context.sessionManager

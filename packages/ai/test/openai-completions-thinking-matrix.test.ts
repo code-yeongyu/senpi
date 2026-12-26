@@ -53,7 +53,7 @@ async function capturePayload(
 
 async function captureDirectPayload(
 	model: Model<"openai-completions">,
-	reasoningEffort: ModelThinkingLevel,
+	reasoningEffort: Exclude<ModelThinkingLevel, "persistent">,
 ): Promise<CapturedPayload> {
 	let capturedPayload: CapturedPayload | undefined;
 	const payloadCaptureModel: Model<"openai-completions"> = {
@@ -63,7 +63,7 @@ async function captureDirectPayload(
 
 	const result = stream(payloadCaptureModel, normalizeContext(context), {
 		apiKey: "fake-key",
-		reasoningEffort: reasoningEffort as Exclude<ModelThinkingLevel, "off">,
+		reasoningEffort: reasoningEffort as Exclude<typeof reasoningEffort, "off">,
 		onPayload: (payload) => {
 			capturedPayload = payload as CapturedPayload;
 			return payload;

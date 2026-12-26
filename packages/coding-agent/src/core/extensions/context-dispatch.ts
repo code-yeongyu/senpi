@@ -51,6 +51,7 @@ export async function dispatchContextMessages(
 		contextWithSystemHandlers: HandlerSnapshot[];
 		createContext: (extensionPath: string) => ExtensionContext;
 		emitError: (error: ExtensionError) => void;
+		shouldReportHandlerFailure: (thrown: unknown) => boolean;
 		excludeExtensionPath?: string;
 		source: ContextEvent["source"];
 	},
@@ -107,11 +108,13 @@ export async function dispatchContextMessages(
 					? restoreSystemMessages(currentMessages, visibleSnapshot, returned)
 					: returned;
 			} catch (err) {
-				input.emitError({
-					extensionPath: ext.path,
-					event: "context",
-					...extensionFailureFields(err),
-				});
+				if (input.shouldReportHandlerFailure(err)) {
+					input.emitError({
+						extensionPath: ext.path,
+						event: "context",
+						...extensionFailureFields(err),
+					});
+				}
 			}
 		}
 	}
@@ -136,11 +139,13 @@ export async function dispatchContextMessages(
 					});
 				}
 			} catch (err) {
-				input.emitError({
-					extensionPath: ext.path,
-					event: "context_with_system",
-					...extensionFailureFields(err),
-				});
+				if (input.shouldReportHandlerFailure(err)) {
+					input.emitError({
+						extensionPath: ext.path,
+						event: "context_with_system",
+						...extensionFailureFields(err),
+					});
+				}
 			}
 		}
 	}

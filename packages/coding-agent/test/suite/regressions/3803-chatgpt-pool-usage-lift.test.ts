@@ -10,8 +10,9 @@ import { getCredentialAccounts } from "../../../src/core/credential-accounts.ts"
 import { listRotationSlots, streamWithCredentialRotation } from "../../../src/core/credential-pool/rotation-stream.ts";
 import { CredentialSlotRepository } from "../../../src/core/credential-pool/state-store.ts";
 import gptAccountExtension from "../../../src/core/extensions/builtin/gpt-account.ts";
-import { subscriptionLimits } from "../../../src/core/subscription-limits/limit-store.ts";
+import { SubscriptionLimitStore, subscriptionLimits } from "../../../src/core/subscription-limits/limit-store.ts";
 import {
+	UsagePoller,
 	type UsageRefresher,
 	serveSubscriptionUsageRefresh,
 } from "../../../src/core/subscription-limits/usage-poller.ts";
@@ -169,6 +170,44 @@ describe("a stale ChatGPT pool block yields to a newer usage reading (#3803)", (
 		const after = await repository.listSlots(PROVIDER, "stored");
 		expect(after[accounts.b]?.blockedUntil).toBeUndefined();
 		expect(after[accounts.a]?.blockedUntil).toBe(THREE_DAYS);
+	});
+
+	// #9180: the process selecting the account may adopt a sibling's cached usage poll.
+	test("only the account with usable credits serves past its weekly plan limit", async () => {
+		await blockSlot(accounts.a, "key-a");
+		await blockSlot(accounts.b, "key-b");
+		const deps = {
+			cachePath: join(dir, "usage.json"),
+			now: () => BLOCKED_AT + 60_000,
+			listAccounts: async () =>
+				Object.values(accounts).map((account) => ({
+					provider: "chatgpt-subscription" as const,
+					account,
+					access: async () => ({ access: account }),
+				})),
+		};
+		await new UsagePoller({
+			...deps,
+			store: new SubscriptionLimitStore(),
+			fetch: async (_, headers) => ({
+				rate_limit: {
+					allowed: false,
+					limit_reached: true,
+					secondary_window: { used_percent: 100, reset_at: THREE_DAYS / 1000 },
+				},
+				credits: { has_credits: true },
+				spend_control: { reached: headers.Authorization === `Bearer ${accounts.a}` },
+			}),
+		}).pollOnce();
+		await new UsagePoller({
+			...deps,
+			store: subscriptionLimits,
+			fetch: async () => {
+				throw new Error("unexpected refresh");
+			},
+		}).pollOnce();
+		expect(await blocked(accounts.a)).toBe(true);
+		expect(await serve()).toEqual([accounts.b]);
 	});
 
 	test("a reading still at its limit keeps the block (no flapping)", async () => {

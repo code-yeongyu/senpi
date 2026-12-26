@@ -193,18 +193,22 @@ describe("Anthropic tool_choice compatibility", () => {
 		expect(payload.tool_choice).toBeUndefined();
 	});
 
-	it("omits forced named tool_choice for a gateway Opus 5.5 row with no compat", async () => {
-		const model: Model<"anthropic-messages"> = {
-			...getModel("anthropic", "claude-opus-5-5"),
-			provider: "custom-gateway",
-			compat: undefined,
-		};
+	it.each(["claude-opus-5-5", "claude-opus-5-6", "claude-opus-5.6", "claude-sonnet-5-6"])(
+		"omits forced named tool_choice for a gateway %s row with no compat",
+		async (id) => {
+			const model: Model<"anthropic-messages"> = {
+				...getModel("anthropic", "claude-opus-5-5"),
+				id,
+				provider: "custom-gateway",
+				compat: undefined,
+			};
 
-		const payload = await capturePayload(model, { type: "tool", name: "get_weather" });
+			const payload = await capturePayload(model, { type: "tool", name: "get_weather" });
 
-		expect(callerToolNames(payload)).toEqual(["get_weather"]);
-		expect(payload.tool_choice).toBeUndefined();
-	});
+			expect(callerToolNames(payload)).toEqual(["get_weather"]);
+			expect(payload.tool_choice).toBeUndefined();
+		},
+	);
 
 	it("keeps auto tool_choice for Claude Opus 5.5", async () => {
 		const payload = await capturePayload(getModel("anthropic", "claude-opus-5-5"), "auto");

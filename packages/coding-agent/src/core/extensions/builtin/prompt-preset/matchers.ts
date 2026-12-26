@@ -288,6 +288,13 @@ export function isClaudeOpus55Model(modelId: string): boolean {
 	return CLAUDE_OPUS_55_MARKERS.some((marker) => normalized.includes(marker));
 }
 
+const CLAUDE_OPUS_56_MARKERS = ["opus-5-6", "opus-5.6"] as const;
+
+export function isClaudeOpus56Model(modelId: string): boolean {
+	const normalized = normalizeModelId(modelId);
+	return CLAUDE_OPUS_56_MARKERS.some((marker) => normalized.includes(marker));
+}
+
 export function isClaudeOpus5Model(modelId: string): boolean {
 	return normalizeModelId(modelId).includes("opus-5");
 }

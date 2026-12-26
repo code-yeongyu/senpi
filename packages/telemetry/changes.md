@@ -1,3 +1,21 @@
+## 2026-12-19 - Align telemetry pins with Bun 1.5 (senpi#9020)
+
+### What changed
+
+- `packages/telemetry/package.json`: refresh the Node types and Vitest.
+
+### Why
+
+- Keep exact pins consistent with the root dependency graph and reproducible installer locks.
+
+### Why an extension could not handle it
+
+- Package managers resolve these pins before extensions load.
+
+### Expected merge conflict zones
+
+- Concurrent updates to dependency versions in `packages/telemetry/package.json`.
+
 ## 2026-11-21 - Run telemetry tests with native Bun (senpi#4763)
 
 ### What changed

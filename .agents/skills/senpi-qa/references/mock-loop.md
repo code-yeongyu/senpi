@@ -64,7 +64,7 @@ the full loop iterates. It passes `--approve` for project trust.
 
 ### Retry and fallback scenarios
 
-`--scenario` provisions a primary `mock/mock-model`, a local fallback model,
+`--scenario` provisions a primary model (by default `mock/mock-model`), local fallback models,
 and isolated `settings.json` retry settings. Error turns are scripted as an
 exclusive turn object:
 
@@ -80,6 +80,7 @@ model request sequence, per-model attempt totals, and whether a switch occurred.
 node .agents/skills/senpi-qa/scripts/mock-loop.mjs --scenario transient-recover
 node .agents/skills/senpi-qa/scripts/mock-loop.mjs --scenario budget-exhaust
 node .agents/skills/senpi-qa/scripts/mock-loop.mjs --scenario long-retry-after
+node .agents/skills/senpi-qa/scripts/mock-loop.mjs --scenario billing-swap
 ```
 
 - `transient-recover` sends two `500 overloaded_error` turns then succeeds: all
@@ -89,14 +90,15 @@ node .agents/skills/senpi-qa/scripts/mock-loop.mjs --scenario long-retry-after
 - `long-retry-after` sends one `429` with
   `HTTP 429: rate_limit_exceeded - retry after 3600 seconds`: the next request
   must immediately use the fallback, rather than wait an hour.
-- `billing-swap` sends one `400` carrying the verbatim Anthropic
-  credit-balance payload: billing-class failures pin the fallback as the
-  session model, so the primary fails once and the turn completes on the
-  fallback model. (The swap's no-revert semantics are temporal and covered by
-  `test/suite/retry-fallback-billing-swap.test.ts`; this scenario proves the
-  real-CLI wiring with the real-world payload.)
+- `billing-swap` sends one `400` with the Anthropic credit-balance payload.
+  The account is out of credit. The CLI must skip the first fallback on that
+  provider and complete the turn on the backup provider. The default transcript
+  must show one request to `mock/mock-model`, zero to `mock/mock-model-sibling`,
+  and one to `mock-backup/mock-model-fallback`. Both providers use the local
+  mock server. `test/suite/retry-fallback-billing-swap.test.ts` also checks
+  that the session stays on the new model.
 
-The default `--self-test` runs these three scenarios end to end in addition to
+The default `--self-test` runs the standard retry scenarios end to end in addition to
 its API round-trips. `--self-test --api <name>` retains the API-specific
 round-trip coverage without rerunning the default retry scenarios.
 

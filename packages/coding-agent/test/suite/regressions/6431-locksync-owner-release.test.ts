@@ -87,7 +87,10 @@ it("a holder that kept its lock removes the lock and its own token on release", 
 	const dir = scratch();
 	const lockPath = join(dir, "trust.json.lock");
 	const release = lockSyncOwnerChecked(dir, { realpath: false, lockfilePath: lockPath });
-	expect(fs.readFileSync(`${lockPath}.owner`, "utf8")).toMatch(/^[0-9a-f]{32}$/);
+	expect(JSON.parse(fs.readFileSync(`${lockPath}.owner`, "utf8"))).toMatchObject({
+		token: expect.stringMatching(/^[0-9a-f]{32}$/),
+		pid: process.pid,
+	});
 
 	release();
 

@@ -58,7 +58,10 @@ export async function admitClientInput(
 		command.clientMessageId ??
 		`${HOST_MINTED_ID_PREFIX}${this.session.sessionManager.getSessionId()}:${randomUUID()}`;
 	const fingerprint = clientInputFingerprint(command);
-	const digest = messageDigest(command.message, command.images);
+	const digest = messageDigest(
+		command.message,
+		command.type === "prompt" && command.content ? [...command.content, ...(command.images ?? [])] : command.images,
+	);
 	// Read before the checks below, so they and the pending entry they guard stay one synchronous step.
 	const writtenBook = hostMinted ? undefined : await writtenDeliveriesOf(this.session);
 	// A handoff can abandon the admission while history loads. Do not start a

@@ -19,11 +19,10 @@ import {
 import type {
 	AssistantMessage,
 	Context,
-	ImageContent,
+	InputContent,
 	Model,
 	SimpleStreamOptions,
 	SystemMessage,
-	TextContent,
 	Tool,
 	TranscriptContext,
 	Usage,
@@ -52,8 +51,11 @@ import {
 	sessionEntryToContextMessages,
 } from "../session-manager.ts";
 import { findSessionBrief } from "../session-brief.ts";
+import { MIN_BASE64_RUN, type StringMetricsResolver, weightedChars } from "../string-token-weight.ts";
 import type { CompactionSettings as BaseCompactionSettings } from "./compaction-settings.ts";
 import { estimateCacheKey, isTransientMessage, serializeForEstimate } from "./estimate-cache-key.ts";
+import { adoptLegacySummary, readChunkLog, type ChunkLog } from "./chunks/chunk-log.ts";
+import { truncateUtf8 } from "./chunks/chunk-core.ts";
 
 export type CompactionSettings = BaseCompactionSettings & {
 	/** Optional "provider/model" override for the compaction summarization model. */
@@ -105,6 +107,7 @@ function getAnthropicSummarizationFallback(model: Model<any>): readonly { model:
 export interface CompactionDetails {
 	readFiles: string[];
 	modifiedFiles: string[];
+	chunkLog?: ChunkLog;
 }
 
 /**
@@ -322,7 +325,10 @@ function getLastAssistantUsageInfo(
  * Estimate context tokens from messages, using the last assistant usage when available.
  * If there are messages after the last usage, estimate their tokens with estimateTokens.
  */
-export function estimateContextTokens(messages: AgentMessage[]): ContextUsageEstimate {
+export function estimateContextTokens(
+	messages: AgentMessage[],
+	stringMetrics?: StringMetricsResolver,
+): ContextUsageEstimate {
 	// Count the same set the next provider request will carry: convertToLlm drops
 	// failed (error/aborted) assistant turns and their orphaned tool results.
 	// Indices stay relative to the INPUT array because callers read
@@ -333,7 +339,7 @@ export function estimateContextTokens(messages: AgentMessage[]): ContextUsageEst
 	if (!usageInfo) {
 		let estimated = 0;
 		for (const message of messages) {
-			if (counted.has(message)) estimated += estimateTokens(message);
+			if (counted.has(message)) estimated += estimateTokensWithMetrics(message, stringMetrics);
 		}
 		return {
 			tokens: estimated,
@@ -346,7 +352,7 @@ export function estimateContextTokens(messages: AgentMessage[]): ContextUsageEst
 	const usageTokens = calculateContextTokens(usageInfo.usage);
 	let trailingTokens = 0;
 	for (let i = usageInfo.index + 1; i < messages.length; i++) {
-		if (counted.has(messages[i])) trailingTokens += estimateTokens(messages[i]);
+		if (counted.has(messages[i])) trailingTokens += estimateTokensWithMetrics(messages[i], stringMetrics);
 	}
 
 	return {
@@ -372,8 +378,9 @@ export function estimateProjectedContextTokens(
 	projection: SessionProjection,
 	branchEntries: SessionEntry[],
 	requestPrefix?: RequestPrefix,
+	stringMetrics?: StringMetricsResolver,
 ): ContextUsageEstimate {
-	const estimate = estimateContextTokens(projection.messages);
+	const estimate = estimateContextTokens(projection.messages, stringMetrics);
 	if (estimate.lastUsageIndex !== null) {
 		let projectedMessageIndex = 0;
 		let usageEntryId: string | undefined;
@@ -404,7 +411,7 @@ export function estimateProjectedContextTokens(
 	let tokens = requestPrefix
 		? estimateRequestPrefixTokens(requestPrefix)
 		: currentSystem
-			? estimateTokens(currentSystem)
+			? estimateTokensWithMetrics(currentSystem, stringMetrics)
 			: 0;
 	// Count what the next provider request carries: failed assistant turns are dropped (see estimateContextTokens).
 	for (const message of dropFailedAssistantTurns(projection.messages)) {
@@ -427,22 +434,40 @@ export function shouldCompact(contextTokens: number, contextWindow: number, sett
 
 const ESTIMATED_IMAGE_CHARS = 4800;
 
-/**
- * Long unbroken base64-ish runs (base64 payloads, data URLs, hex dumps) tokenize
- * near 1 token per character, not the ~4 chars/token of prose. Weight such runs
- * 4x so the shared chars/4 heuristic stays conservative for them; otherwise a
- * 1 MB inline screenshot estimates at ~256K tokens while providers count ~1M.
- */
-const BASE64_RUN_RE = /[A-Za-z0-9+/=_-]{512,}/g;
-const BASE64_CHAR_WEIGHT = 4;
+function resolvedLength(text: string, stringMetrics?: StringMetricsResolver): number {
+	return stringMetrics?.(text)?.length ?? text.length;
+}
 
-function weightedChars(text: string): number {
-	let chars = text.length;
-	BASE64_RUN_RE.lastIndex = 0;
-	for (const match of text.matchAll(BASE64_RUN_RE)) {
-		chars += match[0].length * (BASE64_CHAR_WEIGHT - 1);
+function resolvedWeightedChars(text: string, stringMetrics?: StringMetricsResolver): number {
+	return stringMetrics?.(text)?.weighted ?? weightedChars(text);
+}
+
+/**
+ * Exact `JSON.stringify(value).length` and `weightedChars(JSON.stringify(value))` when strings inside `value`
+ * may hold resident tokens (senpi#9309). Because JSON string quotes break base64 runs, each tokenized string's
+ * contribution is an exact additive delta over its serialized token.
+ */
+function resolvedJsonChars(value: unknown, weighted: boolean, stringMetrics?: StringMetricsResolver): number {
+	const serialized = JSON.stringify(value);
+	if (serialized === undefined) return 0;
+	let total = weighted ? weightedChars(serialized) : serialized.length;
+	if (!stringMetrics) return total;
+	const stack: unknown[] = [value];
+	while (stack.length > 0) {
+		const current = stack.pop();
+		if (typeof current === "string") {
+			const metrics = stringMetrics(current);
+			if (metrics) {
+				const tokenJson = JSON.stringify(current);
+				total += weighted ? metrics.jsonWeighted - weightedChars(tokenJson) : metrics.jsonLength - tokenJson.length;
+			}
+		} else if (Array.isArray(current)) {
+			for (const item of current) stack.push(item);
+		} else if (typeof current === "object" && current !== null) {
+			for (const field of Object.values(current)) stack.push(field);
+		}
 	}
-	return chars;
+	return total;
 }
 
 /**
@@ -462,33 +487,61 @@ function estimateCutPointTokens(message: AgentMessage): number {
 	return base + Math.ceil(cjkExtraChars(serialized) / 4);
 }
 
-function estimateTextAndImageContentChars(content: string | readonly (TextContent | ImageContent)[]): number {
+function estimateTextAndImageContentChars(
+	content: string | readonly InputContent[],
+	stringMetrics?: StringMetricsResolver,
+): number {
 	if (typeof content === "string") {
-		return weightedChars(content);
+		return resolvedWeightedChars(content, stringMetrics);
 	}
 
 	let chars = 0;
 	for (const block of content) {
 		if (block.type === "text" && block.text) {
-			chars += weightedChars(block.text);
-		} else if (block.type === "image") {
+			chars += resolvedWeightedChars(block.text, stringMetrics);
+		} else if (block.type !== "text") {
 			chars += ESTIMATED_IMAGE_CHARS;
 		}
 	}
 	return chars;
 }
 
+/** These base estimates need only string lengths or a constant. Wire and cut-point estimates still scan for CJK. */
+function hasConstantEstimateCost(message: AgentMessage): boolean {
+	switch (message.role) {
+		case "user":
+		case "custom":
+			return typeof message.content === "string" && message.content.length < MIN_BASE64_RUN;
+		case "branchSummary":
+		case "compactionSummary":
+		case "configurationUpdate":
+			return true;
+		default:
+			return false;
+	}
+}
+
 /**
  * Estimate token count for a message using chars/4 heuristic.
  * This is conservative (overestimates tokens).
  *
- * Cached per message object (senpi#2525): a message whose JSON is unchanged returns the memoized
+ * Scan results are cached per message object (senpi#2525). Unchanged JSON returns the memoized
  * value instead of re-scanning every content block. Reuse is validated by the message's JSON text,
  * never by identity alone, so any in-place change (including the resident store's token/text swaps)
  * re-estimates.
  */
+export function estimateTokensWithMetrics(message: AgentMessage, stringMetrics?: StringMetricsResolver): number {
+	if (stringMetrics !== undefined) return computeEstimateTokens(message, stringMetrics);
+	return estimateTokens(message);
+}
+
 export function estimateTokens(message: AgentMessage): number {
 	if (isTransientMessage(message)) return computeEstimateTokens(message);
+	if (hasConstantEstimateCost(message)) {
+		// The resident store can replace a large payload in place. Drop its previous key (senpi#8979).
+		tokenEstimateCache.delete(message);
+		return computeEstimateTokens(message);
+	}
 	const serialized = serializeForEstimate(message);
 	if (serialized === undefined) return computeEstimateTokens(message);
 	const key = estimateCacheKey(serialized);
@@ -506,50 +559,50 @@ interface TokenEstimateCacheEntry {
 
 const tokenEstimateCache = new WeakMap<AgentMessage, TokenEstimateCacheEntry>();
 
-function computeEstimateTokens(message: AgentMessage): number {
+function computeEstimateTokens(message: AgentMessage, stringMetrics?: StringMetricsResolver): number {
 	let chars = 0;
 
 	switch (message.role) {
 		case "system": {
 			const system = message as SystemMessage;
-			chars = estimateTextAndImageContentChars(system.content);
+			chars = estimateTextAndImageContentChars(system.content, stringMetrics);
 			if (system.sections) {
 				for (const section of Object.values(system.sections)) {
-					if (section) chars += section.length;
+					if (section) chars += resolvedLength(section, stringMetrics);
 				}
 			}
-			if (system.toolsAdded) chars += JSON.stringify(system.toolsAdded).length;
+			if (system.toolsAdded) chars += resolvedJsonChars(system.toolsAdded, false, stringMetrics);
 			return Math.ceil(chars / 4);
 		}
 		case "user": {
-			chars = estimateTextAndImageContentChars(message.content);
+			chars = estimateTextAndImageContentChars(message.content, stringMetrics);
 			return Math.ceil(chars / 4);
 		}
 		case "assistant": {
 			const assistant = message as AssistantMessage;
 			for (const block of assistant.content) {
 				if (block.type === "text") {
-					chars += block.text.length;
+					chars += resolvedLength(block.text, stringMetrics);
 				} else if (block.type === "thinking") {
-					chars += block.thinking.length;
+					chars += resolvedLength(block.thinking, stringMetrics);
 				} else if (block.type === "toolCall") {
-					chars += block.name.length + weightedChars(JSON.stringify(block.arguments));
+					chars += block.name.length + resolvedJsonChars(block.arguments, true, stringMetrics);
 				}
 			}
 			return Math.ceil(chars / 4);
 		}
 		case "custom":
 		case "toolResult": {
-			chars = estimateTextAndImageContentChars(message.content);
+			chars = estimateTextAndImageContentChars(message.content, stringMetrics);
 			return Math.ceil(chars / 4);
 		}
 		case "bashExecution": {
-			chars = message.command.length + weightedChars(message.output);
+			chars = resolvedLength(message.command, stringMetrics) + resolvedWeightedChars(message.output, stringMetrics);
 			return Math.ceil(chars / 4);
 		}
 		case "branchSummary":
 		case "compactionSummary": {
-			chars = message.summary.length;
+			chars = resolvedLength(message.summary, stringMetrics);
 			return Math.ceil(chars / 4);
 		}
 		case "configurationUpdate":
@@ -587,6 +640,11 @@ function keepBudgetWeighted(messages: readonly AgentMessage[]): Set<AgentMessage
 
 function keepBudgetTokens(messages: readonly AgentMessage[], weighted: ReadonlySet<AgentMessage>): number {
 	return messages.reduce((sum, message) => (weighted.has(message) ? sum + estimateCutPointTokens(message) : sum), 0);
+}
+
+/** What a context weighs in the unit of a keep budget, which counts CJK text higher than `estimateTokens` does. */
+export function contextKeepBudgetTokens(messages: readonly AgentMessage[]): number {
+	return keepBudgetTokens(messages, keepBudgetWeighted(messages));
 }
 
 function isTurnStartMessage(message: AgentMessage): boolean {
@@ -1080,62 +1138,55 @@ export async function generateSummaryWithUsage(
 		Math.floor(0.8 * reserveTokens),
 		model.maxTokens > 0 ? model.maxTokens : Number.POSITIVE_INFINITY,
 	);
+	const withFocus = (prompt: string): string =>
+		customInstructions ? `${prompt}\n\nAdditional focus: ${customInstructions}` : prompt;
+	const sourceContextPrompt = withFocus(
+		previousSummary ? SOURCE_CONTEXT_UPDATE_SUMMARIZATION_PROMPT : SUMMARIZATION_PROMPT,
+	);
 	let sourceContext = cacheFriendly?.sourceContext;
-	let transformedSource = { messages: currentMessages, previousSummary };
-	if (!sourceContext) {
-		transformedSource = await transformSummarySource(currentMessages, previousSummary, transformContext, signal);
-	}
-	const providerPreviousSummary = transformedSource.previousSummary;
-	let basePrompt = providerPreviousSummary
-		? sourceContext
-			? SOURCE_CONTEXT_UPDATE_SUMMARIZATION_PROMPT
-			: UPDATE_SUMMARIZATION_PROMPT
-		: SUMMARIZATION_PROMPT;
-	if (customInstructions) {
-		basePrompt = `${basePrompt}\n\nAdditional focus: ${customInstructions}`;
-	}
-
 	if (
 		sourceContext &&
-		!cacheFriendlyContextFits(model, buildSummarizationContext(basePrompt, sourceContext), maxTokens)
+		!cacheFriendlyContextFits(model, buildSummarizationContext(sourceContextPrompt, sourceContext), maxTokens)
 	) {
 		sourceContext = undefined;
-		transformedSource = await transformSummarySource(currentMessages, previousSummary, transformContext, signal);
-		basePrompt = transformedSource.previousSummary ? UPDATE_SUMMARIZATION_PROMPT : SUMMARIZATION_PROMPT;
-		if (customInstructions) basePrompt = `${basePrompt}\n\nAdditional focus: ${customInstructions}`;
 	}
 
 	// The serialized history is bounded to the window with the builtin compaction's rule (senpi#4032): a history
 	// that is close to the window by construction (an overflow, a required pre-prompt compaction) must not make the
 	// summary request overflow the same window, or the compaction - and with it overflow recovery - never succeeds.
-	const boundsHistory = !sourceContext && model.contextWindow > 0;
-	// Weighed like the history (senpi#4079): a CJK previous summary or focus is part of what is sent.
-	const promptTokens = estimateSerializedTokens(
-		`${SUMMARIZATION_SYSTEM_PROMPT}${basePrompt}${transformedSource.previousSummary ?? ""}${SUMMARY_PROMPT_WRAPPERS}`,
-	);
-	// Measured on what is sent (serialization already truncates long tool results), so a fitting request is unchanged.
-	const serializedFits = (messages: AgentMessage[]): boolean =>
-		estimateSerializedTokens(serializeConversation(convertToLlm(messages))) + promptTokens + maxTokens <=
-		model.contextWindow;
-	let summarizedMessages = transformedSource.messages;
-	if (boundsHistory && !serializedFits(summarizedMessages)) {
-		summarizedMessages = boundSummarizationInput(summarizedMessages, model.contextWindow, promptTokens);
-	}
+	const prepareTextSource = async () => {
+		const source = await transformSummarySource(currentMessages, previousSummary, transformContext, signal);
+		const prompt = withFocus(source.previousSummary ? UPDATE_SUMMARIZATION_PROMPT : SUMMARIZATION_PROMPT);
+		// Weighed like the history (senpi#4079): a CJK previous summary or focus is part of what is sent.
+		const promptTokens = estimateSerializedTokens(
+			`${SUMMARIZATION_SYSTEM_PROMPT}${prompt}${source.previousSummary ?? ""}${SUMMARY_PROMPT_WRAPPERS}`,
+		);
+		// Measured on what is sent (serialization already truncates long tool results), so a fitting request is unchanged.
+		const fits =
+			estimateSerializedTokens(serializeConversation(convertToLlm(source.messages))) + promptTokens + maxTokens <=
+			model.contextWindow;
+		const messages =
+			model.contextWindow > 0 && !fits
+				? boundSummarizationInput(source.messages, model.contextWindow, promptTokens)
+				: source.messages;
+		return { source, prompt, promptTokens, messages };
+	};
+	let textSource = sourceContext ? undefined : await prepareTextSource();
 	const overflowStartedAt = Date.now();
 	let overflowAttempts = 0;
 	let response: AssistantMessage;
 	while (true) {
 		let promptText = "";
-		if (!sourceContext) {
+		if (textSource) {
 			// Bounding drops messages from the summary for good: each gap is marked where it is, so the summary records
 			// it instead of silently losing it (senpi#4079).
-			const conversationText = serializeSummarizationInput(transformedSource.messages, summarizedMessages);
+			const conversationText = serializeSummarizationInput(textSource.source.messages, textSource.messages);
 			promptText = `<conversation>\n${conversationText}\n</conversation>\n\n`;
-			if (transformedSource.previousSummary) {
-				promptText += `<previous-summary>\n${transformedSource.previousSummary}\n</previous-summary>\n\n`;
+			if (textSource.source.previousSummary) {
+				promptText += `<previous-summary>\n${textSource.source.previousSummary}\n</previous-summary>\n\n`;
 			}
 		}
-		promptText += basePrompt;
+		promptText += textSource?.prompt ?? sourceContextPrompt;
 
 		const completionOptions = createSummarizationOptions(
 			model,
@@ -1159,18 +1210,25 @@ export async function generateSummaryWithUsage(
 			callbacks,
 			summarizationMaxDurationMs,
 		);
-		if (!boundsHistory || !isContextOverflow(response, model.contextWindow)) break;
+		if (!isContextOverflow(response, model.contextWindow)) break;
+		if (!textSource) {
+			// The native context was refused; the text request is smaller and carries no images (senpi#9482).
+			sourceContext = undefined;
+			textSource = await prepareTextSource();
+			continue;
+		}
+		if (model.contextWindow <= 0) break;
 		overflowAttempts += 1;
 		const elapsedMs = Date.now() - overflowStartedAt;
 		const shrunk = allowOverflowRetry(overflowAttempts, elapsedMs)
-			? shrinkSummarizationInputForOverflowRetry(summarizedMessages, model.contextWindow, promptTokens)
+			? shrinkSummarizationInputForOverflowRetry(textSource.messages, model.contextWindow, textSource.promptTokens)
 			: undefined;
 		if (shrunk === undefined) throw new SummarizationOverflowExhaustedError(overflowAttempts, elapsedMs);
-		summarizedMessages = shrunk;
+		textSource = { ...textSource, messages: shrunk };
 	}
 
 	const failure = getSummarizationFailure(response, "Summarization");
-	if (failure) throw new Error(failure);
+	if (failure) throw new Error(failure, { cause: response.errorMessage });
 	if (response.content.some((block) => block.type === "toolCall")) {
 		throw new Error("Summarization attempted to call a tool");
 	}
@@ -1203,6 +1261,10 @@ export interface CompactionPreparation {
 	tokensBefore: number;
 	/** Summary from previous compaction, for iterative update */
 	previousSummary?: string;
+	/** Structured log from the newest compaction, if valid. */
+	previousChunkLog?: ChunkLog;
+	/** Opening request anchor. */
+	anchor?: string;
 	/** File operations extracted from messagesToSummarize */
 	fileOps: FileOperations;
 	/** Compaction settions from settings.jsonl	*/
@@ -1357,9 +1419,15 @@ export function prepareCompaction(
 	);
 
 	let previousSummary: string | undefined;
+	let previousChunkLog: ChunkLog | undefined;
+	let anchor: string | undefined;
 	let boundaryStart = 0;
 	if (prevCompactionIndex >= 0) {
-		previousSummary = (projectedEntries[prevCompactionIndex].sourceEntry as CompactionEntry).summary;
+		const previousEntry = projectedEntries[prevCompactionIndex].sourceEntry as CompactionEntry;
+		previousSummary = previousEntry.summary;
+		if (previousEntry.details)
+			previousChunkLog = readChunkLog((previousEntry.details as CompactionDetails).chunkLog, previousSummary);
+		if (!previousChunkLog && previousSummary) previousChunkLog = adoptLegacySummary(previousSummary);
 		// The canonical projection has already selected the previous compaction's retained tail.
 		boundaryStart = prevCompactionIndex + 1;
 	}
@@ -1379,6 +1447,17 @@ export function prepareCompaction(
 		}
 	}
 
+	const locatedBrief = findSessionBrief(projectedEntries);
+	if (locatedBrief) {
+		const text =
+			typeof locatedBrief.brief.message.content === "string"
+				? locatedBrief.brief.message.content
+				: locatedBrief.brief.message.content
+						.filter((part) => part.type === "text")
+						.map((part) => part.text)
+						.join("");
+		anchor = truncateUtf8(text);
+	}
 	const firstKeptEntry = projectedEntries[cutPoint.firstKeptEntryIndex]?.sourceEntry;
 	if (!firstKeptEntry?.id) return undefined;
 	const firstKeptEntryId = firstKeptEntry.id;
@@ -1424,6 +1503,8 @@ export function prepareCompaction(
 		isSplitTurn: cutPoint.isSplitTurn,
 		tokensBefore,
 		previousSummary,
+		...(previousChunkLog ? { previousChunkLog } : {}),
+		...(anchor ? { anchor } : {}),
 		fileOps,
 		settings,
 	};

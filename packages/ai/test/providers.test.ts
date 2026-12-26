@@ -302,7 +302,13 @@ describe("builtin providers", () => {
 				);
 			}
 		}
-		expect(models.getModel("github-copilot", "kimi-k3")?.compat).not.toHaveProperty("supportsMidConvoToolAdditions");
+		const copilotCompletions = models
+			.getModels("github-copilot")
+			.filter((model) => model.api === "openai-completions");
+		expect(copilotCompletions.length).toBeGreaterThan(0);
+		for (const model of copilotCompletions) {
+			expect(model, `github-copilot/${model.id}`).not.toHaveProperty("compat.supportsMidConvoToolAdditions");
+		}
 		expect(models.getModel("openrouter", "openai/gpt-5.6-terra")?.compat).not.toHaveProperty(
 			"supportsMidConvoToolAdditions",
 		);

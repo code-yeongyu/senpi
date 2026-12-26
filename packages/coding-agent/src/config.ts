@@ -2,7 +2,7 @@ import { accessSync, constants, existsSync, readFileSync, realpathSync } from "f
 import { homedir, userInfo } from "os";
 import { basename, dirname, join, resolve, sep, win32 } from "path";
 import { fileURLToPath } from "url";
-import { createBunLauncherRepairCommand } from "./bun-global-launcher.ts";
+import { createBunLauncherRepairCommand, isBunBinary } from "./bun-global-launcher.ts";
 import { type BrandProfile, brandProfile, envValue } from "./core/brand.ts";
 import { findNearestParentConfigDir } from "./nearest-parent-config.ts";
 import { resolveInstallPath } from "./runtime-snapshot/marker.ts";
@@ -17,12 +17,7 @@ import { stripBom } from "./utils/text.ts";
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 
-/**
- * Detect if we're running as a Bun compiled binary.
- * Bun binaries have import.meta.url containing "$bunfs", "~BUN", or "%7EBUN" (Bun's virtual filesystem path)
- */
-export const isBunBinary =
-	import.meta.url.includes("$bunfs") || import.meta.url.includes("~BUN") || import.meta.url.includes("%7EBUN");
+export { isBunBinary };
 
 /** Detect if Bun is the runtime (compiled binary or bun run) */
 export const isBunRuntime = !!process.versions.bun;
@@ -620,6 +615,23 @@ export const DISPLAY_VERSION: string = BRAND?.displayVersion || VERSION;
 export const ENV_PREFIX: string = BRAND?.envPrefix || APP_NAME.toUpperCase();
 export const ENV_AGENT_DIR = `${ENV_PREFIX}_CODING_AGENT_DIR`;
 export const ENV_SESSION_DIR = `${ENV_PREFIX}_CODING_AGENT_SESSION_DIR`;
+/** Relocates the brand's home directory, e.g. OMO_HOME (oh-my-openagent#17049). */
+export const ENV_HOME = `${ENV_PREFIX}_HOME`;
+
+/**
+ * The brand's home directory: `<home>/<CONFIG_DIR_NAME>`, unless `<ENV_PREFIX>_HOME` names another one. An app that
+ * bundles the brand sets it so its copy never reads or writes the user's own brand home. HOME itself is untouched, so
+ * tools the engine starts still see the user's home.
+ */
+export function getBrandHomeDir(homeDir: string = homedir(), env: NodeJS.ProcessEnv = process.env): string {
+	const configured = env[ENV_HOME]?.trim();
+	return configured ? resolve(configured) : join(homeDir, CONFIG_DIR_NAME);
+}
+
+/** True when `<ENV_PREFIX>_HOME` gives this process a brand home of its own, which no legacy layout migrates into. */
+export function hasRelocatedBrandHome(env: NodeJS.ProcessEnv = process.env): boolean {
+	return Boolean(env[ENV_HOME]?.trim());
+}
 
 export function expandTildePath(path: string): string {
 	return normalizePath(path);
@@ -659,10 +671,10 @@ export function resolveAgentDir(cwd: string, homeDir: string, envDir?: string): 
 	}
 	if (CONFIG_FLAT_LAYOUT) {
 		const flatProjectDir = findNearestParentConfigDir(cwd, homeDir, CONFIG_DIR_NAME, undefined, FLAT_LAYOUT_SENTINEL);
-		return flatProjectDir ?? join(homeDir, CONFIG_DIR_NAME);
+		return flatProjectDir ?? getBrandHomeDir(homeDir);
 	}
 	const projectConfigDir = findNearestParentConfigDir(cwd, homeDir, CONFIG_DIR_NAME, "agent");
-	return projectConfigDir ? join(projectConfigDir, "agent") : join(homeDir, CONFIG_DIR_NAME, "agent");
+	return projectConfigDir ? join(projectConfigDir, "agent") : join(getBrandHomeDir(homeDir), "agent");
 }
 
 /** Config directories of the shipped brands; the active brand's own directory is added at call time. */

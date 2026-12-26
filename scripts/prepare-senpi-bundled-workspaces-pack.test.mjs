@@ -6,6 +6,9 @@ import {
 	nativePrebuildFile,
 	socketSecretBridgeFile,
 } from "./senpi-publish-pack-checks.mjs";
+import { readShellPin, SHELL_TARGETS, shellDependencies, shellPackageName } from "./shell-pin.mjs";
+
+const PINNED_SHELLS = shellDependencies(readShellPin().published);
 
 const VENDORED_FILES = [
 	"vendor/pi-client/index.js",
@@ -38,7 +41,7 @@ function stagedManifest(overrides = {}) {
 			"@earendil-works/pi-tui": "npm:@code-yeongyu/senpi-tui@2026.7.22",
 			"cross-spawn": "7.0.6",
 		},
-		optionalDependencies: { "@mariozechner/clipboard": "0.3.9" },
+		optionalDependencies: { "@mariozechner/clipboard": "0.3.9", ...PINNED_SHELLS },
 		...overrides,
 	};
 }
@@ -131,6 +134,16 @@ describe("assertSenpiPackedWorkspaceFiles", () => {
 			() => assertSenpiPackedWorkspaceFiles(packedFiles(), manifest),
 			/declares packages that are never published.*@code-yeongyu\/senpi-never-published/,
 		);
+	});
+
+	it("rejects a manifest that installs another bundled shell than native/shell/pin.json publishes (senpi#9101)", () => {
+		for (const name of SHELL_TARGETS.map(shellPackageName)) {
+			const other = stagedManifest({ optionalDependencies: { ...PINNED_SHELLS, [name]: "0.0.0" } });
+			assert.throws(() => assertSenpiPackedWorkspaceFiles(packedFiles(), other), new RegExp(`${name} is 0\\.0\\.0, native/shell/pin\\.json publishes`));
+			const required = stagedManifest();
+			required.dependencies[name] = "0.0.0";
+			assert.throws(() => assertSenpiPackedWorkspaceFiles(packedFiles(), required), new RegExp(`${name} must be an optional dependency`));
+		}
 	});
 
 	for (const [label, spec] of [

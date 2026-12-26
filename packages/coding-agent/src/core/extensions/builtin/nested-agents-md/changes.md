@@ -2,6 +2,24 @@
 
 Vendored from [`code-yeongyu/pi-nested-agents-md`](https://github.com/code-yeongyu/pi-nested-agents-md) (see `external-versions.json`).
 
+## 2026-10-22 - Inject AGENTS.override.md instead of AGENTS.md (senpi#3948)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/nested-agents-md/core/types.ts`: `DEFAULT_FILE_NAMES` is `["AGENTS.override.md", "AGENTS.md"]`. `findAgentsMdUp` already takes the first existing name per directory, so a directory with an override injects only the override.
+
+### Why
+
+The native context loader loads `AGENTS.override.md` instead of `AGENTS.md` from the same directory. On nested reads this builtin injected the shadowed `AGENTS.md` and never the override. Covered by `packages/coding-agent/test/suite/regressions/issue-3948-agents-override-read-injection.test.ts`.
+
+### Why an extension could not handle it
+
+The file names are a private default of this builtin; another extension cannot change which file it appends to a read result.
+
+### Expected merge conflict zones
+
+- `DEFAULT_FILE_NAMES` in `core/types.ts` on the next re-vendor. Propose upstream in `code-yeongyu/pi-nested-agents-md`.
+
 ## 2026-12-05 - Declare the target for nested context on read results (#8087)
 
 ### What changed

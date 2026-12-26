@@ -1,9 +1,42 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
+import type { AssistantMessage, SystemMessage } from "@earendil-works/pi-ai";
 
-/** The message's JSON text, or undefined when it cannot be serialized (such a message is never cached). */
+function providerVisiblePayload(message: AgentMessage): unknown {
+	switch (message.role) {
+		case "system": {
+			const system = message as SystemMessage;
+			return {
+				role: system.role,
+				content: system.content,
+				sections: system.sections,
+				toolsAdded: system.toolsAdded,
+			};
+		}
+		case "user":
+			return { role: message.role, content: message.content };
+		case "assistant": {
+			const assistant = message as AssistantMessage;
+			return { role: assistant.role, content: assistant.content };
+		}
+		case "toolResult":
+			return { role: message.role, toolName: message.toolName, content: message.content };
+		case "custom":
+			return { role: message.role, customType: message.customType, content: message.content };
+		case "bashExecution":
+			return { role: message.role, command: message.command, output: message.output };
+		case "branchSummary":
+		case "compactionSummary":
+			return { role: message.role, summary: message.summary };
+		case "configurationUpdate":
+			return { role: message.role };
+	}
+	return message;
+}
+
+/** The message's provider-visible JSON text (excluding local UI `details`), or undefined when it cannot be serialized. */
 export function serializeForEstimate(message: AgentMessage): string | undefined {
 	try {
-		return JSON.stringify(message);
+		return JSON.stringify(providerVisiblePayload(message));
 	} catch {
 		return undefined;
 	}

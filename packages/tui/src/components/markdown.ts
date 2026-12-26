@@ -15,6 +15,7 @@ import { getCapabilities, hyperlink, isImageLine } from "../terminal-image.ts";
 import { type Component, nextRenderRevision } from "../tui.ts";
 import {
 	applyBackgroundToLine,
+	cjkPunctuationRegex,
 	flattenLines,
 	splitLinesWithAnsi,
 	stripTerminalSequences,
@@ -43,6 +44,15 @@ class MarkdownTokenizer extends Tokenizer {
 	// Each lexer hands the shared tokenizer its own options, so the flag belongs to the lex in progress.
 	override lheading(src: string): Tokens.Heading | undefined {
 		return (this.options as MarkdownLexOptions).setextUnderlinePossible === false ? undefined : super.lheading(src);
+	}
+
+	override url(src: string): Tokens.Link | undefined {
+		const token = super.url(src);
+		if (!token) return undefined;
+
+		// Re-lex the bare URL prefix so Marked still trims trailing ASCII punctuation.
+		const punctuation = token.raw.search(cjkPunctuationRegex);
+		return punctuation < 0 ? token : super.url(token.raw.slice(0, punctuation));
 	}
 
 	override del(src: string): Tokens.Del | undefined {
@@ -372,6 +382,57 @@ export function lexMarkdownTokens(
 		: markdownParser.lexer(text.replace(/\t/g, "   "), lexOptions);
 }
 
+/** One lexed state of a text that grows. */
+export interface LexedMarkdown {
+	readonly text: string;
+	readonly tokens: Token[];
+}
+
+/** Blocks that a blank line ends for good, whatever text follows it. */
+const BLANK_LINE_ENDS: ReadonlySet<string> = new Set(["paragraph", "heading", "hr", "table", "code"]);
+/** Blocks that are settled once one of {@link BLANK_LINE_ENDS} follows them; HTML and math are always lexed again. */
+const SETTLED_BY_NEXT: ReadonlySet<string> = new Set([...BLANK_LINE_ENDS, "space", "list", "blockquote"]);
+/** Opens block math, which a later delimiter may close across blank lines. */
+const BLOCK_MATH_OPENER = /\$\$|\\\[/;
+
+function definesLinks(tokens: Token[]): boolean {
+	const links: unknown = Reflect.get(tokens, "links");
+	return typeof links !== "object" || links === null || Object.keys(links).length > 0;
+}
+
+/** The leading blocks of `last` that no longer text can change, with where they end. */
+function settledBlocks(last: LexedMarkdown): { readonly tokens: Token[]; readonly end: number } | undefined {
+	const { text, tokens } = last;
+	let count = 0;
+	let end = 0;
+	let offset = 0;
+	for (let index = 0; index < tokens.length - 1; index++) {
+		const token = tokens[index];
+		if (token === undefined || !SETTLED_BY_NEXT.has(token.type)) break;
+		// The lexer rewrites tabs and carriage returns, so a block that held one cannot be located in the text.
+		if (!text.startsWith(token.raw, offset)) break;
+		offset += token.raw.length;
+		if (token.type === "space" && BLANK_LINE_ENDS.has(tokens[index - 1]?.type ?? "")) {
+			count = index + 1;
+			end = offset;
+		}
+	}
+	if (count === 0 || definesLinks(tokens)) return undefined;
+	const settled = text.slice(0, end);
+	if (BLOCK_MATH_OPENER.test(settled) || LEXER_STATE_TAG.test(settled)) return undefined;
+	return { tokens: tokens.slice(0, count), end };
+}
+
+/** {@link lexMarkdownTokens} for a `text` that usually extends `last`: only what follows its settled blocks is lexed. */
+export function lexGrownMarkdown(text: string, last: LexedMarkdown | undefined): Token[] {
+	const settled = last !== undefined && text.startsWith(last.text) ? settledBlocks(last) : undefined;
+	if (settled === undefined) return lexMarkdownTokens(text);
+	const tail = lexMarkdownTokens(text.slice(settled.end));
+	// A definition resolves references in every block, the settled ones included.
+	if (definesLinks(tail)) return lexMarkdownTokens(text);
+	return Object.assign([...settled.tokens, ...tail], { links: Reflect.get(tail, "links") });
+}
+
 const MAX_HIGHLIGHT_BYTES = 200_000;
 const MAX_HIGHLIGHT_LINES = 2000;
 const MIB = 1024 * 1024;
@@ -630,6 +691,7 @@ interface InlineStyleContext {
 
 export class Markdown implements Component {
 	private text: string;
+	private readonly selectionIdentity = Symbol();
 	private paddingX: number; // Left/right padding
 	private paddingY: number; // Top/bottom padding
 	private defaultTextStyle?: DefaultTextStyle;
@@ -640,6 +702,8 @@ export class Markdown implements Component {
 	private collectSources = false;
 	/** The text is a stream state that a longer text replaces next; see `setText`. */
 	private streaming = false;
+	/** The last stream state's tokens, for the longer text that follows it. */
+	private lastLexed?: LexedMarkdown;
 	/** While a stream state renders: the code block it is still growing, whose highlight is not cached. */
 	private growingCodeBlock?: Token;
 	/**
@@ -760,10 +824,15 @@ export class Markdown implements Component {
 		if (cachedParse?.source === text) {
 			tokens = cachedParse.tokens;
 		} else {
-			tokens = lexMarkdownTokens(text, { collectSources: this.collectSources });
+			tokens =
+				this.streaming && !this.collectSources
+					? lexGrownMarkdown(text, this.lastLexed)
+					: lexMarkdownTokens(text, { collectSources: this.collectSources });
 			trimPartialClosingFences(tokens);
 			if (parseKey !== undefined) selectedParseCache.set(parseKey, { source: text, tokens });
 		}
+
+		this.lastLexed = this.streaming ? { text, tokens } : undefined;
 
 		// Convert tokens to styled terminal output
 		this.activeSourceDocument = this.collectSources
@@ -950,7 +1019,7 @@ export class Markdown implements Component {
 		if (!mapping) return lines;
 		const original = mapping.find((line) => line)?.document;
 		if (!original) return lines;
-		const document = { ...original };
+		const document = { ...original, identity: this.selectionIdentity };
 		const result = [...lines];
 		setLineSources(
 			result,
@@ -1545,9 +1614,9 @@ export class Markdown implements Component {
 						token.autolink ? undefined : childRanges,
 					);
 					const styledLink = this.theme.link(this.theme.underline(linkText));
-					if (getCapabilities().hyperlinks) {
-						// OSC 8: render as a clickable hyperlink. The URL is not printed inline,
-						// so we always show only the link text regardless of whether it matches href.
+					// The host resolves known paths to file: URLs. OSC 8 has no base for the rest,
+					// and URL.canParse alone mistakes a Windows drive letter for a scheme.
+					if (getCapabilities().hyperlinks && URL.canParse(token.href) && !/^[A-Za-z]:[\\/]/.test(token.href)) {
 						result += hyperlink(styledLink, token.href) + stylePrefix;
 					} else {
 						// Fallback: print URL in parentheses when text differs from href.

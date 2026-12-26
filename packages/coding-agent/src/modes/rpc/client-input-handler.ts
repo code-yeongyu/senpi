@@ -133,6 +133,7 @@ async function admitClientInput(
 						.prompt(command.message, {
 							...clientMessageIdentity(command),
 							images: command.images,
+							content: command.type === "prompt" ? command.content : undefined,
 							...options,
 							signal: lifetime.signal,
 							source: "rpc",

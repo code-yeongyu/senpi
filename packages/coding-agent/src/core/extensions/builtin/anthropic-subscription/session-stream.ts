@@ -32,6 +32,13 @@ import {
 	sanitizeTerminalFailure,
 	stageContinuityDecision,
 } from "./session-observability.ts";
+import {
+	changedToolTextRemedy,
+	currentToolTexts,
+	givesEveryRecordedText,
+	newPromptRecord,
+	nextPromptRecord,
+} from "./session-prompt-record.ts";
 import { bindingFromEntry, bindingInvalidationReason, forgetBinding, getBinding } from "./session-reattach.ts";
 import {
 	type AnthropicSubscriptionSessionEntry,
@@ -135,6 +142,8 @@ async function createResidentAttempt(
 	);
 	const existing = getSession(sessionId);
 	const fingerprint = configFingerprint(auth.options, input.context, auth.authLane, auth.accountName);
+	const toolTexts = currentToolTexts(auth.options, input.context, input.model.id);
+	const seesEveryText = givesEveryRecordedText(auth.options);
 	const residentHashes = existing ? (sentHashesForEntry(existing) ?? hashes) : hashes;
 	const servedLineage = getBinding(sessionId);
 	const lineageSeat = existing?.accountName ?? servedLineage?.accountName ?? binding?.accountName;
@@ -155,6 +164,7 @@ async function createResidentAttempt(
 		idleExpired: existing ? isIdleExpired(existing) : false,
 		invalidationReason: bindingInvalidationReason(sessionId),
 		credentialDigest: auth.credentialDigest,
+		changedToolTextRemedy: changedToolTextRemedy((existing ?? binding)?.promptRecord, toolTexts),
 	});
 	const firstTurn =
 		existing === undefined && getBinding(sessionId) === undefined && !contextHasPriorAssistantMessage(input.context);
@@ -176,8 +186,9 @@ async function createResidentAttempt(
 		from = decision.from;
 	} else if (decision.kind === "reattach" || decision.kind === "fork") {
 		const source = getBinding(sessionId) ?? (existing ? bindingFromEntry(existing, residentHashes) : undefined);
+		// The marker describes what the source lineage holds, so the lineage this request starts does not inherit it.
 		const binding = source
-			? (({ sentPrefixHash: _persistedPrefix, ...rest }) => ({
+			? (({ sentPrefixHash: _persistedPrefix, unansweredTurnDigest: _sourceLeftover, ...rest }) => ({
 					...rest,
 					sentCount: decision.from,
 					sentHashes: hashes.slice(0, decision.from),
@@ -186,6 +197,11 @@ async function createResidentAttempt(
 					modelId: input.model.id,
 					systemPromptHash: fingerprint.systemPromptHash,
 					toolsetHash: fingerprint.toolsetHash,
+					promptRecord: nextPromptRecord(
+						source.promptRecord,
+						!seesEveryText || source.systemPromptHash !== fingerprint.systemPromptHash,
+						toolTexts,
+					),
 					...(decision.kind === "fork" ? { lastAssistantUuid: decision.atUuid } : {}),
 				}))(source)
 			: undefined;
@@ -235,7 +251,9 @@ async function createResidentAttempt(
 			: undefined;
 	const flattenResult =
 		flatten && framesSeed === undefined
-			? dedupeUltraworkBlocks(buildPromptBlocks(input.context, input.customToolNameToSdk, input.toolWatchNote))
+			? dedupeUltraworkBlocks(
+					buildPromptBlocks(input.context, input.customToolNameToSdk, input.toolWatchNote, { model: input.model }),
+				)
 			: undefined;
 	const estimatedTokens = framesSeed
 		? estimateColdSeedTokens(input.context, framesSeed.estimateBlocks)
@@ -264,6 +282,7 @@ async function createResidentAttempt(
 		accountName: auth.accountName,
 		modelId: input.model.id,
 		...fingerprint,
+		promptRecord: seesEveryText ? newPromptRecord(toolTexts) : undefined,
 		options: auth.options,
 		...(framesSeed ? { resume: { sdkSessionId: framesSeed.sdkSessionId } } : {}),
 	});

@@ -15,6 +15,7 @@ export type RpcHostResponse = {
 	type: "host_response";
 	id: string;
 	sessionId?: string;
+	expectedDurableSessionId?: string;
 	data?: unknown;
 	error?: string;
 };

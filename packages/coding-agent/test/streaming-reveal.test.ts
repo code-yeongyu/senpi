@@ -3,7 +3,6 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import {
 	DEFAULT_SMOOTH_FPS,
 	INITIAL_BUFFER_MS,
-	MAX_SMOOTH_FPS,
 	MIN_SMOOTH_FPS,
 	nextStep,
 	visibleUnits,
@@ -83,13 +82,13 @@ function revealedUnitsPerFrame(sharedContent: boolean): { readonly units: number
 describe("StreamingRevealController", () => {
 	test("#given an active reveal #when begin replaces it #then cancels the old interval", () => {
 		vi.useFakeTimers();
-		const clearIntervalSpy = vi.spyOn(globalThis, "clearInterval");
+		const clearTimerSpy = vi.spyOn(globalThis, "clearTimeout");
 		const { component, controller } = makeController();
 
 		controller.begin(component, makeMessage([{ type: "text", text: "first" }]));
 		controller.begin(new RecordingComponent(), makeMessage([{ type: "text", text: "second" }]));
 
-		expect(clearIntervalSpy).toHaveBeenCalledTimes(1);
+		expect(clearTimerSpy).toHaveBeenCalledTimes(1);
 		controller.stop();
 	});
 
@@ -151,7 +150,7 @@ describe("StreamingRevealController", () => {
 	test("#given an active reveal #when smoothing is disabled #then snaps full and cancels pacing", () => {
 		vi.useFakeTimers();
 		let smooth = true;
-		const clearIntervalSpy = vi.spyOn(globalThis, "clearInterval");
+		const clearTimerSpy = vi.spyOn(globalThis, "clearTimeout");
 		const { component, controller, requestRender } = makeController({ smooth: () => smooth });
 		controller.begin(component, makeMessage([{ type: "text", text: "chunk" }]));
 
@@ -162,7 +161,7 @@ describe("StreamingRevealController", () => {
 		vi.advanceTimersByTime(1000);
 
 		expect(latestMessage(component)).toBe(finalTarget);
-		expect(clearIntervalSpy).toHaveBeenCalledTimes(1);
+		expect(clearTimerSpy).toHaveBeenCalledTimes(1);
 		expect(component.messages).toHaveLength(updates);
 		expect(requestRender).not.toHaveBeenCalled();
 	});
@@ -234,30 +233,31 @@ describe("StreamingRevealController", () => {
 		controller.stop();
 	});
 
-	test("#given fps changes while active #when target resyncs #then restarts at the clamped fps", () => {
+	test("#given fps changes while active #when target resyncs #then restarts at the new fps", () => {
 		vi.useFakeTimers();
 		let fps = DEFAULT_SMOOTH_FPS;
-		const setIntervalSpy = vi.spyOn(globalThis, "setInterval");
-		const clearIntervalSpy = vi.spyOn(globalThis, "clearInterval");
+		const setTimerSpy = vi.spyOn(globalThis, "setTimeout");
+		const clearTimerSpy = vi.spyOn(globalThis, "clearTimeout");
 		const { component, controller } = makeController({ fps: () => fps });
 		const target = makeMessage([{ type: "text", text: "a".repeat(100) }]);
 		controller.begin(component, target);
 
-		fps = 500;
+		fps = 240;
 		controller.setTarget(target);
 
-		expect(setIntervalSpy).toHaveBeenNthCalledWith(1, expect.any(Function), 1000 / DEFAULT_SMOOTH_FPS);
-		expect(setIntervalSpy).toHaveBeenNthCalledWith(2, expect.any(Function), 1000 / MAX_SMOOTH_FPS);
-		expect(clearIntervalSpy).toHaveBeenCalledTimes(1);
+		expect(setTimerSpy).toHaveBeenNthCalledWith(1, expect.any(Function), Math.round(1000 / DEFAULT_SMOOTH_FPS));
+		expect(setTimerSpy).toHaveBeenNthCalledWith(2, expect.any(Function), Math.round(1000 / 240));
+		expect(clearTimerSpy).toHaveBeenCalledTimes(1);
 		controller.stop();
 	});
 
 	test("#given a fully drained burst #when a later burst starts #then fractional progress does not leak across the gap", () => {
 		vi.useFakeTimers();
-		const frameMs = 1000 / MAX_SMOOTH_FPS;
+		const fps = 120;
+		const frameMs = 1000 / fps;
 		let now = 0;
 		vi.spyOn(performance, "now").mockImplementation(() => now);
-		const { component, controller } = makeController({ fps: () => MAX_SMOOTH_FPS });
+		const { component, controller } = makeController({ fps: () => fps });
 		controller.begin(component, makeMessage([{ type: "text", text: "abc" }]));
 
 		for (let frame = 1; frame <= 17; frame++) {
@@ -289,8 +289,9 @@ describe("StreamingRevealController", () => {
 	test("#given deep-copied heads #when the stream grows #then each frame reveals the recorded units", () => {
 		const { units, renders } = revealedUnitsPerFrame(false);
 
+		// #9209: frames 7–9 display the first glyph before pacing catches up at frame 10.
 		expect(units).toEqual([
-			0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 3, 4, 8, 12, 16, 19, 24, 29, 33, 38, 42, 45, 49, 52, 55, 58, 60, 62, 65, 66, 67,
+			0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 3, 4, 8, 12, 16, 19, 24, 29, 33, 38, 42, 45, 49, 52, 55, 58, 60, 62, 65, 66, 67,
 			67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67, 67,
 			67,
 		]);
@@ -300,7 +301,7 @@ describe("StreamingRevealController", () => {
 	test("#given an active reveal #when its timer starts #then the handle is unrefed", () => {
 		const unref = vi.fn();
 		const handle = { unref } as unknown as NodeJS.Timeout;
-		vi.spyOn(globalThis, "setInterval").mockReturnValue(handle);
+		vi.spyOn(globalThis, "setTimeout").mockReturnValue(handle);
 		const { component, controller } = makeController();
 
 		controller.begin(component, makeMessage([{ type: "text", text: "pending" }]));

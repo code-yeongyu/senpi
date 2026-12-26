@@ -3,6 +3,7 @@ import { create, fromBinary, fromJson, type JsonValue as PbJsonValue, toBinary, 
 import { ValueSchema } from "@bufbuild/protobuf/wkt";
 import { CURSOR_MCP_PROVIDER_IDENTIFIER } from "../../cursor/composer-prompt.ts";
 import type { AssistantMessage, ImageContent, Message, TextContent, ToolCall, ToolResultMessage } from "../../types.ts";
+import { textOrImage } from "../../utils/text.ts";
 import type { ConversationStep } from "./gen/agent_pb.ts";
 import {
 	AgentConversationTurnStructureSchema,
@@ -66,7 +67,7 @@ function toolResultToText(r: ToolResultMessage) {
 /** Extract text content from a user message. */
 function extractUserMessageText(msg: Message): string {
 	if (msg.role !== "user") return "";
-	const content = msg.content;
+	const content = typeof msg.content === "string" ? msg.content : msg.content.map(textOrImage);
 	if (typeof content === "string") return content.trim();
 	const text = content
 		.filter((c): c is TextContent => c.type === "text")
@@ -179,7 +180,9 @@ function buildRootPromptMessagesJson(
 		if (i === activeUserMessageIndex) break;
 		const msg = messages[i];
 		if (msg.role === "user") {
-			const content = buildCursorRootPromptContent(msg.content);
+			const content = buildCursorRootPromptContent(
+				typeof msg.content === "string" ? msg.content : msg.content.map(textOrImage),
+			);
 			if (content.length === 0) continue;
 			pushJson({ role: "user", content });
 		} else if (msg.role === "assistant") {
@@ -252,7 +255,7 @@ function createCursorMcpResult(result: ToolResultMessage) {
 		result: {
 			case: "success",
 			value: create(McpSuccessSchema, {
-				content: result.content.map((item) =>
+				content: result.content.map(textOrImage).map((item) =>
 					item.type === "text"
 						? create(McpToolResultContentItemSchema, {
 								content: { case: "text", value: create(McpTextContentSchema, { text: item.text }) },
@@ -335,10 +338,11 @@ function buildConversationTurns(
 			continue;
 		}
 
+		const content = typeof msg.content === "string" ? msg.content : msg.content.map(textOrImage);
 		const userMessage = createCursorUserMessage(
-			msg.content,
+			content,
 			userText,
-			deterministicUuid(`u:${turns.length}:${cursorUserContentKey(msg.content)}`),
+			deterministicUuid(`u:${turns.length}:${cursorUserContentKey(content)}`),
 		);
 		const userMessageBlobId = storeCursorBlob(blobStore, toBinary(UserMessageSchema, userMessage));
 		const stepBlobIds: Uint8Array[] = [];

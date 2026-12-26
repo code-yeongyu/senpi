@@ -65,8 +65,10 @@ describe("Claude SDK OAuth prompt bridge", () => {
 				type: "text",
 				text: 'Historical tool call (non-executable): mcp__custom-tools__repoSearch args={"query":"needle"}',
 			},
-			{ type: "text", text: "\n\nTOOL RESULT (historical mcp__custom-tools__repoSearch, id=call-1):\n" },
-			{ type: "text", text: "[tool output] match" },
+			{
+				type: "text",
+				text: "\n\nTOOL RESULT (historical mcp__custom-tools__repoSearch, id=call-1):\n[tool output] match",
+			},
 			{ type: "text", text: "\n</conversation_history>" },
 			{ type: "text", text: anchor },
 			{ type: "text", text: "Explain the match" },
@@ -76,10 +78,7 @@ describe("Claude SDK OAuth prompt bridge", () => {
 	it("emits no history envelope when the final user message is the only message", () => {
 		const context: Context = { messages: [{ role: "user", content: "Hello", timestamp: 1 }] };
 
-		expect(buildPromptBlocks(context)).toEqual([
-			{ type: "text", text: anchor },
-			{ type: "text", text: "Hello" },
-		]);
+		expect(buildPromptBlocks(context)).toEqual([{ type: "text", text: "Hello" }]);
 	});
 
 	it("preserves an image-only final user message and its placeholder", () => {
@@ -94,7 +93,6 @@ describe("Claude SDK OAuth prompt bridge", () => {
 		};
 
 		expect(buildPromptBlocks(context)).toEqual([
-			{ type: "text", text: anchor },
 			{ type: "image", source: { type: "base64", media_type: "image/png", data: "aW1hZ2U=" } },
 			{ type: "text", text: "(see attached image)" },
 		]);

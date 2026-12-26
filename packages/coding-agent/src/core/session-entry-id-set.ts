@@ -6,6 +6,8 @@
  * unknown ticket as closed (either refuses the send).
  */
 
+import type { EventLoopSlicer } from "./event-loop-slicer.ts";
+
 const FNV_PRIME = 0x01000193;
 
 function hash53(id: string): number {
@@ -47,13 +49,15 @@ export class EntryIdSet {
 		this.hashes = shrunk;
 	}
 
-	addAll(ids: Iterable<string>): void {
-		const added = Float64Array.from(ids, hash53);
-		if (added.length === 0) return;
-		const merged = new Float64Array(this.hashes.length + added.length);
+	*addAll(ids: readonly string[], slicer?: EventLoopSlicer): Generator<void> {
+		if (ids.length === 0) return;
+		const merged = new Float64Array(this.hashes.length + ids.length);
 		merged.set(this.hashes);
-		merged.set(added, this.hashes.length);
-		this.hashes = merged.sort();
+		for (let i = 0; i < ids.length; i++) {
+			if (slicer?.indexDue) yield;
+			merged[this.hashes.length + i] = hash53(ids[i]);
+		}
+		this.hashes = slicer ? yield* sortInSlices(merged, slicer) : merged.sort();
 	}
 
 	copy(): EntryIdSet {
@@ -79,4 +83,33 @@ export class EntryIdSet {
 		}
 		return [false, low];
 	}
+}
+
+/** A native sort cannot yield. Sort bounded runs, then merge them under the same budget as hashing. */
+function* sortInSlices(
+	hashes: Float64Array<ArrayBuffer>,
+	slicer: EventLoopSlicer,
+): Generator<void, Float64Array<ArrayBuffer>> {
+	const run = 16_384;
+	for (let i = 0; i < hashes.length; i += run) {
+		if (slicer.due) yield;
+		hashes.subarray(i, i + run).sort();
+	}
+	if (hashes.length <= run) return hashes;
+	let scratch = new Float64Array(hashes.length);
+	for (let width = run; width < hashes.length; width *= 2) {
+		for (let start = 0; start < hashes.length; start += 2 * width) {
+			const middle = Math.min(start + width, hashes.length);
+			const end = Math.min(middle + width, hashes.length);
+			let left = start;
+			let right = middle;
+			for (let i = start; i < end; i++) {
+				if (slicer.indexDue) yield;
+				scratch[i] =
+					right === end || (left < middle && hashes[left] <= hashes[right]) ? hashes[left++] : hashes[right++];
+			}
+		}
+		[hashes, scratch] = [scratch, hashes];
+	}
+	return hashes;
 }

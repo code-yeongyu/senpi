@@ -1,5 +1,44 @@
 # changes
 
+## 2026-12-18 - Restore edit tools from the original branch (senpi#8934)
+
+### What changed
+
+- `extension.ts` projects only swap records on the selected path and honors an invalid or empty replacement.
+
+### Why
+
+- A record on a sibling must never grant tools to the resumed conversation. Streaming every message made this check scale with transcript bytes.
+
+### Why an extension could not handle it
+
+- This builtin owns its edit-tool swap records and activation policy.
+
+### Expected merge conflict zones
+
+- Edit-tool selection at session start.
+
+## 2026-12-16 - The streaming apply_patch box restyles, wraps and pads only what a delta changed (senpi#8806)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/gpt-apply-patch/streaming-render.ts`: `renderStreamingPatchCall` takes the component the card returned for the last delta (`lastComponent`). When that is the streaming box built for the same theme object, the delta updates it in place. The box (`StreamingPatchBox`) keeps its title, one text for the finished hunks and one text for the last hunk and the line in flight. A hunk never changes once the next one starts, so a finished hunk's block is formatted, styled and wrapped once. A delta builds only the last hunk's block: an add hunk's line count is kept per hunk (`AddedLineCount`, which replaces senpi#8785's `streamingAddedLineCounts` map) and its last 12 lines are read from the end of its content; an update hunk builds only the lines it shows. The title and the finished lines are restyled when `getActiveTheme()` changes, and a raw escape code in a finished line puts everything back into one text.
+- `packages/coding-agent/src/core/extensions/builtin/gpt-apply-patch/tool.ts` passes `context.lastComponent`. `packages/coding-agent/src/core/extensions/builtin/gpt-apply-patch/types.ts` drops `streamingLastRenderKey` and `streamingAddedLineCounts`; the kept box replaces both.
+- `scripts/realm-census.json`: classifies the new module-level `NO_LINES` of `streaming-render.ts` as a constant.
+
+### Why
+
+- After senpi#8785 removed the whole-input passes, each args delta still rebuilt the box from scratch: new text components, every shown line wrapped again and every row padded with the background twice (the box and the card around it). On doriterm#3866 (a 137-line patch of 150-250 character lines), a delta costs 203 -> 42 us at 80 columns collapsed (-79%) and -81% to -82% at 120 columns and expanded (33 interleaved rounds against #8802, medians); the characters wrapped per stream fell from 3.38 M to 0.57 M, and a delta of a 20-file patch fell from 1,107 to 76 us. Frames are byte-identical.
+
+### Why an extension could not handle it
+
+- The streaming box is this builtin's own call renderer.
+
+### Expected merge conflict zones
+
+- MEDIUM: `streaming-render.ts` below `hunkPath`: `addedLineCount`, `addedTail`, `updateTail`, `hunkDiffTail`, `hunkChangeCounts`, `formatStreamingHunks`, `renderBox` and `MemoizedStreamingBox` are replaced by `AddedLineCount`, `addedTail`, `updatedLines`, `hunkLines`, `hunkBlock`, `styleLines` and `StreamingPatchBox`; `renderStreamingPatchCall` gains a `lastComponent` parameter.
+- LOW: the `renderStreamingPatchCall` call in `renderCall` in `tool.ts`; `ApplyPatchRenderState` in `types.ts`.
+
 ## 2026-12-15 - The streaming apply_patch preview reads only the visible tail (senpi#8785, oh-my-openagent#16922)
 
 ### What changed

@@ -71,6 +71,7 @@ export interface SelectListLayoutOptions {
 }
 
 export class SelectList implements Component {
+	readonly capturesViewportInput: boolean = true;
 	private items: SelectItem[] = [];
 	private filteredItems: SelectItem[] = [];
 	private selectedIndex: number = 0;
@@ -177,6 +178,7 @@ export class SelectList implements Component {
 
 	handleInput(keyData: string): void {
 		const kb = getKeybindings();
+		const pageUp = kb.matches(keyData, "tui.select.pageUp");
 		// Up arrow - wrap to bottom when at top
 		if (kb.matches(keyData, "tui.select.up")) {
 			this.selectedIndex = this.selectedIndex === 0 ? this.filteredItems.length - 1 : this.selectedIndex - 1;
@@ -186,6 +188,13 @@ export class SelectList implements Component {
 		else if (kb.matches(keyData, "tui.select.down")) {
 			this.selectedIndex = this.selectedIndex === this.filteredItems.length - 1 ? 0 : this.selectedIndex + 1;
 			this.notifySelectionChange();
+		}
+		// Paging stops at either end instead of wrapping.
+		else if (pageUp || kb.matches(keyData, "tui.select.pageDown")) {
+			const previousIndex = this.selectedIndex;
+			const delta = pageUp ? -this.maxVisible : this.maxVisible;
+			this.setSelectedIndex(previousIndex + delta);
+			if (this.selectedIndex !== previousIndex) this.notifySelectionChange();
 		}
 		// Enter
 		else if (kb.matches(keyData, "tui.select.confirm")) {

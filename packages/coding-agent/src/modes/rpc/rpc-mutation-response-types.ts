@@ -178,6 +178,7 @@ export type RpcMutationResponse =
 	| { id?: string; type: "response"; command: "set_auto_retry"; success: true }
 	| { id?: string; type: "response"; command: "abort_retry"; success: true }
 	| { id?: string; type: "response"; command: "set_retry_fallback"; success: true }
+	| { id?: string; type: "response"; command: "realtime"; success: true }
 	| { id?: string; type: "response"; command: "bash"; success: true; data: BashResult }
 	| {
 			id?: string;

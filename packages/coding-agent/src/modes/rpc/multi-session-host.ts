@@ -53,7 +53,7 @@ import { endAfterPeerFin, PendingReplies } from "./host-peer-end.ts";
 import { runAsHostGenerationProcess } from "./host-process-role.ts";
 import { normalizeHostSystemPath } from "./host-system-path.ts";
 import { createEndpointReservations } from "./host-reservations.ts";
-import { hostChildDrainRequestFile, hostChildGeneration } from "./host-stop-intent.ts";
+import { exitHostChild, hostChildDrainRequestFile, hostChildGeneration } from "./host-stop-intent.ts";
 import { takeDowngradeConsent } from "./host-downgrade-consent.ts";
 import { readPublicSocketOwner } from "./host-public-owner.ts";
 import { armHostDrainChannels } from "./host-drain-channels.ts";
@@ -294,7 +294,7 @@ export function createHostCore(
 		// omo-relay-daemon#307: a host-mode delegated line runs under one authority snapshot, its forwarder's `relayExec`
 		// taken out of the record before anything else reads it.
 		const delegation = writer.connectionContext.delegation;
-		if (delegation?.mode !== "host") return handleParsed(connection, parsed);
+		if (delegation?.mode !== "host") return declaringHost(connection, parsed) ?? handleParsed(connection, parsed);
 		const exec = takeRelayExec(parsed);
 		if (exec === "malformed") {
 			await writer.enqueueControl(relayExecRefusal(parsed));
@@ -303,6 +303,20 @@ export function createHostCore(
 		return commandAuthority.run(new CommandAuthority(connection, delegation, exec), () =>
 			handleParsed(connection, parsed),
 		);
+	};
+	/**
+	 * senpi#8874: the declaration that makes a connection role-bound arrives before the connection has a host descriptor,
+	 * so it ran outside any CommandAuthority and its reply carried no receipt. A forwarder that numbered it with
+	 * `relayExec` keys the forward by that exec and could not settle it. Take the exec first and answer under the
+	 * descriptor the declaration itself creates (read once its own reply is queued, as every later command does).
+	 */
+	const declaringHost = (connection: string | undefined, parsed: unknown): Promise<void> | undefined => {
+		if (connection === undefined || authRecord(parsed)?.type !== "declare_delegation") return undefined;
+		if (!Object.hasOwn(parsed as object, "relayExec")) return undefined;
+		const exec = takeRelayExec(parsed);
+		if (exec === "malformed") return writer.enqueueControl(relayExecRefusal(parsed));
+		const authority = new CommandAuthority(connection, () => writer.delegations.descriptorOf(connection), exec);
+		return commandAuthority.run(authority, () => handleParsed(connection, parsed));
 	};
 	const handleParsed = async (connection: string | undefined, parsed: unknown): Promise<void> => {
 		if (connection?.startsWith("generation-route-") && !router.admitsRoutedRecord(connection, parsed)) {
@@ -753,7 +767,7 @@ async function runSocketHost(options: MultiSessionHostOptions, socketPath: strin
 	// live thread could still be waiting for.
 	const stopChildReaper = await startHostChildReaper(hostLog);
 	const shutdown = async (exitCode = 0, watchdogCleanup?: Promise<void>): Promise<never> => {
-		if (shuttingDown) process.exit(exitCode);
+		if (shuttingDown) exitHostChild(exitCode);
 		shuttingDown = true;
 		const startedAt = Date.now();
 		observers.stop();
@@ -799,7 +813,7 @@ async function runSocketHost(options: MultiSessionHostOptions, socketPath: strin
 			// Explicitly terminate after every shutdown trigger. Windows named-pipe
 			// handles are not fully controllable from JS, and an unresolved cleanup
 			// must not leave this daemon or its public endpoint alive.
-			process.exit(exitCode);
+			exitHostChild(exitCode);
 		}
 	};
 	/**
@@ -817,6 +831,9 @@ async function runSocketHost(options: MultiSessionHostOptions, socketPath: strin
 		drainStartedAt = Date.now();
 		crashCleanupPaths.length = 0;
 		hostLog("draining for a generation handoff");
+		// Before anything awaited: whoever asked for the drain may end this host as soon as it is told of the holds.
+		router.holdForDrain();
+		void drainChannels.reportHeld();
 		// No successor starts from a drain this host did not admit (senpi#7044).
 		void drainChannels.retireEndpoint();
 		const identity = { instanceId: hostInstanceId(), generation: hostGeneration(process.env) };

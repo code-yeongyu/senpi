@@ -25,6 +25,7 @@ import {
 import { backgroundStart, trackBackgroundSession } from "./background-auto-reap.ts";
 import { createForegroundDetachGate } from "./foreground-detach.ts";
 import { resolveForegroundWindowSeconds, SLEEP_WAIT_WINDOW_SECONDS } from "./foreground-window.ts";
+import { programsMayRemainText } from "./kill-bash.ts";
 import { classifySleepWait, type SleepWaitClassification } from "./sleep-wait.ts";
 import { describeExit, type SpawnRequest, spawnCommandSession } from "./spawn.ts";
 
@@ -172,13 +173,19 @@ type SessionEnvSource = {
 function sessionSpawnContext(ctx: TerminalToolContext): TerminalToolContext {
 	return {
 		...ctx,
-		// Explicit deletions survive backends that merge overrides with the host environment.
-		getEnv: () => ({
-			...ctx.getEnv(),
-			PI_SESSION_CWD: undefined,
-			PI_GOAL_STORE_FILE: undefined,
-			OMO_BROWSER_ENGINE: undefined,
-		}),
+		getEnv: () => {
+			const env = ctx.getEnv();
+			return {
+				...env,
+				// Neither launch mode has a reader for an implicit pager. Session overrides still apply at spawn.
+				PAGER: env.PAGER ?? "cat",
+				GIT_PAGER: env.GIT_PAGER ?? "cat",
+				// Explicit deletions survive backends that merge overrides with the host environment.
+				PI_SESSION_CWD: undefined,
+				PI_GOAL_STORE_FILE: undefined,
+				OMO_BROWSER_ENGINE: undefined,
+			};
+		},
 	};
 }
 
@@ -244,6 +251,18 @@ function raceExitWithKillGrace(
 			else signal.addEventListener("abort", armAbortGrace, { once: true });
 		}
 	});
+}
+
+/**
+ * What a timed-out command may have left running (Windows pipe fallback only, senpi#9691). The answer is due by
+ * `answerDueAt` even while the stop goes on: a caller such as an eval cell gives up shortly after that.
+ */
+async function timedOutPrograms(runtime: TerminalRuntimeSession, answerDueAt: number): Promise<string | undefined> {
+	if (runtime.session.stopLookupMs === undefined) return undefined;
+	if (!runtime.exited)
+		return `Its shell (process id ${runtime.session.pid}) and the programs it started may still be running: senpi was still stopping them when this answer was due. The command was: ${runtime.requestedCommand}`;
+	await runtime.session.settlePrograms(Math.max(1, answerDueAt - Date.now()));
+	return runtime.programsMayRemain === undefined ? undefined : programsMayRemainText(runtime, "was ended");
 }
 
 /**
@@ -425,19 +444,23 @@ async function runForeground(
 	}
 	const exit = runtime.exitResult;
 	if (outcome === "timeout_grace" || exit?.timedOut) {
-		return errorResult(`${output ? `${output}\n\n` : ""}Command timed out after ${input.timeout} seconds`);
+		const programs = await timedOutPrograms(runtime, startedAt + (timeoutMs ?? 0) + KILLED_SESSION_EXIT_GRACE_MS);
+		const timedOut = `${output ? `${output}\n\n` : ""}Command timed out after ${input.timeout} seconds`;
+		return errorResult(programs === undefined ? timedOut : `${timedOut}\n\n${programs}`);
 	}
 	const status = describeExit(runtime);
+	// The shell card paints `Took` from this, so a card replayed from the session shows the row the live card showed.
+	const durationMs = Date.now() - startedAt;
 	if (exit && exit.exitCode !== 0 && exit.exitCode !== null) {
 		const text = `${output ? `${output}\n\n` : ""}Command exited with code ${exit.exitCode}`;
 		const annotation = annotateShellTrust({ exitCode: exit.exitCode, output: runtime.fullOutput() });
-		if (annotation === undefined) return errorResult(text);
+		if (annotation === undefined) return textResult(text, { details: { durationMs }, isError: true });
 		return textResult(annotation.text === undefined ? text : `${text}\n\n${annotation.text}`, {
-			details: { trust: annotation.trust },
+			details: { durationMs, trust: annotation.trust },
 			isError: true,
 		});
 	}
-	const details = { status, ...(formatted.truncated ? { truncation: formatted.truncation } : {}) };
+	const details = { status, durationMs, ...(formatted.truncated ? { truncation: formatted.truncation } : {}) };
 	if (!output) return { content: [emptyOutputPlaceholder()], details };
 	return noticedResult(output, [formatted.marker], { details });
 }

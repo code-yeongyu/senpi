@@ -1,6 +1,7 @@
 import { LAYOUT_NODE, type ScrollLayoutNode } from "../layout-node.ts";
 import { copyLineSources } from "../selection-source.ts";
 import { type Component, Container } from "../tui.ts";
+import { type ChildAddress, ReadingPosition } from "./reading-anchor.ts";
 
 export type ScrollViewScrollbar = "hidden" | "auto" | "always";
 
@@ -22,6 +23,7 @@ export interface ScrollViewScrollToOptions {
 
 export class ScrollView extends Container {
 	private readonly child: Component;
+	private readonly reading = new ReadingPosition();
 	readonly followEnd: boolean;
 	readonly primary: boolean;
 	readonly overscroll: "chain" | "contain";
@@ -142,6 +144,7 @@ export class ScrollView extends Container {
 		this.currentScrollTop = next;
 		this.followingEnd = nextFollowingEnd;
 		this.followSuppressedAtEnd = nextFollowSuppressedAtEnd;
+		this.reading.reset();
 		if (moved) this.markScrollbarActivity();
 		this.requestRenderCallback?.();
 	}
@@ -158,7 +161,10 @@ export class ScrollView extends Container {
 		this.followingEnd = this.followEnd && next === maxScrollTop;
 		this.followSuppressedAtEnd = false;
 		if (moved !== 0) this.markScrollbarActivity();
-		if (moved !== 0 || this.followingEnd !== wasFollowingEnd) this.requestRenderCallback?.();
+		if (moved !== 0 || this.followingEnd !== wasFollowingEnd) {
+			this.reading.reset();
+			this.requestRenderCallback?.();
+		}
 		return requested - moved;
 	}
 
@@ -170,6 +176,7 @@ export class ScrollView extends Container {
 		this.followingEnd = this.followEnd && this.contentHeight <= this.currentViewportHeight;
 		this.followSuppressedAtEnd = false;
 		if (changed) {
+			this.reading.reset();
 			this.markScrollbarActivity();
 			this.requestRenderCallback?.();
 		}
@@ -182,9 +189,29 @@ export class ScrollView extends Container {
 		this.followingEnd = this.followEnd;
 		this.followSuppressedAtEnd = false;
 		if (changed) {
+			this.reading.reset();
 			this.markScrollbarActivity();
 			this.requestRenderCallback?.();
 		}
+	}
+
+	prepareLayout(width: number, height: number | undefined): void {
+		// Virtualized children need this frame’s height to paint all the rows it will expose.
+		if (height !== undefined) this.currentViewportHeight = height;
+		// A wider frame can expose the tail without the reader choosing to follow it.
+		if (!this.followingEnd && this.reading.prepare(this.child, width, this.currentScrollTop)) {
+			this.followSuppressedAtEnd = true;
+		}
+	}
+
+	/** A virtualized container must paint this child before layout can find the new top row. */
+	reflowChild(parent: Container): ChildAddress | undefined {
+		return this.reading.child(parent);
+	}
+
+	updateContent(width: number, lines: readonly string[], height: number): void {
+		const row = this.reading.update(this.child, width, lines.length === height ? lines : undefined);
+		if (row !== undefined) this.currentScrollTop = row;
 	}
 
 	updateLayout(contentHeight: number, viewportHeight: number, requestRender: () => void): void {
@@ -197,6 +224,7 @@ export class ScrollView extends Container {
 		if (this.currentScrollTop < maxScrollTop) this.followSuppressedAtEnd = false;
 		if (this.followEnd && this.currentScrollTop === maxScrollTop && !this.followSuppressedAtEnd) {
 			this.followingEnd = true;
+			this.reading.reset();
 		}
 		if (this.contentHeight <= this.currentViewportHeight) this.hideTransientScrollbar();
 	}

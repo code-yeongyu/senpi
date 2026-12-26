@@ -11,6 +11,7 @@ import { createMcpLogger, type McpLogger } from "../../src/core/extensions/built
 import {
 	configureMcpReconnect,
 	disposeMcpReconnect,
+	getMcpReconnectDebugSnapshot,
 	reconnectMcpNow,
 } from "../../src/core/extensions/builtin/mcp/reconnect.ts";
 import type { McpConnectionEntry } from "../../src/core/extensions/builtin/mcp/service-types.ts";
@@ -52,6 +53,7 @@ vi.mock("../../src/core/extensions/builtin/mcp/transport.ts", async (importOrigi
 const cleanupTasks: Array<() => Promise<void>> = [];
 
 afterEach(async () => {
+	vi.restoreAllMocks();
 	transportControl.attempts = [];
 	transportControl.waiters = [];
 	for (const cleanup of cleanupTasks.splice(0).reverse()) await cleanup();
@@ -157,6 +159,52 @@ describe("a connect or reconnect superseded by dispose or renew is not a server 
 		await expect(connection.renew()).rejects.toThrow("is disabled");
 		expect(readLog(logger)).toBe(atDispose);
 	});
+
+	it.each(["handshake", "diagnostics", "failure notification"])(
+		"leaves the replacement alone when a reconnect is superseded during %s",
+		async (phase) => {
+			const { connection, logger } = await fixture();
+			configureMcpReconnect({
+				connection,
+				logger,
+				reconnect: async () => {
+					await connection.renew();
+				},
+			});
+			cleanupTasks.push(async () => disposeMcpReconnect(connection));
+			const first = reconnectMcpNow(connection);
+			const rejected = expect(first).rejects.toThrow(
+				phase === "failure notification" ? "failed during connect" : "connect was superseded",
+			);
+			await attemptStarted(1);
+			if (phase !== "handshake") {
+				const reached = Promise.withResolvers<void>();
+				vi.spyOn(logger, "getRingBuffer").mockImplementationOnce(() => {
+					if (phase === "diagnostics") reached.resolve();
+					return [JSON.stringify({ channel: "stderr", message: "peer stopped" })];
+				});
+				const unsubscribe = connection.onStateChange(({ state }) => {
+					if (state === "degraded") reached.resolve();
+				});
+				failAttempt(0);
+				await reached.promise;
+				unsubscribe();
+			}
+			const replacement = connection.renew().catch((error: unknown) => error);
+			await attemptStarted(2);
+
+			try {
+				if (phase === "handshake") failAttempt(0);
+				await rejected;
+				expect(connection.state).toBe("connecting");
+				expect(getMcpReconnectDebugSnapshot(connection).timerHasRef).toBeNull();
+			} finally {
+				await connection.dispose();
+				failAttempt(1);
+				await replacement;
+			}
+		},
+	);
 
 	it("#given a startup connect in flight #when a renew supersedes it and it then fails #then the replacement attempt is not degraded and nothing is logged", async () => {
 		// given

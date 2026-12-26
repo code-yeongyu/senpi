@@ -1,3 +1,426 @@
+## 2026-12-26 - Claude Code's own login gets a cache lifetime by its kind (senpi#2988)
+
+### What changed
+
+- `ambient-login.ts` (new): asks Claude Code for its account before the first request with a history; one hour for a subscription, five minutes otherwise.
+- `auth-lane.ts`, `stream.ts`, `prompt-cache-ttl.ts`: use that lifetime on the ambient lane when none is set by hand.
+
+### Why
+
+- Without a known lifetime the history was not marked, so it was written to the cache again on every turn.
+
+### Why an extension could not handle it
+
+- This is the built-in Claude subscription extension itself.
+
+### Expected merge conflict zones
+
+- LOW: `queryWithAuthLane`'s ambient attempt.
+
+## 2026-12-18 - Filter foreign thinking in flat Claude subscription history
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/prompt-bridge.ts` excludes foreign thinking using the target supplied by `stream.ts` and `session-stream.ts` for one-shot and resident replay.
+
+### Why
+
+- The flat fallback otherwise copies foreign thinking into the user prompt even when native frames omit it.
+
+### Why an extension could not handle it
+
+- The subscription extension itself owns flat serialization. It now checks the source before joining text.
+
+### Expected merge conflict zones
+
+- Flat prompt construction, cache options and cold-seed sizing in the subscription extension.
+
+## 2026-12-26 - Results of one tool turn share a text block in a rebuilt prompt (senpi#2988)
+
+### What changed
+
+- `prompt-bridge.ts`: neighbouring text of consecutive tool results is joined into one block. The text the model reads is the same.
+
+### Why
+
+- The API finds an earlier cache entry only within 20 blocks before a breakpoint. Each result added two blocks, so a turn with 10 or more parallel calls missed the cache.
+
+### Why an extension could not handle it
+
+- The prompt is built inside the subscription lane.
+
+### Expected merge conflict zones
+
+- LOW: the tool result branch of `buildPromptBlocks`.
+
+## 2026-12-26 - An added or removed tool keeps the cached conversation (senpi#9761)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/session-prompt-record.ts` (new): what Claude Code's record of a lineage holds (a digest per tool text, which tools were announced later, which are gone), and what a changed text needs.
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/session-registry.ts`: a query passes `snapshot: false` only when its lineage has no record in use. senpi#9641 passed it on every query.
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/session-continuity.ts`: a changed text of a tool that was added mid-conversation re-seeds the session (`flatten`, `toolset_changed`). A built-in tool text that a live model switch changed reattaches.
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/session-observability.ts`: that re-seed is an expected rebuild, not lost continuity.
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/session-stream.ts`, `session-reattach.ts`, `session-turn-attempt.ts`, `session-binding.ts`, `session-binding-store.ts`: carry the record from query to query and in the restart sidecar. The sidecar may be 128 KB instead of 16 KB.
+
+### Why
+
+- Since senpi#9641 Claude Code ignored its record on every request, so it could not announce an added tool at the end of the conversation. Each added or removed tool changed the tool list in front of the messages, and the whole conversation was written to the prompt cache again.
+- The record may be used only while senpi gives every text in it and each one is current. Preset mode, setting sources and claude.ai connectors bring texts that senpi does not see, so they keep `snapshot: false`. `snapshot: false` does not replace the text of a tool that was announced later, so that case needs a new transcript.
+- Claude Code tells the model when an announced tool is gone, but not when a tool of the first request is. senpi adds that line.
+
+### Why an extension could not handle it
+
+- This is the builtin extension that owns the Claude Code session.
+
+### Expected merge conflict zones
+
+- LOW: the query options in `session-registry.ts` and the reattach block in `session-stream.ts`.
+
+## 2026-12-26 - The new turn is every user message after the last answer (senpi#9756)
+
+### What changed
+
+- `new-turn.ts`: `splitNewTurn` separates the history from the new turn; `history-transcript.ts`, `cold-seed-frames.ts` and `prompt-bridge.ts` use it.
+- `prompt-bridge.ts`: the sentence about the history above is left out when there is none.
+
+### Why
+
+- A request followed by a hidden message was seeded as history, and Claude Code answered it with "No response requested.".
+
+### Why an extension could not handle it
+
+- The builtin lane decides what is replayed as history.
+
+### Expected merge conflict zones
+
+- LOW: the first lines of `buildSeedTranscript`, `buildColdSeedFrames` and `buildPromptBlocks`.
+
+## 2026-12-26 - Claude Code names no session that keeps no transcript (senpi#9755)
+
+### What changed
+
+- `options.ts`: an ephemeral session sets `CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1` for its Claude Code process.
+
+### Why
+
+- Each of its queries is a new Claude Code session, and naming one sent the conversation again.
+
+### Why an extension could not handle it
+
+- The builtin lane builds the environment of its Claude Code process.
+
+### Expected merge conflict zones
+
+- LOW: the `ephemeralSession` block in `options.ts`.
+
+## 2026-12-25 - The host handoff text goes out once per tool call and is explained once (senpi#9710)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/tools.ts`: the deny hook sets a short `stopReason` (`HOST_TOOL_STOP_REASON`), and `TOOL_EXECUTION_DENIED_MESSAGE` is a short marker that still opens with "Not an error". `HOST_TOOL_POLICY_FINGERPRINT` is `host-tool-denial-v6`, so resident sessions reattach with the new texts.
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/system-prompt.ts`: `HOST_TOOL_HANDOFF_NOTE` explains both texts and where the real result arrives.
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/options.ts`: every request that offers tools carries the note at the end of its system prompt, in all three prompt modes. Requests without tools are unchanged.
+
+### Why
+
+- Without a `stopReason`, Claude Code repeats the whole deny reason in its "hook stopped continuation" note, so each tool call left the same sentence in the conversation twice, and every later request sent it again. An empty `stopReason` and `suppressOutput` do not stop the repeat.
+
+### Why an extension could not handle it
+
+- The deny hook, its reason and the SDK query options belong to this builtin provider.
+
+### Expected merge conflict zones
+
+- LOW: the denial constants and the hook output in `tools.ts`; the `systemPrompt` and `tools` lines in `options.ts`.
+
+## 2026-12-25 - A reload that drops another extension keeps the Claude session (senpi#9634)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/session-registry-wiring.ts`: the `session_extensions_removed` handler closes the resident session and deletes its binding only when this extension itself is among the removed ones, as the `mcp` builtin does.
+
+### Why
+
+- It did so for any removed extension, so the next turn sent the whole conversation again, and a turn that was running ended with an error. A prompt or tool that went away with another extension is found by `configFingerprint` on the next request, which compares both by content; the plain reload has relied on that since senpi#5577.
+
+### Why an extension could not handle it
+
+- This is the builtin extension that owns the Claude Code session.
+
+### Expected merge conflict zones
+
+- LOW: the `session_extensions_removed` handler in `session-registry-wiring.ts`.
+
+## 2026-12-25 - anthropic-subscription rows carry the anthropic release date (senpi#9674)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/index.ts`: `anthropicSubscriptionModels()` copies `releaseDate` from the `getModels("anthropic")` row it maps.
+
+### Why
+
+- Its rows are the same models under the subscription provider and were dropping the catalog's `releaseDate`.
+
+### Why an extension could not handle it
+
+- This builtin extension owns the provider's row list.
+
+### Expected merge conflict zones
+
+- NONE: the directory is fork-only.
+
+## 2026-12-25 - A resumed Claude Code session sends the current system prompt (senpi#9641)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/session-registry.ts`: every resident query passes its `systemPrompt` with `snapshot: false`.
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/AGENTS.md`: the rule is written down under the prompt invariants.
+
+### Why
+
+- Claude Code records a conversation's first system prompt and tool descriptions in its transcript and, by default, sends that record on every resume and ignores other ones. A session resumed with reason `system_prompt_changed` (oh-my-openagent#7884) kept sending the old instructions until a compaction or a new session.
+- The opt-out is on every query, not only on one that resumes on a changed prompt. With the default on the next resume, the old record is sent again.
+- The fingerprint still hashes the prompt itself, so stored bindings stay valid across the update. An unchanged prompt gives the same request bytes as before.
+- A prompt or tool description that did change now costs one write of the cached conversation, because both come before the messages in the request.
+
+### Why an extension could not handle it
+
+- This is the builtin extension that owns the Claude Code query options.
+
+### Expected merge conflict zones
+
+- LOW: fork-only directory. `session-registry.ts`, the options of the query in `getOrCreate`.
+
+## 2026-12-23 - The subscription route reads a streamed tool argument once (senpi#9550)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/stream-events.ts`: `StreamEventContext` carries the parsers of the open calls, and an `input_json_delta` appends only the new piece.
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/stream.ts`: a query that ends with a call open takes that call's arguments from one full parse. When the turn still ends normally, one empty `toolcall_delta` publishes them.
+
+### Why
+
+- Every piece parsed all of the text so far.
+- `AssistantCommitBoundary` compares the last `message_update` with `message_end`. Without the empty update, a call left open with broken JSON looked rewritten and the next turn forked the session.
+
+### Why an extension could not handle it
+
+- This is the builtin extension that owns the provider.
+
+### Expected merge conflict zones
+
+- NONE: the directory is fork-only.
+
+## 2026-12-23 - The request after a failed turn forks before it, whatever it carries (senpi#9533)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/session-continuity.ts`: `retryCheckpointDecision` no longer needs the whole history to equal the unanswered turn. While the marker is present and the pre-turn prefix matches, the next request forks before that turn. A marker whose turn is part of the answered stream is ignored.
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/session-stream.ts`: the binding of a fork or reattach drops `unansweredTurnDigest`, which describes the source lineage.
+- With no fork point left, the next request re-seeds the conversation, as the unchanged retry already did. Its reason is `timeout_retry`, also when the session id was never confirmed (that was `session_unconfirmed` when another message had joined).
+
+### Why
+
+- Claude Code's transcript keeps the messages of a failed or aborted request. When a reminder or user message joined the history before the retry, senpi resumed after them and sent the same tool results again.
+
+### Why an extension could not handle it
+
+- This is the builtin extension that owns the Claude Code session.
+
+### Expected merge conflict zones
+
+- LOW: `retryCheckpointDecision` in `session-continuity.ts` and the binding built for a reattach or fork in `session-stream.ts`.
+
+## 2026-12-23 - A fork after a tool call keeps the call's denial (senpi#6700)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/session-turn-attempt.ts`: `recordAnswerBoundary` (was `recordAssistantUuid`) also records the user row that carries the host's denial, so the fork point of an answer that calls tools is its last row. The fork point of a text answer is unchanged.
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/session-checkpoint-recovery.ts`: `earlierVerifiedCheckpoint` accepts any recorded top-level row, so it does not skip those boundaries.
+
+### Why
+
+- Claude Code writes the denial after the assistant row. A fork at the assistant row dropped it, and Claude Code told the model `[Tool result missing due to internal error]` for calls senpi had run.
+
+### Why an extension could not handle it
+
+- This is the builtin extension that owns the Claude Code session.
+
+### Expected merge conflict zones
+
+- LOW: `recordAnswerBoundary` in `session-turn-attempt.ts` and the `available` set in `session-checkpoint-recovery.ts`.
+
+## 2026-12-22 - Pin the legacy long-context ids by running the bundled Claude Code (senpi#9393)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/context-window.ts`: comment only. The senpi#3801 regression test now runs the bundled binary against a local server and reads each model's window.
+
+### Why
+
+- Claude Code 2.1.355 ships compiled bytecode, so the test can no longer read the model table from the binary. Measured on 2.1.337 and 2.1.355, the windows are the same.
+
+### Why an extension could not handle it
+
+- It is a built-in extension.
+
+### Expected merge conflict zones
+
+- LOW: one comment.
+
+## 2026-12-22 - The usage poll reads the login kind itself (senpi#6361)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/claude-cli-account-dir.ts`: `readClaudeCliAccessToken` is removed. Its one caller, the usage poll, now calls `readClaudeCliLogin`.
+
+### Why
+
+- The poll has to tell a missing credential file (look in the Keychain) from a refused one (do not); the removed helper answered `undefined` for both.
+
+### Why an extension could not handle it
+
+- This is the builtin's own credential path.
+
+### Expected merge conflict zones
+
+- LOW: the removed function after `parseClaudeCliLogin`.
+
+## 2026-12-21 - An ended session's continuity state is released (senpi#9269)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/session-reattach.ts`: `forgetEndedSession` drops the session's binding and pending invalidation and marks its live entry ended in a `WeakSet`; `isEndedEntry` reads that mark.
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/session-registry-wiring.ts`: a non-reload `session_shutdown` calls `forgetEndedSession` and `resetPresetAppendDeprecation` before it closes the session. `session_extensions_removed` for a replacement clears the in-memory invalidation it just persisted; for a reload it keeps it.
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/session-turn-attempt.ts`: `publishBinding` and `rememberUnansweredAttempt` record nothing for an ended entry.
+- `scripts/realm-census.json`: classifies `session-reattach.ts#endedEntries` as per-copy-safe.
+
+### Why
+
+- A multi-session process kept one binding, invalidation and preset-append arm per ended session for its whole life. Measured over 50 sessions: 50 entries in each map on main, 0 after the change. An attempt settling after the shutdown re-inserted the binding (50 of 50 on main).
+- The fence is the ended entry, not `isCurrentGeneration`: a failover attempt runs on a replaced generation and must still record its retry checkpoint or served lineage (senpi#4304).
+
+### Why an extension could not handle it
+
+- This is the extension's own module state.
+
+### Expected merge conflict zones
+
+- LOW: the `session_shutdown` and `session_extensions_removed` handlers in `session-registry-wiring.ts`.
+- LOW: `publishBinding` and `rememberUnansweredAttempt` in `session-turn-attempt.ts`.
+
+## 2026-12-20 - Limit a model refusal to the affected family (senpi#9060)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/failover.ts` merges a model refusal into the current locked record instead of saving the selection snapshot. It keeps session holds out of shared storage, protects replacement logins and does not clear a different family's block on success.
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/usage-limit-block.ts` and `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/limit-recheck.ts` use account windows for the account reset and recheck. `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/affinity.ts` passes the requested model to the headroom comparison.
+
+### Why
+
+- A weekly Fable limit could outlast an account quota and prevent an Opus turn. A stale write could also discard a concurrent account decision or restore a cleared hold.
+
+### Why an extension could not handle it
+
+- This is the built-in provider extension. Only its failover loop sees which refusal it is saving and which session or shared store owns it.
+
+### Expected merge conflict zones
+
+- MEDIUM: locked credential updates, session affinity, reset selection and early rechecks.
+
+## 2026-12-20 - Keep model-scoped Claude limits out of account blocks (senpi#9060)
+
+### What changed
+
+- Family-scoped Anthropic subscription limits now discard stale account-level block fields before persistence, retain the reset under `modelBlocks`, and remain family-scoped even when a writer has no concrete requested model.
+
+### Why
+
+- A live session could merge an old `blockedUntil` snapshot back into `auth.json`, making a Fable-only limit refuse Opus and Sonnet on the same account.
+
+### Why an extension could not handle it
+
+- The stale state was written by Senpi's shared failover persistence path before OmO's fallback/session layers ran.
+
+### Expected merge conflict zones
+
+- LOW: Anthropic subscription failover tests and model-scoped block persistence.
+
+## 2026-12-18 - Describe the host handoff without concealment instructions (senpi#8932)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/tools.ts` gives a factual denial reason and bumps the host tool policy fingerprint to v5.
+
+### Why
+
+- The old reason asked the model to ignore the SDK label and hide the message. The new reason explains where the host runs the tool and when the result arrives.
+
+### Why an extension could not handle it
+
+- The built-in provider sets both the SDK hook reason and the policy fingerprint that determines when to reuse a session.
+
+### Expected merge conflict zones
+
+- LOW around `HOST_TOOL_POLICY_FINGERPRINT` and `TOOL_EXECUTION_DENIED_MESSAGE` in `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/tools.ts`.
+
+## 2026-12-18 - Surface when a Claude sign-in ends and warn before it (senpi#5350)
+
+### What changed
+
+- `claude-cli-account-dir.ts`: `parseClaudeCliLogin` keeps Claude Code's `refreshTokenExpiresAt` as `signInEndsAt` on live and stale logins (file store and Keychain).
+- `claude-cli-linked-login.ts`: `prepareClaudeLogin` returns it; `readClaudeSignInEnd` reads it without refreshing.
+- `sign-in-end.ts` (new), `auth-lane.ts`, `account-events.ts`: a turn within three days of the end emits `sign_in_ending` once per account and end time.
+- `account-list.ts`, `account-command.ts`: `/claude-account` shows "sign-in valid until", "sign-in ends ...; run /login ... before then", or "sign-in ended".
+
+### Why
+
+- A Claude sign-in lasts 18-29 days and nothing said when it would end; every session on the account stopped until a manual /login.
+
+### Why an extension could not handle it
+
+- The end is read from the account's own credential store, which only this extension reads, and the warning rides the provider's account events.
+
+### Expected merge conflict zones
+
+- LOW: `account-list.ts` `slotStatus`; `auth-lane.ts` `prepareClaudeCliSlot`.
+
+## 2026-12-18 - An account switch keeps its cause in session.log and in the notice (senpi#8570)
+
+### What changed
+
+- `failover.ts`: every switch to another account writes one `account_failover` line to session.log (seat digests, the classified kind, the first 200 characters of the error), including the switch away from a login this process could not read, which logged nothing before.
+- `account-failover-notice.ts`: every error kind has its own text; none falls through to "it failed".
+- `account-events.ts`, `auth-lane.ts`, RPC `account_failover`: a switch on a request without a session carries `background: true`, and the notice reads "A background request switched ...".
+
+### Why
+
+- A turn-end background request switched accounts with "it failed" four times in one session and left no error anywhere. Only the `login_unreadable` branch can switch without an `account_blocked` line, so the cause was untraceable.
+
+### Why an extension could not handle it
+
+- The switch happens inside the provider's own failover loop and the notice is built from the engine's account event; an extension sees neither the error nor whether the request had a session.
+
+### Expected merge conflict zones
+
+- LOW: `failover.ts`, two `logAccountFailover` calls next to the existing `onFailover` calls.
+
+## 2026-12-17 - Background sessions leave no Claude Code session records (senpi#8850)
+
+### What changed
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/options.ts`: a stream marked `ephemeralSession` builds its query with `persistSession: false`.
+- `packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/stream.ts`: an ephemeral session never takes the resident lane and never writes a frames seed transcript; each turn is one flattened, non-persisted query.
+
+### Why
+Background memory jobs (facts extraction, recall judge, reflection) run as in-memory senpi sessions, but every run still left a `~/.claude/projects/<run-dir>` session record and a folder-trust decision, cluttering Claude Code history.
+
+### Why an extension could not handle it
+This is the provider extension itself; the signal must come from the session's stream options.
+
+### Expected merge conflict zones
+Low: two guarded lines in `options.ts`, the `useResidentSession` / `historyTranscript` conditions in `stream.ts`.
+
 ## 2026-12-14 - Seeded Claude Code requests stay within four cache breakpoints (senpi#8628)
 
 ### What changed

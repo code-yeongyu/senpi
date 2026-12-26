@@ -30,6 +30,7 @@ const GPT_6_2_PLUS_PROVIDERS = ["chatgpt-subscription", "openai", "opencode"] as
 const GLM_PROVIDERS = ["zai-coding-plan", "opencode-go"] as const;
 
 export const RECOMMENDED_DEFAULT_MODELS = [
+	["claude-opus-5-6", "medium", CLAUDE_PROVIDERS],
 	["claude-opus-5-5", "medium", CLAUDE_PROVIDERS],
 	["claude-fable-5-2", "xhigh", CLAUDE_PROVIDERS],
 	["kimi-k3.1-pro", "max", KIMI_PROVIDERS],

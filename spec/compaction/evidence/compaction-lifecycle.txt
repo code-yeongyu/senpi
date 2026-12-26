@@ -1,0 +1,27 @@
+case: compaction-lifecycle (baseline)
+command: bunx tla@0.0.24 compaction-lifecycle.tla.ts -noTE -workers 1
+exit status: 0
+agrees with expectation: true
+
+TLC2 Version 0.0.24 (rev: tla-ts)
+Running breadth-first search Model-Checking with fp 44 and seed 2860359645760930580 with 1 worker on 32 cores with 4288MB heap and 64MB offheap memory (Linux 7.0.0-1021-gcp x64, Node.js 26.15.1 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file ./compaction-lifecycle.tla.ts
+Starting... (2026-12-21 09:51:16)
+Implied-temporal checking--satisfiability problem has 2 branches.
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-21 09:51:16.
+Checking 2 branches of temporal properties for the current state space with 5906 total distinct states at (2026-12-21 09:51:19)
+Finished checking temporal properties in 00s at 2026-12-21 09:51:19
+Progress(14) at 2026-12-21 09:51:19: 7,387 states generated (7,387 s/min), 2,953 distinct states found (2,953 ds/min), 626 states left on queue.
+Progress(47) at 2026-12-21 09:52:10: 169,126 states generated, 57,312 distinct states found, 0 states left on queue.
+Checking 2 branches of temporal properties for the complete state space with 114624 total distinct states at (2026-12-21 09:52:10)
+Finished checking temporal properties in 00s at 2026-12-21 09:52:10
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 3.5E-10
+  based on the actual fingerprints:  val = 2.7E-11
+169126 states generated, 57312 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 47.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 6 and the 95th percentile is 3).
+Finished in 54s at (2026-12-21 09:52:10)

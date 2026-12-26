@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -11,7 +11,11 @@ import {
 	extensionModuleImporter,
 	rememberExtensionFactory,
 } from "../../src/core/extensions/extension-module-cache.ts";
-import { attributesReflectWrites } from "../../src/core/extensions/extension-source-identity.ts";
+import {
+	attributesReflectWrites,
+	isInFinalizedRuntimeSnapshot,
+	sourceIdentityOf,
+} from "../../src/core/extensions/extension-source-identity.ts";
 
 const fsSpies = vi.hoisted(() => ({ readFileSync: undefined as undefined | { mock: { calls: unknown[][] } } }));
 import { pinMtime, untilFilesystemClockPasses } from "./source-clock.ts";
@@ -331,6 +335,40 @@ describe("mount classification for stat-identity trust (#6261)", () => {
 	it("trusts no statfs type off Linux, where it names no stable filesystem kind", () => {
 		for (const platform of ["darwin", "win32", "freebsd"] as const) {
 			for (const type of [0, 2, 0x1a, 0xef53]) expect(attributesReflectWrites(platform, type)).toBe(false);
+		}
+	});
+});
+
+describe("immutable runtime-snapshot stat-identity stability (#9215)", () => {
+	it("treats freshly materialized files inside a finalized runtime snapshot as stable without weakening user-file staleness", () => {
+		const root = fixtureRoot();
+		const userFile = writeSource(join(root, "user-ext.ts"), "export default () => 1;\n");
+		const stagingDir = join(root, ".tmp-build-123");
+		mkdirSync(join(stagingDir, "node_modules/pkg"), { recursive: true });
+		writeSource(
+			join(stagingDir, "runtime-snapshot.json"),
+			JSON.stringify({ buildId: "b1", installPackageDir: "/install" }),
+		);
+		const stagingFile = writeSource(join(stagingDir, "node_modules/pkg/index.ts"), "export const v = 1;\n");
+		const snapshotDir = join(root, "snap-b1");
+		mkdirSync(join(snapshotDir, "node_modules/pkg"), { recursive: true });
+		writeSource(
+			join(snapshotDir, "runtime-snapshot.json"),
+			JSON.stringify({ buildId: "b1", installPackageDir: "/install" }),
+		);
+		const snapshotFile = writeSource(join(snapshotDir, "node_modules/pkg/index.ts"), "export const v = 1;\n");
+
+		expect(isInFinalizedRuntimeSnapshot(userFile)).toBe(false);
+		expect(isInFinalizedRuntimeSnapshot(stagingFile)).toBe(false);
+		expect(isInFinalizedRuntimeSnapshot(snapshotFile)).toBe(true);
+
+		// Brand-new user and staging files stay unstable during RACY_TIMESTAMP_MS.
+		expect(sourceIdentityOf(userFile)?.stable).toBe(false);
+		expect(sourceIdentityOf(stagingFile)?.stable).toBe(false);
+
+		// Brand-new finalized snapshot files settle immediately on trusted local Linux mounts.
+		if (process.platform === "linux") {
+			expect(sourceIdentityOf(snapshotFile)?.stable).toBe(true);
 		}
 	});
 });

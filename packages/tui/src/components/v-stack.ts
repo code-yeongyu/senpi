@@ -1,5 +1,7 @@
 import { layoutFrameLines } from "../layout.ts";
-import { copyLineSources, setLineSource } from "../selection-source.ts";
+import { copyLineSources } from "../selection-source.ts";
+import { joinLineArrays } from "../tui.ts";
+import { spacerLines } from "./spacer.ts";
 import { allocateStackSizes, Stack, type StackChild, type StackOptions, visibleStackEntries } from "./stack.ts";
 
 export class VStack extends Stack {
@@ -21,25 +23,17 @@ export class VStack extends Stack {
 			undefined,
 			this.gap,
 		);
-		const lines: string[] = [];
+		const chunks: string[][] = [];
+		const gap = entries.length > 1 && this.gap > 0 ? spacerLines(this.gap) : undefined;
 		for (let index = 0; index < entries.length; index++) {
-			if (index > 0) {
-				for (let gap = 0; gap < this.gap; gap++) {
-					lines.push("");
-					setLineSource(lines, lines.length - 1, null);
-				}
-			}
-			const original = rendered[index]!;
-			const childLines = copyLineSources(original, original.slice(0, sizes[index]));
-			const offset = lines.length;
-			lines.push(...childLines);
-			copyLineSources(childLines, lines, offset);
-			for (let padding = childLines.length; padding < sizes[index]!; padding++) {
-				lines.push("");
-				setLineSource(lines, lines.length - 1, null);
-			}
+			if (index > 0 && gap) chunks.push(gap);
+			const lines = rendered[index]!;
+			const size = sizes[index]!;
+			// Clip the sources along with the rows so they cannot spill into the next child.
+			chunks.push(lines.length > size ? copyLineSources(lines, lines.slice(0, size)) : lines);
+			if (lines.length < size) chunks.push(spacerLines(size - lines.length));
 		}
-		return lines;
+		return joinLineArrays(chunks);
 	}
 }
 

@@ -29,6 +29,8 @@ import { loadHistoryTranscript } from "./history-transcript.lazy.ts";
 import { estimateLongContextFallbackTokens } from "./long-context-budget.ts";
 import { buildAnthropicSubscriptionQueryOptions } from "./options.ts";
 import { buildDeferredPromptStream, buildPromptBlocks } from "./prompt-bridge.ts";
+import { ambientCacheTtl } from "./ambient-login.ts";
+import { splitNewTurn } from "./new-turn.ts";
 import { type PromptCacheTtl, pinOneShotPromptCacheTtl } from "./prompt-cache-ttl.ts";
 import { dedupeUltraworkBlocks } from "./prompt-directive-dedupe.ts";
 import { refusalError, sdkRefusalOf } from "./refusal.ts";
@@ -46,7 +48,12 @@ import {
 	resolveCompactionOwner,
 	resumeModeSource,
 } from "./settings.ts";
-import { applyStreamEvent, createSdkResponseTracker } from "./stream-events.ts";
+import {
+	applyStreamEvent,
+	createSdkResponseTracker,
+	settleOpenToolArguments,
+	type ToolArgumentParsers,
+} from "./stream-events.ts";
 import { ClaudeSignInRequiredError } from "./sign-in-again.ts";
 import { withAuthGuidance } from "./stream-guidance.ts";
 import { emptyOutput, errorMessage, mapStopReason, type StreamBlock, updateUsage } from "./stream-protocol.ts";
@@ -67,6 +74,7 @@ export function streamAnthropicSubscription(
 	void (async () => {
 		const output = emptyOutput(model);
 		const blocks: StreamBlock[] = [];
+		const argumentParsers: ToolArgumentParsers = new Map();
 		const responses = createSdkResponseTracker();
 		let sdkQuery: SdkQueryHandle | undefined;
 		let closed = false;
@@ -102,6 +110,12 @@ export function streamAnthropicSubscription(
 		let nativeCompactionStopped = false;
 
 		try {
+			// The lane sends through the Claude Code subprocess, not an HTTP payload, so the request hook sees the turn's
+			// context (read-only) before anything starts and can refuse it (senpi#8465).
+			await options?.onPayload?.(
+				{ model: model.id, systemPrompt: context.systemPrompt, messages: context.messages },
+				model,
+			);
 			const cwd = requireAnthropicSubscriptionCwd(options?.cwd);
 			// Resident before the synchronous SDK member below (getSdkBoundary().query)
 			// reads it - see sdk-boundary.lazy.ts.
@@ -123,6 +137,7 @@ export function streamAnthropicSubscription(
 			claudeCodeRun = resolveClaudeCodeRun(defaultExecutableDeps());
 			const executable = claudeCodeRun.executable;
 			let oneShotCacheTtl: PromptCacheTtl | undefined;
+			let ambientTtl: PromptCacheTtl | undefined;
 			const coldSeedReplay = resolveColdSeedReplay(providerSettings);
 			// One-shot native-frame seed (senpi#1977), rebuilt per attempt for the lane it resolved; cleared by the fallback.
 			let oneShotFrames: ColdSeedFrames | undefined;
@@ -160,6 +175,7 @@ export function streamAnthropicSubscription(
 						queryOptions.settingSources !== undefined && queryOptions.settingSources.length > 0
 							? settingsEnv
 							: undefined,
+						ambientTtl,
 					);
 				}
 				oneShotFrames =
@@ -206,17 +222,23 @@ export function streamAnthropicSubscription(
 					},
 				];
 			};
+			// A session that keeps no transcript has no lineage to resume: it never holds a resident SDK session and
+			// sends each turn as one flattened, non-persisted query (senpi#8850).
+			const ephemeralSession = options?.ephemeralSession === true;
 			const useResidentSession =
-				options?.streamKind === "main" && providerSettings.resumeMode !== "off" && options.sessionId !== undefined;
+				!ephemeralSession &&
+				options?.streamKind === "main" &&
+				providerSettings.resumeMode !== "off" &&
+				options.sessionId !== undefined;
 			const contextTokens = () =>
 				estimateLongContextFallbackTokens(
 					context,
-					buildPromptBlocks(context, resolvedTools.customToolNameToSdk, toolWatchNote),
+					buildPromptBlocks(context, resolvedTools.customToolNameToSdk, toolWatchNote, { model }),
 					options?.sessionId,
 				);
 			const outputReserveTokens = options?.maxTokens;
 			const historyTranscript =
-				!useResidentSession && coldSeedReplay === "frames" && framesApply(context)
+				!useResidentSession && !ephemeralSession && coldSeedReplay === "frames" && framesApply(context)
 					? await loadHistoryTranscript()
 					: undefined;
 			const onSeedRejected = (rejection: SeedRejection): void => {
@@ -236,14 +258,12 @@ export function streamAnthropicSubscription(
 						() =>
 							oneShotFrames?.prompt ??
 							dedupeUltraworkBlocks(
-								buildPromptBlocks(
-									context,
-									resolvedTools.customToolNameToSdk,
-									toolWatchNote,
-									oneShotCacheTtl === undefined || !oneShotBreakpointEnabled
-										? {}
-										: { cacheBreakpoint: oneShotCacheTtl },
-								),
+								buildPromptBlocks(context, resolvedTools.customToolNameToSdk, toolWatchNote, {
+									model,
+									...(oneShotCacheTtl !== undefined && oneShotBreakpointEnabled
+										? { cacheBreakpoint: oneShotCacheTtl }
+										: {}),
+								}),
 							).blocks,
 					),
 					query: getSdkBoundary().query,
@@ -269,6 +289,21 @@ export function streamAnthropicSubscription(
 						if (wasAborted) requestAbort();
 					},
 					buildOptions,
+					beforeAmbient: async (env, signal) => {
+						// A first message has no history to mark, and a lifetime set by hand wins anyway.
+						const explicit = pinOneShotPromptCacheTtl(
+							{},
+							"ambient",
+							{ ...process.env, ...options?.env },
+							settingsEnv,
+						);
+						if (explicit !== undefined || splitNewTurn(context.messages).historyLength === 0) return;
+						ambientTtl = await ambientCacheTtl(
+							getSdkBoundary().query,
+							{ env, cwd, pathToClaudeCodeExecutable: executable },
+							signal,
+						);
+					},
 					onLongContextFallback: recordLongContextFallback,
 					contextTokens,
 					outputReserveTokens,
@@ -352,7 +387,15 @@ export function streamAnthropicSubscription(
 				if (message.type === "stream_event") {
 					sawStreamEvent = true;
 					applyStreamEvent(
-						{ model, output, blocks, stream, customToolNameToPi: resolvedTools.customToolNameToPi, responses },
+						{
+							model,
+							output,
+							blocks,
+							argumentParsers,
+							stream,
+							customToolNameToPi: resolvedTools.customToolNameToPi,
+							responses,
+						},
 						message.event,
 					);
 				} else if (message.type === "assistant") {
@@ -402,11 +445,16 @@ export function streamAnthropicSubscription(
 				}
 			}
 
+			settleOpenToolArguments(argumentParsers);
 			if (wasAborted || options?.signal?.aborted) {
 				output.stopReason = "aborted";
 				output.errorMessage = "Operation aborted";
 				stream.push({ type: "error", reason: "aborted", error: output });
 			} else {
+				// The commit boundary compares the last update with the message that ends the turn, so it has to see these.
+				for (const block of argumentParsers.keys()) {
+					stream.push({ type: "toolcall_delta", contentIndex: blocks.indexOf(block), delta: "", partial: output });
+				}
 				stream.push({
 					type: "done",
 					reason: output.stopReason === "toolUse" ? "toolUse" : output.stopReason === "length" ? "length" : "stop",
@@ -420,6 +468,7 @@ export function streamAnthropicSubscription(
 			// just compacted natively. Drop it, so the next turn rebuilds the resident session from
 			// senpi's own history instead of resuming that rewritten transcript.
 			if (nativeCompactionStopped && options?.sessionId) forgetBinding(options.sessionId);
+			settleOpenToolArguments(argumentParsers);
 			output.stopReason = options?.signal?.aborted ? "aborted" : "error";
 			// A failed result still bills its tokens; managed and resident lanes
 			// throw before the result reaches this loop, so account for it here.

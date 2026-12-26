@@ -1,3 +1,4 @@
+import type { ChildProcess } from "node:child_process";
 import { readdir, readFile, rm, stat, watch, writeFile } from "node:fs/promises";
 import { createServer, type Server, type Socket } from "node:net";
 import { dirname, join } from "node:path";
@@ -7,6 +8,7 @@ import { createHostDaemonPaths, ensureHost } from "../src/modes/rpc/host-ensure.
 import { handoffHost } from "../src/modes/rpc/host-handoff.ts";
 import { signalGeneration, stopHost } from "../src/modes/rpc/host-stop.ts";
 import { processStartTimeMs, readProcessStartTime, sameProcessStartMs } from "../src/utils/process-identity.ts";
+import { expectSupervisorExit, observeSupervisor } from "./helpers/observed-supervisor.ts";
 import {
 	GENERATION_HOST_ARGS,
 	type GenerationScratch,
@@ -31,7 +33,7 @@ const fakeModels: FakeModelServer[] = [];
 const servers: Server[] = [];
 const intruderSockets: Socket[] = [];
 const supervisors = new Map<number, string | undefined>();
-const firstPids = new Map<string, number>();
+type ObservedGeneration = GenerationScratch & { readonly supervisor: ChildProcess };
 
 afterEach(async () => {
 	for (const peer of peers.splice(0)) peer.destroy();
@@ -79,7 +81,6 @@ afterEach(async () => {
 	for (const qa of scratches.splice(0)) {
 		await rm(qa.root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 	}
-	firstPids.clear();
 }, 120_000);
 
 // A handoff renames one socket path over another and drains the old host with SIGUSR1;
@@ -111,7 +112,7 @@ describe.skipIf(process.platform === "win32")("generation handoff between live h
 		expect(registered.pointer_instance_id).toBe(after?.instanceId);
 		expect(registered.pointer_instance_id).not.toBe(before?.instanceId);
 		// The old pair leaves without waiting for its client, and preserves the public socket.
-		expect(await waitForPidGone(firstPid(qa), 45_000)).toBe(true);
+		await expectPredecessorExit(qa);
 		expect(await socketInode(qa.socket)).toBe(inodeAfter);
 		expect((await probeSandboxHost(qa))?.instanceId).toBe(after?.instanceId);
 		expect(recordedPid(await pidFile(qa))).toBe(result.pid);
@@ -131,10 +132,11 @@ describe.skipIf(process.platform === "win32")("generation handoff between live h
 		const inodeAfter = await socketInode(qa.socket);
 		const live = await probeSandboxHost(qa);
 
-		expect(processAlive(firstPid(qa))).toBe(true);
-		expect(signalGeneration(firstPid(qa), "SIGKILL")).toBe(true);
+		expect(qa.supervisor.exitCode).toBeNull();
+		expect(qa.supervisor.signalCode).toBeNull();
+		expect(qa.supervisor.kill("SIGKILL")).toBe(true);
 		held.release();
-		expect(await waitForPidGone(firstPid(qa), 45_000)).toBe(true);
+		await expectPredecessorExit(qa, "SIGKILL");
 
 		expect(recordedPid(await pidFile(qa))).toBe(result.pid);
 		expect(await socketInode(qa.socket)).toBe(inodeAfter);
@@ -199,20 +201,11 @@ describe.skipIf(process.platform === "win32")("generation handoff between live h
 		expect(await parked).toMatchObject({ sessionId });
 		// The old generation leaves once its last session is parked.
 		await watcher.waitForClose(90_000);
-		expect(await waitForPidGone(firstPid(qa), 45_000)).toBe(true);
+		await expectPredecessorExit(qa);
 
-		// Whoever reopened it - the successor's auto-reopen (senpi#3282) or this client winning the
-		// path - the session is reachable by path on the successor: a manual reopen either attaches
-		// to the reopened session or opens it itself. Poll until the predecessor has released the
-		// path claim and the reopen succeeds (no fixed sleeps).
-		let reopened: WireRecord = {};
-		const reopenDeadline = Date.now() + 120_000;
-		for (;;) {
-			reopened = await next.request({ id: "reopen-2", type: "open_session", cwd: qa.cwd, sessionPath });
-			if (reopened.success === true) break;
-			if (Date.now() >= reopenDeadline) break;
-			await new Promise((resolve) => setTimeout(resolve, 250));
-		}
+		// After the predecessor exits, one open must either attach to the successor's
+		// auto-reopen (senpi#3282) or win the path itself. Never replay a failed request.
+		const reopened = await next.request({ id: "reopen-2", type: "open_session", cwd: qa.cwd, sessionPath });
 		expect(reopened, `the session is not reachable on the successor: ${JSON.stringify(reopened)}`).toMatchObject({
 			command: "open_session",
 			success: true,
@@ -238,13 +231,13 @@ describe.skipIf(process.platform === "win32")("generation handoff between live h
 
 		const stopped = await stopHost({ socket: qa.socket, agentDir: qa.agentDir, drain: true });
 
-		expect(stopped).toMatchObject({ action: "drained", pid: firstPid(qa) });
+		expect(stopped).toMatchObject({ action: "drained", pid: qa.supervisor.pid });
 		client.destroy();
 		expect(await watcher.waitFor((value) => value.type === "session_closed", 90_000)).toMatchObject({
 			reason: "handoff_parked",
 		});
 		await watcher.waitForClose(90_000);
-		expect(await waitForPidGone(firstPid(qa), 45_000)).toBe(true);
+		await expectPredecessorExit(qa);
 	}, 120_000);
 
 	// senpi#7020: the drain holds the automatic turns of a session nobody is attached to, so its running turn is its
@@ -270,7 +263,7 @@ describe.skipIf(process.platform === "win32")("generation handoff between live h
 `,
 		);
 		const hostArgs = [...GENERATION_HOST_ARGS, "--extension", extension];
-		await generation("resume", fake.origin, hostArgs, qa);
+		const original = await generation("resume", fake.origin, hostArgs, qa);
 		const sessionPath = join(qa.sessionDir, "lane.jsonl");
 		const client = await peer(qa);
 		const sessionId = openedSessionId(
@@ -306,6 +299,7 @@ describe.skipIf(process.platform === "win32")("generation handoff between live h
 		);
 		fake.releaseHeld();
 		await resumed;
+		await expectPredecessorExit(original);
 		// Two real generations and a drain, like every case in this file: the suite's 30 s default does not fit a loaded run.
 	}, 120_000);
 
@@ -334,7 +328,7 @@ describe.skipIf(process.platform === "win32")("generation handoff between live h
 		// The handoff never signalled the running generation. It leaves anyway - the entry it bound is
 		// gone, so no client can reach it by path (#1893) - and it still refuses to touch the socket
 		// that replaced it or to leave a registration behind.
-		expect(await waitForPidGone(firstPid(qa), 45_000)).toBe(true);
+		await expectPredecessorExit(qa);
 		expect(await socketInode(qa.socket)).toBe(intruderInode);
 		await expect(pidFile(qa)).rejects.toMatchObject({ code: "ENOENT" });
 	}, 120_000);
@@ -345,30 +339,31 @@ async function generation(
 	modelOrigin?: string,
 	hostArgs: readonly string[] = GENERATION_HOST_ARGS,
 	prepared?: GenerationScratch,
-): Promise<GenerationScratch> {
+): Promise<ObservedGeneration> {
 	const qa = prepared ?? generationScratch(label);
 	if (prepared === undefined) {
 		scratches.push(qa);
 		writeRpcModelsJson(qa.agentDir, modelOrigin ?? "http://127.0.0.1:1");
 	}
-	const ensured = await ensureHost({
-		socket: qa.socket,
-		agentDir: qa.agentDir,
-		// Long enough that only the drain under test can end this generation.
-		policy: { idleExitMs: 600_000 },
-		hostArgs: [...hostArgs],
-		env: generationEnv(qa),
-		_test: { readinessTimeoutMs: 60_000, launch: supervisorLaunch },
-	});
-	supervisors.set(ensured.pid, await readProcessStartTime(ensured.pid));
-	firstPids.set(qa.root, ensured.pid);
-	return qa;
+	const { started, supervisor } = await observeSupervisor(
+		() =>
+			ensureHost({
+				socket: qa.socket,
+				agentDir: qa.agentDir,
+				// Long enough that only the drain under test can end this generation.
+				policy: { idleExitMs: 600_000 },
+				hostArgs: [...hostArgs],
+				env: generationEnv(qa),
+				_test: { readinessTimeoutMs: 60_000, launch: supervisorLaunch },
+			}),
+		(ensured) => ensured.pid,
+	);
+	supervisors.set(started.pid, await readProcessStartTime(started.pid));
+	return { ...qa, supervisor };
 }
 
-function firstPid(qa: GenerationScratch): number {
-	const pid = firstPids.get(qa.root);
-	if (pid === undefined) throw new Error("no first generation for this scratch");
-	return pid;
+function expectPredecessorExit({ supervisor }: ObservedGeneration, signal: "SIGKILL" | null = null): Promise<void> {
+	return expectSupervisorExit(supervisor, { timeoutMs: 45_000, signal });
 }
 
 async function handoff(

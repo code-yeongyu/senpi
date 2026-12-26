@@ -46,17 +46,6 @@ function persistedNotices(fixture: ResumeFixture): number {
 		.reduce((sum, event) => sum + event.noticeIds.length, 0);
 }
 
-/** Custody settles at agent_idle, after the run's notification handlers; subscribe before starting it. */
-function nextRunIdle(fixture: ResumeFixture): Promise<void> {
-	return new Promise((resolve) => {
-		const unsubscribe = fixture.h.session.subscribe((event) => {
-			if (event.type !== "agent_idle") return;
-			unsubscribe();
-			resolve();
-		});
-	});
-}
-
 /** Resolves once the ticket's delivery released it: the queued message is in custody, no longer being delivered. */
 function deliveryEnded(fixture: ResumeFixture, ticket: string): Promise<void> {
 	const obligations = fixture.h.session.workObligations;
@@ -187,14 +176,13 @@ describe("itemized sendMessage with a delivery ticket", () => {
 			return persist();
 		};
 
-		// When the batch is sent with that ticket, and the turn reaches its custody settlement boundary
-		const runEnded = nextRunIdle(fixture);
+		// When the batch is sent with that ticket
 		const receipts = await sendWithTicket(fixture, ticket);
-		await settlesWithin(runEnded, "the re-admitted batch's turn");
 		await settle(fixture);
 
-		// Then nothing holds it: it is decided again, delivered, and its ticket is settled
+		// Then nothing holds it: it is decided again, written without a turn, and its ticket is settled
 		expect(aborted).toBe(true);
+		expect(fixture.h.faux.state.callCount).toBe(0);
 		expect(receipts?.map((receipt) => receipt.disposition)).toEqual(["message_persisted", "message_persisted"]);
 		expect(ticketOpen(fixture, ticket)).toBe(false);
 		expect(fixture.h.session.lifecycle.state).toBe("done");
@@ -397,6 +385,37 @@ describe("itemized sendMessage with a delivery ticket", () => {
 		expect(await settlesWithin(first, "first send after its carrier was removed")).toBeInstanceOf(
 			QueuedDeliveryCleared,
 		);
+	});
+
+	it("settles a re-send made while an aborted turn is still ending with the queued message's receipts", async () => {
+		// Given a ticketed batch queued behind a turn a person has aborted whose tool has not returned yet
+		const fixture = await resumeFixture();
+		fixtures.push(fixture);
+		const ticket = openTicket(fixture, "result:abort-then-re-send");
+		const toolStarted = fixture.toolStarted();
+		const running = fixture.h.session.prompt("start");
+		await toolStarted;
+		const ended = deliveryEnded(fixture, ticket);
+		const first = Promise.resolve(sendWithTicket(fixture, ticket));
+		await ended;
+		const aborted = fixture.h.session.abort();
+
+		// When the producer re-sends the batch, the turn ends and the person prompts again
+		const again = Promise.resolve(sendWithTicket(fixture, ticket));
+		const receipts = Promise.all([first, again]);
+		receipts.catch(() => undefined);
+		fixture.releaseTool();
+		await Promise.all([running, aborted]);
+		await settle(fixture);
+		await fixture.h.session.prompt("next");
+		await settle(fixture);
+
+		// Then both sends name the one entry the queued message was written to
+		const [sent, resent] = await settlesWithin(receipts, "receipts of both sends", 2_000);
+		expect(sent?.map((receipt) => receipt.disposition)).toEqual(["message_persisted", "message_persisted"]);
+		expect(resent).toEqual(sent);
+		const written = JSON.stringify(fixture.h.session.messages).split("Task A finished").length - 1;
+		expect(written).toBe(1);
 	});
 
 	it("rejects a re-send whose queued carrier a clear removed while it waited, instead of writing the retired ticket", async () => {

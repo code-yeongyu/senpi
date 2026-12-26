@@ -43,6 +43,7 @@ import {
 import { isExtraUsageExhausted } from "./errors.ts";
 import { runFailover } from "./failover.ts";
 import { logContinuityEvent } from "./session-observability.ts";
+import { noteSignInEnd } from "./sign-in-end.ts";
 import { markLongContextRefused } from "./long-context.ts";
 import { classifyForRequest, retryAtStandardWindowOnce, sdkFailure, visibleSdkMessage } from "./long-context-retry.ts";
 import { refreshFailure } from "./refresh-failure.ts";
@@ -77,6 +78,8 @@ export type AuthenticatedQueryInput = {
 	prompt: Parameters<SdkQuery>[0]["prompt"];
 	query: SdkQuery;
 	buildOptions: (lane: AnthropicSubscriptionAuthLane) => Options;
+	/** Runs before the options of a request on Claude Code's own login are built, with the environment it will get. */
+	beforeAmbient?: (env: NodeJS.ProcessEnv, signal: AbortSignal) => Promise<void>;
 	providerSettings: AnthropicSubscriptionProviderSettings;
 	/** Effective request auth environment; overrides the host for account discovery and SDK spawn. */
 	env?: Record<string, string>;
@@ -208,11 +211,12 @@ async function prepareClaudeCliSlot(
 	});
 	const env = buildClaudeCliEnvironment(pool.environment, { configDir: accountDir });
 	const owner = await linkedSignInOwner(join(agentDir, "auth.json"));
-	const { credentialDigest, accessToken, loginAfterRejection, loginRevision } = await prepareClaudeLogin(
+	const { credentialDigest, accessToken, loginAfterRejection, loginRevision, signInEndsAt } = await prepareClaudeLogin(
 		owner,
 		slot.dirId,
 		{ ...run, environment: pool.environment, cwd: accountDir },
 	);
+	noteSignInEnd(slot.name, signInEndsAt, activeBoundary.now());
 	return {
 		credentialDigest,
 		loginAfterRejection,
@@ -325,6 +329,7 @@ export async function* queryWithAuthLane(input: AuthenticatedQueryInput): AsyncG
 		// Lane-owned variables from buildOptions (the compaction-owner overlay) win over the host.
 		let askedLegacyLongContext = false;
 		const ambientAttempt = async () => {
+			await input.beforeAmbient?.(ambientEnvironment, signal);
 			const options = buildOptions("ambient");
 			askedLegacyLongContext = asksLegacyLongContext(options.model);
 			options.env = { ...ambientEnvironment, ...options.env };
@@ -442,6 +447,7 @@ export async function* queryWithAuthLane(input: AuthenticatedQueryInput): AsyncG
 					account.name,
 					nextAccount.name,
 					classification.kind,
+					input.sessionId === undefined,
 				);
 			}
 		},

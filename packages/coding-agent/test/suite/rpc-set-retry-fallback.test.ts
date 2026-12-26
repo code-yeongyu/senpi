@@ -452,6 +452,19 @@ it("#given a child told its chain #when it moves to a replacement session #then 
 	});
 }, 60_000);
 
+it("keeps a reason filter across replacement and removes it on an unrestricted update", async () => {
+	const child = await singleRpcProcess({ retryFallbackCommand: true });
+	const policy = () => child.runtime.session.settingsManager.getRetryFallbackSettings();
+	await child.request({
+		type: "set_retry_fallback",
+		retryFallback: { ...CHILD_CHAIN, retryReasons: ["server_error"] },
+	});
+	await child.runtime.newSession();
+	expect(policy().retryReasons).toEqual(["server_error"]);
+	await child.request({ type: "set_retry_fallback", retryFallback: CHILD_CHAIN });
+	expect(policy().retryReasons).toBeUndefined();
+});
+
 it("#given a malformed chain #when it is sent #then it is refused with the open_session shape rule and nothing is applied", async () => {
 	// given
 	const child = await singleRpcProcess({ retryFallbackCommand: true });

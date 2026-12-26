@@ -49,6 +49,8 @@ export type TranscriptViewport = {
 	readonly height: number;
 	/** The view sticks to the document's end, so this frame shows its last rows whatever `scrollTop` says. */
 	readonly followingEnd: boolean;
+	/** Projected child the reader is following through a width change, before its new row is known. */
+	readonly anchor?: { readonly component: Component; readonly occurrence: number };
 	/** Rows the screen reads beyond the viewport (a selection), or every row while a search scans the document. */
 	readonly keep?: "all" | { readonly top: number; readonly bottom: number };
 };
@@ -282,6 +284,10 @@ export class ProgressiveTranscriptContainer extends Container {
 		Component,
 		RenderKey & { readonly zones: readonly (readonly [number, string])[] }
 	>();
+	/** What the last frame released the far children under; undefined after a frame that released none. */
+	private farReleased: (RenderKey & { readonly retained: RetainedRanges }) | undefined;
+	/** Leading children the last paint found unchanged since the paint before it. */
+	private unchangedChildren: { readonly paint: number; readonly from: number; readonly kept: number } | undefined;
 	/** What the last fullscreen frame kept real, for the warm chunks that measure the head after it. */
 	private lastRetained: RetainedRanges | undefined;
 
@@ -327,6 +333,8 @@ export class ProgressiveTranscriptContainer extends Container {
 		const lines = this.paintFrame(width, frameRow, total, floor, key, view);
 		if (regular) this.releaseAboveWindow(floor);
 		else if (view !== undefined) this.releaseFarOutput(key);
+		// Any other render builds the far children again.
+		if (view === undefined) this.farReleased = undefined;
 		return lines;
 	}
 
@@ -501,6 +509,7 @@ export class ProgressiveTranscriptContainer extends Container {
 			kept++;
 		}
 		this.keptCounts.set(prefix, { paint: this.paintCount, from, to, kept });
+		this.unchangedChildren = { paint: this.paintCount, from, kept };
 		return kept;
 	}
 
@@ -524,15 +533,18 @@ export class ProgressiveTranscriptContainer extends Container {
 	}
 
 	/**
-	 * Offers the children above the main-screen window to the retention host once, so the rebuildable segments among
-	 * them become dormant runs. The main screen never paints them again: its window's top only moves forward, and only a
-	 * fullscreen frame (or a cleared transcript) measures the window from the start again.
+	 * Offers the children above the main-screen window to the retention host each time the window's top moves forward,
+	 * so the rebuildable segments among them become dormant runs. Every child still mounted above the window is offered
+	 * again, not only the ones the top just passed: a segment the top cut in two, or one that became rebuildable since (a
+	 * live run settled at `agent_end`), goes dormant once all of it is above the window. The main screen never paints
+	 * them again: its window's top only moves forward, and only a fullscreen frame (or a cleared transcript) measures the
+	 * window from the start again.
 	 */
 	private releaseAboveWindow(floor: number): void {
 		if (this.releasedBelow > floor) this.releasedBelow = floor;
 		if (this.retention === undefined || floor <= this.releasedBelow) return;
 		const released: ReleasedTranscriptChild[] = [];
-		for (let index = this.releasedBelow; index < floor; index++) {
+		for (let index = 0; index < floor; index++) {
 			const child = this.children[index];
 			if (child === undefined || child instanceof DormantTranscriptRun) continue;
 			released.push({ index, child });
@@ -548,12 +560,24 @@ export class ProgressiveTranscriptContainer extends Container {
 
 	/** After a fullscreen frame: the children outside what it kept real drop their rendered output (`releaseOutput`). */
 	private releaseFarOutput(key: RenderKey): void {
+		const released = this.farReleased;
 		const retained = this.lastRetained;
+		this.farReleased = undefined;
 		if (retained === undefined) return;
-		for (let index = 0; index < this.children.length; index++) {
+		// A child that neither changed nor moved out of the kept range was released by an earlier frame.
+		const unchanged = this.unchangedChildren;
+		const settled =
+			released !== undefined &&
+			sameKey(released, key) &&
+			unchanged?.paint === this.paintCount &&
+			unchanged.from === 0
+				? firstRetentionChange(released.retained, retained, 0, unchanged.kept)
+				: 0;
+		for (let index = settled; index < this.children.length; index++) {
 			const child = this.children[index];
 			if (child !== undefined && !isRetained(retained, index)) this.releaseOutput(child, key);
 		}
+		this.farReleased = { ...key, retained };
 	}
 
 	/**
@@ -614,6 +638,15 @@ export class ProgressiveTranscriptContainer extends Container {
 			[top - margin - frameRow, top + view.height + margin - frameRow],
 			[rows - keptHistoryLineTarget(view.height), rows],
 		];
+		if (view.anchor) {
+			let index = this.children.indexOf(view.anchor.component, from);
+			for (let occurrence = 0; index >= 0 && occurrence < view.anchor.occurrence; occurrence++) {
+				index = this.children.indexOf(view.anchor.component, index + 1);
+			}
+			if (index >= 0 && index < total) {
+				rowRanges.push([topAt(index - from) - margin, topAt(index - from + 1) + view.height + margin]);
+			}
+		}
 		if (view.keep !== undefined) rowRanges.push([view.keep.top - frameRow, view.keep.bottom - frameRow]);
 		// First child whose rows end after `row`: tops are ascending, so a binary search finds it.
 		const childAt = (row: number): number => {
@@ -653,6 +686,7 @@ export class ProgressiveTranscriptContainer extends Container {
 	 */
 	noteSplice(at: number, removed: number, added: number): void {
 		this.stablePrefix = undefined;
+		this.farReleased = undefined;
 		const delta = added - removed;
 		if (delta === 0) return;
 		const move = (index: number): number => {
@@ -698,17 +732,28 @@ export class ProgressiveTranscriptContainer extends Container {
 		super.invalidate();
 	}
 
-	override handleMouse(event: TuiMouseEvent): TuiMouseDispatchResult | undefined {
+	override *renderedChildren(width: number) {
 		const layout = this.paintedLayout;
-		// A click laid out for another width than the last paint cannot be mapped to what is on screen.
-		if (layout?.width !== event.width) return undefined;
-		if (event.y < 0 || event.y >= event.height) return undefined;
-		let childY = 0;
+		if (layout?.width !== width) return;
 		for (const run of layout.runs) {
-			for (const [index, child] of run.children.entries()) {
-				const height = run.heights[index] ?? 0;
-				if (event.y >= childY && event.y < childY + height) {
-					return dispatchMouseEvent(child, { ...event, y: event.y - childY, height });
+			for (const [index, component] of run.children.entries()) {
+				yield { component, height: run.heights[index] ?? 0 };
+			}
+		}
+	}
+
+	override handleMouse(event: TuiMouseEvent): TuiMouseDispatchResult | undefined {
+		if (event.y < 0 || event.y >= event.height) return undefined;
+		const layout = this.paintedLayout;
+		if (layout?.width !== event.width) return undefined;
+		// A wheel sends hundreds of events a second, so this walks the heights without an iterator per child.
+		let childY = 0;
+		for (const { children, heights } of layout.runs) {
+			for (let index = 0; index < children.length; index++) {
+				const height = heights[index] ?? 0;
+				const component = children[index];
+				if (component !== undefined && event.y < childY + height) {
+					return dispatchMouseEvent(component, { ...event, y: event.y - childY, height });
 				}
 				childY += height;
 			}
@@ -735,6 +780,7 @@ export class ProgressiveTranscriptContainer extends Container {
 
 	private resetWindowState(): void {
 		this.stablePrefix = undefined;
+		this.farReleased = undefined;
 		this.paintedLayout = undefined;
 		this.historyStart = 0;
 		this.hiddenMessages = undefined;

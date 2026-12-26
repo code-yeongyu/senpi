@@ -29,6 +29,17 @@ export interface RpcKeyOptions {
 	readonly expectedLaunchId?: string;
 }
 
+/**
+ * The endpoint ended the connection before it answered the handshake, and the socket raised no error that says why: an
+ * endpoint that exits after reading the client's first frame, or on darwin one that exits with that frame unread
+ * (Linux reports the second as `ECONNRESET`).
+ */
+export class RpcAuthenticationClosedError extends Error {
+	constructor(path: string) {
+		super(`RPC socket closed during authentication: ${path}`);
+	}
+}
+
 const keyRoots = new AsyncLocalStorage<string>();
 export function withRpcKeyRoot<T>(root: string, operation: () => T): T {
 	return keyRoots.run(root, operation);
@@ -121,8 +132,7 @@ async function authenticate(
 	// The socket's own error (ENOENT, ECONNREFUSED) is what callers classify an unreachable endpoint by; a close
 	// that a runtime reports before it is answered a turn later, so the error wins when there is one.
 	let socketError: Error | undefined;
-	const onClose = () =>
-		setImmediate(() => reject(socketError ?? new Error(`RPC socket closed during authentication: ${path}`)));
+	const onClose = () => setImmediate(() => reject(socketError ?? new RpcAuthenticationClosedError(path)));
 	const onError = (error: Error) => {
 		socketError ??= error;
 		reject(error);
@@ -158,7 +168,7 @@ async function authenticate(
 		new Promise<Readonly<Record<string, unknown>>>((resolve, reject) => {
 			if (socket.destroyed) {
 				// Bun destroys a socket whose connect failed before it emits the error; wait a turn for it.
-				setImmediate(() => reject(socketError ?? new Error(`RPC socket closed during authentication: ${path}`)));
+				setImmediate(() => reject(socketError ?? new RpcAuthenticationClosedError(path)));
 				return;
 			}
 			pending = { id: request.id, resolve, reject };

@@ -1,3 +1,372 @@
+## 2026-12-14 - Multi-select answers report the user's note beside the picks (senpi#8211)
+
+### What changed
+- `packages/coding-agent/src/core/extensions/builtin/ask-user/format.ts`: new `noteBesidePicks()`; `answerBody()` takes the question instead of its options and renders `picks; <note>` for a multi-select answer whose text is not one of the picks, the note placed through `words.typed`; `selectedAnswers()` appends the note to the codex details. Single-select answers and answers to questions missing from the request render as before.
+
+### Why
+A picked option made the formatter ignore typed text, so a note typed beside ticked options never reached the model even when the answer carried it.
+
+### Why an extension could not handle it
+This is the ask-user builtin's own result formatter.
+
+### Expected merge conflict zones
+- LOW: `typedText()`, `answerBody()`, `selectedAnswers()` and their call sites in `format.ts`.
+
+## 2026-12-25 - The moved-path guard skips the names below a missing folder (senpi#9642)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/walk.ts`: `movedPathWalk` takes an optional `firstMissing` and starts above that folder, unless the home lies below it.
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/resolve-async.ts`: the probe passes the missing folder it already knows, and `locationOfGuess` joins the names after the last `..` once.
+
+### Why
+
+- The probe already answered every breadcrumb below a missing folder without a lookup, but it still built one path per name for it.
+
+### Why an extension could not handle it
+
+- This is the built-in guard.
+
+### Expected merge conflict zones
+
+- LOW: `movedOnce` in `walk.ts`, `whereMoved` and `locationOfGuess` in `resolve-async.ts`.
+
+## 2026-12-24 - service-tier keeps no fast-mode state of its own (senpi#9580)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/service-tier.ts`: the extension drops its copies of the fast-mode flag and of the remembered tier, and sends the tier the session computes. Before each turn, a session started on a `-fast` model runs on that model if its chain names the base model at that moment, else on the base model in fast mode. That also covers a chain sent with `set_retry_fallback` or edited later. Turning fast mode off while the base model answers as the fallback selects the base model. The handler does nothing in a preview and is registered `previewSafe`, so prompt sizes and the prompt-cache prewarm keep working.
+
+### Why
+
+- On the base model with fast mode on, the fallback controller took the base entry of the chain for the rung in flight and skipped the standard tier.
+
+### Why an extension could not handle it
+
+- This is the extension that owns the swap and `/fast`.
+
+### Expected merge conflict zones
+
+- MEDIUM: the `session_start`, `model_select` and `before_provider_request` handlers and `applyFastMode` in `service-tier.ts`.
+
+## 2026-12-24 - Check the first slow lookup off the file pool (senpi#9608)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/lookups.ts`: ask the gate's helper for the same lookup after 250 ms, within the original two seconds.
+
+### Why
+
+- A busy file pool delayed the first lookup even when the helper could answer it.
+
+### Why an extension could not handle it
+
+- The built-in guard owns the gate and the refusal decision.
+
+### Expected merge conflict zones
+
+- LOW: `createCallLookups`.
+
+## 2026-12-24 - The guard's lookups leave out the new identity lookup (senpi#9596)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/lookups.ts`: the type of its lookups excludes `identity`. No behaviour changes.
+
+### Why
+
+- The lookup helper answers one more question, which this guard does not ask.
+
+### Why an extension could not handle it
+
+- It is a type inside this builtin.
+
+### Expected merge conflict zones
+
+- LOW: the `Lookup` type and `HERE` in `lookups.ts`.
+
+## 2026-12-24 - The moved-path guard limits each lookup, not the whole call (senpi#9549, senpi#9556)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/lookups.ts`: every lookup in this process has 2 s. `waitsFor` is gone.
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/index.ts`, `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/resolve-async.ts`: a call has no deadline of its own. Its check ends when it is stopped and at the first lookup that fails, and starts no further file access then. The question whether a folder moved here has no shared deadline either.
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/lookup-gate.ts`: when a lookup ends, every one that waits looks again, so none waits behind another that hangs.
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/command-paths.ts`: a command's own standard streams are not looked up.
+- `packages/machine-ops/src/files/lookup-helper.ts`: the helper has 10 s to start, and one that ended between two lookups is replaced.
+
+### Why
+
+- On a slow disk or a busy machine ordinary commands were refused although every lookup answered.
+
+### Why an extension could not handle it
+
+- The guard is a built-in extension.
+
+### Expected merge conflict zones
+
+- LOW: `refusal` in `index.ts` and `createCallLookups` in `lookups.ts`.
+
+## 2026-11-09 - A required question answered only in part refuses the gated action (senpi#2966)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/ask-user/format.ts`: `formatBody` now routes a required call to the gated branch whenever any question is unanswered, including settlements of `answered` and `comment-submitted`. `formatGatedNoAnswer` renders the partial case as "The user answered only part of the question.", the answered lines as real answers, an `Unanswered:` line naming the unanswered questions, and the partial-specific refusal "The unanswered question still gates the action: do not take the action it gates until it is answered. Keep that action pending and end the turn.". A comment-only reply to a required question still gates, but its reason line says "The user left a comment without answering the question." and the comment itself survives in the rendering and in `words`, exactly as the non-gated `comment-submitted` branch renders it. A fully answered required call and all non-required renderings are unchanged. A typed message that answers a required question while it waits (`resolvedBy: "typed_message"`, senpi#3774) is the answer itself and is never gated.
+
+### Why
+
+- A required multi-question call that settled as `answered` with some questions still in `unanswered` read as an ordinary partial answer, with no instruction to hold the gated action, so the model could act on a question the user never answered (senpi#2966).
+
+### Why an extension could not handle it
+
+- The answer text is rendered by the ask-user builtin itself before the model sees the tool result; no extension hook rewrites tool-result text after formatting.
+
+### Expected merge conflict zones
+
+- LOW: the gated-branch condition in `formatBody` and the partial-answer branch in `formatGatedNoAnswer`.
+
+## 2026-12-23 - Account commands know stored accounts while auth.json is locked (senpi#9434, PR #9459)
+
+### What changed
+
+- `anthropic-subscription/account-command.ts`, `gpt-account.ts`, `account/index.ts`: read the store with `readWhileBusy()` before listing; `/claude-account` also before pin, unpin, remove and unblock.
+- `anthropic-subscription/account-list.ts`, `account-list-view.ts`: a blank account says why.
+
+### Why
+
+- Memory is empty when another process held the lock at startup, and "not loaded" was shown as "none".
+
+### Why an extension could not handle it
+
+- These are the built-in account extensions.
+
+### Expected merge conflict zones
+
+- LOW: `showAccounts()` in each command.
+
+## 2026-12-22 - The moved-path guard refuses every call it could not check to the end (senpi#9424, senpi#9430, senpi#9433, PR #9428)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/index.ts`: one rule. Every path a call names is checked, within one deadline of 2 seconds for the whole call. A path that is not finished, or whose lookup fails, refuses the call, and the refusal names the path and the reason. The limit of 64 paths, the deadline per step, the probe order and the text fallback for the rest are gone. A call of an unclassified tool with more than 4096 text values is refused instead of scanned in part.
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/resolve-async.ts`: a step that fails throws instead of answering "not moved". A missing breadcrumb or `.git` is an answer, a file where a folder would have to be too, and a folder that another user has closed: there the folder's own place decides. The paths of a call share the lookups of their common folders.
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/impossible-name.ts`: new; a name the file system itself calls too long is an answer too, after the folder before it was resolved. No length is hard-coded.
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/lookup-gate.ts`, `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/lookups.ts`: new; the guard has one lookup in flight per worker, so a mount that never answers takes one file thread and not all four. While it hangs, checks run in a helper process that names each folder before it touches it; a mount that does not answer within 1 second is refused as a whole, without another lookup, until the lookups on it have ended.
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/known-moves.ts`, `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/walk.ts`, `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/breadcrumb-trust.ts`: what the fallback needed is removed; trust files that fail to open for another reason than absence are errors.
+
+### Why
+
+- "I do not know" was treated as "not moved": after a slow lookup, for a symlink that was not resolved, and for every path after the 64th.
+
+### Why an extension could not handle it
+
+- This is the builtin extension that owns the check.
+
+### Expected merge conflict zones
+
+- LOW: fork-only files.
+
+## 2026-12-22 - Slow-command reminder and recommended model for Opus 5.6 (senpi#9393)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/slow-command-reminder/index.ts`: new; on Opus 5.6, a command over 15 seconds adds Anthropic's reminder, at most once a minute.
+- `packages/coding-agent/src/core/extensions/builtin/index.ts`: register it.
+- `packages/coding-agent/src/core/extensions/builtin/recommended-models/index.ts`: recommend `claude-opus-5-6` at medium first.
+
+### Why
+
+- Anthropic measured a larger time saving from the reminder after the command than from the same text in the system prompt.
+
+### Why an extension could not handle it
+
+- It is a built-in extension.
+
+### Expected merge conflict zones
+
+- LOW: one registration line in `packages/coding-agent/src/core/extensions/builtin/index.ts`.
+
+## 2026-12-21 - Add /redraw (senpi#9302)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/redraws.ts`: Register `/redraw`, which invalidates every component and forces a render from a cleared screen and scrollback. `/tui` shares the helper that borrows the running TUI.
+- `packages/coding-agent/src/core/extensions/builtin/command-names.ts`: List `redraw` among the builtin command names.
+
+### Why
+
+- A user had no way to repaint a screen left with stale cells short of resizing the terminal.
+
+### Why an extension could not handle it
+
+- It is an extension; it lives beside `/tui` in the `redraws` builtin.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/core/extensions/builtin/redraws.ts`, `packages/coding-agent/src/core/extensions/builtin/command-names.ts`.
+
+## 2026-12-20 - Ignore handoff events after shutdown (senpi#9235)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/handoff-hint/index.ts`: Prevent late events from restarting a retired hint timer.
+
+### Why
+
+- A pending event could rearm the timer after cleanup.
+
+### Why an extension could not handle it
+
+- The built-in hint owns the timer and its callbacks.
+
+### Expected merge conflict zones
+
+- Handoff hint shutdown and reload.
+
+## 2026-12-20 - Complete goal-wake registration (senpi#9225)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/command-names.ts`: Include goal-wake in the public list of reserved commands.
+
+### Why
+
+- The registered command could be shadowed because embedders did not see its name.
+
+### Why an extension could not handle it
+
+- The builtin owns its registration before external extensions run.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/core/extensions/builtin/command-names.ts`: builtin name inventory.
+
+## 2026-12-18 - Keep resume state across the compaction boundary (senpi#8934)
+
+### What changed
+
+- `handoff-hint/index.ts` obtains the first prompt usage, last reply time and dismissal on the selected branch.
+- `prompt-url-widget.ts` restores the last matching prompt URL across all branches and `repository-identity.ts` folds the latest valid repository record.
+
+### Why
+
+- Restoring these facts used to materialize the full conversation or walk every line.
+
+### Why an extension could not handle it
+
+- These builtin extensions own their restore rules. A separate extension cannot replace their startup handlers.
+
+### Expected merge conflict zones
+
+- Resume and session-start hooks in the three builtins.
+
+## 2026-12-18 - A recurring schedule waits for a usage-limit reset (senpi#8793)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/schedule/delivery-contract.ts`: a failed `DeliveryResult` may carry `usageLimitResetsAt`.
+- `packages/coding-agent/src/core/extensions/builtin/schedule/runner.ts`: a recurring occurrence that failed with a later `usageLimitResetsAt` re-arms the job at the reset; the `fired` event carries it.
+
+### Why
+
+- Every interval fired one more provider request into a usage limit whose reset was known.
+
+### Why an extension could not handle it
+
+- This is the schedule builtin's own runner.
+
+### Expected merge conflict zones
+
+- LOW: `deliverClaimed` in `runner.ts` and the failure variant of `DeliveryResult`.
+
+## 2026-12-18 - Log sinks say paused, not disabled; MCP notes an outage once (senpi#2981)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/config-reload/log.ts`: `ConfigReloadLogStatus.disabled` is renamed `paused`.
+- `packages/coding-agent/src/core/extensions/builtin/mcp/log.ts`: the file sink's failure note reads "paused after write failure; retrying" and is pushed once per outage.
+
+### Why
+
+- Since senpi#2977 a failed sink retries after `LOG_SINK_RETRY_MS`, so "disabled" was wrong, and the MCP ring filled with one note per retry window.
+
+### Why an extension could not handle it
+
+- These are the builtins' own log sinks.
+
+### Expected merge conflict zones
+
+- LOW: the status type in `config-reload/log.ts` and the catch branch in `FileMcpLogger`.
+
+## 2026-12-18 - moved-path-guard keeps the breadcrumb binding off the synchronous session path (senpi#8886)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/breadcrumb-trust.ts`: `FolderReply` gains `bound`; `trustedFolder` compares the breadcrumb identity only for a bound reply and keeps one `ignoreBreadcrumb` call site; `fileIdentitySync` is removed.
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/resolve.ts`: the synchronous folder step answers with its baselined `stat`/`lstat` and `bound: false`.
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/resolve-async.ts`: the async folder step reports `bound: true`; its step answerer is exported for the regression test.
+
+### Why
+
+- senpi#8880 added synchronous fs work and a new sync caller to the RPC session path through the synchronous resolver, which the frozen no-sync baselines forbid; main failed both guards.
+
+### Why an extension could not handle it
+
+- This is the moved-path-guard builtin's own resolver.
+
+### Expected merge conflict zones
+
+- LOW: `trustedFolder` and the folder step answers in both resolvers.
+
+## 2026-12-18 - moved-path-guard trusts a breadcrumb only from the folder that passed the check (senpi#2934)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/breadcrumb-trust.ts`: trusted JSON reads return their file identity; `trustedFolder` requires the breadcrumb in the checked folder's realpath to be that file.
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/resolve.ts`, `resolve-async.ts`: the `folder` step lstats the spelled folder, then examines its realpath and the breadcrumb there.
+- `packages/coding-agent/src/core/extensions/builtin/moved-path-guard/walk.ts`: passes the read's identity to `trustedFolder`.
+
+### Why
+
+- A symlink above the folder could be repointed between the breadcrumb read and the folder check, pairing one folder's content with another folder's trust.
+
+### Why an extension could not handle it
+
+- This is the moved-path-guard builtin's own trust decision.
+
+### Expected merge conflict zones
+
+- LOW: the `folder` step answers in both resolvers and `trustedFolder`.
+
+## 2026-12-17 - Native read_video results (#8834)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/video-in/index.ts` emits a video block.
+
+### Why
+
+- A video attachment must bypass image processing.
+
+### Why an extension could not handle it
+
+- The existing builtin constructs the result.
+
+### Expected merge conflict zones
+
+- Video attachment return type.
+
+## 2026-12-17 - Media in hooks (#8834)
+### What changed
+- `packages/coding-agent/src/core/extensions/builtin/ask-user/format.ts` and `packages/coding-agent/src/core/extensions/builtin/ask-user/user-words.ts` read text from mixed content.
+- `packages/coding-agent/src/core/extensions/builtin/hooks/tool-adapter.ts` and `packages/coding-agent/src/core/extensions/builtin/look-at/tool-result-images.ts` preserve media.
+### Why
+- Image descriptions must not replace video.
+### Why an extension could not handle it
+- The builtins themselves transform results.
+### Expected merge conflict zones
+- Hook validation and image selection.
+
 ## 2026-12-14 - moved-path-guard imports the shared networkRoot (senpi#6509)
 
 ### What changed

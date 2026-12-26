@@ -1,5 +1,528 @@
 # changes — senpi-monorepo root
 
+## 2026-12-25 - One version of each HTML parsing dependency (senpi#9748)
+
+### What changed
+
+- `package.json`, `package-lock.json`, `bun.lock`: overrides set `htmlparser2` to 12.0.0 and `domutils` to 4.1.2.
+
+### Why
+
+- The lockfiles held two versions of `domutils`.
+
+### Why an extension could not handle it
+
+- The root manifest decides the versions of the workspace.
+
+### Expected merge conflict zones
+
+- LOW: the `overrides` list and the lockfiles.
+
+## 2026-12-24 - Share the slow lookup race with the moved-path guard (senpi#9608)
+
+### What changed
+
+- `packages/machine-ops/src/files/off-pool-lookup.ts` and `packages/machine-ops/src/index.ts`: expose the race used by `answerOffPool` separately from the choice of helper and deadline.
+- `packages/machine-ops/src/files/lookup-helper.ts`: distinguish a synchronous helper launch failure from a filesystem error on the requested path.
+
+### Why
+
+- A caller with its own helper must not start another or mistake a missing executable for a missing file.
+
+### Why an extension could not handle it
+
+- The operation layer owns helper startup and the race.
+
+### Expected merge conflict zones
+
+- LOW: `answerOffPool` and `createLookupHelper`.
+
+## 2026-12-24 - A verified PTY prebuild is not probed again for each command (senpi#9609)
+
+### What changed
+
+- `packages/pty/src/quarantine.ts`: `isQuarantinedNativeFile()` remembers the device, inode, size and ctime of a file whose `xattr` probe found no quarantine mark, and skips the probe while they are unchanged. A mark, a failed probe, a file with a `._` file beside it and a file that changed less than 2 s ago are never remembered.
+- `scripts/realm-census.json`: classifies the new `unmarkedFiles` binding.
+
+### Why
+
+- Every `TerminalSession` ran `spawnSync("/usr/bin/xattr")`, which blocked the thread at the start of each shell command on macOS.
+
+### Why an extension could not handle it
+
+- The probe runs inside the PTY loader, before any extension hook.
+
+### Expected merge conflict zones
+
+- LOW: `packages/pty/` is fork-only.
+
+## 2026-12-24 - A busy thread pool no longer refuses file operations as if a mount were silent (senpi#9596)
+
+### What changed
+
+- `packages/machine-ops/src/files/off-pool-lookup.ts` (new): `answerOffPool()` asks the lookup helper process too when a lookup of this process takes longer than 250 ms, and takes the first answer. One helper per realm, ended a second after its last use.
+- `packages/machine-ops/src/policy/filesystem.ts`: the first walk of `canonicalizeFilesystemPath()` goes through it. The open(2)-free walk and both deadlines stay for the case that the helper has no answer.
+- `packages/machine-ops/src/files/identity-access.ts`: device and inode are asked the same way. An unanswered lookup of a protected name still refuses the call; the refusal names the file, and says that nothing was opened and that the call can be sent again.
+- `packages/machine-ops/src/files/automount-realpath.ts`, `packages/machine-ops/src/files/lookup-helper.ts`: the helper answers `identity`, device and inode as text, because a JSON number rounds a 64-bit inode. It gives no answer for a name of the asking process (`/proc/self`, `/proc/thread-self`, `/dev/fd/N`, links that lead there); the lookup in the process itself answers those.
+
+### Why
+
+- A lookup also waits for a free thread of the runtime's shared pool. With that pool busy, ordinary writes were refused after a few seconds, naming a protected file that has nothing to do with them.
+
+### Why an extension could not handle it
+
+- The lookups run inside the file operations, before any extension sees the call.
+
+### Expected merge conflict zones
+
+- LOW: `canonicalizeFilesystemPath` in `filesystem.ts`, `metadata` and `checkIdentityAccess` in `identity-access.ts`.
+
+## 2026-12-24 - Terminal sessions started together no longer fail at the session cap (senpi#9595)
+
+### What changed
+
+- `packages/pty/src/registry.ts`, `packages/pty/src/registry-types.ts`: `enforceCapacityForCreate` recounts after every wait. Each create claims an exited entry that no one evicts yet, waits when running evictions already cover the need, and refuses only when neither is left. `evict()` runs the cleanup of an entry once for every create and `sweepExited({ remove: true })` that wants its slot; a failed run can be tried again. `pruneExitedUntilAtMost` is folded into it.
+- `specs/tla/pty-registry-lifecycle.tla.ts`: two slots, live, exited and evicting entries, concurrent creates and a sweep. New invariants: `admittedCreateIsNeverRefused` and `liveNeverOvercommitted`.
+
+### Why
+
+- Each `create()` fixed how far it would prune before it waited for a cleanup. A second `create()` that reserved a slot during that wait made the first one's last check fail, so it was refused although every slot held an exited session.
+
+### Why an extension could not handle it
+
+- `SessionRegistry` owns the slots and the order of the prune.
+
+### Expected merge conflict zones
+
+- LOW: `enforceCapacityForCreate`, `evict` and `sweepExited` in `packages/pty/src/registry.ts`.
+
+## 2026-12-22 - The Windows stop test opens ping without Get-Process (senpi#9486)
+
+### What changed
+
+- `packages/pty/test/pipe-fallback.test.ts`: the helper of the #9439 test gets `ping`'s handle through `[Diagnostics.Process]::GetProcessById()`. Assertions and time limits are unchanged.
+- `packages/pty/runtime/windows-process-tree.mjs`: a comment gives the measured time of `cscript.exe`. No behaviour changes.
+
+### Why
+
+- `Get-Process` took 18 to 42 s on Windows arm64, so the test's 30 s limit ended before the stop it checks.
+- Correction of the senpi#9474 entry: as the first call on 28 fresh Windows machines `cscript.exe` took 252 to 1146 ms. This replaces its "under 0.5 s", which came from 4 machines.
+
+### Why an extension could not handle it
+
+- A test and a comment of the PTY package.
+
+### Expected merge conflict zones
+
+- LOW: `packages/pty` is fork-owned.
+
+## 2026-12-22 - A failed Windows stop names its step and its error or time limit (senpi#9474)
+
+### What changed
+
+- `packages/pty/runtime/windows-process-tree.mjs`, `packages/pty/runtime/windows-process-tree.d.mts`: `windowsProcessCreatedAtAsync()` and, with a recorded root identity, `windowsTreeKillArgs()` and its async twin fail with the reason (time limit, exit code or start error) instead of returning `undefined`.
+- `packages/pty/src/process-tree.ts`: `terminateWindowsTree()` returns the step it is in and why it failed.
+- `packages/pty/runtime/windows-process-list.jscript` (new), `packages/pty/runtime/windows-process-tree.mjs`: a stop finds the shell's start time and its programs through `cscript.exe` (3 s limit each) and asks PowerShell only when that fails (15 s and 3 s, were 5 s and 1 s). A signal forwarded without a recorded identity still uses PowerShell with 1 s.
+- `packages/pty/src/registry.ts`, `packages/pty/src/registry-types.ts`: a stop's grace is at least `stopLookupMs`, which only a Windows pipe session sets (8.5 s for both lookups, so a stop stays below the 10 s a closing session or a stopping host allows). It was 5 s, and the forced stop after it ended the shell the lookup is anchored on.
+- `packages/pty/src/pipe-fallback.ts`, `packages/pty/src/session-types.ts`, `packages/pty/src/session.ts`: `programsUnaccounted()` and `programsMayRemain` carry that reason instead of a boolean.
+
+### Why
+
+- A stop on Windows arm64 failed in CI and its log could not tell an unread start time from a failed listing or a `taskkill` that did not start.
+- Measured on hosted Windows arm64 machines: the first PowerShell start took 3 to over 8 s, longer than a stop can wait inside the 10 s shutdown limits, and the programs kept running. `cscript.exe` answered in under 0.5 s as the first call.
+
+### Why an extension could not handle it
+
+- The process lookup and its errors are internal to the PTY package.
+
+### Expected merge conflict zones
+
+- LOW: `packages/pty` is fork-owned.
+
+## 2026-12-22 - A Windows stop reports when it could not account for a session's programs (senpi#9454)
+
+### What changed
+
+- `packages/pty/runtime/windows-process-tree.mjs`, `packages/pty/runtime/windows-process-tree.d.mts`: with a recorded root identity, `windowsTreeKillArgs()` and its async twin return `undefined` for a listing that failed or named a protected process. `[]` now means only that there is no descendant.
+- `packages/pty/src/process-tree.ts`: `terminateWindowsTree()` resolves whether the listing was read and every proven descendant was handed to a started `taskkill`. It used to return a note at once.
+- `packages/pty/src/pipe-fallback.ts`, `packages/pty/src/session-types.ts`, `packages/pty/src/session.ts`, `packages/pty/src/session-exit.ts`: that answer is `programsEnded()` on the backend handle and `programsMayRemain` on the session. Other backends and platforms never set it.
+- `packages/pty/src/registry.ts`, `packages/pty/src/registry-session.ts`, `packages/pty/src/registry-types.ts`: a stop waits for the answer and for the exit inside the same grace (5 s, then 1 s after a forced stop). No limit changed.
+- `specs/tla/windows-stop-report.tla.ts`, `specs/tla/manifest.json`, `specs/tla/MUTATIONS.md`: the model of that stop, checked for deadlock too.
+
+### Why
+
+- An unreadable identity, a failed listing and a `taskkill` that did not start all looked like success, so `kill_bash` answered a bare "Killed" while the programs kept running.
+
+### Why an extension could not handle it
+
+- The process lookup and its outcome are internal to the PTY package.
+
+### Expected merge conflict zones
+
+- LOW: `packages/pty` is fork-owned; `specs/tla/manifest.json` where another model is added at the same place.
+
+## 2026-12-22 - Windows tree kill finds its system programs and lists processes within its time limits (senpi#9439, PR #9443)
+
+### What changed
+
+- `packages/pty/runtime/windows-process-tree.mjs`: `windowsSystemTool()` resolves `powershell.exe` and `taskkill.exe` below `%SystemRoot%\System32`, or returns the bare name when that file does not exist; the identity query and both listings use it. Those queries read `Win32_Process` through `[wmisearcher]` instead of `Get-CimInstance` and share one creation-time conversion.
+- `packages/pty/runtime/windows-process-tree.d.mts`: declares it.
+- `packages/pty/src/process-tree.ts`: starts `taskkill.exe` through it.
+- `packages/pty/src/session.ts`: the `killTree` comment says what each Windows backend ends.
+
+### Why
+
+- With a PATH that lacks `System32\WindowsPowerShell\v1.0` the identity query failed, so stopping a pipe-fallback session ended only the shell and left its children running.
+- `Get-CimInstance` first loads its module, which took 22 to 37 s on Windows arm64. The lookups are cut off after 5 s and 1 s, so the children survived there too. `[wmisearcher]` loads no module and took 0.3 to 0.4 s.
+
+### Why an extension could not handle it
+
+- The process lookup is internal to the PTY package.
+
+### Expected merge conflict zones
+
+- LOW: `packages/pty` is fork-owned.
+
+## 2026-12-22 - Refresh non-major root dev dependencies around TS 7.1 (senpi#9416)
+
+### What changed
+
+- `package.json`: bumped `knip` from `6.56.2` to `6.57.0` and refreshed lockfiles (`package-lock.json`, `bun.lock`, `packages/coding-agent/install-lock/package-lock.json`).
+
+### Why
+
+- Follow-up to the TypeScript 7.1 toolchain refresh (#9189) to keep non-major tooling dependencies current without bundling major SDK migrations.
+
+### Why an extension could not handle it
+
+- Workspace dependency manifests and lockfiles are owned by the monorepo root.
+
+### Expected merge conflict zones
+
+- LOW: `devDependencies.knip` in `package.json`.
+
+## 2026-12-22 - Lockfiles for Claude Agent SDK 0.3.355 (senpi#9393)
+
+### What changed
+
+- `package-lock.json`, `bun.lock`: regenerated for the SDK bump.
+
+### Why
+
+- Follows `packages/coding-agent/package.json`.
+
+### Why an extension could not handle it
+
+- Lockfiles.
+
+### Expected merge conflict zones
+
+- LOW: generated files.
+
+## 2026-12-21 - Allow safe walks below the shared identity home (senpi#9375)
+
+### What changed
+
+- `packages/machine-ops/src/files/identity-access.ts`: `identityDirectories()`
+  returns only dedicated identity state directories; the shared `$HOME/.omo`
+  parent of the device identity is no longer one of them.
+- `packages/machine-ops/src/files/identity-walk.ts`: dedicated directories stay
+  refused as whole subtrees; identity files and recognized variants below the
+  shared `$HOME/.omo` parent are pruned instead. Both sets are expanded into
+  their canonical and Linux bind-mount aliases (`identityWalkWithMounts`), a
+  walk rooted at an identity file is refused, and the walk returns the
+  protected `files` alongside `dirs`.
+- `packages/coding-agent/src/core/tools/grep/select-engine.ts`: native grep
+  prunes the protected identity files as well as the dedicated directories, so
+  a walk of `$HOME` or `$HOME/.omo` no longer aborts on
+  `.omo/device-identity.json`.
+- `packages/machine-ops/test/identity-boundary.test.ts`,
+  `packages/machine-ops/test/conformance/files.ts`,
+  `packages/coding-agent/test/grep/identity-access.test.ts`: cover walks of
+  `$HOME`, `$HOME/.omo` and `$HOME/.omo/memory/...` in machine-ops and both
+  grep engines, bind-mount aliases, a protected file root, symlink aliases and
+  hard links.
+
+### Why
+
+- The identity file's parent directory was treated as one wholly protected
+  subtree, so safe memory worktrees under `$HOME/.omo` (including a bind mount
+  of one, as a sandbox lays them out) were rejected before list, glob/find or
+  grep could inspect them. Identity files, rotations, symlinks and hard links
+  remain denied by the existing access checks.
+
+### Why an extension could not handle it
+
+- Directory traversal policy is enforced by the engine-free machine-ops layer
+  and the built-in grep engine selection before built-in tools or extensions
+  receive filesystem results.
+
+### Expected merge conflict zones
+
+- LOW: `identityWalk` root classification, the native grep exclusion list and
+  identity-boundary regression cases.
+
+## 2026-12-21 - Vitest source resolution covers the legacy-provider-ids pi-ai subpath (senpi#9150)
+
+### What changed
+
+- `vitest.base.ts`: add `aiLegacyProviderIds` (source `./packages/ai/src/legacy-provider-ids.ts`) and an exact `@earendil-works/pi-ai/legacy-provider-ids` alias beside the existing `compat`, `oauth` and `utils/*`/`api/*`/`providers/*`/`auth/*` source aliases.
+
+### Why
+
+- Vitest suites that load `@code-yeongyu/senpi` from source (`packages/senpi-codemode`'s Eval kernel WebView tests) run without a built `packages/ai/dist`. The new top-level subpath had no Vite alias there, so the import failed with ERR_MODULE_NOT_FOUND even though unbuilt-dist Bun resolves it through `tsconfig.json` paths and built `dist/cli/help-fast-path.js` resolves it through the package export.
+
+### Why an extension could not handle it
+
+- Vitest's source alias table is repository test infrastructure, not something an extension can extend.
+
+### Expected merge conflict zones
+
+- LOW: `aiLegacyProviderIds` and its alias entry in `vitest.base.ts`.
+
+## 2026-12-21 - Add append-only structured compaction chunks (senpi#9268)
+
+### What changed
+
+- `packages/coding-agent/src/core/compaction/` and `packages/agent/src/harness/compaction/`: append-only six-slot chunk logs, code-only rollups, cap enforcement, validation retry and opaque fallback.
+- `spec/compaction/`: tla-ts data/control-plane models, seeded mutants, reachability witnesses and generated evidence (27 checks).
+- `packages/evals/evals/append-only-compaction.eval.ts`: deterministic six-segment rewrite-versus-append-only faux benchmark wired through `evalHarnessTable(...)`.
+- `package.json`, `package-lock.json`, `bun.lock` and `.npmrc`: pin the `tla` model-checking dependency, keep npm installs lockfile-complete, and allow the newly published pinned release through the repository age gate.
+- `tsconfig.json`: map the shared append-only chunk core so tla-ts models and runtime use the same source module.
+
+### Why
+
+- Prevent repeated model rewrites from changing prior summaries while preserving a bounded, auditable context summary.
+
+### Why an extension could not handle it
+
+- Chunk persistence, cut-point mechanics and cap enforcement run in core compaction before extension hooks receive the prepared context.
+
+### Expected merge conflict zones
+
+- MEDIUM: compaction preparation/execution and settings propagation in both runtime surfaces.
+
+## 2026-12-21 - Guarantee detached child cleanup when PTY shell stop rejects (senpi#9322)
+
+### What changed
+
+- `packages/pty/src/registry.ts`: wrapped shell stop/force-kill in `try/finally` inside `stopEntry` so `cleanupDetachedChildren` and `stopLeftover` always run even on rejection.
+- `specs/tla/pty-registry-lifecycle.tla.ts`: added `detachedCleaned` state, `stopFailFirst` transition, and `noRemoveBeforeDetachedCleanup` invariant.
+
+### Why
+
+- If `stopTerminalSession` or `forceKillEntry` rejected, detached process groups were skipped before entry removal.
+
+### Why an extension could not handle it
+
+- `SessionRegistry.stopEntry` owns the teardown cleanup ordering.
+
+### Expected merge conflict zones
+
+- LOW: `stopEntry` in `packages/pty/src/registry.ts`.
+
+## 2026-12-21 - Make PTY registry lifecycle concurrency safe (senpi#9307)
+
+### What changed
+
+- `packages/pty/src/registry.ts`: reserve capacity synchronously across concurrent creates and isolate teardown failures so every sibling reaches force-kill and removal.
+
+### Why
+
+- Concurrent session factories could exceed `maxSessions`, and one detached-child permission error could abort teardown before sibling cleanup.
+
+### Why an extension could not handle it
+
+- `SessionRegistry` owns PTY admission, stop escalation and entry removal.
+
+### Expected merge conflict zones
+
+- LOW: PTY registry lifecycle methods and their focused regression tests.
+
+## 2026-12-21 - Record bundled shell conformance limitations (senpi#9095)
+
+### What changed
+
+- `native/shell/README.md` documents the intentional absence of `nohup` and `setsid` and links upstream issue #23715.
+
+### Why
+
+- The conformance gate must record every settled artifact difference and its follow-up.
+
+### Why an extension could not handle it
+
+- This is release documentation for native shell artifacts and cannot be supplied by an extension.
+
+### Expected merge conflict zones
+
+- LOW: the native shell README.
+
+## 2026-12-20 - Compile the Windows timeout job configuration (senpi#9246)
+
+### What changed
+
+- `native/shell/overlay/senpi-timeout/main.rs` names the source pointer type before casting to the Win32 void pointer. `native/shell/pin.json` records the new overlay digest.
+
+### Why
+
+- Rust could not infer the pointee in `SetInformationJobObject` on either Windows architecture, blocking both shell artifacts.
+
+### Why an extension could not handle it
+
+- The native helper must compile before packaging or extension loading.
+
+### Expected merge conflict zones
+
+- LOW: the timeout job configuration and the overlay digest shared by native shell edits.
+
+## 2026-12-20 - TypeScript 7.1 toolchain refresh (senpi#9189)
+
+### What changed
+
+- `package.json`: upgraded the stable TypeScript compiler from 7.0.2 to 7.1.2, refreshed `oxc-parser` to 0.163.0 and kept `knip` at the latest age-eligible 6.56.2; retained the verified latest `@typescript/native` alias target `@typescript/native-preview@7.0.0-dev.20260707.2`.
+
+### Why
+
+- Keep the root compiler and static-analysis toolchain on the latest TypeScript 7.1-compatible releases while preserving the native-preview bin alias required by the repository's tsgo checks.
+
+### Why an extension could not handle it
+
+- Package-manager resolution and compiler selection happen before extensions load.
+
+### Expected merge conflict zones
+
+- HIGH: root `package.json` development dependency pins and generated lockfiles.
+
+## 2026-12-20 - Document native shell builds and render crate licenses (senpi#9172)
+
+### What changed
+
+- `native/shell/README.md` describes the Windows build path. `native/shell/notices.hbs` renders crate names, versions and license texts.
+
+### Why
+
+- Each shell artifact needs its own auditable notices alongside the executable manifest.
+
+### Why an extension could not handle it
+
+- The native build consumes the template before the shell is installed.
+
+### Expected merge conflict zones
+
+- LOW: the shell documentation and template.
+
+## 2026-12-20 - Model Windows shell selection and release gates (senpi#9106)
+
+### What changed
+
+- `specs/tla/shell-resolve.tla.ts` compares current and proposed shell choices for four callers.
+- `specs/tla/shell-pin-chain.tla.ts` checks that both Windows builds match the pinned commit and pass conformance before release.
+- `specs/tla/manifest.json` maps each model to the files that trigger its review checks.
+
+### Why
+
+- A fallback must preserve working shell choices, and a moved tag must not change what ships.
+
+### Why an extension could not handle it
+
+- Review CI selects models from the repository manifest without loading extensions.
+
+### Expected merge conflict zones
+
+- LOW: other entries appended to `specs/tla/manifest.json`.
+
+## 2026-12-19 - Restore offline binary builds (senpi#9023)
+
+### What changed
+
+- `package.json` validates the bundled model data before running the workspace build for `build:offline`.
+
+### Why
+
+- The release script's `--offline-model-data` path stopped at a missing root script before compiling the executable.
+
+### Why an extension could not handle it
+
+- The release build runs before extensions load.
+
+### Expected merge conflict zones
+
+- LOW: root build scripts in `package.json`.
+
+## 2026-12-19 - Build, lint and release with Bun 1.5.0 (senpi#9022)
+
+### What changed
+
+- `.oxlintrc.json`, `package.json`: run lint through the Bun toolchain, keep the custom rules and require Bun 1.5.x to regenerate the lock.
+
+### Why
+
+- The CI and release toolchains should use the same runtime and lint rules as local development, without a second linter installation.
+
+### Why an extension could not handle it
+
+- These checks run before any extension loads.
+
+### Expected merge conflict zones
+
+- Concurrent workflow pin or lint configuration updates.
+
+## 2026-12-19 - Align workspace pins with Bun 1.5 (senpi#9020)
+
+### What changed
+
+- `pnpm-workspace.yaml`: remove obsolete release age exemptions for Biome.
+- `knip.jsonc`: check the conformance archive script’s exports explicitly.
+- `package.json`: refresh development tools and align compatible dependency overrides.
+
+### Why
+
+- Keep exact pins consistent with the root dependency graph and reproducible installer locks.
+
+### Why an extension could not handle it
+
+- Package managers resolve these pins before extensions load.
+
+### Expected merge conflict zones
+
+- Concurrent updates to dependency versions in `package.json`.
+
+## 2026-12-18 - Check the static Jiti loader used for package staging (senpi#8977)
+
+### What changed
+
+- `knip.jsonc` removes the obsolete file exclusion for `jiti-static-loader.ts`.
+
+### Why
+
+- The packer now imports the previously unused workspace entry for the pinned compiler.
+
+### Why an extension could not handle it
+
+- The workspace owns the static analysis configuration.
+
+### Expected merge conflict zones
+
+- Knip exclusions for the coding-agent workspace.
+
+## 2026-12-14 - Keep the npm and Bun toolchain resolutions aligned (senpi#8674)
+
+### What changed
+
+- `package.json` pins shell-quote 1.11.0, cross-spawn 6.0.8 for execa, Vite 8.2.4 and Zod 4.6.7 for the sandbox runtime. `bun.lock` and `package-lock.json` resolve proxy-addr 2.0.8 and source-map-js 1.3.0.
+
+### Why
+
+- Both package managers must install the patched releases. The existing MCP and source map consumers already allow the new resolutions.
+
+### Why an extension could not handle it
+
+- Extensions cannot select the dependencies that install the workspace.
+
+### Expected merge conflict zones
+
+- LOW: pins and overrides in `package.json`; regenerate both locks after concurrent changes.
+
 ## 2026-12-15 - Automount trigger checks skip paths outside autofs mounts and re-read only a stale view (senpi#8710)
 
 ### What changed

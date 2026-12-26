@@ -113,6 +113,12 @@ export {
 // Job widgets: hosts register background jobs and their widget-author model route
 export * from "./core/extensions/builtin/job-widgets/public.ts";
 export {
+	type EvalBinding,
+	EvalBindingError,
+	type EvalBindingInfo,
+	type EvalBindingScope,
+} from "./core/extensions/eval-bindings.ts";
+export {
 	type CancelReceipt,
 	EVAL_HANDLE_ERROR_CODES,
 	EvalHandleError,
@@ -280,6 +286,7 @@ export type {
 	ToolExecutionUpdateEvent,
 	ToolExposure,
 	ToolInfo,
+	ToolSearchCatalogEntry,
 	ToolLoadout,
 	ToolLoadoutChanges,
 	ToolNamespace,
@@ -310,9 +317,12 @@ export {
 	isGrepToolResult,
 	isLsToolResult,
 	isPowerShellToolResult,
+	isProviderRequestRefusal,
 	isReadToolResult,
 	isToolCallEventType,
 	isWriteToolResult,
+	PROVIDER_REQUEST_REFUSAL_CAPABILITY,
+	ProviderRequestRefusedError,
 	UserFacingError,
 	type UserFacingErrorInfo,
 	userFacingErrorOf,
@@ -445,6 +455,7 @@ export type {
 	SpawnedBy,
 	WorkObligations,
 } from "./core/session-lifecycle-types.ts";
+export type { QuiescenceBlocker, SessionQuiescence } from "./core/session-quiescence.ts";
 export {
 	type BranchSummaryEntry,
 	buildContextEntries,
@@ -695,6 +706,9 @@ export {
 	type RpcResponse,
 	type RpcSessionLifecycle,
 	type RpcSessionLifecycleEvent,
+	type RpcSessionSpawn,
+	type RpcSessionSpawnEvent,
+	type RpcSessionSpawnSnapshot,
 	type RpcSessionState,
 	RpcTransportGoneError,
 	readAllHostStatus,
@@ -780,3 +794,17 @@ export { convertToPng } from "./utils/image-convert.ts";
 export { formatDimensionNote, type ResizedImage, resizeImage } from "./utils/image-resize.ts";
 export { detectSupportedImageMimeTypeFromFile } from "./utils/mime.ts";
 export { getPowerShellConfig, getShellConfig } from "./utils/shell.ts";
+
+export { createSessionLogger } from "./core/session-log.ts";
+export { locateBundledWindowsShell, shellFailureLogFields } from "./utils/bundled-shell.ts";
+export { BUNDLED_SHELL_PIN } from "./utils/bundled-shell-pin.generated.ts";
+export {
+	bundledShellBlockedHint,
+	bundledShellHost,
+	explicitWindowsShell,
+	gitBashCandidates,
+	locateBundledShell,
+	noBashShellMessage,
+	readWindowsShellMode,
+	WINDOWS_SHELL_MODE_ENV,
+} from "@earendil-works/pi-agent-core/node";

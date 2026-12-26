@@ -1,5 +1,197 @@
 # changes
 
+## 2026-12-25 - File watches stay open when a quit ends the process (senpi#9646)
+
+### What changed
+
+- `packages/coding-agent/src/utils/fs-watch.ts`: `leaveWatchesToProcessExit` marks the process as exiting, `watchesEndWithProcess` reports it, and `closeWatcher` then leaves the watch open.
+
+### Why
+
+- On macOS a watch closed right before `process.exit` makes Bun's exit wait for fseventsd, so the shell prompt came back seconds after the resume line.
+
+### Why an extension could not handle it
+
+- The helper is shared by core, the builtin extensions and interactive mode.
+
+### Expected merge conflict zones
+
+- LOW: `closeWatcher` in `fs-watch.ts`.
+
+## 2026-12-23 - The bundled shell locator says how senpi was installed (senpi#9554)
+
+### What changed
+
+- `packages/coding-agent/src/utils/bundled-shell.ts`: `locateBundledWindowsShell` passes the install kind: `npm` outside a compiled binary, `unpacking` in one with `OMO_NATIVE=1`, `archive` in any other.
+
+### Why
+
+- When no bundled shell is found, only the caller knows what brings it back.
+
+### Why an extension could not handle it
+
+- The locator runs before any extension supplies a shell.
+
+### Expected merge conflict zones
+
+- LOW: the options of the `locateBundledShell` call.
+
+## 2026-12-23 - Programs started by the bundled Bun get the trust generation (senpi#5522)
+
+### What changed
+
+- `packages/coding-agent/src/utils/bundled-bun-shim.ts`: under an adopted generation, the POSIX and `.cmd` shims set `SSL_CERT_FILE` to the generation file instead of the empty file. `SSL_CERT_DIR` still names the empty directory. An empty generation keeps the empty file.
+
+### Why
+
+- Every program the bundled Bun starts inherits these names. With the empty file, an OpenSSL `curl` had no roots and failed on every HTTPS URL. Bun already loads the generation through `NODE_EXTRA_CA_CERTS`, so its own trust is unchanged.
+
+### Why an extension could not handle it
+
+- Senpi writes these shims for the agent shell before any extension hook sees the command.
+
+### Expected merge conflict zones
+
+- LOW: the closure lines in `posixShimFiles` and `cmdShimFiles`.
+
+## 2026-12-23 - A WSL launcher without a distribution no longer hides the bundled shell (senpi#9497)
+
+### What changed
+
+- `packages/coding-agent/src/utils/windows-bash-shell.ts`: the same rule for the bash tool, terminal sessions and `!` commands. Config commands keep the launcher, as before.
+
+### Why
+
+- Every command failed on Windows without Git Bash when the launcher was present and WSL had no distribution.
+
+### Why an extension could not handle it
+
+- Shell resolution is a core utility that the built-in tools import.
+
+### Expected merge conflict zones
+
+- LOW: the PATH step of `resolveWindowsBashShell`.
+
+## 2026-12-22 - The WSL launcher rule comes from the agent package (senpi#9159)
+
+### What changed
+
+- `packages/coding-agent/src/utils/windows-bash-shell.ts`: `getBashShellConfig` adds `kind` to the agent package's result; its copy of the WSL launcher rule is gone.
+
+### Why
+
+- Two copies of one rule could drift apart.
+
+### Why an extension could not handle it
+
+- Shell resolution is a core utility that the built-in tools import.
+
+### Expected merge conflict zones
+
+- LOW: `getBashShellConfig` in `windows-bash-shell.ts`.
+
+## 2026-12-22 - The relaunch marker's name is exported (senpi#9422, PR #9472)
+
+### What changed
+
+- `packages/coding-agent/src/utils/runtime-exec-argv.ts`: exports `ISOLATED_CHILD_ENV`.
+
+### Why
+
+- The CLI entry and the host supervisor must use the same name.
+
+### Why an extension could not handle it
+
+- The host starts its child before any extension is loaded.
+
+### Expected merge conflict zones
+
+- LOW: the new constant in `runtime-exec-argv.ts`.
+
+## 2026-12-22 - The bundled Windows shell is published and pinned (senpi#9103, PR #9426)
+
+### What changed
+
+- `packages/coding-agent/src/utils/bundled-shell-pin.generated.ts`: names shell version 1.0.0 and the digests of its programs for x64 and arm64.
+
+### Why
+
+- The resolver accepts a bundled shell only when it matches the pin, and the pin named none until the packages were on npm.
+
+### Why an extension could not handle it
+
+- The shell is chosen before any extension can supply one.
+
+### Expected merge conflict zones
+
+- LOW: the generated constant, rewritten by `scripts/shell-pin.mjs --write-constant`.
+
+## 2026-12-22 - One locator for the bundled Windows shell, with a start probe (senpi#9395)
+
+### What changed
+
+- `packages/coding-agent/src/utils/bundled-shell.ts`: new `locateBundledWindowsShell`, used by the bash tool, terminal sessions, `!` commands, the harness and eval kernels. It starts the shell once per path and process to learn whether the system refuses it; a slow start is not a refusal.
+- `packages/coding-agent/src/utils/windows-bash-shell.ts`: takes the caller, throws `BundledShellUnavailableError` when an explicit `SENPI_WINDOWS_SHELL` cannot be served, and no longer inspects the shell directory at module load.
+- `packages/coding-agent/src/utils/shell.ts`: `getShellConfig` accepts `{ caller: "config" }`.
+
+### Why
+
+- Three copies of the locator existed and none supplied the start probe, so a shell blocked by antivirus software or Smart App Control was reported as usable.
+
+### Why an extension could not handle it
+
+- Shell resolution runs below the tools and commands an extension can replace.
+
+### Expected merge conflict zones
+
+- LOW: the win32 branch of `getShellConfig` in `shell.ts`.
+
+## 2026-12-20 - Extract Windows Bash selection (senpi#9098)
+
+### What changed
+
+- `packages/coding-agent/src/utils/shell.ts` delegates its Windows branch to `packages/coding-agent/src/utils/windows-bash-shell.ts`. Callback wrappers keep both synchronous calls visible to the session-path audit.
+
+### Why
+
+- Keep explicit overrides, Git Bash precedence and WSL arguments unchanged while isolating Windows selection.
+
+### Why an extension could not handle it
+
+- Configuration commands use this resolver before extensions load.
+
+### Expected merge conflict zones
+
+- LOW: Windows branch of getShellConfig.
+
+## 2026-12-19 - Clear the extra CA path in empty-generation Bun shims (senpi#9036)
+
+### What changed
+
+- `packages/coding-agent/src/utils/bundled-bun-shim.ts` clears the inherited extra path for an empty generation in both POSIX and Windows command shims. The closure and the once-per-generation notice are unchanged.
+
+### Why
+
+- Both shim formats used to send a metadata-only file to Bun as an extra CA bundle.
+
+### Why an extension could not handle it
+
+- Senpi generates these launchers for the agent shell before running user commands.
+
+### Expected merge conflict zones
+
+- The POSIX and Windows shim writers.
+
+## 2026-12-17 - Image normalization (#8834)
+### What changed
+- `packages/coding-agent/src/utils/tool-result-images.ts` preserves audio and video during image resizing.
+### Why
+- Mixed results may include several media types.
+### Why an extension could not handle it
+- Normalization runs after hooks.
+### Expected merge conflict zones
+- Tool result content.
+
 ## 2026-12-15 - Image sniff open is bounded by the filesystem answer deadline (senpi#6736)
 
 ### What changed

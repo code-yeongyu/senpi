@@ -203,6 +203,8 @@ export function probeStdioTransport(
 				return report();
 			}
 			if (restarting) return report();
+			// The fresh process is not probed, and neither is the next connect.
+			onLegacy?.();
 			// Only an initialize sent before the old child died needs replaying; a later one waits and goes once.
 			const replay = initialize;
 			restarting = (async () => {
@@ -269,7 +271,6 @@ export function probeStdioTransport(
 						logger.info(
 							`MCP server ${serverName}: no initialize answer after a silent probe; restarting it without a probe`,
 						);
-						onLegacy?.();
 						unclean(() => undefined);
 					},
 					sink,

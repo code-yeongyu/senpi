@@ -43,6 +43,7 @@ class FakeSessionManager implements CodemodeSessionManager {
 	disposeCount = 0;
 	readonly kernel = new FakeKernel();
 	readonly releasedListeners: Array<[EvalLanguage, (message: KernelToHostMessage) => void]> = [];
+	started: readonly EvalLanguage[] = [];
 	readonly #disposeFailure: Error | undefined;
 
 	constructor(disposeFailure?: Error) {
@@ -51,6 +52,10 @@ class FakeSessionManager implements CodemodeSessionManager {
 
 	async getKernel(): Promise<EvalKernel> {
 		return this.kernel;
+	}
+
+	startedLanguages(): readonly EvalLanguage[] {
+		return this.started;
 	}
 
 	releaseKernelListener(language: EvalLanguage, onMessage: (message: KernelToHostMessage) => void): void {
@@ -137,5 +142,22 @@ describe("session manager proxy teardown", () => {
 
 		// Then the current manager receives the identity of the released listener.
 		expect(current.releasedListeners).toEqual([["js", listener]]);
+	});
+
+	// senpi#9338: an ambiguous eval cell falls back to the session's only language, so a new session must start clean.
+	it("answers started languages from the current manager only", async () => {
+		// Given no session yet, then a session that has run js.
+		const { proxy } = reportingProxy();
+		expect(proxy.startedLanguages()).toEqual([]);
+		const first = new FakeSessionManager();
+		first.started = ["js"];
+		expect(await proxy.replace(proxy.beginReplacement(), first)).toBe(true);
+		expect(proxy.startedLanguages()).toEqual(["js"]);
+
+		// When a new session replaces it.
+		expect(await proxy.replace(proxy.beginReplacement(), new FakeSessionManager())).toBe(true);
+
+		// Then the earlier session's languages are gone.
+		expect(proxy.startedLanguages()).toEqual([]);
 	});
 });

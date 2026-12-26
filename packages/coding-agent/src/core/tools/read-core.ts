@@ -1,12 +1,14 @@
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { type ReadFolder, selectedReadFolder } from "@earendil-works/pi-agent-core/read-folders";
-import type { Api, ImageContent, Model, ModelImageResizeOptions, TextContent } from "@earendil-works/pi-ai";
+import type { Api, InputContent, Model, ModelImageResizeOptions } from "@earendil-works/pi-ai";
+import { mediaMimeType, mediaPart } from "./media-file.ts";
 import { type Static, Type } from "typebox";
 import { detectSupportedImageMimeType, IMAGE_TYPE_SNIFF_BYTES } from "../../utils/image-mime.ts";
 import type { ProcessImageOptions, ProcessImageResult } from "../../utils/image-process.ts";
 import type { ExtensionContext, FilesystemPolicyChecker, ToolDefinition } from "../extensions/types.ts";
-import { decodeUtf8, encodeBase64 } from "./encoding.ts";
+import { encodeBase64 } from "./encoding.ts";
 import {
+	assertNotSpecialFile,
 	lexicalCanonicalPath,
 	resolvePosixToolPath,
 	resolveReadPathVariants,
@@ -107,20 +109,17 @@ function machineReadPath(machine: ToolMachine): (path: string, cwd: string) => P
 function machineReadOperations(
 	machine: ToolMachine,
 	signal: AbortSignal | undefined,
+	displayPath: string,
 	detectImageMimeType: ReadOperations["detectImageMimeType"],
 ): ReadOperations {
 	const ctx = machine.context(signal);
 	return {
 		readFile: async (path) => (await machine.ops.files.read({ path }, ctx)).bytes,
 		access: async (path) => {
-			await machine.ops.files.stat({ path, access: "read" }, ctx);
+			const { type } = await machine.ops.files.stat({ path, access: "read" }, ctx);
+			assertNotSpecialFile(type, displayPath, "read");
 		},
-		detectImageMimeType:
-			detectImageMimeType ??
-			(async (path) => {
-				const head = await machine.ops.files.read({ path, offset: 0, limitBytes: IMAGE_TYPE_SNIFF_BYTES }, ctx);
-				return detectSupportedImageMimeType(head.bytes);
-			}),
+		detectImageMimeType,
 	};
 }
 
@@ -148,7 +147,7 @@ export function createCoreReadToolDefinition(
 		name: "read",
 		workspaceEffect: "read",
 		label: "read",
-		description: `Read the contents of a file. Supports text files and images (jpg, png, gif, webp, bmp). Images are sent as attachments. For text files, output is truncated to ${DEFAULT_MAX_LINES} lines or ${DEFAULT_MAX_BYTES / 1024}KB (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete. A .js or .json file of 100+ lines read without offset/limit may come back folded: bodies are replaced by markers and a footer lists the offset/limit ranges to reread; markers are not source, so reread those ranges before quoting or editing them.`,
+		description: `Read the contents of a file. Supports text files and images (jpg, png, gif, webp, bmp). Images, audio and video are sent as attachments. For text files, output is truncated to ${DEFAULT_MAX_LINES} lines or ${DEFAULT_MAX_BYTES / 1024}KB (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete. A .js or .json file of 100+ lines read without offset/limit may come back folded: bodies are replaced by markers and a footer lists the offset/limit ranges to reread; markers are not source, so reread those ranges before quoting or editing them.`,
 		promptSnippet: readToolSystemPromptContribution.snippet,
 		promptGuidelines: [...readToolSystemPromptContribution.guidelines],
 		fullPromptGuidelines: [...readToolSystemPromptContribution.fullGuidelines],
@@ -164,92 +163,99 @@ export function createCoreReadToolDefinition(
 			if (LOCAL_URI_SCHEME.test(path)) {
 				throw new Error(LOCAL_URI_GUIDANCE);
 			}
-			return new Promise<{ content: (TextContent | ImageContent)[]; details: ReadToolDetails | undefined }>(
-				(resolve, reject) => {
-					if (signal?.aborted) {
-						reject(new Error("Operation aborted"));
-						return;
-					}
-					let aborted = false;
-					const onAbort = () => {
-						aborted = true;
-						reject(new Error("Operation aborted"));
-					};
-					signal?.addEventListener("abort", onAbort, { once: true });
+			return new Promise<{ content: InputContent[]; details: ReadToolDetails | undefined }>((resolve, reject) => {
+				if (signal?.aborted) {
+					reject(new Error("Operation aborted"));
+					return;
+				}
+				let aborted = false;
+				const onAbort = () => {
+					aborted = true;
+					reject(new Error("Operation aborted"));
+				};
+				signal?.addEventListener("abort", onAbort, { once: true });
 
-					(async () => {
-						try {
-							const admitted = machine.begin("files.read", { path, offset, limit }, signal);
-							if (admitted !== undefined) await admitted;
+				(async () => {
+					try {
+						const admitted = machine.begin("files.read", { path, offset, limit }, signal);
+						if (admitted !== undefined) await admitted;
+						if (aborted) return;
+						const ops = customOps ?? machineReadOperations(machine, signal, path, options.detectImageMimeType);
+						const absolutePath = await resolveReadPath(path, ctx?.cwd || cwd);
+						if (aborted) return;
+						if (filesystemPolicy) {
+							const decision = await filesystemPolicy({
+								operation: "read",
+								canonicalPath: await canonicalizePath(absolutePath),
+								toolName: "read",
+							});
+							if (!decision.allow) throw new Error(decision.reason);
 							if (aborted) return;
-							const ops = customOps ?? machineReadOperations(machine, signal, options.detectImageMimeType);
-							const absolutePath = await resolveReadPath(path, ctx?.cwd || cwd);
-							if (aborted) return;
-							if (filesystemPolicy) {
-								const decision = await filesystemPolicy({
-									operation: "read",
-									canonicalPath: await canonicalizePath(absolutePath),
-									toolName: "read",
-								});
-								if (!decision.allow) throw new Error(decision.reason);
-								if (aborted) return;
-							}
-							// Check if file exists and is readable.
-							await ops.access(absolutePath);
-							if (aborted) return;
-							const mimeType = ops.detectImageMimeType ? await ops.detectImageMimeType(absolutePath) : undefined;
-							let content: (TextContent | ImageContent)[];
-							let details: ReadToolDetails | undefined;
-							const model = contextModel ? ctx?.model : undefined;
-							const nonVisionImageNote = getNonVisionImageNote(model);
-							if (mimeType) {
-								// Read image as binary.
-								const buffer = await ops.readFile(absolutePath);
-								const processed = await processImage(buffer, mimeType, {
-									autoResizeImages,
-									resizeOptions: model?.inputLimits?.images?.resize ?? fallbackResizeOptions,
-								});
-								if (!processed.ok) {
-									let textNote = `Read image file [${mimeType}]\n${processed.message}`;
-									if (nonVisionImageNote) textNote += `\n${nonVisionImageNote}`;
-									content = [{ type: "text", text: textNote }];
-								} else {
-									let textNote = `Read image file [${processed.mimeType}]`;
-									if (processed.hints.length > 0) textNote += `\n${processed.hints.join("\n")}`;
-									if (nonVisionImageNote) textNote += `\n${nonVisionImageNote}`;
-									content = [
-										{ type: "text", text: textNote },
-										{ type: "image", data: processed.data, mimeType: processed.mimeType },
-									];
-								}
-							} else {
-								// Read text content.
-								const buffer = await ops.readFile(absolutePath);
-								if (aborted) return;
-								const shaped = await shapeTextRead({
-									path,
-									absolutePath,
-									textContent: decodeUtf8(buffer),
-									offset,
-									limit,
-									folder: options.folder,
-									isAborted: () => aborted,
-								});
-								if (shaped === undefined) return;
-								content = shaped.content;
-								details = shaped.details;
-							}
-
-							if (aborted) return;
-							signal?.removeEventListener("abort", onAbort);
-							resolve({ content, details });
-						} catch (error: unknown) {
-							signal?.removeEventListener("abort", onAbort);
-							if (!aborted) reject(error);
 						}
-					})();
-				},
-			);
+						await ops.access(absolutePath);
+						if (aborted) return;
+						const detectFromBytes = !customOps && !ops.detectImageMimeType;
+						const detected = ops.detectImageMimeType ? await ops.detectImageMimeType(absolutePath) : undefined;
+						if (aborted) return;
+						const mediaType = mediaMimeType(absolutePath);
+						let content: InputContent[];
+						let details: ReadToolDetails | undefined;
+						const model = contextModel ? ctx?.model : undefined;
+						const nonVisionImageNote = getNonVisionImageNote(model);
+						const bytes = await ops.readFile(absolutePath);
+						if (aborted) return;
+						// Every result needs the payload. Inspect the same machine's bytes, even when a local name exists.
+						const mimeType = detectFromBytes
+							? detectSupportedImageMimeType(bytes.subarray(0, IMAGE_TYPE_SNIFF_BYTES))
+							: detected;
+						if (!mimeType && mediaType) {
+							const part = mediaPart(mediaType, bytes);
+							content = [
+								{ type: "text", text: `Read ${part.type} file [${mediaType}, ${bytes.length} bytes]` },
+								part,
+							];
+						} else if (mimeType) {
+							const processed = await processImage(bytes, mimeType, {
+								autoResizeImages,
+								resizeOptions: model?.inputLimits?.images?.resize ?? fallbackResizeOptions,
+							});
+							if (!processed.ok) {
+								let textNote = `Read image file [${mimeType}]\n${processed.message}`;
+								if (nonVisionImageNote) textNote += `\n${nonVisionImageNote}`;
+								content = [{ type: "text", text: textNote }];
+							} else {
+								let textNote = `Read image file [${processed.mimeType}]`;
+								if (processed.hints.length > 0) textNote += `\n${processed.hints.join("\n")}`;
+								if (nonVisionImageNote) textNote += `\n${nonVisionImageNote}`;
+								content = [
+									{ type: "text", text: textNote },
+									{ type: "image", data: processed.data, mimeType: processed.mimeType },
+								];
+							}
+						} else {
+							const shaped = await shapeTextRead({
+								path,
+								absolutePath,
+								bytes,
+								offset,
+								limit,
+								folder: options.folder,
+								isAborted: () => aborted,
+							});
+							if (shaped === undefined) return;
+							content = shaped.content;
+							details = shaped.details;
+						}
+
+						if (aborted) return;
+						signal?.removeEventListener("abort", onAbort);
+						resolve({ content, details });
+					} catch (error: unknown) {
+						signal?.removeEventListener("abort", onAbort);
+						if (!aborted) reject(error);
+					}
+				})();
+			});
 		},
 	};
 }

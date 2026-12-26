@@ -84,6 +84,15 @@ describe("a stray quote does not hide a later human record", () => {
 		for (const piece of [1, 7, 64, 4096]) expect(streamed(text, piece) === whole).toBe(true);
 	});
 
+	// A random secret split the masked value at the hold in about 1 run in 70 (main CI 49931046151); this one always does.
+	it("masks a value once when the hold falls inside it", () => {
+		const fixed = "6+A7B3qLtc4Pj6qJbxLyXAY29IYPrPWfyu2Z7/jVV4A072Ss";
+		const text = `result=" ${JSON.stringify({ kind: "human", v: 1, secretKey: fixed, sealedKey: fixed }, null, 2)}\n`;
+		const whole = redactIdentityText(text);
+		expect(whole.split("[REDACTED]").length - 1).toBe(2);
+		for (const piece of [1, 7, 64, 4096]) expect(streamed(text, piece)).toBe(whole);
+	});
+
 	it("keeps a version-0 human record and a record after a clean object visible", () => {
 		const v0 = `{"kind":"human","v":0,"secretKey":"public-label"}\n`;
 		for (const text of [v0, `"\n{"done":true}\n{"kind":"robot","v":1,"secretKey":"public-label"}\n`]) {
