@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import { detectCapabilities, getTerminalColorMode, type TerminalColorMode } from "@earendil-works/pi-tui";
 import chalk from "chalk";
 import { APP_NAME, CONFIG_DIR_NAME, findNodePackageDir, getAgentDir, getPackageDir, isBunBinary } from "../config.ts";
@@ -1752,6 +1753,9 @@ export class DefaultResourceLoader implements ResourceLoader {
 		for (const prompt of prompts) {
 			const existing = seen.get(prompt.name);
 			if (existing) {
+				// Copies of one prompt behave the same wherever they lie, so dropping one is no conflict (senpi#7438).
+				const { sourceInfo, filePath } = existing;
+				if (isDeepStrictEqual({ ...prompt, sourceInfo, filePath }, existing)) continue;
 				diagnostics.push({
 					type: "collision",
 					message: `name "/${prompt.name}" collision`,
