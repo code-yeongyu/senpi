@@ -187,6 +187,10 @@ beforeEach(() => {
 	mkdirSync(join(systemRoot, "System32"));
 	writeFileSync(join(systemRoot, "System32", "cscript.exe"), "");
 	vi.stubEnv("SystemRoot", systemRoot);
+	// These sessions run on a machine without Bun: with one, a job object owns the programs and nothing is looked up.
+	vi.stubEnv("BUN_INSTALL", undefined);
+	vi.stubEnv("USERPROFILE", systemRoot);
+	vi.stubEnv("PATH", systemRoot);
 	host = new FakeWindowsHost();
 	vi.spyOn(childProcess, "execFile").mockImplementation(host.execFile as unknown as typeof childProcess.execFile);
 	vi.spyOn(childProcess, "spawn").mockImplementation(host.spawn as unknown as typeof childProcess.spawn);
