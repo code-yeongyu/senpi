@@ -4,6 +4,7 @@ import { reportPath, type Report, type SampleRow, SCHEMA_VERSION } from "./repor
 import { parseRun, renderTable } from "./table.ts";
 
 const demo: PathDefinition = { id: "demo", rank: 3, action: "Do the demo", run: async () => {} };
+const host = { class: "8 vCPU, 8 GiB, x86_64, Linux test", cpuCount: 8, memoryGiB: 8, arch: "x86_64", kernel: "test", cpu: "test" };
 
 function rowsFor(variant: string, wallA: number, wallB: number): SampleRow[] {
 	const side = (name: string, wall: number): SampleRow[] =>
@@ -18,6 +19,44 @@ function rowsFor(variant: string, wallA: number, wallB: number): SampleRow[] {
 	return [...side("A", wallA), ...side("B", wallB)];
 }
 
+function turnRows(variant: string, turn1: readonly [number, number], turn2: readonly [number, number]): SampleRow[] {
+	const side = (name: string, first: number, second: number): SampleRow[] =>
+		Array.from({ length: 10 }, (_, index): SampleRow => ({
+			variant,
+			run: index + 1,
+			side: name,
+			ok: true,
+			actions: 2,
+			metrics: {
+				wallMs: [first, second],
+				turn1Ms: [first],
+				turn2Ms: [second],
+				cpuMs: [10],
+				peakRssMb: [200],
+				readCalls: [5],
+				modelContextChars: [1000],
+			},
+		}));
+	return [...side("A", turn1[0], turn2[0]), ...side("B", turn1[1], turn2[1])];
+}
+
+function reportWith(rows: readonly SampleRow[]): Report {
+	return {
+		schemaVersion: SCHEMA_VERSION,
+		mode: "timing",
+		startedAt: "2026-12-25T00:00:00.000Z",
+		runs: 20,
+		seed: 1,
+		sides: "ABBA",
+		commits: { senpi: "a", omo: "b" },
+		omoEngine: "1.0.0",
+		runtimes: { bun: "1.5.0", node: null },
+		host,
+		load: { before: [0, 0, 0], after: [0, 0, 0] },
+		paths: [reportPath(demo, [...rows])],
+	};
+}
+
 describe("report sides", () => {
 	test("summarizes every side of a variant", () => {
 		const report = reportPath(demo, rowsFor("v", 100, 104));
@@ -30,20 +69,7 @@ describe("report sides", () => {
 
 describe("renderTable", () => {
 	test("renders one row per path and variant with n per side, counts and the limit verdict", () => {
-		const run: Report = {
-			schemaVersion: SCHEMA_VERSION,
-			mode: "timing",
-			startedAt: "2026-12-25T00:00:00.000Z",
-			runs: 20,
-			seed: 1,
-			sides: "ABBA",
-			commits: { senpi: "a", omo: "b" },
-			omoEngine: "1.0.0",
-			runtimes: { bun: "1.5.0", node: null },
-			machine: { cpuCount: 8, cpu: "test", kernel: "test" },
-			load: { before: [0, 0, 0], after: [0, 0, 0] },
-			paths: [reportPath(demo, [...rowsFor("v", 100, 104), ...rowsFor("w", 100, 106)])],
-		};
+		const run = reportWith([...rowsFor("v", 100, 104), ...rowsFor("w", 100, 106)]);
 		const parsed = parseRun(JSON.stringify(run), "demo.json");
 		expect(parsed.length).toBe(1);
 		const table = renderTable([parsed]);
@@ -55,8 +81,21 @@ describe("renderTable", () => {
 		expect(inside).toContain("4.00 ms (4.0%, limit 5.00 ms)");
 		expect(inside?.endsWith("| inside |")).toBe(true);
 		expect(outside).toContain("6.00 ms (6.0%, limit 5.00 ms)");
-		expect(outside?.endsWith("| outside |")).toBe(true);
-		expect(table).toContain("2 rows, 1 inside the limit, 1 outside.");
-		expect(table).toContain("Outside: demo / w");
+		expect(outside?.endsWith("| unusable |")).toBe(true);
+		expect(table).toContain("2 rows, 1 inside the limit, 1 unusable.");
+		expect(table).toContain("Unusable (reported by counted work): demo / w");
+	});
+
+	test("prints one row per turn with that turn's own limit check", () => {
+		const run = reportWith(turnRows("s", [100, 102], [200, 250]));
+		const table = renderTable([parseRun(JSON.stringify(run), "demo.json")]);
+		const first = table.split("\n").find((line) => line.startsWith("| demo | s, turn 1 |"));
+		const second = table.split("\n").find((line) => line.startsWith("| demo | s, turn 2 |"));
+		expect(first).toContain("| 100.0 |");
+		expect(first?.endsWith("| inside |")).toBe(true);
+		expect(second).toContain("| 200.0 |");
+		expect(second).toContain("50.0 ms (25.0%, limit 10.0 ms)");
+		expect(second?.endsWith("| unusable |")).toBe(true);
+		expect(table).toContain("2 rows, 1 inside the limit, 1 unusable.");
 	});
 });

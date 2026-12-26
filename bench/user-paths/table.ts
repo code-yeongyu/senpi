@@ -5,6 +5,7 @@ import { BenchError, errorText } from "./errors.ts";
 import { property } from "./json.ts";
 import { checkLimit } from "./repeatability.ts";
 import type { Summary } from "./report.ts";
+import { turnMetrics } from "./turn-rows.ts";
 
 export interface TableSummary {
 	readonly samples: number;
@@ -23,7 +24,7 @@ export interface TablePath {
 }
 
 /** The count metrics in the order the table lists them, with their short names and whether they are bytes. */
-const COUNT_COLUMNS = [
+export const COUNT_COLUMNS = [
 	["readCalls", "syscr", false],
 	["writeCalls", "syscw", false],
 	["readChars", "rchar", true],
@@ -108,28 +109,28 @@ export function parseRun(text: string, file: string): readonly TablePath[] {
 	return listAt(parsed, "paths", file).map((path, index) => readPath(path, `${file}#paths[${index}]`));
 }
 
-const fixed = (value: number, digits: number): string => {
+export const fixed = (value: number, digits: number): string => {
 	if (!Number.isFinite(value)) return "∞";
 	return value.toFixed(digits);
 };
 
-const ms = (value: number): string => fixed(value, value < 10 ? 2 : 1);
+export const ms = (value: number): string => fixed(value, value < 10 ? 2 : 1);
 
-const bytes = (value: number): string => {
+export const bytes = (value: number): string => {
 	if (value < 1024) return `${fixed(value, value < 100 ? 1 : 0)} B`;
 	if (value < 1024 ** 2) return `${fixed(value / 1024, 1)} KB`;
 	if (value < 1024 ** 3) return `${fixed(value / 1024 ** 2, 1)} MB`;
 	return `${fixed(value / 1024 ** 3, 2)} GB`;
 };
 
-const countValue = (value: number, isBytes: boolean): string => {
+export const countValue = (value: number, isBytes: boolean): string => {
 	if (isBytes) return bytes(value);
 	if (value < 10) return fixed(value, 2);
 	if (value < 100) return fixed(value, 1);
 	return String(Math.round(value));
 };
 
-function countsCell(metrics: Readonly<Record<string, Summary>>): string {
+export function countsCell(metrics: Readonly<Record<string, Summary>>): string {
 	const parts: string[] = [];
 	for (const [metric, name, isBytes] of COUNT_COLUMNS) {
 		const summary = metrics[metric];
@@ -143,8 +144,13 @@ interface Row {
 	readonly cells: readonly string[];
 }
 
-function rowOf(path: TablePath, variant: string, own: TableVariant): Row {
-	const wall = own.metrics.wallMs;
+function rowFor(
+	path: TablePath,
+	label: string,
+	metric: string,
+	own: TableVariant,
+	wall: Summary | undefined,
+): Row {
 	const cpu = own.metrics.cpuMs;
 	const memory = own.metrics.peakRssMb;
 	const sideA = own.sides.A;
@@ -152,17 +158,19 @@ function rowOf(path: TablePath, variant: string, own: TableVariant): Row {
 	const n = sideA !== undefined && sideB !== undefined ? `${sideA.samples}/${sideB.samples}` : String(own.samples);
 	let aOverA = "-";
 	let limit = "-";
-	if (sideA?.metrics.wallMs !== undefined && sideB?.metrics.wallMs !== undefined) {
-		const check = checkLimit(sideA.metrics.wallMs.p50, sideB.metrics.wallMs.p50);
+	const aMetric = sideA?.metrics[metric];
+	const bMetric = sideB?.metrics[metric];
+	if (aMetric !== undefined && bMetric !== undefined) {
+		const check = checkLimit(aMetric.p50, bMetric.p50);
 		const share = Number.isFinite(check.share) ? `${fixed(check.share * 100, 1)}%` : "∞";
 		aOverA = `${ms(check.differenceMs)} ms (${share}, limit ${ms(check.allowedMs)} ms)`;
-		limit = check.inside ? "inside" : "outside";
+		limit = check.inside ? "inside" : "unusable";
 	}
 	return {
 		rank: path.rank,
 		cells: [
 			path.id,
-			variant,
+			label,
 			n,
 			wall === undefined ? "-" : ms(wall.min),
 			wall === undefined ? "-" : ms(wall.p50),
@@ -174,6 +182,13 @@ function rowOf(path: TablePath, variant: string, own: TableVariant): Row {
 			limit,
 		],
 	};
+}
+
+/** One row per turn when a variant carries turn1Ms..turnNMs, else one row for its wallMs. */
+function rowsOf(path: TablePath, variant: string, own: TableVariant): readonly Row[] {
+	const turns = turnMetrics(own.metrics);
+	if (turns.length > 0) return turns.map((turn) => rowFor(path, `${variant}, turn ${turn.turn}`, turn.metric, own, turn.summary));
+	return [rowFor(path, variant, "wallMs", own, own.metrics.wallMs)];
 }
 
 const HEADER = [
@@ -194,43 +209,39 @@ const HEADER = [
 export function renderTable(runs: readonly (readonly TablePath[])[]): string {
 	const rows = runs
 		.flatMap((run) =>
-			run.flatMap((path) => Object.entries(path.variants).map(([variant, own]) => rowOf(path, variant, own))),
+			run.flatMap((path) => Object.entries(path.variants).flatMap(([variant, own]) => rowsOf(path, variant, own))),
 		)
 		.sort((a, b) => a.rank - b.rank);
 	const lines = [
-		"# Baseline of the twenty omo user paths",
+		"# Baseline of the omo user paths",
 		"",
 		"Wall times and CPU are milliseconds per action; memory is the peak RSS of the sample's process tree in MB.",
 		"`n A/B` is the number of counted samples on each side of the interleaved run (same build on both sides, seed run left out).",
-		"`counts` are medians per action over both sides: `/proc/<pid>/io` syscr, syscw, rchar, wchar, read_bytes, write_bytes,",
+		"`counts` are medians per action over both sides: /proc syscr, syscw, rchar, wchar, read_bytes, write_bytes,",
 		"context switches (vcsw, ivcsw), processes started, terminal bytes written and screen paints.",
-		"`A/A difference` is |p50(A) − p50(B)| of wall time; the limit is the larger of 5% of the smaller median and 2 ms.",
+		"`A/A difference` is |p50(A) − p50(B)| of the row's time; the limit is the larger of 5% of the smaller median and 2 ms.",
+		"A row outside the limit is `unusable` for timing and is reported by its counted work instead.",
 		"",
 		`| ${HEADER.join(" | ")} |`,
 		`| ${HEADER.map(() => "---").join(" | ")} |`,
 		...rows.map((row) => `| ${row.cells.join(" | ")} |`),
 	];
-	const outside = rows.filter((row) => row.cells.at(-1) === "outside");
+	const outside = rows.filter((row) => row.cells.at(-1) === "unusable");
 	lines.push(
 		"",
-		`${rows.length} rows, ${rows.filter((row) => row.cells.at(-1) === "inside").length} inside the limit, ${outside.length} outside.`,
+		`${rows.length} rows, ${rows.filter((row) => row.cells.at(-1) === "inside").length} inside the limit, ${outside.length} unusable.`,
 	);
 	if (outside.length > 0) {
-		lines.push(`Outside: ${outside.map((row) => `${row.cells[0]} / ${row.cells[1]}`).join(", ")}`);
+		lines.push(`Unusable (reported by counted work): ${outside.map((row) => `${row.cells[0]} / ${row.cells[1]}`).join(", ")}`);
 	}
 	const enterRows = rows.filter((row) => row.cells[0] === "enter");
 	if (enterRows.some((row) => (row.cells[1] ?? "").includes("second prompt, reflection off"))) {
 		lines.push(
 			"",
 			"## enter notes",
-			"- `enter / empty, second prompt, reflection off` and `enter / 2000-messages, second prompt, reflection off` measure the next prompt in the same session after one answered warm-up prompt, with `memory.reflection.enabled=false` in the sample's `.omo/omo.json`. They are not comparable with the earlier first-prompt numbers (about 278-284 ms for 2000-messages); only the `first prompt` rows measure the first prompt.",
+			"- `enter / empty, second prompt, reflection off` and `enter / 2000-messages, second prompt, reflection off` measure the next prompt after one answered warm-up prompt, with `memory.reflection.enabled=false` in the sample's `.omo/omo.json`. They are not comparable with the first-prompt rows.",
 			"- `enter / empty, first prompt` and `enter / 2000-messages, first prompt` use the default configuration: memory reflection as shipped, no warm-up, no `.omo/omo.json`.",
 		);
-		for (const row of enterRows.filter((r) => r.cells.at(-1) === "outside")) {
-			lines.push(
-				`- Not repeatable: \`${row.cells[0] ?? "enter"} / ${row.cells[1] ?? ""}\` does the same work but takes longer in some samples; wall min ${row.cells[3] ?? "?"} ms, p50 ${row.cells[4] ?? "?"} ms, p95 ${row.cells[5] ?? "?"} ms; reasons and CPU profiles in report.md and enter-first-profile/.`,
-			);
-		}
 	}
 	return `${lines.join("\n")}\n`;
 }
