@@ -1,3 +1,21 @@
+## 2026-12-26 - A context's size in the unit of the keep budget (senpi#9737)
+
+### What changed
+
+- `compaction.ts`: `contextKeepBudgetTokens` gives a context's size in the estimate that the cut uses.
+
+### Why
+
+- A held model switch compared two different estimates, so a dense transcript looked too small to compact.
+
+### Why an extension could not handle it
+
+- The cut and its estimate are the session's own.
+
+### Expected merge conflict zones
+
+- LOW: next to `keepBudgetTokens`.
+
 ## 2026-12-23 - A failed summary carries the provider's own message
 
 ### What changed

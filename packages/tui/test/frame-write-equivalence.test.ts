@@ -5,9 +5,11 @@ import xterm from "@xterm/headless";
 import {
 	type Component,
 	CURSOR_MARKER,
+	ScrollView,
 	TuiAltScreen,
 	TuiMainScreen,
 	truncateToWidth,
+	VStack,
 	visibleWidth,
 } from "../src/index.ts";
 import { VirtualTerminal } from "./virtual-terminal.ts";
@@ -128,6 +130,22 @@ function scenario(mode: Mode, sizes: readonly Size[]): Step[] {
 	return steps;
 }
 
+async function assertRows(
+	term: XtermTerminalType,
+	top: number,
+	visible: readonly string[],
+	where: string,
+): Promise<void> {
+	const reference = await paintFromScratch(visible, term.cols);
+	for (let row = 0; row < visible.length; row++) {
+		assert.strictEqual(
+			rowKey(term, top + row),
+			rowKey(reference, row),
+			`${where}: screen row ${row} differs from a from-scratch paint of the committed row`,
+		);
+	}
+}
+
 async function assertFrames(mode: Mode, sizes: readonly Size[]): Promise<void> {
 	const terminal = new RecordingTerminal(sizes[0].cols, sizes[0].rows);
 	const tui =
@@ -159,14 +177,7 @@ async function assertFrames(mode: Mode, sizes: readonly Size[]): Promise<void> {
 			assert.strictEqual(term.buffer.active.baseY, top, `${where}: terminal viewport matches the renderer's`);
 			const committed: string[] = Reflect.get(tui, mode === "regular" ? "previousLines" : "previousScreen");
 			const visible = Array.from({ length: step.rows }, (_, row) => committed[top + row] ?? "");
-			const reference = await paintFromScratch(visible, step.cols);
-			for (let row = 0; row < step.rows; row++) {
-				assert.strictEqual(
-					rowKey(term, top + row),
-					rowKey(reference, row),
-					`${where}: screen row ${row} differs from a from-scratch paint of the committed row`,
-				);
-			}
+			await assertRows(term, top, visible, where);
 			const cursorRow = visible.findIndex((row) => row.includes(FAKE_CURSOR));
 			assert.deepStrictEqual(
 				{ x: term.buffer.active.cursorX, y: term.buffer.active.cursorY },
@@ -195,6 +206,56 @@ describe("frame writes leave the terminal as a from-scratch paint would", () => 
 				{ at: 0, cols: 120, rows: 40 },
 				{ at: 90, cols: 120, rows: 30 },
 			]);
+		});
+	}
+});
+
+describe("fullscreen scrolling", () => {
+	const rows = 20;
+	const transcriptLine = (index: number) =>
+		[
+			`${index} 漢字 한글 🙂 ${"wide ".repeat(index % 9)}`,
+			codeBg(`${index} code`.padEnd(60)),
+			"",
+			`\x1b]8;;https://example.com/${index}\x07link ${index} left open`,
+			`\x1b[1;48;5;24m${index} style left open`,
+		][index % 5] ?? "";
+
+	for (const scrollbar of ["hidden", "always"] as const) {
+		it(`has the terminal move the rows it shows (scrollbar ${scrollbar})`, async () => {
+			const terminal = new RecordingTerminal(60, rows);
+			const tui = new TuiAltScreen(terminal, false, undefined, { mouse: false });
+			const transcript = new Frame();
+			const dock = new Frame();
+			transcript.lines = Array.from({ length: 200 }, (_, index) => transcriptLine(index));
+			dock.lines = ["─".repeat(60), "❯ prompt"];
+			const view = new ScrollView(transcript, { follow: "end", primary: true, scrollbar });
+			tui.setLayoutRoot(new VStack([{ component: view, basis: 0, grow: 1, minSize: 1 }, dock]));
+			tui.start();
+			try {
+				const moves = [-1, -1, -3, 1, 2, -17, 17, -18, 18, -60, 5, 0, -1, 400, 1, -400, -1, 1];
+				for (const [step, lines] of moves.entries()) {
+					// Content that changes while it scrolls: a streamed row, a new row, and the dock.
+					if (step % 4 === 1) transcript.lines[199] = `streamed ${step}`;
+					if (step % 5 === 2) transcript.lines.push(transcriptLine(200 + step));
+					if (step % 6 === 3) dock.lines = ["─".repeat(60), `❯ prompt ${step}`];
+					// A color left behind by another writer must not fill the rows the terminal uncovers.
+					if (step === 1) terminal.emulator.write("\x1b[44m");
+					terminal.writes = [];
+					view.scrollBy(lines);
+					tui.renderNow();
+					await terminal.flush();
+					await assertRows(terminal.emulator, 0, Reflect.get(tui, "previousScreen"), `step ${step} by ${lines}`);
+					if (step === 0) {
+						assert.ok(
+							terminal.writes.join("").includes("\x1b[1;18r\x1b[1;1H\x1b[1L\x1b[r"),
+							"the terminal moves the rows",
+						);
+					}
+				}
+			} finally {
+				tui.stop();
+			}
 		});
 	}
 });

@@ -12,6 +12,73 @@
 
 ### Removed
 
+## [2026.12.26-5] - 2026-12-26
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.26-4] - 2026-12-26
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- The bundled model catalog is refreshed from models.dev and the providers' model listings (`fireworks`, `google`, `huggingface`, `openrouter`, `venice`, `vercel-ai-gateway`).
+
+### Fixed
+
+- Normalize tool call IDs for Responses-compatible providers and replace stale item IDs on model switches for gateways. Native reasoning stays with its originating model; readable reasoning remains available across switches ([#4395](https://github.com/code-yeongyu/senpi/issues/4395)).
+- Switching to Claude, including through subscription aliases, no longer turns another model's thinking into visible assistant replies.
+
+### Removed
+
+## [2026.12.26-3] - 2026-12-26
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- The OpenGateway model catalog now matches the gateway: it updates limits, prices, or capabilities for 2 models.
+
+### Fixed
+
+### Removed
+
+## [2026.12.26-2] - 2026-12-26
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.26] - 2026-12-26
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
 ## [2026.12.25-7] - 2026-12-25
 
 ### Breaking Changes

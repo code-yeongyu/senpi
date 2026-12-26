@@ -278,6 +278,7 @@
       "spec": "specs/tla/tui-frame.tla.ts",
       "watch": [
         "packages/tui/src/tui.ts",
+        "packages/tui/src/frame-scheduler.ts",
         "packages/tui/src/tui-alt-screen.ts",
         "packages/tui/src/tui-main-screen.ts"
       ],

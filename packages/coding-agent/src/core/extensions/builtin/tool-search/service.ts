@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { contentDigest } from "../../../../utils/content-digest.ts";
-import { extensionLoadKey } from "../../extension-load-key.ts";
-import type { ExtensionAPI, ExtensionContext, ToolInfo } from "../../types.ts";
+import { bindToolSearchCatalogForExtensionLoad, extensionLoadKey } from "../../extension-load-key.ts";
+import type { ExtensionAPI, ExtensionContext, ToolInfo, ToolSearchCatalogEntry } from "../../types.ts";
 import {
 	type Bm25Result,
 	type Bm25SearchOptions,
@@ -164,6 +164,21 @@ export class ToolSearchService {
 		return [...(this.#feeds.get("mcp")?.docs ?? []), ...this.#extensionDocs];
 	}
 
+	/** Read-only catalog snapshot: never mutates state, registers `tool_search`, or changes active tools. */
+	peekCatalog(): ToolSearchDocument[] {
+		if (this.isDisposed) return [];
+		let extensionDocs = this.#extensionDocs;
+		try {
+			const lazy = this.#runtime
+				.getAllTools()
+				.filter((tool) => tool.exposure === "search" && tool.allowLazyActivation);
+			extensionDocs = extensionDocuments(lazy).sort((left, right) => left.name.localeCompare(right.name));
+		} catch {
+			// Pre-bind runtimes cannot list tools yet; return whatever catalog docs are already known.
+		}
+		return [...(this.#feeds.get("mcp")?.docs ?? []), ...extensionDocs];
+	}
+
 	search(query: string, limit = 10, options: Bm25SearchOptions = {}): Bm25Result[] {
 		return buildBm25Index(this.getCatalog()).search(query, limit, { precision: DEFAULT_BM25_PRECISION, ...options });
 	}
@@ -311,6 +326,19 @@ export function installScopedToolSearchService(value: ToolSearchService): void {
 export function registerToolSearchServiceForExtensionLoad(pi: ExtensionAPI, value: ToolSearchService): void {
 	const load = extensionLoadKey(pi);
 	if (load !== undefined) servicesByExtensionLoad.set(load, value);
+	bindToolSearchCatalogForExtensionLoad(pi, () => value.peekCatalog().map(toCatalogEntry));
+}
+
+function toCatalogEntry(doc: ToolSearchDocument): ToolSearchCatalogEntry {
+	return {
+		name: doc.name,
+		label: doc.label,
+		source: doc.source,
+		group: doc.group,
+		ownerLabel: doc.ownerLabel,
+		aliases: [...doc.aliases],
+		...(doc.description !== undefined ? { description: doc.description } : {}),
+	};
 }
 
 /** The tool-search service owned by the extension load that created `pi`. */

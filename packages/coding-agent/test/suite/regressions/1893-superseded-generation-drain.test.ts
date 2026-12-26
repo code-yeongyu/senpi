@@ -11,7 +11,6 @@ import { afterEach, describe, expect, it } from "vitest";
 import { createHostDaemonPaths } from "../../../src/modes/rpc/host-daemon-paths.ts";
 import { ensureHost } from "../../../src/modes/rpc/host-ensure.ts";
 import { reservationFile } from "../../../src/modes/rpc/host-reservations.ts";
-import { signalGeneration } from "../../../src/modes/rpc/host-stop.ts";
 import {
 	GENERATION_HOST_ARGS,
 	type GenerationScratch,
@@ -22,7 +21,7 @@ import {
 	supervisorLaunch,
 } from "../../helpers/rpc-generation-support.ts";
 import { writeRpcModelsJson } from "../../helpers/rpc-hermetic.ts";
-import { reapProcessesUnder, waitForPidGone } from "../../helpers/spawned-host-reaper.ts";
+import { reapGenerations, reapProcessesUnder, waitForPidGone } from "../../helpers/spawned-host-reaper.ts";
 
 const scratches: GenerationScratch[] = [];
 const peers: JsonlPeer[] = [];
@@ -31,12 +30,7 @@ const supervisors: number[] = [];
 
 afterEach(async () => {
 	for (const peer of peers.splice(0)) peer.destroy();
-	for (const pid of supervisors.splice(0)) {
-		// Never `kill` on the strength of a liveness READ: a drained generation can exit between the
-		// check and the signal, and the raw ESRCH would fail the hook for the very outcome under test.
-		if (!signalGeneration(pid, "SIGKILL")) continue;
-		await waitForPidGone(pid, 20_000);
-	}
+	await reapGenerations(supervisors.splice(0));
 	for (const server of servers.splice(0)) await new Promise<void>((resolve) => server.close(() => resolve()));
 	for (const qa of scratches.splice(0)) {
 		await reapProcessesUnder(qa.root);

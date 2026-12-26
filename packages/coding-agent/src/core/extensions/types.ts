@@ -3613,6 +3613,9 @@ export interface ExtensionAPI {
 	/** Get all configured tools with parameter schema, prompt guidelines, exposure, and source metadata. */
 	getAllTools(): ToolInfo[];
 
+	/** Get a read-only snapshot of discoverable entries in the session's `tool_search` catalog, or `[]` when inactive. */
+	getToolSearchCatalog(): readonly ToolSearchCatalogEntry[];
+
 	/** Get a copy of the effective settings (global and project settings merged, with overrides). */
 	getSettings(): Settings;
 
@@ -4170,6 +4173,17 @@ export type ToolInfo = Pick<
 
 export type GetAllToolsHandler = () => ToolInfo[];
 
+/** Read-only snapshot of a discoverable entry in the session's `tool_search` catalog. */
+export interface ToolSearchCatalogEntry {
+	readonly name: string;
+	readonly label: string;
+	readonly source: "mcp" | "extension";
+	readonly group: string;
+	readonly ownerLabel: string;
+	readonly aliases: readonly string[];
+	readonly description?: string;
+}
+
 export type GetSettingsHandler = () => Settings;
 
 export type GetCommandsHandler = () => SlashCommandInfo[];
@@ -4264,6 +4278,8 @@ export interface ExtensionRuntimeState {
 	emitProviderLoginStart: (event: ProviderLoginStartEvent) => Promise<void>;
 	/** The session's eval handle host, set by `pi.provideEvalHandleHost`; cleared when the runtime is invalidated. */
 	evalHandleHost?: EvalHandleHost;
+	/** Read-only `tool_search` catalog reader bound by the built-in `tool-search` extension for this load. */
+	getToolSearchCatalog: () => readonly ToolSearchCatalogEntry[];
 }
 
 /**
