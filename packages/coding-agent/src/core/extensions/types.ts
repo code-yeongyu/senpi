@@ -641,6 +641,29 @@ export type FilesystemPolicyChecker = ((
 	) => ((canonicalPath: string, toolName: string) => boolean) | undefined;
 };
 
+/** The two states an extension can set; `blocked` and `complete` belong to the model and the person. */
+export type ExtensionGoalStatus = "active" | "paused";
+
+/** What an extension sees of the session's goal. */
+export interface ExtensionGoal {
+	readonly id: string;
+	readonly objective: string;
+	readonly status: ExtensionGoalStatus | "blocked" | "complete";
+	readonly tokensUsed: number;
+	readonly timeUsedSeconds: number;
+	readonly tokenBudget?: number;
+}
+
+export interface ExtensionGoalControl {
+	/** The current goal, or null when none is set. */
+	read(): Promise<ExtensionGoal | null>;
+	/**
+	 * Pause an active goal or resume a paused one, as `/goal pause` and `/goal resume` do; the same status again changes
+	 * nothing. Rejects without a goal, on a blocked or complete one, and on a resume while the session is stopped.
+	 */
+	setStatus(status: ExtensionGoalStatus, options?: { readonly reason?: string }): Promise<ExtensionGoal>;
+}
+
 /**
  * Context passed to extension event handlers.
  */
@@ -676,6 +699,8 @@ export interface ExtensionContext {
 	sessionManager: ReadonlySessionManager;
 	/** Absolute goal-store path for this session; reading it does not create the file. */
 	readonly goalStoreFile?: string;
+	/** This session's goal: read it, pause it or resume it (oh-my-openagent#17988). Optional for hand-built contexts. */
+	readonly goal?: ExtensionGoalControl;
 	/** Browser engine the opener chose for THIS session (`open_session.browserEngine`); absent when it chose none. */
 	readonly browserEngine?: BrowserEngine;
 	/** Caller env the opener gave THIS session (`open_session.env`, senpi#4381); absent when it gave none. */

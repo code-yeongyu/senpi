@@ -36,11 +36,10 @@ function isAllowedTransition(current: GoalStatus, next: GoalStatus, source: Goal
 			(current === "blocked" && next === "complete")
 		);
 	}
+	const pausesOrResumes = (current === "active" && next === "paused") || (current === "paused" && next === "active");
+	if (source === "extension") return pausesOrResumes;
 	return (
-		(current === "active" && next === "paused") ||
-		(current === "paused" && next === "active") ||
-		(current === "blocked" && next === "active") ||
-		(current === "complete" && next === "active")
+		pausesOrResumes || (current === "blocked" && next === "active") || (current === "complete" && next === "active")
 	);
 }
 
