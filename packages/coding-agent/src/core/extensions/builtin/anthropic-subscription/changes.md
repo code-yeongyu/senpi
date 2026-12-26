@@ -1,3 +1,21 @@
+## 2026-12-26 - Results of one tool turn share a text block in a rebuilt prompt (senpi#2988)
+
+### What changed
+
+- `prompt-bridge.ts`: neighbouring text of consecutive tool results is joined into one block. The text the model reads is the same.
+
+### Why
+
+- The API finds an earlier cache entry only within 20 blocks before a breakpoint. Each result added two blocks, so a turn with 10 or more parallel calls missed the cache.
+
+### Why an extension could not handle it
+
+- The prompt is built inside the subscription lane.
+
+### Expected merge conflict zones
+
+- LOW: the tool result branch of `buildPromptBlocks`.
+
 ## 2026-12-26 - An added or removed tool keeps the cached conversation (senpi#9761)
 
 ### What changed

@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.26-3] - 2026-12-26
 
 ### Breaking Changes
 
@@ -9,6 +9,8 @@
 ### Changed
 
 ### Fixed
+
+- Claude subscription without a stored session: a turn with 10 or more parallel tool calls no longer misses the prompt cache ([#9771](https://github.com/code-yeongyu/senpi/pull/9771))
 
 ### Removed
 
