@@ -1,26 +1,76 @@
 import type { ExtensionAPI, ExtensionContext } from "../../types.ts";
 import {
+	exceedsPromptCacheSafeWait,
 	formatGoalWakeStatus,
 	GOAL_WAKE_USAGE,
 	type GoalWakeMode,
+	type GoalWakePreference,
 	type GoalWakeState,
+	type ParsedGoalWakeCommand,
 	parseGoalWakeCommand,
+	PROMPT_CACHE_EXPIRY_WARNING,
 } from "./goal-wake.ts";
 
 const LANES_ENABLED_NOTICE =
 	"Goal wake mode: lanes (this session). While child lanes are live, periodic Goal monitor turns are paused; lane deliveries still wake the goal. Prompt cache may expire, so the next resume can cost more.";
-const DEFAULT_ENABLED_NOTICE =
-	"Goal wake mode: default (this session). Periodic Goal monitor turns follow the configured backstop again.";
+
+function defaultEnabledNotice(hasSessionBackstop: boolean): string {
+	return `Goal wake mode: default (this session). Periodic Goal monitor turns follow the ${hasSessionBackstop ? "session" : "configured"} backstop again.`;
+}
+
+export interface GoalWakePreferenceUpdate {
+	readonly mode?: GoalWakeMode;
+	/** A number sets the session interval in seconds; `null` clears it; omitted leaves it unchanged. */
+	readonly backstopSeconds?: number | null;
+}
 
 export type GoalWakeCommandDeps = {
-	readonly syncMode: (ctx: ExtensionContext) => Promise<GoalWakeMode>;
-	readonly setMode: (ctx: ExtensionContext, mode: GoalWakeMode) => Promise<void>;
+	readonly sync: (ctx: ExtensionContext) => Promise<GoalWakePreference>;
+	readonly set: (ctx: ExtensionContext, update: GoalWakePreferenceUpdate) => Promise<void>;
 	readonly snapshot: (ctx: ExtensionContext) => Promise<GoalWakeState>;
 };
 
+function buildSetNotice(
+	command: Extract<ParsedGoalWakeCommand, { kind: "set" }>,
+	modeChanged: boolean,
+	intervalChanged: boolean,
+	ctx: ExtensionContext,
+): string {
+	const parts: string[] = [];
+	if (command.mode !== undefined) {
+		parts.push(
+			modeChanged
+				? command.mode === "lanes"
+					? "Goal wake mode: lanes (this session). While child lanes are live, periodic Goal monitor turns are paused; lane deliveries still wake the goal."
+					: defaultEnabledNotice(true)
+				: `Goal wake mode remains ${command.mode} (this session).`,
+		);
+	}
+	if (command.minutes !== undefined) {
+		parts.push(
+			intervalChanged
+				? `Backstop interval set to ${command.minutes}m (this session).`
+				: `Backstop interval remains ${command.minutes}m (this session).`,
+		);
+	}
+	let notice = parts.join(" ");
+	const warnsCache =
+		(command.mode === "lanes" && modeChanged) ||
+		(command.minutes !== undefined &&
+			intervalChanged &&
+			exceedsPromptCacheSafeWait(command.minutes * 60, ctx.getPromptCacheSafeWaitSeconds?.()));
+	if (warnsCache) {
+		notice +=
+			command.mode === "lanes" && modeChanged
+				? " Prompt cache may expire, so the next resume can cost more."
+				: ` ${PROMPT_CACHE_EXPIRY_WARNING}`;
+	}
+	return notice;
+}
+
 export function registerGoalWakeCommand(pi: ExtensionAPI, deps: GoalWakeCommandDeps): void {
 	pi.registerCommand("goal-wake", {
-		description: "Pause periodic Goal monitor turns while task lanes run (session-scoped)",
+		description: "Set this session's Goal monitor backstop and lane parking (session-scoped)",
 		handler: async (rawArgs, ctx) => {
 			try {
 				const command = parseGoalWakeCommand(rawArgs);
@@ -30,21 +80,57 @@ export function registerGoalWakeCommand(pi: ExtensionAPI, deps: GoalWakeCommandD
 						return;
 					}
 					case "show": {
-						await deps.syncMode(ctx);
+						await deps.sync(ctx);
 						ctx.ui.notify(formatGoalWakeStatus(await deps.snapshot(ctx)), "info");
 						return;
 					}
-					case "set": {
-						const previous = await deps.syncMode(ctx);
-						if (previous === command.mode) {
+					case "reset": {
+						const previous = await deps.sync(ctx);
+						if (previous.backstopSeconds === undefined) {
 							ctx.ui.notify(
-								`Goal wake mode is already ${command.mode}.\n${formatGoalWakeStatus(await deps.snapshot(ctx))}`,
+								`Goal wake backstop interval is already configured/default (this session). Mode remains ${previous.mode}.`,
 								"info",
 							);
 							return;
 						}
-						await deps.setMode(ctx, command.mode);
-						ctx.ui.notify(command.mode === "lanes" ? LANES_ENABLED_NOTICE : DEFAULT_ENABLED_NOTICE, "info");
+						await deps.set(ctx, { backstopSeconds: null });
+						ctx.ui.notify(
+							`Goal wake backstop interval reset (this session); configured/default timing applies again. Mode remains ${previous.mode}.`,
+							"info",
+						);
+						return;
+					}
+					case "set": {
+						const previous = await deps.sync(ctx);
+						const modeChanged = command.mode !== undefined && command.mode !== previous.mode;
+						const intervalChanged =
+							command.minutes !== undefined && command.minutes * 60 !== previous.backstopSeconds;
+						if (!modeChanged && !intervalChanged) {
+							const already =
+								command.mode !== undefined && command.minutes !== undefined
+									? `Goal wake mode is already ${command.mode} and backstop interval is already ${command.minutes}m (this session).`
+									: command.mode !== undefined
+										? `Goal wake mode is already ${command.mode}.`
+										: `Goal wake backstop interval is already ${command.minutes}m (this session).`;
+							ctx.ui.notify(`${already}\n${formatGoalWakeStatus(await deps.snapshot(ctx))}`, "info");
+							return;
+						}
+						if (command.mode !== undefined && command.minutes === undefined) {
+							await deps.set(ctx, { mode: command.mode });
+							ctx.ui.notify(
+								command.mode === "lanes"
+									? LANES_ENABLED_NOTICE
+									: defaultEnabledNotice(previous.backstopSeconds !== undefined),
+								"info",
+							);
+							return;
+						}
+						const update: GoalWakePreferenceUpdate = {
+							...(command.mode !== undefined ? { mode: command.mode } : {}),
+							...(command.minutes !== undefined ? { backstopSeconds: command.minutes * 60 } : {}),
+						};
+						await deps.set(ctx, update);
+						ctx.ui.notify(buildSetNotice(command, modeChanged, intervalChanged, ctx), "info");
 						return;
 					}
 				}
