@@ -19,7 +19,7 @@ const APP_TOKEN = "app";
  * when herdr cannot read this process's `HERDR_AGENT` hint (it skips processes in uninterruptible sleep) and finds
  * a provider's `claude` child by name. An unchanged re-report is a no-op for herdr and restores a dropped command.
  */
-const RESUME_REASSERT_MS = 5000;
+const RESUME_REASSERT_MS = 30_000;
 
 export interface HerdrDependencies {
 	getLoadedExtensionPaths: (ctx: ExtensionContext) => readonly string[];

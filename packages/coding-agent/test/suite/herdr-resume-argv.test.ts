@@ -66,14 +66,14 @@ describe("Herdr restart launcher", () => {
 
 	// herdr drops a reported resume command while its process probe names another agent in the pane (a provider's
 	// `claude` child), and nothing else re-reports it, so a herdr restart reopened the pane as a plain shell.
-	it("re-reports the resume command every five seconds until shutdown", async () => {
+	it("re-reports the resume command every 30 seconds until shutdown", async () => {
 		launcher.command = "omo";
 		vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
 		const f = await herdrReporterFixture();
 		await f.start();
 		const sent = f.requests.length;
 		const next = once(f.received, "request", { signal: AbortSignal.timeout(5000) });
-		await vi.advanceTimersByTimeAsync(5000);
+		await vi.advanceTimersByTimeAsync(30_000);
 		const [request] = (await next) as [HerdrRequest];
 		expect(f.requests).toHaveLength(sent + 1);
 		expect(request.method).toBe("pane.report_agent_session");
