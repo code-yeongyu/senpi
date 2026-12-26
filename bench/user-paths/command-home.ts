@@ -6,6 +6,7 @@ import { startFakeModelServer } from "../../.agents/skills/senpi-qa/scripts/lib/
 import { writeMockModelsJson } from "../../.agents/skills/senpi-qa/scripts/lib/mock-loop-support.mjs";
 import { actionCounts, countMetrics, procCountersAvailable, readProcessCounters, snapshotTree } from "./counts.ts";
 import { BenchError } from "./errors.ts";
+import { exitUsage } from "./exit-usage.ts";
 import type { Measurement, PathSession } from "./path.ts";
 import { ProcessTree } from "./process-tree.ts";
 import { RequestLog } from "./request-log.ts";
@@ -31,6 +32,8 @@ export interface FinishedCommand {
 export interface HomeOptions {
 	/** The fake model answers its only turn with this many stream chunks of `text`. */
 	readonly answer?: { readonly text: string; readonly chunks: number };
+	/** The omo root and mode; the driver's own command line when absent. */
+	readonly target?: Target;
 }
 
 /**
@@ -98,8 +101,7 @@ export class CommandHome implements AsyncDisposable {
 		this.#cleanup = cleanup;
 	}
 
-	static async open({ answer }: HomeOptions = {}): Promise<CommandHome> {
-		const target = readTarget();
+	static async open({ answer, target = readTarget() }: HomeOptions = {}): Promise<CommandHome> {
 		await using cleanup = new AsyncDisposableStack();
 		const box = cleanup.adopt(makeSandbox("user-path"), (used) => {
 			used.cleanup();
@@ -131,8 +133,8 @@ export class CommandHome implements AsyncDisposable {
 	}
 
 	/**
-	 * Runs a command that ends, and measures it from its start until its exit. Its peak memory is left out: Linux
-	 * starts that figure of a child at the driver's own peak.
+	 * Runs a command that ends, and measures it from its start until its exit. CPU and peak memory are the kernel's
+	 * wait4 figures (resourceUsage: utime + stime and ru_maxrss of the command's own process).
 	 */
 	async run(command: readonly string[], input = ""): Promise<FinishedCommand> {
 		const traceDir = this.#nextTraceDir();
@@ -179,9 +181,11 @@ export class CommandHome implements AsyncDisposable {
 		}
 		const usage = child.resourceUsage();
 		if (usage === undefined) throw new BenchError(`no resource usage for ${command.join(" ")}`);
+		const ended = exitUsage(usage);
 		const metrics: Record<string, readonly number[]> = {
 			wallMs: [exit.at - startedAt],
-			cpuMs: [Number(usage.cpuTime.total) / 1000],
+			cpuMs: [ended.cpuMs],
+			peakRssMb: [ended.peakRssMb],
 		};
 		if (procCountersAvailable()) {
 			const switches = usage.contextSwitches;
