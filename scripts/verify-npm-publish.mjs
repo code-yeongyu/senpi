@@ -48,7 +48,7 @@ async function readJson(fetchImpl, url) {
 	}
 }
 
-async function fileStatus(fetchImpl, url, attempt) {
+export async function fileStatus(fetchImpl, url, attempt) {
 	if (typeof url !== "string") return "unnamed";
 	const response = await fetchImpl(`${url}?_senpi_readback=${Date.now()}-${attempt}`, { method: "HEAD", cache: "no-store" });
 	return response.status;
