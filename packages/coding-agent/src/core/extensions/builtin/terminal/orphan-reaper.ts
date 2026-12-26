@@ -1,7 +1,6 @@
 import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
-import { processStartTimeMs } from "../../../../utils/process-identity.ts";
-import { windowsProcessCommandLineCommand } from "../../../../utils/windows-process-query.ts";
+import { processStartTimeMs, windowsProcessCommandLineCommand } from "../../../../utils/process-identity.ts";
 import { type ChildProcessIdentity, type OwnBootReader, sameBootAsOwn } from "./process-identity.ts";
 import { readProcessStartMs } from "./process-start-probe.ts";
 

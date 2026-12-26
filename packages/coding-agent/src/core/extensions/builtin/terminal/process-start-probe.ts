@@ -1,7 +1,10 @@
 import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
-import { processStartTimeMs } from "../../../../utils/process-identity.ts";
-import { WINDOWS_PROCESS_ABSENT, windowsProcessStartCommand } from "../../../../utils/windows-process-query.ts";
+import {
+	processStartTimeMs,
+	WINDOWS_PROCESS_ABSENT,
+	windowsProcessStartCommand,
+} from "../../../../utils/process-identity.ts";
 
 const LINUX_CLOCK_TICKS_PER_SECOND = 100;
 

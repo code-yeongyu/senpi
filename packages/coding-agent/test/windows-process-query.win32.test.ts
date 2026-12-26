@@ -4,8 +4,11 @@ import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
 import { readProcessStartMs } from "../src/core/extensions/builtin/terminal/process-start-probe.ts";
 import { readProcessStarts } from "../src/modes/rpc/session-held.ts";
-import { processStartTimeMs, readProcessIdentity } from "../src/utils/process-identity.ts";
-import { windowsProcessCommandLineCommand } from "../src/utils/windows-process-query.ts";
+import {
+	processStartTimeMs,
+	readProcessIdentity,
+	windowsProcessCommandLineCommand,
+} from "../src/utils/process-identity.ts";
 
 // senpi#3070: the look-ups against real processes. `Get-CimInstance`, which they replace, is the independent answer.
 const LOOKUP_MS = 10_000;
