@@ -12,6 +12,18 @@
 
 ### Removed
 
+## [2026.12.26-10] - 2026-12-26
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
 ## [2026.12.26-9] - 2026-12-26
 
 ### Breaking Changes
