@@ -550,6 +550,23 @@ describe("provider retry classification", () => {
 		).toBe(false);
 	});
 
+	it.each([
+		[
+			"account spend limit (400)",
+			'400 {"type":"error","error":{"type":"invalid_request_error","message":"You have reached your specified API usage limits. You will regain access on 2026-11-01 at 00:00 UTC."}}',
+		],
+		[
+			"workspace spend limit (400)",
+			'400 {"type":"error","error":{"type":"invalid_request_error","message":"You have reached your specified workspace API usage limits. You will regain access on 2026-11-01 at 00:00 UTC."}}',
+		],
+		[
+			"tier spend cap (429 enforced_spend_limit_reached)",
+			'429 {"type":"error","error":{"type":"rate_limit_error","message":"You have reached your API usage limits: your organization has crossed its monthly API usage threshold.","details":{"error_code":"enforced_spend_limit_reached"}}}',
+		],
+	])("keeps anthropic spend-limit errors non-retryable: %s", (_label, errorMessage) => {
+		expect(isRetryableAssistantError(fauxAssistantMessage("", { stopReason: "error", errorMessage }))).toBe(false);
+	});
+
 	it("keeps the ChatGPT subscription usage limit non-retryable", () => {
 		const errorMessage =
 			'OpenAI API error (429): {"code":"subscription_sharing_usage_limit_exceeded","message":"Usage limit reached."}';

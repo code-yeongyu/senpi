@@ -198,6 +198,11 @@ describe("classifySenpiAssistantFailure", () => {
 			expect(classifySenpiAssistantFailure(failure)).toEqual({ verdict: "terminal" });
 		});
 
+		it("treats a 429 with enforced_spend_limit_reached provider code as terminal", () => {
+			const failure = opaqueFailure({ statusCode: 429, providerCodes: ["enforced_spend_limit_reached"] });
+			expect(classifySenpiAssistantFailure(failure)).toEqual({ verdict: "terminal" });
+		});
+
 		it("honours a structured shouldRetry:false over a whitelisted status", () => {
 			const failure = opaqueFailure({ statusCode: 503, shouldRetry: false });
 			expect(classifySenpiAssistantFailure(failure)).toEqual({ verdict: "terminal" });
