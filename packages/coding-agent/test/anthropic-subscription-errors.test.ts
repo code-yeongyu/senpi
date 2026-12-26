@@ -74,6 +74,21 @@ describe("Claude SDK OAuth error extraction", () => {
 	});
 });
 
+describe("a model the account cannot use (omo#17694)", () => {
+	// Claude Code's own text for the API's 404 not_found_error, captured from the bundled binary.
+	const refusal =
+		"There's an issue with the selected model (claude-novella-9). It may not exist or you may not have access to it. (model_not_found)";
+
+	it("keeps Claude's own reason and points at the account, not at an outdated binary", () => {
+		const shown = withAuthGuidance(new Error(refusal), refusal);
+
+		expect(shown.startsWith(refusal)).toBe(true);
+		expect(shown).toContain("/claude-account pin <name>");
+		expect(shown).not.toContain("CLAUDE_CODE_EXECUTABLE");
+		expect(errors.classifySdkError(refusal).retryable).toBe(false);
+	});
+});
+
 describe("transient SDK failures never classify as an auth rejection (senpi#2081)", () => {
 	it.each([
 		"API Error: upstream unauthorized (HTTP 503, api_error)",
