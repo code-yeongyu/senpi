@@ -7997,6 +7997,9 @@ export class AgentSession {
 
 			if (this._extensionBindingPromptReadiness === undefined && this._lifecycleBinding.needsRestore)
 				await this._lifecycleBinding.restore();
+			// A person's prompt acts on the sign-ins as they are saved now (senpi#6511). The engine's own turns keep their
+			// admission order without this read; their request reads the credential itself.
+			if (originOf(options) === "person") await this._modelRuntime.refreshIfCredentialsChanged();
 			await this._assertModelReadyForTurn();
 
 			// The user's new prompt is sent below, so do not call agent.continue() here.
@@ -13661,7 +13664,6 @@ export class AgentSession {
 		if (!this.model) {
 			throw new ModelNotReadyError(formatNoModelSelectedMessage(), "no_model_selected");
 		}
-		await this._modelRuntime.refreshIfCredentialsChanged();
 		const hasConfiguredAuth =
 			this._modelRuntime.hasConfiguredAuth(this.model.provider) ||
 			(await this._modelRuntime.checkAuth(this.model.provider)) !== undefined;

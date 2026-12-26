@@ -3,7 +3,7 @@
 	"reasons": {
 		"src/core/auth-storage.ts readLatestData <- src/core/auth-storage.ts revision": "senpi#6511: the file read every credential lookup already makes, asked once by the command (or the turn) itself, so it sees a sign-in another process saved; no new kind of read.",
 		"src/core/model-runtime.ts refresh <- src/core/model-runtime.ts refreshIfCredentialsChanged": "senpi#6511: the file read every credential lookup already makes, asked once by the command (or the turn) itself, so it sees a sign-in another process saved; no new kind of read.",
-		"src/core/model-runtime.ts refreshIfCredentialsChanged <- src/core/agent-session.ts _assertModelReadyForTurn": "senpi#6511: the file read every credential lookup already makes, asked once by the command (or the turn) itself, so it sees a sign-in another process saved; no new kind of read.",
+		"src/core/model-runtime.ts refreshIfCredentialsChanged <- src/core/agent-session.ts _prompt": "senpi#6511: the file read every credential lookup already makes, asked once by the command (or the turn) itself, so it sees a sign-in another process saved; no new kind of read.",
 		"src/core/model-runtime.ts refreshIfCredentialsChanged <- src/modes/rpc/connection-handler.ts handleCommand": "senpi#6511: the file read every credential lookup already makes, asked once by the command (or the turn) itself, so it sees a sign-in another process saved; no new kind of read.",
 		"src/core/model-runtime.ts refreshIfCredentialsChanged <- src/modes/rpc/handlers-model.ts handleModelCommand": "senpi#6511: the file read every credential lookup already makes, asked once by the command (or the turn) itself, so it sees a sign-in another process saved; no new kind of read.",
 		"src/core/model-runtime.ts refreshIfCredentialsChanged <- src/modes/rpc/handlers-model.ts runSetModel": "senpi#6511: the file read every credential lookup already makes, asked once by the command (or the turn) itself, so it sees a sign-in another process saved; no new kind of read.",
@@ -115,7 +115,7 @@
 	"edges": {
 		"src/core/auth-storage.ts readLatestData <- src/core/auth-storage.ts revision": 1,
 		"src/core/model-runtime.ts refresh <- src/core/model-runtime.ts refreshIfCredentialsChanged": 1,
-		"src/core/model-runtime.ts refreshIfCredentialsChanged <- src/core/agent-session.ts _assertModelReadyForTurn": 1,
+		"src/core/model-runtime.ts refreshIfCredentialsChanged <- src/core/agent-session.ts _prompt": 1,
 		"src/core/model-runtime.ts refreshIfCredentialsChanged <- src/modes/rpc/connection-handler.ts handleCommand": 2,
 		"src/core/model-runtime.ts refreshIfCredentialsChanged <- src/modes/rpc/handlers-model.ts handleModelCommand": 1,
 		"src/core/model-runtime.ts refreshIfCredentialsChanged <- src/modes/rpc/handlers-model.ts runSetModel": 1,
