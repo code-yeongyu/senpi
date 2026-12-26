@@ -37,7 +37,8 @@ export interface ResumeSliceInput {
 	/**
 	 * Provider-reported tokens per estimated token (senpi#3447). The projection's
 	 * live context is in reported tokens, so every per-message measure is scaled by
-	 * this before it is compared with the window. Defaults to 1.
+	 * this before it is compared with the window. Left out when nothing was reported: the estimate then stands as it is,
+	 * and no plan is made larger on its word.
 	 */
 	readonly tokenScale?: number;
 }
@@ -145,8 +146,9 @@ function measureSlicedContext(
 export function planResumeSlice({
 	entries,
 	projection,
-	tokenScale = 1,
+	tokenScale: reportedScale,
 }: ResumeSliceInput): ResumeSlicePlan | undefined {
+	const tokenScale = reportedScale ?? 1;
 	const overhead = fixedOverheadTokens(projection);
 	const keepBudget = projection.contextWindow - overhead;
 	if (keepBudget < MIN_KEEP_TOKENS) return undefined;
@@ -185,17 +187,31 @@ export function planResumeSlice({
 		if (!measured.has(index)) measured.set(index, planAt(index));
 		return measured.get(index);
 	};
-	const whole = planFor(keepBudget);
-	if (whole) return whole;
-	// The cut weighs messages by its own estimate, not in reported tokens, so the target that fits is searched for:
-	// a larger one keeps more. To within 1/64 of the budget, which is less than one message usually weighs.
-	let fitting = Math.max(1, Math.floor(MIN_KEEP_TOKENS / tokenScale));
+	let fitting = keepBudget;
 	let tooLarge = keepBudget;
-	let best = planFor(fitting);
+	let best = planFor(keepBudget);
+	// Without a reported scale the measure is a guess that puts Korean text at about a quarter of its real tokens, so a
+	// plan that fits by it is not made larger.
+	if (best && (reportedScale === undefined || best.droppedEntries === 0)) return best;
+	// The cut weighs messages by its own estimate, not in reported tokens, so the target that fits is searched for on
+	// either side of the budget: a larger one keeps more. A plan that drops nothing would be no reduction.
+	if (best) {
+		const most = planFor(Number.POSITIVE_INFINITY);
+		if (most && most.droppedEntries > 0) return most;
+		for (let plan: ResumeSlicePlan | undefined = best; plan && plan.droppedEntries > 0; plan = planFor(tooLarge)) {
+			best = plan;
+			fitting = tooLarge;
+			tooLarge *= 2;
+		}
+	} else {
+		fitting = Math.max(1, Math.floor(MIN_KEEP_TOKENS / tokenScale));
+		best = planFor(fitting);
+	}
+	// To within 1/64 of the budget, which is less than one message usually weighs.
 	while (best && tooLarge - fitting > Math.max(1, keepBudget / 64)) {
 		const target = Math.floor((fitting + tooLarge) / 2);
 		const plan = planFor(target);
-		if (plan) {
+		if (plan && plan.droppedEntries > 0) {
 			best = plan;
 			fitting = target;
 		} else {

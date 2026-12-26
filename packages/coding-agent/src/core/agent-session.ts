@@ -11504,7 +11504,11 @@ export class AgentSession {
 		if (projection.usable || projection.verdict !== "fits-after-compaction")
 			return charged(projection.liveContextTokens);
 		const source = await this.sessionManager.getBranch(undefined, { forCompaction: true });
-		const plan = planResumeSlice({ entries: source, projection, tokenScale });
+		const plan = planResumeSlice({
+			entries: source,
+			projection,
+			...(charge.downswitch ? { tokenScale } : {}),
+		});
 		if (!plan) return charged(projection.liveContextTokens);
 		await this.applyResumeSlice(plan, source, model);
 		return charged(this._projectSwitchFit(model, tokenScale).liveContextTokens);

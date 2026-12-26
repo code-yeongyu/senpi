@@ -1,5 +1,7 @@
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it } from "vitest";
+import { projectModelUsabilityBudget } from "../../../src/core/extensions/builtin/compaction/model-usability-budget.ts";
+import { planResumeSlice } from "../../../src/core/extensions/builtin/compaction/resume-slice.ts";
 import { createHarness, type Harness } from "../harness.ts";
 
 const TURNS = 12;
@@ -92,3 +94,45 @@ describe.each(Object.entries(TEXTS))(
 		});
 	},
 );
+
+describe("senpi#9737: a slice of a Korean transcript", () => {
+	const harnesses: Harness[] = [];
+	afterEach(() => {
+		while (harnesses.length > 0) harnesses.pop()?.cleanup();
+	});
+
+	/** 60 turns of about 1,500 estimated tokens, which the cut counts as almost twice that. */
+	async function sliceFor(tokenScale?: number) {
+		const harness = await createHarness({ models: [{ id: "small", contextWindow: 72_000, maxTokens: 4_000 }] });
+		harnesses.push(harness);
+		for (let turn = 0; turn < 60; turn++) {
+			const text = `${turn} ${TEXTS.Korean}`;
+			harness.sessionManager.appendMessage({ role: "user", content: [{ type: "text", text }], timestamp: turn * 2 });
+			harness.sessionManager.appendMessage({ ...fauxAssistantMessage(`answer ${turn}`), timestamp: turn * 2 + 1 });
+		}
+		const projection = projectModelUsabilityBudget({
+			model: harness.getModel(),
+			systemPrompt: "",
+			tools: [],
+			liveContextTokens: 90_000,
+			compaction: harness.session.settingsManager.getCompactionSettings(),
+		});
+		// Everything the projection asks for beside the conversation itself.
+		const budget = projection.contextWindow - (projection.requiredTokens - projection.liveContextTokens);
+		const entries = await harness.sessionManager.getEntries();
+		const plan = planResumeSlice({ entries, projection, ...(tokenScale === undefined ? {} : { tokenScale }) });
+		return { filled: (plan?.tokensAfter ?? 0) / budget, dropped: plan?.droppedEntries ?? 0 };
+	}
+
+	it.each([1, 1.5])("fills the budget when the provider reported a scale of %s", async (tokenScale) => {
+		const { filled, dropped } = await sliceFor(tokenScale);
+		expect(filled).toBeGreaterThan(0.9);
+		expect(filled).toBeLessThanOrEqual(1);
+		expect(dropped).toBeGreaterThan(0);
+	});
+
+	it("keeps the cut's own, higher count when no scale was reported", async () => {
+		// Korean text costs about four times its estimate, so filling the budget by the estimate would overflow the model.
+		expect((await sliceFor()).filled).toBeLessThan(0.6);
+	});
+});
