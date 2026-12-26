@@ -1,3 +1,39 @@
+## 2026-12-26 - A held model switch measures the transcript in one unit (senpi#9737)
+
+### What changed
+
+- `agent-session.ts`: the size a held switch keeps is converted into the cut's own estimate. The notice of a slice names the model a switch or fallback went to.
+
+### Why
+
+- A dense transcript looked too small to compact, so its older history was cut without a summary.
+
+### Why an extension could not handle it
+
+- The switch and its compaction belong to the session.
+
+### Expected merge conflict zones
+
+- LOW: `_applyPendingModelSwitch`, `applyResumeSlice`.
+
+## 2026-12-26 - A model change during a paused run's summary repeats the summary (senpi#9649)
+
+### What changed
+
+- `agent-session.ts`: `ctx.compact({ continuesRun: true })` runs again, at most twice, when a model change cancelled it. The caller hears of the last attempt only.
+
+### Why
+
+- The paused run was never continued, so the question got no answer.
+
+### Why an extension could not handle it
+
+- The cancelled compaction and its admission belong to the session.
+
+### Expected merge conflict zones
+
+- LOW: `compact` in the extension context.
+
 ## 2026-12-26 - Input that names how to join is queued during a mid-turn compaction (senpi#9593)
 
 ### What changed

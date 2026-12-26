@@ -1,3 +1,22 @@
+## 2026-12-26 - A waiting set_model is visible and survives a compaction's pause (senpi#9649)
+
+### What changed
+
+- `effect-ledger.ts`, `model-apply.ts`, `handlers-model.ts`: a waiting selection carries its target; an `agent_end` that a compaction caused does not cancel it.
+- `rpc-session-state.ts`: `pendingModelSwitch` names that target.
+
+### Why
+
+- Clients could not see that a switch was waiting, and a pause was taken for a stop.
+
+### Why an extension could not handle it
+
+- This is the RPC surface itself.
+
+### Expected merge conflict zones
+
+- LOW: `waitForIdle`.
+
 ## 2026-12-20 - Share the installation device-ID callback with fresh RPC login (senpi#9090)
 
 ### What changed

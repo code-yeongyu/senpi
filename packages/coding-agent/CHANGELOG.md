@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.26-5] - 2026-12-26
 
 ### Breaking Changes
 
@@ -9,6 +9,9 @@
 ### Changed
 
 ### Fixed
+
+- Changing the model while a paused run is being summarized no longer leaves the question unanswered ([#9774](https://github.com/code-yeongyu/senpi/pull/9774))
+- Switching to a model with a smaller context window summarizes the older history instead of cutting it, and a cut that is still needed keeps what fits ([#9775](https://github.com/code-yeongyu/senpi/pull/9775))
 
 ### Removed
 
