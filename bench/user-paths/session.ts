@@ -5,6 +5,7 @@ import { startFakeModelServer } from "../../.agents/skills/senpi-qa/scripts/lib/
 import { writeMockModelsJson } from "../../.agents/skills/senpi-qa/scripts/lib/mock-loop-support.mjs";
 import { readCellRuns } from "./cell-runs.ts";
 import { BenchError, errorText } from "./errors.ts";
+import { writeLargeSession } from "./large-session.ts";
 import type { Measurement, ModelTurn, PathSession, Sample, SampleOptions } from "./path.ts";
 import { runAsRoot } from "./privileged.ts";
 import type { SampleRow } from "./report.ts";
@@ -71,7 +72,12 @@ export class BenchSession implements PathSession {
 			(used) => used.stop(),
 		);
 		const requests = cleanup.use(new RequestLog(server));
-		writeMockModelsJson(box.agentDir, server, "openai-completions");
+		writeMockModelsJson(
+			box.agentDir,
+			server,
+			"openai-completions",
+			options.contextWindow === undefined ? {} : { contextWindow: options.contextWindow },
+		);
 		const temporary = join(box.dir, "tmp");
 		mkdirSync(temporary);
 		const cwd = realpathSync(box.cwd);
@@ -84,6 +90,7 @@ export class BenchSession implements PathSession {
 				runAsRoot("emptying the page cache for a cold sample", DROP_PAGE_CACHE);
 			},
 			seedSession: (messages) => writeSession(box.sessionDir, cwd, messages),
+			seedLargeSession: (bytes) => writeLargeSession(box.sessionDir, cwd, bytes),
 			open: (sessionFile) => {
 				const session = sessionFile === undefined ? [] : ["--session", sessionFile];
 				return cleanup.use(

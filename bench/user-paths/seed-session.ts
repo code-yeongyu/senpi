@@ -2,7 +2,10 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const SESSION_ID = "0199aaaa-0000-7000-8000-00000000abcd";
+const BASE_MS = Date.parse("2026-01-01T00:00:00.000Z");
 const NO_COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } as const;
+
+export { SESSION_ID };
 
 /** Text the last answer of a seeded session carries, so a path can see that the history was loaded. */
 export const lastAnswer = (messages: number): string => `result_${messages / 2}`;
@@ -14,9 +17,9 @@ const answerText = (turn: number): string =>
 		`\`\`\`ts\nexport function handle${turn}() { return "result_${turn}"; }\n\`\`\``,
 	].join("\n\n");
 
-/** Writes a session of alternating user and assistant messages, the last one a day old, and returns its file. */
+/** Writes a session of alternating user and assistant messages, the last one in the past, and returns its file. */
 export function writeSession(sessionDir: string, cwd: string, messages: number): string {
-	const base = Date.now() - 86_400_000;
+	const base = BASE_MS;
 	const stamp = (at: number) => ({ timestamp: new Date(at).toISOString() });
 	const lines: object[] = [{ type: "session", version: 3, id: SESSION_ID, ...stamp(base), cwd }];
 	for (let index = 1; index <= messages; index++) {

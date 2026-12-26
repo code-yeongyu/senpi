@@ -1,3 +1,4 @@
+import type { LargeSession } from "./large-session.ts";
 import type { OmoTerminal } from "./terminal.ts";
 
 /** One user action to measure. Each file under paths/ exports one of these as `path`; run.ts finds it by itself. */
@@ -20,6 +21,8 @@ export interface SampleOptions {
 	readonly variant: string;
 	/** Scripted model answers, one per request; the last one repeats. */
 	readonly turns?: readonly ModelTurn[];
+	/** Context window of the mock model in tokens; absent keeps the default. */
+	readonly contextWindow?: number;
 }
 
 /** Give a turn text, tool calls, or both; the tool calls come after the text. */
@@ -69,6 +72,8 @@ export interface Sample {
 	open(sessionFile?: string): OmoTerminal;
 	/** Writes a session with this many messages into the sample's home and returns its file. */
 	seedSession(messages: number): string;
+	/** Writes an alternating session of about this many bytes into the sample's home. */
+	seedLargeSession(bytes: number): LargeSession;
 	/** The `eval` cells recorded so far, oldest first. omo records no run time for its other tools. */
 	cellRuns(): readonly CellRun[];
 	/** Empties the OS page cache. Throws where the driver may not do that. */
