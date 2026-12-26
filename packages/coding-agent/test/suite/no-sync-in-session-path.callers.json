@@ -5,6 +5,7 @@
 		"src/core/file-lock.ts lockWithLossHandling <- src/modes/rpc/remembered-permissions.ts removeRememberedPermissions": "senpi#8870: a removal takes the one lock every writer of the store takes; the helper itself is asynchronous and only its log line and ownership check are not. Once per removal a person asks for.",
 		"src/modes/rpc/remembered-permissions.ts removeRememberedPermissions <- src/modes/rpc/remembered-permissions.ts answerRememberedPermissions": "senpi#8870: the command's own call into that removal, once per request.",
 		"src/modes/rpc/remembered-permissions.ts answerRememberedPermissions <- src/modes/rpc/session-router-routing.ts dispatch": "senpi#8870: the host command itself, sent by a settings screen, never per turn.",
+		"src/core/agent-session.ts _switchContextMessages <- src/core/agent-session.ts _applyPendingModelSwitch": "senpi#9737: once per held switch, before its compaction: the transcript in both units, from the runtime's own messages; no file is read.",
 		"src/core/agent-session.ts _emitEntryAppended <- src/core/agent-session.ts recordUsage": "senpi#7686: one usage row per answered summary call of a compaction, through the append every session entry takes; the session manager has no asynchronous append, and the row is a few hundred bytes.",
 		"src/core/session-manager.ts appendUsage <- src/core/agent-session.ts recordUsage": "senpi#7686: one usage row per answered summary call of a compaction, through the append every session entry takes; the session manager has no asynchronous append, and the row is a few hundred bytes.",
 		"src/core/agent-session.ts _settleFastModeAfterFallback <- src/core/agent-session.ts emit": "senpi#9584: once per applied fallback, settle the session flag against the newly installed rung. Only the existing event dispatcher reaches synchronous work.",
@@ -93,6 +94,7 @@
 	},
 	"edges": {
 		"src/core/settings-manager.ts getOrCreateDeviceId <- src/core/settings-manager.ts getInstallationDeviceId": 1,
+		"src/core/agent-session.ts _switchContextMessages <- src/core/agent-session.ts _applyPendingModelSwitch": 1,
 		"src/config.ts assetDirIn <- src/config.ts resolveShippedAssetDir": 2,
 		"src/config.ts findNodePackageDir <- src/config.ts getPackageDir": 1,
 		"src/config.ts findNodePackageDir <- src/config.ts resolveShippedAssetDir": 1,

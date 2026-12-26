@@ -642,6 +642,11 @@ function keepBudgetTokens(messages: readonly AgentMessage[], weighted: ReadonlyS
 	return messages.reduce((sum, message) => (weighted.has(message) ? sum + estimateCutPointTokens(message) : sum), 0);
 }
 
+/** What a context weighs in the unit of a keep budget, which counts CJK text higher than `estimateTokens` does. */
+export function contextKeepBudgetTokens(messages: readonly AgentMessage[]): number {
+	return keepBudgetTokens(messages, keepBudgetWeighted(messages));
+}
+
 function isTurnStartMessage(message: AgentMessage): boolean {
 	switch (message.role) {
 		case "user":
