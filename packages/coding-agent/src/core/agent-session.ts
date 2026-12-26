@@ -11557,7 +11557,9 @@ export class AgentSession {
 			const asked = this._retryFallback.askedModel(message);
 			const failed = message.stopReason === "error";
 			const spentAccount =
-				failed && selector.startsWith(`${asked.provider}/`) && usageLimitScope(message) === "account";
+				failed &&
+				selector.startsWith(`${asked.provider}/`) &&
+				this._retryFallback.limitScope(message) === "account";
 			if (baseSelector(asked) !== selector && !spentAccount) continue;
 			if (failed)
 				until = limitAfterFailure(until, limitedUntil(message, message.timestamp), message.timestamp);

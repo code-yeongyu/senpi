@@ -257,7 +257,7 @@ export class RetryFallbackController {
 	 * At a turn boundary, a changed credential on the original's provider first releases
 	 * its billing pin and parks (senpi#4099).
 	 * Under every policy, a return that would shorten the conversation waits until the original's limit has lifted,
-	 * unless the fallback itself is known unusable.
+	 * unless the fallback itself is known unusable and the original stated no reset that is still ahead.
 	 */
 	async maybeRestorePrimary(boundary: "turn" | "continuation" = "turn", promptTokens = 0): Promise<boolean> {
 		const revertPolicy = this.deps.getSettings().revertPolicy;
@@ -269,7 +269,10 @@ export class RetryFallbackController {
 		const selector = parseFallbackSelector(state.originalSelector, this.deps.registry);
 		const model = selector && this.deps.registry.find(selector.provider, selector.id);
 		if (!model) return false;
-		const isStranded = () => this.unusable.isUnusable(current.model) && !this.unusable.isUnusable(model);
+		const isStranded = () =>
+			this.unusable.isUnusable(current.model) &&
+			!this.unusable.isUnusable(model) &&
+			!(this.resetIsAhead(state.originalSelector) && this.deps.returnWouldCompact?.(model, promptTokens));
 		if (revertPolicy === "turn") {
 			if (boundary !== "turn" || !this.deps.isAuthAvailable(model.provider)) return false;
 			if (!isStranded() && !(await this.canReturnTo(model, state, promptTokens))) return false;
@@ -298,6 +301,11 @@ export class RetryFallbackController {
 	private async canReturnTo(model: Model<Api>, state: ActiveFallbackState, promptTokens: number): Promise<boolean> {
 		if (!this.deps.returnWouldCompact?.(model, promptTokens)) return true;
 		return this.limitHasLifted(state.originalSelector) || (await this.releaseOnSignIn(state, model));
+	}
+
+	private resetIsAhead(selector: string): boolean {
+		const until = this.limitedUntil.get(selector);
+		return until !== undefined && until !== Number.POSITIVE_INFINITY && !this.limitHasLifted(selector);
 	}
 
 	private limitHasLifted(selector: string): boolean {

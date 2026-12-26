@@ -259,13 +259,20 @@ describe("returning to a smaller original model after a fallback", () => {
 			expect(requests()).toEqual(["faux-1"]);
 		});
 
-		it("still waits for a reset 1 second ahead", async () => {
-			vi.setSystemTime(RESET - 1_000);
-			const { harness, original, requests } = await onFallback("turn", () => limitedUntilStructured(RESET));
+		it.each([
+			{ form: "a structured time 1 second ahead", aheadMs: 1_000, failure: () => limitedUntilStructured(RESET) },
+			{
+				form: "a duration of 4 minutes",
+				aheadMs: 4 * MINUTE,
+				failure: () => limited('429 {"error":{"type":"usage_limit_reached","reset_after_seconds":240}}'),
+			},
+		])("still waits for a reset ahead ($form)", async ({ aheadMs, failure }) => {
+			vi.setSystemTime(RESET - aheadMs);
+			const { harness, original, requests } = await onFallback("turn", failure);
 
-			await harness.session.prompt("1 second before the reset");
+			await harness.session.prompt("before the reset");
 			original.limited = false;
-			vi.advanceTimersByTime(1_000);
+			vi.advanceTimersByTime(aheadMs);
 			await harness.session.prompt("at the reset");
 
 			expect(requests()).toEqual(["faux-2", "faux-1"]);
@@ -440,6 +447,25 @@ describe("returning to a smaller original model after a fallback", () => {
 		expect(new Set(requests())).toEqual(new Set(["faux-2"]));
 		expect(await compactions(session.sessionManager)).toBe(0);
 	});
+
+	it.each(["turn", "cooldown-expiry", "never"] as const)(
+		"keeps the conversation of a reopened session whose fallback reaches its own limit before the reset (%s)",
+		async (policy) => {
+			const { harness, original, fallback, requests } = await onFallback(policy, STATED_RESET);
+			const session = await reopen(harness);
+			fallback.limited = true;
+			await session.prompt("the fallback reaches its limit too");
+
+			await expect(session.prompt("nothing can answer")).rejects.toThrow("usage limit");
+
+			expect(requests()).not.toContain("faux-1");
+			expect(await compactions(session.sessionManager)).toBe(0);
+			original.limited = false;
+			vi.advanceTimersByTime(121 * MINUTE);
+			await session.prompt("both limits have passed");
+			expect(requests().at(-1)).toBe(policy === "never" ? "faux-2" : "faux-1");
+		},
+	);
 
 	it("keeps an earlier stated reset over a reopen when the last failure stated none", async () => {
 		let failure = STATED_RESET;

@@ -1,7 +1,7 @@
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { stripProviderRequestIds } from "@earendil-works/pi-ai/utils/retry";
 import { extract429RetryAfterMs, parseRetryAfterMsMarker } from "@earendil-works/pi-ai/utils/retry-hint";
-import { usageLimitReset, usageLimitResetMs } from "../credential-pool/reset-time.ts";
+import { usageLimitResetMs } from "../credential-pool/reset-time.ts";
 import { fallbackClassificationText } from "./classification-text.ts";
 import { usageLimitScope } from "./usage-limit.ts";
 
@@ -36,9 +36,11 @@ function justPassedReset(message: LimitFailure, wallNow: number): number | undef
 	const since = wallNow - JUST_PASSED_MS;
 	const structured = structuredReset(message);
 	if (structured !== undefined && structured > since) return structured <= wallNow ? structured : undefined;
-	const stated = usageLimitReset(fallbackClassificationText(message.errorMessage) ?? "", since);
-	if (stated?.kind !== "absolute" || stated.ms === 0) return undefined;
-	const resetAt = since + stated.ms;
+	const text = fallbackClassificationText(message.errorMessage) ?? "";
+	const resetMs = usageLimitResetMs(text, since);
+	// A duration reads the same from any moment; only a named moment can have passed.
+	if (!resetMs || resetMs === usageLimitResetMs(text, wallNow)) return undefined;
+	const resetAt = since + resetMs;
 	return resetAt <= wallNow ? resetAt : undefined;
 }
 
