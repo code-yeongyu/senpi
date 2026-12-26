@@ -1,3 +1,39 @@
+## 2026-12-26 - A connected client can ask for `move_session` `copy` (senpi#9805)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/session-attachment-gate.ts`: `attachmentGate` lets `move_session` pass.
+
+### Why
+
+- `move_session` names the session it works on by `sessionPath`. Its one `sessionId` field is the id a `copy` is to be made under; no session has it yet, so every copy asked over a connection was refused with `session_not_attached`.
+
+### Why an extension could not handle it
+
+- The gate judges a command before any session or extension sees it.
+
+### Expected merge conflict zones
+
+- LOW: the exemptions inside `attachmentGate`.
+
+## 2026-12-26 - The process list is read on Windows (senpi#3070)
+
+### What changed
+
+- `session-held.ts`: `readProcessStarts` asks without a module and accepts Windows line endings.
+
+### Why
+
+- The list was always empty on Windows, so every holder cost a PowerShell start of its own.
+
+### Why an extension could not handle it
+
+- These look-ups belong to the core and to the RPC host.
+
+### Expected merge conflict zones
+
+- LOW: `readProcessStarts`.
+
 ## 2026-12-26 - A waiting set_model is visible and survives a compaction's pause (senpi#9649)
 
 ### What changed

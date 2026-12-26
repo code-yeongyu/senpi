@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.26-7] - 2026-12-26
 
 ### Breaking Changes
 
@@ -9,6 +9,8 @@
 ### Changed
 
 ### Fixed
+
+- On Windows, a real `bash.exe` later on PATH is used instead of the WSL launcher listed first, and the Store WSL alias counts as the launcher. A known-empty WSL launcher with a broken bundled shell now shows the bundled shell recovery error. When a registered WSL launcher itself fails beside a usable bundled shell, the error names `SENPI_WINDOWS_SHELL=bundled` ([#9497](https://github.com/code-yeongyu/senpi/issues/9497))
 
 ### Removed
 

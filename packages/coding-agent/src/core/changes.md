@@ -1,3 +1,96 @@
+## 2026-12-25 - The Chrome cleanup tells "no process left" from "could not ask Windows" (senpi#9446)
+
+### What changed
+
+- `packages/coding-agent/src/core/webview/bun-chrome.ts`: PowerShell, `tasklist` and `taskkill` start by full path with a time limit. A retirement that failed is logged as `webview_chrome_retire_failed` and does not replace the error of a view that failed to launch.
+- `packages/coding-agent/src/core/webview/windows-chrome-tree.ts`: the query uses `[wmisearcher]`.
+
+### Why
+
+- Every error became an empty list, so the tree could be reported as gone without proof.
+
+### Why an extension could not handle it
+
+- The engine owns the main-thread Chrome and its retirement.
+
+### Expected merge conflict zones
+
+- LOW: both files are fork-only.
+
+## 2026-12-25 - Size checks before a request read only unmeasured messages (senpi#9702)
+
+### What changed
+
+- `packages/coding-agent/src/core/agent-session.ts`: `_persistedProjectionToEstimate()` gives the checks before a request the session's context with the text of only the messages after the last trusted usage. `_readPersistedContext()` is gone and `_estimatePrePromptContextTokens()` uses the shared estimate.
+
+### Why
+
+- Two checks per request rebuilt every message of the session with its text, although the last answer's usage had measured them.
+
+### Why an extension could not handle it
+
+- The checks run in the session before any extension sees the request.
+
+### Expected merge conflict zones
+
+- MEDIUM: the block around `_persistedContextInMemory()`.
+
+## 2026-12-25 - The session says whether an entry is on the branch without reading it (senpi#9701)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-manager.ts`: `isOnBranch(entryId)` walks the ids and parents it holds in memory. It is part of `ReadonlySessionManager`, so extensions have it too.
+
+### Why
+
+- The end of every reply asked this by reading the whole branch with its bodies from the session file.
+
+### Why an extension could not handle it
+
+- Only the session manager holds the structure; an extension could read it only with `getBranch()`, bodies included.
+
+### Expected merge conflict zones
+
+- LOW: one method beside `getLeafEntry()` and one name in the `ReadonlySessionManager` list.
+
+## 2026-12-14 - Removing a session removes its codemode artifacts (senpi#3508)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-manager.ts`: `discardHeaderOnlyFile()` removes the session's `<session>-artifacts/` directory after removing the header-only file.
+- `packages/coding-agent/src/core/session-artifacts.ts` (new): `sessionArtifactsDir()` and `removeSessionArtifacts()`, the naming rule senpi-codemode uses for that directory.
+- `packages/coding-agent/src/core/memory-report/memory-report-write.ts`: `memoryReportDir()` builds its path from `sessionArtifactsDir()`.
+
+### Why
+
+- senpi-codemode creates that directory at session start, so a discarded session left its eval logs behind.
+
+### Why an extension could not handle it
+
+- Session deletion and the conversation-free discard are core session-file lifecycle paths; no extension event fires after the session file is removed.
+
+### Expected merge conflict zones
+
+- LOW: the body of `discardHeaderOnlyFile()`.
+
+## 2026-12-11 - AuthStorage memory adopts a credential change only after the write lands (senpi#8172)
+
+### What changed
+
+- `packages/coding-agent/src/core/auth-storage.ts`: `set`, `remove`, `setSlot` and `removeSlot` capture the next credential state in a local and assign it to `this.data` only after `writeLocked` returns, instead of inside the locked callback before `writeAuthFile` runs. `noteReplacement` only computes the replacement notice now; `set` and async `modify` register it after their write succeeds.
+
+### Why
+
+- A failed auth.json write (file in use, permission error, full disk) left memory holding a credential change disk never saw, so the session acted on state a restart would not see (senpi#8172). The caller still gets the write error; memory and disk now stay in agreement either way.
+
+### Why an extension could not handle it
+
+- The ordering between the in-memory credential state and the locked file write is internal to `AuthStorage`; no extension hook runs on that path.
+
+### Expected merge conflict zones
+
+- LOW: the four sync mutators and `noteReplacement` in `auth-storage.ts`.
+
 ## 2026-12-26 - A held model switch measures the transcript in one unit (senpi#9737)
 
 ### What changed

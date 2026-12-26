@@ -1,3 +1,57 @@
+## 2026-12-25 - Install type from omo's marker, shell content checked once per install (senpi#9560)
+
+### What changed
+
+- `packages/coding-agent/src/utils/bundled-shell.ts`: the install type comes from `.provisioned` beside the executable instead of `OMO_NATIVE`. `createDamageCheck` hashes the shell files once per install and keeps the answer in `.senpi-verified` in the shell folder.
+
+### Why
+
+- Programs started from an omo session inherit `OMO_NATIVE`, and a release archive then gave advice that cannot work.
+
+### Why an extension could not handle it
+
+- The locator serves every caller in the engine.
+
+### Expected merge conflict zones
+
+- LOW: next to `createStartProbe`.
+
+## 2026-12-26 - Re-export `ToolSearchCatalogEntry` from `@code-yeongyu/senpi` (senpi#9784)
+
+### What changed
+
+- `packages/coding-agent/src/index.ts`: re-exported `type ToolSearchCatalogEntry` from `./core/extensions/index.ts`.
+
+### Why
+
+- External extensions importing `@code-yeongyu/senpi` need the public return type of `pi.getToolSearchCatalog()` without importing internal files.
+
+### Why an extension could not handle it
+
+- Public package exports are owned by `packages/coding-agent/src/index.ts`.
+
+### Expected merge conflict zones
+
+- LOW: type re-export list in `packages/coding-agent/src/index.ts`.
+
+## 2026-11-24 - Host session model ids may contain slashes (senpi#7139)
+
+### What changed
+
+- `packages/coding-agent/src/cli/host-session-command.ts`: `parseModel` now splits on the first `/` only, so `opencodex/anthropic/claude-opus-5-5` parses as provider `opencodex` with id `anthropic/claude-opus-5-5`.
+
+### Why
+
+- Model ids legitimately contain slashes (e.g. `opencodex/anthropic/claude-opus-5-5`); requiring exactly two segments rejected them with "Model must be provider/id." (senpi#7139).
+
+### Why an extension could not handle it
+
+- `parseModel` is core CLI argv parsing for `host session model` and `open --model`; no extension hook covers it.
+
+### Expected merge conflict zones
+
+- LOW: a single small function in `host-session-command.ts`; no other open PR touches `parseModel`.
+
 ## 2026-12-24 - The engine keeps its compile cache directory to itself (senpi#9540)
 
 ### What changed

@@ -1,3 +1,21 @@
+## 2026-12-25 - taskkill starts by its full path (senpi#9446)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/process-tree.ts`: `taskkill.exe` is found below the Windows directory.
+
+### Why
+
+- Without System32 on PATH only the server's root process was ended.
+
+### Why an extension could not handle it
+
+- This is the built-in MCP extension.
+
+### Expected merge conflict zones
+
+- LOW: one call in `reapWindowsTree`.
+
 ## 2026-12-25 - A slow crashing server is started no more often than a fast one (senpi#4377)
 
 ### What changed

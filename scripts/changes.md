@@ -1,3 +1,40 @@
+## 2026-12-26 - Two TLA models get a fault for each rule (senpi#9421)
+
+### What changed
+
+- `scripts/check-tla-mutations.mjs`: five more faults for `shell-resolve`, and the parking fault of `codemode-idle-park-closed` now names `parksOnlyWhenIdle`.
+
+### Why
+
+- Six rules had no fault, so nothing showed that they can fail.
+
+### Why an extension could not handle it
+
+- This is a repository validation script.
+
+### Expected merge conflict zones
+
+- NONE: the script is fork-only.
+
+## 2026-12-25 - shell-resolve models an empty WSL launcher, several `where` matches, an allowed start and a broken WSL failure (senpi#9497)
+
+### What changed
+
+- `scripts/check-tla-mutations.mjs`: `shell-resolve` plants faults for the new invariants (`emptyLauncherNeverRuns`, `laterBashBeatsLauncher`, `aliasIsNotRealBash`, `allowedShellIsUsed`, `brokenWslFailureNamesBundled`) and restates the start-probe fault as a good answer probed once.
+- `specs/tla/shell-resolve.tla.ts`: models several `where` matches including the Store alias, a known-empty WSL launcher, a later command after the user allows a refused bundled shell, and a registered but broken WSL launcher whose failure names the bundled shell.
+
+### Why
+
+- The model now covers the Windows shell fixes.
+
+### Why an extension could not handle it
+
+- This is repository tooling.
+
+### Expected merge conflict zones
+
+- LOW: the `shell-resolve` fault rows and the model state.
+
 ## 2026-12-25 - The TLA fault script checks every model, side by side (senpi#9421)
 
 ### What changed

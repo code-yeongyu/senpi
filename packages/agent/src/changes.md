@@ -1,3 +1,60 @@
+## 2026-12-25 - The bundled shell's content is checked against the pin (senpi#9560)
+
+### What changed
+
+- `packages/agent/src/harness/env/windows-bash.ts`: `locateBundledShell` asks an optional `damagedFile` for a file whose content differs from the pin and answers `invalid` with its name, before the start probe.
+
+### Why
+
+- Only sizes were compared, so damage that keeps the size passed.
+
+### Why an extension could not handle it
+
+- The engine chooses the shell before any extension sees a command.
+
+### Expected merge conflict zones
+
+- LOW: the end of `inspect`.
+
+## 2026-12-25 - Windows shell resolution: empty WSL, later PATH matches, a refused start and a broken WSL failure (senpi#9497)
+
+### What changed
+
+- `packages/agent/src/harness/env/windows-bash.ts`: `isWslLauncherPath` also recognises the Microsoft Store WSL alias in `Microsoft\WindowsApps`, and `chooseBashMatch` picks the first `where` match that is not a WSL launcher, falling back to the first launcher. `wslLauncherFailed` tells a launcher failure (exit code outside 0-255, or WSL's `Wsl/Service/...` or `Error code: Wsl/` diagnostic, including UTF-16 output) from the command's own failure, and `wslLauncherFailureHint` names `SENPI_WINDOWS_SHELL=bundled`.
+- `packages/agent/src/harness/env/shell-config.ts`: uses the chosen PATH match, treats a WSL launcher known to have no distribution as no shell so a corrupt bundled shell reports its recovery message, and gives a kept WSL launcher that hint when a usable bundled shell exists.
+- `packages/agent/src/harness/env/nodejs.ts`: names the hint when the WSL launcher cannot start or the launcher itself fails; an ordinary failing command gets no hint.
+
+### Why
+
+- A real `bash.exe` later on PATH was ignored when the WSL launcher came first. A corrupt bundled shell never showed its recovery message when the only PATH bash was an empty WSL launcher. A registered WSL distribution can be broken without a probe telling us, so its failure now names the bundled shell.
+
+### Why an extension could not handle it
+
+- The harness resolves its shell below the extension API.
+
+### Expected merge conflict zones
+
+- LOW: `findBashOnPath` and the WSL branch of `getShellConfig` in `shell-config.ts`; the launcher helpers in `windows-bash.ts`; the spawn-error and completion paths in `nodejs.ts`.
+
+## 2026-12-25 - Windows process lists start by full path and never look empty when they failed (senpi#9446)
+
+### What changed
+
+- `packages/agent/src/harness/env/windows-process-tree.ts`: `windowsSystemTool`, `runWindowsTool` and `listWindowsProcesses`. The tree kill's list starts PowerShell by full path and reads `Win32_Process` through `[wmisearcher]`.
+- `packages/agent/src/node.ts`: exports them.
+
+### Why
+
+- PATH may lack the PowerShell directory, and `Get-CimInstance` took 22 to 37 s on Windows arm64, past every limit.
+
+### Why an extension could not handle it
+
+- The engine's own tree kill and the built-in Chrome and MCP cleanups use it.
+
+### Expected merge conflict zones
+
+- LOW: the export block in `node.ts`.
+
 ## 2026-12-25 - The harness summary counts its retained answers (senpi#9666)
 
 ### What changed

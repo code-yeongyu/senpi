@@ -1,3 +1,21 @@
+## 2026-11-25 - Gemini MALFORMED_RESPONSE is an error stop, not an unhandled one (senpi#7437, senpi#7436)
+
+### What changed
+
+- `packages/ai/src/api/google-shared.ts`: `mapStopReason` returns `"error"` for the finish reason `MALFORMED_RESPONSE`, checked on the string before the `switch` over the SDK `FinishReason` enum. The Google Generative AI and Vertex adapters now report it as `Provider stopped with: MALFORMED_RESPONSE`, like `MALFORMED_FUNCTION_CALL`, instead of throwing `Unhandled stop reason: MALFORMED_RESPONSE`.
+
+### Why
+
+- senpi#7436. The Gemini API returns `MALFORMED_RESPONSE` for a generation that produced no content, but the `@google/genai` `FinishReason` enum does not list it (googleapis/python-genai#2937), so the exhaustive `switch` fell to its `default` branch and threw. The turn failed with an error the retry classifier does not recognise.
+
+### Why an extension could not handle it
+
+- The mapping runs inside the shared Google stream consumer while the stream is read; the throw happens before any extension hook sees the message.
+
+### Expected merge conflict zones
+
+- LOW: the first line of `mapStopReason`. Upstream's `switch` is unchanged; if the SDK enum gains `MALFORMED_RESPONSE`, the `never` check in the `switch` flags the extra line, which can then be removed.
+
 ## 2026-12-18 - Keep foreign thinking out of Claude history
 
 ### What changed

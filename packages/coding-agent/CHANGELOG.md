@@ -1,14 +1,34 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.26-7] - 2026-12-26
 
 ### Breaking Changes
 
 ### Added
 
+- Exposed read-only `pi.getToolSearchCatalog()` and `ToolSearchCatalogEntry` on `ExtensionAPI` so external extensions can read deferred `tool_search` group and source metadata without internal imports ([#9784](https://github.com/code-yeongyu/senpi/issues/9784))
+
 ### Changed
 
+- Tool calls in long reopened sessions take less time: the end of a reply no longer reads the session's earlier messages from its file. ([#9718](https://github.com/code-yeongyu/senpi/pull/9718))
+- Extensions can ask `ctx.sessionManager.isOnBranch(id)` whether an entry is on the current branch, without reading a body. ([#9718](https://github.com/code-yeongyu/senpi/pull/9718))
+- Tool calls and prompts in long sessions take less time: the check of a request's size reads only the messages the last answer has not already measured. ([#9719](https://github.com/code-yeongyu/senpi/pull/9719))
+
 ### Fixed
+
+- `host session model` now accepts model ids containing `/`, e.g. `opencodex/anthropic/claude-opus-5-5` ([#7412](https://github.com/code-yeongyu/senpi/pull/7412))
+- A control endpoint whose inbox watch never confirms (a macOS sandbox that refuses FSEvents) polls the inbox directory instead of reporting `inbox watch … was not confirmed`, so deliveries are drained when they land rather than on the next idle, submission or command ([#7458](https://github.com/code-yeongyu/senpi/pull/7458))
+- A herdr restart reopens the session in every senpi/omo pane again. The herdr reporter re-reports its resume command, which herdr dropped whenever it briefly detected another agent, such as the provider's `claude` child, in the pane ([#7632](https://github.com/code-yeongyu/senpi/pull/7632))
+- A failed auth.json write no longer leaves the session using a credential change that was never saved ([#8518](https://github.com/code-yeongyu/senpi/pull/8518))
+- Deleting a session from `/resume`, or closing a session without a conversation, also removes its `<session>-artifacts/` eval output directory ([#8666](https://github.com/code-yeongyu/senpi/pull/8666))
+- `dispatchEvalBinding` returns what an extension's eval binding did even when the call is aborted while the binding finishes, instead of an abort error ([#9694](https://github.com/code-yeongyu/senpi/pull/9694))
+- On Windows, process look-ups inside a background host answer instead of running into their time limit ([#9789](https://github.com/code-yeongyu/senpi/pull/9789))
+- On Windows without the native terminal module, stopping a session, auto-reap, the background exit notice, an aborted command and a monitor's deadline say when programs may still be running ([#9801](https://github.com/code-yeongyu/senpi/pull/9801))
+- Windows: the cleanups of WebView Chrome, MCP servers and eval kernels find PowerShell and `taskkill` when PATH lacks their folder, and a process list that failed is reported instead of taken for an empty one ([#9446](https://github.com/code-yeongyu/senpi/issues/9446))
+- On Windows, senpi uses the first `bash.exe` on PATH that is not the WSL launcher (System32, Sysnative or the Store alias), so a real bash later on PATH now wins. A known-empty WSL launcher with a broken bundled shell shows the recovery error, a shell start Windows refused is checked again on the next command, and a registered WSL launcher that itself fails beside a usable bundled shell names `SENPI_WINDOWS_SHELL=bundled` ([#9497](https://github.com/code-yeongyu/senpi/issues/9497))
+- Windows: a senpi release archive started from an omo session now says to extract the archive again when its bundled shell is broken ([#9560](https://github.com/code-yeongyu/senpi/issues/9560))
+- Windows: a damaged file of the bundled shell is found and named even when its size did not change ([#9560](https://github.com/code-yeongyu/senpi/issues/9560))
+- `move_session` `copy` works for a client connected to the RPC host. It was always refused with `session_not_attached` ([#9805](https://github.com/code-yeongyu/senpi/issues/9805)).
 
 ### Removed
 

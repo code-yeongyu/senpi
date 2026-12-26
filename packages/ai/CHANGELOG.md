@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.26-7] - 2026-12-26
 
 ### Breaking Changes
 
@@ -9,6 +9,8 @@
 ### Changed
 
 ### Fixed
+
+- Gemini `MALFORMED_RESPONSE` finishes are reported as `Provider stopped with: MALFORMED_RESPONSE` and retried, instead of failing the turn with `Unhandled stop reason` ([#7437](https://github.com/code-yeongyu/senpi/pull/7437))
 
 ### Removed
 

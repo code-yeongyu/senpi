@@ -1,3 +1,21 @@
+## 2026-11-25 - Gemini MALFORMED_RESPONSE is retried (senpi#7437, senpi#7436)
+
+### What changed
+
+- `packages/ai/src/utils/retry.ts`: `Provider stopped with: MALFORMED_RESPONSE` is added to the retryable provider error patterns. `Provider stopped with: MALFORMED_FUNCTION_CALL` stays non-retryable.
+
+### Why
+
+- senpi#7436. `MALFORMED_RESPONSE` is an intermittent server-side failure; the same request usually succeeds on the next attempt, and in observed cases the message carries no content. The text only comes from the two Google adapters, so the pattern does not widen the classifier for other providers.
+
+### Why an extension could not handle it
+
+- The classifier is a module-level pattern list used by the agent loop and the turn retry; no extension hook can contribute patterns to it.
+
+### Expected merge conflict zones
+
+- LOW: one added entry next to `Credential store is busy: lock` in `RETRYABLE_PROVIDER_ERROR_PATTERN`.
+
 ## 2026-12-25 - Retained usage is told from new usage by order (senpi#9666)
 
 ### What changed

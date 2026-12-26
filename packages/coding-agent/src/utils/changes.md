@@ -1,5 +1,42 @@
 # changes
 
+## 2026-12-25 - Windows shell resolution: first non-launcher match, a re-probed start and a WSL failure hint (senpi#9497)
+
+### What changed
+
+- `packages/coding-agent/src/utils/shell.ts` and `packages/coding-agent/src/utils/windows-bash-shell.ts`: PATH lookup uses the shared `chooseBashMatch` (the first `where` match that is not the WSL launcher, including the Store alias), a known-empty WSL launcher counts as no shell for every caller except config commands, and a kept WSL launcher beside a usable bundled shell carries the `failureHint` in `ShellConfig`.
+- `packages/coding-agent/src/utils/bundled-shell.ts`: the start probe keeps only a good answer; a refused start is probed again on the next command.
+
+### Why
+
+- The first WSL launcher on PATH hid a real bash later on PATH and, beside a corrupt bundle, hid the recovery message. Security software can allow a refused shell while senpi runs.
+
+### Why an extension could not handle it
+
+- Shell resolution and the bundled start probe are core utilities that the built-in tools and terminal sessions import.
+
+### Expected merge conflict zones
+
+- LOW: the PATH step of `resolveWindowsBashShell`, `findExecutableOnPath` in `shell.ts`, and `createStartProbe` in `bundled-shell.ts`.
+
+## 2026-12-26 - Windows process look-ups without a PowerShell module (senpi#3070)
+
+### What changed
+
+- `process-identity.ts`: the commands for one process's start, its command line and the start of every process, through .NET and `[wmi]`. `readProcessIdentity` answers the same text as before.
+
+### Why
+
+- Inside a host, PowerShell's search for a cmdlet's module did not come back, so the look-ups ran into their timeout.
+
+### Why an extension could not handle it
+
+- These look-ups belong to the core and to the RPC host.
+
+### Expected merge conflict zones
+
+- LOW: the win32 command in `readProcessIdentity`.
+
 ## 2026-12-25 - File watches stay open when a quit ends the process (senpi#9646)
 
 ### What changed

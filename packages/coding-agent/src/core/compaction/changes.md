@@ -1,3 +1,21 @@
+## 2026-12-25 - One rule decides whether a usage is trusted (senpi#9702)
+
+### What changed
+
+- `packages/coding-agent/src/core/compaction/compaction.ts`: `trustedUsageIndex()` finds the last usage that no later compaction or context edit has made stale. `estimateProjectedContextTokens()` uses it instead of its own copy of the rule.
+
+### Why
+
+- The rule existed here and in the session, and the session needs its answer before it unpacks any text.
+
+### Why an extension could not handle it
+
+- Token estimates belong to core compaction.
+
+### Expected merge conflict zones
+
+- MEDIUM: the start of `estimateProjectedContextTokens()`.
+
 ## 2026-12-26 - A context's size in the unit of the keep budget (senpi#9737)
 
 ### What changed

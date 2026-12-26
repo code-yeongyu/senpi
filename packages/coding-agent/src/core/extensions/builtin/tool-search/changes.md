@@ -1,5 +1,23 @@
 # Tool Search Builtin Changes
 
+## 2026-12-26 - Bind read-only catalog reader from `registerToolSearchServiceForExtensionLoad` (senpi#9784)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/tool-search/service.ts`: added side-effect-free `ToolSearchService.peekCatalog()` (never mutates state, registers `tool_search`, or changes active tools; returns `[]` when disposed and safely falls back before `bindCore`) and bound it via `bindToolSearchCatalogForExtensionLoad(pi, ...)` inside `registerToolSearchServiceForExtensionLoad` returning defensively cloned `ToolSearchCatalogEntry` snapshots.
+
+### Why
+
+- Shares the active load's `tool_search` catalog with all extensions in the same load in both session-backed and sessionless runtimes without exposing internal `ToolSearchService` mutators or `registrationId`/`keywords`/`searchText` internals.
+
+### Why an extension could not handle it
+
+- `registerToolSearchServiceForExtensionLoad` is internal to the built-in `tool-search` extension.
+
+### Expected merge conflict zones
+
+- LOW: `registerToolSearchServiceForExtensionLoad` in `packages/coding-agent/src/core/extensions/builtin/tool-search/service.ts`.
+
 ## 2026-12-18 - Index tool promotions during file load (senpi#8934)
 
 ### What changed
