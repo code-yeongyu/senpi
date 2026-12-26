@@ -32,7 +32,11 @@ function webpExclusionForModel(model: WebpModel): true | undefined {
 		: undefined;
 }
 
-export const resizeEvalImage: EvalImageResizer = async (image, model) => {
+export async function resizeEvalImage(
+	image: EvalImageContent,
+	model: ExtensionContext["model"],
+	worker?: Parameters<typeof resizeImage>[3],
+): Promise<EvalImageResizeResult> {
 	const rawBytes = Buffer.from(image.data, "base64");
 	if (validateEncodedImageBytes(rawBytes, image.mimeType) !== undefined) {
 		return { image, droppedReason: "the image could not be decoded (truncated or corrupted?)" };
@@ -43,6 +47,7 @@ export const resizeEvalImage: EvalImageResizer = async (image, model) => {
 		rawBytes,
 		image.mimeType,
 		forceWebpConversion ? { maxBytes: Buffer.byteLength(image.data, "utf8") } : undefined,
+		worker,
 	);
 	let output: EvalImageContent =
 		resized === null ? image : { type: "image", data: resized.data, mimeType: resized.mimeType };
@@ -54,4 +59,4 @@ export const resizeEvalImage: EvalImageResizer = async (image, model) => {
 	}
 	const dimensionNote = resized === null ? undefined : formatDimensionNote(resized);
 	return { image: output, ...(dimensionNote === undefined ? {} : { dimensionNote }) };
-};
+}
