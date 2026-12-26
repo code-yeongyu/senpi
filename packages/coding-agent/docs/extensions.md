@@ -1529,6 +1529,7 @@ An opened session keeps entry bodies (message text, tool results, summaries) in 
 | `entries({ branch?, signal? })` | `AsyncIterableIterator<SessionEntry>` | Streams one entry's bodies at a time: the whole history, or root to `branch` |
 | `getEntryCount()` | `number` | Synchronous; reads no body |
 | `getUsageTotals()` | `UsageTotals` | Synchronous; reads no body |
+| `isOnBranch(id)` | `boolean` | Whether the entry is on the path from the leaf to the root. Synchronous; reads no body |
 | `getLeafId()`, `getLabel(id)`, `getSessionName()`, `getHeader()`, `getCwd()`, `getSessionDir()`, `getSessionId()`, `getSessionFile()` | as before | Synchronous |
 
 `options` is `{ readonly signal?: AbortSignal }`. Each read covers the history as of the call; entries appended while it is pending are not included, and the arrays it returns are yours. Aborting the signal rejects the read with `signal.reason` (an `AbortError` when none is given). The free functions `buildSessionContext(entries, leafId)` and `buildSessionProjection(entries, leafId)` stay synchronous folds over entries you already read.
