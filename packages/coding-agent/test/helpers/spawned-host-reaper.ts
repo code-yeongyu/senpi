@@ -102,6 +102,22 @@ export async function reapSpawnedHosts(scope: SpawnedHostScope, timeoutMs = 20_0
 	return reapCollectedHosts(collectSpawnedHosts(scope), scope, timeoutMs);
 }
 
+/**
+ * Ends the generations with these supervisor pids, host children included. A supervisor killed on its own leaves a host
+ * child no later search finds, and that child still writes into the sandbox while it is removed (#4579).
+ */
+export async function reapGenerations(supervisors: readonly number[], timeoutMs = 20_000): Promise<void> {
+	const pids = withDescendants(supervisors.filter(processAlive));
+	for (const pid of pids) {
+		try {
+			process.kill(pid, "SIGKILL");
+		} catch {
+			// Already gone.
+		}
+	}
+	for (const pid of pids) await waitForPidGone(pid, timeoutMs);
+}
+
 /** `pids` plus every process descending from them, children before parents. */
 function withDescendants(pids: readonly number[]): number[] {
 	const ordered: number[] = [];

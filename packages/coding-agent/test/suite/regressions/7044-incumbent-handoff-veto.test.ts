@@ -15,15 +15,14 @@ import {
 import { createHostDaemonPaths, generationPaths } from "../../../src/modes/rpc/host-daemon-paths.ts";
 import { grantDowngradeConsent } from "../../../src/modes/rpc/host-downgrade-consent.ts";
 import { handoffHost } from "../../../src/modes/rpc/host-handoff.ts";
-import { signalGeneration } from "../../../src/modes/rpc/host-stop.ts";
 import {
 	generationEnv,
 	type JsonlPeer,
 	openedSessionId,
 	processAlive,
+	reapGenerations,
 	reapProcessesUnder,
 	supervisorLaunch,
-	waitForPidGone,
 } from "../../helpers/rpc-generation-support.ts";
 import { connect, dataOf, type HandoverRig, startHandoverRig } from "../../helpers/rpc-idle-handover-support.ts";
 import { probeSandboxHost } from "../../helpers/rpc-sandbox-host.ts";
@@ -49,7 +48,7 @@ const pids: number[] = [];
 
 afterEach(async () => {
 	for (const peer of peers.splice(0)) peer.destroy();
-	for (const pid of pids.splice(0)) if (signalGeneration(pid, "SIGKILL")) await waitForPidGone(pid, 20_000);
+	await reapGenerations(pids.splice(0));
 	for (const rig of rigs.splice(0)) {
 		await reapProcessesUnder(rig.qa.root);
 		await rm(rig.qa.root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
