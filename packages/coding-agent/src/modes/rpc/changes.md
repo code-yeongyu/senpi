@@ -1,3 +1,22 @@
+## 2026-12-27 - Only the newest update keeps the whole message, block updates included (oh-my-openagent#18035)
+
+### What changed
+
+- `session-event-writer-compaction.ts`: `supersededUpdate` gives every `message_update` except `toolcall_start` a form without its cumulative copies.
+- `legacy-replay-store.ts`, `session-event-writer-destinations.ts`: the replay store and a socket peer's queue use it, where only `*_delta` updates had such a form.
+
+### Why
+
+- A message of many blocks was kept once per opened and closed block until it ended.
+
+### Why an extension could not handle it
+
+- Retention and queues belong to the host's event writer.
+
+### Expected merge conflict zones
+
+- LOW: `remember` in `legacy-replay-store.ts` and the queue call in `session-event-writer-destinations.ts`.
+
 ## 2026-12-27 - A session entry keeps one runtime across a switch to another folder (senpi#9686)
 
 ### What changed
