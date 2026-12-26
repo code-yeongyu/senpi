@@ -4253,7 +4253,7 @@
       "class": "constant",
       "reason": "lookup data literal; never written after load"
     },
-    "packages/coding-agent/src/core/extensions/builtin/compaction/opaque-signatures.ts#OPAQUE_SIGNATURE_FIELD": {
+    "packages/coding-agent/src/core/extensions/builtin/compaction/opaque-signatures.ts#OPAQUE_SIGNATURE_FIELDS": {
       "class": "constant",
       "reason": "lookup collection filled at load; never written after load"
     },
@@ -8201,6 +8201,10 @@
       "class": "constant",
       "reason": "lookup data literal; never written after load"
     },
+    "packages/coding-agent/src/core/tool-info.ts#projections": {
+      "class": "per-copy-safe",
+      "reason": "WeakMap from the registry maps this copy's own sessions built to their projection; a split only projects a registry once per copy"
+    },
     "packages/coding-agent/src/core/tools/bash-schema.ts#bashOutputSchema": {
       "class": "constant",
       "reason": "schema or descriptor built once at load; never written after load"
@@ -11649,6 +11653,14 @@
     "packages/pty/src/screen.ts#XtermTerminal": {
       "class": "constant",
       "reason": "value computed or aliased at load; never written after load"
+    },
+    "packages/pty/src/process-tree.ts#PROTECTED_IMAGES": {
+      "class": "constant",
+      "reason": "lookup data literal; never written after load"
+    },
+    "packages/pty/src/windows-job-supervisor.ts#supervisorFailures": {
+      "class": "per-copy-safe",
+      "reason": "process-wide cache of supervisors that failed before starting a shell; each copy remembering its own failure only repeats the fallback, never a second launch"
     },
     "packages/senpi-codemode/src/bridge/kernel-tools-protocol.ts#describeResultSchema": {
       "class": "constant",

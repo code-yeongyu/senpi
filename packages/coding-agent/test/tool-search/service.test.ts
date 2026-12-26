@@ -153,6 +153,33 @@ describe("ToolSearchService", () => {
 		expect(service.search("   ")).toEqual([]);
 	});
 
+	it("builds the documents of unchanged tools once and follows a changed list", () => {
+		let reads = 0;
+		const counted = (name: string): ToolInfo => {
+			const info = toolInfo(name);
+			return Object.defineProperty(info, "searchText", {
+				enumerable: true,
+				get: () => {
+					reads++;
+					return name;
+				},
+			});
+		};
+		const tools = [counted("weather_forecast")];
+		const service = new ToolSearchService(runtime(tools).runtime);
+		const names = () => service.getCatalog().map((doc) => doc.name);
+		expect(names()).toEqual(["weather_forecast"]);
+
+		reads = 0;
+		expect(names()).toEqual(["weather_forecast"]);
+		expect(reads).toBe(0);
+
+		tools.push(counted("traffic_report"));
+		expect(names()).toEqual(["traffic_report", "weather_forecast"]);
+		tools.splice(0, 1, toolInfo("weather_forecast", { exposure: "direct" }));
+		expect(names()).toEqual(["traffic_report"]);
+	});
+
 	it("rehydrates extension v2 markers once per catalog generation", () => {
 		const tools = [toolInfo("weather_forecast")];
 		const state = runtime(tools);

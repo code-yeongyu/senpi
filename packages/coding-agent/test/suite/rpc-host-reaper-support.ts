@@ -69,7 +69,12 @@ export function fakeSyscalls(children: FakeChild[]): RecordingSyscalls {
 	};
 }
 
-const fixtureResultSchema = z.object({ before: z.number(), after: z.number(), enabled: z.boolean() });
+const fixtureResultSchema = z.object({
+	listedWhileRunning: z.number(),
+	before: z.number(),
+	after: z.number(),
+	enabled: z.boolean(),
+});
 
 /**
  * Runs the real reaper against real orphans under Bun: a worker spawns children,
@@ -108,11 +113,15 @@ if (!isMainThread) {
 	await new Promise(() => {});
 }
 
+const syscalls = await loadChildReaperSyscalls();
+const running = spawn("/bin/sleep", ["60"], { stdio: "ignore" });
+await new Promise((resolve) => running.once("spawn", resolve));
+const listedWhileRunning = syscalls.listDirectChildren().length;
+
 const worker = new Worker(new URL(import.meta.url));
 await new Promise((resolve) => worker.once("message", resolve));
 await worker.terminate();
 
-const syscalls = await loadChildReaperSyscalls();
 const waitable = () => syscalls.listDirectChildren().filter((pid) => syscalls.isWaitable(pid)).length;
 const deadline = Date.now() + 20_000;
 while (waitable() < ${orphans} && Date.now() < deadline) await new Promise((r) => setTimeout(r, 20));
@@ -126,7 +135,8 @@ if (config.enabled) {
 	clock += config.minWaitableMs + 1;
 	reaper.tick();
 }
-console.log(JSON.stringify({ before, after: waitable(), enabled: config.enabled }));
+console.log(JSON.stringify({ listedWhileRunning, before, after: waitable(), enabled: config.enabled }));
+running.kill();
 process.exit(0);
 `;
 }
