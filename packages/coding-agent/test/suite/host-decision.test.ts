@@ -394,6 +394,18 @@ const rows: readonly Row[] = [
 		expected: { action: "handoff", reason: "install_gone", upgradeable: true },
 	},
 	{
+		name: "same omo release, the serving install removed -> handoff:install_gone (senpi#7646)",
+		client: client({ identity: identity("5.1.84"), launchProfile: profile(PLUGIN_SET_B) }),
+		host: host({
+			engineVersion: "5.1.84",
+			engineOrdinal: identity("5.1.84").ordinal,
+			launch_profile: profile(PLUGIN_SET_A),
+			installPresent: false,
+		}),
+		policy: "upgrade",
+		expected: { action: "handoff", reason: "install_gone", upgradeable: true },
+	},
+	{
 		name: "the serving install removed, but the client may not upgrade -> reuse",
 		client: client({ identity: identity("2026.9.16-3"), launchProfile: profile(PLUGIN_SET_B) }),
 		host: host({ launch_profile: profile(PLUGIN_SET_A), installPresent: false }),

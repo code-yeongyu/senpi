@@ -2271,7 +2271,8 @@ Three guards decide whether a handoff is attempted at all, and all of them fail 
   (senpi#7428). It refuses `{ action: "refuse", reason: "older_engine", upgradeable: false }` before
   spawning anything when the successor is strictly older, or when either ordinal is not senpi CalVer and the
   successor therefore cannot be proven not older (senpi#7040); `detail` names both engines. An `ensure` with the
-  upgrade policy keeps such a host and writes one `engine order uncomparable` line to stderr. `allowDowngrade` (`host handoff --allow-downgrade`)
+  upgrade policy keeps such a host and writes one `engine order uncomparable` line to stderr. The identical build, with
+  the same version text and ordinal, is not older whatever its version says (senpi#7646). `allowDowngrade` (`host handoff --allow-downgrade`)
   is the caller's explicit consent and skips the check. A host that advertises no ordinal is not judged.
   The successor engine judged is the one the launch about to be spawned reports for itself (senpi#7044): the requester
   first runs that launch with the report-only supervisor argv `--report-engine`, which prints `{ text, ordinal }` as one
