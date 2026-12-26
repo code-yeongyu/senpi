@@ -56,6 +56,10 @@ async function hasSubscription(query: SdkQuery, options: Options, signal: AbortS
 }
 
 /** Keeps Claude Code's input open without a message. */
-async function* silentPrompt(until: Promise<unknown>): AsyncGenerator<SDKUserMessage> {
-	await until;
+function silentPrompt(until: Promise<unknown>): AsyncIterable<SDKUserMessage> {
+	const next = async () => {
+		await until;
+		return { done: true, value: undefined } as const;
+	};
+	return { [Symbol.asyncIterator]: () => ({ next }) };
 }
