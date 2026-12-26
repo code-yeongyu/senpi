@@ -182,7 +182,7 @@ describe("standalone eval bindings", () => {
 
 	// senpi#9693: the handler had already acted, but the caller was told the call was aborted.
 	it("returns the outcome a handler settled while its call was being aborted", async () => {
-		const cell = new AbortController();
+		const cells = { press: new AbortController(), refuse: new AbortController() };
 		const outcome = { disposition: "delivered" };
 		const acted: string[] = [];
 		let host: ExtensionAPI;
@@ -194,9 +194,10 @@ describe("standalone eval bindings", () => {
 				(api) =>
 					api.registerEvalBinding({
 						...fixture,
-						dispatch: async (input) => {
+						dispatch: async (input, scope) => {
 							acted.push(String(input));
-							cell.abort();
+							cells[input === "refuse" ? "refuse" : "press"].abort();
+							expect(scope.signal.aborted).toBe(true);
 							if (input === "refuse") throw new Error("the window refused the input");
 							return outcome;
 						},
@@ -214,9 +215,9 @@ describe("standalone eval bindings", () => {
 					signal,
 				});
 
-			await expect(call("press", cell.signal)).resolves.toEqual(outcome);
-			await expect(call("refuse", new AbortController().signal)).rejects.toThrow("the window refused the input");
-			await expect(call("again", cell.signal)).rejects.toMatchObject({ name: "AbortError" });
+			await expect(call("press", cells.press.signal)).resolves.toEqual(outcome);
+			await expect(call("refuse", cells.refuse.signal)).rejects.toThrow("the window refused the input");
+			await expect(call("again", cells.press.signal)).rejects.toMatchObject({ name: "AbortError" });
 			expect(acted).toEqual(["press", "refuse"]);
 		} finally {
 			harness.cleanup();
