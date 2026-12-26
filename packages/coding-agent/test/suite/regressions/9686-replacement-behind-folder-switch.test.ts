@@ -56,27 +56,26 @@ describe.each(["in-process", "worker"] as const)(
 			return { host, caller, sessionId, other, answers, live };
 		}
 
-		it.each([
-			{ type: "new_session" },
-			{ type: "fork", entryId: ENTRY },
-			{ type: "new_session", expectedDurableSessionId: "target" },
-		])("makes the session of $type the live one, in the new folder", async (later) => {
-			const { host, caller, sessionId, other, answers, live } = await switchWith(later);
-			try {
-				expect(answers).toMatchObject([{ success: true }, { success: true, data: { cancelled: false } }]);
-				expect(live).toEqual(expect.any(String));
-				expect(["current", "target"]).not.toContain(live);
-				expect(caller.records.findLast((record) => record.type === "session_replaced")).toMatchObject({
-					replacedSessionId: "target",
-					durableSessionId: live,
-				});
-				const alive = caller.wait((record) => record.message === `alive in ${other}`);
-				await caller.request({ type: "prompt", message: "/alive", sessionId, expectedDurableSessionId: live });
-				await alive;
-			} finally {
-				await host.dispose();
-			}
-		});
+		it.each([{ type: "new_session" }, { type: "fork", entryId: ENTRY }])(
+			"makes the session of $type the live one, in the new folder",
+			async (later) => {
+				const { host, caller, sessionId, other, answers, live } = await switchWith(later);
+				try {
+					expect(answers).toMatchObject([{ success: true }, { success: true, data: { cancelled: false } }]);
+					expect(live).toEqual(expect.any(String));
+					expect(["current", "target"]).not.toContain(live);
+					expect(caller.records.findLast((record) => record.type === "session_replaced")).toMatchObject({
+						replacedSessionId: "target",
+						durableSessionId: live,
+					});
+					const alive = caller.wait((record) => record.message === `alive in ${other}`);
+					await caller.request({ type: "prompt", message: "/alive", sessionId, expectedDurableSessionId: live });
+					await alive;
+				} finally {
+					await host.dispose();
+				}
+			},
+		);
 
 		it("refuses one that names the session the switch replaced", async () => {
 			const { host, answers, live } = await switchWith({
