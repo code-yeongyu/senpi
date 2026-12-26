@@ -1,12 +1,14 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.26-4] - 2026-12-26
 
 ### Breaking Changes
 
 ### Added
 
 ### Changed
+
+- Fullscreen paints at the display's refresh rate on macOS (60 fps where the rate is unknown), and scrolling writes only the rows the terminal does not show yet
 
 ### Fixed
 
