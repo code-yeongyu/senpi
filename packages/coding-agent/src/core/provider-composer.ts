@@ -699,6 +699,8 @@ export function composeModelProvider(
 				: api.stream(model, context, options);
 		});
 
+	const localOnly = extension?.localOnly ?? base?.localOnly;
+
 	const provider: Provider = {
 		id: providerId,
 		name: extension?.name ?? config?.name ?? base?.name ?? extension?.oauth?.name ?? providerId,
@@ -706,6 +708,7 @@ export function composeModelProvider(
 		headers: base?.headers,
 		// Composed providers must not silently drop provider-declared retry profiles.
 		retryPolicy: extension?.retryPolicy ?? base?.retryPolicy,
+		...(localOnly !== undefined ? { localOnly } : {}),
 		auth: { ...(apiKey ? { apiKey } : {}), ...(oauth ? { oauth } : {}) },
 		getModels: () => getAllModels().filter((model) => isModelType(model, "chat")),
 		getAllModels,
