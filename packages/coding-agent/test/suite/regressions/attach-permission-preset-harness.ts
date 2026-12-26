@@ -103,9 +103,10 @@ export async function attachHost() {
 	const replacementPoint = holdPoint();
 	// What the session's last turn ran with: the surface its prompt was built for and its browser engine.
 	let lastTurn: { promptSurface?: string; browserEngine?: string } | undefined;
-	// Every extension runner the factory loaded gets the next generation number; a reload's session_shutdown records
-	// the generation it retired (#2852).
+	// Every extension runner the factory loaded gets the next generation number; its session_start records it as
+	// started, a reload's session_shutdown as retired (#2852).
 	let loadedGenerations = 0;
+	const started: number[] = [];
 	const reloadRetired: number[] = [];
 	const realFactory = createCliRuntimeFactory(
 		{ parsed, cwd, agentDir, appMode: "rpc" },
@@ -114,6 +115,9 @@ export async function attachHost() {
 				(pi) => {
 					const generation = loadedGenerations++;
 					pi.registerProvider(faux.provider);
+					pi.on("session_start", () => {
+						started.push(generation);
+					});
 					pi.on("session_shutdown", async (event) => {
 						if (event.reason !== "reload") return;
 						reloadRetired.push(generation);
@@ -163,8 +167,12 @@ export async function attachHost() {
 		otherPath: join(scratch, "other.jsonl"),
 		/** The prompt surface and browser engine the last turn of any session ran with. */
 		lastTurnSettings: () => lastTurn,
-		/** How many extension runners were loaded, and which of them a reload retired, in retirement order. */
-		runnerGenerations: () => ({ loaded: loadedGenerations, retiredByReload: [...reloadRetired] }),
+		/** How many extension runners were loaded, and which of them were started and retired by a reload, in order. */
+		runnerGenerations: () => ({
+			loaded: loadedGenerations,
+			started: [...started],
+			retiredByReload: [...reloadRetired],
+		}),
 		/** Arms a pause inside the next reload's `session_shutdown`. */
 		holdNextReload: (): Hold => reloadPoint.arm("the reload's session_shutdown"),
 		/** Arms a pause inside the next runtime the factory builds, after its launch profile was read. */

@@ -81,9 +81,20 @@ export function isEvalControlRequest(request: EvalToolRequest): request is EvalC
 	return request.action === "peek" || request.action === "stop" || request.action === "list";
 }
 
-export function evalTimeoutBehavior(input: EvalToolInput, ctx: ExtensionContext): "detach" | "error" {
-	if (input.on_timeout !== undefined) return input.on_timeout;
-	return NON_INTERACTIVE_MODES.has(ctx.mode) ? "error" : "detach";
+/**
+ * How long a run call may hold its turn: `idle` until the idle detach budget, `window` for the whole foreground
+ * window, `settle` until the cell ends.
+ */
+export type EvalTurnHold = "idle" | "window" | "settle";
+
+/**
+ * Only a print/json run may hold its turn until the cell ends: its process has no later turn for a notification.
+ * An interactive `on_timeout: "error"` waits longer than the default, but a person is waiting too, so the window
+ * still ends the hold (senpi#9412).
+ */
+export function evalTurnHold(input: EvalToolInput, ctx: ExtensionContext): EvalTurnHold {
+	if (NON_INTERACTIVE_MODES.has(ctx.mode)) return input.on_timeout === "detach" ? "idle" : "settle";
+	return input.on_timeout === "error" ? "window" : "idle";
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

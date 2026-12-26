@@ -1,9 +1,11 @@
 import type { CredentialStore } from "@earendil-works/pi-ai";
+import type { KeyReferenceProblem } from "../core/api-key-reference-refusal.ts";
 import { AuthStorage, ReadOnlyAuthStorage } from "../core/auth-storage.ts";
 import { type CredentialAccountSummary, summarizeCredentialAccounts } from "../core/credential-accounts.ts";
 import { resolveCliModel } from "../core/model-resolver.ts";
 import { ModelRuntime } from "../core/model-runtime.ts";
 import { InMemoryCodingAgentModelsStore } from "../core/models-store.ts";
+import { AUTH_CHECK_FILE_WAIT_MS } from "../core/status-reference-reader.ts";
 import type { Args } from "./args.ts";
 import { AuthCommandError, getAuthCredential, validateAuthCommandArgs } from "./auth-command.ts";
 
@@ -19,6 +21,8 @@ export interface AuthCheckResult {
 	provider: string;
 	reason?: AuthCheckReason;
 	authType?: "api_key" | "oauth";
+	/** With `invalid_state`: why the config reference that holds the API key is not usable (senpi#9465). */
+	configReferenceReason?: KeyReferenceProblem;
 }
 
 export async function checkProviderAuth(
@@ -43,6 +47,12 @@ export async function checkProviderAuth(
 		return { status: "not_ready", provider, reason: "provider_not_found" };
 	}
 	try {
+		const configReferenceReason = await modelRuntime.apiKeyReferenceRefusal(provider, {
+			fileWaitMs: AUTH_CHECK_FILE_WAIT_MS,
+		});
+		if (configReferenceReason) {
+			return { status: "invalid", provider, reason: "invalid_state", configReferenceReason };
+		}
 		const auth = await modelRuntime.checkAuth(provider);
 		if (!auth) return { status: "not_ready", provider, reason: "credentials_not_configured" };
 		if (options.refresh && !(await modelRuntime.getAuth(provider))) {

@@ -8,7 +8,8 @@ import { spawnWithPrivateFds } from "../../private-fd-spawn.ts";
 import { Socket } from "node:net";
 import { extname } from "node:path";
 import { isBunBinary } from "../../config.ts";
-import { runtimeExecArgv } from "../../utils/runtime-exec-argv.ts";
+import { ISOLATED_CHILD_ENV, runtimeExecArgv } from "../../utils/runtime-exec-argv.ts";
+import type { HostChildRuntime } from "./host-child-runtime.ts";
 import { resolveCliMainPath } from "./host-cli-entry.ts";
 import { HOST_DAEMON_DIR_ENV } from "./host-daemon-paths.ts";
 import { HOST_INSTANCE_ID_ENV, HOST_STARTUP_EVENTS_ENV, INTERNAL_KEY_FD_ENV } from "./host-identity-env.ts";
@@ -221,12 +222,14 @@ export function keepOwnerPipe(child: ChildProcess): void {
  * through the runtime, except in compiled standalone binaries, which always
  * boot their embedded entrypoint and would parse a script path as CLI
  * arguments - there the executable itself is the CLI, so the mode flags are
- * passed directly. Exported for tests.
+ * passed directly. With `bunPath` the entry runs on that Bun at once instead of handing itself over, without this
+ * runtime's own flags, which are not Bun's (senpi#9422). Exported for tests.
  */
 export function resolveHostChildLaunch(
 	launch: SupervisorLaunch,
 	internalSocket: string,
 	compiled: boolean = isBunBinary,
+	bunPath?: string,
 ): { command: string; args: string[] } {
 	if (launch.childCommand) {
 		return {
@@ -235,9 +238,9 @@ export function resolveHostChildLaunch(
 		};
 	}
 	return {
-		command: process.execPath,
+		command: bunPath ?? process.execPath,
 		args: [
-			...(compiled ? [] : [...runtimeExecArgv(), resolveCliMainPath()]),
+			...(compiled ? [] : [...(bunPath === undefined ? runtimeExecArgv() : []), resolveCliMainPath()]),
 			"--mode",
 			"rpc",
 			"--multi-session",
@@ -301,6 +304,8 @@ export interface HostChildOptions {
 	readonly publicSocket: string;
 	/** Give the child the startup pipe and its hand-off (a coordinated start of the engine's own host, senpi#4602). */
 	readonly reportsStartup?: boolean;
+	/** Set for the engine's own host child, never for an explicit child command (`loadHostChildRuntime`). */
+	readonly runtime?: HostChildRuntime;
 	/**
 	 * The adopted engine trust generation's hand-off (`loadHostChildTrustHandOff`), empty when none was adopted. A child
 	 * that arrives without it imports trust again and re-execs, closing the startup pipe (senpi#6312).
@@ -323,6 +328,16 @@ export async function loadHostChildTrustHandOff(): Promise<HostChildOptions["tru
 	return { applyTo: (base, platform) => engineTrustHandOffEnvironment(marker, platform, base) };
 }
 
+/** The runtime of the engine's own host child. An explicit child command and a compiled binary decide for themselves. */
+export async function loadHostChildRuntime(
+	launch: SupervisorLaunch,
+	compiled: boolean = isBunBinary,
+): Promise<HostChildRuntime | undefined> {
+	if (launch.childCommand || compiled) return undefined;
+	const { resolveHostChildRuntime } = await import("./host-child-runtime.ts");
+	return resolveHostChildRuntime();
+}
+
 /**
  * The variables that bind the host child to this supervisor and its generation. The public socket is
  * passed on every platform: the child stamps it as its sessions' `host_socket`, and a host session
@@ -338,6 +353,7 @@ export function hostChildEnvironment(
 	return {
 		...(options.trustHandOff.applyTo?.(process.env, platform) ?? process.env),
 		...(launch.agentDir ? { SENPI_CODING_AGENT_DIR: launch.agentDir } : {}),
+		...(options.runtime?.marked ? { [ISOLATED_CHILD_ENV]: "1" } : {}),
 		// The child binds a PRIVATE socket, so it cannot derive this endpoint's daemon directory
 		// from what it listens on: it is told, and it claims its session paths there.
 		[HOST_DAEMON_DIR_ENV]: options.daemonDir,
@@ -359,7 +375,9 @@ export function hostChildEnvironment(
 /** Spawns the host child with the environment that binds it to this supervisor and its generation. */
 export function spawnHostChild(options: HostChildOptions): ChildProcess {
 	const { launch, internalSocket } = options;
-	const childLaunch = spawnableChildLaunch(resolveHostChildLaunch(launch, internalSocket));
+	const childLaunch = spawnableChildLaunch(
+		resolveHostChildLaunch(launch, internalSocket, isBunBinary, options.runtime?.bunPath),
+	);
 	// A shell wrapper cannot prove preservation of the private inherited handle.
 	const bootstrap = launch.presenterBootstrapFd !== undefined && !childLaunch.shell;
 	if (bootstrap) childLaunch.args.push("--mcp-presenter-fd", "4");

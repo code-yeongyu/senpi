@@ -1,54 +1,33 @@
 import { providerUrl } from "../provider-endpoints.ts";
-import type { BuiltSearchRequest, JsonObject, SearchResultItem } from "../types.ts";
+import type { BuiltSearchRequest, SearchResultItem } from "../types.ts";
 import type { BuildContext, FetchedPage, ProviderModule } from "./shared.ts";
-import { appendDomainFilters, browserHeaders, collect, getString, result } from "./shared.ts";
+import { appendDomainFilters, browserHeaders, cleanText, collect, externalResultUrl, result } from "./shared.ts";
 
-function htmlDecode(value: string): string {
-	return value
-		.replace(/&#x([0-9a-f]+);/gi, (_match, hex: string) => String.fromCodePoint(Number.parseInt(hex, 16)))
-		.replace(/&#(\d+);/g, (_match, decimal: string) => String.fromCodePoint(Number.parseInt(decimal, 10)))
-		.replaceAll("&nbsp;", " ")
-		.replaceAll("&amp;", "&")
-		.replaceAll("&quot;", '"')
-		.replaceAll("&#39;", "'")
-		.replaceAll("&lt;", "<")
-		.replaceAll("&gt;", ">");
-}
+const DUCKDUCKGO_HOME_URL = "https://html.duckduckgo.com/";
 
-function stripHtml(value: string): string {
-	return htmlDecode(
-		value
-			.replace(/<[^>]*>/g, "")
-			.replace(/\s+/g, " ")
-			.trim(),
-	);
-}
-
-function duckDuckGoResultUrl(rawHref: string): string | undefined {
-	const decodedHref = htmlDecode(rawHref);
-	const absoluteHref = decodedHref.startsWith("//") ? `https:${decodedHref}` : decodedHref;
-	let url: URL;
+/** A result links through DuckDuckGo's own redirect, which carries the page's address in `uddg`. */
+function duckDuckGoResultUrl(href: string | null | undefined): string | undefined {
+	if (!href) return undefined;
+	let target: string;
 	try {
-		url = new URL(absoluteHref);
+		const url = new URL(href, DUCKDUCKGO_HOME_URL);
+		target = url.searchParams.get("uddg") ?? url.href;
 	} catch {
 		return undefined;
 	}
-	const redirected = url.searchParams.get("uddg");
-	return redirected ?? absoluteHref;
+	return externalResultUrl(target, DUCKDUCKGO_HOME_URL, ["duckduckgo.com"]);
 }
 
-function normalizeDuckDuckGoHtml(html: string): SearchResultItem[] {
-	const matches = [...html.matchAll(/<a\b[^>]*class="[^"]*result__a[^"]*"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/g)];
-	const snippets = [...html.matchAll(/<a\b[^>]*class="[^"]*result__snippet[^"]*"[^>]*>([\s\S]*?)<\/a>/g)].map(
-		(match) => stripHtml(match[1] ?? ""),
-	);
-	return collect(
-		matches.map((match, index) => {
-			const title = stripHtml(match[2] ?? "");
-			const url = duckDuckGoResultUrl(match[1] ?? "");
-			return result(title, url, snippets[index]);
-		}),
-	);
+function normalizeDuckDuckGoHtml(document: Document): SearchResultItem[] {
+	const items: Array<SearchResultItem | null> = [];
+	for (const row of document.querySelectorAll(".result__body")) {
+		const anchor = row.querySelector("a.result__a");
+		const url = duckDuckGoResultUrl(anchor?.getAttribute("href"));
+		items.push(
+			result(cleanText(anchor?.textContent), url, cleanText(row.querySelector("a.result__snippet")?.textContent)),
+		);
+	}
+	return collect(items);
 }
 
 /**
@@ -72,7 +51,7 @@ export const duckDuckGoHtmlProvider: ProviderModule = {
 			url: providerUrl(config),
 			init: {
 				method: "POST",
-				headers: browserHeaders("https://html.duckduckgo.com/", {
+				headers: browserHeaders(DUCKDUCKGO_HOME_URL, {
 					"Content-Type": "application/x-www-form-urlencoded",
 				}),
 			},
@@ -80,7 +59,5 @@ export const duckDuckGoHtmlProvider: ProviderModule = {
 		};
 	},
 	detectChallenge: detectDuckDuckGoChallenge,
-	normalizeResponse(data: JsonObject): SearchResultItem[] {
-		return normalizeDuckDuckGoHtml(getString(data.html) ?? "");
-	},
+	normalizeDocument: normalizeDuckDuckGoHtml,
 };

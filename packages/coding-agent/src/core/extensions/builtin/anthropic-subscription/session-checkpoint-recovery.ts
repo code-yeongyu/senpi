@@ -19,7 +19,7 @@ type CheckpointLookup = {
 /**
  * The newest mapped boundary strictly before `binding.sentCount` that lies inside the
  * hash-proven prefix AND exists in the SDK transcript of the same session as a top-level
- * assistant. Never guesses the transcript's latest assistant: only boundaries this
+ * row. Never guesses the transcript's latest assistant: only boundaries this
  * lineage mapped are candidates. The config-dir lane (per-account transcript roots) and
  * an unreadable or foreign transcript fail closed (senpi#1973); the claude-cli lane reads
  * the shared root its account dirs link to (senpi#4436).
@@ -47,9 +47,7 @@ export async function earlierVerifiedCheckpoint(input: CheckpointLookup): Promis
 	}
 	if (messages.some((message) => message.session_id !== binding.sdkSessionId)) return undefined;
 	const available = new Set(
-		messages
-			.filter((message) => message.type === "assistant" && message.parent_tool_use_id === null)
-			.map((message) => message.uuid),
+		messages.filter((message) => message.parent_tool_use_id === null).map((message) => message.uuid),
 	);
 	const candidate = candidates.find(([, uuid]) => available.has(uuid));
 	if (!candidate) return undefined;

@@ -79,17 +79,21 @@ export function packedSenpi({ packed, dir }) {
 	return { dependencies: { [SENPI]: spec(SENPI) }, overrides: Object.fromEntries(overrides) };
 }
 
-/** Ask the senpi installed in `dir` for its shells. Git Bash is looked up below `programFiles`. */
+/**
+ * Ask the senpi installed in `dir` for its shells. Git Bash is looked up below `programFiles`, which the script sets
+ * itself: on Windows, one passed in `env` did not reach the child, which saw the machine's own.
+ */
 function askLocator({ dir, programFiles }) {
 	const script = join(dir, "locate.mjs");
 	writeFileSync(
 		script,
 		`import { getShellConfig, locateBundledWindowsShell } from "${SENPI}";
+process.env.ProgramFiles = ${JSON.stringify(programFiles)};
 const { kind, bash } = locateBundledWindowsShell();
 console.log(JSON.stringify({ arch: process.arch, kind, bash, shell: getShellConfig().shell }));
 `,
 	);
-	const env = { ...process.env, ProgramFiles: programFiles };
+	const env = { ...process.env };
 	for (const name of ["SENPI_WINDOWS_SHELL", "SENPI_GIT_BASH_PATH"]) delete env[name];
 	return JSON.parse(execFileSync(process.execPath, [script], { cwd: dir, env, encoding: "utf8" }));
 }

@@ -136,7 +136,7 @@ export function closeMarkedSession(host: SessionTeardownHost, handle: string): P
 	const graceful = (async (): Promise<void> => {
 		await previousLifecycle;
 		try {
-			await entry.runtime?.session.abort({ cause: entry.closeCause });
+			await entry.runtime?.session.abort({ cause: entry.closeCause, closing: true });
 		} catch (cause) {
 			reportDetachedFailure(handle, cause);
 		}

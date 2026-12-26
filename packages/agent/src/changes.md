@@ -1,3 +1,117 @@
+## 2026-12-25 - The harness summary counts its retained answers (senpi#9666)
+
+### What changed
+
+- `packages/agent/src/harness/session/context.ts`: a projected compaction summary carries `retainedAnswers`, counted from its retained tail.
+- `packages/agent/src/harness/messages.ts`: `convertToLlm` passes it on.
+
+### Why
+
+- The retained tail follows the summary here too, and only the record tells how much of it there is.
+
+### Why an extension could not handle it
+
+- The harness projects the session itself.
+
+### Expected merge conflict zones
+
+- LOW: the `compaction` case in `context.ts` and the `compactionSummary` case in `messages.ts`.
+
+## 2026-12-23 - The proxy stream reads a streamed tool argument once (senpi#9550)
+
+### What changed
+
+- `packages/agent/src/proxy.ts`: `streamProxy` owns a map of the open calls' parsers, passes it to `processProxyEvent`, and settles the open calls when the connection drops, fails or is aborted.
+- `packages/agent/src/proxy-event-reducer.ts`: `toolcall_delta` appends only the new piece, `message_tool_arguments_reset` replaces the parser's text, and `toolcall_end`, `done` and `error` take the arguments from one full parse.
+
+### Why
+
+- Every piece parsed all of the text so far.
+
+### Why an extension could not handle it
+
+- The proxy client rebuilds the message inside the agent package.
+
+### Expected merge conflict zones
+
+- LOW: the `processProxyEvent` call and the two failure paths in `proxy.ts`.
+
+## 2026-12-23 - The bundled shell error fits how the shell was installed (senpi#9554)
+
+### What changed
+
+- `packages/agent/src/harness/env/windows-bash.ts`: `locateBundledShell` takes `install` (`npm`, `unpacking` or `archive`) and records it on a failure; a shell found in its package is always `npm`. `noBashShellMessage` gives each kind its own way out: reinstall, delete the folder and restart, or extract the release archive again. The `npm` wording and the lookup order are unchanged.
+
+### Why
+
+- A binary has no optional dependencies, so the old advice could not restore its shell. Nothing unpacks a release archive again, so its user needs other advice than omo's.
+
+### Why an extension could not handle it
+
+- The harness resolves its shell below the extension API.
+
+### Expected merge conflict zones
+
+- LOW: `noBashShellMessage` and `BundledShellFailure` in `windows-bash.ts`.
+
+## 2026-12-23 - A WSL launcher without a distribution no longer hides the bundled shell (senpi#9497)
+
+### What changed
+
+- `packages/agent/src/harness/env/windows-bash.ts`: `mayHaveWslDistribution` reads once per process whether the registry names a default WSL distribution.
+- `packages/agent/src/harness/env/shell-config.ts`: when the `bash.exe` on PATH is the WSL launcher and a bundled shell is usable, the launcher is kept only if WSL may have a distribution.
+
+### Why
+
+- Windows can have the launcher without any distribution. Every command then failed although the bundled shell was installed.
+
+### Why an extension could not handle it
+
+- The harness resolves its shell below the extension API.
+
+### Expected merge conflict zones
+
+- LOW: the PATH step of `getShellConfig` in `shell-config.ts`.
+
+## 2026-12-22 - One WSL launcher rule, and the no-shell error starts with what helps (senpi#9159)
+
+### What changed
+
+- `packages/agent/src/harness/env/windows-bash.ts`: exports `getBashShellConfig`, the one place that decides which bash reads its command from stdin. `noBashShellMessage` lists the reinstall with optional dependencies first when the bundled shell is missing. When it is present but unusable, or no bundled shell is built for the host, Git for Windows stays first. No option was removed.
+- `packages/agent/src/harness/env/shell-config.ts`: uses that helper instead of its own copy. The lookup order is unchanged.
+
+### Why
+
+- The rule existed twice, and the error sent a user whose bundled shell was only left out to another download first.
+
+### Why an extension could not handle it
+
+- The harness resolves its shell below the extension API.
+
+### Expected merge conflict zones
+
+- LOW: `getBashShellConfig` and `ShellConfig`, removed from `shell-config.ts`.
+
+## 2026-12-22 - The Node harness finds the bundled Windows shell (senpi#9395)
+
+### What changed
+
+- `packages/agent/src/harness/env/nodejs.ts`: `NodeExecutionEnv` takes a `locateBundled` option and hands it to the shell lookup; `getShellEnv` moved to `shell-config.ts`.
+- `packages/agent/src/harness/env/shell-config.ts`: follows the harness order of `specs/tla/shell-resolve.tla.ts`. It no longer reads `SENPI_GIT_BASH_PATH`, uses the supplied locator, and returns an unknown `SENPI_WINDOWS_SHELL` value as `shell_unavailable` instead of throwing.
+- `packages/agent/src/harness/env/windows-bash.ts`: new `explicitWindowsShell`, the one place that answers an explicit `SENPI_WINDOWS_SHELL` for every caller.
+
+### Why
+
+- The harness passed no pin, so it could never find the bundled shell, and it had started to read an override it never read before.
+
+### Why an extension could not handle it
+
+- The harness resolves its shell below the extension API.
+
+### Expected merge conflict zones
+
+- LOW: the `NodeExecutionEnv` constructor and the removed `getShellEnv` in `nodejs.ts`.
+
 ## 2026-12-21 - Add append-only structured compaction chunks (senpi#9268)
 
 ### What changed

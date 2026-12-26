@@ -61,9 +61,11 @@ The behaviours below are all on by default. Each has a switch, listed with its d
 
 When the context comes within the lead of the threshold, senpi starts writing the summary in the background while the turn goes on. Once the threshold is reached, the finished summary is applied, so the session does not stop to write one.
 
+A run that is already going is compacted only when it crosses the reserve limit. senpi therefore checks after each step that used tools, and starts the summary once the context is within two leads of that limit. At the limit the summary covers the conversation up to the point where it was started, and everything after that point is kept word for word. If that, with the finished summary counted, would leave the context too close to the threshold or over the limit, senpi writes a new summary instead.
+
 The lead is 12.5% of the threshold. `speculativeLeadTokens` replaces that figure. Either way the lead stays between 8192 and 32768 tokens.
 
-No background summary starts on a model that compacts through OpenAI's remote compaction route, or while automatic compaction is paused after repeated failures. With `speculativeEnabled: false` none starts at all, and a prompt that reaches the threshold waits while the summary is written.
+No background summary starts on a model that compacts through OpenAI's remote compaction route, or while automatic compaction is paused after repeated failures. During a run, none starts with `enabled: false` either, on a Cursor model, or on a window so small that what the run adds until the limit would not fit after the compaction (below about 75,000 tokens with the default settings). With `speculativeEnabled: false` none starts at all, and a prompt that reaches the threshold waits while the summary is written.
 
 `enabled: false` does not stop background summaries. With threshold compaction off, such a summary is written and paid for but not applied at the threshold, so set `speculativeEnabled: false` together with `enabled: false`.
 

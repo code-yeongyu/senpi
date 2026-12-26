@@ -187,7 +187,7 @@ interface HostOpens {
  * A restored session can be listed before its host has finished opening it. Queue that host's
  * next open behind this one, then let it take its own lock and read the marker again (senpi#9003).
  */
-async function queueOpen(host: HostOpens, id: string, unavailable: () => RetirementFault): Promise<() => void> {
+async function queueOpen(host: HostOpens, id: string, unavailable: () => Error): Promise<() => void> {
 	host.signal?.throwIfAborted();
 	const current = host.pending.get(id);
 	const waiters = current ?? new Set<() => void>();
@@ -218,6 +218,16 @@ async function queueOpen(host: HostOpens, id: string, unavailable: () => Retirem
 	} finally {
 		clearTimeout(timer);
 	}
+}
+
+/**
+ * Waits for the open of `id` this host is running, whoever started it, and changes nothing (senpi#9599). It returns at
+ * once when none runs, and also when the open fails or outlasts `graceMs`: the caller looks at what is loaded then.
+ */
+export async function afterRunningOpen(host: HostOpens, id: string): Promise<void> {
+	if (!host.pending.has(id)) return;
+	const leave = await queueOpen(host, id, () => new Error("the open is still running")).catch(() => undefined);
+	leave?.();
 }
 
 /** Serialize retirement and physical open for this durable identity across independent processes. */

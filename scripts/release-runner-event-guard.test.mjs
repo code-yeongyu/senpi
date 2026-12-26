@@ -20,7 +20,7 @@ function checkPublishBoundary({ permissions, jobs }) {
 		assert.equal(jobs[name]["runs-on"], "ubuntu-latest", "npm requires GitHub-hosted runners");
 		assert.deepEqual(jobs[name].permissions, { actions: "read", contents: "read", "id-token": "write" });
 	}
-	assert.equal(jobs.stamp["runs-on"], "instabox-large", "stamp requires a dedicated runner");
+	assert.equal(jobs.stamp["runs-on"], "ubuntu-latest", "stamp requires a fresh GitHub-hosted runner");
 	assert.deepEqual(jobs.stamp.permissions, { actions: "read", checks: "read", contents: "read" });
 }
 
@@ -34,7 +34,7 @@ describe("release runner and event guard", () => {
 		assert.deepEqual(Object.keys(release.on), ["workflow_dispatch"]);
 		assert.equal(release.on.workflow_dispatch.inputs["publish-only"].type, "boolean");
 		checkPublishBoundary(release);
-		// senpi#7894: pack builds the tarballs on InstaBox; release only verifies and publishes them.
+		// senpi#7894: pack builds the tarballs; release only verifies and publishes them.
 		assert.deepEqual(publisher.needs, ["native-prebuilds", "pack"]);
 		// A command line that names --dry-run itself never publishes; the stamp job's dry-run proof is the only one.
 		const runsIn = (pattern) => Object.entries(release.jobs)
@@ -74,33 +74,33 @@ describe("release runner and event guard", () => {
 			delete missing.jobs[name].permissions["id-token"];
 			assert.throws(() => checkPublishBoundary(missing), /only the publishers may mint/);
 		}
-		const hostedStamp = structuredClone(release);
-		hostedStamp.jobs.stamp["runs-on"] = "ubuntu-latest";
-		assert.throws(() => checkPublishBoundary(hostedStamp), /stamp requires a dedicated runner/);
+		const movedStamp = structuredClone(release);
+		movedStamp.jobs.stamp["runs-on"] = "instabox-large";
+		assert.throws(() => checkPublishBoundary(movedStamp), /stamp requires a fresh GitHub-hosted runner/);
 		const elevated = structuredClone(release);
 		elevated.jobs.stamp.permissions["id-token"] = "write";
 		assert.throws(() => checkPublishBoundary(elevated), /only the publishers may mint/);
 	});
 
-	it("keeps every other release job on dedicated runners, and only the token checks and the push on GitHub", () => {
+	it("keeps every other release job on GitHub-hosted Ubuntu", () => {
 		assert.equal(prebuilds.uses, "./.github/workflows/native-prebuilds.yml");
 		assert.deepEqual(Object.fromEntries(Object.entries(others).map(([name, other]) => [name, other["runs-on"]])), {
-			"require-version": "instabox-small",
-			pack: "instabox-large",
-			stamp: "instabox-large",
+			"require-version": "ubuntu-latest",
+			pack: "ubuntu-latest",
+			stamp: "ubuntu-latest",
 			"push-release": "ubuntu-latest",
 			"push-credential": "ubuntu-latest",
 			"shell-release": "ubuntu-latest",
-			"shell-verify": "instabox-small",
-			preflight: "instabox-small",
-			"forced-rest": "instabox-large",
-			"forced-shard": "instabox-large",
-			"finalize-github-release": "instabox-small",
-			"verify-npm-readback": "instabox-small",
+			"shell-verify": "ubuntu-latest",
+			preflight: "ubuntu-latest",
+			"forced-rest": "ubuntu-latest",
+			"forced-shard": "ubuntu-latest",
+			"finalize-github-release": "ubuntu-latest",
+			"verify-npm-readback": "ubuntu-latest",
 		});
 	});
 
-	it("runs Build Binaries' release jobs on dedicated runners, starts it only from a v* tag or a dispatch, and mints no OIDC token", () => {
+	it("runs Build Binaries' release jobs on GitHub-hosted Ubuntu, starts it only from a v* tag or a dispatch, and mints no OIDC token", () => {
 		const binaries = workflow("build-binaries.yml");
 		assert.deepEqual(Object.keys(binaries.on).sort(), ["push", "workflow_dispatch"]);
 		assert.deepEqual(binaries.on.push, { tags: ["v*"] });
@@ -111,10 +111,10 @@ describe("release runner and event guard", () => {
 		}
 		const released = ["build", "stage-github-release", "publish-npm", "finalize-release"];
 		assert.deepEqual(Object.fromEntries(released.map((name) => [name, binaries.jobs[name]["runs-on"]])), {
-			build: "instabox-large",
-			"stage-github-release": "instabox-small",
-			"publish-npm": "instabox-small",
-			"finalize-release": "instabox-small",
+			build: "ubuntu-latest",
+			"stage-github-release": "ubuntu-latest",
+			"publish-npm": "ubuntu-latest",
+			"finalize-release": "ubuntu-latest",
 		});
 	});
 
@@ -126,9 +126,8 @@ describe("release runner and event guard", () => {
 		}
 	});
 
-	// senpi#7894: every run of this repository (Release, Build Binaries, its own push or dispatch, a same-repository pull
-	// request) builds the Linux prebuilds on InstaBox; macOS and Windows rows keep their own runner.
-	it("routes the Linux native prebuilds of every trusted run to InstaBox", () => {
+	// The release path never waits for InstaBox; macOS and Windows rows keep their own runner.
+	it("builds the Linux native prebuilds of every run on GitHub-hosted Ubuntu", () => {
 		const targets = JSON.parse(readFileSync(new URL("./native-prebuild-targets.json", import.meta.url), "utf8"));
 		const callers = [release.name, workflow("build-binaries.yml").name, native.name];
 		for (const [label, context] of Object.entries(RUNNER_CONTEXTS)) {
@@ -137,20 +136,20 @@ describe("release runner and event guard", () => {
 				const github = { ...context, workflow: caller };
 				for (const [name, job] of Object.entries(native.jobs)) {
 					if (name === "build") continue;
-					assert.equal(runnerFor(job, { github }), trusted ? "instabox-small" : "ubuntu-latest", `${name} ${label} ${caller}`);
+					assert.equal(runnerFor(job, { github }), "ubuntu-latest", `${name} ${label} ${caller}`);
 				}
 				for (const matrix of targets) {
-					const expected = !trusted ? "ubuntu-latest" : matrix.node_platform === "linux" ? "instabox-large" : matrix.runner;
+					const expected = !trusted || matrix.node_platform === "linux" ? "ubuntu-latest" : matrix.runner;
 					assert.equal(runnerFor(native.jobs.build, { github, matrix }), expected, `${matrix.artifact} ${label} ${caller}`);
 				}
 			}
 		}
 	});
 
-	it("smoke-tests the Ubuntu row on InstaBox under its unchanged ubuntu-latest name", () => {
+	it("smoke-tests each platform on its own hosted runner", () => {
 		const smoke = workflow("build-binaries.yml").jobs["smoke-test-binaries"];
 		assert.deepEqual(smoke.strategy.matrix.runner, ["ubuntu-latest", "macos-latest", "windows-latest"]);
 		const resolved = Object.fromEntries(smoke.strategy.matrix.runner.map((runner) => [runner, runnerFor(smoke, { matrix: { runner } })]));
-		assert.deepEqual(resolved, { "ubuntu-latest": "instabox-small", "macos-latest": "macos-latest", "windows-latest": "windows-latest" });
+		assert.deepEqual(resolved, { "ubuntu-latest": "ubuntu-latest", "macos-latest": "macos-latest", "windows-latest": "windows-latest" });
 	});
 });

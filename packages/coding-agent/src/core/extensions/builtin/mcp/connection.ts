@@ -10,7 +10,7 @@ import type {
 	ServerConnectionStateChangedEvent,
 	ServerConnectionToolsChangedEvent,
 } from "./connection-types.ts";
-import { diagnoseCapturedMcpConnectFailure, diagnoseMcpConnectFailure } from "./diagnose.ts";
+import { diagnoseCapturedMcpConnectFailure, diagnoseMcpConnectFailure, type McpDiagnosticReruns } from "./diagnose.ts";
 import { ConnectError } from "./errors.ts";
 import { legacyMcpFormEligible } from "./elicitation.ts";
 import { isModernMcpClient, legacyMcpFormsAdvertised } from "./modern/request.ts";
@@ -66,6 +66,8 @@ export class ServerConnection {
 	#renegotiatingForms: Promise<Client> | undefined;
 	#stopFormReadiness: (() => void) | undefined;
 	#lastError: Error | undefined;
+	/** Outlives renew(): automatic reconnects of a crashing server share one diagnostic rerun. */
+	#diagnosticReruns: McpDiagnosticReruns = {};
 	/** Outlives renew(): later connects skip the era probe while it holds (D-36). */
 	readonly #era = new McpEraMemory();
 	#skippedTools: ReadonlyMap<string, string> = new Map();
@@ -147,6 +149,17 @@ export class ServerConnection {
 	isSupersededConnectFailure(error: unknown): boolean {
 		const generation = error instanceof Error ? this.#failedConnectGenerations.get(error) : undefined;
 		return generation !== undefined && generation !== this.#generation;
+	}
+
+	/** The next failure reruns the server for its message: after a connect, or when a person asks for the current reason. */
+	forgetDiagnosis(): void {
+		// A new object, so a rerun still in flight for a superseded attempt cannot fill it.
+		this.#diagnosticReruns = {};
+	}
+
+	/** The next connect probes again: a person asks for a fresh start. */
+	forgetEra(): void {
+		this.#era.forget();
 	}
 
 	refreshCapturedDiagnostics(): void {
@@ -436,13 +449,16 @@ export class ServerConnection {
 				this.markNeedsAuth(authError);
 				throw authError;
 			}
-			const connectError = await diagnoseMcpConnectFailure({
-				config: this.#config,
-				cause: error instanceof Error ? error : new Error(String(error)),
-				env: this.#env,
-				logger: this.#logger,
-				serverName: this.serverName,
-			});
+			const connectError = await diagnoseMcpConnectFailure(
+				{
+					config: this.#config,
+					cause: error instanceof Error ? error : new Error(String(error)),
+					env: this.#env,
+					logger: this.#logger,
+					serverName: this.serverName,
+				},
+				this.#diagnosticReruns,
+			);
 			if (generation !== this.#generation) {
 				throw this.#connectError(`MCP server ${this.serverName} connect was superseded`, "connect", true);
 			}
@@ -456,6 +472,7 @@ export class ServerConnection {
 		if (this.#pendingConnection === connection) this.#pendingConnection = undefined;
 		this.#connection = connection;
 		this.#lastError = undefined;
+		this.forgetDiagnosis();
 		// Subscribe to list_changed on the fresh client (even if the server never
 		// declared the capability) so dynamic catalog updates reach the service.
 		subscribeMcpListChanged(connection.client, () => this.markToolsChanged());

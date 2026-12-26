@@ -232,7 +232,7 @@ Context cuts, skipped files, and compacted or omitted skills share the "Context 
 | `compaction.reserveTokens` | number | `16384` | Tokens reserved for LLM response |
 | `compaction.keepRecentTokens` | number | `20000` | Recent tokens to keep (not summarized) |
 | `compaction.reserveScalingEnabled` | boolean | `true` | Raise the reserve on large windows to the larger of `reserveTokens` and 4% of the context window (at most 49152). `false` uses `reserveTokens` as written |
-| `compaction.model` | string | - | `"provider/modelId"` that writes the summary instead of the session model. An unknown, malformed, spent or credential-less value falls back to the session model |
+| `compaction.model` | string | - | `"provider/modelId"` that writes the summary instead of the session model. An unknown, malformed, spent or credential-less value falls back to the session model. A session opened with its own fallback chain also ignores a model outside that chain |
 | `compaction.speculativeEnabled` | boolean | `true` | Write the summary in the background shortly before the threshold, so compaction does not stop the turn to write it |
 | `compaction.speculativeLeadTokens` | number | 12.5% of the threshold | How many tokens before the threshold the background summary starts. Always held between 8192 and 32768 |
 | `compaction.speculativeCooldownMs` | number | `30000` | Minimum time after a background summary finishes before an idle session rebuilds one that no longer fits |
@@ -313,6 +313,7 @@ See [compaction.md](compaction.md#proactive-compaction) for how each of these be
 | `fallback.circuitCooldownMs` | number | `60000` | First circuit-breaker cooldown for a chain entry that failed out of its chain; doubles on each consecutive failure; `0` disables the breaker |
 | `fallback.circuitMaxCooldownMs` | number | `1800000` | Ceiling for the doubled circuit-breaker cooldown (30 minutes) |
 | `retry.maxAgentDelayMs` | number | `60000` | Hard ceiling on agent-level retry delay (60s), applied after the retry profile and jitter |
+| `retry.maxSameModelWaitMs` | number | `300000` | Total provider attempt time one turn may spend on failed attempts of one model at one thinking level (retry backoff delays excluded, rate-limited attempts included) before trying the fallback chain, when a fallback candidate is available; `0` disables. Every fallback entry starts with a fresh budget. A silent provider with a fallback falls back after one stream-start window instead of `(maxRetries + 1)` windows; with no available fallback the retry-count budget is spent as before |
 | `retry.hintedWaitCapMs` | number | `300000` | Longest rate-limit wait served on the same model (5 minutes); see [Rate-limit waits](#rate-limit-waits) |
 | `retry.probeBackMaxMs` | number | `3600000` | Rate-limit wait from which the primary is no longer probed in the background (1 hour); see [Rate-limit waits](#rate-limit-waits) |
 | `retry.providers` | object | - | Per-provider retry budget, keyed by provider id; see [Per-provider retry budget](#per-provider-retry-budget) |
@@ -324,9 +325,9 @@ See [compaction.md](compaction.md#proactive-compaction) for how each of these be
 | `retry.provider.maxRetries` | number | `0` | Provider/SDK retry attempts |
 | `retry.provider.maxRetryDelayMs` | number | `60000` | Max server-requested delay honored on the same model before the fallback chain engages (60s) |
 
-A server-requested retry delay at or below `retry.provider.maxRetryDelayMs` is honored on the same model. A longer delay means the model is unavailable rather than busy, so Senpi engages the configured fallback chain instead of waiting, suppressing the primary for the requested duration; the turn fails with an informative error only when no chain candidate can take over.
+A server-requested retry delay at or below `retry.provider.maxRetryDelayMs` is honored on the same model. A longer delay means the model is unavailable rather than busy, so Senpi engages the configured fallback chain instead of waiting, suppressing the primary for the requested duration. When no chain candidate can take over, Senpi waits as long as the server asks, up to 30 minutes, and sends the request again; a longer wait ends the turn at once with the time the wait is over. A wait of a minute or more is shown as `Waiting until 14:35`.
 
-Agent-level retries use exponential backoff shaped by the retry profile and capped by `retry.maxAgentDelayMs`, so long retry runs stay responsive after prolonged outages.
+Agent-level retries use exponential backoff shaped by the retry profile and capped by `retry.maxAgentDelayMs`, so long retry runs stay responsive after prolonged outages. The default cap does not shorten a wait the server asked for; a cap you set yourself does.
 
 After an exact provider stream/transport timeout, `retry.provider.streamRetryTimeoutMs` caps the retry's first
 provider request and defers queued user input from that request. The cap applies only to stream guards that are
@@ -364,7 +365,7 @@ When a provider answers a rate limit (429) with a wait time, two settings decide
 | Longer than that, below `retry.probeBackMaxMs` | The turn moves to the fallback chain at once, and Senpi probes the primary in the background, first at half the wait, so the session can return to it |
 | `retry.probeBackMaxMs` or longer | The turn moves to the fallback chain at once, with no background probe |
 
-A rate limit that carries no wait time moves to the fallback chain at once. When no fallback candidate can take over, it is retried on the same model with the normal backoff, waits in the middle row are served on the same model, shortened to `retry.hintedWaitCapMs`, and waits in the last row fail the turn with the time the limit lifts.
+A rate limit that carries no wait time moves to the fallback chain at once. When no fallback candidate can take over, it is retried on the same model with the normal backoff. A longer wait without a usable fallback candidate is served in full on the same model, up to 30 minutes; above that the turn fails at once with the time the limit lifts.
 
 A lower `retry.hintedWaitCapMs` leaves a rate-limited model sooner, which spends the fallback model's quota instead of your time. `retry.probeBackMaxMs` must be larger than `retry.hintedWaitCapMs`; otherwise both go back to their defaults. A provider whose own retry profile keeps rate limits on the retry budget does not use these tiers.
 

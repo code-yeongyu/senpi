@@ -279,18 +279,12 @@ describe("issue #723 claude-sdk-oauth stream-start-timeout retry continuity", ()
 		expect((await stalled).stopReason).toBe("aborted");
 
 		const retry = await runTurn(turn1);
-		const coldSeeds = submissions.filter((send) => send.flattened);
-
 		// Sub-defect (d): a first turn has no assistant boundary to fork at, so the
 		// retry must re-seed - but exactly ONCE per attempt (never a storm), and
 		// byte-identically, so the provider serves the repeat from prefix cache
 		// instead of re-billing the write.
 		expect(retry.stopReason).toBe("stop");
-		expect({ coldSeedSends: coldSeeds.length, attempts: submissions.length }).toEqual({
-			coldSeedSends: 2,
-			attempts: 2,
-		});
-		expect(new Set(coldSeeds.map((send) => send.text)).size).toBe(1);
+		expect(submissions.map((send) => send.text)).toEqual(["first", "first"]);
 		// Sub-defect (e): the retry is attributed to the same-turn timeout retry, not
 		// to a fresh unexplained bootstrap.
 		expect(continuityKinds(retry.diagnostics)).toEqual(["flatten"]);

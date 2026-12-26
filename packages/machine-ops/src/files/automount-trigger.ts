@@ -16,10 +16,10 @@ export interface MountView {
 	readonly caseInsensitive: boolean;
 }
 
-const segmentsOf = (path: string): string[] => path.split(sep).filter((segment) => segment.length > 0);
+export const segmentsOf = (path: string): string[] => path.split(sep).filter((segment) => segment.length > 0);
 
 /** How many segments of `path` `root` covers, or undefined when `path` is not `root` or below it. */
-function depthWithin(root: string, path: readonly string[], caseInsensitive: boolean): number | undefined {
+export function depthWithin(root: string, path: readonly string[], caseInsensitive: boolean): number | undefined {
 	const fold = (segment: string): string => (caseInsensitive ? segment.normalize("NFC").toLowerCase() : segment);
 	const rootSegments = segmentsOf(root);
 	if (rootSegments.length > path.length) return undefined;

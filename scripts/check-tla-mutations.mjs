@@ -10,14 +10,20 @@ const faults = {
 		[
 			"if (parent !== \"joiningChild\" || child !== \"exited\") return",
 			"if (parent !== \"joiningChild\") return",
-			"catchableExitReapsChildFirst",
+			"invariant_catchableExitReapsChildFirst",
 			"parentExitsAfterJoin"
 		],
 		[
-			"if (pipeClosed || parent === \"sigkilled\" || parent === \"exitedCatchable\") {",
+			"if (child !== \"arming\" || !watchdogArmed) return",
+			"if (child !== \"arming\") return",
+			"invariant_workNeedsArmedWatchdog",
+			"childStartsWork"
+		],
+		[
+			"if (parent === \"sigkilled\") {",
 			"if (false) {",
-			"noPostDeathWrites",
-			"childArmsLifetimeWatch"
+			"invariant_noWorkStartsAfterParentDeath",
+			"childStartsWork"
 		]
 	],
 	"eval-binding-lifecycle": [
@@ -41,6 +47,15 @@ const faults = {
 		['if (input !== "withdrawn")', "if (true)", "withdrawalWins", "releaseKeptInput"],
 		["released = true", "released = true; return", "keptInputStarts", "releaseKeptInput"],
 		["admissionHeld = true", "admissionHeld = true; return", "keptInputStarts", "admit"],
+	],
+	"queued-input-record": [
+		['if (input === "queued" && work === "idle"', 'if (false && input === "queued" && work === "idle"', "noStrandedInput", "checkQueue"],
+		[' && otherStart !== "pending") deliver()', ") deliver()", "checkLeavesPendingStart", "checkQueue"],
+		["  deliveries++\n", "  deliveries += 2\n", "deliveredAtMostOnce", "lastLook"],
+	],
+	"shell-path-question": [
+		["approved = yes", "approved = false", "opensOnlyWhatWasAnswered", "answer"],
+		["phase = asks ?", "phase = false ?", "opensOnlyWhatWasAnswered", "finish"],
 	],
 	"extension-import-edits": [
 		["cursor = end", "cursor = start + replacement", "originalCoordinates", "edit"],
@@ -98,7 +113,7 @@ const faults = {
 		["rejected = true", "rejected = true; waiting = true", "visibleWait", "rejectAdmission"],
 		["rejected = true", "rejected = true; pendingResponse = true", "responseOwnedBySchedule", "rejectAdmission"],
 	],
-	"shell-resolve": [['return bundled === "ok" ? "bundled" : "error"', 'return "bundled"', "onlyVerifiedArtifactRuns", "resolve"]],
+	"shell-resolve": [['return bundled === "ok" ? "bundled" : "error"', 'return "bundled"', "onlyVerifiedArtifactRuns", "resolve"], ...[["git", "missingShellIsReinstalledFirst"], ["reinstall", "unusableShellIsReplacedFirst"]].map(([first, rule]) => ['return bundled === "absent" ? "reinstall" : "git"', `return "${first}"`, rule, "resolve"])],
 	"shell-pin-chain": [
 		["built[arch] = pinned", "built[arch] = tagAt", "publishedMatchesPin", "publish"],
 		['  if (green[from] === "none") return\n', "", "npmBytesWereTested", "npmPublish"],
@@ -176,7 +191,8 @@ const faults = {
 		[" || running !== 0", "", "serialRebuild", "begin"],
 		["if (disposedAt >= 0)", "if (false)", "noStartAfterDisposal", "begin"],
 		["captured = current", "captured = 1", "retireCurrent", "finish"],
-		["recovered++", "", "restartOnLoadFailure", "finish"],
+		["if (shut === 1) recovered++", "", "shutRunnerIsAnswered", "finish"],
+		["if (shut === 1) recovered++", "recovered++", "shutRunnerIsAnswered", "finish"],
 		['  tail = "ready"', '  tail = loadFailed ? "rejected" : "ready"', "tailAcceptsNext", "finish"],
 		["work++", "", "barrierCoversTail", "admit"],
 	],
@@ -317,6 +333,18 @@ faults["shell-prebuild-gate"] = [
 	['gitFree.arm64 !== "full") return', 'gitFree.arm64 === "pending") return', "acceptedIsScannedAndConformed", "accept"],
 ];
 
+faults["shell-proof-gate"] = [
+	['diff === "shellFile" || diff === "shellLockEntry"\n  selected', 'diff === "shellFile"\n  selected', "mergedShellChangeIsProven", "merge"],
+	['diff === "shellFile" || diff === "shellLockEntry"\n  selected', 'diff !== "unrelated"\n  selected', "unrelatedStartsNoWindows", "schedule"],
+	['written === "lost" ? "missing"', 'written === "lost" ? "false"', "mergedShellChangeIsProven", "merge"],
+	['full || selected !== "false" ? "running"', 'full || selected === "true" ? "running"', "conditionSkipsOnlyUnselected", "schedule"],
+	['full || selected !== "false" ? "running"', 'selected !== "false" ? "running"', "conditionSkipsOnlyUnselected", "schedule"],
+	['!full && selected === "false"\n  if', '!full && selected !== "true"\n  if', "mergedWithoutDecisionIsProven", "merge"],
+	['!full && selected === "false"\n  if', '!full && selected !== "missing"\n  if', "mergedShellChangeIsProven", "merge"],
+	['!full && selected === "false"\n  if', 'selected === "false"\n  if', "mergedFullSetIsProven", "merge"],
+	['const passed = result.x64 === "passed" && result.arm64 === "passed"', 'const passed = result.x64 === "passed"', "mergedFullSetIsProven", "merge"],
+];
+
 faults["shell-install"] = [
 	['if (promoted || npm !== "pinned") return', 'if (promoted || npm === "none") return', "installMatchesPin", "install"],
 	['  if (version !== (promoted ? "pinned" : "none")) return\n', "", "installMatchesPin", "install"],
@@ -334,6 +362,25 @@ faults["shell-timeout"] = [
 	['  if (step !== "waiting" || shell !== "exited") return', '  if (step !== "waiting") return', "statusNeedsAnExit", "reportStatus"],
 ];
 
+faults["windows-stop-report"] = [
+	['  if (identity === "recorded") lookup = "listing"\n  else lookupFails()\n}\n\n// Nothing', '  if (identity === "recorded") lookup = "listing"\n  else {\n    lookup = "ended"\n    shell = "ended"\n  }\n}\n\n// Nothing', "endedMeansListedAndHandedOver", "reportLookup"],
+	['    lookupFails()\n    return\n  }\n  listingRead = true', '    lookup = "ended"\n    shell = "ended"\n    return\n  }\n  listingRead = true', "endedMeansListedAndHandedOver", "reportLookup"],
+	['    lookupFails()\n    return\n  }\n  handedOver = true', '    lookup = "ended"\n    return\n  }\n  handedOver = true', "endedMeansListedAndHandedOver", "reportLookup"],
+	['    stop = "done"\n    answer = "mayStillRun"\n    return', '    stop = "done"\n    answer = "ended"\n    return', "endedMeansListedAndHandedOver", "requestStop"],
+	['  cutOff = true\n  answer = "mayStillRun"', '  cutOff = true\n  answer = "ended"', "failedLookupIsSaid", "graceEnds"],
+	['answer = lookup === "ended" ? "ended" : "mayStillRun"', 'answer = "mayStillRun"', "doubtHasAReason", "reportLookup"],
+	['    stop = "forced"\n    shell = "ended"\n', '    stop = "forced"\n', "forcedStopEndsShellAtOnce", "graceEnds"],
+	['if (stop === "normal" && shell === "running") {', "if (false) {", "answeredStopEndedShell", "graceEnds"],
+	['  cutOff = true\n  answer = "mayStillRun"\n  stop = "done"', "  cutOff = true", "answerComesWithinTheGraces", "graceEnds"],
+];
+
+faults["eval-turn-hold"] = [
+	['detachAt = onTimeout === "error" ? 2 : 1', 'detachAt = onTimeout === "error" ? 9 : 1', "turnFreeByWindow", "tick"],
+	['  if (slot === "free") detach()\n}', "}", "messageFreesTurn", "queueMessage"],
+	['  if (now === killAt) {', '  if (now === killAt && turn === "held") {', "deadlineStillKills", "tick"],
+	["  else notified++", "", "endsWithOneReport", "completes"],
+];
+
 faults["shell-conformance-case"] = [
 	['  verdict = errors === 0 ? "passed" : first', '  verdict = errors === 0 ? "passed" : first === "case" && errors > 1 ? "directory" : first', "firstErrorIsReported", "report"],
 	['  if (left) fail("directory")', "", "firstErrorIsReported", "report"],
@@ -344,11 +391,119 @@ faults["shell-conformance-case"] = [
 faults["shell-resolve"].push(
 	['if (bundled !== "absent" && starts === 0) starts++', 'if (bundled !== "absent") starts++', "startProbedOnce", "attempt"],
 	['  if (now === "error") {\n    reports++', '  if (now === "error") {\n    attempts++\n    reports++', "unavailableShellRunsNothing", "attempt"],
-	['    finished = "yes"\n    return', "    return", "unavailableShellReportedOnce", "attempt"],
+	['    finished = "yes"\n    return', "    return", "unavailableShellReportedOnce", "attempt"], ...[["false", "emptyLauncherNeverHidesBundled"], ['pathBash !== "none"', "workingSetupsUnchanged"]].map(([condition, rule]) => ['pathBash === "wsl-empty" && withBundled', `${condition} && withBundled`, rule, "resolve"]),
 );
+
+faults["cut-run-continuation"] = [
+	["  interrupted = true\n  compacting = true\n  phase = \"pausing\"", "  phase = \"pausing\"", "answerOrNotice", "reopen"],
+	["if (!endedByPerson) interrupted = true", "", "answerOrNotice", "reopen"],
+	["if (!endedByPerson) interrupted = true", "interrupted = true", "stoppedStaysStopped", "reopen"],
+	[
+		"  runActive = false\n  interrupted = false\n  compacting = false\n  resumeNotice = false\n",
+		"  resumeNotice = false\n",
+		"stoppedStaysStopped",
+		"reopen",
+	],
+	["  resumeNotice = false\n  queued = false", "  queued = false", "stoppedStaysStopped", "reopen"],
+	["  queued = false\n  asksAgain = false\n  if (signalled()) return", "  asksAgain = false\n  if (signalled()) return", "stoppedStaysStopped", "reopen"],
+	["  resumeNotice = false\n  startRun()", "  startRun()", "answeredOnce", "reopen"],
+	["  if (cut) notice = true", "  if (cut) notice = true\n  if (cut) compacting = false", "answerOrNotice", "reopen"],
+	["else if (refused) endVisibly()", 'else if (refused) phase = "idle"', "answerOrNotice", "resumeSent"],
+	[
+		'if (phase !== "committed") return\n  if (endedByPerson) {',
+		'if (phase !== "committed") return\n  if (false) {',
+		"stoppedStaysStopped",
+		"reopen",
+	],
+	[
+		'if (phase !== "admitting") return\n  if (endedByPerson) {',
+		'if (phase !== "admitting") return\n  if (false) {',
+		"stoppedStaysStopped",
+		"admitted",
+	],
+	["const cut = !answered && (", "const cut = (", "answeredOnce", "reopen"],
+	['  asksAgain = false\n  tail = "input"\n  phase = "running"', '  asksAgain = false\n  progressed = true\n  tail = "input"\n  phase = "running"', "noLoopWithoutWork", "reopen"],
+	[
+		'if (phase !== "resumeHeld" || cuts === 3) return\n',
+		'if (phase !== "resumeHeld" || cuts === 3) return\n  interrupted = false\n  compacting = false\n  resumeNotice = false\n',
+		"answerOrNotice",
+		"reopen",
+	],
+	['if (phase === "down" || !drainHold) return', 'if (phase === "down") return', "acknowledgedDrainContinues", "reopen"],
+];
 
 const { models } = JSON.parse(readFileSync("specs/tla/manifest.json", "utf8"));
 assert.ok(models.length > 0, "No models registered");
+faults["turn-start-open-circuit"] = [
+	["if (probeActive) {", "if (false) {", "probeTurnHasSingleAttempt", "primaryFails"],
+	[
+		'if (phase !== "request" || model !== "primary" || primaryHealthy) return',
+		'if (phase !== "request" || model !== "primary") return',
+		"recoveredPrimaryStays",
+		"fallbackSwitches",
+	],
+	[
+		'if (phase !== "request" || model !== "fallback") return\n\tanswers++',
+		'if (phase !== "request" || model !== "fallback") return\n\tanswers += 2',
+		"noDuplicateTurn",
+		"fallbackAnswers",
+	],
+];
+
+faults["same-model-wait-budget"] = [
+	[
+		"const canRetry = retries < MAX_RETRIES && (rungsLeft === 0 || attemptMs < WAIT_BUDGET_MS)",
+		"const canRetry = retries < MAX_RETRIES",
+		"boundedWaitBeforeFallback",
+		"attemptStalls",
+	],
+	[
+		"const canRetry = retries < MAX_RETRIES && (rungsLeft === 0 || attemptMs < WAIT_BUDGET_MS)",
+		"const canRetry = rungsLeft === 0 || attemptMs < WAIT_BUDGET_MS",
+		"noEndlessRetry",
+		"attemptFailsFast",
+	],
+	[
+		"const canRetry = retries < MAX_RETRIES && (rungsLeft === 0 || attemptMs < WAIT_BUDGET_MS)",
+		"const canRetry = retries < MAX_RETRIES && attemptMs < WAIT_BUDGET_MS",
+		"noEarlyEnd",
+		"attemptStalls",
+	],
+	[
+		"\tattemptMs = 0\n\trungElapsedMs = 0",
+		"\trungElapsedMs = 0",
+		"freshBudgetPerRung",
+		"attemptFailsFast",
+	],
+	[
+		"\trungsLeft = 0\n\tif (retries < MAX_RETRIES) {",
+		"\trungsLeft = 0\n\tif (false) {",
+		"noEarlyEnd",
+		"switchRefused",
+	],
+	[
+		'\tanswers++\n\tphase = "done"',
+		'\tanswers += 2\n\tphase = "done"',
+		"noDuplicateTurn",
+		"attemptAnswers",
+	],
+];
+faults["compaction-designated-chain"] = [
+	["const outsideAllowed = () => !sessionPolicy", "const outsideAllowed = () => true", "designatedNeverUsesOutside", "resolve"],
+	["const outsideAllowed = () => !sessionPolicy", "const outsideAllowed = () => false", "unpinnedKeepsOutsideModel", "resolve"],
+	[
+		"else if (!outsideAllowed() && chainUsable) {",
+		"else if (!outsideAllowed() && chainUsable && false) {",
+		"designatedUsesUsableChainRung",
+		"resolve",
+	],
+	[
+		"else if (!outsideAllowed() && chainUsable) {",
+		"else if (!outsideAllowed() && true) {",
+		"designatedFailsTypedWithoutChain",
+		"resolve",
+	],
+];
 faults["longsession-memory-and-rpc-liveness"] = [
 	["\tmcpInFlight--\n\tcallerListeners--", "\tmcpInFlight--", "mcpListenersMatchInFlight", "finishMcpCall"],
 	["\tgetStateInFlight--", "\tgetStateInFlight--\n\trehydratedByRead = true\n\tresidentBlobs = 2", "readOnlyProbeNeverRehydrates", "finishGetState"],

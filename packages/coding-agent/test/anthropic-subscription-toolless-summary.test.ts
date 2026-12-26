@@ -8,6 +8,7 @@ import {
 } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it } from "vitest";
 import { buildAnthropicSubscriptionQueryOptions } from "../src/core/extensions/builtin/anthropic-subscription/options.ts";
+import { HOST_TOOL_HANDOFF_NOTE } from "../src/core/extensions/builtin/anthropic-subscription/system-prompt.ts";
 import {
 	type Options,
 	overrideSdkBoundary,
@@ -79,6 +80,9 @@ describe("claude-sdk-oauth tool-less requests", () => {
 
 		expect(normal.tools).toEqual(["mcp__custom-tools__lookup"]);
 		expect(toolLess.tools).toEqual([]);
+		// Only a request that offers tools explains the host handoff.
+		expect(normal.systemPrompt).toBe(HOST_TOOL_HANDOFF_NOTE);
+		expect(toolLess.systemPrompt).toBe("");
 		expect(toolLess.maxTurns).toBe(1);
 		// Strict MCP is forced for the request even when the operator opted out,
 		// so the CLI cannot re-expose configured MCP tools to the summarizer.

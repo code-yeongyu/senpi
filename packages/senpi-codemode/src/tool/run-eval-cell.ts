@@ -26,7 +26,7 @@ import { EvalBackgroundCapacityError, resultAfterDetach, resultForDetachedState 
 import { buildEvalExecutionEventPayload, type EvalExecutionSettleOutcome } from "./eval-execution-event.ts";
 import { EvalKernelResetRefusedError } from "./eval-kernel-reset-refused-error.ts";
 import { holdCellWait, releaseCellWait } from "./held-cell-waits.ts";
-import { evalTimeoutBehavior } from "./eval-request.ts";
+import { evalTurnHold } from "./eval-request.ts";
 import { jsCellParseMessage } from "./js-cell-parse-message.ts";
 import type { CreateEvalToolOptions, EvalCellInvocation } from "./eval-tool-options.ts";
 import { describeTimeoutState } from "./interrupt-note.ts";
@@ -40,12 +40,16 @@ export async function runEvalCell(
 	invocation: EvalCellInvocation,
 ): Promise<AgentToolResult<EvalToolDetails>> {
 	if (invocation.signal.aborted) throw abortError(invocation.signal.reason);
-	const detaches = evalTimeoutBehavior(invocation.input, invocation.ctx) === "detach";
+	const turnHold = evalTurnHold(invocation.input, invocation.ctx);
+	const detaches = turnHold !== "settle";
 	// The per-call `timeout` is the cell's run budget (owned by the cell manager's deadlines); how long
 	// an interactive call blocks the turn is the idle detach budget, capped at the foreground window
 	// — including the grace a bridge-parked cell gets — so `timeout` never delays the detach.
 	const foregroundWindowMs = (options.foregroundWindowSeconds ?? DEFAULT_FOREGROUND_WINDOW_SECONDS) * 1_000;
-	const detachAfterMs = Math.min(Math.floor(options.cellTimeoutSeconds * 1_000), foregroundWindowMs);
+	const detachAfterMs =
+		turnHold === "window"
+			? foregroundWindowMs
+			: Math.min(Math.floor(options.cellTimeoutSeconds * 1_000), foregroundWindowMs);
 	const bridgeAbortController = new AbortController();
 	const cellSignal = AbortSignal.any([invocation.signal, bridgeAbortController.signal]);
 	const bridgeContext: ExtensionContext = { ...invocation.ctx, signal: cellSignal };

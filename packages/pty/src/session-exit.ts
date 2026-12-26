@@ -12,18 +12,15 @@ export function normalizeGraceMs(value: number | undefined, fallback: number): n
 	return value;
 }
 
-/** Await a session's exit for at most `graceMs`; `null` means it did not settle in time (or never started). */
-export async function settledExitWithin(
-	exitPromise: Promise<TerminalSessionExit> | null,
-	graceMs: number,
-): Promise<TerminalSessionExit | null> {
-	if (exitPromise === null || graceMs <= 0) return null;
+/** Await a promise for at most `graceMs`; `null` means it did not fulfil in time (or there is none yet). */
+export async function settledWithin<T>(promise: Promise<T> | null, graceMs: number): Promise<T | null> {
+	if (promise === null || graceMs <= 0) return null;
 	let graceTimer: ReturnType<typeof setTimeout> | undefined;
 	try {
 		return await Promise.race([
 			// Attaching the catch here also keeps a late backend rejection from
 			// surfacing as an unhandled rejection once the grace timer wins.
-			exitPromise.catch(() => null),
+			promise.catch(() => null),
 			new Promise<null>((resolve) => {
 				graceTimer = setTimeout(() => resolve(null), graceMs);
 			}),

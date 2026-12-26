@@ -1,3 +1,21 @@
+## 2026-12-23 - Opus 5.6 waits stay inside the requested work (#9505, senpi#9504)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/prompt-preset/claude-opus-5-6.ts`: before a wait, the model finishes the requested work that does not depend on it, instead of "the work that shortens or removes the wait".
+
+### Why
+
+- The old sentence was not limited to the request, and an observed session filled a release wait with new work.
+
+### Why an extension could not handle it
+
+- This is the built-in prompt-preset extension.
+
+### Expected merge conflict zones
+
+- LOW: fork-only files.
+
 ## 2026-12-22 - Dedicated Claude Opus 5.6 prompt (senpi#9393)
 
 ### What changed

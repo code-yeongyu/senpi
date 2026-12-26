@@ -27,22 +27,44 @@ import type { UsageProvider } from "./usage-endpoints.ts";
 
 /**
  * `undefined`: nothing usable to ask with right now (an expired ChatGPT token a turn will renew). `keychainUnreadable`:
- * the Keychain item could not be read, and trying again can raise the same macOS access prompt.
+ * the Keychain item could not be read, and trying again can raise the same macOS access prompt. `tokenExpired`: a claude
+ * CLI login whose access token is past its expiry; the claude CLI renews it on the account's next turn.
  */
 export type AccessResult =
 	| { readonly access: string }
 	| { readonly error: string }
 	| { readonly keychainUnreadable: true }
+	| { readonly tokenExpired: true }
 	| undefined;
 
 export interface PollAccount {
 	readonly provider: UsageProvider;
 	readonly account: string;
+	/** Named by an auth.json read without its lock: shown with readings already in the cache, never asked about. */
+	readonly displayOnly?: true;
 	access(signal: AbortSignal): Promise<AccessResult>;
+	/** Whether the stored token is past its expiry, where that can be told without asking. */
+	expired?(): boolean;
+}
+
+/** Why a signed-in account has no reading to show. */
+export type UnreadReason =
+	| "reading"
+	| "no_limits"
+	| "token_expired"
+	| "keychain_unreadable"
+	| "sign_in_required"
+	| "no_token";
+
+/** A stored account that no poll can ask about. */
+export interface UnaskableAccount {
+	readonly provider: UsageProvider;
+	readonly account: string;
+	readonly reason: Extract<UnreadReason, "sign_in_required" | "no_token">;
 }
 
 export interface AccountSources {
-	readonly store: CredentialStore;
+	readonly store: Pick<CredentialStore, "read">;
 	readonly env: (name: string) => string | undefined;
 	readonly now: () => number;
 	/** Where the claude CLI account dirs live; without it, only env token accounts are polled. */
@@ -61,9 +83,35 @@ export async function listPollAccounts(sources: AccountSources): Promise<PollAcc
 	return [...claudeAccounts(claude, sources), ...chatgptAccounts(chatgpt, sources.now)];
 }
 
+/** The stored accounts `listPollAccounts` leaves out, each with the reason. */
+export async function listUnaskableAccounts(sources: AccountSources): Promise<UnaskableAccount[]> {
+	const [claude, chatgpt] = await Promise.all([
+		sources.store.read("anthropic-subscription"),
+		sources.store.read("chatgpt-subscription"),
+	]);
+	const claudeSlots = listAccounts(claudeCredential(claude), sources.env).flatMap((slot): UnaskableAccount[] => {
+		if (isEnvSlot(slot)) return [];
+		if (slot.signInRequired !== undefined)
+			return [{ provider: "anthropic-subscription", account: slot.name, reason: "sign_in_required" }];
+		return sources.agentDir === undefined || !isValidAccountDirId(slot.dirId)
+			? [{ provider: "anthropic-subscription", account: slot.name, reason: "no_token" }]
+			: [];
+	});
+	const chatgptSlots = chatgpt?.type === "oauth" ? listSlots(chatgpt as PooledCredential) : [];
+	return [
+		...claudeSlots,
+		...chatgptSlots.flatMap((slot): UnaskableAccount[] =>
+			slot.access ? [] : [{ provider: "chatgpt-subscription", account: slot.name, reason: "no_token" }],
+		),
+	];
+}
+
+function claudeCredential(stored: Credential | undefined): AnthropicSubscriptionCredential {
+	return stored?.type === "oauth" ? (stored as AnthropicSubscriptionCredential) : emptyCredential();
+}
+
 function claudeAccounts(stored: Credential | undefined, sources: AccountSources): PollAccount[] {
-	const credential = stored?.type === "oauth" ? (stored as AnthropicSubscriptionCredential) : emptyCredential();
-	return listAccounts(credential, sources.env).flatMap((slot): PollAccount[] => {
+	return listAccounts(claudeCredential(stored), sources.env).flatMap((slot): PollAccount[] => {
 		if (isEnvSlot(slot)) {
 			return [
 				{
@@ -86,10 +134,12 @@ function claudeAccounts(stored: Credential | undefined, sources: AccountSources)
 				async access() {
 					const file = await readClaudeCliLogin(accountDir, sources.now());
 					if (file.kind === "token") return { access: file.accessToken };
+					if (file.kind === "stale") return { tokenExpired: true };
 					// The Keychain never stands in for a credential file or a linked account dir this engine rejects.
 					if (file.kind !== "missing" || !(await isAccountDir(accountDir))) return undefined;
 					const keychain = await sources.readClaudeCliKeychain?.(accountDir, sources.now());
 					if (keychain?.kind === "token") return { access: keychain.accessToken };
+					if (keychain?.kind === "stale") return { tokenExpired: true };
 					return keychain?.kind === "unreadable" ? { keychainUnreadable: true } : undefined;
 				},
 			},
@@ -99,19 +149,19 @@ function claudeAccounts(stored: Credential | undefined, sources: AccountSources)
 
 function chatgptAccounts(stored: Credential | undefined, now: () => number): PollAccount[] {
 	if (stored?.type !== "oauth") return [];
-	return listSlots(stored as PooledCredential).flatMap((slot) =>
-		slot.access === undefined || slot.access === ""
-			? []
-			: [
-					{
-						provider: "chatgpt-subscription" as const,
-						account: slot.name,
-						async access() {
-							return slot.expires !== undefined && now() >= slot.expires
-								? undefined
-								: { access: slot.access ?? "" };
-						},
-					},
-				],
-	);
+	return listSlots(stored as PooledCredential).flatMap((slot) => {
+		const { access, expires } = slot;
+		if (access === undefined || access === "") return [];
+		const expired = () => expires !== undefined && now() >= expires;
+		return [
+			{
+				provider: "chatgpt-subscription" as const,
+				account: slot.name,
+				expired,
+				async access() {
+					return expired() ? undefined : { access };
+				},
+			},
+		];
+	});
 }

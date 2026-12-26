@@ -2,8 +2,6 @@
 // Decides whether an auto-revert target has been superseded by a green main CI run, an existing revert on main, or a
 // fix-forward commit landing on main after the revert target.
 
-import { dirname } from "node:path";
-
 export const SHA_RE = /^[0-9a-f]{40}$/;
 
 const AUTO_REVERT_HEAD_RE = /^auto-revert\/([0-9a-f]{40})$/;
@@ -60,19 +58,10 @@ export function parseRevertTarget(pr) {
 	return { targetSha, culpritPr, redSha };
 }
 
-function areaKeys(paths) {
-	const files = new Set();
-	const dirs = new Set();
-	for (const file of paths ?? []) {
-		if (!file || IGNORED_OVERLAP_RE.test(file)) continue;
-		files.add(file);
-		const dir = dirname(file);
-		if (dir && dir !== ".") dirs.add(dir);
-	}
-	return { files, dirs };
-}
-
-/** Decide whether a later commit on main is a fix-forward for the revert target. */
+/**
+ * Decide whether a later commit on main is a fix-forward for the revert target. Without a reference or a mark it has to
+ * change a file the target changed; a shared directory says nothing about intent (senpi#9478).
+ */
 function isFixForwardCommit({ commit, targetSha, culpritPr, revertPr, targetPaths = [], commitPaths = [] }) {
 	const subject = commit.subject ?? "";
 	if (subject.startsWith('Revert "') || MERGE_AUTO_REVERT_RE.test(subject) || HOUSEKEEPING_SUBJECT_RE.test(subject)) {
@@ -91,14 +80,8 @@ function isFixForwardCommit({ commit, targetSha, culpritPr, revertPr, targetPath
 	if (/\bfix[- ]forward\b/i.test(text)) {
 		return { matched: true, detail: "marked as fix-forward" };
 	}
-	const targetArea = areaKeys(targetPaths);
-	const commitArea = areaKeys(commitPaths);
-	for (const file of commitArea.files) {
-		if (targetArea.files.has(file)) return { matched: true, detail: `touches ${file}` };
-	}
-	for (const dir of commitArea.dirs) {
-		if (targetArea.dirs.has(dir)) return { matched: true, detail: `touches ${dir}/` };
-	}
+	const shared = commitPaths.find((file) => !IGNORED_OVERLAP_RE.test(file) && targetPaths.includes(file));
+	if (shared) return { matched: true, detail: `touches ${shared}` };
 	return null;
 }
 

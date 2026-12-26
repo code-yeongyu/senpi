@@ -20,7 +20,11 @@ export type WatchEventListener = (eventType: string, filename: string | null) =>
 export type WatchEventSource = (
 	path: string,
 	listener: WatchEventListener,
-	options?: { readonly recursive: boolean },
+	options?: {
+		readonly recursive: boolean;
+		/** The only direct children to report, links followed; the source may skip every other event. */
+		readonly entries?: readonly string[];
+	},
 ) => () => void;
 
 export type WatchClock = {
@@ -163,7 +167,10 @@ export class ConfigReloadWatchEngine {
 				(eventType, filename) => {
 					this.#onEvent(state, eventType, filename, directory);
 				},
-				{ recursive: false },
+				{
+					recursive: false,
+					entries: directory === state.target.path ? state.target.allowList : undefined,
+				},
 			);
 			this.#unsubscribes.push(unsubscribe);
 			return unsubscribe;

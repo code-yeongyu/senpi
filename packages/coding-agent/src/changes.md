@@ -1,3 +1,134 @@
+## 2026-12-24 - The engine keeps its compile cache directory to itself (senpi#9540)
+
+### What changed
+
+- `packages/coding-agent/src/compile-cache.ts`: `enableStartupCompileCache()` no longer writes `NODE_COMPILE_CACHE` into `process.env`. `workerCompileCacheOptions()` and `dropWorkerCompileCacheEnv()` keep the heavy workers on the cache under Node.
+- `packages/coding-agent/src/cli.ts`, `packages/coding-agent/src/cli-main.ts`: comments only.
+
+### Why
+
+- Every shell command, extension and eval kernel inherited the directory, so the compiled code of the user's own projects was written there. A reporter counted about 290,000 files, and a Node test suite went from 25 s to 192 s.
+
+### Why an extension could not handle it
+
+- The directory is set before any extension loads.
+
+### Expected merge conflict zones
+
+- LOW: the end of `enableStartupCompileCache()` in `packages/coding-agent/src/compile-cache.ts`.
+
+## 2026-12-24 - An attach waits for any running load of its session (senpi#9599)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-retirement.ts`: `afterRunningOpen()` waits behind the open of a durable session that this host is running, in the queue opens already use (senpi#9003).
+
+### Why
+
+- See the entry for `packages/coding-agent/src/modes/rpc/session-router-dormant.ts`.
+
+### Why an extension could not handle it
+
+- The host admits opens before any session exists.
+
+### Expected merge conflict zones
+
+- LOW: `queueOpen` in `packages/coding-agent/src/core/session-retirement.ts`.
+
+## 2026-12-23 - `isBunBinary` moves out of `config.ts` (senpi#9554)
+
+### What changed
+
+- `packages/coding-agent/src/config.ts`: re-exports `isBunBinary` from `packages/coding-agent/src/bun-global-launcher.ts`. Its value and its importers are unchanged, and no module joins the graph of the RPC host supervisor.
+
+### Why
+
+- The bundled shell locator needs it. Every module the locator loads selects the Windows shell job, and `config.ts` loads many that do not affect the shell.
+
+### Why an extension could not handle it
+
+- The check runs while the program starts, before extensions load.
+
+### Expected merge conflict zones
+
+- LOW: the definition of `isBunBinary` near the top of `config.ts`.
+
+## 2026-12-23 - Print mode names the time a long wait is over (senpi#9495)
+
+### What changed
+
+- `packages/coding-agent/src/modes/print-mode.ts`: on `auto_retry_start` with a wait of a minute or more, print mode writes the time the wait is over, the attempt and the error to stderr.
+
+### Why
+
+- A print-mode run can now wait up to 30 minutes and would look stuck without a line.
+
+### Why an extension could not handle it
+
+- Print mode writes its own stderr lines.
+
+### Expected merge conflict zones
+
+- LOW: the event handler in `packages/coding-agent/src/modes/print-mode.ts`.
+
+## 2026-12-22 - A prepare child under Node works only once its lifetime watchdog is armed (senpi#9418)
+
+### What changed
+
+- `packages/coding-agent/src/runtime-snapshot/prepare-child.ts`: under Node `bindPrepareChildToParentLifetime()` blocks until the watchdog worker reports that it has polled the lifetime pipe, for at most 2 s. A child whose watchdog does not arm, or whose pipe is unusable, ends itself with `SIGALRM` before it works; `runPrepareChild()` recognises that signal, records it in the debug log and returns `failed`, so the launch continues unprepared (Windows has no such signal: the child ends by SIGKILL and the launch logs no reason). `runPrepareChild()` starts the child without `NODE_COMPILE_CACHE` and binding hands it over, and it registers its signal handlers before the spawn. Bun starts no prepare child in the product.
+- `specs/tla/prepare-child-lifetime.tla.ts`, `scripts/check-tla-mutations.mjs`: the model has the arming step, and its registered faults violate the invariants they name.
+
+### Why
+
+- The function returned before the worker was armed, and under Node the worker is the only guard. A launch killed in that window left a child that kept writing.
+- Node writes an enabled compile cache even when a process kills itself, so a child that inherited the cache wrote when it ended because its parent was gone.
+- A SIGINT, SIGTERM or SIGHUP between the spawn and the handlers ended the launch without its child.
+
+### Why an extension could not handle it
+
+- The prepare child binds itself in `cli.ts`, before the engine or any extension is loaded.
+
+### Expected merge conflict zones
+
+- LOW: `packages/coding-agent/src/runtime-snapshot/prepare-child.ts` is a fork-only file.
+
+## 2026-12-22 - The CLI entry shares its relaunch rules with the host supervisor (senpi#9422, PR #9472)
+
+### What changed
+
+- `packages/coding-agent/src/cli.ts`: uses the marker name exported by `utils/runtime-exec-argv.ts`.
+
+### Why
+
+- The supervisor has to set exactly the marker the entry reads.
+
+### Why an extension could not handle it
+
+- The host starts its child before any extension is loaded.
+
+### Expected merge conflict zones
+
+- LOW: the runtime-flag relaunch in `cli.ts`.
+
+## 2026-12-22 - Experimental sessions pass the bundled Windows shell locator (senpi#9395)
+
+### What changed
+
+- `packages/coding-agent/src/experimental/server.ts`, `packages/coding-agent/src/experimental/session-worker.ts`, `packages/coding-agent/src/experimental/micro/runtime.ts`: construct `NodeExecutionEnv` with `locateBundledWindowsShell`.
+- `packages/coding-agent/src/index.ts`: export `locateBundledWindowsShell`, `shellFailureLogFields`, `explicitWindowsShell` and `createSessionLogger` for the eval extension.
+
+### Why
+
+- The harness package does not depend on the shell packages, so its host supplies the locator.
+
+### Why an extension could not handle it
+
+- These are the construction sites of the execution environment.
+
+### Expected merge conflict zones
+
+- LOW: one import and one constructor call per file.
+
 ## 2026-12-21 - Bind runtime-snapshot prepare-child lifetime to parent launch (senpi#9254)
 
 ### What changed

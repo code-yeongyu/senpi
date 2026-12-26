@@ -114,6 +114,7 @@ describe("SettingsManager retry fallback settings", () => {
 			modelConfigFallback: false,
 			chains: shipped,
 			revertPolicy: "turn",
+			sessionPolicy: false,
 		});
 
 		writeFileSync(
@@ -133,6 +134,7 @@ describe("SettingsManager retry fallback settings", () => {
 			modelConfigFallback: false,
 			chains: shipped,
 			revertPolicy: "turn",
+			sessionPolicy: false,
 		});
 	});
 
@@ -159,6 +161,7 @@ describe("SettingsManager retry fallback settings", () => {
 				"gpt-6.3-astra": ["gpt-6.2-astra", "claude-opus-5-6", "claude-opus-5-5"],
 			},
 			revertPolicy: "never",
+			sessionPolicy: false,
 		});
 
 		reloaded.removeFallbackChain("missing/model");

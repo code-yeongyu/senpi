@@ -1,12 +1,12 @@
 use crate::session_input::PtyInput;
-use crate::session_threads::{spawn_reader, spawn_timeout};
+use crate::session_threads::{finish, spawn_reader, spawn_timeout};
 use crate::signals::{kill_signal, process_group, send_signal, signal_signal};
 use portable_pty::{Child, ChildKiller, CommandBuilder, MasterPty, PtySize};
 use std::fmt::{Display, Formatter};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::thread::JoinHandle;
+use std::thread::{JoinHandle, Thread};
 use std::time::Duration;
 
 pub type PtyResult<T> = Result<T, PtyError>;
@@ -120,6 +120,7 @@ pub struct PtySession {
     child: Option<Box<dyn Child + Send + Sync>>,
     killer: Box<dyn ChildKiller + Send + Sync>,
     reader_thread: Arc<Mutex<Option<JoinHandle<()>>>>,
+    timeout_thread: Option<Thread>,
     finished: Arc<AtomicBool>,
     cancelled: Arc<AtomicBool>,
     timed_out: Arc<AtomicBool>,
@@ -206,7 +207,7 @@ impl PtySession {
             on_chunk(chunk);
         });
 
-        if let Some(timeout) = opts.timeout {
+        let timeout_thread = opts.timeout.map(|timeout| {
             spawn_timeout(
                 timeout,
                 Arc::clone(&finished),
@@ -214,8 +215,8 @@ impl PtySession {
                 Arc::clone(&timed_out),
                 process_group,
                 timeout_killer,
-            );
-        }
+            )
+        });
 
         Ok(Self {
             master: Arc::new(Mutex::new(Some(pair.master))),
@@ -223,6 +224,7 @@ impl PtySession {
             child: Some(child),
             killer,
             reader_thread: Arc::new(Mutex::new(Some(reader_thread))),
+            timeout_thread,
             finished,
             cancelled,
             timed_out,
@@ -287,7 +289,7 @@ impl PtySession {
             .take()
             .ok_or_else(|| PtyError::new("pty session is closed"))?;
         let status = child.wait()?;
-        self.finished.store(true, Ordering::SeqCst);
+        finish(&self.finished, self.timeout_thread.as_ref());
         drain_output(&self.input, &self.master, &self.reader_thread);
         let exit = PtyExit {
             exit_code: Some(status.exit_code() as i32),
@@ -313,10 +315,11 @@ impl PtySession {
         let input = Arc::clone(&self.input);
         let master = Arc::clone(&self.master);
         let reader_thread = Arc::clone(&self.reader_thread);
+        let timeout_thread = self.timeout_thread.clone();
 
         Ok(std::thread::spawn(move || {
             let status = child.wait()?;
-            finished.store(true, Ordering::SeqCst);
+            finish(&finished, timeout_thread.as_ref());
             drain_output(&input, &master, &reader_thread);
             Ok(PtyExit {
                 exit_code: Some(status.exit_code() as i32),

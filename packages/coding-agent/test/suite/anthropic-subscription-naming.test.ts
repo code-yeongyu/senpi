@@ -43,6 +43,11 @@ const ALLOWED: ReadonlyArray<{ file: string; literal: string; why: string }> = [
 	},
 	// The builtin registry id is a stable module identifier, not a display name.
 	{ file: "extensions/builtin/index.ts", literal: "claude-sdk-oauth", why: "builtin extension module id" },
+	{
+		file: "anthropic-subscription/session-registry-wiring.ts",
+		literal: "claude-sdk-oauth",
+		why: "finds its own builtin extension module id among removed extensions",
+	},
 	// KnownProvider deliberately retains the legacy union member.
 	{ file: "packages/ai/src/types.ts", literal: "openai-codex", why: "retained KnownProvider legacy member" },
 ];

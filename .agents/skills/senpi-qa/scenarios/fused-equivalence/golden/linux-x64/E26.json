@@ -421,7 +421,7 @@
             "const": "error"
            }
           ],
-          "description": "'detach' (interactive default): the call returns after 30s of the cell's own work (a host tool call in flight can hold it up to the 60s foreground window) while the cell keeps running; completion arrives as a notification. 'error' (print/json default): the call blocks until the cell settles or a deadline kills it."
+          "description": "'detach' (interactive default): the call returns after 30s of the cell's own work (a host tool call in flight can hold it up to the 60s foreground window) while the cell keeps running; completion arrives as a notification. 'error' (print/json default): the call blocks until the cell settles or a deadline kills it, but an interactive call still detaches at the 60s window. A queued message detaches an interactive call at once."
          },
          "reset": {
           "type": "boolean",
@@ -992,7 +992,7 @@
             "const": "error"
            }
           ],
-          "description": "'detach' (interactive default): the call returns after 30s of the cell's own work (a host tool call in flight can hold it up to the 60s foreground window) while the cell keeps running; completion arrives as a notification. 'error' (print/json default): the call blocks until the cell settles or a deadline kills it."
+          "description": "'detach' (interactive default): the call returns after 30s of the cell's own work (a host tool call in flight can hold it up to the 60s foreground window) while the cell keeps running; completion arrives as a notification. 'error' (print/json default): the call blocks until the cell settles or a deadline kills it, but an interactive call still detaches at the 60s window. A queued message detaches an interactive call at once."
          },
          "reset": {
           "type": "boolean",
@@ -1510,7 +1510,7 @@
           "const": "error"
          }
         ],
-        "description": "'detach' (interactive default): the call returns after 30s of the cell's own work (a host tool call in flight can hold it up to the 60s foreground window) while the cell keeps running; completion arrives as a notification. 'error' (print/json default): the call blocks until the cell settles or a deadline kills it."
+        "description": "'detach' (interactive default): the call returns after 30s of the cell's own work (a host tool call in flight can hold it up to the 60s foreground window) while the cell keeps running; completion arrives as a notification. 'error' (print/json default): the call blocks until the cell settles or a deadline kills it, but an interactive call still detaches at the 60s window. A queued message detaches an interactive call at once."
        },
        "reset": {
         "type": "boolean",
@@ -2008,7 +2008,7 @@
           "const": "error"
          }
         ],
-        "description": "'detach' (interactive default): the call returns after 30s of the cell's own work (a host tool call in flight can hold it up to the 60s foreground window) while the cell keeps running; completion arrives as a notification. 'error' (print/json default): the call blocks until the cell settles or a deadline kills it."
+        "description": "'detach' (interactive default): the call returns after 30s of the cell's own work (a host tool call in flight can hold it up to the 60s foreground window) while the cell keeps running; completion arrives as a notification. 'error' (print/json default): the call blocks until the cell settles or a deadline kills it, but an interactive call still detaches at the 60s window. A queued message detaches an interactive call at once."
        },
        "reset": {
         "type": "boolean",

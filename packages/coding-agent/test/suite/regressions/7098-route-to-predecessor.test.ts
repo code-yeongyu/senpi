@@ -186,6 +186,8 @@ it.skipIf(process.platform === "win32").each(["park", "exit"] as const)(
 				expect(await client.request({ type: "get_state", id: "switched", sessionId })).toMatchObject({
 					success: true,
 				});
+				// The successor resumes the interrupted turn; a plain prompt is refused until that turn has ended.
+				await client.waitFor((r) => r.type === "agent_end" && r.sessionId === sessionId, 30_000);
 			} else {
 				// Both peers must observe this transition. A message_end alone can still be mid-turn (#7388).
 				const settled = Promise.all([

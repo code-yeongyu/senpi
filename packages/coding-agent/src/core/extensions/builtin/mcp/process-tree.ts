@@ -15,6 +15,8 @@ export interface ProcessTreeDeps {
 
 const execFileAsync = promisify(execFile);
 const TASKKILL_TIMEOUT_MS = 5_000;
+/** An unanswered `pgrep` reads as "no children" and orphans them, so it gets time to start on a loaded machine. */
+const PGREP_TIMEOUT_MS = 5_000;
 
 const defaultDeps: ProcessTreeDeps = {
 	platform: process.platform,
@@ -120,7 +122,9 @@ export function delay(ms: number): Promise<void> {
 async function childPids(parentPid: number, deps: ProcessTreeDeps): Promise<number[]> {
 	if (!["darwin", "linux"].includes(deps.platform)) return [];
 	try {
-		const { stdout } = await deps.execFile("pgrep", ["-P", String(parentPid), "."], { timeout: 1000 });
+		const { stdout } = await deps.execFile("pgrep", ["-P", String(parentPid), "."], {
+			timeout: PGREP_TIMEOUT_MS,
+		});
 		return stdout
 			.split(/\s+/)
 			.map(Number)

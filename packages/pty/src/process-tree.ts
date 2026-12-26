@@ -1,6 +1,10 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import process from "node:process";
-import { windowsProcessCreatedAtAsync, windowsTreeKillArgsAsync } from "../runtime/windows-process-tree.mjs";
+import {
+	windowsProcessCreatedAtAsync,
+	windowsSystemTool,
+	windowsTreeKillArgsAsync,
+} from "../runtime/windows-process-tree.mjs";
 import type { TerminalSessionHandle, TerminalSessionSignal } from "./session-types.ts";
 
 /** How often a stop path re-checks whether a process group still has members; no event reports it. */
@@ -42,23 +46,58 @@ export function terminateChildTree(
  * pipe open — so 'close' never fires and waitExit() hangs teardown. Enumerate asynchronously and
  * select by creation time: a recycled parent PID alone does not establish descent.
  */
-/** The root's creation time, kept only when the handle was still open when it was read (so the PID was not reused). */
+/**
+ * The root's creation time, kept only when the handle was still open when it was read (so the PID was not reused);
+ * otherwise a rejection with the reason, which only a stop reads.
+ */
 export function recordWindowsRootIdentity(
 	child: Pick<ChildProcess, "exitCode" | "signalCode">,
 	pid: number,
-): Promise<bigint | undefined> {
-	return windowsProcessCreatedAtAsync(pid).then(
-		(createdAt) => (child.exitCode === null && child.signalCode === null ? createdAt : undefined),
-		() => undefined,
-	);
+): Promise<bigint> {
+	const identity = windowsProcessCreatedAtAsync(pid).then((createdAt) => {
+		if (child.exitCode === null && child.signalCode === null) return createdAt;
+		throw new Error("the shell ended before its start time was read");
+	});
+	identity.catch(() => {});
+	return identity;
+}
+
+export interface WindowsTreeStop {
+	/** What the stop is doing now, for a caller that stops waiting. */
+	readonly step: string;
+	/**
+	 * Undefined when the listing was read and every descendant it proved was handed to taskkill (or there was none);
+	 * otherwise the step that failed and why: programs may still be running then (senpi#9454, senpi#9474).
+	 */
+	readonly failure: Promise<string | undefined>;
 }
 
 export function terminateWindowsTree(
 	child: Pick<ChildProcess, "exitCode" | "signalCode" | "kill">,
 	pid: number,
 	signal: NodeJS.Signals,
-	rootIdentity: Promise<bigint | undefined>,
-): string {
+	rootIdentity: Promise<bigint>,
+): WindowsTreeStop {
+	const progress = { step: "reading the shell's start time" };
+	const failure = endWindowsTree(child, pid, signal, rootIdentity, progress).then(
+		() => undefined,
+		(error: unknown) => `${progress.step} failed: ${error instanceof Error ? error.message : String(error)}`,
+	);
+	return {
+		get step() {
+			return progress.step;
+		},
+		failure,
+	};
+}
+
+async function endWindowsTree(
+	child: Pick<ChildProcess, "exitCode" | "signalCode" | "kill">,
+	pid: number,
+	signal: NodeJS.Signals,
+	rootIdentity: Promise<bigint>,
+	progress: { step: string },
+): Promise<void> {
 	const direct = () => {
 		if (child.exitCode === null && child.signalCode === null) child.kill(signal);
 	};
@@ -66,19 +105,21 @@ export function terminateWindowsTree(
 	// listing can take seconds). Descendants are anchored on the root's recorded creation time, so they are still
 	// selected after the root exits; one whose identity was not recorded yet is left alone (fail-closed).
 	if (signal === "SIGKILL") direct();
-	void rootIdentity
-		.then(async (createdAt) => {
-			// Descendants only when the root's identity was recorded; the root itself only through the owned handle,
-			// because its PID can be reused once that handle closes.
-			if (createdAt !== undefined) {
-				const args = await windowsTreeKillArgsAsync(pid, undefined, undefined, createdAt);
-				if (args.length > 0)
-					spawn("taskkill.exe", args, { stdio: "ignore", windowsHide: true }).once("error", () => {});
-			}
-			direct();
-		})
-		.catch(direct);
-	return `Requested termination of child_process pipe fallback process tree (pid ${pid}).`;
+	try {
+		// Descendants only when the root's identity was recorded; the root itself only through the owned handle,
+		// because its PID can be reused once that handle closes.
+		const createdAt = await rootIdentity;
+		progress.step = "listing the running programs";
+		const args = await windowsTreeKillArgsAsync(pid, undefined, undefined, createdAt);
+		if (args.length === 0) return;
+		progress.step = "starting taskkill.exe";
+		const taskkill = spawn(windowsSystemTool("taskkill.exe"), args, { stdio: "ignore", windowsHide: true });
+		return new Promise((resolve, reject) => {
+			taskkill.once("spawn", resolve).once("error", reject);
+		});
+	} finally {
+		direct();
+	}
 }
 
 /** Whether process group `pgid` has a member. Only ESRCH means empty: EPERM still names a live group. */

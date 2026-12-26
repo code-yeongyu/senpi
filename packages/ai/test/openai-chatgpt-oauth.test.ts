@@ -650,6 +650,80 @@ describe("OpenAI ChatGPT OAuth", () => {
 		expect(fetchToken).not.toHaveBeenCalled();
 	});
 
+	// senpi#9574: only this sign-in's own state settles it; any other paste is asked again, listener open.
+	it.each([
+		["another sign-in's address", "?code=stale&state=earlier-attempt", "belongs to an earlier sign-in"],
+		["another sign-in's decline", "?error=access_denied&state=earlier-attempt", "belongs to an earlier sign-in"],
+		["an address without a state", "?code=stale", "Paste the full callback URL"],
+	])("asks again after a paste of %s, and the browser still finishes", async (_name, query, reason) => {
+		vi.stubEnv(CALLBACK_PORT_ENV, "0");
+		stubTokenEndpoint(tokenResponse());
+		let own = new URL("http://unset");
+		const messages: string[] = [];
+		const login = openaiChatGPTOAuth.login(
+			{
+				signal: neverAbortedSignal,
+				notify: (event) => {
+					if (event.type !== "auth_url") return;
+					const authorize = new URL(event.url);
+					pendingNonce = authorize.searchParams.get("nonce") ?? "";
+					own = new URL(authorize.searchParams.get("redirect_uri") ?? "");
+					own.search = new URLSearchParams({
+						code: "authorization-code",
+						client_id: "oaiapp_issued",
+						state: authorize.searchParams.get("state") ?? "",
+					}).toString();
+				},
+				prompt: async (prompt) => {
+					messages.push(prompt.message);
+					if (messages.length === 1) return `${own.origin}${own.pathname}${query}`;
+					return new Promise<string>((_resolve, reject) => {
+						prompt.signal?.addEventListener("abort", () => reject(new Error("Prompt cancelled")), { once: true });
+						loopbackFetch(own).then((response) => expect(response.status).toBe(200), reject);
+					});
+				},
+			},
+			{ getDeviceId: () => DEVICE_ID },
+		);
+		await expect(login).resolves.toMatchObject({ access: "access-token" });
+		expect(messages).toHaveLength(2);
+		expect(messages[1]).toContain(reason);
+	});
+
+	it.each([
+		[
+			"another sign-in's address on another port",
+			"http://127.0.0.1:1/auth/callback?code=stale&state=earlier-attempt",
+		],
+		["text that is no address", "authorization-code"],
+		["nothing", ""],
+	])("takes the right address after a paste of %s", async (_name, wrong) => {
+		vi.stubEnv(CALLBACK_PORT_ENV, "0");
+		stubTokenEndpoint(tokenResponse());
+		const right = loginInteraction({ callbackClientId: "oaiapp_issued" });
+		const prompt = vi.fn(right.prompt).mockResolvedValueOnce(wrong);
+		const login = openaiChatGPTOAuth.login({ ...right, prompt }, { getDeviceId: () => DEVICE_ID });
+		await expect(login).resolves.toMatchObject({ access: "access-token" });
+		expect(prompt).toHaveBeenCalledTimes(2);
+	});
+
+	it("stops asking when the sign-in is cancelled after a wrong paste", async () => {
+		vi.stubEnv(CALLBACK_PORT_ENV, "0");
+		const fetchMock = stubTokenEndpoint(tokenResponse());
+		const cancel = new AbortController();
+		const prompt = vi.fn(async () => {
+			if (prompt.mock.calls.length === 2) cancel.abort();
+			return "http://127.0.0.1/auth/callback?code=stale&state=earlier-attempt";
+		});
+		const login = openaiChatGPTOAuth.login(
+			{ ...loginInteraction(), signal: cancel.signal, prompt },
+			{ getDeviceId: () => DEVICE_ID },
+		);
+		await expect(login).rejects.toThrow("Login cancelled");
+		expect(prompt).toHaveBeenCalledTimes(2);
+		expect(fetchMock).not.toHaveBeenCalled();
+	});
+
 	it("ignores an unrelated loopback decline until a state-matching callback arrives", async () => {
 		const fetchToken = vi.fn();
 		const flow = createOpenAIChatGPTOAuth({ fetch: fetchToken });

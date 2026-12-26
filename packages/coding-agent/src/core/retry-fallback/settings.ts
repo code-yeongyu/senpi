@@ -24,6 +24,11 @@ export interface RetrySettings {
 	baseDelayMs?: number;
 	/** Hard ceiling on one agent-level retry wait, applied after profile/hint/jitter planning; default: 60000. */
 	maxAgentDelayMs?: number;
+	/**
+	 * Total provider attempt time one turn may spend on one model's failed attempts before the
+	 * fallback chain is tried; default: 300000 (one default first-byte window). 0 disables.
+	 */
+	maxSameModelWaitMs?: number;
 	provider?: ProviderRetrySettings;
 	providers?: Record<string, import("./profile-override.ts").RetryPolicyOverride>;
 	modelFallback?: boolean;
@@ -48,6 +53,8 @@ export interface ResolvedRetryFallbackSettings {
 	revertPolicy: FallbackRevertPolicy;
 	modelConfigFallback: boolean;
 	retryReasons?: readonly SessionRetryReason[];
+	/** True when the chains came from a session-only policy profile (open_session.retryFallback, set_retry_fallback, applyOverrides). */
+	sessionPolicy: boolean;
 }
 
 /**
@@ -142,6 +149,7 @@ export function resolveRetryFallbackSettings(
 				? settings.fallbackRevertPolicy
 				: "turn",
 		modelConfigFallback: settings?.modelConfigFallback === true,
+		sessionPolicy: options.sessionPolicy === true,
 		...(options.sessionPolicy && settings?.retryReasons ? { retryReasons: settings.retryReasons } : {}),
 	};
 }
@@ -152,6 +160,7 @@ export function resolveAbortServerSideFallback(settings: RetrySettings | undefin
 
 export const DEFAULT_HINTED_WAIT_CAP_MS = 300_000;
 export const DEFAULT_PROBE_BACK_MAX_MS = 3_600_000;
+export const DEFAULT_MAX_SAME_MODEL_WAIT_MS = 300_000;
 
 export interface ResolvedHintPolicySettings {
 	hintedWaitCapMs: number;

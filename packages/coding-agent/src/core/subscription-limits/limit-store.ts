@@ -9,6 +9,9 @@ import type { UsageReading } from "./usage-endpoints.ts";
 import type { LimitWindow } from "./limit-windows.ts";
 import { claudeWindowsFromHeaders, codexWindowsFromHeaders, isAccountWindow } from "./limit-windows.ts";
 
+/** The `error` of an account whose claude CLI access token is past its expiry: no newer reading, not a wrong one. */
+export const TOKEN_EXPIRED = "access token expired; renews on this account's next turn";
+
 export interface AccountLimits {
 	readonly provider: string;
 	readonly account: string;
@@ -51,6 +54,8 @@ type MirrorListener = (limits: MirroredLimits) => void;
 
 export class SubscriptionLimitStore {
 	readonly #accounts = new Map<string, MirroredLimits>();
+	/** When each held window was last reported, as far as this store knows; a turn names only some of them. */
+	readonly #windowTimes = new Map<string, Map<string, string>>();
 	readonly #listeners = new Set<Listener>();
 	readonly #mirrorListeners = new Set<MirrorListener>();
 
@@ -64,6 +69,7 @@ export class SubscriptionLimitStore {
 		// Mirror the delta at its own time without making a cached account reading fresh (senpi#9060).
 		const changedAt = now.toISOString();
 		const modelOnly = !windows.some(isAccountWindow);
+		this.#noteTimes(key, windows, changedAt);
 		this.#write(
 			key,
 			previous,
@@ -84,13 +90,16 @@ export class SubscriptionLimitStore {
 	 * window set, so it replaces the windows rather than merging; a failed poll keeps the last windows and
 	 * says why beside them. An account with no windows and no prior record stays absent on success. A
 	 * reading older than what the store already holds (a sibling's cached poll adopted after a fresher turn)
-	 * is ignored, so the shown usage never goes backwards.
+	 * gives only its newer model limits, so the shown usage never goes backwards.
 	 */
 	report(provider: string, account: string, report: PollReport): void {
 		const key = `${provider}\u0000${account}`;
 		const previous = this.#accounts.get(key);
 		const reportedAt = report.reportedAt.toISOString();
-		if (previous !== undefined && reportedAt < changedAtOf(previous)) return;
+		if (previous !== undefined && reportedAt < changedAtOf(previous)) {
+			if (!("error" in report)) this.#takeNewerModelWindows(key, previous, report.windows, reportedAt);
+			return;
+		}
 		if ("error" in report) {
 			if (previous?.error === report.error) return;
 			const {
@@ -107,6 +116,8 @@ export class SubscriptionLimitStore {
 			return;
 		}
 		if (report.windows.length === 0 && previous === undefined) return;
+		this.#windowTimes.delete(key);
+		this.#noteTimes(key, report.windows, reportedAt);
 		this.#write(key, previous, {
 			provider,
 			account,
@@ -115,6 +126,42 @@ export class SubscriptionLimitStore {
 			reportedAt,
 			...(report.plan === undefined ? {} : { plan: report.plan }),
 		});
+	}
+
+	#noteTimes(key: string, windows: readonly LimitWindow[], at: string): void {
+		const times = this.#windowTimes.get(key) ?? new Map<string, string>();
+		for (const window of windows) times.set(window.id, at);
+		this.#windowTimes.set(key, times);
+	}
+
+	/** A mirrored record does not say which windows its writer reported: those that differ from the held ones. */
+	#noteChanges(key: string, held: readonly LimitWindow[], next: MirroredLimits): void {
+		const before = new Map(held.map((window) => [window.id, canonical(window)]));
+		const changed = next.windows.filter((window) => before.get(window.id) !== canonical(window));
+		const kept = new Set(next.windows.map((window) => window.id));
+		const times = this.#windowTimes.get(key);
+		for (const id of before.keys()) if (!kept.has(id)) times?.delete(id);
+		this.#noteTimes(key, changed, changedAtOf(next));
+	}
+
+	/**
+	 * A poll that a later turn overtook is still the newest word on the account's model limits, which a turn does not
+	 * name. Its account windows stay out: under the turn's `reportedAt` they would pass for newer than they are, and
+	 * could lift a limit hold. A window of unknown age counts as old as the record that holds it.
+	 */
+	#takeNewerModelWindows(key: string, previous: MirroredLimits, windows: readonly LimitWindow[], at: string): void {
+		const times = this.#windowTimes.get(key);
+		const held = new Map(previous.windows.map((window) => [window.id, window]));
+		const newer = windows.filter((window) => {
+			if (isAccountWindow(window)) return false;
+			const time = times?.get(window.id) ?? (held.has(window.id) ? changedAtOf(previous) : "");
+			return time < at;
+		});
+		if (newer.length === 0) return;
+		for (const window of newer) held.set(window.id, window);
+		this.#noteTimes(key, newer, at);
+		const { updatedAt: _changedAt, revision: _revision, ...base } = previous;
+		this.#write(key, previous, { ...base, windows: [...held.values()] });
 	}
 
 	/**
@@ -155,6 +202,7 @@ export class SubscriptionLimitStore {
 	#offer(key: string, limits: MirroredLimits): void {
 		const previous = this.#accounts.get(key);
 		if (previous === undefined) {
+			this.#noteChanges(key, [], limits);
 			this.#publish(key, limits);
 			return;
 		}
@@ -163,10 +211,13 @@ export class SubscriptionLimitStore {
 		if (canonical(limits) === canonical(previous)) return;
 		if (changedAtOf(limits) === changedAtOf(previous) && (limits.revision ?? 0) === (previous.revision ?? 0)) {
 			const combined = combineConcurrent(previous, limits);
-			if (canonical(combined) !== canonical(previous)) this.#publish(key, combined);
+			if (canonical(combined) === canonical(previous)) return;
+			this.#noteChanges(key, previous.windows, combined);
+			this.#publish(key, combined);
 			return;
 		}
 		if (compareRecords(limits, previous) <= 0) return;
+		this.#noteChanges(key, previous.windows, limits);
 		this.#publish(key, limits);
 	}
 

@@ -28,6 +28,8 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 	};
 });
 
+import childProcess from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -50,6 +52,8 @@ afterEach(() => {
 	fsState.holdStat = undefined;
 	fsState.readlinks = 0;
 	vi.useRealTimers();
+	vi.restoreAllMocks();
+	syncBuiltinESMExports();
 	if (root) {
 		rmSync(root, { recursive: true, force: true });
 		root = "";
@@ -59,6 +63,19 @@ afterEach(() => {
 function createRoot(): string {
 	root = mkdtempSync(join(realpathSync(tmpdir()), "bounded-realpath-"));
 	return root;
+}
+
+/** Keeps the lookup helper of a slow realpath from starting (senpi#9596); resolves once that has failed. */
+function noLookupHelper(): Promise<void> {
+	const failed = Promise.withResolvers<void>();
+	const { spawn } = childProcess;
+	vi.spyOn(childProcess, "spawn").mockImplementation(((_command: string, args: string[], options: object) => {
+		const child = spawn(join(root, "no-such-program"), args, options);
+		child.once("error", () => failed.resolve());
+		return child;
+	}) as typeof spawn);
+	syncBuiltinESMExports();
+	return failed.promise;
 }
 
 // Review of #5533: the 40-hop budget is spent before a link is read, so the link past it costs no readlink.
@@ -116,6 +133,7 @@ describe("bounded resolution", () => {
 		// given
 		const dir = createRoot();
 		mkdirSync(join(dir, "logs"));
+		const helperFailed = noLookupHelper();
 		fsState.hangRealpath = true;
 		const entered = Promise.withResolvers<void>();
 		const release = Promise.withResolvers<void>();
@@ -131,9 +149,11 @@ describe("bounded resolution", () => {
 
 		// when
 		const canonical = canonicalizeFilesystemPath(join(dir, "logs", "out.log"));
-		// The deadline is armed with the realpath call; advance only once that call is in flight.
+		// The patience and the deadline are armed after the realpath call; advance only once that call is in flight.
 		await realpathHung.promise;
 		await vi.advanceTimersToNextTimerAsync();
+		await helperFailed;
+		await vi.advanceTimersByTimeAsync(2_000);
 
 		// then
 		try {
@@ -151,6 +171,7 @@ describe("bounded resolution", () => {
 		// given
 		const dir = createRoot();
 		mkdirSync(join(dir, "logs"));
+		const helperFailed = noLookupHelper();
 		fsState.hangRealpath = true;
 		const entered = Promise.withResolvers<void>();
 		fsState.holdStat = async (path) => {
@@ -168,8 +189,10 @@ describe("bounded resolution", () => {
 		canonical.catch(() => undefined);
 		await realpathHung.promise;
 		await vi.advanceTimersToNextTimerAsync();
+		await helperFailed;
+		await vi.advanceTimersByTimeAsync(2_000);
 		await entered.promise;
-		await vi.advanceTimersToNextTimerAsync();
+		await vi.advanceTimersByTimeAsync(2_000);
 
 		// then
 		await expect(canonical).rejects.toThrow(/did not resolve before its deadline.*refused/);

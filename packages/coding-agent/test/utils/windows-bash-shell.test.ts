@@ -10,6 +10,7 @@ import { resolveWindowsBashShell } from "../../src/utils/windows-bash-shell.ts";
 const wsl = "C:\\Windows\\System32\\bash.exe";
 let match: string;
 const platform = Object.getOwnPropertyDescriptor(process, "platform");
+const arch = Object.getOwnPropertyDescriptor(process, "arch");
 let root: string;
 let first: string;
 let second: string;
@@ -37,9 +38,12 @@ beforeEach(() => {
 	});
 	syncBuiltinESMExports();
 	Object.defineProperty(process, "platform", { configurable: true, value: "win32" });
+	// No shell is built for ia32, so no case depends on what this machine has installed.
+	Object.defineProperty(process, "arch", { configurable: true, value: "ia32" });
 });
 afterEach(() => {
 	if (platform) Object.defineProperty(process, "platform", platform);
+	if (arch) Object.defineProperty(process, "arch", arch);
 	vi.unstubAllEnvs();
 	vi.restoreAllMocks();
 	syncBuiltinESMExports();
@@ -70,6 +74,23 @@ it("shellPath wins over SENPI_GIT_BASH_PATH and neither missing path falls throu
 	expect(() => getShellConfig(missing)).toThrow(`Custom shell path not found: ${missing}`);
 	vi.stubEnv("SENPI_GIT_BASH_PATH", missing);
 	expect(() => getShellConfig()).toThrow(`SENPI_GIT_BASH_PATH points to a missing shell: ${missing}`);
+});
+it("off Windows takes /bin/bash, then bash on PATH, then sh", () => {
+	Object.defineProperty(process, "platform", { configurable: true, value: "linux" });
+	create(first);
+	vi.stubEnv("SENPI_WINDOWS_SHELL", "bundled");
+	let system = true;
+	vi.mocked(fs.existsSync).mockImplementation((path) => path === "/bin/bash" && system);
+	vi.mocked(childProcess.spawnSync).mockImplementation((command, args) => {
+		const stdout = command === "which" && Array.isArray(args) && args[0] === "bash" ? match : "";
+		return { pid: 1, status: stdout ? 0 : 1, stdout, stderr: "", signal: null, output: [null, stdout, ""] };
+	});
+	syncBuiltinESMExports();
+	expect(getShellConfig()).toEqual({ shell: "/bin/bash", args: ["-c"], kind: "bash" });
+	system = false;
+	expect(getShellConfig()).toEqual({ shell: onPath, args: ["-c"], kind: "bash" });
+	match = "";
+	expect(getShellConfig()).toEqual({ shell: "sh", args: ["-c"] });
 });
 it("no bash throws the current message", () => {
 	match = "";
@@ -105,7 +126,7 @@ it("forced bundled reports searched paths when absent", () => {
 			() => false,
 			() => onPath,
 			"tool",
-			() => ({ kind: "missing", searched: ["beside", "package"] }),
+			() => ({ kind: "missing", searched: ["beside", "package"], install: "npm" }),
 		),
 	).toThrow(/SENPI_WINDOWS_SHELL=bundled[\s\S]*beside[\s\S]*package/);
 });

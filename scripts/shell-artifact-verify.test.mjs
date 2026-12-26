@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, writeFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { chmodSync, copyFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { basename, delimiter, join } from "node:path";
 import test from "node:test";
 import {
 	COMMIT, candidatePin, editJson, npmServing, OTHER_COMMIT, publish, tamper, tempDir, writeCheckout,
@@ -11,13 +11,14 @@ import { describeFile } from "./shell-pin.mjs";
 
 const SCRIPTS = ["shell-artifact-verify.mjs", "shell-pin.mjs", "npm-pack-json.mjs"];
 
-/** Run the command in a checkout that pins `published`, with an npm on PATH that serves `tarballs`. */
-function runVerify(t, { published, tarballs, unattested }) {
+/** Run the command in a checkout that pins `published`, with an npm on PATH that serves `tarballs`; `guard` sees every npm and tar call first. */
+function runVerify(t, { published, tarballs, unattested, guard }) {
 	const dir = tempDir(t);
 	const checkout = writeCheckout(dir, SCRIPTS, { ...candidatePin, candidate: null, published });
+	const served = npmServing({ dir, tarballs, unattested });
 	return spawnSync(process.execPath, [join(checkout, "scripts/shell-artifact-verify.mjs")], {
 		encoding: "utf8",
-		env: { ...process.env, PATH: npmServing({ dir, tarballs, unattested }) },
+		env: { ...process.env, PATH: guard ? guard(dir, served) : served },
 	});
 }
 
@@ -66,6 +67,22 @@ test("the command passes on the pinned bytes and fails on each way npm can diffe
 	const unattested = runVerify(t, { ...clean, unattested: "arm64" });
 	assert.equal(unattested.status, 1);
 	assert.match(unattested.stderr, /win32-arm64: npm has no provenance for 1\.2\.3/);
+});
+
+// On Windows cmd starts npm and would split a path with spaces, and Git's tar takes the C: of a path for a host name.
+test("npm and tar get no absolute path", (t) => {
+	const guard = (dir, served) => {
+		const bin = join(dir, "guard");
+		mkdirSync(bin);
+		for (const name of ["npm", "tar"]) {
+			const refuse = `for arg in "$@"; do case "$arg" in /*) echo "${name} got the absolute path $arg" >&2; exit 9;; esac; done`;
+			writeFileSync(join(bin, name), `#!/bin/sh\n${refuse}\nPATH="$SERVED_PATH" exec ${name} "$@"\n`.replace("$SERVED_PATH", served));
+			chmodSync(join(bin, name), 0o755);
+		}
+		return [bin, served].join(delimiter);
+	};
+	const result = runVerify(t, { ...publish(t), guard });
+	assert.equal(result.status, 0, result.stderr);
 });
 
 test("one wrong hex digit in the promotion fails the command", (t) => {

@@ -1,11 +1,11 @@
 /**
  * The bytes of the bundled `bun`/`bunx` shims (omo#9362; engine trust: omo#10762, design r13 5.6).
  *
- * Under an adopted trust generation a shim sets the generation file and the owned default-input
- * closure only for its own exec, and a server launch also clears Bun's system-store switches. A
- * fallback generation prints one degraded-import notice per generation. A `.cmd` value that cannot
- * be encoded yields a shim that fails with the `set-tmpdir` action instead of running the engine's
- * own entrypoint without its trust.
+ * Under an adopted trust generation a shim sets the generation file and the default-input closure
+ * for its own exec, and so for the programs it starts, and a server launch also clears Bun's
+ * system-store switches. A fallback generation prints one degraded-import notice per generation. A
+ * `.cmd` value that cannot be encoded yields a shim that fails with the `set-tmpdir` action instead
+ * of running the engine's own entrypoint without its trust.
  */
 import { engineTrustAction } from "../engine-trust/actions.ts";
 import { isEmptyGeneration } from "../engine-trust/empty-generation.ts";
@@ -30,6 +30,14 @@ function noticeText(trust: EngineTrustMarker): string | undefined {
 	return `omo notice: certificate import is degraded (${trust.fallbackReason}); some TLS connections may fail. ${text}`;
 }
 
+/**
+ * Every program this Bun starts inherits the closure, so its file is the generation: with the empty file, a child
+ * that reads `SSL_CERT_FILE` trusts nothing (senpi#5522). An empty generation keeps the empty file, because Bun
+ * loads the OpenSSL default inputs when the name is absent.
+ */
+const closureFile = (trust: EngineTrustMarker, emptyFile: string): string =>
+	isEmptyGeneration(trust) ? emptyFile : trust.file;
+
 const quote = (value: string): string => `'${value.replaceAll("'", `'\\''`)}'`;
 
 export function posixShimFiles(execPath: string, dir: string, trust: EngineTrustMarker | undefined): ShimFiles {
@@ -49,7 +57,7 @@ export function posixShimFiles(execPath: string, dir: string, trust: EngineTrust
 		const closure =
 			trust.defaults === null
 				? ""
-				: ` SSL_CERT_FILE=${quote(trust.defaults.file)} SSL_CERT_DIR=${quote(trust.defaults.dir)}`;
+				: ` SSL_CERT_FILE=${quote(closureFile(trust, trust.defaults.file))} SSL_CERT_DIR=${quote(trust.defaults.dir)}`;
 		const empty = isEmptyGeneration(trust);
 		if (empty) lines.push("unset NODE_EXTRA_CA_CERTS");
 		const extra = empty ? "" : ` NODE_EXTRA_CA_CERTS=${quote(trust.file)}`;
@@ -90,7 +98,7 @@ export function cmdShimFiles(execPath: string, dir: string, trust: EngineTrustMa
 		lines.push('set "BUN_BE_BUN=1"', `set "NODE_EXTRA_CA_CERTS=${extra}"`);
 		if (trust.defaults !== null) {
 			lines.push(
-				`set "SSL_CERT_FILE=${cmdValue(trust.defaults.file)}"`,
+				`set "SSL_CERT_FILE=${cmdValue(closureFile(trust, trust.defaults.file))}"`,
 				`set "SSL_CERT_DIR=${cmdValue(trust.defaults.dir)}"`,
 			);
 		}

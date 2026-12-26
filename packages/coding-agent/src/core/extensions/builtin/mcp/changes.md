@@ -1,3 +1,184 @@
+## 2026-12-25 - A slow crashing server is started no more often than a fast one (senpi#4377)
+
+### What changed
+
+- `modern/stdio-probe.ts`: a restart without a probe is remembered also when the server exited after the probe window.
+- `modern/era-memory.ts`, `connection.ts`, `reconnect.ts`, `shared-lease.ts`: that memory is dropped when `initialize` is refused with any error, and when a person reconnects.
+- `diagnose.ts`: one diagnostic start per connection, however its failures are worded.
+
+### Why
+
+- One slow crashing server was started 13 times instead of 8 before senpi gave up.
+
+### Why an extension could not handle it
+
+- The builtin MCP client starts the servers itself.
+
+### Expected merge conflict zones
+
+- LOW: `unclean` in `stdio-probe.ts` and the rerun lookup in `diagnose.ts`.
+
+## 2026-12-25 - A seeded remote MCP server connects only on a tool call (senpi#9684)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/config-schema.ts`: an extension-declared remote (`type: "http"`) server may carry `seedCatalog` (`serverVersion`, `fetchedAt`, and at least one tool in the saved-cache shape: `name`, optional `description`, JSON Schema `inputSchema`, optional `outputSchema` and `annotations`); an invalid seed, or a seed on a stdio server, is refused with a named diagnostic.
+- `packages/coding-agent/src/core/extensions/builtin/mcp/catalog-seed.ts` (new): validates the seed, converts it to the in-memory saved-catalog shape keyed by the server's identity, and picks between seed and saved catalog (a saved catalog wins when `saved.fetchedAt > seed.fetchedAt`, and always over a seed dated after now).
+- `packages/coding-agent/src/core/extensions/builtin/mcp/config-identity.ts`: `seedCatalog` is excluded from `hashConfig`, so shipping a new seed does not re-key the server or discard a saved catalog.
+- `packages/coding-agent/src/core/extensions/builtin/mcp/config-extension.ts`, `config-entries.ts`: an invalid seed refuses only that extension server with a merge diagnostic; a `seedCatalog` in a file config is an invalid entry (extension declarations only).
+- `packages/coding-agent/src/core/extensions/builtin/mcp/service.ts`, `service-types.ts`: a lazy seeded remote server opens no connection at launch, prewarm or session open; the seed or newer saved list serves from the first message and the first tool call connects and refreshes the live list. The entry records which catalog was confirmed by a live connection (`confirmedCatalog`); a sync or reload reselects a newer seed while nothing has connected yet, and leaves a live-confirmed entry alone.
+- `packages/coding-agent/src/core/extensions/builtin/mcp/service-register.ts`, `invocation.ts`: each offered tool remembers whether its list came from a shipped seed or saved cache not yet confirmed live. On the first call after such an offer, a called tool that was renamed, removed or schema-changed returns an error naming the change and the available tools (decided by the offer's origin, so an earlier sibling call or another session refreshing the connection first does not hide it); a renamed or schema-changed tool is activated in the session when it would otherwise be inactive, and available tools that need `tool_search` first say so. When the server connects but its tool list cannot be read, the error says that instead and the tool is not called. An unchanged tool (or one changed only for other tools) proceeds and the live list is saved; offers built from a live refresh keep the existing reconciliation. Schema comparison ignores the negotiated protocol revision (modern or legacy) and undefined-valued schema keys. Non-seeded, user-added and stdio servers keep their existing behaviour.
+- `packages/coding-agent/docs/mcp.md`: documents `seedCatalog`, reload/precedence rules, and that an aged seeded list is renewed only by a tool call.
+- Tests: `packages/coding-agent/test/mcp/2215-mcp-seed-catalog.test.ts`, `packages/coding-agent/test/mcp/2215-mcp-same-turn-drift.test.ts`, with the local HTTP fixture and harness under `test/mcp/fixtures/`.
+
+### Why
+
+- A lazy remote server with no saved list connected when a session opened (and again when its saved list was missing or past its TTL), causing network egress at launch before any user action. Shipping its tool list with the extension keeps the tools discoverable from the first message while the connection waits for a real tool call.
+
+### Why an extension could not handle it
+
+- The startup-connect rule, catalog-cache identity, and same-turn tool registration are private to the built-in MCP service.
+
+### Expected merge conflict zones
+
+- LOW: `#startConnection` and `#syncFromConfig` in `service.ts`; the invocation scope and resolve body in `invocation.ts` and `service-register.ts`; the `ServerSchema` block in `config-schema.ts`.
+
+## 2026-12-25 - A remote server from an extension has one identity in every folder (senpi#9670)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/config-extension.ts`: `resolveExtensionMcpServer` defaults `cwd` to the registration folder for a stdio server only.
+
+### Why
+
+- The folder was part of a remote server's `configHash`, so its saved tool catalog matched in one folder and a lazy server connected in every other one.
+
+### Why an extension could not handle it
+
+- The hash and the catalog cache are private to this builtin.
+
+### Expected merge conflict zones
+
+- LOW: the body of `resolveExtensionMcpServer`.
+
+## 2026-12-24 - A peer that quits during a session's reload no longer disposes the shared MCP service (senpi#9582)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/service.ts`: `releaseSession` takes `{ sessionId, reloading }`. A session released by a reload is remembered until it attaches again or is released for good, also when its next extensions quit before they attach. The service is not disposed while one is remembered. Sessions without an id are ended one at a time, and only by an attach after a reload.
+- `packages/coding-agent/src/core/extensions/builtin/mcp/index.ts`: `session_shutdown` passes the session id, and `reloading: true` for reason `reload`.
+
+### Why
+
+- A reload loads the next extensions, which pick the shared service, before the running ones release it. A peer that quit in between saw no bound session and disposed the service, so the reloaded session lost its MCP tools.
+
+### Why an extension could not handle it
+
+- The shared service and its lifetime are private to this builtin.
+
+### Expected merge conflict zones
+
+- LOW: `releaseSession` and the first lines of `#attachQueued` in `service.ts`, and the `session_shutdown` handler in `index.ts`.
+
+## 2026-12-25 - Cutting a large MCP result no longer blocks the session (senpi#9639)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/guard/output-guard.ts`: `trimBytes` starts at the first 256-character step that can fit the preview budget instead of building and measuring every longer one. The cut lands on the same step, so the preview text is unchanged.
+
+### Why
+
+- Each step copied and measured everything that was left. A one-line result of 9.48 MB blocked the event loop for 7 to 10 seconds, and the discarded copies raised the peak memory of cells that take many results.
+
+### Why an extension could not handle it
+
+- This is the builtin MCP extension's own output guard.
+
+### Expected merge conflict zones
+
+- LOW: `trimBytes` in `output-guard.ts`.
+
+## 2026-12-24 - `/mcp` and MCP forms stay with their own session (senpi#3001)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/commands.ts`, `manager.ts`, `auth/commands-auth-dispatch.ts`: `/mcp`, its subcommands and the manager list and change only the servers the calling session declares.
+- `packages/coding-agent/src/core/extensions/builtin/mcp/service.ts`: `getOwnServerSnapshots(pi)`; `getAuthTarget(name, pi)`. A caller without a binding sees the configuration only while at most one session is live, as for the wire status (#6169).
+- `packages/coding-agent/src/core/extensions/builtin/mcp/service-scopes.ts`: each tool call carries its session, so a form its server sends opens there, also when another session joins while the call runs.
+- Not covered: two sessions that declare one server name with different settings still share one connection of that name.
+
+### Why
+
+- In one process with two sessions, `/mcp` in the first showed the second's servers and could test, reconnect or sign out of them. A form for a tool call of the first session was put to the user of the session that had started a turn last.
+
+### Why an extension could not handle it
+
+- This is the builtin MCP extension and the service its sessions share.
+
+### Expected merge conflict zones
+
+- LOW: `getServerSnapshots`, `getAuthTarget` and `#requestOrigin` in `service.ts`; `callerScope` in `service-scopes.ts`.
+
+## 2026-12-24 - A failed MCP connect leaves no server process behind (senpi#9568)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/diagnose.ts`: the diagnostic rerun enforces its time and output limits with `reapProcessTree` instead of `execFile`'s `timeout` and `maxBuffer`.
+- `packages/coding-agent/src/core/extensions/builtin/mcp/process-tree.ts`: `pgrep` gets 5 s instead of 1 s to list a process's children.
+
+### Why
+
+- `execFile` signals only the root. A server started through `npx` or another launcher kept running with parent PID 1 after the rerun timed out.
+- A `pgrep` that did not answer within 1 s on a loaded machine read as "no children", with the same result.
+
+### Why an extension could not handle it
+
+- This is the builtin extension that owns MCP connections.
+
+### Expected merge conflict zones
+
+- LOW: `execFileForDiagnostics` in `diagnose.ts` and `childPids` in `process-tree.ts`.
+
+## 2026-12-23 - A crashing MCP server is diagnosed once, not after every retry (senpi#4377)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/diagnose.ts`: the diagnostic rerun, which starts the server once more to read its message, is kept per failure cause and reused.
+- `packages/coding-agent/src/core/extensions/builtin/mcp/connection.ts`: a connection owns its reruns across `renew()`. `forgetDiagnosis()` drops them, and a successful connect calls it.
+- `packages/coding-agent/src/core/extensions/builtin/mcp/reconnect.ts`, `commands.ts`, `shared-lease.ts`: a manual reconnect and `/mcp test` diagnose again, also through a shared connection.
+- `packages/coding-agent/test/mcp/reconnect.test.ts`: the start bound of the breaker test is 8 instead of 12.
+
+### Why
+
+- The breaker counts attempts, not starts. A server that exits without writing to stderr was started once more after each of its 6 attempts, 13 starts for each session.
+
+### Why an extension could not handle it
+
+- This is the builtin extension that owns MCP connections.
+
+### Expected merge conflict zones
+
+- LOW: `maybeDiagnoseStdioFailure` in `diagnose.ts` and the failure branch of `#connectTransport` in `connection.ts`.
+
+## 2026-12-24 - A reconnect whose session was replaced ends without an error (senpi#9563)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/reattach.ts` (new): attaches the session of a running command again, and does nothing when that session is gone.
+- `packages/coding-agent/src/core/extensions/builtin/mcp/commands.ts`, `packages/coding-agent/src/core/extensions/builtin/mcp/manager.ts`: use it. The command returns quietly on a stale context.
+
+### Why
+
+- A session that was closed or replaced during a reconnect showed an internal message to the user.
+
+### Why an extension could not handle it
+
+- MCP is a built-in extension.
+
+### Expected merge conflict zones
+
+- LOW: the handler and the attach calls in `commands.ts`.
+
 ## 2026-12-21 - Isolate per-call MCP AbortController to prevent SDK listener leak (senpi#9332)
 
 ### What changed

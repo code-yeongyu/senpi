@@ -7,6 +7,7 @@ import type { Attachment, Route, RouteTable } from "./predecessor-route-table.ts
 import { switchRoute } from "./predecessor-switch.ts";
 import { routedAttachExtras } from "./predecessor-wire.ts";
 import { authRecord } from "./rpc-auth-proof.ts";
+import { RPC_ERROR_SESSION_IDENTITY_MISMATCH } from "./rpc-error-types.ts";
 import type { RpcCommand, RpcResponse } from "./rpc-types.ts";
 import { recordAttachment } from "./session-router-attachments.ts";
 import { error } from "./session-router-errors.ts";
@@ -135,6 +136,8 @@ function receive(table: RouteTable, route: Route, caller: string, record: RouteR
 		return;
 	}
 	if (record.type === "session_closed") route.terminal = true;
-	if (record.type === "response" || !table.host.writer.hasConnection(caller)) return;
+	// A UI answer is sent without waiting for its reply, so only this refusal of one is passed on.
+	const refusedAnswer = record.errorCode === RPC_ERROR_SESSION_IDENTITY_MISMATCH;
+	if ((record.type === "response" && !refusedAnswer) || !table.host.writer.hasConnection(caller)) return;
 	void table.host.writer.enqueueControl({ ...record, sessionId: route.id }, caller);
 }

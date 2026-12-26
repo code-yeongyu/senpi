@@ -14,6 +14,8 @@ export interface LifecycleRecord extends Omit<SessionLifecycle, "activity" | "ac
 	readonly runId?: string;
 	readonly runActive: boolean;
 	readonly interrupted: boolean;
+	/** The engine ended the run's response to compact, or this run asks again after that: a cut of it is continued. */
+	readonly compacting?: true;
 	readonly completedGoalId?: string;
 	readonly completedRunId?: string;
 	readonly lastTurnEnd?: DurableTurnEnd;
@@ -75,6 +77,7 @@ export function readLifecycleRecord(value: unknown): LifecycleRecord | undefined
 		epochSealed: value.epochSealed === true,
 		runActive: value.runActive === true,
 		interrupted: value.interrupted === true,
+		...(value.compacting === true ? { compacting: true } : {}),
 		...(typeof value.completedGoalId === "string" ? { completedGoalId: value.completedGoalId } : {}),
 		...(typeof value.completedRunId === "string" ? { completedRunId: value.completedRunId } : {}),
 		...(typeof value.completionId === "string" ? { completionId: value.completionId } : {}),

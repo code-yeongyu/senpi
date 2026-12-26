@@ -481,6 +481,14 @@ export function deleteKittyImage(imageId: number): string {
 }
 
 /**
+ * Delete visible Kitty placements for an image ID while retaining uploaded image data in the terminal.
+ */
+export function deleteKittyImagePlacement(imageId: number): string {
+	const sequence = `\x1b_Ga=d,d=i,i=${imageId},q=2\x1b\\`;
+	return getCapabilities().tmuxPassthrough ? wrapTmuxPassthrough(sequence) : sequence;
+}
+
+/**
  * Delete all visible Kitty graphics images.
  * Uses uppercase 'A' to also free the image data.
  */

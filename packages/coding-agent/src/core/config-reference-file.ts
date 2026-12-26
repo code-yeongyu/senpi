@@ -7,11 +7,13 @@ import { ConfigReferenceError, type ConfigReferenceReason } from "@earendil-work
 const MAX_BYTES = 65_536;
 const readableWarnings = new Set<string>();
 
-interface FileReference {
+export interface FileReference {
 	readonly field: string;
 	readonly reference: { $file: string };
 	readonly baseDir: string;
 }
+
+export type ConfigReferenceFileReader = (input: FileReference) => Promise<string>;
 
 function fail(input: FileReference, reason: ConfigReferenceReason): never {
 	throw new ConfigReferenceError(input.field, input.reference, reason);
@@ -34,7 +36,7 @@ function sameFile(left: Stats, right: Stats): boolean {
 }
 
 /** `~/` names the home directory; any other relative path is relative to the declaring config. */
-function absolutePath(input: FileReference): string {
+export function configReferencePath(input: FileReference): string {
 	const declared = input.reference.$file;
 	const fromHome = declared.startsWith("~/") || (process.platform === "win32" && declared.startsWith("~\\"));
 	if (fromHome) return `${homedir()}${sep}${declared.slice(2)}`;
@@ -43,7 +45,7 @@ function absolutePath(input: FileReference): string {
 
 /** Walk the original spelling and every symlink target before opening any bytes. */
 async function walk(input: FileReference): Promise<{ path: string; stat: Stats }> {
-	const absolute = absolutePath(input);
+	const absolute = configReferencePath(input);
 	let current = parse(absolute).root;
 	let pending = absolute.slice(current.length).split(sep).filter(Boolean);
 	let stat = await lstat(current);
