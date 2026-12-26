@@ -1134,6 +1134,65 @@ export class McpService {
 				bound: binding !== undefined,
 				startupConnects,
 			});
+			entry.cachedCatalog = cachedCatalog;
+			this.#connections.set(key, entry);
+			this.#connectionKeysByName.set(name, key);
+			this.#wireListChanged(entry);
+			// Every startup connect is bounded by the startup race and continues in
+			// the background past the deadline (eager/keep-alive always; a cold lazy
+			// server that has no cached catalog also races so a slow/wedged server
+			// never gates attachSession -> before_agent_start -> the first turn).
+			// A fresh cached lazy server connects only on demand. An aged matching
+			// catalog remains usable while its background refresh runs.
+			if (
+				shouldRaceMcpStartup(server.config.lifecycle) ||
+				cachedCatalog === undefined ||
+				cachedCatalog.tools.length === 0 ||
+				cachedCatalogNeedsRefresh(cachedCatalog)
+			) {
+				connects.push(
+					raceMcpStartupConnect({
+						entry,
+						pi: binding?.pi,
+						registerDirectTools: async () => {
+							// The catalog is shared, so it lands in every live session, not only the one that
+							// started the connect (#2514). One session's failure must not starve the others:
+							// each registers on its own, and the failures are reported together afterwards.
+							const failures: unknown[] = [];
+							for (const live of this.#liveBindings()) {
+								try {
+									await this.#registerDirectTools(live);
+									// A raced attach ran its history replay before this catalog
+									// existed; replay now so restored tools still land on the
+									// first turn's payload (idempotent: already-active names skip).
+									await this.#rehydrateFromSessionHistory(live);
+								} catch (error) {
+									failures.push(error);
+								}
+							}
+							// The session instructions block was likewise captured at attach
+							// time, before this server connected; rebuild it so the first
+							// turn carries this server's instructions after a raced connect.
+							refreshMcpInstructionsForSession(this);
+							if (failures.length > 0) {
+								throw new AggregateError(
+									failures,
+									`MCP ${name} catalog failed to register in ${failures.length} session(s)`,
+								);
+							}
+						},
+						serverConfig: server.config,
+						// A later attach does not supersede this catalog: it registers in every live session. Skip it only
+						// once the service is gone or this connection was replaced (#2524 review).
+						shouldRefreshTools: () => !this.#disposed && this.#entryForName(name) === entry,
+						deadlineMs: 0,
+						onDeferred: (settled) => {
+							this.#deferredAttach.track(settled);
+							startupConnects?.push(settled);
+						},
+					}),
+				);
+			}
 			if (connect !== undefined) connects.push(connect);
 		}
 		await Promise.all(connects);
