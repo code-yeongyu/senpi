@@ -41,9 +41,9 @@ async function takeTurns(sample: Sample, bytes: number): Promise<Measurement> {
 		await compose(omo, PROMPT);
 		const sentAt = omo.type("\r");
 		const request = await omo.request(turn);
-		if (request.messages.length <= seeded.messages) {
+		if (request.messageCount <= seeded.messages) {
 			throw new BenchError(
-				`turn ${turn} carries ${request.messages.length} messages, not more than the ${seeded.messages} seeded: ${request.messages.map((message) => `${message.role}:${message.text.slice(0, 60)}`).join(" | ")}`,
+				`turn ${turn} carries ${request.messageCount} messages, not more than the ${seeded.messages} seeded; last ${JSON.stringify(request.last)}`,
 			);
 		}
 		const answeredAt = await omo.answered(turn);

@@ -31,7 +31,7 @@ const TURNS: readonly ModelTurn[] = [
 	{ text: ANSWER },
 ];
 
-const last = (request: ModelRequest) => request.messages.at(-1);
+const last = (request: ModelRequest) => request.last;
 const isChild = (request: ModelRequest): boolean =>
 	last(request)?.role === "user" && last(request)?.text.includes(CHILD_PROMPT) === true;
 

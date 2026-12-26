@@ -49,7 +49,7 @@ async function saveMemory(sample: Sample): Promise<Measurement> {
 	await omo.request(1);
 	const answeredAt = await omo.answered(1);
 	const second = await omo.request(2);
-	const result = second.messages.at(-1);
+	const result = second.last;
 	if (result?.role !== "tool") {
 		throw new BenchError(`the memory call did not return a tool result: ${JSON.stringify(result)}`);
 	}

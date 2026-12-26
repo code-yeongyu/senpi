@@ -8,8 +8,8 @@ const REQUEST_START = "http.server.request.start";
 
 interface RecordingServer {
 	readonly port: number;
-	/** Grows by one parsed request as each has fully arrived. */
-	readonly requests: readonly object[];
+	/** Grows by one parsed request as each has fully arrived. The driver empties it once a request is summarized. */
+	readonly requests: object[];
 }
 
 function textOf(content: unknown): string {
@@ -17,13 +17,32 @@ function textOf(content: unknown): string {
 	return Array.isArray(content) ? content.map((part) => String(property(part, "text") ?? "")).join("\n") : "";
 }
 
-function messagesOf(request: unknown): readonly ModelMessage[] {
-	const messages = property(request, "messages");
-	if (!Array.isArray(messages)) return [];
-	return messages.map((message) => ({
-		role: String(property(message, "role")),
-		text: textOf(property(message, "content")),
-	}));
+/** Length `textOf(content)` has, without building the joined string for a whole session context. */
+function charsOf(content: unknown): number {
+	if (typeof content === "string") return content.length;
+	if (!Array.isArray(content)) return 0;
+	let chars = 0;
+	for (const part of content) chars += String(property(part, "text") ?? "").length;
+	return chars + Math.max(0, content.length - 1);
+}
+
+interface RequestSummary {
+	readonly messageCount: number;
+	readonly textChars: number;
+	readonly last: ModelMessage | undefined;
+}
+
+/** Counts the messages and text of a request body and keeps only its last message. */
+function summaryOf(rawMessages: unknown): RequestSummary {
+	if (!Array.isArray(rawMessages)) return { messageCount: 0, textChars: 0, last: undefined };
+	let textChars = 0;
+	for (const message of rawMessages) textChars += charsOf(property(message, "content"));
+	const lastRaw: unknown = rawMessages.length > 0 ? rawMessages[rawMessages.length - 1] : undefined;
+	const last =
+		lastRaw === undefined
+			? undefined
+			: { role: String(property(lastRaw, "role")), text: textOf(property(lastRaw, "content")) };
+	return { messageCount: rawMessages.length, textChars, last };
 }
 
 /** Dates every request of a fake model server and its answer, from the events node:http publishes about itself. */
@@ -72,16 +91,20 @@ export class RequestLog implements Disposable {
 	};
 
 	#record(request: unknown, receivedAt: number, answeredAt: Promise<number>): void {
+		const rawMessages = property(request, "messages");
+		const first = Array.isArray(rawMessages) && rawMessages.length > 0 ? textOf(property(rawMessages[0], "content")) : "";
 		// Side jobs of omo (a session title, a memory reflection run) are not agent turns, even when they carry tools.
-		const messages = messagesOf(request);
-		const first = messages[0]?.text ?? "";
 		const sideJob = first.includes("Generate a concise title") || /^---\s*\nname:\s*reflection/m.test(first);
 		const tools = Array.isArray(property(request, "tools")) && !sideJob;
-		this.#posts.push({ at: receivedAt, tools });
-		if (!tools) return;
+		const summary = summaryOf(rawMessages);
 		const raw = property(request, "raw");
 		const bytes = typeof raw === "string" ? Buffer.byteLength(raw, "utf8") : 0;
-		this.#slot(this.#received++).resolve({ receivedAt, answeredAt, messages, bytes });
+		// The fake server keeps each parsed body and its raw text in `requests`; a long session context is tens of
+		// megabytes per request, so drop the entry as soon as its summary is taken.
+		if (this.#server.requests.length > 0) this.#server.requests.length = 0;
+		this.#posts.push({ at: receivedAt, tools });
+		if (!tools) return;
+		this.#slot(this.#received++).resolve({ receivedAt, answeredAt, bytes, ...summary });
 	}
 
 	#slot(index: number): PromiseWithResolvers<ModelRequest> {

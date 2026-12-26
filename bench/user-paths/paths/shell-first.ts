@@ -29,7 +29,7 @@ async function firstShell(sample: Sample, history: number): Promise<Measurement>
 	const first = await omo.request(1);
 	const answeredAt = await omo.answered(1);
 	const second = await omo.request(2);
-	const result = second.messages.at(-1);
+	const result = second.last;
 	if (result?.role !== "tool" || !result.text.includes(CONTENT)) {
 		throw new BenchError(`the shell result is missing: ${JSON.stringify(result)}`);
 	}

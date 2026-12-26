@@ -47,9 +47,14 @@ export interface ModelRequest {
 	readonly receivedAt: number;
 	/** Resolves with the moment the last byte of the answer was handed to the operating system. */
 	readonly answeredAt: Promise<number>;
-	readonly messages: readonly ModelMessage[];
 	/** Bytes of the request body the server read. */
 	readonly bytes: number;
+	/** How many messages the request body carried. */
+	readonly messageCount: number;
+	/** Text characters across all messages of the request. */
+	readonly textChars: number;
+	/** The last message only: the prompt or the tool result a check looks at. The rest is never kept. */
+	readonly last: ModelMessage | undefined;
 }
 
 export interface ModelMessage {

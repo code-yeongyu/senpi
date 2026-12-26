@@ -41,7 +41,7 @@ export async function timeCalls(omo: OmoTerminal, calls: readonly ScriptedCall[]
 		const answeredAt = await omo.answered(index + 1);
 		const next = await omo.request(index + 2);
 		roundTripMs.push(next.receivedAt - answeredAt);
-		const last = next.messages.at(-1);
+		const last = next.last;
 		if (last?.role !== "tool" || last.text.trim() !== result) {
 			throw new BenchError(`${call.name} call ${index + 1} returned ${JSON.stringify(last)}, not "${result}"`);
 		}

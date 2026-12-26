@@ -49,7 +49,7 @@ async function takeTurn(sample: Sample): Promise<Measurement> {
 		const answeredAt = await omo.answered(index + 1);
 		const next = await omo.request(index + 2);
 		times.push({ tool, ms: next.receivedAt - answeredAt });
-		const result = next.messages.at(-1);
+		const result = next.last;
 		if (result?.role !== "tool" || result.text.trim() !== content) {
 			throw new BenchError(`${call.name} call ${index + 1} returned ${JSON.stringify(result)}, not "${content}"`);
 		}

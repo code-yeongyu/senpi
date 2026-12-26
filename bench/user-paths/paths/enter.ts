@@ -41,12 +41,12 @@ async function pressEnter(omo: OmoTerminal, history: number, turn: number): Prom
 	const sentAt = omo.type("\r");
 	const request = await omo.request(turn);
 	const measured = omo.measure(from, [request.receivedAt - sentAt], modelContextMetrics(request));
-	const last = request.messages.at(-1);
+	const last = request.last;
 	if (last?.role !== "user" || !last.text.includes(PROMPT)) {
 		throw new BenchError(`the request does not end with the prompt but with ${JSON.stringify(last)}`);
 	}
-	if (request.messages.length <= history) {
-		throw new BenchError(`the request has ${request.messages.length} messages, fewer than its ${history} of history`);
+	if (request.messageCount <= history) {
+		throw new BenchError(`the request has ${request.messageCount} messages, fewer than its ${history} of history`);
 	}
 	await omo.waitFor("the answer", shows(ANSWER));
 	return measured;
