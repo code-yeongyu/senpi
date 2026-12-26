@@ -19,7 +19,10 @@ const killBashSchema = Type.Object({
 export type KillBashInput = Static<typeof killBashSchema>;
 
 /** What the model needs to look for the programs itself; senpi does not know which ones they are (senpi#9454). */
-function programsMayRemainText(runtime: TerminalRuntimeSession, shell: "was ended" | "had already ended"): string {
+export function programsMayRemainText(
+	runtime: TerminalRuntimeSession,
+	shell: "was ended" | "had already ended",
+): string {
 	return `Programs it started may still be running: its shell (process id ${runtime.session.pid}) ${shell}, but senpi could not look for the programs that shell started, or could not end them (${runtime.programsMayRemain}). The command was: ${runtime.requestedCommand}`;
 }
 
