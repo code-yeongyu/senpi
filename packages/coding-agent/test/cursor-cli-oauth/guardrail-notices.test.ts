@@ -120,6 +120,25 @@ function captureConfig(store: InMemoryCredentialStore, executablePath: string): 
 	return captured;
 }
 
+async function turnMessage(stream: AssistantMessageEventStream): Promise<AssistantMessage> {
+	let message: AssistantMessage | undefined;
+	const events: AssistantMessageEvent[] = [];
+	for await (const event of stream) {
+		events.push(event);
+		if (event.type === "done") message = event.message;
+		else if (event.type === "error") message = event.error;
+	}
+	if (!message) throw new Error(`stream finished without an assistant message: ${JSON.stringify(events)}`);
+	return message;
+}
+
+function messageText(message: AssistantMessage): string {
+	return message.content
+		.filter((block): block is Extract<AssistantMessage["content"][number], { type: "text" }> => block.type === "text")
+		.map((block) => block.text)
+		.join("");
+}
+
 async function turnText(stream: AssistantMessageEventStream): Promise<string> {
 	let message: AssistantMessage | undefined;
 	const events: AssistantMessageEvent[] = [];
@@ -170,5 +189,85 @@ describe("cursor-cli-oauth guardrail notices", () => {
 
 		expect(first).toContain("forceExecution is disabled in agent mode");
 		expect(second).not.toContain("forceExecution is disabled in agent mode");
+	});
+	it("gives a second session on the same registration its own notice", async () => {
+		const directory = temporaryDirectory();
+		const executable = fixtureExecutable(directory);
+		const store = await makeStore();
+		process.env.SENPI_CURSOR_CLI_OAUTH_ENABLED = "1";
+		process.env.SENPI_CURSOR_CLI_OAUTH_FORCE = "false";
+		process.env.SENPI_CURSOR_CLI_OAUTH_EXECUTION_MODE = "agent";
+		process.env.SENPI_CURSOR_CLI_OAUTH_EXECUTABLE = executable;
+		const config = captureConfig(store, executable);
+		const streamSimple = config.streamSimple;
+		if (!streamSimple) throw new Error("registered provider has no streamSimple");
+
+		const firstA = await turnText(streamSimple(model, turnContext("a1"), { sessionId: "guardrail-session-a" }));
+		const firstB = await turnText(streamSimple(model, turnContext("b1"), { sessionId: "guardrail-session-b" }));
+		const secondB = await turnText(streamSimple(model, turnContext("b2"), { sessionId: "guardrail-session-b" }));
+
+		expect(firstA).toContain("forceExecution is disabled in agent mode");
+		expect(firstB).toContain("forceExecution is disabled in agent mode");
+		expect(secondB).not.toContain("forceExecution is disabled in agent mode");
+	});
+
+	it("keeps the notice for the first real turn after an empty-store error", async () => {
+		const directory = temporaryDirectory();
+		const executable = fixtureExecutable(directory);
+		const store = new InMemoryCredentialStore();
+		process.env.SENPI_CURSOR_CLI_OAUTH_ENABLED = "1";
+		process.env.SENPI_CURSOR_CLI_OAUTH_FORCE = "false";
+		process.env.SENPI_CURSOR_CLI_OAUTH_EXECUTION_MODE = "agent";
+		process.env.SENPI_CURSOR_CLI_OAUTH_EXECUTABLE = executable;
+		const config = captureConfig(store, executable);
+		const streamSimple = config.streamSimple;
+		if (!streamSimple) throw new Error("registered provider has no streamSimple");
+
+		const failed = await turnMessage(
+			streamSimple(model, turnContext("before login"), { sessionId: "guardrail-empty-store" }),
+		);
+		expect(failed.stopReason).toBe("error");
+		expect(failed.errorMessage).toContain("no accounts");
+		expect(messageText(failed)).not.toContain("forceExecution is disabled in agent mode");
+
+		await store.modify(CURSOR_CLI_OAUTH_PROVIDER_ID, async () => addAccount(emptyCredential(), account("alpha")));
+		const firstReal = await turnText(
+			streamSimple(model, turnContext("first real"), { sessionId: "guardrail-empty-store" }),
+		);
+		const secondReal = await turnText(
+			streamSimple(model, turnContext("second real"), { sessionId: "guardrail-empty-store" }),
+		);
+
+		expect(firstReal).toContain("forceExecution is disabled in agent mode");
+		expect(secondReal).not.toContain("forceExecution is disabled in agent mode");
+	});
+
+	it("keeps the notice for the next turn when turn 1 is aborted before any text arrives", async () => {
+		const directory = temporaryDirectory();
+		const executable = fixtureExecutable(directory);
+		const store = await makeStore();
+		process.env.SENPI_CURSOR_CLI_OAUTH_ENABLED = "1";
+		process.env.SENPI_CURSOR_CLI_OAUTH_FORCE = "false";
+		process.env.SENPI_CURSOR_CLI_OAUTH_EXECUTION_MODE = "agent";
+		process.env.SENPI_CURSOR_CLI_OAUTH_EXECUTABLE = executable;
+		const config = captureConfig(store, executable);
+		const streamSimple = config.streamSimple;
+		if (!streamSimple) throw new Error("registered provider has no streamSimple");
+
+		const controller = new AbortController();
+		controller.abort();
+		const aborted = await turnMessage(
+			streamSimple(model, turnContext("aborted turn"), {
+				sessionId: "guardrail-aborted-session",
+				signal: controller.signal,
+			}),
+		);
+		expect(aborted.stopReason).toBe("aborted");
+		expect(messageText(aborted)).not.toContain("forceExecution is disabled in agent mode");
+
+		const next = await turnText(
+			streamSimple(model, turnContext("next turn"), { sessionId: "guardrail-aborted-session" }),
+		);
+		expect(next).toContain("forceExecution is disabled in agent mode");
 	});
 });

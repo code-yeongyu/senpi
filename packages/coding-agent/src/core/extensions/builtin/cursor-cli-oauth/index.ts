@@ -6,7 +6,8 @@ import { toBuiltinProviderContext } from "../provider-context.ts";
 import { registerCursorCliAccountCommand } from "./account-command.ts";
 import { refreshCursorCliModelCatalogForLane } from "./catalog-refresh.ts";
 import { defaultCursorAgentExecutableDeps, resolveCursorAgentExecutable } from "./executable.ts";
-import { createCursorCliGuardrailSession, cursorCliForceRefusalPending } from "./guardrails.ts";
+import { cursorCliForceRefusalPending } from "./guardrails.ts";
+import { cursorCliSessionRouter } from "./session-router.ts";
 import { STATIC_CURSOR_CLI_MODELS } from "./models.ts";
 import type { CursorCliModelProbe } from "./models-probe.ts";
 import { createCursorCliOauthCredentialReader } from "./native-bootstrap.ts";
@@ -52,6 +53,9 @@ export function registerCursorCliOauthExtension(pi: ExtensionAPI, deps: CursorCl
 	pi.on("session_start", (_event, ctx) => {
 		sessionId = ctx.sessionManager.getSessionId();
 	});
+	pi.on("session_shutdown", (event, ctx) => {
+		if (event.reason !== "reload") cursorCliSessionRouter.clear(ctx.sessionManager.getSessionId());
+	});
 	const agentDir = deps.agentDir ?? getAgentDir();
 	const store = deps.store ?? AuthStorage.create();
 	const readCurrent =
@@ -76,9 +80,6 @@ export function registerCursorCliOauthExtension(pi: ExtensionAPI, deps: CursorCl
 		deps.loadSettings ??
 		((cwd: string) => loadCursorCliOauthProviderSettingsFromDisk(cwd, projectTrustFor({ sessionId, cwd, agentDir })));
 	const resolveExecutable = deps.resolveExecutable ?? defaultResolveExecutable;
-	// One guardrail session per extension registration, so "once per session" warnings stay emitted once across turns.
-	const guardrails = createCursorCliGuardrailSession();
-
 	// Todo 21: /cursor-account command plus the reload/shutdown teardown for
 	// this extension generation (minimal additive wiring).
 	registerCursorCliAccountCommand(pi);
@@ -100,7 +101,6 @@ export function registerCursorCliOauthExtension(pi: ExtensionAPI, deps: CursorCl
 					cwd,
 					agentDir,
 					store,
-					guardrails,
 				}),
 			// A kill-switched lane, or one whose unacknowledged --force gate
 			// guarantees a refusal, must not consume an implicit fallback-expansion
