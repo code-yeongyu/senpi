@@ -3,21 +3,25 @@
  * reused pid is reclaimed on the way, and so is one whose pid is alive but unprovable once the caller
  * has positive evidence that its host generation ended (senpi#3658).
  */
-import { randomUUID } from "node:crypto";
-import { link, readdir, rename, unlink } from "node:fs/promises";
+import { readdir, rename } from "node:fs/promises";
 import { join } from "node:path";
 import {
 	breakStaleLock,
 	errorCode,
 	type LockProbes,
+	publishExclusive,
 	readLeaseText,
 	readLockHolder,
 	reclaimLockState,
+	unlinkIfPresent,
 } from "./extensions/builtin/terminal/lease-file.ts";
 import type { SessionHolder } from "./session-hold-errors.ts";
 import { exactStartOf } from "../utils/process-start-identity.ts";
 
-const HOLDER_RECORD = /^\d+\.json$/;
+const HOLDER_RECORD = /^(\d+\.json)(\.asked)?$/;
+
+/** Where a take-over moves the record at `path` while it asks the process (`provesHolder`). It still names a holder there. */
+export const askedRecord = (path: string): string => `${path}.asked`;
 
 export function parseCwd(raw: string): string | undefined {
 	const parsed: unknown = JSON.parse(raw);
@@ -81,9 +85,11 @@ const PUT_BACK_POLL_MS = 50;
  */
 export async function provesHolder(dir: string, pid: number, waitMs = PUT_BACK_WAIT_MS): Promise<boolean> {
 	const path = join(dir, `${pid}.json`);
+	const aside = askedRecord(path);
+	// A take-over that was killed while it asked left the record aside.
+	await putBack(aside, path);
 	const stamped = await provesByStamp(path, pid);
 	if (stamped !== undefined) return stamped;
-	const aside = `${path}.${randomUUID().slice(0, 8)}.asked`;
 	await rename(path, aside);
 	try {
 		for (const deadline = performance.now() + waitMs; performance.now() < deadline;) {
@@ -93,11 +99,27 @@ export async function provesHolder(dir: string, pid: number, waitMs = PUT_BACK_W
 		return false;
 	} finally {
 		// Nobody answered: the record stays as it was, for the next reader to judge.
-		await link(aside, path).catch((error: unknown) => {
-			if (errorCode(error) !== "EEXIST") throw error;
-		});
-		await unlink(aside);
+		await putBack(aside, path);
 	}
+}
+
+async function putBack(aside: string, path: string): Promise<void> {
+	const record = await readLeaseText(aside);
+	if (record === undefined) return;
+	await publishExclusive(path, record).catch((error: unknown) => {
+		if (errorCode(error) !== "EEXIST") throw error;
+	});
+	await unlinkIfPresent(aside);
+}
+
+/** The record of one holder and where it is now: a take-over may move it aside, or back, between two reads. */
+async function locateRecord(path: string, probes: LockProbes) {
+	for (const at of [path, askedRecord(path)]) {
+		const before = await readLeaseText(at);
+		const state = await reclaimLockState(at, probes);
+		if (state.state !== "free") return { at, before, state };
+	}
+	return { at: path, before: await readLeaseText(path), state: await reclaimLockState(path, probes) };
 }
 
 /**
@@ -111,11 +133,9 @@ export async function liveHolders(
 	fenceSession?: () => Promise<void>,
 ): Promise<SessionHolder[]> {
 	const holders: SessionHolder[] = [];
-	for (const name of await readdir(dir)) {
-		if (!HOLDER_RECORD.test(name)) continue;
-		const path = join(dir, name);
-		const before = await readLeaseText(path);
-		const state = await reclaimLockState(path, probes);
+	const records = new Set((await readdir(dir)).flatMap((name) => HOLDER_RECORD.exec(name)?.[1] ?? []));
+	for (const name of records) {
+		const { at: path, before, state } = await locateRecord(join(dir, name), probes);
 		if (state.state === "stale") await breakStaleLock(path, state.raw);
 		if (state.state !== "held" || state.holder === undefined) continue;
 		const raw = await readLeaseText(path);

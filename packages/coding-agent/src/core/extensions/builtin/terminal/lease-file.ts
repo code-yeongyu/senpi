@@ -175,6 +175,8 @@ export async function reclaimLockState(lock: string, probes: LockProbes = {}): P
 	// `unproven`, so a caller with positive evidence of the holder's death may still reclaim it.
 	if (observed === undefined) return thisBoot ? { state: "held", holder, unproven: true } : { state: "stale", raw };
 	// Setting the clock on Linux moves the boot instant and an observed start alike: only the start since the boot stays.
+	// A record of an older build cannot say more, so after a reboot another process with this pid, started equally long
+	// after its boot, passes for the holder until it ends. It is never signalled for that (`provesHolder`).
 	const same = thisBoot
 		? await sameRecordedStart(holder, observed)
 		: process.platform === "linux" && (await sameStartSinceBoot(holder, observed));

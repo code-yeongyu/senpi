@@ -118,6 +118,31 @@ describe("taking over a session (senpi#9857)", () => {
 		expect(processIsLive(holder.pid)).toBe(false);
 	});
 
+	// Suspended, so that it can't answer: SIGSTOP exists on Linux and macOS.
+	it.skipIf(process.platform === "win32")(
+		"still finds a holder whose record an interrupted take-over left aside",
+		async () => {
+			await using holder = await startSessionHolder(file, id, root);
+			const { exactStart: _stamp, ...unstamped } = await read(holder.pid);
+			process.kill(holder.pid, "SIGSTOP");
+			const aside = `${recordOf(holder.pid)}.asked`;
+			try {
+				await writeFile(aside, JSON.stringify(unstamped));
+				await rm(recordOf(holder.pid));
+
+				expect(await holderPids()).toEqual([holder.pid]);
+				expect(await stopSessionHolders(file, [{ pid: holder.pid, cwd: root }])).toBe(false);
+				expect(await read(holder.pid)).toEqual(unstamped);
+				await expect(readFile(aside, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+				await writeFile(aside, JSON.stringify(unstamped));
+			} finally {
+				process.kill(holder.pid, "SIGCONT");
+			}
+			await holder.stop();
+			await expect(readFile(aside, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+		},
+	);
+
 	it("sends nothing to a process that only wears the holder's pid, and leaves the record", async () => {
 		await using holder = await startSessionHolder(file, id, root);
 		await using other = await stranger();

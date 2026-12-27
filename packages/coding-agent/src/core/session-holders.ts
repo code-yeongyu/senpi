@@ -12,6 +12,7 @@ import {
 	SessionMovingError,
 } from "./session-hold-errors.ts";
 import {
+	askedRecord,
 	type HolderGeneration,
 	liveHolders,
 	provesByStamp,
@@ -78,11 +79,14 @@ async function identityRecord(cwd?: string, endpoint?: SessionHolderEndpoint): P
 	return JSON.stringify(record);
 }
 
-function unlinkIfPresentSync(path: string): void {
-	try {
-		unlinkSync(path);
-	} catch (error) {
-		if (errorCode(error) !== "ENOENT") throw error;
+/** Removes a holder's record, also from where an interrupted take-over left it. */
+function unlinkIfPresentSync(record: string): void {
+	for (const path of [record, askedRecord(record)]) {
+		try {
+			unlinkSync(path);
+		} catch (error) {
+			if (errorCode(error) !== "ENOENT") throw error;
+		}
 	}
 }
 
