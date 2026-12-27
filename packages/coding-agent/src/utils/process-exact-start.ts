@@ -35,7 +35,7 @@ export function matchesExactStart(
 	return observed === undefined ? undefined : observed === record.exactStart;
 }
 
-export function readExactStart(pid: number, platform: NodeJS.Platform = process.platform): string | undefined {
+function readExactStart(pid: number, platform: NodeJS.Platform = process.platform): string | undefined {
 	if (platform === "linux") return linuxExactStart(pid);
 	if (platform === "darwin") return (darwinStart ??= loadDarwinStart())(pid);
 	return undefined;
