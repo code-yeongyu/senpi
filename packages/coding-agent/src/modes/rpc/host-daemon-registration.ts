@@ -24,11 +24,13 @@
  */
 import { mkdir, rm } from "node:fs/promises";
 import type { EngineOrdinal } from "../../core/engine-build-identity.ts";
+import { matchesExactStart } from "../../utils/process-exact-start.ts";
 import {
 	type DaemonPidFile,
 	ProcessIdentityUnreadableError,
 	parseDaemonPidFile,
 	processIsLive,
+	processIsRunning,
 	processMatchesPidFile,
 	processStartTimeMs,
 	readProcessStartTime,
@@ -253,10 +255,15 @@ export async function provenOwner(
 		return undefined;
 	}
 	const identity = { pid: record.pid, processStartTime: record.processStartTime };
-	const proven = await processMatchesPidFile(identity, readProcessStartTime).catch((error: unknown) => {
-		if (error instanceof ProcessIdentityUnreadableError) logUnknownHostIdentity("host.pid", identity.pid);
-		return false;
-	});
+	// The kernel's stamp decides where there is one: a clock that was set does not move it (senpi#9845).
+	const exact = matchesExactStart(record);
+	const proven =
+		exact === undefined
+			? await processMatchesPidFile(identity, readProcessStartTime).catch((error: unknown) => {
+					if (error instanceof ProcessIdentityUnreadableError) logUnknownHostIdentity("host.pid", identity.pid);
+					return false;
+				})
+			: exact && processIsRunning(record.pid);
 	return proven
 		? {
 				...identity,

@@ -23,6 +23,18 @@ export function recordExactStart(pid: number): { readonly exactStart?: string } 
 	return exactStart === undefined ? {} : { exactStart };
 }
 
+/**
+ * Whether `pid` is still the recorded process, by the kernel's stamp alone: it does not move when the clock is set.
+ * `undefined` when either side has none.
+ */
+export function matchesExactStart(
+	record: { readonly pid: number; readonly exactStart?: string },
+	read: ExactStartReader = readExactStart,
+): boolean | undefined {
+	const observed = record.exactStart === undefined ? undefined : read(record.pid);
+	return observed === undefined ? undefined : observed === record.exactStart;
+}
+
 export function readExactStart(pid: number, platform: NodeJS.Platform = process.platform): string | undefined {
 	if (platform === "linux") return linuxExactStart(pid);
 	if (platform === "darwin") return (darwinStart ??= loadDarwinStart())(pid);

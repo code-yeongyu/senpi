@@ -136,6 +136,33 @@ describe("the proof before a signal (senpi#9845)", () => {
 		expect(await provesHost(record, log, probes("darwin:1798340400.000101"))).toBe(false);
 	});
 
+	it("goes by the kernel's stamp alone after the clock was set", async () => {
+		const record = {
+			pid: process.pid,
+			processStartTime: "Sun Dec 27 03:00:00 2026 UTC",
+			exactStart: "linux:boot:100",
+		};
+		const startTime = async () => "Sun Dec 27 05:00:00 2026 UTC";
+
+		expect(await provesHost(record, log, { startTime, exactStart: () => "linux:boot:100", writesLog: never })).toBe(
+			true,
+		);
+	});
+
+	it("reads the start of a live Windows process again when a read fails", async () => {
+		const record = { pid: process.pid, processStartTime: "134112345678901230" };
+		const answers: (() => string)[] = [
+			() => {
+				throw new Error("the query timed out");
+			},
+			() => record.processStartTime,
+		];
+		const startTime = async () => answers.shift()?.();
+
+		expect(await provesHost(record, log, { startTime, writesLog: never })).toBe(true);
+		expect(await provesHost(record, log, { startTime: never, writesLog: never })).toBe(false);
+	});
+
 	it("does not prove a host whose log is gone", async () => {
 		const started = await readProcessStartTime(process.pid);
 
