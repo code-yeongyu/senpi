@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.27-4] - 2026-12-27
 
 ### Breaking Changes
 
@@ -9,6 +9,8 @@
 ### Changed
 
 ### Fixed
+
+- A message that a model's safety rules refused no longer goes out again after a compaction, or when a finished job or another automatic wake started the turn, and the task before it stays ([#9848](https://github.com/code-yeongyu/senpi/pull/9848))
 
 ### Removed
 

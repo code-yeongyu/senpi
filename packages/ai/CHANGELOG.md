@@ -1,12 +1,14 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.27-4] - 2026-12-27
 
 ### Breaking Changes
 
 ### Added
 
 ### Changed
+
+- The bundled model catalog is refreshed from models.dev and the providers' model listings (`huggingface`, `openrouter`, `venice`, `vercel-ai-gateway`).
 
 ### Fixed
 
