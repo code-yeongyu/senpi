@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { VERSION } from "../../../src/config.ts";
+import { recordExactStart } from "../../../src/utils/process-exact-start.ts";
 import { createDaemonDirectories, createHostDaemonPaths } from "../../../src/modes/rpc/host-daemon-paths.ts";
 import { writeHostRegistration } from "../../../src/modes/rpc/host-daemon-registration.ts";
 import { GENERATION_HANDOFF_CAPABILITY } from "../../../src/modes/rpc/host-decision.ts";
@@ -59,7 +60,7 @@ describe.skipIf(process.platform === "win32")("issue #2208 host generation ensur
 		const paths = createHostDaemonPaths({ socket: qa.socket, agentDir: qa.agentDir });
 		await createDaemonDirectories(paths);
 		await writeHostRegistration(paths, {
-			record: { pid, processStartTime: await startTimeOf(pid) },
+			record: { pid, processStartTime: await startTimeOf(pid), ...recordExactStart(pid) },
 			socket: qa.socket,
 			instanceId,
 			generation: 0,

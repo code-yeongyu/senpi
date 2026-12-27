@@ -13,6 +13,7 @@ import {
 } from "../../../src/modes/rpc/host-daemon-paths.ts";
 import { writeHostRegistration } from "../../../src/modes/rpc/host-daemon-registration.ts";
 import { writeHostSettings } from "../../../src/modes/rpc/host-daemon-state.ts";
+import { recordExactStart } from "../../../src/utils/process-exact-start.ts";
 import { readProcessStartTime } from "../../../src/utils/process-identity.ts";
 import { removeHostScratch } from "../../helpers/host-scratch-removal.ts";
 import { processExitEvent } from "../../helpers/process-exit-event.ts";
@@ -151,7 +152,11 @@ async function rig(mode: string) {
 	if (mode === "honour-term") await wait("host-ready", 0, undefined, READINESS_MS);
 	await childIdentityWritten(generation);
 	await writeHostRegistration(paths, {
-		record: { pid: child.pid, processStartTime: (await readProcessStartTime(child.pid)) ?? null },
+		record: {
+			pid: child.pid,
+			processStartTime: (await readProcessStartTime(child.pid)) ?? null,
+			...recordExactStart(child.pid),
+		},
 		socket: qa.socket,
 		instanceId,
 		generation: 0,

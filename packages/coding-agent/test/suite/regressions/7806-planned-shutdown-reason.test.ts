@@ -16,6 +16,7 @@ import { HOST_IDLE_EXIT_MS_ENV } from "../../../src/modes/rpc/host-lifecycle-pol
 import { stopHost } from "../../../src/modes/rpc/host-stop.ts";
 import { writeDrainRequest } from "../../../src/modes/rpc/host-stop-intent.ts";
 import { hostLaunchProfile } from "../../../src/modes/rpc/protocol-identity.ts";
+import { recordExactStart } from "../../../src/utils/process-exact-start.ts";
 import { readProcessStartTime } from "../../../src/utils/process-identity.ts";
 import { SHUTDOWN_REASON_FILE_ENV } from "../../helpers/record-shutdown-reason.ts";
 import { type GenerationScratch, generationEnv, generationScratch } from "../../helpers/rpc-generation-support.ts";
@@ -98,7 +99,7 @@ async function ownedSupervisor(label: string, owned: boolean) {
 	const pid = supervisor.child.pid;
 	if (pid === undefined) throw new Error("no supervisor pid");
 	await writeHostRegistration(paths, {
-		record: { pid, processStartTime: (await readProcessStartTime(pid)) ?? null },
+		record: { pid, processStartTime: (await readProcessStartTime(pid)) ?? null, ...recordExactStart(pid) },
 		socket: qa.socket,
 		instanceId,
 		generation: 0,

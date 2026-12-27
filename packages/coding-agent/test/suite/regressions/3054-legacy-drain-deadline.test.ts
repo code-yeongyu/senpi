@@ -18,7 +18,12 @@ describe.skipIf(process.platform === "win32")("legacy drain deadline", () => {
 		await mkdir(dirname(legacySocket), { recursive: true });
 		const child = spawn(
 			process.execPath,
-			[join(import.meta.dirname, "../../fixtures/rpc-legacy-drain-deadline.ts"), legacySocket],
+			// A host of that layout is proven by its own command line (senpi#9845).
+			[
+				join(import.meta.dirname, "../../fixtures/rpc-legacy-drain-deadline.ts"),
+				legacySocket,
+				...["--mode", "rpc", "--multi-session", "--listen", legacySocket],
+			],
 			{
 				env: { ...hostSpawnEnv(), ...generationEnv(qa), SENPI_CODING_AGENT_DIR: qa.agentDir },
 				stdio: ["ignore", "ignore", "inherit", "ipc"],

@@ -16,6 +16,7 @@ import { readHostStatus } from "../../../src/modes/rpc/host-status.ts";
 import { writeDrainRequest } from "../../../src/modes/rpc/host-stop-intent.ts";
 import * as ownershipLock from "../../../src/modes/rpc/ownership-safe-lock.ts";
 import { RpcClient, RpcCommandError } from "../../../src/modes/rpc/rpc-client.ts";
+import { recordExactStart } from "../../../src/utils/process-exact-start.ts";
 import { readProcessStartTime } from "../../../src/utils/process-identity.ts";
 import { generationEnv, generationScratch, JsonlPeer } from "../../helpers/rpc-generation-support.ts";
 import { hostSpawnEnv } from "../../helpers/rpc-host-spawn-env.ts";
@@ -97,7 +98,11 @@ async function rig() {
 	});
 	await wait("ready");
 	await writeHostRegistration(paths, {
-		record: { pid: supervisor.pid, processStartTime: (await readProcessStartTime(supervisor.pid)) ?? null },
+		record: {
+			pid: supervisor.pid,
+			processStartTime: (await readProcessStartTime(supervisor.pid)) ?? null,
+			...recordExactStart(supervisor.pid),
+		},
 		socket: qa.socket,
 		instanceId: "stopping-generation",
 		generation: 0,
