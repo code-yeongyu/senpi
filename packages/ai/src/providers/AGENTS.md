@@ -12,7 +12,7 @@ faux.ts                  Deterministic public test provider
 *.models.ts              Provider catalog shards (see ownership below)
 data/                    Generated provider JSON plus .manifest.json (sha256 per file, structureHash)
 images/register-builtins.ts  Image API registration; a failed lazy load returns an error AssistantImages
-radius.ts, ollama.ts, devin.ts, opengateway.ts  Dynamic providers with refreshModels
+radius.ts, ollama.ts, devin.ts, opengateway.ts, trustedrouter.ts  Dynamic providers with refreshModels
 cloudflare-auth.ts, cloudflare-stream.ts  Shared by the two Cloudflare providers
 google-shared.ts, openai-responses-shared.ts  Re-exports of the ../api/ modules; edit those instead
 ```

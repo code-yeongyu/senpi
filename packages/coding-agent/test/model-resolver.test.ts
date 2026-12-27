@@ -765,6 +765,10 @@ describe("default model selection", () => {
 		expect(defaultModelPerProvider.ollama).toBe("qwen3.5:397b");
 	});
 
+	test("trustedrouter defaults to the model of the other multi-provider gateway", () => {
+		expect(defaultModelPerProvider.trustedrouter).toBe(defaultModelPerProvider.opengateway);
+	});
+
 	test("xai default tracks current model", () => {
 		expect(defaultModelPerProvider.xai).toBe("grok-4.7");
 	});

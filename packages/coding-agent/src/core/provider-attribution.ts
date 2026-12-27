@@ -3,6 +3,7 @@ import type { Api, Model, ProviderHeaders } from "@earendil-works/pi-ai/compat";
 import { APP_NAME } from "../config.ts";
 
 const OPENROUTER_HOST = "openrouter.ai";
+const TRUSTEDROUTER_HOST = "api.trustedrouter.com";
 const NVIDIA_NIM_HOST = "integrate.api.nvidia.com";
 const CLOUDFLARE_API_HOST = "api.cloudflare.com";
 const CLOUDFLARE_AI_GATEWAY_HOST = "gateway.ai.cloudflare.com";
@@ -18,6 +19,10 @@ function matchesHost(baseUrl: string, expectedHost: string): boolean {
 
 function isOpenRouterModel(model: Model<Api>): boolean {
 	return model.provider === "openrouter" || model.baseUrl.includes(OPENROUTER_HOST);
+}
+
+function isTrustedRouterModel(model: Model<Api>): boolean {
+	return model.provider === "trustedrouter" || matchesHost(model.baseUrl, TRUSTEDROUTER_HOST);
 }
 
 function isNvidiaNimModel(model: Model<Api>): boolean {
@@ -46,6 +51,13 @@ function getDefaultAttributionHeaders(
 			"HTTP-Referer": "https://pi.dev",
 			"X-OpenRouter-Title": APP_NAME,
 			"X-OpenRouter-Categories": "cli-agent",
+		};
+	}
+
+	if (isTrustedRouterModel(model)) {
+		return {
+			"HTTP-Referer": "https://pi.dev",
+			"X-Title": APP_NAME,
 		};
 	}
 

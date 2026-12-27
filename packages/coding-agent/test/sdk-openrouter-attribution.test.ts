@@ -179,6 +179,22 @@ describe("createAgentSession provider attribution headers", () => {
 	});
 
 	it.each([
+		["the TrustedRouter provider", "trustedrouter", "https://proxy.example/v1"],
+		["a custom provider at TrustedRouter's address", "custom-router", "https://api.trustedrouter.com/v1"],
+	])("names senpi to %s, and to it alone", async (_case, provider, baseUrl) => {
+		const headers = await captureHeaders(createModel(provider, baseUrl));
+		expect(headers?.["HTTP-Referer"]).toBe("https://pi.dev");
+		expect(headers?.["X-Title"]).toBe("senpi");
+		expect(headers?.["X-OpenRouter-Title"]).toBeUndefined();
+
+		const silent = await captureHeaders(createModel(provider, baseUrl), { telemetryEnabled: false });
+		expect(silent?.["X-Title"]).toBeUndefined();
+
+		const elsewhere = await captureHeaders(createModel("custom-router", "https://api.trustedrouter.com.example/v1"));
+		expect(elsewhere?.["X-Title"]).toBeUndefined();
+	});
+
+	it.each([
 		["a direct NVIDIA NIM endpoint", "custom-nim", "https://integrate.api.nvidia.com/v1"],
 		["the NVIDIA provider", "nvidia", "https://example.test/v1"],
 	])("adds default NVIDIA attribution headers for %s", async (_case, provider, baseUrl) => {
