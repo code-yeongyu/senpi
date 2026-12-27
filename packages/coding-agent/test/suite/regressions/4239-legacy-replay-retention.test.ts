@@ -83,7 +83,7 @@ it("a late peer's replay of an in-flight message is linear: every delta, one cum
 	expect(deltas.map((record) => record.assistantMessageEvent?.delta).join("")).toBe(DELTA.repeat(COUNT));
 	expect(fullDeltas(records)).toHaveLength(1);
 	expect(JSON.stringify(deltas.at(-1)?.message)).toBe(JSON.stringify(updateAt(COUNT).message));
-	expect(JSON.stringify(deltas.at(-1)?.assistantMessageEvent?.partial)).toBe(JSON.stringify(updateAt(COUNT).message));
+	expect(deltas.at(-1)?.assistantMessageEvent?.partial).toBeNull();
 	const bytes = late.lines.reduce((total, line) => total + Buffer.byteLength(line), 0);
 	expect(bytes).toBeLessThan(COUNT * 1024);
 	writer.unregisterConnection("late");

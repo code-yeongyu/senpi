@@ -72,9 +72,9 @@ export class SocketEventSinkActor {
 	private readonly stopped = new AbortController();
 	/** Before this instant (`performance.now()`) another whole message waits for a newer one. */
 	private nextWholeAt = 0;
-	/** Ends such a wait: another record is queued, the caller flushes, or the peer closes. */
+	/** Ends such a wait: another record is queued, or the connection ends. */
 	private endWait?: () => void;
-	private flushing = 0;
+	private finishing = false;
 
 	private readonly sink: SocketSink;
 	private readonly onFailure: (cause: unknown) => void;
@@ -180,15 +180,17 @@ export class SocketEventSinkActor {
 		void this.drain();
 	}
 
+	/** Waits until everything queued was written. Called after every record, so it does not cut a whole message's wait short. */
 	async flush(): Promise<void> {
-		this.flushing += 1;
-		this.endWait?.();
-		try {
-			while (this.draining) await this.draining;
-		} finally {
-			this.flushing -= 1;
-		}
+		while (this.draining) await this.draining;
 		if (this.failure !== undefined) throw this.failure;
+	}
+
+	/** Writes everything queued without further waits, before the connection ends. */
+	async finish(): Promise<void> {
+		this.finishing = true;
+		this.endWait?.();
+		await this.flush();
 	}
 
 	/**
@@ -313,7 +315,7 @@ export class SocketEventSinkActor {
 	/** How long the next record has to wait because it is a whole message that came too soon after the last one. */
 	private get waitForNewerMs(): number {
 		const next = this.queue.soleEntry;
-		return next?.demotedLine === undefined || this.flushing > 0 ? 0 : this.nextWholeAt - performance.now();
+		return next?.demotedLine === undefined || this.finishing ? 0 : this.nextWholeAt - performance.now();
 	}
 
 	private async waitForNewer(waitMs: number): Promise<void> {

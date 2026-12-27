@@ -181,8 +181,8 @@ describe("SessionEventWriter socket fan-out under a stalled reader", () => {
 		}
 
 		// Then: the client can rebuild the full text from deltas - the two
-		// superseded records arrive with message/partial blanked but delta intact,
-		// and only the last one carries the snapshot. (Before: only "ENABLED"
+		// superseded records arrive with their message blanked but delta intact,
+		// and only the last one carries the snapshot, once (oh-my-openagent#18035). (Before: only "ENABLED"
 		// reached the wire and the desktop rendered "ENABLED" as the whole message.)
 		const updates = connection.writes
 			.slice(1)
@@ -192,7 +192,7 @@ describe("SessionEventWriter socket fan-out under a stalled reader", () => {
 			);
 		expect(updates.map((update) => update.assistantMessageEvent.delta)).toEqual(["ULTRAWORK ", "MODE ", "ENABLED"]);
 		expect(updates.map((update) => update.message === null)).toEqual([true, true, false]);
-		expect(updates.map((update) => update.assistantMessageEvent.partial === null)).toEqual([true, true, false]);
+		expect(updates.map((update) => update.assistantMessageEvent.partial)).toEqual([null, null, null]);
 	});
 
 	it("closes the connection when its event queue overflows", async () => {

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { SessionEventWriter } from "../../../src/modes/rpc/session-event-writer.ts";
 import { SocketEventSinkActor } from "../../../src/modes/rpc/socket-event-fanout.ts";
 
 const LARGE = 400 * 1024;
@@ -44,7 +45,7 @@ it("sends small messages at once", () => {
 	expect(seen()).toEqual(["whole 0"]);
 });
 
-it("doesn't hold an update back once another record follows it, or when the caller flushes", async () => {
+it("doesn't hold an update back once another record follows it, or when the connection ends", async () => {
 	const { actor, update, seen } = peer();
 	update(0);
 	await vi.advanceTimersByTimeAsync(0);
@@ -59,7 +60,7 @@ it("doesn't hold an update back once another record follows it, or when the call
 	update(2);
 	await vi.advanceTimersByTimeAsync(0);
 	expect(seen()).toHaveLength(3);
-	await actor.flush();
+	await actor.finish();
 	expect(seen().at(-1)).toBe("whole 2");
 });
 
@@ -74,4 +75,34 @@ it("ends a wait when the peer closes", async () => {
 
 	expect(seen()).toEqual(["whole 0"]);
 	expect(vi.getTimerCount()).toBe(0);
+});
+
+it("holds through the writer, which flushes after every record", async () => {
+	const updates: { message: unknown; assistantMessageEvent: { contentIndex: number } }[] = [];
+	const writer = new SessionEventWriter(() => {});
+	writer.registerConnection("reader", {
+		writeRaw: (line) => {
+			const record = JSON.parse(line);
+			if (record.type === "message_update") updates.push(record);
+		},
+		waitForBackpressure: async () => {},
+	});
+	writer.attachConnectionToSession("reader", "s");
+	const message = { role: "assistant", content: [{ type: "thinking", thinking: "x".repeat(LARGE) }] };
+	for (let contentIndex = 0; contentIndex < 30; contentIndex++) {
+		writer.enqueue("s", {
+			type: "message_update",
+			message,
+			assistantMessageEvent: { type: "thinking_end", contentIndex },
+		});
+		await vi.advanceTimersByTimeAsync(20);
+	}
+	await vi.advanceTimersByTimeAsync(1_000);
+
+	expect(updates.map((update) => update.assistantMessageEvent.contentIndex)).toEqual(
+		Array.from({ length: 30 }, (_, index) => index),
+	);
+	expect(updates.filter((update) => update.message !== null).length).toBeLessThanOrEqual(8);
+	expect(updates.at(-1)?.message).toEqual(message);
+	writer.unregisterConnection("reader");
 });
