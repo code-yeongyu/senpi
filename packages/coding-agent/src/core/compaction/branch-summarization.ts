@@ -20,7 +20,7 @@ import {
 	isContextExcludedCustomMessage,
 } from "../messages.ts";
 import { refusedTurnIndexes } from "../policy-refusal-exchange.ts";
-import type { ReadonlySessionManager, SessionEntry, SessionMessageEntry } from "../session-manager.ts";
+import type { ReadonlySessionManager, SessionEntry } from "../session-manager.ts";
 import type { CompactionPreparation } from "./compaction.ts";
 import { completeSummarization, estimateTokens, getSummarizationFailure } from "./compaction.ts";
 import {
