@@ -4,10 +4,15 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { classifyLease } from "../../../src/core/extensions/builtin/terminal/manifest-lease.ts";
+import { processBootAtMs } from "../../../src/core/extensions/builtin/terminal/process-identity.ts";
+import { readProcessStartMs } from "../../../src/core/extensions/builtin/terminal/process-start-probe.ts";
 import { stopSessionHolders } from "../../../src/core/foreign-session-holders.ts";
 import { liveSessionHolders } from "../../../src/core/session-holders.ts";
 import { encodedSessionId } from "../../../src/core/session-sidecar-store.ts";
+import { resolvePidFileOwnership } from "../../../src/modes/rpc/host-ensure-stop.ts";
 import { processIsLive } from "../../../src/utils/process-identity.ts";
+import { recordExactStart } from "../../../src/utils/process-start-identity.ts";
 import { startSessionHolder } from "./issue-2951-holder-support.ts";
 
 const id = "9680-session";
@@ -66,6 +71,26 @@ describe.runIf(process.platform === "linux")("a session's holder after the clock
 
 		expect(await holderPids()).toEqual([holder.pid]);
 		expect(await read(holder.pid)).toMatchObject({ pid: holder.pid });
+	});
+
+	it.each([5, 60, -5, 200])("keeps a terminal's lease and a stopping host after %s s", async (seconds) => {
+		await using owner = await stranger();
+		const observed = await readProcessStartMs(owner.pid);
+		const bootAtMs = await processBootAtMs();
+		if (observed === undefined) throw new Error("no start time");
+		const before = {
+			pid: owner.pid,
+			startedAtMs: observed,
+			processStartedAtMs: observed - seconds * 1000,
+			bootAtMs: bootAtMs - seconds * 1000,
+		};
+		const stamp = recordExactStart(owner.pid);
+		const self = { pid: process.pid, bootAtMs, processStartedAtMs: 0 };
+
+		expect(await classifyLease(before, self, { readProcessStartMs })).toBe("live-foreign");
+		expect(await classifyLease({ ...before, ...stamp }, self, { readProcessStartMs })).toBe("live-foreign");
+		const host = { pid: owner.pid, processStartTime: new Date(before.processStartedAtMs).toISOString(), ...stamp };
+		expect(await resolvePidFileOwnership(host)).toBe("owns");
 	});
 
 	it("is gone when its pid belongs to another process or its record is from another boot", async () => {
