@@ -13,7 +13,11 @@ const SIZES = [
 ] as const;
 const TURNS = 6;
 const PROMPT = "say hello";
-const ANSWER = "Hello from the fake model.";
+
+/** The screen still holds the previous turn's answer, so each turn's answer carries its own number. */
+function answerOf(turn: number): string {
+	return `Hello from the fake model, turn ${turn}.`;
+}
 
 function perTurn(prefix: string, values: readonly number[]): Readonly<Record<string, readonly number[]>> {
 	const metrics: Record<string, readonly number[]> = {};
@@ -47,7 +51,7 @@ async function takeTurns(sample: Sample, bytes: number): Promise<Measurement> {
 			);
 		}
 		const answeredAt = await omo.answered(turn);
-		const shownAt = await omo.waitFor(`answer ${turn}`, shows(ANSWER));
+		const shownAt = await omo.waitFor(`answer ${turn}`, shows(answerOf(turn)));
 		const idleAt = await omo.idle();
 		walls.push(shownAt - sentAt);
 		prompts.push(request.receivedAt - sentAt);
@@ -70,10 +74,9 @@ export const path: PathDefinition = {
 	action:
 		"Run one turn of a seeded session, six turns in a row: Enter byte until the fake model's answer is on the screen (wallMs and turn1Ms..turn6Ms are the six turns). promptMs is Enter until the fake server has the request; settle1Ms..settle6Ms is the end of the answer until omo is idle, one per turn. The session holds about 7, 25 or 106 MB",
 	async run(session) {
+		const turns = Array.from({ length: TURNS }, (_, index) => ({ text: answerOf(index + 1) }));
 		for (const { variant, bytes } of SIZES) {
-			await session.sample({ variant, turns: [{ text: ANSWER }], contextWindow: LARGE_SESSION_CONTEXT_WINDOW }, (sample) =>
-				takeTurns(sample, bytes),
-			);
+			await session.sample({ variant, turns, contextWindow: LARGE_SESSION_CONTEXT_WINDOW }, (sample) => takeTurns(sample, bytes));
 		}
 	},
 };
