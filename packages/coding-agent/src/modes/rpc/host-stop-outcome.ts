@@ -3,6 +3,7 @@ import { HOST_EXIT_OK, HOST_EXIT_REFUSED, HOST_PROBE_TIMEOUT_MS, type HostOutcom
 import { probeProtocolInfo } from "./host-probe.ts";
 import type { HostRequest, HostTarget } from "./host-runner.ts";
 import { readSessionCounts } from "./host-status.ts";
+import { SIGNAL_DENIED_DETAIL } from "./host-stop-proven.ts";
 import { occupancyRefusal, staleStopGeneration, stopAllHosts, stopHost } from "./host-stop.ts";
 
 /**
@@ -15,6 +16,8 @@ async function stopAllOutcome(request: Extract<HostRequest, { action: "stop" }>)
 	if (result.action === "refuse")
 		return refusal("refuse", undefined, { reason: result.reason, socket: target.socket });
 	const payload = { ...result, socket: target.socket };
+	if (result.denied !== undefined)
+		return refusal("refuse", undefined, { ...payload, reason: "signal_denied", detail: SIGNAL_DENIED_DETAIL });
 	if (result.unproven.length === 0) return { exitCode: HOST_EXIT_OK, payload };
 	return refusal("refuse", undefined, { ...payload, reason: "unknown_owner" });
 }
@@ -65,7 +68,12 @@ export async function stopOutcome(request: Extract<HostRequest, { action: "stop"
 		...(waitMs !== undefined && { waitMs }),
 	});
 	if (result.action === "refuse") {
-		return refusal("refuse", host, { reason: result.reason, socket: target.socket, sessions });
+		return refusal("refuse", host, {
+			reason: result.reason,
+			socket: target.socket,
+			sessions,
+			...("detail" in result && result.detail !== undefined && { detail: result.detail }),
+		});
 	}
 	return {
 		exitCode: HOST_EXIT_OK,
