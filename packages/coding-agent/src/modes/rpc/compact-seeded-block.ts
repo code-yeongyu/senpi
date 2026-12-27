@@ -86,8 +86,6 @@ export function seedBlock(draft: CompactSeededDraft, block: PublicBlock, frontie
 	};
 }
 
-const TIMING = new Set(["type", "contentIndex", "startedAt", "endedAt"]);
-
 /** The agent loop times a thinking block right after its end: that one record, once, amends an ended block (#9853). */
 const timesTheEnd = (old: SeededBlock, event: SeededBlockEvent): boolean =>
 	old.phase === "ended" &&
@@ -95,7 +93,7 @@ const timesTheEnd = (old: SeededBlock, event: SeededBlockEvent): boolean =>
 	event.type === "message_block_metadata" &&
 	event.endedAt !== undefined &&
 	!("endedAt" in old.fields) &&
-	Object.keys(event).every((key) => TIMING.has(key));
+	Object.keys(event).every((key) => ["type", "contentIndex", "startedAt", "endedAt"].includes(key));
 
 /** Validation and candidate ownership precede the session owner's single publication. */
 export function foldSeededBlock(
