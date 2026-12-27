@@ -116,7 +116,7 @@ it("broadcasts lifecycle to unattached observers and replays only the latest sna
 		};
 		for (const lifecycle of [base, { ...base, seq: 2, state: "done" }]) {
 			const event = { type: "session_lifecycle", sessionId: "root", lifecycle };
-			fanout.rememberSnapshot("root", event, `${JSON.stringify(event)}\n`);
+			fanout.rememberSnapshot("root", event);
 		}
 		const replayed = observer.waitFor((record) => record.type === "session_lifecycle", 10_000);
 		fanout.attachConnectionToSession("observer", "root");

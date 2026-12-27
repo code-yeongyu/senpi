@@ -43,6 +43,8 @@ export interface TerminalToolContext {
 	readonly onSessionInput?: (id: string) => void;
 	/** Notified when a background session exits, so the notify layer can wake the agent. */
 	readonly onBackgroundExit?: (id: string, runtime: TerminalExitView) => void;
+	/** An aborted foreground command may have left programs running; its own answer is usually not read any more. */
+	readonly onAbortedProgramsRemain?: (id: string, warning: string) => void;
 	/** The opt-in auto-reap's one stop at `autoReapMinutes` did not end the session, for `reason`; it keeps running. */
 	readonly onBackgroundReapFailed?: (id: string, autoReapMinutes: number, reason: string) => void;
 	/** Session-scoped monitor state, sharing the terminal manager's bash-id namespace. */
@@ -71,7 +73,7 @@ export interface TerminalToolContext {
 
 /** What a background exit notice reads: on the tool child it is a summary the child sent, not the live session. */
 export interface TerminalExitView {
-	readonly exitResult: Pick<TerminalSessionExit, "exitCode" | "signal" | "cancelled" | "timedOut"> | null;
+	readonly exitResult: Pick<TerminalSessionExit, "exitCode" | "signal" | "cancelled" | "timedOut" | "error"> | null;
 	/** Set when the opt-in auto-reap stopped the session at this age (senpi#6201). */
 	readonly autoReapedAfterMinutes?: number;
 	/**
@@ -79,6 +81,11 @@ export interface TerminalExitView {
 	 * turn that started it; absent when the stop took the session's whole background set (senpi#7862).
 	 */
 	readonly stoppedByInterrupt?: { readonly turnId?: string };
+	/**
+	 * What the stop that ended the session could not account for (`StoppedSession`); undefined when it accounted for all,
+	 * or nothing stopped it. Required, so that a view cannot leave it out unnoticed.
+	 */
+	readonly programsWarning: string | undefined;
 	fullOutput(): string;
 }
 

@@ -55,7 +55,7 @@ export {
 	collectEntriesForBranchSummary,
 	compact,
 	DEFAULT_COMPACTION_SETTINGS,
-	estimateTokens,
+	estimateTokensAfresh as estimateTokens,
 	type FileOperations,
 	findCutPoint,
 	findTurnStartIndex,
@@ -263,6 +263,7 @@ export type {
 	SessionResumedEvent,
 	SessionShutdownEvent,
 	SessionStopEvent,
+	SessionSwitchFailedEvent,
 	SessionStopFailedItem,
 	SessionStopItem,
 	SessionStopOwnerReport,
@@ -286,6 +287,7 @@ export type {
 	ToolExecutionUpdateEvent,
 	ToolExposure,
 	ToolInfo,
+	ToolSearchCatalogEntry,
 	ToolLoadout,
 	ToolLoadoutChanges,
 	ToolNamespace,
@@ -360,6 +362,7 @@ export {
 	type MessageHandoffBlock,
 } from "./core/handoff-block.ts";
 export { convertToLlm } from "./core/messages.ts";
+export type { RepeatableText } from "./core/repeated-text.ts";
 export { ModelRegistry } from "./core/model-registry.ts";
 export {
 	type ModelScopeDiagnostic,
@@ -794,10 +797,13 @@ export { formatDimensionNote, type ResizedImage, resizeImage } from "./utils/ima
 export { detectSupportedImageMimeTypeFromFile } from "./utils/mime.ts";
 export { getPowerShellConfig, getShellConfig } from "./utils/shell.ts";
 
+export { createSessionLogger } from "./core/session-log.ts";
+export { locateBundledWindowsShell, shellFailureLogFields } from "./utils/bundled-shell.ts";
 export { BUNDLED_SHELL_PIN } from "./utils/bundled-shell-pin.generated.ts";
 export {
 	bundledShellBlockedHint,
 	bundledShellHost,
+	explicitWindowsShell,
 	gitBashCandidates,
 	locateBundledShell,
 	noBashShellMessage,

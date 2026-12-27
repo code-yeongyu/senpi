@@ -18,8 +18,9 @@ afterEach(() => {
 });
 
 describe("recommended-models builtin", () => {
-	it("#given the shipped recommendation list #when order is read #then opus 5.5, fable 5.2, kimi k3.1 pro, 6.3 astra, 6.2 astra, astra, 6.2 sol, 6.1 sol, glm 5.3 at their levels", () => {
+	it("#given the shipped recommendation list #when order is read #then opus 5.6, opus 5.5, fable 5.2, kimi k3.1 pro, 6.3 astra, 6.2 astra, astra, 6.2 sol, 6.1 sol, glm 5.3 at their levels", () => {
 		expect(RECOMMENDED_DEFAULT_MODELS.map(([modelId, level]) => `${modelId} ${level}`)).toEqual([
+			"claude-opus-5-6 medium",
 			"claude-opus-5-5 medium",
 			"claude-fable-5-2 xhigh",
 			"kimi-k3.1-pro max",

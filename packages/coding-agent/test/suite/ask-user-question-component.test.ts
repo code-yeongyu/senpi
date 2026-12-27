@@ -381,27 +381,35 @@ describe("AskUserQuestionComponent", () => {
 		expect(h.doneCalls).toHaveLength(0);
 	});
 
-	it.each(["", "   ", "custom answer"])("commits own answer %j without losing selections unless non-empty", (text) => {
-		const request = buildRequest();
-		const h = mount({ ...request, timeoutMs: 0, questions: [request.questions[1]!] });
-		h.component.handleInput(ENTER);
-		h.component.handleInput(DOWN);
-		h.component.handleInput(ENTER);
-		h.component.handleInput(DOWN);
-		h.component.handleInput(ENTER);
-		expect(h.render()).toContain("Your answer (");
-		if (text !== "") h.component.handleInput(text);
-		h.component.handleInput(ENTER);
+	// senpi#8211: typing after ticking options used to replace the ticks with the text, silently dropping them.
+	it.each(["", "   ", "custom answer"])(
+		"keeps the ticked options beside own answer %j on a multi-select question",
+		(text) => {
+			const request = buildRequest();
+			const h = mount({ ...request, timeoutMs: 0, questions: [request.questions[1]!] });
+			h.component.handleInput(ENTER);
+			h.component.handleInput(DOWN);
+			h.component.handleInput(ENTER);
+			h.component.handleInput(DOWN);
+			h.component.handleInput(ENTER);
+			expect(h.render()).toContain("Your answer (");
+			const ticked = ["Verbose logging", "Dry run"];
+			const expected = text.trim() === "" ? { selected: ticked } : { selected: ticked, text: "custom answer" };
+			if (text !== "") {
+				h.component.handleInput(text);
+				// The live draft while typing carries the ticks too.
+				expect(h.progressCalls.at(-1)?.answers?.extras).toEqual(expected);
+			}
+			h.component.handleInput(ENTER);
 
-		const expected =
-			text.trim() === "" ? { selected: ["Verbose logging", "Dry run"] } : { selected: [], text: "custom answer" };
-		expect(h.progressCalls.at(-1)?.answers?.extras).toEqual(expected);
-		expect(h.doneCalls).toHaveLength(0);
-		h.component.handleInput(ENTER);
-		expect(h.doneCalls).toHaveLength(1);
-		expect(h.doneCalls[0]?.answers.extras).toEqual(expected);
-		expect(h.doneCalls[0]?.unanswered).toEqual([]);
-	});
+			expect(h.progressCalls.at(-1)?.answers?.extras).toEqual(expected);
+			expect(h.doneCalls).toHaveLength(0);
+			h.component.handleInput(ENTER);
+			expect(h.doneCalls).toHaveLength(1);
+			expect(h.doneCalls[0]?.answers.extras).toEqual(expected);
+			expect(h.doneCalls[0]?.unanswered).toEqual([]);
+		},
+	);
 
 	it("reloads a saved own answer when the question is revisited", () => {
 		const h = mount();

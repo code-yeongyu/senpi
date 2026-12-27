@@ -10,6 +10,7 @@ import {
 import { LONG_CONTEXT_FALLBACK_DIAGNOSTIC, LONG_CONTEXT_FALLBACK_NOTICE } from "../../../provider-notices.ts";
 import { getSessionClaudeAccountPin } from "./account-command.ts";
 import { accountLabel } from "./account-context.ts";
+import { type AuthenticatedAttemptInput, closingQueryMessages } from "./auth-attempt.ts";
 import { queryWithAuthLane } from "./auth-lane.ts";
 import { coldSeedCalibration, fixedOverheadOverflow, markColdSeedOverflow } from "./cold-seed-budget.ts";
 import {
@@ -29,16 +30,20 @@ import { loadHistoryTranscript } from "./history-transcript.lazy.ts";
 import { estimateLongContextFallbackTokens } from "./long-context-budget.ts";
 import { buildAnthropicSubscriptionQueryOptions } from "./options.ts";
 import { buildDeferredPromptStream, buildPromptBlocks } from "./prompt-bridge.ts";
+import { ambientCacheTtl } from "./ambient-login.ts";
+import { splitNewTurn } from "./new-turn.ts";
 import { type PromptCacheTtl, pinOneShotPromptCacheTtl } from "./prompt-cache-ttl.ts";
 import { dedupeUltraworkBlocks } from "./prompt-directive-dedupe.ts";
 import { refusalError, sdkRefusalOf } from "./refusal.ts";
 import { getSdkBoundary, loadClaudeAgentSdk, type SDKMessage, type SdkQueryHandle } from "./sdk-boundary.ts";
+import { sentOncePerRequest } from "./sent-once.ts";
 import { createSessionUuid } from "./session-registry.ts";
 import { type ContinuityObservation, emitContinuityObservation } from "./session-observability.ts";
 import { forgetBinding, getBinding } from "./session-reattach.ts";
 import { closeSession, getSession } from "./session-registry.ts";
 import { anthropicSubscriptionDiagnostic } from "./provider-diagnostic.ts";
 import { requireAnthropicSubscriptionCwd } from "./session-cwd.ts";
+import { forkSessionQuery } from "./session-fork.ts";
 import { residentSessionMessages } from "./session-stream.ts";
 import {
 	loadAnthropicSubscriptionProviderSettingsFromDisk,
@@ -46,7 +51,12 @@ import {
 	resolveCompactionOwner,
 	resumeModeSource,
 } from "./settings.ts";
-import { applyStreamEvent, createSdkResponseTracker } from "./stream-events.ts";
+import {
+	applyStreamEvent,
+	createSdkResponseTracker,
+	settleOpenToolArguments,
+	type ToolArgumentParsers,
+} from "./stream-events.ts";
 import { ClaudeSignInRequiredError } from "./sign-in-again.ts";
 import { withAuthGuidance } from "./stream-guidance.ts";
 import { emptyOutput, errorMessage, mapStopReason, type StreamBlock, updateUsage } from "./stream-protocol.ts";
@@ -59,14 +69,20 @@ export const NATIVE_COMPACTION_WHILE_SENPI_OWNS =
 
 export function streamAnthropicSubscription(
 	model: Model<Api>,
-	context: Context,
+	received: Context,
 	options?: SimpleStreamOptions,
 	recheckedAccounts?: Set<string>,
 ): AssistantMessageEventStream {
+	// The lane forwards every tool result whole, live and when it replays the history, so a repeated text can point back.
+	const context: Context = {
+		...received,
+		messages: sentOncePerRequest(received.messages, options?.sessionId, options?.cwd),
+	};
 	const stream = createAssistantMessageEventStream();
 	void (async () => {
 		const output = emptyOutput(model);
 		const blocks: StreamBlock[] = [];
+		const argumentParsers: ToolArgumentParsers = new Map();
 		const responses = createSdkResponseTracker();
 		let sdkQuery: SdkQueryHandle | undefined;
 		let closed = false;
@@ -115,7 +131,8 @@ export function streamAnthropicSubscription(
 			const resolvedTools = resolveSdkTools(context);
 			const affinityKey = options?.affinitySessionId ?? options?.sessionId;
 			const sessionKey = options?.sessionId ? toolWatch.sessionKey(options.sessionId) : undefined;
-			if (sessionKey) toolWatch.reconcileWithContext(sessionKey, context);
+			// The watch can replay a result in a later request, which may no longer show the text a line points at.
+			if (sessionKey) toolWatch.reconcileWithContext(sessionKey, received);
 			const toolWatchNote = toolWatch.buildPromptNote(sessionKey, context, resolvedTools.customToolNameToSdk);
 			const projectTrusted = projectTrustFor({ sessionId: options?.sessionId, cwd });
 			const providerSettings = loadAnthropicSubscriptionProviderSettingsFromDisk(cwd, projectTrusted);
@@ -129,6 +146,7 @@ export function streamAnthropicSubscription(
 			claudeCodeRun = resolveClaudeCodeRun(defaultExecutableDeps());
 			const executable = claudeCodeRun.executable;
 			let oneShotCacheTtl: PromptCacheTtl | undefined;
+			let ambientTtl: PromptCacheTtl | undefined;
 			const coldSeedReplay = resolveColdSeedReplay(providerSettings);
 			// One-shot native-frame seed (senpi#1977), rebuilt per attempt for the lane it resolved; cleared by the fallback.
 			let oneShotFrames: ColdSeedFrames | undefined;
@@ -155,8 +173,9 @@ export function streamAnthropicSubscription(
 					},
 				});
 				if (mcpServers) queryOptions.mcpServers = mcpServers;
-				// The one-shot prompt is built after this, for the lane this attempt resolved (senpi#2982).
-				if (!useResidentSession) {
+				// The one-shot prompt is built after this, for the lane this attempt resolved (senpi#2982). A fork sends no
+				// senpi breakpoint and keeps the resident session's own lifetime.
+				if (!useResidentSession && !forksSession) {
 					oneShotCacheTtl = pinOneShotPromptCacheTtl(
 						queryOptions,
 						authLane ?? providerSettings.tokenInjection ?? "ambient",
@@ -166,6 +185,7 @@ export function streamAnthropicSubscription(
 						queryOptions.settingSources !== undefined && queryOptions.settingSources.length > 0
 							? settingsEnv
 							: undefined,
+						ambientTtl,
 					);
 				}
 				oneShotFrames =
@@ -220,15 +240,20 @@ export function streamAnthropicSubscription(
 				options?.streamKind === "main" &&
 				providerSettings.resumeMode !== "off" &&
 				options.sessionId !== undefined;
+			const forksSession = !useResidentSession && options?.forkSession === true;
 			const contextTokens = () =>
 				estimateLongContextFallbackTokens(
 					context,
-					buildPromptBlocks(context, resolvedTools.customToolNameToSdk, toolWatchNote),
+					buildPromptBlocks(context, resolvedTools.customToolNameToSdk, toolWatchNote, { model }),
 					options?.sessionId,
 				);
 			const outputReserveTokens = options?.maxTokens;
 			const historyTranscript =
-				!useResidentSession && !ephemeralSession && coldSeedReplay === "frames" && framesApply(context)
+				!useResidentSession &&
+				!forksSession &&
+				!ephemeralSession &&
+				coldSeedReplay === "frames" &&
+				framesApply(context)
 					? await loadHistoryTranscript()
 					: undefined;
 			const onSeedRejected = (rejection: SeedRejection): void => {
@@ -242,20 +267,36 @@ export function streamAnthropicSubscription(
 					),
 				];
 			};
+			const trackQuery = (query: SdkQueryHandle): void => {
+				sdkQuery = query;
+				closed = false;
+				if (wasAborted) requestAbort();
+			};
+			const forkedMessages = async function* (auth: AuthenticatedAttemptInput): AsyncGenerator<SDKMessage> {
+				const query = forkSessionQuery({
+					sessionId: options?.sessionId,
+					resumeAllowed: providerSettings.resumeMode !== "off",
+					modelId: model.id,
+					context,
+					auth,
+					customToolNameToSdk: resolvedTools.customToolNameToSdk,
+					query: getSdkBoundary().query,
+				});
+				trackQuery(query);
+				yield* closingQueryMessages(query, auth.verifyInitialization, options?.signal);
+			};
 			const oneShotMessages = (): AsyncIterable<SDKMessage> =>
 				queryWithAuthLane({
 					prompt: buildDeferredPromptStream(
 						() =>
 							oneShotFrames?.prompt ??
 							dedupeUltraworkBlocks(
-								buildPromptBlocks(
-									context,
-									resolvedTools.customToolNameToSdk,
-									toolWatchNote,
-									oneShotCacheTtl === undefined || !oneShotBreakpointEnabled
-										? {}
-										: { cacheBreakpoint: oneShotCacheTtl },
-								),
+								buildPromptBlocks(context, resolvedTools.customToolNameToSdk, toolWatchNote, {
+									model,
+									...(oneShotCacheTtl !== undefined && oneShotBreakpointEnabled
+										? { cacheBreakpoint: oneShotCacheTtl }
+										: {}),
+								}),
 							).blocks,
 					),
 					query: getSdkBoundary().query,
@@ -276,11 +317,26 @@ export function streamAnthropicSubscription(
 								preferredAccount:
 									getSession(options.sessionId)?.accountName ?? getBinding(options.sessionId)?.accountName,
 							}),
-					onQuery: (query) => {
-						sdkQuery = query;
-						if (wasAborted) requestAbort();
-					},
+					onQuery: trackQuery,
+					...(forksSession
+						? { createAttempt: (auth) => ({ messages: forkedMessages(auth), discard: closeQuery }) }
+						: {}),
 					buildOptions,
+					beforeAmbient: async (env, signal) => {
+						// A first message has no history to mark, and a lifetime set by hand wins anyway.
+						const explicit = pinOneShotPromptCacheTtl(
+							{},
+							"ambient",
+							{ ...process.env, ...options?.env },
+							settingsEnv,
+						);
+						if (explicit !== undefined || splitNewTurn(context.messages).historyLength === 0) return;
+						ambientTtl = await ambientCacheTtl(
+							getSdkBoundary().query,
+							{ env, cwd, pathToClaudeCodeExecutable: executable },
+							signal,
+						);
+					},
 					onLongContextFallback: recordLongContextFallback,
 					contextTokens,
 					outputReserveTokens,
@@ -364,7 +420,15 @@ export function streamAnthropicSubscription(
 				if (message.type === "stream_event") {
 					sawStreamEvent = true;
 					applyStreamEvent(
-						{ model, output, blocks, stream, customToolNameToPi: resolvedTools.customToolNameToPi, responses },
+						{
+							model,
+							output,
+							blocks,
+							argumentParsers,
+							stream,
+							customToolNameToPi: resolvedTools.customToolNameToPi,
+							responses,
+						},
 						message.event,
 					);
 				} else if (message.type === "assistant") {
@@ -414,11 +478,16 @@ export function streamAnthropicSubscription(
 				}
 			}
 
+			settleOpenToolArguments(argumentParsers);
 			if (wasAborted || options?.signal?.aborted) {
 				output.stopReason = "aborted";
 				output.errorMessage = "Operation aborted";
 				stream.push({ type: "error", reason: "aborted", error: output });
 			} else {
+				// The commit boundary compares the last update with the message that ends the turn, so it has to see these.
+				for (const block of argumentParsers.keys()) {
+					stream.push({ type: "toolcall_delta", contentIndex: blocks.indexOf(block), delta: "", partial: output });
+				}
 				stream.push({
 					type: "done",
 					reason: output.stopReason === "toolUse" ? "toolUse" : output.stopReason === "length" ? "length" : "stop",
@@ -431,7 +500,8 @@ export function streamAnthropicSubscription(
 			// Unwinding the stopped attempt kept a retry checkpoint on the Claude Code session that
 			// just compacted natively. Drop it, so the next turn rebuilds the resident session from
 			// senpi's own history instead of resuming that rewritten transcript.
-			if (nativeCompactionStopped && options?.sessionId) forgetBinding(options.sessionId);
+			if (nativeCompactionStopped && options?.sessionId && !options.forkSession) forgetBinding(options.sessionId);
+			settleOpenToolArguments(argumentParsers);
 			output.stopReason = options?.signal?.aborted ? "aborted" : "error";
 			// A failed result still bills its tokens; managed and resident lanes
 			// throw before the result reaches this loop, so account for it here.

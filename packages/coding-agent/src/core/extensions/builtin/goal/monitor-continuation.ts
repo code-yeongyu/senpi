@@ -1,5 +1,4 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import { deadlineStopPendingSinceLastTurn } from "../../../turn-deadline.ts";
 import { subscribeProviderAccountEvents } from "../anthropic-subscription/account-events.ts";
 import type { ExtensionAPI, ExtensionContext } from "../../types.ts";
 import {
@@ -8,6 +7,7 @@ import {
 	type WakeSourceStateEvent,
 	type WakeSourceStateItem,
 } from "../monitor-state-event.ts";
+import { readGoalBranchFacts } from "./branch-facts.ts";
 import {
 	createGoalCacheWarmScheduleData,
 	estimateCacheWarmMetrics,
@@ -338,7 +338,7 @@ export class MonitorAwareGoalContinuation {
 			return options.goal;
 		}
 		// A deadline stop is never auto-continued; the hold releases on admitted user input.
-		if (deadlineStopPendingSinceLastTurn(await options.ctx.sessionManager.getBranch()) !== undefined) {
+		if ((await readGoalBranchFacts(options.ctx.sessionManager)).deadlineStop !== undefined) {
 			this.#cancelSuppressedMonitorWait();
 			return options.goal;
 		}
@@ -812,7 +812,7 @@ export class MonitorAwareGoalContinuation {
 		this.#scheduledCache = undefined;
 		this.#scheduledDelayMs = undefined;
 		this.#scheduledCacheWarmIteration = undefined;
-		if (deadlineStopPendingSinceLastTurn(await ctx.sessionManager.getBranch()) !== undefined) return;
+		if ((await readGoalBranchFacts(ctx.sessionManager)).deadlineStop !== undefined) return;
 		if (kind === "monitor" && this.#activeWakeSourceCount() === 0 && !drainFire) return;
 		// A wake source armed during the grace owns the resumption; park on it instead of re-prompting (#5160).
 		if (kind === "userGrace" && this.#activeWakeSourceCount() > 0) {

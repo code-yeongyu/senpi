@@ -268,6 +268,9 @@ function applyModelOverride(model: Model<Api>, override: ModelsJsonModelOverride
 	return {
 		...model,
 		name: override.name ?? model.name,
+		...(override.releaseDate === undefined && model.releaseDate === undefined
+			? {}
+			: { releaseDate: override.releaseDate ?? model.releaseDate }),
 		promptPreset: override.promptPreset ?? (model as Model<Api> & { promptPreset?: string }).promptPreset,
 		recoverTextToolCalls: override.recoverTextToolCalls ?? model.recoverTextToolCalls,
 		reasoning: override.reasoning ?? model.reasoning,
@@ -364,6 +367,9 @@ function modelFromJson(
 		cost: definition.cost ?? catalogModel?.cost ?? (providerId === "ollama" ? FREE_COST : UNKNOWN_COST),
 		promptCache: definition.promptCache,
 		contextWindow: window ?? 128000,
+		...(definition.releaseDate === undefined && catalogModel?.releaseDate === undefined
+			? {}
+			: { releaseDate: definition.releaseDate ?? catalogModel?.releaseDate }),
 		...(window === undefined ? { [unknownContextWindow]: true } : {}),
 		maxTokens: definition.maxTokens ?? 16384,
 		samplingParams: definition.samplingParams,

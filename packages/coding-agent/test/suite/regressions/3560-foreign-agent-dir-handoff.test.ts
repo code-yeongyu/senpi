@@ -6,14 +6,13 @@
 // Each host here is a REAL supervisor + host started through the production ensure for agent dir A on
 // A's default socket. A handoff from agent dir B is refused `foreign_agent_dir` and the host keeps
 // serving, unsignalled; a handoff from A itself (even through a symlinked path) still happens.
-import { realpathSync } from "node:fs";
+import { lstatSync, realpathSync } from "node:fs";
 import { cp, mkdir, rm, symlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { createHostDaemonPaths } from "../../../src/modes/rpc/host-daemon-paths.ts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type EnsuredHost, ensureHost } from "../../../src/modes/rpc/host-ensure.ts";
 import { type HandoffResult, handoffHost } from "../../../src/modes/rpc/host-handoff.ts";
-import { signalGeneration } from "../../../src/modes/rpc/host-stop.ts";
 import {
 	GENERATION_HOST_ARGS,
 	type GenerationScratch,
@@ -23,7 +22,7 @@ import {
 	supervisorLaunch,
 } from "../../helpers/rpc-generation-support.ts";
 import { writeRpcModelsJson } from "../../helpers/rpc-hermetic.ts";
-import { reapProcessesUnder, waitForPidGone } from "../../helpers/spawned-host-reaper.ts";
+import { reapGenerations, reapProcessesUnder, waitForPidGone } from "../../helpers/spawned-host-reaper.ts";
 import { probeSandboxHost } from "../../helpers/rpc-sandbox-host.ts";
 
 /** When set, every `get_protocol_info` answer this process reads loses `agentDir`: a host from before the field. */
@@ -50,10 +49,7 @@ afterEach(async () => {
 	probe.stripAgentDir = false;
 	vi.restoreAllMocks();
 	for (const release of releases.splice(0)) release();
-	for (const pid of supervisors.splice(0)) {
-		if (!signalGeneration(pid, "SIGKILL")) continue;
-		await waitForPidGone(pid, 20_000);
-	}
+	await reapGenerations(supervisors.splice(0));
 	for (const qa of scratches.splice(0)) {
 		await reapProcessesUnder(qa.root);
 		await rm(qa.root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
@@ -119,7 +115,15 @@ describe.skipIf(process.platform === "win32")("a handoff from another agent dire
 		const theirs = createHostDaemonPaths({ socket, agentDir: qa.agentDir }).dir;
 		const ours = createHostDaemonPaths({ socket, agentDir: foreign.agentDir }).dir;
 		await mkdir(dirname(ours), { recursive: true });
-		await cp(theirs, ours, { recursive: true });
+		// A running host keeps its internal hop socket and lifetime pipe in its generation directory when the path
+		// fits. A foreign caller can copy the registration files, never the live special files, so leave them out.
+		await cp(theirs, ours, {
+			recursive: true,
+			filter: (source) => {
+				const stat = lstatSync(source);
+				return stat.isFile() || stat.isDirectory() || stat.isSymbolicLink();
+			},
+		});
 		const signals = watchSignals();
 
 		const result = await handoffFrom(foreign.agentDir, live);

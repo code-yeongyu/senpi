@@ -29,6 +29,17 @@
       "description": "Minimal prefix removal preserves the latest request even below its cost"
     },
     {
+      "id": "message-facts",
+      "spec": "specs/tla/message-facts.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/message-facts.ts",
+        "packages/coding-agent/src/core/user-language.ts",
+        "packages/coding-agent/src/core/session-resident-store.ts",
+        "packages/coding-agent/src/core/extensions/context-dispatch.ts"
+      ],
+      "description": "A total never uses a fact read from text the message no longer holds, across streaming, message_end handlers, idle release and return, secret scrubs and context hooks (#9703)"
+    },
+    {
       "id": "queue-admission",
       "spec": "specs/tla/queue-admission.tla.ts",
       "watch": [
@@ -38,6 +49,15 @@
         "packages/coding-agent/src/core/extensions/builtin/goal/**/*.ts"
       ],
       "description": "Retry cancellation, stop and kept-input admission without duplicate dispatch"
+    },
+    {
+      "id": "queued-input-record",
+      "spec": "specs/tla/queued-input-record.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/agent-session.ts",
+        "packages/coding-agent/src/core/pending-input-session.ts"
+      ],
+      "description": "Input recorded while its run or compaction ends starts exactly one turn"
     },
     {
       "id": "extension-import-edits",
@@ -178,9 +198,104 @@
       "watch": [
         "native/shell/pin.json",
         "scripts/shell-pin.mjs",
-        ".github/workflows/shell-prebuild.yml"
+        "scripts/shell-release-guard.mjs",
+        "scripts/shell-availability.mjs",
+        "scripts/shell-artifact-verify.mjs",
+        ".github/workflows/shell-prebuild.yml",
+        ".github/workflows/publish-npm.yml",
+        ".github/workflows/shell-pin-verify.yml"
       ],
-      "description": "Bundled shell artifacts of both Windows arches come from the pinned commit and pass conformance before a release"
+      "description": "Both Windows shell packages are the bytes of one tested prebuild run, each version is published once, and the pin moves only after npm serves both"
+    },
+    {
+      "id": "shell-install",
+      "spec": "specs/tla/shell-install.tla.ts",
+      "watch": [
+        "scripts/stage-bundled-shell.mjs",
+        "scripts/build-binaries.sh",
+        "scripts/shell-install-matrix.mjs",
+        "scripts/generate-senpi-shell-platform-lock.mjs",
+        "scripts/shell-pin.mjs",
+        "scripts/senpi-publish-pack-checks.mjs",
+        ".github/workflows/shell-pin-verify.yml"
+      ],
+      "description": "An npm install and a standalone archive carry the pinned shell bytes or no shell, and an upgrade beside a running shell passes only when the new version is installed"
+    },
+    {
+      "id": "shell-prebuild-gate",
+      "spec": "specs/tla/shell-prebuild-gate.tla.ts",
+      "watch": [
+        ".github/workflows/shell-prebuild.yml",
+        ".github/workflows/shell-conformance.yml",
+        "scripts/shell-conformance-summary.mjs"
+      ],
+      "description": "A bundled shell build is accepted only after a clean Defender scan on both arches and four full conformance legs"
+    },
+    {
+      "id": "shell-proof-gate",
+      "spec": "specs/tla/shell-proof-gate.tla.ts",
+      "watch": [
+        "scripts/ci-prompt-eq-scope.mjs",
+        "scripts/ci-platform-scope.mjs",
+        ".github/workflows/ci.yml"
+      ],
+      "description": "A pull request whose diff reaches the bundled Windows shell merges only after the proof passed on both arches, and any other starts no Windows job for it"
+    },
+    {
+      "id": "shell-timeout",
+      "spec": "specs/tla/shell-timeout.tla.ts",
+      "watch": [
+        "native/shell/overlay/senpi-timeout/main.rs"
+      ],
+      "description": "The bundled shell's timeout puts the suspended command in its job before resuming it, so no descendant outlives the deadline"
+    },
+    {
+      "id": "windows-stop-report",
+      "spec": "specs/tla/windows-stop-report.tla.ts",
+      "checkDeadlock": true,
+      "watch": [
+        "packages/pty/runtime/windows-job-supervisor.mjs",
+        "packages/pty/runtime/windows-process-list.jscript",
+        "packages/pty/runtime/windows-process-tree.mjs",
+        "packages/pty/src/process-tree.ts",
+        "packages/pty/src/windows-job-supervisor.ts",
+        "packages/pty/src/pipe-fallback.ts",
+        "packages/pty/src/session.ts",
+        "packages/pty/src/registry-session.ts",
+        "packages/pty/src/registry.ts"
+      ],
+      "description": "Stopping a pipe-fallback session on Windows says that its programs ended only when they are gone: always when a job owns them, otherwise only when the last listing had nothing left that could be the shell's (#9454, #9474)"
+    },
+    {
+      "id": "windows-job-start",
+      "spec": "specs/tla/windows-job-start.tla.ts",
+      "checkDeadlock": true,
+      "watch": [
+        "packages/pty/runtime/windows-job-supervisor.mjs",
+        "packages/pty/src/windows-job-supervisor.ts",
+        "packages/pty/src/pipe-fallback.ts"
+      ],
+      "description": "When the Windows job supervisor fails, senpi never runs a command a second time and never says that a command which ran could not be started (#9474)"
+    },
+    {
+      "id": "windows-session-quit",
+      "spec": "specs/tla/windows-session-quit.tla.ts",
+      "checkDeadlock": true,
+      "watch": [
+        "packages/pty/runtime/windows-job-supervisor.mjs",
+        "packages/pty/src/windows-job-supervisor.ts",
+        "packages/pty/src/pipe-fallback.ts"
+      ],
+      "description": "Once senpi quits or dies, nothing of an owned pipe-fallback session keeps running, and until then what a finished shell left behind stays reachable (#9480)"
+    },
+    {
+      "id": "shell-conformance-case",
+      "spec": "specs/tla/shell-conformance-case.tla.ts",
+      "watch": [
+        "packages/coding-agent/test/shell-conformance/run-case.ts",
+        "packages/coding-agent/test/shell-conformance/case-processes.ts"
+      ],
+      "description": "A failed shell conformance case reports its first error and ends its whole process tree"
     },
     {
       "id": "tui-lifecycle",
@@ -199,6 +314,7 @@
       "spec": "specs/tla/tui-frame.tla.ts",
       "watch": [
         "packages/tui/src/tui.ts",
+        "packages/tui/src/frame-scheduler.ts",
         "packages/tui/src/tui-alt-screen.ts",
         "packages/tui/src/tui-main-screen.ts"
       ],
@@ -242,6 +358,20 @@
         "packages/coding-agent/src/modes/rpc/socket-event-queue.ts"
       ],
       "description": "One socket drain preserves FIFO order and queued bytes across backpressure, finalization and close"
+    },
+    {
+      "id": "cut-run-continuation",
+      "spec": "specs/tla/cut-run-continuation.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/extensions/builtin/compaction/context-reduction-handoff.ts",
+        "packages/coding-agent/src/core/host-restart-continuation.ts",
+        "packages/coding-agent/src/core/lifecycle-history.ts",
+        "packages/coding-agent/src/core/lifecycle-ledger.ts",
+        "packages/coding-agent/src/core/session-lifecycle.ts",
+        "packages/coding-agent/src/modes/rpc/host-stop-drain.ts",
+        "packages/coding-agent/src/modes/rpc/session-drain-hold.ts"
+      ],
+      "description": "A run cut by a drain, a signal or a kill ends in one answer or a notice, compacting or not; a stopped run stays stopped"
     },
     {
       "id": "tool-child-lifecycle",
@@ -312,6 +442,15 @@
         "packages/coding-agent/src/modes/interactive/session-control-attach.ts"
       ],
       "description": "Record subscription ownership across control endpoint replacement, late registration and failed teardown"
+    },
+    {
+      "id": "credential-change-visibility",
+      "spec": "specs/tla/credential-change-visibility.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/model-runtime.ts",
+        "packages/coding-agent/src/core/auth-storage.ts"
+      ],
+      "description": "A sign-in saved or removed by another process reaches the next command of an open session and never cuts its running turn"
     },
     {
       "id": "credential-account-remove",
@@ -400,6 +539,19 @@
       "description": "Eval binding lifecycle.kernel rotates on explicit reset and every implicit kernel replacement before cells dispatch"
     },
     {
+      "id": "eval-turn-hold",
+      "spec": "specs/tla/eval-turn-hold.tla.ts",
+      "watch": [
+        "packages/senpi-codemode/src/tool/run-eval-cell.ts",
+        "packages/senpi-codemode/src/tool/eval-request.ts",
+        "packages/senpi-codemode/src/tool/cell-execution.ts",
+        "packages/senpi-codemode/src/tool/cell-deadlines.ts",
+        "packages/senpi-codemode/src/tool/detached-cell-manager.ts",
+        "packages/senpi-codemode/src/timeouts/*.ts"
+      ],
+      "description": "An interactive eval call frees its turn by the foreground window or on a queued message, while its deadlines still end the cell with one report"
+    },
+    {
       "id": "codemode-idle-park-closed",
       "spec": "specs/tla/codemode-idle-park-closed.tla.ts",
       "watch": [
@@ -434,6 +586,57 @@
         "packages/coding-agent/src/modes/rpc/host-ensure-start.ts"
       ],
       "description": "Bun skips serialized cold prepare child, flushes programmatic or inherited compile cache before mode start or one-shot stdout (#9215, #9252), and finalized snapshots settle stat identity immediately"
+    },
+    {
+      "id": "turn-start-open-circuit",
+      "spec": "specs/tla/turn-start-open-circuit.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/agent-session.ts",
+        "packages/coding-agent/src/core/retry-fallback/controller.ts"
+      ],
+      "description": "The turn after a turn-level fallback probes the chosen model once and returns to the chain on its first failure; a recovered primary stays (#9431)"
+    },
+    {
+      "id": "same-model-wait-budget",
+      "spec": "specs/tla/same-model-wait-budget.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/agent-session.ts",
+        "packages/coding-agent/src/core/settings-manager.ts",
+        "packages/coding-agent/src/core/retry-fallback/settings.ts"
+      ],
+      "description": "Same-model retry waits stay within a wait budget that is fresh on every fallback rung, with no early end, no endless retry and no duplicate turn (#9420)"
+    },
+    {
+      "id": "compaction-designated-chain",
+      "spec": "specs/tla/compaction-designated-chain.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/agent-session.ts",
+        "packages/coding-agent/src/core/retry-fallback/settings.ts"
+      ],
+      "description": "A session with a designated retry-fallback profile compacts only on its session model or a chain rung and fails typed otherwise; unpinned sessions keep today's fallback (#6175)"
+    },
+    {
+      "id": "shell-path-question",
+      "spec": "specs/tla/shell-path-question.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/extensions/builtin/permission-system/bash-command-segments.ts",
+        "packages/coding-agent/src/core/extensions/builtin/permission-system/shell-path-words.ts",
+        "packages/coding-agent/src/core/extensions/builtin/permission-system/external-dir.ts"
+      ],
+      "description": "Every path outside the folder that a shell command can open has its answer before the command runs, and nothing else is asked"
+    },
+    {
+      "id": "written-files-index",
+      "spec": "specs/tla/written-files-index.tla.ts",
+      "watch": [
+        "packages/senpi-codemode/src/written-files/private-index.ts",
+        "packages/senpi-codemode/src/written-files/scan-mode.ts",
+        "packages/senpi-codemode/src/written-files/scan-command.ts",
+        "packages/senpi-codemode/src/written-files/workspace-scan.ts",
+        "packages/senpi-codemode/src/written-files/tracker.ts",
+        "packages/senpi-codemode/src/written-files/written-files.ts"
+      ],
+      "description": "The private index copy keeps raciness, a refresh wait never strikes or saves an over_budget verdict, and closing a session ends its refresh (#9700)"
     }
   ]
 }

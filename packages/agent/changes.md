@@ -1,3 +1,21 @@
+## 2026-12-22 - Refresh non-major dependencies in packages/agent (senpi#9416)
+
+### What changed
+
+- `packages/agent/package.json`: bumped `typebox` (`1.4.10` -> `1.4.11`) and `@types/bun` (`1.4.5` -> `1.5.0`). Held `web-tree-sitter` at `0.27.0` per #1685 provenance pinning.
+
+### Why
+
+- Keep schema validation and Bun type definitions aligned with Bun 1.5 and the TS 7.1 toolchain refresh (#9189).
+
+### Why an extension could not handle it
+
+- Package dependency versions are declared in `packages/agent/package.json`.
+
+### Expected merge conflict zones
+
+- LOW: `dependencies.typebox` and `devDependencies.@types/bun` in `packages/agent/package.json`.
+
 ## 2026-12-21 - Export shared append-only compaction chunk contracts (senpi#9268)
 
 ### What changed

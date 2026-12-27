@@ -472,6 +472,27 @@ describe("parseRetryAfterMsMarker", () => {
 		["parses marker from message", "rate limited (retry-after-ms: 1258000)", 1_258_000],
 		["parses zero marker", "rate limited (retry-after-ms: 0)", 0],
 		["returns undefined when no marker", "rate limited", undefined],
+		[
+			"parses the marker at the end of a JSON error's message (senpi#9495)",
+			'{"type":"error","error":{"type":"overloaded_error","message":"No healthy upstream (retry-after-ms: 5000)"}}',
+			5000,
+		],
+		[
+			"parses it behind an HTTP status",
+			'503 {"error":{"type":"overloaded_error","message":"No healthy upstream (retry-after-ms: 5000)"}}',
+			5000,
+		],
+		["ignores a marker in the middle of a text", "wait (retry-after-ms: 5000) and see", undefined],
+		[
+			"ignores a marker in the middle of a JSON error's message",
+			'{"error":{"type":"overloaded_error","message":"wait (retry-after-ms: 5000) and see"}}',
+			undefined,
+		],
+		[
+			"ignores a marker in another JSON field",
+			'{"error":{"message":"overloaded","detail":"echo (retry-after-ms: 5000)"}}',
+			undefined,
+		],
 	] as const)("%s", (_title, message, expected) => {
 		expect(parseRetryAfterMsMarker(message)).toBe(expected);
 	});

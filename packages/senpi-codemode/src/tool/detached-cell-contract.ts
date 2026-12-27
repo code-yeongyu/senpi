@@ -1,4 +1,4 @@
-import type { AgentToolResult } from "@code-yeongyu/senpi";
+import type { AgentToolResult, RepeatableText } from "@code-yeongyu/senpi";
 import type { WakeSourceState } from "../extension/wake-source-state.ts";
 import type { EvalImageContent } from "./image-resize.ts";
 import type { QueuedWait } from "./queued-wait.ts";
@@ -28,6 +28,8 @@ export interface EvalDetachedCellSnapshot {
 export interface EvalDetachedCellNotification {
 	readonly cellId: string;
 	readonly content: string;
+	/** Where `content` carries the cell's output, which a peek or stop result may have shown already. */
+	readonly repeatableText?: readonly RepeatableText[];
 	/** Images the cell displayed, delivered with the notification the way a foreground result delivers them. */
 	readonly images?: readonly EvalImageContent[];
 	/** The cell was stopped by a client's background stop: its notice waits for the next turn instead of starting one. */

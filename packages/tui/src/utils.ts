@@ -256,7 +256,7 @@ function finalizeTruncatedResult(
  * Based on code from the string-width library, but includes a possible-emoji
  * check to avoid running the RGI_Emoji regex unnecessarily.
  */
-function graphemeWidth(segment: string): number {
+export function graphemeWidth(segment: string): number {
 	return cachedGraphemeWidth(segment, measureGraphemeWidth);
 }
 

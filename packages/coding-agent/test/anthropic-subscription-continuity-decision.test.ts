@@ -59,6 +59,19 @@ describe("claude-sdk-oauth native continuity decisions", () => {
 		expect(decideNativeContinuity(input())).toEqual({ kind: "delta", from: 2 });
 	});
 
+	// senpi#9761: Claude Code would keep sending a changed tool text from its own record of the conversation.
+	it.each([
+		["a live session", {}, "requery", "reattach"],
+		["a live session", {}, "reseed", "flatten"],
+		["a restored session", { entry: undefined, binding: restored() }, "reseed", "flatten"],
+		["a rewritten answer", { entry: resident({ pendingForkReason: "assistant_rewritten" }) }, "reseed", "flatten"],
+	] as const)("on %s (%o), a changed tool text that needs a %s gets a %s", (_, state, changedToolTextRemedy, kind) => {
+		expect(decideNativeContinuity(input({ ...state, changedToolTextRemedy }))).toMatchObject({
+			kind,
+			reason: "toolset_changed",
+		});
+	});
+
 	it("bootstraps when there is neither a live entry nor a persisted binding", () => {
 		expect(decideNativeContinuity(input({ entry: undefined, binding: undefined }))).toEqual({
 			kind: "bootstrap",

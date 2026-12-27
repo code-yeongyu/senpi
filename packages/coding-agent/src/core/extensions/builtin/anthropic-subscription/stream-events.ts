@@ -1,5 +1,5 @@
 import type { Api, AssistantMessage, AssistantMessageEventStream, Model, ToolCall } from "@earendil-works/pi-ai";
-import { parseStreamingJson } from "@earendil-works/pi-ai";
+import { parseStreamingJson, StreamingJsonAccumulator } from "@earendil-works/pi-ai";
 import type { SDKMessage } from "./sdk-boundary.ts";
 import {
 	asRecord,
@@ -29,10 +29,19 @@ export function createSdkResponseTracker(): SdkResponseTracker {
 	return { count: 0 };
 }
 
+/** The parser of each tool call still streaming. Kept off the blocks, which every event carries. */
+export type ToolArgumentParsers = Map<ToolBlock, StreamingJsonAccumulator<ToolBlock["arguments"]>>;
+
+/** Gives the calls a cut query left open the arguments a full parse of their text gives. */
+export function settleOpenToolArguments(argumentParsers: ToolArgumentParsers): void {
+	for (const [block, argumentParser] of argumentParsers) block.arguments = parseStreamingJson(argumentParser.raw);
+}
+
 export type StreamEventContext = {
 	model: Model<Api>;
 	output: AssistantMessage;
 	blocks: StreamBlock[];
+	argumentParsers: ToolArgumentParsers;
 	stream: AssistantMessageEventStream;
 	customToolNameToPi: ReadonlyMap<string, string>;
 	responses: SdkResponseTracker;
@@ -86,8 +95,11 @@ function applyDelta(context: StreamEventContext, event: Extract<StreamEvent, { t
 	} else if (event.delta.type === "signature_delta" && block?.type === "thinking") {
 		block.thinkingSignature += event.delta.signature;
 	} else if (event.delta.type === "input_json_delta" && block?.type === "toolCall") {
-		block.partialJson = `${block.partialJson ?? ""}${event.delta.partial_json}`;
-		block.arguments = parseStreamingJson<Record<string, unknown>>(block.partialJson);
+		const argumentParser =
+			context.argumentParsers.get(block) ?? new StreamingJsonAccumulator<ToolBlock["arguments"]>();
+		context.argumentParsers.set(block, argumentParser);
+		block.arguments = argumentParser.append(event.delta.partial_json);
+		block.partialJson = argumentParser.raw;
 		stream.push({ type: "toolcall_delta", contentIndex, delta: event.delta.partial_json, partial: output });
 	}
 }
@@ -103,6 +115,7 @@ function closeContentBlock(context: StreamEventContext, event: Extract<StreamEve
 	} else if (block?.type === "toolCall") {
 		block.arguments = mapToolArguments(block.name, parseStreamingJson<Record<string, unknown>>(block.partialJson));
 		delete block.partialJson;
+		context.argumentParsers.delete(block);
 		stream.push({ type: "toolcall_end", contentIndex, toolCall: block as ToolCall, partial: output });
 	}
 	if (block) delete block.index;

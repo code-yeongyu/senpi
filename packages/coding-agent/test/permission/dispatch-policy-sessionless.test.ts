@@ -42,8 +42,10 @@ describe("nested dispatch policy on a runtime with no session (#5243)", () => {
 	it("decides a nested dispatch from a context with no session manager", async () => {
 		// Given a context from a runner built without a session manager.
 		const context = (await runner(undefined)).createContext();
-		// When a nested dispatch asks for its policy.
-		const policy = authorizer().policy(request, context);
+		// When a nested dispatch asks for its policy, with the path facts prepared first as every dispatch does.
+		const dispatch = authorizer();
+		await dispatch.prepare?.(request, context);
+		const policy = dispatch.policy(request, context);
 		// Then it resolves, with the runtime's empty session id in its fingerprint.
 		expect(policy.action).toBe("allow");
 		expect(JSON.parse(policy.fingerprint)[0]).toBe("");

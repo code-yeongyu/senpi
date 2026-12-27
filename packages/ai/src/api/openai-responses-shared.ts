@@ -22,6 +22,7 @@ import {
 	getContextProvenance,
 } from "../context-provenance.ts";
 import { calculateCost, inferOpenAIThinkingLevelMap, supportsConfigurationUpdate } from "../models.ts";
+import { isNativeOpenAIEndpoint } from "../openai-responses-compat.ts";
 import { isVideoMimeType } from "../types.ts";
 import type {
 	Api,
@@ -287,10 +288,18 @@ function contextProvenanceForInput(message: unknown, seal: boolean | undefined):
 function withContextProvenance<T extends object>(item: T, message: unknown, seal: boolean | undefined): T {
 	const provenance = contextProvenanceForInput(message, seal);
 	if (provenance) {
-		Object.defineProperty(item, CONTEXT_PROVENANCE_FIELD, {
+		const descriptor = Object.getOwnPropertyDescriptor(item, CONTEXT_PROVENANCE_FIELD);
+		const target =
+			!Object.isExtensible(item) || (descriptor !== undefined && !descriptor.configurable && !descriptor.writable)
+				? { ...item }
+				: item;
+		Object.defineProperty(target, CONTEXT_PROVENANCE_FIELD, {
 			value: provenance,
 			enumerable: false,
+			writable: true,
+			configurable: true,
 		});
+		return target;
 	}
 	return item;
 }
@@ -375,7 +384,8 @@ export function convertResponsesMessages<TApi extends Api>(
 		if (itemId === CUSTOM_TOOL_CALL_ITEM_ID_SENTINEL) {
 			return `${normalizedCallId}|${CUSTOM_TOOL_CALL_ITEM_ID_SENTINEL}`;
 		}
-		if (!allowedToolCallProviders.has(model.provider)) return normalizeIdPart(id);
+		const isResponsesWireProvider = model.api === "openai-responses" || allowedToolCallProviders.has(model.provider);
+		if (!isResponsesWireProvider) return normalizeIdPart(id);
 		const isForeignToolCall = source.provider !== model.provider || source.api !== model.api;
 		let normalizedItemId = isForeignToolCall ? buildForeignResponsesItemId(itemId) : normalizeIdPart(itemId);
 		// OpenAI Responses API requires item id to start with "fc"
@@ -514,7 +524,7 @@ export function convertResponsesMessages<TApi extends Api>(
 			for (const block of msg.content) {
 				if (block.type === "thinking") {
 					const reasoningItem = parseReasoningSignature(block.thinkingSignature);
-					if (reasoningItem) {
+					if (isSameModel && reasoningItem) {
 						output.push(reasoningItem);
 					} else if (block.thinkingSignature && block.thinking.trim() !== "") {
 						// A signed thinking block whose signature is not a real reasoning
@@ -543,7 +553,8 @@ export function convertResponsesMessages<TApi extends Api>(
 						"status" in raw &&
 						(raw.status === "completed" || raw.status === "failed")
 					) {
-						output.push(raw as ResponseFunctionWebSearch);
+						// Copy before provenance/wire decoration so shared transcript blocks are never mutated in place.
+						output.push({ ...(raw as ResponseFunctionWebSearch) });
 					}
 				} else if (block.type === "text") {
 					const textBlock = block as TextContent;
@@ -559,13 +570,10 @@ export function convertResponsesMessages<TApi extends Api>(
 					// An active grammar declaration wins over sentinel recovery below: its
 					// named input property is richer than the persisted freeform fallback.
 
-					// For different-model messages, set id to undefined to avoid pairing validation.
-					// OpenAI tracks which item IDs were paired with rs_xxx reasoning items.
-					// By omitting the id, we avoid triggering that validation (like cross-provider does).
-					// Also drop ids that do not match the replayed item type: function_call ids must be fc_*
-					// and custom_tool_call ids must be ctc_*. Foreign tool call ids are normalized to fc_*, and
-					// a call can switch between the two types when grammar tool support differs. Freeform
-					// calls replay without an item id and without the local <call_id>|custom sentinel.
+					// Do not replay a same-provider, different-model item ID after its reasoning
+					// item has been dropped: the original ID may be paired with that reasoning.
+					// Drop IDs incompatible with the replayed item type as well. Freeform calls
+					// do not replay the local <call_id>|custom sentinel as an item ID.
 					const itemIdPrefix = customInputProperty === undefined ? "fc_" : "ctc_";
 					if (isDifferentModel || !itemId?.startsWith(itemIdPrefix)) {
 						itemId = undefined;
@@ -597,9 +605,18 @@ export function convertResponsesMessages<TApi extends Api>(
 								: {}),
 						} satisfies ResponseCustomToolCallItem);
 					} else {
+						let replayItemId = itemId;
+						if (
+							replayItemId === undefined &&
+							model.api === "openai-responses" &&
+							(!isDifferentModel || !isNativeOpenAIEndpoint(model.baseUrl))
+						) {
+							replayItemId = `fc_${shortHash(callId)}`;
+							if (isDifferentModel && replayItemId === itemIdRaw) replayItemId += "_replay";
+						}
 						output.push({
 							type: "function_call",
-							...(itemId?.startsWith("fc_") ? { id: itemId } : {}),
+							...(replayItemId === undefined ? {} : { id: replayItemId }),
 							call_id: callId,
 							name: toolCall.name,
 							arguments: JSON.stringify(toolCall.arguments),
@@ -904,6 +921,43 @@ export function responsesErrorEventFailure(
 		: failure;
 }
 
+export type FinishedResponse = Extract<ResponseStreamEvent, { type: "response.completed" }>["response"];
+
+/** Usage and cost of a finished response. A failed one reports them too, and what it used was paid for (senpi#7686). */
+export function recordResponsesUsage<TApi extends Api>(
+	response: FinishedResponse | undefined,
+	output: AssistantMessage,
+	model: Model<TApi>,
+	options?: Pick<OpenAIResponsesStreamOptions, "serviceTier" | "resolveServiceTier" | "applyServiceTierPricing">,
+): void {
+	if (response?.usage) {
+		const inputDetails = response.usage.input_tokens_details as
+			| { cached_tokens?: number; cache_write_tokens?: number; cache_creation_tokens?: number }
+			| undefined;
+		const cachedTokens = inputDetails?.cached_tokens || 0;
+		// OpenAI platform reports cache_write_tokens; some compatible gateways use cache_creation_tokens.
+		const cacheWriteTokens = inputDetails?.cache_write_tokens ?? inputDetails?.cache_creation_tokens ?? 0;
+		const reasoning = reportedCount(response.usage.output_tokens_details?.reasoning_tokens);
+		output.usage = {
+			// OpenAI includes cached and cache-write tokens in input_tokens, so subtract both.
+			input: Math.max(0, (response.usage.input_tokens || 0) - cachedTokens - cacheWriteTokens),
+			output: response.usage.output_tokens || 0,
+			cacheRead: cachedTokens,
+			cacheWrite: cacheWriteTokens,
+			...(reasoning === undefined ? {} : { reasoning }),
+			totalTokens: response.usage.total_tokens || 0,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+		};
+	}
+	calculateCost(model, output.usage);
+	if (options?.applyServiceTierPricing) {
+		const serviceTier = options.resolveServiceTier
+			? options.resolveServiceTier(response?.service_tier, options.serviceTier)
+			: (response?.service_tier ?? options.serviceTier);
+		options.applyServiceTierPricing(output.usage, serviceTier);
+	}
+}
+
 export async function processResponsesStream<TApi extends Api>(
 	openaiStream: AsyncIterable<ResponseStreamEvent>,
 	output: AssistantMessage,
@@ -1124,32 +1178,7 @@ export async function processResponsesStream<TApi extends Api>(
 			(response as { prompt_cache_diagnostics?: unknown } | undefined)?.prompt_cache_diagnostics,
 		);
 		if (promptCacheDiagnostics) output.promptCacheDiagnostics = promptCacheDiagnostics;
-		if (response?.usage) {
-			const inputDetails = response.usage.input_tokens_details as
-				| { cached_tokens?: number; cache_write_tokens?: number; cache_creation_tokens?: number }
-				| undefined;
-			const cachedTokens = inputDetails?.cached_tokens || 0;
-			// OpenAI platform reports cache_write_tokens; some compatible gateways use cache_creation_tokens.
-			const cacheWriteTokens = inputDetails?.cache_write_tokens ?? inputDetails?.cache_creation_tokens ?? 0;
-			const reasoning = reportedCount(response.usage.output_tokens_details?.reasoning_tokens);
-			output.usage = {
-				// OpenAI includes cached and cache-write tokens in input_tokens, so subtract both.
-				input: Math.max(0, (response.usage.input_tokens || 0) - cachedTokens - cacheWriteTokens),
-				output: response.usage.output_tokens || 0,
-				cacheRead: cachedTokens,
-				cacheWrite: cacheWriteTokens,
-				...(reasoning === undefined ? {} : { reasoning }),
-				totalTokens: response.usage.total_tokens || 0,
-				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-			};
-		}
-		calculateCost(model, output.usage);
-		if (options?.applyServiceTierPricing) {
-			const serviceTier = options.resolveServiceTier
-				? options.resolveServiceTier(response?.service_tier, options.serviceTier)
-				: (response?.service_tier ?? options.serviceTier);
-			options.applyServiceTierPricing(output.usage, serviceTier);
-		}
+		recordResponsesUsage(response, output, model, options);
 		// Map status to stop reason. For incomplete responses, retain the provider's
 		// specific reason so max-output truncation and content filtering stay distinct.
 		const status = response?.status;
@@ -1375,6 +1404,7 @@ export async function processResponsesStream<TApi extends Api>(
 			throw responsesErrorEventFailure(event, options?.siwc === true);
 		} else if (event.type === "response.failed") {
 			sawTerminalResponseEvent = true;
+			recordResponsesUsage(event.response, output, model, options);
 			output.rawStopReason = event.response?.status;
 			const error = event.response?.error;
 			const details = event.response?.incomplete_details;

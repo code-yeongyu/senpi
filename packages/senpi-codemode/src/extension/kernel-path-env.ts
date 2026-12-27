@@ -1,14 +1,17 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
-import { fileURLToPath } from "node:url";
+import { existsSync } from "node:fs";
 import { win32 } from "node:path";
 import {
-	BUNDLED_SHELL_PIN,
-	locateBundledShell,
-	readWindowsShellMode,
+	bundledShellBlockedHint,
+	createSessionLogger,
+	explicitWindowsShell,
 	type ExtensionContext,
+	locateBundledWindowsShell,
 	SettingsManager,
+	shellFailureLogFields,
 	withBundledBunCommands,
 } from "@code-yeongyu/senpi";
+
+type BundledShellLocator = typeof locateBundledWindowsShell;
 
 export interface KernelPathEnvOptions {
 	readonly platform?: NodeJS.Platform;
@@ -17,8 +20,9 @@ export interface KernelPathEnvOptions {
 	readonly readShellPath?: () => string | undefined;
 	readonly isFile?: (path: string) => boolean;
 	readonly withBundledBun?: (env: NodeJS.ProcessEnv) => NodeJS.ProcessEnv;
-	/** Test seam for the validated bundled shell discovered by the shared Windows helper. */
-	readonly locateBundled?: () => ReturnType<typeof locateBundledShell>;
+	readonly locateBundled?: BundledShellLocator;
+	/** Whose session log names a bundled shell the operating system refuses to start. */
+	readonly agentDir?: string;
 }
 
 /**
@@ -39,17 +43,16 @@ export const KERNEL_BASH_ENV = "SENPI_KERNEL_BASH";
 /**
  * Shell environment for every kernel child: the bundled `bun` directory the bash tool's PATH has (omo#9362), when the
  * inherited PATH lacks it. On win32 it also names the bash the bash tool runs (`KERNEL_BASH_ENV`, empty when there is
- * none) and puts that bash's Git `bin` directory first on PATH when it is the Git install or a configured path.
+ * none) and puts that bash's directory first on PATH when it is the Git install, a configured path or the bundled shell.
+ * Throws when `SENPI_WINDOWS_SHELL` asks for a shell that cannot be given: no kernel may start with another one.
  */
 export function kernelShellEnv(options: KernelPathEnvOptions = {}): Record<string, string> {
 	const base = options.env ?? process.env;
 	const withBun = (options.withBundledBun ?? withBundledBunCommands)(base);
 	const isFile = options.isFile ?? existsSync;
 	const win32Host = (options.platform ?? process.platform) === "win32";
-	const bash = win32Host
-		? resolveKernelBash(options.readShellPath?.(), base, isFile, options.locateBundled)
-		: undefined;
-	const env = withGitBashFirst(withBun, bash, isFile);
+	const bash = win32Host ? resolveKernelBash(base, isFile, options) : undefined;
+	const env = withBashFirst(withBun, bash, isFile);
 	const pathKey = pathKeyOf(env);
 	const value = env[pathKey];
 	return {
@@ -61,35 +64,33 @@ export function kernelShellEnv(options: KernelPathEnvOptions = {}): Record<strin
 
 interface KernelBash {
 	readonly path: string;
-	/** Only the Git for Windows install or a configured path may go first on PATH; a bash found on PATH never does. */
+	/** A bash found on PATH never goes first on PATH; the Git install, a configured path and the bundled shell may. */
 	readonly promotable: boolean;
 }
 
 // The bash tool's win32 order (`getShellConfig`): the `shellPath` setting, then `SENPI_GIT_BASH_PATH`, then the Git for
-// Windows install, then bash.exe on PATH. Its last step runs `where bash.exe` synchronously for up to 5 s, and the
-// WSL launcher it usually finds first is no use here (senpi#3990), so the kernel scans PATH itself and skips the
-// launcher. A configured path that is missing names nothing; the bash tool reports it.
+// Windows install, bash.exe on PATH and the bundled shell. Its PATH step runs `where bash.exe` synchronously for up to
+// 5 s, and the WSL launcher it usually finds first is no use here (senpi#3990), so the kernel scans PATH itself and
+// skips the launcher. A configured path that is missing names nothing; the bash tool reports it.
 // Only absolute paths count: a relative PATH entry or configured path is the kernel's working directory, a project the
 // agent works in, whose own bash.exe must never run for a bare `bash`. The install and PATH steps probe only local
 // drive paths, so a UNC or device entry never makes runtime creation wait on the network.
 function resolveKernelBash(
-	shellPath: string | undefined,
 	env: NodeJS.ProcessEnv,
 	isFile: (path: string) => boolean,
-	locateBundled: (() => ReturnType<typeof locateBundledShell>) | undefined,
+	{ readShellPath, locateBundled = locateBundledWindowsShell, agentDir }: KernelPathEnvOptions,
 ): KernelBash | undefined {
 	const systemRoot = env.SystemRoot ?? env.windir;
 	const usable = (candidate: string) => !isWslLauncher(candidate, systemRoot) && isFile(candidate);
-	const configured = shellPath || env.SENPI_GIT_BASH_PATH;
+	const configured = readShellPath?.() || env.SENPI_GIT_BASH_PATH;
 	if (configured)
 		return win32.isAbsolute(configured) && isBashLike(configured) && usable(configured)
 			? { path: configured, promotable: true }
 			: undefined;
-	const mode = readWindowsShellMode(env);
-	const locate = () => (locateBundled ?? defaultLocateBundled)();
-	if (mode === "bundled") {
-		const bundled = locate();
-		return bundled.kind === "found" ? { path: bundled.bash, promotable: true } : undefined;
+	const explicit = explicitWindowsShell(env, locateBundled);
+	if (explicit) {
+		if ("failure" in explicit) throw new Error(explicit.failure);
+		return { path: explicit.bash, promotable: true };
 	}
 	const bashIn = (dirs: readonly (string | undefined)[]) =>
 		dirs
@@ -101,19 +102,21 @@ function resolveKernelBash(
 	if (install !== undefined) return { path: install, promotable: true };
 	const onPath = bashIn(pathEntries(env));
 	if (onPath !== undefined) return { path: onPath, promotable: false };
-	if (locateBundled !== undefined || BUNDLED_SHELL_PIN !== null) {
-		const bundled = locate();
-		if (bundled.kind === "found") return { path: bundled.bash, promotable: true };
+	const bundled = locateBundled();
+	if (bundled.kind === "found") return { path: bundled.bash, promotable: true };
+	if (bundled.kind === "invalid" && bundled.blocked) {
+		const hint = bundledShellBlockedHint(win32.join(bundled.dir, "bash.exe"));
+		createSessionLogger(agentDir).warn("bundled_shell_blocked", shellFailureLogFields(hint));
 	}
 	return undefined;
 }
 
 // A bare `bash` in a cell resolves through the kernel's PATH, where a default Git for Windows install
 // lists only Git\cmd, so System32\bash.exe (the WSL launcher) won and booted WSL (omo#10894). The kernel
-// gets the directory of the bash the bash tool runs, so `bash` and `sh` resolve to Git Bash first. Only a
-// Git-style `bin` directory qualifies: a usr\bin with coreutils would shadow System32's find/sort/timeout
+// gets the directory of the bash the bash tool runs, so `bash` and `sh` resolve to that one first. Only a
+// directory of shells qualifies: a usr\bin with coreutils would shadow System32's find/sort/timeout
 // for every kernel child, so any other bash leaves PATH alone.
-function withGitBashFirst(
+function withBashFirst(
 	env: NodeJS.ProcessEnv,
 	bash: KernelBash | undefined,
 	isFile: (path: string) => boolean,
@@ -124,37 +127,6 @@ function withGitBashFirst(
 	const pathKey = pathKeyOf(env);
 	const rest = pathEntries(env).filter((entry) => sameDir(entry, dir) === false);
 	return { ...env, [pathKey]: [dir, ...rest].join(win32.delimiter) };
-}
-
-function defaultLocateBundled(): ReturnType<typeof locateBundledShell> {
-	const packageDir = (name: string): string | undefined => {
-		try {
-			return win32.dirname(fileURLToPath(import.meta.resolve(`${name}/package.json`)));
-		} catch {
-			return undefined;
-		}
-	};
-	return locateBundledShell({
-		platform: process.platform,
-		arch: process.arch,
-		execPath: process.execPath,
-		packageDir,
-		readText: (path) => {
-			try {
-				return readFileSync(path, "utf8");
-			} catch {
-				return undefined;
-			}
-		},
-		fileSize: (path) => {
-			try {
-				return statSync(path).size;
-			} catch {
-				return undefined;
-			}
-		},
-		expected: BUNDLED_SHELL_PIN,
-	});
 }
 
 const SHELLS = ["bash.exe", "sh.exe"] as const;

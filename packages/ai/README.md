@@ -1649,6 +1649,8 @@ import { bedrockProviderModule } from '@earendil-works/pi-ai/bedrock-provider';
 setBedrockProviderModule(bedrockProviderModule);
 ```
 
+The function also takes a loader, `setBedrockProviderModule(async () => (await import('@earendil-works/pi-ai/bedrock-provider')).bedrockProviderModule)`, which the first Bedrock request runs, so the SDK does not slow down every start.
+
 That explicit override bundles the AWS SDK. Without it, Bedrock's opaque runtime import expects the package's Bedrock implementation file to be available at runtime.
 
 ### Provider-Scoped Environment Overrides

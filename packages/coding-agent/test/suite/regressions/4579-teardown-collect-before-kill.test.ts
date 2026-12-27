@@ -1,7 +1,7 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
-import { mkdtemp } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -9,6 +9,7 @@ import {
 	collectSpawnedHosts,
 	processAlive,
 	processesUnder,
+	reapGenerations,
 	waitForPidGone,
 } from "../../helpers/spawned-host-reaper.ts";
 import { teardown } from "../rpc-public-auth-harness.ts";
@@ -61,6 +62,18 @@ describe.skipIf(process.platform === "win32")("teardown collects the process tre
 		expect(processAlive(descendant)).toBe(false);
 		expect(existsSync(root)).toBe(false);
 	}, 60_000);
+
+	it("ends the child of a generation known only by its supervisor's pid", async () => {
+		const root = await mkdtemp(join(tmpdir(), "td-"));
+		const supervisor = spawn(process.execPath, [fixture, root], { cwd: root, stdio: ["ignore", "pipe", "inherit"] });
+		const descendant = await grandchildPid(supervisor);
+		strays.push(descendant);
+
+		await reapGenerations([supervisor.pid ?? 0]);
+
+		expect(processAlive(descendant)).toBe(false);
+		await rm(root, { recursive: true });
+	});
 
 	it("never collects a handle that has already exited, whose pid another process may now hold", async () => {
 		const exited = spawn(process.execPath, ["-e", ""], { stdio: "ignore" });

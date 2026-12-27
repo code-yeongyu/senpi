@@ -1,3 +1,57 @@
+## 2026-12-25 - `--listen` is accepted before the mode that selects it (senpi#9697)
+
+### What changed
+
+- `packages/coding-agent/src/cli/args.ts`: `parseArgs()` decides whether `--listen` names the RPC listener from the whole command line. When `--mode rpc`, `--hand` or `--headless` follows `--listen`, the line is read again with `--listen` as the listener option, so both orders give the same result.
+
+### Why
+
+- `senpi --listen <endpoint> --mode rpc` treated `--listen` as an unknown extension flag, so the endpoint was lost and the process did not start as a multi-session host.
+
+### Why an extension could not handle it
+
+- Argument parsing picks the run mode and the listener before extensions load.
+
+### Expected merge conflict zones
+
+- LOW: the `parseArgs()` signature and the `--listen` branch in `packages/coding-agent/src/cli/args.ts`.
+
+## 2026-12-25 - `auth check` keeps the refusal of an argument (senpi#9736)
+
+### What changed
+
+- `packages/coding-agent/src/cli/auth-check.ts`: `runAuthCheck()` lets an `AuthCommandError` through instead of answering `invalid_state`.
+
+### Why
+
+- A mistyped `--model` was answered with `invalid`, without a reason.
+
+### Why an extension could not handle it
+
+- The command runs before any extension loads.
+
+### Expected merge conflict zones
+
+- LOW: the `catch` in `runAuthCheck()`.
+
+## 2026-12-22 - `auth check` names a refused key reference (senpi#9465)
+
+### What changed
+
+- `packages/coding-agent/src/cli/auth-check.ts`: `checkProviderAuth` asks `ModelRuntime.apiKeyReferenceRefusal` first and answers `invalid` / `invalid_state` with `configReferenceReason`, `timed-out` when the file does not answer in `AUTH_CHECK_FILE_WAIT_MS` (10 s).
+
+### Why
+
+- A key read through a `$file` reference was reported as ready while the engine would refuse the file; a client learned of it only from the failed turn's text.
+
+### Why an extension could not handle it
+
+- `auth check` is a core command that loads no extension.
+
+### Expected merge conflict zones
+
+- LOW: `checkProviderAuth` and `AuthCheckResult` in `packages/coding-agent/src/cli/auth-check.ts`.
+
 ## 2026-12-21 - Flush inherited Bun compile cache before CLI stdout and exit (senpi#9380)
 
 ### What changed

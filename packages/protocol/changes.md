@@ -1,5 +1,23 @@
 # changes
 
+## 2026-12-22 - Refresh typebox in packages/protocol (senpi#9416)
+
+### What changed
+
+- `packages/protocol/package.json`: bumped `typebox` (`1.4.10` -> `1.4.11`).
+
+### Why
+
+- Keep `typebox` pinned consistently across all workspace packages.
+
+### Why an extension could not handle it
+
+- Protocol package dependencies are declared in `packages/protocol/package.json`.
+
+### Expected merge conflict zones
+
+- LOW: `dependencies.typebox` in `packages/protocol/package.json`.
+
 ## 2026-12-19 - Align protocol pins with Bun 1.5 (senpi#9020)
 
 ### What changed

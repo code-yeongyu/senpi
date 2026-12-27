@@ -1,4 +1,5 @@
 import * as nodeModule from "node:module";
+import { dirname } from "node:path";
 import {
 	CONFIG_COMMAND_ARGV,
 	HOST_COMMAND_ARGV,
@@ -7,15 +8,11 @@ import {
 } from "./cli/deferred-commands.ts";
 
 // Enabling the on-disk V8 code cache trades a little startup IO for skipped compilation of the
-// CLI's large module graph. Node does not export NODE_COMPILE_CACHE into process.env when the
-// programmatic API turns the cache on, so a spawned child would otherwise resolve its own cache
-// directory and re-pay the compile cost. `cli.ts` runs the real engine as a child process, so
-// publishing the directory is what makes the cache reach the process that actually loads the graph.
-//
-// The value published must be the BASE directory reported by enableCompileCache(), not
-// getCompileCacheDir(): the latter already includes Node's <version>-<arch>-<hash>-<uid> segment,
-// and handing it back through the environment makes the child nest a second segment inside it,
-// so it would miss every entry the parent wrote.
+// CLI's large module graph. The directory never goes into process.env (senpi#9540): every command, extension and
+// eval kernel of the user would inherit it, and write the compiled code of the user's own projects there. An engine
+// process that is started again (an isolated launch, a prepare child) calls enableStartupCompileCache() itself and
+// gets the same directory, since runtimes derive the default from the temp directory. A NODE_COMPILE_CACHE the user
+// set stays as it is, for the engine and for every child.
 //
 // The API is read off the namespace rather than imported by name on purpose: a named import of an
 // export the runtime does not provide is a link-time SyntaxError, which no runtime guard can catch.
@@ -125,13 +122,32 @@ export async function enableStartupCompileCache(): Promise<boolean> {
 	// A cache directory that cannot be created (read-only or sandboxed HOME/TMPDIR) must not break
 	// startup: the cache is an optimization, so every failure degrades to plain compilation.
 	try {
-		const result = enable();
-		if (result.directory !== undefined && process.env.NODE_COMPILE_CACHE === undefined) {
-			process.env.NODE_COMPILE_CACHE = result.directory;
-		}
-		return result.directory !== undefined;
+		return enable().directory !== undefined;
 	} catch {
 		// Startup must never fail because the code cache is unavailable.
 		return false;
 	}
+}
+
+/** Set in the environment of a worker whose NODE_COMPILE_CACHE is the engine's and not the user's. */
+const WORKER_COMPILE_CACHE_ENV = "SENPI_WORKER_COMPILE_CACHE";
+
+/**
+ * Worker options that keep a heavy engine worker on this process's compile cache. Node gives a worker the cache only
+ * through NODE_COMPILE_CACHE, read before the worker compiles its static imports, so the worker's own copy of the
+ * environment names it and the entry drops it first (worker-compile-cache.ts). Bun workers share the cache anyway.
+ */
+export function workerCompileCacheOptions(versions: RuntimeVersions = process.versions): { env?: NodeJS.ProcessEnv } {
+	if (typeof versions.bun === "string" || process.env.NODE_COMPILE_CACHE !== undefined) return {};
+	const directory = (nodeModule as Partial<typeof nodeModule>).getCompileCacheDir?.();
+	if (directory === undefined) return {};
+	// Without its last segment, <version>-<arch>-<hash>-<uid>: a worker given the full path nests a second one in it.
+	return { env: { ...process.env, NODE_COMPILE_CACHE: dirname(directory), [WORKER_COMPILE_CACHE_ENV]: "1" } };
+}
+
+/** In a worker: the cache is on by now, so what the worker starts must not inherit the engine's directory. */
+export function dropWorkerCompileCacheEnv(env: NodeJS.ProcessEnv = process.env): void {
+	if (env[WORKER_COMPILE_CACHE_ENV] === undefined) return;
+	delete env[WORKER_COMPILE_CACHE_ENV];
+	delete env.NODE_COMPILE_CACHE;
 }

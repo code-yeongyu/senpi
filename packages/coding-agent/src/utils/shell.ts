@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import {
+	chooseBashMatch,
 	listWindowsProcessRowsSync,
 	type WindowsProcessRow,
 	windowsTreeKillArgs,
@@ -22,7 +23,12 @@ export interface ShellConfig {
 	commandTransport?: "argv" | "stdin";
 	/** Detected shell family. Lets PTY callers pass the right command transport per shell. */
 	kind?: ShellKind;
+	/** The way out named when this WSL launcher fails, beside a usable bundled shell. */
+	failureHint?: string;
 }
+
+/** Who asks for a shell: a `!` config command never moves to the bundled Windows shell on its own. */
+export type ShellCaller = "tool" | "config";
 
 /** Environment variable that overrides shell resolution with an explicit bash path (Windows-first). */
 export const GIT_BASH_PATH_ENV = "SENPI_GIT_BASH_PATH";
@@ -70,10 +76,11 @@ function findExecutableOnPath(executable: string): string | null {
 				windowsHide: true,
 			});
 			if (result.status === 0 && result.stdout) {
-				const firstMatch = result.stdout.trim().split(/\r?\n/)[0];
-				if (firstMatch && existsSync(firstMatch)) {
-					return firstMatch;
-				}
+				const existing = result.stdout
+					.split(/\r?\n/)
+					.map((line) => line.trim())
+					.filter((match) => match.length > 0 && existsSync(match));
+				return chooseBashMatch(existing);
 			}
 		} catch {
 			// Ignore errors
@@ -100,24 +107,20 @@ function findExecutableOnPath(executable: string): string | null {
  * Resolve shell configuration based on platform and an optional explicit shell path.
  * Resolution order:
  * 1. User-specified shellPath
- * 2. On Windows: Git Bash in known locations, then bash on PATH
+ * 2. On Windows: the shell SENPI_WINDOWS_SHELL names, else Git Bash in known locations, bash on PATH, the bundled shell
  * 3. On Unix: /bin/bash, then bash on PATH, then fallback to sh
  */
-export function getShellConfig(customShellPath?: string): ShellConfig {
+export function getShellConfig(customShellPath?: string, options: { caller?: ShellCaller } = {}): ShellConfig {
 	// 1. Check user-specified shell path
 	if (customShellPath) {
-		if (existsSync(customShellPath)) {
-			return getShellConfigForPath(customShellPath);
-		}
+		if (existsSync(customShellPath)) return getShellConfigForPath(customShellPath);
 		throw new Error(`Custom shell path not found: ${customShellPath}`);
 	}
 
 	// 2. SENPI_GIT_BASH_PATH override wins over platform probing.
 	const gitBashOverride = process.env[GIT_BASH_PATH_ENV];
 	if (gitBashOverride) {
-		if (existsSync(gitBashOverride)) {
-			return getShellConfigForPath(gitBashOverride);
-		}
+		if (existsSync(gitBashOverride)) return getShellConfigForPath(gitBashOverride);
 		throw new Error(`${GIT_BASH_PATH_ENV} points to a missing shell: ${gitBashOverride}`);
 	}
 
@@ -127,6 +130,7 @@ export function getShellConfig(customShellPath?: string): ShellConfig {
 			process.env,
 			(path) => existsSync(path),
 			(name) => findExecutableOnPath(name),
+			options.caller ?? "tool",
 		);
 	}
 

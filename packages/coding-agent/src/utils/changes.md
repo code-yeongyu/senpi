@@ -1,5 +1,227 @@
 # changes
 
+## 2026-12-27 - The exact start can be read without blocking (senpi#9680)
+
+### What changed
+
+- `packages/coding-agent/src/utils/process-start-identity.ts`: `exactStartOf` reads the stamp asynchronously on Linux.
+- `packages/coding-agent/src/utils/process-identity.ts`: on Linux, `processIsRunning` reports a killed process gone only once its last thread has ended.
+
+### Why
+
+- Session code must not block the shared host on a file read.
+- A killed host's main thread ends before its other threads, which still hold its socket for some milliseconds. The next start then found the socket taken.
+
+### Why an extension could not handle it
+
+- It is a shared utility below the extension layer.
+
+### Expected merge conflict zones
+
+- NONE: additive.
+
+## 2026-12-27 - A process's exact start stamp (senpi#9845)
+
+### What changed
+
+- `packages/coding-agent/src/utils/process-start-identity.ts`: `recordExactStart` and `matchesExactStart`.
+- `packages/coding-agent/src/utils/process-identity.ts`: `DaemonPidFile` has an optional `exactStart`; the macOS reader also returns the microseconds of a start.
+
+### Why
+
+- To tell apart two processes that wore one pid.
+
+### Why an extension could not handle it
+
+- The record is written before any session exists.
+
+### Expected merge conflict zones
+
+- LOW: `parseDaemonPidFile` and `darwinSysctlReader`.
+
+## 2026-12-25 - Windows shell resolution: first non-launcher match, a re-probed start and a WSL failure hint (senpi#9497)
+
+### What changed
+
+- `packages/coding-agent/src/utils/shell.ts` and `packages/coding-agent/src/utils/windows-bash-shell.ts`: PATH lookup uses the shared `chooseBashMatch` (the first `where` match that is not the WSL launcher, including the Store alias), a known-empty WSL launcher counts as no shell for every caller except config commands, and a kept WSL launcher beside a usable bundled shell carries the `failureHint` in `ShellConfig`.
+- `packages/coding-agent/src/utils/bundled-shell.ts`: the start probe keeps only a good answer; a refused start is probed again on the next command.
+
+### Why
+
+- The first WSL launcher on PATH hid a real bash later on PATH and, beside a corrupt bundle, hid the recovery message. Security software can allow a refused shell while senpi runs.
+
+### Why an extension could not handle it
+
+- Shell resolution and the bundled start probe are core utilities that the built-in tools and terminal sessions import.
+
+### Expected merge conflict zones
+
+- LOW: the PATH step of `resolveWindowsBashShell`, `findExecutableOnPath` in `shell.ts`, and `createStartProbe` in `bundled-shell.ts`.
+
+## 2026-12-26 - Windows process look-ups without a PowerShell module (senpi#3070)
+
+### What changed
+
+- `process-identity.ts`: the commands for one process's start, its command line and the start of every process, through .NET and `[wmi]`. `readProcessIdentity` answers the same text as before.
+
+### Why
+
+- Inside a host, PowerShell's search for a cmdlet's module did not come back, so the look-ups ran into their timeout.
+
+### Why an extension could not handle it
+
+- These look-ups belong to the core and to the RPC host.
+
+### Expected merge conflict zones
+
+- LOW: the win32 command in `readProcessIdentity`.
+
+## 2026-12-25 - File watches stay open when a quit ends the process (senpi#9646)
+
+### What changed
+
+- `packages/coding-agent/src/utils/fs-watch.ts`: `leaveWatchesToProcessExit` marks the process as exiting, `watchesEndWithProcess` reports it, and `closeWatcher` then leaves the watch open.
+
+### Why
+
+- On macOS a watch closed right before `process.exit` makes Bun's exit wait for fseventsd, so the shell prompt came back seconds after the resume line.
+
+### Why an extension could not handle it
+
+- The helper is shared by core, the builtin extensions and interactive mode.
+
+### Expected merge conflict zones
+
+- LOW: `closeWatcher` in `fs-watch.ts`.
+
+## 2026-12-23 - The bundled shell locator says how senpi was installed (senpi#9554)
+
+### What changed
+
+- `packages/coding-agent/src/utils/bundled-shell.ts`: `locateBundledWindowsShell` passes the install kind: `npm` outside a compiled binary, `unpacking` in one with `OMO_NATIVE=1`, `archive` in any other.
+
+### Why
+
+- When no bundled shell is found, only the caller knows what brings it back.
+
+### Why an extension could not handle it
+
+- The locator runs before any extension supplies a shell.
+
+### Expected merge conflict zones
+
+- LOW: the options of the `locateBundledShell` call.
+
+## 2026-12-23 - Programs started by the bundled Bun get the trust generation (senpi#5522)
+
+### What changed
+
+- `packages/coding-agent/src/utils/bundled-bun-shim.ts`: under an adopted generation, the POSIX and `.cmd` shims set `SSL_CERT_FILE` to the generation file instead of the empty file. `SSL_CERT_DIR` still names the empty directory. An empty generation keeps the empty file.
+
+### Why
+
+- Every program the bundled Bun starts inherits these names. With the empty file, an OpenSSL `curl` had no roots and failed on every HTTPS URL. Bun already loads the generation through `NODE_EXTRA_CA_CERTS`, so its own trust is unchanged.
+
+### Why an extension could not handle it
+
+- Senpi writes these shims for the agent shell before any extension hook sees the command.
+
+### Expected merge conflict zones
+
+- LOW: the closure lines in `posixShimFiles` and `cmdShimFiles`.
+
+## 2026-12-23 - A WSL launcher without a distribution no longer hides the bundled shell (senpi#9497)
+
+### What changed
+
+- `packages/coding-agent/src/utils/windows-bash-shell.ts`: the same rule for the bash tool, terminal sessions and `!` commands. Config commands keep the launcher, as before.
+
+### Why
+
+- Every command failed on Windows without Git Bash when the launcher was present and WSL had no distribution.
+
+### Why an extension could not handle it
+
+- Shell resolution is a core utility that the built-in tools import.
+
+### Expected merge conflict zones
+
+- LOW: the PATH step of `resolveWindowsBashShell`.
+
+## 2026-12-22 - The WSL launcher rule comes from the agent package (senpi#9159)
+
+### What changed
+
+- `packages/coding-agent/src/utils/windows-bash-shell.ts`: `getBashShellConfig` adds `kind` to the agent package's result; its copy of the WSL launcher rule is gone.
+
+### Why
+
+- Two copies of one rule could drift apart.
+
+### Why an extension could not handle it
+
+- Shell resolution is a core utility that the built-in tools import.
+
+### Expected merge conflict zones
+
+- LOW: `getBashShellConfig` in `windows-bash-shell.ts`.
+
+## 2026-12-22 - The relaunch marker's name is exported (senpi#9422, PR #9472)
+
+### What changed
+
+- `packages/coding-agent/src/utils/runtime-exec-argv.ts`: exports `ISOLATED_CHILD_ENV`.
+
+### Why
+
+- The CLI entry and the host supervisor must use the same name.
+
+### Why an extension could not handle it
+
+- The host starts its child before any extension is loaded.
+
+### Expected merge conflict zones
+
+- LOW: the new constant in `runtime-exec-argv.ts`.
+
+## 2026-12-22 - The bundled Windows shell is published and pinned (senpi#9103, PR #9426)
+
+### What changed
+
+- `packages/coding-agent/src/utils/bundled-shell-pin.generated.ts`: names shell version 1.0.0 and the digests of its programs for x64 and arm64.
+
+### Why
+
+- The resolver accepts a bundled shell only when it matches the pin, and the pin named none until the packages were on npm.
+
+### Why an extension could not handle it
+
+- The shell is chosen before any extension can supply one.
+
+### Expected merge conflict zones
+
+- LOW: the generated constant, rewritten by `scripts/shell-pin.mjs --write-constant`.
+
+## 2026-12-22 - One locator for the bundled Windows shell, with a start probe (senpi#9395)
+
+### What changed
+
+- `packages/coding-agent/src/utils/bundled-shell.ts`: new `locateBundledWindowsShell`, used by the bash tool, terminal sessions, `!` commands, the harness and eval kernels. It starts the shell once per path and process to learn whether the system refuses it; a slow start is not a refusal.
+- `packages/coding-agent/src/utils/windows-bash-shell.ts`: takes the caller, throws `BundledShellUnavailableError` when an explicit `SENPI_WINDOWS_SHELL` cannot be served, and no longer inspects the shell directory at module load.
+- `packages/coding-agent/src/utils/shell.ts`: `getShellConfig` accepts `{ caller: "config" }`.
+
+### Why
+
+- Three copies of the locator existed and none supplied the start probe, so a shell blocked by antivirus software or Smart App Control was reported as usable.
+
+### Why an extension could not handle it
+
+- Shell resolution runs below the tools and commands an extension can replace.
+
+### Expected merge conflict zones
+
+- LOW: the win32 branch of `getShellConfig` in `shell.ts`.
+
 ## 2026-12-20 - Extract Windows Bash selection (senpi#9098)
 
 ### What changed

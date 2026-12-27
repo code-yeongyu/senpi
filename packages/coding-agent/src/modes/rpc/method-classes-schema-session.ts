@@ -176,7 +176,6 @@ const STATE_AND_MODEL_SCHEMAS = {
 		scope: Opt(Type.Literal("session")),
 		effectId: OptId,
 		settingsRevision: OptId,
-		expectedDurableSessionId: OptId,
 	}),
 	set_favorite_models: session("set_favorite_models", { models: ModelEntries }),
 	set_scoped_models: session("set_scoped_models", { models: ModelEntries }),

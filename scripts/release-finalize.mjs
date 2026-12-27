@@ -10,7 +10,8 @@
  * known it does what the jobs that used to wait for npm did:
  *
  *   npm published, the binary smoke failed            -> scripts/release-smoke-failure-issue.mjs (rollback issue), exit 1
- *   npm published, staging and every smoke row passed -> publish the draft (already public: nothing to do)
+ *   npm published, staging and every smoke row passed -> publish the draft (already public: nothing to do), but only once
+ *                                                        npm serves the file: until then wait for the publish run
  *   npm published, staging failed/cancelled, or a smoke row cancelled
  *                                                     -> scripts/release-draft-cleanup.sh (keeps the draft npm has), exit 1
  *   npm not published                                 -> scripts/release-draft-cleanup.sh when a draft can exist, exit 1
@@ -29,6 +30,7 @@ import { failedSmokeRunners } from "./release-smoke-failure-issue.mjs";
 const scriptsDir = fileURLToPath(new URL(".", import.meta.url));
 const STAGE_JOB = "stage-github-release";
 const PUBLISH_JOB = "release";
+const READBACK_JOB = "verify-npm-readback";
 const SMOKE_JOB = /^smoke-test-binaries \(/;
 
 /** Staging's result, or `pending` while it can still run. A finished run without the job never staged a draft. */
@@ -57,12 +59,22 @@ export function npmState({ dispatchResult, publishRunId, jobs, runStatus }) {
 	return runStatus === "completed" ? "failure" : "pending";
 }
 
+/**
+ * Whether npm serves the published file, as the publish run's readback job found: npm lists a version minutes before its
+ * file can be downloaded. The job appears once `release` is done; a finished run without it checked nothing.
+ */
+export function npmServes(jobs, runStatus) {
+	const readback = jobs.find((job) => job.name === READBACK_JOB);
+	if (readback?.status === "completed") return readback.conclusion === "success" || readback.conclusion === "skipped";
+	return readback === undefined && runStatus === "completed";
+}
+
 /** What to do once: `wait`, `publish`, `report`, `cleanup` or `none`, and the exit code. */
-export function finalizeDecision({ npm, stage, smoke }) {
+export function finalizeDecision({ npm, served, stage, smoke }) {
 	if (npm === "pending" || stage === "pending" || smoke === "pending") return { action: "wait", exit: 0 };
 	if (npm === "success") {
 		if (smoke === "failed") return { action: "report", exit: 1 };
-		if (stage === "success" && smoke === "passed") return { action: "publish", exit: 0 };
+		if (stage === "success" && smoke === "passed") return { action: served ? "publish" : "wait", exit: 0 };
 		if (stage === "skipped") return { action: "none", exit: 1 };
 		return { action: "cleanup", exit: 1 };
 	}
@@ -112,13 +124,16 @@ function main() {
 	const stage = stageState(buildJobs, buildStatus);
 	const smoke = smokeState(buildJobs, buildStatus);
 	let npm = npmState({ dispatchResult: DISPATCH_RESULT, publishRunId: PUBLISH_RUN_ID, jobs: [], runStatus: "" });
+	let served = false;
 	if (npm !== "failure") {
 		const publishJobs = runJobs(GH_REPO, PUBLISH_RUN_ID);
-		const done = publishJobs.some((job) => job.name === PUBLISH_JOB && job.status === "completed");
-		npm = npmState({ dispatchResult: DISPATCH_RESULT, publishRunId: PUBLISH_RUN_ID, jobs: publishJobs, runStatus: done ? "" : runStatus(GH_REPO, PUBLISH_RUN_ID) });
+		const done = publishJobs.some((job) => job.name === READBACK_JOB && job.status === "completed");
+		const publishStatus = done ? "" : runStatus(GH_REPO, PUBLISH_RUN_ID);
+		npm = npmState({ dispatchResult: DISPATCH_RESULT, publishRunId: PUBLISH_RUN_ID, jobs: publishJobs, runStatus: publishStatus });
+		served = npmServes(publishJobs, publishStatus);
 	}
-	const decision = finalizeDecision({ npm, stage, smoke });
-	process.stdout.write(`${RELEASE_TAG}: npm ${npm}, staging ${stage}, smoke ${smoke} -> ${decision.action}\n`);
+	const decision = finalizeDecision({ npm, served, stage, smoke });
+	process.stdout.write(`${RELEASE_TAG}: npm ${npm}${npm === "success" && !served ? " (file not served yet)" : ""}, staging ${stage}, smoke ${smoke} -> ${decision.action}\n`);
 	const cleanup = () =>
 		runChild("bash", [`${scriptsDir}release-draft-cleanup.sh`], {
 			RELEASE_TAG,

@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createCallLookups } from "../../src/core/extensions/builtin/moved-path-guard/lookups.ts";
 import { answer } from "../../src/core/extensions/builtin/moved-path-guard/resolve-async.ts";
 import { findMovedPath } from "../../src/core/extensions/builtin/moved-path-guard/resolve.ts";
 import { currentPathPlatform } from "../../src/core/extensions/builtin/moved-path-guard/path-match.ts";
@@ -112,7 +113,10 @@ describe.runIf(process.platform !== "win32")("moved-path-guard trust on the open
 		let swapped = false;
 		while (!step.done) {
 			const current = step.value;
-			const reply = current.op === "canonical" ? undefined : await answer(current, () => {}, currentPathPlatform());
+			const reply =
+				current.op === "canonical"
+					? undefined
+					: await answer(current, currentPathPlatform(), createCallLookups().ask);
 			if (current.op === "json" && current.file === breadcrumb && !swapped) {
 				swapped = true;
 				fs.rmSync(evil);

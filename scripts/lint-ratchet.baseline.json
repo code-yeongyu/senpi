@@ -1656,9 +1656,6 @@
   "packages/coding-agent/test/compaction/emergency-prune-trim.test.ts": {
     "senpi-testing/no-module-mock": 1
   },
-  "packages/coding-agent/test/compaction/fixtures/estimate-cache-key-bun.ts": {
-    "typescript/no-non-null-assertion": 1
-  },
   "packages/coding-agent/test/compaction/openai-remote-compaction.test.ts": {
     "typescript/no-non-null-assertion": 1
   },
@@ -2662,7 +2659,6 @@
     "senpi-testing/no-module-mock": 1
   },
   "packages/coding-agent/test/suite/moved-path-guard-deadlines.test.ts": {
-    "senpi-testing/no-fixed-sleep": 1,
     "senpi-testing/no-module-mock": 1
   },
   "packages/coding-agent/test/suite/moved-path-guard-home-alias.test.ts": {
@@ -2675,7 +2671,7 @@
     "senpi-testing/no-module-mock": 1
   },
   "packages/coding-agent/test/suite/moved-path-guard-step-timeouts.test.ts": {
-    "senpi-testing/no-module-mock": 2
+    "senpi-testing/no-module-mock": 1
   },
   "packages/coding-agent/test/suite/moved-path-guard-trust-race.test.ts": {
     "senpi-testing/no-module-mock": 1
@@ -4730,7 +4726,7 @@
     "typescript/no-non-null-assertion": 5
   },
   "packages/tui/src/terminal.ts": {
-    "typescript/no-non-null-assertion": 4
+    "typescript/no-non-null-assertion": 3
   },
   "packages/tui/src/tui-alt-screen.ts": {
     "typescript/no-non-null-assertion": 6

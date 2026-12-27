@@ -1,5 +1,6 @@
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it } from "vitest";
+import { contextKeepBudgetTokens } from "../../../src/core/compaction/compaction.ts";
 import { pendingSwitchKeepRecentTokens } from "../../../src/core/extensions/builtin/compaction/switch-admission.ts";
 import { buildRpcSessionState } from "../../../src/modes/rpc/rpc-session-state.ts";
 import { createHarness, type Harness } from "../harness.ts";
@@ -171,9 +172,14 @@ describe("#1873 deferred model switch", () => {
 		const target = harness.getModel("372k");
 		if (!target) throw new Error("missing ordering fixture");
 		await harness.session.setModel(target);
-		const pendingKeepRecent = harness.session.pendingModelSwitch
-			? pendingSwitchKeepRecentTokens(harness.session.pendingModelSwitch.projection)
-			: undefined;
+		const projection = harness.session.pendingModelSwitch?.projection;
+		if (!projection) throw new Error("missing pending projection");
+		// The cut adds up estimates, the projection charges what the provider reported (senpi#9737).
+		const messages = harness.session.agent.state.messages;
+		const pendingKeepRecent = pendingSwitchKeepRecentTokens(projection, {
+			chargedTokens: projection.liveContextTokens,
+			keepBudgetTokens: contextKeepBudgetTokens(messages),
+		});
 		const requestedOn: string[] = [];
 		harness.setResponses([
 			(_context, _options, _state, model) => {

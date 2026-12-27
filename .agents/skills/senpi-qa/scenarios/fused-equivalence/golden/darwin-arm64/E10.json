@@ -436,7 +436,7 @@
            "description": "Run budget in seconds for this cell's own execution (default 300s); time parked in host tool calls such as agent() or tool.* is not charged. When it runs out the cell is killed, and a js cell that cannot settle (a pending timer or Bun.$ command, a synchronous call) restarts its kernel and loses every global. Raise it only for a declared long run; a value above 1800s also raises the wall-clock hard limit. It does not move the detach point."
           },
           "on_timeout": {
-           "description": "'detach' (interactive default): the call returns after 30s of the cell's own work (a host tool call in flight can hold it up to the 60s foreground window) while the cell keeps running; completion arrives as a notification. 'error' (print/json default): the call blocks until the cell settles or a deadline kills it.",
+           "description": "'detach' (interactive default): the call returns after 30s of the cell's own work (a host tool call in flight can hold it up to the 60s foreground window) while the cell keeps running; completion arrives as a notification. 'error' (print/json default): the call blocks until the cell settles or a deadline kills it, but an interactive call still detaches at the 60s window. A queued message detaches an interactive call at once.",
            "type": "string",
            "enum": [
             "detach",
@@ -475,7 +475,7 @@
        "type": "function",
        "function": {
         "name": "ask_user_question",
-        "description": "Ask the user one to four concise questions. Set waitForAnswer true to pause here until the user answers (the answer returns as this tool's result, or a timeout result after 30 idle minutes by default, where any user activity on the question restarts the idle clock, up to a 2-hour cap); set waitForAnswer false to keep working while the question stays open (the answer arrives later as a user message). Use it only when the answer materially changes the work; if it returns no answers, continue with best judgment instead of asking again, unless you set required true because the answer decides whether you take an action: then no answer means do not take it. Never use it for permission requests; ask those directly in your message. When the user's instructions (in the conversation or their instruction files) say not to ask, or not to ask with choices, do not call it: take the safe default, keep working, and say what you chose. Unavailable to subagents. Users will always be able to type a free-text answer or one comment covering everything; do not add an Other option. Call this tool directly, never from inside an eval cell (a cell that waits on the user would hold the kernel).",
+        "description": "Ask the user one to four concise questions. Set waitForAnswer true to pause here until the user answers (the answer returns as this tool's result, or a timeout result after 30 idle minutes by default, where any user activity on the question restarts the idle clock, up to a 2-hour cap); set waitForAnswer false to keep working while the question stays open (the answer arrives later as a user message). Use it only when the answer materially changes the work; if it returns no answers, continue with best judgment instead of asking again, unless you set answerRequired true because the answer decides whether you take an action: then no answer means do not take it. Never use it for permission requests; ask those directly in your message. When the user's instructions (in the conversation or their instruction files) say not to ask, or not to ask with choices, do not call it: take the safe default, keep working, and say what you chose. Unavailable to subagents. Users will always be able to type a free-text answer or one comment covering everything; do not add an Other option. Call this tool directly, never from inside an eval cell (a cell that waits on the user would hold the kernel).",
         "parameters": {
          "type": "object",
          "required": [
@@ -540,7 +540,7 @@
            "type": "boolean",
            "description": "Set true to pause here until the user answers; set false to keep working and receive the answer later as a user message."
           },
-          "required": {
+          "answerRequired": {
            "type": "boolean",
            "description": "Set true when the answer decides whether you take an action (for example, which of two irreversible paths to take, or whether to proceed): with no answer, that action is not taken."
           }
@@ -1040,7 +1040,7 @@
            "description": "Run budget in seconds for this cell's own execution (default 300s); time parked in host tool calls such as agent() or tool.* is not charged. When it runs out the cell is killed, and a js cell that cannot settle (a pending timer or Bun.$ command, a synchronous call) restarts its kernel and loses every global. Raise it only for a declared long run; a value above 1800s also raises the wall-clock hard limit. It does not move the detach point."
           },
           "on_timeout": {
-           "description": "'detach' (interactive default): the call returns after 30s of the cell's own work (a host tool call in flight can hold it up to the 60s foreground window) while the cell keeps running; completion arrives as a notification. 'error' (print/json default): the call blocks until the cell settles or a deadline kills it.",
+           "description": "'detach' (interactive default): the call returns after 30s of the cell's own work (a host tool call in flight can hold it up to the 60s foreground window) while the cell keeps running; completion arrives as a notification. 'error' (print/json default): the call blocks until the cell settles or a deadline kills it, but an interactive call still detaches at the 60s window. A queued message detaches an interactive call at once.",
            "type": "string",
            "enum": [
             "detach",
@@ -1079,7 +1079,7 @@
        "type": "function",
        "function": {
         "name": "ask_user_question",
-        "description": "Ask the user one to four concise questions. Set waitForAnswer true to pause here until the user answers (the answer returns as this tool's result, or a timeout result after 30 idle minutes by default, where any user activity on the question restarts the idle clock, up to a 2-hour cap); set waitForAnswer false to keep working while the question stays open (the answer arrives later as a user message). Use it only when the answer materially changes the work; if it returns no answers, continue with best judgment instead of asking again, unless you set required true because the answer decides whether you take an action: then no answer means do not take it. Never use it for permission requests; ask those directly in your message. When the user's instructions (in the conversation or their instruction files) say not to ask, or not to ask with choices, do not call it: take the safe default, keep working, and say what you chose. Unavailable to subagents. Users will always be able to type a free-text answer or one comment covering everything; do not add an Other option. Call this tool directly, never from inside an eval cell (a cell that waits on the user would hold the kernel).",
+        "description": "Ask the user one to four concise questions. Set waitForAnswer true to pause here until the user answers (the answer returns as this tool's result, or a timeout result after 30 idle minutes by default, where any user activity on the question restarts the idle clock, up to a 2-hour cap); set waitForAnswer false to keep working while the question stays open (the answer arrives later as a user message). Use it only when the answer materially changes the work; if it returns no answers, continue with best judgment instead of asking again, unless you set answerRequired true because the answer decides whether you take an action: then no answer means do not take it. Never use it for permission requests; ask those directly in your message. When the user's instructions (in the conversation or their instruction files) say not to ask, or not to ask with choices, do not call it: take the safe default, keep working, and say what you chose. Unavailable to subagents. Users will always be able to type a free-text answer or one comment covering everything; do not add an Other option. Call this tool directly, never from inside an eval cell (a cell that waits on the user would hold the kernel).",
         "parameters": {
          "type": "object",
          "required": [
@@ -1144,7 +1144,7 @@
            "type": "boolean",
            "description": "Set true to pause here until the user answers; set false to keep working and receive the answer later as a user message."
           },
-          "required": {
+          "answerRequired": {
            "type": "boolean",
            "description": "Set true when the answer decides whether you take an action (for example, which of two irreversible paths to take, or whether to proceed): with no answer, that action is not taken."
           }
@@ -1651,7 +1651,7 @@
            "description": "Run budget in seconds for this cell's own execution (default 300s); time parked in host tool calls such as agent() or tool.* is not charged. When it runs out the cell is killed, and a js cell that cannot settle (a pending timer or Bun.$ command, a synchronous call) restarts its kernel and loses every global. Raise it only for a declared long run; a value above 1800s also raises the wall-clock hard limit. It does not move the detach point."
           },
           "on_timeout": {
-           "description": "'detach' (interactive default): the call returns after 30s of the cell's own work (a host tool call in flight can hold it up to the 60s foreground window) while the cell keeps running; completion arrives as a notification. 'error' (print/json default): the call blocks until the cell settles or a deadline kills it.",
+           "description": "'detach' (interactive default): the call returns after 30s of the cell's own work (a host tool call in flight can hold it up to the 60s foreground window) while the cell keeps running; completion arrives as a notification. 'error' (print/json default): the call blocks until the cell settles or a deadline kills it, but an interactive call still detaches at the 60s window. A queued message detaches an interactive call at once.",
            "type": "string",
            "enum": [
             "detach",
@@ -1690,7 +1690,7 @@
        "type": "function",
        "function": {
         "name": "ask_user_question",
-        "description": "Ask the user one to four concise questions. Set waitForAnswer true to pause here until the user answers (the answer returns as this tool's result, or a timeout result after 30 idle minutes by default, where any user activity on the question restarts the idle clock, up to a 2-hour cap); set waitForAnswer false to keep working while the question stays open (the answer arrives later as a user message). Use it only when the answer materially changes the work; if it returns no answers, continue with best judgment instead of asking again, unless you set required true because the answer decides whether you take an action: then no answer means do not take it. Never use it for permission requests; ask those directly in your message. When the user's instructions (in the conversation or their instruction files) say not to ask, or not to ask with choices, do not call it: take the safe default, keep working, and say what you chose. Unavailable to subagents. Users will always be able to type a free-text answer or one comment covering everything; do not add an Other option. Call this tool directly, never from inside an eval cell (a cell that waits on the user would hold the kernel).",
+        "description": "Ask the user one to four concise questions. Set waitForAnswer true to pause here until the user answers (the answer returns as this tool's result, or a timeout result after 30 idle minutes by default, where any user activity on the question restarts the idle clock, up to a 2-hour cap); set waitForAnswer false to keep working while the question stays open (the answer arrives later as a user message). Use it only when the answer materially changes the work; if it returns no answers, continue with best judgment instead of asking again, unless you set answerRequired true because the answer decides whether you take an action: then no answer means do not take it. Never use it for permission requests; ask those directly in your message. When the user's instructions (in the conversation or their instruction files) say not to ask, or not to ask with choices, do not call it: take the safe default, keep working, and say what you chose. Unavailable to subagents. Users will always be able to type a free-text answer or one comment covering everything; do not add an Other option. Call this tool directly, never from inside an eval cell (a cell that waits on the user would hold the kernel).",
         "parameters": {
          "type": "object",
          "required": [
@@ -1755,7 +1755,7 @@
            "type": "boolean",
            "description": "Set true to pause here until the user answers; set false to keep working and receive the answer later as a user message."
           },
-          "required": {
+          "answerRequired": {
            "type": "boolean",
            "description": "Set true when the answer decides whether you take an action (for example, which of two irreversible paths to take, or whether to proceed): with no answer, that action is not taken."
           }
@@ -2281,7 +2281,7 @@
            "description": "Run budget in seconds for this cell's own execution (default 300s); time parked in host tool calls such as agent() or tool.* is not charged. When it runs out the cell is killed, and a js cell that cannot settle (a pending timer or Bun.$ command, a synchronous call) restarts its kernel and loses every global. Raise it only for a declared long run; a value above 1800s also raises the wall-clock hard limit. It does not move the detach point."
           },
           "on_timeout": {
-           "description": "'detach' (interactive default): the call returns after 30s of the cell's own work (a host tool call in flight can hold it up to the 60s foreground window) while the cell keeps running; completion arrives as a notification. 'error' (print/json default): the call blocks until the cell settles or a deadline kills it.",
+           "description": "'detach' (interactive default): the call returns after 30s of the cell's own work (a host tool call in flight can hold it up to the 60s foreground window) while the cell keeps running; completion arrives as a notification. 'error' (print/json default): the call blocks until the cell settles or a deadline kills it, but an interactive call still detaches at the 60s window. A queued message detaches an interactive call at once.",
            "type": "string",
            "enum": [
             "detach",
@@ -2320,7 +2320,7 @@
        "type": "function",
        "function": {
         "name": "ask_user_question",
-        "description": "Ask the user one to four concise questions. Set waitForAnswer true to pause here until the user answers (the answer returns as this tool's result, or a timeout result after 30 idle minutes by default, where any user activity on the question restarts the idle clock, up to a 2-hour cap); set waitForAnswer false to keep working while the question stays open (the answer arrives later as a user message). Use it only when the answer materially changes the work; if it returns no answers, continue with best judgment instead of asking again, unless you set required true because the answer decides whether you take an action: then no answer means do not take it. Never use it for permission requests; ask those directly in your message. When the user's instructions (in the conversation or their instruction files) say not to ask, or not to ask with choices, do not call it: take the safe default, keep working, and say what you chose. Unavailable to subagents. Users will always be able to type a free-text answer or one comment covering everything; do not add an Other option. Call this tool directly, never from inside an eval cell (a cell that waits on the user would hold the kernel).",
+        "description": "Ask the user one to four concise questions. Set waitForAnswer true to pause here until the user answers (the answer returns as this tool's result, or a timeout result after 30 idle minutes by default, where any user activity on the question restarts the idle clock, up to a 2-hour cap); set waitForAnswer false to keep working while the question stays open (the answer arrives later as a user message). Use it only when the answer materially changes the work; if it returns no answers, continue with best judgment instead of asking again, unless you set answerRequired true because the answer decides whether you take an action: then no answer means do not take it. Never use it for permission requests; ask those directly in your message. When the user's instructions (in the conversation or their instruction files) say not to ask, or not to ask with choices, do not call it: take the safe default, keep working, and say what you chose. Unavailable to subagents. Users will always be able to type a free-text answer or one comment covering everything; do not add an Other option. Call this tool directly, never from inside an eval cell (a cell that waits on the user would hold the kernel).",
         "parameters": {
          "type": "object",
          "required": [
@@ -2385,7 +2385,7 @@
            "type": "boolean",
            "description": "Set true to pause here until the user answers; set false to keep working and receive the answer later as a user message."
           },
-          "required": {
+          "answerRequired": {
            "type": "boolean",
            "description": "Set true when the answer decides whether you take an action (for example, which of two irreversible paths to take, or whether to proceed): with no answer, that action is not taken."
           }
@@ -2850,7 +2850,7 @@
          "description": "Run budget in seconds for this cell's own execution (default 300s); time parked in host tool calls such as agent() or tool.* is not charged. When it runs out the cell is killed, and a js cell that cannot settle (a pending timer or Bun.$ command, a synchronous call) restarts its kernel and loses every global. Raise it only for a declared long run; a value above 1800s also raises the wall-clock hard limit. It does not move the detach point."
         },
         "on_timeout": {
-         "description": "'detach' (interactive default): the call returns after 30s of the cell's own work (a host tool call in flight can hold it up to the 60s foreground window) while the cell keeps running; completion arrives as a notification. 'error' (print/json default): the call blocks until the cell settles or a deadline kills it.",
+         "description": "'detach' (interactive default): the call returns after 30s of the cell's own work (a host tool call in flight can hold it up to the 60s foreground window) while the cell keeps running; completion arrives as a notification. 'error' (print/json default): the call blocks until the cell settles or a deadline kills it, but an interactive call still detaches at the 60s window. A queued message detaches an interactive call at once.",
          "type": "string",
          "enum": [
           "detach",
@@ -2889,7 +2889,7 @@
      "type": "function",
      "function": {
       "name": "ask_user_question",
-      "description": "Ask the user one to four concise questions. Set waitForAnswer true to pause here until the user answers (the answer returns as this tool's result, or a timeout result after 30 idle minutes by default, where any user activity on the question restarts the idle clock, up to a 2-hour cap); set waitForAnswer false to keep working while the question stays open (the answer arrives later as a user message). Use it only when the answer materially changes the work; if it returns no answers, continue with best judgment instead of asking again, unless you set required true because the answer decides whether you take an action: then no answer means do not take it. Never use it for permission requests; ask those directly in your message. When the user's instructions (in the conversation or their instruction files) say not to ask, or not to ask with choices, do not call it: take the safe default, keep working, and say what you chose. Unavailable to subagents. Users will always be able to type a free-text answer or one comment covering everything; do not add an Other option. Call this tool directly, never from inside an eval cell (a cell that waits on the user would hold the kernel).",
+      "description": "Ask the user one to four concise questions. Set waitForAnswer true to pause here until the user answers (the answer returns as this tool's result, or a timeout result after 30 idle minutes by default, where any user activity on the question restarts the idle clock, up to a 2-hour cap); set waitForAnswer false to keep working while the question stays open (the answer arrives later as a user message). Use it only when the answer materially changes the work; if it returns no answers, continue with best judgment instead of asking again, unless you set answerRequired true because the answer decides whether you take an action: then no answer means do not take it. Never use it for permission requests; ask those directly in your message. When the user's instructions (in the conversation or their instruction files) say not to ask, or not to ask with choices, do not call it: take the safe default, keep working, and say what you chose. Unavailable to subagents. Users will always be able to type a free-text answer or one comment covering everything; do not add an Other option. Call this tool directly, never from inside an eval cell (a cell that waits on the user would hold the kernel).",
       "parameters": {
        "type": "object",
        "required": [
@@ -2954,7 +2954,7 @@
          "type": "boolean",
          "description": "Set true to pause here until the user answers; set false to keep working and receive the answer later as a user message."
         },
-        "required": {
+        "answerRequired": {
          "type": "boolean",
          "description": "Set true when the answer decides whether you take an action (for example, which of two irreversible paths to take, or whether to proceed): with no answer, that action is not taken."
         }
@@ -3393,7 +3393,7 @@
          "description": "Run budget in seconds for this cell's own execution (default 300s); time parked in host tool calls such as agent() or tool.* is not charged. When it runs out the cell is killed, and a js cell that cannot settle (a pending timer or Bun.$ command, a synchronous call) restarts its kernel and loses every global. Raise it only for a declared long run; a value above 1800s also raises the wall-clock hard limit. It does not move the detach point."
         },
         "on_timeout": {
-         "description": "'detach' (interactive default): the call returns after 30s of the cell's own work (a host tool call in flight can hold it up to the 60s foreground window) while the cell keeps running; completion arrives as a notification. 'error' (print/json default): the call blocks until the cell settles or a deadline kills it.",
+         "description": "'detach' (interactive default): the call returns after 30s of the cell's own work (a host tool call in flight can hold it up to the 60s foreground window) while the cell keeps running; completion arrives as a notification. 'error' (print/json default): the call blocks until the cell settles or a deadline kills it, but an interactive call still detaches at the 60s window. A queued message detaches an interactive call at once.",
          "type": "string",
          "enum": [
           "detach",
@@ -3432,7 +3432,7 @@
      "type": "function",
      "function": {
       "name": "ask_user_question",
-      "description": "Ask the user one to four concise questions. Set waitForAnswer true to pause here until the user answers (the answer returns as this tool's result, or a timeout result after 30 idle minutes by default, where any user activity on the question restarts the idle clock, up to a 2-hour cap); set waitForAnswer false to keep working while the question stays open (the answer arrives later as a user message). Use it only when the answer materially changes the work; if it returns no answers, continue with best judgment instead of asking again, unless you set required true because the answer decides whether you take an action: then no answer means do not take it. Never use it for permission requests; ask those directly in your message. When the user's instructions (in the conversation or their instruction files) say not to ask, or not to ask with choices, do not call it: take the safe default, keep working, and say what you chose. Unavailable to subagents. Users will always be able to type a free-text answer or one comment covering everything; do not add an Other option. Call this tool directly, never from inside an eval cell (a cell that waits on the user would hold the kernel).",
+      "description": "Ask the user one to four concise questions. Set waitForAnswer true to pause here until the user answers (the answer returns as this tool's result, or a timeout result after 30 idle minutes by default, where any user activity on the question restarts the idle clock, up to a 2-hour cap); set waitForAnswer false to keep working while the question stays open (the answer arrives later as a user message). Use it only when the answer materially changes the work; if it returns no answers, continue with best judgment instead of asking again, unless you set answerRequired true because the answer decides whether you take an action: then no answer means do not take it. Never use it for permission requests; ask those directly in your message. When the user's instructions (in the conversation or their instruction files) say not to ask, or not to ask with choices, do not call it: take the safe default, keep working, and say what you chose. Unavailable to subagents. Users will always be able to type a free-text answer or one comment covering everything; do not add an Other option. Call this tool directly, never from inside an eval cell (a cell that waits on the user would hold the kernel).",
       "parameters": {
        "type": "object",
        "required": [
@@ -3497,7 +3497,7 @@
          "type": "boolean",
          "description": "Set true to pause here until the user answers; set false to keep working and receive the answer later as a user message."
         },
-        "required": {
+        "answerRequired": {
          "type": "boolean",
          "description": "Set true when the answer decides whether you take an action (for example, which of two irreversible paths to take, or whether to proceed): with no answer, that action is not taken."
         }
@@ -3936,7 +3936,7 @@
          "description": "Run budget in seconds for this cell's own execution (default 300s); time parked in host tool calls such as agent() or tool.* is not charged. When it runs out the cell is killed, and a js cell that cannot settle (a pending timer or Bun.$ command, a synchronous call) restarts its kernel and loses every global. Raise it only for a declared long run; a value above 1800s also raises the wall-clock hard limit. It does not move the detach point."
         },
         "on_timeout": {
-         "description": "'detach' (interactive default): the call returns after 30s of the cell's own work (a host tool call in flight can hold it up to the 60s foreground window) while the cell keeps running; completion arrives as a notification. 'error' (print/json default): the call blocks until the cell settles or a deadline kills it.",
+         "description": "'detach' (interactive default): the call returns after 30s of the cell's own work (a host tool call in flight can hold it up to the 60s foreground window) while the cell keeps running; completion arrives as a notification. 'error' (print/json default): the call blocks until the cell settles or a deadline kills it, but an interactive call still detaches at the 60s window. A queued message detaches an interactive call at once.",
          "type": "string",
          "enum": [
           "detach",
@@ -3975,7 +3975,7 @@
      "type": "function",
      "function": {
       "name": "ask_user_question",
-      "description": "Ask the user one to four concise questions. Set waitForAnswer true to pause here until the user answers (the answer returns as this tool's result, or a timeout result after 30 idle minutes by default, where any user activity on the question restarts the idle clock, up to a 2-hour cap); set waitForAnswer false to keep working while the question stays open (the answer arrives later as a user message). Use it only when the answer materially changes the work; if it returns no answers, continue with best judgment instead of asking again, unless you set required true because the answer decides whether you take an action: then no answer means do not take it. Never use it for permission requests; ask those directly in your message. When the user's instructions (in the conversation or their instruction files) say not to ask, or not to ask with choices, do not call it: take the safe default, keep working, and say what you chose. Unavailable to subagents. Users will always be able to type a free-text answer or one comment covering everything; do not add an Other option. Call this tool directly, never from inside an eval cell (a cell that waits on the user would hold the kernel).",
+      "description": "Ask the user one to four concise questions. Set waitForAnswer true to pause here until the user answers (the answer returns as this tool's result, or a timeout result after 30 idle minutes by default, where any user activity on the question restarts the idle clock, up to a 2-hour cap); set waitForAnswer false to keep working while the question stays open (the answer arrives later as a user message). Use it only when the answer materially changes the work; if it returns no answers, continue with best judgment instead of asking again, unless you set answerRequired true because the answer decides whether you take an action: then no answer means do not take it. Never use it for permission requests; ask those directly in your message. When the user's instructions (in the conversation or their instruction files) say not to ask, or not to ask with choices, do not call it: take the safe default, keep working, and say what you chose. Unavailable to subagents. Users will always be able to type a free-text answer or one comment covering everything; do not add an Other option. Call this tool directly, never from inside an eval cell (a cell that waits on the user would hold the kernel).",
       "parameters": {
        "type": "object",
        "required": [
@@ -4040,7 +4040,7 @@
          "type": "boolean",
          "description": "Set true to pause here until the user answers; set false to keep working and receive the answer later as a user message."
         },
-        "required": {
+        "answerRequired": {
          "type": "boolean",
          "description": "Set true when the answer decides whether you take an action (for example, which of two irreversible paths to take, or whether to proceed): with no answer, that action is not taken."
         }
@@ -4479,7 +4479,7 @@
          "description": "Run budget in seconds for this cell's own execution (default 300s); time parked in host tool calls such as agent() or tool.* is not charged. When it runs out the cell is killed, and a js cell that cannot settle (a pending timer or Bun.$ command, a synchronous call) restarts its kernel and loses every global. Raise it only for a declared long run; a value above 1800s also raises the wall-clock hard limit. It does not move the detach point."
         },
         "on_timeout": {
-         "description": "'detach' (interactive default): the call returns after 30s of the cell's own work (a host tool call in flight can hold it up to the 60s foreground window) while the cell keeps running; completion arrives as a notification. 'error' (print/json default): the call blocks until the cell settles or a deadline kills it.",
+         "description": "'detach' (interactive default): the call returns after 30s of the cell's own work (a host tool call in flight can hold it up to the 60s foreground window) while the cell keeps running; completion arrives as a notification. 'error' (print/json default): the call blocks until the cell settles or a deadline kills it, but an interactive call still detaches at the 60s window. A queued message detaches an interactive call at once.",
          "type": "string",
          "enum": [
           "detach",
@@ -4518,7 +4518,7 @@
      "type": "function",
      "function": {
       "name": "ask_user_question",
-      "description": "Ask the user one to four concise questions. Set waitForAnswer true to pause here until the user answers (the answer returns as this tool's result, or a timeout result after 30 idle minutes by default, where any user activity on the question restarts the idle clock, up to a 2-hour cap); set waitForAnswer false to keep working while the question stays open (the answer arrives later as a user message). Use it only when the answer materially changes the work; if it returns no answers, continue with best judgment instead of asking again, unless you set required true because the answer decides whether you take an action: then no answer means do not take it. Never use it for permission requests; ask those directly in your message. When the user's instructions (in the conversation or their instruction files) say not to ask, or not to ask with choices, do not call it: take the safe default, keep working, and say what you chose. Unavailable to subagents. Users will always be able to type a free-text answer or one comment covering everything; do not add an Other option. Call this tool directly, never from inside an eval cell (a cell that waits on the user would hold the kernel).",
+      "description": "Ask the user one to four concise questions. Set waitForAnswer true to pause here until the user answers (the answer returns as this tool's result, or a timeout result after 30 idle minutes by default, where any user activity on the question restarts the idle clock, up to a 2-hour cap); set waitForAnswer false to keep working while the question stays open (the answer arrives later as a user message). Use it only when the answer materially changes the work; if it returns no answers, continue with best judgment instead of asking again, unless you set answerRequired true because the answer decides whether you take an action: then no answer means do not take it. Never use it for permission requests; ask those directly in your message. When the user's instructions (in the conversation or their instruction files) say not to ask, or not to ask with choices, do not call it: take the safe default, keep working, and say what you chose. Unavailable to subagents. Users will always be able to type a free-text answer or one comment covering everything; do not add an Other option. Call this tool directly, never from inside an eval cell (a cell that waits on the user would hold the kernel).",
       "parameters": {
        "type": "object",
        "required": [
@@ -4583,7 +4583,7 @@
          "type": "boolean",
          "description": "Set true to pause here until the user answers; set false to keep working and receive the answer later as a user message."
         },
-        "required": {
+        "answerRequired": {
          "type": "boolean",
          "description": "Set true when the answer decides whether you take an action (for example, which of two irreversible paths to take, or whether to proceed): with no answer, that action is not taken."
         }

@@ -20,7 +20,7 @@ import {
 	isContextExcludedCustomMessage,
 } from "../messages.ts";
 import { refusedTurnIndexes } from "../policy-refusal-exchange.ts";
-import type { ReadonlySessionManager, SessionEntry, SessionMessageEntry } from "../session-manager.ts";
+import type { ReadonlySessionManager, SessionEntry } from "../session-manager.ts";
 import type { CompactionPreparation } from "./compaction.ts";
 import { completeSummarization, estimateTokens, getSummarizationFailure } from "./compaction.ts";
 import {
@@ -49,6 +49,8 @@ export interface BranchSummaryResult {
 	modifiedFiles?: string[];
 	aborted?: boolean;
 	error?: string;
+	/** The provider's own message behind `error`. */
+	providerError?: string;
 }
 
 /** Details stored in BranchSummaryEntry.details for file tracking */
@@ -214,13 +216,14 @@ function getMessageFromEntry(entry: SessionEntry): AgentMessage | undefined {
 export function prepareBranchEntries(entries: SessionEntry[], tokenBudget: number = 0): BranchPreparation {
 	const messages: AgentMessage[] = [];
 	const fileOps = createFileOps();
-	const messageEntries: SessionMessageEntry[] = [];
+	const turnMessages: { readonly entry: SessionEntry; readonly message: AgentMessage }[] = [];
 	let totalTokens = 0;
 
 	// Refusal detection and built-in summaries' file history both span the entire branch,
 	// including entries outside the token budget.
 	for (const entry of entries) {
-		if (entry.type === "message") messageEntries.push(entry);
+		const turnMessage = entry.type === "message" ? entry.message : getMessageFromEntry(entry);
+		if (turnMessage) turnMessages.push({ entry, message: turnMessage });
 		if (entry.type === "branch_summary" && !entry.fromHook && entry.details) {
 			const details = entry.details as BranchSummaryDetails;
 			if (Array.isArray(details.readFiles)) {
@@ -236,14 +239,14 @@ export function prepareBranchEntries(entries: SessionEntry[], tokenBudget: numbe
 	}
 
 	// A policy-refused turn is never summarized: the summary would replay what was refused (senpi#7989).
-	const refusedIndexes = refusedTurnIndexes(messageEntries.map((entry) => entry.message));
-	const refusedEntries = new Set<SessionMessageEntry>();
-	for (const index of refusedIndexes) refusedEntries.add(messageEntries[index]);
+	const refusedIndexes = refusedTurnIndexes(turnMessages.map(({ message }) => message));
+	const refusedEntries = new Set<SessionEntry>();
+	for (const index of refusedIndexes) refusedEntries.add(turnMessages[index].entry);
 
 	// Second pass: walk from newest to oldest, adding messages until token budget
 	for (let i = entries.length - 1; i >= 0; i--) {
 		const entry = entries[i];
-		if (entry.type === "message" && refusedEntries.has(entry)) continue;
+		if (refusedEntries.has(entry)) continue;
 		const message = getMessageFromEntry(entry);
 		if (!message) continue;
 
@@ -434,7 +437,7 @@ export async function generateBranchSummary(
 	}
 	const failure = getSummarizationFailure(response, "Branch summarization");
 	if (failure) {
-		return { error: failure };
+		return { error: failure, providerError: response.errorMessage };
 	}
 	if (response.content.some((block) => block.type === "toolCall")) {
 		return { error: "Branch summarization attempted to call a tool" };

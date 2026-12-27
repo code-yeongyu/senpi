@@ -1,5 +1,23 @@
 # changes.md — dynamic-prompt
 
+## 2026-12-22 - Optional handoff wording for a preset (senpi#9393)
+
+### What changed
+
+- `packages/coding-agent/src/core/dynamic-prompt/handoff.ts`: a preset can ask for one-line updates only when a finding changes the picture or a slow command starts.
+
+### Why
+
+- The Opus 5.6 preset needs fewer updates between handoffs than the 5.5 wording.
+
+### Why an extension could not handle it
+
+- The section builder is shared by the built-in presets.
+
+### Expected merge conflict zones
+
+- LOW: fork-only file.
+
 ## 2026-11-20 - Handoff language rule can leave the reply language to the core (#7114, senpi#7113)
 
 ### What changed

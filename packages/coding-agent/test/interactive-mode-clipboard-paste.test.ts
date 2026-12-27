@@ -446,7 +446,7 @@ describe("InteractiveMode image-marker reconciliation", () => {
 	});
 });
 
-describe("Warp-on-WSL empty bracketed image paste", () => {
+describe("empty bracketed image paste", () => {
 	const WINDOWS_TERMINAL = { WT_SESSION: "0e7c4f3a-2b1d-4c5e-9f60-1a2b3c4d5e6f", TERM_PROGRAM: "" };
 	const platformDescriptor = Object.getOwnPropertyDescriptor(process, "platform")!;
 
@@ -500,6 +500,32 @@ describe("Warp-on-WSL empty bracketed image paste", () => {
 		["Warp on Linux without WSL", "linux", { WSL_INTEROP: "", WSL_DISTRO_NAME: "" }, true, false, "default"],
 		["native macOS Warp", "darwin", {}, true, false, "default"],
 		["native Windows Warp", "win32", {}, true, false, "default"],
+		// Native Windows Terminal sends the same empty paste as on WSL (#8493).
+		["native Windows Terminal", "win32", { WARP_SESSION_ID: "", ...WINDOWS_TERMINAL }, false, true, "default"],
+		[
+			"native Windows Terminal over SSH",
+			"win32",
+			{ WARP_SESSION_ID: "", ...WINDOWS_TERMINAL, SSH_CONNECTION: "remote" },
+			false,
+			false,
+			"default",
+		],
+		[
+			"native Windows Terminal through tmux",
+			"win32",
+			{ WARP_SESSION_ID: "", ...WINDOWS_TERMINAL, TMUX: "mux" },
+			false,
+			false,
+			"default",
+		],
+		[
+			"blank WT_SESSION on native Windows",
+			"win32",
+			{ WARP_SESSION_ID: "", WT_SESSION: " \t" },
+			false,
+			false,
+			"default",
+		],
 		["SSH", "linux", { SSH_CONNECTION: "remote" }, true, false, "default"],
 		["tmux", "linux", { TMUX: "mux" }, true, false, "default"],
 		["tmux pane", "linux", { TMUX_PANE: "%1" }, true, false, "default"],

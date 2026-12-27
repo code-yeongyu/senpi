@@ -21,10 +21,35 @@ function dependencyClosure(metadata) {
 	return crates;
 }
 
+function cratesFromTree(text) {
+	const crates = new Set();
+	let hasRoot = false;
+	for (const raw of text.replace(/^\uFEFF/, "").split(/\r?\n/)) {
+		const line = raw.trim();
+		if (!line || /^\[[a-z-]+-dependencies\]$/.test(line)) continue;
+		const match = line.match(/^([A-Za-z0-9_-]+)\s+v([^\s(]+)(?:\s+\(.*\))?$/);
+		if (!match) throw new Error(`Unrecognized cargo tree line: ${line}`);
+		if (match[1] === "omp-shell") hasRoot = true;
+		crates.add(`${match[1]} ${match[2]}`);
+	}
+	if (!hasRoot) throw new Error("Expected omp-shell package in cargo tree");
+	return crates;
+}
+
 function main() {
-	const { values } = parseArgs({ options: { metadata: { type: "string" }, notices: { type: "string" } } });
-	if (!values.metadata || !values.notices) throw new Error("Expected --metadata <file> --notices <file>");
-	const crates = dependencyClosure(JSON.parse(readFileSync(values.metadata, "utf8")));
+	const { values } = parseArgs({
+		options: {
+			metadata: { type: "string" },
+			tree: { type: "string" },
+			notices: { type: "string" },
+		},
+	});
+	if (!values.notices || Boolean(values.metadata) === Boolean(values.tree)) {
+		throw new Error("Expected (--metadata <file> | --tree <file>) --notices <file>");
+	}
+	const crates = values.tree
+		? cratesFromTree(readFileSync(values.tree, "utf8"))
+		: dependencyClosure(JSON.parse(readFileSync(values.metadata, "utf8")));
 	const notices = readFileSync(values.notices, "utf8");
 	const credited = new Set([...notices.matchAll(/^Crate: ([^\r\n]+)$/gm)].map(match => match[1]));
 	const missing = [...crates].filter(crate => !credited.has(crate)).sort();

@@ -13,6 +13,8 @@ on:
     paths:
       - native/shell/**
       - scripts/shell-pin.mjs
+      - scripts/shell-notices-check.mjs
+      - scripts/shell-conformance-summary.mjs
       - .github/workflows/shell-prebuild.yml
       - .github/workflows/shell-conformance.yml
       - packages/coding-agent/test/shell-conformance/**
@@ -164,26 +166,34 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           $outDir = Join-Path $env:GITHUB_WORKSPACE $env:OUT
           $notices = Join-Path $outDir 'THIRD-PARTY-NOTICES.txt'
-          $metadata = Join-Path $env:RUNNER_TEMP 'cargo-metadata.json'
+          $tree = Join-Path $env:RUNNER_TEMP 'cargo-tree.txt'
           cargo about generate --manifest-path crates/shell/Cargo.toml --target $env:TARGET -c about.toml ../native/shell/notices.hbs -o $notices
           foreach ($path in 'LICENSE','crates/shell/LICENSE','crates/shell/NOTICE','crates/builtins/LICENSE') {
             [IO.File]::AppendAllText($notices, "`n## upstream/$path`n" + [IO.File]::ReadAllText((Resolve-Path $path).Path))
           }
           Copy-Item LICENSE "$outDir/LICENSE"
-          cargo metadata --format-version 1 --locked --filter-platform $env:TARGET > $metadata
-          node ../scripts/shell-notices-check.mjs --metadata $metadata --notices $notices
+          cargo tree --locked -p omp-shell --edges normal,build --target $env:TARGET --format "{p}" --prefix none > $tree
+          node ../scripts/shell-notices-check.mjs --tree $tree --notices $notices
+      # The update and the scan are separate facts: a failed update is recorded and the scan runs on the signatures the
+      # runner has. MpCmdRun exits 0 for "remediated" and 2 for a scan error too, so clean also needs its own words.
       - name: Defender scan
         run: |
-          Get-MpComputerStatus | Select-Object AMProductVersion,AMEngineVersion,AntivirusSignatureVersion | Format-List
-          Update-MpSignature
+          $update = 'ok'
+          try { Update-MpSignature -ErrorAction Stop } catch { $update = "failed ($($_.Exception.Message.Trim()))" }
+          "DEFENDER update=$update"
           $PSNativeCommandUseErrorActionPreference = $false
-          & "$env:ProgramFiles\Windows Defender\MpCmdRun.exe" -Scan -ScanType 3 -File (Resolve-Path $env:OUT).Path -DisableRemediation
+          & "$env:ProgramFiles\Windows Defender\MpCmdRun.exe" -Scan -ScanType 3 -File (Resolve-Path $env:OUT).Path -DisableRemediation | Tee-Object -Variable output
           $code = $LASTEXITCODE
           "DEFENDER exit=$code"
-          if ($code -eq 2) { Get-MpThreatDetection; throw 'Defender detected a threat' }
-          if ($code -ne 0) { throw 'Defender scan did not run' }
+          if ($output -match 'found \d+ threats?') { throw 'Defender detected a threat' }
+          if ($code -ne 0 -or -not ($output -match 'found no threats')) { throw 'Defender scan did not complete' }
+          $status = Get-MpComputerStatus -ErrorAction Stop
+          $facts = "engine=$($status.AMEngineVersion) signature=$($status.AntivirusSignatureVersion) age_days=$($status.AntivirusSignatureAge)"
+          if ($facts -notmatch '^engine=[1-9][\d.]* signature=[1-9][\d.]* age_days=\d{1,5}$') { throw "Defender engine or signature unknown: $facts" }
+          "DEFENDER scan=clean $facts"
+          Add-Content $env:GITHUB_STEP_SUMMARY "Defender: clean, $facts, update $update"
       - name: Upload shell artifact
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.artifact }}
           path: ${{ env.OUT }}

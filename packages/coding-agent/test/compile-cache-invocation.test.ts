@@ -93,13 +93,13 @@ describe("startup compile cache invocation decision", () => {
 			["--mode", "rpc", "--multi-session", "--help"],
 			["--mode", "rpc", "--listen", "stdio://", "--help"],
 		].map((args) => ({ args })),
-	)("enables and publishes a cache for session argv $args", async ({ args }) => {
+	)("enables a cache for session argv $args without publishing it", async ({ args }) => {
 		process.argv = ["node", "cli.ts", ...args];
 
 		expect(await enableStartupCompileCache()).toBe(true);
 
 		expect(enableCompileCache).toHaveBeenCalledOnce();
-		expect(process.env.NODE_COMPILE_CACHE).toBe("/compile-cache");
+		expect(process.env.NODE_COMPILE_CACHE).toBeUndefined();
 	});
 });
 

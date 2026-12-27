@@ -3,8 +3,7 @@ import type { DefaultResourceLoaderOptions } from "./resource-loader.ts";
 /**
  * A session's grants (`open_session.persona.grants`, senpi#7944): an IAM-style policy. Absent, the session is
  * unrestricted; present, only the listed grants hold. The engine enforces the names below; every other well-formed
- * name passes through to the session's extensions (`ctx.session.grants`), which define and enforce their own
- * (`memory.read`, `files.write`, `secrets.use`, ...).
+ * name passes through to the session's extensions (`ctx.session.grants`), which define and enforce their own.
  */
 export const SESSION_GRANT = {
 	/** AGENTS.md / CLAUDE.md from the agent dir, the global path, home and the cwd's ancestors, and nested ones on reads. */
@@ -13,9 +12,6 @@ export const SESSION_GRANT = {
 	promptTemplates: "prompt_templates",
 	/** Extension system-prompt text; without it only handlers registered `{ policySafe: true }` change the prompt. */
 	extensionsPrompt: "extensions.prompt",
-	/** Enforced by the memory extension (omo's memory component), not the engine. */
-	memoryRead: "memory.read",
-	memoryWrite: "memory.write",
 } as const;
 
 const MAX_SESSION_GRANTS = 256;

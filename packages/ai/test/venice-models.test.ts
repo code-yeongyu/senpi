@@ -163,11 +163,18 @@ describe("Venice models", () => {
 		}
 	});
 
-	it("drives a Venice deepseek model's thinking through reasoning_effort", async () => {
-		const payload = await capturePayload({ reasoning: "high" }, "deepseek-v4-1-flash");
+	// Venice renames and retires these models, so the test takes whichever ones the catalog lists.
+	it("drives every Venice deepseek-v4 model's thinking through reasoning_effort", async () => {
+		const models = builtinModels()
+			.getModels("venice")
+			.filter((model) => model.reasoning && model.id.includes("deepseek-v4"));
+		expect(models.length).toBeGreaterThan(0);
+		for (const model of models) {
+			const payload = await capturePayload({ reasoning: "high" }, model.id);
 
-		expect(payload.thinking).toBeUndefined();
-		expect(payload.reasoning_effort).toBe("high");
+			expect(payload.thinking, model.id).toBeUndefined();
+			expect(payload.reasoning_effort, model.id).toBe("high");
+		}
 	});
 
 	it("drives thinking through reasoning_effort", async () => {

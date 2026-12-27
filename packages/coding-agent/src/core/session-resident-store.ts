@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { mkdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { messageEdited } from "./message-facts.ts";
 import type { SessionEntryPager } from "./session-entry-file.ts";
 import { transformJson } from "./session-resident-json.ts";
 import { ResidentSizeAccounting, type ResidentStoreSize } from "./session-resident-store-size.ts";
@@ -12,6 +13,10 @@ const DEFAULT_RESIDENT_STRING_BUDGET_BYTES = 64 * 1024 * 1024;
 export const RESIDENT_STRING_PREFIX = "\u0000senpi-resident-string:v1:";
 /** Marks a token id as a page of the opened file (senpi#3968); the store's own ids are SHA-256 hex and never hold it. */
 export const PAGE_ID_MARK = "@";
+const PAGED_BODY_READ_ERROR =
+	"A paged session body can only be read through an awaited SessionManager read (senpi#3968)";
+/** No owner tokenizes a shorter string, so `restore` does not hash it. */
+const RESTORABLE_STRING_MIN_LENGTH = 1024;
 
 export interface ResidentStoreStats {
 	blobCount: number;
@@ -299,10 +304,77 @@ export class ResidentStringStore {
 		return walkStrings(value, "copy", (text) => this.residentToken(text, minLength, tokenIds)) as T;
 	}
 
-	/** Hydrate resident tokens reachable from `value` in place, such as the copies `externalizeCopy` made. */
-	materializeInPlace(value: unknown): void {
-		if (typeof value === "object" && value !== null)
-			walkStrings(value, "hydrate", (text) => this.materializeString(text));
+	/**
+	 * Hydrate resident tokens reachable from `messages` in place, such as the copies `externalizeCopy` made, and declare
+	 * each message that got a string back as edited. Returns the ids whose string is neither in memory nor in the blob
+	 * directory: their tokens stay in the message, which must then not reach a consumer. Another process that opens the
+	 * session removes the directory under a live one (senpi#1631).
+	 */
+	materializeInPlace(
+		messages: readonly object[],
+		onEdited: (message: object) => void = messageEdited,
+	): ReadonlySet<string> {
+		const missing = new Set<string>();
+		this._hydrateInPlace(
+			messages,
+			(text) =>
+				this.materializeString(text, (id) => {
+					if (id.startsWith(PAGE_ID_MARK)) throw new Error(PAGED_BODY_READ_ERROR);
+					missing.add(id);
+					return undefined;
+				}),
+			onEdited,
+		);
+		return missing;
+	}
+
+	/** `materializeInPlace` for strings that are back in memory: it reads no blob. Returns the ids still missing. */
+	hydrateFromMemory(
+		messages: readonly object[],
+		onEdited: (message: object) => void = messageEdited,
+	): ReadonlySet<string> {
+		const missing = new Set<string>();
+		this._hydrateInPlace(
+			messages,
+			(text) => {
+				if (!text.startsWith(RESIDENT_STRING_PREFIX)) return text;
+				const id = text.slice(RESIDENT_STRING_PREFIX.length);
+				const resident = this.strings.get(id);
+				if (resident === undefined) missing.add(id);
+				return resident ?? text;
+			},
+			onEdited,
+		);
+		return missing;
+	}
+
+	private _hydrateInPlace(
+		messages: readonly object[],
+		hydrate: (text: string) => string,
+		onEdited: (message: object) => void,
+	): void {
+		for (const message of messages) {
+			walkStrings(message, "hydrate", (text) => {
+				const hydrated = hydrate(text);
+				if (hydrated !== text) onEdited(message);
+				return hydrated;
+			});
+		}
+	}
+
+	/** A copy of `value` with `replacement` in place of every token; `value` itself when it holds none. */
+	replaceTokens<T>(value: T, replacement: string): T {
+		return walkStrings(value, "copy", (text) => (text.startsWith(RESIDENT_STRING_PREFIX) ? replacement : text)) as T;
+	}
+
+	/** Holds every string of `value` that `wanted` names in memory again, and takes its id out of `wanted`. */
+	restore(value: object, wanted: Set<string>): void {
+		walkStrings(value, "hydrate", (text) => {
+			if (text.length < RESTORABLE_STRING_MIN_LENGTH || wanted.size === 0) return text;
+			const id = createHash("sha256").update(text, "utf8").digest("hex");
+			if (wanted.delete(id)) this.residentToken(text, 0);
+			return text;
+		});
 	}
 
 	private externalizeString(text: string): string {
@@ -342,7 +414,7 @@ export class ResidentStringStore {
 		const id = text.slice(RESIDENT_STRING_PREFIX.length);
 		if (id.startsWith(PAGE_ID_MARK)) {
 			if (onMissing) return onMissing(id) ?? text;
-			throw new Error("A paged session body can only be read through an awaited SessionManager read (senpi#3968)");
+			throw new Error(PAGED_BODY_READ_ERROR);
 		}
 		const resident = this.strings.get(id);
 		if (resident !== undefined) {

@@ -89,29 +89,23 @@ export function nextInTurnDelayMs(
 	};
 }
 
+/**
+ * The longest wait a server names that a turn sleeps through when no fallback model can take it (senpi#9495). Above it
+ * the turn stops at once and names the time.
+ */
+export const NO_FALLBACK_WAIT_LIMIT_MS = 30 * 60_000;
+
 export type DegradedRateLimitAction = { kind: "in-turn"; delayMs: number } | { kind: "fail"; hintMs: number };
 
 /**
- * Policy for a 429-class failure when no fallback candidate is usable: no-hint
- * (and tier1) failures retry in-turn on the exponential schedule, tier2 hints
- * retry in-turn with the wait clamped to the in-turn cap but floored by the same
- * exponential schedule, and only tier3 (probe-back-max or longer) hinted waits
- * stay terminal.
+ * Policy for a 429-class failure when no fallback candidate is usable: the same model is asked again after the wait
+ * the server named, floored by the exponential schedule, unless that wait is above `NO_FALLBACK_WAIT_LIMIT_MS`.
  */
 export function degradeWithoutFallback(
-	tier: HintTier,
 	hintMs: number | undefined,
 	attempt: number,
 	baseDelayMs: number,
-	hintedWaitCapMs: number,
 ): DegradedRateLimitAction {
-	if (tier === "tier3-fallback-only") return { kind: "fail", hintMs: hintMs ?? 0 };
-	if (tier === "tier2-fallback-probe-back") {
-		// Cap-clamped, but never below the exponential floor for this attempt.
-		return {
-			kind: "in-turn",
-			delayMs: Math.max(Math.min(hintMs ?? hintedWaitCapMs, hintedWaitCapMs), baseDelayMs * 2 ** (attempt - 1)),
-		};
-	}
-	return { kind: "in-turn", delayMs: baseDelayMs * 2 ** (attempt - 1) };
+	if (hintMs !== undefined && hintMs > NO_FALLBACK_WAIT_LIMIT_MS) return { kind: "fail", hintMs };
+	return { kind: "in-turn", delayMs: Math.max(hintMs ?? 0, baseDelayMs * 2 ** (attempt - 1)) };
 }

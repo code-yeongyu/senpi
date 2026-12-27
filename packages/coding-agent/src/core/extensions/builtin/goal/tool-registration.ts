@@ -1,5 +1,6 @@
 import { Type } from "typebox";
 import type { AgentToolResult, ExtensionAPI, ExtensionContext } from "../../types.ts";
+import { readGoalBranchFacts } from "./branch-facts.ts";
 import { formatGoalToolResponse, type GoalToolRenderDetails, goalToolRenderDetails } from "./format.ts";
 import { renderGoalToolCall, renderGoalToolResult } from "./renderers.ts";
 import { createGoal, objectiveFullTextFileName, readGoal, updateGoal } from "./store.ts";
@@ -85,7 +86,7 @@ export function registerGoalTools(pi: ExtensionAPI, deps: GoalToolRegistrationDe
 				throw new Error("reason must not be provided when status is complete");
 			}
 			if (params.status === "complete") {
-				const openTasks = openTodoTaskContents(await ctx.sessionManager.getBranch());
+				const openTasks = openTodoTaskContents((await readGoalBranchFacts(ctx.sessionManager)).todo.phases);
 				if (openTasks.length > 0) throw new Error(openTodoCompletionError(openTasks));
 			}
 			await deps.accountCurrentAgentTurn(ctx, "active");

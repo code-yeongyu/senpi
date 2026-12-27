@@ -1,5 +1,6 @@
 import { ownedRegistryAliases } from "./prepare-senpi-publish-manifest.mjs";
 import { isUnpublishedForkPackage } from "./registry-packages.mjs";
+import { assertShellDependencies, readShellPin } from "./shell-pin.mjs";
 
 const SUPPORTED_NATIVE_PREBUILD_TARGETS = [
 	"darwin-arm64",
@@ -199,6 +200,7 @@ export function assertSenpiPackedWorkspaceFiles(packed, manifest, options = {}) 
 	if (unpublished.length > 0) {
 		throw new Error(`senpi package manifest declares packages that are never published, which bun cannot install (senpi#2141): ${unpublished.join(", ")}`);
 	}
+	assertShellDependencies(manifest, readShellPin().published, "senpi package manifest");
 	const unaliased = declared.filter(([name, spec]) => ownedRegistryAliases.has(name) && !spec.startsWith(`npm:${ownedRegistryAliases.get(name)}@`));
 	if (unaliased.length > 0) {
 		throw new Error(`senpi package manifest must reach fork workspaces through their published aliases: ${unaliased.map(([name, spec]) => `${name}=${spec}`).join(", ")}`);

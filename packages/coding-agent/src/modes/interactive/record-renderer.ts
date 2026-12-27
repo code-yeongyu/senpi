@@ -1,13 +1,27 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { Container, Markdown, Text, type Component } from "@earendil-works/pi-tui";
+import { createCustomMessage } from "../../core/messages.ts";
 import type { SessionEntry } from "../../core/session-manager.ts";
 import type { AttachRecord } from "./attach-client.ts";
 import { AssistantMessageComponent } from "./components/assistant-message.ts";
+import { CustomMessageComponent } from "./components/custom-message.ts";
+import { builtInMessageRenderer } from "./components/remote-delivery-message.ts";
 import { UserMessageComponent } from "./components/user-message.ts";
 import { sharedMarkdownTheme, theme } from "./theme/theme.ts";
 
 type Row = { key: string; component: Component; message: AgentMessage };
+
+/** The message a history entry holds, if any. */
+function entryMessage(entry: SessionEntry): AgentMessage | undefined {
+	if (entry.type === "message") return entry.message;
+	if (entry.type !== "custom_message") return undefined;
+	return createCustomMessage(entry.customType, entry.content, entry.display, entry.details, entry.timestamp);
+}
+
+/** Written for the model only, for example the wake of a finished background terminal. */
+const isHidden = (message: AgentMessage): boolean =>
+	message.role === "system" || (message.role === "custom" && !message.display);
 
 /** Adapts canonical history and streaming RPC records to the existing TUI message components. */
 export class RecordRenderer extends Container {
@@ -19,12 +33,13 @@ export class RecordRenderer extends Container {
 	prepend(entries: readonly SessionEntry[]): void {
 		const added: Row[] = [];
 		for (const entry of entries) {
-			if (entry.type !== "message") continue;
+			const message = entryMessage(entry);
+			if (message === undefined || isHidden(message)) continue;
 			const key = entry.id;
-			this.historyKeys.set(this.messageKey(entry.message), key);
+			this.historyKeys.set(this.messageKey(message), key);
 			this.finalized.add(key);
 			if (this.rows.some((row) => row.key === key)) continue;
-			added.push({ key, message: entry.message, component: this.component(entry.message) });
+			added.push({ key, message, component: this.component(message) });
 		}
 		this.rows = [...added, ...this.rows];
 		this.rebuild();
@@ -97,6 +112,7 @@ export class RecordRenderer extends Container {
 	}
 
 	private put(message: AgentMessage, entryId?: string): void {
+		if (isHidden(message)) return;
 		const key = this.key(message, entryId);
 		const existing =
 			this.rows.find((row) => row.key === key) ??
@@ -146,6 +162,8 @@ export class RecordRenderer extends Container {
 				result.addChild(new Markdown(text, 1, 0, sharedMarkdownTheme()));
 				return result;
 			}
+			case "custom":
+				return new CustomMessageComponent(message, builtInMessageRenderer(message.customType));
 			default:
 				return new Text("content" in message ? String(message.content) : message.role, 1, 0);
 		}

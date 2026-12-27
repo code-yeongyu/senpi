@@ -2,18 +2,26 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import {
 	type Api,
 	type AssistantMessage,
+	calculateCost,
 	type Model,
 	normalizeContext,
 	type ProviderHeaders,
+	type Usage,
 } from "@earendil-works/pi-ai";
 import { deriveOpenAIPromptCacheKey } from "@earendil-works/pi-ai/api/openai-prompt-cache";
 import { streamSimple } from "@earendil-works/pi-ai/compat";
 import type { CompactionResult } from "../../../compaction/index.ts";
+import { compactionImageOptions } from "../../../messages.ts";
 import {
 	buildSessionContext,
 	type SessionEntry,
 } from "../../../session-manager.ts";
-import type { ProviderRequestPreparation, ServiceTier, SessionBeforeCompactEvent } from "../../types.ts";
+import type {
+	ExtensionContext,
+	ProviderRequestPreparation,
+	ServiceTier,
+	SessionBeforeCompactEvent,
+} from "../../types.ts";
 import type {
 	OpenAiCompactBody,
 	OpenAiContextCompactionItem,
@@ -30,6 +38,7 @@ import {
 	isRecord,
 	isRetainedRemoteOutputItem,
 	isRetainedResponsesStreamInputItem,
+	limitInputImages,
 	OPENAI_REMOTE_COMPACTION_SCHEMA,
 	providerNativeItem,
 } from "./openai-remote-convert.ts";
@@ -45,6 +54,8 @@ import {
 } from "./openai-remote-model.ts";
 import {
 	attemptOpenAiResponsesV2Compaction,
+	RemoteRequestTooLargeError,
+	throwIfRequestTooLarge,
 	supportsOpenAiResponsesRemoteCompactionV2,
 	supportsOpenAiResponsesWebSocket,
 } from "./openai-remote-responses-v2.ts";
@@ -56,6 +67,7 @@ import {
 	runWithRemoteTimeout,
 } from "./openai-remote-timeout.ts";
 import { leadingPromptMessages, MISSING_REMOTE_REPLAY_ORIGIN_REASON } from "./openai-remote-replay.ts";
+import { recordSummaryUsage } from "./summary-usage.ts";
 
 export type {
 	OpenAiRemoteCompactionDetails,
@@ -95,6 +107,7 @@ export type OpenAiRemoteCompactionDependencies = SpeculativeJobSettlement & {
 };
 
 type OpenAiRemoteCompactionContext = {
+	recordUsage?: ExtensionContext["recordUsage"];
 	getSystemPrompt(): string;
 	model: Model<Api> | undefined;
 	modelRegistry: {
@@ -123,6 +136,7 @@ type OpenAiRemoteCompactionContext = {
 		getSessionId(): string;
 	};
 	prepareProviderRequest?(messages: AgentMessage[]): Promise<ProviderRequestPreparation>;
+	getImageSettings?(): { blockImages: boolean; maxHistoricalImages?: number };
 };
 
 type OpenAiRemoteCompactionEvent =
@@ -155,6 +169,8 @@ type OpenAiRemoteCompactionEvent =
 			transport?: OpenAiRemoteTransport;
 			/** Present when the attempt ran out of its budget, so the user can be told what happens next. */
 			timeout?: RemoteCompactionTimeout;
+			/** The provider refused the request's size: later attempts of this compaction go without images. */
+			requestTooLarge?: true;
 	  }
 	| {
 			version: 1;
@@ -393,6 +409,7 @@ async function runOpenAiResponsesStreamCompaction(options: {
 		},
 	);
 	const response = await stream.result();
+	throwIfRequestTooLarge(response, options.model.contextWindow);
 	if (response.stopReason === "error" || response.stopReason === "aborted") {
 		return undefined;
 	}
@@ -408,6 +425,7 @@ async function runOpenAiResponsesStreamCompaction(options: {
 }
 
 async function runOpenAiCompactEndpointCompaction(options: {
+	onUsage: (usage: Usage | undefined) => void;
 	fetchImpl: typeof fetch;
 	headers: Headers;
 	model: OpenAiRemoteCompactionModel;
@@ -460,6 +478,7 @@ async function runOpenAiCompactEndpointCompaction(options: {
 			modelId: options.model.id,
 			reason: `HTTP ${response.status}`,
 			transport: "compact-endpoint",
+			...(response.status === 413 ? { requestTooLarge: true as const } : {}),
 		});
 		return undefined;
 	}
@@ -479,6 +498,7 @@ async function runOpenAiCompactEndpointCompaction(options: {
 		});
 		return undefined;
 	}
+	options.onUsage(usageFromCompactEndpoint(options.model, payload));
 	const compactedResponse = parseOpenAiCompactedResponse({
 		value: payload,
 		model: options.model,
@@ -548,10 +568,43 @@ function resolveRemoteStreamRunner(
 	ctx: OpenAiRemoteCompactionContext,
 	dependencies: OpenAiRemoteCompactionDependencies,
 ): OpenAiResponsesStreamRunner {
-	if (dependencies.streamRunner) return dependencies.streamRunner;
 	const runtime = ctx.modelRegistry.modelRuntime;
-	if (runtime) return (model, context, options) => runtime.streamSimple(model, context, options);
-	return (model, context, options) => streamSimple(model, context, options);
+	const run: OpenAiResponsesStreamRunner =
+		dependencies.streamRunner ??
+		((model, context, options) =>
+			runtime ? runtime.streamSimple(model, context, options) : streamSimple(model, context, options));
+	// Read now: when the call answers, the session may use another model, or this context may be retired and throw.
+	const sessionModel = ctx.model;
+	return (model, context, options) => {
+		const result = run(model, context, options).result();
+		void result.then(
+			(message) => recordSummaryUsage(ctx, sessionModel ?? model, message.usage),
+			() => {},
+		);
+		return { result: () => result };
+	};
+}
+
+/** The compact endpoint answers OpenAI's own usage shape; its input tokens include the cached ones. */
+function usageFromCompactEndpoint(model: OpenAiRemoteCompactionModel, payload: unknown): Usage | undefined {
+	if (!isRecord(payload) || !isRecord(payload.usage)) return undefined;
+	const count = (value: unknown): number => (typeof value === "number" && Number.isFinite(value) ? value : 0);
+	const raw = payload.usage;
+	const details = isRecord(raw.input_tokens_details) ? raw.input_tokens_details : {};
+	const cacheRead = count(details.cached_tokens);
+	const cacheWrite = count(details.cache_write_tokens ?? details.cache_creation_tokens);
+	const input = Math.max(0, count(raw.input_tokens) - cacheRead - cacheWrite);
+	const output = count(raw.output_tokens);
+	const usage: Usage = {
+		input,
+		output,
+		cacheRead,
+		cacheWrite,
+		totalTokens: count(raw.total_tokens) || input + output + cacheRead + cacheWrite,
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+	};
+	calculateCost(model, usage);
+	return usage;
 }
 
 export async function runOpenAiRemoteCompaction(
@@ -596,7 +649,7 @@ export async function runOpenAiRemoteCompaction(
 			: model;
 	const serviceTier = ctx.serviceTier ?? auth.serviceTier;
 	const providerRequest = await ctx.prepareProviderRequest?.(buildSessionContext(event.branchEntries).messages);
-	const request = createOpenAiRemoteCompactionRequest({
+	const fullRequest = createOpenAiRemoteCompactionRequest({
 		model: requestModel,
 		systemPrompt: ctx.getSystemPrompt(),
 		branchEntries: event.branchEntries,
@@ -605,7 +658,7 @@ export async function runOpenAiRemoteCompaction(
 		sessionId: ctx.sessionManager.getSessionId(),
 		serviceTier,
 	});
-	if (!request) {
+	if (!fullRequest) {
 		emit?.({
 			version: 1,
 			action: "remote_fallback",
@@ -616,6 +669,22 @@ export async function runOpenAiRemoteCompaction(
 		});
 		return undefined;
 	}
+	const withImageLimit = (withoutImages: boolean): OpenAiRemoteCompactionRequest => ({
+		...fullRequest,
+		body: {
+			...fullRequest.body,
+			input: limitInputImages(
+				fullRequest.body.input,
+				compactionImageOptions(ctx.getImageSettings?.(), withoutImages),
+			),
+		},
+	});
+	let request = withImageLimit(false);
+	const report: EmitCompactionEvent = (data) => {
+		// The next transport must not repeat the images of a request the provider refused as too large.
+		if (data.action === "remote_fallback" && data.requestTooLarge) request = withImageLimit(true);
+		emit?.(data);
+	};
 	const remoteTimeoutMs =
 		dependencies.remoteTimeoutMs ?? openAiRemoteCompactionTimeoutMs(requestModel, request.tokensBefore);
 	const remoteDeadline = createRemoteCompactionDeadline(remoteTimeoutMs);
@@ -626,7 +695,7 @@ export async function runOpenAiRemoteCompaction(
 	});
 	const remoteBudgetExhausted = (transport: OpenAiRemoteTransport): boolean => {
 		if (remoteDeadline.remainingMs() > 0) return false;
-		emit?.({
+		report({
 			version: 1,
 			action: "remote_fallback",
 			route: "builtin.compaction.openai_remote",
@@ -650,7 +719,7 @@ export async function runOpenAiRemoteCompaction(
 		request.sessionId,
 	);
 	if (!requestHeaders) {
-		emit?.({
+		report({
 			version: 1,
 			action: "remote_fallback",
 			route: "builtin.compaction.openai_remote",
@@ -662,7 +731,7 @@ export async function runOpenAiRemoteCompaction(
 	}
 	const origin = openAiRemoteCompactionOrigin(requestModel, requestHeaders);
 	if (!origin) {
-		emit?.({
+		report({
 			version: 1,
 			action: "remote_fallback",
 			route: "builtin.compaction.openai_remote",
@@ -679,7 +748,7 @@ export async function runOpenAiRemoteCompaction(
 		// turn presents; fingerprinting it made replay refuse every v2 checkpoint (senpi#2378).
 		const result = await attemptOpenAiResponsesV2Compaction({
 			auth: { apiKey: auth.apiKey, extraBody: auth.extraBody },
-			emit,
+			emit: report,
 			event,
 			// The subscription transport derives its canonical auth headers itself, as for a provider turn.
 			headers:
@@ -712,7 +781,7 @@ export async function runOpenAiRemoteCompaction(
 	if (siwc) {
 		// A v2 attempt that ran already reported its own outcome; only the skipped attempt is reported here.
 		if (!supportsOpenAiResponsesRemoteCompactionV2(requestModel)) {
-			emit?.({
+			report({
 				version: 1,
 				action: "remote_fallback",
 				route: "builtin.compaction.openai_remote",
@@ -726,7 +795,7 @@ export async function runOpenAiRemoteCompaction(
 
 	if (supportsOpenAiResponsesWebSocket(requestModel) && !remoteBudgetExhausted("websocket")) {
 		const websocketHeaders = Object.fromEntries(requestHeaders.entries());
-		emit?.({
+		report({
 			version: 1,
 			action: "remote_started",
 			route: "builtin.compaction.openai_remote",
@@ -740,7 +809,7 @@ export async function runOpenAiRemoteCompaction(
 				signal: event.signal,
 				timeoutMs: remoteDeadline.nextAttemptMs(),
 				onTimeout: (waitedMs) =>
-					emit?.({
+					report({
 						version: 1,
 						action: "remote_fallback",
 						route: "builtin.compaction.openai_remote",
@@ -766,7 +835,7 @@ export async function runOpenAiRemoteCompaction(
 					}),
 			});
 			if (result) {
-				emit?.({
+				report({
 					version: 1,
 					action: "remote_completed",
 					route: "builtin.compaction.openai_remote",
@@ -778,7 +847,7 @@ export async function runOpenAiRemoteCompaction(
 				});
 				return result;
 			}
-			emit?.({
+			report({
 				version: 1,
 				action: "remote_fallback",
 				route: "builtin.compaction.openai_remote",
@@ -789,7 +858,7 @@ export async function runOpenAiRemoteCompaction(
 			});
 		} catch (error) {
 			if (event.signal.aborted) throw error;
-			emit?.({
+			report({
 				version: 1,
 				action: "remote_fallback",
 				route: "builtin.compaction.openai_remote",
@@ -797,6 +866,7 @@ export async function runOpenAiRemoteCompaction(
 				modelId: requestModel.id,
 				reason: error instanceof Error ? error.message : String(error),
 				transport: "websocket",
+				...(error instanceof RemoteRequestTooLargeError ? { requestTooLarge: true as const } : {}),
 			});
 		}
 	}
@@ -805,7 +875,7 @@ export async function runOpenAiRemoteCompaction(
 		? await providerRequest.transformPayload(request.body, requestModel)
 		: request.body;
 	if (!isOpenAiCompactBody(transformedPayload)) {
-		emit?.({
+		report({
 			version: 1,
 			action: "remote_fallback",
 			route: "builtin.compaction.openai_remote",
@@ -823,7 +893,7 @@ export async function runOpenAiRemoteCompaction(
 		signal: event.signal,
 		timeoutMs: remoteDeadline.nextAttemptMs(),
 		onTimeout: (waitedMs) =>
-			emit?.({
+			report({
 				version: 1,
 				action: "remote_fallback",
 				route: "builtin.compaction.openai_remote",
@@ -835,6 +905,7 @@ export async function runOpenAiRemoteCompaction(
 			}),
 		run: (signal) =>
 			runOpenAiCompactEndpointCompaction({
+				onUsage: (usage) => recordSummaryUsage(ctx, model, usage),
 				fetchImpl: dependencies.fetch ?? fetch,
 				headers: requestHeaders,
 				model: requestModel,
@@ -843,7 +914,7 @@ export async function runOpenAiRemoteCompaction(
 				signal,
 				firstKeptEntryId: event.preparation.firstKeptEntryId,
 				now: dependencies.now ?? Date.now,
-				emit,
+				emit: report,
 				origin,
 			}),
 	});

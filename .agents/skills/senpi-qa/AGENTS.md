@@ -1,24 +1,25 @@
 # .agents/skills/senpi-qa
 
-Manual QA harness for the senpi coding agent, driven from source in isolated sandboxes. `SKILL.md` is the operating manual (channels, golden rules, evidence contract); root `AGENTS.md` owns when QA is mandatory. This file maps the ~107-script codebase behind them.
+Manual QA harness for the senpi coding agent, driven from source in isolated sandboxes. `SKILL.md` is the operating manual (channels, golden rules, evidence contract); root `AGENTS.md` owns when QA is mandatory. This file maps the code behind them.
 
 ## STRUCTURE
 
 ```text
 SKILL.md                                 Channel manual; start here to run QA
-scripts/*.mjs (32)                       Top-level drivers (rpc-drive, tui-smoke,
+scripts/*.mjs                            Top-level drivers (rpc-drive, tui-smoke,
                                          mock-loop, cli-smoke, pty-drive) + focused QA
-scripts/lib/ (42)                        Shared harness; common.mjs is the foundation
-scripts/lib/*.test.mjs (4)               node:test units for lib helpers
-scripts/scenarios/ (30 + helpers)        One-off runners; -qa checks, -repro bugs
+scripts/lib/                             Shared harness; common.mjs is the foundation
+scripts/lib/*.test.mjs                   node:test units for lib helpers
+scripts/scenarios/                       One-off runners; -qa checks, -repro bugs
 scripts/scenarios/cursor-exec-lifecycle/ HTTP/2 + protobuf Cursor wire helpers
-scripts/scenarios/cursor-oauth-catalog-refresh/setup.ts  Only TypeScript here; runs via tsx
-scripts/probes/cursor-cli/ (3)           Cursor CLI canaries/probes
-references/                              rpc-protocol, tui-driving, mock-loop,
-                                         credential-injection, env-vars
+scripts/probes/cursor-cli/               Cursor CLI canaries/probes
+scenarios/fused-equivalence/             EQ cases, fixtures, goldens per platform, and mutations;
+                                         run by scripts/scenarios/fused-equivalence-qa.mjs
+scenarios/live-session/                  Fixture repo and support for live-session-qa.mjs
+references/                              Protocol, TUI, mock-loop, credential and env notes
 evals/evals.json                         Structured eval cases
 package.json + package-lock.json         Private dep island (node-pty only); stays out
-                                         of the root lockfile and coding-agent shrinkwrap
+                                         of the root lockfile and the coding-agent install lock
 ```
 
 ## WHERE TO LOOK
@@ -37,10 +38,10 @@ package.json + package-lock.json         Private dep island (node-pty only); sta
 ## CONVENTIONS
 
 - ESM `.mjs` with explicit `node:` imports; relative imports carry extensions.
-- Every executable ships `--self-test`/`--self-check`; a script is both tool and regression check.
+- The channel drivers in the `SKILL.md` scripts index ship `--self-test`/`--self-check`. Many focused scripts, probes and scenarios do not, so read a script's header before running it. Give each new script a `--self-test`.
 - Isolation via `lib/common.mjs`: `makeSandbox`, `scrubSandboxEnv`, `PI_OFFLINE=1`, `PI_TELEMETRY=0`, `guardRealAuth`.
 - The fused-equivalence entry scrubs inherited `OMO_*`/`SENPI_*`/`PI_*` from its own env first (`lib/equivalence-env-guard.mjs`).
-- Drive the CLI from source through `tsxEntry()`; never assume built `dist`.
+- Drive the CLI from source through `spawnCli()`/`runCli()`; never assume built `dist`. The child runs on Bun >= 1.4 by default; `--child node` runs it through tsx, and `--child binary:<path>` runs a compiled binary.
 - Suffix taxonomy: `-qa` check, `-repro` bug reproduction, `-spike`/`-probe` gated exploration.
 - Evidence to `local-ignore/qa-evidence/<YYYYMMDD>-<slug>/` via `--evidence`/`evidenceDir()`.
 - Lib units use `node:test` + `node:assert/strict`, not Vitest.
@@ -48,8 +49,8 @@ package.json + package-lock.json         Private dep island (node-pty only); sta
 ## ANTI-PATTERNS
 
 - Never read or write the real `~/.senpi`; snapshot `auth.json` sha256 and assert unchanged.
-- Never inherit or log provider env/auth headers: scrub before spawn, `sanitizeRequests` before evidence.
-- No `src/` edits from this skill — it verifies and reports; fixes are follow-up changes.
+- Never inherit or log provider env/auth headers: scrub before spawn, `sanitizeRequests` before evidence. `makeSandbox` removes only brand and session variables, so a script must drop provider keys itself.
+- No `src/` edits from this skill: it verifies and reports; fixes are follow-up changes.
 - No unbounded sleeps as synchronization; bounded observable waits and watchdogs only.
 - Live external paths are opt-in gates (`SENPI_CURSOR_CLI_LIVE=1`, `SENPI_LIVE_CLAUDE_SDK_OAUTH=1`), never defaults.
 - Never treat generated Cursor protobuf TypeScript as hand-authored wire logic.
@@ -57,5 +58,5 @@ package.json + package-lock.json         Private dep island (node-pty only); sta
 ## VALIDATION
 
 - Setup once: `bun scripts/devenv-setup.mjs`; harness check: `node .agents/skills/senpi-qa/scripts/lib/common.mjs --self-check`.
-- Lib units: `node --test .agents/skills/senpi-qa/scripts/lib/` (runs the four `*.test.mjs`).
+- Lib units: `node --test '.agents/skills/senpi-qa/scripts/lib/*.test.mjs'`.
 - A new script is not done until its own `--self-test` passes with evidence captured.

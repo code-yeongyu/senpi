@@ -15,12 +15,16 @@ type Decision = { readonly action: Rule["action"]; readonly rules: readonly Rule
  * and the final physical path, with proven case forms. Never combine a relative target with
  * an unresolved lexical parent. Discovery uses only lstat/readlink; case recovery is separate.
  * A network root is decided on its text and never probed; a path the walk cannot resolve is still
- * decided by the rules, never asked ahead of them (senpi#6509).
+ * decided by the rules, never asked ahead of them (senpi#6509). `allowsEveryPath` says the rules allow
+ * whatever path they are given, so no rule decides a spelling hidden in a folder closed to this user otherwise. The one
+ * check that is no rule is the exception: `decideTarget` refuses the approvals store (`protectedStorePath`) whatever the
+ * rules say, on the paths the lookup can reach.
  */
 export function decideExternalPaths(
 	target: string | readonly string[],
 	aliases: readonly string[],
 	decide: (spelling: string, resolved: string, canonicalCase: (value: string) => string) => Decision,
+	allowsEveryPath: boolean,
 ): Decision {
 	const facts = currentPathFacts();
 	const targets = typeof target === "string" ? [target] : target;
@@ -74,16 +78,29 @@ export function decideExternalPaths(
 	// and the physical prefix the walk reached, so a deny on a followed link's target applies. A name too
 	// long for any filesystem call reaches nothing past that prefix, so its spellings are complete; loops,
 	// hop exhaustion and unavailable metadata may hide one, so there the rules can deny but never allow,
-	// whatever the other paths of the request resolved to and in whatever order.
+	// whatever the other paths of the request resolved to and in whatever order. Only a path behind a folder closed to
+	// this user may still allow, when the rules allow every path (senpi#6825).
+	const refused = (error: unknown): boolean =>
+		error instanceof Error && "code" in error && (error.code === "EACCES" || error.code === "EPERM");
+	// A refused lookup alone does not prove that: macOS follows a link whose mode or ACL hides its target or attributes.
+	// The trailing dot makes the system walk the whole path: a file it reaches is ENOTDIR, whatever its attributes allow.
+	const closed = (path: string): boolean => {
+		try {
+			facts.stat(`${path}${sep}.`);
+			return false;
+		} catch (error) {
+			return refused(error);
+		}
+	};
 	const unresolved = (value: string, error: unknown): Decision | undefined => {
 		if (!(error instanceof Error && "code" in error)) throw error;
 		// A fact not fetched yet is fetched off the host thread and the decision run again.
 		if (error.code === FACT_PENDING) return ask;
-		if (error.code !== "ENAMETOOLONG") complete = false;
 		const spelling = absolute(value);
 		if (!add(spelling, spelling)) return ask;
 		const reached = realpathWithoutOpenWith(spelling, facts.walkIo);
 		if (!add(reached, reached)) return ask;
+		if (error.code !== "ENAMETOOLONG" && !(allowsEveryPath && refused(error) && closed(spelling))) complete = false;
 		return undefined;
 	};
 	const resolvedTargets: string[] = [];

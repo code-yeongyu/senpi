@@ -3,6 +3,7 @@ import type {
 	AgentToolUpdateCallback,
 	ExtensionKernelTools,
 	KernelPreludeContribution,
+	RepeatableText,
 } from "@code-yeongyu/senpi";
 import { type TSchema, type TUnsafe, Type } from "typebox";
 import type { KernelMemoryReport } from "../bridge/memory-protocol.ts";
@@ -48,7 +49,7 @@ function timeoutFieldDescription(deadlines: EvalDeadlineSeconds): string {
 }
 
 function onTimeoutFieldDescription(deadlines: EvalDeadlineSeconds): string {
-	return `'detach' (interactive default): the call returns after ${deadlines.detachAfterSeconds}s of the cell's own work (a host tool call in flight can hold it up to the ${deadlines.foregroundWindowSeconds}s foreground window) while the cell keeps running; completion arrives as a notification. 'error' (print/json default): the call blocks until the cell settles or a deadline kills it.`;
+	return `'detach' (interactive default): the call returns after ${deadlines.detachAfterSeconds}s of the cell's own work (a host tool call in flight can hold it up to the ${deadlines.foregroundWindowSeconds}s foreground window) while the cell keeps running; completion arrives as a notification. 'error' (print/json default): the call blocks until the cell settles or a deadline kills it, but an interactive call still detaches at the ${deadlines.foregroundWindowSeconds}s window. A queued message detaches an interactive call at once.`;
 }
 
 export interface EvalToolInput {
@@ -398,6 +399,8 @@ export interface EvalToolDetails {
 	/** What a kernel death did to this cell's state, when one did. */
 	readonly kernelState?: EvalKernelState;
 	readonly writtenFiles?: EvalWrittenFilesDetails;
+	/** Where a peek or stop result carries the cell's output, which its completion notice repeats. */
+	readonly repeatableText?: readonly RepeatableText[];
 }
 
 export type EvalKernelState = NonNullable<EvalKernelResult["kernelState"]>;

@@ -1,5 +1,4 @@
-import type { SessionEntry } from "../../../session-manager.ts";
-import { getLatestPhasesFromBranchEntries, isIncompleteTodo, isTodoPhaseArray } from "../todotools/state.ts";
+import { isIncompleteTodo, isTodoPhaseArray, type TodoPhase } from "../todotools/state.ts";
 import type { Goal } from "./types.ts";
 import { isRecord } from "./types.ts";
 
@@ -10,8 +9,8 @@ const MAX_LISTED_TASKS = 5;
  * latest todo list. The goal builtin refuses to mark a goal complete while any
  * of these remain: an open todo task is remaining work by definition.
  */
-export function openTodoTaskContents(entries: SessionEntry[]): string[] {
-	return getLatestPhasesFromBranchEntries(entries)
+export function openTodoTaskContents(phases: readonly TodoPhase[]): string[] {
+	return phases
 		.flatMap((phase) => phase.tasks)
 		.filter(isIncompleteTodo)
 		.map((task) => task.content);

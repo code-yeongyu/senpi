@@ -55,13 +55,10 @@ jobs:
     # native-prebuilds skips its build jobs when every target is reused (senpi#6622), so its readiness is read from
     # the output its ready job sets, not from the call's result (as publish-npm.yml does).
     if: ${{ always() && needs.native-prebuilds.outputs.ready == 'true' }}
-    # The release build runs on InstaBox CI (a fresh 8 vCPU / 16 GiB machine, deleted after the job; the label must be a
-    # size alone, https://instabox.sh/docs/use-cases/ci), so a release never waits in the account's shared hosted-runner
-    # pool behind PR CI. This repository is public: InstaBox is allowed only in publish runs, and this workflow starts
-    # only from a tag push or a dispatch, never from a pull request. The npm publish stays on GitHub's runners
-    # (publish-npm.yml), where npm's trusted publishing works.
-    runs-on: instabox-large
-    # 1.6-3.4 min on instabox-large (runs 49298027262, 49287071499, 49256404771): twice the slowest plus setup slack.
+    # Like every job of the release path, on GitHub-hosted Ubuntu: this repository is public, so those runners are free,
+    # and a release never waits for another pool (scripts/workflow-runner-policy.test.mjs).
+    runs-on: ubuntu-latest
+    # 1.6-3.4 min on 8 cores (runs 49298027262, 49287071499, 49256404771); the hosted runner has 4.
     timeout-minutes: 20
     permissions:
       contents: read
@@ -86,14 +83,14 @@ jobs:
         run: bun --version
 
       - name: Setup Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
           registry-url: 'https://registry.npmjs.org'
           package-manager-cache: false
 
       - name: Download native prebuilds
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: native-prebuild-*
           path: ${{ runner.temp }}/native-prebuild-artifacts
@@ -147,6 +144,16 @@ jobs:
 
           cp "${binary_assets[@]}" "${GITHUB_WORKSPACE}/release-assets/"
 
+          # A smaller copy of each program (senpi#9611): the same files under pi/, packed with zstd. The build left every
+          # platform unpacked from its archive above, so the two cannot differ.
+          for platform in darwin-arm64 darwin-x64 linux-x64 linux-arm64 windows-x64 windows-arm64; do
+            started=${SECONDS}
+            mv "${platform}" pi
+            tar -cf - pi | zstd -q -12 -T0 -o "${GITHUB_WORKSPACE}/release-assets/pi-${platform}.tar.zst"
+            mv pi "${platform}"
+            echo "pi-${platform}.tar.zst: $(stat -c %s "${GITHUB_WORKSPACE}/release-assets/pi-${platform}.tar.zst") bytes in $((SECONDS - started)) s"
+          done
+
           cd "${GITHUB_WORKSPACE}/release-assets"
           release_assets=(
             pi-darwin-arm64.tar.gz
@@ -155,26 +162,31 @@ jobs:
             pi-linux-arm64.tar.gz
             pi-windows-x64.zip
             pi-windows-arm64.zip
+            pi-darwin-arm64.tar.zst
+            pi-darwin-x64.tar.zst
+            pi-linux-x64.tar.zst
+            pi-linux-arm64.tar.zst
+            pi-windows-x64.tar.zst
+            pi-windows-arm64.tar.zst
             pi-coding-agent-install-package.json
             pi-coding-agent-install-package-lock.json
           )
           sha256sum "${release_assets[@]}" > SHA256SUMS
 
       - name: Upload GitHub release payload
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-assets-${{ env.RELEASE_TAG }}
           path: release-assets/*
           if-no-files-found: error
           retention-days: 14
 
-  # The Ubuntu row runs on InstaBox like build; the row value (and so the job name release-finalize.mjs reads) stays
-  # ubuntu-latest. Windows has no InstaBox runner (senpi#7894).
+  # The row value is the job name release-finalize.mjs reads.
   smoke-test-binaries:
-    runs-on: ${{ matrix.runner == 'ubuntu-latest' && 'instabox-small' || matrix.runner == 'macos-latest' && (github.event.inputs.macos_runner || vars.SENPI_MACOS_RUNNER) || matrix.runner == 'windows-latest' && (github.event.inputs.windows_runner || vars.SENPI_WINDOWS_RUNNER) || matrix.runner }}
+    runs-on: ${{ matrix.runner == 'macos-latest' && (github.event.inputs.macos_runner || vars.SENPI_MACOS_RUNNER) || matrix.runner == 'windows-latest' && (github.event.inputs.windows_runner || vars.SENPI_WINDOWS_RUNNER) || matrix.runner }}
     needs: build
-    # A smoke row works for 0.1-1.1 min (runs 49298027262, 49287071499); the cap covers the archive download.
-    timeout-minutes: 10
+    # A smoke row works for 0.1-1.1 min (runs 49298027262, 49287071499); the cap covers two tries of the archive download.
+    timeout-minutes: 12
     strategy:
       fail-fast: false
       matrix:
@@ -187,8 +199,25 @@ jobs:
     env:
       RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
     steps:
+      # Normally one to two minutes. One hung until its job was cancelled (run 52099747919), so it gets a limit and a second try.
       - name: Download binary archives
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        id: payload
+        continue-on-error: true
+        timeout-minutes: 4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-assets-${{ env.RELEASE_TAG }}
+          path: release-assets
+
+      - name: Clear an incomplete download
+        if: ${{ steps.payload.outcome != 'success' }}
+        shell: bash
+        run: rm -rf release-assets
+
+      - name: Download binary archives (second try)
+        if: ${{ steps.payload.outcome != 'success' }}
+        timeout-minutes: 4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-assets-${{ env.RELEASE_TAG }}
           path: release-assets
@@ -234,6 +263,7 @@ jobs:
           else
             tar -xf "${archive}" -C extracted
           fi
+          echo "platform=${platform}" >> "${GITHUB_OUTPUT}"
           echo "root=${root}" >> "${GITHUB_OUTPUT}"
           echo "binary=${binary}" >> "${GITHUB_OUTPUT}"
 
@@ -243,18 +273,28 @@ jobs:
           "${{ steps.binary.outputs.binary }}" --help
           "${{ steps.binary.outputs.binary }}" --version
 
-  # stage-github-release, publish-npm and finalize-release run on InstaBox like build (same trigger rule): on the
-  # hosted pool each of them waited up to 20-39 minutes per release while build started in seconds. They hold only
-  # this run's GITHUB_TOKEN with the permissions below and no OIDC grant; npm itself publishes from publish-npm.yml.
+      - name: Smoke-test the zstd archive
+        shell: bash
+        env:
+          PLATFORM: ${{ steps.binary.outputs.platform }}
+          EXTRACTED: ${{ steps.binary.outputs.root }}
+        run: |
+          set -euo pipefail
+          mkdir -p extracted-zstd
+          zstd -dc "release-assets/pi-${PLATFORM}.tar.zst" | tar -xf - -C extracted-zstd
+          diff -r "${EXTRACTED}" extracted-zstd/pi
+          extracted-zstd/pi/pi --version
+
+  # stage-github-release, publish-npm and finalize-release run GitHub-hosted like build. They hold only this run's GITHUB_TOKEN with the permissions below and no OIDC grant; npm itself publishes from publish-npm.yml.
   # senpi#3457: staging uploads the private draft beside the smoke matrix instead of after it (the upload took 4.6 min
   # after a macOS smoke that finished at 10.7 min, run 49298027262). The draft goes public only from
   # scripts/release-finalize.mjs, which waits for every smoke row and publishes only when all of them passed.
   stage-github-release:
-    runs-on: instabox-small
+    runs-on: ubuntu-latest
     needs: build
     if: ${{ inputs.dry_run != true }}
-    # The upload of nine assets took 4.6 min (run 49298027262); a stalled upload fails within the cap.
-    timeout-minutes: 15
+    # Two tries of the download take 8 min at most, the upload up to 5.4 min; a stalled upload fails within the cap.
+    timeout-minutes: 20
     permissions:
       actions: read
       contents: write
@@ -262,8 +302,25 @@ jobs:
       GH_REPO: ${{ github.repository }}
       RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
     steps:
+      # Normally one to two minutes. One hung until its job was cancelled (run 52099747919), so it gets a limit and a second try.
       - name: Download GitHub release payload
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        id: payload
+        continue-on-error: true
+        timeout-minutes: 4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-assets-${{ env.RELEASE_TAG }}
+          path: release-assets
+
+      - name: Clear an incomplete download
+        if: ${{ steps.payload.outcome != 'success' }}
+        shell: bash
+        run: rm -rf release-assets
+
+      - name: Download GitHub release payload (second try)
+        if: ${{ steps.payload.outcome != 'success' }}
+        timeout-minutes: 4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-assets-${{ env.RELEASE_TAG }}
           path: release-assets
@@ -281,6 +338,12 @@ jobs:
             pi-linux-arm64.tar.gz
             pi-windows-x64.zip
             pi-windows-arm64.zip
+            pi-darwin-arm64.tar.zst
+            pi-darwin-x64.tar.zst
+            pi-linux-x64.tar.zst
+            pi-linux-arm64.tar.zst
+            pi-windows-x64.tar.zst
+            pi-windows-arm64.tar.zst
             pi-coding-agent-install-package.json
             pi-coding-agent-install-package-lock.json
             SHA256SUMS
@@ -308,6 +371,12 @@ jobs:
             pi-linux-arm64.tar.gz
             pi-windows-x64.zip
             pi-windows-arm64.zip
+            pi-darwin-arm64.tar.zst
+            pi-darwin-x64.tar.zst
+            pi-linux-x64.tar.zst
+            pi-linux-arm64.tar.zst
+            pi-windows-x64.tar.zst
+            pi-windows-arm64.tar.zst
             pi-coding-agent-install-package.json
             pi-coding-agent-install-package-lock.json
             SHA256SUMS
@@ -351,7 +420,7 @@ jobs:
   # whichever of finalize-release (below) and the publish run's
   # finalize-github-release job sees both halves done finishes the release.
   publish-npm:
-    runs-on: instabox-small
+    runs-on: ubuntu-latest
     needs: build
     if: ${{ inputs.dry_run != true }}
     timeout-minutes: 15
@@ -420,7 +489,7 @@ jobs:
   # it leaves all of that to the publish run's finalize-github-release job, which runs the same script once npm is
   # done. The shared concurrency group runs the two one at a time, and every action is idempotent.
   finalize-release:
-    runs-on: instabox-small
+    runs-on: ubuntu-latest
     needs:
       - build
       - smoke-test-binaries

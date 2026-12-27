@@ -1,15 +1,16 @@
 import { constants } from "node:fs";
-import { readFileSync, statSync } from "node:fs";
 import { access } from "node:fs/promises";
-import { dirname } from "node:path";
-import { fileURLToPath } from "node:url";
 import { ExecutionError, err, ok, type Result } from "../types.ts";
 import {
-	gitBashCandidates,
-	locateBundledShell,
-	noBashShellMessage,
-	readWindowsShellMode,
+	type BashShellConfig,
 	type BundledShellResult,
+	chooseBashMatch,
+	explicitWindowsShell,
+	getBashShellConfig,
+	gitBashCandidates,
+	mayHaveWslDistribution,
+	noBashShellMessage,
+	wslLauncherFailureHint,
 } from "./windows-bash.ts";
 
 type RunCommand = (
@@ -28,38 +29,45 @@ async function defaultPathExists(path: string): Promise<boolean> {
 }
 
 async function findBashOnPath(pathExists: typeof defaultPathExists, runCommand: RunCommand): Promise<string | null> {
-	const result =
-		process.platform === "win32"
-			? await runCommand("where", ["bash.exe"], 5000)
-			: await runCommand("which", ["bash"], 5000);
+	const windows = process.platform === "win32";
+	const result = windows ? await runCommand("where", ["bash.exe"], 5000) : await runCommand("which", ["bash"], 5000);
 	if (result.status !== 0 || !result.stdout) return null;
-	const firstMatch = result.stdout.trim().split(/\r?\n/)[0];
-	return firstMatch && (await pathExists(firstMatch)) ? firstMatch : null;
+	const matches = result.stdout
+		.split(/\r?\n/)
+		.map((line) => line.trim())
+		.filter(Boolean);
+	if (!windows) return matches[0] && (await pathExists(matches[0])) ? matches[0] : null;
+	const existing: string[] = [];
+	for (const match of matches) {
+		if (await pathExists(match)) existing.push(match);
+	}
+	return chooseBashMatch(existing);
 }
 
-interface ShellConfig {
-	shell: string;
-	args: string[];
-	commandTransport?: "argv" | "stdin";
-}
+/** Finds the bundled Windows shell. The package that depends on the shell packages supplies it with their pin. */
+export type BundledShellLocator = () => BundledShellResult;
 
-type BundledShellLocator = () => BundledShellResult;
+const noBundledShell: BundledShellLocator = () => ({ kind: "missing", searched: [] });
 
-function isLegacyWslBashPath(path: string): boolean {
-	const normalized = path.replace(/\//g, "\\").toLowerCase();
-	return /^[a-z]:\\windows\\(?:system32|sysnative)\\bash\.exe$/.test(normalized);
-}
-
-function getBashShellConfig(shell: string): ShellConfig {
-	return isLegacyWslBashPath(shell) ? { shell, args: ["-s"], commandTransport: "stdin" } : { shell, args: ["-c"] };
+export function getShellEnv(
+	baseEnv?: NodeJS.ProcessEnv,
+	extraEnv?: Record<string, string>,
+	inheritEnv = true,
+): NodeJS.ProcessEnv {
+	if (!inheritEnv) return { ...extraEnv };
+	return {
+		...process.env,
+		...baseEnv,
+		...extraEnv,
+	};
 }
 
 export async function getShellConfig(
 	runCommand: RunCommand,
 	customShellPath?: string,
 	pathExists = defaultPathExists,
-	locateBundled: BundledShellLocator = locateBundledShellSync,
-): Promise<Result<ShellConfig, ExecutionError>> {
+	locateBundled = noBundledShell,
+): Promise<Result<BashShellConfig, ExecutionError>> {
 	if (customShellPath) {
 		if (await pathExists(customShellPath)) {
 			return ok(getBashShellConfig(customShellPath));
@@ -67,42 +75,27 @@ export async function getShellConfig(
 		return err(new ExecutionError("shell_unavailable", `Custom shell path not found: ${customShellPath}`));
 	}
 	if (process.platform === "win32") {
-		const gitBashOverride = process.env.SENPI_GIT_BASH_PATH;
-		if (gitBashOverride) {
-			if (await pathExists(gitBashOverride)) return ok(getBashShellConfig(gitBashOverride));
-			return err(
-				new ExecutionError(
-					"shell_unavailable",
-					`SENPI_GIT_BASH_PATH points to a missing shell: ${gitBashOverride}`,
-				),
-			);
+		const explicit = explicitWindowsShell(process.env, locateBundled);
+		if (explicit) {
+			return "bash" in explicit
+				? ok(getBashShellConfig(explicit.bash))
+				: err(new ExecutionError("shell_unavailable", explicit.failure));
 		}
 		const candidates = gitBashCandidates(process.env);
-		const mode = readWindowsShellMode(process.env);
-		if (mode === "bundled") {
-			const bundled = locateBundled();
-			if (bundled.kind === "found") return ok(getBashShellConfig(bundled.bash));
-			return err(
-				new ExecutionError(
-					"shell_unavailable",
-					bundled.kind === "missing" && bundled.searched.length > 0
-						? `Bundled shell requested via SENPI_WINDOWS_SHELL=bundled, but it is unavailable.\nSearched bundled shell in:\n${bundled.searched.map((path) => `  ${path}`).join("\n")}`
-						: bundled.kind === "invalid"
-							? `Bundled shell requested via SENPI_WINDOWS_SHELL=bundled, but it is invalid at ${bundled.dir}: ${bundled.reason}`
-							: "Bundled shell requested via SENPI_WINDOWS_SHELL=bundled, but it is unavailable for this build or host.",
-				),
-			);
-		}
 		for (const candidate of candidates) {
 			if (await pathExists(candidate)) {
 				return ok(getBashShellConfig(candidate));
 			}
 		}
 		const bashOnPath = await findBashOnPath(pathExists, runCommand);
-		if (bashOnPath) {
-			return ok(getBashShellConfig(bashOnPath));
-		}
+		const installed = bashOnPath ? getBashShellConfig(bashOnPath) : undefined;
+		// Only the WSL launcher reads its command from stdin. It is installed without a distribution too (senpi#9497).
+		if (installed && installed.commandTransport !== "stdin") return ok(installed);
 		const bundled = locateBundled();
+		// A WSL launcher known to have no distribution counts as no shell, so a corrupt bundle reaches its recovery message.
+		if (installed && mayHaveWslDistribution()) {
+			return ok(bundled.kind === "found" ? { ...installed, failureHint: wslLauncherFailureHint() } : installed);
+		}
 		if (bundled.kind === "found") return ok(getBashShellConfig(bundled.bash));
 		return err(new ExecutionError("shell_unavailable", noBashShellMessage({ gitBashSearched: candidates, bundled })));
 	}
@@ -115,38 +108,4 @@ export async function getShellConfig(
 		return ok(getBashShellConfig(bashOnPath));
 	}
 	return ok({ shell: "sh", args: ["-c"] });
-}
-
-function locateBundledShellSync(): BundledShellResult {
-	return locateBundledShell({
-		platform: process.platform,
-		arch: process.arch,
-		execPath: process.execPath,
-		expected: null,
-		readText(path) {
-			try {
-				return readFileSync(path, "utf8");
-			} catch {
-				return undefined;
-			}
-		},
-		fileSize(path) {
-			try {
-				return statSync(path).size;
-			} catch {
-				return undefined;
-			}
-		},
-		packageDir(name) {
-			try {
-				return dirname(fileURLToPath(import.meta.resolve(`${name}/package.json`)));
-			} catch {
-				try {
-					return dirname(fileURLToPath(import.meta.resolve(name)));
-				} catch {
-					return undefined;
-				}
-			}
-		},
-	});
 }

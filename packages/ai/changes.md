@@ -1,3 +1,116 @@
+## 2026-11-26 - GPT-6.2 Astra Ultrafast subscription alias (senpi#7505, senpi#6956)
+
+### What changed
+
+- `packages/ai/scripts/generate-models.ts`: generate the subscription-only `gpt-6.2-astra-ultrafast` alias from the base Astra row, preserving its capabilities and standard pricing metadata while selecting the Ultrafast service tier.
+- `packages/ai/src/providers/data/chatgpt-subscription.json` and `packages/ai/src/providers/data/.manifest.json`: regenerate the subscription catalog and its manifest. Catalog and configuration-update tests now exercise the shipped alias.
+- Availability, as OpenAI's page on [Codex speeds](https://developers.openai.com/codex/speed) states it (read on 2026-12-26): "On Pro $200, Ultrafast is available only with GPT-6.2 Sol in Codex. On Pro $500, both models are available." Enterprise and Edu need an eligible workspace. The row is listed for every subscription.
+- Not verified: the speed itself. One live request without a fallback model was accepted and answered by `gpt-6.2-astra`; the answer does not show the tier it ran on.
+
+### Why
+
+- The subscription generator exposed Sol Ultrafast but omitted the documented Astra 6.2 Ultrafast choice, so the exact model ID could not be selected without a local override.
+
+### Why an extension could not handle it
+
+- A local override only repairs one installation. The default alias needs to be present in the shipped provider catalog.
+
+### Expected merge conflict zones
+
+- LOW: the subscription Ultrafast clone filter in `packages/ai/scripts/generate-models.ts` and the regenerated subscription data and manifest.
+
+## 2026-12-25 - Model rows carry models.dev and vendor release dates (senpi#9674)
+
+### What changed
+
+- `packages/ai/scripts/generate-models.ts`: `ModelsDevModel` keeps `release_date`, and one `applyModelsDevReleaseDateMetadata()` pass copies it onto every models.dev-built model as optional `releaseDate`. It runs in `generateModels()` after hand-listed rows are assembled and before Azure clones and `-fast`/`-ultrafast` variants. A small explicit `MODELS_DEV_VENDOR_PROVIDERS` map (`chatgpt-subscription -> openai`, `deepseek -> deepseek`) applies exact-id vendor dates to hand-listed rows; derived variants inherit their base dates. Source-provider aliases, Cloudflare AI Gateway prefixes/mirrors and NVIDIA live ids are resolved in the same pass.
+
+- No generated data changes here: `packages/ai/src/providers/data/` gets the dates with the next catalog refresh, and the field stays empty until then.
+
+### Why
+
+- Models.dev publishes a release date for each model, but the generator dropped it, so the engine and desktop pickers had no date to sort by. Hand-listed subscription/DeepSeek rows are the same models under another provider and need their vendor's date.
+
+### Why an extension could not handle it
+
+- Built-in catalog generation and model metadata happen before extensions load.
+
+### Expected merge conflict zones
+
+- LOW: `ModelsDevModel`, the lookup helpers near `recordModelsDevReasoningOptions()`, `loadModelsDevData()`'s return shape, and the single pass call before the Azure clones in `generateModels()`.
+
+## 2026-12-22 - Comments no longer name a deleted workflow (PR #9451)
+
+### What changed
+
+- `packages/ai/scripts/model-data.ts`: comment only.
+
+### Why
+
+- The Releasability gate is deleted.
+
+### Why an extension could not handle it
+
+- Repository tooling, outside the runtime.
+
+### Expected merge conflict zones
+
+- LOW: the comment above `stableGeneratedAt`.
+
+## 2026-12-22 - google-auth-library 10.9.1 (senpi#9419)
+
+### What changed
+
+- `packages/ai/package.json`: `google-auth-library` 10.6.2 -> 10.9.1, the newest 10.x. `@google/genai` accepts it (`^10.3.0`), so the locks keep one shared copy.
+
+### Why
+
+- The pin was three minors behind. The 11.x move waits for the `@google/genai` migration (#9411).
+
+### Why an extension could not handle it
+
+- The Vertex credential chain is part of `packages/ai`; an extension cannot replace that package's dependencies.
+
+### Expected merge conflict zones
+
+- LOW: the `google-auth-library` line in `packages/ai/package.json` `dependencies`.
+
+## 2026-12-22 - Refresh non-major dependencies in packages/ai (senpi#9416)
+
+### What changed
+
+- `packages/ai/package.json`: bumped `@aws-sdk/client-bedrock-runtime` (`3.1194.0` -> `3.1195.0`) and `typebox` (`1.4.10` -> `1.4.11`). Major provider SDK bumps are tracked separately in #7169, #7162, #9410, and #9411.
+
+### Why
+
+- Keep patch-level provider and schema dependencies current as part of the post-TS-7.1 dependency refresh without mixing in breaking major SDK upgrades.
+
+### Why an extension could not handle it
+
+- Provider SDK and schema dependency pins live in `packages/ai/package.json`.
+
+### Expected merge conflict zones
+
+- LOW: `dependencies` entries in `packages/ai/package.json`.
+
+## 2026-12-22 - Generate Claude 5.6 rows with the 5.5 request contract (senpi#9393)
+
+### What changed
+
+- `packages/ai/scripts/generate-models.ts`: Opus 5.6 and Sonnet 5.6 rows get adaptive-only thinking, per-message effort, mid-conversation system messages and tool changes, server-side fallback models and (Bedrock Opus) inference-profile-only ids. GitHub Copilot Opus 5.6 gets the extended context window.
+
+### Why
+
+- The rows were listed without these flags, so senpi sent `thinking: disabled` and the API answered 400.
+
+### Why an extension could not handle it
+
+- The built-in catalog is generated before any extension loads.
+
+### Expected merge conflict zones
+
+- MEDIUM: the model-id predicates in `packages/ai/scripts/generate-models.ts`.
+
 ## 2026-12-21 - Export the legacy provider-id helpers as a leaf subpath (senpi#9150)
 
 ### What changed

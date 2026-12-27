@@ -1,5 +1,6 @@
 import { createSessionLogger } from "../../../session-log.ts";
 import type { AgentEndEvent, ExtensionAPI, ExtensionContext } from "../../types.ts";
+import { readGoalBranchFacts } from "./branch-facts.ts";
 import { lastAssistantText } from "./lifecycle-helpers.ts";
 import type { MonitorAwareGoalContinuation } from "./monitor-continuation.ts";
 import { providerRetryAt } from "./provider-retry.ts";
@@ -54,7 +55,7 @@ export async function collectTurnEndLivenessInput(
 	state: TurnEndLivenessState,
 ): Promise<TurnEndLivenessInput> {
 	const { goal, todoOutcome, monitor } = state;
-	const openTodos = openTodoTaskContents(await ctx.sessionManager.getBranch()).length;
+	const openTodos = openTodoTaskContents((await readGoalBranchFacts(ctx.sessionManager)).todo.phases).length;
 	const openWork: OpenWork =
 		goal?.status === "active"
 			? { kind: "active-goal", goalId: goal.id }

@@ -7,6 +7,7 @@ import {
 import { AltScreenFlashContainer } from "./components/alt-screen-flash.ts";
 import { writeClipboardOsc52 } from "./clipboard.ts";
 import { ScrollView } from "./components/scroll-view.ts";
+import { displayRefreshRate } from "./display-refresh-rate.ts";
 import { getKeybindings } from "./keybindings.ts";
 import { isKeyRelease } from "./keys.ts";
 import {
@@ -20,6 +21,8 @@ import {
 } from "./layout.ts";
 import { getLayoutNode } from "./layout-node.ts";
 import { decodeMouseButton, isMouseSequence, parseSgrMouseEvent, parseWheelEvent } from "./mouse-input.ts";
+import { type RegionScroll, scrollRegion } from "./scroll-region.ts";
+import { isSshSession } from "./ssh-session.ts";
 import {
 	reflowSelection,
 	selectionBounds,
@@ -34,6 +37,7 @@ import {
 	deleteAllKittyPlacements,
 	deleteKittyImage,
 	getCapabilities,
+	getKittyImageMetadata,
 	getKittyImagePlacement,
 	type ImageProtocol,
 	isImageLine,
@@ -50,6 +54,7 @@ import {
 	type OverlayHandle,
 	retargetMouseEvent,
 	rowFromDefaultState,
+	TRANSCRIPT_RENDER,
 	TuiBase,
 	type TuiMouseButton,
 	type TuiMouseDispatchResult,
@@ -77,6 +82,10 @@ const ENABLE_AUTOWRAP = "\x1b[?7h";
 const ENABLE_BUTTON_MOTION_MOUSE = "\x1b[?1000h\x1b[?1002h\x1b[?1004h\x1b[?1006h";
 const ENABLE_ALL_MOTION_MOUSE = "\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1004h\x1b[?1006h";
 const DISABLE_MOUSE = "\x1b[?1006l\x1b[?1004l\x1b[?1003l\x1b[?1002l\x1b[?1000l";
+/** Assumed where the display's rate cannot be read: over SSH, on Linux and on Windows. */
+const DEFAULT_REFRESH_RATE = 60;
+/** While keys arrive, the display is looked up again this often: a window can be dragged to another one. */
+const REFRESH_RATE_RECHECK_MS = 5_000;
 const FOCUS_IN = "\x1b[I";
 const FOCUS_OUT = "\x1b[O";
 const BEGIN_SYNCHRONIZED_OUTPUT = "\x1b[?2026h";
@@ -94,6 +103,54 @@ const COPY_ERROR_FLASH_DURATION_MS = 5000;
 // so mirror common terminal word-selection behavior by keeping paths and kebab-case tokens whole.
 const TERMINAL_WORD_SELECTION_JOINERS = new Set(["/", "-"]);
 const wordSegmenter = getWordSegmenter();
+
+// Only move placements when the cursor position can be derived from the row's text.
+// Unknown controls, wrapped commands, and multiple images retain the original path.
+function splitStationaryKittyPlacement(
+	line: string,
+	width: number,
+): { text: string; sequence: string; column: number } | undefined {
+	const start = line.indexOf("\x1b_G");
+	if (start < 0) return undefined;
+	const first = /^\x1b_G([A-Za-z0-9=,]+)(?:;([A-Za-z0-9+/=]*))?\x1b\\/.exec(line.slice(start));
+	if (!first?.[1]) return undefined;
+	const controls = first[1].split(",");
+	const values = (key: string) => controls.filter((control) => control.startsWith(`${key}=`));
+	const action = values("a");
+	const cursor = values("C");
+	const virtual = values("U");
+	const more = values("m");
+	if (
+		action.length !== 1 ||
+		(action[0] !== "a=T" && action[0] !== "a=p") ||
+		cursor.length !== 1 ||
+		cursor[0] !== "C=1" ||
+		virtual.some((value) => value !== "U=0") ||
+		virtual.length > 1 ||
+		more.length > 1 ||
+		(more.length === 1 && more[0] !== "m=0" && more[0] !== "m=1") ||
+		(action[0] === "a=T") !== (first[2] !== undefined) ||
+		(action[0] === "a=p" && more[0] === "m=1")
+	)
+		return undefined;
+
+	let end = start + first[0].length;
+	let continued = more[0] === "m=1";
+	while (continued) {
+		const chunk = /^\x1b_Gm=([01]);[A-Za-z0-9+/=]*\x1b\\/.exec(line.slice(end));
+		if (!chunk) return undefined;
+		end += chunk[0].length;
+		continued = chunk[1] === "1";
+	}
+	const prefix = line.slice(0, start);
+	const suffix = line.slice(end);
+	const safeText =
+		/^(?:[^\x00-\x1f\x7f-\x9f]|\x1b\[[0-9;:]*m|\x1b\]8;[^\x00-\x1f\x7f-\x9f]*;[^\x00-\x1f\x7f-\x9f]*(?:\x07|\x1b\\))*$/u;
+	if (!safeText.test(prefix) || !safeText.test(suffix)) return undefined;
+	const column = visibleWidth(prefix);
+	if (column >= width) return undefined;
+	return { text: prefix + suffix, sequence: line.slice(start, end), column };
+}
 
 interface CachedKittyImage {
 	transmissionGeneration: number;
@@ -206,8 +263,22 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	/** Cursor position sequence and visibility the last written frame left the terminal in; undefined when unknown. */
 	#cursorPosition: string | undefined;
 	#cursorVisible: boolean | undefined;
+	#refreshRate = DEFAULT_REFRESH_RATE;
+	/** Applies only over SSH, where every frame crosses the network. */
+	#sshFpsLimit = Number.POSITIVE_INFINITY;
+	#refreshRateReadAt = 0;
+	/** The latest lookup; the result of an earlier one, or of one the focus left, is dropped. */
+	#refreshRateLookup = 0;
+	/** Without the focus the frontmost window may be another application's, so the display is not looked up. */
+	#focused = true;
 	private layoutRoot: Component | undefined;
 	private currentLayout: LayoutFrame | undefined;
+	/** Scroll position of the primary scroll view in the frame the terminal shows. */
+	#paintedScroll: { readonly view: ScrollView; readonly top: number } | undefined;
+	/** Rows of the last frame cut to its width; a scroll shows most of them again. */
+	#fittedRows = new Map<string, string>();
+	/** Whether anything beside the primary scroll view may have changed since the last frame. */
+	#contentChanged = true;
 	private readonly implicitDocument: Component;
 	private readonly implicitScrollView: ScrollView;
 	private readonly flashes: AltScreenFlashContainer;
@@ -261,6 +332,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		options: TuiAltScreenOptions = {},
 	) {
 		super(terminal, showHardwareCursor, logDirectory);
+		this.setMinRenderInterval(1000 / this.maxRenderFps);
 		this.implicitDocument = {
 			render: (width) => super.render(width),
 			handleMouse: (event) => super.handleMouse(event),
@@ -289,6 +361,40 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 
 	get isFollowingOutput(): boolean {
 		return this.getPrimaryScrollView().isFollowingEnd;
+	}
+
+	/** Frames per second this screen renders at most: the display's refresh rate, over SSH also the configured one. */
+	get maxRenderFps(): number {
+		return isSshSession() ? Math.min(this.#refreshRate, this.#sshFpsLimit) : this.#refreshRate;
+	}
+
+	/** Every request but a {@link TRANSCRIPT_RENDER} means anything on the screen may have changed. */
+	override requestRender(force = false, source = "unknown"): void {
+		if (source !== TRANSCRIPT_RENDER) this.#contentChanged = true;
+		super.requestRender(force, source);
+	}
+
+	override renderNow(force = false): void {
+		this.#contentChanged = true;
+		super.renderNow(force);
+	}
+
+	private readonly requestScrollFrame = (): void => this.requestRender(false, TRANSCRIPT_RENDER);
+
+	/** Fullscreen follows the display; over SSH the configured rate, at least 30fps, is an upper limit. */
+	override setMaxRenderFps(fps: number): void {
+		this.#sshFpsLimit = Math.max(30, fps);
+		this.setMinRenderInterval(1000 / this.maxRenderFps);
+	}
+
+	private async followDisplayRefreshRate(): Promise<void> {
+		if (!this.#focused) return;
+		this.#refreshRateReadAt = performance.now();
+		const lookup = ++this.#refreshRateLookup;
+		const refreshRate = (await displayRefreshRate()) ?? DEFAULT_REFRESH_RATE;
+		if (lookup !== this.#refreshRateLookup) return;
+		this.#refreshRate = refreshRate;
+		this.setMinRenderInterval(1000 / this.maxRenderFps);
 	}
 
 	setWheelScrollLines(lines: WheelScrollLines): void {
@@ -356,6 +462,8 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	}
 
 	protected override beforeTerminalStart(): void {
+		this.#focused = true;
+		void this.followDisplayRefreshRate();
 		this.stopSelectionAutoScroll();
 		this.selectionPressActive = false;
 		this.stopScrollbarHover();
@@ -515,17 +623,17 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 
 	scrollBy(lines: number): void {
 		this.getPrimaryScrollView().scrollBy(lines);
-		this.requestRender();
+		this.requestScrollFrame();
 	}
 
 	scrollToTop(): void {
 		this.getPrimaryScrollView().scrollToStart();
-		this.requestRender();
+		this.requestScrollFrame();
 	}
 
 	scrollToBottom(): void {
 		this.getPrimaryScrollView().scrollToEnd();
-		this.requestRender();
+		this.requestScrollFrame();
 	}
 
 	private scrollToPrompt(direction: -1 | 1): void {
@@ -704,6 +812,8 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 
 	private handleViewportInput(data: string): { consume?: boolean } | undefined {
 		if (data === FOCUS_OUT) {
+			this.#focused = false;
+			this.#refreshRateLookup++;
 			const hadActiveSelection = this.selectionPressActive;
 			const hadNonEmptyActiveSelection =
 				hadActiveSelection && selectionBounds(this.selectionAnchor, this.selectionFocus) !== undefined;
@@ -723,7 +833,16 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			this.lastClick = undefined;
 			return { consume: true };
 		}
-		if (data === FOCUS_IN) return { consume: true };
+		if (data === FOCUS_IN) {
+			// The display may have changed while another window had the focus.
+			this.#focused = true;
+			void this.followDisplayRefreshRate();
+			return { consume: true };
+		}
+		// The wheel also reaches a window without the focus, and not every terminal reports that it lost it.
+		if (!isMouseSequence(data) && performance.now() - this.#refreshRateReadAt > REFRESH_RATE_RECHECK_MS) {
+			void this.followDisplayRefreshRate();
+		}
 
 		const wheelEvent = this.parseWheelEvent(data);
 		if (wheelEvent) {
@@ -1003,7 +1122,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		const primary = this.getPrimaryScrollView();
 		if (remaining !== 0 && !seen.has(primary)) primary.scrollBy(remaining);
 		this.updateScrollbarHover(event.x, event.y);
-		this.requestRender();
+		this.requestScrollFrame();
 	}
 
 	private parseSgrMouseEvent(data: string): SgrMouseEvent | undefined {
@@ -1682,13 +1801,38 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		this.paintScreen();
 	}
 
+	/** Has the terminal scroll the rows the primary scroll view moved since the last frame, when that saves writes. */
+	private scrollPainted(layout: LayoutFrame, screen: readonly string[]): RegionScroll | undefined {
+		const view = layout.primaryScrollView;
+		const painted = this.#paintedScroll;
+		if (!view || painted?.view !== view) return undefined;
+		const rect = getScrollViewBox(layout, view)?.clip;
+		if (!rect || rect.x !== 0 || rect.width !== layout.width) return undefined;
+		return scrollRegion(
+			this.previousScreen,
+			screen,
+			{ top: rect.y, height: rect.height },
+			view.scrollTop - painted.top,
+		);
+	}
+
 	private paintScreen(entry?: { mouseSequence: string; disableMouse: string }): void {
 		const width = Math.max(1, this.terminal.columns);
 		const height = Math.max(1, this.terminal.rows);
 		const root = this.layoutRoot ?? this.implicitScrollView;
-		let nextLayout = renderLayoutFrame(root, width, height, () => this.requestRender());
+		const painted = this.currentLayout;
+		const onlyScrolled =
+			!this.#contentChanged && !this.activeSearch && painted?.width === width && painted.height === height;
+		this.#contentChanged = false;
+		let nextLayout = renderLayoutFrame(
+			root,
+			width,
+			height,
+			this.requestScrollFrame,
+			onlyScrolled ? painted : undefined,
+		);
 		if (this.refreshSearch(nextLayout)) {
-			nextLayout = renderLayoutFrame(root, width, height, () => this.requestRender());
+			nextLayout = renderLayoutFrame(root, width, height, this.requestScrollFrame);
 		}
 		let screen = nextLayout.lines.map((line) => line.replace(OSC133_ZONE_PREFIX, ""));
 		screen = this.applySearchHighlights(screen, nextLayout);
@@ -1699,17 +1843,35 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		screen = this.compositeFlashes(screen, width, height);
 
 		const cursorPos = this.extractCursorPosition(screen, height);
+		const lastFitted = this.previousScreenWidth === width ? this.#fittedRows : undefined;
+		const fitted = new Map<string, string>();
 		screen = this.applyLineResets(screen).map((line) => {
-			if (isImageLine(line) || visibleWidth(line) <= width) return line;
-			return sliceByColumn(line, 0, width, true);
+			const row =
+				lastFitted?.get(line) ??
+				(isImageLine(line) || visibleWidth(line) <= width ? line : sliceByColumn(line, 0, width, true));
+			fitted.set(line, row);
+			return row;
 		});
+		this.#fittedRows = fitted;
 
 		const fullRedraw =
 			this.previousScreen.length === 0 || this.previousScreenWidth !== width || this.previousScreenHeight !== height;
-		const imagesNeedRedraw = screen.some(
+		if (fullRedraw && this.previousScreen.length > 0) void this.followDisplayRefreshRate();
+		let imagesNeedRedraw = screen.some(
 			(line, row) =>
 				line !== this.previousScreen[row] && (isImageLine(line) || isImageLine(this.previousScreen[row] ?? "")),
 		);
+		if (!fullRedraw && !imagesNeedRedraw && this.imageProtocol === "kitty") {
+			imagesNeedRedraw = screen.some((line, row) => {
+				if (!isImageLine(line)) return false;
+				const controls = /\x1b_G([^;]*);/.exec(line)?.[1];
+				if (!controls) return false;
+				const rows = Number(/(?:^|,)r=(\d+)(?:,|$)/.exec(controls)?.[1]) || getKittyImageMetadata(line)?.rows || 1;
+				return screen
+					.slice(row, row + rows)
+					.some((coveredLine, offset) => coveredLine !== this.previousScreen[row + offset]);
+			});
+		}
 		const redrawImages = fullRedraw || imagesNeedRedraw;
 		const hadUploadedKittyImages = this.uploadedKittyImages.size > 0;
 		const preparedKittyScreen =
@@ -1731,14 +1893,8 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		}
 		buffer += preparedKittyScreen.evictedImageDeletion;
 
-		// WezTerm erases intersecting Kitty image cells when a later EL clears a covered row.
-		// Only separate clearing from drawing for WezTerm frames that place images; preserve the
-		// existing interleaved output for text-only frames and every other terminal.
-		const clearRowsBeforeKittyImages =
-			redrawImages &&
-			this.imageProtocol === "kitty" &&
-			screen.some(isImageLine) &&
-			(Boolean(process.env.WEZTERM_PANE) || process.env.TERM_PROGRAM?.toLowerCase() === "wezterm");
+		// Kitty placements must follow all row clears and text writes that may cover them.
+		const clearRowsBeforeKittyImages = redrawImages && this.imageProtocol === "kitty" && screen.some(isImageLine);
 		if (clearRowsBeforeKittyImages) {
 			for (let row = 0; row < height; row++) {
 				if (!fullRedraw && !imagesNeedRedraw && screen[row] === this.previousScreen[row]) continue;
@@ -1746,14 +1902,37 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			}
 		}
 
+		const stationaryPlacements = new Map<number, { text: string; sequence: string; column: number }>();
+		if (clearRowsBeforeKittyImages) {
+			for (let row = 0; row < height; row++) {
+				const placement = splitStationaryKittyPlacement(preparedKittyScreen.lines[row] ?? "", width);
+				if (placement) stationaryPlacements.set(row, placement);
+			}
+		}
+		const scroll = redrawImages || hadUploadedKittyImages ? undefined : this.scrollPainted(nextLayout, screen);
+		if (scroll) buffer += scroll.sequence;
+		const shown = scroll?.screen ?? this.previousScreen;
 		// The first written row starts from whatever state the terminal is in and keeps its whole segment reset; a later
 		// row starts from the default state its predecessor left, so it drops the part of the reset that changes nothing.
 		let defaultState = false;
 		for (let row = 0; row < height; row++) {
-			if (!fullRedraw && !imagesNeedRedraw && screen[row] === this.previousScreen[row]) continue;
-			const line = preparedKittyScreen.lines[row] ?? "";
+			if (!fullRedraw && !imagesNeedRedraw && screen[row] === shown[row]) continue;
+			const placement = stationaryPlacements.get(row);
+			if (clearRowsBeforeKittyImages && isImageLine(screen[row] ?? "") && !placement) continue;
+			const line = placement?.text ?? preparedKittyScreen.lines[row] ?? "";
 			buffer += `\x1b[${row + 1};1H${clearRowsBeforeKittyImages ? "" : "\x1b[2K"}${defaultState ? rowFromDefaultState(line) : line}`;
 			defaultState = leavesDefaultState(line, defaultState);
+		}
+		if (clearRowsBeforeKittyImages) {
+			for (let row = 0; row < height; row++) {
+				const placement = stationaryPlacements.get(row);
+				if (placement) buffer += `\x1b[${row + 1};${placement.column + 1}H${placement.sequence}`;
+				else if (isImageLine(screen[row] ?? "")) {
+					const line = preparedKittyScreen.lines[row] ?? "";
+					buffer += `\x1b[${row + 1};1H${defaultState ? rowFromDefaultState(line) : line}`;
+					defaultState = leavesDefaultState(line, defaultState);
+				}
+			}
 		}
 
 		// Anything written above moved the cursor; with nothing written it is still where the last frame put it.
@@ -1786,5 +1965,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		this.previousScreenWidth = width;
 		this.previousScreenHeight = height;
 		this.currentLayout = nextLayout;
+		const scrolled = nextLayout.primaryScrollView;
+		this.#paintedScroll = scrolled && { view: scrolled, top: scrolled.scrollTop };
 	}
 }

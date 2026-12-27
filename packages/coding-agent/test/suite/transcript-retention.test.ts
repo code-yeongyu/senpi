@@ -1,7 +1,15 @@
 import { stripVTControlCharacters } from "node:util";
-import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import {
+	type AssistantMessage,
+	fauxAssistantMessage,
+	type ToolCall,
+	type ToolResultMessage,
+	type UserMessage,
+} from "@earendil-works/pi-ai";
+import {
+	type Component,
 	Container,
+	nextRenderRevision,
 	resetMainScreenHistoryLines,
 	ScrollView,
 	type Terminal,
@@ -11,12 +19,16 @@ import {
 } from "@earendil-works/pi-tui";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ExplorationTranscriptContainer } from "../../src/modes/interactive/components/exploration-transcript-container.ts";
+import { ProgressiveTranscriptContainer } from "../../src/modes/interactive/components/progressive-transcript-container.ts";
+import { ToolExecutionComponent } from "../../src/modes/interactive/components/tool-execution.ts";
 import { DormantTranscriptRun } from "../../src/modes/interactive/components/transcript-run.ts";
+import type { InteractiveMode } from "../../src/modes/interactive/interactive-mode.ts";
 import { explorationSurface, invoke } from "./exploration-surface-harness.ts";
 
 const WIDTH = 120 as const;
 const TURNS = 60 as const;
 const HISTORY_LINES = 40 as const;
+const LIVE_TURNS = 24 as const;
 
 class RecordingTerminal implements Terminal {
 	columns: number = WIDTH;
@@ -44,35 +56,119 @@ class RecordingTerminal implements Terminal {
 
 type Surface = Awaited<ReturnType<typeof explorationSurface>>;
 
+type TurnTool = "bash" | "read";
+
+/**
+ * One turn's messages: a question, a step that calls a tool, its result, and the answer. A live run goes dormant only
+ * when its replay paints the same lines. A bash card paints a duration row, so a live bash turn carries `durationMs`
+ * in its result the way the shell tool does: the replayed card then paints the same row.
+ */
+function turnMessages(turn: number, toolName: TurnTool = "bash", durationMs?: number) {
+	const prompt: UserMessage = {
+		role: "user",
+		content: [{ type: "text", text: `question ${turn}` }],
+		timestamp: turn,
+	};
+	const call: ToolCall = {
+		type: "toolCall",
+		id: `call-${turn}`,
+		name: toolName,
+		arguments: toolName === "bash" ? { command: `echo ${turn}` } : { path: `file-${turn}.txt` },
+	};
+	const step: AssistantMessage = {
+		...fauxAssistantMessage(""),
+		content: [{ type: "text", text: `running step ${turn}` }, call],
+		stopReason: "toolUse",
+	};
+	const result: ToolResultMessage = {
+		role: "toolResult",
+		toolCallId: call.id,
+		toolName,
+		content: [{ type: "text", text: `output ${turn}` }],
+		...(durationMs === undefined ? {} : { details: { durationMs } }),
+		isError: false,
+		timestamp: turn,
+	};
+	const answer: AssistantMessage = { ...fauxAssistantMessage(`answer ${turn}`), stopReason: "stop" };
+	return { prompt, call, step, result, answer };
+}
+
 function appendTurns(surface: Surface): void {
 	const sessionManager = surface.harness.sessionManager;
 	for (let turn = 0; turn < TURNS; turn++) {
-		sessionManager.appendMessage({
-			role: "user",
-			content: [{ type: "text", text: `question ${turn}` }],
-			timestamp: turn,
-		});
-		const call = {
-			type: "toolCall",
-			id: `call-${turn}`,
-			name: "bash",
-			arguments: { command: `echo ${turn}` },
-		} as const;
-		sessionManager.appendMessage({
-			...fauxAssistantMessage(""),
-			content: [{ type: "text", text: `running step ${turn}` }, call],
-			stopReason: "toolUse",
-		});
-		sessionManager.appendMessage({
-			role: "toolResult",
-			toolCallId: call.id,
-			toolName: "bash",
-			content: [{ type: "text", text: `output ${turn}` }],
-			isError: false,
-			timestamp: turn,
-		});
-		sessionManager.appendMessage({ ...fauxAssistantMessage(`answer ${turn}`), stopReason: "stop" });
+		const { prompt, step, result, answer } = turnMessages(turn);
+		for (const message of [prompt, step, result, answer]) sessionManager.appendMessage(message);
 	}
+}
+
+/**
+ * Runs one turn live, the way the interactive mode sees it: the prompt echoed above the run, then the run's events,
+ * each entry appended to the session as the run produces it. `paint` draws a frame while the run is still writing.
+ */
+async function liveTurn(
+	surface: Surface,
+	turn: number,
+	paint: () => void | Promise<void>,
+	toolName: TurnTool = "read",
+): Promise<void> {
+	const sessionManager = surface.harness.sessionManager;
+	const { prompt, call, step, result, answer } = turnMessages(
+		turn,
+		toolName,
+		toolName === "bash" ? 1_000 * (turn + 1) : undefined,
+	);
+	invoke(surface.mode, "addMessageToChat", prompt);
+	await surface.event({ type: "agent_start" });
+	sessionManager.appendMessage(prompt);
+	await surface.event({ type: "message_start", message: step });
+	await surface.event({
+		type: "message_update",
+		message: step,
+		assistantMessageEvent: { type: "toolcall_end", contentIndex: 1, toolCall: call, partial: step },
+	});
+	await surface.event({ type: "message_end", message: step });
+	sessionManager.appendMessage(step);
+	await surface.event({
+		type: "tool_execution_start",
+		toolCallId: call.id,
+		toolName: call.name,
+		args: call.arguments,
+	});
+	await surface.event({
+		type: "tool_execution_end",
+		toolCallId: call.id,
+		toolName: call.name,
+		result: { content: result.content, details: result.details },
+		isError: false,
+	});
+	sessionManager.appendMessage(result);
+	await paint();
+	await surface.event({ type: "message_start", message: answer });
+	await surface.event({ type: "message_end", message: answer });
+	sessionManager.appendMessage(answer);
+	await surface.event({ type: "agent_end", messages: [], willRetry: false });
+}
+
+/**
+ * `agent_end` checks a live run against its replay without returning the promise. The returned function resolves once
+ * every check started so far has finished.
+ */
+function liveRunChecks(mode: InteractiveMode): () => Promise<void> {
+	const check: unknown = Reflect.get(mode, "verifyLiveRun");
+	if (typeof check !== "function") throw new TypeError("Missing interactive method: verifyLiveRun");
+	const started: Promise<void>[] = [];
+	Reflect.set(mode, "verifyLiveRun", (...args: unknown[]) => {
+		const running: Promise<void> = Reflect.apply(check, mode, args);
+		started.push(running);
+		return running;
+	});
+	return async () => {
+		await Promise.all(started.splice(0));
+	};
+}
+
+function toolCards(chat: Container): ToolExecutionComponent[] {
+	return chat.children.filter((child): child is ToolExecutionComponent => child instanceof ToolExecutionComponent);
 }
 
 function dormantRuns(chat: Container): DormantTranscriptRun[] {
@@ -189,6 +285,178 @@ describe("transcript history above the main-screen window", () => {
 
 			// Then: every dormant run was rebuilt from the session entries into exactly the lines the built history shows
 			expect(rebuilt).toBe(await wholeDocument(eager.chat));
+		} finally {
+			lazy.cleanup();
+			eager.cleanup();
+		}
+	});
+});
+
+describe("a segment the main-screen window's top cut in two", () => {
+	it("goes dormant once the top has passed the rest of it", async () => {
+		// Given: a long session resumed on two main screens, with and without dormant history. The top of the window cuts
+		// one resumed turn, so that turn is offered in two parts.
+		const lazy = await explorationSurface();
+		const eager = await explorationSurface();
+		try {
+			appendTurns(lazy);
+			appendTurns(eager);
+			Reflect.apply(Reflect.get(eager.chat, "setMaterializer"), eager.chat, [undefined]);
+			await invoke(lazy.mode, "renderInitialMessages");
+			await invoke(eager.mode, "renderInitialMessages");
+			const screens = [
+				{ surface: lazy, frame: await paintMainScreen(lazy.chat) },
+				{ surface: eager, frame: await paintMainScreen(eager.chat) },
+			] as const;
+			const mountedAfterResume = toolCards(lazy.chat).length;
+
+			// When: later messages push the top forward a few lines at a time, past every resumed turn
+			for (let later = 0; later < HISTORY_LINES; later++) {
+				const message: UserMessage = {
+					role: "user",
+					content: [{ type: "text", text: `later ${later}` }],
+					timestamp: TURNS + later,
+				};
+				for (const { surface, frame } of screens) {
+					invoke(surface.mode, "addMessageToChat", message);
+					frame.tui.renderNow();
+				}
+			}
+			for (const { frame } of screens) frame.tui.stop();
+
+			// Then: no resumed turn is left mounted, the turns the top cut included, and the terminal received the same bytes
+			expect(mountedAfterResume).toBeGreaterThan(0);
+			expect(toolCards(lazy.chat)).toHaveLength(0);
+			expect(toolCards(eager.chat)).toHaveLength(TURNS);
+			expect(screens[0].frame.terminal.output).toBe(screens[1].frame.terminal.output);
+		} finally {
+			lazy.cleanup();
+			eager.cleanup();
+		}
+	});
+});
+
+describe("a run the transcript showed live", () => {
+	/**
+	 * Two main screens that ran the same turns live, each turn painted while it ran and again once it had settled: one
+	 * with dormant history and one with every child kept built. `rebuiltDuring` is a turn that rebuilds the whole
+	 * transcript from the session while its run is still writing. Returns the bytes each terminal received.
+	 */
+	async function liveMainScreens(
+		lazy: Surface,
+		eager: Surface,
+		{ rebuiltDuring, toolName = "read" }: { readonly rebuiltDuring?: number; readonly toolName?: TurnTool } = {},
+	): Promise<{ lazyOutput: string; eagerOutput: string }> {
+		Reflect.apply(Reflect.get(eager.chat, "setMaterializer"), eager.chat, [undefined]);
+		const screens = [
+			{ surface: lazy, frame: await paintMainScreen(lazy.chat), checked: liveRunChecks(lazy.mode) },
+			{ surface: eager, frame: await paintMainScreen(eager.chat), checked: liveRunChecks(eager.mode) },
+		] as const;
+		for (let turn = 0; turn < LIVE_TURNS; turn++) {
+			for (const { surface, frame, checked } of screens) {
+				const paint = async (): Promise<void> => {
+					if (turn === rebuiltDuring) {
+						await invoke(surface.mode, "renderInitialMessages", { clearChat: true });
+						frame.tui.renderNow();
+						await ticks(200);
+					}
+					frame.tui.renderNow();
+				};
+				await liveTurn(surface, turn, paint, toolName);
+				await checked();
+				frame.tui.renderNow();
+			}
+		}
+		for (const { frame } of screens) frame.tui.stop();
+		return { lazyOutput: screens[0].frame.terminal.output, eagerOutput: screens[1].frame.terminal.output };
+	}
+
+	it.each(["read", "bash"] as const)(
+		"goes dormant above the main-screen window like resumed history, paints the same bytes, and rebuilds identical lines (%s turns)",
+		async (toolName) => {
+			// Given: the same turns run live on two main screens, with and without dormant history
+			const lazy = await explorationSurface();
+			const eager = await explorationSurface();
+			try {
+				// When: every turn has been painted; each run's earlier history goes dormant while the run is still writing
+				const { lazyOutput, eagerOutput } = await liveMainScreens(lazy, eager, { toolName });
+
+				// Then: the runs above the kept window are dormant and took their tool cards with them, and the terminal
+				// received exactly the same bytes. A run whose start went stale when history above it went dormant would not
+				// match its replay, so only the first few runs could be dormant.
+				const dormant = dormantRuns(lazy.chat).length;
+				expect(dormant).toBeGreaterThan(LIVE_TURNS / 2);
+				expect(toolCards(lazy.chat)).toHaveLength(LIVE_TURNS - dormant);
+				expect(toolCards(eager.chat)).toHaveLength(LIVE_TURNS);
+				expect(lazyOutput).toBe(eagerOutput);
+
+				// When: the whole document is needed again
+				const rebuilt = await wholeDocument(lazy.chat);
+
+				// Then: every dormant run was rebuilt from the session entries into exactly the lines the built history shows
+				expect(rebuilt).toBe(await wholeDocument(eager.chat));
+			} finally {
+				lazy.cleanup();
+				eager.cleanup();
+			}
+		},
+	);
+
+	it("keeps painting what the built history paints when the transcript is rebuilt while a run is still writing", async () => {
+		// Given: the same turns run live on two main screens, with and without dormant history
+		const lazy = await explorationSurface();
+		const eager = await explorationSurface();
+		try {
+			// When: the transcript is rebuilt in the middle of one run, and the turns go on after it
+			const { lazyOutput, eagerOutput } = await liveMainScreens(lazy, eager, { rebuiltDuring: LIVE_TURNS / 2 });
+
+			// Then: history still goes dormant, the terminal received the same bytes, and nothing is lost or doubled
+			expect(dormantRuns(lazy.chat).length).toBeGreaterThan(0);
+			expect(lazyOutput).toBe(eagerOutput);
+			expect(await wholeDocument(lazy.chat)).toBe(await wholeDocument(eager.chat));
+		} finally {
+			lazy.cleanup();
+			eager.cleanup();
+		}
+	});
+
+	it("comes back for fullscreen and for expanded tool output", async () => {
+		// Given: live turns whose history went dormant on the main screen, and the same turns kept built
+		const lazy = await explorationSurface();
+		const eager = await explorationSurface();
+		try {
+			await liveMainScreens(lazy, eager);
+			const dormantOnMainScreen = dormantRuns(lazy.chat).length;
+
+			// When: fullscreen is chosen and both scroll to the top
+			await new Promise<void>((resolve) => {
+				invoke(lazy.mode, "switchWhenTranscriptReady", "fullscreen", resolve);
+			});
+			const lazyFullscreen = showFullscreen(lazy);
+			const lazyScreens = await switchAndScrollToTop(lazyFullscreen.tui);
+			const eagerFullscreen = showFullscreen(eager);
+			const eagerScreens = await switchAndScrollToTop(eagerFullscreen.tui);
+			lazyFullscreen.tui.stop();
+			eagerFullscreen.tui.stop();
+			lazyFullscreen.document.detachAll();
+			eagerFullscreen.document.detachAll();
+
+			// Then: nothing is dormant any more and every frame, down to the first question, shows what the built history
+			// shows, byte for byte
+			expect(dormantOnMainScreen).toBeGreaterThan(0);
+			expect(dormantRuns(lazy.chat)).toHaveLength(0);
+			expect(lazyScreens).toStrictEqual(eagerScreens);
+			expect(lazyFullscreen.terminal.output).toBe(eagerFullscreen.terminal.output);
+			expect(lazyScreens.at(-1)?.join("\n")).toContain("question 0");
+
+			// When: tool output is expanded
+			invoke(lazy.mode, "setToolsExpanded", true);
+			invoke(eager.mode, "setToolsExpanded", true);
+			const expanded = await wholeDocument(lazy.chat);
+
+			// Then: the cards that were dropped show their results again, the first one included
+			expect(expanded).toContain("output 0");
+			expect(expanded).toBe(await wholeDocument(eager.chat));
 		} finally {
 			lazy.cleanup();
 			eager.cleanup();
@@ -365,6 +633,85 @@ describe("the fullscreen transcript keeps only the rows near its viewport", () =
 		} finally {
 			windowed.tui.stop();
 			reference.tui.stop();
+		}
+	});
+});
+
+describe("far messages in fullscreen", () => {
+	/** Two rows; `held` while it keeps what it rendered. */
+	class HoldingMessage implements Component {
+		held = false;
+		private revision = nextRenderRevision();
+		private label: string;
+		constructor(label: string) {
+			this.label = label;
+		}
+		setLabel(label: string): void {
+			this.label = label;
+			this.invalidate();
+		}
+		render(): string[] {
+			this.held = true;
+			return [this.label, ""];
+		}
+		invalidate(): void {
+			this.held = false;
+			this.revision = nextRenderRevision();
+		}
+		getRenderRevision(): number {
+			return this.revision;
+		}
+	}
+
+	it("hold no rendered output after any frame, however the frame before it came about", () => {
+		const transcript = new ProgressiveTranscriptContainer({
+			tailBudget: 1000,
+			warmChunkSize: 1000,
+			requestRender: () => {},
+			viewport: () => ({
+				scrollTop: view.scrollTop,
+				height: view.viewportHeight,
+				followingEnd: view.isFollowingEnd,
+			}),
+		});
+		const messages = Array.from({ length: 600 }, (_, index) => new HoldingMessage(`message ${index}`));
+		for (const message of messages) transcript.addChild(message);
+		const view = new ScrollView(transcript, { follow: "end", primary: true });
+		const tui = new TuiAltScreen(new RecordingTerminal(), false);
+		tui.setLayoutRoot(view);
+		tui.start();
+		const frame = (step: string): void => {
+			tui.renderNow();
+			const top = view.scrollTop;
+			const end = messages.length * 2;
+			const far = messages.flatMap((message, index) => {
+				const row = index * 2;
+				const near = row > top - 130 && row < top + 160;
+				return message.held && !near && row < end - 200 ? [index] : [];
+			});
+			expect(far, step).toEqual([]);
+		};
+		try {
+			frame("first frame");
+			messages.at(-1)?.setLabel("streamed");
+			frame("the last message grows");
+			messages[5]?.setLabel("changed far away");
+			frame("a far message changes");
+			messages.at(-1)?.setLabel("streamed more");
+			frame("the last message grows again");
+			for (const lines of [-300, -300, 200, -1200, 700]) {
+				view.scrollBy(lines);
+				frame(`scrolled by ${lines}`);
+				messages.at(-1)?.setLabel(`streamed at ${lines}`);
+				frame(`grows after a scroll by ${lines}`);
+			}
+			// The second render finds every message unchanged since the first.
+			transcript.render(WIDTH);
+			transcript.render(WIDTH);
+			messages.at(-1)?.setLabel("streamed after a whole render");
+			frame("rendered outside a frame");
+		} finally {
+			tui.stop();
 		}
 	});
 });

@@ -117,7 +117,10 @@ describe("PTY foreground bash streaming", () => {
 		expect(updates[1]).toMatchObject({
 			details: { progress: { activity: "running scripted output", startedAt: expect.any(Number) } },
 		});
-		expect(streamingResult).toEqual(baselineResult);
+		expect(streamingResult).toEqual({
+			...baselineResult,
+			details: { ...baselineResult.details, durationMs: expect.any(Number) },
+		});
 		expect(resultText(streamingResult)).toContain("first");
 		expect(resultText(streamingResult)).toContain("second");
 	});

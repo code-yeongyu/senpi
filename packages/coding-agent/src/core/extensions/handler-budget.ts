@@ -32,19 +32,38 @@ export type BudgetedHandlerOutcome<T> =
 	| { readonly kind: "released" }
 	| { readonly kind: "yielded" };
 
+interface HeldWait {
+	readonly scope: number;
+	/** Whether the host already reported the handler as still running past its warning. */
+	readonly stalled: () => boolean;
+}
+
 /** Waits on running handlers, tagged with the turn that owns them so a deadline releases only its own turn's waits. */
 export class HeldHandlerWaits {
-	private readonly releases = new Map<(verdict: HandlerStopVerdict) => void, number>();
+	private readonly waits = new Map<(verdict: HandlerStopVerdict) => void, HeldWait>();
 
-	hold(scope: number, release: (verdict: HandlerStopVerdict) => void): () => void {
-		this.releases.set(release, scope);
-		return () => this.releases.delete(release);
+	hold(
+		scope: number,
+		release: (verdict: HandlerStopVerdict) => void,
+		stalled: () => boolean = () => false,
+	): () => void {
+		this.waits.set(release, { scope, stalled });
+		return () => this.waits.delete(release);
 	}
 
 	release(scope: number, verdict: HandlerStopVerdict = "released"): number {
-		const owned = [...this.releases].filter(([, owner]) => owner === scope).map(([release]) => release);
+		return this.releaseWhere((wait) => wait.scope === scope, verdict);
+	}
+
+	/** Moves on from the handlers already reported as stalled; one that is only slow keeps its wait (senpi#9470). */
+	releaseStalled(verdict: HandlerStopVerdict): number {
+		return this.releaseWhere((wait) => wait.stalled(), verdict);
+	}
+
+	private releaseWhere(matches: (wait: HeldWait) => boolean, verdict: HandlerStopVerdict): number {
+		const owned = [...this.waits].filter(([, wait]) => matches(wait)).map(([release]) => release);
 		for (const release of owned) {
-			this.releases.delete(release);
+			this.waits.delete(release);
 			release(verdict);
 		}
 		return owned.length;
@@ -75,6 +94,7 @@ class HandlerWatch {
 	private readonly stop: (verdict: HandlerStopVerdict) => void;
 	private readonly unhold: (() => void) | undefined;
 	private stopped = false;
+	private warned = false;
 	private warnTimer: ReturnType<typeof setTimeout> | undefined;
 	private capTimer: ReturnType<typeof setTimeout> | undefined;
 	/** How far into its budget the handler was when its timers started. */
@@ -84,7 +104,11 @@ class HandlerWatch {
 		this.options = options;
 		this.stop = stop;
 		this.startedAt = options.now();
-		this.unhold = held?.waits.hold(held.scope(), (verdict) => this.end(verdict));
+		this.unhold = held?.waits.hold(
+			held.scope(),
+			(verdict) => this.end(verdict),
+			() => this.warned,
+		);
 	}
 
 	/** Starts the warn and hard-cap timers `elapsedMs` into the handler's budget; a stopped watch starts none. */
@@ -127,6 +151,7 @@ class HandlerWatch {
 	private warn(): void {
 		clearTimeout(this.warnTimer);
 		this.warnTimer = undefined;
+		this.warned = true;
 		this.stall("warn");
 	}
 

@@ -1,5 +1,7 @@
 import { join } from "node:path";
+import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { afterEach, describe, expect, it } from "vitest";
+import { McpEraMemory, trackLegacyInitialize } from "../../src/core/extensions/builtin/mcp/modern/era-memory.ts";
 import { isModernMcpClient } from "../../src/core/extensions/builtin/mcp/modern/request.ts";
 import { EraHarness, readRequestLog, startSwitchingEndpoint } from "./fixtures/era-connection.ts";
 import { MrtrScript, startMrtrServer } from "./fixtures/mrtr-2026-server.ts";
@@ -71,6 +73,29 @@ describe("remembered MCP era (D-36)", () => {
 		expect(modern.discovers).toHaveLength(1);
 		expect(isModernMcpClient(client)).toBe(true);
 	});
+
+	// senpi#4377: one exit on a slow start marks a server as legacy; a modern one must be able to lose that mark.
+	it.each([-32020, -32602, -32601])(
+		"drops the remembered legacy era when initialize is refused with %i",
+		async (code) => {
+			const memory = new McpEraMemory();
+			memory.remember({ kind: "legacy" });
+			const transport: Transport = {
+				start: async () => {},
+				close: async () => {},
+				send: async (message) => {
+					if ("method" in message && "id" in message)
+						transport.onmessage?.({ jsonrpc: "2.0", id: message.id, error: { code, message: "refused" } });
+				},
+			};
+			trackLegacyInitialize(transport, memory);
+			await transport.start();
+			await transport.send({ jsonrpc: "2.0", id: 1, method: "tools/list" });
+			expect(memory.era).toEqual({ kind: "legacy" });
+			await transport.send({ jsonrpc: "2.0", id: 2, method: "initialize", params: {} });
+			expect(memory.era).toBeUndefined();
+		},
+	);
 
 	it("a remembered modern era still sends server/discover on every connect", async () => {
 		const root = await harness.root("modern");

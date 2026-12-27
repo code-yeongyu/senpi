@@ -44,6 +44,12 @@ describe("senpi#8850 background sessions leave no Claude Code session records", 
 		expect(queryOptions({ ephemeralSession: true }).persistSession).toBe(false);
 	});
 
+	it("#given a session that keeps no transcript #when the Claude query options are built #then only its Claude Code names no session (senpi#9755)", () => {
+		const variable = "CLAUDE_CODE_DISABLE_TERMINAL_TITLE";
+		expect(queryOptions({ ephemeralSession: true }).env?.[variable]).toBe("1");
+		expect(queryOptions({}).env?.[variable]).toBeUndefined();
+	});
+
 	it("#given a persisted foreground session #when the Claude query options are built #then the SDK keeps its persisted lineage", () => {
 		expect(queryOptions({}).persistSession).toBeUndefined();
 	});

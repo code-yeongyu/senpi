@@ -1,6 +1,6 @@
 # test/suite
 
-Preferred harness-based coverage for `AgentSession` / `AgentSessionRuntime`, builtin extensions, RPC, goals, loops, and compaction lifecycle. 312 flat files + `regressions/` (own file). Score 20 — largest, highest-fan-in test surface in the package.
+Preferred harness-based coverage for `AgentSession` / `AgentSessionRuntime`, builtin extensions, RPC, goals, loops, and compaction lifecycle.
 
 ## WHERE TO LOOK
 
@@ -20,27 +20,28 @@ Local `README.md` carries the same harness/faux-provider rules; keep both in syn
 
 ## CONVENTIONS
 
-- Broad lifecycle and characterization tests go here flat; issue regressions go to `regressions/`. Nothing else nests.
+- Broad lifecycle and characterization tests go here flat; issue regressions go to `regressions/`. Only support code nests elsewhere (`helpers/`, `fakes/`, `fixtures/`).
 - Support modules are `*-harness.ts` / `*-support.ts` / `*-fixtures.ts` siblings (never `.test.ts`) and export their helpers directly rather than hiding behind one fixture API.
 - Harnesses inject clocks, timers, IDs, model registries, extension APIs, and faux providers. Time-dependent tests use `vi.useFakeTimers` / `advanceTimersByTimeAsync` or deferred promises — never elapsed real time.
 - State machines are asserted via typed terminal reasons, phases, delivery IDs, persisted state, event ordering, and exact call counts — `exactly once` / `at most one` are the load-bearing invariants for recovery ticks, coalesced due work, wakeups, and fallback transitions.
-- Config-reload timing tests use dynamic `import()` after env setup because timing config is read at module evaluation. This is the documented exception to the repo's top-level-import rule.
 
 ## ANTI-PATTERNS
 
 - Never extend `test/test-harness.ts` (legacy) when `harness.ts` has the capability.
 - Never introduce sleeps, polling, or real-clock assertions here; the suite's whole value is deterministic scheduling.
-- Do not reuse a captured `pi` / command context after `newSession`, `fork`, `switchSession`, or `reload` — `goal-ticker-stale-context.test.ts` and `stale-extension-context-*` exist because that broke in production.
+- Do not reuse a captured `pi` / command context after `newSession`, `fork`, `switchSession`, or `reload` — `goal-ticker-stale-context.test.ts` and `regressions/stale-extension-context-after-session-replacement.test.ts` exist because that broke in production.
 - Goal schemas and guidance stay budget-free; legacy budget metadata is migrated away, never resurrected.
 - Do not verify protocol behavior by filename or shape guessing; compare against the generated manifests.
 
 ## HOTSPOTS
 
-`agent-session-compaction.test.ts` (2,214 LOC), `config-reload-extension.test.ts` (1,587), `goal-extension.test.ts` (1,081), `goal-store.test.ts` (956), `goal-monitor-continuation.test.ts` (952), `loop-scheduler.test.ts` (930), `gpt-apply-patch-extension.test.ts` (858), `loop-extension.test.ts` (789), `agent-session-queue.test.ts` (778), `retry-fallback-engine.test.ts` (743). `harness.ts` is the convergence point — changes there ripple across ~250 files.
+`harness.ts` is the convergence point: this suite and hundreds of regression tests import it, so run both directories after changing it.
 
 ## COMMANDS
 
+The `test` script already passes `--run`; Vitest rejects a second one.
+
 ```bash
-bun run --cwd packages/coding-agent test --run test/suite/<file>.test.ts
-bun run --cwd packages/coding-agent test --run test/suite   # whole suite dir
+bun run --cwd packages/coding-agent test test/suite/<file>.test.ts
+bun run --cwd packages/coding-agent test test/suite   # whole suite dir
 ```

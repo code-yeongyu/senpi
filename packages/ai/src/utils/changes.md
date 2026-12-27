@@ -1,3 +1,131 @@
+## 2026-12-27 - The error of an ended empty reply is retryable (oh-my-openagent#18035)
+
+### What changed
+
+- `packages/ai/src/utils/retry.ts`, `packages/ai/src/utils/empty-response-errors.ts`: `MAX_EMPTY_THINKING_BLOCKS` and `EMPTY_THINKING_RUN_ERROR`; the classifier retries it.
+
+### Why
+
+- A second attempt usually answers.
+
+### Why an extension could not handle it
+
+- The classifier is shared by every retry path.
+
+### Expected merge conflict zones
+
+- LOW: the list of retryable texts.
+
+## 2026-12-27 - A refused forced tool choice is recognised with an article (senpi#9834)
+
+### What changed
+
+- `tool-choice-fallback.ts`: `isForcedToolChoiceUnsupportedError` also matches "does not support a forced tool_choice".
+
+### Why
+
+- A proxy words its refusal that way, so the request was never retried without `tool_choice`.
+
+### Why an extension could not handle it
+
+- The refusal is read and retried inside the provider.
+
+### Expected merge conflict zones
+
+- LOW: the patterns in `isForcedToolChoiceUnsupportedError`.
+
+## 2026-11-30 - Preserve the Chat Completions Google signature in assistant frames
+
+### What changed
+
+- `packages/ai/src/utils/assistant-message-frame.ts`: keep the separate signature in tool start and end frames and apply the authoritative end value during recovery.
+
+### Why
+
+- `packages/ai/src/utils/assistant-message-frame.ts`: restoring a tool call from progress frames must not lose the signature, including when it arrived late.
+
+### Why an extension could not handle it
+
+- `packages/ai/src/utils/assistant-message-frame.ts`: the frame codec controls which tool-call fields survive recovery.
+
+### Expected merge conflict zones
+
+- `packages/ai/src/utils/assistant-message-frame.ts`: tool-call frame encoding and reduction.
+
+## 2026-11-25 - Gemini MALFORMED_RESPONSE is retried (senpi#7437, senpi#7436)
+
+### What changed
+
+- `packages/ai/src/utils/retry.ts`: `Provider stopped with: MALFORMED_RESPONSE` is added to the retryable provider error patterns. `Provider stopped with: MALFORMED_FUNCTION_CALL` stays non-retryable.
+
+### Why
+
+- senpi#7436. `MALFORMED_RESPONSE` is an intermittent server-side failure; the same request usually succeeds on the next attempt, and in observed cases the message carries no content. The text only comes from the two Google adapters, so the pattern does not widen the classifier for other providers.
+
+### Why an extension could not handle it
+
+- The classifier is a module-level pattern list used by the agent loop and the turn retry; no extension hook can contribute patterns to it.
+
+### Expected merge conflict zones
+
+- LOW: one added entry next to `Credential store is busy: lock` in `RETRYABLE_PROVIDER_ERROR_PATTERN`.
+
+## 2026-12-25 - Retained usage is told from new usage by order (senpi#9666)
+
+### What changed
+
+- `packages/ai/src/utils/estimate.ts`: after a summary with `retainedAnswers`, `estimateContextTokens` passes that many usage-reporting answers and ignores the times of the retained part. `reportsContextUsage` names what counts as such an answer.
+
+### Why
+
+- The clock can move back between a retained answer and the summary. Its usage from before the compaction then looked current, and the request was refused as too large.
+
+### Why an extension could not handle it
+
+- The estimate runs inside the provider layer, before the request.
+
+### Expected merge conflict zones
+
+- LOW: `getLastAssistantUsageInfo` in `estimate.ts`.
+
+## 2026-12-22 - Claude 5.6 sampling, forced tool choice and retry rules (senpi#9393)
+
+### What changed
+
+- `packages/ai/src/utils/claude-sampling.ts`: Sonnet 5.6 rejects sampling parameters.
+- `packages/ai/src/utils/prompt-cache-ttl.ts`: Opus 5.6 and Sonnet 5.6 reject forced tool use.
+- `packages/ai/src/utils/retry.ts`: `schema_enforcement_failed` is retryable.
+
+### Why
+
+- Each of these requests returns 400 on 5.6, or can succeed on a new attempt.
+
+### Why an extension could not handle it
+
+- These helpers decide the request body and the retry class inside the provider layer.
+
+### Expected merge conflict zones
+
+- LOW: one predicate or pattern in each file.
+
+## 2026-12-21 - Forced tool_choice stream-error diagnostic and refusal memory export (senpi#9386)
+
+### What changed
+
+- `packages/ai/src/utils/tool-choice-fallback.ts`: added `FORCED_TOOL_CHOICE_STREAM_ERROR_DIAGNOSTIC`, `observeStreamErrors`, `recordForcedToolChoiceStreamError`, `hasForcedToolChoiceStreamError`, and `rememberForcedToolChoiceRefusal`.
+
+### Why
+
+- Session-layer recovery needs to identify forced-`tool_choice` post-content stream failures without regex-guessing generic server error text, and to remember the model in `forcedToolChoiceRefusals` only after an unforced same-model retry succeeds.
+
+### Why an extension could not handle it
+
+- `forcedToolChoiceRefusals` and the forced-choice fallback contract live in `packages/ai/src/utils/tool-choice-fallback.ts`, shared by all provider adapters and `todotools`.
+
+### Expected merge conflict zones
+
+- LOW: additive exports in `packages/ai/src/utils/tool-choice-fallback.ts`.
+
 ## 2026-12-21 - Cache validators for TypeBox Unsafe tool schemas across sessions (senpi#9350)
 
 ### What changed

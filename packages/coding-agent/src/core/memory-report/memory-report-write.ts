@@ -2,6 +2,7 @@ import { mkdir, rename, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { writeHeapSnapshot } from "node:v8";
+import { sessionArtifactsDir } from "../session-artifacts.ts";
 import { buildMemoryReport, readMainThreadMemory } from "./memory-report-build.ts";
 import { readFootprintRegions } from "./memory-report-regions.ts";
 import {
@@ -24,8 +25,7 @@ export function memoryReportDir(sessionFile: string | undefined, sessionId?: str
 		const suffix = sessionId === undefined ? "" : `-${sessionId}`;
 		return join(tmpdir(), `senpi-memory-report-${process.pid}${suffix}`);
 	}
-	const base = sessionFile.endsWith(".jsonl") ? sessionFile.slice(0, -".jsonl".length) : sessionFile;
-	return join(`${base}-artifacts`, "memory");
+	return join(sessionArtifactsDir(sessionFile), "memory");
 }
 
 /**

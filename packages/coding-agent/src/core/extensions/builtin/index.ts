@@ -48,6 +48,7 @@ import piRulesExtension from "./rules/index.ts";
 import scheduleExtension from "./schedule/index.ts";
 import serviceTierExtension from "./service-tier.ts";
 import sessionLivenessExtension from "./session-liveness/index.ts";
+import slowCommandReminderExtension from "./slow-command-reminder/index.ts";
 import terminalExtension from "./terminal/index.ts";
 import todowriteExtension from "./todotools/index.ts";
 import toolPairGuardExtension from "./tool-pair-guard/index.ts";
@@ -121,6 +122,8 @@ export const builtinExtensions: BuiltinExtensionFactory[] = [
 	// Terminal follows bash-timeout so its injected default reaches the PTY bash, and follows
 	// anthropic-bash so mutual-exclusion (companion step-aside) is evaluated after it registers.
 	{ id: "terminal", factory: terminalExtension },
+	// Only listens to finished executions, whichever extension owns the command tool, so order is not load-bearing.
+	{ id: "slow-command-reminder", factory: slowCommandReminderExtension },
 	// Beside terminal, the main host of its jobs; terminal reaches it only through the session registry, so order is not load-bearing.
 	{ id: "job-widgets", factory: jobWidgetsExtension },
 	{ id: "tool-pair-guard", factory: toolPairGuardExtension },

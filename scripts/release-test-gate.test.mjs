@@ -56,9 +56,22 @@ describe("planCiEvidence (senpi#2943)", () => {
 		assert.equal(planCiEvidence({ sha: "c1", checkRuns: [checkRun("c0", "completed", "success")] }).action, "wait");
 	});
 
-	it("uses the newest run when CI ran more than once on the sha", () => {
-		const checkRuns = [checkRun("c1", "completed", "failure"), checkRun("c1", "completed", "success")];
-		assert.equal(planCiEvidence({ sha: "c1", checkRuns }).action, "reuse");
+	// senpi#9425: a push run and a checkpoint run test the same commit in separate groups.
+	it("stops on a red run whatever another run on the sha says, in either order", () => {
+		const red = { ...checkRun("c1", "completed", "failure"), workflowStatus: "completed", workflowConclusion: "failure" };
+		for (const other of [checkRun("c1", "completed", "success"), checkRun("c1", "in_progress"), supersededFanIn("c1")]) {
+			assert.equal(planCiEvidence({ sha: "c1", checkRuns: [red, other] }).action, "stop");
+			assert.equal(planCiEvidence({ sha: "c1", checkRuns: [other, red] }).action, "stop");
+		}
+	});
+
+	it("waits when a failed run beside a green one may still turn out cancelled", () => {
+		const unsettled = { ...checkRun("c1", "completed", "failure"), workflowStatus: "in_progress", workflowConclusion: null };
+		assert.equal(planCiEvidence({ sha: "c1", checkRuns: [unsettled, checkRun("c1", "completed", "success")] }).action, "wait");
+	});
+
+	it("reuses a green run beside a cancelled one, which is not red", () => {
+		assert.equal(planCiEvidence({ sha: "c1", checkRuns: [supersededFanIn("c1"), checkRun("c1", "completed", "success")] }).action, "reuse");
 	});
 });
 
