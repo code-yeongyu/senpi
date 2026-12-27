@@ -23,7 +23,7 @@ import { parseCwd } from "./session-holder-records.ts";
  * create where a filesystem has no hard links), so it holds on win32 too.
  */
 
-const START_CLAIM = "start.claim";
+export const START_CLAIM = "start.claim";
 // A claim not refreshed this long belongs to a start that is stopped or whose event loop is blocked, and no longer keeps
 // others out. A start whose loop runs keeps refreshing, so it stays the claimant however long it loads. Breaking an
 // expired claim is safe: a claimant that finds its claim gone re-checks after publishing (`holdSessionFile`).

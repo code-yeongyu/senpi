@@ -6,6 +6,7 @@ import { errorCode } from "./extensions/builtin/terminal/lease-file.ts";
 import {
 	claimSessionStart,
 	liveSessionHolders,
+	provesSessionHolder,
 	type SessionHolder,
 	type SessionHolderProbes,
 } from "./session-holders.ts";
@@ -173,11 +174,15 @@ export async function stopSessionHolders(
 	timeoutMs = 10_000,
 ): Promise<boolean> {
 	const confirmedPids = new Set(confirmed.map(({ pid }) => pid));
-	const current = (await foreignSessionHolders(sessionFile, undefined, { markUnproven: true })).filter(({ pid }) =>
+	const path = resolveMovedPath(sessionFile);
+	const id = await sessionIdFromFile(path);
+	const current = (await foreignSessionHolders(sessionFile, id, { markUnproven: true })).filter(({ pid }) =>
 		confirmedPids.has(pid),
 	);
 	if (takeOverRefusal(current) !== undefined) return false;
 	for (const { pid } of current) {
+		// Another process may wear the pid by now: nothing is sent without a proof taken right here (senpi#9857).
+		if (id === undefined || !(await provesSessionHolder(path, id, pid))) return false;
 		try {
 			process.kill(pid, "SIGTERM");
 		} catch (cause) {

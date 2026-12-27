@@ -1,3 +1,22 @@
+## 2026-12-27 - Terminal leases and reclaim locks compare the kernel start stamp first (senpi#9680)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/terminal/process-identity.ts`: `ownProcessRecord`, `sameRecordedStart` and `sameStartSinceBoot`.
+- `packages/coding-agent/src/core/extensions/builtin/terminal/lease-file.ts`, `packages/coding-agent/src/core/extensions/builtin/terminal/manifest-lease.ts`: records carry `exactStart`, and it decides alone where both sides have one. Records without it are also compared by their start since the boot.
+
+### Why
+
+- The same clock step made a live terminal's lease look abandoned.
+
+### Why an extension could not handle it
+
+- This is the builtin extension that owns the leases.
+
+### Expected merge conflict zones
+
+- LOW: `reclaimLockState` and `classifyLease`.
+
 ## 2026-12-27 - Sessions on a shared MCP connection use its one refreshed list (oh-my-openagent#18050)
 
 ### What changed

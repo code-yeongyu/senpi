@@ -103,25 +103,28 @@ export function sessionHeldCheck(
 	let processStarts: Promise<ReadonlyMap<number, number> | undefined> | undefined;
 	const pidStarts = new Map<number, Promise<number | undefined>>();
 	const observedStarts = new Map<number, number | undefined>();
+	const startOf = (pid: number): Promise<number | undefined> => {
+		let probe = pidStarts.get(pid);
+		if (!probe) {
+			probe = (async () => {
+				if (process.platform !== "linux") processStarts ??= readProcessStarts();
+				const starts = await processStarts;
+				const start = starts?.get(pid) ?? (await readProcessStartMs(pid));
+				observedStarts.set(pid, start);
+				return start;
+			})();
+			pidStarts.set(pid, probe);
+		}
+		return probe;
+	};
 	return async (sessionFile, sessionId) => {
 		const holders = await foreignSessionHolders(sessionFile, sessionId, {
 			holderEnded: (generation) => holderGenerationEnded(generation),
-			readProcessStartMs: (pid) => {
-				let probe = pidStarts.get(pid);
-				if (!probe) {
-					probe = (async () => {
-						if (process.platform !== "linux") processStarts ??= readProcessStarts();
-						const starts = await processStarts;
-						const start = starts?.get(pid) ?? (await readProcessStartMs(pid));
-						observedStarts.set(pid, start);
-						return start;
-					})();
-					pidStarts.set(pid, probe);
-				}
-				return probe;
-			},
+			readProcessStartMs: startOf,
 		});
 		if (holders.length === 0) return;
+		// The daemon's own generations are told apart by these starts; a holder proven by its stamp had none read yet.
+		await Promise.all(holders.map(({ pid }) => startOf(pid)));
 		daemonPids ??= resolveDaemonPids?.(observedStarts) ?? Promise.resolve([]);
 		const family = await daemonPids;
 		const foreign = holders.filter((holder) => !family.includes(holder.pid));

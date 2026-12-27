@@ -1,3 +1,60 @@
+## 2026-12-27 - A host that is shutting down is not taken for gone after a clock step (senpi#9680)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/host-ensure-stop.ts`, `packages/coding-agent/src/modes/rpc/host-stop-drain.ts`: `resolvePidFileOwnership` and `exitedNow` ask the kernel start stamp first.
+- `packages/coding-agent/src/modes/rpc/session-held.ts`: the start of every holder is read for the daemon's own generations, because a holder proven by its stamp no longer has it read on the way.
+
+### Why
+
+- Both compared wall-clock start times, which move when the clock is set.
+
+### Why an extension could not handle it
+
+- Host lifecycle runs before and outside any session.
+
+### Expected merge conflict zones
+
+- LOW: the holder probe in `sessionHeldCheck`.
+
+## 2026-12-25 - Record normalization skips change bookkeeping the writer never reads (senpi#9867)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/json-normal-value.ts`: `normalizeJsonValue(input, { trackChanged: false })` walks the value without per-key property-descriptor, prototype and extra-own-key checks and reports `changed: false`; plain keys are assigned instead of defined (a `__proto__` key is still defined).
+- `packages/coding-agent/src/modes/rpc/session-event-writer.ts`: `enqueue` normalizes each record with that option.
+
+### Why
+
+- Every streamed update copied the growing record with the bookkeeping that only decides `changed`, which the writer ignores; the returned value and its line are identical.
+
+### Why an extension could not handle it
+
+- Record acceptance and normalization belong to the RPC event writer.
+
+### Expected merge conflict zones
+
+- LOW: `visit` in `json-normal-value.ts`, the `normalizeJsonValue` call in `enqueue`.
+
+## 2026-12-25 - A late client's replay lines are built when it reads them (senpi#9866)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/legacy-replay-store.ts`: the legacy replay store keeps the writer's normalized record and builds its JSON line on the first cursor or resync read; a superseded delta still shrinks to its delta-only line when the newer record arrives.
+- `packages/coding-agent/src/modes/rpc/session-event-fanout.ts`, `packages/coding-agent/src/modes/rpc/session-event-writer-destinations.ts`: `rememberSnapshot` no longer takes a prebuilt line.
+
+### Why
+
+- Every streamed update serialized the whole growing assistant message twice (the cumulative line and the delta-only line) for a terminal that had no client attached; both existed only for a client that attaches in the middle of an answer.
+
+### Why an extension could not handle it
+
+- Record retention and serialization belong to the RPC event writer, below the extension API.
+
+### Expected merge conflict zones
+
+- LOW: `remember` and the snapshot helpers in `legacy-replay-store.ts`, and the `rememberSnapshot` call in `session-event-writer-destinations.ts`.
+
 ## 2026-12-27 - Block metadata is read by field, whatever else its record carries (senpi#9853)
 
 ### What changed
