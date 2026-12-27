@@ -355,6 +355,51 @@ describe("config reload watch engine", () => {
 		expect(source.watchedPaths()).not.toContain(removable);
 	});
 
+	it("asks each filter for its own kind of path, and still reports a tracked file neither admits any more", () => {
+		vi.useFakeTimers();
+		tempDir = mkdtempSync(join(tmpdir(), "senpi-config-reload-watch-"));
+		const demo = join(tempDir, "demo");
+		const logs = join(demo, "logs");
+		mkdirSync(logs, { recursive: true });
+		writeFileSync(join(demo, "SKILL.md"), "skill");
+		writeFileSync(join(logs, "run.log"), "one");
+		const source = eventSource();
+		const onRealChange = vi.fn();
+		const hashed: string[] = [];
+		let open = true;
+		createEngine({
+			targets: [
+				{
+					id: "skills",
+					kind: "dir-recursive",
+					path: tempDir,
+					filter: (path) => open && path.endsWith("SKILL.md"),
+					directoryFilter: (path) => open && path === "demo",
+				},
+			],
+			subscribe: source.subscribe,
+			onRealChange,
+			hashFile: (path) => {
+				hashed.push(path);
+				return sha256(readFileSync(path, "utf8"));
+			},
+		});
+		expect(source.watchedPaths()).toEqual([tempDir, demo]);
+		expect(hashed).toEqual([join(demo, "SKILL.md")]);
+
+		open = false;
+		rmSync(demo, { recursive: true });
+		source.emit("demo");
+		vi.advanceTimersByTime(200);
+
+		expect(onRealChange).toHaveBeenCalledExactlyOnceWith({
+			changedPaths: [join(demo, "SKILL.md")],
+			created: [],
+			deleted: [join(demo, "SKILL.md")],
+		});
+		expect(source.watchedPaths()).toEqual([tempDir]);
+	});
+
 	it("reports only explicit dot-directory creation and deletion", () => {
 		vi.useFakeTimers();
 		tempDir = mkdtempSync(join(tmpdir(), "senpi-config-reload-watch-"));

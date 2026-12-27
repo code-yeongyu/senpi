@@ -2979,6 +2979,8 @@ pi.events.emit("my:event", { ... });
 
 Senpi's default-on `config-reload` builtin watches configured global surfaces and trusted project-local `.senpi` surfaces. A real content change requests the normal full session reload when the agent is idle; busy or compacting sessions defer it until a safe idle edge. When an extension vetoes the reload through `session_before_reload` (for example while subagents it owns are still running), the change also defers quietly: one `Hot-reload deferred: <reason>` notice per distinct veto reason, silent retries on later idle edges plus a periodic veto recheck, and the usual `Hot-reloading:`/`Hot-reloaded:` notifications only once the veto clears and the reload actually runs. Parseable built-in files (`settings.json`, `models.json`, and `keybindings.json`) are validated before reload, so a rejected edit keeps the running configuration active.
 
+In a skills folder, only what decides the skills counts: each `SKILL.md`, a Markdown skill directly in the folder, and `.gitignore`, `.ignore` or `.fdignore`. Other files in a skill's folder, such as logs, references and scripts, reload nothing, and nothing below a folder that holds a `SKILL.md` is watched.
+
 On macOS, a watch target that names its entries (the JSON files, a missing `.senpi` directory, or a `config-watch:register` target with literal filters) is checked by a `stat` of those paths once per second instead of a directory watch, so a change to them is noticed up to a second later. macOS serves a directory watch every change in the whole tree below it, which made each session pay for every write in the project.
 
 > **Cost on a multi-session host:** the watcher runs per session. Each session's `config-reload` instance lazily spawns one
