@@ -84,7 +84,7 @@ function isOffset(value: unknown): boolean {
 }
 
 function textOfBlock({ content }: DeclaringMessage, index: number): string | undefined {
-	if (typeof content === "string") return content;
+	if (typeof content === "string") return index === 0 ? content : undefined;
 	const block = content[index];
 	return block?.type === "text" ? block.text : undefined;
 }

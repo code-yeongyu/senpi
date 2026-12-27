@@ -214,6 +214,19 @@ describe("text two messages declare", () => {
 		expect(textOf(sent[2])).toContain(OUTPUT);
 	});
 
+	it("stays whole when a message declares a block its plain text does not have", () => {
+		const plain = (text: string, block?: number): Message => ({
+			role: "user",
+			content: text,
+			details: {
+				repeatableText: [{ source: "eval cell c1", start: 0, length: text.length, ...(block && { block }) }],
+			},
+			timestamp: 1,
+		});
+
+		expect(projectRepeatedText([plain(OUTPUT), plain(OUTPUT, 1)]).map(textOf)).toEqual([OUTPUT, OUTPUT]);
+	});
+
 	// Other lanes, compaction summaries and side queries cut or drop messages after these conversions.
 	it("stays whole in both copies when the messages are only converted", () => {
 		const messages = [assistant("p1"), peek("p1"), notice()];

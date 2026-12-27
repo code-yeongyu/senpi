@@ -6,6 +6,11 @@ import { loadAnthropicSubscriptionProviderSettingsFromDisk, resolveCompactionOwn
 /** How many messages a session had while Claude Code owned compaction: its copy of them may be summarized. */
 const ownedByClaudeCode = new Map<string, number>();
 
+/** senpi compacted the session: Claude Code starts a new copy of the conversation from senpi's messages. */
+export function forgetClaudeCodeOwnership(sessionId: string): void {
+	ownedByClaudeCode.delete(sessionId);
+}
+
 /**
  * The messages as this lane sends them, and as the restart binding hashes them. With `compactionOwner: "sdk"` Claude Code
  * summarizes its own copy of the conversation, so an earlier text may be gone there: every copy goes out whole. Once the

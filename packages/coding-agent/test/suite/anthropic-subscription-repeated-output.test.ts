@@ -26,6 +26,7 @@ import {
 	emit,
 	fakeExtension,
 	residentEntry,
+	SESSION_ID,
 	sessionFixture,
 } from "../helpers/anthropic-subscription-restart-fixture.ts";
 import { sentByLane, TEST_MODEL } from "../helpers/anthropic-subscription-sent-messages.ts";
@@ -137,6 +138,22 @@ describe("a peeked cell's notice on the Claude subscription lane", () => {
 			false,
 		]);
 		expect(whole(sentOncePerRequest(messages, "another", process.cwd()))).toEqual([true, false, false, false, false]);
+	});
+
+	it("sends a repeat once again after senpi compacted what Claude Code had before", async () => {
+		const { sessionFile, branch } = sessionFixture();
+		const notice: Message = { ...carrying("Detached eval cell c1 (js) completed."), role: "user", timestamp: 1 };
+		const extension = fakeExtension(branch);
+		registerSessionRegistry(extension.api);
+
+		vi.stubEnv("SENPI_CLAUDE_SDK_OAUTH_COMPACTION_OWNER", "sdk");
+		sentOncePerRequest([notice, assistant(), notice, assistant()], SESSION_ID, process.cwd());
+		vi.stubEnv("SENPI_CLAUDE_SDK_OAUTH_COMPACTION_OWNER", "senpi");
+		const compacted = { type: "session_compact", accepted: true };
+		await emit(extension.handlers, "session_compact", compacted, context(sessionFile, branch));
+
+		const sent = sentOncePerRequest([notice, assistant(), notice], SESSION_ID, process.cwd());
+		expect(sent.filter((message) => JSON.stringify(message.content).includes("row 3 of"))).toHaveLength(1);
 	});
 
 	it("keeps the whole output of a repeated peek for a request that must recover it", async () => {
