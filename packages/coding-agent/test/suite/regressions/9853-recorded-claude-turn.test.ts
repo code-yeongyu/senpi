@@ -102,4 +102,4 @@ it("keeps the compact state through a recorded Claude turn that thinks and then 
 	} finally {
 		server.close();
 	}
-}, 600_000);
+});
