@@ -3314,17 +3314,9 @@
       "class": "constant",
       "reason": "value computed or aliased at load; never written after load"
     },
-    "packages/coding-agent/src/core/compaction/compaction.ts#tokenEstimateCache": {
+    "packages/coding-agent/src/core/compaction/compaction.ts#estimateTokens": {
       "class": "per-copy-safe",
-      "reason": "derived-value cache; a split only recomputes or misses"
-    },
-    "packages/coding-agent/src/core/compaction/estimate-cache-key.ts#TRANSIENT": {
-      "class": "constant",
-      "reason": "unique sentinel symbol, never mutated; compared only by code of the same copy"
-    },
-    "packages/coding-agent/src/core/compaction/estimate-cache-key.ts#bunHash": {
-      "class": "constant",
-      "reason": "value computed or aliased at load; never written after load"
+      "reason": "facts read from this copy's own message objects; a split only reads a message once more"
     },
     "packages/coding-agent/src/core/compaction/ideal-compaction-settings.ts#DEFAULT_IDEAL_COMPACTION_SETTINGS": {
       "class": "constant",
@@ -3333,10 +3325,6 @@
     "packages/coding-agent/src/core/compaction/overflow-retry.ts#cutOrigins": {
       "class": "per-copy-safe",
       "reason": "provenance of this copy's own bound output, read only by the same copy's summary serializer"
-    },
-    "packages/coding-agent/src/core/compaction/overflow-retry.ts#wireEstimateCache": {
-      "class": "per-copy-safe",
-      "reason": "derived-value cache; a split only recomputes or misses"
     },
     "packages/coding-agent/src/core/compaction/stream-watchdog.ts#BUDGET_TRIP": {
       "class": "constant",
@@ -3349,6 +3337,10 @@
     "packages/coding-agent/src/core/compaction/stream-watchdog.ts#IDLE_TRIP": {
       "class": "constant",
       "reason": "value computed or aliased at load; never written after load"
+    },
+    "packages/coding-agent/src/core/compaction/wire-tokens.ts#estimateWireTokens": {
+      "class": "per-copy-safe",
+      "reason": "facts read from this copy's own message objects; a split only reads a message once more"
     },
     "packages/coding-agent/src/core/config-reference-env.ts#warnedVariables": {
       "class": "per-copy-safe",
@@ -4268,6 +4260,10 @@
     "packages/coding-agent/src/core/extensions/builtin/compaction/openai-remote-timeout.ts#NEXT_STEP_TEXT": {
       "class": "constant",
       "reason": "lookup data literal; never written after load"
+    },
+    "packages/coding-agent/src/core/extensions/builtin/compaction/orchestration.ts#textPartTokens": {
+      "class": "per-copy-safe",
+      "reason": "facts read from this copy's own message objects; a split only reads a message once more"
     },
     "packages/coding-agent/src/core/extensions/builtin/compaction/prompts.ts#MERGED_COMPACTION_PROMPT_USER": {
       "class": "constant",
@@ -7199,6 +7195,14 @@
     "packages/coding-agent/src/core/memory-report/memory-report-registry.ts#RESERVED_MEMORY_REPORT_KEYS": {
       "class": "constant",
       "reason": "lookup collection filled at load; never written after load"
+    },
+    "packages/coding-agent/src/core/message-facts.ts#facts": {
+      "class": "per-copy-safe",
+      "reason": "the fact tables of this copy; an edit declared here reaches every fact this copy hands out, and a split holds its own facts of its own messages"
+    },
+    "packages/coding-agent/src/core/message-facts.ts#observer": {
+      "class": "per-copy-safe",
+      "reason": "the observer of this copy's own kept facts, set only by the test suite; a split leaves the other copy unobserved"
     },
     "packages/coding-agent/src/core/model-change-origin.ts#SDK_MODEL_CHANGE": {
       "class": "constant",

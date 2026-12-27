@@ -29,6 +29,16 @@
       "description": "Minimal prefix removal preserves the latest request even below its cost"
     },
     {
+      "id": "message-facts",
+      "spec": "specs/tla/message-facts.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/message-facts.ts",
+        "packages/coding-agent/src/core/session-resident-store.ts",
+        "packages/coding-agent/src/core/extensions/context-dispatch.ts"
+      ],
+      "description": "A total never uses a fact read from text the message no longer holds, across streaming, message_end handlers, idle release and return, secret scrubs and context hooks (#9703)"
+    },
+    {
       "id": "queue-admission",
       "spec": "specs/tla/queue-admission.tla.ts",
       "watch": [

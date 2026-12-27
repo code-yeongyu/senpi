@@ -55,7 +55,7 @@ export {
 	collectEntriesForBranchSummary,
 	compact,
 	DEFAULT_COMPACTION_SETTINGS,
-	estimateTokens,
+	estimateTokensAfresh as estimateTokens,
 	type FileOperations,
 	findCutPoint,
 	findTurnStartIndex,
