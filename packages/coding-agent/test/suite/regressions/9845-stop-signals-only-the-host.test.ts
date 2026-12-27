@@ -40,6 +40,16 @@ async function start(errorOutput: number | "ignore" = "ignore"): Promise<{
 	return { child, pid, record: { pid, processStartTime, ...recordExactStart(pid) } };
 }
 
+/**
+ * A process the kernel stamped later than `earlier`. Two starts can share one tick of the kernel's clock, 10 ms on Linux;
+ * a reused pid cannot, because the first process has to end before its pid is handed out again.
+ */
+async function startAfter(earlier: DaemonPidFile): ReturnType<typeof start> {
+	const next = await start();
+	const sameStamp = earlier.exactStart !== undefined && next.record.exactStart === earlier.exactStart;
+	return sameStamp ? startAfter(earlier) : next;
+}
+
 /** Started the way every build starts a host: its error output is the log of its endpoint. */
 async function startWithLog(log = createHostDaemonPaths({ socket, agentDir: root }).stderrLog) {
 	await mkdir(dirname(log), { recursive: true });
@@ -72,7 +82,7 @@ describe.skipIf(process.platform === "win32")("host stop (senpi#9845)", () => {
 		["--force --all", stopAll, { action: "stopped_all", stopped: [] }],
 	])("%s leaves another process alone that wears the pid of a host that is gone", async (_name, stop, answer) => {
 		const host = await start();
-		const other = await start();
+		const other = await startAfter(host.record);
 		await register({ ...host.record, pid: other.pid });
 
 		expect(await stop()).toMatchObject(answer);
