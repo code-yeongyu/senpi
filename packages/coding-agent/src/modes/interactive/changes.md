@@ -1,3 +1,21 @@
+## 2026-12-28 - An attached terminal hides what is meant for the model only (sisyphuslabs/omo-desktop-app#8998)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/record-renderer.ts`: a custom message with `display: false` and a system message get no row. A shown custom message is drawn like in the ordinary terminal view, also from history, where it was left out.
+
+### Why
+
+- The wake of a finished background terminal stood in the chat with its `<system-reminder>` tags and output.
+
+### Why an extension could not handle it
+
+- The attached view draws the host's records itself.
+
+### Expected merge conflict zones
+
+- LOW: `prepend()`, `put()` and `component()`.
+
 ## 2026-12-25 - Keys typed during a reload reach the composer (senpi#9882)
 
 ### What changed

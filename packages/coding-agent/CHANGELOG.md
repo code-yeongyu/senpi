@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.27-13] - 2026-12-27
 
 ### Breaking Changes
 
@@ -8,7 +8,11 @@
 
 ### Changed
 
+- The compiled binary starts faster: the AWS SDK, the Cursor and Devin transports and the sign-in flows load with their first use ([#PR](https://github.com/code-yeongyu/senpi/pull/PR)) ([#9887](https://github.com/code-yeongyu/senpi/pull/9887))
+
 ### Fixed
+
+- A terminal attached to a running host no longer shows messages that are meant for the model only, such as the wake of a finished background command, and shows visible extension messages in full ([#9889](https://github.com/code-yeongyu/senpi/pull/9889))
 
 ### Removed
 

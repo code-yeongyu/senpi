@@ -1,3 +1,21 @@
+## 2026-12-25 - Bundled providers are registered as loaders (senpi#9887)
+
+### What changed
+
+- `packages/ai/src/api/bedrock-converse-stream.lazy.ts`, `packages/ai/src/api/cursor-agent.lazy.ts`, `packages/ai/src/api/devin-agent.lazy.ts`: `setBedrockProviderModule()`, `setCursorAgentProviderModule()` and `setDevinAgentProviderModule()` also take a function that loads the module, run by the first use. Passing the module itself works as before.
+
+### Why
+
+- Registering a loaded module made every start of the compiled binary evaluate the AWS SDK and the Cursor and Devin transports.
+
+### Why an extension could not handle it
+
+- The provider modules load below the extension API.
+
+### Expected merge conflict zones
+
+- MEDIUM: `setBedrockProviderModule()`; upstream takes only the module.
+
 ## 2026-12-25 - `pi-messages` leaves out a user message's `repeatableText` (senpi#9713)
 
 ### What changed

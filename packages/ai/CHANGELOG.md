@@ -1,10 +1,12 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.27-13] - 2026-12-27
 
 ### Breaking Changes
 
 ### Added
+
+- `setBedrockProviderModule()`, `setCursorAgentProviderModule()` and `setDevinAgentProviderModule()` also take a function that loads the module, so a bundled provider costs nothing until its first request ([#PR](https://github.com/code-yeongyu/senpi/pull/PR)) ([#9887](https://github.com/code-yeongyu/senpi/pull/9887))
 
 ### Changed
 

@@ -1,3 +1,21 @@
+## 2026-12-25 - The binary registers provider loaders (senpi#9887)
+
+### What changed
+
+- `packages/coding-agent/src/bun/runtime-modules.ts`: `registerBunRuntimeModules()` passes loaders for Bedrock, Cursor and Devin.
+
+### Why
+
+- Loading them took about 62 ms of every start.
+
+### Why an extension could not handle it
+
+- It runs before the CLI graph is imported.
+
+### Expected merge conflict zones
+
+- LOW: `registerBunRuntimeModules()`.
+
 ## 2026-12-27 - The menus say that persistent runs as max (senpi#9839)
 
 ### What changed

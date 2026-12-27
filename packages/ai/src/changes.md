@@ -1,3 +1,21 @@
+## 2026-12-25 - The binary's sign-in flows load on first use (senpi#9887)
+
+### What changed
+
+- `packages/ai/src/bun-oauth.ts`: `registerBunOAuthFlows()` registers literal dynamic imports, which the bundler embeds, instead of loaded flows.
+
+### Why
+
+- Every start evaluated all eleven flows.
+
+### Why an extension could not handle it
+
+- The binary registers the flows before extensions load.
+
+### Expected merge conflict zones
+
+- MEDIUM: the import list and the loader table.
+
 ## 2026-12-27 - The persistent level runs as max (senpi#9837)
 
 ### What changed
