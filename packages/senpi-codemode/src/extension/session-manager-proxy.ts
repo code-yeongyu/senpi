@@ -102,6 +102,11 @@ export class SessionManagerProxy implements CodemodeSessionManager, EvalExecutio
 		return await current.getKernel(language, onMessage);
 	}
 
+	startedLanguages(): readonly EvalLanguage[] {
+		// The generation that runs the cell owns the answer: a replaced session's languages never carry over.
+		return this.#current?.startedLanguages?.() ?? [];
+	}
+
 	releaseKernelListener(language: EvalLanguage, onMessage: (message: KernelToHostMessage) => void): void {
 		// Best-effort like the rest of the proxy surface: a replaced or disposed
 		// generation has already cleared its listener refs, so there is nothing to release.

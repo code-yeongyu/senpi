@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, open, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { createHostDaemonPaths } from "../../../src/modes/rpc/host-daemon-paths.ts";
@@ -16,15 +16,20 @@ describe.skipIf(process.platform === "win32")("legacy drain deadline", () => {
 		const qa = generationScratch("ld");
 		const legacySocket = join(qa.agentDir, "rpc", "rpc.sock");
 		await mkdir(dirname(legacySocket), { recursive: true });
+		const flatDir = createHostDaemonPaths({ socket: qa.socket, agentDir: qa.agentDir }).flatDir;
+		await mkdir(flatDir, { recursive: true });
+		const log = await open(join(flatDir, "stderr.log"), "a");
 		const child = spawn(
 			process.execPath,
 			[join(import.meta.dirname, "../../fixtures/rpc-legacy-drain-deadline.ts"), legacySocket],
 			{
 				env: { ...hostSpawnEnv(), ...generationEnv(qa), SENPI_CODING_AGENT_DIR: qa.agentDir },
-				stdio: ["ignore", "ignore", "inherit", "ipc"],
+				// A host of that layout is proven by the log it writes (senpi#9845).
+				stdio: ["ignore", "ignore", log.fd, "ipc"],
 			},
 		);
 		const exited = once(child, "exit");
+		await log.close();
 		try {
 			const ready = once(child, "message", { signal: AbortSignal.timeout(10_000) });
 			expect((await ready)[0]).toEqual({ type: "ready" });

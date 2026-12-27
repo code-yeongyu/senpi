@@ -41,13 +41,13 @@ function fixture() {
 				getSessionDir: () => "/unused-terminal-test-dir",
 			});
 		},
+		isProjectTrusted: () => true,
 	} as unknown as ExtensionContext;
 	const sendMessage = vi.fn();
 	const deps = { getContext: () => ctx, getMode: () => "wake" as const, sendMessage };
 	const monitor = new MonitorNotifier({
 		...deps,
 		getSettings: () => TERMINAL_SETTINGS_DEFAULTS.monitor,
-		pauseMonitors: () => [],
 	});
 	const completion = new TerminalNotifier(deps);
 	const state = {
@@ -135,7 +135,7 @@ const cases = [
 		name: "background completion callback",
 		arm: () => {},
 		fire: ({ completion }: ReturnType<typeof fixture>) =>
-			completion.notifyCompletion("bash_1", { exitResult: null, fullOutput: () => "" }),
+			completion.notifyCompletion("bash_1", { exitResult: null, programsWarning: undefined, fullOutput: () => "" }),
 	},
 	{
 		name: "monitor ended callback",
@@ -228,9 +228,15 @@ describe("#4711 deferred terminal context readers", () => {
 	it("retires a completion notifier instead of retrying its retired context", () => {
 		const f = fixture();
 		f.fail(new StaleExtensionContextError("retired test generation"));
-		f.completion.notifyCompletion("bash_1", { exitResult: null, fullOutput: () => "" });
+		f.completion.notifyCompletion("bash_1", { exitResult: null, programsWarning: undefined, fullOutput: () => "" });
 		f.fail(new Error("a retired notifier must not read context again"));
-		expect(() => f.completion.notifyCompletion("bash_2", { exitResult: null, fullOutput: () => "" })).not.toThrow();
+		expect(() =>
+			f.completion.notifyCompletion("bash_2", {
+				exitResult: null,
+				programsWarning: undefined,
+				fullOutput: () => "",
+			}),
+		).not.toThrow();
 		expect(f.sendMessage).not.toHaveBeenCalled();
 	});
 });

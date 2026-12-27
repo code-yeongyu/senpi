@@ -1,4 +1,4 @@
-import { Loader, Text, TUI } from "@earendil-works/pi-tui";
+import { Loader, Text, TICKER_GRID_MS, TUI } from "@earendil-works/pi-tui";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { VirtualTerminal } from "../../../tui/test/virtual-terminal.ts";
 import { AnimatedStatusText } from "../../src/modes/interactive/components/animated-status-text.ts";
@@ -27,13 +27,13 @@ describe("presentation cadence independent of content cadence", () => {
 		const formatter = workingStatusAnimation(
 			getElapsed,
 			"esc",
-			{
+			() => ({
 				base: (s) => s,
 				glow: (s) => s,
 				highlight: (s) => s,
 				shimmer: (s, amount) => `${s}:${amount.toFixed(3)}`,
 				suffix: (s) => s,
-			},
+			}),
 			largeSessionWorkingStatusInterval(entries, 32, 1000),
 		);
 		const loader = new Loader(
@@ -93,8 +93,9 @@ describe("presentation cadence independent of content cadence", () => {
 		try {
 			vi.advanceTimersByTime(400);
 			expect(loader.render(120).join("")).toContain("A Status:400");
-			vi.advanceTimersByTime(600);
-			expect(loader.render(120).join("")).toContain("B Status:1000");
+			// A slower ticker steps on the grid of the faster one, so up to one grid tick after its own second.
+			vi.advanceTimersByTime(600 + TICKER_GRID_MS);
+			expect(loader.render(120).join("")).toContain("B Status:");
 		} finally {
 			loader.dispose();
 			ui.stop();

@@ -8,15 +8,23 @@ export const registryPackageNames = new Map([
 	["@earendil-works/pi-tui", "@code-yeongyu/senpi-tui"],
 	["@earendil-works/pi-pty", "@code-yeongyu/senpi-pty"],
 	["@earendil-works/pi-telemetry", "@code-yeongyu/senpi-telemetry"],
+	["@earendil-works/pi-realm-registry", "@code-yeongyu/senpi-realm-registry"],
 	["@code-yeongyu/senpi-codemode", "@code-yeongyu/senpi-codemode"],
 	["@code-yeongyu/senpi", "@code-yeongyu/senpi"],
 ]);
 
+// Published by publish-npm.yml's shell mode at their own version (native/shell/pin.json). They stay out of the map
+// above, which drives the lockstep release. publish-npm.yml checks this file out alone, so it names them itself.
+export const independentlyPublishedPackages = new Set([
+	"@code-yeongyu/senpi-shell-win32-x64",
+	"@code-yeongyu/senpi-shell-win32-arm64",
+]);
+
 export const registrySourcePackageNames = new Set(registryPackageNames.keys());
 
-const publishedRegistryNames = new Set(registryPackageNames.values());
+const publishedRegistryNames = new Set([...registryPackageNames.values(), ...independentlyPublishedPackages]);
 
-// A fork-scope package outside the publish set is never on the registry, so no published manifest may
+// A fork-scope package outside both sets is never on the registry, so no published manifest may
 // declare it: every declared dependency is resolved from the registry at install time (senpi#2141).
 export function isUnpublishedForkPackage(packageName) {
 	return packageName.startsWith("@code-yeongyu/") && !publishedRegistryNames.has(packageName);

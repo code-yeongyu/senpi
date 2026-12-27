@@ -161,6 +161,8 @@ export interface SearchAttempt {
 	resultsCount: number;
 	error?: string;
 	blocked?: SearchBlockReason;
+	/** The blocked request used anonymous capacity, even if the provider also offers a keyed endpoint. */
+	keylessBlock?: boolean;
 	/** The engine was not queried because it is cooling down after an earlier block. */
 	skipped?: boolean;
 }

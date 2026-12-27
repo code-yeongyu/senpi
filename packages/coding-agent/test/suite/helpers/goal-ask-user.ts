@@ -38,8 +38,8 @@ import {
 } from "../goal-monitor-test-harness.ts";
 import { ASYNC_QUESTIONS, type AskUserDelivery, createAskUserDelivery } from "./ask-user-delivery.ts";
 
-/** Literal the owner requires inside the idle-timeout notice. */
-export const TIMEOUT_MARKER = "(사용자가 답변을 안하고 timeout 으로 종료됨)";
+export const TIMEOUT_MARKER =
+	"The user did not answer within 30 minutes.\nContinue the work to completion on your best judgment; do not ask this question again this turn.";
 /** `askUser.timeoutMinutes` default (30) as ms: the idle deadline of a pending question. */
 export const QUESTION_TIMEOUT_MS = 1_800_000;
 export const GOAL_CONTINUATION_MESSAGE_TYPE = "goal-continuation";

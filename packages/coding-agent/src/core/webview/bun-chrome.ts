@@ -1,15 +1,17 @@
 import { execFile } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
+import { listWindowsProcesses, runWindowsTool } from "@earendil-works/pi-agent-core/node";
+import { getAgentDir } from "../../config.ts";
+import { createSessionLogger } from "../session-log.ts";
 import { bunChromeProfileDir, exitedWithin, requestBrowserClose } from "./chrome-graceful-close.ts";
 import { mainThreadWebViewClass, type NativeWebViewClass } from "./native-webview.ts";
 import { type AttachDeadline, timedDeadline } from "./webview-readiness.ts";
 import {
 	BROWSER_IMAGE,
 	bunChromeKillPlan,
+	CHROME_PROCESS_QUERY,
 	type ChromeKillPlan,
-	parseWindowsProcessRows,
-	WINDOWS_PROCESS_ROWS,
 	type WindowsProcessRow,
 } from "./windows-chrome-tree.ts";
 
@@ -21,6 +23,9 @@ const EXIT_POLL_MS = 25;
 // Measured on a loaded macOS host (Chrome 155): Browser.close to browser exit took 74-2,356 ms.
 const GRACEFUL_EXIT_MS = 5_000;
 const TERM_EXIT_MS = 2_000;
+// The first PowerShell start on a machine took over 8 s (senpi#9474).
+const WINDOWS_LISTING_MS = 15_000;
+const WINDOWS_TOOL_MS = 5_000;
 
 function run(file: string, args: readonly string[]): Promise<string> {
 	return new Promise((resolve) => {
@@ -34,13 +39,11 @@ function positivePids(texts: readonly string[]): number[] {
 	return texts.map(Number).filter((pid) => Number.isInteger(pid) && pid > 0);
 }
 
-async function windowsProcessRows(): Promise<WindowsProcessRow[]> {
-	return parseWindowsProcessRows(
-		await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", WINDOWS_PROCESS_ROWS]),
-	);
+function windowsProcessRows(): Promise<WindowsProcessRow[]> {
+	return listWindowsProcesses(CHROME_PROCESS_QUERY, WINDOWS_LISTING_MS);
 }
 
-// Bun's Chrome browsers and every process under them, from one CIM listing (see windows-chrome-tree.ts
+// Bun's Chrome browsers and every process under them, from one listing (see windows-chrome-tree.ts
 // for why a recorded parent pid alone is not proof of parentage).
 async function windowsBunChromeKillPlan(): Promise<ChromeKillPlan> {
 	return bunChromeKillPlan(await windowsProcessRows(), process.pid);
@@ -69,14 +72,16 @@ function logSkippedKills(plan: ChromeKillPlan): void {
 }
 
 async function windowsListedPids(): Promise<Set<number>> {
-	const stdout = await run("tasklist", ["/FO", "CSV", "/NH"]);
-	return new Set(positivePids(stdout.split(/\r?\n/u).map((line) => line.split('","')[1] ?? "")));
+	const stdout = await runWindowsTool("tasklist.exe", ["/FO", "CSV", "/NH"], WINDOWS_TOOL_MS);
+	const pids = new Set(positivePids(stdout.split(/\r?\n/u).map((line) => line.split('","')[1] ?? "")));
+	if (pids.size === 0) throw new Error("tasklist.exe listed no process");
+	return pids;
 }
 
 /**
  * Windows reports a terminated process as gone to `process.kill(pid, 0)` while the process object
  * still exists (Bun holds its child's handle until it reaps it), so the wait is on the process list.
- * Resolves whether every pid left the list before the bound.
+ * Resolves whether every pid left the list before the bound; rejects when the list cannot be read (senpi#9446).
  */
 async function waitForWindowsRemoval(pids: readonly number[]): Promise<boolean> {
 	const deadline = Date.now() + EXIT_DEADLINE_MS;
@@ -157,14 +162,22 @@ export async function settleDeadBunChrome(): Promise<void> {
 // browser and its helpers still run (measured: the whole tree alive 250 ms later, part of it after
 // 1.25 s), and a Chrome launched meanwhile finds the profile locked ("Chrome process closed the
 // pipe"). So the tree is listed first, ended as a whole, and awaited. Resolves true once it is gone; a plan
-// that refused to kill (it adopted a protected process) never counts as gone.
+// that refused to kill (it adopted a protected process) never counts as gone. Rejects when Windows could not be asked.
 async function killWindowsBunChromeTree(webViewClass: NativeWebViewClass): Promise<boolean> {
 	const plan = await windowsBunChromeKillPlan();
 	webViewClass.closeAll();
 	const running = plan.kill.filter(alive);
-	if (running.length > 0) await run("taskkill", ["/F", ...running.flatMap((pid) => ["/PID", String(pid)])]);
+	let refusal: unknown;
+	if (running.length > 0) {
+		const args = ["/F", ...running.flatMap((pid) => ["/PID", String(pid)])];
+		// It also fails when one of them ended meanwhile, so the list below decides.
+		await runWindowsTool("taskkill.exe", args, WINDOWS_TOOL_MS).catch((error: unknown) => {
+			refusal = error;
+		});
+	}
 	const gone = await waitForWindowsRemoval(plan.kill);
 	logSkippedKills(plan);
+	if (!gone && refusal !== undefined) throw refusal;
 	return gone && plan.skipped.length === 0;
 }
 
@@ -250,12 +263,26 @@ async function removeProfiles(browsers: readonly BunChromeBrowser[], seams: Chro
  * on Windows by the tree kill, elsewhere by SIGTERM then SIGKILL. `WebView.closeAll()` is not used on
  * macOS, where it also kills the shared WebKit host that native worker views run on. Resolves once
  * those processes are gone (bounded) and their temp profiles removed, so a released kernel leaves no
- * Chrome behind.
+ * Chrome behind. When Windows cannot be asked which processes those are, Chrome is closed without a check and the reason
+ * goes to the session log (senpi#9446). It is not thrown: a view that failed to launch is retired before its own error is
+ * thrown on, and a rejection here would take that error's place.
  */
 export async function retireBunChrome(
 	webViewClass: NativeWebViewClass,
 	seams: ChromeRetireSeams = defaultChromeRetireSeams(),
 ): Promise<void> {
+	try {
+		await endBunChrome(webViewClass, seams);
+	} catch (error) {
+		if (seams.platform !== "win32") throw error;
+		webViewClass.closeAll();
+		createSessionLogger(getAgentDir()).warn("webview_chrome_retire_failed", {
+			reason: error instanceof Error ? error.message : String(error),
+		});
+	}
+}
+
+async function endBunChrome(webViewClass: NativeWebViewClass, seams: ChromeRetireSeams): Promise<void> {
 	const browsers = await seams.listBrowsers();
 	const pids = browsers.map((browser) => browser.pid);
 	const running = pids.filter(seams.alive);

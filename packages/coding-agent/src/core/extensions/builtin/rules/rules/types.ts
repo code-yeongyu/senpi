@@ -6,6 +6,8 @@
  * aliases that are normalized into `globs` internally.
  */
 
+import type { InstructionScope } from "../../../../instruction-scope.ts";
+
 /**
  * YAML frontmatter parsed from a rule markdown file.
  * `paths` (Claude alias) and `applyTo` (Copilot alias) are normalized into
@@ -82,6 +84,7 @@ export type RuleSource =
 	| ".cursor/rules"
 	| ".github/instructions"
 	| ".github/copilot-instructions.md"
+	| "AGENTS.override.md"
 	| "AGENTS.md"
 	| "CLAUDE.md"
 	| "CONTEXT.md"
@@ -116,6 +119,8 @@ export interface PiRulesConfig {
 	maxRuleChars: number;
 	maxResultChars: number;
 	enabledSources: RuleSource[] | "auto";
+	/** omo#15455: set from `ctx.instructionScope` on every hook; unset keeps every walk to the filesystem root. */
+	instructionScope?: InstructionScope;
 }
 
 /**

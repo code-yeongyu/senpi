@@ -18,21 +18,8 @@ import { createBlockingContext, createCompactionHandlers } from "../helpers/bloc
  * (stopReason: toolUse)" followed by "Context remains above the compaction
  * threshold because compaction did not complete".
  *
- * The summarization request deliberately forwards the agent's tools so the
- * request looks like normal agent traffic (Anthropic's anti-distillation
- * classifier refuses tool-less transcript dumps). A summarizer model may
- * hijack that affordance and answer with a bare tool call: the response then
- * carries zero text blocks, which used to throw a terminal empty-summary
- * error with no retry and no deterministic recovery on required routes.
- *
- * Contract under test:
- * 1. A bare tool-call response earns exactly one retry of the same request
- *    with `toolChoice: "none"`. Tools stay in the retried request because
- *    Anthropic rejects histories containing tool_use blocks when the tools
- *    param is absent.
- * 2. A persistent empty-summary failure is classified into the deterministic
- *    no-LLM fallback on required-compaction routes instead of wedging the
- *    session above the threshold.
+ * #8583: forbid new tool calls from the first request. A tool-only
+ * response must still trigger deterministic recovery on required routes.
  */
 
 const CONTEXT_WINDOW = 200_000;
@@ -60,8 +47,11 @@ function shortHistory() {
 	];
 }
 
-function createModelContext(options?: { tools?: Tool[] }) {
-	const registration = registerFauxProvider({ models: [{ id: "sol-high", contextWindow: CONTEXT_WINDOW }] });
+function createModelContext(options?: { tools?: Tool[]; api?: string }) {
+	const registration = registerFauxProvider({
+		api: options?.api,
+		models: [{ id: "sol-high", contextWindow: CONTEXT_WINDOW }],
+	});
 	const model = registration.getModel();
 	const sessionManager = SessionManager.inMemory();
 	const modelRegistry = Object.create(null) as SpeculativeCompactionContext["modelRegistry"];
@@ -102,23 +92,39 @@ function toolChoiceOf(entry: { options?: unknown } | undefined): unknown {
 	return (entry?.options as { toolChoice?: unknown } | undefined)?.toolChoice;
 }
 
-describe("summarization tool-call hijack retry", () => {
-	it("Given a summarizer that answers with a bare tool call When compaction runs Then the request is retried once with toolChoice none and the retry summary is used", async () => {
-		const { registration, context, snapshot } = createModelContext({ tools: SUMMARIZATION_TOOLS });
-		registration.setResponses([bareToolCallResponse(), fauxAssistantMessage("recovered summary")]);
+describe("summarization tool-call prevention", () => {
+	it("keeps Anthropic history replayable and forbids new calls from the first request", async () => {
+		const { registration, context, snapshot } = createModelContext({
+			api: "anthropic-messages",
+			tools: [
+				...SUMMARIZATION_TOOLS,
+				{ name: "unused", description: "Unused", parameters: { type: "object", properties: {} } },
+			],
+		});
+		const call = fauxToolCall("read", { path: "/tmp/x" });
+		snapshot.preparation.messagesToSummarize.push(fauxAssistantMessage([call], { stopReason: "toolUse" }), {
+			role: "toolResult",
+			toolCallId: call.id,
+			toolName: call.name,
+			content: [{ type: "text", text: "file" }],
+			isError: false,
+			timestamp: 3,
+		});
+		registration.setResponses([fauxAssistantMessage("recovered summary")]);
 
 		const result = await runExtensionCompaction(context, snapshot);
 
 		expect(result?.summary).toBe("recovered summary");
 		const calls = registration.getCallLog();
-		expect(calls).toHaveLength(2);
-		expect(calls[0]?.context.tools).toHaveLength(1);
-		expect(toolChoiceOf(calls[0])).toBeUndefined();
-		expect(calls[1]?.context.tools).toHaveLength(1);
-		expect(toolChoiceOf(calls[1])).toBe("none");
+		expect(calls).toHaveLength(1);
+		expect(calls[0]?.context.tools?.map((tool) => tool.name)).toEqual(["read"]);
+		expect(toolChoiceOf(calls[0])).toBe("none");
+		expect(calls[0]?.context.messages).toContainEqual(
+			expect.objectContaining({ role: "toolResult", toolCallId: call.id }),
+		);
 	});
 
-	it("Given persistent bare tool calls When compaction runs Then exactly one retry is spent before empty-summary surfaces", async () => {
+	it("does not repeat a tool-free request if the provider still returns a tool call", async () => {
 		const { registration, context, snapshot } = createModelContext({ tools: SUMMARIZATION_TOOLS });
 		registration.setResponses([bareToolCallResponse(), bareToolCallResponse()]);
 
@@ -132,7 +138,7 @@ describe("summarization tool-call hijack retry", () => {
 		expect((caught as Error | undefined)?.name).toBe("SummaryGenerationError");
 		expect((caught as { kind?: string } | undefined)?.kind).toBe("empty-summary");
 		expect((caught as Error | undefined)?.message).toContain("stopReason: toolUse");
-		expect(registration.getCallLog()).toHaveLength(2);
+		expect(registration.getCallLog()).toHaveLength(1);
 	});
 
 	it("Given a request that offered no tools When the model still stops on toolUse Then no retry is spent", async () => {
@@ -177,7 +183,7 @@ describe("required compaction recovery from summarizer tool-call hijack", () => 
 		const handlers = createCompactionHandlers();
 		const harness = createBlockingContext({ usageTokens: 9_900 });
 		harness.registration.setResponses([bareToolCallResponse()]);
-		const branchEntries = harness.ctx.sessionManager.getBranch();
+		const branchEntries = await harness.ctx.sessionManager.getBranch();
 		const preparation = prepareCompaction(branchEntries, harness.ctx.getCompactionSettings(), true);
 		expect(preparation).toBeDefined();
 
@@ -235,7 +241,7 @@ describe("required compaction recovery from summarizer tool-call hijack", () => 
 			const handlers = createCompactionHandlers();
 			const harness = createBlockingContext({ usageTokens: 9_900 });
 			harness.registration.setResponses([async () => await new Promise<never>(() => undefined)]);
-			const branchEntries = harness.ctx.sessionManager.getBranch();
+			const branchEntries = await harness.ctx.sessionManager.getBranch();
 			const preparation = prepareCompaction(branchEntries, harness.ctx.getCompactionSettings(), true);
 			const resultPromise = handlers.sessionBeforeCompact(
 				{
@@ -264,7 +270,7 @@ describe("required compaction recovery from summarizer tool-call hijack", () => 
 		const handlers = createCompactionHandlers();
 		const harness = createBlockingContext({ usageTokens: 9_900 });
 		harness.registration.setResponses([bareToolCallResponse()]);
-		const branchEntries = harness.ctx.sessionManager.getBranch();
+		const branchEntries = await harness.ctx.sessionManager.getBranch();
 		const preparation = prepareCompaction(branchEntries, harness.ctx.getCompactionSettings(), true);
 		const result = await handlers.sessionBeforeCompact(
 			{
@@ -285,7 +291,7 @@ describe("required compaction recovery from summarizer tool-call hijack", () => 
 	it("keeps manual auth failures fail-closed", async () => {
 		const handlers = createCompactionHandlers();
 		const harness = createBlockingContext({ usageTokens: 9_900, withAuth: false });
-		const branchEntries = harness.ctx.sessionManager.getBranch();
+		const branchEntries = await harness.ctx.sessionManager.getBranch();
 		const preparation = prepareCompaction(branchEntries, harness.ctx.getCompactionSettings(), true);
 		const result = await handlers.sessionBeforeCompact(
 			{

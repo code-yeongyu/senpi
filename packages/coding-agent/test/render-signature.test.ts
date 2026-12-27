@@ -166,6 +166,17 @@ describe("createBoundedRenderSignature", () => {
 		expect(createBoundedRenderSignature(next)).not.toBe(createBoundedRenderSignature(previous));
 	});
 
+	test("#given keys in any insertion order #when creating a signature #then entries follow localeCompare order", () => {
+		const keys = ["b", "B", "a", "á", "_x", "Z", "z", "ä"];
+		const value = Object.fromEntries(keys.map((key, index) => [key, index]));
+		const reversed = Object.fromEntries([...keys].reverse().map((key) => [key, value[key]]));
+
+		const signature = createBoundedRenderSignature(value);
+
+		expect(createBoundedRenderSignature(reversed)).toBe(signature);
+		expect(Object.keys(JSON.parse(signature))).toEqual([...keys].sort((left, right) => left.localeCompare(right)));
+	});
+
 	test("#given large strings #when creating a render signature #then string hashing work is bounded", () => {
 		const largeText = `large-signature:${"a".repeat(64 * 1024)}`;
 		const charCodeSpy = vi.spyOn(String.prototype, "charCodeAt");

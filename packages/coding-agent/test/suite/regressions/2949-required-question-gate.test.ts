@@ -13,6 +13,7 @@ import {
 	type QuestionRequest,
 	type QuestionResponse,
 	toCanonical,
+	withPresentNames,
 } from "../../../src/core/extensions/builtin/ask-user/schema.ts";
 
 const QUESTIONS: QuestionRequest["questions"] = [
@@ -96,44 +97,53 @@ describe("senpi#2949 a question that gates an action", () => {
 		expect(text).toContain("do not take the action it gates");
 	});
 
-	it("keeps today's exact text for a question that is not required", () => {
+	it("keeps the optional question's continuation policy on timeout", () => {
 		// given the same settlements on an ordinary question
 		const expected: Record<string, string> = {
 			timed_out:
-				"The user did not answer within 1 minutes. (사용자가 답변을 안하고 timeout 으로 종료됨)\nContinue the work to completion on your best judgment; do not ask this question again this turn.",
+				"The user did not answer within 1 minute.\nContinue the work to completion on your best judgment; do not ask this question again this turn.",
 			timed_out_with_draft:
-				"The user did not answer within 1 minutes. (사용자가 답변을 안하고 timeout 으로 종료됨)\nBefore going idle the user had selected: Approve: Yes\nContinue the work to completion on your best judgment; do not ask this question again this turn.",
+				"The user did not answer within 1 minute.\nBefore going idle the user had selected: Approve: Yes\nContinue the work to completion on your best judgment; do not ask this question again this turn.",
 			cancelled: "The user dismissed the question.",
 			"orphaned-after-restart":
 				"The pending question could not be resumed after a restart; continue on best judgment.",
 			unavailable: "This session has no user attached (subagent or headless); decide on best judgment.",
 		};
 
-		// then each renders exactly as main does
+		// then only the timeout calls for continuing without asking again this turn
 		for (const [label, response] of Object.entries(noAnswer)) {
 			expect(formatResultText("codex", response, QUESTIONS, false)).toBe(expected[label]);
 		}
 	});
 
-	it("keeps the owner's timeout marker on a required question", () => {
+	it("reports an English timeout and leaves the required action pending", () => {
 		// given a required question that timed out
 		const text = formatResultText("claude", noAnswer.timed_out, QUESTIONS, true);
 
-		// then the Korean idle-timeout marker is still there
-		expect(text).toContain("(사용자가 답변을 안하고 timeout 으로 종료됨)");
+		expect(text).toBe(
+			"The user did not answer within 1 minute.\nNo answer: do not take the action it gates. Keep that action pending and end the turn.",
+		);
 	});
 
-	it("accepts an optional required flag in both tool variants and carries it on the request", () => {
-		// given calls that mark the question as required
-		const codex = toCanonical("codex", { ...CODEX_ARGS, required: true });
-		const claude = toCanonical("claude", { ...CLAUDE_ARGS, required: true });
+	// senpi#9850 renamed the parameter; a call under its old name still has to pass the schema and gate the action.
+	it.each(["present", "old"])(
+		"accepts the optional required flag under its %s name and carries it on the request",
+		(age) => {
+			// given calls that mark the question as required
+			const codex = { ...CODEX_ARGS, [age === "old" ? "required" : "answer_required"]: true };
+			const claude = { ...CLAUDE_ARGS, [age === "old" ? "required" : "answerRequired"]: true };
 
-		// then the schemas accept it and the canonical request carries it
-		expect(Value.Check(CODEX_PARAMS, { ...CODEX_ARGS, required: true })).toBe(true);
-		expect(Value.Check(CLAUDE_PARAMS, { ...CLAUDE_ARGS, required: true })).toBe(true);
-		expect(codex.required).toBe(true);
-		expect(claude.required).toBe(true);
+			// then the prepared arguments pass the schemas and the canonical request carries the flag
+			expect(Value.Check(CODEX_PARAMS, withPresentNames("codex", codex))).toBe(true);
+			expect(Value.Check(CLAUDE_PARAMS, withPresentNames("claude", claude))).toBe(true);
+			expect(toCanonical("codex", codex).required).toBe(true);
+			expect(toCanonical("claude", claude).required).toBe(true);
+		},
+	);
+
+	it("leaves the flag out of a request that does not set it, and refuses one that is not a boolean", () => {
 		expect("required" in toCanonical("codex", CODEX_ARGS)).toBe(false);
-		expect(() => toCanonical("claude", { ...CLAUDE_ARGS, required: "yes" })).toThrow(AskUserSchemaError);
+		for (const name of ["required", "answerRequired"])
+			expect(() => toCanonical("claude", { ...CLAUDE_ARGS, [name]: "yes" })).toThrow(AskUserSchemaError);
 	});
 });

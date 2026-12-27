@@ -6,9 +6,9 @@ import {
 import { sentHashPrefixDigest } from "../src/core/extensions/builtin/anthropic-subscription/session-sync.ts";
 
 /**
- * Shadowing guards for the issue #723 retry checkpoint branch: it must fire ONLY
- * for a re-send of the exact turn that was left un-answered, and must never
- * outrank the fail-closed checks that precede it.
+ * Shadowing guards for the issue #723 retry checkpoint branch: it must fire for
+ * every request that follows a turn left un-answered, and must never outrank the
+ * fail-closed checks that precede it.
  */
 
 const FINGERPRINT = { systemPromptHash: "prompt-v1", toolsetHash: "tools-v1" };
@@ -42,10 +42,31 @@ function input(overrides: Partial<ContinuityDecisionInput> = {}): ContinuityDeci
 }
 
 describe("claude-sdk-oauth retry checkpoint continuity", () => {
-	it("ignores a stale checkpoint once the conversation moved past that turn", () => {
-		const decision = decideNativeContinuity(input({ currentHashes: ["h1", "h2", "h3", "h4"] }));
+	// senpi#9533: Claude Code's transcript still holds the un-answered turn, so a plain reattach would leave it there
+	// and send the turn's messages a second time.
+	it.each([
+		{ next: "the turn plus an appended message", currentHashes: ["h1", "h2", "h3", "h4"] },
+		{ next: "another message in the turn's place", currentHashes: ["h1", "h2", "h4"] },
+	])("forks before the un-answered turn when the request carries $next", ({ currentHashes }) => {
+		const decision = decideNativeContinuity(input({ currentHashes }));
 
-		expect(decision).toMatchObject({ kind: "reattach", reason: "registry_miss", from: 2 });
+		expect(decision).toMatchObject({ kind: "fork", atUuid: "uuid-a2", from: 2, reason: "timeout_retry" });
+	});
+
+	it("continues as a new turn when the marked turn was answered in the meantime", () => {
+		const decision = decideNativeContinuity(
+			input({
+				binding: restored({
+					sentCount: 3,
+					sentHashes: ["h1", "h2", "h3"],
+					lastAssistantUuid: "uuid-a3",
+					unansweredTurnDigest: sentHashPrefixDigest(["h1", "h2", "h3"]),
+				}),
+				currentHashes: ["h1", "h2", "h3", "h4"],
+			}),
+		);
+
+		expect(decision).toMatchObject({ kind: "reattach", reason: "registry_miss", from: 3 });
 	});
 
 	it("ignores a checkpoint whose pre-turn prefix no longer matches", () => {

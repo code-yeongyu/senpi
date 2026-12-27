@@ -7,10 +7,15 @@ import {
 	landsAt,
 	moveFolder,
 	parseLanding,
-	recordAge,
+	type StampClock,
+	type StampClockOptions,
 	settledAt,
 	settledLanding,
+	stampAge,
+	stampClock,
+	stampFields,
 } from "./move-landing.ts";
+import { type FoldingProbe, sameLandingTarget } from "./landing-target.ts";
 import { MoveRecordLocks } from "./move-ledger-lock.ts";
 import { MoveRecordFile } from "./move-record-file.ts";
 import { moveStep } from "./move-steps.ts";
@@ -39,8 +44,9 @@ export const READY_TTL_MS = 10 * 60_000;
 
 const FINAL_STATES: readonly MoveRecord["state"][] = ["accepted", "declined", "failed"];
 
-export interface MoveLedgerOptions {
-	readonly now?: () => number;
+export interface MoveLedgerOptions extends StampClockOptions {
+	/** How a landing folder's file system folds names (senpi#4016); asked of the folder itself unless a test says. */
+	readonly probeNameFolding?: FoldingProbe;
 }
 
 /** What a receive brings to `beginReceive`. */
@@ -56,14 +62,17 @@ export interface BeginReceiveOptions {
  */
 export class MoveLedger {
 	readonly dir: string;
-	private readonly now: () => number;
+	private readonly clock: StampClock;
 	readonly #locks = new MoveRecordLocks();
 	readonly #file: MoveRecordFile;
+	/** Two spellings of one landing target are one target: the record keeps the first, a retry may spell it otherwise. */
+	readonly #sameTarget: (recorded: string, asked: string) => Promise<boolean>;
 
 	constructor(dir: string, options: MoveLedgerOptions = {}) {
 		this.dir = dir;
-		this.#file = new MoveRecordFile(dir, this.#locks);
-		this.now = options.now ?? Date.now;
+		this.clock = stampClock(options);
+		this.#sameTarget = (recorded, asked) => sameLandingTarget(recorded, asked, options.probeNameFolding);
+		this.#file = new MoveRecordFile(dir, this.#locks, () => stampFields(this.clock));
 	}
 
 	/**
@@ -79,7 +88,10 @@ export class MoveLedger {
 			if (cwd !== undefined && landing.cwd !== undefined && landing.cwd !== cwd)
 				throw new MoveFencedError(moveId, record, heldElsewhere(landing));
 			if (record === undefined) {
-				const ready = { state: "ready", expiresAt: new Date(this.now() + READY_TTL_MS).toISOString() } as const;
+				const ready = {
+					state: "ready",
+					expiresAt: new Date(this.clock.now() + READY_TTL_MS).toISOString(),
+				} as const;
 				await this.#file.write(moveId, ready, cwd === undefined ? {} : { cwd });
 				return ready;
 			}
@@ -118,7 +130,7 @@ export class MoveLedger {
 		return this.locked(moveId, async () => {
 			const record = await this.current(moveId);
 			const landing = await this.#file.landing(moveId);
-			const receiving = landsAt(record, landing, target);
+			const receiving = await landsAt(record, landing, target, this.#sameTarget);
 			// A move readied or already received for a folder is received only for that folder; one with none keeps this
 			// one. The folder itself is compared: two folders can map to the same landing file.
 			if ((record?.state === "ready" || receiving) && landing.cwd !== undefined && landing.cwd !== cwd)
@@ -131,6 +143,21 @@ export class MoveLedger {
 			if (record?.state === "receiving" || record?.state === "accepted")
 				throw new MoveFencedError(moveId, record, landedElsewhere(record, landing));
 			if (record !== undefined) throw new MoveFencedError(moveId, record);
+			const declined = { state: "declined", reason: "chunk_without_ready" } as const;
+			await this.#file.write(moveId, declined);
+			throw new MoveFencedError(moveId, declined);
+		});
+	}
+
+	/**
+	 * Declines a bundle for a move this device never readied (`chunk_without_ready`) before anything about the bundle is
+	 * judged, so its answer never depends on whether the bundle verifies or the folder matches. A move with any record
+	 * is left to the import's later checks; only the absent record takes the lock.
+	 */
+	async refuseUnreadied(moveId: MoveId): Promise<void> {
+		if ((await this.#file.raw(moveId)) !== undefined) return;
+		await this.locked(moveId, async () => {
+			if ((await this.current(moveId)) !== undefined) return;
 			const declined = { state: "declined", reason: "chunk_without_ready" } as const;
 			await this.#file.write(moveId, declined);
 			throw new MoveFencedError(moveId, declined);
@@ -168,6 +195,14 @@ export class MoveLedger {
 		});
 	}
 
+	/**
+	 * Throws unless this process still holds the move's lock. For what a commit's `prepare` removes or copies: each is a
+	 * write under this lock, and a holder that lost it must stop before the next one.
+	 */
+	assertHeld(moveId: MoveId): void {
+		this.#locks.assertHeld(this.#file.path(moveId));
+	}
+
 	/** Cancel, expiry or a refused chunk: only before the bundle was verified and receiving began, never after. */
 	decline(moveId: MoveId, reason: DeclineReason): Promise<MoveRecord> {
 		return this.settle(moveId, { state: "declined", reason }, ["receiving"]);
@@ -195,29 +230,38 @@ export class MoveLedger {
 	 * `committing` before the rename, so a crash or failure on either side of it never lets the move land again; the
 	 * file at the target then decides (`confirmLanded`, `reconcile`). Only the recorded target may be renamed into.
 	 * `prepare` runs before the stamp: whatever it does or refuses lands nothing, so a refusal there still records failed.
+	 * `rename` is handed `stampStands`, to call right before the step that lands the file: whatever comes before that
+	 * step (waiting for the session's lock, rewriting the file) can outlast the lock's stale bound too.
 	 */
 	commit<T>(
 		moveId: MoveId,
 		target: string,
-		rename: () => T | Promise<T>,
+		rename: (stampStands: () => Promise<void>) => T | Promise<T>,
 		prepare?: () => void | Promise<void>,
 	): Promise<T> {
 		return this.locked(moveId, async () => {
-			await this.#file.assertLandsAt(moveId, target);
+			// Like every other writer, read through `current()`: a ready window that passed is recorded declined first.
+			await this.current(moveId);
+			await this.#file.assertLandsAt(moveId, target, this.#sameTarget);
 			await prepare?.();
-			// `prepare` can outlast the lock's stale bound: whoever took the lock may have settled the move since the first look.
-			this.#locks.assertHeld(this.#file.path(moveId));
-			const landing = await this.#file.assertLandsAt(moveId, target);
+			// `prepare` can outlast the lock's stale bound: whoever took the lock may have settled the move since the first
+			// look. The stamp's own write refuses a holder that was told its lock is gone.
+			const landing = await this.#file.assertLandsAt(moveId, target, this.#sameTarget);
+			// The rename lands at `target`, one file with the recorded target however it is spelled: the record keeps its own.
+			const recorded = landing.target ?? target;
 			const stamp = await this.#file.write(
 				moveId,
 				{ state: "receiving" },
-				{ ...settledAt(landing, target), committing: true },
+				{ ...settledAt(landing, recorded), committing: true },
 			);
 			moveStep("import:stamped");
-			await this.#file.assertStampStands(moveId, stamp);
-			const result = await rename();
+			const stampStands = () => this.#file.assertStampStands(moveId, stamp);
+			await stampStands();
+			// The last look before the landing: the stamp check awaited above, and the lock itself, with nothing awaited between.
+			this.#locks.assertHeld(this.#file.path(moveId));
+			const result = await rename(stampStands);
 			moveStep("import:renamed");
-			await this.#file.write(moveId, { state: "accepted" }, settledAt(landing, target));
+			await this.#file.write(moveId, { state: "accepted" }, settledAt(landing, recorded));
 			return result;
 		});
 	}
@@ -232,14 +276,14 @@ export class MoveLedger {
 			const record = await this.#file.read(moveId);
 			const landing = await this.#file.landing(moveId);
 			const open = record === undefined || record.state === "receiving" || record.state === "accepted";
-			if (!open || (landing.target !== undefined && landing.target !== target))
+			if (!open || (landing.target !== undefined && !(await this.#sameTarget(landing.target, target))))
 				throw new MoveFencedError(moveId, record, landedElsewhere(record, landing));
 			const marked = record?.state === "accepted" && "revoked" in record;
 			if (record?.state === "accepted" && (marked || !revoked)) return;
 			await this.#file.write(
 				moveId,
 				revoked ? { state: "accepted", revoked: true } : { state: "accepted" },
-				settledAt(landing, target),
+				settledAt(landing, landing.target ?? target),
 			);
 		});
 	}
@@ -258,7 +302,7 @@ export class MoveLedger {
 		const stored = await this.#file.raw(moveId);
 		const { target, cwd, committing } = parseLanding(stored);
 		if (landed === undefined || target === undefined) return record;
-		const next = settledLanding(record, committing === true, await landed(target), recordAge(stored, this.now()));
+		const next = settledLanding(record, committing === true, await landed(target), stampAge(stored, this.clock));
 		if (next === undefined) return record;
 		await this.#file.write(moveId, next, settledAt({ cwd }, target));
 		return next;
@@ -309,7 +353,7 @@ export class MoveLedger {
 	/** The record, with a ready move whose window has passed declined as expired first (on disk, under the lock). */
 	private async current(moveId: MoveId): Promise<MoveRecord | undefined> {
 		const record = await this.#file.read(moveId);
-		if (record?.state !== "ready" || this.now() < Date.parse(record.expiresAt)) return record;
+		if (record?.state !== "ready" || this.clock.now() < Date.parse(record.expiresAt)) return record;
 		const expired = { state: "declined", reason: "expired" } as const;
 		await this.#file.write(moveId, expired);
 		return expired;

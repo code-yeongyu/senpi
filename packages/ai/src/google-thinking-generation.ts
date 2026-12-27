@@ -1,5 +1,24 @@
 import type { Api, Model, ThinkingLevelMap } from "./types.ts";
 
+// `gemini` may follow a vendor prefix or path segment (`google-gemini-4-neon`, `models/gemini-3-pro`).
+export function getGeminiMajorVersion(modelId: string): number | undefined {
+	const match = modelId.toLowerCase().match(/(?:^|[^a-z0-9])gemini(?:-live)?-(\d+)/);
+	if (!match) return undefined;
+	return Number.parseInt(match[1], 10);
+}
+
+/**
+ * Gemini 3+ strictly validates replayed tool calls: the first functionCall part of every replayed
+ * step must carry the thoughtSignature the model returned, or the API answers
+ * 400 "Function call is missing a thought_signature in functionCall parts" (Vertex and AI
+ * Studio both; enforced even at MINIMAL thinking). See:
+ * https://docs.cloud.google.com/vertex-ai/generative-ai/docs/thought-signatures
+ */
+export function requiresThoughtSignatureReplay(modelId: string): boolean {
+	const geminiMajorVersion = getGeminiMajorVersion(modelId);
+	return geminiMajorVersion !== undefined && geminiMajorVersion >= 3;
+}
+
 const GOOGLE_THINKING_APIS: Api[] = ["google-generative-ai", "google-vertex"];
 
 /**

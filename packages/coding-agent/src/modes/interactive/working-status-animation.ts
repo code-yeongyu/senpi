@@ -1,33 +1,33 @@
 import type { LoaderIndicatorOptions } from "@earendil-works/pi-tui";
 import {
-	formatWorkingStatusMessage,
-	formatWorkingStatusTextFrame,
-	formatToolHookStatusMessage,
+	formatToolHookStatusMessageFrame,
+	formatWorkingStatusMessageFrame,
 	type ToolHookStatusHookName,
 	type WorkingStatusMessageFrameStyle,
 } from "./working-status.ts";
+
+const PRESENTATION_INTERVAL_MS = 80;
 
 /** Content changes at the session cadence; only the label's colors are animated between those updates. */
 export function workingStatusAnimation(
 	getElapsedSeconds: () => number,
 	interruptKey: string,
-	style: WorkingStatusMessageFrameStyle,
+	frameStyle: () => WorkingStatusMessageFrameStyle,
 	contentIntervalMs: number,
 ): Pick<
 	LoaderIndicatorOptions,
 	"messageFormatter" | "messageIntervalMs" | "presentationFormatter" | "presentationIntervalMs"
 > {
-	let label = "";
-	let suffix = "";
+	let elapsedSeconds = 0;
 	return {
 		messageIntervalMs: contentIntervalMs,
 		messageFormatter: (message) => {
-			label = message;
-			suffix = style.suffix(formatWorkingStatusMessage("", getElapsedSeconds(), interruptKey));
-			return message + suffix;
+			elapsedSeconds = getElapsedSeconds();
+			return message;
 		},
-		presentationIntervalMs: Math.min(80, contentIntervalMs),
-		presentationFormatter: (_message, elapsedMs) => formatWorkingStatusTextFrame(label, elapsedMs, style) + suffix,
+		presentationIntervalMs: Math.min(PRESENTATION_INTERVAL_MS, contentIntervalMs),
+		presentationFormatter: (message, elapsedMs) =>
+			formatWorkingStatusMessageFrame(message, elapsedSeconds, interruptKey, elapsedMs, frameStyle()),
 	};
 }
 
@@ -36,10 +36,9 @@ export function hookStatusAnimation(
 	hookName: ToolHookStatusHookName,
 	statusMessage: string,
 	startedAt: number,
-	style: WorkingStatusMessageFrameStyle,
+	frameStyle: () => WorkingStatusMessageFrameStyle,
 ): () => string {
-	const label = `Running ${hookName} hook`;
-	const seconds = Math.floor(Math.max(0, Date.now() - startedAt) / 1000);
-	const suffix = style.suffix(formatToolHookStatusMessage(hookName, statusMessage, seconds).slice(label.length));
-	return () => formatWorkingStatusTextFrame(label, Math.max(0, Date.now() - startedAt), style) + suffix;
+	const elapsedMs = (): number => Math.max(0, Date.now() - startedAt);
+	const elapsedSeconds = Math.floor(elapsedMs() / 1000);
+	return () => formatToolHookStatusMessageFrame(hookName, statusMessage, elapsedSeconds, elapsedMs(), frameStyle());
 }

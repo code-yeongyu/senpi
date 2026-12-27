@@ -13,7 +13,7 @@ import {
 	parseEngineTrustMarker,
 	serializeEngineTrustMarker,
 } from "../../src/engine-trust/index.ts";
-import { serverMarker, standaloneMarker } from "./engine-trust-fixtures.ts";
+import { emptyMarker, serverMarker, standaloneMarker } from "./engine-trust-fixtures.ts";
 
 type Env = Record<string, string | undefined>;
 
@@ -57,6 +57,26 @@ describe("classifyTrustArrival", () => {
 		const twoMarkers = { ...lower, SENPI_ENGINE_TRUST: otherMarker };
 		expect(classifyTrustArrival(twoMarkers, "win32").marker).toEqual({ kind: "foreign", reason: "ambiguous" });
 	});
+
+	it("addresses an absent extra path only for the exact empty v1 generation (#9036)", () => {
+		const env = { SENPI_ENGINE_TRUST: serializeEngineTrustMarker(emptyMarker) };
+		const addressed = { kind: "addressed", marker: emptyMarker };
+		expect(classifyTrustArrival(env, "linux").marker).toEqual(addressed);
+		// A v1 writer predating the omission still names the actual generation.
+		expect(classifyTrustArrival({ ...env, NODE_EXTRA_CA_CERTS: emptyMarker.file }, "linux").marker).toEqual(
+			addressed,
+		);
+		for (const other of ["", "/unrelated.pem"]) {
+			expect(classifyTrustArrival({ ...env, node_extra_ca_certs: other }, "win32").marker).toEqual({
+				kind: "foreign",
+				reason: "file-mismatch",
+			});
+		}
+		for (const changed of [{ user: "f".repeat(64) }, { sha256: serverMarker.sha256 }]) {
+			const text = serializeEngineTrustMarker({ ...emptyMarker, ...changed });
+			expect(classifyTrustArrival({ SENPI_ENGINE_TRUST: text }, "linux").marker.kind).toBe("foreign");
+		}
+	});
 });
 
 describe("buildTrustLaunchEnvironment", () => {
@@ -93,6 +113,22 @@ describe("buildTrustLaunchEnvironment", () => {
 			});
 			expect(parseEngineTrustMarker(env.SENPI_ENGINE_TRUST ?? "")).toEqual(serverMarker);
 		}
+	});
+
+	it("removes all Windows extra paths for an empty selection or fallback, not for a fallback with extras", () => {
+		const base = { ...windowsArrival, NODE_EXTRA_CA_CERTS: "C:\\old.pem" };
+		for (const marker of [
+			emptyMarker,
+			{ ...emptyMarker, automatic: "fallback", fallbackReason: "helper-timeout" },
+		] as const) {
+			const env = buildTrustLaunchEnvironment(base, { marker, hop: true, platform: "win32" });
+			expect(namesLike(env, "NODE_EXTRA_CA_CERTS")).toEqual([]);
+			expect(env.SSL_CERT_FILE).toBe(marker.defaults?.file);
+			expect(classifyTrustArrival(env, "win32")).toEqual({ hop: true, marker: { kind: "addressed", marker } });
+		}
+		const env = buildTrustLaunchEnvironment(base, { marker: standaloneMarker, hop: false, platform: "win32" });
+		expect(env.NODE_EXTRA_CA_CERTS).toBe(standaloneMarker.file);
+		expect(namesLike(env, "NODE_EXTRA_CA_CERTS")).toEqual(["NODE_EXTRA_CA_CERTS"]);
 	});
 
 	it("keeps a standalone user's system flag, and the user's own SSL values under an explicit opt-in", () => {

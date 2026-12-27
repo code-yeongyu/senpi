@@ -1,13 +1,22 @@
 import type { FallbackChains } from "./chains.ts";
+import type { SessionRetryReason } from "./session-reasons.ts";
 
 export interface ProviderRetrySettings {
 	timeoutMs?: number;
 	streamStartTimeoutMs?: number;
 	keepAliveTimeoutMs?: number; // how long keep-alive bytes alone (SSE pings, comment keep-alives) may hold a request without content; default: 900000, 0 disables
+	transportSilenceTimeoutMs?: number; // how long a request may receive no bytes at all on a route that sends keep-alives; default: 60000, 0 disables
 	streamRetryTimeoutMs?: number; // retry-continuation watchdog cap after a provider timeout; reconciled to max(cap, streamStartTimeoutMs) so a granted stream-start budget is never cut short; default: 30000, 0 disables
 	maxRetries?: number;
 	maxRetryDelayMs?: number;
 }
+
+/**
+ * When a fallback ends. `turn` (default): with its turn; the next turn starts on the chosen model (senpi#7989).
+ * `cooldown-expiry` and `never` opt into staying: until the primary's cooldown expires (billing pins hold), or until
+ * the user changes models.
+ */
+export type FallbackRevertPolicy = "turn" | "cooldown-expiry" | "never";
 
 export interface RetrySettings {
 	enabled?: boolean;
@@ -15,11 +24,24 @@ export interface RetrySettings {
 	baseDelayMs?: number;
 	/** Hard ceiling on one agent-level retry wait, applied after profile/hint/jitter planning; default: 60000. */
 	maxAgentDelayMs?: number;
+	/**
+	 * Total provider attempt time one turn may spend on one model's failed attempts before the
+	 * fallback chain is tried; default: 300000 (one default first-byte window). 0 disables.
+	 */
+	maxSameModelWaitMs?: number;
 	provider?: ProviderRetrySettings;
 	providers?: Record<string, import("./profile-override.ts").RetryPolicyOverride>;
 	modelFallback?: boolean;
 	fallbackChains?: Record<string, string[]>;
-	fallbackRevertPolicy?: "cooldown-expiry" | "never";
+	fallbackRevertPolicy?: FallbackRevertPolicy;
+	/**
+	 * Let a model configuration error (a route that does not serve the model, e.g. a gateway answering `unknown provider
+	 * for model`) hop to the next chain rung on another provider or model id, skipping the failing model's other thinking
+	 * levels; default: false, the turn
+	 * ends (senpi#4282). A caller that designates every rung itself, such as a task child, turns it on (omo#10832).
+	 */
+	modelConfigFallback?: boolean;
+	retryReasons?: readonly SessionRetryReason[] | null;
 	abortServerSideFallback?: boolean;
 	hintedWaitCapMs?: number;
 	probeBackMaxMs?: number;
@@ -28,7 +50,11 @@ export interface RetrySettings {
 export interface ResolvedRetryFallbackSettings {
 	modelFallback: boolean;
 	chains: FallbackChains;
-	revertPolicy: "cooldown-expiry" | "never";
+	revertPolicy: FallbackRevertPolicy;
+	modelConfigFallback: boolean;
+	retryReasons?: readonly SessionRetryReason[];
+	/** True when the chains came from a session-only policy profile (open_session.retryFallback, set_retry_fallback, applyOverrides). */
+	sessionPolicy: boolean;
 }
 
 /**
@@ -37,24 +63,31 @@ export interface ResolvedRetryFallbackSettings {
  * follows Fable 5 whichever provider serves it - the builtin Anthropic provider, the
  * Anthropic Subscription extension, a gateway, or Bedrock.
  *
- * The ladder never leaves Anthropic. The previous shipped default was removed because it
+ * The Fable ladders never leave Anthropic. A previous shipped default was removed because it
  * led with cross-family rungs (`k3`, `kimi-k3`), which moved a Claude session onto another
- * vendor mid-turn and could rank a guaranteed-refusal OAuth lane first; an Anthropic-only
- * ladder carries neither problem. There is still deliberately no wildcard lane.
+ * vendor mid-turn and could rank a guaranteed-refusal OAuth lane first. There is still
+ * deliberately no wildcard lane.
  *
- * Opus 5.5 steps to Fable 5.2 before Opus 5: Anthropic meters Opus on its own quota window,
- * so a rate limit on Opus 5.5 also holds every other Opus rung on that account or gateway
- * pool (senpi#6385).
+ * Opus 5.6 and 5.5 are the chains that leave Anthropic, by the owner's order (senpi#6699): Fable 5.2
+ * at medium effort, then Kimi K3.1 Pro at max (its highest level), and nothing after. No Opus
+ * rung follows, since Anthropic meters Opus on its own quota window and a rate limit on
+ * one Opus release also holds every other Opus rung on that account (senpi#6385). Fable and Astra
+ * chains keep Opus 5.5 behind 5.6 for providers whose catalog has no 5.6 row yet.
  *
  * Rungs stay on current-generation Opus: a Claude session must never step down to
  * `claude-opus-4-8` or `claude-opus-4-6` (senpi#3727).
  */
 export const DEFAULT_FALLBACK_CHAINS: FallbackChains = {
-	// Rungs carry no explicit level so fallback inherits the session's current thinking effort (senpi#4103).
-	"claude-fable-5-2": ["claude-opus-5-5", "claude-opus-5"],
-	"claude-fable-5-1": ["claude-opus-5-5", "claude-opus-5"],
-	"claude-fable-5": ["claude-opus-5-5", "claude-opus-5"],
-	"claude-opus-5-5": ["claude-fable-5-2", "claude-opus-5"],
+	// Fable rungs carry no explicit level so fallback inherits the session's current thinking effort (senpi#4103).
+	"claude-fable-5-2": ["claude-opus-5-6", "claude-opus-5-5", "claude-opus-5"],
+	"claude-fable-5-1": ["claude-opus-5-6", "claude-opus-5-5", "claude-opus-5"],
+	"claude-fable-5": ["claude-opus-5-6", "claude-opus-5-5", "claude-opus-5"],
+	"claude-opus-5-6": ["claude-fable-5-2:medium", "kimi-k3.1-pro:max"],
+	"claude-opus-5-5": ["claude-fable-5-2:medium", "kimi-k3.1-pro:max"],
+	// A spent OpenAI account ended every GPT Astra turn with no fallback at all (senpi#8758). The older Astra on the
+	// same account is skipped once that account is known spent, so the chain still reaches another vendor.
+	"gpt-6.3-astra": ["gpt-6.2-astra", "claude-opus-5-6", "claude-opus-5-5"],
+	"gpt-6.2-astra": ["claude-opus-5-6", "claude-opus-5-5"],
 };
 
 function cloneDefaultFallbackChains(): Record<string, readonly string[]> {
@@ -111,7 +144,13 @@ export function resolveRetryFallbackSettings(
 	return {
 		modelFallback: typeof settings?.modelFallback === "boolean" ? settings.modelFallback : true,
 		chains: resolveFallbackChains(settings?.fallbackChains, options.sessionPolicy === true),
-		revertPolicy: settings?.fallbackRevertPolicy === "never" ? "never" : "cooldown-expiry",
+		revertPolicy:
+			settings?.fallbackRevertPolicy === "never" || settings?.fallbackRevertPolicy === "cooldown-expiry"
+				? settings.fallbackRevertPolicy
+				: "turn",
+		modelConfigFallback: settings?.modelConfigFallback === true,
+		sessionPolicy: options.sessionPolicy === true,
+		...(options.sessionPolicy && settings?.retryReasons ? { retryReasons: settings.retryReasons } : {}),
 	};
 }
 
@@ -121,6 +160,7 @@ export function resolveAbortServerSideFallback(settings: RetrySettings | undefin
 
 export const DEFAULT_HINTED_WAIT_CAP_MS = 300_000;
 export const DEFAULT_PROBE_BACK_MAX_MS = 3_600_000;
+export const DEFAULT_MAX_SAME_MODEL_WAIT_MS = 300_000;
 
 export interface ResolvedHintPolicySettings {
 	hintedWaitCapMs: number;

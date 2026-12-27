@@ -5,11 +5,11 @@ import { COMPACT_EVENTS_CAPABILITY } from "./custom-capability.ts";
 import { ConnectionDelegations, type LaunchProofSource } from "./delegated-connection.ts";
 import type { DelegationDescriptor } from "./delegation-record.ts";
 import { serializeJsonLine } from "./jsonl.ts";
-import type { MediaPersister } from "./media-placeholders.ts";
+import type { AsyncMediaPersister } from "./media-placeholders.ts";
 import type { SessionAcceptanceLane } from "./session-acceptance-lane.ts";
 import type { SessionEventWriterConnection } from "./session-event-connection.ts";
 import type { RpcRecord } from "./session-event-writer-compaction.ts";
-import { acceptActors, SessionEventWriterLanes, settleActors } from "./session-event-writer-lanes.ts";
+import { acceptActors, SessionEventWriterLanes } from "./session-event-writer-lanes.ts";
 import { closeSocket, type SocketClosingCode } from "./socket-closing.ts";
 import type { SocketEventSinkActor } from "./socket-event-fanout.ts";
 
@@ -174,7 +174,7 @@ export abstract class SessionEventWriterConnections extends SessionEventWriterLa
 	 * instead of broadcast; an interactive session keeps the broadcast every client (the
 	 * desktop mirror, the supervisor's idle observer) relies on.
 	 */
-	setSessionMedia(sessionId: string, persister: MediaPersister | undefined): void {
+	setSessionMedia(sessionId: string, persister: AsyncMediaPersister | undefined): void {
 		if (persister === undefined) this.mediaPersisters.delete(sessionId);
 		else this.mediaPersisters.set(sessionId, persister);
 	}
@@ -216,7 +216,8 @@ export abstract class SessionEventWriterConnections extends SessionEventWriterLa
 	/** Drain just this connection before closing it after its last handoff park. */
 	async flushConnection(id: string): Promise<void> {
 		const target = this.fanout.get(id);
-		if (target) await settleActors([target.actor]);
+		// A peer that fails here was cut already, as in settleActors.
+		await target?.actor.finish().catch(() => undefined);
 	}
 
 	/**
@@ -244,9 +245,8 @@ export abstract class SessionEventWriterConnections extends SessionEventWriterLa
 	/**
 	 * Return worker credit once this session's destinations have ACCEPTED the record
 	 * into their bounded queues - never when the slowest peer's kernel has drained it.
-	 * A client that is merely busy would otherwise pace the producing worker into
-	 * session_worker_credit_timeout and force the dead-peer budget under
-	 * SESSION_WORKER_LIMITS.controlMs (#1774). Delivery stays bounded by each queue's
+	 * A client that is merely busy would otherwise pace the producing worker's credit
+	 * wait (#1774; then a 5 s fatal timeout, now the creditDeadlockMs backstop). Delivery stays bounded by each queue's
 	 * maxQueueBytes and its dead-peer cut. A destination that failed (byte overflow or
 	 * stall) was already cut and closed by the fanout's onFailure; it is a cut peer,
 	 * not a writer failure. The shared stdio lane keeps its stdout backpressure wait.

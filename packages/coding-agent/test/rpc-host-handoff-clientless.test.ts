@@ -2,13 +2,12 @@ import { existsSync } from "node:fs";
 import { readdir, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { probeHost } from "../src/modes/rpc/host-probe.ts";
 import { readHostStatus } from "../src/modes/rpc/host-status.ts";
-import { signalGeneration } from "../src/modes/rpc/host-stop.ts";
 import {
 	type GenerationScratch,
 	type HeldAnthropicModel,
 	type JsonlPeer,
+	reapGenerations,
 	reapProcessesUnder,
 	waitForPidGone,
 } from "./helpers/rpc-generation-support.ts";
@@ -19,6 +18,7 @@ import {
 	type HandoverRig,
 	startHandoverRig,
 } from "./helpers/rpc-idle-handover-support.ts";
+import { probeSandboxHost } from "./helpers/rpc-sandbox-host.ts";
 
 // Diagnostic dump for a failure of the reopen assertion below: capture the listed durable ids, the
 // transcript's existence, and the handover-parked record tree (entry contents included) so a lost
@@ -65,9 +65,8 @@ interface SuccessorInfo {
 	readonly runtimeBuildId: string;
 }
 
-// Drives a conditional handover until the target build serves the socket. A host that is still
-// settling work answers handover_pending and switches over on its own once idle; it then drains the
-// connection it answered on, so completion is read from the socket (the process and build that
+// Drives a conditional handover until the target build serves the socket. The host switches over at
+// once and then drains the connection it answered on, so completion is read from the socket (the process and build that
 // answer it), never from a reply on that connection. Every attempt opens a fresh
 // connection and uses its own request id: JsonlPeer.request resolves on the first stored response
 // with a given id.
@@ -93,7 +92,7 @@ async function handOverUntilServed(
 		}
 		// A handoff is complete exactly when the process answering the socket changes
 		// (HostProtocolInfo.instanceId). The status pointer's `current` flag can lag behind it.
-		const serving = await probeHost({ socket: rig.qa.socket }).catch(() => undefined);
+		const serving = await probeSandboxHost(rig.qa).catch(() => undefined);
 		if (
 			serving?.instanceId !== undefined &&
 			serving.instanceId !== from.instanceId &&
@@ -129,7 +128,7 @@ afterEach(async () => {
 		model.release();
 		await model.close();
 	}
-	for (const pid of pids.splice(0)) if (signalGeneration(pid, "SIGKILL")) await waitForPidGone(pid, 20_000);
+	await reapGenerations(pids.splice(0));
 	for (const qa of scratches.splice(0)) {
 		await reapProcessesUnder(qa.root);
 		await rm(qa.root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });

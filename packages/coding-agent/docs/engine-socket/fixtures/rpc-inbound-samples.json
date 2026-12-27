@@ -1,9 +1,9 @@
 {
 	"methodClassesVersion": 1,
-	"methodClassesDigest": "bca41dd6cac2eff3dc82c24d763e4143d90f44ee75920da9bca1c2c8a98c5156",
+	"methodClassesDigest": "8095cf62e4d748721bf668f83b7fa3198ab95beb756eb17586bb840eee71f888",
 	"sampleId": "00000000-0000-7000-8000-000000000000",
 	"samplePathRoot": "/nonexistent/senpi-rpc-inbound-sample",
-	"methodCount": 128,
+	"methodCount": 147,
 	"methods": [
 		{
 			"method": "abort",
@@ -174,6 +174,21 @@
 			}
 		},
 		{
+			"method": "cancel_for_run",
+			"class": "drive",
+			"sampleClass": "drive",
+			"connectionLocal": false,
+			"sample": {
+				"type": "cancel_for_run",
+				"parentSessionId": "00000000-0000-7000-8000-000000000000",
+				"parentPauseSeq": 1,
+				"runRef": {
+					"kind": "task",
+					"id": "00000000-0000-7000-8000-000000000000"
+				}
+			}
+		},
+		{
 			"method": "check_reload_veto",
 			"class": "device_admin",
 			"sampleClass": "device_admin",
@@ -283,6 +298,16 @@
 			"connectionLocal": true,
 			"sample": {
 				"type": "detach_connection"
+			}
+		},
+		{
+			"method": "drain_if_idle",
+			"class": "connection_local",
+			"sampleClass": "connection_local",
+			"connectionLocal": true,
+			"sample": {
+				"type": "drain_if_idle",
+				"instanceId": "00000000-0000-7000-8000-000000000000"
 			}
 		},
 		{
@@ -396,6 +421,16 @@
 				"type": "extension_ui_response",
 				"id": "00000000-0000-7000-8000-000000000000",
 				"cancelled": true
+			}
+		},
+		{
+			"method": "find_session",
+			"class": "device_admin",
+			"sampleClass": "device_admin",
+			"connectionLocal": false,
+			"sample": {
+				"type": "find_session",
+				"durableSessionId": "00000000-0000-7000-8000-000000000000"
 			}
 		},
 		{
@@ -562,6 +597,15 @@
 			}
 		},
 		{
+			"method": "get_project_mcp_servers",
+			"class": "device_admin",
+			"sampleClass": "device_admin",
+			"connectionLocal": false,
+			"sample": {
+				"type": "get_project_mcp_servers"
+			}
+		},
+		{
 			"method": "get_project_settings",
 			"class": "device_admin",
 			"sampleClass": "device_admin",
@@ -709,12 +753,41 @@
 			}
 		},
 		{
+			"method": "list_background",
+			"class": "observe",
+			"sampleClass": "observe",
+			"connectionLocal": false,
+			"sample": {
+				"type": "list_background"
+			}
+		},
+		{
 			"method": "list_hands",
 			"class": "observe",
 			"sampleClass": "observe",
 			"connectionLocal": false,
 			"sample": {
 				"type": "list_hands"
+			}
+		},
+		{
+			"method": "list_remembered_permissions",
+			"class": "device_admin",
+			"sampleClass": "device_admin",
+			"connectionLocal": false,
+			"sample": {
+				"type": "list_remembered_permissions",
+				"cwd": "/nonexistent/senpi-rpc-inbound-sample/cwd"
+			}
+		},
+		{
+			"method": "list_session_spawns",
+			"class": "device_admin",
+			"sampleClass": "device_admin",
+			"connectionLocal": false,
+			"sample": {
+				"type": "list_session_spawns",
+				"sessionId": "00000000-0000-7000-8000-000000000000"
 			}
 		},
 		{
@@ -810,7 +883,7 @@
 		{
 			"method": "open_session",
 			"class": "dynamic",
-			"dynamicVersion": 2,
+			"dynamicVersion": 3,
 			"sampleClass": "thread",
 			"connectionLocal": false,
 			"sample": {
@@ -854,6 +927,17 @@
 			}
 		},
 		{
+			"method": "read_extension_state",
+			"class": "observe",
+			"sampleClass": "observe",
+			"connectionLocal": false,
+			"sample": {
+				"type": "read_extension_state",
+				"name": "rpc-inbound-sample",
+				"observe": true
+			}
+		},
+		{
 			"method": "read_project_file",
 			"class": "device_admin",
 			"sampleClass": "device_admin",
@@ -861,6 +945,38 @@
 			"sample": {
 				"type": "read_project_file",
 				"path": "/nonexistent/senpi-rpc-inbound-sample/AGENTS.md"
+			}
+		},
+		{
+			"method": "read_project_skill_file",
+			"class": "device_admin",
+			"sampleClass": "device_admin",
+			"connectionLocal": false,
+			"sample": {
+				"type": "read_project_skill_file",
+				"skill": "sample-skill"
+			}
+		},
+		{
+			"method": "read_user_skill_file",
+			"class": "device_admin",
+			"sampleClass": "device_admin",
+			"connectionLocal": false,
+			"sample": {
+				"type": "read_user_skill_file",
+				"skill": "sample-skill"
+			}
+		},
+		{
+			"method": "realtime",
+			"class": "drive",
+			"sampleClass": "drive",
+			"connectionLocal": false,
+			"sample": {
+				"type": "realtime",
+				"input": {
+					"type": "close"
+				}
 			}
 		},
 		{
@@ -956,6 +1072,17 @@
 			}
 		},
 		{
+			"method": "remove_remembered_permission",
+			"class": "device_admin",
+			"sampleClass": "device_admin",
+			"connectionLocal": false,
+			"sample": {
+				"type": "remove_remembered_permission",
+				"cwd": "/nonexistent/senpi-rpc-inbound-sample/cwd",
+				"all": true
+			}
+		},
+		{
 			"method": "request_self_settle",
 			"class": "drive",
 			"sampleClass": "drive",
@@ -1004,6 +1131,16 @@
 			"connectionLocal": false,
 			"sample": {
 				"type": "resume_session"
+			}
+		},
+		{
+			"method": "retire_session",
+			"class": "thread",
+			"sampleClass": "thread",
+			"connectionLocal": false,
+			"sample": {
+				"type": "retire_session",
+				"durableSessionId": "00000000-0000-7000-8000-000000000000"
 			}
 		},
 		{
@@ -1123,6 +1260,21 @@
 			}
 		},
 		{
+			"method": "set_project_mcp_servers",
+			"class": "device_admin",
+			"sampleClass": "device_admin",
+			"connectionLocal": false,
+			"sample": {
+				"type": "set_project_mcp_servers",
+				"patch": {
+					"sample": {
+						"command": "sample-mcp-server"
+					}
+				},
+				"ifEtag": null
+			}
+		},
+		{
 			"method": "set_project_setting",
 			"class": "device_admin",
 			"sampleClass": "device_admin",
@@ -1171,6 +1323,16 @@
 			}
 		},
 		{
+			"method": "set_session_archived",
+			"class": "drive",
+			"sampleClass": "drive",
+			"connectionLocal": false,
+			"sample": {
+				"type": "set_session_archived",
+				"archived": true
+			}
+		},
+		{
 			"method": "set_session_context",
 			"class": "thread",
 			"sampleClass": "thread",
@@ -1194,6 +1356,19 @@
 			}
 		},
 		{
+			"method": "set_session_settled",
+			"class": "drive",
+			"sampleClass": "drive",
+			"connectionLocal": false,
+			"sample": {
+				"type": "set_session_settled",
+				"settled": true,
+				"by": {
+					"kind": "user"
+				}
+			}
+		},
+		{
 			"method": "set_steering_mode",
 			"class": "device_admin",
 			"sampleClass": "device_admin",
@@ -1201,6 +1376,17 @@
 			"sample": {
 				"type": "set_steering_mode",
 				"mode": "all"
+			}
+		},
+		{
+			"method": "set_telemetry_consent",
+			"class": "thread",
+			"sampleClass": "thread",
+			"connectionLocal": false,
+			"sample": {
+				"type": "set_telemetry_consent",
+				"sessionId": "00000000-0000-7000-8000-000000000000",
+				"consent": "declined"
 			}
 		},
 		{
@@ -1329,6 +1515,30 @@
 				"type": "write_project_file",
 				"path": "/nonexistent/senpi-rpc-inbound-sample/AGENTS.md",
 				"content": "# Rules\n",
+				"ifEtag": null
+			}
+		},
+		{
+			"method": "write_project_skill_file",
+			"class": "device_admin",
+			"sampleClass": "device_admin",
+			"connectionLocal": false,
+			"sample": {
+				"type": "write_project_skill_file",
+				"skill": "sample-skill",
+				"content": "# Skill\n",
+				"ifEtag": null
+			}
+		},
+		{
+			"method": "write_user_skill_file",
+			"class": "device_admin",
+			"sampleClass": "device_admin",
+			"connectionLocal": false,
+			"sample": {
+				"type": "write_user_skill_file",
+				"skill": "sample-skill",
+				"content": "# Skill\n",
 				"ifEtag": null
 			}
 		}

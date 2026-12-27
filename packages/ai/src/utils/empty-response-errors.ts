@@ -10,4 +10,9 @@
  */
 export const EMPTY_RESPONSE_ERROR = "Model returned an empty response twice";
 export const EMPTY_TOOL_USE_ERROR = "Model returned tool_use without a tool call twice";
-export { FORWARDED_EMPTY_RESPONSE_ERROR, FORWARDED_EMPTY_TOOL_USE_ERROR } from "./retry.ts";
+export {
+	EMPTY_THINKING_RUN_ERROR,
+	FORWARDED_EMPTY_RESPONSE_ERROR,
+	FORWARDED_EMPTY_TOOL_USE_ERROR,
+	MAX_EMPTY_THINKING_BLOCKS,
+} from "./retry.ts";

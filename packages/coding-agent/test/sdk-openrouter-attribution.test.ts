@@ -12,6 +12,7 @@ import {
 } from "@earendil-works/pi-ai";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AuthStorage } from "../src/core/auth-storage.ts";
+import { mergeProviderAttributionHeaders } from "../src/core/provider-attribution.ts";
 import { createAgentSession } from "../src/core/sdk.ts";
 import { SessionManager } from "../src/core/session-manager.ts";
 import { SettingsManager } from "../src/core/settings-manager.ts";
@@ -139,8 +140,12 @@ describe("createAgentSession provider attribution headers", () => {
 		}
 	}
 
-	it("adds default attribution headers for OpenRouter models", async () => {
-		const headers = await captureHeaders(createModel("openrouter", "https://openrouter.ai/api/v1"));
+	it.each([
+		["the OpenRouter provider", "openrouter", "https://openrouter.ai/api/v1"],
+		["a custom provider routed through OpenRouter", "custom-openrouter", "https://openrouter.ai/api/v1"],
+		["a legacy base URL matched by substring", "custom-openrouter", "not-a-url-openrouter.ai"],
+	])("adds default OpenRouter attribution headers for %s", async (_case, provider, baseUrl) => {
+		const headers = await captureHeaders(createModel(provider, baseUrl));
 
 		expect(headers?.["HTTP-Referer"]).toBe("https://pi.dev");
 		expect(headers?.["X-OpenRouter-Title"]).toBe("senpi");
@@ -155,22 +160,6 @@ describe("createAgentSession provider attribution headers", () => {
 		expect(headers?.["HTTP-Referer"]).toBeUndefined();
 		expect(headers?.["X-OpenRouter-Title"]).toBeUndefined();
 		expect(headers?.["X-OpenRouter-Categories"]).toBeUndefined();
-	});
-
-	it("adds attribution headers for custom providers routed through OpenRouter", async () => {
-		const headers = await captureHeaders(createModel("custom-openrouter", "https://openrouter.ai/api/v1"));
-
-		expect(headers?.["HTTP-Referer"]).toBe("https://pi.dev");
-		expect(headers?.["X-OpenRouter-Title"]).toBe("senpi");
-		expect(headers?.["X-OpenRouter-Categories"]).toBe("cli-agent");
-	});
-
-	it("preserves legacy OpenRouter base URL substring attribution matching", async () => {
-		const headers = await captureHeaders(createModel("custom-openrouter", "not-a-url-openrouter.ai"));
-
-		expect(headers?.["HTTP-Referer"]).toBe("https://pi.dev");
-		expect(headers?.["X-OpenRouter-Title"]).toBe("senpi");
-		expect(headers?.["X-OpenRouter-Categories"]).toBe("cli-agent");
 	});
 
 	it("lets provider and request headers override the defaults", async () => {
@@ -189,14 +178,11 @@ describe("createAgentSession provider attribution headers", () => {
 		expect(headers?.["X-OpenRouter-Categories"]).toBe("provider-category");
 	});
 
-	it("adds default attribution headers for direct NVIDIA NIM endpoints", async () => {
-		const headers = await captureHeaders(createModel("custom-nim", "https://integrate.api.nvidia.com/v1"));
-
-		expect(headers?.["X-BILLING-INVOKE-ORIGIN"]).toBe("Pi");
-	});
-
-	it("adds default attribution headers for the NVIDIA provider", async () => {
-		const headers = await captureHeaders(createModel("nvidia", "https://example.test/v1"));
+	it.each([
+		["a direct NVIDIA NIM endpoint", "custom-nim", "https://integrate.api.nvidia.com/v1"],
+		["the NVIDIA provider", "nvidia", "https://example.test/v1"],
+	])("adds default NVIDIA attribution headers for %s", async (_case, provider, baseUrl) => {
+		const headers = await captureHeaders(createModel(provider, baseUrl));
 
 		expect(headers?.["X-BILLING-INVOKE-ORIGIN"]).toBe("Pi");
 	});
@@ -245,6 +231,16 @@ describe("createAgentSession provider attribution headers", () => {
 		});
 
 		expect(headers?.["x-opencode-session"]).toBe("opencode-session");
+		expect(headers?.["x-opencode-client"]).toBe("pi");
+	});
+
+	it("generates an OpenCode routing ID when a standalone request has no session", () => {
+		const model = createModel("opencode-go", "https://opencode.ai/zen/go/v1");
+		const headers = mergeProviderAttributionHeaders(model, true, undefined);
+
+		expect(headers?.["x-opencode-session"]).toMatch(
+			/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+		);
 		expect(headers?.["x-opencode-client"]).toBe("pi");
 	});
 

@@ -58,10 +58,11 @@ describe("issue #494: Claude SDK OAuth denied tool replay", () => {
 		expect(matches.test("WebSearch")).toBe(false);
 		expect(output).toEqual({
 			continue: false,
+			stopReason: expect.stringMatching(/\S/),
 			hookSpecificOutput: {
 				hookEventName: "PreToolUse",
 				permissionDecision: "deny",
-				permissionDecisionReason: expect.stringMatching(/runs this tool on the host.*next user message/i),
+				permissionDecisionReason: expect.stringMatching(/^Not an error\b/),
 			},
 		});
 	});

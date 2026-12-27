@@ -37,8 +37,13 @@ import type {
 	TranscriptContext,
 	Usage,
 } from "../types.ts";
+import { operationSignal } from "../utils/abort.ts";
 import { combineAbortSignals } from "../utils/abort-signals.ts";
 import { extractChatGptSubscriptionAccountId } from "../utils/chatgpt-subscription-auth.ts";
+import {
+	isSharedSubscriptionItemLimitMessage,
+	sharedSubscriptionItemLimitMessage,
+} from "./subscription-sharing-items.ts";
 import {
 	appendAssistantMessageDiagnostic,
 	createAssistantMessageDiagnostic,
@@ -51,7 +56,7 @@ import { resolveHttpProxyUrlForTarget } from "../utils/node-http-proxy.ts";
 import { attachProviderDiagnostic } from "../utils/provider-diagnostic-carrier.ts";
 import { transportProviderDiagnosticFromError } from "../utils/provider-diagnostic-sources.ts";
 import { appendRetryAfterMsMarker, extract429RetryAfterMs } from "../utils/retry-hint.ts";
-import { getSystemMessageText } from "../utils/text.ts";
+import { sleep } from "../utils/sleep.ts";
 import { getDeclaredTools, getInitialSystemMessage, normalizeContext, resolveTranscript } from "../utils/transcript.ts";
 import { uuidv7 } from "../utils/uuid.ts";
 import { describeChatGptUsageLimitEvent, describeChatGptUsageLimitResponse } from "./chatgpt-usage-limit.ts";
@@ -79,7 +84,10 @@ import {
 import {
 	convertResponsesMessages,
 	convertResponsesTools,
+	type FinishedResponse,
+	type OpenAIResponsesStreamOptions,
 	processResponsesStream,
+	recordResponsesUsage,
 	resolveResponsesDeferredToolsMode,
 	resolveResponsesToolPlacement,
 	ULTRAFAST_DOCUMENTED_MODEL_IDS,
@@ -193,20 +201,6 @@ function validateRetryDelayMs(delayMs: number, options?: StreamOptions): number 
 		);
 	}
 	return delayMs;
-}
-
-function sleep(ms: number, signal?: AbortSignal): Promise<void> {
-	return new Promise((resolve, reject) => {
-		if (signal?.aborted) {
-			reject(new Error("Request was aborted"));
-			return;
-		}
-		const timeout = setTimeout(resolve, ms);
-		signal?.addEventListener("abort", () => {
-			clearTimeout(timeout);
-			reject(new Error("Request was aborted"));
-		});
-	});
 }
 
 function normalizeTimeoutMs(value: number | undefined): number | undefined {
@@ -472,7 +466,7 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 								? BASE_DELAY_MS * 2 ** attempt
 								: validateRetryDelayMs(retryAfterDelayMs, options);
 
-						await sleep(delayMs, options?.signal);
+						await sleep(delayMs, operationSignal(options?.signal));
 						continue;
 					}
 
@@ -483,6 +477,9 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 					});
 					const info = await parseErrorResponse(fakeResponse, response.headers);
 					let errorMessage = info.friendlyMessage || info.message;
+					if (fakeResponse.status === 400 && isSharedSubscriptionItemLimitMessage(errorMessage)) {
+						errorMessage = sharedSubscriptionItemLimitMessage(model.provider, errorMessage);
+					}
 					if (response.status === 429) {
 						const hintMs = extract429RetryAfterMs({
 							status: response.status,
@@ -499,7 +496,11 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 					);
 				} catch (error) {
 					if (error instanceof Error) {
-						if (error.name === "AbortError" || error.message === "Request was aborted") {
+						if (
+							options?.signal?.aborted ||
+							error.name === "AbortError" ||
+							error.message === "Request was aborted"
+						) {
 							throw new Error("Request was aborted");
 						}
 					}
@@ -511,7 +512,7 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 						!lastError.message.includes("usage limit")
 					) {
 						const delayMs = BASE_DELAY_MS * 2 ** attempt;
-						await sleep(delayMs, options?.signal);
+						await sleep(delayMs, operationSignal(options?.signal));
 						continue;
 					}
 					throw lastError;
@@ -621,7 +622,6 @@ function buildRequestBody(
 		resolveResponsesDeferredToolsMode(model.compat) !== undefined,
 	);
 	const messages = convertResponsesMessages(model, context, CODEX_TOOL_CALL_PROVIDERS, {
-		includeSystemPrompt: false,
 		preserveThinking: reasoningRequested,
 		preserveTextSignatures: true,
 		grammarToolInputProperties,
@@ -631,13 +631,14 @@ function buildRequestBody(
 		toolOptions: { strict: null, supportsStrictMode, supportsOpenAIGrammarTools },
 	});
 
-	const initialSystemMessage = getInitialSystemMessage(context.messages);
-	const instructions = initialSystemMessage ? getSystemMessageText(initialSystemMessage) : "";
+	// senpi#8569: the system prompt travels as the leading developer input item. GPT-6.2-generation
+	// models append top-level `instructions` after the input, so a prompt there never forms a cacheable
+	// prefix; the endpoint still expects the field, so it stays empty when the prompt has moved.
 	const body: RequestBody = {
 		model: model.id,
 		store: false,
 		stream: true,
-		instructions: instructions || "You are a helpful assistant.",
+		instructions: getInitialSystemMessage(context.messages) ? "" : "You are a helpful assistant.",
 		input: messages,
 		text: { verbosity: options?.textVerbosity || "low" },
 		include: ["reasoning.encrypted_content"],
@@ -760,16 +761,21 @@ async function processStream(
 	// appearing in `options.serviceTier`, and pricing must fall back to it.
 	sentServiceTier?: ResponseCreateParamsStreaming["service_tier"] | "fast" | "ultrafast",
 ): Promise<void> {
+	const pricing = codexPricing(model, sentServiceTier);
 	await processResponsesStream(
-		mapCodexEvents(parseSSE(response, options?.signal), output, model, options?.onProviderStreamEvent),
+		mapCodexEvents(
+			parseSSE(response, options?.signal, options?.onTransportActivity),
+			output,
+			model,
+			pricing,
+			options?.onProviderStreamEvent,
+		),
 		output,
 		stream,
 		model,
 		{
-			serviceTier: sentServiceTier,
 			grammarToolInputProperties,
-			resolveServiceTier: resolveCodexServiceTier,
-			applyServiceTierPricing: (usage, serviceTier) => applyServiceTierPricing(usage, serviceTier, model),
+			...pricing,
 		},
 	);
 }
@@ -856,10 +862,27 @@ function isWebSocketConnectionLimitReachedError(error: unknown): boolean {
 	return error instanceof CodexApiError && error.code === WEBSOCKET_CONNECTION_LIMIT_REACHED_CODE;
 }
 
+type CodexPricing = Pick<
+	OpenAIResponsesStreamOptions,
+	"serviceTier" | "resolveServiceTier" | "applyServiceTierPricing"
+>;
+
+function codexPricing(
+	model: Model<"openai-codex-responses">,
+	serviceTier: OpenAIResponsesStreamOptions["serviceTier"],
+): CodexPricing {
+	return {
+		serviceTier,
+		resolveServiceTier: resolveCodexServiceTier,
+		applyServiceTierPricing: (usage, tier) => applyServiceTierPricing(usage, tier, model),
+	};
+}
+
 async function* mapCodexEvents(
 	events: AsyncIterable<Record<string, unknown>>,
 	output: AssistantMessage,
 	model: Model<"openai-codex-responses">,
+	pricing: CodexPricing,
 	onProviderStreamEvent: StreamOptions["onProviderStreamEvent"] | undefined,
 ): AsyncGenerator<ResponseStreamEvent> {
 	for await (const event of events) {
@@ -877,6 +900,9 @@ async function* mapCodexEvents(
 			const message = getCodexEventErrorMessage(event);
 			let errorText =
 				describeChatGptUsageLimitEvent(event) ?? `Codex error: ${message || code || JSON.stringify(event)}`;
+			if (isSharedSubscriptionItemLimitMessage(errorText)) {
+				errorText = sharedSubscriptionItemLimitMessage(model.provider, errorText);
+			}
 			const hintMs = extract429RetryAfterMs({ bodyText: JSON.stringify(event) });
 			if (hintMs !== undefined) {
 				errorText = appendRetryAfterMsMarker(errorText, hintMs);
@@ -888,11 +914,15 @@ async function* mapCodexEvents(
 		}
 
 		if (type === "response.failed") {
+			recordResponsesUsage((event as { response?: FinishedResponse }).response, output, model, pricing);
 			const code = getCodexEventErrorCode(event);
 			const message = getCodexEventErrorMessage(event);
 			let errorText =
 				describeChatGptUsageLimitEvent({ ...event, error: getCodexEventError(event) }) ??
 				(message || "Codex response failed");
+			if (isSharedSubscriptionItemLimitMessage(errorText)) {
+				errorText = sharedSubscriptionItemLimitMessage(model.provider, errorText);
+			}
 			const hintMs = extract429RetryAfterMs({ bodyText: JSON.stringify(event) });
 			if (hintMs !== undefined) {
 				errorText = appendRetryAfterMsMarker(errorText, hintMs);
@@ -929,7 +959,11 @@ function normalizeCodexStatus(status: unknown): CodexResponseStatus | undefined 
 // SSE Parsing
 // ============================================================================
 
-async function* parseSSE(response: Response, signal?: AbortSignal): AsyncGenerator<Record<string, unknown>> {
+async function* parseSSE(
+	response: Response,
+	signal?: AbortSignal,
+	onActivity?: () => void,
+): AsyncGenerator<Record<string, unknown>> {
 	if (!response.body) return;
 
 	const reader = response.body.getReader();
@@ -949,6 +983,7 @@ async function* parseSSE(response: Response, signal?: AbortSignal): AsyncGenerat
 			if (signal?.aborted) {
 				throw new Error("Request was aborted");
 			}
+			if (!done && value.byteLength > 0) onActivity?.();
 			buffer += done ? decoder.decode() : decoder.decode(value, { stream: true });
 			// Treat EOF as terminating the residual SSE frame.
 			if (done && buffer.trim()) buffer += "\n\n";
@@ -1164,7 +1199,9 @@ function evictSessionWebSocket(
 	closeWebSocketSilently(entry.socket, 1000, reason);
 	const accountEntries = websocketSessionCache.get(sessionId);
 	if (accountEntries?.get(accountId) === entry) accountEntries.delete(accountId);
-	if (accountEntries?.size === 0) websocketSessionCache.delete(sessionId);
+	if (accountEntries?.size === 0 && websocketSessionCache.get(sessionId) === accountEntries) {
+		websocketSessionCache.delete(sessionId);
+	}
 }
 
 function unparkSessionWebSocket(entry: CachedWebSocketConnection): void {
@@ -1308,17 +1345,18 @@ async function acquireWebSocket(
 	let cached = accountEntries?.get(accountId);
 	const routingHint = headers.get("x-codex-routing-hint");
 	if (cached && cached.routingHint !== routingHint) {
-		closeWebSocketSilently(cached.socket, 1000, "routing_hint_changed");
-		accountEntries?.delete(accountId);
-		if (accountEntries?.size === 0) websocketSessionCache.delete(sessionId);
-		cached = undefined;
+		if (cached.busy) {
+			// Keep the active stream intact; the new routing hint gets its own socket.
+			cached = undefined;
+		} else {
+			evictSessionWebSocket(sessionId, accountId, cached, "routing_hint_changed");
+			cached = undefined;
+		}
 	}
 	if (cached) {
 		unparkSessionWebSocket(cached);
 		if (!cached.busy && isWebSocketSessionExpired(cached)) {
-			closeWebSocketSilently(cached.socket, 1000, "connection_age_limit");
-			accountEntries?.delete(accountId);
-			if (accountEntries?.size === 0) websocketSessionCache.delete(sessionId);
+			evictSessionWebSocket(sessionId, accountId, cached, "connection_age_limit");
 		} else if (!cached.busy && isWebSocketReusable(cached.socket)) {
 			cached.busy = true;
 			return {
@@ -1329,8 +1367,12 @@ async function acquireWebSocket(
 					if (!keep || !isWebSocketReusable(cached.socket)) {
 						closeWebSocketSilently(cached.socket);
 						const currentEntries = websocketSessionCache.get(sessionId);
-						if (currentEntries?.get(accountId) === cached) currentEntries.delete(accountId);
-						if (currentEntries?.size === 0) websocketSessionCache.delete(sessionId);
+						if (currentEntries?.get(accountId) === cached) {
+							currentEntries.delete(accountId);
+							if (currentEntries.size === 0 && websocketSessionCache.get(sessionId) === currentEntries) {
+								websocketSessionCache.delete(sessionId);
+							}
+						}
 						return;
 					}
 					parkSessionWebSocket(sessionId, accountId, cached);
@@ -1348,9 +1390,7 @@ async function acquireWebSocket(
 			};
 		}
 		if (!isWebSocketReusable(cached.socket)) {
-			closeWebSocketSilently(cached.socket);
-			accountEntries?.delete(accountId);
-			if (accountEntries?.size === 0) websocketSessionCache.delete(sessionId);
+			evictSessionWebSocket(sessionId, accountId, cached, "socket_not_reusable");
 		}
 	}
 
@@ -1371,8 +1411,12 @@ async function acquireWebSocket(
 				closeWebSocketSilently(entry.socket);
 				if (entry.idleTimer) clearTimeout(entry.idleTimer);
 				const currentEntries = websocketSessionCache.get(sessionId);
-				if (currentEntries?.get(accountId) === entry) currentEntries.delete(accountId);
-				if (currentEntries?.size === 0) websocketSessionCache.delete(sessionId);
+				if (currentEntries?.get(accountId) === entry) {
+					currentEntries.delete(accountId);
+					if (currentEntries.size === 0 && websocketSessionCache.get(sessionId) === currentEntries) {
+						websocketSessionCache.delete(sessionId);
+					}
+				}
 				return;
 			}
 			parkSessionWebSocket(sessionId, accountId, entry);
@@ -1401,6 +1445,7 @@ async function* parseWebSocket(
 	socket: WebSocketLike,
 	signal?: AbortSignal,
 	idleTimeoutMs?: number,
+	onTransportActivity?: () => void,
 ): AsyncGenerator<Record<string, unknown>> {
 	const queue: Record<string, unknown>[] = [];
 	let pending: (() => void) | null = null;
@@ -1415,15 +1460,21 @@ async function* parseWebSocket(
 		resolve();
 	};
 
-	const liveness = startWebSocketLiveness(socket, (error) => {
-		failed = error;
-		done = true;
-		closeWebSocketSilently(socket, 1000, "liveness_timeout");
-		wake();
-	});
+	const liveness = startWebSocketLiveness(
+		socket,
+		(error) => {
+			failed = error;
+			done = true;
+			closeWebSocketSilently(socket, 1000, "liveness_timeout");
+			wake();
+		},
+		undefined,
+		onTransportActivity,
+	);
 
 	const onMessage: WebSocketListener = (event) => {
 		liveness.noteActivity();
+		onTransportActivity?.();
 		void (async () => {
 			let text: string | null = null;
 			try {
@@ -1654,12 +1705,17 @@ async function processWebSocketStream(
 			recordWebSocketRequestStats(stats, requestBody, reused && !recoveredStalePreviousResponse, useCachedContext);
 			try {
 				socket.send(JSON.stringify({ type: "response.create", ...requestBody }));
+				// Price against the tier the frame just sent (senpi#2890, port of
+				// oh-my-pi v18.8.1 6428580): `onPayload` may rewrite `service_tier`,
+				// and the requested option no longer describes what went out.
+				const pricing = codexPricing(model, requestBody.service_tier);
 				await processResponsesStream(
 					startWebSocketOutputOnFirstEvent(
 						mapCodexEvents(
-							parseWebSocket(socket, options?.signal, idleTimeoutMs),
+							parseWebSocket(socket, options?.signal, idleTimeoutMs, options?.onTransportActivity),
 							output,
 							model,
+							pricing,
 							options?.onProviderStreamEvent,
 						),
 						onStart,
@@ -1668,13 +1724,8 @@ async function processWebSocketStream(
 					stream,
 					model,
 					{
-						// Price against the tier the frame just sent (senpi#2890, port of
-						// oh-my-pi v18.8.1 6428580): `onPayload` may rewrite `service_tier`,
-						// and the requested option no longer describes what went out.
-						serviceTier: requestBody.service_tier,
 						grammarToolInputProperties,
-						resolveServiceTier: resolveCodexServiceTier,
-						applyServiceTierPricing: (usage, serviceTier) => applyServiceTierPricing(usage, serviceTier, model),
+						...pricing,
 					},
 				);
 				break;

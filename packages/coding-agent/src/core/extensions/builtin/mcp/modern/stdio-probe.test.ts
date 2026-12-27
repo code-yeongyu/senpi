@@ -106,7 +106,18 @@ describe("stdio legacy fallback after an unclean probe", () => {
 	});
 });
 
-type SlowEra = "legacy" | "legacy-exit-on-discover" | "dual" | "modern" | "modern-32601";
+type SlowEra =
+	| "legacy"
+	| "legacy-exit-on-discover"
+	| "exits-every-time"
+	| "dual"
+	| "modern"
+	| "modern-32601"
+	| "modern-32022-first"
+	| "modern-32022-failed-discovery";
+
+/** Eras whose first process answers its backlogged initialize before the backlogged discover (senpi#7935). */
+const initializeFirst = (era: SlowEra) => era === "modern-32022-first" || era === "modern-32022-failed-discovery";
 
 /**
  * A server that reads nothing until the SDK's initialize arrives, which only happens after the probe window
@@ -139,7 +150,8 @@ function slowServer(era: SlowEra) {
 			backlog.push(message);
 			if ("method" in message && message.method === "initialize") {
 				ready = true;
-				for (const queued of backlog.splice(0)) if (alive) handle(queued);
+				const queued = backlog.splice(0);
+				for (const pending of initializeFirst(era) ? queued.reverse() : queued) if (alive) handle(pending);
 			}
 		},
 	};
@@ -151,6 +163,7 @@ function slowServer(era: SlowEra) {
 		queueMicrotask(() => child.onclose?.());
 	};
 	function handle(message: JSONRPCMessage): void {
+		if (era === "exits-every-time") return kill();
 		const legacyEra = generation > 1 || era === "legacy" || era === "legacy-exit-on-discover" || era === "dual";
 		sent.push({ generation, method: "method" in message ? message.method : "" });
 		if (!("method" in message) || !("id" in message)) return;
@@ -162,7 +175,7 @@ function slowServer(era: SlowEra) {
 				queueMicrotask(() => child.onclose?.());
 				return;
 			}
-			if (era === "legacy" || era === "legacy-exit-on-discover") {
+			if (era === "legacy" || era === "legacy-exit-on-discover" || era === "modern-32022-failed-discovery") {
 				reply({ jsonrpc: "2.0", id: message.id, error: { code: -32601, message: "Method not found" } });
 				return;
 			}
@@ -179,6 +192,18 @@ function slowServer(era: SlowEra) {
 			return;
 		}
 		if (message.method === "initialize") {
+			if (initializeFirst(era)) {
+				reply({
+					jsonrpc: "2.0",
+					id: message.id,
+					error: {
+						code: -32022,
+						message: "connection is serving the 2026-07-28 protocol; the initialize handshake is not accepted",
+						data: { supported: [MODERN_PROTOCOL_VERSION], requested: message.params?.protocolVersion },
+					},
+				});
+				return;
+			}
 			if (era === "modern" || era === "modern-32601") {
 				const code = era === "modern" ? -32020 : -32601;
 				reply({ jsonrpc: "2.0", id: message.id, error: { code, message: "initialize is not supported" } });
@@ -250,6 +275,18 @@ describe("stdio servers that are slow to start", () => {
 		}
 	});
 
+	// senpi#4377: otherwise each reconnect probes the crashing server again and starts it twice.
+	it("tells its owner the server is legacy once it restarts it without a probe", async () => {
+		const { child } = slowServer("exits-every-time");
+		const start = child.start;
+		const onLegacy = vi.fn();
+		probeStdioTransport(child, options, logger(), 2000, "fixture", undefined, 5, onLegacy);
+		const client = new Client(options.clientInfo, { capabilities: options.clientCapabilities });
+		await expect(client.connect(child)).rejects.toThrow(/closed/i);
+		expect(start).toHaveBeenCalledTimes(2);
+		expect(onLegacy).toHaveBeenCalledTimes(1);
+	});
+
 	it("waits for the fresh process when the child dies before the SDK sends initialize, and sends it once", async () => {
 		const { child, sent, kill } = slowServer("legacy");
 		const start = child.start;
@@ -291,6 +328,34 @@ describe("stdio servers that are slow to start", () => {
 		},
 	);
 
+	// senpi#7935: the server refuses initialize with -32022 (naming 2026-07-28) before its late discovery reply.
+	it("upgrades a slow modern server that rejects initialize with -32022 before its late discovery reply", async () => {
+		const { client, start, sent, negotiated, tools } = await connectSlow("modern-32022-first");
+		try {
+			expect(client.getServerVersion()?.name).toBe("slow-modern-32022-first");
+			expect(tools).toEqual([]);
+			expect(start).toHaveBeenCalledTimes(1);
+			expect(negotiated).toHaveBeenCalledWith(MODERN_PROTOCOL_VERSION);
+			// In the order the server handled them: its backlogged initialize before the backlogged discover.
+			expect(sent.map((entry) => entry.method)).toEqual(["initialize", "server/discover", "tools/list"]);
+		} finally {
+			await client.close();
+		}
+	});
+
+	it("still fails with the -32022 when the late discovery reply is not a complete discovery", async () => {
+		const { child } = slowServer("modern-32022-failed-discovery");
+		const negotiated = vi.fn();
+		probeStdioTransport(child, options, logger(), 2000, "fixture", negotiated, 1);
+		const client = new Client(options.clientInfo, { capabilities: options.clientCapabilities });
+		try {
+			await expect(client.connect(child)).rejects.toThrow(/-32022/);
+			expect(negotiated).not.toHaveBeenCalled();
+		} finally {
+			await client.close();
+		}
+	});
+
 	it("stays legacy for the connection's lifetime when a late discovery meets a successful initialize", async () => {
 		const { client, start, sent, negotiated, tools } = await connectSlow("dual");
 		try {
@@ -305,6 +370,54 @@ describe("stdio servers that are slow to start", () => {
 			]);
 		} finally {
 			await client.close();
+		}
+	});
+});
+
+describe("stdio servers forced to 2026-07-28", () => {
+	// senpi#7935: a forced modern era has nothing to detect, so discovery gets the connect budget, not the probe window.
+	it("connects a modern server whose discovery answers after the probe window", async () => {
+		vi.useFakeTimers();
+		const sent: string[] = [];
+		// The discovery reply is held here and delivered by the test once the clock is past the probe window.
+		let discovery: JSONRPCMessage | undefined;
+		const child: Transport = {
+			start: async () => {},
+			close: async () => child.onclose?.(),
+			send: async (message) => {
+				if (!("method" in message) || !("id" in message)) return;
+				sent.push(message.method);
+				const result =
+					message.method === "server/discover"
+						? {
+								resultType: "complete",
+								supportedVersions: [MODERN_PROTOCOL_VERSION],
+								capabilities: { tools: {} },
+								_meta: { "io.modelcontextprotocol/serverInfo": { name: "slow-forced", version: "1" } },
+							}
+						: { tools: [], nextCursor: undefined };
+				const reply: JSONRPCMessage = { jsonrpc: "2.0", id: message.id, result };
+				if (message.method === "server/discover") discovery = reply;
+				else queueMicrotask(() => child.onmessage?.(reply));
+			},
+		};
+		const requireModern = vi.fn((reason: string) => new Error(`forced modern: ${reason}`));
+		probeStdioTransport(child, options, logger(), 30_000, "fixture", undefined, undefined, undefined, requireModern);
+		const client = new Client(options.clientInfo, { capabilities: options.clientCapabilities });
+		try {
+			const connected = client.connect(child);
+			await vi.advanceTimersByTimeAsync(3_000);
+			child.onmessage?.(discovery as JSONRPCMessage);
+			await connected;
+			const listed = client.listTools();
+			await vi.advanceTimersByTimeAsync(0);
+			expect((await listed).tools).toEqual([]);
+			expect(client.getServerVersion()?.name).toBe("slow-forced");
+			expect(requireModern).not.toHaveBeenCalled();
+			expect(sent).toEqual(["server/discover", "tools/list"]);
+		} finally {
+			await client.close();
+			vi.useRealTimers();
 		}
 	});
 });

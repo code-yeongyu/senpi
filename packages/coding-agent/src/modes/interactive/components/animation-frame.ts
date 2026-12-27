@@ -1,6 +1,9 @@
-/** A painted animation requests its next frame once; an unpainted component never keeps ticking. */
+import { type Ticker, tickerClock } from "@earendil-works/pi-tui";
+
+/** Requests a frame per period for as long as each one is painted; a component nobody paints stops ticking. */
 export class AnimationFrame {
-	private timer: ReturnType<typeof setTimeout> | undefined;
+	private ticker: Ticker | undefined;
+	private painted = false;
 	private stopped = false;
 	private readonly requestRender: () => void;
 	private readonly intervalMs: number;
@@ -11,17 +14,18 @@ export class AnimationFrame {
 	}
 
 	schedule(): void {
-		if (this.timer || this.stopped) return;
-		this.timer = setTimeout(() => {
-			this.timer = undefined;
+		if (this.stopped) return;
+		this.painted = true;
+		this.ticker ??= tickerClock.every(this.intervalMs, () => {
+			if (!this.painted) return this.cancel();
+			this.painted = false;
 			this.requestRender();
-		}, this.intervalMs);
-		this.timer.unref?.();
+		});
 	}
 
 	cancel(): void {
-		if (this.timer) clearTimeout(this.timer);
-		this.timer = undefined;
+		this.ticker?.stop();
+		this.ticker = undefined;
 	}
 
 	dispose(): void {

@@ -2,6 +2,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { settledLogRotations } from "../../src/core/log-file-rotation.ts";
 import { createFallbackLogger } from "../../src/core/retry-fallback/log.ts";
 import { READABLE_PROVIDER_TEXT, SECRET_CELLS } from "./secret-inventory.ts";
 
@@ -80,11 +81,16 @@ describe("retry fallback logger", () => {
 		logger.info("first", { selector: "a/one" });
 		logger.info("second", { selector: "b/two" });
 		await logger.settled();
+		// The crossing line is appended first and rotated with its file (senpi#2981); the next line starts the fresh one.
+		await settledLogRotations();
+		logger.info("third", { selector: "c/three" });
+		await logger.settled();
 
 		const logPath = join(agentDir, "logs", "fallback.log");
 		expect(existsSync(`${logPath}.1`)).toBe(true);
 		expect(readFileSync(`${logPath}.1`, "utf8")).toContain('"event":"first"');
-		expect(readFileSync(logPath, "utf8")).toContain('"event":"second"');
+		expect(readFileSync(`${logPath}.1`, "utf8")).toContain('"event":"second"');
+		expect(readFileSync(logPath, "utf8")).toContain('"event":"third"');
 	});
 
 	it("never throws and reports a filesystem failure only once", async () => {

@@ -25,6 +25,8 @@ export interface TerminalBackgroundAgeEvent {
 	readonly autoReapMinutes: number | null;
 	/** Why the auto-reap failed; set on `reap_failed` only. */
 	readonly reason?: string;
+	/** On `reaped` only: the session ended, but programs it started may still be running, and why. */
+	readonly programsWarning?: string;
 	readonly stop: { readonly tool: "kill_bash"; readonly args: { readonly bash_id: string } };
 }
 
@@ -38,12 +40,17 @@ export interface MonitorNotificationDetail {
 	readonly humanInput?: true;
 }
 
+/** True for any delivered monitor notification, the input of a monitor-event turn. */
+export function isMonitorNotification(message: unknown): boolean {
+	if (typeof message !== "object" || message === null) return false;
+	const candidate = message as { role?: unknown; customType?: unknown };
+	return candidate.role === "custom" && candidate.customType === MONITOR_NOTIFICATION_CUSTOM_TYPE;
+}
+
 /** True for a delivered monitor notification that carries a person's words (omo#10280). */
 export function isHumanInputMonitorNotification(message: unknown): boolean {
-	if (typeof message !== "object" || message === null) return false;
-	const candidate = message as { role?: unknown; customType?: unknown; details?: { monitors?: unknown } };
-	if (candidate.role !== "custom" || candidate.customType !== MONITOR_NOTIFICATION_CUSTOM_TYPE) return false;
-	const monitors = candidate.details?.monitors;
+	if (!isMonitorNotification(message)) return false;
+	const monitors = (message as { details?: { monitors?: unknown } }).details?.monitors;
 	return (
 		Array.isArray(monitors) &&
 		monitors.some((monitor) => typeof monitor === "object" && monitor !== null && monitor.humanInput === true)
@@ -62,6 +69,11 @@ export interface WakeSourceStateEvent {
 	readonly activeCount: number;
 	readonly kind?: "children" | "background";
 	readonly items?: readonly WakeSourceStateItem[];
+	/**
+	 * How many of the `activeCount` items the publisher persists and re-arms when the session is reopened (persistent
+	 * terminal monitors): a host may unload the session past them. Absent means none.
+	 */
+	readonly restorableCount?: number;
 }
 
 export interface ContinuationHoldStateEvent {

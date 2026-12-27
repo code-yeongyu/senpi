@@ -1,6 +1,7 @@
 import { Value } from "typebox/value";
 import { describe, expect, it } from "vitest";
 import {
+	formatModelAnswer,
 	formatResultDetails,
 	formatResultText,
 	formatUserMessage,
@@ -53,7 +54,6 @@ const QUESTIONS: QuestionRequest["questions"] = [
 	},
 ];
 const VARIANTS: AskUserVariant[] = ["codex", "claude"];
-const TIMEOUT_KO = "(사용자가 답변을 안하고 timeout 으로 종료됨)";
 const CONTINUE = "Continue the work to completion on your best judgment; do not ask this question again this turn.";
 
 function expectSchemaError(run: () => unknown, expected: string | RegExp): void {
@@ -169,8 +169,8 @@ describe("ask-user formatters", () => {
 	const answeredText = "Auth method: OAuth (Recommended)\nLibrary: date-fns";
 	const answeredPartialText = "Auth method: OAuth (Recommended)\nUnanswered: Library";
 	const commentText = "The user responded: just ship it\nAuth method: OAuth (Recommended)\nUnanswered: Library";
-	const timedOutText = `The user did not answer within 30 minutes. ${TIMEOUT_KO}\n${CONTINUE}`;
-	const timedOutDraftText = `The user did not answer within 30 minutes. ${TIMEOUT_KO}\nBefore going idle the user had selected: Auth method: OAuth (Recommended)\nUnanswered: Library\n${CONTINUE}`;
+	const timedOutText = `The user did not answer within 30 minutes.\n${CONTINUE}`;
+	const timedOutDraftText = `The user did not answer within 30 minutes.\nBefore going idle the user had selected: Auth method: OAuth (Recommended)\nUnanswered: Library\n${CONTINUE}`;
 
 	it("(e) formatter snapshots for all six statuses in both variants", () => {
 		for (const variant of VARIANTS) {
@@ -187,8 +187,32 @@ describe("ask-user formatters", () => {
 				"This session has no user attached (subagent or headless); decide on best judgment.",
 			);
 		}
-		expect(formatResultText("claude", timedOut, QUESTIONS)).toContain(TIMEOUT_KO);
+		expect(formatUserMessage(timedOut, "req-1", QUESTIONS)).toBe(`[Answer to question req-1]\n${timedOutText}`);
 		expect(formatUserMessage(answered, "req-1", QUESTIONS)).toBe(`[Answer to question req-1]\n${answeredText}`);
+	});
+
+	// #8697: only generated notices are English, not the user's answer.
+	it("keeps a user's language choice and typed words in their original language", () => {
+		const choice = [
+			{
+				id: "q1",
+				header: "Language",
+				question: "Choose a language",
+				options: [{ label: "English" }, { label: "한국어" }],
+				multiSelect: false,
+			},
+		];
+		const selected: QuestionResponse = {
+			status: "answered",
+			answers: { q1: { selected: ["한국어"] } },
+			unanswered: [],
+		};
+		expect(formatUserMessage(selected, "lang", choice, true)).toBe("[Answer to question lang]\nLanguage: 한국어");
+		const typed = { ...selected, answers: { q1: { selected: [], text: "한국어로 답해 주세요" } } };
+		expect(formatUserMessage(typed, "lang", choice)).toContainEqual({
+			type: "text",
+			text: "한국어로 답해 주세요",
+		});
 	});
 
 	it("(f) multi-select Claude answer joined by ', ', codex answer array", () => {
@@ -215,6 +239,55 @@ describe("ask-user formatters", () => {
 		expect("questions" in codex).toBe(false);
 		if (!("questions" in codex)) {
 			expect(codex.answers.q1).toEqual({ answers: ["OAuth", "API keys"] });
+		}
+	});
+
+	// senpi#8211: a note typed after ticking options reaches the model beside the picks instead of being dropped.
+	it("(g) multi-select note travels beside the ticked options; a single-select pick still wins", () => {
+		const questions: QuestionRequest["questions"] = [
+			{
+				id: "q1",
+				header: "Features",
+				question: "Which features do you want to enable?",
+				options: [{ label: "OAuth" }, { label: "API keys" }, { label: "SSO" }],
+				multiSelect: true,
+			},
+			{
+				id: "q2",
+				header: "Auth",
+				question: "Which auth flow?",
+				options: [{ label: "OAuth" }, { label: "API keys" }],
+				multiSelect: false,
+			},
+		];
+		const response: QuestionResponse = {
+			status: "answered",
+			answers: {
+				q1: { selected: ["OAuth", "API keys"], text: "SSO later" },
+				q2: { selected: ["OAuth"], text: "stale draft" },
+			},
+			unanswered: [],
+		};
+
+		expect(formatResultText("claude", response, questions)).toBe("Features: OAuth, API keys; SSO later\nAuth: OAuth");
+		const model = formatModelAnswer(response, "req-g", questions);
+		expect(model.text).toBe(
+			"Features: OAuth, API keys; (see [The user's answer to Features for question req-g] below)\nAuth: OAuth",
+		);
+		expect(model.words).toEqual([{ label: "The user's answer to Features for question req-g", text: "SSO later" }]);
+		const claude = formatResultDetails("claude", response, "req-g", questions);
+		expect("questions" in claude).toBe(true);
+		if ("questions" in claude) {
+			expect(claude.answers["Which features do you want to enable?"]).toBe("OAuth, API keys; SSO later");
+			expect(claude.answers["Which auth flow?"]).toBe("OAuth");
+		}
+		const codex = formatResultDetails("codex", response, "req-g", questions);
+		expect("questions" in codex).toBe(false);
+		if (!("questions" in codex)) {
+			expect(codex.answers).toEqual({
+				q1: { answers: ["OAuth", "API keys", "SSO later"] },
+				q2: { answers: ["OAuth"] },
+			});
 		}
 	});
 });

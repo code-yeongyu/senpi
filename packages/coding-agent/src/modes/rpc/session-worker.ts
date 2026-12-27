@@ -1,3 +1,4 @@
+import "./worker-compile-cache.ts";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { parentPort, workerData } from "node:worker_threads";
@@ -16,6 +17,7 @@ import { executionCallKey } from "../../core/session-call-keys.ts";
 import { recoveryCarrier, setSessionRecoveryEpoch } from "../../core/session-recovery-identity.ts";
 import { getDefaultSessionDir, type SessionManager } from "../../core/session-manager.ts";
 import { subscriptionLimits } from "../../core/subscription-limits/limit-store.ts";
+import { serveSubscriptionUsageRefresh } from "../../core/subscription-limits/usage-poller.ts";
 import { SettingsManager } from "../../core/settings-manager.ts";
 import { registerWebViewBroker } from "../../core/webview/webview-broker.ts";
 import { createCliRuntimeFactory } from "../../main.ts";
@@ -27,6 +29,7 @@ import { isHandoffBusy } from "./handoff-activity.ts";
 import { createRpcSessionBinding, type RpcSessionBinding } from "./session-binding.ts";
 import { SessionEventWriter } from "./session-event-writer.ts";
 import { canonicalSessionPath } from "./session-path-key.ts";
+import { outsideThisMachine } from "./session-path-on-this-machine.ts";
 import type { RpcSessionEntry, RpcSessionRegistry } from "./session-registry.ts";
 import { resolveMovedProfile } from "./session-registry-moved-path.ts";
 import { createWorkerCredit } from "./session-worker-credit.ts";
@@ -48,6 +51,8 @@ import { IssuedWorkerOwners } from "./session-worker-owners.ts";
 import { McpFormWorker } from "./mcp-form-worker.ts";
 import type { SecretInputRoute } from "./secret-input-requests.ts";
 import { WorkerSecretRoutes } from "./session-worker-secret-route.ts";
+import { WorkerUsageRefresh } from "./session-worker-usage-refresh.ts";
+import { startupProjectTrusted } from "../../core/project-trust.ts";
 
 if (isBunBinary) {
 	const { registerBunRuntimeModules } = await import("../../bun/runtime-modules.ts");
@@ -73,7 +78,7 @@ const { exchange, transfer, post, installTransport, installWriteReservation, dec
 	failWorker,
 );
 // The host's key for the same file, so a deleted directory neither throws here nor misses (senpi#2285).
-installWriteReservation(canonicalSessionPath);
+installWriteReservation((path) => canonicalSessionPath(path, outsideThisMachine));
 
 class WorkerEventWriter extends SessionEventWriter {
 	readonly secrets = new WorkerSecretRoutes(exchange, () => this.currentConnection());
@@ -134,8 +139,15 @@ class WorkerEventWriter extends SessionEventWriter {
 			const replacement =
 				"type" in record &&
 				(record.type === "session_replaced" ||
+					record.type === "session_archived_changed" ||
+					record.type === "session_settled_changed" ||
 					record.type === "question_resolved" ||
 					record.type === "question_updated" ||
+					record.type === "auto_retry_start" ||
+					record.type === "session_paused" ||
+					record.type === "session_resumed" ||
+					record.type === "session_notice" ||
+					record.type === "auto_retry_end" ||
 					(record.type === "extension_ui_request" && "method" in record && record.method === "question"))
 					? workerSnapshot(entry)
 					: undefined;
@@ -256,14 +268,27 @@ async function handle(message: HostToSessionWorker): Promise<void> {
 			for (const limits of message.subscriptionLimits) subscriptionLimits.adopt(limits);
 			// Resolved here, not on the host loop, which never inspects caller paths (senpi#2898).
 			const profile = resolveMovedProfile(message.profile);
+			// A memory-only session is named by no file, here or on the host (senpi#7567).
+			if (profile.persistence === "none") {
+				prepared = { ...message, profile };
+				send({ type: "prepared", request: message.request });
+				return;
+			}
 			const path =
 				profile.sessionPath ??
 				join(
 					getDefaultSessionDir(profile.cwd, message.configuration.agentDir),
 					`${new Date().toISOString().replace(/[:.]/g, "-")}_${randomUUID()}.jsonl`,
 				);
-			prepared = { ...message, profile: { ...profile, sessionPath: canonicalSessionPath(path) } };
-			send({ type: "prepared", request: message.request, sessionPath: canonicalSessionPath(path) });
+			prepared = {
+				...message,
+				profile: { ...profile, sessionPath: canonicalSessionPath(path, outsideThisMachine) },
+			};
+			send({
+				type: "prepared",
+				request: message.request,
+				sessionPath: canonicalSessionPath(path, outsideThisMachine),
+			});
 			return;
 		}
 		case "commit": {
@@ -272,6 +297,13 @@ async function handle(message: HostToSessionWorker): Promise<void> {
 			const startupSettingsManager = SettingsManager.create(
 				prepared.configuration.cwd,
 				prepared.configuration.agentDir,
+				{
+					projectTrusted: startupProjectTrusted(
+						prepared.configuration.parsed.projectTrustOverride,
+						prepared.configuration.cwd,
+						prepared.configuration.agentDir,
+					),
+				},
 			);
 			timer.mark("settings");
 			const factory = createCliRuntimeFactory(prepared.configuration, { startupSettingsManager });
@@ -395,6 +427,11 @@ async function handle(message: HostToSessionWorker): Promise<void> {
 			entry.runtime.setBrowserEngine(message.engine);
 			send({ type: "result", request: message.request });
 			return;
+		case "telemetry_callers":
+			if (!entry?.runtime) throw new Error("session_closing");
+			entry.runtime.setTelemetryCallers(message.verdict);
+			send({ type: "result", request: message.request });
+			return;
 		case "permission_preset":
 			if (!entry?.runtime) throw new Error("session_closing");
 			entry.runtime.setPermissionPreset(message.preset);
@@ -403,12 +440,18 @@ async function handle(message: HostToSessionWorker): Promise<void> {
 		case "subscription_limits":
 			for (const limits of message.accounts) subscriptionLimits.adopt(limits);
 			return;
+		case "usage_refreshed":
+			usageRefresh.settle(message.id, message.outcome);
+			return;
 		case "owners_retired":
 			issuedOwners.retire(message.owners);
 			return;
 		case "cancel_ui":
 			binding?.cancelPendingExtensionUiRequests?.();
 			send({ type: "control_done", control: "cancel_ui" });
+			return;
+		case "answerer_presence":
+			binding?.setAnswererPresence?.(message.present);
 			return;
 		case "close":
 			closing = true;
@@ -419,7 +462,7 @@ async function handle(message: HostToSessionWorker): Promise<void> {
 			if (entry?.runtime) {
 				const current = entry;
 				await runWithProviderScope(current.scope, async () => {
-					await current.runtime?.session.abort();
+					await current.runtime?.session.abort({ cause: message.cause, closing: true });
 					await current.runtime?.session.waitForIdle();
 					await current.runtime?.dispose();
 					await current.scope.close();
@@ -431,6 +474,10 @@ async function handle(message: HostToSessionWorker): Promise<void> {
 
 // A turn in this isolate reports into its own store; the host mirrors it so its clients see it (senpi#3695).
 subscriptionLimits.subscribeMirror((limits) => send({ type: "subscription_limits", limits }));
+// The poller runs on the host, so a forced re-read here (`/gpt-account try`, a person's turn on a held provider) is
+// the host's to run; its reading reaches this store through the mirror before the answer (senpi#3803).
+const usageRefresh = new WorkerUsageRefresh(send);
+serveSubscriptionUsageRefresh(usageRefresh.request);
 
 port.on("message", (message: HostToSessionWorker) => {
 	if (privateForms.receive(message)) return;

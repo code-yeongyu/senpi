@@ -14,6 +14,7 @@ import type {
 	RpcSecretInputSettledEvent,
 	RpcResponse,
 	RpcSessionStatusEvent,
+	RpcUiRequestEvent,
 } from "../rpc/rpc-types.ts";
 
 export type AttachRecord = (
@@ -26,6 +27,7 @@ export type AttachRecord = (
 	| RpcQuestionResolvedEvent
 	| RpcQuestionUpdatedEvent
 	| RpcSecretInputSettledEvent
+	| RpcUiRequestEvent
 ) & { readonly sessionId?: string; readonly entryId?: string };
 type Answer = Extract<RpcResponse, { success: true }>;
 
@@ -47,6 +49,21 @@ export class AnswerRefusedError extends Error {
 		this.name = "AnswerRefusedError";
 		this.code = code;
 	}
+}
+
+/** A request crossed its acknowledgement deadline; idempotent reads may retry while late answers are dropped. */
+export class AttachRequestTimeoutError extends Error {
+	readonly commandType: string;
+	constructor(commandType: string, message: string) {
+		super(message);
+		this.name = "AttachRequestTimeoutError";
+		this.commandType = commandType;
+	}
+}
+
+export interface AttachRequestOptions {
+	readonly deadlineMs?: number;
+	readonly signal?: AbortSignal;
 }
 
 const ANSWER_DEADLINE_MS = 30_000;
@@ -91,16 +108,18 @@ export class AttachClient {
 		});
 	}
 
-	request(command: RpcCommand & { readonly observe?: boolean }): Promise<Answer> {
+	request(command: RpcCommand & { readonly observe?: boolean }, options: AttachRequestOptions = {}): Promise<Answer> {
 		const id = randomUUID();
 		return this.track(
 			id,
-			requestDeadlineMs(command),
+			options.deadlineMs ?? requestDeadlineMs(command),
 			`No acknowledgement for ${command.type}; its outcome is unknown`,
 			{
 				...command,
 				id,
 			},
+			options.signal,
+			command.type,
 		);
 	}
 
@@ -121,29 +140,55 @@ export class AttachClient {
 		this.rejectPending();
 	}
 
-	private track(id: string, deadlineMs: number, unanswered: string, record: object): Promise<Answer> {
+	private track(
+		id: string,
+		deadlineMs: number,
+		unanswered: string,
+		record: object,
+		signal?: AbortSignal,
+		commandType?: string,
+	): Promise<Answer> {
+		if (signal?.aborted) {
+			const reason = signal.reason;
+			return Promise.reject(reason instanceof Error ? reason : new Error(String(reason ?? "Cancelled")));
+		}
 		return new Promise((resolve, reject) => {
-			const timer = setTimeout(() => {
+			let settled = false;
+			const cleanup = (): void => {
+				clearTimeout(timer);
+				signal?.removeEventListener("abort", onAbort);
+			};
+			const finishReject = (error: Error): void => {
+				if (settled) return;
+				settled = true;
+				cleanup();
 				this.pending.delete(id);
-				reject(new Error(unanswered));
+				reject(error);
+			};
+			const onAbort = (): void => {
+				const reason = signal?.reason;
+				finishReject(reason instanceof Error ? reason : new Error(String(reason ?? "Cancelled")));
+			};
+			const timer = setTimeout(() => {
+				finishReject(commandType ? new AttachRequestTimeoutError(commandType, unanswered) : new Error(unanswered));
 			}, deadlineMs);
 			this.pending.set(id, {
 				resolve: (answer) => {
-					clearTimeout(timer);
+					if (settled) return;
+					settled = true;
+					cleanup();
 					resolve(answer);
 				},
 				reject: (error) => {
-					clearTimeout(timer);
-					reject(error);
+					finishReject(error);
 				},
 			});
+			signal?.addEventListener("abort", onAbort, { once: true });
 			if (this.socket?.writable && !this.socket.destroyed) {
 				this.socket.write(serializeJsonLine(record));
 				return;
 			}
-			clearTimeout(timer);
-			this.pending.delete(id);
-			reject(new Error("Disconnected"));
+			finishReject(new Error("Disconnected"));
 		});
 	}
 

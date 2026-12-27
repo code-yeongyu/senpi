@@ -21,7 +21,17 @@ export function publicBlock(block: PublicBlock): PublicBlock {
 	const fields = {
 		text: ["type", "text", "audience", "textSignature"],
 		thinking: ["type", "thinking", "thinkingSignature", "redacted", "startedAt", "endedAt"],
-		toolCall: ["type", "id", "name", "arguments", "incomplete", "errorMessage", "thoughtSignature", "namespace"],
+		toolCall: [
+			"type",
+			"id",
+			"name",
+			"arguments",
+			"incomplete",
+			"errorMessage",
+			"thoughtSignature",
+			"openAICompletionsGoogleThoughtSignature",
+			"namespace",
+		],
 		providerNative: ["type", "subtype", "raw"],
 	};
 	return Object.fromEntries(
@@ -142,7 +152,7 @@ function usageCopy(state: CaptureState, usage: Usage): Usage {
 	return state.usage;
 }
 
-function frozenUsage(usage: Usage): Usage {
+export function frozenUsage(usage: Usage): Usage {
 	return Object.freeze({
 		...usage,
 		cost: Object.freeze({ ...usage.cost }),

@@ -23,6 +23,9 @@
 			"@earendil-works/chord/node": [
 				"./packages/chord/src/node.ts"
 			],
+			"@earendil-works/pi-realm-registry": [
+				"./packages/realm-registry/src/index.ts"
+			],
 			"@earendil-works/pi-telemetry": [
 				"./packages/telemetry/src/index.ts"
 			],
@@ -53,6 +56,9 @@
 			],
 			"@earendil-works/pi-agent-core/harness/session/testing": [
 				"./packages/agent/src/harness/session/testing/index.ts"
+			],
+			"@earendil-works/pi-agent-core/harness/compaction/chunks/*": [
+				"./packages/agent/src/harness/compaction/chunks/*.ts"
 			],
 			"@earendil-works/pi-agent-core/experimental/pico3": [
 				"./packages/agent/src/harness/pico3/index.ts"

@@ -5,7 +5,13 @@ import { join } from "node:path";
 import { clearTimeout as clearRealTimeout, setTimeout as setRealTimeout } from "node:timers";
 import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { type ExtensionHandlerStall, HeldHandlerWaits } from "../../../src/core/extensions/handler-budget.ts";
+import {
+	type BudgetedSequence,
+	type ExtensionHandlerStall,
+	type HeldHandlerSlot,
+	HeldHandlerWaits,
+	runBudgetedSequence,
+} from "../../../src/core/extensions/handler-budget.ts";
 import type { ExtensionAPI, ExtensionError } from "../../../src/core/extensions/types.ts";
 import type { Settings } from "../../../src/core/settings-manager.ts";
 import { createHarness, getAssistantTexts, getUserTexts, type Harness } from "../harness.ts";
@@ -96,10 +102,10 @@ function stallStage(harness: Harness, stage: ExtensionHandlerStall["stage"]): Pr
 	});
 }
 
-function customMessageTypes(harness: Harness): string[] {
-	return harness.sessionManager
-		.getEntries()
-		.flatMap((entry) => (entry.type === "custom_message" ? [entry.customType] : []));
+async function customMessageTypes(harness: Harness): Promise<string[]> {
+	return (await harness.sessionManager.getEntries()).flatMap((entry) =>
+		entry.type === "custom_message" ? [entry.customType] : [],
+	);
 }
 
 describe("senpi#3650 a hung extension handler cannot freeze the session", () => {
@@ -150,7 +156,7 @@ describe("senpi#3650 a hung extension handler cannot freeze the session", () => 
 			expect(sessionLogEvents(harness)).toContainEqual(
 				expect.objectContaining({ event: "extension_handler_stalled", handlerEvent: event, stage: "timeout" }),
 			);
-			expect(customMessageTypes(harness)).toContain(NOTIFICATION);
+			expect(await customMessageTypes(harness)).toContain(NOTIFICATION);
 			expect(getAssistantTexts(harness)).toContain("reply to monitor");
 			expect(getUserTexts(harness).filter((text) => text === "late steer")).toHaveLength(1);
 			expect(getAssistantTexts(harness)).toContain("reply to steer");
@@ -187,7 +193,7 @@ describe("senpi#3650 a hung extension handler cannot freeze the session", () => 
 				"handler released when the turn was stopped",
 			]);
 			expect(harness.session.isStreaming).toBe(false);
-			expect(customMessageTypes(harness)).toContain(NOTIFICATION);
+			expect(await customMessageTypes(harness)).toContain(NOTIFICATION);
 			expect(getUserTexts(harness).filter((text) => text === "late steer")).toHaveLength(1);
 			const logged = sessionLogEvents(harness);
 			expect(logged).toContainEqual(
@@ -337,5 +343,163 @@ describe("senpi#3650 HeldHandlerWaits", () => {
 		expect(count).toBe(2);
 		expect(released).toEqual(["turn 1 a", "turn 1 b"]);
 		expect(waits.release(2)).toBe(1);
+	});
+});
+
+describe("senpi#3650 runBudgetedSequence budget timers", () => {
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	/** Walks `handlers` under a 100 ms warn and 200 ms cap, logging each outcome and skip and the stalls the host hears. */
+	function walk(handlers: ReadonlyArray<() => unknown>, held?: HeldHandlerSlot) {
+		const log: string[] = [];
+		const stalls: ExtensionHandlerStall[] = [];
+		const sequence: BudgetedSequence<string[]> = {
+			event: "message_update",
+			length: handlers.length,
+			extensionPath: (index) => `ext-${index}`,
+			start: (index) => handlers[index]?.(),
+			settle: (index, outcome) => {
+				log.push(outcome.ok ? `settled ${index}` : `failed ${index}: ${String(outcome.error)}`);
+			},
+			skip: (index, verdict) => {
+				log.push(`skipped ${index}: ${verdict}`);
+			},
+			finish: () => log,
+		};
+		const done = runBudgetedSequence(sequence, {
+			budget: { warnMs: 100, timeoutMs: 200 },
+			held,
+			onStall: (stall) => stalls.push(stall),
+		});
+		const stages = () =>
+			stalls.map(({ extensionPath, stage, elapsedMs }) => `${extensionPath} ${stage} ${elapsedMs}`);
+		return { done, log, stages };
+	}
+
+	it("runs handlers that return or throw synchronously under no budget timer", async () => {
+		// given three synchronous handlers: one returns nothing, one returns a value, one throws
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+		const timersInside: number[] = [];
+		const { done, stages } = walk([
+			() => {
+				timersInside.push(vi.getTimerCount());
+			},
+			() => {
+				timersInside.push(vi.getTimerCount());
+				return "value";
+			},
+			() => {
+				timersInside.push(vi.getTimerCount());
+				throw new Error("sync boom");
+			},
+		]);
+
+		// when the walk settles
+		const log = await done;
+
+		// then every outcome was applied in order, no handler ran under a timer, and none is left armed
+		expect(log).toEqual(["settled 0", "settled 1", "failed 2: Error: sync boom"]);
+		expect(timersInside).toEqual([0, 0, 0]);
+		expect(vi.getTimerCount()).toBe(0);
+		expect(stages()).toEqual([]);
+	});
+
+	it("warns and stops waiting on an async handler at its budget, counted from the handler's start", async () => {
+		// given a handler that works 30 ms synchronously and then never settles, followed by a quick one
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+		const { done, log, stages } = walk([
+			() => {
+				vi.advanceTimersByTime(30);
+				return never();
+			},
+			() => "next",
+		]);
+
+		// when the warn threshold and then the hard cap pass
+		await vi.advanceTimersByTimeAsync(69);
+		expect(stages()).toEqual([]);
+		await vi.advanceTimersByTimeAsync(1);
+		expect(stages()).toEqual(["ext-0 warn 100"]);
+		await vi.advanceTimersByTimeAsync(99);
+		expect(log).toEqual([]);
+		await vi.advanceTimersByTimeAsync(1);
+
+		// then the host warned 100 ms and stopped waiting 200 ms after the handler started, and moved on
+		await expect(done).resolves.toEqual(["skipped 0: timed_out", "settled 1"]);
+		expect(stages()).toEqual(["ext-0 warn 100", "ext-0 timeout 200"]);
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it("applies an async handler's rejection and disarms its budget", async () => {
+		// given a handler whose promise rejects within its budget
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+		const { done, stages } = walk([() => Promise.reject(new Error("async boom")), () => "next"]);
+
+		// when the walk settles
+		const log = await done;
+
+		// then the failure was applied, the next handler ran, and no timer is left armed
+		expect(log).toEqual(["failed 0: Error: async boom", "settled 1"]);
+		expect(vi.getTimerCount()).toBe(0);
+		await vi.advanceTimersByTimeAsync(250);
+		expect(stages()).toEqual([]);
+	});
+
+	it("skips a handler whose turn's waits it releases from inside, and keeps no wait or timer for it", async () => {
+		// given a handler that stops its own turn's waits and then never settles, followed by a quick one
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+		const waits = new HeldHandlerWaits();
+		const { done, stages } = walk(
+			[
+				() => {
+					waits.release(7);
+					return never();
+				},
+				() => "next",
+			],
+			{ waits, scope: () => 7 },
+		);
+
+		// when the walk runs past the time its budget would have run out
+		await vi.advanceTimersByTimeAsync(250);
+
+		// then the release skipped the handler at once and nothing waits on it
+		await expect(done).resolves.toEqual(["skipped 0: released", "settled 1"]);
+		expect(stages()).toEqual(["ext-0 released 0"]);
+		expect(waits.release(7)).toBe(0);
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it("stops waiting on an async handler whose own timer settles it exactly at its hard cap", async () => {
+		// given a handler that resolves a cancellation from a timer it scheduled for the moment its 200 ms cap runs out
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+		const { done, stages } = walk([
+			() => new Promise((resolve) => setTimeout(() => resolve({ cancel: true }), 200)),
+			() => "next",
+		]);
+
+		// when the clock reaches the cap
+		await vi.advanceTimersByTimeAsync(200);
+
+		// then the cap ran first, as it did when it was armed before the handler, and the cancellation was not applied
+		await expect(done).resolves.toEqual(["skipped 0: timed_out", "settled 1"]);
+		expect(stages()).toEqual(["ext-0 warn 100", "ext-0 timeout 200"]);
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it("warns about an async handler whose own timer settles it exactly at its warning", async () => {
+		// given a handler that resolves from a timer it scheduled for the moment its 100 ms warning comes due
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+		const { done, stages } = walk([() => new Promise((resolve) => setTimeout(resolve, 100)), () => "next"]);
+
+		// when the clock reaches the warning
+		await vi.advanceTimersByTimeAsync(100);
+
+		// then the host heard the warning, as it did when the warning was armed before the handler, and applied the result
+		await expect(done).resolves.toEqual(["settled 0", "settled 1"]);
+		expect(stages()).toEqual(["ext-0 warn 100"]);
+		expect(vi.getTimerCount()).toBe(0);
 	});
 });

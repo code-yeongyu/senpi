@@ -3,10 +3,16 @@ import { afterEach, it, mock } from "node:test";
 import { Loader, TUI } from "../src/index.ts";
 import { VirtualTerminal } from "./virtual-terminal.ts";
 
-afterEach(() => mock.timers.reset());
+afterEach(() => mock.reset());
+
+/** The shared ticker clock reads `performance.now()`, so it has to follow the same fake time. */
+function fakeTime(): void {
+	mock.timers.enable({ apis: ["setTimeout", "Date"], now: 0 });
+	mock.method(performance, "now", () => Date.now());
+}
 
 it("keeps the default loader message and spinner coloring", () => {
-	mock.timers.enable({ apis: ["setInterval", "Date"], now: 0 });
+	fakeTime();
 	const tui = new TUI(new VirtualTerminal(120, 4));
 	const loader = new Loader(
 		tui,
@@ -23,7 +29,7 @@ it("keeps the default loader message and spinner coloring", () => {
 });
 
 it("animates cached content without running its slower formatter again", () => {
-	mock.timers.enable({ apis: ["setInterval", "Date"], now: 0 });
+	fakeTime();
 	const tui = new TUI(new VirtualTerminal(120, 4));
 	let contentCalls = 0;
 	const loader = new Loader(
@@ -55,7 +61,7 @@ it("animates cached content without running its slower formatter again", () => {
 });
 
 it("stops its presentation timer when replaced by a static indicator", () => {
-	mock.timers.enable({ apis: ["setInterval", "Date"], now: 0 });
+	fakeTime();
 	const tui = new TUI(new VirtualTerminal(120, 4));
 	let requests = 0;
 	tui.requestRender = () => {
@@ -83,7 +89,7 @@ it("stops its presentation timer when replaced by a static indicator", () => {
 });
 
 it("preserves message updates and invalidation with animated presentation", () => {
-	mock.timers.enable({ apis: ["setInterval", "Date"], now: 0 });
+	fakeTime();
 	const tui = new TUI(new VirtualTerminal(120, 4));
 	const loader = new Loader(
 		tui,
@@ -109,7 +115,7 @@ it("preserves message updates and invalidation with animated presentation", () =
 });
 
 it("uses one cadence when presentation and content intervals match", () => {
-	mock.timers.enable({ apis: ["setInterval", "Date"], now: 0 });
+	fakeTime();
 	const tui = new TUI(new VirtualTerminal(120, 4));
 	let displays = 0;
 	const loader = new Loader(
@@ -137,7 +143,7 @@ it("uses one cadence when presentation and content intervals match", () => {
 });
 
 it("animates presentation without a content formatter at the default cadence", () => {
-	mock.timers.enable({ apis: ["setInterval", "Date"], now: 0 });
+	fakeTime();
 	const tui = new TUI(new VirtualTerminal(120, 4));
 	const loader = new Loader(
 		tui,

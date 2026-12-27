@@ -1,3 +1,4 @@
+import type { RepeatableText } from "@code-yeongyu/senpi";
 import type { Api, Model } from "@earendil-works/pi-ai/compat";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -5,13 +6,16 @@ import {
 	type EvalNotificationContent,
 	EvalNotifier,
 } from "../src/extension/eval-notifier.ts";
-import { EvalDetachedCellManager } from "../src/tool/detached-cell-manager.ts";
+import { EvalDetachedCellManager, type EvalDetachedCellSnapshot } from "../src/tool/detached-cell-manager.ts";
+import { buildDetachedCellNotification } from "../src/tool/detached-cell-notification.ts";
+import { createDetachedControlResult } from "../src/tool/detached-eval-result.ts";
 import { FakeKernel, fakeExtensionContext } from "./eval/fakes.ts";
 
 interface RecordedMessage {
 	readonly customType: string;
 	readonly content: EvalNotificationContent;
 	readonly display: boolean;
+	readonly details: { readonly repeatableText: readonly RepeatableText[] };
 	readonly deliverAs?: string;
 	readonly triggerTurn?: boolean;
 }
@@ -43,6 +47,46 @@ describe("EvalNotifier", () => {
 		expect(delivered[0]?.customType).toBe(EVAL_NOTIFICATION_CUSTOM_TYPE);
 		expect(delivered[0]?.display).toBe(false);
 		expect(delivered[0]?.content).toContain("leaky-cell");
+	});
+
+	it("on a hand, sends without a session context: the loop that receives the notice applies the session guards", () => {
+		const sent = (loopRemote: boolean) => {
+			const delivered: RecordedMessage[] = [];
+			new EvalNotifier({
+				sendMessage: (message, options) => delivered.push({ ...message, ...options }),
+				getContext: () => undefined,
+				getMode: () => "wake",
+				loopRemote: () => loopRemote,
+			}).notify([{ cellId: "hand-cell", content: "done on the hand" }]);
+			return delivered.map((message) => [message.content, message.triggerTurn, message.deliverAs]);
+		};
+
+		expect(sent(true)).toEqual([["done on the hand", true, "steer"]]);
+		expect(sent(false)).toEqual([]);
+	});
+
+	it("declares each cell's output in a joined notice under the source a peek of that cell declares", () => {
+		const delivered: RecordedMessage[] = [];
+		const notifier = new EvalNotifier({
+			sendMessage: (message, options) => delivered.push({ ...message, ...options }),
+			getContext: () => ({ ...fakeExtensionContext(), mode: "tui", model: fakeModel() }),
+			getMode: () => "wake",
+		});
+		const cells = [finishedCell("first", "output of the first"), finishedCell("second", "output of the second")];
+
+		notifier.notify(cells.map(buildDetachedCellNotification));
+
+		const content = delivered[0]?.content;
+		const declared = ["eval cell first", "eval cell second"].map((source, index) => [
+			source,
+			`output of the ${index === 0 ? "first" : "second"}`,
+		]);
+		expect(declaredStretches(content, delivered[0]?.details.repeatableText)).toEqual(declared);
+		const peeks = cells.map(createDetachedControlResult).flatMap((peek) => {
+			const part = peek.content[0];
+			return declaredStretches(part?.type === "text" ? part.text : undefined, peek.details.repeatableText);
+		});
+		expect(peeks).toEqual(declared);
 	});
 
 	it("scopes once-per-cell delivery to one session generation", () => {
@@ -88,6 +132,29 @@ describe("EvalNotifier", () => {
 		expect(delivered[0]?.content).toContain("2s hard limit");
 	});
 });
+
+function finishedCell(cellId: string, output: string): EvalDetachedCellSnapshot {
+	return {
+		cellId,
+		language: "js",
+		startedAtMs: 0,
+		state: "completed",
+		outputTail: "",
+		stateRetained: true,
+		result: {
+			content: [{ type: "text", text: output }],
+			details: { language: "js", durationMs: 0, toolCalls: [], truncated: false },
+		},
+	};
+}
+
+function declaredStretches(
+	content: EvalNotificationContent | undefined,
+	declared: readonly RepeatableText[] | undefined,
+): string[][] {
+	if (typeof content !== "string") return [];
+	return (declared ?? []).map(({ source, start, length }) => [source, content.slice(start, start + length)]);
+}
 
 function fakeModel(): Model<Api> {
 	return {

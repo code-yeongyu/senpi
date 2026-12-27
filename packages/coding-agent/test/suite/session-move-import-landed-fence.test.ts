@@ -18,13 +18,17 @@ type World = Awaited<ReturnType<typeof setup>>;
 
 const cannotBeRemoved = vi.hoisted(() => new Set<string>());
 
-// A folder a test names here cannot be removed: what an import does when its cleanup fails.
+// A folder a test names here, and anything in it, cannot be removed: what an import does when its cleanup fails.
 vi.mock("node:fs/promises", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("node:fs/promises")>();
+	const blocked = (path: string) =>
+		[...cannotBeRemoved].some(
+			(folder) => path === folder || (path.startsWith(folder) && "/\\".includes(path.charAt(folder.length))),
+		);
 	return {
 		...actual,
 		rm: async (...args: Parameters<typeof actual.rm>) => {
-			if (cannotBeRemoved.has(String(args[0]))) throw Object.assign(new Error("EBUSY: busy"), { code: "EBUSY" });
+			if (blocked(String(args[0]))) throw Object.assign(new Error("EBUSY: busy"), { code: "EBUSY" });
 			return actual.rm(...args);
 		},
 	};
@@ -103,7 +107,7 @@ class FailedBeforeCommit extends MoveLedger {
 	override async commit<T>(
 		moveId: MoveId,
 		target: string,
-		rename: () => T | Promise<T>,
+		rename: (stampStands: () => Promise<void>) => T | Promise<T>,
 		prepare?: () => void | Promise<void>,
 	): Promise<T> {
 		await this.fail(moveId, "import_failed");
@@ -187,7 +191,7 @@ class CannotRemoveStagingAfterItsCommit extends HoldsAfterReceive {
 	override commit<T>(
 		moveId: MoveId,
 		target: string,
-		rename: () => T | Promise<T>,
+		rename: (stampStands: () => Promise<void>) => T | Promise<T>,
 		prepare?: () => void | Promise<void>,
 	): Promise<T> {
 		cannotBeRemoved.add(join(dirname(target), ".move-staging", encodeURIComponent(moveId)));

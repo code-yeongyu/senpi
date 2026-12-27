@@ -4,9 +4,11 @@ import type { AssistantMessage, Model, Usage } from "@earendil-works/pi-ai/compa
 import {
 	allowOverflowRetry,
 	boundSummarizationInput,
+	estimateSerializedTokens,
 	SummarizationOverflowExhaustedError,
 	shrinkSummarizationInputForOverflowRetry,
-} from "../extensions/builtin/compaction/overflow-retry.ts";
+} from "./overflow-retry.ts";
+import { serializeSummarizationInput } from "./summarization-input-text.ts";
 import { convertToLlm } from "../messages.ts";
 import { combineUsage } from "../usage-totals.ts";
 import {
@@ -22,6 +24,9 @@ import {
 	getSummarizationFailure,
 	type SummarizationStreamFn,
 } from "./compaction.ts";
+import { appendChunkLog, renderLog } from "./chunks/chunk-log.ts";
+import { parseChunkAnswer } from "./chunks/chunk-schema.ts";
+import type { BudgetConfig, Chunk, Slots } from "./chunks/chunk-core.ts";
 import {
 	computeFileLists,
 	contentTextForSummary,
@@ -29,6 +34,8 @@ import {
 	SUMMARIZATION_SYSTEM_PROMPT,
 	serializeConversation,
 } from "./utils.ts";
+
+const renderChunkForCost = (chunk: Chunk): string => JSON.stringify(chunk);
 
 const TURN_PREFIX_SUMMARIZATION_PROMPT = `The messages above are earlier context from an ongoing conversation. Later messages are stored separately and do not need to be reconstructed.
 
@@ -96,13 +103,107 @@ export async function compact(
 		previousSummary,
 		fileOps,
 		settings,
+		previousChunkLog: initialChunkLog,
+		anchor,
 	} = preparation;
 
 	// Generate summaries and merge into one
 	let summary: string;
 	let summaryUsage: Usage;
+	let chunkLog: import("./chunks/chunk-log.ts").ChunkLog | undefined;
+	let previousChunkLog = initialChunkLog;
 
-	if (isSplitTurn && turnPrefixMessages.length > 0) {
+	if (settings.strategy === "append-only") {
+		const budget: BudgetConfig = {
+			maxLive: 8,
+			batch: 5,
+			cap: Math.max(1, Math.floor((settings.summaryCapRatio ?? 0.6) * Math.max(1, model.contextWindow))),
+			lowWater: Math.max(1, Math.floor((settings.summaryCapRatio ?? 0.6) * 0.75 * Math.max(1, model.contextWindow))),
+		};
+		const append = async (messages: AgentMessage[], instruction: string): Promise<Usage | undefined> => {
+			if (messages.length === 0) return undefined;
+			const sourceText = serializeConversation(convertToLlm(messages));
+			const first = await generateSummaryWithUsage(
+				messages,
+				model,
+				settings.reserveTokens,
+				apiKey,
+				headers,
+				signal,
+				`${instruction}${customInstructions ? `\n${customInstructions}` : ""}`,
+				undefined,
+				extraBody,
+				thinkingLevel,
+				streamFn,
+				env,
+				transformContext,
+				retry,
+				callbacks,
+				sessionId,
+				{ sourceContext: cacheFriendly?.sourceContext, requestOptions: cacheFriendly?.requestOptions },
+				settings.summarizationMaxDurationMs,
+			);
+			let answer = first.text;
+			const knownTodoIds = previousChunkLog?.chunks.flatMap((chunk) => chunk.todo.map((item) => item.id)) ?? [];
+			let parsed = parseChunkAnswer(answer, sourceText, previousChunkLog?.nextSeq ?? 1, knownTodoIds);
+			let usage = first.usage;
+			if (!parsed.slots) {
+				const second = await generateSummaryWithUsage(
+					messages,
+					model,
+					settings.reserveTokens,
+					apiKey,
+					headers,
+					signal,
+					`${instruction}\nValidation errors: ${parsed.errors.join("; ")}`,
+					undefined,
+					extraBody,
+					thinkingLevel,
+					streamFn,
+					env,
+					transformContext,
+					retry,
+					callbacks,
+					sessionId,
+					{ sourceContext: cacheFriendly?.sourceContext, requestOptions: cacheFriendly?.requestOptions },
+					settings.summarizationMaxDurationMs,
+				);
+				answer = second.text;
+				parsed = parseChunkAnswer(answer, sourceText, previousChunkLog?.nextSeq ?? 1, knownTodoIds);
+				usage = combineUsage(first.usage, second.usage);
+			}
+			const slots: Slots = parsed.slots ?? {
+				goal: [],
+				decisions: [],
+				facts: [],
+				done: [],
+				todo: [],
+				forbidden: [],
+				opaque: [answer],
+			};
+			const next = appendChunkLog(
+				previousChunkLog,
+				slots,
+				anchor ?? "",
+				budget,
+				(chunk: Chunk) => Math.ceil(Buffer.byteLength(renderChunkForCost(chunk)) / 4),
+				{ readFiles: [...fileOps.read], modifiedFiles: [...fileOps.edited] },
+			);
+			previousChunkLog = next;
+			chunkLog = next;
+			return usage;
+		};
+		const structuredPrompt =
+			"Return exactly one JSON object with keys goal, decisions, facts, done, todo, forbidden. Summarize only the messages above; do not include markdown.";
+		const historyUsage = await append(messagesToSummarize, structuredPrompt);
+		const prefixUsage = isSplitTurn ? await append(turnPrefixMessages, structuredPrompt) : undefined;
+		const combinedUsage =
+			historyUsage && prefixUsage ? combineUsage(historyUsage, prefixUsage) : (historyUsage ?? prefixUsage);
+		if (!combinedUsage) throw new Error("Append-only compaction had no provider usage");
+		summaryUsage = combinedUsage;
+		if (!chunkLog) throw new Error("Append-only compaction had no summarizable messages");
+		summary = renderLog(chunkLog);
+	} else if (isSplitTurn && turnPrefixMessages.length > 0) {
 		let historyText = previousSummary ?? "No prior history.";
 		let historyUsage: Usage | undefined;
 		if (messagesToSummarize.length > 0) {
@@ -185,9 +286,9 @@ export async function compact(
 		summaryUsage = result.usage;
 	}
 
-	// Compute file lists and append to summary
+	// Compute file lists; append-only summaries keep chunk text byte-stable.
 	const { readFiles, modifiedFiles } = computeFileLists(fileOps);
-	summary += formatFileOperations(readFiles, modifiedFiles);
+	if (!chunkLog) summary += formatFileOperations(readFiles, modifiedFiles);
 
 	if (!firstKeptEntryId) {
 		throw new Error("First kept entry has no UUID - session may need migration");
@@ -198,7 +299,7 @@ export async function compact(
 		firstKeptEntryId,
 		tokensBefore,
 		usage: summaryUsage,
-		details: { readFiles, modifiedFiles } satisfies CompactionDetails,
+		details: { readFiles, modifiedFiles, ...(chunkLog ? { chunkLog } : {}) } satisfies CompactionDetails,
 	};
 }
 
@@ -238,38 +339,37 @@ async function generateTurnPrefixSummary(
 	) {
 		sourceContext = undefined;
 	}
-	let turnMessages: AgentMessage[] = [];
 	// The standalone request is bounded to the window with the same rule as the history summary (senpi#4079): a
 	// turn close to the window by itself must not make its prefix summary overflow it, or the compaction never
 	// succeeds. Inside the turn the request is kept and its oldest tool steps go first.
-	const boundsTurn = !sourceContext && model.contextWindow > 0;
 	const promptTokens = Math.ceil(
 		`${SUMMARIZATION_SYSTEM_PROMPT}# Conversation\n\n\n# Instructions\n${TURN_PREFIX_SUMMARIZATION_PROMPT}`.length /
 			4,
 	);
-	let summarizedMessages: AgentMessage[] = [];
-	if (!sourceContext) {
-		turnMessages = transformContext ? await transformContext(messages, signal) : messages;
-		summarizedMessages = turnMessages;
-		const serializedFits =
-			Math.ceil(serializeConversation(convertToLlm(turnMessages)).length / 4) + promptTokens + maxTokens <=
+	const prepareTextSource = async () => {
+		const source = transformContext ? await transformContext(messages, signal) : messages;
+		const fits =
+			estimateSerializedTokens(serializeConversation(convertToLlm(source))) + promptTokens + maxTokens <=
 			model.contextWindow;
-		if (boundsTurn && !serializedFits) {
-			summarizedMessages = boundSummarizationInput(turnMessages, model.contextWindow, promptTokens);
-		}
-	}
+		return {
+			source,
+			messages:
+				model.contextWindow > 0 && !fits
+					? boundSummarizationInput(source, model.contextWindow, promptTokens)
+					: source,
+		};
+	};
+	let textSource = sourceContext ? undefined : await prepareTextSource();
 	const overflowStartedAt = Date.now();
 	let overflowAttempts = 0;
 	let response: AssistantMessage;
 	while (true) {
 		let promptText: string;
-		if (sourceContext) {
+		if (!textSource) {
 			promptText = SOURCE_CONTEXT_TURN_PREFIX_SUMMARIZATION_PROMPT;
 		} else {
-			const conversationText = serializeConversation(convertToLlm(summarizedMessages));
-			const omitted = turnMessages.length - summarizedMessages.length;
-			const omittedNote = omitted > 0 ? `<omitted-history messages="${omitted}" />\n` : "";
-			promptText = `# Conversation\n${omittedNote}${conversationText}\n\n# Instructions\n${TURN_PREFIX_SUMMARIZATION_PROMPT}`;
+			const conversationText = serializeSummarizationInput(textSource.source, textSource.messages);
+			promptText = `# Conversation\n${conversationText}\n\n# Instructions\n${TURN_PREFIX_SUMMARIZATION_PROMPT}`;
 		}
 
 		response = await completeSummarization(
@@ -292,19 +392,27 @@ async function generateTurnPrefixSummary(
 			retry,
 			callbacks,
 			summarizationMaxDurationMs,
+			"prefix",
 		);
-		if (!boundsTurn || !isContextOverflow(response, model.contextWindow)) break;
+		if (!isContextOverflow(response, model.contextWindow)) break;
+		if (!textSource) {
+			// The native context was refused; the text request is smaller and carries no images (senpi#9482).
+			sourceContext = undefined;
+			textSource = await prepareTextSource();
+			continue;
+		}
+		if (model.contextWindow <= 0) break;
 		overflowAttempts += 1;
 		const elapsedMs = Date.now() - overflowStartedAt;
 		const shrunk = allowOverflowRetry(overflowAttempts, elapsedMs)
-			? shrinkSummarizationInputForOverflowRetry(summarizedMessages, model.contextWindow, promptTokens)
+			? shrinkSummarizationInputForOverflowRetry(textSource.messages, model.contextWindow, promptTokens)
 			: undefined;
 		if (shrunk === undefined) throw new SummarizationOverflowExhaustedError(overflowAttempts, elapsedMs);
-		summarizedMessages = shrunk;
+		textSource = { ...textSource, messages: shrunk };
 	}
 
 	const failure = getSummarizationFailure(response, "Turn prefix summarization");
-	if (failure) throw new Error(failure);
+	if (failure) throw new Error(failure, { cause: response.errorMessage });
 	if (response.content.some((block) => block.type === "toolCall")) {
 		throw new Error("Turn prefix summarization attempted to call a tool");
 	}

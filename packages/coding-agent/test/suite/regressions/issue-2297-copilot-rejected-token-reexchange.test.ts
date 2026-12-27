@@ -1,9 +1,10 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AssistantMessageEvent, AssistantMessageEventStream, Credential } from "@earendil-works/pi-ai";
-import { getModel } from "@earendil-works/pi-ai/compat";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { catalogModel } from "../../../../ai/test/catalog-model.ts";
 import { AuthStorage } from "../../../src/core/auth-storage.ts";
 import { ModelRuntime } from "../../../src/core/model-runtime.ts";
 
@@ -14,6 +15,7 @@ import { ModelRuntime } from "../../../src/core/model-runtime.ts";
 // its Copilot token on 401/403 and fetches a new one; senpi must do the same,
 // once, before any output reaches the caller.
 
+const copilot = catalogModel("github-copilot", "openai-completions");
 const API = "https://api.individual.githubcopilot.com";
 const TOKEN_URL = "https://api.github.com/copilot_internal/v2/token";
 const HOURS = 60 * 60 * 1000;
@@ -31,7 +33,7 @@ function sse(): Response {
 			id: "chatcmpl-test",
 			object: "chat.completion.chunk",
 			created: 0,
-			model: "kimi-k3",
+			model: copilot.id,
 			choices: [{ index: 0, delta, finish_reason: finish }],
 		})}\n\n`;
 	const body = `${chunk({ role: "assistant", content: "OK" }, null)}${chunk({}, "stop")}data: [DONE]\n\n`;
@@ -51,7 +53,7 @@ function fakeCopilot(input: RequestInfo | URL, init?: RequestInit): Promise<Resp
 	if (url === `${API}/models`) {
 		return Promise.resolve(
 			Response.json({
-				data: [{ id: "kimi-k3", model_picker_enabled: true, policy: { state: "enabled" }, capabilities: {} }],
+				data: [{ id: copilot.id, model_picker_enabled: true, policy: { state: "enabled" }, capabilities: {} }],
 			}),
 		);
 	}
@@ -93,9 +95,10 @@ beforeEach(() => {
 	vi.stubGlobal("fetch", vi.fn(fakeCopilot));
 });
 
-afterEach(() => {
+afterEach(async () => {
 	vi.unstubAllGlobals();
-	rmSync(dir, { recursive: true, force: true });
+	// The pool appends its block log into `dir` without awaiting it; an awaited rm waits for that append (senpi#6488).
+	await rm(dir, { recursive: true, force: true });
 });
 
 describe("issue #2297: a Copilot token GitHub refuses is re-exchanged once", () => {
@@ -107,7 +110,7 @@ describe("issue #2297: a Copilot token GitHub refuses is re-exchanged once", () 
 			expires: Date.now() + 22 * HOURS,
 		});
 
-		const events = await collect(runtime.stream(getModel("github-copilot", "kimi-k3"), context, {}));
+		const events = await collect(runtime.stream(copilot, context, {}));
 
 		const terminal = events.at(-1);
 		expect(terminal?.type).toBe("done");
@@ -143,9 +146,7 @@ describe("issue #2297: a Copilot token GitHub refuses is re-exchanged once", () 
 			],
 		} as Credential);
 
-		const events = await collect(
-			runtime.stream(getModel("github-copilot", "kimi-k3"), context, { sessionId: "long-running-session" }),
-		);
+		const events = await collect(runtime.stream(copilot, context, { sessionId: "long-running-session" }));
 
 		expect(events.at(-1)?.type).toBe("done");
 		const exchanges = calls.filter((call) => call.url === TOKEN_URL);
@@ -193,9 +194,7 @@ describe("issue #2297: a Copilot token GitHub refuses is re-exchanged once", () 
 			],
 		} as Credential);
 
-		const events = await collect(
-			runtime.stream(getModel("github-copilot", "kimi-k3"), context, { sessionId: "long-running-session" }),
-		);
+		const events = await collect(runtime.stream(copilot, context, { sessionId: "long-running-session" }));
 
 		expect(events.at(-1)?.type).toBe("done");
 		const inference = calls.filter((call) => call.url === `${API}/chat/completions`);
@@ -231,7 +230,7 @@ describe("issue #2297: a Copilot token GitHub refuses is re-exchanged once", () 
 			expires: Date.now() + 22 * HOURS,
 		});
 
-		const events = await collect(runtime.stream(getModel("github-copilot", "kimi-k3"), context, {}));
+		const events = await collect(runtime.stream(copilot, context, {}));
 
 		const terminal = events.at(-1);
 		expect(terminal?.type).toBe("error");

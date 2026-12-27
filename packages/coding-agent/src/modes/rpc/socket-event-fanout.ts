@@ -4,10 +4,14 @@ import { type DrainStallPeer, waitForDrainOrStall } from "./socket-drain-stall.t
 import { SocketEventQueueOverflowError } from "./socket-event-queue-errors.ts";
 import {
 	type AttachEntry,
+	type DeferredSocketLine,
 	isBarrier,
+	lineBytes,
+	lineText,
 	type QueueEntry,
 	type RecoveryEntry,
 	SocketEventQueue,
+	type UnbuiltLine,
 } from "./socket-event-queue.ts";
 import { type ResyncReason, SocketPeerRecovery } from "./socket-peer-recovery.ts";
 import { type ResyncSnapshot, type ShedMode, SocketPeerShed } from "./socket-peer-shed.ts";
@@ -44,6 +48,17 @@ const DEFAULT_QUEUE_BYTES = 64 * 1024 * 1024;
 // inside its window, and only a window the loop fully served ends in a cut.
 export const DEFAULT_STALL_MS = 30_000;
 
+/**
+ * How fast whole messages may go to one peer. A long answer was sent again in full with every update, 13 GB for one
+ * reply with 1,300 thinking blocks (oh-my-openagent#18035). A whole message now takes the time its size needs at this
+ * rate; an update that comes sooner waits, and when a newer one arrives meanwhile it goes out as its own change only, as
+ * for a slow peer. So the newest update is always whole, and no change is lost.
+ */
+const WHOLE_MESSAGE_BYTES_PER_MS = 4 * 1024;
+const WHOLE_MESSAGE_WAIT_MAX_MS = 1_000;
+/** A smaller message goes out at once, however often. */
+const PACED_FROM_BYTES = 64 * 1024;
+
 /** Independent FIFO actor for one socket. It never shares a drain promise with another sink. */
 export class SocketEventSinkActor {
 	private readonly queue = new SocketEventQueue();
@@ -58,6 +73,11 @@ export class SocketEventSinkActor {
 	/** The attach frame in flight, charged against the budget until the sink accepted it. */
 	private frameBytes = 0;
 	private readonly stopped = new AbortController();
+	/** Per session: before this instant (`performance.now()`) another whole message waits for a newer one. */
+	private readonly nextWholeAt = new Map<string, number>();
+	/** Ends such a wait: another record is queued, or the connection ends. */
+	private endWait?: () => void;
+	private finishing = false;
 
 	private readonly sink: SocketSink;
 	private readonly onFailure: (cause: unknown) => void;
@@ -105,31 +125,33 @@ export class SocketEventSinkActor {
 	 * A newly attached session's baseline, frozen by the caller: it takes this FIFO position, so every record
 	 * enqueued after it follows it, and a stale attempt (`live` false) writes nothing. Never holds credit. A view
 	 * with no frame installs nothing, so the next record goes in flight exactly as before the attach; while a
-	 * recovery drops records the view is dropped too, covered by the cut read at the delivery.
+	 * recovery drops records the view is dropped too, covered by the cut read at the delivery. Answers whether the
+	 * baseline was taken into the queue; one that was not is released and writes nothing.
 	 */
-	installBaseline(cursor: LegacyViewCursor, live: () => boolean): void {
-		if (this.closed || cursor.empty || this.shed.dropsRecords) {
-			cursor.release();
-			return;
-		}
-		this.queue.push({ kind: "attach", barrier: new BaselineBarrier(cursor, live) });
-		void this.drain();
+	installBaseline(cursor: LegacyViewCursor, live: () => boolean): boolean {
+		const taken = !(this.closed || cursor.empty || this.shed.dropsRecords);
+		if (taken) {
+			this.queue.push({ kind: "attach", barrier: new BaselineBarrier(cursor, live) });
+			void this.drain();
+		} else cursor.release();
+		return taken;
 	}
 
 	/** `held`, for a record that reaches this peer because it holds a session: whether it still does. */
 	enqueue(
-		line: string,
+		line: string | UnbuiltLine,
 		key?: string,
 		onWritten?: (written: boolean) => void,
 		demotedLine?: string,
 		reply = false,
 		held?: () => boolean,
 		current?: () => boolean,
+		prepare?: DeferredSocketLine,
 	): void {
 		if (this.closed) return;
-		const bytes = Buffer.byteLength(line);
+		const bytes = lineBytes(line);
 		if (this.shed.dropsRecords) {
-			if (reply) this.admitReply({ line, bytes, onWritten, reply, current });
+			if (reply) this.admitReply({ line, bytes, onWritten, reply, current, prepare });
 			else onWritten?.(false);
 			return;
 		}
@@ -139,30 +161,40 @@ export class SocketEventSinkActor {
 				if (this.shed.isPending) this.shed.supersede();
 				else this.cut("overflow");
 				// The cut covers this record; only a reply still needs its own place.
-				if (reply) this.admitReply({ line, bytes, onWritten, reply, current });
+				if (reply) this.admitReply({ line, bytes, onWritten, reply, current, prepare });
 				else onWritten?.(false);
 				void this.drain();
 				return;
 			}
-			this.failOverflow(bytes, line);
+			this.failOverflow(bytes, lineText(line));
 			return;
 		}
 		this.queue.push({
 			line,
 			bytes,
 			key,
+			update: key !== undefined,
 			demotedLine,
 			onWritten,
 			reply,
 			held: this.shed.isPending ? held : undefined,
 			current,
+			prepare,
 		});
 		void this.drain();
 	}
 
+	/** Waits until everything queued was written. Called after every record, so it does not cut a whole message's wait short. */
 	async flush(): Promise<void> {
 		while (this.draining) await this.draining;
 		if (this.failure !== undefined) throw this.failure;
+	}
+
+	/** Writes everything queued without further waits, before the connection ends. */
+	async finish(): Promise<void> {
+		this.finishing = true;
+		this.endWait?.();
+		await this.flush();
 	}
 
 	/**
@@ -180,6 +212,7 @@ export class SocketEventSinkActor {
 	close(): void {
 		this.closed = true;
 		this.dropQueue();
+		this.endWait?.();
 		this.stopped.abort();
 	}
 
@@ -283,13 +316,44 @@ export class SocketEventSinkActor {
 		}
 	}
 
+	/** How long `update` waits because a whole message of its session went out too shortly before it. */
+	private waitForNewerMs(update: QueueEntry): number {
+		if (update.key === undefined || update.bytes < PACED_FROM_BYTES || this.finishing) return 0;
+		return (this.nextWholeAt.get(update.key) ?? 0) - performance.now();
+	}
+
+	private noteWhole(key: string, bytes: number): void {
+		const now = performance.now();
+		for (const [session, at] of this.nextWholeAt) if (at <= now) this.nextWholeAt.delete(session);
+		this.nextWholeAt.set(key, now + Math.min(bytes / WHOLE_MESSAGE_BYTES_PER_MS, WHOLE_MESSAGE_WAIT_MAX_MS));
+	}
+
+	private async waitForNewer(waitMs: number): Promise<void> {
+		await new Promise<void>((resolve) => {
+			const timer = setTimeout(resolve, waitMs);
+			this.endWait = () => {
+				clearTimeout(timer);
+				resolve();
+			};
+		});
+		this.endWait = undefined;
+	}
+
 	private drain(): Promise<void> {
-		if (this.draining) return this.draining;
+		if (this.draining) {
+			this.endWait?.();
+			return this.draining;
+		}
 		this.draining = (async () => {
 			try {
 				while (!this.closed && this.queue.length > 0) {
-					const item = this.queue.shift();
-					if (item === undefined) break;
+					const next = this.queue.next((update) => this.waitForNewerMs(update));
+					if (next === undefined) break;
+					if ("waitMs" in next) {
+						await this.waitForNewer(next.waitMs);
+						continue;
+					}
+					const { item } = next;
 					if (isBarrier(item)) {
 						// Dequeued, the entry is neither queued nor the attempt, so nothing else ends it: its barrier
 						// (a stale recovery's fresh cut included) ends here whatever deliver returned or threw.
@@ -300,9 +364,27 @@ export class SocketEventSinkActor {
 						}
 						continue;
 					}
-					const written = (item.held?.() ?? true) && (item.current?.() ?? true);
-					if (written) await this.write(item.line);
-					item.onWritten?.(written);
+					const live = () => !this.closed && (item.held?.() ?? true) && (item.current?.() ?? true);
+					if (item.key !== undefined && item.bytes >= PACED_FROM_BYTES) this.noteWhole(item.key, item.bytes);
+					if (item.prepare === undefined) {
+						const written = live();
+						if (written) await this.write(lineText(item.line));
+						item.onWritten?.(written);
+					} else if (live()) {
+						// Keep the preview charged while waiting; then check the rendered line's actual size.
+						this.frameBytes = item.bytes;
+						const prepared = await item.prepare(live).finally(() => {
+							this.frameBytes = 0;
+						});
+						const written = prepared !== undefined && live() && this.fits(Buffer.byteLength(prepared.line));
+						if (written) await this.write(prepared.line);
+						else if (prepared && live()) {
+							if (this.recovery && this.recoveryEnabled && !item.reply) this.cutOnce("overflow");
+							else this.failOverflow(Buffer.byteLength(prepared.line), prepared.line);
+						}
+						prepared?.onWritten?.(written);
+						item.onWritten?.(written);
+					} else item.onWritten?.(false);
 				}
 			} catch (cause) {
 				this.failure = cause;

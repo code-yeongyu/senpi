@@ -55,12 +55,11 @@ function isModalityList(value: unknown): value is ("text" | "image")[] {
 	return Array.isArray(value) && value.length > 0 && value.every((entry) => entry === "text" || entry === "image");
 }
 
-/** Input modalities also admit the fork's video input (kimi-coding k3). */
-function isInputModalityList(value: unknown): value is ("text" | "image" | "video")[] {
+function isInputModalityList(value: unknown): value is ("text" | "image" | "audio" | "video")[] {
 	return (
 		Array.isArray(value) &&
 		value.length > 0 &&
-		value.every((entry) => entry === "text" || entry === "image" || entry === "video")
+		value.every((entry) => entry === "text" || entry === "image" || entry === "audio" || entry === "video")
 	);
 }
 
@@ -167,7 +166,7 @@ export function createModelDataManifest(
 // Catalog generation is idempotent: when the regenerated content (the model set AND every per-file
 // value, i.e. the whole manifest except generatedAt) equals the committed catalog, keep the committed
 // generatedAt instead of stamping a new one, so a content-unchanged regeneration is byte-identical and
-// the releasability drift check stays green. The timestamp moves when ANY content moves (a new/removed
+// the daily catalog refresh opens no PR. The timestamp moves when ANY content moves (a new/removed
 // model, or a field like cost/contextWindow/baseUrl), and never when only the timestamp would differ.
 export function stableGeneratedAt(
 	newManifest: ModelDataManifest,

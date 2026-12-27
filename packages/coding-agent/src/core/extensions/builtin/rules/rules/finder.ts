@@ -4,6 +4,7 @@ import { dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
 
 import {
 	GLOBAL_DISTANCE,
+	OVERRIDDEN_SINGLE_FILES,
 	PROJECT_RULE_SUBDIRS,
 	PROJECT_SINGLE_FILES,
 	USER_HOME_RULE_SUBDIRS,
@@ -30,6 +31,11 @@ export interface FinderOptions {
 	targetFile: string | null;
 	/** User home directory (default: os.homedir()). Injectable for tests. */
 	homeDir?: string;
+	/**
+	 * Where the brand's own user rules live when that is not `<home>/<subdir>`: the brand home `<ENV_PREFIX>_HOME`
+	 * relocates (oh-my-openagent#17049). `subdir` is the USER_HOME_RULE_SUBDIRS entry it replaces.
+	 */
+	brandRules?: { readonly subdir: string; readonly directory: string };
 	/** Set of disabled sources to omit from discovery. Empty by default. */
 	disabledSources?: ReadonlySet<string>;
 	/** Whether to skip user-home rules. Default: false. */
@@ -63,7 +69,7 @@ export function findRuleCandidates(options: FinderOptions): RuleCandidate[] {
 	}
 
 	if (!skipUserHome) {
-		candidates.push(...findUserHomeCandidates(homeDirectory, disabledSources, options.cache));
+		candidates.push(...findUserHomeCandidates(homeDirectory, disabledSources, options.cache, options.brandRules));
 	}
 
 	return candidates;
@@ -102,9 +108,10 @@ function findProjectCandidates(
 	}
 
 	for (const walkDirectory of walkDirectories) {
+		let overrideFound = false;
 		for (const ruleFile of PROJECT_SINGLE_FILES) {
 			const source = toProjectSingleFileSource(ruleFile);
-			if (disabledSources.has(source)) {
+			if (disabledSources.has(source) || (overrideFound && OVERRIDDEN_SINGLE_FILES.has(ruleFile))) {
 				continue;
 			}
 
@@ -114,6 +121,7 @@ function findProjectCandidates(
 				continue;
 			}
 
+			overrideFound ||= source === "AGENTS.override.md";
 			candidates.push({
 				path: fileInfo.path,
 				realPath: fileInfo.realPath,
@@ -133,6 +141,7 @@ function findUserHomeCandidates(
 	homeDirectory: string,
 	disabledSources: ReadonlySet<string>,
 	cache: RuleDiscoveryCache | undefined,
+	brandRules: FinderOptions["brandRules"],
 ): RuleCandidate[] {
 	const candidates: RuleCandidate[] = [];
 
@@ -142,7 +151,10 @@ function findUserHomeCandidates(
 			continue;
 		}
 
-		const ruleDirectory = join(homeDirectory, ruleSubdir);
+		const ruleDirectory =
+			brandRules !== undefined && ruleSubdir === brandRules.subdir
+				? brandRules.directory
+				: join(homeDirectory, ruleSubdir);
 		for (const scannedFile of scanRuleFilesCached(ruleDirectory, cache)) {
 			candidates.push({
 				path: scannedFile.path,
@@ -303,6 +315,7 @@ function toProjectRuleSource(parentDirectory: string, subDirectory: string): Rul
 function toProjectSingleFileSource(ruleFile: string): RuleSource {
 	switch (ruleFile) {
 		case ".github/copilot-instructions.md":
+		case "AGENTS.override.md":
 		case "AGENTS.md":
 		case "CLAUDE.md":
 		case "CONTEXT.md":

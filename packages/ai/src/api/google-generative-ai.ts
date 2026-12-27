@@ -1,4 +1,5 @@
 import {
+	ApiError,
 	type GenerateContentConfig,
 	type GenerateContentParameters,
 	GoogleGenAI,
@@ -8,7 +9,6 @@ import { calculateCost, clampThinkingLevel } from "../models.ts";
 import type {
 	Api,
 	AssistantMessage,
-	AssistantMessageEvent,
 	Model,
 	ModelThinkingLevel,
 	SimpleStreamOptions,
@@ -25,6 +25,7 @@ import { formatProviderError, normalizeProviderError } from "../utils/error-body
 import { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { providerHeadersToRecord } from "../utils/headers.ts";
 import { getPiUserAgent } from "../utils/pi-user-agent.ts";
+import { googleKeyRejectionDiagnostic } from "../utils/provider-diagnostic-sources.ts";
 import { reportedCount } from "../utils/reported-count.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
 import { getSystemMessageText } from "../utils/text.ts";
@@ -101,7 +102,16 @@ export const stream: StreamFunction<"google-generative-ai", GoogleOptions> = (
 			if (nextParams !== undefined) {
 				params = nextParams as GenerateContentParameters;
 			}
-			const googleStream = await retryGoogleRequest(() => client.models.generateContentStream(params), options);
+			const googleStream = await retryGoogleRequest(
+				() => client.models.generateContentStream(params),
+				options,
+			).catch((error: unknown) => {
+				if (error instanceof ApiError && error.status === 400 && !options?.signal?.aborted) {
+					const diagnostic = googleKeyRejectionDiagnostic(error.message);
+					if (diagnostic) output.providerDiagnostic = diagnostic;
+				}
+				throw error;
+			});
 
 			stream.push({ type: "start", partial: output });
 			let currentBlock: TextContent | ThinkingContent | null = null;
@@ -110,8 +120,6 @@ export const stream: StreamFunction<"google-generative-ai", GoogleOptions> = (
 			let urlContextMetadataEmitted = false;
 			const blocks = output.content;
 			const blockIndex = () => blocks.length - 1;
-			// blockIndex() drifts past the open block once a native part is appended; capture keeps the block's own index.
-			const pushOpen = (event: AssistantMessageEvent) => stream.push(event, { contentIndex: currentIndex });
 			for await (const chunk of googleStream) {
 				await options?.onProviderStreamEvent?.(chunk, model);
 				// @google/genai documents GenerateContentResponse.responseId as an output-only field
@@ -131,16 +139,16 @@ export const stream: StreamFunction<"google-generative-ai", GoogleOptions> = (
 							) {
 								if (currentBlock) {
 									if (currentBlock.type === "text") {
-										pushOpen({
+										stream.push({
 											type: "text_end",
-											contentIndex: blocks.length - 1,
+											contentIndex: currentIndex,
 											content: currentBlock.text,
 											partial: output,
 										});
 									} else {
-										pushOpen({
+										stream.push({
 											type: "thinking_end",
-											contentIndex: blockIndex(),
+											contentIndex: currentIndex,
 											content: currentBlock.thinking,
 											partial: output,
 										});
@@ -165,9 +173,9 @@ export const stream: StreamFunction<"google-generative-ai", GoogleOptions> = (
 									currentBlock.thinkingSignature,
 									part.thoughtSignature,
 								);
-								pushOpen({
+								stream.push({
 									type: "thinking_delta",
-									contentIndex: blockIndex(),
+									contentIndex: currentIndex,
 									delta: part.text,
 									partial: output,
 								});
@@ -178,9 +186,9 @@ export const stream: StreamFunction<"google-generative-ai", GoogleOptions> = (
 									currentBlock.textSignature,
 									part.thoughtSignature,
 								);
-								pushOpen({
+								stream.push({
 									type: "text_delta",
-									contentIndex: blockIndex(),
+									contentIndex: currentIndex,
 									delta: part.text,
 									partial: output,
 								});
@@ -191,16 +199,16 @@ export const stream: StreamFunction<"google-generative-ai", GoogleOptions> = (
 							handledAsKnownPart = true;
 							if (currentBlock) {
 								if (currentBlock.type === "text") {
-									pushOpen({
+									stream.push({
 										type: "text_end",
-										contentIndex: blockIndex(),
+										contentIndex: currentIndex,
 										content: currentBlock.text,
 										partial: output,
 									});
 								} else {
-									pushOpen({
+									stream.push({
 										type: "thinking_end",
-										contentIndex: blockIndex(),
+										contentIndex: currentIndex,
 										content: currentBlock.thinking,
 										partial: output,
 									});
@@ -299,16 +307,16 @@ export const stream: StreamFunction<"google-generative-ai", GoogleOptions> = (
 
 			if (currentBlock) {
 				if (currentBlock.type === "text") {
-					pushOpen({
+					stream.push({
 						type: "text_end",
-						contentIndex: blockIndex(),
+						contentIndex: currentIndex,
 						content: currentBlock.text,
 						partial: output,
 					});
 				} else {
-					pushOpen({
+					stream.push({
 						type: "thinking_end",
-						contentIndex: blockIndex(),
+						contentIndex: currentIndex,
 						content: currentBlock.thinking,
 						partial: output,
 					});
@@ -485,38 +493,39 @@ function getGoogleBudget(
 	level: ResolvedGoogleThinkingLevel,
 	customBudgets?: ThinkingBudgets,
 ): number {
-	if (customBudgets?.[level] !== undefined) {
-		return customBudgets[level]!;
-	}
+	// Budgets stop at high, so xhigh uses the high budget.
+	const budgetLevel = level === "xhigh" ? "high" : level;
+	const customBudget = customBudgets?.[budgetLevel];
+	if (customBudget !== undefined) return customBudget;
 
 	if (model.id.includes("2.5-pro")) {
-		const budgets: Record<ResolvedGoogleThinkingLevel, number> = {
+		const budgets: Record<Exclude<ResolvedGoogleThinkingLevel, "xhigh">, number> = {
 			minimal: 128,
 			low: 2048,
 			medium: 8192,
 			high: 32768,
 		};
-		return budgets[level];
+		return budgets[budgetLevel];
 	}
 
 	if (model.id.includes("2.5-flash-lite")) {
-		const budgets: Record<ResolvedGoogleThinkingLevel, number> = {
+		const budgets: Record<Exclude<ResolvedGoogleThinkingLevel, "xhigh">, number> = {
 			minimal: 512,
 			low: 2048,
 			medium: 8192,
 			high: 24576,
 		};
-		return budgets[level];
+		return budgets[budgetLevel];
 	}
 
 	if (model.id.includes("2.5-flash")) {
-		const budgets: Record<ResolvedGoogleThinkingLevel, number> = {
+		const budgets: Record<Exclude<ResolvedGoogleThinkingLevel, "xhigh">, number> = {
 			minimal: 128,
 			low: 2048,
 			medium: 8192,
 			high: 24576,
 		};
-		return budgets[level];
+		return budgets[budgetLevel];
 	}
 
 	return -1;

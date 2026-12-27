@@ -1,4 +1,4 @@
-import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
+import type { InputContent, TextContent } from "@earendil-works/pi-ai";
 import type {
 	ExtensionContext,
 	ToolCallEvent,
@@ -9,8 +9,8 @@ import type {
 import type { HookDispatchResult } from "./dispatcher.ts";
 import type { HookInputWire } from "./types.ts";
 
-export const PRE_TOOL_BLOCK_REASON = "PreToolUse hook blocked the tool call.";
-export const POST_TOOL_BLOCK_REASON = "PostToolUse hook flagged the tool result.";
+const PRE_TOOL_BLOCK_REASON = "PreToolUse hook blocked the tool call.";
+const POST_TOOL_BLOCK_REASON = "PostToolUse hook flagged the tool result.";
 
 export function buildPreToolUseHookInput(event: ToolCallEvent, ctx: ExtensionContext): HookInputWire {
 	return {
@@ -122,8 +122,8 @@ function collectPostToolUseReplacement(
 	event: ToolResultEvent,
 	result: HookDispatchResult,
 	preToolContexts: readonly string[],
-): { readonly content: (TextContent | ImageContent)[]; readonly details?: unknown } | undefined {
-	let content: (TextContent | ImageContent)[] = [...event.content];
+): { readonly content: InputContent[]; readonly details?: unknown } | undefined {
+	let content: InputContent[] = [...event.content];
 	let details: unknown = event.details;
 	let replaced = false;
 	const postToolContexts: string[] = [];
@@ -151,7 +151,7 @@ function collectPostToolUseReplacement(
 
 function normalizeUpdatedToolOutput(
 	value: unknown,
-): { readonly content: (TextContent | ImageContent)[]; readonly details?: unknown } | undefined {
+): { readonly content: InputContent[]; readonly details?: unknown } | undefined {
 	if (typeof value === "string") {
 		return { content: [{ type: "text", text: value }] };
 	}
@@ -180,14 +180,18 @@ function contextTextPart(text: string): TextContent {
 	return { type: "text", text };
 }
 
-function isContentArray(value: unknown): value is (TextContent | ImageContent)[] {
+function isContentArray(value: unknown): value is InputContent[] {
 	return Array.isArray(value) && value.every(isContentPart);
 }
 
-function isContentPart(value: unknown): value is TextContent | ImageContent {
+function isContentPart(value: unknown): value is InputContent {
 	if (!isRecord(value)) return false;
 	if (value.type === "text") return typeof value.text === "string";
-	return value.type === "image" && typeof value.mimeType === "string" && typeof value.data === "string";
+	return (
+		(value.type === "image" || value.type === "audio" || value.type === "video") &&
+		typeof value.mimeType === "string" &&
+		typeof value.data === "string"
+	);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

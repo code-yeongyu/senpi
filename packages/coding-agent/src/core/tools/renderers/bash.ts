@@ -15,7 +15,6 @@ import type { BashToolDetails } from "../bash.ts";
 import { getTextOutput, invalidArgText, normalizeDisplayText, replaceTabs, str } from "../render-utils.ts";
 
 const BASH_PREVIEW_LINES = 5;
-export const BASH_UPDATE_THROTTLE_MS = 100;
 type BashResultRenderState = {
 	cachedWidth: number | undefined;
 	cachedLines: string[] | undefined;
@@ -113,7 +112,12 @@ function rebuildBashResultRenderComponent(
 		}
 	}
 
-	if (startedAt !== undefined) {
+	// A finished command paints the duration its result carries, so a card replayed from the session shows the row the
+	// live card showed. A result without one (a failed spawn, an older session) keeps the live card's own clock.
+	const recordedMs = options.isPartial ? undefined : result.details?.durationMs;
+	if (typeof recordedMs === "number") {
+		component.addChild(new Text(`\n${theme.fg("muted", `Took ${formatDuration(recordedMs)}`)}`, 0, 0));
+	} else if (startedAt !== undefined) {
 		const label = options.isPartial ? "Elapsed" : "Took";
 		const endTime = endedAt ?? Date.now();
 		component.addChild(new Text(`\n${theme.fg("muted", `${label} ${formatDuration(endTime - startedAt)}`)}`, 0, 0));

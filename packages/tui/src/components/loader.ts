@@ -1,3 +1,4 @@
+import { type Ticker, tickerClock } from "../ticker-clock.ts";
 import type { TUI } from "../tui.ts";
 import { Text } from "./text.ts";
 
@@ -31,10 +32,10 @@ export class Loader extends Text {
 	private frames = [...DEFAULT_FRAMES];
 	private intervalMs = DEFAULT_INTERVAL_MS;
 	private currentFrame = 0;
-	private indicatorIntervalId: NodeJS.Timeout | null = null;
-	private messageIntervalId: NodeJS.Timeout | null = null;
-	private presentationIntervalId: NodeJS.Timeout | null = null;
-	private presentationFormatter: LoaderMessageFormatter | undefined;
+	private indicatorTicker: Ticker | undefined = undefined;
+	private messageTicker: Ticker | undefined = undefined;
+	private presentationTicker: Ticker | undefined = undefined;
+	private presentationFormatter: LoaderMessageFormatter | undefined = undefined;
 	private presentationIntervalMs = DEFAULT_INTERVAL_MS;
 	private formattedMessage = "";
 	private indicatorFormatter: LoaderIndicatorFormatter | undefined = undefined;
@@ -76,18 +77,12 @@ export class Loader extends Text {
 	}
 
 	stop(): void {
-		if (this.indicatorIntervalId) {
-			clearInterval(this.indicatorIntervalId);
-			this.indicatorIntervalId = null;
-		}
-		if (this.messageIntervalId) {
-			clearInterval(this.messageIntervalId);
-			this.messageIntervalId = null;
-		}
-		if (this.presentationIntervalId) {
-			clearInterval(this.presentationIntervalId);
-			this.presentationIntervalId = null;
-		}
+		this.indicatorTicker?.stop();
+		this.indicatorTicker = undefined;
+		this.messageTicker?.stop();
+		this.messageTicker = undefined;
+		this.presentationTicker?.stop();
+		this.presentationTicker = undefined;
 	}
 
 	dispose(): void {
@@ -126,28 +121,23 @@ export class Loader extends Text {
 
 	private restartAnimation(): void {
 		this.stop();
+		const animatesMessage = this.indicatorFormatter !== undefined || this.messageFormatter !== undefined;
+		const presentationHasTicker =
+			(animatesMessage && this.presentationIntervalMs === this.messageIntervalMs) ||
+			(this.frames.length > 1 && this.presentationIntervalMs === this.intervalMs);
+		// The row's own frames (the shimmer) register first: on an idle clock they set the grid.
+		if (this.presentationFormatter && !presentationHasTicker) {
+			this.presentationTicker = tickerClock.every(this.presentationIntervalMs, () => this.updateDisplay(false));
+		}
+		if (animatesMessage) {
+			this.messageAnimationStartedAt = Date.now();
+			this.messageTicker = tickerClock.every(this.messageIntervalMs, () => this.updateDisplay());
+		}
 		if (this.frames.length > 1) {
-			this.indicatorIntervalId = setInterval(() => {
+			this.indicatorTicker = tickerClock.every(this.intervalMs, () => {
 				this.currentFrame = (this.currentFrame + 1) % this.frames.length;
 				this.updateDisplay();
-			}, this.intervalMs);
-			this.indicatorIntervalId.unref?.();
-		}
-		if (this.indicatorFormatter || this.messageFormatter) {
-			this.messageAnimationStartedAt = Date.now();
-			this.messageIntervalId = setInterval(() => {
-				this.updateDisplay();
-			}, this.messageIntervalMs);
-			this.messageIntervalId.unref?.();
-		}
-		const presentationUsesExistingTimer =
-			(this.messageIntervalId !== null && this.presentationIntervalMs === this.messageIntervalMs) ||
-			(this.indicatorIntervalId !== null && this.presentationIntervalMs === this.intervalMs);
-		if (this.presentationFormatter && !presentationUsesExistingTimer) {
-			this.presentationIntervalId = setInterval(() => {
-				this.updateDisplay(false);
-			}, this.presentationIntervalMs);
-			this.presentationIntervalId.unref?.();
+			});
 		}
 	}
 

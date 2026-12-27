@@ -2,6 +2,18 @@ import { describe, expect, test, vi } from "vitest";
 import { normalizeSessionName, parseArgs, printHelp } from "../src/cli/args.ts";
 
 describe("parseArgs", () => {
+	test("registered boolean extension flags preserve positional messages in order", () => {
+		const parsed = parseArgs(
+			["first", "--quiet-addon", "second", "--format-addon", "short", "--quiet-addon", "third"],
+			{
+				booleanExtensionFlags: new Set(["quiet-addon"]),
+			},
+		);
+		expect(parsed.messages).toEqual(["first", "second", "third"]);
+		expect(parsed.unknownFlags.get("quiet-addon")).toBe(true);
+		expect(parsed.unknownFlags.get("format-addon")).toBe("short");
+	});
+
 	describe("removed flags", () => {
 		test("--neo is an unknown extension flag and never appears in help", () => {
 			const parsed = parseArgs(["--neo"]);
@@ -82,6 +94,26 @@ describe("parseArgs", () => {
 			expect(result.print).toBe(true);
 			expect(result.provider).toBe("openai");
 			expect(result.messages).toEqual(["Say hi."]);
+			expect(result.unknownFlags.size).toBe(0);
+		});
+
+		test("boolean extension flags before the prompt leave the prompt intact (#3521)", () => {
+			const result = parseArgs(["-p", "--provider", "anthropic", "--no-model-fallback", "Reply with OK."], {
+				booleanExtensionFlags: new Set(["no-model-fallback"]),
+			});
+			expect(result.print).toBe(true);
+			expect(result.provider).toBe("anthropic");
+			expect(result.messages).toEqual(["Reply with OK."]);
+			expect(result.unknownFlags.get("no-model-fallback")).toBe(true);
+		});
+
+		test("boolean extension flags like --no-ask-user before the prompt leave the prompt intact (#3521)", () => {
+			const result = parseArgs(["-p", "--no-ask-user", "Do this."], {
+				booleanExtensionFlags: new Set(["no-ask-user"]),
+			});
+			expect(result.print).toBe(true);
+			expect(result.messages).toEqual(["Do this."]);
+			expect(result.unknownFlags.get("no-ask-user")).toBe(true);
 		});
 	});
 
@@ -211,6 +243,65 @@ describe("parseArgs", () => {
 			expect(result.diagnostics).toEqual([
 				{ type: "error", message: 'Invalid mode "yaml". Valid values: text, json, rpc' },
 			]);
+		});
+	});
+
+	// senpi#9697: which side of --listen the listener mode is written on must not matter.
+	describe("--listen flag", () => {
+		test.each([{ selector: ["--mode", "rpc"] }, { selector: ["--hand"] }, { selector: ["--headless"] }])(
+			"names the listener before or after $selector",
+			({ selector }) => {
+				const listen = ["--listen", "unix:///tmp/x.sock"];
+				const before = parseArgs([...listen, ...selector]);
+				expect(before).toMatchObject({ mode: "rpc", listen: "unix:///tmp/x.sock", multiSession: true });
+				expect(before.unknownFlags.size).toBe(0);
+				expect(before).toEqual(parseArgs([...selector, ...listen]));
+			},
+		);
+
+		test.each([
+			{ args: ["--listen", "@x.sock", "--mode", "rpc"], listen: "@x.sock" },
+			{ args: ["--listen", "-x.sock", "--mode", "rpc"], listen: "-x.sock" },
+			{ args: ["--listen", "a.sock", "--mode", "rpc", "--listen", "b.sock"], listen: "b.sock" },
+		])("takes the listener address from $args", ({ args, listen }) => {
+			const parsed = parseArgs(args);
+			expect(parsed).toMatchObject({
+				listen,
+				multiSession: true,
+				messages: [],
+				fileArgs: [],
+				diagnostics: [],
+			});
+			expect(parsed.unknownFlags.size).toBe(0);
+		});
+
+		test("reports a missing address before --mode rpc", () => {
+			const parsed = parseArgs(["--listen", "--mode", "rpc"]);
+			expect(parsed.diagnostics).toEqual([{ type: "error", message: "--listen requires a value" }]);
+			expect(parsed.multiSession).toBeUndefined();
+			expect(parsed.unknownFlags.size).toBe(0);
+		});
+
+		test("wins over a boolean extension flag of the same name before --mode rpc", () => {
+			const parsed = parseArgs(["--listen", "x.sock", "--mode", "rpc"], {
+				booleanExtensionFlags: new Set(["listen"]),
+			});
+			expect(parsed).toMatchObject({ listen: "x.sock", messages: [] });
+			expect(parsed.unknownFlags.size).toBe(0);
+		});
+
+		test.each([
+			{ args: ["--listen", "x"], value: "x", messages: [] },
+			{ args: ["--listen=x"], value: "x", messages: [] },
+			{ args: ["--listen"], value: true, messages: [] },
+			{ args: ["--listen", "x", "--mode", "json"], value: "x", messages: [] },
+			{ args: ["--listen", "x"], booleanFlags: ["listen"], value: true, messages: ["x"] },
+		])("leaves $args to an extension flag without a listener mode", ({ args, booleanFlags, value, messages }) => {
+			const parsed = parseArgs(args, { booleanExtensionFlags: new Set(booleanFlags) });
+			expect(parsed.unknownFlags).toEqual(new Map([["listen", value]]));
+			expect(parsed.messages).toEqual(messages);
+			expect(parsed.listen).toBeUndefined();
+			expect(parsed.multiSession).toBeUndefined();
 		});
 	});
 

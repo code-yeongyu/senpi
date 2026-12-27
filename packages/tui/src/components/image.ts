@@ -1,3 +1,4 @@
+import { BoundedCache } from "../bounded-cache.ts";
 import {
 	allocateImageId,
 	getCapabilities,
@@ -6,9 +7,25 @@ import {
 	type ImageDimensions,
 	imageFallback,
 	renderImage,
+	type TerminalCapabilities,
 } from "../terminal-image.ts";
 import type { Component } from "../tui.ts";
 import { truncateToWidth } from "../utils.ts";
+
+interface CachedImageRender {
+	readonly lines: string[];
+	readonly width: number;
+	readonly capabilities: TerminalCapabilities;
+}
+
+const renderedImages = new BoundedCache<number, CachedImageRender>({
+	name: "image.rendered-lines",
+	maxEntries: 16,
+	maxBytes: 8 * 1024 * 1024,
+	maxEntryBytes: 4 * 1024 * 1024,
+	sizeOf: (_key, entry) => entry.lines.reduce((sum, line) => sum + line.length * 2, 0),
+});
+let nextImageCacheKey = 1;
 
 export interface ImageTheme {
 	fallbackColor: (str: string) => string;
@@ -30,8 +47,7 @@ export class Image implements Component {
 	private options: ImageOptions;
 	private imageId?: number;
 
-	private cachedLines?: string[];
-	private cachedWidth?: number;
+	private readonly cacheKey = nextImageCacheKey++;
 
 	constructor(
 		base64Data: string,
@@ -54,13 +70,19 @@ export class Image implements Component {
 	}
 
 	invalidate(): void {
-		this.cachedLines = undefined;
-		this.cachedWidth = undefined;
+		renderedImages.delete(this.cacheKey);
+	}
+
+	dispose(): void {
+		renderedImages.delete(this.cacheKey);
+		this.base64Data = "";
 	}
 
 	render(width: number): string[] {
-		if (this.cachedLines && this.cachedWidth === width) {
-			return this.cachedLines;
+		const caps = getCapabilities();
+		const cached = renderedImages.get(this.cacheKey);
+		if (cached && cached.width === width && cached.capabilities === caps) {
+			return cached.lines;
 		}
 
 		const maxWidth = Math.max(1, Math.min(width - 2, this.options.maxWidthCells ?? 60));
@@ -68,7 +90,6 @@ export class Image implements Component {
 		const defaultMaxHeight = Math.max(1, Math.ceil((maxWidth * cellDimensions.widthPx) / cellDimensions.heightPx));
 		const maxHeight = this.options.maxHeightCells ?? defaultMaxHeight;
 
-		const caps = getCapabilities();
 		let lines: string[];
 
 		if (caps.images) {
@@ -89,7 +110,7 @@ export class Image implements Component {
 				}
 
 				if (caps.images === "kitty" && result.lines) {
-					// Unicode placeholder placement (tmux passthrough): each row is a
+					// Unicode placeholder placement: each row is a
 					// real text line of placeholder cells; the first row also carries
 					// the virtual-placement transmission.
 					lines = result.lines;
@@ -124,8 +145,7 @@ export class Image implements Component {
 			lines = [truncateToWidth(this.theme.fallbackColor(fallback), width)];
 		}
 
-		this.cachedLines = lines;
-		this.cachedWidth = width;
+		renderedImages.set(this.cacheKey, { lines, width, capabilities: caps });
 
 		return lines;
 	}

@@ -4,6 +4,7 @@ import { type Component, Container } from "@earendil-works/pi-tui";
 import { describe, expect, it } from "vitest";
 import { AssistantMessageComponent } from "../../../src/modes/interactive/components/assistant-message.ts";
 import { InteractiveMode } from "../../../src/modes/interactive/interactive-mode.ts";
+import { StreamingRevealController } from "../../../src/modes/interactive/streaming-reveal.ts";
 import { getMarkdownTheme } from "../../../src/modes/interactive/theme/theme.ts";
 
 /**
@@ -91,6 +92,49 @@ function renderedLines(ctx: SyncContext): string {
 	return ctx.chatContainer.render(80).join("\n");
 }
 
+class LiveToolCard extends ToolCardStub {
+	setExpanded(): void {}
+	updateArgs(): void {}
+}
+
+/** An interactive mode reduced to what message_start and message_update touch, with smooth streaming off. */
+function createLiveMode() {
+	const chatContainer = new Container();
+	const counts = { renders: 0 };
+	const mode: unknown = Object.create(InteractiveMode.prototype);
+	const fields: Record<string, unknown> = {
+		isInitialized: true,
+		footer: { invalidate() {} },
+		ui: { requestRender: () => counts.renders++ },
+		chatContainer,
+		session: undefined,
+		pendingTools: new Map<string, Component>(),
+		assistantTextSegments: new Map<number, AssistantMessageComponent>(),
+		toolArgsReveal: { update() {}, finish() {} },
+		settingsManager: { getSmoothStreaming: () => false },
+		streamingReveal: new StreamingRevealController({
+			getSmoothStreaming: () => false,
+			getSmoothStreamingFps: () => 60,
+			getHideThinkingBlock: () => false,
+			requestRender: () => counts.renders++,
+		}),
+		hideThinkingBlock: false,
+		hiddenThinkingLabel: "Thinking...",
+		outputPad: 1,
+		toolOutputExpanded: false,
+		getMarkdownThemeWithSettings: () => getMarkdownTheme(),
+		getMarkdownTransformers: () => [],
+		requestStreamingRender: () => counts.renders++,
+		createToolExecutionComponent: (_name: string, id: string) => new LiveToolCard(`TOOL-${id}`),
+	};
+	for (const [key, value] of Object.entries(fields)) Object.defineProperty(mode, key, { value, writable: true });
+	const handleEvent = Reflect.get(InteractiveMode.prototype, "handleEvent") as (
+		this: unknown,
+		event: unknown,
+	) => Promise<void>;
+	return { chatContainer, counts, event: (event: unknown) => handleEvent.call(mode, event) };
+}
+
 describe("1064: assistant text segments keep their painted position between tool cards", () => {
 	it("keeps an interleaved stream chronological: text painted below a tool card never teleports above it", () => {
 		const ctx = createStreamContext();
@@ -125,6 +169,56 @@ describe("1064: assistant text segments keep their painted position between tool
 		const order = [ALPHA, "TOOL-CARD-ONE", BRAVO, "TOOL-CARD-TWO", CHARLIE].map((marker) => lines.indexOf(marker));
 		expect(order.every((position) => position >= 0)).toBe(true);
 		expect(order).toEqual([...order].sort((a, b) => a - b));
+	});
+
+	it("draws every message_update the way a direct sync of the same message draws it", async () => {
+		const live = createLiveMode();
+		const reference = createStreamContext();
+		const sync = Reflect.get(InteractiveMode.prototype, "syncTrailingAssistantText") as (
+			this: unknown,
+			message: AssistantMessage,
+		) => void;
+		// The provider's partial: every update below edits its content array in place and sends a shallow snapshot.
+		const partial = fauxAssistantMessage([]);
+		const lastText = (): TextBlock => {
+			const block = partial.content.at(-1);
+			if (block?.type !== "text") throw new TypeError("Expected a trailing text block");
+			return block;
+		};
+		const deltas: (() => void)[] = [
+			() => partial.content.push(textBlock("ALPHA 한글")),
+			() => {
+				lastText().text += " 👍🏽";
+			},
+			() => partial.content.push(toolCallBlock("t1")),
+			() => partial.content.push(textBlock("BRAVO")),
+			() => {
+				lastText().text += " 漢字";
+			},
+			() => partial.content.push(toolCallBlock("t2")),
+			() => partial.content.push(textBlock("CHARLIE")),
+			() => {
+				lastText().text += " 🇰🇷 end";
+			},
+		];
+		await live.event({ type: "message_start", message: { ...partial } });
+
+		for (const delta of deltas) {
+			delta();
+			const snapshot = { ...partial };
+			const rendersBefore = live.counts.renders;
+			await live.event({ type: "message_update", message: snapshot, assistantMessageEvent: { type: "text_delta" } });
+			const copy = structuredClone(snapshot);
+			for (const block of copy.content) {
+				if (block.type === "toolCall" && !reference.pendingTools.has(block.id)) {
+					arriveToolCard(reference, block.id, `TOOL-${block.id}`);
+				}
+			}
+			sync.call(reference, copy);
+
+			expect(live.chatContainer.render(80)).toEqual(reference.chatContainer.render(80));
+			expect(live.counts.renders - rendersBefore).toBe(1);
+		}
 	});
 
 	it("renders a text-only message entirely inside the streaming component", () => {

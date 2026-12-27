@@ -111,6 +111,7 @@ export type {
 	ExtensionToolContext,
 	ExtensionUIContext,
 	ExtensionUIDialogOptions,
+	PermissionPromptRequest,
 	ExtensionUIInputOptions,
 	ExtensionVirtualModel,
 	ExtensionWidgetOptions,
@@ -188,6 +189,8 @@ export type {
 	SessionBeforeTreeResult,
 	SessionBoundaryDraft,
 	SessionCompactEvent,
+	SessionCompactRequestedEvent,
+	SessionCompactRequestedResult,
 	SessionCompactFailedEvent,
 	SessionContext,
 	SessionEvent,
@@ -196,6 +199,13 @@ export type {
 	SessionParkedEvent,
 	SessionResumedEvent,
 	SessionShutdownEvent,
+	SessionStopEvent,
+	SessionSwitchFailedEvent,
+	SessionStopFailedItem,
+	SessionStopItem,
+	SessionStopOwnerReport,
+	SessionStopReport,
+	SessionStopResult,
 	// Events - Session
 	SessionStartEvent,
 	SessionTreeEvent,
@@ -210,6 +220,7 @@ export type {
 	// Events - Tool
 	ToolCallEvent,
 	ToolCallEventResult,
+	ToolCallReadyEvent,
 	// Tools
 	ToolDefinition,
 	// Events - Tool Execution
@@ -220,6 +231,7 @@ export type {
 	ToolExecutionUpdateEvent,
 	ToolExposure,
 	ToolInfo,
+	ToolSearchCatalogEntry,
 	ToolLoadout,
 	ToolLoadoutChanges,
 	ToolNamespace,
@@ -258,4 +270,10 @@ export {
 	isWriteToolResult,
 	RUNTIME_EXTENSION_PATH,
 } from "./types.ts";
+export {
+	isProviderRequestRefusal,
+	PROVIDER_REQUEST_REFUSAL_CAPABILITY,
+	ProviderRequestRefusedError,
+} from "./provider-request-refusal.ts";
+export { UserFacingError, type UserFacingErrorInfo, userFacingErrorOf } from "./user-facing-error.ts";
 export { wrapRegisteredTool, wrapRegisteredTools } from "./wrapper.ts";

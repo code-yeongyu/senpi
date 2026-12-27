@@ -3,6 +3,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
+import { parse } from "yaml";
+import { alwaysLinux } from "./workflow-text.test-support.mjs";
 
 const workflow = readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
 const nativeJob = workflow.match(/^  grep-native-contract:\n[\s\S]*?(?=^  [\w-]+:|$(?![\s\S]))/m)?.[0];
@@ -11,7 +13,7 @@ const fanIn = workflow.match(/^  check-and-test:\n[\s\S]*?(?=^  [\w-]+:|$(?![\s\
 describe("grep native contract CI", () => {
 	it("builds the locked native crate on Linux", () => {
 		assert.ok(nativeJob, "missing grep-native-contract job");
-		assert.match(nativeJob, /runs-on: ubuntu-latest/);
+		assert.ok(alwaysLinux(parse(workflow).jobs["grep-native-contract"]));
 		assert.match(nativeJob, /cargo build -p senpi-grep --release --locked/);
 		assert.match(nativeJob, /napi build --platform --release -- --locked\n\s+working-directory: crates\/senpi-grep/);
 	});

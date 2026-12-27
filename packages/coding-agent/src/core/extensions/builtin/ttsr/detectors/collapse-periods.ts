@@ -1,11 +1,11 @@
-import { type FixedRing, isAsciiWhitespace, type ScalarEntry } from "../stream-utils.ts";
+import { isAsciiWhitespace, type ScalarRing } from "../stream-utils.ts";
 import type { DetectorMatch } from "../types.ts";
 import { isAsciiAlphanumeric, isDecorativeScalar } from "./collapse-scalars.ts";
 
-export const PERIOD_MIN = 2;
-export const PERIOD_MAX = 64;
-export const PERIOD_SPAN_MIN = 256;
-export const PERIOD_REPS_MIN = 8;
+const PERIOD_MIN = 2;
+const PERIOD_MAX = 64;
+const PERIOD_SPAN_MIN = 256;
+const PERIOD_REPS_MIN = 8;
 
 const SLOT_COUNT = PERIOD_MAX + 1;
 const BASE64_EXTRA_CODES: ReadonlySet<number> = new Set([43, 47, 61]);
@@ -48,7 +48,20 @@ function isCodeLikeUnit(unit: string): boolean {
 	return everyCodeUnit(unit, (code) => isAsciiWhitespace(code) || CODE_PUNCT_CODES.has(code));
 }
 
+function decodeJsonEscapedUnit(unit: string): string | undefined {
+	if (!unit.includes("\\")) return undefined;
+	for (let shift = 0; shift < unit.length; shift++) {
+		try {
+			return JSON.parse(`"${unit.slice(shift)}${unit.slice(0, shift)}"`) as string;
+		} catch {
+			continue;
+		}
+	}
+	return undefined;
+}
 function isEligibleUnit(unit: string): boolean {
+	const decoded = decodeJsonEscapedUnit(unit);
+	if (decoded !== undefined && !isWhitespaceOnlyUnit(decoded) && isDecorativeUnit(decoded)) return false;
 	return (
 		!isWhitespaceOnlyUnit(unit) &&
 		!isDecorativeUnit(unit) &&
@@ -72,26 +85,24 @@ export function createShortPeriodState(): ShortPeriodState {
 	};
 }
 
-function readUnit(ring: FixedRing<ScalarEntry>, period: number): { text: string; width: number } {
+function readUnit(ring: ScalarRing, period: number): { text: string; width: number } {
 	let text = "";
 	let width = 0;
 	for (let back = period - 1; back >= 0; back--) {
 		const scalar = ring.getBack(back);
 		if (scalar === undefined) break;
-		text = scalar.value + text;
+		text += scalar.value;
 		width += scalar.width;
 	}
 	return { text, width };
 }
 
-export function updateShortPeriods(
-	state: ShortPeriodState,
-	entry: ScalarEntry,
-	ring: FixedRing<ScalarEntry>,
-): DetectorMatch | null {
+/** Compares the newest scalar in `ring` with the scalar each period back from it. */
+export function updateShortPeriods(state: ShortPeriodState, ring: ScalarRing): DetectorMatch | null {
+	const code = ring.codeBack(0);
 	for (let period = PERIOD_MIN; period <= PERIOD_MAX; period++) {
-		const back = ring.getBack(period);
-		if (back === undefined || back.value !== entry.value) {
+		const back = ring.codeBack(period) === code ? ring.getBack(period) : undefined;
+		if (back === undefined) {
 			state.matched[period] = 0;
 			state.unitChecked[period] = false;
 			continue;

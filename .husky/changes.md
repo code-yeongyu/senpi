@@ -2,6 +2,42 @@
 
 Tracker for git hook divergence from upstream `badlogic/pi-mono`.
 
+## 2026-12-19 - Fast-path docs-only and changelog-fragment commits in pre-commit (senpi#9013)
+
+### What changed
+
+- `.husky/pre-commit` classifies staged files with `scripts/pre-commit-scope.mjs --staged` (NUL-separated `git diff --cached --name-only -z`) and runs fast fragment validation, formatting, conflict-marker checks, and NUL-safe restaging on docs-only commits while keeping the full `npm run check:fix`, package-manager, and browser smoke checks for all source, script, config, lock, and source-embedded markdown changes.
+
+### Why
+
+- Docs-only and `changes/unreleased/<pr>.md` commits previously paid the full multi-minute lint and typecheck suite despite touching no files read by those checks (#8893).
+
+### Why an extension could not handle it
+
+- `.husky/pre-commit` runs in the repository's git hook layer outside the coding-agent runtime.
+
+### Expected merge conflict zones
+
+- Keep `.husky/pre-commit` scope checks and restage invocation aligned with `scripts/pre-commit-scope.mjs`.
+
+## 2026-12-05 - Pre-commit points a skipped package-manager verify at the nightly workflow (senpi#5355)
+
+### What changed
+
+- `.husky/pre-commit`: the comment and the two messages about `SENPI_SKIP_PM_VERIFY` no longer claim that CI enforces the npm/bun/pnpm verify on the pull request. They say no pull request check runs it and name the new nightly `Verify package managers` workflow (`.github/workflows/verify-package-managers.yml`), which runs `scripts/verify-package-managers.mjs` on `main`.
+
+### Why
+
+- No workflow ran `verify:pms`, so a skipped verify was never re-run anywhere while the hook told contributors it would be. The check is now run nightly rather than per pull request, and the hook says so.
+
+### Why an extension could not handle it
+
+- The pre-commit hook is repository git policy executed by Husky before any Senpi runtime loads.
+
+### Expected merge conflict zones
+
+- LOW: the `SENPI_SKIP_PM_VERIFY` comment and echo lines in `.husky/pre-commit`.
+
 ## Pre-commit runs the autofixing check script (2026-09-17)
 
 ### What changed

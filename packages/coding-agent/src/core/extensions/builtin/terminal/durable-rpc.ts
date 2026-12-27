@@ -6,19 +6,13 @@
  */
 import { getAgentDir } from "../../../../config.ts";
 import type { MonitorRegistry } from "./monitor-registry.ts";
-import {
-	type PersistedMuteRegistry,
-	type RestoreContext,
-	type RestoreHandler,
-	type RestoreHandlerResult,
-	reapplyPersistedMute,
-} from "./restore.ts";
+import type { RestoreContext, RestoreHandler, RestoreHandlerResult } from "./restore.ts";
 import { defaultEvents, parseRpcTarget } from "./rpc-monitor-targets.ts";
 import type { TerminalManifestWriter } from "./terminal-manifest.ts";
 import type { ManifestMonitor } from "./terminal-manifest-model.ts";
 
 export interface CheckpointedRpcRestoreDeps {
-	readonly registry: Pick<MonitorRegistry, "registerRpc"> & PersistedMuteRegistry;
+	readonly registry: Pick<MonitorRegistry, "registerRpc">;
 	readonly writer?: Pick<TerminalManifestWriter, "scheduleRpcCheckpoint">;
 	readonly bindMonitorId?: (monitorId: string, runtimeId: string) => void;
 	/** This session's durable id, which a `children` target names. */
@@ -54,13 +48,13 @@ export function createCheckpointedRpcRestoreHandler(deps: CheckpointedRpcRestore
 				...(context.remainingMs === undefined ? {} : { timeoutMs: context.remainingMs }),
 				...(monitor.expiresAt === null ? {} : { expiresAt: monitor.expiresAt }),
 				monitorId: monitor.monitorId,
+				deliveryPaused: monitor.deliveryPaused,
 				agentDir: deps.agentDir ?? getAgentDir(),
 				...(monitor.rpcCheckpoint === undefined ? {} : { restoredFrom: monitor.rpcCheckpoint }),
 				onCheckpoint: (monitorId, checkpoint) => deps.writer?.scheduleRpcCheckpoint(monitorId, checkpoint),
 			});
 			deps.bindMonitorId?.(monitor.monitorId, id);
-			// A watch muted before the restart stays muted, as a file watch does.
-			return { outcome: reapplyPersistedMute(deps.registry, monitor, id) };
+			return { outcome: monitor.deliveryPaused ? "muted" : "restored" };
 		} catch (error) {
 			return lost(`cannot re-watch ${monitor.target}: ${error instanceof Error ? error.message : String(error)}`);
 		}

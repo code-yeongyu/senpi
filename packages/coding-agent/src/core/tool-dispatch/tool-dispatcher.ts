@@ -18,6 +18,8 @@ import { kernelToolInvokerStorage } from "../extensions/kernel-tools-context.ts"
 import type { ExtensionToolContext, ToolChildJob, ToolDefinition, ToolPlacement } from "../extensions/types.ts";
 import { type BashOperations, createLocalBashOperations } from "../tools/bash.ts";
 import { childBashOperations } from "./child-bash-operations.ts";
+import { identityUpdateFilter, redactIdentityOutput } from "./identity-output.ts";
+import { checkToolIdentityPath } from "./identity-read.ts";
 import { type InProcessRun, runModuleInProcess, type StuckModuleNotice } from "./in-process-module.ts";
 import { OffloadError } from "./offload.ts";
 
@@ -92,6 +94,7 @@ export type ToolChildRunner = (job: ToolChildModuleJob, signal: AbortSignal | un
 
 export interface ToolDispatcherOptions {
 	runtime: ToolRuntimeKind;
+	cwd?: string;
 	notify?: ToolDispatchNotify;
 	childRunner?: ToolChildRunner;
 	childKindRunner?: ToolChildKindRunner;
@@ -105,6 +108,8 @@ export interface ToolDispatcherOptions {
 
 export interface ToolDispatcher {
 	readonly kind: ToolRuntimeKind;
+	/** Tool bodies dispatched through `run` that have not settled yet, wherever they run. */
+	readonly executing: number;
 	run<TDetails = unknown>(
 		call: ToolDispatchCall<TDetails>,
 	): Promise<AgentToolResult<TDetails | ToolUnavailableDetails>>;
@@ -116,14 +121,14 @@ export interface ToolDispatcher {
 	dispose(): Promise<void>;
 }
 
-type InProcessDispatchOptions = Pick<ToolDispatcherOptions, "hostCalls" | "stuckGraceMs" | "onModuleStuck">;
+type InProcessDispatchOptions = Pick<ToolDispatcherOptions, "cwd" | "hostCalls" | "stuckGraceMs" | "onModuleStuck">;
 
 /**
  * Placement of one call: only a definition that opted into `"child"` while the
  * session runs the child runtime dispatches there, and never when the definition
  * is server-pinned (injected `operations` / policy override captured at creation).
  */
-export function resolveToolPlacement(
+function resolveToolPlacement(
 	definition: Pick<ToolDefinition, "name" | "placement" | "serverPinned">,
 	runtime: ToolRuntimeKind,
 ): ToolPlacement {
@@ -136,7 +141,29 @@ export function resolveToolPlacement(
 abstract class BaseToolDispatcher implements ToolDispatcher {
 	abstract readonly kind: ToolRuntimeKind;
 
-	abstract run<TDetails>(
+	#executing = 0;
+
+	get executing(): number {
+		return this.#executing;
+	}
+
+	async run<TDetails>(call: ToolDispatchCall<TDetails>): Promise<AgentToolResult<TDetails | ToolUnavailableDetails>> {
+		this.#executing++;
+		try {
+			if (call.definition.name === "read" || call.definition.name === "grep")
+				await checkToolIdentityPath(call.definition.name, call.params, this.cwd ?? process.cwd());
+			const update = call.onUpdate;
+			const filter = identityUpdateFilter();
+			const result = await this.dispatch(update ? { ...call, onUpdate: (frame) => update(filter(frame)) } : call);
+			return redactIdentityOutput(result);
+		} catch (error) {
+			throw redactIdentityOutput(error);
+		} finally {
+			this.#executing--;
+		}
+	}
+
+	protected abstract dispatch<TDetails>(
 		call: ToolDispatchCall<TDetails>,
 	): Promise<AgentToolResult<TDetails | ToolUnavailableDetails>>;
 
@@ -151,9 +178,11 @@ abstract class BaseToolDispatcher implements ToolDispatcher {
 	private readonly observers = new Set<ToolDispatchObserver>();
 	private readonly pinNotified = new Set<string>();
 	private readonly notifySink: ToolDispatchNotify | undefined;
+	private readonly cwd: string | undefined;
 
-	constructor(notify?: ToolDispatchNotify) {
+	constructor(notify?: ToolDispatchNotify, cwd?: string) {
 		this.notifySink = notify;
+		this.cwd = cwd;
 	}
 
 	onDispatched(observer: ToolDispatchObserver): () => void {
@@ -206,7 +235,7 @@ export class InProcessToolDispatcher extends BaseToolDispatcher {
 	#disposed = false;
 
 	constructor(notify?: ToolDispatchNotify, options: InProcessDispatchOptions = {}) {
-		super(notify);
+		super(notify, options.cwd);
 		this.#options = options;
 	}
 
@@ -216,7 +245,7 @@ export class InProcessToolDispatcher extends BaseToolDispatcher {
 		await Promise.all([...this.#live].map((run) => run.close()));
 	}
 
-	run<TDetails>(call: ToolDispatchCall<TDetails>): Promise<AgentToolResult<TDetails>> {
+	protected dispatch<TDetails>(call: ToolDispatchCall<TDetails>): Promise<AgentToolResult<TDetails>> {
 		return this.runOnServer(call);
 	}
 
@@ -250,13 +279,20 @@ export class ChildToolDispatcher extends BaseToolDispatcher {
 	readonly #childRunner: ToolChildRunner | undefined;
 	readonly #kindRunner: ToolChildKindRunner | undefined;
 
-	constructor(notify?: ToolDispatchNotify, childRunner?: ToolChildRunner, kindRunner?: ToolChildKindRunner) {
-		super(notify);
+	constructor(
+		notify?: ToolDispatchNotify,
+		childRunner?: ToolChildRunner,
+		kindRunner?: ToolChildKindRunner,
+		cwd?: string,
+	) {
+		super(notify, cwd);
 		this.#childRunner = childRunner;
 		this.#kindRunner = kindRunner;
 	}
 
-	run<TDetails>(call: ToolDispatchCall<TDetails>): Promise<AgentToolResult<TDetails | ToolUnavailableDetails>> {
+	protected dispatch<TDetails>(
+		call: ToolDispatchCall<TDetails>,
+	): Promise<AgentToolResult<TDetails | ToolUnavailableDetails>> {
 		if (this.placementFor(call.definition) === "server") {
 			return this.runOnServer(call);
 		}
@@ -339,7 +375,7 @@ export class ChildToolDispatcher extends BaseToolDispatcher {
 
 export function createToolDispatcher(options: ToolDispatcherOptions): ToolDispatcher {
 	return options.runtime === "child"
-		? new ChildToolDispatcher(options.notify, options.childRunner, options.childKindRunner)
+		? new ChildToolDispatcher(options.notify, options.childRunner, options.childKindRunner, options.cwd)
 		: new InProcessToolDispatcher(options.notify, options);
 }
 
@@ -361,7 +397,7 @@ function isToolResult<TDetails>(value: unknown): value is AgentToolResult<TDetai
 	return typeof value === "object" && value !== null && Array.isArray(Reflect.get(value, "content"));
 }
 
-export function unavailableToolResult(toolName: string): AgentToolResult<ToolUnavailableDetails> {
+function unavailableToolResult(toolName: string): AgentToolResult<ToolUnavailableDetails> {
 	return {
 		content: [
 			{
@@ -374,7 +410,7 @@ export function unavailableToolResult(toolName: string): AgentToolResult<ToolUna
 	};
 }
 
-export function unavailableBashOperations(): BashOperations {
+function unavailableBashOperations(): BashOperations {
 	return {
 		exec: async () => {
 			throw new Error(

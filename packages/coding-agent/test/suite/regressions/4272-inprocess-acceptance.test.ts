@@ -7,6 +7,7 @@ import { AgentSessionRuntime } from "../../../src/core/agent-session-runtime.ts"
 import { recoveryCarrier, SessionRecoveryIdentity } from "../../../src/core/session-recovery-identity.ts";
 import { SessionManager } from "../../../src/core/session-manager.ts";
 import { DEFAULT_TRANSCRIPT_ANCESTRY_BYTES } from "../../../src/modes/rpc/accepted-transcript.ts";
+import { withoutRepeatedMessage } from "../../../src/modes/rpc/session-event-writer-compaction.ts";
 import { SessionAcceptanceLane } from "../../../src/modes/rpc/session-acceptance-lane.ts";
 import { createRpcSessionBinding } from "../../../src/modes/rpc/session-binding.ts";
 import { SessionEventWriter } from "../../../src/modes/rpc/session-event-writer.ts";
@@ -92,8 +93,10 @@ it("T5 sequences in-process records in producer order, correlation before its co
 				activeMessageId: root.activeMessageId,
 				turnId: root.turnId,
 			});
-			// The pre-S04 reference bytes: the record normalized and tagged exactly as the writer received it.
-			expected.push(`${JSON.stringify({ ...JSON.parse(JSON.stringify(record)), sessionId })}\n`);
+			// The reference bytes: the record as the writer received it, normalized and tagged, with one copy of the message.
+			expected.push(
+				`${JSON.stringify({ ...JSON.parse(JSON.stringify(withoutRepeatedMessage(record))), sessionId })}\n`,
+			);
 			const accepted = super.enqueue(sessionId, record);
 			if (field(record, "type") === "agent_end") ended.resolve();
 			return accepted;
