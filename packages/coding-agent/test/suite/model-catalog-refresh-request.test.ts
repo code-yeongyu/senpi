@@ -433,17 +433,17 @@ describe("model catalog startup switch and RPC refresh", () => {
 			agentDir: temp.agentDir,
 			args: ["--no-startup-model-catalog-refresh"],
 		});
-		first.host.send({ id: "first-refresh", type: "get_available_models", sessionId: first.sessionId, refresh: true });
-		await waitForLine(first.host, (line) => line.type === "response" && line.id === "first-refresh");
-		await waitForCounts(server, 1);
-		expect(server.counts).toEqual({ anthropic: 1, openai: 1 });
-
 		const second = await startHost(server, {
 			root: temp.root,
 			agentDir: temp.agentDir,
 			args: ["--no-startup-model-catalog-refresh"],
 			preload: temp.preload,
 		});
+		first.host.send({ id: "first-refresh", type: "get_available_models", sessionId: first.sessionId, refresh: true });
+		await waitForLine(first.host, (line) => line.type === "response" && line.id === "first-refresh");
+		await waitForCounts(server, 1);
+		expect(server.counts).toEqual({ anthropic: 1, openai: 1 });
+
 		second.host.send({
 			id: "second-during-flight",
 			type: "get_available_models",
