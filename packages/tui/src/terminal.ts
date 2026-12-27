@@ -9,6 +9,7 @@ import { StdinBuffer } from "./stdin-buffer.ts";
 import { WriteBackpressureTracker } from "./terminal-backpressure.ts";
 import { queryTmuxCursorPosition } from "./tmux-cursor-query.ts";
 import type { TmuxExecFile } from "./tmux-image-probe.ts";
+import { type PaneText, tmuxPaneReader } from "./pane-text.ts";
 import type { ScreenPosition } from "./resize-placement.ts";
 import {
 	__stdinErrorDispatcherInstalledForTests,
@@ -36,6 +37,8 @@ const KITTY_KEYBOARD_PROTOCOL_QUERY = `\x1b[>${DESIRED_KITTY_KEYBOARD_PROTOCOL_F
 
 /** A multiplexer answers from its own memory; without an answer the resize is painted as before. */
 const RESIZED_CURSOR_TIMEOUT_MS = 250;
+const STATUS_REQUEST = "\x1b[5n";
+const STATUS_REPORT = "\x1b[0n";
 
 export interface CursorPosition {
 	row: number;
@@ -220,6 +223,8 @@ export interface Terminal {
 	queryCursorPosition?(): Promise<CursorPosition | undefined>;
 	/** Where the cursor is after the multiplexer around this pane applied a resize; undefined without an answer in time. */
 	queryResizedCursor?(): Promise<ScreenPosition | undefined>;
+	/** What is in this pane, where the multiplexer can be asked for it. */
+	readPane?(): Promise<PaneText | undefined>;
 	/** Observe external writes without changing their output policy. */
 	observeExternalWrites?(listener: () => void): () => void;
 
@@ -352,8 +357,11 @@ export class ProcessTerminal implements Terminal {
 	private resizedCursorQuery?: {
 		resolve: (position: ScreenPosition | undefined) => void;
 		timer: ReturnType<typeof setTimeout>;
+		position?: ScreenPosition;
 	};
-	private owedCursorReports = 0;
+	/** An answer that did not come in time can still come. */
+	private unansweredCursorQuery = false;
+	readonly readPane = tmuxPaneReader();
 	private forwardingExternalWrite = false;
 	private inputHandler?: (data: string) => void;
 	private resizeHandler?: () => void;
@@ -403,30 +411,43 @@ export class ProcessTerminal implements Terminal {
 	 */
 	queryResizedCursor(): Promise<ScreenPosition | undefined> {
 		if (!this.inputHandler) return Promise.resolve(undefined);
-		this.settleResizedCursor(undefined);
+		this.settleResizedCursor();
 		return new Promise((resolve) => {
-			const timer = setTimeout(() => this.settleResizedCursor(undefined), RESIZED_CURSOR_TIMEOUT_MS);
+			const timer = setTimeout(() => {
+				// With an older answer still missing, one that came alone is this one's: the older is lost.
+				this.unansweredCursorQuery = this.resizedCursorQuery?.position === undefined;
+				this.settleResizedCursor();
+			}, RESIZED_CURSOR_TIMEOUT_MS);
 			this.resizedCursorQuery = { resolve, timer };
-			this.owedCursorReports++;
-			this.rawWrite("\x1b[6n");
+			this.rawWrite(`\x1b[6n${STATUS_REQUEST}`);
 		});
 	}
 
-	private settleResizedCursor(position: ScreenPosition | undefined): void {
+	private settleResizedCursor(): void {
 		const pending = this.resizedCursorQuery;
 		if (!pending) return;
 		this.resizedCursorQuery = undefined;
 		clearTimeout(pending.timer);
-		pending.resolve(position);
+		pending.resolve(pending.position);
 	}
 
-	/** Takes a report this terminal asked for. A late one is dropped: nothing says which question it answers. */
+	/**
+	 * Takes the answer to `queryResizedCursor`. Shift+F3 can look like a report for the first row, so the report is the
+	 * last one before the status that ends the answer.
+	 */
 	private takeCursorReport(sequence: string): boolean {
-		if (this.owedCursorReports === 0) return false;
+		const pending = this.resizedCursorQuery;
+		if (sequence === STATUS_REPORT) {
+			if (!pending && !this.unansweredCursorQuery) return false;
+			// The first of two answers owed belongs to the older question.
+			if (pending && !this.unansweredCursorQuery) this.settleResizedCursor();
+			this.unansweredCursorQuery = false;
+			return true;
+		}
+		if (!pending && !this.unansweredCursorQuery) return false;
 		const match = /^\x1b\[(\d+);(\d+)R$/.exec(sequence);
 		if (!match) return false;
-		this.owedCursorReports--;
-		if (this.owedCursorReports === 0) this.settleResizedCursor({ row: Number(match[1]), column: Number(match[2]) });
+		if (pending) pending.position = { row: Number(match[1]), column: Number(match[2]) };
 		return true;
 	}
 
@@ -621,7 +642,7 @@ export class ProcessTerminal implements Terminal {
 		this.installExternalStderrObserver();
 		this.keyboardNegotiationSettled = !keyboardEnhancementEnabled();
 		this.cursorQueryTimedOut = false;
-		this.owedCursorReports = 0;
+		this.unansweredCursorQuery = false;
 		this.discardingPrivateResponse = false;
 		this.inputHandler = onInput;
 		this.resizeHandler = onResize;
@@ -945,7 +966,7 @@ export class ProcessTerminal implements Terminal {
 
 	stop(): void {
 		this.settleCursorQuery(undefined);
-		this.settleResizedCursor(undefined);
+		this.settleResizedCursor();
 		this.stopExternalStderrObservation?.();
 		this.stopExternalStderrObservation = undefined;
 		if (this.clearProgressInterval()) {

@@ -192,3 +192,39 @@ it("issues CPR only after keyboard negotiation settles", async (t) => {
 	send("\x1b[?12;1R");
 	assert.deepEqual(await query, { row: 12, column: 1 });
 });
+
+for (const [name, replies, expected] of [
+	["the report before the status", ["\x1b[12;3R\x1b[0n"], { row: 12, column: 3 }],
+	["the last report, not Shift+F3", ["\x1b[1;2R", "\x1b[12;3R\x1b[0n"], { row: 12, column: 3 }],
+] as const) {
+	it(`takes ${name} after a resize (oh-my-openagent#18077)`, async (t) => {
+		const { terminal, input, send } = scriptedTerminal(t);
+		const query = terminal.queryResizedCursor();
+		for (const reply of replies) send(reply);
+		assert.deepEqual(await query, expected);
+		assert.deepEqual(input, []);
+		send("\x1b[1;2R");
+		assert.deepEqual(input, ["\x1b[1;2R"]);
+	});
+}
+
+it("goes on asking after an answer that never came or came late (oh-my-openagent#18077)", async (t) => {
+	const { terminal, input, send } = scriptedTerminal(t);
+	const lost = terminal.queryResizedCursor();
+	t.mock.timers.tick(250);
+	assert.equal(await lost, undefined);
+
+	const alone = terminal.queryResizedCursor();
+	send("\x1b[7;3R\x1b[0n");
+	t.mock.timers.tick(250);
+	assert.deepEqual(await alone, { row: 7, column: 3 });
+
+	const late = terminal.queryResizedCursor();
+	t.mock.timers.tick(250);
+	assert.equal(await late, undefined);
+	const next = terminal.queryResizedCursor();
+	send("\x1b[5;3R\x1b[0n");
+	send("\x1b[9;3R\x1b[0n");
+	assert.deepEqual(await next, { row: 9, column: 3 });
+	assert.deepEqual(input, []);
+});

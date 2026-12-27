@@ -43,7 +43,8 @@ import {
 	setProbedImageProtocol,
 } from "./terminal-image.ts";
 import { consumeTmuxFocusEvent, DISABLE_FOCUS_REPORTING, ENABLE_FOCUS_REPORTING } from "./tmux-focus.ts";
-import { placeAfterResize, type ScreenPosition, withoutTrailingBlanks } from "./resize-placement.ts";
+import { type FrameMark, markFrame, type PaneText, placeAfterPaneText } from "./pane-text.ts";
+import { type PaintedFrame, placeAfterResize, type ScreenPosition, withoutTrailingBlanks } from "./resize-placement.ts";
 import { extractSegments, normalizeTerminalOutput, sliceByColumn, sliceWithWidth, visibleWidth } from "./utils.ts";
 import { planViewportInsertScroll, type ViewportInsertScrollPlan } from "./viewport-insert-scroll.ts";
 import { insertedAboveViewport, movedAboveViewport } from "./viewport-shift.ts";
@@ -1144,6 +1145,15 @@ export function compositeTuiLine(
 
 export type TuiMode = "regular" | "fullscreen";
 
+/** What a multiplexer answers after a resize. */
+interface ResizedPane {
+	cursor?: ScreenPosition;
+	text?: PaneText;
+}
+
+const PANE_SIZE_WAIT_MS = 40;
+const PANE_SIZE_ATTEMPTS = 8;
+
 /**
  * `requestRender` source for a change confined to the primary scroll view: its position, or its content. Fullscreen
  * then keeps what it rendered around the view for the last frame.
@@ -1194,8 +1204,10 @@ export abstract class TuiBase extends Container {
 	private readonly mainScreenKittyCache = new MainScreenKittyCache();
 	/** A multiplexer pane regained focus: the next frame repaints its viewport once (senpi#1704). */
 	#muxViewportRepaintPending = false;
-	#resizedCursorPending?: Promise<ScreenPosition | undefined>;
-	#resizedCursor?: ScreenPosition;
+	#resizedPending?: Promise<ResizedPane>;
+	#resized?: ResizedPane;
+	/** Marks of the last frames, kept where the pane can be read. */
+	#frameMarks: FrameMark[] = [];
 	/** Rows before this one are left to the multiplexer, on the screen or in its history: they are not painted again. */
 	#muxLiveStart = 0;
 	/** The last `count` of those rows, one screen row each at `width`: a pane that pulls them back can show them again. */
@@ -2147,9 +2159,32 @@ export abstract class TuiBase extends Container {
 		this.terminal.setTitle(title);
 	}
 
+	/** Asks where the last frame is now. The answer to the first question comes after all output was applied. */
+	async #findResized(columns: number, rows: number): Promise<ResizedPane> {
+		for (let attempt = 0; ; attempt++) {
+			const cursor = await this.terminal.queryResizedCursor?.();
+			const text = cursor && (await this.terminal.readPane?.());
+			if (text === undefined || (text.columns === columns && text.height === rows)) return { cursor, text };
+			// The pane has another size already, and the terminal hears about it in a moment.
+			const changed = this.terminal.columns !== columns || this.terminal.rows !== rows;
+			if (this.stopped || changed || attempt === PANE_SIZE_ATTEMPTS) return {};
+			await new Promise((resolve) => setTimeout(resolve, PANE_SIZE_WAIT_MS));
+		}
+	}
+
+	/** The rows on the screen and in the history as they were written last. */
+	#paintedFrame(): PaintedFrame {
+		return {
+			rows: this.previousLines,
+			cursorRow: this.hardwareCursorRow,
+			cursorColumn: this.#hardwareCursorCol ?? 0,
+			floor: Math.min(this.#muxLiveStart, this.hardwareCursorRow),
+		};
+	}
+
 	/** One render: the frame, then a pending title the frame did not carry. */
 	#render(): void {
-		if (this.#resizedCursorPending) return;
+		if (this.#resizedPending) return;
 		const { columns, rows } = this.terminal;
 		if (
 			this.mode === "regular" &&
@@ -2159,29 +2194,36 @@ export abstract class TuiBase extends Container {
 			this.shouldPreserveMuxScrollback() &&
 			!this.previousLinesHaveImage()
 		) {
-			const pending = this.terminal.queryResizedCursor?.();
-			if (pending) {
-				this.#resizedCursorPending = pending;
-				void pending.then((position) => {
-					if (this.#resizedCursorPending !== pending || this.stopped) return;
-					this.#resizedCursorPending = undefined;
+			if (this.terminal.queryResizedCursor) {
+				const pending = this.#findResized(columns, rows);
+				this.#resizedPending = pending;
+				void pending.then((resized) => {
+					if (this.#resizedPending !== pending || this.stopped) return;
+					this.#resizedPending = undefined;
 					if (columns !== this.terminal.columns || rows !== this.terminal.rows) {
 						this.requestRender();
 						return;
 					}
-					this.#resizedCursor = position;
+					this.#resized = resized;
 					try {
-						this.doRender();
-						this.#writePendingTitle();
+						this.#paint();
 					} finally {
-						this.#resizedCursor = undefined;
+						this.#resized = undefined;
 					}
 				});
 				return;
 			}
 		}
+		this.#paint();
+	}
+
+	/** Paints a frame and notes where it is, in case the pane is resized meanwhile. */
+	#paint(): void {
+		const before = this.previousLines;
 		this.doRender();
 		this.#writePendingTitle();
+		if (!this.terminal.readPane || this.mode !== "regular" || this.previousLines === before) return;
+		this.#frameMarks = markFrame(this.#frameMarks, this.previousLines, this.previousViewportTop, performance.now());
 	}
 
 	/** After stop(), the shell owns the cursor and it must stay visible, so only a running TUI hides it. */
@@ -2707,7 +2749,8 @@ export abstract class TuiBase extends Container {
 
 	/** Releases this TUI's frame from the process total (stop/dispose resets the frame). */
 	private dropPreviousLines(): void {
-		this.#resizedCursorPending = undefined;
+		this.#resizedPending = undefined;
+		this.#frameMarks = [];
 		this.#leaveNoRows();
 		this.#frameStableRows = undefined;
 		this.#heldStableRows = undefined;
@@ -3204,22 +3247,20 @@ export abstract class TuiBase extends Container {
 	 * above that place stays as it is, and a taller pane leaves its free rows below, where the next text goes.
 	 */
 	private renderAfterMuxResize(
-		cursor: ScreenPosition,
-		cursorColumn: number,
+		painted: PaintedFrame,
 		newLines: string[],
 		rawLines: string[],
 		cursorPos: { row: number; col: number } | null,
 		width: number,
 		height: number,
 	): boolean {
-		const floor = Math.min(this.#muxLiveStart, this.hardwareCursorRow);
-		const place = placeAfterResize(
-			{ rows: this.previousLines, cursorRow: this.hardwareCursorRow, cursorColumn, floor },
-			cursor,
-			width,
-			height,
-			newLines,
-		);
+		const { cursor, text } = this.#resized ?? {};
+		const { floor } = painted;
+		// The oldest mark is from a frame that no resize has damaged.
+		const [mark] = this.#frameMarks;
+		let place = text && mark && placeAfterPaneText(text, mark, newLines);
+		if (place) this.#muxLeft = { width: 0, count: 0 };
+		else place = cursor && placeAfterResize(painted, cursor, width, height, newLines);
 		if (!place) return false;
 		let { next, screenRow } = place;
 		if (place.left > floor) {
@@ -3359,7 +3400,8 @@ export abstract class TuiBase extends Container {
 		const height = this.terminal.rows;
 		const widthChanged = this.previousWidth !== 0 && this.previousWidth !== width;
 		const heightChanged = this.previousHeight !== 0 && this.previousHeight !== height;
-		const paintedCursorColumn = this.#hardwareCursorCol ?? 0;
+		// Taken before the resize below forgets the column.
+		const painted = this.#resized?.cursor && this.#paintedFrame();
 		if (widthChanged || heightChanged) {
 			this.placementEpoch++;
 			// A resize can move the terminal cursor (reflow, clamping), so the next cursor sequence states the column again.
@@ -3523,18 +3565,7 @@ export abstract class TuiBase extends Container {
 			return;
 		}
 
-		if (
-			this.#resizedCursor &&
-			this.renderAfterMuxResize(
-				this.#resizedCursor,
-				paintedCursorColumn,
-				newLines,
-				rawLines,
-				cursorPos,
-				width,
-				height,
-			)
-		) {
+		if (painted && this.renderAfterMuxResize(painted, newLines, rawLines, cursorPos, width, height)) {
 			this.#muxViewportRepaintPending = false;
 			logRedraw(`multiplexer pane resized (${width}x${height})`);
 			return;

@@ -43,16 +43,21 @@ function wrappedHeight(row: string, columns: number): number {
 }
 
 /** What stays the same in a row when it is laid out for another width: no spaces, no borders or rules. */
-const content = (row: string): string => stripTerminalSequences(row).replace(/[\s\u2500-\u259f]+/gu, "");
+export const rowContent = (row: string): string => stripTerminalSequences(row).replace(/[\s\u2500-\u259f]+/gu, "");
 
 /** Enough text to tell a place in the transcript, short enough to end before a part that differs. */
-const ANCHOR_CHARS = 48;
-const ANCHOR_SEARCH_ROWS = 4_000;
+export const ANCHOR_CHARS = 48;
+export const ANCHOR_SEARCH_ROWS = 4_000;
 
-function occurrences(text: string, part: string): number[] {
+export function occurrences(text: string, part: string): number[] {
 	const found: number[] = [];
 	for (let at = text.indexOf(part); at !== -1; at = text.indexOf(part, at + 1)) found.push(at);
 	return found;
+}
+
+/** A cursor past the row's text, or in the last cell with a wrap pending, is clamped rather than wrapped. */
+function wrapsBeforeCursor({ rows, cursorRow, cursorColumn }: PaintedFrame, columns: number): number {
+	return wrappedHeight(rows[cursorRow] ?? "", columns) > 1 ? Math.floor(cursorColumn / columns) : 0;
 }
 
 /**
@@ -70,12 +75,10 @@ export function placeAfterResize(
 	height: number,
 	next: readonly string[],
 ): ResizePlacement | undefined {
-	const { rows, cursorRow, cursorColumn, floor } = frame;
+	const { rows, cursorRow, floor } = frame;
 	// A frame shorter than the screen can leave the cursor on an empty row below its text.
 	const heightOf = (row: number) => wrappedHeight(rows[row] ?? "", columns);
-	// A cursor past the row's text, or in the last cell with a wrap pending, is clamped rather than wrapped.
-	const cursorWraps = heightOf(cursorRow) > 1 ? Math.floor(cursorColumn / columns) : 0;
-	const above = reported.row - 1 - cursorWraps;
+	const above = reported.row - 1 - wrapsBeforeCursor(frame, columns);
 
 	let left = cursorRow;
 	let counted = 0;
@@ -91,13 +94,13 @@ export function placeAfterResize(
 	const nextEnds = new Map<number, number>();
 	let nextText = "";
 	for (let i = searchFrom; i < next.length; i++) {
-		const text = content(next[i]);
+		const text = rowContent(next[i]);
 		if (text === "") continue;
 		nextStarts.set(nextText.length, i);
 		nextText += text;
 		nextEnds.set(nextText.length, i + 1);
 	}
-	const contents = rows.slice(left).map(content);
+	const contents = rows.slice(left).map(rowContent);
 	for (let i = 0, rest = contents.join(""); i < contents.length; rest = rest.slice(contents[i++].length)) {
 		if (contents[i] === "") continue;
 		// The longer text tells repeated rows apart, but near the end it can run into rows that show the width itself.
@@ -108,7 +111,7 @@ export function placeAfterResize(
 			if (target === undefined) continue;
 			let own = left + i;
 			// Borders and empty rows above the anchor go with it.
-			while (own > left && target > 0 && contents[own - left - 1] === "" && content(next[target - 1]) === "") {
+			while (own > left && target > 0 && contents[own - left - 1] === "" && rowContent(next[target - 1]) === "") {
 				own--;
 				target--;
 			}
@@ -118,13 +121,13 @@ export function placeAfterResize(
 	}
 	// Nothing left on the screen can be recognised: go on after the last row that was left to the terminal.
 	for (let kept = left - 1; kept >= 0; kept--) {
-		const text = content(rows[kept]);
+		const text = rowContent(rows[kept]);
 		if (text === "") continue;
 		const following = occurrences(text + contents.join(""), text).length;
 		const at = occurrences(nextText, text).at(-following);
 		let target = at === undefined ? undefined : nextEnds.get(at + text.length);
 		if (target === undefined) return undefined;
-		for (let empty = kept + 1; empty < left && content(next[target] ?? "x") === ""; empty++) target++;
+		for (let empty = kept + 1; empty < left && rowContent(next[target] ?? "x") === ""; empty++) target++;
 		return target < next.length && screenRow < height ? { next: target, screenRow, left } : undefined;
 	}
 	return undefined;
