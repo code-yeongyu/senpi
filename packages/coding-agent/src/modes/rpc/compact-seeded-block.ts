@@ -86,6 +86,17 @@ export function seedBlock(draft: CompactSeededDraft, block: PublicBlock, frontie
 	};
 }
 
+const TIMING = new Set(["type", "contentIndex", "startedAt", "endedAt"]);
+
+/** The agent loop times a thinking block right after its end: that one record, once, amends an ended block (#9853). */
+const timesTheEnd = (old: SeededBlock, event: SeededBlockEvent): boolean =>
+	old.phase === "ended" &&
+	old.type === "thinking" &&
+	event.type === "message_block_metadata" &&
+	event.endedAt !== undefined &&
+	!("endedAt" in old.fields) &&
+	Object.keys(event).every((key) => TIMING.has(key));
+
 /** Validation and candidate ownership precede the session owner's single publication. */
 export function foldSeededBlock(
 	draft: CompactSeededDraft,
@@ -108,8 +119,7 @@ export function foldSeededBlock(
 			return seedBlock(draft, event.block);
 	}
 	if (!old) throw new CompactTransitionError("unknown_block", `${event.contentIndex}`);
-	// Metadata alone amends an ended block: the agent loop times a thinking block right after its end (#9853).
-	if (old.phase !== "open" && !(old.phase === "ended" && event.type === "message_block_metadata"))
+	if (old.phase !== "open" && !timesTheEnd(old, event))
 		throw new CompactTransitionError("invalid_phase", old.phase);
 	switch (event.type) {
 		case "text_delta":

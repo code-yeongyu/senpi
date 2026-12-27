@@ -133,13 +133,17 @@ it.each([
 });
 
 // senpi#9853: the agent loop stamps `endedAt` right after `thinking_end`, before the tool call that follows.
-it("T6 takes the time a thinking block ended after its end, and nothing else", async () => {
+it("T6 takes the time a thinking block ended once after its end, and nothing else", async () => {
 	await using owner = await seededOwner();
 	const { partial } = owner;
 	partial.content.push({ type: "thinking", thinking: "why" });
 	owner.push({ type: "thinking_start", contentIndex: 0, partial });
 	owner.control({ type: "message_block_metadata", contentIndex: 0, startedAt: 1 });
 	owner.push({ type: "thinking_end", contentIndex: 0, content: "why", partial });
+	for (const other of [{ startedAt: 5 }, { endedAt: 2, thinkingSignature: "late" }])
+		expect(() => owner.control({ type: "message_block_metadata", contentIndex: 0, ...other })).toThrow(
+			expect.objectContaining({ reason: "invalid_phase" }),
+		);
 	owner.control({ type: "message_block_metadata", contentIndex: 0, startedAt: 1, endedAt: 2 });
 	const ended = await owner.view();
 	expect(ended.messages[0]).toMatchObject({
@@ -147,7 +151,8 @@ it("T6 takes the time a thinking block ended after its end, and nothing else", a
 	});
 	for (const event of [
 		{ type: "thinking_delta", contentIndex: 0, offset: 3, delta: "?" },
-		{ type: "thinking_end", contentIndex: 0, block: { type: "thinking", thinking: "again" } },
+		{ type: "thinking_end", contentIndex: 0, content: "again", block: { type: "thinking", thinking: "again" } },
+		{ type: "message_block_metadata", contentIndex: 0, endedAt: 3 },
 	] as const)
 		expect(() => owner.accept(event)).toThrow(expect.objectContaining({ reason: "invalid_phase" }));
 	expect(await owner.view()).toEqual(ended);
