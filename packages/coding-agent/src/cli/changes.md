@@ -1,3 +1,21 @@
+## 2026-12-25 - `auth check` keeps the refusal of an argument (senpi#9736)
+
+### What changed
+
+- `packages/coding-agent/src/cli/auth-check.ts`: `runAuthCheck()` lets an `AuthCommandError` through instead of answering `invalid_state`.
+
+### Why
+
+- A mistyped `--model` was answered with `invalid`, without a reason.
+
+### Why an extension could not handle it
+
+- The command runs before any extension loads.
+
+### Expected merge conflict zones
+
+- LOW: the `catch` in `runAuthCheck()`.
+
 ## 2026-12-22 - `auth check` names a refused key reference (senpi#9465)
 
 ### What changed

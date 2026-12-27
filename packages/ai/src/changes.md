@@ -1,3 +1,21 @@
+## 2026-12-25 - Google credentials are looked up each time (senpi#9732)
+
+### What changed
+
+- `packages/ai/src/env-api-keys.ts`: `hasVertexAdcCredentials()` no longer keeps its first answer for the life of the process.
+
+### Why
+
+- Credentials created or removed after startup were not noticed until a restart.
+
+### Why an extension could not handle it
+
+- The lookup runs below the extension API, in `getEnvApiKey()`.
+
+### Expected merge conflict zones
+
+- LOW: `hasVertexAdcCredentials()`.
+
 ## 2026-12-25 - The binary's sign-in flows load on first use (senpi#9887)
 
 ### What changed

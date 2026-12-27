@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.27-18] - 2026-12-27
 
 ### Breaking Changes
 
@@ -9,6 +9,8 @@
 ### Changed
 
 ### Fixed
+
+- Google Vertex is available as soon as `gcloud auth application-default login` has written its file, without restarting ([#9900](https://github.com/code-yeongyu/senpi/pull/9900))
 
 ### Removed
 

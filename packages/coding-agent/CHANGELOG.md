@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.27-18] - 2026-12-27
 
 ### Breaking Changes
 
@@ -9,6 +9,8 @@
 ### Changed
 
 ### Fixed
+
+- `senpi auth check --model` names the problem when the model does not exist, instead of answering `invalid` ([#9902](https://github.com/code-yeongyu/senpi/pull/9902))
 
 ### Removed
 
