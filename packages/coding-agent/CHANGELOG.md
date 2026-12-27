@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.27-2] - 2026-12-27
 
 ### Breaking Changes
 
@@ -8,7 +8,12 @@
 
 ### Changed
 
+- The `persistent` thinking level for GPT-6.3 Astra runs as `max` and says so once per session, until OpenAI's persistent mode is supported ([#9839](https://github.com/code-yeongyu/senpi/pull/9839))
+
 ### Fixed
+
+- `senpi host gc`, and the cleanup every `host ensure` starts, keep the unfinished sessions of a crashed host for the next host on its socket, for up to 7 days ([#9754](https://github.com/code-yeongyu/senpi/pull/9754))
+- A request goes out again without `tool_choice` when a server answers "does not support a forced tool_choice", so job widgets work with such a server ([#9836](https://github.com/code-yeongyu/senpi/pull/9836))
 
 ### Removed
 

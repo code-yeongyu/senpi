@@ -1,5 +1,23 @@
 # reasoning Extension Changes
 
+## 2026-12-27 - A notice that persistent runs as max (senpi#9837)
+
+### What changed
+
+- `index.ts`: once per session, when the level is `persistent`, a notice says that it runs as `max`.
+
+### Why
+
+- The level promises long work that the request does not turn on yet.
+
+### Why an extension could not handle it
+
+- This is the extension.
+
+### Expected merge conflict zones
+
+- LOW: the event handlers at the top of `reasoningExtension`.
+
 ## 2026-10-12 - Reasoning commands preserve startup defaults (senpi#3178)
 
 ### What changed

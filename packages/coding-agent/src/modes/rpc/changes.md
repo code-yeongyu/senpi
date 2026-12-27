@@ -1,3 +1,23 @@
+## 2026-12-26 - Host gc keeps the work a killed host left behind (senpi#9728)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/host-gc.ts`: keeps a dead endpoint with the reason `parked_work` while a parked session has work the next host would reopen, and proves the endpoint silent again before it removes one.
+- `packages/coding-agent/src/modes/rpc/host-handover-parked-work.ts`: new. The question whether a park has work, asked without a host, 7 days at most.
+- `packages/coding-agent/src/modes/rpc/host-handover-reopen.ts`, `packages/coding-agent/src/modes/rpc/host-handover-parked.ts`: the two predicates of the restore and the record directory are shared.
+
+### Why
+
+- A host that crashed left its unfinished sessions in `handover-parked/`, and gc, or the pass every ensure starts, removed them before the next host could reopen them.
+
+### Why an extension could not handle it
+
+- gc runs outside any session, under the endpoint's ensure lock.
+
+### Expected merge conflict zones
+
+- LOW: `host-gc.ts` and `host-handover-reopen.ts` are fork files.
+
 ## 2026-12-27 - Only the newest update keeps the whole message, block updates included (oh-my-openagent#18035)
 
 ### What changed

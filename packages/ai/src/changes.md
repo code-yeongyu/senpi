@@ -1,3 +1,21 @@
+## 2026-12-27 - The persistent level runs as max (senpi#9837)
+
+### What changed
+
+- `packages/ai/src/models.ts`: `inferOpenAIThinkingLevelMap` maps `persistent` to what `max` maps to, and `getSupportedThinkingLevels` offers the level for any effort it maps to.
+
+### Why
+
+- OpenAI's persistent mode is not an effort. It takes a deadline and the clock tool, so `disabled` alone gave roughly an ordinary turn.
+
+### Why an extension could not handle it
+
+- The level is turned into the request inside the provider.
+
+### Expected merge conflict zones
+
+- LOW: the first branch of `inferOpenAIThinkingLevelMap`.
+
 ## 2026-12-25 - `forkSession` stream option (senpi#9600)
 
 ### What changed

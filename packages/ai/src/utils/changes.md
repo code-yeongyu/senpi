@@ -1,3 +1,21 @@
+## 2026-12-27 - A refused forced tool choice is recognised with an article (senpi#9834)
+
+### What changed
+
+- `tool-choice-fallback.ts`: `isForcedToolChoiceUnsupportedError` also matches "does not support a forced tool_choice".
+
+### Why
+
+- A proxy words its refusal that way, so the request was never retried without `tool_choice`.
+
+### Why an extension could not handle it
+
+- The refusal is read and retried inside the provider.
+
+### Expected merge conflict zones
+
+- LOW: the patterns in `isForcedToolChoiceUnsupportedError`.
+
 ## 2026-11-30 - Preserve the Chat Completions Google signature in assistant frames
 
 ### What changed
