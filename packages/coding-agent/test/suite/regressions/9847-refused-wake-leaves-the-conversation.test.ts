@@ -104,6 +104,8 @@ describe("a refused turn that a wake started (senpi#9847)", () => {
 
 		expect(requestTexts(harness).at(-1)).toEqual(["the task", "step one", "harmless wake"]);
 		expect(unhandled).toEqual([]);
+		// Nothing marks the refused turn in this file, as in one an earlier version left stuck.
+		expect(await reopened(harness)).toEqual(["the task", "step one", "harmless wake", "fine again"]);
 	});
 
 	it("is left out of a branch summary, and the task is in it", async () => {
