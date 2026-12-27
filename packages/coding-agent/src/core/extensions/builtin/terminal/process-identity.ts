@@ -2,6 +2,8 @@ import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { uptime as osUptimeSeconds } from "node:os";
 import { workerData } from "node:worker_threads";
+import { sameProcessStartMs } from "../../../../utils/process-identity.ts";
+import { exactStartOf } from "../../../../utils/process-start-identity.ts";
 
 export {
 	PROCESS_START_TOLERANCE_MS,
@@ -97,6 +99,50 @@ export function ownProcessStartedAtMs(now?: () => number): number {
 export function sameBoot(bootAtMs: number, otherBootAtMs: number | undefined): boolean {
 	if (otherBootAtMs === undefined || !Number.isFinite(otherBootAtMs)) return false;
 	return Math.abs(bootAtMs - otherBootAtMs) <= BOOT_INSTANT_TOLERANCE_MS;
+}
+
+/** What a record says about the process that wrote it. */
+export interface RecordedProcess {
+	readonly pid: number;
+	readonly processStartedAtMs: number;
+	readonly bootAtMs?: number;
+	/** The start as the kernel stamps it (`utils/process-start-identity.ts`); absent in records of older builds. */
+	readonly exactStart?: string;
+}
+
+/**
+ * Whether a process observed to have started at `observedMs` is the recorded one, for a record without an exact start.
+ * Linux derives an observed start from the wall clock, so setting the clock moves it, and the boot instant with it, away
+ * from the record (senpi#9680). Measured from the boot the start stays the same, however far the clock was set.
+ */
+export async function sameRecordedStart(
+	recorded: RecordedProcess,
+	observedMs: number,
+	read: OwnBootReader = ownBootAtMs,
+): Promise<boolean> {
+	return sameProcessStartMs(recorded.processStartedAtMs, observedMs) || sameStartSinceBoot(recorded, observedMs, read);
+}
+
+/** The same comparison measured from the boot alone, for a record whose boot instant is not this boot's. */
+export async function sameStartSinceBoot(
+	recorded: RecordedProcess,
+	observedMs: number,
+	read: OwnBootReader = ownBootAtMs,
+): Promise<boolean> {
+	if (recorded.bootAtMs === undefined) return false;
+	const bootAtMs = await read({ fresh: true });
+	return sameProcessStartMs(recorded.processStartedAtMs - recorded.bootAtMs, observedMs - bootAtMs);
+}
+
+/** This process as its records name it, so that another process can later tell it from any other with its pid. */
+export async function ownProcessRecord(): Promise<RecordedProcess & { readonly bootAtMs: number }> {
+	const exactStart = await exactStartOf(process.pid);
+	return {
+		pid: process.pid,
+		bootAtMs: await processBootAtMs(),
+		processStartedAtMs: ownProcessStartedAtMs(),
+		...(exactStart !== undefined && { exactStart }),
+	};
 }
 
 /**

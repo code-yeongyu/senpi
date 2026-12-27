@@ -10,19 +10,18 @@ import {
 	unlinkIfPresent,
 } from "./lease-file.ts";
 import {
-	ownProcessStartedAtMs,
+	ownProcessRecord,
 	PROCESS_START_TOLERANCE_MS,
-	processBootAtMs,
-	sameProcessStart,
+	type RecordedProcess,
+	sameRecordedStart,
 } from "./process-identity.ts";
+import { exactStartOf } from "../../../../utils/process-start-identity.ts";
 import { readProcessStartMs as defaultReadProcessStartMs } from "./process-start-probe.ts";
 
 export const LEASE_RECORD_VERSION = 2;
 
-export interface LeaseSelfIdentity {
-	readonly pid: number;
+export interface LeaseSelfIdentity extends RecordedProcess {
 	readonly bootAtMs: number;
-	readonly processStartedAtMs: number;
 }
 
 /**
@@ -37,6 +36,7 @@ export interface LeaseRecord {
 	readonly bootAtMs?: number;
 	readonly processStartedAtMs?: number;
 	readonly acquiredAtMs?: number;
+	readonly exactStart?: string;
 }
 
 export interface LeaseHolder {
@@ -108,6 +108,7 @@ export function readLeaseRecord(raw: string): LeaseRecord | "unparseable" {
 			...(isFiniteNumber(candidate.bootAtMs) ? { bootAtMs: candidate.bootAtMs } : {}),
 			...(isFiniteNumber(candidate.processStartedAtMs) ? { processStartedAtMs: candidate.processStartedAtMs } : {}),
 			...(isFiniteNumber(candidate.acquiredAtMs) ? { acquiredAtMs: candidate.acquiredAtMs } : {}),
+			...(typeof candidate.exactStart === "string" ? { exactStart: candidate.exactStart } : {}),
 		};
 	} catch {
 		return "unparseable";
@@ -133,6 +134,7 @@ export async function classifyLease(
 	probes: {
 		readonly isProcessAlive?: (pid: number) => boolean;
 		readonly readProcessStartMs: (pid: number) => Promise<number | undefined>;
+		readonly exactStartOf?: (pid: number) => Promise<string | undefined>;
 		readonly liveTokens?: ReadonlySet<string>;
 	},
 ): Promise<LeaseClassification> {
@@ -141,6 +143,11 @@ export async function classifyLease(
 		return "self";
 	}
 	if (!probeAlive(existing.pid, probes.isProcessAlive)) return "dead";
+	// The kernel's stamp decides alone where both sides have one: a clock that was set does not move it (senpi#9680).
+	if (existing.exactStart !== undefined) {
+		const exactStart = await (probes.exactStartOf ?? exactStartOf)(existing.pid);
+		if (exactStart !== undefined) return exactStart === existing.exactStart ? "live-foreign" : "reused";
+	}
 	let observedStart: number | undefined;
 	try {
 		observedStart = await probes.readProcessStartMs(existing.pid);
@@ -153,7 +160,8 @@ export async function classifyLease(
 		// than that; a process that started afterwards on the same pid is a reuse.
 		return observedStart <= existing.startedAtMs + PROCESS_START_TOLERANCE_MS ? "live-foreign" : "reused";
 	}
-	return sameProcessStart(existing.processStartedAtMs, observedStart) ? "live-foreign" : "reused";
+	const recorded = { ...existing, processStartedAtMs: existing.processStartedAtMs };
+	return (await sameRecordedStart(recorded, observedStart)) ? "live-foreign" : "reused";
 }
 
 function holderOf(record: LeaseRecord): LeaseHolder {
@@ -166,11 +174,7 @@ function holderOf(record: LeaseRecord): LeaseHolder {
 
 export async function acquireTerminalLease(options: AcquireTerminalLeaseOptions): Promise<AcquireTerminalLeaseResult> {
 	const now = (options.now ?? Date.now)();
-	const self: LeaseSelfIdentity = options.self ?? {
-		pid: options.pid ?? process.pid,
-		bootAtMs: await processBootAtMs(),
-		processStartedAtMs: ownProcessStartedAtMs(),
-	};
+	const self: LeaseSelfIdentity = options.self ?? (await ownProcessRecord());
 	const pid = options.pid ?? self.pid;
 	const path = join(options.dir, `${options.encodedSessionId}.lease`);
 	await mkdir(options.dir, { recursive: true });
@@ -183,6 +187,7 @@ export async function acquireTerminalLease(options: AcquireTerminalLeaseOptions)
 		bootAtMs: self.bootAtMs,
 		processStartedAtMs: self.processStartedAtMs,
 		acquiredAtMs: now,
+		...(pid === self.pid && self.exactStart !== undefined && { exactStart: self.exactStart }),
 	};
 	const acquired = (): AcquireTerminalLeaseResult => {
 		generationTokens.set(options.encodedSessionId, token);
