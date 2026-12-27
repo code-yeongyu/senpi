@@ -13,7 +13,7 @@ import { createHostDaemonPaths, generationPaths } from "../../../src/modes/rpc/h
 import { ensureHost } from "../../../src/modes/rpc/host-ensure.ts";
 import { handoffHost } from "../../../src/modes/rpc/host-handoff.ts";
 import { writeDrainRequest } from "../../../src/modes/rpc/host-stop-intent.ts";
-import { signalGeneration, stopHost } from "../../../src/modes/rpc/host-stop.ts";
+import { stopHost } from "../../../src/modes/rpc/host-stop.ts";
 import { startSuccessor } from "../../../src/modes/rpc/host-successor.ts";
 import {
 	generationEnv,
@@ -131,8 +131,8 @@ describe.skipIf(skipWithoutSupervisedHost("7044-refused-requester-cannot-drain")
 			const before = await logMatches(log, IGNORED_SIGUSR1);
 
 			// The requester ignores the refusal and signals both processes of the incumbent generation.
-			expect(signalGeneration(host.firstPid, "SIGUSR1")).toBe(true);
-			expect(signalGeneration(hostChildOf(host.firstPid), "SIGUSR1")).toBe(true);
+			expect(process.kill(host.firstPid, "SIGUSR1")).toBe(true);
+			expect(process.kill(hostChildOf(host.firstPid), "SIGUSR1")).toBe(true);
 			await waitForLog(log, IGNORED_SIGUSR1, before + 2);
 
 			await expectIncumbentServing(host, holder, sessionId);

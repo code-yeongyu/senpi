@@ -60,6 +60,8 @@ export interface DaemonPidFile {
 	 * may signal it on that record.
 	 */
 	readonly processStartTime: string | null;
+	/** The start as the kernel stamps it (`process-start-identity.ts`); absent on Windows and in records of older builds. */
+	readonly exactStart?: string;
 }
 
 export function parseDaemonPidFile(text: string): DaemonPidFile | undefined {
@@ -81,7 +83,11 @@ export function parseDaemonPidFile(text: string): DaemonPidFile | undefined {
 	if (!Number.isInteger(parsed.pid) || parsed.pid <= 0) return undefined;
 	if (unguarded) return { pid: parsed.pid, processStartTime: null };
 	if (typeof parsed.processStartTime !== "string" || parsed.processStartTime.trim() === "") return undefined;
-	return { pid: parsed.pid, processStartTime: parsed.processStartTime };
+	return {
+		pid: parsed.pid,
+		processStartTime: parsed.processStartTime,
+		...(typeof parsed.exactStart === "string" && { exactStart: parsed.exactStart }),
+	};
 }
 
 export type ProcessIdentityResult =
@@ -396,9 +402,10 @@ function loadDarwinReader(): DarwinReader | null {
 	}
 }
 
-/** `struct kinfo_proc` (darwin, 64-bit): its size, `p_starttime.tv_sec`, `p_stat` and `e_ppid`. */
+/** `struct kinfo_proc` (darwin, 64-bit): its size, `p_starttime` (`tv_sec`, `tv_usec`), `p_stat` and `e_ppid`. */
 const KINFO_PROC_BYTES = 648;
 const KINFO_STARTTIME_SEC_OFFSET = 0;
+const KINFO_STARTTIME_USEC_OFFSET = 8;
 const KINFO_STAT_OFFSET = 36;
 const KINFO_PID_OFFSET = 40;
 const KINFO_PPID_OFFSET = 560;
@@ -407,6 +414,8 @@ type SysctlReader = (pid: number) =>
 	| {
 			readonly ppid: number;
 			readonly startedAtMs: number;
+			/** The kernel's start stamp with its microseconds, `<seconds>.<microseconds>`. */
+			readonly startStamp: string;
 			readonly bootId: undefined;
 			readonly zombie: boolean;
 	  }
@@ -449,6 +458,7 @@ function darwinSysctlReader({ dlopen, FFIType, ptr }: BunFfi): SysctlReader {
 		return {
 			ppid: view.getInt32(KINFO_PPID_OFFSET, true),
 			startedAtMs,
+			startStamp: `${startedAtMs / 1000}.${String(view.getInt32(KINFO_STARTTIME_USEC_OFFSET, true)).padStart(6, "0")}`,
 			bootId: undefined,
 			zombie: row[KINFO_STAT_OFFSET] === SZOMB,
 		};

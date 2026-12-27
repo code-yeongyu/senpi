@@ -1,3 +1,21 @@
+## 2026-12-27 - A terminal's record carries its exact start (senpi#9845)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/session-control-registry.ts`: the registration of a terminal writes `exactStart`.
+
+### Why
+
+- So that `host stop` can prove it.
+
+### Why an extension could not handle it
+
+- The terminal registers itself before extensions load.
+
+### Expected merge conflict zones
+
+- LOW: the `record` of `writeHostRegistration`.
+
 ## 2026-12-27 - The menus say that persistent runs as max (senpi#9839)
 
 ### What changed

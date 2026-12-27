@@ -1,3 +1,22 @@
+## 2026-12-27 - A refused turn that a wake started leaves the conversation (senpi#9847)
+
+### What changed
+
+- `packages/coding-agent/src/core/policy-refusal-exchange.ts`: a custom message after an answered turn, or right behind a compaction summary, opens a turn. An error or an abort without any content has answered nothing, so a wake behind it joins that turn. `newestTurnInput` names the input of the newest turn. The first user message that a compaction carries gets no edit.
+- `packages/coding-agent/src/core/agent-session.ts`: `_commitBoundaryDrafts` rebuilds the context also when a draft fails; a failing edit behind a refusal is logged. The refusal streak compares the input that opened the turn.
+
+### Why
+
+- Unattended sessions kept sending the refused message and lost the person's task.
+
+### Why an extension could not handle it
+
+- The rule decides what the engine sends and summarizes.
+
+### Expected merge conflict zones
+
+- LOW: `refusedTurnIndexes`, and the refusal branch of `_processAgentEvent`.
+
 ## 2026-12-27 - `IGNORE_FILE_NAMES` is exported (senpi#9835)
 
 ### What changed

@@ -1,3 +1,59 @@
+## 2026-12-27 - Block metadata is read by field, whatever else its record carries (senpi#9853)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/compact-seeded-block.ts`: `plainFields` picks the fields a metadata record may set on its block. `timesTheEnd` checks that no other block field is set, and no longer that the record has no further keys.
+
+### Why
+
+- The session addresses each record with its id. The key check of #9854 refused every such record, and the fold copied the id into the block.
+
+### Why an extension could not handle it
+
+- The compact state folds the engine's records before any client or extension sees them.
+
+### Expected merge conflict zones
+
+- LOW: `timesTheEnd` and the `message_block_metadata` case of `foldSeededBlock`.
+
+## 2026-12-27 - A host is signalled only after an exact proof right before the signal (senpi#9845)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/host-signal-proof.ts` (new): `provesHost` compares the kernel's own start stamp, or, where there is none to compare, looks whether the process writes the endpoint's log; `signalProven` takes the proof and signals at once.
+- `packages/coding-agent/src/modes/rpc/host-stop.ts`, `host-stop-all.ts`, `host-stop-drain.ts`, `host-predecessor-drain.ts`, `host-legacy.ts`, `host-ensure-stop.ts` and `host-ensure-unanswered.ts` signal through it. `signalGeneration` is gone. A refused stop takes back its own stop intent and nobody else's (`announceStopIntent` in `host-stop-intent.ts`).
+- `packages/coding-agent/src/modes/rpc/host-ensure-start.ts` and `host-successor.ts` record `exactStart`; `host-daemon-registration.ts` passes it on from `provenOwner`.
+
+### Why
+
+- A start time compared with a tolerance is good enough to read a record by, and not to signal by.
+
+### Why an extension could not handle it
+
+- Hosts are started, recorded and stopped outside any session.
+
+### Expected merge conflict zones
+
+- LOW: the end of `stopHostLocked`, `stopAllGenerations`, and the last lines of `drainHost`.
+
+## 2026-12-27 - A thinking block takes its end time after its end (senpi#9853)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/compact-seeded-block.ts`: an ended thinking block accepts one `message_block_metadata` with `endedAt` and nothing but `startedAt` beside it.
+
+### Why
+
+- The agent loop sends it right after `thinking_end`. Refusing it ended the compact state of the epoch, and the next checkpoint closed every compact connection that observes the session.
+
+### Why an extension could not handle it
+
+- The reducer runs inside the RPC host's acceptance lane.
+
+### Expected merge conflict zones
+
+- LOW: `compact-seeded-block.ts` is a fork file.
+
 ## 2026-12-26 - Host gc keeps the work a killed host left behind (senpi#9728)
 
 ### What changed

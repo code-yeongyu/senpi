@@ -1,3 +1,21 @@
+## 2026-12-27 - Branch summaries see wakes as the start of a turn (senpi#9847)
+
+### What changed
+
+- `packages/coding-agent/src/core/compaction/branch-summarization.ts`: the refusal rule gets custom messages and summaries too, not only plain messages.
+
+### Why
+
+- Without them, a refused wake took the task out of the summary and stayed in itself.
+
+### Why an extension could not handle it
+
+- The summary's input is prepared here.
+
+### Expected merge conflict zones
+
+- LOW: the first pass of `prepareBranchEntries`.
+
 ## 2026-12-25 - One rule decides whether a usage is trusted (senpi#9702)
 
 ### What changed

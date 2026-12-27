@@ -12,6 +12,77 @@
 
 ### Removed
 
+## [2026.12.27-7] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- With compact updates switched on, the connection stays open when Claude thinks and then calls a tool, now also in real turns ([#9858](https://github.com/code-yeongyu/senpi/pull/9858))
+
+### Removed
+
+## [2026.12.27-6] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- `host stop`, also with `--force`, signals only a process that is provably the host its registration names, and refuses otherwise. It can't end a terminal that an older version started, or, on macOS under Node, any terminal ([#9856](https://github.com/code-yeongyu/senpi/pull/9856))
+
+### Removed
+
+## [2026.12.27-5] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- The question tool's parameter `required` is now `answerRequired` (`answer_required` for GPT models). Calls and stored questions with the old name keep their meaning ([#9852](https://github.com/code-yeongyu/senpi/pull/9852))
+
+### Fixed
+
+- Kimi K3 no longer calls the question tool with empty arguments because of a parameter's name ([#9852](https://github.com/code-yeongyu/senpi/pull/9852))
+- RPC connections with compact updates no longer close after a Claude turn that thinks and then calls a tool ([#9854](https://github.com/code-yeongyu/senpi/pull/9854))
+
+### Removed
+
+## [2026.12.27-4] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- A message that a model's safety rules refused no longer goes out again after a compaction, or when a finished job or another automatic wake started the turn, and the task before it stays ([#9848](https://github.com/code-yeongyu/senpi/pull/9848))
+
+### Removed
+
+## [2026.12.27-3] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
 ## [2026.12.27-2] - 2026-12-27
 
 ### Breaking Changes
