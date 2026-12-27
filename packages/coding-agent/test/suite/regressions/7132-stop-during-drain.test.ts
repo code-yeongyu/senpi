@@ -13,7 +13,7 @@ import { readSessionCounts } from "../../../src/modes/rpc/host-status.ts";
 import { withRpcKeyRoot } from "../../../src/modes/rpc/rpc-auth-client.ts";
 import { stopHost } from "../../../src/modes/rpc/host-stop.ts";
 import { writeDrainRequest } from "../../../src/modes/rpc/host-stop-intent.ts";
-import { recordExactStart } from "../../../src/utils/process-exact-start.ts";
+import { recordExactStart } from "../../../src/utils/process-start-identity.ts";
 import { readProcessStartTime } from "../../../src/utils/process-identity.ts";
 import { generationEnv, generationScratch } from "../../helpers/rpc-generation-support.ts";
 import { hostSpawnEnv } from "../../helpers/rpc-host-spawn-env.ts";

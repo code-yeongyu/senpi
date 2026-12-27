@@ -13,7 +13,7 @@ import {
 } from "../../../src/modes/rpc/host-daemon-paths.ts";
 import { writeHostRegistration } from "../../../src/modes/rpc/host-daemon-registration.ts";
 import { writeHostSettings } from "../../../src/modes/rpc/host-daemon-state.ts";
-import { recordExactStart } from "../../../src/utils/process-exact-start.ts";
+import { recordExactStart } from "../../../src/utils/process-start-identity.ts";
 import { readProcessStartTime } from "../../../src/utils/process-identity.ts";
 import { removeHostScratch } from "../../helpers/host-scratch-removal.ts";
 import { processExitEvent } from "../../helpers/process-exit-event.ts";

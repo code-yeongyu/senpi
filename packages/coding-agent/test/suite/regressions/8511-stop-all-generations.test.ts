@@ -8,7 +8,7 @@ import { createHostDaemonPaths } from "../../../src/modes/rpc/host-daemon-paths.
 import { writeHostRegistration } from "../../../src/modes/rpc/host-daemon-registration.ts";
 import { reservationFile } from "../../../src/modes/rpc/host-reservations.ts";
 import { stopAllHosts } from "../../../src/modes/rpc/host-stop.ts";
-import { recordExactStart } from "../../../src/utils/process-exact-start.ts";
+import { recordExactStart } from "../../../src/utils/process-start-identity.ts";
 import { type DaemonPidFile, readProcessStartTime } from "../../../src/utils/process-identity.ts";
 
 // senpi#8511. `host stop --force` signalled the generation the pointer names and nothing else: on the incident host it

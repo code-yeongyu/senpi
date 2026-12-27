@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { GENERATION_HANDOFF_CAPABILITY, HANDOFF_ADMISSION_CAPABILITY } from "../../../src/modes/rpc/host-decision.ts";
 import { idleRecountGate } from "../../../src/modes/rpc/host-handoff-unregistered.ts";
 import { requestPredecessorDrain } from "../../../src/modes/rpc/host-predecessor-drain.ts";
-import { recordExactStart } from "../../../src/utils/process-exact-start.ts";
+import { recordExactStart } from "../../../src/utils/process-start-identity.ts";
 import { type DaemonPidFile, readProcessStartTime } from "../../../src/utils/process-identity.ts";
 
 // senpi#2856: the drain-signal path of the #2701 handoff, decided without any real host or timing. The gate drains the

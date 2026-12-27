@@ -8,7 +8,7 @@
 import { execFile } from "node:child_process";
 import { stat } from "node:fs/promises";
 import { promisify } from "node:util";
-import { type ExactStartReader, matchesExactStart } from "../../utils/process-exact-start.ts";
+import { type ExactStartReader, matchesExactStart } from "../../utils/process-start-identity.ts";
 import {
 	type DaemonPidFile,
 	processIsLive,

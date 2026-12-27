@@ -16,7 +16,7 @@ import { HOST_IDLE_EXIT_MS_ENV } from "../../../src/modes/rpc/host-lifecycle-pol
 import { stopHost } from "../../../src/modes/rpc/host-stop.ts";
 import { writeDrainRequest } from "../../../src/modes/rpc/host-stop-intent.ts";
 import { hostLaunchProfile } from "../../../src/modes/rpc/protocol-identity.ts";
-import { recordExactStart } from "../../../src/utils/process-exact-start.ts";
+import { recordExactStart } from "../../../src/utils/process-start-identity.ts";
 import { readProcessStartTime } from "../../../src/utils/process-identity.ts";
 import { SHUTDOWN_REASON_FILE_ENV } from "../../helpers/record-shutdown-reason.ts";
 import { type GenerationScratch, generationEnv, generationScratch } from "../../helpers/rpc-generation-support.ts";

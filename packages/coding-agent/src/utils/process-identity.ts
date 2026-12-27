@@ -60,7 +60,7 @@ export interface DaemonPidFile {
 	 * may signal it on that record.
 	 */
 	readonly processStartTime: string | null;
-	/** The start as the kernel stamps it (`process-exact-start.ts`); absent on Windows and in records of older builds. */
+	/** The start as the kernel stamps it (`process-start-identity.ts`); absent on Windows and in records of older builds. */
 	readonly exactStart?: string;
 }
 

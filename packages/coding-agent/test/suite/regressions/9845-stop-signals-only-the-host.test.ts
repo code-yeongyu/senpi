@@ -9,7 +9,7 @@ import { writeHostRegistration } from "../../../src/modes/rpc/host-daemon-regist
 import { provesHost } from "../../../src/modes/rpc/host-signal-proof.ts";
 import { stopAllHosts, stopHost } from "../../../src/modes/rpc/host-stop.ts";
 import { announceStopIntent, readStopIntent, writeStopIntent } from "../../../src/modes/rpc/host-stop-intent.ts";
-import { recordExactStart } from "../../../src/utils/process-exact-start.ts";
+import { recordExactStart } from "../../../src/utils/process-start-identity.ts";
 import { type DaemonPidFile, readProcessStartTime } from "../../../src/utils/process-identity.ts";
 
 // senpi#9845: `host stop` signals only the process that is provably the host its registration names.

@@ -16,7 +16,7 @@ import { readHostStatus } from "../../../src/modes/rpc/host-status.ts";
 import { writeDrainRequest } from "../../../src/modes/rpc/host-stop-intent.ts";
 import * as ownershipLock from "../../../src/modes/rpc/ownership-safe-lock.ts";
 import { RpcClient, RpcCommandError } from "../../../src/modes/rpc/rpc-client.ts";
-import { recordExactStart } from "../../../src/utils/process-exact-start.ts";
+import { recordExactStart } from "../../../src/utils/process-start-identity.ts";
 import { readProcessStartTime } from "../../../src/utils/process-identity.ts";
 import { generationEnv, generationScratch, JsonlPeer } from "../../helpers/rpc-generation-support.ts";
 import { hostSpawnEnv } from "../../helpers/rpc-host-spawn-env.ts";

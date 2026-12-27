@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { VERSION } from "../../../src/config.ts";
-import { recordExactStart } from "../../../src/utils/process-exact-start.ts";
+import { recordExactStart } from "../../../src/utils/process-start-identity.ts";
 import { createDaemonDirectories, createHostDaemonPaths } from "../../../src/modes/rpc/host-daemon-paths.ts";
 import { writeHostRegistration } from "../../../src/modes/rpc/host-daemon-registration.ts";
 import { GENERATION_HANDOFF_CAPABILITY } from "../../../src/modes/rpc/host-decision.ts";

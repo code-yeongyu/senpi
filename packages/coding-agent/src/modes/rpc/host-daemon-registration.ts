@@ -24,7 +24,7 @@
  */
 import { mkdir, rm } from "node:fs/promises";
 import type { EngineOrdinal } from "../../core/engine-build-identity.ts";
-import { matchesExactStart } from "../../utils/process-exact-start.ts";
+import { matchesExactStart } from "../../utils/process-start-identity.ts";
 import {
 	type DaemonPidFile,
 	ProcessIdentityUnreadableError,

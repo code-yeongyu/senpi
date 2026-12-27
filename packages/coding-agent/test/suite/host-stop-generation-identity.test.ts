@@ -9,7 +9,7 @@ import { readFileOrUndefined } from "../../src/modes/rpc/host-daemon-state.ts";
 import { runHostRequest } from "../../src/modes/rpc/host-runner.ts";
 import { stopHost } from "../../src/modes/rpc/host-stop.ts";
 import { parseHostStopGeneration } from "../../src/modes/rpc/host-stop-generation.ts";
-import { recordExactStart } from "../../src/utils/process-exact-start.ts";
+import { recordExactStart } from "../../src/utils/process-start-identity.ts";
 import { type DaemonPidFile, readProcessStartTime } from "../../src/utils/process-identity.ts";
 
 const probes = vi.hoisted(() => ({

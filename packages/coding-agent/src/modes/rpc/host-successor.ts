@@ -21,7 +21,7 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { spawnWithPrivateFds } from "../../private-fd-spawn.ts";
 import { randomUUID } from "node:crypto";
 import { open } from "node:fs/promises";
-import { recordExactStart } from "../../utils/process-exact-start.ts";
+import { recordExactStart } from "../../utils/process-start-identity.ts";
 import { type DaemonPidFile, waitForStartTime } from "../../utils/process-identity.ts";
 import { generationPaths, type HostDaemonPaths } from "./host-daemon-paths.ts";
 import { type HostRegistration, writeGenerationRecord, writeHostRegistration } from "./host-daemon-registration.ts";

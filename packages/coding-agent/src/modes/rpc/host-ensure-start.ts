@@ -8,7 +8,7 @@ import { open, readFile } from "node:fs/promises";
 import { keepPreviousDaemonLog } from "./host-daemon-log.ts";
 import { hostLogPrefix, prefixLines } from "./host-supervisor-log.ts";
 import { engineBuildIdentity } from "../../core/engine-build-identity.ts";
-import { recordExactStart } from "../../utils/process-exact-start.ts";
+import { recordExactStart } from "../../utils/process-start-identity.ts";
 import { type DaemonPidFile, readProcessStartTime, waitForStartTime } from "../../utils/process-identity.ts";
 import { generationPaths, type HostDaemonPaths } from "./host-daemon-paths.ts";
 import { clearHostRegistration, writeHostRegistration } from "./host-daemon-registration.ts";

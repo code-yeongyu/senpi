@@ -6,7 +6,7 @@ import { createHostDaemonPaths, generationPaths } from "../../src/modes/rpc/host
 import { type RegisteredHost, writeHostRegistration } from "../../src/modes/rpc/host-daemon-registration.ts";
 import { readFileOrUndefined } from "../../src/modes/rpc/host-daemon-state.ts";
 import { stopHost } from "../../src/modes/rpc/host-stop.ts";
-import { recordExactStart } from "../../src/utils/process-exact-start.ts";
+import { recordExactStart } from "../../src/utils/process-start-identity.ts";
 import { readProcessStartTime } from "../../src/utils/process-identity.ts";
 
 const probes = vi.hoisted(() => ({ protocol: vi.fn(), sessions: vi.fn() }));

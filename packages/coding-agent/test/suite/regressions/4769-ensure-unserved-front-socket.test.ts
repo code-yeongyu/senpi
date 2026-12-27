@@ -25,7 +25,7 @@ import { VERSION } from "../../../src/config.ts";
 import { readHostRegistration } from "../../../src/modes/rpc/host-daemon-registration.ts";
 import { HostEnsureRefusedError } from "../../../src/modes/rpc/host-decision.ts";
 import { createHostDaemonPaths, ensureHost } from "../../../src/modes/rpc/host-ensure.ts";
-import { recordExactStart } from "../../../src/utils/process-exact-start.ts";
+import { recordExactStart } from "../../../src/utils/process-start-identity.ts";
 import { processIsLive, waitForStartTime } from "../../../src/utils/process-identity.ts";
 import { hostSpawnEnv } from "../../helpers/rpc-host-spawn-env.ts";
 import { reapSpawnedHosts } from "../../helpers/spawned-host-reaper.ts";
