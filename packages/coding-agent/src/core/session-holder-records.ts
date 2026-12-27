@@ -3,15 +3,19 @@
  * reused pid is reclaimed on the way, and so is one whose pid is alive but unprovable once the caller
  * has positive evidence that its host generation ended (senpi#3658).
  */
-import { readdir } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { link, readdir, rename, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import {
 	breakStaleLock,
+	errorCode,
 	type LockProbes,
 	readLeaseText,
+	readLockHolder,
 	reclaimLockState,
 } from "./extensions/builtin/terminal/lease-file.ts";
 import type { SessionHolder } from "./session-hold-errors.ts";
+import { exactStartOf } from "../utils/process-start-identity.ts";
 
 const HOLDER_RECORD = /^\d+\.json$/;
 
@@ -55,6 +59,45 @@ function holderGeneration(parsed: unknown): HolderGeneration {
 			? { host_daemon_dir: parsed.host_daemon_dir }
 			: {}),
 	};
+}
+
+/** Compares the start stamp in the record at `path` with the process now wearing `pid`; undefined for a record without one. */
+export async function provesByStamp(path: string, pid: number): Promise<boolean | undefined> {
+	const raw = await readLeaseText(path);
+	if (raw === undefined) return false;
+	const recorded = readLockHolder(raw);
+	if (recorded?.pid !== pid) return false;
+	return recorded.exactStart === undefined ? undefined : recorded.exactStart === (await exactStartOf(pid));
+}
+
+const PUT_BACK_WAIT_MS = 5_000;
+const PUT_BACK_POLL_MS = 50;
+
+/**
+ * Whether `pid` provably holds the session whose records are in `dir`, for a caller about to signal it (senpi#9857).
+ * The kernel's start stamp in its record proves it. A record without one (an older build, Windows, Node on macOS) is
+ * moved aside instead: a process that holds the session publishes it again (`session-holder-republish.ts`), and one that
+ * only wears the pid does not. The caller holds the session's start claim meanwhile, so no other start gets in.
+ */
+export async function provesHolder(dir: string, pid: number, waitMs = PUT_BACK_WAIT_MS): Promise<boolean> {
+	const path = join(dir, `${pid}.json`);
+	const stamped = await provesByStamp(path, pid);
+	if (stamped !== undefined) return stamped;
+	const aside = `${path}.${randomUUID().slice(0, 8)}.asked`;
+	await rename(path, aside);
+	try {
+		for (const deadline = performance.now() + waitMs; performance.now() < deadline;) {
+			if ((await readLeaseText(path)) !== undefined) return true;
+			await new Promise((resolve) => setTimeout(resolve, PUT_BACK_POLL_MS));
+		}
+		return false;
+	} finally {
+		// Nobody answered: the record stays as it was, for the next reader to judge.
+		await link(aside, path).catch((error: unknown) => {
+			if (errorCode(error) !== "EEXIST") throw error;
+		});
+		await unlink(aside);
+	}
 }
 
 /**

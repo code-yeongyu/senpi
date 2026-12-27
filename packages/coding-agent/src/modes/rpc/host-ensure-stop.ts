@@ -12,6 +12,7 @@ import {
 	processMatchesPidFile,
 	readProcessStartTime,
 } from "../../utils/process-identity.ts";
+import { matchesExactStart } from "../../utils/process-start-identity.ts";
 import { noteEscalatedStop } from "./host-child-exit.ts";
 import type { HostStopSender } from "./host-crash-record.ts";
 import { type HostGenerationPaths, hostDaemonDirectoryPaths } from "./host-daemon-paths.ts";
@@ -175,6 +176,9 @@ export async function resolvePidFileOwnership(
 	pidFile: DaemonPidFile,
 	readStartTime: (pid: number) => Promise<string | undefined> = readProcessStartTime,
 ): Promise<PidFileOwnership> {
+	// A clock that was set does not move the kernel's stamp, so a host still shutting down is not taken for gone.
+	const exact = matchesExactStart(pidFile);
+	if (exact !== undefined) return exact && processIsRunning(pidFile.pid) ? "owns" : "gone";
 	try {
 		return (await processMatchesPidFile(pidFile, readStartTime, processIsRunning, { attempts: 1 })) ? "owns" : "gone";
 	} catch (error: unknown) {
