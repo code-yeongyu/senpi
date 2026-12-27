@@ -34,6 +34,16 @@ export interface CountComparison {
 	readonly within: boolean;
 }
 
+/** CPU time of the two sides, judged with the same noise limit as a row's time. */
+export interface CpuComparison {
+	readonly a: number;
+	readonly b: number;
+	readonly differenceMs: number;
+	readonly allowedMs: number;
+	readonly share: number;
+	readonly within: boolean;
+}
+
 /** One timed row's A/A check against the fixed noise limit, with the counted work beside it. */
 export interface Comparison {
 	readonly metric: string;
@@ -47,6 +57,9 @@ export interface Comparison {
 	readonly usable: boolean;
 	readonly counts: readonly CountComparison[];
 	readonly countsAgree: boolean;
+	readonly cpu: CpuComparison | undefined;
+	/** True when the time is usable, or when it is not and the CPU and the counted work agree. */
+	readonly workAgrees: boolean;
 }
 
 export function countAgrees(a: number, b: number): boolean {
@@ -74,6 +87,21 @@ export function countComparisons(variant: VariantReport): readonly CountComparis
 export function comparisonsOf(variant: VariantReport): Readonly<Record<string, Comparison>> {
 	const counts = countComparisons(variant);
 	const countsAgree = counts.every((count) => count.within);
+	const cpuA = variant.sides?.A?.metrics.cpuMs?.p50;
+	const cpuB = variant.sides?.B?.metrics.cpuMs?.p50;
+	let cpu: CpuComparison | undefined;
+	if (cpuA !== undefined && cpuB !== undefined) {
+		const cpuCheck = checkLimit(cpuA, cpuB);
+		cpu = {
+			a: cpuA,
+			b: cpuB,
+			differenceMs: cpuCheck.differenceMs,
+			allowedMs: cpuCheck.allowedMs,
+			share: cpuCheck.share,
+			within: cpuCheck.inside,
+		};
+	}
+	const workAgrees = countsAgree && (cpu === undefined || cpu.within);
 	const out: Record<string, Comparison> = {};
 	for (const metric of timedMetrics(variant.metrics)) {
 		const a = variant.sides?.A?.metrics[metric];
@@ -91,6 +119,8 @@ export function comparisonsOf(variant: VariantReport): Readonly<Record<string, C
 			usable: check.inside,
 			counts,
 			countsAgree,
+			cpu,
+			workAgrees,
 		};
 	}
 	return out;
@@ -114,6 +144,7 @@ export interface CompareRowVerdict {
 	readonly row: string;
 	readonly usable: boolean;
 	readonly countsAgree: boolean;
+	readonly workAgrees: boolean;
 }
 
 export interface CompareSummary {
@@ -148,6 +179,8 @@ export function comparePath(path: PathDefinition, rowsA: readonly SampleRow[], r
 }
 
 export function rowLabel(pathId: string, variant: string, metric: string): string {
+	const settle = /^settle(\d+)Ms$/.exec(metric);
+	if (settle !== null) return `${pathId} / ${variant}, turn ${settle[1]} settle`;
 	const match = /^turn(\d+)Ms$/.exec(metric);
 	return match === null ? `${pathId} / ${variant}` : `${pathId} / ${variant}, turn ${match[1]}`;
 }
@@ -161,6 +194,7 @@ export function summarizeCompare(paths: readonly ComparePath[]): CompareSummary 
 					row: rowLabel(path.id, variant, comparison.metric),
 					usable: comparison.usable,
 					countsAgree: comparison.countsAgree,
+					workAgrees: comparison.workAgrees,
 				});
 			}
 		}

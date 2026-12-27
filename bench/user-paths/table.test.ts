@@ -40,6 +40,40 @@ function turnRows(variant: string, turn1: readonly [number, number], turn2: read
 	return [...side("A", turn1[0], turn2[0]), ...side("B", turn1[1], turn2[1])];
 }
 
+function turnAndSettleRows(
+	variant: string,
+	turn1: readonly [number, number],
+	turn2: readonly [number, number],
+	settle1: readonly [number, number],
+	settle2: readonly [number, number],
+): SampleRow[] {
+	const rows: SampleRow[] = [];
+	for (const side of ["A", "B"] as const) {
+		const pick = (pair: readonly [number, number]): number => (side === "A" ? pair[0] : pair[1]);
+		for (let index = 0; index < 10; index++) {
+			rows.push({
+				variant,
+				run: index + 1,
+				side,
+				ok: true,
+				actions: 2,
+				metrics: {
+					wallMs: [pick(turn1), pick(turn2)],
+					turn1Ms: [pick(turn1)],
+					turn2Ms: [pick(turn2)],
+					settle1Ms: [pick(settle1)],
+					settle2Ms: [pick(settle2)],
+					cpuMs: [10],
+					peakRssMb: [200],
+					readCalls: [5],
+					modelContextChars: [1000],
+				},
+			});
+		}
+	}
+	return rows;
+}
+
 function reportWith(rows: readonly SampleRow[]): Report {
 	return {
 		schemaVersion: SCHEMA_VERSION,
@@ -97,5 +131,16 @@ describe("renderTable", () => {
 		expect(second).toContain("50.0 ms (25.0%, limit 10.0 ms)");
 		expect(second?.endsWith("| unusable |")).toBe(true);
 		expect(table).toContain("2 rows, 1 inside the limit, 1 unusable.");
+	});
+
+	test("prints a settle row for each turn with its own limit check", () => {
+		const run = reportWith(turnAndSettleRows("s", [100, 102], [200, 250], [500, 520], [500, 600]));
+		const table = renderTable([parseRun(JSON.stringify(run), "demo.json")]);
+		const lines = table.split("\n");
+		expect(lines.find((line) => line.startsWith("| demo | s, turn 1 |"))?.endsWith("| inside |")).toBe(true);
+		expect(lines.find((line) => line.startsWith("| demo | s, turn 1 settle |"))?.endsWith("| inside |")).toBe(true);
+		expect(lines.find((line) => line.startsWith("| demo | s, turn 2 |"))?.endsWith("| unusable |")).toBe(true);
+		expect(lines.find((line) => line.startsWith("| demo | s, turn 2 settle |"))?.endsWith("| unusable |")).toBe(true);
+		expect(table).toContain("4 rows, 2 inside the limit, 2 unusable.");
 	});
 });

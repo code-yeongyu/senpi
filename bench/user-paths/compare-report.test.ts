@@ -43,9 +43,9 @@ describe("comparePath", () => {
 		const summary = summarizeCompare([report]);
 		expect(summary).toEqual({
 			rows: [
-				{ row: "demo / inside", usable: true, countsAgree: true },
-				{ row: "demo / slow", usable: false, countsAgree: true },
-				{ row: "demo / changed", usable: false, countsAgree: false },
+				{ row: "demo / inside", usable: true, countsAgree: true, workAgrees: true },
+				{ row: "demo / slow", usable: false, countsAgree: true, workAgrees: true },
+				{ row: "demo / changed", usable: false, countsAgree: false, workAgrees: false },
 			],
 			usable: 1,
 			unusable: 2,
@@ -75,6 +75,34 @@ describe("comparePath", () => {
 		expect(checks?.turn1Ms?.usable).toBe(true);
 		expect(checks?.turn2Ms?.usable).toBe(false);
 		expect(summarizeCompare([report]).rows.map((row) => row.row)).toEqual(["demo / s, turn 1", "demo / s, turn 2"]);
+	});
+
+	test("judges each turn's settle as its own row and checks the CPU when the settle time is outside the limit", () => {
+		const settleRows = (side: "A" | "B", settle: number, cpu: number): SampleRow[] =>
+			Array.from({ length: 10 }, (_, index): SampleRow => ({
+				variant: "s",
+				run: index + 1,
+				side,
+				ok: true,
+				actions: 1,
+				metrics: {
+					wallMs: [100],
+					turn1Ms: [100],
+					settle1Ms: [settle],
+					cpuMs: [cpu],
+					peakRssMb: [200],
+					readCalls: [5],
+					readChars: [1000],
+				},
+			}));
+		const report = comparePath(demo, settleRows("A", 500, 10), settleRows("B", 600, 13));
+		const checks = report.variants.s?.comparisons;
+		expect(checks?.turn1Ms?.usable).toBe(true);
+		expect(checks?.settle1Ms?.usable).toBe(false);
+		expect(checks?.settle1Ms?.countsAgree).toBe(true);
+		expect(checks?.settle1Ms?.cpu?.within).toBe(false);
+		expect(checks?.settle1Ms?.workAgrees).toBe(false);
+		expect(summarizeCompare([report]).rows.map((row) => row.row)).toEqual(["demo / s, turn 1", "demo / s, turn 1 settle"]);
 	});
 });
 
@@ -117,9 +145,9 @@ describe("renderCompareTable", () => {
 		expect(table).toContain("host: 8 vCPU, 8 GiB, x86_64, Linux test. 3 rows, 1 usable for timing, 2 unusable.");
 		expect(table).toContain("A senpi s1, omo o1 — B senpi s2, omo o2");
 		expect(table).toContain("| demo | inside | 10/10 | 100.0 | 100.0 | 100.0 | 103.0 | 103.0 | 103.0 | 3.00 ms (3.0%, limit 5.00 ms) |");
-		expect(table).toMatch(/\| demo \| slow \|.*\| unusable \(counts agree\) \|$/m);
-		expect(table).toMatch(/\| demo \| changed \|.*\| unusable \(counts differ: readChars\) \|$/m);
-		expect(table).toContain("- demo / slow: counts agree");
-		expect(table).toContain("- demo / changed: counts differ");
+		expect(table).toMatch(/\| demo \| slow \|.*\| unusable \(CPU and counts agree\) \|$/m);
+		expect(table).toMatch(/\| demo \| changed \|.*\| unusable \(CPU or counts differ: readChars\) \|$/m);
+		expect(table).toContain("- demo / slow: CPU and counts agree");
+		expect(table).toContain("- demo / changed: CPU or counts differ");
 	});
 });

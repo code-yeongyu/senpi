@@ -5,7 +5,7 @@ import { BenchError, errorText } from "./errors.ts";
 import { property } from "./json.ts";
 import { checkLimit } from "./repeatability.ts";
 import type { Summary } from "./report.ts";
-import { turnMetrics } from "./turn-rows.ts";
+import { settleMetrics, turnMetrics } from "./turn-rows.ts";
 
 export interface TableSummary {
 	readonly samples: number;
@@ -184,10 +184,21 @@ function rowFor(
 	};
 }
 
-/** One row per turn when a variant carries turn1Ms..turnNMs, else one row for its wallMs. */
+/** One row per turn when a variant carries turn1Ms..turnNMs (and one settle row per turn), else one row for its wallMs. */
 function rowsOf(path: TablePath, variant: string, own: TableVariant): readonly Row[] {
 	const turns = turnMetrics(own.metrics);
-	if (turns.length > 0) return turns.map((turn) => rowFor(path, `${variant}, turn ${turn.turn}`, turn.metric, own, turn.summary));
+	if (turns.length > 0) {
+		const settles = settleMetrics(own.metrics);
+		const rows: Row[] = [];
+		for (const turn of turns) {
+			rows.push(rowFor(path, `${variant}, turn ${turn.turn}`, turn.metric, own, turn.summary));
+			const settle = settles.find((candidate) => candidate.turn === turn.turn);
+			if (settle !== undefined) {
+				rows.push(rowFor(path, `${variant}, turn ${turn.turn} settle`, settle.metric, own, settle.summary));
+			}
+		}
+		return rows;
+	}
 	return [rowFor(path, variant, "wallMs", own, own.metrics.wallMs)];
 }
 
@@ -220,7 +231,7 @@ export function renderTable(runs: readonly (readonly TablePath[])[]): string {
 		"`counts` are medians per action over both sides: /proc syscr, syscw, rchar, wchar, read_bytes, write_bytes,",
 		"context switches (vcsw, ivcsw), processes started, terminal bytes written and screen paints.",
 		"`A/A difference` is |p50(A) − p50(B)| of the row's time; the limit is the larger of 5% of the smaller median and 2 ms.",
-		"A row outside the limit is `unusable` for timing and is reported by its counted work instead.",
+		"A row outside the limit is `unusable` for timing and is reported by its CPU and counted work instead.",
 		"",
 		`| ${HEADER.join(" | ")} |`,
 		`| ${HEADER.map(() => "---").join(" | ")} |`,

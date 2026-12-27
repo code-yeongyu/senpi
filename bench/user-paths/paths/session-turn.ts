@@ -15,9 +15,9 @@ const TURNS = 6;
 const PROMPT = "say hello";
 const ANSWER = "Hello from the fake model.";
 
-function perTurn(walls: readonly number[]): Readonly<Record<string, readonly number[]>> {
+function perTurn(prefix: string, values: readonly number[]): Readonly<Record<string, readonly number[]>> {
 	const metrics: Record<string, readonly number[]> = {};
-	for (const [index, wall] of walls.entries()) metrics[`turn${index + 1}Ms`] = [wall];
+	for (const [index, value] of values.entries()) metrics[`${prefix}${index + 1}Ms`] = [value];
 	return metrics;
 }
 
@@ -56,9 +56,9 @@ async function takeTurns(sample: Sample, bytes: number): Promise<Measurement> {
 	}
 	if (last === undefined) throw new BenchError("no turn was measured");
 	return omo.measure(from, walls, {
-		...perTurn(walls),
+		...perTurn("turn", walls),
+		...perTurn("settle", settles),
 		promptMs: prompts,
-		settleMs: settles,
 		...modelContextMetrics(last),
 	});
 }
@@ -68,7 +68,7 @@ export const path: PathDefinition = {
 	rank: 10,
 	ranked: "Session resume and open",
 	action:
-		"Run one turn of a seeded session, six turns in a row: Enter byte until the fake model's answer is on the screen. wallMs and turn1Ms..turn6Ms are the six turns; promptMs is Enter until the fake server has the request and settleMs the end of the answer until omo is idle. The session holds about 7, 25 or 106 MB",
+		"Run one turn of a seeded session, six turns in a row: Enter byte until the fake model's answer is on the screen (wallMs and turn1Ms..turn6Ms are the six turns). promptMs is Enter until the fake server has the request; settle1Ms..settle6Ms is the end of the answer until omo is idle, one per turn. The session holds about 7, 25 or 106 MB",
 	async run(session) {
 		for (const { variant, bytes } of SIZES) {
 			await session.sample({ variant, turns: [{ text: ANSWER }], contextWindow: LARGE_SESSION_CONTEXT_WINDOW }, (sample) =>

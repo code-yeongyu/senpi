@@ -1,7 +1,7 @@
 import type { ComparePath, CompareReport, CompareVariant, Comparison } from "./compare-report.ts";
 import type { Summary } from "./report.ts";
 import { COUNT_COLUMNS, countValue, fixed, ms } from "./table.ts";
-import { turnMetrics } from "./turn-rows.ts";
+import { settleMetrics, turnMetrics } from "./turn-rows.ts";
 
 const HEADER = [
 	"path",
@@ -45,9 +45,11 @@ function countPair(comparison: Comparison): string {
 
 function verdictOf(comparison: Comparison): string {
 	if (comparison.usable) return "usable";
-	if (comparison.countsAgree) return "unusable (counts agree)";
-	const differing = comparison.counts.filter((count) => !count.within).map((count) => count.metric);
-	return `unusable (counts differ: ${differing.join(", ")})`;
+	const differing: string[] = [];
+	for (const count of comparison.counts) if (!count.within) differing.push(count.metric);
+	if (comparison.cpu !== undefined && !comparison.cpu.within) differing.push("cpuMs");
+	if (differing.length === 0) return "unusable (CPU and counts agree)";
+	return `unusable (CPU or counts differ: ${differing.join(", ")})`;
 }
 
 function lineFor(
@@ -89,10 +91,16 @@ function lineFor(
 function linesOf(path: ComparePath, variant: string, own: CompareVariant): readonly Line[] {
 	const turns = turnMetrics(own.metrics);
 	if (turns.length > 0) {
+		const settles = settleMetrics(own.metrics);
 		const lines: Line[] = [];
 		for (const turn of turns) {
 			const comparison = own.comparisons[turn.metric];
 			if (comparison !== undefined) lines.push(lineFor(path, `${variant}, turn ${turn.turn}`, own, comparison));
+			const settle = settles.find((candidate) => candidate.turn === turn.turn);
+			const settleComparison = settle === undefined ? undefined : own.comparisons[settle.metric];
+			if (settle !== undefined && settleComparison !== undefined) {
+				lines.push(lineFor(path, `${variant}, turn ${turn.turn} settle`, own, settleComparison));
+			}
 		}
 		return lines;
 	}
@@ -116,7 +124,7 @@ export function renderCompareTable(report: CompareReport): string {
 		`host: ${report.host.class}. ${report.summary.rows.length} rows, ${report.summary.usable} usable for timing, ${report.summary.unusable} unusable.`,
 		`Pairs: ${report.pairs} (order AB, BA, ...), seed runs: ${report.seed}. Times are ms per action, memory is peak RSS in MB.`,
 		`A/A difference is the difference of the two medians; the limit is the larger of 5% of the smaller median and 2 ms.`,
-		"A row outside the limit is unusable for timing; it is reported by its counted work (reads, bytes, model context, paints, processes) when the counts agree.",
+		"A row outside the limit is unusable for timing; it is reported by its CPU and counted work (reads, bytes, model context, paints, processes) when they agree.",
 		"",
 		`${build("a")} — ${build("b")}`,
 		"",
@@ -127,7 +135,7 @@ export function renderCompareTable(report: CompareReport): string {
 		`${lines.length} rows, ${report.summary.usable} usable, ${report.summary.unusable} unusable.`,
 	];
 	if (unusable.length > 0) {
-		text.push("", "## Unusable rows (reported by counted work)", ...unusable.map((row) => `- ${row.row}: counts ${row.countsAgree ? "agree" : "differ"}`));
+		text.push("", "## Unusable rows (reported by CPU and counted work)", ...unusable.map((row) => `- ${row.row}: ${row.workAgrees ? "CPU and counts agree" : "CPU or counts differ"}`));
 	}
 	return `${text.join("\n")}\n`;
 }
