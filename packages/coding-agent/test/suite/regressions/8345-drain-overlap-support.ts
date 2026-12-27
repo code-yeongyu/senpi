@@ -8,15 +8,14 @@ import { basename, join } from "node:path";
 import { expect } from "vitest";
 import { createHostDaemonPaths } from "../../../src/modes/rpc/host-daemon-paths.ts";
 import { type HostCrashRecord, readHostCrashRecords } from "../../../src/modes/rpc/host-crash-record.ts";
-import { signalGeneration } from "../../../src/modes/rpc/host-stop.ts";
 import {
 	type GenerationScratch,
 	HeldAnthropicModel,
 	type JsonlPeer,
 	openedSessionId,
+	reapGenerations,
 	reapProcessesUnder,
 	type WireRecord,
-	waitForPidGone,
 } from "../../helpers/rpc-generation-support.ts";
 import {
 	beginHandoverCommand,
@@ -121,7 +120,7 @@ export class OverlapLane {
 	async cleanup(options: { keepScratch?: boolean } = {}): Promise<void> {
 		for (const peer of this.peers.splice(0)) peer.destroy();
 		for (const model of this.models.splice(0)) await model.close();
-		for (const pid of this.pids.splice(0)) if (signalGeneration(pid, "SIGKILL")) await waitForPidGone(pid, 20_000);
+		await reapGenerations(this.pids.splice(0));
 		for (const qa of this.scratches.splice(0)) {
 			await reapProcessesUnder(qa.root);
 			if (options.keepScratch) {

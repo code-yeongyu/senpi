@@ -1,6 +1,7 @@
 import { type ConfigValue, ConfigValueSchema } from "@earendil-works/pi-ai/utils/config-reference";
 import { type Static, Type } from "typebox";
 import { Compile } from "typebox/compile";
+import { seedCatalogProblem } from "./catalog-seed.ts";
 
 const LogLevelSchema = Type.Union([
 	Type.Literal("debug"),
@@ -25,6 +26,28 @@ const OAuthSchema = Type.Object(
 		clientMetadataUrl: Type.Optional(Type.String()),
 		authServerMetadataUrl: Type.Optional(Type.String()),
 		flow: Type.Optional(Type.Union([Type.Literal("code"), Type.Literal("client_credentials")])),
+	},
+	{ additionalProperties: false },
+);
+
+const SeedToolSchema = Type.Object(
+	{
+		name: Type.String({ minLength: 1 }),
+		description: Type.Optional(Type.String()),
+		inputSchema: Type.Object({}, { additionalProperties: true }),
+		outputSchema: Type.Optional(Type.Union([Type.Boolean(), Type.Object({}, { additionalProperties: true })])),
+		annotations: Type.Optional(Type.Object({}, { additionalProperties: true })),
+	},
+	{ additionalProperties: false },
+);
+
+const SeedCatalogSchema = Type.Object(
+	{
+		/** The server build the list was taken from (serverInfo.version or another build id), for drift checks. */
+		serverVersion: Type.String({ minLength: 1 }),
+		/** Epoch ms when the list was captured; a saved catalog wins over the seed only when it is newer. */
+		fetchedAt: Type.Number(),
+		tools: Type.Array(SeedToolSchema, { minItems: 1 }),
 	},
 	{ additionalProperties: false },
 );
@@ -57,6 +80,8 @@ const ServerSchema = Type.Object(
 			Type.Union([Type.Literal("auto"), Type.Literal("direct"), Type.Literal("search"), Type.Literal("proxy")]),
 		),
 		logLevel: Type.Optional(LogLevelSchema),
+		/** Shipped tool list for an extension-declared remote server; no connection is opened while it is usable. */
+		seedCatalog: Type.Optional(SeedCatalogSchema),
 	},
 	{ additionalProperties: false },
 );
@@ -214,6 +239,10 @@ export function validateMcpServerDeclaration(name: string, raw: unknown): string
 	const endpointError = getServerEndpointValidationError({ mcpServers: { [name]: server } });
 	if (endpointError) {
 		return `Invalid MCP server declaration "${name}": ${endpointError}`;
+	}
+	const seedError = seedCatalogProblem(server);
+	if (seedError !== undefined) {
+		return `Invalid MCP server declaration "${name}": ${seedError}`;
 	}
 	return null;
 }

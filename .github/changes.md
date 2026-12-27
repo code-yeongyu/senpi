@@ -1,3 +1,112 @@
+## 2026-12-27 - A hung release download gets a limit and a second try (senpi#9871)
+
+### What changed
+
+- `.github/workflows/build-binaries.yml`: in `stage-github-release` and `smoke-test-binaries`, each try of the release files' download has 4 minutes, and an incomplete one is deleted and tried once more. The job limits go from 15 to 20 and from 10 to 12 minutes.
+
+### Why
+
+- While v2026.12.27-9 was released, that download hung until its job was cancelled, so npm had the version and GitHub had no release.
+
+### Why an extension could not handle it
+
+- It is the repository's release workflow; no extension runs there.
+
+### Expected merge conflict zones
+
+- LOW: the download steps of the two jobs.
+
+## 2026-12-22 - The session worker compile test runs in CI; its switched-off workflow is deleted (PR #9442)
+
+### What changed
+
+- `.github/workflows/ci.yml`: runs `scripts/session-worker-compile.test.ts` in "Node bundle isolation and RPC smoke".
+- `.github/workflows/session-worker-compile.yml`: deleted.
+
+### Why
+
+- The workflow was switched off on 2026-10-30, so its test no longer ran. Its Windows and macOS runs are given up.
+
+### Why an extension could not handle it
+
+- This is repository CI.
+
+### Expected merge conflict zones
+
+- LOW: `.github/workflows/ci.yml`, the end of the "Node bundle isolation and RPC smoke" step.
+
+## 2026-12-26 - The TLA fault job gets 30 minutes (senpi#9474, senpi#9480)
+
+### What changed
+
+- `.github/workflows/review-evidence.yml`: `TLA fault checks` may run for 30 minutes instead of 15.
+
+### Why
+
+- Two more models make the job longer.
+
+### Why an extension could not handle it
+
+- This is repository CI.
+
+### Expected merge conflict zones
+
+- NONE: the workflow is fork-only.
+
+## 2026-12-26 - The process look-ups run on real Windows (senpi#3070)
+
+### What changed
+
+- `.github/workflows/ci.yml`: a new step of the Windows build job runs `windows-process-query.win32.test.ts`, listed in `scripts/ci-macos-combined.test.mjs`.
+
+### Why
+
+- Their answers can only be checked against real Windows processes.
+
+### Why an extension could not handle it
+
+- Workflow files are the repository's own.
+
+### Expected merge conflict zones
+
+- LOW: the step after `rpc_process_identity`, and that job's `timeout-minutes`.
+
+## 2026-12-26 - Smaller release archives beside the present ones (senpi#9611)
+
+### What changed
+
+- `.github/workflows/build-binaries.yml`: packs `pi-<platform>.tar.zst` for each platform, lists it in the checksums and the release, and smoke-tests it.
+
+### Why
+
+- The programs download 12 to 15% smaller.
+
+### Why an extension could not handle it
+
+- Workflow files are the repository's own.
+
+### Expected merge conflict zones
+
+- LOW: the asset lists of the build and stage jobs.
+
+## 2026-12-25 - Every pull request checks the TLA faults (senpi#9421)
+
+### What changed
+
+- `.github/workflows/review-evidence.yml`: the new job `TLA fault checks` runs `scripts/check-tla-mutations.mjs`, with a 15 minute limit.
+
+### Why
+
+- No workflow ran the script, so it stayed broken on `main` unnoticed. It takes too long to share the 10 minutes of `Review Evidence`.
+
+### Why an extension could not handle it
+
+- This is repository CI.
+
+### Expected merge conflict zones
+
+- NONE: the workflow is fork-only.
+
 ## 2026-12-25 - The expired account sign-in tests also run on Windows (senpi#5350)
 
 ### What changed

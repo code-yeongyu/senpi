@@ -10,6 +10,8 @@ import {
 	noBashShellMessage,
 	readWindowsShellMode,
 	WINDOWS_SHELL_MODE_ENV,
+	wslLauncherFailed,
+	wslLauncherFailureHint,
 } from "../../src/node.ts";
 import { files, fixture, install, target } from "./bundled-shell-fixture.ts";
 
@@ -54,6 +56,18 @@ it("a size equal to the manifest but different from expected is invalid", () => 
 	expect(locateBundledShell({ ...options, expected })).toMatchObject({
 		kind: "invalid",
 		reason: expect.stringContaining("12"),
+	});
+});
+it("a file whose content does not match the pin is invalid and nothing is started", () => {
+	const { beside, options } = fixture();
+	install(beside);
+	const canStart = () => {
+		throw new Error("unexpected start");
+	};
+	expect(locateBundledShell({ ...options, canStart, damagedFile: () => "tools/timeout.exe" })).toMatchObject({
+		kind: "invalid",
+		dir: beside,
+		reason: expect.stringMatching(/^tools\/timeout\.exe: .* pin 1\.0\.0$/),
 	});
 });
 it.each(["sh.exe", "tools/timeout.exe", "manifest.json"])("a missing %s is invalid", (name) => {
@@ -184,4 +198,26 @@ it("explains an unavailable bundled shell without suggesting a reinstall when no
 	const message = noBashShellMessage({ gitBashSearched: [], bundled: { kind: "missing", searched: [] } });
 	expect(message).toContain("Bundled shell is not available for this build or host.");
 	expect(message).not.toMatch(/searched ;|optional dependencies|reinstall/i);
+});
+
+it("names the bundled shell only when the WSL launcher itself failed", () => {
+	// A Linux command exits 0-255: grep with no match (1) and command-not-found (127) are the command's own failure.
+	expect(wslLauncherFailed(1, "no match\n")).toBe(false);
+	expect(wslLauncherFailed(127, "bash: nope: command not found\n")).toBe(false);
+	expect(wslLauncherFailed(126, "bash: ./x: Permission denied\n")).toBe(false);
+	// An exit code outside 0-255 came from Windows or WSL (Windows shows 4294967295 or -1).
+	expect(wslLauncherFailed(4294967295, "")).toBe(true);
+	expect(wslLauncherFailed(-1, "")).toBe(true);
+	// WSL's own error id, including when wsl.exe prints UTF-16 with NUL bytes between characters.
+	expect(
+		wslLauncherFailed(
+			1,
+			"There is no distribution with the supplied name.\r\nError code: Wsl/Service/WSL_E_DISTRO_NOT_FOUND\r\n",
+		),
+	).toBe(true);
+	expect(wslLauncherFailed(1, "E\0r\0r\0o\0r\0 \0c\0o\0d\0e\0:\0 \0W\0s\0l\0/\0S\0e\0r\0v\0i\0c\0e\0/")).toBe(true);
+	// A command that prints the exact WSL error signature is indistinguishable and gets the hint: a deliberate choice.
+	expect(wslLauncherFailed(1, "Error code: Wsl/Service/WSL_E_DISTRO_NOT_FOUND\n")).toBe(true);
+	expect(wslLauncherFailed(0, "Error code: Wsl/Service/x\n")).toBe(false);
+	expect(wslLauncherFailureHint()).toContain("SENPI_WINDOWS_SHELL=bundled");
 });

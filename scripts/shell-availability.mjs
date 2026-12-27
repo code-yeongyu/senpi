@@ -11,7 +11,7 @@
 import { readFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { isMainScript } from "./shell-pin.mjs";
-import { verifyNpmPublish } from "./verify-npm-publish.mjs";
+import { fileStatus, verifyNpmPublish } from "./verify-npm-publish.mjs";
 
 const REGISTRY = "https://registry.npmjs.org";
 const DEADLINE_MS = 45 * 60 * 1000;
@@ -23,16 +23,19 @@ async function readPackage({ name, version, integrity }, attempt, fetchImpl) {
 	const spec = `${name}@${version}`;
 	const unreadable = (reason) => ({ state: "unreadable", detail: `${spec}: ${reason}` });
 	let dist;
+	let file;
 	try {
 		const response = await fetchImpl(`${REGISTRY}/${encodeURIComponent(name)}/${version}?_senpi_readback=${attempt}`, { cache: "no-store" });
 		if (response.status === 404) return { state: "pending", detail: `${spec}: HTTP 404` };
 		if (!response.ok) return unreadable(`HTTP ${response.status}`);
 		({ dist } = await response.json());
+		file = await fileStatus(fetchImpl, dist?.tarball, attempt);
 	} catch (error) {
 		return unreadable(error.message);
 	}
 	if (dist?.integrity !== integrity) throw new Error(`npm serves ${spec} with integrity ${dist?.integrity}, packed was ${integrity}`);
 	if (!dist.attestations?.provenance) return { state: "pending", detail: `${spec}: no provenance yet` };
+	if (file !== 200) return { state: "pending", detail: `${spec}: listed, tarball HTTP ${file}` };
 	return { state: "available", detail: spec };
 }
 

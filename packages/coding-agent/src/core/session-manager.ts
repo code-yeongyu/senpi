@@ -67,6 +67,7 @@ import {
 	readForkSource,
 	terminateFinalSessionLine,
 } from "./session-entry-file.ts";
+import { removeSessionArtifacts } from "./session-artifacts.ts";
 import { SessionBodyReader } from "./session-body-reader.ts";
 import { findSessionBrief, type SessionBrief } from "./session-brief.ts";
 import { EntryIdSet } from "./session-entry-id-set.ts";
@@ -103,6 +104,7 @@ import { branchFlow, compactionFlow, contextEditFlow, ownedFlowMessage } from ".
 import { TranscriptFile } from "./session-transcript-file.ts";
 import type { SessionOwnership } from "./session-move/ownership.ts";
 import { SessionWriteGuard } from "./session-move/write-guard.ts";
+import { messageEdited } from "./message-facts.ts";
 import { type ResidentStoreStats, ResidentStringStore } from "./session-resident-store.ts";
 import { OwnedAppend, prepareAdoption } from "./session-owned-append.ts";
 import { discardUnchangedTranscript } from "./session-discard.ts";
@@ -204,6 +206,12 @@ export const SESSION_CONTEXT_ENTRY_ID = "__piSessionContextEntryId";
 function withContextEntryId<T extends AgentMessage>(entryId: string, message: T): T {
 	contextMessageEntryIds.set(message, entryId);
 	return message;
+}
+
+/** A message object of its own that keeps the entry identity of `message`. */
+export function copyContextMessage<T extends AgentMessage>(message: T): T {
+	const entryId = contextMessageEntryIds.get(message);
+	return entryId === undefined ? { ...message } : withContextEntryId(entryId, { ...message });
 }
 
 /** Entry identity for a transient message projected from session history. */
@@ -570,6 +578,7 @@ export type ReadonlySessionManager = Pick<
 	| "getUsageTotals"
 	| "getLeafId"
 	| "getLeafEntry"
+	| "isOnBranch"
 	| "getEntry"
 	| "getLabel"
 	| "getBranch"
@@ -1372,7 +1381,7 @@ export class SessionManager {
 		has: (id: string): boolean => this.entryOrdersById.has(id),
 		values: (): SessionEntry[] => [...this.entryOrdersById.keys()].flatMap((id) => this.byId.get(id) ?? []),
 	};
-	private messageEntryPositions = new WeakMap<AgentMessage, { entryId: string; order: number }>();
+	private messageEntryPositions = new WeakMap<object, { entryId: string; order: number }>();
 	private labelsById: Map<string, string> = new Map();
 	private labelTimestampsById: Map<string, string> = new Map();
 	private leafId: string | null = null;
@@ -2253,6 +2262,7 @@ export class SessionManager {
 		this.ownedHeaderFile = undefined;
 		this.flushed = false;
 		this.transcriptFile.reset();
+		await removeSessionArtifacts(sessionFile);
 		return true;
 	}
 
@@ -2878,8 +2888,17 @@ export class SessionManager {
 			const next = own === current ? released : release(own);
 			if (next === own) return;
 			Reflect.set(stored, key, next);
+			messageEdited(stored);
 		}
 		this.residentStore.forgetTokenFree(entry);
+	}
+
+	/** `message` was edited in place, and with it the mirror's copy, which shares its content (senpi#2537). */
+	noteMessageEdited(message: object): void {
+		messageEdited(message);
+		const position = this.messageEntryPositions.get(message);
+		const entry = position === undefined ? undefined : this.byId.get(position.entryId);
+		if (entry?.type === "message") messageEdited(entry.message);
 	}
 
 	/** The mirror's size for the memory report: entries it holds and ids its index maps to them. */
@@ -3325,6 +3344,11 @@ export class SessionManager {
 	 */
 	getBranchStructure(): SessionEntry[] {
 		return this._structuralBranch();
+	}
+
+	/** Whether the entry is on the path from the current leaf to the root. Reads no body (senpi#9701). */
+	isOnBranch(entryId: string): boolean {
+		return this.hasBranchEntry((entry) => entry.id === entryId);
 	}
 
 	/** The leaf entry with its bodies, read from the session file (senpi#3968). */

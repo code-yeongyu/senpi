@@ -109,6 +109,7 @@ describe("stdio legacy fallback after an unclean probe", () => {
 type SlowEra =
 	| "legacy"
 	| "legacy-exit-on-discover"
+	| "exits-every-time"
 	| "dual"
 	| "modern"
 	| "modern-32601"
@@ -162,6 +163,7 @@ function slowServer(era: SlowEra) {
 		queueMicrotask(() => child.onclose?.());
 	};
 	function handle(message: JSONRPCMessage): void {
+		if (era === "exits-every-time") return kill();
 		const legacyEra = generation > 1 || era === "legacy" || era === "legacy-exit-on-discover" || era === "dual";
 		sent.push({ generation, method: "method" in message ? message.method : "" });
 		if (!("method" in message) || !("id" in message)) return;
@@ -271,6 +273,18 @@ describe("stdio servers that are slow to start", () => {
 		} finally {
 			await client.close();
 		}
+	});
+
+	// senpi#4377: otherwise each reconnect probes the crashing server again and starts it twice.
+	it("tells its owner the server is legacy once it restarts it without a probe", async () => {
+		const { child } = slowServer("exits-every-time");
+		const start = child.start;
+		const onLegacy = vi.fn();
+		probeStdioTransport(child, options, logger(), 2000, "fixture", undefined, 5, onLegacy);
+		const client = new Client(options.clientInfo, { capabilities: options.clientCapabilities });
+		await expect(client.connect(child)).rejects.toThrow(/closed/i);
+		expect(start).toHaveBeenCalledTimes(2);
+		expect(onLegacy).toHaveBeenCalledTimes(1);
 	});
 
 	it("waits for the fresh process when the child dies before the SDK sends initialize, and sends it once", async () => {

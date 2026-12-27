@@ -13,6 +13,7 @@ import { readSessionCounts } from "../../../src/modes/rpc/host-status.ts";
 import { withRpcKeyRoot } from "../../../src/modes/rpc/rpc-auth-client.ts";
 import { stopHost } from "../../../src/modes/rpc/host-stop.ts";
 import { writeDrainRequest } from "../../../src/modes/rpc/host-stop-intent.ts";
+import { recordExactStart } from "../../../src/utils/process-start-identity.ts";
 import { readProcessStartTime } from "../../../src/utils/process-identity.ts";
 import { generationEnv, generationScratch } from "../../helpers/rpc-generation-support.ts";
 import { hostSpawnEnv } from "../../helpers/rpc-host-spawn-env.ts";
@@ -84,7 +85,11 @@ async function rig(fixture = liveSession) {
 	});
 	await seen("ready");
 	await writeHostRegistration(paths, {
-		record: { pid: supervisor.pid, processStartTime: (await readProcessStartTime(supervisor.pid)) ?? null },
+		record: {
+			pid: supervisor.pid,
+			processStartTime: (await readProcessStartTime(supervisor.pid)) ?? null,
+			...recordExactStart(supervisor.pid),
+		},
 		socket: qa.socket,
 		instanceId: INSTANCE,
 		generation: 0,

@@ -74,7 +74,7 @@ it("re-stamps each attach from the cached line without mutating its content or c
 		};
 		const event = { type: "session_lifecycle", sessionId: "root", lifecycle };
 		const line = `${JSON.stringify(event)}\n`;
-		fanout.rememberSnapshot("root", event, line);
+		fanout.rememberSnapshot("root", event);
 		const clock = vi.spyOn(Date, "now").mockReturnValue(FIRST);
 		const deliveries: Record<string, unknown>[] = [];
 		for (const [id, now] of [
@@ -97,7 +97,8 @@ it("re-stamps each attach from the cached line without mutating its content or c
 			...event,
 			lifecycle: { ...lifecycle, observedAt: new Date(SECOND).toISOString() },
 		});
-		expect(fanout.replay["lifecycleSnapshots"].get("root")?.line).toBe(line);
+		const snapshot = fanout.replay["lifecycleSnapshots"].get("root");
+		expect(snapshot?.kind === "record" ? snapshot.text : undefined).toBe(line);
 		expect(event.lifecycle).not.toHaveProperty("observedAt");
 	} finally {
 		await fixture.cleanup();

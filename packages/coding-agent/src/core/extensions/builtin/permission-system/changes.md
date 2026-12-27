@@ -1,5 +1,25 @@
 # Permission System Builtin Extension
 
+## 2026-12-25 - Remembered permission rules can be listed and removed (senpi#8870)
+
+### What changed
+
+- `storage.ts`: every write of a project's store, the import of the legacy file included, takes one file lock; `appendApproved` writes only rules that would load again and returns them.
+- `storage.ts`: `clearApproved` and `compactApproved`, which nothing called, are gone.
+- `service.ts`, `index.ts`: a session drops its own copy of an answer once the store has it, notes the store's version before it reads the rules, and carries unstored answers over a preset change as answers. So a removed rule asks again everywhere, also when it goes while a session starts.
+
+### Why
+
+- A client must show a person the "Always allow" rules of a project and take them back, without editing the store file.
+
+### Why an extension could not handle it
+
+- The store and the sessions' copies belong to the permission system, and host commands are the engine's own.
+
+### Expected merge conflict zones
+
+- LOW: `persistAlways` and the shutdown handler in `index.ts`.
+
 ## 2026-12-25 - A long quoted argument costs lookups only up to the longest path the system takes (senpi#9642)
 
 ### What changed

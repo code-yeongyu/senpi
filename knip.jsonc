@@ -6,7 +6,7 @@
   // session-of-pid is a senpi subcommand a test runs as `bun <cli> session-of-pid`, which knip reads as a binary.
   "ignoreBinaries": [
     "cc", "hdiutil", "julia", "mkfifo", "mount", "ollama", "openssl", "perl", "pgrep", "python3.9", "reg.exe", "rg", "ruby", "script",
-    "senpi-deliberately-missing-probe-command", "session-of-pid", "systemd-run", "taskkill.exe", "tasklist", "trash", "vmmap", "where",
+    "senpi-deliberately-missing-probe-command", "session-of-pid", "systemd-run", "taskkill.exe", "tasklist", "tasklist.exe", "trash", "vmmap", "where",
     "where.exe", "xclip",
   ],
   // Findings marked "pre-existing at origin main aceb1cc1d9" were already present when this check was added. Each
@@ -542,10 +542,11 @@
       "packages/senpi-codemode/src/kernels/js/process-tree.d.ts": ["collectDescendants", "isProcessAlive", "ownedRoots", "readProcessTable", "signalProcess"],
       // pre-existing at origin main aceb1cc1d9: unused exports isProcessAlive, signalProcess, readProcessTable, collectDescendants, ownedRoots
       "packages/senpi-codemode/src/kernels/js/process-tree.js": ["collectDescendants", "isProcessAlive", "ownedRoots", "readProcessTable", "signalProcess"],
-      // pre-existing at origin main aceb1cc1d9: unused exports parseWindowsRows, windowsTreeKillPids, windowsTreeKillArgs (run-by-path entry, newly export-checked)
-      "packages/senpi-codemode/src/kernels/js/windows-tree-kill.d.ts": ["parseWindowsRows", "windowsTreeKillArgs", "windowsTreeKillPids"],
-      // pre-existing at origin main aceb1cc1d9: unused exports parseWindowsRows, windowsTreeKillPids, windowsTreeKillArgs
-      "packages/senpi-codemode/src/kernels/js/windows-tree-kill.js": ["parseWindowsRows", "windowsTreeKillArgs", "windowsTreeKillPids"],
+      // both adapters re-export the plan for test/windows-tree-kill.test.ts, which loads the worker's by URL: windowsTreeKillPids, windowsTreeKillArgs
+      "packages/senpi-codemode/src/kernels/js/windows-tree-kill-shared.d.mts": ["windowsTreeKillArgs", "windowsTreeKillPids"],
+      "packages/senpi-codemode/src/kernels/js/windows-tree-kill-shared.mjs": ["windowsTreeKillArgs", "windowsTreeKillPids"],
+      "packages/senpi-codemode/src/kernels/js/windows-tree-kill.d.ts": ["windowsTreeKillArgs", "windowsTreeKillPids"],
+      "packages/senpi-codemode/src/kernels/js/windows-tree-kill.js": ["windowsTreeKillArgs", "windowsTreeKillPids"],
       // pre-existing at origin main aceb1cc1d9: unused exports resolvePackage
       "packages/senpi-codemode/src/kernels/js/worker-package-resolve.js": ["resolvePackage"],
       // vendored from earendil-works/pi v1.0.1 with senpi changes; pre-existing exports at origin main aceb1cc1d9: unused exports MAX_STORE_VALUE_CHARS, MAX_STORE_TOTAL_CHARS

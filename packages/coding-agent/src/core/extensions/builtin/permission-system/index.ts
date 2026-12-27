@@ -27,7 +27,7 @@ import { showPermissionPrompt } from "./prompt.ts";
 import { PermissionService } from "./service.ts";
 import { loadPermissionSettings } from "./settings.ts";
 import { assertPermissionSettingsLoaded } from "./settings-load-guard.ts";
-import { appendApproved } from "./storage.ts";
+import { appendApproved, approvedFileVersion } from "./storage.ts";
 import { createWalkEntryPolicy } from "./walk-entry-policy.ts";
 import {
 	CorrectedError,
@@ -90,27 +90,25 @@ function denyReason(
 
 /**
  * An "Always" answer takes effect for other open sessions at once: it is appended to the approved
- * store now, not at session shutdown (senpi#2465). The shutdown append then skips the rules this
- * session already persisted, so the JSONL contract keeps one line per rule.
+ * store now, not at session shutdown (senpi#2465). The service then drops its own copies, so the shutdown append
+ * finds only answers the store did not take, and the JSONL contract keeps one line per rule.
  */
-function persistAlways(agentDir: string, cwd: string, request: Request, persisted: Set<string>): void {
+function persistAlways(agentDir: string, cwd: string, request: Request, service: PermissionService): void {
 	const rules = request.always.map((pattern) => ({
 		permission: request.permission,
 		pattern,
 		action: "allow" as const,
 	}));
 	if (rules.length === 0) return;
-	// MEDIUM 4: a failed write (EACCES/ENOSPC) must not abort the tool call after the ask resolved;
-	// the rule is left unmarked so the shutdown append retries it.
+	// MEDIUM 4: a failed write (EACCES, ENOSPC, or another process is changing the store) must not abort the tool call
+	// after the ask resolved; the service keeps the rule, so the shutdown append retries it.
 	try {
-		appendApproved(agentDir, cwd, rules);
+		service.answersStored(appendApproved(agentDir, cwd, rules));
 	} catch (error) {
 		console.error(
 			`permission: failed to persist an Always answer; it will be retried at shutdown (${getReason(error)})`,
 		);
-		return;
 	}
-	for (const rule of rules) persisted.add(`${rule.permission}:${rule.pattern}`);
 }
 
 function createRequestMetadata(toolName: string, input: Record<string, unknown>): Record<string, unknown> {
@@ -158,8 +156,6 @@ export default function permissionSystemExtension(pi: ExtensionAPI): void {
 
 	const labelled = refusesApprovals(pi.sessionContext);
 	const nextRequestID = createRequestIDFactory();
-	// Rules this session already persisted at answer time; shutdown skips re-appending them.
-	const persistedAtAnswer = new Set<string>();
 
 	let walkCwd: string | undefined;
 	pi.registerFilesystemPolicy(createWalkEntryPolicy({ service: () => service, cwd: () => walkCwd }));
@@ -234,7 +230,7 @@ export default function permissionSystemExtension(pi: ExtensionAPI): void {
 		);
 		setupError = null;
 		try {
-			loadPermissionRules(ctx.cwd, [], ctx.agentDir);
+			loadPermissionRules(ctx.cwd, ctx.agentDir);
 		} catch (error) {
 			// The runner reports a throwing handler and keeps the session running, so a rules
 			// failure must block tool calls itself instead of leaving them unchecked (#2617).
@@ -247,8 +243,8 @@ export default function permissionSystemExtension(pi: ExtensionAPI): void {
 		retireAuthorizers.set(contextKey(ctx), registerDispatchAuthorizer(contextKey(ctx), dispatchAuthorizer, ctx));
 	};
 
-	// `sessionApproved` carries this session's "Always" answers, not yet written to disk, across a reload.
-	const loadPermissionRules = (cwd: string, sessionApproved: Ruleset = [], agentDir?: string): void => {
+	// `answered` is the service whose "Always" answers, those the store does not hold, carry over a reload.
+	const loadPermissionRules = (cwd: string, agentDir?: string, answered?: PermissionService): void => {
 		// The session's own agentDir scopes global settings; an ambient default would miss the
 		// settings a host session actually runs with (senpi#2465).
 		const settingsManager =
@@ -269,6 +265,7 @@ export default function permissionSystemExtension(pi: ExtensionAPI): void {
 		}
 
 		assertPermissionSettingsLoaded(settingsManager);
+		const loadedAt = agentDir === undefined ? undefined : { version: approvedFileVersion(agentDir, cwd) };
 		const loadedSettings = loadPermissionSettings(
 			settingsManager,
 			cliRuleset,
@@ -285,13 +282,15 @@ export default function permissionSystemExtension(pi: ExtensionAPI): void {
 		const previous = service;
 		service = new PermissionService(
 			staticRuleset,
-			[...approved, ...sessionApproved],
+			approved,
 			createEventEmitter(pi),
 			{ name: loadedSettings.preset, layer: loadedSettings.presetLayer },
 			cwd,
 			agentDir,
 			sharedPathIdentityResolver(),
+			loadedAt,
 		);
+		if (answered) service.carryAnswers(answered);
 		previous?.dispose();
 		if (cellSession) updateCellEnforcement(cellSession, staticRuleset, activePreset);
 	};
@@ -323,10 +322,9 @@ export default function permissionSystemExtension(pi: ExtensionAPI): void {
 		) {
 			return;
 		}
-		const sessionApproved = service ? service.getSessionApproved() : [];
 		setupError = null;
 		try {
-			loadPermissionRules(cwd, sessionApproved, agentDir);
+			loadPermissionRules(cwd, agentDir, service ?? undefined);
 		} catch (error) {
 			setupError = getReason(error);
 			if (cellSession) updateCellEnforcement(cellSession, staticRuleset, activePreset, true);
@@ -478,7 +476,7 @@ export default function permissionSystemExtension(pi: ExtensionAPI): void {
 				activeService.reply(reply);
 				if (reply.reply === "always") {
 					const answered = reply.always ? { ...request, always: reply.always } : request;
-					persistAlways(ctx.agentDir, ctx.cwd, answered, persistedAtAnswer);
+					persistAlways(ctx.agentDir, ctx.cwd, answered, activeService);
 				}
 			} else {
 				activeService.reply(noUI());
@@ -519,9 +517,7 @@ export default function permissionSystemExtension(pi: ExtensionAPI): void {
 		// The shared resolver outlives this extension generation, so its hold on the service is released
 		// whatever persisting the answers or rejecting the open requests does.
 		try {
-			const approved = service
-				.getSessionApproved()
-				.filter((rule) => !persistedAtAnswer.has(`${rule.permission}:${rule.pattern}`));
+			const approved = service.getSessionApproved();
 			if (approved.length > 0) {
 				appendApproved(ctx.agentDir, ctx.cwd, approved);
 			}

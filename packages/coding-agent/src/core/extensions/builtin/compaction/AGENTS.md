@@ -8,7 +8,7 @@ senpi's compaction policy: when to compact, what survives, and how failures degr
 |---|---|
 | Event wiring and blocking, speculative and idle orchestration | `index.ts` |
 | Thresholds, reserve, keep-recent sizing | `policy.ts`, `orchestration.ts`, `speculation-lead.ts` |
-| Speculative and blocking summarization | `speculative.ts`, `speculative-summary.ts`, `speculative-job.ts`, `warm-candidate.ts` |
+| Speculative and blocking summarization | `speculative.ts`, `conversation-summary.ts` (first attempt, on the turn's cached request), `speculative-summary.ts`, `speculative-job.ts`, `warm-candidate.ts` |
 | Idle trigger and its bounded retry | `idle.ts`, `idle-retry.ts` |
 | Per-request context reduction, no model call | `context-pipeline.ts`, `context-reduction*.ts` |
 | Tool-result caps and the emergency prune | `tool-admission.ts`, `tool-truncation.ts`, `emergency-prune.ts` |
@@ -23,7 +23,7 @@ senpi's compaction policy: when to compact, what survives, and how failures degr
 
 ## PIPELINE
 
-1. **`before_agent_start`**: at the hard limit, blocking compaction runs. Over the proactive threshold it also blocks, unless the grace band defers it to a job already in flight. Below the threshold but within the lead, a speculative summary starts in parallel with the turn.
+1. **`before_agent_start`**: at the hard limit, blocking compaction runs. Over the proactive threshold it also blocks, unless the grace band defers it to a job already in flight. Below the threshold but within the lead, a speculative summary starts in parallel with the turn. During a run, `turn_end` starts it two leads before the hard limit, and core's compaction at that limit uses it although the cut point has moved on.
 2. **`context`**: oversized tool results are capped first, whatever the context level. Near the limit, deterministic reductions run, then the emergency prune. Orphaned tool pairs are repaired last.
 3. **Provider overflow**: `core/agent-session.ts` detects it and recovers through blocking compaction and a bounded retry.
 4. **`agent_end`**: in `tui` and `rpc` modes a summary warms while the session is idle and is applied at once if the session is still idle and every guard still holds. A stale or refused apply keeps the warm summary for the next prompt.

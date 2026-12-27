@@ -69,6 +69,7 @@ function runtimeWithScopes(maxSessions = TERMINAL_SETTINGS_DEFAULTS.maxSessions)
 		parked: false,
 		ctx: undefined,
 		shellPath: undefined,
+		notifier: null,
 		monitorNotifier: null,
 		ensurePersistence: null,
 	};

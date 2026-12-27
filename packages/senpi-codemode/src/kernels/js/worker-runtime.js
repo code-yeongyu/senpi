@@ -60,7 +60,7 @@ export class JsWorkerRuntime {
 			disabled: options.kernelToolsDisabled === true,
 		});
 		this.#installGlobals();
-		if (options.scopeHelper === true) installScopeHelper({ callTool: (name, args) => this.#callTool(name, args), emitStatus: (event) => this.#emitStatus(event) });
+		if (options.scopeHelper === true) installScopeHelper({ callTool: (name, args) => this.#callTool(name, args), emitStatus: (event) => this.#emitStatus(event), report: this.#reportTreeKill });
 	}
 
 	get kernelTools() {
@@ -181,7 +181,7 @@ export class JsWorkerRuntime {
 		const roots = children.map(child => child.pid).filter(pid => Number.isInteger(pid) && pid > 0);
 		const settled = Promise.allSettled(children.map(child => (child.exited instanceof Promise ? child.exited : Promise.resolve())));
 		return Promise.all([
-			roots.length > 0 ? terminateProcessTrees(roots, { graceMs: CHILD_TERMINATION_GRACE_MS, settled }) : undefined,
+			roots.length > 0 ? terminateProcessTrees(roots, { graceMs: CHILD_TERMINATION_GRACE_MS, settled, report: this.#reportTreeKill }) : undefined,
 			terminateProcessGroups(groups, { graceMs: CHILD_TERMINATION_GRACE_MS }),
 		]);
 	}
@@ -281,6 +281,8 @@ export class JsWorkerRuntime {
 			restoreShellCapture();
 		};
 	}
+
+	#reportTreeKill = (message) => this.#emitText("stderr", `[senpi:windows-tree-kill] ${message}\n`);
 
 	#emitText(stream, data) {
 		this.#hooks?.emit({ type: "text", stream, data });

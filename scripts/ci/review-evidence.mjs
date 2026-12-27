@@ -164,6 +164,17 @@ function buildTraceSteps(rawTrace) {
   return steps;
 }
 
+// The largest model takes 75 s alone on a fast machine; the 10 minutes of the job are the bound for all of them.
+const MODEL_TIME_LIMIT_MS = 300_000;
+
+/** What a model's checker process died of. Node's own message is the whole program text and names no reason. */
+function checkerFailure(err, limitMs) {
+  // Node also kills a process that printed too much, but then with a code of its own.
+  if (err?.killed && err.code === null) return `no result within the limit of ${limitMs / 1000} s`;
+  const said = String(err?.stderr ?? "").trim().split("\n").slice(-3).join(" ");
+  return said || (err instanceof Error ? err.message : String(err));
+}
+
 async function runSingleTlaModelViaNode(specPath, tlaModulePath, opts) {
   const runnerCode = [
     'import { readFileSync } from "node:fs";',
@@ -211,7 +222,7 @@ async function runSingleTlaModelViaNode(specPath, tlaModulePath, opts) {
       String(Boolean(opts.checkDeadlock)),
       String(opts.workers ?? 1),
     ],
-    { maxBuffer: 10 * 1024 * 1024, timeout: 120_000 },
+    { maxBuffer: 10 * 1024 * 1024, timeout: opts.limitMs },
   );
   return JSON.parse(stdout);
 }
@@ -265,6 +276,7 @@ async function evaluateModelEntry({ entry, specChanged, matchedFiles }, params, 
     const result = await runSingleTlaModelViaNode(absSpec, tlaMod, {
       checkDeadlock: entry.checkDeadlock,
       workers: entry.workers,
+      limitMs: params.limitMs,
     });
     const durationMs = Date.now() - t0;
     // A vacuous Init or @constraint reaches no state, so its success checks nothing.
@@ -332,7 +344,7 @@ async function evaluateModelEntry({ entry, specChanged, matchedFiles }, params, 
       durationMs: Date.now() - t0,
       drift,
       matchedFiles,
-      error: err instanceof Error ? err.message : String(err),
+      error: checkerFailure(err, params.limitMs),
     };
   }
 }
@@ -378,7 +390,7 @@ async function runTlaVerification(params) {
   const matches = manifest.models.map((entry) => matchModel(entry, changedSet, normalizedChanged));
   // Select a real suite even for changes outside every watch list.
   const runAll = params.runAll || !matches.some((m) => m.specChanged || m.matchedFiles.length > 0);
-  const evaluate = (match) => evaluateModelEntry(match, { cwd: params.cwd, runAll }, tlaMod);
+  const evaluate = (match) => evaluateModelEntry(match, { cwd: params.cwd, runAll, limitMs: params.modelTimeLimitMs }, tlaMod);
   const outcomes = await evaluateModels(matches, evaluate);
 
   return {
@@ -583,6 +595,7 @@ function parseCliArgs(argv) {
     outMd: undefined,
     outJson: undefined,
     tlaModule: undefined,
+    modelTimeLimitMs: MODEL_TIME_LIMIT_MS,
     runAll: false,
     advisory: false,
   };
@@ -618,6 +631,9 @@ function parseCliArgs(argv) {
       i += 1;
     } else if (arg === "--tla-module" && next) {
       opts.tlaModule = next;
+      i += 1;
+    } else if (arg === "--model-time-limit-ms" && next) {
+      opts.modelTimeLimitMs = Number(next);
       i += 1;
     } else if (arg === "--all") {
       opts.runAll = true;
@@ -667,6 +683,7 @@ async function runReviewEvidence(opts) {
     changedFiles: changedFiles ?? [],
     runAll,
     tlaModulePath: opts.tlaModule,
+    modelTimeLimitMs: opts.modelTimeLimitMs,
   });
   const perf = loadPerfSummary(
     opts.perfJson ? NodePath.resolve(opts.cwd, opts.perfJson) : undefined,
@@ -715,6 +732,7 @@ async function main() {
     console.log(
       `review-evidence: status=${report.overallStatus} tla=${report.tla.passed}/${report.tla.totalModels} drift=${report.tla.driftCount} errors=${errors} violations=${violations} skipped=${skipped}`,
     );
+    for (const m of report.tla.models) if (m.error) console.log(`review-evidence: ${m.id}: ${m.error}`);
     process.exitCode = exitCode;
   } catch (err) {
     console.error(`review-evidence failed: ${err instanceof Error ? err.message : String(err)}`);

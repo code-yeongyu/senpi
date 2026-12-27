@@ -10,6 +10,7 @@
 | Agent state, prompt queue, subscriptions, abort | `src/agent.ts` |
 | Public message, event and tool contracts | `src/types.ts` |
 | Terminal-state classification, empty-response recovery | `src/assistant-terminal-state.ts`, `src/empty-assistant-recovery.ts` |
+| End of a reply that only produces empty thinking blocks | `src/empty-thinking-run.ts` |
 | Tool batch scheduling, execution ledger, remote hands, wakes | `src/execution/` (in-process path starts at `prepared/pipeline-prepared.ts`; `coordinator-plan.ts` orders a batch) |
 | Durable store and wake contracts | `src/durable/`, design in `docs/durable-core-adr.md` |
 | Transport contract and in-process carrier | `src/transport/` |

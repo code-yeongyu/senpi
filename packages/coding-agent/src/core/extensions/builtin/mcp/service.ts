@@ -22,6 +22,7 @@ import {
 	readMcpCatalogCache,
 } from "./catalog-cache.ts";
 import { adoptMcpCachedServer, legacyMcpCacheIdentity } from "./catalog-cache-adoption.ts";
+import { seedCatalogProblem, seedCatalogToCachedServer, selectServerCatalog } from "./catalog-seed.ts";
 import { loadMcpConfig, mergeExtensionMcpServers, visitSpawnableMcpServers } from "./config.ts";
 import { type McpConfigGeneration, mcpConnectionIdentity, resolveWantedMcpGenerations } from "./config-generation.ts";
 import type { McpServerDeclaredConfig, ResolvedMcpConfig, ResolvedMcpServer } from "./config-schema.ts";
@@ -40,6 +41,7 @@ import type { McpRequestOrigin } from "./request-origin.ts";
 import { reconnectMcpNow } from "./reconnect.ts";
 import type { McpResourceServer } from "./resources.ts";
 import { createMcpSessionConnection, disposeEntryConnection } from "./service-connection.ts";
+import { catalogConfirmedByConnection } from "./service-types.ts";
 import { getMcpServiceExposureStatus } from "./service-exposure.ts";
 import { mcpRefreshTarget, registerMcpServiceDirectTools } from "./service-register.ts";
 import * as scopes from "./service-scopes.ts";
@@ -83,6 +85,20 @@ type McpElicitationUi = Pick<ExtensionUIContext, "input" | "select" | "confirm">
 	Partial<Pick<ExtensionUIContext, "notify">>;
 type McpToolRegistrar = Pick<ExtensionAPI, "getActiveTools" | "setActiveTools" | "registerTool"> &
 	Partial<Pick<ExtensionAPI, "events" | "registerRemovedToolHint" | "sessionKind">>;
+
+/** The in-memory catalog an extension's shipped seedCatalog provides, keyed by this connection's identity. */
+function seedCatalogFor(
+	server: ResolvedMcpServer,
+	identity: string,
+	credentialIdentity: string | undefined,
+): McpCachedServerCatalog | undefined {
+	const config = server.config;
+	if (server.source !== "extension" || config?.seedCatalog === undefined) return undefined;
+	// mergeExtensionMcpServers already refuses an invalid seed; an unvalidated config reaching here
+	// falls back to the server's normal behaviour instead of crashing the session.
+	if (seedCatalogProblem(config) !== undefined) return undefined;
+	return seedCatalogToCachedServer(config.seedCatalog, identity, credentialIdentity);
+}
 
 interface McpLegacyToolNameReplay {
 	readonly aliases: ReadonlyMap<string, McpLegacyToolName>;
@@ -132,6 +148,8 @@ interface McpConnectionPlan {
 	readonly generation: McpConfigGeneration;
 	readonly credentialIdentity: string | undefined;
 	readonly cachedCatalog: McpCachedServerCatalog | undefined;
+	/** The declaration shipped a usable seedCatalog, so a lazy remote server has a list from message one. */
+	readonly seededCatalog: boolean;
 	readonly declarer: McpConfigOwner;
 	/** The sync has a binding of its own: only then does its startup connect register the catalog it lands. */
 	readonly bound: boolean;
@@ -1059,8 +1077,7 @@ export class McpService {
 			const credentialIdentity = credentialIdentities.get(name);
 			const identity = mcpConnectionIdentity(server.configHash, generation.configHash);
 			const key = `${name}\0${identity}\0${credentialIdentity ?? "unknown"}`;
-			if (this.#connections.has(key)) continue;
-			const cachedCatalog =
+			const savedCatalog =
 				useCache && credentialIdentity !== undefined && cache !== undefined
 					? await adoptMcpCachedServer({
 							cache,
@@ -1070,7 +1087,39 @@ export class McpService {
 							legacy: () => legacyMcpCacheIdentity(generation.config, name, options),
 						})
 					: undefined;
+			const seedCatalog = seedCatalogFor(server, identity, credentialIdentity);
+			const cachedCatalog = selectServerCatalog(savedCatalog, seedCatalog);
 			if (this.#disposed) return;
+			const existing = this.#connections.get(key);
+			if (existing !== undefined) {
+				// An extension reload can ship a newer seed while this server has never connected: reselect the
+				// served list and let the attaching session's registration publish it. A live-confirmed entry
+				// (or one mid-connect) is left alone.
+				if (
+					catalogConfirmedByConnection(existing) ||
+					existing.connection.state !== "idle" ||
+					existing.startupCatalogClaim !== undefined
+				) {
+					continue;
+				}
+				if (cachedCatalog === undefined && existing.seededCatalog === true) {
+					// The seed is gone and no list is left to serve: drop the idle seeded entry so the normal
+					// non-seeded path below decides whether to connect.
+					this.#connections.delete(key);
+					this.#connectionKeysByName.delete(name);
+					await disposeEntryConnection(existing, this.#registry, this);
+					if (this.#disposed) return;
+				} else {
+					if (cachedCatalog !== undefined && cachedCatalog !== existing.cachedCatalog) {
+						existing.cachedCatalog = cachedCatalog;
+						existing.confirmedCatalog = undefined;
+						existing.seededCatalog = seedCatalog !== undefined;
+						existing.knownToolNames = undefined;
+						existing.lastListChangedDelta = undefined;
+					}
+					continue;
+				}
+			}
 			const connect = this.#startConnection({
 				name,
 				key,
@@ -1080,6 +1129,7 @@ export class McpService {
 				generation,
 				credentialIdentity,
 				cachedCatalog,
+				seededCatalog: seedCatalog !== undefined,
 				declarer,
 				bound: binding !== undefined,
 				startupConnects,
@@ -1144,6 +1194,7 @@ export class McpService {
 				this.#config.servers[name]?.configHash === current.configHash,
 		});
 		entry.cachedCatalog = plan.cachedCatalog;
+		entry.seededCatalog = plan.seededCatalog;
 		this.#connections.set(plan.key, entry);
 		this.#connectionKeysByName.set(name, plan.key);
 		this.#wireListChanged(entry);
@@ -1153,6 +1204,11 @@ export class McpService {
 		// never gates attachSession -> before_agent_start -> the first turn).
 		// A fresh cached lazy server connects only on demand. An aged matching
 		// catalog remains usable while its background refresh runs.
+		// A seeded lazy remote server does not connect at launch, prewarm or
+		// session open at all: the seed or the saved list serves until a tool call.
+		if (declared.lifecycle === "lazy" && declared.type === "http" && plan.seededCatalog) {
+			return undefined;
+		}
 		const cached = plan.cachedCatalog;
 		if (!shouldRaceMcpStartup(declared.lifecycle) && cached !== undefined && !cachedCatalogNeedsRefresh(cached)) {
 			return undefined;
@@ -1263,6 +1319,22 @@ export class McpService {
 				servesSession: (sessionManager) => scopes.bindingServesScope(binding, sessionManager),
 				requestOrigin: (entry, caller) => this.#requestOrigin(binding, entry, caller),
 				bindPresentation: (ui) => this.bindMcpMrtrPresentation(binding.pi, ui),
+				activateTools: (names) => {
+					if (this.#bindings.get(binding.pi) === binding) binding.registration?.activate(names);
+				},
+				activeToolNames: () => binding.pi.getActiveTools(),
+				proxyGatewayName: (server) => {
+					for (const [entries, name] of binding.registration?.gateways ?? []) {
+						if (entries[0]?.server === server) return name;
+					}
+					return undefined;
+				},
+				registeredToolNames: (server) =>
+					new Map(
+						(binding.registration?.searchable ?? [])
+							.filter((tool) => tool.server === server)
+							.map((tool) => [tool.toolName, tool.name] as const),
+					),
 				// A new attach of this session replaces its binding (and with it its config); a peer's attach does not.
 				isCurrent: (entry) =>
 					!this.#disposed &&
