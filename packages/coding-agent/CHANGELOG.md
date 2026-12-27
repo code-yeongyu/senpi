@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.27-16] - 2026-12-27
 
 ### Breaking Changes
 
@@ -9,6 +9,8 @@
 ### Changed
 
 ### Fixed
+
+- The reply-language note no longer reads every user message and tool result again on each request. ([#9895](https://github.com/code-yeongyu/senpi/pull/9895))
 
 ### Removed
 
