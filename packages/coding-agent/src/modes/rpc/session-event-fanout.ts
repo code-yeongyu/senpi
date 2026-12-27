@@ -278,10 +278,9 @@ export class SessionEventFanout {
 	rememberSnapshot(
 		sessionId: string,
 		value: Record<string, unknown>,
-		line: string,
 		placeholderLine?: string | (() => Promise<string>),
 	): void {
-		if (!this.acceptance.has(sessionId)) this.replay.remember(sessionId, value, line, placeholderLine);
+		if (!this.acceptance.has(sessionId)) this.replay.remember(sessionId, value, placeholderLine);
 	}
 
 	/**
