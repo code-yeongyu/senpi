@@ -1419,6 +1419,9 @@ export async function main(args: string[], options?: MainOptions) {
 	}
 
 	const parsed = parseArgs(args);
+	if (parsed.noStartupModelCatalogRefresh === true) {
+		process.env.SENPI_SKIP_STARTUP_MODEL_CATALOG_REFRESH = "1";
+	}
 	setLaunchProjectTrustOverride(parsed.projectTrustOverride);
 	if (parsed.diagnostics.length > 0) {
 		for (const d of parsed.diagnostics) {

@@ -15,9 +15,11 @@ class ModelCatalogRefreshCoordinator {
 	private readonly activeByRuntime = new WeakMap<ModelCatalogRuntime, ActiveModelCatalogRefresh>();
 
 	private readonly network: boolean;
+	private readonly force: boolean;
 
-	constructor(network: boolean) {
+	constructor(network: boolean, force = false) {
 		this.network = network;
+		this.force = force;
 	}
 
 	refresh(modelRuntime: ModelCatalogRuntime, signal: AbortSignal): Promise<ModelsRefreshResult> {
@@ -27,7 +29,9 @@ class ModelCatalogRefreshCoordinator {
 			const controller = new AbortController();
 			let created!: ActiveModelCatalogRefresh;
 			const operation = modelRuntime.refresh(
-				this.network ? { signal: controller.signal, allowNetwork: true } : { signal: controller.signal },
+				this.network
+					? { signal: controller.signal, allowNetwork: true, ...(this.force ? { force: true } : {}) }
+					: { signal: controller.signal },
 			);
 			const promise = raceWithAbortSignal(operation, controller.signal).finally(() => {
 				if (this.activeByRuntime.get(modelRuntime) === created) {
@@ -50,7 +54,7 @@ class ModelCatalogRefreshCoordinator {
 }
 
 const offlineCatalogRefreshCoordinator = new ModelCatalogRefreshCoordinator(false);
-const networkCatalogRefreshCoordinator = new ModelCatalogRefreshCoordinator(true);
+const networkCatalogRefreshCoordinator = new ModelCatalogRefreshCoordinator(true, true);
 
 /**
  * Share concurrent interactive all-catalog refreshes while keeping each caller's cancellation independent.

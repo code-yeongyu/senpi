@@ -321,6 +321,102 @@ describe("remote catalog provider", () => {
 		expect((await store.read(provider.id))?.models.map((entry) => entry.id)).toEqual(["newer"]);
 	});
 
+	it("pauses later unforced requests after a transport failure without lastModified, while force retries at once", async () => {
+		const failure = new TypeError("fetch failed");
+		const fetchSpy = vi
+			.spyOn(globalThis, "fetch")
+			.mockRejectedValueOnce(failure)
+			.mockRejectedValueOnce(failure)
+			.mockRejectedValueOnce(failure)
+			.mockResolvedValue(
+				new Response(JSON.stringify({ dynamic: model("dynamic") }), {
+					headers: { "content-type": "application/json" },
+				}),
+			);
+		const provider = testProvider();
+		const store = new InMemoryModelsStore();
+
+		await expect(refreshProvider(provider, store)).rejects.toThrow("fetch failed");
+		const stored = await store.read(provider.id);
+		expect(stored).toMatchObject({ checkedAt: expect.any(Number), failedAt: expect.any(Number) });
+		expect(stored).not.toHaveProperty("lastModified");
+		expect(fetchSpy).toHaveBeenCalledTimes(3);
+
+		await refreshProvider(provider, store);
+		expect(fetchSpy).toHaveBeenCalledTimes(3);
+
+		await refreshProvider(provider, store, { force: true });
+		expect(fetchSpy).toHaveBeenCalledTimes(4);
+		expect(provider.getModels().map((entry) => entry.id)).toEqual(["static", "dynamic"]);
+		expect((await store.read(provider.id))?.failedAt).toBeUndefined();
+	});
+
+	it("pauses fifteen minutes after a failed request without lastModified and resumes after it", async () => {
+		const response = () => new Response("bad request", { status: 400 });
+		const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => response());
+		const provider = testProvider();
+		const store = new InMemoryModelsStore();
+
+		await expect(refreshProvider(provider, store)).rejects.toThrow(/400/);
+		expect(fetchSpy).toHaveBeenCalledTimes(1);
+		expect(await store.read(provider.id)).toMatchObject({
+			checkedAt: expect.any(Number),
+			failedAt: expect.any(Number),
+		});
+		expect(await store.read(provider.id)).not.toHaveProperty("lastModified");
+
+		await refreshProvider(provider, store);
+		expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+		const failed = await store.read(provider.id);
+		expect(failed).toBeDefined();
+		await store.write(provider.id, {
+			...failed,
+			models: failed?.models ?? [],
+			checkedAt: Date.now() - 16 * 60_000,
+			failedAt: Date.now() - 16 * 60_000,
+		});
+		await expect(refreshProvider(provider, store)).rejects.toThrow(/400/);
+		expect(fetchSpy).toHaveBeenCalledTimes(2);
+	});
+
+	it("uses the shorter failure pause after a failed request even when a cached lastModified exists", async () => {
+		const fetchSpy = vi
+			.spyOn(globalThis, "fetch")
+			.mockResolvedValueOnce(
+				new Response(JSON.stringify({ dynamic: model("dynamic") }), {
+					headers: {
+						"content-type": "application/json",
+						etag: '"catalog-1"',
+						"last-modified": new Date(Date.now() + 86_400_000).toUTCString(),
+					},
+				}),
+			)
+			.mockImplementation(async () => new Response("bad request", { status: 400 }));
+		const provider = testProvider();
+		const store = new InMemoryModelsStore();
+
+		await refreshProvider(provider, store);
+		await expect(refreshProvider(provider, store, { force: true })).rejects.toThrow(/400/);
+		expect(fetchSpy).toHaveBeenCalledTimes(2);
+		const failed = await store.read(provider.id);
+		expect(failed).toMatchObject({ etag: '"catalog-1"', failedAt: expect.any(Number) });
+
+		await refreshProvider(provider, store);
+		expect(fetchSpy).toHaveBeenCalledTimes(2);
+
+		expect(failed).toBeDefined();
+		await store.write(provider.id, {
+			...failed,
+			models: failed?.models ?? [],
+			checkedAt: Date.now() - 16 * 60_000,
+			failedAt: Date.now() - 16 * 60_000,
+		});
+		await expect(refreshProvider(provider, store)).rejects.toThrow(/400/);
+		expect(fetchSpy).toHaveBeenCalledTimes(3);
+		expect(provider.getModels().map((entry) => entry.id)).toEqual(["static", "dynamic"]);
+	});
+
 	it("treats unimplemented pi.dev catalog routes as an unavailable overlay", async () => {
 		vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("not implemented", { status: 501 }));
 		const provider = testProvider();

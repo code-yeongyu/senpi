@@ -120,6 +120,7 @@ export type {
 	RpcAccountFailoverEvent,
 	RpcAccountSignInEndingEvent,
 	RpcAuthAccountsChangedEvent,
+	RpcAvailableModelsChangedEvent,
 	RpcBackgroundSetEvent,
 	RpcExtensionEvent,
 	RpcHighReasoningWarningEvent,

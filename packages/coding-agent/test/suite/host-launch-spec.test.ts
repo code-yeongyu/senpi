@@ -47,6 +47,10 @@ describe("parseHostLaunchSpec", () => {
 		["a single-session daemon", { spec_version: 1, core: { ...CORE, multi_session: false } }],
 		["extensions that are not strings", { spec_version: 1, core: { ...CORE, extensions: [7] } }],
 		["a no_extensions that is not a boolean", { spec_version: 1, core: { ...CORE, no_extensions: "yes" } }],
+		[
+			"a no_startup_model_catalog_refresh that is not a boolean",
+			{ spec_version: 1, core: { ...CORE, no_startup_model_catalog_refresh: "yes" } },
+		],
 		["an env value that is not a string", { spec_version: 1, core: CORE, env: { SENPI_X: 7 } }],
 	])("refuses %s", (_case, document) => {
 		expect(refusalOf(() => parseHostLaunchSpec(JSON.stringify(document)))).toBe("launch_spec_invalid");
@@ -95,6 +99,20 @@ describe.skipIf(process.platform === "win32")("loadHostLaunchSpec", () => {
 			"--extension",
 			`${root}/probe.js`,
 			"--no-extensions",
+		]);
+	});
+
+	it("turns no_startup_model_catalog_refresh into --no-startup-model-catalog-refresh", async () => {
+		const root = await scratch();
+		const path = await spec(root, {
+			spec_version: 1,
+			core: { ...CORE, no_startup_model_catalog_refresh: true },
+		});
+
+		expect((await loadHostLaunchSpec(path)).hostArgs).toEqual([
+			"--session-runtime",
+			"in-process",
+			"--no-startup-model-catalog-refresh",
 		]);
 	});
 

@@ -65,8 +65,12 @@ export async function handleModelCommand(ctx: EffectCommandContext, command: Rpc
 			});
 			return success(id, "cycle_model", result ?? null);
 		}
+		case "get_available_models": {
+			const data = await availableModelsData(ctx.session);
+			if (command.refresh === true) void ctx.session.modelRuntime.requestModelCatalogRefresh();
+			return success(id, "get_available_models", data);
+		}
 	}
-	return success(id, "get_available_models", await availableModelsData(ctx.session));
 }
 
 function switchModel(

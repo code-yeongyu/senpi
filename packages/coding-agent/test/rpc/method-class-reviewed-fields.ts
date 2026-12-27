@@ -49,7 +49,9 @@ export const REVIEWED_FIELDS = {
 	get_commands: { fields: ["admissionId", "expectedDurableSessionId", "id", "sessionId", "type"] },
 	get_loaded_surfaces: { fields: ["admissionId", "expectedDurableSessionId", "id", "sessionId", "type"] },
 	get_project_trust: { fields: ["admissionId", "expectedDurableSessionId", "id", "sessionId", "type"] },
-	get_available_models: { fields: ["admissionId", "expectedDurableSessionId", "id", "sessionId", "type"] },
+	get_available_models: {
+		fields: ["admissionId", "expectedDurableSessionId", "id", "refresh", "sessionId", "type"],
+	},
 	get_available_thinking_levels: { fields: ["admissionId", "expectedDurableSessionId", "id", "sessionId", "type"] },
 	get_model_thinking_level: {
 		fields: ["admissionId", "expectedDurableSessionId", "id", "modelId", "provider", "sessionId", "type"],

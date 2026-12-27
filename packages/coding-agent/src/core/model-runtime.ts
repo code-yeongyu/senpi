@@ -1,3 +1,4 @@
+import { mkdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
 	type AnyModel,
@@ -84,6 +85,9 @@ import { apiKeyReferenceRefusal, type KeyReferenceProblem, type ReadStoredForSta
 import { AuthStorage as DefaultAuthStorage } from "./auth-storage.ts";
 import { envValue } from "./brand.ts";
 import { signOutClaudeCliSlotsForLogout } from "./credential-accounts-logout.lazy.ts";
+import { lockWithLossHandling } from "./file-lock.ts";
+import { FILE_STORAGE_LOCK_OPTIONS, isLockError } from "./lockfile-policy.ts";
+import { startupModelCatalogRefreshDisabled } from "./model-catalog-refresh-policy.ts";
 import { discoverEnvSlots } from "./credential-pool/env-slots.ts";
 import { emitProviderAccountsChanged } from "./extensions/builtin/anthropic-subscription/account-events.ts";
 import { retryOnceOnRejectedToken } from "./credential-pool/rejected-token-retry.ts";
@@ -123,6 +127,9 @@ import {
 
 /** Sessions whose active ChatGPT account is remembered; older entries are dropped first. */
 const MAX_ACTIVE_CREDENTIAL_SESSIONS = 256;
+
+/** In-process single-flight table for requested catalog refreshes, keyed by file store path or host agent dir. */
+const catalogRefreshesByScope = new Map<string, Promise<boolean>>();
 
 let exactWindows: Map<string, number> | undefined;
 function exactCatalogWindow(id: string): number | undefined {
@@ -283,6 +290,18 @@ function withPayloadRequestMetadata(options: StreamOptions, model: Model<Api>): 
 }
 
 /** Configured pi-ai Models collection used by coding-agent and SDK consumers. */
+function catalogRefreshScopeOf(
+	options: Pick<CreateModelRuntimeOptions, "modelsStore" | "modelsStorePath" | "agentDir">,
+	modelsPath: string | undefined,
+): { readonly scopeKey: string; readonly lockPath?: string } {
+	if (options.modelsStore === undefined && modelsPath !== undefined) {
+		const lockPath = options.modelsStorePath ?? join(dirname(modelsPath), "models-store.json");
+		return { scopeKey: `file:${lockPath}`, lockPath };
+	}
+	const hostKey = options.agentDir ?? (modelsPath !== undefined ? dirname(modelsPath) : "in-memory");
+	return { scopeKey: `host:${hostKey}` };
+}
+
 export class ModelRuntime implements Models {
 	private settingsManager: SettingsManager | undefined;
 	private unsubscribeProviderSettings: (() => void) | undefined;
@@ -317,6 +336,9 @@ export class ModelRuntime implements Models {
 	private readonly modelsPath: string | undefined;
 	private readonly modelNetworkEnabled: boolean;
 	private readonly modelRefreshTimeoutMs: number;
+	private readonly catalogRefreshScopeKey: string;
+	private readonly catalogRefreshLockPath: string | undefined;
+	private readonly catalogChangeListeners = new Set<() => void>();
 	private config: ModelConfig;
 	private snapshot: ModelRuntimeSnapshot = {
 		all: [],
@@ -369,6 +391,7 @@ export class ModelRuntime implements Models {
 		modelNetworkEnabled: boolean,
 		modelRefreshTimeoutMs: number,
 		poolStatePath?: string,
+		catalogRefreshScope?: { readonly scopeKey: string; readonly lockPath?: string },
 	) {
 		this.credentials = credentials;
 		this.poolStatePath = poolStatePath;
@@ -376,6 +399,8 @@ export class ModelRuntime implements Models {
 		this.modelsPath = modelsPath;
 		this.modelNetworkEnabled = modelNetworkEnabled;
 		this.modelRefreshTimeoutMs = modelRefreshTimeoutMs;
+		this.catalogRefreshScopeKey = catalogRefreshScope?.scopeKey ?? "host:in-memory";
+		this.catalogRefreshLockPath = catalogRefreshScope?.lockPath;
 		this.defaultBuiltins = new Map(providers.map((provider) => [provider.id, provider]));
 		for (const [providerId, provider] of this.defaultBuiltins) this.builtins.set(providerId, provider);
 		this.models = createModels({ credentials, modelsStore });
@@ -402,6 +427,7 @@ export class ModelRuntime implements Models {
 			(modelsPath
 				? new FileModelsStore(options.modelsStorePath ?? join(dirname(modelsPath), "models-store.json"))
 				: new InMemoryCodingAgentModelsStore());
+		const catalogRefreshScope = catalogRefreshScopeOf(options, modelsPath);
 		const builtinModelDataGeneratedAt = builtinProviderCatalog.getBuiltinModelDataGeneratedAt();
 		const providers = builtinProviderCatalog
 			.builtinProviders()
@@ -416,13 +442,16 @@ export class ModelRuntime implements Models {
 			modelsPath,
 			modelsStore,
 			providers,
-			envValue("OFFLINE") === undefined && options.allowModelNetwork === true,
+			!startupModelCatalogRefreshDisabled() &&
+				envValue("OFFLINE") === undefined &&
+				options.allowModelNetwork === true,
 			options.modelRefreshTimeoutMs ?? 15_000,
 			options.agentDir
 				? join(options.agentDir, "credential-pool-state.json")
 				: options.authPath
 					? join(dirname(options.authPath), "credential-pool-state.json")
 					: undefined,
+			catalogRefreshScope,
 		);
 		runtime.rebuildProviders();
 		if (options.settingsManager) runtime.setSettingsManager(options.settingsManager);
@@ -456,6 +485,7 @@ export class ModelRuntime implements Models {
 			(modelsPath
 				? new FileModelsStore(options.modelsStorePath ?? join(dirname(modelsPath), "models-store.json"))
 				: new InMemoryCodingAgentModelsStore());
+		const catalogRefreshScope = catalogRefreshScopeOf(options, modelsPath);
 		const providers = builtinProviderCatalog
 			.builtinProviders()
 			.map((provider) =>
@@ -469,13 +499,16 @@ export class ModelRuntime implements Models {
 			modelsPath,
 			modelsStore,
 			providers,
-			envValue("OFFLINE") === undefined && options.allowModelNetwork === true,
+			!startupModelCatalogRefreshDisabled() &&
+				envValue("OFFLINE") === undefined &&
+				options.allowModelNetwork === true,
 			options.modelRefreshTimeoutMs ?? 15_000,
 			options.agentDir
 				? join(options.agentDir, "credential-pool-state.json")
 				: options.authPath
 					? join(dirname(options.authPath), "credential-pool-state.json")
 					: undefined,
+			catalogRefreshScope,
 		);
 		runtime.rebuildProviders();
 		if (options.settingsManager) runtime.setSettingsManager(options.settingsManager);
@@ -1680,7 +1713,7 @@ export class ModelRuntime implements Models {
 	 * refreshed catalog is visible.
 	 */
 	startBackgroundCatalogRefresh(): Promise<void> {
-		if (envValue("OFFLINE") !== undefined) return Promise.resolve();
+		if (startupModelCatalogRefreshDisabled() || envValue("OFFLINE") !== undefined) return Promise.resolve();
 		return this.refresh({ allowNetwork: true, signal: AbortSignal.timeout(this.modelRefreshTimeoutMs) }).then(
 			() => {},
 			(error: unknown) => {
@@ -1690,6 +1723,81 @@ export class ModelRuntime implements Models {
 				);
 			},
 		);
+	}
+
+	/** Subscribe to an on-request catalog refresh that changed the visible model list; returns the unsubscribe. */
+	onModelCatalogChanged(listener: () => void): () => void {
+		this.catalogChangeListeners.add(listener);
+		return () => {
+			this.catalogChangeListeners.delete(listener);
+		};
+	}
+
+	/**
+	 * Start (or join) one background catalog refresh for an explicit client request. The caller does
+	 * not wait for the network and the promise never rejects; OFFLINE skips it. The refresh respects
+	 * the provider freshness and failure pauses unless `force` is true. With a file-backed models
+	 * store, a lock beside models-store.json keeps one flight per agent dir across hosts; otherwise
+	 * one flight per host.
+	 */
+	requestModelCatalogRefresh(options: { force?: boolean } = {}): Promise<boolean> {
+		if (envValue("OFFLINE") !== undefined) return Promise.resolve(false);
+		const existing = catalogRefreshesByScope.get(this.catalogRefreshScopeKey);
+		if (existing !== undefined) return existing;
+		const flight = this.runModelCatalogRefresh(options).finally(() => {
+			if (catalogRefreshesByScope.get(this.catalogRefreshScopeKey) === flight) {
+				catalogRefreshesByScope.delete(this.catalogRefreshScopeKey);
+			}
+		});
+		catalogRefreshesByScope.set(this.catalogRefreshScopeKey, flight);
+		return flight;
+	}
+
+	private async runModelCatalogRefresh(options: { force?: boolean }): Promise<boolean> {
+		const controller = new AbortController();
+		const timeout = setTimeout(() => controller.abort(), this.modelRefreshTimeoutMs);
+		timeout.unref?.();
+		let release: (() => Promise<void>) | undefined;
+		try {
+			if (this.catalogRefreshLockPath !== undefined) {
+				const lockTarget = `${this.catalogRefreshLockPath}.refresh`;
+				await mkdir(dirname(lockTarget), { recursive: true, mode: 0o700 });
+				try {
+					const held = await lockWithLossHandling(lockTarget, {
+						...FILE_STORAGE_LOCK_OPTIONS,
+						retries: 0,
+						onLost: () => controller.abort(),
+					});
+					release = held.release;
+				} catch (error) {
+					if (isLockError(error)) return false;
+					throw error;
+				}
+			}
+			const before = JSON.stringify(this.getAllModels());
+			await this.refresh({ allowNetwork: true, force: options.force, signal: controller.signal });
+			if (controller.signal.aborted) return true;
+			if (JSON.stringify(this.getAllModels()) !== before) {
+				for (const listener of [...this.catalogChangeListeners]) {
+					try {
+						listener();
+					} catch {
+						// A connection listener must not fail the refresh or hide it from other listeners.
+					}
+				}
+			}
+			return true;
+		} catch (error) {
+			if (!controller.signal.aborted) {
+				process.stderr.write(
+					`Model catalog refresh failed: ${error instanceof Error ? error.message : String(error)}\n`,
+				);
+			}
+			return false;
+		} finally {
+			clearTimeout(timeout);
+			await release?.().catch(() => {});
+		}
 	}
 
 	async refresh(options: ModelsRefreshOptions = {}): Promise<ModelsRefreshResult> {

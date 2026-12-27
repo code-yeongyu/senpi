@@ -7,6 +7,8 @@ export interface ModelsStoreEntry {
 	lastModified?: number;
 	/** Unix timestamp of the last completed remote check. */
 	checkedAt?: number;
+	/** Unix timestamp of the last failed remote check; cleared by the next check that completes. */
+	failedAt?: number;
 	/**
 	 * Opaque validator from the remote catalog's ETag header, stored verbatim
 	 * (quotes included) and echoed back as If-None-Match.

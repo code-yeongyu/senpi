@@ -60,6 +60,8 @@ export interface Args {
 	printPromptSizes?: boolean;
 	listTips?: boolean;
 	offline?: boolean;
+	/** Skip the automatic model catalog request at host or session start. */
+	noStartupModelCatalogRefresh?: boolean;
 	tuiMode?: TuiMode;
 	verbose?: boolean;
 	projectTrustOverride?: boolean;
@@ -336,6 +338,8 @@ export function parseArgs(
 			result.projectTrustOverride = false;
 		} else if (arg === "--offline") {
 			result.offline = true;
+		} else if (arg === "--no-startup-model-catalog-refresh") {
+			result.noStartupModelCatalogRefresh = true;
 		} else if (grokNeoEnabled && arg === "--grok-neo") {
 			result.grokNeo = true;
 		} else if (arg === "--multi-session") {
@@ -502,6 +506,9 @@ ${chalk.bold("Options:")}
   --approve, -a                  Trust project-local files for this run
   --no-approve, -na              Ignore project-local files for this run
   --offline                      Disable startup network operations (same as PI_OFFLINE=1)
+  --no-startup-model-catalog-refresh
+                                 Skip the automatic model catalog request at host or session start
+                                 (same as SENPI_SKIP_STARTUP_MODEL_CATALOG_REFRESH=1); explicit refresh still runs
 ${grokNeoOptionsText}  --multi-session               Serve multiple routed RPC sessions
   --listen <address>            RPC listener: stdio://, unix://, unix:///path, or a socket path
   --session-runtime <kind>      Multi-session host runtime: in-process (socket default) or worker
@@ -628,6 +635,7 @@ ${chalk.bold("Environment Variables:")}
   ${ENV_SESSION_DIR.padEnd(32)} - Session storage directory (overridden by --session-dir)
   PI_PACKAGE_DIR                   - Override package directory (for Nix/Guix store paths)
   PI_OFFLINE                       - Disable startup network operations when set to 1/true/yes
+  PI_SKIP_STARTUP_MODEL_CATALOG_REFRESH - Skip the automatic model catalog request at host or session start when set to 1/true/yes
   PI_RULES_DISABLED                - Disable built-in rules when set to 1/true/yes/on
   PI_RULES_MAX_RULE_CHARS          - Per-rule formatted payload character cap (default: 12000)
   PI_RULES_MAX_RESULT_CHARS        - Complete static/dynamic block character cap (default: 40000)

@@ -17,6 +17,8 @@ import { mergeRemoteCatalogModels, parseRemoteCatalog, type RemoteCatalogConflic
 const DEFAULT_CATALOG_BASE_URL = "https://pi.dev";
 const REMOTE_CATALOG_ATTEMPT_TIMEOUT_MS = 4_000;
 export const REMOTE_CATALOG_REFRESH_INTERVAL_MS = 4 * 60 * 60 * 1000;
+/** Shorter pause after a failed request that leaves no lastModified (senpi catalog refresh). */
+export const REMOTE_CATALOG_FAILURE_RETRY_MS = 15 * 60 * 1000;
 /**
  * Model types this client can consume. Sent as `?types=` so the catalog server
  * returns the full-type shard instead of the chat-only one served to clients
@@ -152,13 +154,12 @@ export function withRemoteCatalog(
 				return;
 			}
 			if (!context.allowNetwork || context.signal.aborted) return;
-			if (
-				!context.force &&
-				stored?.checkedAt !== undefined &&
-				stored.lastModified !== undefined &&
-				Date.now() - stored.checkedAt < REMOTE_CATALOG_REFRESH_INTERVAL_MS
-			) {
-				return;
+			if (!context.force && stored?.checkedAt !== undefined) {
+				const pauseMs =
+					stored.failedAt !== undefined || stored.lastModified === undefined
+						? REMOTE_CATALOG_FAILURE_RETRY_MS
+						: REMOTE_CATALOG_REFRESH_INTERVAL_MS;
+				if (Date.now() - (stored.failedAt ?? stored.checkedAt) < pauseMs) return;
 			}
 
 			// Only revalidate when a cached body backs the validator, so a 304 can never
@@ -168,24 +169,34 @@ export function withRemoteCatalog(
 			const catalogProviderId = upstreamProviderIdFor(provider.id);
 			const url = new URL(`/api/models/providers/${encodeURIComponent(catalogProviderId)}`, catalogBaseUrl);
 			url.searchParams.set("types", REMOTE_CATALOG_MODEL_TYPES.join(","));
-			const response = await fetchWithRetry(
-				url,
-				{
-					headers: {
-						accept: "application/json",
-						"User-Agent": getPiUserAgent(VERSION),
-						...(validator ? { "if-none-match": validator } : {}),
+			let response: Response;
+			try {
+				response = await fetchWithRetry(
+					url,
+					{
+						headers: {
+							accept: "application/json",
+							"User-Agent": getPiUserAgent(VERSION),
+							...(validator ? { "if-none-match": validator } : {}),
+						},
+						signal: context.signal,
 					},
-					signal: context.signal,
-				},
-				{ attemptTimeoutMs: REMOTE_CATALOG_ATTEMPT_TIMEOUT_MS },
-			);
+					{ attemptTimeoutMs: REMOTE_CATALOG_ATTEMPT_TIMEOUT_MS },
+				);
+			} catch (error) {
+				if (!context.signal.aborted) {
+					// Persist the failed check so an automatic retry waits out the failure pause even without lastModified.
+					const failedAt = Date.now();
+					await context.publish({ persist: { ...(stored ?? { models: [] }), checkedAt: failedAt, failedAt } });
+				}
+				throw error;
+			}
 			if (context.signal.aborted) return;
 			const checkedAt = Date.now();
 			// Unchanged: dynamicModels already holds the stored overlay, so only the
 			// freshness window moves.
 			if (response.status === 304 && stored) {
-				await context.publish({ persist: { ...stored, checkedAt } });
+				await context.publish({ persist: { ...stored, checkedAt, failedAt: undefined } });
 				return;
 			}
 			if (response.status === 404 || response.status === 501) {
@@ -193,6 +204,7 @@ export function withRemoteCatalog(
 					persist: {
 						...(stored ?? { models: [] }),
 						checkedAt,
+						failedAt: undefined,
 						lastModified: 0,
 						etag: undefined,
 					},
@@ -202,7 +214,7 @@ export function withRemoteCatalog(
 			if (!response.ok) {
 				// Transient failure: the cached body and its validator stay valid, so keep the
 				// etag and let the next refresh revalidate instead of downloading the catalog.
-				await context.publish({ persist: { ...(stored ?? { models: [] }), checkedAt } });
+				await context.publish({ persist: { ...(stored ?? { models: [] }), checkedAt, failedAt: checkedAt } });
 				throw new Error(`Model catalog request failed for ${provider.id}: ${response.status}`);
 			}
 			const refreshed = parseCatalog(provider.id, await response.json());

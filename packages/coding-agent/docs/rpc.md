@@ -2985,6 +2985,12 @@ built-in extensions. That is the set an in-process `noExtensions` session and a 
 process load, so a task runner that sets it gets the same children on every runner. A value that is not a boolean
 is `launch_spec_invalid`; absent or `false` keeps discovery on, as before the field existed.
 
+`core.no_startup_model_catalog_refresh` (optional boolean, default `false`) starts the daemon with
+`--no-startup-model-catalog-refresh`: neither the host nor the sessions it starts make the automatic model catalog
+request at startup. The same policy can be set with `SENPI_SKIP_STARTUP_MODEL_CATALOG_REFRESH=1` (or the `OMO_`/`PI_`
+prefix). Explicit refresh requests (`get_available_models { refresh: true }`, `/model`, `senpi update --models`) still run.
+A value that is not a boolean is `launch_spec_invalid`; absent or `false` keeps today's startup refresh.
+
 Four refusals are proven before any process is started, each reported with exit 2:
 
 | Reason | When |
@@ -6471,6 +6477,16 @@ List all configured models, refreshing credential availability on each request s
 {"type": "get_available_models"}
 ```
 
+Pass `"refresh": true` (capability `model_catalog_refresh_v1`) to ask for a background model catalog refresh. The reply
+carries the saved list at once and never waits for the network. One flight runs per agent dir across hosts when the
+models store is file-backed (a lock beside `models-store.json`), otherwise one flight per host; it respects `OFFLINE`
+and the provider freshness/failure pause. If visible models change, the host emits `available_models_changed`; re-read
+`get_available_models` then.
+
+```json
+{"type": "get_available_models", "refresh": true}
+```
+
 Response contains an array of full [Model](#model) objects with supported thinking levels. A row's `serviceTier` and `upstreamModelId` are the values the session resolves for that model, including ones declared only in `models.json` or by an extension provider, so a `-fast` priority alias names its base model there and a client can tell a child opened on the base model is the alias it asked for. Each row also carries `supportsAssistantPrefill`: whether the model accepts a request ending with an assistant message, given the session's current thinking level. It is `false` for every model today, so clients continue an edited answer with `continue_from_leaf`:
 ```json
 {
@@ -8177,6 +8193,7 @@ Events are streamed to stdout as JSON lines during agent operation. Events do no
 | `skill_invocation` | Ordered explicit skill metadata after prompt expansion |
 | `loaded_surfaces_changed` | Loaded skills, extensions, or MCP inventory changed; re-read `get_commands` and `get_loaded_surfaces` |
 | `model_changed` | Active model changed (any source), with the thinking level in force afterwards |
+| `available_models_changed` | An on-request model catalog refresh changed the models a session can list; re-read `get_available_models` |
 | `model_change_cancelled` | A held model switch ended without applying: `origin` carries its source and optional `effectId`, `reason` is `superseded`, `context-budget` or `error`, and optional `detail` describes the failure |
 | `service_tier_changed` | Effective service tier or fast-mode state changed |
 | `session_closed` | Multi-session host: a routing handle ended. Optional `reason`: `client_close`, `last_detach`, `idle_evicted`, `host_shutdown`, `replaced`, `handoff_parked`, `session_dir_removed`, `released`, `not_persisted`, `error` |

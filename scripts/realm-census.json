@@ -7328,6 +7328,10 @@
       "class": "constant",
       "reason": "lookup data literal; never written after load"
     },
+    "packages/coding-agent/src/core/model-runtime.ts#catalogRefreshesByScope": {
+      "class": "per-copy-safe",
+      "reason": "in-process single-flight table; with a file-backed store a split still shares the refresh lock across copies and only one flight runs"
+    },
     "packages/coding-agent/src/core/model-runtime.ts#exactWindows": {
       "class": "per-copy-safe",
       "reason": "derived-value cache; a split only recomputes or misses"

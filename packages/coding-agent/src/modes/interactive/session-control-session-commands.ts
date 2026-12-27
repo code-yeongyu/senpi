@@ -38,8 +38,11 @@ export async function runSessionControlCommand(
 ): Promise<object | undefined> {
 	const { id, type } = command;
 	switch (type) {
-		case "get_available_models":
-			return success(id, type, await availableModelsData(session));
+		case "get_available_models": {
+			const data = await availableModelsData(session);
+			if (command.refresh === true) void session.modelRuntime.requestModelCatalogRefresh();
+			return success(id, type, data);
+		}
 		case "get_available_thinking_levels":
 			return success(id, type, { levels: session.getAvailableThinkingLevels() });
 		case "set_model":
