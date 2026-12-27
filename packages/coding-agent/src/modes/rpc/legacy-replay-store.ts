@@ -5,40 +5,64 @@ import { carriesMedia, omitNormalInlineMedia } from "./media-placeholders.ts";
 import { supersededUpdate } from "./session-event-writer-compaction.ts";
 
 /**
- * A replayable snapshot line.
+ * A replayable snapshot record.
  *
- * `placeholderLine` is the `media_placeholders` variant. The writer supplies it only when
- * a capable connection was already attached when the record was emitted; a connection that
- * attaches later still needs it, so the frozen line supplies the source on the first
- * capable replay. Only the derived line is memoized; no provider object is retained.
- * `mayCarryMedia` is the type gate taken at acceptance: a record whose type cannot carry
- * media (every `message_update` partial) replays its `line` with no parse at all; only
- * media-bearing records parse their frozen line, once.
- * `supersededLine` is an update without its cumulative copies (senpi#4239, oh-my-openagent#18035): once a newer record of
- * the same message arrives, that form replaces the record, so the store holds every event but only the newest partial.
+ * A live record keeps the writer's normalized copy and encodes it only when a cursor reads it, so a terminal
+ * with no attached client pays no serialization per streamed chunk. `placeholderLine` is the `media_placeholders`
+ * variant the writer supplied when a capable connection was attached at emission; a connection that attaches
+ * later derives that variant from the record on its first read (only for a type that can carry media -
+ * every `message_update` partial replays its line with no media walk at all).
+ * A superseded delta keeps its delta and position; its cumulative fields are gone, so it holds the delta-only
+ * line built when the newer record arrived (senpi#4239): the store holds every delta but only one cumulative
+ * message.
  */
-type SnapshotRecord = {
-	readonly line: string;
-	placeholderLine?: string | (() => Promise<string>);
+type LiveSnapshot = {
+	readonly kind: "record";
+	readonly value: Record<string, unknown>;
 	readonly hasMessage: boolean;
 	readonly mayCarryMedia: boolean;
-	readonly supersededLine?: string;
+	readonly placeholderLine?: string | (() => Promise<string>);
+	/** The record's line, built on first read and kept for later cursors and resync reads. */
+	text?: string;
+	/** The placeholder line derived for a capability-holding late reader, once it read it. */
+	placeholderText?: string;
 };
 
-/** A superseded update keeps its event and position; its cumulative fields are null, so it carries no media either. */
-function supersededRecord(supersededLine: string): SnapshotRecord {
-	return { line: supersededLine, placeholderLine: supersededLine, hasMessage: false, mayCarryMedia: false };
+/** A superseded delta: its cumulative fields are null, so it carries no media either. */
+type SupersededSnapshot = {
+	readonly kind: "line";
+	readonly line: string;
+	readonly placeholderLine: string;
+	readonly hasMessage: false;
+	readonly mayCarryMedia: false;
+};
+
+type SnapshotRecord = LiveSnapshot | SupersededSnapshot;
+
+/** A remembered record's ready-made placeholder variant, if the writer had one at emission. */
+type PlaceholderLine = string | (() => Promise<string>);
+
+/** The line of a live record, built on first read; a superseded one already holds its delta-only line. */
+function snapshotText(record: SnapshotRecord): string {
+	if (record.kind === "line") return record.line;
+	record.text ??= serializeJsonLine(record.value);
+	return record.text;
 }
 
 /** The placeholder variant of a remembered record, derived and memoized on first use. */
 function snapshotPlaceholderLine(record: SnapshotRecord): string | Promise<string> {
+	if (record.kind === "line") return record.line;
 	if (typeof record.placeholderLine === "function") return record.placeholderLine();
 	if (record.placeholderLine !== undefined) return record.placeholderLine;
-	if (!record.mayCarryMedia) return record.line;
-	const source = JSON.parse(record.line) as Record<string, unknown>;
-	const redacted = omitNormalInlineMedia(source);
-	record.placeholderLine = redacted === source ? record.line : serializeJsonLine(redacted);
-	return record.placeholderLine;
+	if (record.placeholderText !== undefined) return record.placeholderText;
+	if (!record.mayCarryMedia) return snapshotText(record);
+	// The placeholder variant comes from the frozen line, like every other replay byte: the retained record is
+	// never read live, and a second capable replay reuses only the derived string.
+	const source: unknown = JSON.parse(snapshotText(record));
+	const redacted =
+		typeof source === "object" && source !== null && !Array.isArray(source) ? omitNormalInlineMedia(source) : source;
+	record.placeholderText = redacted === source ? snapshotText(record) : serializeJsonLine(redacted);
+	return record.placeholderText;
 }
 
 /** The legacy frames a cut is read in: lifecycle, the active message's records, then the open questions. */
@@ -70,19 +94,13 @@ export class LegacyReplayStore {
 		return this.pendingQuestions.get(sessionId)?.size ?? 0;
 	}
 
-	remember(
-		sessionId: string,
-		value: Record<string, unknown>,
-		line: string,
-		placeholderLine?: SnapshotRecord["placeholderLine"],
-	): void {
-		const superseded = supersededUpdate(value);
-		const record: SnapshotRecord = {
-			line,
+	remember(sessionId: string, value: Record<string, unknown>, placeholderLine?: PlaceholderLine): void {
+		const record: LiveSnapshot = {
+			kind: "record",
+			value,
 			placeholderLine,
 			hasMessage: value.message != null,
 			mayCarryMedia: carriesMedia(value),
-			supersededLine: superseded && serializeJsonLine(superseded),
 		};
 		if (value.type === "session_lifecycle") {
 			this.lifecycleSnapshots.set(sessionId, record);
@@ -124,16 +142,25 @@ export class LegacyReplayStore {
 	}
 
 	/**
-	 * A newer record carries the message, so the previous snapshot, when it is an update, keeps only its own event.
+	 * A newer record carries the message, so the previous snapshot, when it is a compact delta, keeps only its delta.
 	 * Records that carry no message (tool events) never supersede it. A frozen cursor reads the array and length it
 	 * froze, so while any cursor is open the store rewrites a copy. Returns the array to append to.
 	 */
 	private supersedeSnapshot(sessionId: string, records: SnapshotRecord[]): SnapshotRecord[] {
 		const at = this.snapshotAt.get(sessionId);
 		const previous = at === undefined ? undefined : records[at];
-		if (at === undefined || previous?.supersededLine === undefined) return records;
+		if (at === undefined || previous?.kind !== "record") return records;
+		const superseded = supersededUpdate(previous.value);
+		if (superseded === undefined) return records;
+		const supersededLine = serializeJsonLine(superseded);
 		const owned = this.cursors > 0 ? [...records] : records;
-		owned[at] = supersededRecord(previous.supersededLine);
+		owned[at] = {
+			kind: "line",
+			line: supersededLine,
+			placeholderLine: supersededLine,
+			hasMessage: false,
+			mayCarryMedia: false,
+		};
 		if (owned !== records) this.sessionSnapshots.set(sessionId, owned);
 		return owned;
 	}
@@ -157,12 +184,13 @@ export class LegacyReplayStore {
 				remainingMs: typeof frame.deadlineAtMs === "number" ? Math.max(0, frame.deadlineAtMs - view.now) : 0,
 			}),
 		);
-		const variant = (record: SnapshotRecord) => (view.placeholders ? snapshotPlaceholderLine(record) : record.line);
+		const variant = (record: SnapshotRecord) =>
+			view.placeholders ? snapshotPlaceholderLine(record) : snapshotText(record);
 		const frames: FrozenFrames = {
 			count: head + length + questions.length,
 			frame: (index) => {
 				if (lifecycle !== undefined && index === 0)
-					return serializeJsonLine(observeLifecycleDelivery(JSON.parse(lifecycle.line)));
+					return serializeJsonLine(observeLifecycleDelivery(JSON.parse(snapshotText(lifecycle))));
 				const at = index - head;
 				if (at < length) return variant(records[at]);
 				return questions[at - length];
@@ -173,11 +201,12 @@ export class LegacyReplayStore {
 
 	/**
 	 * The message slot of a resync frame, read when the cut is read: the latest retained record carrying a message.
-	 * The producer may mutate its partial object after emission; the serialized record, not that object, fixes it.
+	 * The producer may mutate its partial object after emission; the retained record, not that object, fixes it.
 	 */
 	latestMessage(sessionId: string): unknown {
 		const record = this.sessionSnapshots.get(sessionId)?.findLast((record) => record.hasMessage);
-		const frozen: unknown = record === undefined ? undefined : JSON.parse(record.line);
+		if (record === undefined) return null;
+		const frozen: unknown = JSON.parse(snapshotText(record));
 		return typeof frozen === "object" && frozen !== null && "message" in frozen ? frozen.message : null;
 	}
 
