@@ -1,3 +1,25 @@
+## 2026-12-28 - A resized multiplexer pane neither repeats nor loses text (oh-my-openagent#18077)
+
+### What changed
+
+- `packages/tui/src/resize-placement.ts`: from the cursor position the terminal reports after a resize, finds which rows of the last frame are still on the screen and where the new frame goes on. It replaces `tmux-reflow.ts`, which read the pane of tmux only.
+- `packages/tui/src/pane-text.ts`: in tmux, reads the pane and its latest history after a resize and goes on after the last row that is really there. tmux resizes a pane up to 250 ms before its program hears of it, and sometimes reports a wrong cursor after wide characters.
+- `packages/tui/src/terminal.ts`: `queryResizedCursor()` sends the standard cursor report request, followed by a status request that marks the end of the answer, and waits at most 250 ms.
+- `packages/tui/src/tui.ts`: inside a multiplexer, a frame after any size change waits for that answer and paints from the place found. Rows above it are left as they are; before, they were repainted or cleared. Free rows of a taller pane stay below the text. Without an answer, the visible part is repainted as before.
+- `packages/tui/src/tui.ts`, `packages/tui/src/utils.ts`: rows of the main screen are written without trailing spaces that show nothing.
+
+### Why
+
+- herdr-core keeps old rows in its history when a pane grows, tmux pulls them back. The renderer assumed one of the two, so text was repeated in one and lost in the other. Trailing spaces wrapped into empty rows.
+
+### Why an extension could not handle it
+
+- The renderer owns the screen and the terminal's input.
+
+### Expected merge conflict zones
+
+- MEDIUM: `#render()`, `doRender()` and `renderMuxViewportRepaint()` in `tui.ts`.
+
 ## 2026-12-23 - Fullscreen paints at the display's refresh rate, with less work per frame
 
 ### What changed

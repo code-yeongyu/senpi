@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.27-15] - 2026-12-27
 
 ### Breaking Changes
 
@@ -9,6 +9,8 @@
 ### Changed
 
 ### Fixed
+
+- Resizing a multiplexer pane no longer repeats or loses lines in its scrollback, and no longer leaves empty rows between them ([#9897](https://github.com/code-yeongyu/senpi/pull/9897))
 
 ### Removed
 
