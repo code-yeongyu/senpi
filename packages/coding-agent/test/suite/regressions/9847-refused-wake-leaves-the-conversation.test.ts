@@ -1,0 +1,129 @@
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { prepareBranchEntries } from "../../../src/core/compaction/branch-summarization.ts";
+import { SessionManager } from "../../../src/core/session-manager.ts";
+import { createHarness, getMessageText, type Harness } from "../harness.ts";
+
+// senpi#9847: an unattended session is woken by messages an extension sends. When the provider refused such a turn, the
+// cleanup of senpi#7989 took the turn to begin at the last message a person wrote: it removed that task and left the
+// refused wake in. After a compaction it failed on the task the compaction carries, and removed nothing.
+const refusal = () =>
+	fauxAssistantMessage("", {
+		stopReason: "error",
+		errorMessage: "The model refused",
+		stopDetails: { type: "refusal" as const },
+	});
+
+const harnesses: Harness[] = [];
+const unhandled: unknown[] = [];
+const onUnhandled = (reason: unknown) => void unhandled.push(reason);
+
+afterEach(() => {
+	vi.restoreAllMocks();
+	process.off("unhandledRejection", onUnhandled);
+	unhandled.length = 0;
+	while (harnesses.length > 0) harnesses.pop()?.cleanup();
+});
+
+async function sessionWithTask(...responses: Parameters<Harness["setResponses"]>[0]): Promise<Harness> {
+	process.on("unhandledRejection", onUnhandled);
+	const harness = await createHarness({
+		persistSession: true,
+		settings: { retry: { enabled: true, maxRetries: 0, baseDelayMs: 1 } },
+	});
+	harnesses.push(harness);
+	harness.setResponses([fauxAssistantMessage("step one"), ...responses]);
+	await harness.session.prompt("the task");
+	return harness;
+}
+
+async function wake(harness: Harness, content: string): Promise<void> {
+	await harness.session.sendCustomMessage({ customType: "wake", content, display: false }, { triggerTurn: true });
+	await harness.session.waitForIdle();
+}
+
+const requestTexts = (harness: Harness) =>
+	harness.faux.getCallLog().map((call) => call.context.messages.map((message) => getMessageText(message)));
+
+async function reopened(harness: Harness): Promise<string[]> {
+	const file = harness.sessionManager.getSessionFile();
+	if (!file) throw new Error("expected a session file");
+	return (await SessionManager.open(file).buildSessionContext()).messages.map((message) => getMessageText(message));
+}
+
+describe("a refused turn that a wake started (senpi#9847)", () => {
+	it("leaves the conversation alone, and the task stays", async () => {
+		const harness = await sessionWithTask(refusal(), fauxAssistantMessage("fine again"));
+
+		await wake(harness, "flagged wake");
+		await wake(harness, "harmless wake");
+
+		expect(requestTexts(harness).at(-1)).toEqual(["the task", "step one", "harmless wake"]);
+		expect(await reopened(harness)).toEqual(["the task", "step one", "harmless wake", "fine again"]);
+	});
+
+	it("leaves the conversation after a compaction too, without an unhandled rejection", async () => {
+		const harness = await sessionWithTask(refusal(), fauxAssistantMessage("fine again"));
+		const kept = harness.sessionManager.getLeafId();
+		if (kept === null) throw new Error("expected a leaf");
+		harness.sessionManager.appendCompaction("earlier work", kept, 100);
+		await harness.session.refreshContext();
+
+		await wake(harness, "flagged wake");
+		await wake(harness, "harmless wake");
+
+		const last = requestTexts(harness).at(-1) ?? [];
+		expect(last).toContain("the task");
+		expect(last).toContain("harmless wake");
+		expect(last).not.toContain("flagged wake");
+		expect(await reopened(harness)).not.toContain("flagged wake");
+		expect(unhandled).toEqual([]);
+	});
+
+	it("takes tool calls of the refused turn with it, and a message sent inside a turn opens none", async () => {
+		const harness = await sessionWithTask(
+			fauxAssistantMessage([fauxToolCall("missing-tool", {})], { stopReason: "toolUse" }),
+			refusal(),
+			fauxAssistantMessage("fine again"),
+		);
+
+		await wake(harness, "flagged wake");
+		await wake(harness, "harmless wake");
+
+		expect(requestTexts(harness).at(-1)).toEqual(["the task", "step one", "harmless wake"]);
+	});
+
+	it("leaves the next request also when removing it cannot be recorded", async () => {
+		const harness = await sessionWithTask(refusal(), fauxAssistantMessage("fine again"));
+		vi.spyOn(harness.sessionManager, "appendContextEdit").mockImplementation(() => {
+			throw new Error("cannot be recorded");
+		});
+
+		await wake(harness, "flagged wake");
+		await wake(harness, "harmless wake");
+
+		expect(requestTexts(harness).at(-1)).toEqual(["the task", "step one", "harmless wake"]);
+		expect(unhandled).toEqual([]);
+	});
+
+	it("is left out of a branch summary, and the task is in it", async () => {
+		const harness = await sessionWithTask(refusal());
+		await wake(harness, "flagged wake");
+
+		const texts = prepareBranchEntries(await harness.sessionManager.getBranch()).messages.map((message) =>
+			getMessageText(message),
+		);
+
+		expect(texts).toEqual(["the task", "step one"]);
+	});
+
+	it("holds automatic turns once two different wakes in a row are refused", async () => {
+		const harness = await sessionWithTask(refusal(), refusal());
+
+		await wake(harness, "flagged wake");
+		await wake(harness, "another wake");
+
+		expect(harness.eventsOfType("agent_end").at(-1)?.failure).toMatchObject({ category: "policy_refusal" });
+		expect(harness.session.holds.map((hold) => hold.kind)).toContain("blocked_by_history");
+	});
+});

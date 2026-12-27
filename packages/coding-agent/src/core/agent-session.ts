@@ -418,7 +418,7 @@ import {
 	type SelectedModel,
 	selectedModelOf,
 } from "./provider-failure.ts";
-import { refusedExchangeEdits } from "./policy-refusal-exchange.ts";
+import { newestTurnInput, refusedExchangeEdits } from "./policy-refusal-exchange.ts";
 import { type BlockedByHistory, BLOCKED_BY_HISTORY_HOLD_KEY, PolicyRefusalStreak } from "./policy-refusal-streak.ts";
 import { rejectedImageSources } from "./provider-rejected-images.ts";
 import { createProviderTimeoutRetryPlan, runBoundedRetryContinuation } from "./provider-timeout-retry.ts";
@@ -3555,8 +3555,12 @@ export class AgentSession {
 
 	private async _commitBoundaryDrafts(drafts: SessionBoundaryDraft[]): Promise<void> {
 		if (drafts.length === 0) return;
-		const appended = await this._applyBoundaryDrafts(this.sessionManager, drafts);
-		await this._refreshFinalizedContext();
+		let appended: SessionEntry[] = [];
+		try {
+			appended = await this._applyBoundaryDrafts(this.sessionManager, drafts);
+		} finally {
+			await this._refreshFinalizedContext();
+		}
 		for (const entry of appended) this._emitEntryAppended(entry.id);
 	}
 
@@ -5402,9 +5406,11 @@ export class AgentSession {
 			}
 			if (retryOutcome === "not-handled" && !userAbortSuppressedQueuedContinuation && isClassifierRefusal(msg)) {
 				this._notePolicyRefusal(msg, this.agent.state.messages);
-				await this._commitBoundaryDrafts(
-					refusedExchangeEdits(this.agent.state.messages, (message) => this._entryIdsByMessage.get(message)),
-				);
+				const edits = refusedExchangeEdits(this.agent.state.messages, (message) => this._entryIdsByMessage.get(message));
+				// The rebuilt context leaves the refused turn out by itself, so an edit that cannot be recorded ends no turn.
+				await this._commitBoundaryDrafts(edits).catch((error: unknown) => {
+					this._sessionLogger.warn("refused_turn_edit_failed", { error: String(error) });
+				});
 			}
 			if (retryOutcome === "not-handled" && this._retryAttempt > 0 && msg.errorMessage) {
 				// A user abort cancelled the pending retry, as an abort during backoff does.
@@ -10183,16 +10189,9 @@ export class AgentSession {
 	 * does not send the same refused history again by itself; a person's input, Stop and a model switch stay open.
 	 */
 	private _notePolicyRefusal(message: AssistantMessage, messages: readonly AgentMessage[]): void {
-		const input = messages.findLast((entry) => entry.role === "user");
-		const text =
-			input === undefined || input.role !== "user"
-				? ""
-				: typeof input.content === "string"
-					? input.content
-					: input.content.map((part) => (part.type === "text" ? part.text : "")).join("");
 		const scope = this._policyRefusals.refused({
 			model: `${message.provider}/${message.model}`,
-			input: text,
+			input: newestTurnInput(messages),
 			at: new Date().toISOString(),
 		});
 		if (scope === "context")
