@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.27-12] - 2026-12-27
 
 ### Breaking Changes
 
@@ -9,6 +9,8 @@
 ### Changed
 
 ### Fixed
+
+- Keys typed while a config reload runs are no longer lost; the composer gets them when the reload ends. ([#9882](https://github.com/code-yeongyu/senpi/pull/9882))
 
 ### Removed
 

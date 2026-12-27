@@ -1,3 +1,21 @@
+## 2026-12-25 - Keys typed during a reload reach the composer (senpi#9882)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: the "Reloading" box that stands in for the composer keeps the keys it gets, and `dismissReloadBox()` hands them to the composer that comes back.
+
+### Why
+
+- A config edit in another window reloads an idle session, and every key typed meanwhile was dropped.
+
+### Why an extension could not handle it
+
+- The reload replaces the composer in the host itself, and extensions are being reloaded at that moment.
+
+### Expected merge conflict zones
+
+- LOW: three lines in `handleReloadCommand()`.
+
 ## 2026-12-27 - A terminal's record carries its exact start (senpi#9845)
 
 ### What changed
