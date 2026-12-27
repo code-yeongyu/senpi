@@ -56,6 +56,7 @@ import { isSiwcMissingResponsesScope, SIWC_MISSING_RESPONSES_SCOPE_GUIDANCE } fr
 import { UnissuedReasoningReplay } from "./openai-responses-unissued-reasoning.ts";
 import { primeResponsesStream } from "./openai-responses-forced-choice-prime.ts";
 import {
+	isInBandBeforeContent,
 	observeStreamErrors,
 	recordForcedToolChoiceStreamError,
 	sendWithForcedToolChoiceFallback,
@@ -460,7 +461,7 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 				return true;
 			};
 			let startedOverWebSocket = false;
-			let refusedAllowedToolsOverWebSocket = false;
+			let restrictedTools = false;
 			if (transport !== "sse" && compat.supportsWebSocket) {
 				try {
 					await processWebSocketStream(
@@ -493,13 +494,15 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 					stream.end();
 					return;
 				} catch (error) {
-					const refusedAllowedTools =
-						output.content.length === 0 && isAllowedToolsChoiceRefusal(error, params, { beforeContent: true });
-					if (refusedAllowedTools) {
-						params = restrictToAllowedTools(params);
-						refusedAllowedToolsOverWebSocket = true;
-					} else if ((transport === "websocket" || startedOverWebSocket) && !retryAtMax(error)) {
-						throw error;
+					if (transport === "websocket" || startedOverWebSocket) {
+						// Callback and transport errors can also carry status 400. Only retry a
+						// refusal read from the socket before any content (senpi#9837).
+						if (!isInBandBeforeContent(error) || options?.signal?.aborted) throw error;
+						if (!retryAtMax(error)) {
+							if (output.content.length || !isAllowedToolsChoiceRefusal(error, params)) throw error;
+							params = restrictToAllowedTools(params);
+							restrictedTools = true;
+						}
 					}
 					if (startedOverWebSocket) {
 						output.stopReason = "pending";
@@ -543,27 +546,20 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 				}
 				return sent.result;
 			};
-			// senpi#3080: an endpoint that refuses `allowed_tools` gets the request restricted to the active
-			// tools; the model is remembered once that restricted request is accepted.
-			const sendAllowingToolsFallback = async () => {
+			const createRequest = async (): ReturnType<typeof sendOnce> => {
 				try {
 					const result = await sendOnce(params);
-					if (refusedAllowedToolsOverWebSocket) rememberAllowedToolsChoiceRefusal(model);
+					if (restrictedTools) rememberAllowedToolsChoiceRefusal(model);
 					return result;
 				} catch (error) {
-					if (!isAllowedToolsChoiceRefusal(error, params)) throw error;
-					params = restrictToAllowedTools(params);
-					const result = await sendOnce(params);
-					rememberAllowedToolsChoiceRefusal(model);
-					return result;
-				}
-			};
-			// senpi#1836: reasoning issued to another caller is dropped from the request and the request sent again.
-			const createRequest = async (): ReturnType<typeof sendAllowingToolsFallback> => {
-				try {
-					return await sendAllowingToolsFallback();
-				} catch (error) {
+					// A rejection of the clock inside allowed_tools is not a rejection of the allowlist.
 					if (retryAtMax(error)) return await createRequest();
+					if (isAllowedToolsChoiceRefusal(error, params)) {
+						params = restrictToAllowedTools(params);
+						restrictedTools = true;
+						return await createRequest();
+					}
+					// senpi#1836: drop reasoning issued to another caller and send again.
 					if (!reasoningReplay.learnFrom(error, params)) throw error;
 					params = reasoningReplay.strip(params);
 					return await createRequest();
@@ -1317,7 +1313,9 @@ async function processWebSocketStream(
 		await options?.onResponse?.({ status: 101, headers: {} }, model);
 		stream.push({ type: "start", partial: output });
 		const events = parseWebSocket(socket, options?.signal);
-		const source = usesPersistentReasoning(params) ? await primeResponsesStream(events, false, params) : events;
+		const choice = params.tool_choice;
+		const prime = usesPersistentReasoning(params) || (typeof choice === "object" && choice?.type === "allowed_tools");
+		const source = prime ? await primeResponsesStream(events, false, params) : events;
 		await processResponsesStream(source, output, stream, model, {
 			siwc: model.compat?.siwc,
 			serviceTier: options?.serviceTier,

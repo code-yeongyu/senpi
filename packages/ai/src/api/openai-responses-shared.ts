@@ -953,6 +953,21 @@ export function responsesErrorEventFailure(
 
 export type FinishedResponse = Extract<ResponseStreamEvent, { type: "response.completed" }>["response"];
 
+/** Keep the rejected parameter available to the admission check on either transport. */
+export function responsesFailedEventFailure(event: Extract<ResponseStreamEvent, { type: "response.failed" }>): Error {
+	const error = event.response?.error;
+	const details = event.response?.incomplete_details;
+	const msg = error
+		? `${error.code || "unknown"}: ${error.message || "no message"}`
+		: details?.reason
+			? `incomplete: ${details.reason}`
+			: "Unknown error (no error details in response)";
+	return Object.assign(new Error(msg), {
+		code: error?.code,
+		param: error && "param" in error ? error.param : undefined,
+	});
+}
+
 /** Usage and cost of a finished response. A failed one reports them too, and what it used was paid for (senpi#7686). */
 export function recordResponsesUsage<TApi extends Api>(
 	response: FinishedResponse | undefined,
@@ -1456,20 +1471,7 @@ export async function processResponsesStream<TApi extends Api>(
 			sawTerminalResponseEvent = true;
 			recordResponsesUsage(event.response, output, model, options);
 			output.rawStopReason = event.response?.status;
-			const error = event.response?.error;
-			const details = event.response?.incomplete_details;
-			const msg = error
-				? `${error.code || "unknown"}: ${error.message || "no message"}`
-				: details?.reason
-					? `incomplete: ${details.reason}`
-					: "Unknown error (no error details in response)";
-			const failure = new Error(msg);
-			throw options?.siwc
-				? Object.assign(failure, {
-						code: error?.code,
-						param: error && "param" in error ? error.param : undefined,
-					})
-				: failure;
+			throw responsesFailedEventFailure(event);
 		}
 	}
 	const hasFinalizedToolCall = output.content.some((block) => block.type === "toolCall" && !("partialJson" in block));

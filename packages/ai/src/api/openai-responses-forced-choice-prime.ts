@@ -1,7 +1,20 @@
 import type { ResponseCreateParamsStreaming, ResponseStreamEvent } from "openai/resources/responses/responses.js";
 import { rejectsPersistentSetting, usesPersistentReasoning } from "../openai-persistent.ts";
 import { primeStreamUntilContent } from "../utils/tool-choice-fallback.ts";
-import { responsesErrorEventFailure } from "./openai-responses-shared.ts";
+import { responsesErrorEventFailure, responsesFailedEventFailure } from "./openai-responses-shared.ts";
+
+function hasUsage(event: Extract<ResponseStreamEvent, { type: "response.failed" }>): boolean {
+	const usage = event.response?.usage;
+	if (!usage) return false;
+	// Some gateways supply zero totals with nonzero reasoning or cache counters.
+	return [
+		usage.input_tokens,
+		usage.output_tokens,
+		usage.total_tokens,
+		...Object.values(usage.input_tokens_details ?? {}),
+		...Object.values(usage.output_tokens_details ?? {}),
+	].some((count) => count != null && count !== 0);
+}
 
 /**
  * Model output or a terminal event. The lifecycle events a stream sends before any output and a
@@ -34,12 +47,8 @@ export function primeResponsesStream(
 		if (event.type === "error") throw responsesErrorEventFailure(event, siwc);
 		// Only intercept a rejected admission. Leave metered failures to the normal usage recorder.
 		if (event.type === "response.failed" && params && usesPersistentReasoning(params)) {
-			const { error, usage, output } = event.response;
-			if (error && !usage && !output?.length) {
-				const failure = Object.assign(new Error(error.message), {
-					code: error.code,
-					param: "param" in error ? error.param : undefined,
-				});
+			if (event.response?.error && !event.response.output?.length && !hasUsage(event)) {
+				const failure = responsesFailedEventFailure(event);
 				if (rejectsPersistentSetting(params, failure)) throw failure;
 			}
 		}

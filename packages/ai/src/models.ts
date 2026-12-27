@@ -1403,7 +1403,9 @@ export function inferOpenAIThinkingLevelMap<TApi extends Api>(model: Model<TApi>
 		const map: ThinkingLevelMap = model.thinkingLevelMap ?? GPT_6_ASTRA_THINKING_LEVEL_MAP;
 		const siwc = (model.compat as OpenAIResponsesCompat | undefined)?.siwc;
 		const persistent = map.persistent === undefined ? "persistent" : map.persistent;
-		return { ...map, persistent: siwc || map.max === null ? null : persistent };
+		// An explicit map omitting max does not support it. Never clamp a fixed
+		// max request upward into the 24-hour mode on such an endpoint.
+		return { ...map, persistent: siwc || !map.max ? null : persistent };
 	}
 	if (model.thinkingLevelMap !== undefined) return model.thinkingLevelMap;
 	if (

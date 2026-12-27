@@ -47,7 +47,7 @@ function errorMessage(error: unknown): string {
 /** Marks an error a stream raised in-band, after its 200 response but before any content (senpi#2801). */
 const IN_BAND_BEFORE_CONTENT = Symbol.for("senpi.forcedToolChoice.inBandBeforeContent");
 
-function isInBandBeforeContent(error: unknown): boolean {
+export function isInBandBeforeContent(error: unknown): boolean {
 	return isRecord(error) && (error as Record<PropertyKey, unknown>)[IN_BAND_BEFORE_CONTENT] === true;
 }
 

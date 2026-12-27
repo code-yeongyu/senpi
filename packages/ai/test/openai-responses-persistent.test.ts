@@ -120,14 +120,26 @@ it("preserves a metered failure without replaying the request on either transpor
 	expect(http.bodies).toHaveLength(1);
 	for (const message of [ws.result, result]) {
 		expect(message.stopReason).toBe("error");
+		expect(message.rawStopReason).toBe("failed");
 		expect(message.usage.totalTokens).toBe(123);
 	}
+});
+
+it("does not retry when a gateway reports usage only in token details", async () => {
+	const usage = { total_tokens: 0, output_tokens_details: { reasoning_tokens: 12 } };
+	const frame = failed();
+	const { requests, result } = await socketTurn({ ...frame, response: { ...frame.response, usage } });
+	expect(requests).toHaveLength(1);
+	expect(result.usage.reasoning).toBe(12);
+	expect(result.rawStopReason).toBe("failed");
 });
 
 it("does not interpret a local WebSocket callback failure as a provider refusal", async () => {
 	const { result, requests } = await socketTurn(failed(), {
 		onResponse: ({ status }) => {
-			if (status === 101) throw new Error("Unsupported parameter: reasoning.experimental");
+			if (status === 101) {
+				throw Object.assign(new Error("Unsupported parameter: reasoning.experimental"), { status: 400 });
+			}
 		},
 	});
 	expect(requests).toHaveLength(1);
@@ -242,6 +254,7 @@ it.each([
 	refusal,
 	{ param: "tools[2].type", message: "'clock' is not supported" },
 	{ param: "tool_choice.tools[1].type", message: "tool_choice.tools[1].type: unsupported value: 'clock'" },
+	{ param: "tool_choice.tools[1].type", message: "Unsupported value: clock in allowed_tools" },
 ])("preserves active tools during and after a refusal of $param", async (error) => {
 	const requests: unknown[] = [];
 	const send = (reasoning: "persistent" | "max") =>
@@ -272,6 +285,16 @@ it.each([
 	]);
 });
 
+it.each(["gpt-6.3-astra", "gpt-6.3-astra-fast"])("never promotes fixed max to persistent on %s", async (id) => {
+	const { send, bodies } = fixture();
+	const model = { ...astra, id, thinkingLevelMap: { high: "high", xhigh: "xhigh" } };
+	expect(getSupportedThinkingLevels(model)).not.toContain("max");
+	await send([user], { reasoning: "max" }, model);
+	expect(bodies[0]?.reasoning).toMatchObject({ effort: "xhigh" });
+	expect(bodies[0]?.tools).not.toContainEqual({ type: "clock" });
+	expect(getSupportedThinkingLevels(model)).not.toContain("persistent");
+});
+
 it("resolves the fallback level through the model's max mapping", async () => {
 	const { send, bodies } = fixture(Response.json({ error: refusal }, { status: 400 }));
 	const model = { ...astra, thinkingLevelMap: { ...astra.thinkingLevelMap, max: "high" } };
@@ -296,6 +319,21 @@ it.each([
 	["clock", () => sse([{ type: "error", code: "invalid_value", message: "Unsupported tool: clock" }])],
 	["stream parameter", () => sse([{ type: "error", ...refusal }])],
 	["unmetered failure", () => sse([{ type: "response.created", response: { id: "resp_1" } }, failed()])],
+	[
+		"zero usage",
+		() =>
+			sse([
+				{
+					type: "response.failed",
+					response: {
+						status: "failed",
+						output: [],
+						error: refusal,
+						usage: { input_tokens: 0, output_tokens: 0, total_tokens: 0 },
+					},
+				},
+			]),
+	],
 ] as const)("continues at max on a %s refusal without resending timing or losing local tools", async (_, refuse) => {
 	const { send, bodies } = fixture(completed(timing), refuse());
 	const prior = await send([user]);
