@@ -23,21 +23,27 @@ export interface ResizePlacement {
 	left: number;
 }
 
-/** How many screen rows a written row takes once the terminal has wrapped it at `columns`. */
-function wrappedHeight(row: string, columns: number): number {
+/**
+ * How many screen rows a written row takes once the terminal has wrapped it at `columns`: all of it, or up to and with
+ * the character at `cell`. A wide character that does not fit goes to the next row whole.
+ */
+function wrappedHeight(row: string, columns: number, cell = Number.POSITIVE_INFINITY): number {
 	const width = visibleWidth(row);
 	if (width <= columns) return 1;
 	const text = stripTerminalSequences(row);
-	if (text.length === width) return Math.ceil(width / columns);
+	if (text.length === width) return Math.ceil(Math.min(width, cell + 1) / columns);
 	let height = 1;
 	let used = 0;
+	let passed = 0;
 	for (const { segment } of getGraphemeSegmenter().segment(text)) {
+		if (passed > cell) break;
 		const cells = graphemeWidth(segment);
 		if (used + cells > columns) {
 			height++;
 			used = 0;
 		}
 		used += cells;
+		passed += cells;
 	}
 	return height;
 }
@@ -57,7 +63,7 @@ export function occurrences(text: string, part: string): number[] {
 
 /** A cursor past the row's text, or in the last cell with a wrap pending, is clamped rather than wrapped. */
 function wrapsBeforeCursor({ rows, cursorRow, cursorColumn }: PaintedFrame, columns: number): number {
-	return wrappedHeight(rows[cursorRow] ?? "", columns) > 1 ? Math.floor(cursorColumn / columns) : 0;
+	return wrappedHeight(rows[cursorRow] ?? "", columns, cursorColumn) - 1;
 }
 
 /**

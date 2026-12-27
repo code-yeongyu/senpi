@@ -37,6 +37,7 @@ const KITTY_KEYBOARD_PROTOCOL_QUERY = `\x1b[>${DESIRED_KITTY_KEYBOARD_PROTOCOL_F
 
 /** A multiplexer answers from its own memory; without an answer the resize is painted as before. */
 const RESIZED_CURSOR_TIMEOUT_MS = 250;
+const LATE_CURSOR_ANSWER_MS = 1_000;
 const STATUS_REQUEST = "\x1b[5n";
 const STATUS_REPORT = "\x1b[0n";
 
@@ -359,8 +360,10 @@ export class ProcessTerminal implements Terminal {
 		timer: ReturnType<typeof setTimeout>;
 		position?: ScreenPosition;
 	};
-	/** An answer that did not come in time can still come. */
-	private unansweredCursorQuery = false;
+	/** Runs while an answer that did not come in time can still come. */
+	private owedCursorAnswer?: ReturnType<typeof setTimeout>;
+	/** A report whose status has not come yet. */
+	private reportedCursor?: ScreenPosition;
 	readonly readPane = tmuxPaneReader();
 	private forwardingExternalWrite = false;
 	private inputHandler?: (data: string) => void;
@@ -411,11 +414,13 @@ export class ProcessTerminal implements Terminal {
 	 */
 	queryResizedCursor(): Promise<ScreenPosition | undefined> {
 		if (!this.inputHandler) return Promise.resolve(undefined);
+		// A question asked again before its answer leaves that answer owed.
+		if (this.resizedCursorQuery) this.oweCursorAnswer();
 		this.settleResizedCursor();
 		return new Promise((resolve) => {
 			const timer = setTimeout(() => {
 				// With an older answer still missing, one that came alone is this one's: the older is lost.
-				this.unansweredCursorQuery = this.resizedCursorQuery?.position === undefined;
+				if (this.resizedCursorQuery?.position === undefined) this.oweCursorAnswer();
 				this.settleResizedCursor();
 			}, RESIZED_CURSOR_TIMEOUT_MS);
 			this.resizedCursorQuery = { resolve, timer };
@@ -425,29 +430,45 @@ export class ProcessTerminal implements Terminal {
 
 	private settleResizedCursor(): void {
 		const pending = this.resizedCursorQuery;
+		this.reportedCursor = undefined;
 		if (!pending) return;
 		this.resizedCursorQuery = undefined;
 		clearTimeout(pending.timer);
 		pending.resolve(pending.position);
 	}
 
+	/** Expects a late answer for a while. A terminal that never answers must not keep the keys that look like one. */
+	private oweCursorAnswer(): void {
+		clearTimeout(this.owedCursorAnswer);
+		this.owedCursorAnswer = setTimeout(() => {
+			this.owedCursorAnswer = undefined;
+		}, LATE_CURSOR_ANSWER_MS);
+		this.owedCursorAnswer.unref?.();
+	}
+
+	private dropOwedCursorAnswer(): void {
+		clearTimeout(this.owedCursorAnswer);
+		this.owedCursorAnswer = undefined;
+	}
+
 	/**
-	 * Takes the answer to `queryResizedCursor`. Shift+F3 can look like a report for the first row, so the report is the
-	 * last one before the status that ends the answer.
+	 * Takes the answer to `queryResizedCursor`: the last report before the status that ends the answer. Shift+F3 can look
+	 * like a report for the first row, so a report counts only once its status is there.
 	 */
 	private takeCursorReport(sequence: string): boolean {
 		const pending = this.resizedCursorQuery;
+		if (!pending && this.owedCursorAnswer === undefined) return false;
 		if (sequence === STATUS_REPORT) {
-			if (!pending && !this.unansweredCursorQuery) return false;
+			if (pending) pending.position = this.reportedCursor;
+			this.reportedCursor = undefined;
 			// The first of two answers owed belongs to the older question.
-			if (pending && !this.unansweredCursorQuery) this.settleResizedCursor();
-			this.unansweredCursorQuery = false;
+			if (this.owedCursorAnswer !== undefined) this.dropOwedCursorAnswer();
+			else this.settleResizedCursor();
 			return true;
 		}
-		if (!pending && !this.unansweredCursorQuery) return false;
 		const match = /^\x1b\[(\d+);(\d+)R$/.exec(sequence);
 		if (!match) return false;
-		if (pending) pending.position = { row: Number(match[1]), column: Number(match[2]) };
+		this.reportedCursor = { row: Number(match[1]), column: Number(match[2]) };
 		return true;
 	}
 
@@ -642,7 +663,7 @@ export class ProcessTerminal implements Terminal {
 		this.installExternalStderrObserver();
 		this.keyboardNegotiationSettled = !keyboardEnhancementEnabled();
 		this.cursorQueryTimedOut = false;
-		this.unansweredCursorQuery = false;
+		this.dropOwedCursorAnswer();
 		this.discardingPrivateResponse = false;
 		this.inputHandler = onInput;
 		this.resizeHandler = onResize;
@@ -965,6 +986,7 @@ export class ProcessTerminal implements Terminal {
 	}
 
 	stop(): void {
+		this.dropOwedCursorAnswer();
 		this.settleCursorQuery(undefined);
 		this.settleResizedCursor();
 		this.stopExternalStderrObservation?.();

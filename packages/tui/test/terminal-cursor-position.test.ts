@@ -216,6 +216,7 @@ it("goes on asking after an answer that never came or came late (oh-my-openagent
 
 	const alone = terminal.queryResizedCursor();
 	send("\x1b[7;3R\x1b[0n");
+	send("\x1b[1;2R");
 	t.mock.timers.tick(250);
 	assert.deepEqual(await alone, { row: 7, column: 3 });
 
@@ -226,5 +227,26 @@ it("goes on asking after an answer that never came or came late (oh-my-openagent
 	send("\x1b[5;3R\x1b[0n");
 	send("\x1b[9;3R\x1b[0n");
 	assert.deepEqual(await next, { row: 9, column: 3 });
+	assert.deepEqual(input, []);
+});
+
+it("keeps Shift+F3 a key when a terminal never answers (oh-my-openagent#18077)", async (t) => {
+	const { terminal, input, send } = scriptedTerminal(t);
+	const lost = terminal.queryResizedCursor();
+	t.mock.timers.tick(250);
+	assert.equal(await lost, undefined);
+	t.mock.timers.tick(1_000);
+	send("\x1b[1;2R");
+	assert.deepEqual(input, ["\x1b[1;2R"]);
+});
+
+it("gives each question its own answer when one follows before the first is answered (oh-my-openagent#18077)", async (t) => {
+	const { terminal, input, send } = scriptedTerminal(t);
+	const first = terminal.queryResizedCursor();
+	const second = terminal.queryResizedCursor();
+	assert.equal(await first, undefined);
+	send("\x1b[4;3R\x1b[0n");
+	send("\x1b[8;3R\x1b[0n");
+	assert.deepEqual(await second, { row: 8, column: 3 });
 	assert.deepEqual(input, []);
 });

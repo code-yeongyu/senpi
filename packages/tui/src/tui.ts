@@ -2174,10 +2174,12 @@ export abstract class TuiBase extends Container {
 
 	/** The rows on the screen and in the history as they were written last. */
 	#paintedFrame(): PaintedFrame {
+		const cursorLine = this.previousLines[this.hardwareCursorRow] ?? "";
 		return {
 			rows: this.previousLines,
 			cursorRow: this.hardwareCursorRow,
-			cursorColumn: this.#hardwareCursorCol ?? 0,
+			// Without a marker the cursor stays behind the text of the row written last.
+			cursorColumn: this.#hardwareCursorCol ?? Math.min(visibleWidth(cursorLine), this.previousWidth),
 			floor: Math.min(this.#muxLiveStart, this.hardwareCursorRow),
 		};
 	}

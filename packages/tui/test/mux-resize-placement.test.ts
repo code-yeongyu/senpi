@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { Text } from "../src/components/text.ts";
-import { type ScreenPosition, withoutTrailingBlanks } from "../src/resize-placement.ts";
+import { placeAfterResize, type ScreenPosition, withoutTrailingBlanks } from "../src/resize-placement.ts";
 import { TUI } from "../src/tui.ts";
 import { TuiAltScreen } from "../src/tui-alt-screen.ts";
 import {
@@ -229,5 +229,40 @@ describe("spaces at the end of a row", () => {
 			"plain",
 		])
 			assert.equal(withoutTrailingBlanks(row), row);
+	});
+});
+
+describe("a cursor in a row that wraps", () => {
+	for (const [name, last, cursorColumn, columns, reported] of [
+		["with the wrap still pending", "0123456789", 10, 5, { row: 5, column: 5 }],
+		["on a wide character that wraps early", "aaaa한글", 4, 5, { row: 4, column: 1 }],
+	] as const) {
+		it(`finds the first row ${name}`, () => {
+			const above = reported.row === 5 ? ["L00", "L01", "L02"] : ["L00", "L01"];
+			const rows = [...above, last];
+			const frame = { rows, cursorRow: above.length, cursorColumn, floor: 0 };
+			assert.deepEqual(placeAfterResize(frame, reported, columns, 10, rows), { next: 0, screenRow: 0, left: 0 });
+		});
+	}
+
+	it("is behind the text when the frame marks no cursor", async () => {
+		const terminal = new HeldPaneTerminal(80, 12);
+		const ui = new TUI(terminal, muxOptions());
+		const content = new StaticComponent();
+		content.lines = ["L00", "L01", "L02", `T${"x".repeat(70)}`];
+		ui.addChild(content);
+		ui.start();
+		try {
+			await terminal.waitForRender();
+			content.lines = ["L00", "L01", "L02", "T"];
+			terminal.resize(20, 12);
+			ui.renderNow();
+			terminal.answer({ row: 7, column: 12 });
+			await terminal.waitForRender();
+			assert.equal(terminal.getScrollBuffer().filter((row) => row === "L00").length, 1);
+			assert.equal(terminal.getScrollBuffer().filter((row) => row === "L02").length, 1);
+		} finally {
+			ui.stop();
+		}
 	});
 });
