@@ -21,7 +21,8 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { spawnWithPrivateFds } from "../../private-fd-spawn.ts";
 import { randomUUID } from "node:crypto";
 import { open } from "node:fs/promises";
-import { waitForStartTime } from "../../utils/process-identity.ts";
+import { recordExactStart } from "../../utils/process-exact-start.ts";
+import { type DaemonPidFile, waitForStartTime } from "../../utils/process-identity.ts";
 import { generationPaths, type HostDaemonPaths } from "./host-daemon-paths.ts";
 import { type HostRegistration, writeGenerationRecord, writeHostRegistration } from "./host-daemon-registration.ts";
 import {
@@ -68,7 +69,7 @@ export async function startSuccessor(context: {
 	paths: HostDaemonPaths;
 	host: HostProtocolInfo;
 	/** The predecessor's proven identity; `undefined` when nothing proves it, and then it is never signalled. */
-	owner: { readonly pid: number } | undefined;
+	owner: DaemonPidFile | undefined;
 	/** Asked once the successor owns the socket: the drain request is sent only when it answers true. */
 	drainGate?: () => Promise<boolean>;
 	/** The grant the running host issued for this handoff; the drain presents it instead of a signal (senpi#7044). */
@@ -173,7 +174,7 @@ export async function startSuccessor(context: {
 		if (child.pid === undefined) throw new Error("failed to spawn the successor generation");
 		const processStartTime = (await waitForStartTime(child.pid, 10_000).catch(() => undefined)) ?? null;
 		const registration = {
-			record: { pid: child.pid, processStartTime },
+			record: { pid: child.pid, processStartTime, ...recordExactStart(child.pid) },
 			socket: options.socket,
 			instanceId,
 			generation,
@@ -227,7 +228,7 @@ export async function startSuccessor(context: {
 		// when a record proved its pid. A predecessor that exited on its own in the meantime is already
 		// drained, and the handoff it was being asked to make room for has already happened.
 		if (owner !== undefined && (drainGate === undefined || (await drainGate())))
-			await requestPredecessorDrain({ pid: owner.pid, host, admission, socket: options.socket });
+			await requestPredecessorDrain({ owner, host, admission, socket: options.socket });
 		return {
 			action: "handoff",
 			pid: child.pid,

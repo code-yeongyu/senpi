@@ -98,7 +98,7 @@ export async function consumeStopIntent(
 	return intent;
 }
 
-async function clearStopIntent(generation: HostGenerationPaths): Promise<void> {
+export async function clearStopIntent(generation: HostGenerationPaths): Promise<void> {
 	await rm(generation.stopIntentFile, { force: true }).catch(() => undefined);
 }
 

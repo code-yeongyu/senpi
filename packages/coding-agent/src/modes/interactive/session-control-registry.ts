@@ -21,6 +21,7 @@ import { engineBuildIdentity } from "../../core/engine-build-identity.ts";
 import { createDaemonDirectories, createHostDaemonPaths, type HostDaemonPaths } from "../rpc/host-daemon-paths.ts";
 import { isNodeErrorCode } from "../rpc/host-ensure-stop.ts";
 import { thisProcessStartTime, writeHostRegistration } from "../rpc/host-daemon-registration.ts";
+import { recordExactStart } from "../../utils/process-exact-start.ts";
 import { acquireHostEnsureLock } from "../rpc/host-ensure-lock.ts";
 import { type TuiEndpointSession, writeTuiSessionRecord } from "../rpc/host-tui-session-record.ts";
 import { MAX_SOCKET_PATH_BYTES } from "../rpc/socket-ownership.ts";
@@ -107,7 +108,11 @@ export async function registerTuiEndpoint(options: {
 		await writeHostRegistration(
 			paths,
 			{
-				record: { pid: process.pid, processStartTime: await thisProcessStartTime() },
+				record: {
+					pid: process.pid,
+					processStartTime: await thisProcessStartTime(),
+					...recordExactStart(process.pid),
+				},
 				socket: options.socket,
 				instanceId: options.instanceId,
 				generation: 0,

@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { HostEnsureRefusedError } from "../src/modes/rpc/host-decision.ts";
 import { ensureHost } from "../src/modes/rpc/host-ensure.ts";
 import { stopHost } from "../src/modes/rpc/host-stop.ts";
+import { recordExactStart } from "../src/utils/process-exact-start.ts";
 import { processMatchesPidFile, readProcessStartTime } from "../src/utils/process-identity.ts";
 import {
 	ensureFixtureHost,
@@ -195,6 +196,7 @@ async function registerManagedHost(qa: Sandbox): Promise<{ pid: number; instance
 		`${JSON.stringify({
 			pid,
 			processStartTime: await startTimeOf(pid),
+			...recordExactStart(pid),
 			instance_id: instanceId,
 			generation: 0,
 			socket: qa.socket,

@@ -8,6 +8,7 @@ import { open, readFile } from "node:fs/promises";
 import { keepPreviousDaemonLog } from "./host-daemon-log.ts";
 import { hostLogPrefix, prefixLines } from "./host-supervisor-log.ts";
 import { engineBuildIdentity } from "../../core/engine-build-identity.ts";
+import { recordExactStart } from "../../utils/process-exact-start.ts";
 import { type DaemonPidFile, readProcessStartTime, waitForStartTime } from "../../utils/process-identity.ts";
 import { generationPaths, type HostDaemonPaths } from "./host-daemon-paths.ts";
 import { clearHostRegistration, writeHostRegistration } from "./host-daemon-registration.ts";
@@ -177,7 +178,7 @@ export async function startHost(
 		// registered WITHOUT an ownership guard instead of being torn down for a starved probe. A
 		// guard-less record never claims ownership and never authorizes a signal - every later caller
 		// reads it as unknown - so the worst case is a fresh host next time, not a killed healthy one.
-		pidFile = { pid: child.pid, processStartTime: processStartTime ?? null };
+		pidFile = { pid: child.pid, processStartTime: processStartTime ?? null, ...recordExactStart(child.pid) };
 		await writeStartupIntent(paths.dir, {
 			attempt: attempt.binding.attempt,
 			instanceId,

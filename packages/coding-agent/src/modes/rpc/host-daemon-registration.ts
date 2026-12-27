@@ -244,7 +244,7 @@ export async function releaseRegistrationPointer(paths: HostDaemonPaths, instanc
 export async function provenOwner(
 	registered: RegisteredHost | undefined,
 	socket: string,
-): Promise<{ pid: number; processStartTime: string; instanceId: string } | undefined> {
+): Promise<(DaemonPidFile & { processStartTime: string; instanceId: string }) | undefined> {
 	const record = registered?.record;
 	if (!record) return undefined;
 	if (registered?.socket !== undefined && !sameEndpoint(registered.socket, socket)) return undefined;
@@ -257,7 +257,13 @@ export async function provenOwner(
 		if (error instanceof ProcessIdentityUnreadableError) logUnknownHostIdentity("host.pid", identity.pid);
 		return false;
 	});
-	return proven ? { ...identity, instanceId: registered.instanceId } : undefined;
+	return proven
+		? {
+				...identity,
+				...(record.exactStart !== undefined && { exactStart: record.exactStart }),
+				instanceId: registered.instanceId,
+			}
+		: undefined;
 }
 
 /**

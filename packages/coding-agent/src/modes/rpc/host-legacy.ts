@@ -37,6 +37,7 @@ import { handoffSupport } from "./host-decision.ts";
 import { requestHandoffAdmission } from "./host-handoff-admission-request.ts";
 import { probeProtocolInfo, probeSessionCount } from "./host-probe.ts";
 import { logUnknownHostIdentity } from "./host-supervisor-log.ts";
+import { provesHost, signalProven } from "./host-signal-proof.ts";
 
 export interface LegacyHost {
 	readonly record: DaemonPidFile;
@@ -163,12 +164,10 @@ export function describeSessions(sessions: number | undefined): string {
  */
 async function askToDrain(host: LegacyHost, support: "admitted" | "legacy"): Promise<string | undefined> {
 	if (support === "legacy") {
-		try {
-			process.kill(host.record.pid, "SIGUSR1");
-		} catch (error: unknown) {
-			if (!(error instanceof Error && "code" in error && error.code === "ESRCH")) throw error;
-		}
-		return undefined;
+		const outcome = await signalProven(host.record.pid, "SIGUSR1", () => provesHost(host.record, host.socket));
+		return outcome === "unproven"
+			? `pid ${host.record.pid} (${host.socket}) cannot be proven to be the process its record names; stop it by hand`
+			: undefined;
 	}
 	const outcome = await requestHandoffAdmission(
 		host.socket,
