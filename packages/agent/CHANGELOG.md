@@ -1,10 +1,12 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.27-11] - 2026-12-27
 
 ### Breaking Changes
 
 ### Added
+
+- A reply that produces 100 empty thinking blocks in a row is stopped with a clear message and retried ([#9881](https://github.com/code-yeongyu/senpi/pull/9881))
 
 ### Changed
 
