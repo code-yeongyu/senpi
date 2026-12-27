@@ -3,7 +3,7 @@ import type { OpenRpcSession } from "./session-registry.ts";
 /** Speculation is bounded independently of the unlimited in-process session registry. */
 const MAX_PARKS = 4;
 /** An owned park may use at most three slots, so a shared park always keeps the fourth. */
-const MAX_OWNED_PARKS = MAX_PARKS - 1;
+const MAX_OWNED_PARKS = 3;
 const PARK_TTL_MS = 60_000;
 /** Let the claim reply and a first command reach the loop before the replacement build starts. */
 const PARK_REPLACEMENT_DELAY_MS = 15;
