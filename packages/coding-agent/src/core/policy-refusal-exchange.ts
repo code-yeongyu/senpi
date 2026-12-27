@@ -1,5 +1,5 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import { isClassifierRefusal } from "@earendil-works/pi-ai";
+import { type AssistantMessage, isClassifierRefusal } from "@earendil-works/pi-ai";
 import type { ContextEditEntryDraft } from "./extensions/types.ts";
 
 function isExchangeMessage(message: AgentMessage): boolean {
@@ -13,6 +13,16 @@ function isExchangeMessage(message: AgentMessage): boolean {
 function opensTurn(message: AgentMessage, turnEnded: boolean): boolean {
 	if (message.role === "user") return true;
 	return message.role === "custom" && turnEnded;
+}
+
+/**
+ * Whether `message` ends its turn. An error or an abort without any content answered nothing: nobody knows yet whether
+ * the provider accepts that input, so a wake behind it joins the same turn (senpi#7989).
+ */
+function answers(message: AssistantMessage): boolean {
+	if (message.stopReason === "toolUse") return false;
+	if (message.stopReason !== "error" && message.stopReason !== "aborted") return true;
+	return isClassifierRefusal(message) || message.content.some((part) => part.type !== "text" || part.text !== "");
 }
 
 interface Turn {
@@ -34,7 +44,7 @@ function turnsOf(messages: readonly AgentMessage[]): Turn[] {
 			turnEnded = false;
 		} else if (message.role === "assistant") {
 			refused ||= isClassifierRefusal(message);
-			turnEnded = message.stopReason !== "toolUse";
+			turnEnded = answers(message);
 		} else if (message.role === "compactionSummary") {
 			// What the summary replaced has ended; a wake kept right behind it is the input of its own turn.
 			turnEnded = true;
@@ -42,13 +52,6 @@ function turnsOf(messages: readonly AgentMessage[]): Turn[] {
 	}
 	turns.push({ start, end: messages.length, refused });
 	return turns;
-}
-
-/** The wakes that opened the turn at `start`: several can be delivered as one input. */
-function inputEnd(messages: readonly AgentMessage[], start: number): number {
-	let end = start;
-	while (messages[end]?.role === "custom") end++;
-	return end;
 }
 
 /**
@@ -61,10 +64,14 @@ export function refusedTurnIndexes(messages: readonly AgentMessage[]): ReadonlyS
 	const indexes = new Set<number>();
 	for (const turn of turnsOf(messages)) {
 		if (!turn.refused) continue;
-		const answered = inputEnd(messages, turn.start);
+		// Wakes are input while nothing has answered: at the start of their turn, and behind an unanswered one.
+		let wakesAreInput = messages[turn.start]?.role === "custom";
 		for (let index = turn.start; index < turn.end; index++) {
 			const message = messages[index];
-			if (message && (index < answered || isExchangeMessage(message))) indexes.add(index);
+			if (!message) continue;
+			if (message.role === "assistant") wakesAreInput = message.stopReason !== "toolUse" && !answers(message);
+			else if (message.role !== "custom") wakesAreInput = false;
+			if (isExchangeMessage(message) || (message.role === "custom" && wakesAreInput)) indexes.add(index);
 		}
 	}
 	return indexes;

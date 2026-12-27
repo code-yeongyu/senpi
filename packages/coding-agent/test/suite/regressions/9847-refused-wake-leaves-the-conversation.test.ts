@@ -14,6 +14,8 @@ const refusal = () =>
 		stopDetails: { type: "refusal" as const },
 	});
 
+type Response = Parameters<Harness["setResponses"]>[0][number];
+
 const harnesses: Harness[] = [];
 const unhandled: unknown[] = [];
 const onUnhandled = (reason: unknown) => void unhandled.push(reason);
@@ -25,7 +27,7 @@ afterEach(() => {
 	while (harnesses.length > 0) harnesses.pop()?.cleanup();
 });
 
-async function sessionWithTask(...responses: Parameters<Harness["setResponses"]>[0]): Promise<Harness> {
+async function sessionWithTask(...responses: Response[]): Promise<Harness> {
 	process.on("unhandledRejection", onUnhandled);
 	const harness = await createHarness({
 		persistSession: true,
@@ -78,6 +80,32 @@ describe("a refused turn that a wake started (senpi#9847)", () => {
 		expect(last).not.toContain("flagged wake");
 		expect(await reopened(harness)).not.toContain("flagged wake");
 		expect(unhandled).toEqual([]);
+	});
+
+	it.each([
+		{ name: "a provider error", stopReason: "error" as const, errorMessage: "529 overloaded" },
+		{ name: "an abort", stopReason: "aborted" as const, errorMessage: "Request was aborted" },
+	])("takes a person's message with it that met $name before the wake", async ({ stopReason, errorMessage }) => {
+		const refuseFlagged: Response = (context) =>
+			context.messages.some((message) => getMessageText(message) === "flagged request")
+				? refusal()
+				: fauxAssistantMessage("fine again");
+		const harness = await sessionWithTask(
+			fauxAssistantMessage("", { stopReason, errorMessage }),
+			refuseFlagged,
+			refuseFlagged,
+			refuseFlagged,
+		);
+		await harness.session.prompt("flagged request");
+
+		await wake(harness, "first wake");
+		await wake(harness, "second wake");
+		await harness.session.prompt("a new question");
+
+		const conversation = ["the task", "step one", "second wake", "fine again", "a new question"];
+		expect(requestTexts(harness).at(-1)).toEqual(conversation);
+		expect(await reopened(harness)).toEqual([...conversation, "fine again"]);
+		expect(harness.session.holds).toEqual([]);
 	});
 
 	it("takes tool calls of the refused turn with it, and a message sent inside a turn opens none", async () => {
