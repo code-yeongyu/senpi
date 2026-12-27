@@ -23,7 +23,10 @@ export const lineBytes = (line: string | UnbuiltLine): number =>
 export type QueueEntry = {
 	line: string | UnbuiltLine;
 	bytes: number;
+	/** Names the session's message while this is its newest update. */
 	key?: string;
+	/** An update of a streaming message; it stays one when a newer update takes `key` from it. */
+	readonly update?: boolean;
 	/**
 	 * The record with its cumulative snapshot fields blanked (delta kept). When a
 	 * later record with the same key supersedes this one, the entry is rewritten to
@@ -75,16 +78,25 @@ export class SocketEventQueue {
 		if (!isBarrier(item)) this.charged += item.bytes;
 	}
 
-	/** The next record when nothing waits behind it: a newer one may still take its place as the whole message. */
-	get soleEntry(): QueueEntry | undefined {
-		const [item] = this.items;
-		return this.items.length === 1 && item !== undefined && !isBarrier(item) ? item : undefined;
-	}
-
-	shift(): QueueItem | undefined {
-		const item = this.items.shift();
-		if (item !== undefined && !isBarrier(item)) this.charged -= item.bytes;
-		return item;
+	/**
+	 * Takes the first record that may be written now, or answers how long until one may. An update waits for
+	 * `waitMs(update)`, and only updates of other sessions pass it: any other record behind it sends it out first.
+	 */
+	next(
+		waitMs: (update: QueueEntry) => number,
+	): { readonly item: QueueItem } | { readonly waitMs: number } | undefined {
+		const fixed = this.items.findLastIndex((item) => isBarrier(item) || !item.update);
+		let soonest = Number.POSITIVE_INFINITY;
+		for (const [index, item] of this.items.entries()) {
+			const wait = index > fixed && !isBarrier(item) && item.key !== undefined ? waitMs(item) : 0;
+			if (wait <= 0) {
+				this.items.splice(index, 1);
+				if (!isBarrier(item)) this.charged -= item.bytes;
+				return { item };
+			}
+			soonest = Math.min(soonest, wait);
+		}
+		return this.items.length === 0 ? undefined : { waitMs: soonest };
 	}
 
 	/** A record takes its place ahead of `before` while that is still queued, else the tail. */

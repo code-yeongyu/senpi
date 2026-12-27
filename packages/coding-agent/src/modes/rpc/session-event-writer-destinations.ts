@@ -111,7 +111,7 @@ export abstract class SessionEventWriterDestinations extends SessionEventWriterR
 				registered.actor.enqueue(
 					// Only an update can still be written as its change alone; every other record is written as it is.
 					superseded === undefined ? lineText(out.line) : out.line,
-					superseded && MESSAGE_KEY,
+					superseded && `${MESSAGE_KEY}:${sessionId}`,
 					out.undelivered,
 					superseded && serializeJsonLine(superseded),
 					isCorrelatedReply(tagged),

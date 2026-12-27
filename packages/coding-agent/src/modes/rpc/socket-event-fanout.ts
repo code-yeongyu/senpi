@@ -73,8 +73,8 @@ export class SocketEventSinkActor {
 	/** The attach frame in flight, charged against the budget until the sink accepted it. */
 	private frameBytes = 0;
 	private readonly stopped = new AbortController();
-	/** Before this instant (`performance.now()`) another whole message waits for a newer one. */
-	private nextWholeAt = 0;
+	/** Per session: before this instant (`performance.now()`) another whole message waits for a newer one. */
+	private readonly nextWholeAt = new Map<string, number>();
 	/** Ends such a wait: another record is queued, or the connection ends. */
 	private endWait?: () => void;
 	private finishing = false;
@@ -173,6 +173,7 @@ export class SocketEventSinkActor {
 			line,
 			bytes,
 			key,
+			update: key !== undefined,
 			demotedLine,
 			onWritten,
 			reply,
@@ -315,10 +316,16 @@ export class SocketEventSinkActor {
 		}
 	}
 
-	/** How long the next record has to wait because it is a whole message that came too soon after the last one. */
-	private get waitForNewerMs(): number {
-		const next = this.queue.soleEntry;
-		return next?.demotedLine === undefined || this.finishing ? 0 : this.nextWholeAt - performance.now();
+	/** How long `update` waits because a whole message of its session went out too shortly before it. */
+	private waitForNewerMs(update: QueueEntry): number {
+		if (update.key === undefined || update.bytes < PACED_FROM_BYTES || this.finishing) return 0;
+		return (this.nextWholeAt.get(update.key) ?? 0) - performance.now();
+	}
+
+	private noteWhole(key: string, bytes: number): void {
+		const now = performance.now();
+		for (const [session, at] of this.nextWholeAt) if (at <= now) this.nextWholeAt.delete(session);
+		this.nextWholeAt.set(key, now + Math.min(bytes / WHOLE_MESSAGE_BYTES_PER_MS, WHOLE_MESSAGE_WAIT_MAX_MS));
 	}
 
 	private async waitForNewer(waitMs: number): Promise<void> {
@@ -340,13 +347,13 @@ export class SocketEventSinkActor {
 		this.draining = (async () => {
 			try {
 				while (!this.closed && this.queue.length > 0) {
-					const waitMs = this.waitForNewerMs;
-					if (waitMs > 0) {
-						await this.waitForNewer(waitMs);
+					const next = this.queue.next((update) => this.waitForNewerMs(update));
+					if (next === undefined) break;
+					if ("waitMs" in next) {
+						await this.waitForNewer(next.waitMs);
 						continue;
 					}
-					const item = this.queue.shift();
-					if (item === undefined) break;
+					const { item } = next;
 					if (isBarrier(item)) {
 						// Dequeued, the entry is neither queued nor the attempt, so nothing else ends it: its barrier
 						// (a stale recovery's fresh cut included) ends here whatever deliver returned or threw.
@@ -358,9 +365,7 @@ export class SocketEventSinkActor {
 						continue;
 					}
 					const live = () => !this.closed && (item.held?.() ?? true) && (item.current?.() ?? true);
-					if (item.demotedLine !== undefined && item.bytes >= PACED_FROM_BYTES)
-						this.nextWholeAt =
-							performance.now() + Math.min(item.bytes / WHOLE_MESSAGE_BYTES_PER_MS, WHOLE_MESSAGE_WAIT_MAX_MS);
+					if (item.key !== undefined && item.bytes >= PACED_FROM_BYTES) this.noteWhole(item.key, item.bytes);
 					if (item.prepare === undefined) {
 						const written = live();
 						if (written) await this.write(lineText(item.line));

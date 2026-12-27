@@ -134,3 +134,55 @@ it("builds the text of a large update only if that update goes out whole", async
 	expect(sent.filter((line) => line.length > LARGE)).toHaveLength(2);
 	writer.unregisterConnection("slow");
 });
+
+/** Two replies stream over one connection; the desktop app shows several threads that way. */
+async function twoReplies(rounds: number) {
+	const seen: { sessionId: string; index: number; whole: boolean }[] = [];
+	const writer = new SessionEventWriter(() => {});
+	writer.registerConnection("app", {
+		writeRaw: (line) => {
+			const { type, sessionId, message, assistantMessageEvent } = JSON.parse(line);
+			if (type === "message_update")
+				seen.push({ sessionId, index: assistantMessageEvent.contentIndex, whole: message !== null });
+		},
+		waitForBackpressure: async () => {},
+	});
+	const send = (sessionId: string, contentIndex: number, bytes: number) =>
+		writer.enqueue(sessionId, {
+			type: "message_update",
+			message: { role: "assistant", content: [{ type: "thinking", thinking: "x".repeat(bytes) }] },
+			assistantMessageEvent: { type: "thinking_end", contentIndex },
+		});
+	for (const id of ["a", "b"]) writer.attachConnectionToSession("app", id);
+	for (let index = 0; index < rounds; index++) {
+		send("a", index, LARGE);
+		send("b", index, LARGE);
+		await vi.advanceTimersByTimeAsync(20);
+	}
+	return { writer, send, seen, of: (id: string) => seen.filter(({ sessionId }) => sessionId === id) };
+}
+
+it("keeps two sessions on one connection apart: each gets every change and its own newest update whole", async () => {
+	const { writer, of } = await twoReplies(30);
+	await vi.advanceTimersByTimeAsync(1_000);
+
+	for (const id of ["a", "b"]) {
+		expect(of(id).map(({ index }) => index)).toEqual(Array.from({ length: 30 }, (_, index) => index));
+		expect(of(id)[0]?.whole).toBe(true);
+		expect(of(id).at(-1)?.whole).toBe(true);
+		expect(of(id).filter(({ whole }) => whole).length).toBeLessThanOrEqual(8);
+	}
+	writer.unregisterConnection("app");
+});
+
+it("doesn't make a small update of one session wait for a large one of another", async () => {
+	const { writer, send, of } = await twoReplies(2);
+	send("c", 0, 100);
+	writer.attachConnectionToSession("app", "c");
+	send("c", 1, 100);
+	await vi.advanceTimersByTimeAsync(0);
+
+	expect(of("c").at(-1)).toEqual({ sessionId: "c", index: 1, whole: true });
+	expect(of("a").at(-1)?.index).toBe(0);
+	writer.unregisterConnection("app");
+});
