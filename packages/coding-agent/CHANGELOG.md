@@ -1,14 +1,18 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.27-14] - 2026-12-27
 
 ### Breaking Changes
 
 ### Added
 
+- Extensions are told with `session_switch_failed` when an announced session switch is refused or fails and the session stays open ([#9890](https://github.com/code-yeongyu/senpi/pull/9890)) ([#9890](https://github.com/code-yeongyu/senpi/pull/9890))
+
 ### Changed
 
 ### Fixed
+
+- Requests in long sessions no longer slow down with every message: a token estimate is kept with its message instead of being checked against the full text. ([#9886](https://github.com/code-yeongyu/senpi/pull/9886))
 
 ### Removed
 

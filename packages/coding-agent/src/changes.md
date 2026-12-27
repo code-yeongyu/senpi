@@ -1,3 +1,39 @@
+## 2026-12-25 - `SessionSwitchFailedEvent` is exported (senpi#9890)
+
+### What changed
+
+- `packages/coding-agent/src/index.ts`: exports the event type.
+
+### Why
+
+- Extensions type their handlers with it.
+
+### Why an extension could not handle it
+
+- It is the package's public entry.
+
+### Expected merge conflict zones
+
+- LOW: the list of exported event types.
+
+## 2026-12-25 - Extensions get an estimate that always reads its message (senpi#9886)
+
+### What changed
+
+- `packages/coding-agent/src/index.ts`: the exported `estimateTokens` is the plain reading, not the one core keeps with the message.
+
+### Why
+
+- An extension may edit its own messages freely, without saying so.
+
+### Why an extension could not handle it
+
+- It is the public export.
+
+### Expected merge conflict zones
+
+- LOW: one export line.
+
 ## 2026-12-25 - The binary registers provider loaders (senpi#9887)
 
 ### What changed
