@@ -108,7 +108,9 @@ export function foldSeededBlock(
 			return seedBlock(draft, event.block);
 	}
 	if (!old) throw new CompactTransitionError("unknown_block", `${event.contentIndex}`);
-	if (old.phase !== "open") throw new CompactTransitionError("invalid_phase", old.phase);
+	// Metadata alone amends an ended block: the agent loop times a thinking block right after its end (#9853).
+	if (old.phase !== "open" && !(old.phase === "ended" && event.type === "message_block_metadata"))
+		throw new CompactTransitionError("invalid_phase", old.phase);
 	switch (event.type) {
 		case "text_delta":
 		case "thinking_delta":

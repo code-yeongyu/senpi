@@ -132,6 +132,27 @@ it.each([
 	expect(await owner.view()).toEqual(before);
 });
 
+// senpi#9853: the agent loop stamps `endedAt` right after `thinking_end`, before the tool call that follows.
+it("T6 takes the time a thinking block ended after its end, and nothing else", async () => {
+	await using owner = await seededOwner();
+	const { partial } = owner;
+	partial.content.push({ type: "thinking", thinking: "why" });
+	owner.push({ type: "thinking_start", contentIndex: 0, partial });
+	owner.control({ type: "message_block_metadata", contentIndex: 0, startedAt: 1 });
+	owner.push({ type: "thinking_end", contentIndex: 0, content: "why", partial });
+	owner.control({ type: "message_block_metadata", contentIndex: 0, startedAt: 1, endedAt: 2 });
+	const ended = await owner.view();
+	expect(ended.messages[0]).toMatchObject({
+		message: { content: [{ type: "thinking", thinking: "why", startedAt: 1, endedAt: 2 }] },
+	});
+	for (const event of [
+		{ type: "thinking_delta", contentIndex: 0, offset: 3, delta: "?" },
+		{ type: "thinking_end", contentIndex: 0, block: { type: "thinking", thinking: "again" } },
+	] as const)
+		expect(() => owner.accept(event)).toThrow(expect.objectContaining({ reason: "invalid_phase" }));
+	expect(await owner.view()).toEqual(ended);
+});
+
 it("T6 rejects deltas after block end and invalid parse frontiers", async () => {
 	await using owner = await seededOwner();
 	const { partial } = owner;
