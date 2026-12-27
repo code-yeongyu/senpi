@@ -554,6 +554,8 @@ function computeEstimateTokens(message: AgentMessage, stringMetrics?: StringMetr
 		}
 		case "configurationUpdate":
 			return 0;
+		default:
+			return Math.ceil(resolvedJsonChars(message, false, stringMetrics) / 4);
 	}
 }
 

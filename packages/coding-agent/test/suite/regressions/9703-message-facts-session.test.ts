@@ -190,6 +190,10 @@ async function runSequence(seed: number): Promise<Set<string>> {
 		await steps[name]?.();
 		expectFresh(session.messages, `seed ${seed}, step ${step}: ${name}`);
 		expectFresh((await sessionManager.buildSessionContext()).messages, `seed ${seed}, step ${step}: persisted`);
+		expectFresh(
+			sessionManager.getBranchStructure().flatMap((entry) => (entry.type === "message" ? [entry.message] : [])),
+			`seed ${seed}, step ${step}: ${name}, mirrored`,
+		);
 	}
 	expect(failures).toEqual([]);
 	return taken;

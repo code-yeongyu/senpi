@@ -43,17 +43,20 @@ export function cjkExtraChars(text: string): number {
 }
 
 /** {@link cjkExtraChars} over every string and object key `JSON.stringify(value)` would carry. */
-function cjkExtraCharsIn(value: unknown): number {
+function cjkExtraCharsIn(value: unknown, seen: Set<object> = new Set()): number {
 	if (typeof value === "string") return cjkExtraChars(value);
 	if (typeof value !== "object" || value === null) return 0;
+	if (seen.has(value)) return 0;
+	seen.add(value);
 	let extra = 0;
 	if (Array.isArray(value)) {
-		for (const item of value) extra += cjkExtraCharsIn(item);
-		return extra;
+		for (const item of value) extra += cjkExtraCharsIn(item, seen);
+	} else {
+		for (const [key, field] of Object.entries(value)) {
+			if (field !== undefined) extra += cjkExtraChars(key) + cjkExtraCharsIn(field, seen);
+		}
 	}
-	for (const [key, field] of Object.entries(value)) {
-		if (field !== undefined) extra += cjkExtraChars(key) + cjkExtraCharsIn(field);
-	}
+	seen.delete(value);
 	return extra;
 }
 
@@ -90,6 +93,8 @@ function cjkExtraCharsOfMessage(message: AgentMessage): number {
 			return cjkExtraCharsIn(message.summary);
 		case "configurationUpdate":
 			return 0;
+		default:
+			return cjkExtraCharsIn(message);
 	}
 }
 

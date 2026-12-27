@@ -61,6 +61,7 @@ export function bodyReturned() {
   if (!released) return
   released = false
   known = nothing
+  mirrorKnown = nothing
 }
 
 /** A resolved secret is rewritten in every message an event carries, and so in the content the mirror shares. */
@@ -97,12 +98,12 @@ export function totalOfMessage() {
   actual = held()
 }
 
-/** The mirror's copy is priced only while it holds its text: a released entry is read through a materialized copy. */
+/** The mirror's copy shares the message's container, so it is priced at the version the message holds now. */
 export function totalOfMirror() {
-  if (phase !== "committed" || released) return
-  if (mirrorKnown === nothing) mirrorKnown = text
+  if (phase !== "committed") return
+  if (mirrorKnown === nothing) mirrorKnown = held()
   used = mirrorKnown
-  actual = text
+  actual = held()
 }
 
 export function totalOfClone() {

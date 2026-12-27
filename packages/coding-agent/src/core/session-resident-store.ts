@@ -310,36 +310,53 @@ export class ResidentStringStore {
 	 * directory: their tokens stay in the message, which must then not reach a consumer. Another process that opens the
 	 * session removes the directory under a live one (senpi#1631).
 	 */
-	materializeInPlace(messages: readonly object[]): ReadonlySet<string> {
+	materializeInPlace(
+		messages: readonly object[],
+		onEdited: (message: object) => void = messageEdited,
+	): ReadonlySet<string> {
 		const missing = new Set<string>();
-		this._hydrateInPlace(messages, (text) =>
-			this.materializeString(text, (id) => {
-				if (id.startsWith(PAGE_ID_MARK)) throw new Error(PAGED_BODY_READ_ERROR);
-				missing.add(id);
-				return undefined;
-			}),
+		this._hydrateInPlace(
+			messages,
+			(text) =>
+				this.materializeString(text, (id) => {
+					if (id.startsWith(PAGE_ID_MARK)) throw new Error(PAGED_BODY_READ_ERROR);
+					missing.add(id);
+					return undefined;
+				}),
+			onEdited,
 		);
 		return missing;
 	}
 
 	/** `materializeInPlace` for strings that are back in memory: it reads no blob. Returns the ids still missing. */
-	hydrateFromMemory(messages: readonly object[]): ReadonlySet<string> {
+	hydrateFromMemory(
+		messages: readonly object[],
+		onEdited: (message: object) => void = messageEdited,
+	): ReadonlySet<string> {
 		const missing = new Set<string>();
-		this._hydrateInPlace(messages, (text) => {
-			if (!text.startsWith(RESIDENT_STRING_PREFIX)) return text;
-			const id = text.slice(RESIDENT_STRING_PREFIX.length);
-			const resident = this.strings.get(id);
-			if (resident === undefined) missing.add(id);
-			return resident ?? text;
-		});
+		this._hydrateInPlace(
+			messages,
+			(text) => {
+				if (!text.startsWith(RESIDENT_STRING_PREFIX)) return text;
+				const id = text.slice(RESIDENT_STRING_PREFIX.length);
+				const resident = this.strings.get(id);
+				if (resident === undefined) missing.add(id);
+				return resident ?? text;
+			},
+			onEdited,
+		);
 		return missing;
 	}
 
-	private _hydrateInPlace(messages: readonly object[], hydrate: (text: string) => string): void {
+	private _hydrateInPlace(
+		messages: readonly object[],
+		hydrate: (text: string) => string,
+		onEdited: (message: object) => void,
+	): void {
 		for (const message of messages) {
 			walkStrings(message, "hydrate", (text) => {
 				const hydrated = hydrate(text);
-				if (hydrated !== text) messageEdited(message);
+				if (hydrated !== text) onEdited(message);
 				return hydrated;
 			});
 		}

@@ -3273,7 +3273,9 @@ export class AgentSession {
 	): Promise<AgentMessage[]> {
 		// The idle path tokenizes agent.state.messages in place; every provider
 		// request re-hydrates here so tokens can never reach a model.
-		const missing = this.sessionManager.getResidentStore().materializeInPlace(messages);
+		const missing = this.sessionManager
+			.getResidentStore()
+			.materializeInPlace(messages, (message) => this.sessionManager.noteMessageEdited(message));
 		const readable = missing.size === 0 ? messages : await this._restoreForRequest(messages, missing);
 		const shaped = this._requestShapeRecovery.apply(await transform(readable));
 		const model = this.model;
@@ -3975,7 +3977,11 @@ export class AgentSession {
 	private _runtimeMessages(): AgentMessage[] {
 		if (this._runtimeMessagesTokenized) {
 			// What could not be read stays marked: the next provider request restores it (senpi#1631).
-			const missing = this.sessionManager.getResidentStore().materializeInPlace(this.agent.state.messages);
+			const missing = this.sessionManager
+				.getResidentStore()
+				.materializeInPlace(this.agent.state.messages, (message) =>
+					this.sessionManager.noteMessageEdited(message),
+				);
 			this._runtimeMessagesTokenized = missing.size > 0;
 		}
 		return this.agent.state.messages;
@@ -4003,7 +4009,7 @@ export class AgentSession {
 				error = cause;
 			}
 		}
-		const lost = store.hydrateFromMemory(messages);
+		const lost = store.hydrateFromMemory(messages, (message) => this.sessionManager.noteMessageEdited(message));
 		this._sessionLogger.warn("resident_strings_restored", {
 			missing: missing.size,
 			lost: lost.size,

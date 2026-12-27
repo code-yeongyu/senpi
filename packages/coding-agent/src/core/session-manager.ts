@@ -1381,7 +1381,7 @@ export class SessionManager {
 		has: (id: string): boolean => this.entryOrdersById.has(id),
 		values: (): SessionEntry[] => [...this.entryOrdersById.keys()].flatMap((id) => this.byId.get(id) ?? []),
 	};
-	private messageEntryPositions = new WeakMap<AgentMessage, { entryId: string; order: number }>();
+	private messageEntryPositions = new WeakMap<object, { entryId: string; order: number }>();
 	private labelsById: Map<string, string> = new Map();
 	private labelTimestampsById: Map<string, string> = new Map();
 	private leafId: string | null = null;
@@ -2894,7 +2894,7 @@ export class SessionManager {
 	}
 
 	/** `message` was edited in place, and with it the mirror's copy, which shares its content (senpi#2537). */
-	noteMessageEdited(message: AgentMessage): void {
+	noteMessageEdited(message: object): void {
 		messageEdited(message);
 		const position = this.messageEntryPositions.get(message);
 		const entry = position === undefined ? undefined : this.byId.get(position.entryId);
