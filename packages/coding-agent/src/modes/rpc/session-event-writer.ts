@@ -23,6 +23,11 @@ export { MAX_SHARED_STDIO_QUEUE_BYTES, MAX_SHARED_STDIO_QUEUE_RECORDS } from "./
  * by itself: coalescing records from different sessions would obscure the
  * scheduling boundary and violate D9.
  */
+/** A session record the writer hands on: the JSON-normalized object it was given. */
+function isRpcRecord(value: unknown): value is RpcRecord {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 export class SessionEventWriter extends SessionEventWriterDestinations {
 	secretInputRoute(sessionId: string, sealed = false): SecretInputRoute {
 		return this.secretPresentations.route(sessionId, sealed);
@@ -36,7 +41,9 @@ export class SessionEventWriter extends SessionEventWriterDestinations {
 		if (declarationReply(value, undefined) === undefined) return true;
 		if (this.sealedSessions.has(sessionId)) return false;
 		const targetId = this.connectionContext.getStore();
-		const record = normalizeJsonValue(value).value as RpcRecord;
+		const normalized = normalizeJsonValue(value, { trackChanged: false }).value;
+		if (!isRpcRecord(normalized)) throw new TypeError("a session record must be a JSON object");
+		const record = normalized;
 		const isTargeted = this.isTargetedRecord(record);
 		// A stale reply is consumed, not a session failure: the worker still gets its output credit.
 		const current = isTargeted ? this.connectionContext.currentGuard() : undefined;
