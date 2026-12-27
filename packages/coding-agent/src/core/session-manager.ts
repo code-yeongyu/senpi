@@ -1867,7 +1867,16 @@ export class SessionManager {
 			this.loadedBranch = undefined;
 			return;
 		}
-		loaded.entries.push(this.residentStore.materialize(entry));
+		let missing = false;
+		const materialized = this.residentStore.materializeMemory(entry, () => {
+			missing = true;
+			return undefined;
+		});
+		if (missing) {
+			this.loadedBranch = undefined;
+			return;
+		}
+		loaded.entries.push(materialized);
 		loaded.leafId = entry.id;
 		loaded.count += 1;
 		loaded.mutationCount = this.mutationCount + 1;
@@ -2937,7 +2946,7 @@ export class SessionManager {
 	private _commitEntry(residentEntry: SessionEntry): void {
 		this._extendLoadedBranch(residentEntry);
 		if (residentEntry.type === "custom") {
-			this.historyCustomEntries.push(this.residentStore.materialize(residentEntry));
+			this.historyCustomEntries.push(this.residentStore.materializeMemory(residentEntry));
 			const customType: unknown = Reflect.get(residentEntry, "customType");
 			if (typeof customType === "string") this.historyCustomPositions.set(customType, this.fullEntryCount);
 		}

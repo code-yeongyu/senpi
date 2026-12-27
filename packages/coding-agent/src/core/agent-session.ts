@@ -3610,15 +3610,6 @@ export class AgentSession {
 		return { entries: projected, path: draftedPath };
 	}
 
-	/** The boundary's projection: in memory (with its drafts) when every body is held, else a read of the branch. */
-	private async _boundaryProjection(drafts: readonly SessionBoundaryDraft[]): Promise<SessionProjection> {
-		const inMemory = this._previewProjectionInMemory(drafts);
-		if (inMemory !== undefined) return inMemory;
-		return drafts.length === 0
-			? await this.sessionManager.buildSessionProjection()
-			: await (await this._createBoundaryPreviewManager(drafts)).buildSessionProjection();
-	}
-
 	private _getPendingBoundaryMessages(): AgentMessage[] {
 		return [...this.agent.peekQueuedMessages(), ...this._pendingCustomMessages];
 	}
@@ -3643,7 +3634,12 @@ export class AgentSession {
 			held.read?.manager === manager && held.read.leafId === leafId && held.read.entryCount === entryCount;
 		let read = drafts.length === 0 && unchanged ? held.read : undefined;
 		if (read === undefined) {
-			const projection = await this._boundaryProjection(drafts);
+			const inMemory = this._previewProjectionInMemory(drafts);
+			const projection =
+				inMemory ??
+				(drafts.length === 0
+					? await manager.buildSessionProjection()
+					: await (await this._createBoundaryPreviewManager(drafts)).buildSessionProjection());
 			read = { manager, leafId, entryCount, projection, llmMessages: convertToLlm(projection.messages) };
 			if (drafts.length === 0) held.read = read;
 		}
@@ -11736,10 +11732,21 @@ export class AgentSession {
 	}
 
 	/** `structure` (whole projected entries) with its bodies, or undefined when one is only in the session file. */
+	private _runtimeMessagesForPreview(): AgentMessage[] | undefined {
+		if (this._runtimeMessagesTokenized) {
+			const missing = this.sessionManager.getResidentStore().materializeMemoryInPlace(this.agent.state.messages);
+			if (missing.size > 0) return undefined;
+			this._runtimeMessagesTokenized = false;
+		}
+		return this.agent.state.messages;
+	}
+
 	private _withBodiesInMemory(structure: readonly AgentMessage[]): AgentMessage[] | undefined {
 		const store = this.sessionManager.getResidentStore();
+		const runtimeMessages = this._runtimeMessagesForPreview();
+		if (runtimeMessages === undefined) return undefined;
 		const runtimeByEntry = new Map<string, AgentMessage[]>();
-		for (const message of this._runtimeMessages()) {
+		for (const message of runtimeMessages) {
 			const entryId = getSessionContextEntryId(message);
 			if (entryId !== undefined) runtimeByEntry.set(entryId, [...(runtimeByEntry.get(entryId) ?? []), message]);
 		}
@@ -11750,8 +11757,8 @@ export class AgentSession {
 			const position = entryId === undefined ? 0 : (seenPerEntry.get(entryId) ?? 0);
 			if (entryId !== undefined) seenPerEntry.set(entryId, position + 1);
 			let paged = false;
-			const materialized = store.materialize(message, (id) => {
-				if (id.startsWith(PAGE_ID_MARK)) paged = true;
+			const materialized = store.materializeMemory(message, () => {
+				paged = true;
 				return undefined;
 			});
 			if (!paged) return inheritSessionContextEntryId(materialized, message);

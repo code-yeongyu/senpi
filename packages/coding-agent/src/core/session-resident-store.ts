@@ -271,6 +271,31 @@ export class ResidentStringStore {
 	}
 
 	/**
+	 * The same copy with only the strings held in memory: a blob or page token goes to onMissing (or stays a token),
+	 * so this never touches the filesystem. Callers that know every body is resident use it on the session path.
+	 */
+	materializeMemory<T>(value: T, onMissing?: (id: string) => string | undefined): T {
+		if (typeof value === "object" && value !== null && this.tokenFree.has(value)) return value;
+		return transformJson(value, (text) => this.materializeMemoryString(text, onMissing));
+	}
+
+	private materializeMemoryString(text: string, onMissing?: (id: string) => string | undefined): string {
+		if (!text.startsWith(RESIDENT_STRING_PREFIX)) return text;
+		const id = text.slice(RESIDENT_STRING_PREFIX.length);
+		if (id.startsWith(PAGE_ID_MARK)) {
+			if (onMissing) return onMissing(id) ?? text;
+			throw new Error(PAGED_BODY_READ_ERROR);
+		}
+		const resident = this.strings.get(id);
+		if (resident !== undefined) {
+			this.strings.delete(id);
+			this.strings.set(id, resident);
+			return resident;
+		}
+		return onMissing?.(id) ?? text;
+	}
+
+	/**
 	 * Whether `externalize` returned this value without any resident token: it is then the store's
 	 * JSON-normalized copy and `materialize` returns it as is.
 	 */
@@ -325,6 +350,20 @@ export class ResidentStringStore {
 				}),
 			onEdited,
 		);
+		return missing;
+	}
+
+	/** In-place hydration from memory only: no blob is read. Returns the ids still missing. */
+	materializeMemoryInPlace(value: unknown): ReadonlySet<string> {
+		const missing = new Set<string>();
+		if (typeof value === "object" && value !== null)
+			walkStrings(value, "hydrate", (text) =>
+				this.materializeMemoryString(text, (id) => {
+					if (id.startsWith(PAGE_ID_MARK)) throw new Error(PAGED_BODY_READ_ERROR);
+					missing.add(id);
+					return undefined;
+				}),
+			);
 		return missing;
 	}
 
