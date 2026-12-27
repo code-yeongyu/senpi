@@ -1,3 +1,25 @@
+## 2026-12-27 - A session's holder is known by its kernel start stamp (senpi#9680, senpi#9857)
+
+### What changed
+
+- `packages/coding-agent/src/core/session-holders.ts`: holder records and start claims carry `exactStart` beside the wall-clock values. `provesSessionHolder` proves a holder for a take-over.
+- `packages/coding-agent/src/core/session-holder-records.ts`: `provesByStamp` compares the stamp. `provesHolder` asks a record without one by moving it aside: a process that holds the session publishes it again.
+- `packages/coding-agent/src/core/foreign-session-holders.ts`: `stopSessionHolders` takes that proof right before each signal, and sends nothing without it.
+- `packages/coding-agent/src/core/session-start-claim.ts`: `START_CLAIM` is exported for that proof.
+
+### Why
+
+- On Linux, setting the clock moves the boot instant and every observed start time. A running holder then looked like a stranger, and its record was deleted.
+- A take-over signalled the pid of a record that had matched within a few seconds.
+
+### Why an extension could not handle it
+
+- Extensions load after a session is admitted.
+
+### Expected merge conflict zones
+
+- MEDIUM: `stopSessionHolders` and `identityRecord`.
+
 ## 2026-12-27 - A refused turn that a wake started leaves the conversation (senpi#9847)
 
 ### What changed

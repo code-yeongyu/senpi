@@ -83,7 +83,6 @@ export abstract class SessionEventWriterDestinations extends SessionEventWriterR
 			this.fanout.rememberSnapshot(
 				sessionId,
 				tagged,
-				line.text,
 				ready ? async () => serializeJsonLine(await ready()) : placeholderLine,
 			);
 		const copies = new Map<RpcRecord, CompactCopy>();

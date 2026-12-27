@@ -1,3 +1,24 @@
+## 2026-12-27 - A reply of nothing but empty thinking blocks is ended (oh-my-openagent#18035)
+
+### What changed
+
+- `packages/agent/src/empty-thinking-run.ts`: counts the empty thinking blocks in a row and throws at 100. Text, a tool call and thinking with content start the count again.
+- `packages/agent/src/agent-loop.ts`: feeds it every event of a reply. The error ends the reply like a provider failure, so retry and fallback apply.
+- `packages/agent/src/empty-assistant-recovery.ts`: counts as well, because it holds such a reply back until it says something.
+- `packages/agent/src/conformance/loop-core-manifest.ts`: lists the new module.
+
+### Why
+
+- A model produced more than 1,300 empty thinking blocks, and nothing ended the reply.
+
+### Why an extension could not handle it
+
+- Extensions can't end the provider's stream from inside a reply.
+
+### Expected merge conflict zones
+
+- LOW: the event loops of `streamAssistantResponse` and `createRetryingStream`.
+
 ## 2026-12-25 - `sendableReasoning` is exported (senpi#9600)
 
 ### What changed
