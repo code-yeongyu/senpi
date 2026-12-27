@@ -18,7 +18,7 @@ import {
 	resolveCompactionOwner,
 	resolveSystemPromptMode,
 } from "./settings.ts";
-import { loadOverrideSystemPrompt, resolveCustomSystemPrompt } from "./system-prompt.ts";
+import { HOST_TOOL_HANDOFF_NOTE, loadOverrideSystemPrompt, resolveCustomSystemPrompt } from "./system-prompt.ts";
 import { BUILTIN_SDK_TOOLS, canUseTool, HOST_TOOL_DENIAL_HOOKS } from "./tools.ts";
 import { projectTrustFor } from "../../../session-project-trust.ts";
 
@@ -105,6 +105,7 @@ function mapThinkingLevelToEffort(model: Model<Api>, level: ThinkingLevel): Effo
 		case "medium":
 			return "medium";
 		case "high":
+		case "persistent":
 			return "high";
 		case "xhigh":
 			return supportsNativeXhighEffort(model) ? "xhigh" : "max";
@@ -114,7 +115,7 @@ function mapThinkingLevelToEffort(model: Model<Api>, level: ThinkingLevel): Effo
 }
 
 function mapThinkingTokens(reasoning: ThinkingLevel, thinkingBudgets: ThinkingBudgets | undefined): number {
-	const budgetLevel = reasoning === "xhigh" ? "high" : reasoning;
+	const budgetLevel = reasoning === "xhigh" || reasoning === "persistent" ? "high" : reasoning;
 	const customBudget = thinkingBudgets?.[budgetLevel];
 	return typeof customBudget === "number" && Number.isFinite(customBudget) && customBudget > 0
 		? customBudget
@@ -141,29 +142,36 @@ export function buildAnthropicSubscriptionQueryOptions(input: AnthropicSubscript
 	const scope = input.instructionScope ?? loadInstructionScopeFromDisk(cwd, projectTrusted);
 	// The session's own policy (senpi#7944): without `context.files` no AGENTS.md is appended and no setting source loads.
 	const grants = sessionGrantSet(input.streamOptions?.sessionGrants);
+	const toolLessRequest = input.streamOptions?.toolChoice === "none";
+	const offersTools = !toolLessRequest && (input.context.tools?.length ?? 0) > 0;
+	const handoffNote = offersTools ? HOST_TOOL_HANDOFF_NOTE : undefined;
 	const append =
 		mode === "preset-append"
 			? [
 					grantHolds(grants, SESSION_GRANT.contextFiles) ? extractAgentsAppend(cwd, scope) : undefined,
 					extractSkillsAppend(input.context.systemPrompt, cwd, input.sessionId),
 					extractProjectRulesAppend(input.context.systemPrompt),
+					handoffNote,
 				].filter((part): part is string => part !== undefined)
 			: [];
 	const systemPrompt =
 		mode === "preset-append"
 			? { type: "preset" as const, preset: "claude_code" as const, append: append.join("\n\n") || undefined }
-			: mode === "override"
-				? loadOverrideSystemPrompt(providerSettings.systemPromptFile)
-				: resolveCustomSystemPrompt(input.context.systemPrompt);
-	const toolLessRequest = input.streamOptions?.toolChoice === "none";
-	const emptyToolContext = (input.context.tools?.length ?? 0) === 0;
+			: [
+					mode === "override"
+						? loadOverrideSystemPrompt(providerSettings.systemPromptFile)
+						: resolveCustomSystemPrompt(input.context.systemPrompt),
+					handoffNote,
+				]
+					.filter(Boolean)
+					.join("\n\n");
 	const strictMcpConfig = toolLessRequest || (providerSettings.strictMcpConfig ?? !appendSystemPrompt);
 	const senpiOwnsCompaction = resolveCompactionOwner(providerSettings) === "senpi";
 	const claudeAiConnectorsEnabled = resolveClaudeAiConnectorsEnabled(providerSettings);
 	const queryOptions: Options = {
 		cwd,
 		model: sdkModelId(input.model),
-		tools: toolLessRequest || emptyToolContext ? [] : input.tools ? [...input.tools] : [...BUILTIN_SDK_TOOLS],
+		tools: offersTools ? [...(input.tools ?? BUILTIN_SDK_TOOLS)] : [],
 		permissionMode: "dontAsk",
 		includePartialMessages: true,
 		canUseTool,
@@ -181,6 +189,12 @@ export function buildAnthropicSubscriptionQueryOptions(input: AnthropicSubscript
 		undefined,
 		claudeAiConnectorsEnabled,
 	);
+	// A session that keeps no transcript leaves no Claude Code session record either (senpi#8850), so Claude Code need
+	// not name it: each of its queries is a new session, and naming one sends the whole conversation again (senpi#9755).
+	if (input.streamOptions?.ephemeralSession === true) {
+		queryOptions.persistSession = false;
+		queryOptions.env.CLAUDE_CODE_DISABLE_TERMINAL_TITLE = "1";
+	}
 	if (input.pathToClaudeCodeExecutable) queryOptions.pathToClaudeCodeExecutable = input.pathToClaudeCodeExecutable;
 	if (toolLessRequest) queryOptions.maxTurns = 1;
 	if (strictMcpConfig) queryOptions.extraArgs = { "strict-mcp-config": null };

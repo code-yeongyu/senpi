@@ -52,8 +52,8 @@ describe("AgentSession failed reload preserves extension lifecycle and codemode 
 		await expect(harness.session.reload()).rejects.toThrow("resource reload timed out (injected)");
 		reloadSpy.mockRestore();
 
-		expect(lifecycleEvents.at(-2)).toBe("shutdown:reload");
-		expect(lifecycleEvents.at(-1)).toBe("start:reload");
+		// The failed load left the running extensions alone (senpi#9485).
+		expect(lifecycleEvents).not.toContain("shutdown:reload");
 
 		const jsAfter = await harness.session.executeTool("eval", {
 			language: "js",

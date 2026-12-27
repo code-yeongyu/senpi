@@ -489,7 +489,8 @@ describe("Claude SDK OAuth auth lanes", () => {
 			});
 			expect(accountEvents).toEqual([
 				{ type: "accounts_changed", provider: providerId },
-				{ type: "failover", provider: providerId, from: "A", to: "B", reason: "auth_error" },
+				// No sessionId: the switch is on a background request (senpi#8861).
+				{ type: "failover", provider: providerId, from: "A", to: "B", reason: "auth_error", background: true },
 			]);
 		} finally {
 			unsubscribe();

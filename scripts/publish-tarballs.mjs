@@ -45,7 +45,7 @@ function readVerifiedManifest({ dir, version, manifestSha256 }) {
  */
 export function publishTarballs({ dir, version, manifestSha256, dryRun, env, npm, view, log = console.log }) {
 	const packages = readVerifiedManifest({ dir, version, manifestSha256 });
-	assertLiveRunOnMain({ dryRun, env, what: "npm publish" });
+	assertLiveRunOnMain({ dryRun, env, what: "npm publish", ref: `refs/tags/v${version}` });
 	assertRegistryPackagesKnown(packages.map(({ name }) => name), (name) => queryWithRetry(() => view(name)));
 	const args = dryRun
 		? ["publish", "--dry-run", "--access", "public", "--tag", "latest", "--ignore-scripts"]

@@ -104,6 +104,32 @@ describe("release_session { expectSessionId } (senpi#6484)", () => {
 	});
 
 	it.each([
+		{ names: "only the general field, wrong", general: "other", own: undefined, code: "session_identity_mismatch" },
+		{ names: "both, the general one wrong", general: "other", own: "same", code: "session_identity_mismatch" },
+		{ names: "both wrong", general: "other", own: "other", code: "session_identity_mismatch" },
+		{ names: "both, its own wrong", general: "same", own: "other", code: "session_mismatch" },
+		{ names: "both right", general: "same", own: "same", code: undefined },
+	])("compares expectedDurableSessionId before expectSessionId: $names", async ({ general, own, code }) => {
+		await using host = await startReleaseHost(gatewayFixture().extension);
+		const s1 = await host.open("s1");
+		const id = (which: string | undefined) => (which === "same" ? s1.session.sessionId : which);
+
+		const answer = await host.send(
+			send({
+				type: "release_session",
+				id: "release",
+				sessionId: s1.sessionId,
+				reason: "takeover",
+				expectedDurableSessionId: id(general),
+				...(own === undefined ? {} : { expectSessionId: id(own) }),
+			}),
+		);
+
+		expect(answer).toMatchObject(code === undefined ? { success: true } : { success: false, errorCode: code });
+		expect(sealedTranscripts(dirname(s1.sessionPath))).toEqual(code === undefined ? [s1.sessionPath] : []);
+	});
+
+	it.each([
 		{ name: "an empty string", value: "" },
 		{ name: "a string over the identifier limit", value: "a".repeat(513) },
 		{ name: "a string that is not a session id", value: "../s1" },

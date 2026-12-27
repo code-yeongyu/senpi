@@ -51,6 +51,22 @@ const azurePeakLoadError =
 
 describe("provider retry classification", () => {
 	it.each([
+		"Service is temporarily busy. Please try again shortly.",
+		'{"type":"error","error":{"type":"api_error","message":"Service is temporarily busy. Please try again shortly."}}',
+		'{"type":"error","error":{"type":"api_error","message":"An unexpected error occurred."}}',
+	])("retries a provider that is busy for a moment (senpi#9062): %s", (errorMessage) => {
+		expect(isRetryableErrorMessage(errorMessage)).toBe(true);
+	});
+
+	it("keeps quota and billing api_error responses terminal", () => {
+		expect(
+			isRetryableErrorMessage(
+				'{"type":"error","error":{"type":"api_error","message":"Your credit balance is too low. Visit billing."}}',
+			),
+		).toBe(false);
+	});
+
+	it.each([
 		["408 upstream request did not complete", true],
 		["Provider failed with status 408", true],
 		["Gateway error: 408 Request Timeout", true],

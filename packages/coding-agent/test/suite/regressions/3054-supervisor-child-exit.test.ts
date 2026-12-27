@@ -243,6 +243,11 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")("
 				if (startMs === undefined) throw new Error("fixture child start time unreadable");
 				await writeJsonAtomic(r.generation.childPidFile, {
 					pid: r.hostPid,
+					// #3067: Linux reuse evidence is boot-relative ticks, never a shifted wall time.
+					osStart:
+						process.platform === "linux" && (identity === "same" || identity === "reused")
+							? String(BigInt(recorded.osStart) - (identity === "reused" ? 1n : 0n))
+							: null,
 					processStartTime:
 						identity === "unreadable" || identity === "unreadable-heartbeat-stopped"
 							? null
@@ -440,6 +445,41 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")("
 			expect(signalsSince(r, before)).toEqual([]);
 			expect(r.stderr()).toContain(STILL_RUNNING_AT_EOF);
 			expect(r.stderr()).toContain("its exit was never observed");
+		});
+	});
+
+	describe("with a finished-gate-exit fixture", () => {
+		const prepared = rigBeforeEach("finished-gate-exit");
+
+		/** The supervisor's bound on a finished host that does not exit, let run out; its exit is then held back. */
+		async function endFinishedHost(r: RigHandle): Promise<number> {
+			const before = r.messages.length;
+			await requestDrain(r);
+			const bound = await r.wait("wait", before, (message) => message.ms === 5_000);
+			r.child.send({ type: "expire", id: bound.id });
+			await r.wait("exit-held", before);
+			return before;
+		}
+
+		// senpi#8453: the host reported a clean end and only its process was left, so ending that process is no crash.
+		it("ends a finished host that does not exit, as the clean exit it reported", async () => {
+			const r = prepared();
+			const before = await endFinishedHost(r);
+			r.child.send({ type: "release-exit" });
+
+			expect(await r.exited, r.stderr()).toEqual([0, null]);
+			expect(signalsSince(r, before)).toEqual(["SIGKILL"]);
+			expect(await readHostCrashRecords(r.paths.dir)).toEqual([]);
+		});
+
+		it("keeps that verdict when the end it caused is never observed as an exit", async () => {
+			const r = prepared();
+			await endFinishedHost(r);
+			await firstGoneObservation(r);
+			await expireLivenessRecheck(r);
+
+			expect(await r.exited, r.stderr()).toEqual([0, null]);
+			expect(await readHostCrashRecords(r.paths.dir)).toEqual([]);
 		});
 	});
 

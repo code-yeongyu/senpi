@@ -196,6 +196,59 @@ describe("Regression: stale compaction generation after a revision change", () =
 		expect(harness.eventsOfType("compaction_end").filter((event) => event.accepted === true)).toHaveLength(0);
 	});
 
+	// senpi#5510
+	it("writes only one summary when two extensions apply the same revision concurrently", async () => {
+		const harness = await createHarness();
+		harnesses.push(harness);
+		harness.setResponses([fauxAssistantMessage("initial assistant")]);
+		await harness.session.prompt("initial prompt");
+
+		const { session, sessionManager } = harness;
+		const first = (await sessionManager.getBranch()).find((entry) => entry.type === "message");
+		if (!first) throw new Error("Expected a message to keep");
+		const summary = { summary: "warm summary", firstKeptEntryId: first.id, tokensBefore: 42 };
+		const options = { reason: "extension" as const, expectedRevision: session.getMessageRevision() };
+		const results = await Promise.all([
+			session.applyCompaction(summary, options),
+			session.applyCompaction(summary, options),
+		]);
+
+		expect(await compactionEntryCount(harness)).toBe(1);
+		expect(results.map((result) => result.applied)).toEqual([true, false]);
+		expect(harness.eventsOfType("compaction_end")).toMatchObject([{ accepted: true }]);
+	});
+
+	it.each(["abort", "new message"])("discards a summary after %s during the final branch read", async (change) => {
+		const harness = await createHarness();
+		harnesses.push(harness);
+		harness.setResponses([fauxAssistantMessage("initial assistant")]);
+		await harness.session.prompt("initial prompt");
+
+		const { session, sessionManager } = harness;
+		const first = (await sessionManager.getBranch()).find((entry) => entry.type === "message");
+		if (!first) throw new Error("Expected a message to keep");
+		const read = sessionManager.getBranch.bind(sessionManager);
+		sessionManager.getBranch = async (fromId, options) => {
+			const entries = await read(fromId, options);
+			if (options?.forCompaction) {
+				if (change === "abort") session.abortCompaction();
+				else await appendMidCompactionMessage(harness);
+			}
+			return entries;
+		};
+
+		const outcome = await session.applyCompaction(
+			{ summary: "outdated summary", firstKeptEntryId: first.id, tokensBefore: 42 },
+			{ reason: "extension" },
+		);
+		expect(await compactionEntryCount(harness)).toBe(0);
+		expect(outcome.applied).toBe(false);
+		expect(harness.eventsOfType("compaction_end")).toMatchObject([
+			change === "abort" ? { aborted: true } : { accepted: false, rejectionCause: "stale-revision" },
+		]);
+		if (change === "new message") expect(agentMessagesContaining(harness, "arrived mid-compaction")).toBe(1);
+	});
+
 	it("keeps a delayed assistant message_end post-compaction despite its earlier payload timestamp", async () => {
 		const assistantEndStarted = createDeferred();
 		const releaseAssistantEnd = createDeferred();

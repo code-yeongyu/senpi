@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { copyJsonModelGenerationFixture } from "./json-model-generation-fixture.ts";
+import { copyJsonModelGenerationFixture, generateFromModelsDev } from "./json-model-generation-fixture.ts";
 
 const packageRoot = fileURLToPath(new URL("..", import.meta.url));
 const temporaryRoots: string[] = [];
@@ -242,6 +242,56 @@ describe("strict model generation", () => {
 			);
 			expect(readFileSync(unselectedPath, "utf8")).toBe(unselectedBefore);
 		}
+	});
+
+	it("keeps models.dev release_date as releaseDate and omits the field without one", () => {
+		const models = generateFromModelsDev({
+			provider: "anthropic",
+			modelsDev: {
+				anthropic: {
+					models: {
+						"dated-release-model": {
+							id: "dated-release-model",
+							name: "Dated Release Model",
+							tool_call: true,
+							release_date: "2026-10-07",
+						},
+						"undated-release-model": {
+							id: "undated-release-model",
+							name: "Undated Release Model",
+							tool_call: true,
+						},
+					},
+				},
+			},
+			shipped: {},
+		});
+
+		expect(models["dated-release-model"]).toMatchObject({ releaseDate: "2026-10-07" });
+		expect(models["undated-release-model"]).toBeDefined();
+		expect(models["undated-release-model"]).not.toHaveProperty("releaseDate");
+
+		const chatgptModels = generateFromModelsDev({
+			provider: "chatgpt-subscription",
+			modelsDev: {
+				openai: {
+					models: {
+						"gpt-5.6-sol": {
+							id: "gpt-5.6-sol",
+							name: "GPT-5.6 Sol",
+							tool_call: true,
+							release_date: "2026-07-09",
+						},
+					},
+				},
+			},
+			shipped: {},
+		});
+
+		expect(chatgptModels["gpt-5.6-sol"]).toMatchObject({ releaseDate: "2026-07-09" });
+		expect(chatgptModels["gpt-5.6-sol-fast"]).toMatchObject({ releaseDate: "2026-07-09" });
+		expect(chatgptModels["gpt-5.3-codex-spark"]).toBeDefined();
+		expect(chatgptModels["gpt-5.3-codex-spark"]).not.toHaveProperty("releaseDate");
 	});
 
 	it("fails before mutating generated data when an Individual model loses tool support", () => {

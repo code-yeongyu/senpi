@@ -22,7 +22,7 @@ export function listingMemory(view: RouterContext["hostMemoryView"]) {
 
 export function acknowledgePrompt(host: RouterContext, id: string | undefined, sessionId: string): void {
 	const connection = host.writer.currentConnection();
-	if (id === undefined || connection === undefined) return;
+	if (id === undefined) return;
 	const inFlight = Math.max(0, (host.activeRequests.get(sessionId) ?? 1) - 1);
 	host.writer.sendOpenQueued(connection, {
 		type: "queued",

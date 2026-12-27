@@ -1,4 +1,4 @@
-import { fauxAssistantMessage } from "@earendil-works/pi-ai";
+import { type AssistantMessage, fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHarness, type Harness } from "../harness.ts";
 
@@ -11,6 +11,7 @@ type Deferred = {
 };
 
 type ContinuationInternals = {
+	readonly _failedResponse: AssistantMessage | undefined;
 	_isAgentRunActive: boolean;
 	_retryPromise: Promise<void> | undefined;
 	_revalidateScheduledContinuationAdmission(): Promise<void>;
@@ -145,5 +146,31 @@ describe("retry fallback continuation revalidation", () => {
 		expect(harness.session.getFollowUpMessages()).toEqual(["retain queued fallback continuation"]);
 		expect(harness.session.agent.hasQueuedMessages()).toBe(true);
 		expect(harness.faux.state.callCount).toBe(1);
+
+		// senpi#9233: a rejected admission ends this retry without spending the next turn's budget.
+		await harness.session.waitForSettledSessionWork();
+		expect.soft(harness.session.retryAttempt).toBe(0);
+		expect.soft(harness.session.retryWait).toBeUndefined();
+		// A queued continuation can reach virtual model routing without a fresh prompt.
+		expect(internals._failedResponse).toBeUndefined();
+		expect
+			.soft(harness.eventsOfType("auto_retry_end"))
+			.toEqual([{ type: "auto_retry_end", success: false, attempt: 1, finalError: revalidationError.message }]);
+
+		const terminalEvents = harness.events
+			.map((event) => event.type)
+			.filter((type) => type === "auto_retry_end" || type === "continuation_error" || type === "agent_settled");
+		expect(terminalEvents).toEqual(["auto_retry_end", "continuation_error", "agent_settled"]);
+
+		revalidate.mockRestore();
+		harness.session.clearQueue();
+		harness.settingsManager.applyOverrides({ retry: { maxRetries: 1, fallbackChains: {} } });
+		harness.setResponses([
+			fauxAssistantMessage("", { stopReason: "error", errorMessage: "overloaded_error" }),
+			fauxAssistantMessage("recovered"),
+		]);
+		await harness.session.prompt("new turn");
+		expect(harness.eventsOfType("auto_retry_start").map((event) => event.attempt)).toEqual([1, 1]);
+		expect(harness.eventsOfType("auto_retry_end").map((event) => event.success)).toEqual([false, true]);
 	});
 });

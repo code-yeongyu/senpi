@@ -254,6 +254,25 @@ interface EditorSnapshot {
 	attachmentState?: unknown;
 }
 
+/**
+ * Detached copy of an undo snapshot, equal to `structuredClone` for this shape: the lines, the registry maps and
+ * the id list hold only primitives, so copying their containers detaches them, and the owner's opaque attachment
+ * payload is still deep-cloned.
+ */
+function cloneEditorSnapshot(snapshot: EditorSnapshot): EditorSnapshot {
+	const { state, pasteState, imageState } = snapshot;
+	return {
+		state: { lines: state.lines.slice(), cursorLine: state.cursorLine, cursorCol: state.cursorCol },
+		pasteState: {
+			pastes: new Map(pasteState.pastes),
+			markers: pasteState.markers && new Map(pasteState.markers),
+			pasteCounter: pasteState.pasteCounter,
+		},
+		imageState: { ids: imageState.ids.slice(), imageCounter: imageState.imageCounter },
+		attachmentState: structuredClone(snapshot.attachmentState),
+	};
+}
+
 interface LayoutLine {
 	text: string;
 	hasCursor: boolean;
@@ -397,6 +416,8 @@ export class Editor implements Component, Focusable {
 	private autocompleteItems: readonly AutocompleteItem[] = [];
 	private autocompleteMaxVisible: number = 5;
 	private autocompleteAbort?: AbortController;
+	/** The text and cursor the waiting or running request stands for. */
+	private autocompleteRequestSnapshot?: { text: string; line: number; col: number };
 	private autocompleteDebounceTimer?: ReturnType<typeof setTimeout>;
 	private autocompleteRequestTask: Promise<void> = Promise.resolve();
 	private autocompleteStartToken: number = 0;
@@ -435,7 +456,7 @@ export class Editor implements Component, Focusable {
 	private snappedFromCursorCol: number | null = null;
 
 	// Undo support
-	private undoStack = new UndoStack<EditorSnapshot>();
+	private undoStack = new UndoStack<EditorSnapshot>(cloneEditorSnapshot);
 	private wrappedLineCache: CachedWrappedLine[] = [];
 
 	public onSubmit?: (text: string, details?: EditorSubmitDetails) => void;
@@ -896,10 +917,16 @@ export class Editor implements Component, Focusable {
 		this.lastAction = null;
 		this.exitHistoryBrowsing();
 		if (this.autocompleteState) this.updateAutocomplete();
+		this.abortOutdatedAutocompleteRequest();
 		return { handled: true, focus: true };
 	}
 
 	handleInput(data: string): void {
+		this.applyInput(data);
+		this.abortOutdatedAutocompleteRequest();
+	}
+
+	private applyInput(data: string): void {
 		data = normalizeWarpWslShiftEnterInput(
 			data,
 			this.terminalEnvironment,
@@ -981,7 +1008,12 @@ export class Editor implements Component, Focusable {
 				return;
 			}
 
-			if (kb.matches(data, "tui.select.up") || kb.matches(data, "tui.select.down")) {
+			if (
+				kb.matches(data, "tui.select.up") ||
+				kb.matches(data, "tui.select.down") ||
+				kb.matches(data, "tui.select.pageUp") ||
+				kb.matches(data, "tui.select.pageDown")
+			) {
 				this.autocompleteList.handleInput(data);
 				return;
 			}
@@ -1084,11 +1116,11 @@ export class Editor implements Component, Focusable {
 			this.deleteWordForward();
 			return;
 		}
-		if (kb.matches(data, "tui.editor.deleteCharBackward") || matchesKey(data, "shift+backspace")) {
+		if (kb.matches(data, "tui.editor.deleteCharBackward")) {
 			this.handleBackspace();
 			return;
 		}
-		if (kb.matches(data, "tui.editor.deleteCharForward") || matchesKey(data, "shift+delete")) {
+		if (kb.matches(data, "tui.editor.deleteCharForward")) {
 			this.handleForwardDelete();
 			return;
 		}
@@ -1609,9 +1641,19 @@ export class Editor implements Component, Focusable {
 					this.tryTriggerAutocomplete();
 				}
 			}
+		} else if (isWhitespaceChar(char) && this.isUnquotedPathPicker()) {
+			// The space ends the path; re-querying would find an empty token and list the working directory.
+			this.cancelAutocomplete();
 		} else {
 			this.updateAutocomplete();
 		}
+	}
+
+	/** An unquoted @ mention or a Tab path list; quoted paths may contain spaces. */
+	private isUnquotedPathPicker(): boolean {
+		const prefix = this.autocompletePrefix;
+		if (prefix.startsWith('"') || prefix.startsWith('@"')) return false;
+		return prefix.startsWith("@") || this.autocompleteState === "force";
 	}
 
 	private handlePaste(pastedText: string): void {
@@ -2653,6 +2695,7 @@ export class Editor implements Component, Focusable {
 
 		this.cancelAutocompleteRequest();
 		const startToken = ++this.autocompleteStartToken;
+		this.recordAutocompleteRequestSnapshot();
 
 		const debounceMs = this.getAutocompleteDebounceMs(options);
 		if (debounceMs > 0) {
@@ -2719,18 +2762,35 @@ export class Editor implements Component, Focusable {
 	): Promise<void> {
 		if (!this.autocompleteProvider) return;
 
+		const isCurrent = () =>
+			this.isAutocompleteRequestCurrent(requestId, controller, snapshotText, snapshotLine, snapshotCol);
+		const listState = options.force ? "force" : "regular";
+		let partialDefault: AutocompleteItem | null | undefined;
+		const onPartial = (partial: AutocompleteSuggestions) => {
+			if (!isCurrent() || partial.items.length === 0) return;
+			this.applyAutocompleteSuggestions(partial, listState);
+			partialDefault = this.autocompleteList?.getSelectedItem();
+			this.tui.requestRender();
+		};
+
 		const suggestions = await this.autocompleteProvider.getSuggestions(
 			this.state.lines,
 			this.state.cursorLine,
 			this.state.cursorCol,
-			{ signal: controller.signal, force: options.force },
+			{
+				signal: controller.signal,
+				force: options.force,
+				// An explicit Tab or accept can insert a match unseen, so it waits for all of them.
+				onPartial: options.explicitTab ? undefined : onPartial,
+			},
 		);
 
-		if (!this.isAutocompleteRequestCurrent(requestId, controller, snapshotText, snapshotLine, snapshotCol)) {
+		if (!isCurrent()) {
 			return;
 		}
 
 		this.autocompleteAbort = undefined;
+		this.autocompleteRequestSnapshot = undefined;
 
 		const unaskedListing =
 			!options.force && !options.explicitTab && suggestions?.prefix === "" && this.isCursorPastAnyToken();
@@ -2782,7 +2842,12 @@ export class Editor implements Component, Focusable {
 			return;
 		}
 
-		this.applyAutocompleteSuggestions(suggestions, options.force ? "force" : "regular");
+		const selected = partialDefault && this.autocompleteList?.getSelectedItem();
+		this.applyAutocompleteSuggestions(
+			suggestions,
+			listState,
+			selected && selected !== partialDefault ? selected : undefined,
+		);
 		this.tui.requestRender();
 	}
 
@@ -2802,22 +2867,57 @@ export class Editor implements Component, Focusable {
 		);
 	}
 
-	private applyAutocompleteSuggestions(suggestions: AutocompleteSuggestions, state: "regular" | "force"): void {
+	/** Show `suggestions` with their best match selected, or with `chosen`, the row the user moved to in a partial list. */
+	private applyAutocompleteSuggestions(
+		suggestions: AutocompleteSuggestions,
+		state: "regular" | "force",
+		chosen?: AutocompleteItem,
+	): void {
+		const listed = !chosen || suggestions.items.some((item) => item.value === chosen.value);
+		const items = listed ? suggestions.items : [...suggestions.items, chosen];
 		this.autocompletePrefix = suggestions.prefix;
 		this.autocompleteListSnapshot = {
 			text: this.getText(),
 			line: this.state.cursorLine,
 			col: this.state.cursorCol,
 		};
-		this.autocompleteItems = suggestions.items;
-		this.autocompleteList = this.createAutocompleteList(suggestions.prefix, suggestions.items);
+		this.autocompleteItems = items;
+		this.autocompleteList = this.createAutocompleteList(suggestions.prefix, items);
 
-		const bestMatchIndex = this.getBestAutocompleteMatchIndex(suggestions.items, suggestions.prefix);
-		if (bestMatchIndex >= 0) {
-			this.autocompleteList.setSelectedIndex(bestMatchIndex);
+		const selectedIndex = chosen
+			? items.findIndex((item) => item.value === chosen.value)
+			: this.getBestAutocompleteMatchIndex(items, suggestions.prefix);
+		if (selectedIndex >= 0) {
+			this.autocompleteList.setSelectedIndex(selectedIndex);
 		}
 
 		this.autocompleteState = state;
+	}
+
+	private recordAutocompleteRequestSnapshot(): void {
+		this.autocompleteRequestSnapshot = {
+			text: this.getText(),
+			line: this.state.cursorLine,
+			col: this.state.cursorCol,
+		};
+	}
+
+	/** Drop a waiting or running request when an input that made no new one (a space, a deletion, a cursor move) left it behind. */
+	private abortOutdatedAutocompleteRequest(): void {
+		const snapshot = this.autocompleteRequestSnapshot;
+		if (!snapshot) return;
+		const textChanged = snapshot.text !== this.getText();
+		if (!textChanged && snapshot.line === this.state.cursorLine && snapshot.col === this.state.cursorCol) return;
+
+		// A waiting request reads the text when it starts, so it still serves a token that went on (`@src`, then `/`).
+		const waiting = this.autocompleteAbort === undefined;
+		const beforeCursor = (this.state.lines[this.state.cursorLine] || "").slice(0, this.state.cursorCol);
+		const inToken = this.isInSlashCommandContext(beforeCursor) || this.autocompleteTriggerPattern.test(beforeCursor);
+		if (waiting && textChanged && inToken) {
+			this.recordAutocompleteRequestSnapshot();
+			return;
+		}
+		this.cancelAutocompleteRequest();
 	}
 
 	private cancelAutocompleteRequest(): void {
@@ -2828,6 +2928,7 @@ export class Editor implements Component, Focusable {
 		}
 		this.autocompleteAbort?.abort();
 		this.autocompleteAbort = undefined;
+		this.autocompleteRequestSnapshot = undefined;
 	}
 
 	private clearAutocompleteUi(): void {
@@ -2860,6 +2961,10 @@ export class Editor implements Component, Focusable {
 	private cancelAutocomplete(): void {
 		this.cancelAutocompleteRequest();
 		this.clearAutocompleteUi();
+	}
+
+	get capturesViewportInput(): boolean {
+		return this.isShowingAutocomplete();
 	}
 
 	public isShowingAutocomplete(): boolean {

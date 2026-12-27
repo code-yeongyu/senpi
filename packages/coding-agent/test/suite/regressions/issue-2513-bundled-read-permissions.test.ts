@@ -4,6 +4,8 @@ import { dirname, join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import permissionSystemExtension from "../../../src/core/extensions/builtin/permission-system/index.ts";
+import { parseReadPermission } from "../../../src/core/extensions/builtin/permission-system/read-permission.ts";
+import { withFetchedFacts } from "../../permission/path-facts-support.ts";
 import { createHarness, createTestUiContext, getMessageText, type Harness } from "../harness.ts";
 
 // #2513: the user can read shipped resources, not arbitrary outside files or bundle writes.
@@ -201,5 +203,20 @@ describe("bundled resource reads through the session tool pipeline", () => {
 		// Then the resolved outside path still requires approval and remains private.
 		await expect(result).rejects.toThrow("rejected permission");
 		expect(approvals).toEqual(["Permission required: external_directory"]);
+	});
+
+	it("builds the shipped roots for each decision, so a decision after the install moved does not reuse them", async () => {
+		// Given a decision that reads the shipped skill as a bundled resource
+		const cwd = join(scratch, "project");
+		const decideRead = () => withFetchedFacts(() => parseReadPermission("read", { path: skillPath }, cwd));
+		const shipped = await decideRead();
+
+		// When the install moves before the next decision
+		vi.stubEnv("SENPI_PACKAGE_DIR", join(scratch, "moved", "senpi"));
+		const moved = await decideRead();
+
+		// Then only the decision made while the skill was shipped auto-approves it
+		expect(shipped.map((request) => request.autoApproveAsk === true)).toEqual([true]);
+		expect(moved.some((request) => request.autoApproveAsk === true)).toBe(false);
 	});
 });

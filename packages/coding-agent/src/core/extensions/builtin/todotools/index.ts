@@ -3,13 +3,7 @@ import { SettingsManager } from "../../../settings-manager.ts";
 import type { TodoFirstTurnPlan } from "../../../settings-shapes.ts";
 import type { ExtensionAPI, ExtensionContext } from "../../types.ts";
 import { registerTodoCommand } from "./commands.ts";
-import {
-	ANTHROPIC_FIRST_TURN_REMINDER,
-	FIRST_TURN_CUSTOM_TYPE,
-	FIRST_TURN_REMINDER,
-	shouldArmFirstTurn,
-	withForcedTodoChoice,
-} from "./first-turn.ts";
+import { FIRST_TURN_CUSTOM_TYPE, FIRST_TURN_REMINDER, shouldArmFirstTurn, withForcedTodoChoice } from "./first-turn.ts";
 import { phasesFromCursorTodos } from "./native-todo-mirror.ts";
 import { watchSessionWorking } from "./session-working.ts";
 import { resolveActivePresetName } from "../prompt-preset/active-preset.ts";
@@ -179,7 +173,7 @@ export default function todotoolsExtension(pi: ExtensionAPI): void {
 				systemPrompt,
 				message: {
 					customType: FIRST_TURN_CUSTOM_TYPE,
-					content: ctx.model?.api === "anthropic-messages" ? ANTHROPIC_FIRST_TURN_REMINDER : FIRST_TURN_REMINDER,
+					content: FIRST_TURN_REMINDER,
 					display: false,
 				},
 			};
@@ -220,10 +214,7 @@ export { findPhaseFuzzy, findTaskFuzzy, registerTodoCommand, tokenizeTodoArgs } 
 export { markdownToPhases, phasesToMarkdown, resolveTodoMarkdownPath } from "./markdown.ts";
 export { TASK_MANAGEMENT_SECTION } from "./prompt.ts";
 export {
-	appendItems,
-	applyEntry,
-	applyOpsToPhases,
-	applyParams,
+	applyTodoCommand,
 	clonePhases,
 	cloneTask,
 	DEFAULT_INIT_PHASE,
@@ -235,30 +226,41 @@ export {
 	getLatestPhasesFromBranchEntries,
 	getLatestTodoStateFromBranchEntries,
 	getLatestTodosFromBranchEntries,
-	getTaskTargets,
 	getTodoMarker,
 	getTodoResultLines,
 	getTodoWidgetLines,
-	initPhases,
 	isIncompleteTodo,
 	isTerminalTodoStatus,
 	isTodoItem,
 	isTodoItemArray,
 	isTodoPhase,
 	isTodoPhaseArray,
+	matchPhase,
+	matchTask,
+	NEAR_MARGIN,
+	NEAR_THRESHOLD,
 	nextActionableTask,
 	normalizeInProgressTask,
-	removeTasks,
-	resolvePhaseOrError,
-	resolveTaskOrError,
+	readTodoCall,
+	resolveTodoCall,
 	sanitizeTodoText,
+	similarity,
+	stripDisplayTags,
+	SUGGESTION_FLOOR,
 	TODO_STATE_ENTRY_TYPE,
+	type PhaseMatch,
+	type RecoveryCall,
+	type TaskMatch,
 	type TodoAsk,
+	type TodoCallRead,
+	type TodoCommand,
 	type TodoCompletionTransition,
+	type TodoDecision,
 	type TodoItem,
-	type TodoOpEntry,
 	type TodoOperation,
 	type TodoPhase,
+	type TodoReadField,
+	type TodoResolved,
 	type TodoState,
 	type TodoStateEntry,
 	type TodoStatus,

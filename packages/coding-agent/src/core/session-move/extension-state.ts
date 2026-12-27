@@ -1,9 +1,12 @@
 import { randomBytes } from "node:crypto";
 import { cp, mkdir, readdir, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
+import { filesystemAnswer, FilesystemNotAnsweringError } from "@code-yeongyu/senpi-machine-ops";
+import { foldAtLoad, type HistoryReducer } from "../session-history-reduce.ts";
 import { loadEntriesFromFileAsync, type SessionManager } from "../session-manager.ts";
 import { pathExists } from "../tools/path-utils.ts";
 import { isPlainId, parseMoveId } from "./bundle.ts";
+import { EVERY_FOLDING, foldedName } from "./name-folding.ts";
 import { type MoveId, SESSION_MOVED_IN, SESSION_RELEASED } from "./ownership.ts";
 
 /**
@@ -88,6 +91,38 @@ export async function prepareOutgoingState(
 }
 
 /**
+ * An invalid id still needs the receipt check before parseMoveId can reject it, even in a session
+ * with no payload folder. Record that one bit at load, including moves on branches since trimmed.
+ */
+const malformedMoveId: HistoryReducer<boolean> = {
+	initial: () => false,
+	add(current, entry) {
+		if (entry.type !== "custom" || entry.customType !== SESSION_MOVED_IN) return current;
+		const id = moveIdOf(entry);
+		return id !== undefined && !isPlainId(id);
+	},
+};
+foldAtLoad(malformedMoveId);
+
+/**
+ * Import places the payload before committing the session. Absence rules out delivery, but a folder
+ * cannot authorize it: another attempt could have recorded a receipt since the session loaded.
+ */
+async function mayHaveIncomingState(sessionFile: string): Promise<boolean> {
+	const root = join(dirname(sessionFile), MOVE_STATE, "in");
+	const prefix = foldedName(`${basename(sessionFile, ".jsonl")}.`, EVERY_FOLDING);
+	try {
+		const names = await filesystemAnswer(readdir(root), root);
+		return names.some((name) => foldedName(name, EVERY_FOLDING).startsWith(prefix));
+	} catch (error) {
+		if (error instanceof FilesystemNotAnsweringError) throw error;
+		if (typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT") return false;
+		// A directory may be searchable without being listable. Use the exact path in that case.
+		return true;
+	}
+}
+
+/**
  * The state the last move into this session left for its extensions, if it has not been handed over yet. Only the
  * newest `session_moved_in` counts, and only until a `session_move_state_restored` for that move is written.
  */
@@ -145,7 +180,8 @@ export async function restoreMovedState(
 ): Promise<void> {
 	const sessionFile = sessionManager.getSessionFile();
 	if (sessionFile === undefined) return;
-	const pending = await pendingMovedState(sessionFile);
+	const checkFile = sessionManager.peekHistory(malformedMoveId) !== false || (await mayHaveIncomingState(sessionFile));
+	const pending = checkFile ? await pendingMovedState(sessionFile) : undefined;
 	if (pending === undefined) return removeDeadDeliveries(sessionFile);
 	const bookkeeping = deliveryDir(pending.dir);
 	const marker = join(bookkeeping, DELIVERED_MARKER);

@@ -25,6 +25,7 @@ import { createUnixServer, getUnixSocketPath } from "@earendil-works/pi-server/u
 import type { AuthInput } from "../cli/experimental/command-options.ts";
 import { getAgentDir } from "../config.ts";
 import { type HeldFileLock, lockWithLossHandling } from "../core/file-lock.ts";
+import { locateBundledWindowsShell } from "../utils/bundled-shell.ts";
 import { resolvePath } from "../utils/paths.ts";
 import { CoordinatorConnection, type CoordinatorStartupLease, ensureCoordinator } from "./coordinator.ts";
 import { createPresentationFacetData } from "./plugins/bundled.ts";
@@ -424,7 +425,7 @@ async function startServerBackend(
 ): Promise<RunningServerBackend> {
 	const serverId = options.serverId;
 	const sessionDir = resolveSessionDirectory(options.sessionDir);
-	const executionEnv = new NodeExecutionEnv({ cwd: process.cwd() });
+	const executionEnv = new NodeExecutionEnv({ cwd: process.cwd(), locateBundled: locateBundledWindowsShell });
 	const repo = new JsonlSessionRepo({ fileSystem: executionEnv, sessionsRoot: sessionDir });
 	const listSessions = async (context: Context): Promise<JsonlSessionMetadata[]> => {
 		const sessions = new Map((await repo.list(undefined, context)).map((metadata) => [metadata.path, metadata]));

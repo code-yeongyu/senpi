@@ -1,5 +1,60 @@
 # Tool Search Builtin Changes
 
+## 2026-12-26 - Bind read-only catalog reader from `registerToolSearchServiceForExtensionLoad` (senpi#9784)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/tool-search/service.ts`: added side-effect-free `ToolSearchService.peekCatalog()` (never mutates state, registers `tool_search`, or changes active tools; returns `[]` when disposed and safely falls back before `bindCore`) and bound it via `bindToolSearchCatalogForExtensionLoad(pi, ...)` inside `registerToolSearchServiceForExtensionLoad` returning defensively cloned `ToolSearchCatalogEntry` snapshots.
+
+### Why
+
+- Shares the active load's `tool_search` catalog with all extensions in the same load in both session-backed and sessionless runtimes without exposing internal `ToolSearchService` mutators or `registrationId`/`keywords`/`searchText` internals.
+
+### Why an extension could not handle it
+
+- `registerToolSearchServiceForExtensionLoad` is internal to the built-in `tool-search` extension.
+
+### Expected merge conflict zones
+
+- LOW: `registerToolSearchServiceForExtensionLoad` in `packages/coding-agent/src/core/extensions/builtin/tool-search/service.ts`.
+
+## 2026-12-18 - Index tool promotions during file load (senpi#8934)
+
+### What changed
+
+- `activation-history.ts` registers the existing promotion reducer. `engine/marker-candidates.ts` excludes plain lines that cannot contain the marker. Escaped lines still use the parsed entry.
+
+### Why
+
+- Replaying the catalog used to read each transcript line even when no tool had been promoted.
+
+### Why an extension could not handle it
+
+- The tool-search builtin owns both marker formats and registration identities.
+
+### Expected merge conflict zones
+
+- Promotion parsing and catalog rehydration.
+
+## 2026-11-23 - Native tool-search default: first-party Anthropic endpoint only, Mythos included (senpi#7257)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/tool-search/native-support.ts`: the default gate also accepts versioned `claude-mythos-*` ids and the exact `claude-mythos-preview` alias, and now requires `isAnthropicApiBaseUrl(model.baseUrl)` as well as the `anthropic` provider id. `AnthropicToolSearchModel` therefore carries `baseUrl` (every runtime caller already passes a full `Model`). Explicit compat overrides still win. Kept in step with pi-ai's `supportsToolReferences` default; a parity matrix in the native tool-search contract test fails if only one of the two gates is reverted.
+
+### Why
+
+- Anthropic lists tool search for the Mythos line, but the default matched only `opus|sonnet|fable`.
+- A gateway configured under the `anthropic` provider id kept the id and got the server tool injected, which such endpoints reject with a 400 that disables native search for the session.
+
+### Why an extension could not handle it
+
+- This is the shared default that every caller reads; an extension can set a per-model override but cannot correct the default for all sessions.
+
+### Expected merge conflict zones
+
+- LOW: `AnthropicToolSearchModel` and the first line of `defaultSupportsToolSearch`.
+
 ## 2026-12-14 - Retire each native search setting independently (senpi#8655)
 
 ### What changed

@@ -80,6 +80,22 @@ function assistantQuestion(id: string, waitForAnswer: boolean, required = false)
 	};
 }
 
+/** A dangling call whose recorded arguments no longer form a question set, so resume cannot restore it. */
+async function unrestorableSession(required: boolean): Promise<SessionManager> {
+	const root = await mkdtemp(join(tmpdir(), "ask-user-resume-"));
+	roots.push(root);
+	const writer = SessionManager.create(root, join(root, "sessions"));
+	writer.appendMessage({ role: "user", content: "pick a library", timestamp: 1 });
+	const call = assistantQuestion(CALL_ID, true, required);
+	const block = call.content[0];
+	if (block?.type !== "toolCall") throw new Error("expected the question call");
+	block.arguments = { ...block.arguments, questions: "no longer a question list" };
+	writer.appendMessage(call);
+	const file = writer.getSessionFile();
+	if (!file) throw new Error("expected session JSONL fixture");
+	return SessionManager.open(file);
+}
+
 async function danglingSession(waitForAnswer = true, required = false): Promise<SessionManager> {
 	const root = await mkdtemp(join(tmpdir(), "ask-user-resume-"));
 	roots.push(root);
@@ -90,6 +106,39 @@ async function danglingSession(waitForAnswer = true, required = false): Promise<
 		timestamp: 1,
 	});
 	writer.appendMessage(assistantQuestion(CALL_ID, waitForAnswer, required));
+	const file = writer.getSessionFile();
+	if (!file) throw new Error("expected session JSONL fixture");
+	return SessionManager.open(file);
+}
+
+async function danglingUnrestorableSession(): Promise<SessionManager> {
+	const root = await mkdtemp(join(tmpdir(), "ask-user-resume-"));
+	roots.push(root);
+	const writer = SessionManager.create(root, join(root, "sessions"));
+	writer.appendMessage({
+		role: "user",
+		content: "pick a library",
+		timestamp: 1,
+	});
+	writer.appendMessage({
+		role: "assistant",
+		content: [
+			{
+				type: "toolCall",
+				id: CALL_ID,
+				name: "ask_user_question",
+				// No valid question set can be formed from these arguments
+				// (senpi#2966): zero questions, so toCanonical throws.
+				arguments: { questions: [], waitForAnswer: true, required: true },
+			},
+		],
+		api: "anthropic-messages",
+		provider: "anthropic",
+		model: "claude-opus-4-6",
+		usage: EMPTY_USAGE,
+		stopReason: "toolUse",
+		timestamp: 2,
+	});
 	const file = writer.getSessionFile();
 	if (!file) throw new Error("expected session JSONL fixture");
 	return SessionManager.open(file);
@@ -385,6 +434,18 @@ describe("ask-user resume", () => {
 		expect(userMessages).toEqual([]);
 	});
 
+	// senpi#2966 item 2: a required call that cannot be restored still refuses the action it gates.
+	it.each([true, false])("settles an unrestorable call with required=%s and keeps that gate", async (required) => {
+		const sessionManager = await unrestorableSession(required);
+		const { userMessages, handlers } = install(sessionManager);
+		await emitStart(handlers, "resume", ctx(sessionManager, vi.fn()));
+
+		const lost: QuestionResponse = { status: "orphaned-after-restart", answers: {}, unanswered: [] };
+		expect(userMessages).toEqual([formatUserMessage(lost, CALL_ID, [], required)]);
+		expect(formatUserMessage(lost, CALL_ID, [], true)).not.toEqual(formatUserMessage(lost, CALL_ID, [], false));
+		expect(await resumedIds(sessionManager)).toEqual([CALL_ID]);
+	});
+
 	it("delivers one orphaned-after-restart message when resume has no UI", async () => {
 		const sessionManager = await danglingSession();
 		const { userMessages, handlers } = install(sessionManager);
@@ -393,5 +454,19 @@ describe("ask-user resume", () => {
 		expect(await resumedIds(sessionManager)).toEqual([CALL_ID]);
 		await emitStart(handlers, "resume", ctx(sessionManager));
 		expect(userMessages).toHaveLength(1);
+	});
+
+	// senpi#2966 gap 2: the settleUnrestorable pass-through carries `required`
+	// onto the orphaned request, so a required call whose recorded arguments
+	// can no longer form a valid request still refuses the gated action when
+	// it is resumed. This test fails if the pass-through is removed.
+	it("refuses the gated action when a required call cannot be restored on resume", async () => {
+		const sessionManager = await danglingUnrestorableSession();
+		const { userMessages, handlers } = install(sessionManager);
+		await emitStart(handlers, "resume", ctx(sessionManager));
+		expect(userMessages).toHaveLength(1);
+		expect(userMessages[0]).toContain("do not take the action it gates");
+		expect(userMessages[0]).not.toMatch(/best judgment/i);
+		expect(await resumedIds(sessionManager)).toEqual([CALL_ID]);
 	});
 });

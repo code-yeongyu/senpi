@@ -15,6 +15,8 @@ const emptyUsage: Usage = {
 const compat = {
 	supportsStore: true,
 	supportsDeveloperRole: true,
+	omitEmptyTools: false,
+	supportsSamplingParams: true,
 	supportsReasoningEffort: true,
 	supportsUsageInStreaming: true,
 	supportsFinishReason: true,

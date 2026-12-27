@@ -11,7 +11,8 @@ import { ANTHROPIC_SUBSCRIPTION_PROVIDER_ID } from "../../../core/extensions/bui
 import type { ReadonlyFooterDataProvider } from "../../../core/footer-data-provider.ts";
 import { theme } from "../theme/theme.ts";
 import { type FooterSegment, planFooterLayout } from "./footer-layout.ts";
-import { buildRightLabel, colorRightSide } from "./footer-right-label.ts";
+import { buildRightLabel, colorRightSide, type RightLabel, type RightLabelInput } from "./footer-right-label.ts";
+import { keyText } from "./keybinding-hints.ts";
 
 const FAST_MODE_INDICATOR = "\u26a1 ";
 
@@ -25,6 +26,14 @@ function sanitizeStatusText(text: string): string {
 		.replace(/[\r\n\t]/g, " ")
 		.replace(/ +/g, " ")
 		.trim();
+}
+
+function sameValues(previous: readonly unknown[], next: readonly unknown[]): boolean {
+	if (previous.length !== next.length) return false;
+	for (let index = 0; index < previous.length; index++) {
+		if (!Object.is(previous[index], next[index])) return false;
+	}
+	return true;
 }
 
 /**
@@ -141,6 +150,39 @@ export function formatCwdForFooter(cwd: string, home: string | undefined): strin
 	return relativeToHome === "" ? "~" : `~${sep}${relativeToHome}`;
 }
 
+/** Everything the footer's main line reads besides the component's own flags; see the memo keys in render(). */
+interface FooterMainLineInput {
+	readonly width: number;
+	readonly state: AgentSession["state"];
+	readonly usageTotals: ReturnType<AgentSession["sessionManager"]["getUsageTotals"]>;
+	readonly contextUsage: ReturnType<AgentSession["getContextUsage"]>;
+	readonly pwdRaw: string;
+	readonly branch: string | null;
+	readonly sessionName: string | undefined;
+	readonly usingSubscription: boolean;
+	readonly subagentCost: number;
+	readonly fastIndicator: string;
+	readonly routed: AgentSession["routedModel"];
+	readonly pending: AgentSession["pendingModelSwitch"];
+	readonly accountSuffix: string;
+	readonly availableProviderCount: number;
+	/** The active theme instance's `colors` object, which identifies the instance. */
+	readonly themeColors: unknown;
+	/** `keyText("app.thinking.cycle")` for reasoning models, else "". */
+	readonly cycleKey: string;
+}
+
+/** Extension statuses on a single line, sorted by key alphabetically and truncated to the width. */
+function renderStatusLine(statuses: ReadonlyMap<string, string>, width: number): string | undefined {
+	if (statuses.size === 0) return undefined;
+	const statusLine = Array.from(statuses.entries())
+		.sort(([a], [b]) => a.localeCompare(b))
+		.map(([, text]) => sanitizeStatusText(text))
+		.join(" ");
+	// Truncate to terminal width with dim ellipsis for consistency with footer style
+	return truncateToWidth(statusLine, width, theme.fg("dim", "..."));
+}
+
 /**
  * Footer component that shows pwd, token stats, and context usage.
  * Computes token/context stats from session, gets git branch and extension statuses from provider.
@@ -151,6 +193,12 @@ export class FooterComponent implements Component {
 	private autoCompactEnabled = true;
 	private compactionDelegated = false;
 	private resolveAccountPin: ((sessionId: string) => string | undefined) | undefined;
+	// Last-value memos of the render's pure pieces, each keyed on every value its piece reads (see render()).
+	private mainLineMemo: { key: readonly unknown[]; line: string } | undefined;
+	private statusLineMemo: { key: readonly unknown[]; line: string | undefined } | undefined;
+	private rightLabelMemo: { key: readonly unknown[]; label: RightLabel } | undefined;
+	private cwdLabelMemo: { cwd: string; home: string | undefined; label: string } | undefined;
+	private renderMemo: { mainLine: string; statusLine: string | undefined; lines: string[] } | undefined;
 
 	constructor(
 		session: AgentSession,
@@ -179,12 +227,13 @@ export class FooterComponent implements Component {
 		this.compactionDelegated = delegated;
 	}
 
-	/**
-	 * No-op: git branch caching now handled by provider.
-	 * Kept for compatibility with existing call sites in interactive-mode.
-	 */
+	/** Drop the memoized lines and labels; git branch caching is handled by the provider. */
 	invalidate(): void {
-		// No-op: git branch is cached/invalidated by provider
+		this.mainLineMemo = undefined;
+		this.statusLineMemo = undefined;
+		this.rightLabelMemo = undefined;
+		this.cwdLabelMemo = undefined;
+		this.renderMemo = undefined;
 	}
 
 	/**
@@ -201,14 +250,189 @@ export class FooterComponent implements Component {
 		// O(1) running totals maintained by SessionManager (identical to summing
 		// usage over all entries; totals are not branch-scoped).
 		const usageTotals = this.session.sessionManager.getUsageTotals();
+
+		// Calculate context usage from session (handles compaction correctly).
+		// After compaction, tokens are unknown until the next LLM response.
+		const contextUsage = this.session.getContextUsage();
+		const pwdRaw = this.cwdLabel(this.session.sessionManager.getCwd(), process.env.HOME || process.env.USERPROFILE);
+		const branch = this.footerData.getGitBranch();
+		const sessionName = this.session.sessionManager.getSessionName();
+		// Kimi Coding is subscription-backed despite using API-key authentication.
+		const usingSubscription = state.model
+			? state.model.provider === "kimi-coding" || this.session.modelRuntime.isUsingSubscription(state.model.provider)
+			: false;
+		// The subagent tree's spend (reported by the extension that runs it) follows the session's own,
+		// oh-my-pi style: `$0.380 (+1.270)`, so a session that fans out does not look cheaper than it is.
+		const subagentCost = this.footerData.getSubagentCost?.() ?? 0;
+		const fastIndicator = this.session.isFastModeActive() ? FAST_MODE_INDICATOR : "";
+		const routed = this.session.routedModel;
+		const pending = this.session.pendingModelSwitch;
+		let accountSuffix = "";
+		if (state.model) {
+			try {
+				const sessionId = this.session.sessionManager.getSessionId();
+				// The resolver carries the Anthropic CLI/settings pin; resolve
+				// it only when the current model uses the Anthropic
+				// subscription provider. A same-named slot of another pooled
+				// provider (e.g. openai-codex "default") keeps its own stored
+				// pin instead (senpi#6222 review).
+				const pinnedAccount =
+					state.model.provider === ANTHROPIC_SUBSCRIPTION_PROVIDER_ID
+						? this.resolveAccountPin?.(sessionId)
+						: undefined;
+				accountSuffix = accountFooterSuffix(
+					this.session.modelRegistry.authStorage.get(state.model.provider),
+					sessionId,
+					pinnedAccount === undefined ? undefined : { pinnedAccount },
+				);
+			} catch {
+				// The footer must render even when credential storage is unreadable.
+			}
+		}
+		const availableProviderCount = this.footerData.getAvailableProviderCount();
+		const extensionStatuses = this.footerData.getExtensionStatuses();
+		const themeColors = theme.colors;
+		const cycleKey = state.model?.reasoning === true ? keyText("app.thinking.cycle") : "";
+
+		// The main line is a pure function of the values read above except the extension statuses, the width, the
+		// active theme instance (each one resolves its own `colors` object) and the thinking-cycle key that
+		// buildRightLabel shows for reasoning models; the status line is one of the width, the theme and the
+		// statuses. Each line is rebuilt only when a value it reads changes, and equal lines return the previous array.
+		const mainLineKey: unknown[] = [
+			width,
+			themeColors,
+			cycleKey,
+			usageTotals.cacheRead,
+			usageTotals.cacheWrite,
+			usageTotals.cost,
+			usageTotals.costUnknown,
+			usageTotals.latestCacheHitRate,
+			contextUsage?.contextWindow,
+			contextUsage?.percent,
+			contextUsage?.tokens,
+			state.model?.contextWindow,
+			state.model?.provider,
+			state.model?.id,
+			state.model?.reasoning,
+			state.thinkingLevel,
+			pwdRaw,
+			branch,
+			sessionName,
+			usingSubscription,
+			subagentCost,
+			this.autoCompactEnabled,
+			this.compactionDelegated,
+			fastIndicator,
+			routed?.model.id,
+			routed?.thinkingLevel,
+			pending?.model.id,
+			accountSuffix,
+			availableProviderCount,
+		];
+		let mainLine = this.mainLineMemo;
+		if (mainLine === undefined || !sameValues(mainLine.key, mainLineKey)) {
+			mainLine = {
+				key: mainLineKey,
+				line: this.renderMainLine({
+					width,
+					state,
+					usageTotals,
+					contextUsage,
+					pwdRaw,
+					branch,
+					sessionName,
+					usingSubscription,
+					subagentCost,
+					fastIndicator,
+					routed,
+					pending,
+					accountSuffix,
+					availableProviderCount,
+					themeColors,
+					cycleKey,
+				}),
+			};
+			this.mainLineMemo = mainLine;
+		}
+
+		const statusLineKey: unknown[] = [width, themeColors];
+		for (const [key, text] of extensionStatuses) statusLineKey.push(key, text);
+		let statusLine = this.statusLineMemo;
+		if (statusLine === undefined || !sameValues(statusLine.key, statusLineKey)) {
+			statusLine = { key: statusLineKey, line: renderStatusLine(extensionStatuses, width) };
+			this.statusLineMemo = statusLine;
+		}
+
+		const rendered = this.renderMemo;
+		if (rendered !== undefined && rendered.mainLine === mainLine.line && rendered.statusLine === statusLine.line) {
+			return rendered.lines;
+		}
+		const lines = statusLine.line === undefined ? [mainLine.line] : [mainLine.line, statusLine.line];
+		this.renderMemo = { mainLine: mainLine.line, statusLine: statusLine.line, lines };
+		return lines;
+	}
+
+	/**
+	 * formatCwdForFooter, reused while (cwd, home) repeat. path.resolve() reads the process cwd for a relative path
+	 * (and on Windows for a path without a drive), so a label is kept only when it is a function of (cwd, home)
+	 * alone: without a home, or for two POSIX-absolute paths.
+	 */
+	private cwdLabel(cwd: string, home: string | undefined): string {
+		const cached = this.cwdLabelMemo;
+		if (cached !== undefined && cached.cwd === cwd && cached.home === home) return cached.label;
+		const label = formatCwdForFooter(cwd, home);
+		const pure = !home || (sep === "/" && cwd.startsWith("/") && home.startsWith("/"));
+		this.cwdLabelMemo = pure ? { cwd, home, label } : undefined;
+		return label;
+	}
+
+	/**
+	 * buildRightLabel is a pure function of its input, the theme instance that colors it and the thinking-cycle key
+	 * it shows for reasoning models, so a context or cost change reuses the previous label.
+	 */
+	private rightLabel(input: RightLabelInput, themeColors: unknown, cycleKey: string): RightLabel {
+		const key = [
+			themeColors,
+			cycleKey,
+			input.modelName,
+			input.fastIndicator,
+			input.routed?.modelId,
+			input.routed?.thinkingLevel,
+			input.pending?.modelId,
+			input.reasoning,
+			input.thinkingLevel,
+			input.providerPrefix,
+			input.separator,
+		];
+		const cached = this.rightLabelMemo;
+		if (cached !== undefined && sameValues(cached.key, key)) return cached.label;
+		const label = buildRightLabel(input);
+		this.rightLabelMemo = { key, label };
+		return label;
+	}
+
+	private renderMainLine(input: FooterMainLineInput): string {
+		const {
+			width,
+			state,
+			usageTotals,
+			contextUsage,
+			pwdRaw,
+			branch,
+			sessionName,
+			usingSubscription,
+			subagentCost,
+			fastIndicator,
+			routed,
+			pending,
+			accountSuffix,
+			availableProviderCount,
+		} = input;
 		const totalCacheRead = usageTotals.cacheRead;
 		const totalCacheWrite = usageTotals.cacheWrite;
 		const totalCost = usageTotals.cost;
 		const latestCacheHitRate = usageTotals.latestCacheHitRate;
 
-		// Calculate context usage from session (handles compaction correctly).
-		// After compaction, tokens are unknown until the next LLM response.
-		const contextUsage = this.session.getContextUsage();
 		const contextWindow = contextUsage?.contextWindow ?? state.model?.contextWindow ?? 0;
 		const contextPercentValue = contextUsage?.percent ?? 0;
 		const contextPercent = contextUsage?.percent !== null ? contextPercentValue.toFixed(1) : "?";
@@ -224,12 +448,6 @@ export class FooterComponent implements Component {
 		// The width ladder itself lives in ./footer-layout.ts.
 		const separator = " • ";
 		const sepColored = theme.fg("borderMuted", separator);
-		const pwdRaw = formatCwdForFooter(
-			this.session.sessionManager.getCwd(),
-			process.env.HOME || process.env.USERPROFILE,
-		);
-		const branch = this.footerData.getGitBranch();
-		const sessionName = this.session.sessionManager.getSessionName();
 
 		const anchor: [FooterSegment, ...FooterSegment[]] = [{ plain: pwdRaw, colored: theme.fg("accent", pwdRaw) }];
 		if (branch) anchor.push({ plain: branch, colored: theme.fg("warning", branch) });
@@ -242,13 +460,6 @@ export class FooterComponent implements Component {
 			middle.push(dim(`CH${latestCacheHitRate.toFixed(1)}%`));
 		}
 
-		// Kimi Coding is subscription-backed despite using API-key authentication.
-		const usingSubscription = state.model
-			? state.model.provider === "kimi-coding" || this.session.modelRuntime.isUsingSubscription(state.model.provider)
-			: false;
-		// The subagent tree's spend (reported by the extension that runs it) follows the session's own,
-		// oh-my-pi style: `$0.380 (+1.270)`, so a session that fans out does not look cheaper than it is.
-		const subagentCost = this.footerData.getSubagentCost?.() ?? 0;
 		if (totalCost || usageTotals.costUnknown || usingSubscription || subagentCost > 0) {
 			const subagentStr = subagentCost > 0 ? ` (+${subagentCost.toFixed(3)})` : "";
 			const costStr = `$${totalCost.toFixed(3)}${usageTotals.costUnknown ? "+?" : ""}${usingSubscription ? " (sub)" : ""}${subagentStr}`;
@@ -277,45 +488,24 @@ export class FooterComponent implements Component {
 		// Model label pinned to the right edge; the forms ladder and what each form
 		// may cost the left side live in ./footer-right-label.ts.
 		const modelName = state.model?.id || "no-model";
-		const fastIndicator = this.session.isFastModeActive() ? FAST_MODE_INDICATOR : "";
-		const routed = this.session.routedModel;
-		const pending = this.session.pendingModelSwitch;
-		let accountSuffix = "";
-		if (state.model) {
-			try {
-				const sessionId = this.session.sessionManager.getSessionId();
-				// The resolver carries the Anthropic CLI/settings pin; resolve
-				// it only when the current model uses the Anthropic
-				// subscription provider. A same-named slot of another pooled
-				// provider (e.g. openai-codex "default") keeps its own stored
-				// pin instead (senpi#6222 review).
-				const pinnedAccount =
-					state.model.provider === ANTHROPIC_SUBSCRIPTION_PROVIDER_ID
-						? this.resolveAccountPin?.(sessionId)
-						: undefined;
-				accountSuffix = accountFooterSuffix(
-					this.session.modelRegistry.authStorage.get(state.model.provider),
-					sessionId,
-					pinnedAccount === undefined ? undefined : { pinnedAccount },
-				);
-			} catch {
-				// The footer must render even when credential storage is unreadable.
-			}
-		}
 		const providerPrefix =
-			(this.footerData.getAvailableProviderCount() > 1 || accountSuffix !== "") && state.model
+			(availableProviderCount > 1 || accountSuffix !== "") && state.model
 				? `(${state.model.provider}${accountSuffix}) `
 				: "";
-		const rightLabel = buildRightLabel({
-			modelName,
-			fastIndicator,
-			routed: routed ? { modelId: routed.model.id, thinkingLevel: routed.thinkingLevel } : undefined,
-			pending: pending ? { modelId: pending.model.id } : undefined,
-			reasoning: state.model?.reasoning === true,
-			thinkingLevel: state.thinkingLevel || "off",
-			providerPrefix,
-			separator,
-		});
+		const rightLabel = this.rightLabel(
+			{
+				modelName,
+				fastIndicator,
+				routed: routed ? { modelId: routed.model.id, thinkingLevel: routed.thinkingLevel } : undefined,
+				pending: pending ? { modelId: pending.model.id } : undefined,
+				reasoning: state.model?.reasoning === true,
+				thinkingLevel: state.thinkingLevel || "off",
+				providerPrefix,
+				separator,
+			},
+			input.themeColors,
+			input.cycleKey,
+		);
 		const { forms, floor: floorRight, floorRuns } = rightLabel;
 
 		const marker: FooterSegment = { plain: "…", colored: theme.fg("dim", "…") };
@@ -381,19 +571,6 @@ export class FooterComponent implements Component {
 
 		const rightWidth = visibleWidth(right.plain);
 		const padding = " ".repeat(Math.max(0, width - left.width - rightWidth));
-		const lines = [left.colored + padding + right.colored];
-
-		// Add extension statuses on a single line, sorted by key alphabetically
-		const extensionStatuses = this.footerData.getExtensionStatuses();
-		if (extensionStatuses.size > 0) {
-			const sortedStatuses = Array.from(extensionStatuses.entries())
-				.sort(([a], [b]) => a.localeCompare(b))
-				.map(([, text]) => sanitizeStatusText(text));
-			const statusLine = sortedStatuses.join(" ");
-			// Truncate to terminal width with dim ellipsis for consistency with footer style
-			lines.push(truncateToWidth(statusLine, width, theme.fg("dim", "...")));
-		}
-
-		return lines;
+		return left.colored + padding + right.colored;
 	}
 }

@@ -31,6 +31,8 @@ export type DeliveryResult =
 			readonly error: string;
 			/** Nothing was delivered because another live process holds the session: retry later, not a failure. */
 			readonly sessionHeld?: true;
+			/** The delivered turn ended on a usage limit that resets then (epoch ms); a recurring job waits for it (senpi#8793). */
+			readonly usageLimitResetsAt?: number;
 	  };
 /** Called with the delivery process pid as soon as it exists, so the session lock can record it. */
 export interface DeliveryContext {

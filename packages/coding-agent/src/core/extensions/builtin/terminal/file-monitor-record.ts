@@ -11,6 +11,7 @@ export interface RegisterFileMonitorOptions {
 	readonly deadlineMs?: number | null;
 	/** Caller-supplied stable identity so a restore can re-bind the same "mon_" id. */
 	readonly monitorId?: string;
+	readonly deliveryPaused?: boolean;
 	/** Original registration time when restoring a durable watch. */
 	readonly startedAtMs?: number;
 	readonly event: "create" | "modify";
@@ -50,6 +51,7 @@ export interface FileMonitorRecord extends MonitorRecordBase {
 	device: number;
 	inode: number;
 	pendingChange: boolean;
+	deferredRestore?: () => void;
 	dirty: boolean;
 	dirtyPasses: number;
 	dirtyWindowStartedAt: number;
@@ -97,7 +99,7 @@ export function newFileRecord(input: NewFileRecordInput): FileMonitorRecord {
 		watcher,
 		release: release ?? (() => {}),
 		watch: new FileWatchLoop(input.check),
-		paused: false,
+		paused: options.deliveryPaused ?? false,
 		settled: false,
 		present: initial !== null,
 		mtimeMs: initial?.mtimeMs ?? 0,

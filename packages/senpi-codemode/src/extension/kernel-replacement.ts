@@ -301,11 +301,16 @@ export class ReplaceableKernel implements EvalKernel {
 		this.#generation = generation;
 		this.#announce = announced?.notice ?? null;
 		this.#announceLost = announced?.lostGlobals ?? [];
-		for (const cell of this.#held.splice(0)) {
+		// run can call onStarted synchronously. Leave the tail visible to cancellation and
+		// append submissions from that callback behind the cells already waiting.
+		while (true) {
+			const cell = this.#held.shift();
+			if (!cell) break;
 			void this.#submit(generation, next, cell.input).then(cell.settle, (error: unknown) =>
 				cell.settle(unstartedResult(cell.input.cellId, errorText(error))),
 			);
 		}
+		this.#replacing = null;
 	}
 
 	async #restartNotice(reason: string): Promise<{ notice: string; lostGlobals: readonly string[] }> {
@@ -320,6 +325,8 @@ export class ReplaceableKernel implements EvalKernel {
 	}
 
 	#failUnavailable(reason: string | null, detail: string): void {
+		// A caller can retry as soon as its failure settles, before a promise finalizer runs.
+		this.#replacing = null;
 		this.#recovering = null;
 		this.#unannounced = reason;
 		const error = new KernelUnavailableError(this.#language, reason === null ? detail : `${reason}; ${detail}`);

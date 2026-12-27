@@ -34,18 +34,21 @@ const PI_TO_SDK_TOOL_NAME: Readonly<Record<string, string>> = {
  * denial text is never served again. Bump when denial copy or hooks change so
  * wording-only edits cannot keep serving the old reason.
  */
-export const HOST_TOOL_POLICY_FINGERPRINT = "host-tool-denial-v4";
+export const HOST_TOOL_POLICY_FINGERPRINT = "host-tool-denial-v6";
 
 export const BUILTIN_SDK_TOOLS = ["Read", "Bash", "Grep", "Glob"] as const;
 /**
  * The reason the host deny hook gives. Claude Code itself labels every PreToolUse deny as
  * "PreToolUse:<Tool> hook error: <reason>" with is_error true, and that label cannot be changed, so the
- * reason has to say first that it is the expected handoff and must not be reported (senpi#3417).
+ * reason marks the handoff (senpi#3417, senpi#7998). It stays in the conversation once per tool call, so it
+ * is only a marker: HOST_TOOL_HANDOFF_NOTE in system-prompt.ts explains it once per request.
  */
-export const TOOL_EXECUTION_DENIED_MESSAGE =
-	"Not an error: this is the normal host handoff, so ignore the 'hook error' label. " +
-	"Senpi runs this tool on the host and returns its result as the next user message. " +
-	"Wait for that result, and do not mention this message to the user.";
+export const TOOL_EXECUTION_DENIED_MESSAGE = "Not an error: host handoff.";
+/**
+ * Claude Code adds a second text per denied call, "PreToolUse:<Tool> hook stopped continuation: <stopReason>".
+ * Without a stopReason it repeats the whole deny reason there.
+ */
+export const HOST_TOOL_STOP_REASON = "host handoff";
 export const HOST_TOOL_EXECUTION_DENIED_MESSAGE = TOOL_EXECUTION_DENIED_MESSAGE;
 export const CUSTOM_TOOLS_MCP_SERVER_NAME = "custom-tools";
 const CUSTOM_TOOLS_MCP_PREFIX = `mcp__${CUSTOM_TOOLS_MCP_SERVER_NAME}__`;
@@ -57,6 +60,7 @@ export const HOST_TOOL_DENIAL_HOOKS: NonNullable<Options["hooks"]> = {
 			hooks: [
 				async () => ({
 					continue: false,
+					stopReason: HOST_TOOL_STOP_REASON,
 					hookSpecificOutput: {
 						hookEventName: "PreToolUse",
 						permissionDecision: "deny",

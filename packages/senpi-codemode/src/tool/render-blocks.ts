@@ -1,4 +1,11 @@
-import { type Theme, type ThemeColor, type ToolDefinition, truncateToVisualLines } from "@code-yeongyu/senpi";
+import {
+	type Theme,
+	type ThemeColor,
+	type Ticker,
+	type ToolDefinition,
+	tickerClock,
+	truncateToVisualLines,
+} from "@code-yeongyu/senpi";
 import type { TruncationMeta } from "../output/output-meta.ts";
 import { codePointPrefix } from "./tool-widgets.ts";
 import type { EvalInputSchema, EvalResultDetails, EvalToolInput, EvalToolRequest } from "./types.ts";
@@ -63,8 +70,10 @@ export type PrefixStyle = { readonly prefix: string; readonly continuation: stri
 
 class PlainTextComponent implements EvalRenderComponent {
 	#blocks: readonly RenderBlock[] = [];
-	#ticker: ReturnType<typeof setInterval> | undefined;
+	#ticker: Ticker | undefined;
 	#live = false;
+	/** `Date.now()` at which the running cell started, whose elapsed time sets its spinner glyph. */
+	#liveSince: number | undefined;
 	#invalidate: (() => void) | undefined;
 	#idleTicks = 0;
 	// While a cell runs, the row never shrinks (senpi#6390): nested calls of different heights slide through the
@@ -85,9 +94,11 @@ class PlainTextComponent implements EvalRenderComponent {
 	 * header's spinner and elapsed time advance, with no tool updates or RPC traffic. Detached
 	 * and terminal cards never arm it, and a ticker whose row stopped rendering (transcript
 	 * rebuild, session switch) stops itself after LIVE_TICKER_MAX_IDLE_TICKS and rearms on
-	 * the next render, so dropped rows cannot accumulate intervals.
+	 * the next render, so dropped rows cannot accumulate intervals. `liveSince` is when the running cell started: the
+	 * ticks then fall on its LIVE_RENDER_TICK_MS spinner frames, and the shared clock's delay of less than one grid tick
+	 * stays inside the frame it paints, so no spinner glyph is skipped.
 	 */
-	syncLiveTicker(isLive: boolean, invalidate: () => void, layoutKey = ""): void {
+	syncLiveTicker(isLive: boolean, invalidate: () => void, layoutKey = "", liveSince?: number): void {
 		this.#live = isLive;
 		this.#layoutKey = layoutKey;
 		this.#invalidate = invalidate;
@@ -95,19 +106,22 @@ class PlainTextComponent implements EvalRenderComponent {
 			this.stopLiveTicker();
 			return;
 		}
+		if (liveSince !== this.#liveSince) {
+			this.#liveSince = liveSince;
+			this.stopLiveTicker();
+		}
 		this.#armTicker();
 	}
 
 	stopLiveTicker(): void {
-		if (this.#ticker === undefined) return;
-		clearInterval(this.#ticker);
+		this.#ticker?.stop();
 		this.#ticker = undefined;
 	}
 
 	#armTicker(): void {
 		if (this.#ticker !== undefined || this.#invalidate === undefined) return;
-		this.#ticker = setInterval(() => this.#tick(), LIVE_RENDER_TICK_MS);
-		this.#ticker.unref?.();
+		const phaseMs = this.#liveSince === undefined ? 0 : Date.now() - this.#liveSince;
+		this.#ticker = tickerClock.every(LIVE_RENDER_TICK_MS, () => this.#tick(), phaseMs);
 	}
 
 	#tick(): void {

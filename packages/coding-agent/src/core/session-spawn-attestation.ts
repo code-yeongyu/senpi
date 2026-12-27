@@ -27,6 +27,7 @@
  */
 import { link, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { observeSessionSpawn } from "./session-spawn-observer.ts";
 import { getAgentDir } from "../config.ts";
 import { type KernelProcessIdentity, readKernelProcessIdentity } from "./kernel-process-identity.ts";
 
@@ -95,9 +96,16 @@ export function attestSessionSpawn(
 		path = join(dir, `${pid}.json`);
 		return await writeRecord(dir, path, sessionId, pid, await identity);
 	})().catch(() => undefined);
+	// Capture the opening now. The kernel read, write and exit can each finish in a different async scope.
+	const launch = observeSessionSpawn(sessionId, pid);
 	return {
-		recorded: written.then((record) => record !== undefined),
+		recorded: written.then((record) => {
+			launch?.identified(record);
+			return record !== undefined;
+		}),
 		async release() {
+			// The owner already observed exit. Don't report a live root while the record is still being written.
+			launch?.exited();
 			const mine = await written;
 			if (mine === undefined || path === undefined) return;
 			const current = await readRecord(path);

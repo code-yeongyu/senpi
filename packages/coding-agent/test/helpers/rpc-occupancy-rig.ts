@@ -109,7 +109,7 @@ export function createRuntimeFactory(): {
 			session: {
 				...fakeSessionBase(options),
 				isFastModeActive: () => false,
-				agent: { state: {} },
+				agent: { state: { messages: [] } },
 				getContextUsage: () => undefined,
 				favoriteModels: [],
 				scopedModels: [],

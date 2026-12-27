@@ -308,12 +308,29 @@ describe("mcp config", () => {
 	describe("mergeExtensionMcpServers", () => {
 		const extDecl = (
 			name: string,
-			config: { type: "stdio"; command: string; exposure?: "direct" | "search" | "auto" | "proxy" },
+			config:
+				| { type: "stdio"; command: string; exposure?: "direct" | "search" | "auto" | "proxy" }
+				| { type: "http"; url: string },
+			registrationCwd = "/tmp/ext",
 		) => ({
 			name,
 			config,
 			extensionPath: "<ext>",
-			registrationCwd: "/tmp/ext",
+			registrationCwd,
+		});
+
+		// The saved tool catalog is keyed by this hash; a folder in it makes a lazy server connect per folder.
+		it("gives a remote server one identity in every folder, and a stdio server one per folder", () => {
+			const root = makeRoot();
+			const hashIn = (cwd: string, declared: Parameters<typeof extDecl>[1]) => {
+				const config = loadMcpConfig({ agentDir: root.agentDir, cwd: root.cwd, projectTrusted: true });
+				mergeExtensionMcpServers(config, [extDecl("server", declared, cwd)]);
+				return config.servers.server?.configHash;
+			};
+			const remote = { type: "http", url: "https://remote.example/mcp" } as const;
+			const local = { type: "stdio", command: "node" } as const;
+			expect(hashIn("/tmp/a", remote)).toBe(hashIn("/tmp/b", remote));
+			expect(hashIn("/tmp/a", local)).not.toBe(hashIn("/tmp/b", local));
 		});
 
 		it("lets trusted global entries win over extension declarations", () => {

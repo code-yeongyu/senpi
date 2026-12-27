@@ -101,16 +101,20 @@ describe("SettingsManager retry fallback settings", () => {
 	it("returns the shipped chains when fallback settings are unset or malformed", () => {
 		const { agentDir, projectDir } = createPaths();
 		const shipped = {
-			"claude-fable-5": ["claude-opus-5-5", "claude-opus-5"],
-			"claude-fable-5-1": ["claude-opus-5-5", "claude-opus-5"],
-			"claude-fable-5-2": ["claude-opus-5-5", "claude-opus-5"],
+			"claude-fable-5": ["claude-opus-5-6", "claude-opus-5-5", "claude-opus-5"],
+			"claude-fable-5-1": ["claude-opus-5-6", "claude-opus-5-5", "claude-opus-5"],
+			"claude-fable-5-2": ["claude-opus-5-6", "claude-opus-5-5", "claude-opus-5"],
 			"claude-opus-5-5": ["claude-fable-5-2:medium", "kimi-k3.1-pro:max"],
+			"claude-opus-5-6": ["claude-fable-5-2:medium", "kimi-k3.1-pro:max"],
+			"gpt-6.2-astra": ["claude-opus-5-6", "claude-opus-5-5"],
+			"gpt-6.3-astra": ["gpt-6.2-astra", "claude-opus-5-6", "claude-opus-5-5"],
 		};
 		expect(SettingsManager.create(projectDir, agentDir).getRetryFallbackSettings()).toEqual({
 			modelFallback: true,
 			modelConfigFallback: false,
 			chains: shipped,
 			revertPolicy: "turn",
+			sessionPolicy: false,
 		});
 
 		writeFileSync(
@@ -130,6 +134,7 @@ describe("SettingsManager retry fallback settings", () => {
 			modelConfigFallback: false,
 			chains: shipped,
 			revertPolicy: "turn",
+			sessionPolicy: false,
 		});
 	});
 
@@ -148,11 +153,15 @@ describe("SettingsManager retry fallback settings", () => {
 			modelConfigFallback: false,
 			chains: {
 				"claude-fable-5": ["ccapi/kimi-k3:max"],
-				"claude-fable-5-1": ["claude-opus-5-5", "claude-opus-5"],
-				"claude-fable-5-2": ["claude-opus-5-5", "claude-opus-5"],
+				"claude-fable-5-1": ["claude-opus-5-6", "claude-opus-5-5", "claude-opus-5"],
+				"claude-fable-5-2": ["claude-opus-5-6", "claude-opus-5-5", "claude-opus-5"],
 				"claude-opus-5-5": ["claude-fable-5-2:medium", "kimi-k3.1-pro:max"],
+				"claude-opus-5-6": ["claude-fable-5-2:medium", "kimi-k3.1-pro:max"],
+				"gpt-6.2-astra": ["claude-opus-5-6", "claude-opus-5-5"],
+				"gpt-6.3-astra": ["gpt-6.2-astra", "claude-opus-5-6", "claude-opus-5-5"],
 			},
 			revertPolicy: "never",
+			sessionPolicy: false,
 		});
 
 		reloaded.removeFallbackChain("missing/model");
@@ -165,10 +174,13 @@ describe("SettingsManager retry fallback settings", () => {
 		expect(
 			SettingsManager.create(projectDir, agentDir, { projectTrusted: true }).getRetryFallbackSettings().chains,
 		).toEqual({
-			"claude-fable-5": ["claude-opus-5-5", "claude-opus-5"],
-			"claude-fable-5-1": ["claude-opus-5-5", "claude-opus-5"],
-			"claude-fable-5-2": ["claude-opus-5-5", "claude-opus-5"],
+			"claude-fable-5": ["claude-opus-5-6", "claude-opus-5-5", "claude-opus-5"],
+			"claude-fable-5-1": ["claude-opus-5-6", "claude-opus-5-5", "claude-opus-5"],
+			"claude-fable-5-2": ["claude-opus-5-6", "claude-opus-5-5", "claude-opus-5"],
 			"claude-opus-5-5": ["claude-fable-5-2:medium", "kimi-k3.1-pro:max"],
+			"claude-opus-5-6": ["claude-fable-5-2:medium", "kimi-k3.1-pro:max"],
+			"gpt-6.2-astra": ["claude-opus-5-6", "claude-opus-5-5"],
+			"gpt-6.3-astra": ["gpt-6.2-astra", "claude-opus-5-6", "claude-opus-5-5"],
 		});
 	});
 
@@ -203,10 +215,13 @@ describe("SettingsManager retry fallback settings", () => {
 		expect(manager.getFallbackChainsScope()).toBe("global");
 		// Malformed input degrades to the shipped defaults, never to a half-read map.
 		expect(manager.getRetryFallbackSettings().chains).toEqual({
-			"claude-fable-5": ["claude-opus-5-5", "claude-opus-5"],
-			"claude-fable-5-1": ["claude-opus-5-5", "claude-opus-5"],
-			"claude-fable-5-2": ["claude-opus-5-5", "claude-opus-5"],
+			"claude-fable-5": ["claude-opus-5-6", "claude-opus-5-5", "claude-opus-5"],
+			"claude-fable-5-1": ["claude-opus-5-6", "claude-opus-5-5", "claude-opus-5"],
+			"claude-fable-5-2": ["claude-opus-5-6", "claude-opus-5-5", "claude-opus-5"],
 			"claude-opus-5-5": ["claude-fable-5-2:medium", "kimi-k3.1-pro:max"],
+			"claude-opus-5-6": ["claude-fable-5-2:medium", "kimi-k3.1-pro:max"],
+			"gpt-6.2-astra": ["claude-opus-5-6", "claude-opus-5-5"],
+			"gpt-6.3-astra": ["gpt-6.2-astra", "claude-opus-5-6", "claude-opus-5-5"],
 		});
 	});
 
@@ -228,13 +243,16 @@ describe("SettingsManager retry fallback settings", () => {
 
 		expect(chains["example-gateway/unrelated-model"]).toEqual(["example-gateway/unrelated-fallback:max"]);
 		// An unrelated key layers over the shipped defaults instead of replacing the map.
-		expect(chains["claude-fable-5"]).toEqual(["claude-opus-5-5", "claude-opus-5"]);
+		expect(chains["claude-fable-5"]).toEqual(["claude-opus-5-6", "claude-opus-5-5", "claude-opus-5"]);
 		expect(Object.keys(chains).sort()).toEqual([
 			"claude-fable-5",
 			"claude-fable-5-1",
 			"claude-fable-5-2",
 			"claude-opus-5-5",
+			"claude-opus-5-6",
 			"example-gateway/unrelated-model",
+			"gpt-6.2-astra",
+			"gpt-6.3-astra",
 		]);
 	});
 

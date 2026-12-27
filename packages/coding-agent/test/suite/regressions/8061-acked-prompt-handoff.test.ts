@@ -1,3 +1,4 @@
+import type { ChildProcess } from "node:child_process";
 import { rm, writeFile } from "node:fs/promises";
 import { createServer, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -5,6 +6,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { ensureHost } from "../../../src/modes/rpc/host-ensure.ts";
 import { handoffHost } from "../../../src/modes/rpc/host-handoff.ts";
+import { expectSupervisorExit, observeSupervisor } from "../../helpers/observed-supervisor.ts";
 import { startFakeModelServer, textFromContent } from "../../helpers/rpc-fake-model.ts";
 import {
 	GENERATION_HOST_ARGS,
@@ -15,7 +17,6 @@ import {
 	openedSessionId,
 	reapProcessesUnder,
 	supervisorLaunch,
-	waitForPidGone,
 } from "../../helpers/rpc-generation-support.ts";
 import { writeRpcModelsJson } from "../../helpers/rpc-hermetic.ts";
 
@@ -63,7 +64,7 @@ async function startPreflightHold(): Promise<PreflightHold> {
 
 interface PreflightRig {
 	readonly qa: GenerationScratch;
-	readonly firstPid: number;
+	readonly supervisor: ChildProcess;
 	connect(): Promise<JsonlPeer>;
 	handoff(): Promise<void>;
 }
@@ -91,18 +92,22 @@ async function startRig(label: string, hold: PreflightHold, graceMs: number): Pr
 	);
 	const hostArgs = [...GENERATION_HOST_ARGS, "--extension", extension];
 	const env = { ...generationEnv(qa), SENPI_RPC_HANDOFF_GRACE_MS: String(graceMs) };
-	const first = await ensureHost({
-		socket: qa.socket,
-		agentDir: qa.agentDir,
-		hostArgs,
-		env,
-		// Long enough that only the drain under test can end the first generation.
-		policy: { idleExitMs: 600_000 },
-		_test: { readinessTimeoutMs: 20_000, launch: supervisorLaunch },
-	});
+	const { supervisor } = await observeSupervisor(
+		() =>
+			ensureHost({
+				socket: qa.socket,
+				agentDir: qa.agentDir,
+				hostArgs,
+				env,
+				// Long enough that only the drain under test can end the first generation.
+				policy: { idleExitMs: 600_000 },
+				_test: { readinessTimeoutMs: 20_000, launch: supervisorLaunch },
+			}),
+		(ensured) => ensured.pid,
+	);
 	return {
 		qa,
-		firstPid: first.pid,
+		supervisor,
 		async connect() {
 			const peer = await JsonlPeer.connect(qa.socket);
 			peers.push(peer);
@@ -171,7 +176,7 @@ describe.skipIf(process.platform === "win32")("senpi#8061 an acknowledged prompt
 		expect(
 			await client.waitFor((record) => record.type === "session_closed" && record.sessionId === sessionId, 20_000),
 		).toMatchObject({ reason: "handoff_parked" });
-		expect(await waitForPidGone(rig.firstPid, 20_000)).toBe(true);
+		await expectSupervisorExit(rig.supervisor, { timeoutMs: 20_000 });
 		expect(await userTextsOnSuccessor(rig, sessionPath)).toContain(PROMPT);
 	});
 
@@ -187,7 +192,7 @@ describe.skipIf(process.platform === "win32")("senpi#8061 an acknowledged prompt
 		expect(
 			await client.waitFor((record) => record.type === "session_closed" && record.sessionId === sessionId, 20_000),
 		).toMatchObject({ reason: "handoff_parked" });
-		expect(await waitForPidGone(rig.firstPid, 20_000)).toBe(true);
+		await expectSupervisorExit(rig.supervisor, { timeoutMs: 20_000 });
 		expect(await userTextsOnSuccessor(rig, sessionPath)).not.toContain(PROMPT);
 	});
 });

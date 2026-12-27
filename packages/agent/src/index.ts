@@ -422,3 +422,6 @@ export { setDefaultStreamFn } from "./stream-fn.ts";
 export { prepareToolArguments } from "./tool-arguments.ts";
 export { resolveToolNameAlias, withToolNameCorrection } from "./tool-name-alias.ts";
 export * from "./types.ts";
+export * from "./harness/compaction/chunks/chunk-core.ts";
+export * from "./harness/compaction/chunks/chunk-log.ts";
+export * from "./harness/compaction/chunks/chunk-schema.ts";

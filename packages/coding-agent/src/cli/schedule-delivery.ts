@@ -15,6 +15,7 @@ import type { ScheduledJob } from "../core/extensions/builtin/schedule/types.ts"
 import { liveSessionHolders } from "../core/session-holders.ts";
 import { SESSION_HELD_EXIT_CODE } from "./session-opening.ts";
 import { killWindowsProcessTree } from "../utils/shell.ts";
+import { takeUsageLimitResetMarker } from "../core/usage-limit-reset-marker.ts";
 
 /** Default-delivery guard: do not start a second writer on a session another process has open. */
 export async function deferWhileSessionOpen(job: ScheduledJob): Promise<string | undefined> {
@@ -108,7 +109,12 @@ export function runDeliveryProcess(
 				resolve({ ok: false, error: reason, sessionHeld: true });
 			} else {
 				const status = code === null ? `signal ${signal}` : `exit code ${code}`;
-				resolve({ ok: false, error: stderr.trim() ? `${status}: ${stderr.trim()}` : status });
+				const { resetsAt, rest } = takeUsageLimitResetMarker(stderr.trim());
+				resolve({
+					ok: false,
+					error: rest ? `${status}: ${rest}` : status,
+					...(resetsAt === undefined ? {} : { usageLimitResetsAt: resetsAt }),
+				});
 			}
 		});
 		const pid = child.pid;

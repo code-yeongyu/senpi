@@ -1,5 +1,5 @@
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
-import type { Api, Model } from "@earendil-works/pi-ai";
+import type { Api, AssistantMessage, Model } from "@earendil-works/pi-ai";
 import type { FallbackCircuitAccess } from "./circuit.ts";
 import type { SelectorCooldowns } from "./cooldown.ts";
 import type { FallbackLogger } from "./log.ts";
@@ -9,6 +9,8 @@ import type { UsageLimitScope } from "./usage-limit.ts";
 export interface ActiveFallbackState {
 	chainKey: string;
 	originalSelector: string;
+	/** The episode left a `-fast` model whose chain names its base model too, so each rung runs at its own model's tier. */
+	rungsNameTiers: boolean;
 	originalThinkingLevel?: ThinkingLevel;
 	lastAppliedThinkingLevel?: ThinkingLevel;
 	/** A billing failure pinned the fallback; only a staying revert policy creates one (senpi#7989). */
@@ -27,7 +29,7 @@ export type FallbackReason = "transient" | "hard-error" | "billing";
 export type FallbackScope = "turn" | "session";
 /** Absent: the original recovered after its cooldown. `fallback-unusable`: the fallback itself could not serve. */
 export type FallbackRevertCause = "fallback-unusable";
-export type CircuitFailure = { errorMessage?: string; retryAfterMs?: number };
+export type CircuitFailure = Pick<AssistantMessage, "errorMessage" | "errorCause"> & { retryAfterMs?: number };
 /** A rung the switch refused during a fallback walk: its selector and the guard's message. */
 export interface FallbackRungRefusal {
 	readonly model: string;
@@ -40,6 +42,7 @@ export interface FallbackSettings {
 	revertPolicy: FallbackRevertPolicy;
 	/** `retry.modelConfigFallback`; absent means off. */
 	modelConfigFallback?: boolean;
+	retryReasons?: readonly import("./session-reasons.ts").SessionRetryReason[];
 }
 
 export interface RetryFallbackControllerDeps {

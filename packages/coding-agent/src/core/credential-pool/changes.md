@@ -1,3 +1,39 @@
+## 2026-11-18 - New Claude sessions can spend weekly capacity that resets soon (#6970)
+
+### What changed
+
+- `packages/coding-agent/src/core/credential-pool/selection-order.ts`: `preferHeadroom` accepts an opt-in weekly-reset tie-break. After the existing near-limit preference, it may swap only the first two accounts when every live usage window is within five whole percentage points, each retained window was reported at most 15 minutes ago, and the second account's weekly window resets within 24 hours. Multiple weekly windows use the highest usage, then the earliest reset; a window scoped to a model family counts only for a request on that family.
+
+### Why
+
+- Two equally usable accounts can have different weekly reset times. Spending the allowance that expires soon keeps longer-lived headroom without changing the ordinary affinity order or broadening failover.
+
+### Why an extension could not handle it
+
+- Subscription-limit snapshots and shared credential ordering meet inside the credential-pool selection helper, before the Claude extension receives its selected account.
+
+### Expected merge conflict zones
+
+- LOW: the optional `SlotHeadroom` field and final ordering step in `preferHeadroom`.
+
+## 2026-12-20 - Prefer headroom for the requested model (senpi#9060)
+
+### What changed
+
+- `packages/coding-agent/src/core/credential-pool/selection-order.ts` compares shared usage and the requested model's own windows. `packages/coding-agent/src/core/credential-pool/session-slot.ts` carries the same options for held and remembered slots.
+
+### Why
+
+- A nearly spent window for one model could displace the session's preferred account for a different model.
+
+### Why an extension could not handle it
+
+- The pool orders slots before a provider starts the request. Only the pool knows the held account and tie-breaking preference.
+
+### Expected merge conflict zones
+
+- LOW: account ordering and session rotation options.
+
 ## 2026-12-08 - Rotation skips plan-usage-off accounts (senpi#8386)
 
 ### What changed

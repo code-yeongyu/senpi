@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { type AgentToolResult, type ExtensionContext, kernelToolsStorage } from "@code-yeongyu/senpi";
+import type { BindingCell } from "../bridge/host-call-contract.ts";
 import type { KernelToHostMessage } from "../bridge/protocol.ts";
 import { RESERVED_SCHEMA_TOOL } from "../bridge/reserved.ts";
 import type { AgentExecuteTool } from "../bridges/agent-bridge.ts";
@@ -33,6 +34,7 @@ import type { EvalKernel, EvalStatusEvent, EvalToolDetails } from "./types.ts";
 export type { CellState } from "./cell-runtime.ts";
 
 export interface CellBridgeRuntime {
+	readonly bindingCell?: BindingCell;
 	readonly executeTool: AgentExecuteTool;
 	readonly listTools?: () => readonly EvalSchemaToolInfo[];
 	readonly settings: ResolvedCodemodeSettings;

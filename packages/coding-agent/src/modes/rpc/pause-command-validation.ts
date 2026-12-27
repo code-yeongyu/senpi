@@ -50,9 +50,9 @@ export function validatePauseCommand(value: Command): string | undefined {
 		if (value.origin !== undefined && value.origin !== "human") return 'origin must be "human".';
 	}
 	if (value.type === "withdraw_held_input" && !nonEmpty(value.inputId)) return "withdraw_held_input needs inputId.";
-	if (value.type === "pause_for_run") {
+	if (value.type === "pause_for_run" || value.type === "cancel_for_run") {
 		if (!nonEmpty(value.parentSessionId) || !seq(value.parentPauseSeq) || !validRunRef(value.runRef))
-			return "pause_for_run needs parentSessionId, a non-negative integer parentPauseSeq, and runRef { kind, id }.";
+			return `${value.type} needs parentSessionId, a non-negative integer parentPauseSeq, and runRef { kind, id }.`;
 	}
 	if (value.type === "resume_for_run") {
 		if (

@@ -179,6 +179,34 @@ describe("ToolExecutionComponent invalid renderers", () => {
 		expect(render(component)).toContain("second");
 	});
 
+	test("a kept call component that fails falls back to the newest arguments", () => {
+		let failing = false;
+		const component: Component = {
+			render: () => {
+				if (failing) throw new Error("invalid render");
+				return ["custom call"];
+			},
+			invalidate: () => {},
+		};
+		const toolDefinition = createToolDefinition();
+		Reflect.set(toolDefinition, "renderCall", () => component);
+		const card = new ToolExecutionComponent(
+			"custom_tool",
+			"tool-kept-component",
+			{ value: "first" },
+			{},
+			toolDefinition,
+			createFakeTui(),
+			process.cwd(),
+		);
+		expect(render(card)).toContain("custom call");
+		card.updateArgs({ value: "second" });
+		failing = true;
+		const fallback = render(card);
+		expect(fallback).toContain("second");
+		expect(fallback).not.toContain("first");
+	});
+
 	test("disposes a failed renderer component exactly once", () => {
 		const dispose = vi.fn();
 		const boundary = new ToolRendererBoundary(
@@ -189,7 +217,7 @@ describe("ToolExecutionComponent invalid renderers", () => {
 				invalidate: () => {},
 				dispose,
 			},
-			new Text("fallback", 0, 0),
+			() => new Text("fallback", 0, 0),
 			() => {},
 		);
 

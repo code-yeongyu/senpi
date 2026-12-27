@@ -99,6 +99,7 @@ export class JavaScriptKernel {
 				isOpen: () => this.#lifecycle === "open",
 				onMessage: (message) => this.#handleMessage(message),
 				onCrash: (error) => this.#handleCrash(error),
+				onWorkerReady: () => this.#options.onKernelStarted?.(),
 			},
 			this.#permissions,
 		);

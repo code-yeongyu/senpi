@@ -158,7 +158,7 @@ export class WorkerSessionRegistry {
 		// Reply on a bounded deadline, but keep entry, attachments and reservations until exit.
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		await Promise.race([
-			entry.worker.close(this.closeGraceMs),
+			entry.worker.close(this.closeGraceMs, entry.closeCause),
 			new Promise<void>((resolve) => {
 				timer = setTimeout(() => {
 					if (entry.state !== "closed") entry.state = "quarantined";

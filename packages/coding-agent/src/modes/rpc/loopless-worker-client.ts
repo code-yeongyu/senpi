@@ -1,5 +1,6 @@
 import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
+import { workerCompileCacheOptions } from "../../compile-cache.ts";
 import { isBunBinary } from "../../config.ts";
 import type { CliRuntimeConfiguration } from "../../main.ts";
 import type { HostToLooplessWorker, LooplessWorkerToHost } from "./loopless-worker-protocol.ts";
@@ -19,7 +20,7 @@ function looplessWorkerEntry(): string | URL {
 }
 
 export function startLooplessWorker(): LooplessWorker {
-	const worker = new Worker(looplessWorkerEntry());
+	const worker = new Worker(looplessWorkerEntry(), workerCompileCacheOptions());
 	const exited = new Promise<void>((resolve) => worker.once("exit", () => resolve()));
 	// An isolate that fails outside its message handler (a module that does not load, an uncaught throw) emits `error`;
 	// with no listener that would throw in the host and take every other session down with it.

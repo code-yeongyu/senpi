@@ -3,52 +3,26 @@
 // Copyright (c) 2025-2026 Can Bölük
 // https://github.com/can1357/oh-my-pi
 
-export const TODO_TOOL_DESCRIPTION = `**Tasks referenced by verbatim content string, NEVER an auto-generated ID: no "task-1"/"task-N" exists. Pass the content text in the task field.**
+export const TODO_TOOL_DESCRIPTION = `Plan and track work as a phased task list. No field is required; the tool infers the rest and says so.
 
-On each completion the earliest still-open task (in phase order) auto-promotes to in_progress.
-Completing tasks out of phase order can move this pointer **back** to an earlier phase. This is expected; completed tasks are never reverted.
-
-## Operations
-
-| op | Required fields | Effect |
-|---|---|---|
-| init | list: [{phase, items: string[]}] | Initialize full list (replaces existing). Each list entry is exactly one phase; items holds only task strings |
-| init | items: string[] | Flattened single-phase init |
-| start | task | Mark in progress |
-| done | task or phase | Mark completed |
-| drop | task or phase | Mark abandoned |
-| rm | task or phase (optional) | Remove task or phase; omit both to clear |
-| append | phase?, items: string[] | Append tasks to phase; lazily creates phase |
-| view | - | Read-only: echo list |
-
-Example: {"op":"init","list":[{"phase":"Setup","items":["Survey code","Write tests"]}]}
-
-## Anatomy
-- **Task content**: 5–10 words; what, not how, in the language the user writes in. Unique identifier.
-- **Phase name**: short noun phrase in the user's language (e.g. Foundation, Auth, Verification). Unique identifier. NEVER prefix 1., A), Phase 1:.
+## Calls
+- Plan: {"op":"init","list":[{"phase":"Investigate","items":["Reproduce bug"]},{"phase":"Fix","items":["Patch parser"]}]} replaces the list. One phase: "items" instead of "list".
+- Finish: {"op":"done"} completes the current task and starts the next; add "task" (text or array) for others.
+- Add: {"op":"append","items":["Fix lint"]}, optional "phase".
+- Also: start, drop (no longer needed), rm, view; "task" targets a task, "phase" a whole phase.
 
 ## Rules
-- Mark tasks done immediately after finishing, then re-check the list against the newest user message. Complete phases in order.
-- NEVER end a turn with a todo call as its only tool call - batch it with the real work: init with the first reads/edits, each done/start with the next action.
-- Blocked? append a task to the active phase, or drop.
-- Keep task/phase strings stable once introduced. done/start/drop take the task's EXACT text: copy it verbatim from the latest todo result; when it is lost, view echoes the list.
-
-## When to create a list
-- User explicitly requests one
-- User provides a set of tasks
-- New instructions arrive mid-task (reconcile before acting): keep what they don't conflict with, amend what they contradict, append what they add; replace only on explicit redirect
-
-<critical>
-User hands you a multi-step plan (phased todo, numbered/bulleted checklist, or "N bugs/items/tasks"):
-- You MUST init the list with EVERY item as its own task before working.
-- Enumerate all; NEVER summarize into fewer tasks, sample "the important ones", drop items, or track the rest from memory.
-</critical>`;
+- Work that changes or runs something gets a list before the first edit or command. A question answered without changing anything gets none.
+- One checkable outcome per task, 5–10 words, in the user's language; never a task that restates the request. Every item the user listed is its own task: never merge, sample, or drop one.
+- Mark a task done when its result is proved, in the same response as the next action. Never end a turn with todo as its only tool call.
+- New instructions mid-task: append what they add, drop what they cancel; init again only on a redirect.
+- Task and phase names are their identifiers (never generated IDs like "task-1"): keep them unique and unchanged; use view when lost.`;
 
 export const TASK_MANAGEMENT_SECTION = `
 <Task_Management>
 ## Todo Management
 
-Request with 3+ distinct steps -> phased todo in the todo tool before first edit: investigation, implementation, verification, final report.
+Plan and track work with the todo tool; its description holds the rules.
 
 ## Evidence
 - File edit: inspect changed files + diagnostics.
@@ -62,7 +36,7 @@ export const FULL_TASK_MANAGEMENT_SECTION = `
 <Task_Management>
 ## Todo Management
 
-A request with three or more distinct steps gets a phased todo before the first edit - investigation, implementation, verification, final report - in the todo tool; its description carries the operations, anatomy, and rules. Mark each item done the moment it finishes and reconcile the list against the newest user message before ending a turn.
+Plan and track work with the todo tool; its description carries the call forms and the rules for when to keep a list and how.
 
 ## Evidence
 - File edit: inspect the changed files and diagnostics.

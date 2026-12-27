@@ -169,7 +169,7 @@ export default function (pi: ExtensionAPI) {
 
 			// Restart TUI
 			tui.start();
-			tui.requestRender(true);
+			if (tui.mode !== "fullscreen") tui.requestRender(true);
 
 			// Signal completion
 			done(result.status);

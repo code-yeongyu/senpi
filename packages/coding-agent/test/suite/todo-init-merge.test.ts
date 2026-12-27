@@ -1,17 +1,10 @@
 import { describe, expect, it } from "vitest";
-import {
-	appendItems,
-	DEFAULT_INIT_PHASE,
-	initPhases,
-	type TodoPhase,
-} from "../../src/core/extensions/builtin/todotools/state.ts";
+import { resolveTodoCall } from "../../src/core/extensions/builtin/todotools/todo-call-resolve.ts";
+import { DEFAULT_INIT_PHASE, type TodoPhase } from "../../src/core/extensions/builtin/todotools/state.ts";
 
-describe("todo init duplicate correction", () => {
+describe("todo init duplicate resolution", () => {
 	it("merges duplicate phases into their first occurrence without reordering items", () => {
-		const errors: string[] = [];
-		const corrections: string[] = [];
-
-		const phases = initPhases(
+		const outcome = resolveTodoCall(
 			{
 				op: "init",
 				list: [
@@ -20,29 +13,25 @@ describe("todo init duplicate correction", () => {
 					{ phase: "Dockerfile", items: ["Install runtime"] },
 				],
 			},
-			errors,
-			corrections,
+			[],
 		);
+		if (outcome.kind !== "ran") throw new Error("expected init to run");
 
-		expect(errors).toEqual([]);
-		expect(phases).toEqual([
+		expect(outcome.phases).toEqual([
 			{
 				name: "Dockerfile",
 				tasks: [
-					{ content: "Create base image", status: "pending" },
+					{ content: "Create base image", status: "in_progress" },
 					{ content: "Install runtime", status: "pending" },
 				],
 			},
 			{ name: "Tests", tasks: [{ content: "Add coverage", status: "pending" }] },
 		]);
-		expect(corrections).toEqual(['[auto-corrected] merged duplicate phase "Dockerfile" in init list']);
+		expect(outcome.notes).toContain('**MERGED DUPLICATE PHASE "Dockerfile" IN "list".**');
 	});
 
-	it("keeps the first duplicate task in an init list and records a correction", () => {
-		const errors: string[] = [];
-		const corrections: string[] = [];
-
-		const phases = initPhases(
+	it("keeps the first duplicate task in an init list and records a note", () => {
+		const outcome = resolveTodoCall(
 			{
 				op: "init",
 				list: [
@@ -50,24 +39,23 @@ describe("todo init duplicate correction", () => {
 					{ phase: "Two", items: ["Keep first", "Keep second"] },
 				],
 			},
-			errors,
-			corrections,
+			[],
 		);
+		if (outcome.kind !== "ran") throw new Error("expected init to run");
 
-		expect(errors).toEqual([]);
-		expect(phases).toEqual([
-			{ name: "One", tasks: [{ content: "Keep first", status: "pending" }] },
+		expect(outcome.phases).toEqual([
+			{ name: "One", tasks: [{ content: "Keep first", status: "in_progress" }] },
 			{ name: "Two", tasks: [{ content: "Keep second", status: "pending" }] },
 		]);
-		expect(corrections).toEqual(['[auto-corrected] kept first duplicate task "Keep first" in init list']);
+		expect(outcome.notes).toContain('**KEPT FIRST DUPLICATE TASK "Keep first" IN "list".**');
 	});
 
-	it("retains the empty-phase init error", () => {
-		const errors: string[] = [];
+	it("refuses an init list whose only phase has no tasks", () => {
+		const outcome = resolveTodoCall({ op: "init", list: [{ phase: "Empty", items: [] }] }, []);
 
-		initPhases({ op: "init", list: [{ phase: "Empty", items: [] }] }, errors, []);
-
-		expect(errors).toEqual(['Phase "Empty" has no tasks in init list']);
+		expect(outcome.kind).toBe("refused");
+		if (outcome.kind !== "refused") return;
+		expect(outcome.reason).toContain('"list" has no tasks');
 	});
 });
 
@@ -77,15 +65,12 @@ describe("todo append phase defaults", () => {
 			{ name: "Active", tasks: [{ content: "Work now", status: "in_progress" }] },
 			{ name: "Later", tasks: [{ content: "Work later", status: "pending" }] },
 		];
-		const errors: string[] = [];
-		const corrections: string[] = [];
+		const outcome = resolveTodoCall({ op: "append", items: ["New task"] }, phases);
+		if (outcome.kind !== "ran") throw new Error("expected append to run");
 
-		appendItems(phases, { op: "append", items: ["New task"] }, errors, corrections);
-
-		expect(errors).toEqual([]);
-		expect(phases[0].tasks.map((task) => task.content)).toEqual(["Work now", "New task"]);
-		expect(phases[1].tasks.map((task) => task.content)).toEqual(["Work later"]);
-		expect(corrections).toEqual(['[auto-corrected] append had no phase; used "Active"']);
+		expect(outcome.phases[0].tasks.map((task) => task.content)).toEqual(["Work now", "New task"]);
+		expect(outcome.phases[1].tasks.map((task) => task.content)).toEqual(["Work later"]);
+		expect(outcome.notes).toEqual([]);
 	});
 
 	it("uses the last phase when all existing tasks are terminal", () => {
@@ -93,36 +78,33 @@ describe("todo append phase defaults", () => {
 			{ name: "Completed", tasks: [{ content: "Done", status: "completed" }] },
 			{ name: "Abandoned", tasks: [{ content: "Dropped", status: "abandoned" }] },
 		];
-		const errors: string[] = [];
-		const corrections: string[] = [];
+		const outcome = resolveTodoCall({ op: "append", items: ["Follow up"] }, phases);
+		if (outcome.kind !== "ran") throw new Error("expected append to run");
 
-		appendItems(phases, { op: "append", items: ["Follow up"] }, errors, corrections);
-
-		expect(errors).toEqual([]);
-		expect(phases[0].tasks.map((task) => task.content)).toEqual(["Done"]);
-		expect(phases[1].tasks.map((task) => task.content)).toEqual(["Dropped", "Follow up"]);
-		expect(corrections).toEqual(['[auto-corrected] append had no phase; used "Abandoned"']);
+		expect(outcome.phases[0].tasks.map((task) => task.content)).toEqual(["Done"]);
+		expect(outcome.phases[1].tasks).toEqual([
+			{ content: "Dropped", status: "abandoned" },
+			{ content: "Follow up", status: "in_progress" },
+		]);
+		expect(outcome.notes).toEqual([]);
 	});
 
 	it("creates the default phase when append omits phase on an empty list", () => {
-		const phases: TodoPhase[] = [];
-		const errors: string[] = [];
-		const corrections: string[] = [];
+		const outcome = resolveTodoCall({ op: "append", items: ["First task"] }, []);
+		if (outcome.kind !== "ran") throw new Error("expected append to run");
 
-		appendItems(phases, { op: "append", items: ["First task"] }, errors, corrections);
-
-		expect(errors).toEqual([]);
-		expect(phases).toEqual([{ name: DEFAULT_INIT_PHASE, tasks: [{ content: "First task", status: "pending" }] }]);
-		expect(corrections).toEqual([`[auto-corrected] append had no phase; used "${DEFAULT_INIT_PHASE}"`]);
+		expect(outcome.phases).toEqual([
+			{ name: DEFAULT_INIT_PHASE, tasks: [{ content: "First task", status: "in_progress" }] },
+		]);
+		expect(outcome.notes).toEqual([]);
 	});
 
-	it("keeps duplicate-task append failures as errors", () => {
-		const phases = [{ name: "Tasks", tasks: [{ content: "Already exists", status: "pending" as const }] }];
-		const errors: string[] = [];
+	it("skips an already existing task as a successful no-op", () => {
+		const phases: TodoPhase[] = [{ name: "Tasks", tasks: [{ content: "Already exists", status: "pending" }] }];
+		const outcome = resolveTodoCall({ op: "append", phase: "Tasks", items: ["Already exists"] }, phases);
+		if (outcome.kind !== "ran") throw new Error("expected append no-op to run");
 
-		appendItems(phases, { op: "append", items: ["Already exists"] }, errors, []);
-
-		expect(errors).toEqual(['Task "Already exists" already exists']);
-		expect(phases[0].tasks).toEqual([{ content: "Already exists", status: "pending" }]);
+		expect(outcome.phases).toEqual(phases);
+		expect(outcome.notes).toEqual([]);
 	});
 });

@@ -125,7 +125,9 @@ export async function runControlCommand(
 			});
 		}
 		case "list_sessions":
-			return success(id, type, { sessions: [sessionRow(session)] });
+			return success(id, type, {
+				sessions: await context.attachments.writer.status.observeWorktrees([sessionRow(session)]),
+			});
 		case "get_state":
 			return success(id, type, {
 				...buildRpcSessionState(session),
@@ -185,7 +187,7 @@ export async function runControlCommand(
 	}
 }
 
-function sessionRow(session: AgentSession): Readonly<Record<string, unknown>> {
+function sessionRow(session: AgentSession) {
 	const manager = session.sessionManager;
 	const created = manager.getHeader()?.timestamp ?? null;
 	return {

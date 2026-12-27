@@ -20,6 +20,7 @@ import type { RetryPolicyProfile } from "@earendil-works/pi-ai/utils/retry-profi
 import { makeTempDir, onTempCleanup, settleBeforeRemoval } from "../../../../scripts/vitest-temp.ts";
 import type { ToolRuntimeKind } from "../../src/cli/tool-runtime.ts";
 import { AgentSession, type AgentSessionEvent } from "../../src/core/agent-session.ts";
+import { flushCompactionLogs } from "../../src/core/extensions/builtin/compaction/log.ts";
 import { settledFallbackLoggers } from "../../src/core/retry-fallback/log.ts";
 import { AuthStorage } from "../../src/core/auth-storage.ts";
 import type { ExtensionRunner, ExtensionUIContext } from "../../src/core/extensions/index.ts";
@@ -367,18 +368,19 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
 		events.push(event);
 	});
 
-	// The directory goes only after this session's tool child has exited and every fallback logger has settled
-	// (senpi#3570): dispose() starts the child's close, and tests also start sessions of their own under this
-	// directory (an agentDir like "<tempDir>/sdk-agent"), whose fallback log's first-start work still wrote
+	// The directory goes only after this session's tool child has exited, every fallback logger has settled and the
+	// compaction log is written (senpi#3570): dispose() starts the child's close, and tests also start sessions of
+	// their own under this directory (an agentDir like "<tempDir>/sdk-agent"), whose fallback log's first-start work still wrote
 	// "<agent>/logs/.fallback-log-v2" while the directory was removed (ENOTEMPTY).
 	settleBeforeRemoval(
 		tempDir,
 		async () => {
 			await session.whenToolChildClosed();
 			await settledFallbackLoggers();
+			await flushCompactionLogs();
 		},
 		() =>
-			`session ${session.sessionId}'s tool child (${JSON.stringify(session.toolChildRow())}) or a fallback logger still settling`,
+			`session ${session.sessionId}'s tool child (${JSON.stringify(session.toolChildRow())}), a fallback logger or the compaction log`,
 	);
 	const cleanup = () => {
 		if (!cleanups.delete(cleanup)) return;

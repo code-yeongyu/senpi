@@ -1,5 +1,8 @@
 import { readFileSync, realpathSync } from "node:fs";
-import { isAbsolute, relative } from "node:path";
+import { homedir } from "node:os";
+import { isAbsolute, join, posix, relative } from "node:path";
+
+import { CONFIG_DIR_NAME, getBrandHomeDir } from "../../../../config.ts";
 
 import type {
 	BeforeAgentStartEvent,
@@ -37,7 +40,15 @@ export default function piRulesExtension(pi: ExtensionAPI): void {
 	const config = configFromEnvironment();
 	const envDisabled = config.disabled;
 	const engine = createEngine(config, {
-		findCandidates: findRuleCandidates,
+		// The brand's own user rules live in its home, which `<ENV_PREFIX>_HOME` relocates (oh-my-openagent#17049).
+		findCandidates: (options) =>
+			findRuleCandidates({
+				...options,
+				brandRules: {
+					subdir: posix.join(CONFIG_DIR_NAME, "rules"),
+					directory: join(getBrandHomeDir(options.homeDir ?? homedir()), "rules"),
+				},
+			}),
 		readFile: (path) => {
 			try {
 				return readFileSync(path, "utf-8");

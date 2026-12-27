@@ -92,6 +92,64 @@ async function run(
 }
 
 describe("Google per-user quota Interactions API (senpi#8485)", () => {
+	// senpi#8812: switch mid-tool loop without exposing Claude's reasoning as model output.
+	it.each([
+		{ reasoning: undefined, expected: "low" },
+		{ reasoning: "max" as const, expected: "xhigh" },
+	])("replays a Claude tool turn with target effort $expected", async ({ reasoning, expected }) => {
+		const { baseUrl, requests } = await startApi({
+			events: [{ event_type: "interaction.completed", interaction: { id: "i-1", status: "completed" } }],
+		});
+		const model = {
+			...planModel(baseUrl),
+			thinkingLevelMap: { off: null, minimal: null, low: "LOW", xhigh: "XHIGH", max: null },
+		};
+		const history = normalizeContext({
+			...context,
+			messages: [
+				...context.messages,
+				{
+					role: "assistant",
+					provider: "anthropic",
+					api: "anthropic-messages",
+					model: "claude",
+					content: [
+						{ type: "thinking", thinking: "private plan", thinkingSignature: "foreign" },
+						{ type: "toolCall", id: "t1", name: "read", arguments: {}, thoughtSignature: "foreign" },
+					],
+					usage: {
+						input: 0,
+						output: 0,
+						cacheRead: 0,
+						cacheWrite: 0,
+						totalTokens: 0,
+						cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+					},
+					stopReason: "toolUse",
+					timestamp: 2,
+				},
+				{
+					role: "toolResult",
+					toolCallId: "t1",
+					toolName: "read",
+					isError: false,
+					content: [{ type: "text", text: "file contents" }],
+					timestamp: 3,
+				},
+			],
+		});
+		await streamSimple(model, history, { headers: AUTH, reasoning }).result();
+		expect(requests[0].body).toMatchObject({
+			generation_config: { thinking_level: expected },
+			input: [
+				{ type: "user_input" },
+				{ type: "thought", signature: "skip_thought_signature_validator" },
+				{ type: "function_call", id: "t1" },
+				{ type: "function_result", call_id: "t1", result: "file contents" },
+			],
+		});
+	});
+
 	it("posts a stateless request with the Bearer token and the host app's User-Agent", async () => {
 		const { baseUrl, requests } = await startApi({
 			events: [{ event_type: "interaction.completed", interaction: { id: "i-1", status: "completed" } }],

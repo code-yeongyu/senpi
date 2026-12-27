@@ -182,6 +182,18 @@ function loginDigest(dir: OwnerAccountDir, login: OwnerLogin): string {
 
 export type LoginAfterRejection = "replaced" | "opaque" | "unchanged";
 
+/** When the account's sign-in itself ends (its refresh grant), as its store reads now; never refreshes anything. */
+export async function readClaudeSignInEnd(
+	owner: LinkedSignInOwner | undefined,
+	dirId: string,
+	accountDir: string,
+): Promise<number | undefined> {
+	const login = await readOwnerLogin(
+		owner ? ownerAccountDir(owner, dirId) : { spellings: [accountDir], resolved: accountDir },
+	);
+	return login.kind === "token" || login.kind === "stale" ? login.signInEndsAt : undefined;
+}
+
 /** A regular account only hands the CLI its directory. A linked one needs a live access token from the
  * owner's store. Both must retire a resident process when the login changes in place (senpi#6511). */
 export async function prepareClaudeLogin(owner: LinkedSignInOwner | undefined, dirId: string, run: OwnerRun) {
@@ -199,6 +211,7 @@ export async function prepareClaudeLogin(owner: LinkedSignInOwner | undefined, d
 	return {
 		credentialDigest,
 		accessToken: owner && login.kind === "token" ? login.accessToken : undefined,
+		signInEndsAt: login.kind === "token" ? login.signInEndsAt : undefined,
 		async loginAfterRejection(): Promise<LoginAfterRejection> {
 			const latest = await readOwnerLogin(dir);
 			if (latest.kind === "token" && loginDigest(dir, latest) !== credentialDigest) return "replaced";

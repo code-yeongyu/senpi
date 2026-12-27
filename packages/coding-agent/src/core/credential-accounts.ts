@@ -552,10 +552,14 @@ async function dropStoredSlot(
 	name: string,
 	repo: CredentialSlotRepository,
 ): Promise<void> {
-	const removed = removeSlot(await storage.read(provider), name);
-	const remaining = removed === undefined ? undefined : withoutOrderedAccount(removed, name);
-	if (remaining === undefined) await storage.delete(provider);
-	else await storage.modify(provider, async () => remaining);
+	await storage.modify(
+		provider,
+		async (current) => {
+			const removed = removeSlot(current, name);
+			return removed === undefined ? undefined : withoutOrderedAccount(removed, name);
+		},
+		{ deleteIfUndefined: true },
+	);
 	await repo.mutateSlotState(provider, "stored", name, () => undefined);
 }
 

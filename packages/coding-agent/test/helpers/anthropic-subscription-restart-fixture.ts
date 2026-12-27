@@ -28,6 +28,7 @@ export type BranchEntry = {
 	parentId?: string;
 	customType?: string;
 	content?: unknown;
+	details?: unknown;
 	display?: boolean;
 	data?: unknown;
 	message?: unknown;

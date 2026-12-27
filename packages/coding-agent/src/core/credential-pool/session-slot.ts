@@ -1,19 +1,7 @@
 import { rendezvousOrder, type SlotHasher } from "@earendil-works/pi-ai/auth/pool/select";
-import type { AccountLimits } from "../subscription-limits/limit-store.ts";
 import { attemptCandidates, noSlotsError } from "./failover.ts";
 import type { RotationSlot, RotationSources } from "./rotation-slots.ts";
-import { type AccountStrategy, orderAccounts, preferHeadroom } from "./selection-order.ts";
-
-/** Reported usage the pick prefers headroom from (omo#9234); a preference, never a block. */
-type SlotHeadroom = {
-	providerId: string;
-	limits: readonly AccountLimits[];
-	now: number;
-	/** This session's round-robin turn: the account it holds, which leads the order. */
-	held?: string;
-	/** The account an earlier headroom skip moved this session to; it only breaks a headroom tie (senpi#5100). */
-	remembered?: string;
-};
+import { type AccountStrategy, orderAccounts, preferHeadroom, type SlotHeadroom } from "./selection-order.ts";
 
 export type SlotPickPolicy = {
 	affinityKey: string;
@@ -81,14 +69,7 @@ export function pickRotationSlot<TSlot extends RotationSlot>(
 	const ordered = orderRotationSlots(candidates, policy);
 	const headroom = policy.headroom;
 	if (!headroom) return ordered[0];
-	return preferHeadroom(
-		ordered,
-		headroom.providerId,
-		headroom.limits,
-		headroom.now,
-		headroom.held,
-		headroom.remembered,
-	)[0];
+	return preferHeadroom(ordered, headroom)[0];
 }
 
 /**

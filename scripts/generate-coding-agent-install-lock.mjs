@@ -15,31 +15,30 @@ import {
 } from "./install-lock-utils.mjs";
 import { validateGeneratedFiles } from "./install-lock-validation.mjs";
 import { resolveOptionalRegistryPackage } from "./publish-lock-optional-registry.mjs";
+import { releaseInstallManifest } from "./release-install-manifest.mjs";
 import { BUNDLED_INTERNAL_WORKSPACES, WORKSPACE_PACKAGES } from "./release-packages.mjs";
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(scriptDir, "..");
 const codingAgentDir = join(repoRoot, "packages/coding-agent");
-const outputDir = join(codingAgentDir, "install-lock");
+const mode = process.argv[2];
+if (process.argv.length > 3 || (mode !== undefined && mode !== "--check" && mode !== "--release-assets")) {
+	console.error("Usage: node scripts/generate-coding-agent-install-lock.mjs [--check | --release-assets]");
+	process.exit(1);
+}
+const checkOnly = mode === "--check";
+const releaseAssets = mode === "--release-assets";
+const outputDir = releaseAssets ? resolve("release-assets") : join(codingAgentDir, "install-lock");
+const outputPrefix = releaseAssets ? "pi-coding-agent-install-" : "";
 const rootLockfilePath = join(repoRoot, "package-lock.json");
-const outputPackageJsonPath = join(outputDir, "package.json");
-const outputLockfilePath = join(outputDir, "package-lock.json");
+const outputPackageJsonPath = join(outputDir, `${outputPrefix}package.json`);
+const outputLockfilePath = join(outputDir, `${outputPrefix}package-lock.json`);
 const installPackageName = "@code-yeongyu/senpi-install";
 const allowedInstallScriptPackages = new Map([
 	["@google/genai@2.23.0", "preinstall is a no-op in the published package"],
 	["esbuild@0.28.2", "postinstall selects and verifies the platform-specific esbuild binary"],
 	["protobufjs@7.6.6", "postinstall only warns about protobufjs version scheme mismatches"],
 ]);
-
-const args = new Set(process.argv.slice(2));
-const checkOnly = args.has("--check");
-
-for (const arg of args) {
-	if (arg !== "--check") {
-		console.error(`Unknown argument: ${arg}`);
-		process.exit(1);
-	}
-}
 
 function readJson(path) {
 	return JSON.parse(readFileSync(path, "utf8"));
@@ -66,10 +65,10 @@ function getInternalWorkspaces(lockPackages, lockstepInternalNames) {
 }
 
 function addInternalWorkspace(installLockPackages, addedPaths, queue, name, workspace) {
-	const packageJson = workspace.packageJson;
+	const packageJson = releaseAssets ? releaseInstallManifest(workspace) : workspace.packageJson;
 	const outputPath = `node_modules/${name}`;
-	const entry = copyPackageJsonEntry(packageJson, { includeName: false });
-	entry.resolved = registryTarballUrl(name, packageJson.version);
+	const entry = copyPackageJsonEntry(packageJson, { includeName: packageJson.name !== name });
+	entry.resolved = registryTarballUrl(packageJson.name, packageJson.version);
 
 	installLockPackages[outputPath] = sortedPackageEntry(entry);
 	addedPaths.add(outputPath);
@@ -247,7 +246,7 @@ try {
 		const platformPackageCount = Object.values(installLock.packages).filter((entry) => entry.os || entry.cpu || entry.libc)
 			.length;
 		console.log(
-			`Wrote packages/coding-agent/install-lock/package.json and package-lock.json (${packageCount} packages, ${platformPackageCount} platform-specific).`,
+			`Wrote ${outputPrefix}package.json and ${outputPrefix}package-lock.json (${packageCount} packages, ${platformPackageCount} platform-specific).`,
 		);
 	}
 } catch (error) {

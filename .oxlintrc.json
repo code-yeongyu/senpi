@@ -1,5 +1,4 @@
 {
-  "$schema": "./node_modules/oxlint/configuration_schema.json",
   "plugins": [
     "import",
     "jest",
@@ -312,6 +311,7 @@
     "!packages/*/src/**/*.ts",
     "!packages/*/src/**/*.tsx",
     "!packages/*/src/**/*.js",
+    "packages/coding-agent/src/core/export-html/vendor/*.min.js",
     "!packages/*/src/**/*.jsx",
     "!packages/*/src/**/*.mjs",
     "!packages/*/src/**/*.cjs",

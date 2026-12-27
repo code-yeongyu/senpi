@@ -29,7 +29,7 @@ type ValueCheck = (value: unknown) => boolean;
 
 const RESERVED_KEYS: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
 const MODEL_KEY = /^[\x21-\x7e]{1,256}$/;
-const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max", "persistent"] as const;
 
 const oneOf =
 	(...allowed: readonly unknown[]): ValueCheck =>

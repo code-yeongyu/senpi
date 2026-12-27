@@ -28,10 +28,25 @@ describe("build-binaries.yml release recovery wiring (senpi#4173, senpi#6851)", 
 		assert.ok(job["timeout-minutes"] <= 15, `publish-npm timeout ${job["timeout-minutes"]}`);
 		assert.ok(job.steps.every((s) => !/gh run watch|await-dispatched-run|run view/.test(s.run ?? "")), "publish-npm still polls the publish run");
 		const dispatch = job.steps.find((s) => s.id === "dispatch");
-		assert.match(dispatch.run, /gh workflow run publish-npm\.yml -f version="\$\{VERSION\}" -f publish-only=true -f build_run_id="\$\{BUILD_RUN_ID\}"/);
+		assert.match(dispatch.run, /gh workflow run publish-npm\.yml --ref "\$\{RELEASE_TAG\}" -f version="\$\{VERSION\}" -f publish-only=true -f build_run_id="\$\{BUILD_RUN_ID\}"/);
 		assert.equal(dispatch.env.BUILD_RUN_ID, "${{ github.run_id }}");
 		assert.equal(publishWorkflow.on.workflow_dispatch.inputs.build_run_id.default, "");
 	});
+
+	// Run 52099747919: a hung download ate the job's whole time, so npm had the version and GitHub no release.
+	for (const name of ["stage-github-release", "smoke-test-binaries"]) {
+		it(`${name} tries a download that fails or hangs a second time, within the job's own limit`, () => {
+			const job = jobs[name];
+			const [first, second, ...rest] = job.steps.filter((s) => s.uses?.startsWith("actions/download-artifact@"));
+			assert.equal(rest.length, 0);
+			assert.equal(first["continue-on-error"], true);
+			assert.equal(second["continue-on-error"], undefined);
+			assert.deepEqual(second.with, first.with);
+			for (const [outcome, runs] of [["success", false], ["failure", true], ["cancelled", true]])
+				assert.equal(evaluateExpression(bare(second.if), { steps: { [first.id]: { outcome } } }), runs, outcome);
+			assert.ok(first["timeout-minutes"] + second["timeout-minutes"] < job["timeout-minutes"]);
+		});
+	}
 
 	it("publish-npm exposes the dispatched run id from its find step", () => {
 		const job = jobs["publish-npm"];
@@ -54,8 +69,13 @@ describe("build-binaries.yml release recovery wiring (senpi#4173, senpi#6851)", 
 
 	it("the publish run's finalize-github-release runs after its release job, only for a Build Binaries publish-only run", () => {
 		const job = publishWorkflow.jobs["finalize-github-release"];
-		assert.equal(job.needs, "release");
-		assert.equal(bare(job.if), "always() && inputs.publish-only == true && inputs.dry_run != true && inputs.build_run_id != ''");
+		assert.deepEqual([...job.needs].sort(), ["release", "verify-npm-readback"].sort());
+		assert.equal(bare(job.if), "inputs.publish-only == true && inputs.dry_run != true && inputs.build_run_id != '' && needs.release.result == 'success' && needs.verify-npm-readback.result == 'success'");
+		const readback = publishWorkflow.jobs["verify-npm-readback"];
+		assert.equal(readback.needs, "release");
+		assert.ok(readback["timeout-minutes"] > 45);
+		assert.equal(readback.permissions.contents, "read");
+		assert.ok(!JSON.stringify(readback).includes("id-token"));
 		const step = finalizeStep(job);
 		assert.equal(step.env.BUILD_RUN_ID, "${{ inputs.build_run_id }}");
 		assert.equal(step.env.PUBLISH_RUN_ID, "${{ github.run_id }}");

@@ -249,7 +249,7 @@ function cancelled(signal: AbortSignal): PromptCachePrefixResult {
 }
 
 // Mirrors Agent.createLoopConfig(): the configuration-update baseline wins over the level.
-function loopReasoning(
+export function loopReasoning(
 	baseline: string | undefined,
 	thinkingLevel: ThinkingLevel,
 ): Exclude<ThinkingLevel, "off"> | undefined {

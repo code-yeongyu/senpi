@@ -2,15 +2,21 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { mkdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { messageEdited } from "./message-facts.ts";
 import type { SessionEntryPager } from "./session-entry-file.ts";
 import { transformJson } from "./session-resident-json.ts";
 import { ResidentSizeAccounting, type ResidentStoreSize } from "./session-resident-store-size.ts";
+import { measureResidentStringMetrics, type ResidentStringMetrics } from "./string-token-weight.ts";
 
 const RESIDENT_STRING_MIN_BYTES = 32 * 1024;
 const DEFAULT_RESIDENT_STRING_BUDGET_BYTES = 64 * 1024 * 1024;
 export const RESIDENT_STRING_PREFIX = "\u0000senpi-resident-string:v1:";
 /** Marks a token id as a page of the opened file (senpi#3968); the store's own ids are SHA-256 hex and never hold it. */
 export const PAGE_ID_MARK = "@";
+const PAGED_BODY_READ_ERROR =
+	"A paged session body can only be read through an awaited SessionManager read (senpi#3968)";
+/** No owner tokenizes a shorter string, so `restore` does not hash it. */
+const RESTORABLE_STRING_MIN_LENGTH = 1024;
 
 export interface ResidentStoreStats {
 	blobCount: number;
@@ -29,20 +35,86 @@ export interface ResidentStringStoreOptions {
 	blobsDir?: () => string | undefined;
 }
 
+type Container = Record<string, unknown>;
+
+interface StringFrame {
+	source: Container;
+	result: Container;
+	keys: string[];
+	index: number;
+	parentKey: string;
+}
+
+function stringFrame(source: Container, parentKey: string): StringFrame {
+	return { source, result: source, keys: Object.keys(source), index: 0, parentKey };
+}
+
+/** Walk in key order without using the call stack, even for deeply nested tool results. */
+function walkStrings(value: unknown, mode: "copy" | "hydrate", transform: (text: string) => string): unknown {
+	// The wrapper gives a root string or a replaced root container the same write path as a child.
+	const root = stringFrame({ value }, "");
+	const stack = [root];
+	const seen = new Map<object, Container>();
+	function replace(frame: StringFrame, key: string, next: unknown): void {
+		if (mode === "copy" && frame.result === frame.source) {
+			frame.result = Array.isArray(frame.source) ? ([...frame.source] as unknown as Container) : { ...frame.source };
+		}
+		frame.result[key] = next;
+	}
+	for (let frame = stack.at(-1); frame; frame = stack.at(-1)) {
+		const key = frame.keys[frame.index++];
+		if (key === undefined) {
+			stack.pop();
+			const parent = stack.at(-1);
+			if (parent && frame.result !== frame.source) {
+				seen.set(frame.source, frame.result);
+				replace(parent, frame.parentKey, frame.result);
+			}
+			continue;
+		}
+		const current = frame.source[key];
+		if (typeof current === "string") {
+			const next = transform(current);
+			if (next !== current) replace(frame, key, next);
+			continue;
+		}
+		if (typeof current !== "object" || current === null) continue;
+		const known = seen.get(current);
+		if (known !== undefined) {
+			if (known !== current) replace(frame, key, known);
+			continue;
+		}
+		if (mode === "copy" && !Array.isArray(current)) {
+			const prototype: unknown = Object.getPrototypeOf(current);
+			if (prototype !== Object.prototype && prototype !== null) continue;
+		}
+		// Back edges keep the original. Later aliases share the completed copy.
+		const child = current as Container;
+		seen.set(child, child);
+		stack.push(stringFrame(child, key));
+	}
+	return root.result.value;
+}
+
 export class ResidentStringStore {
 	private readonly tokenFree = new WeakSet<object>();
 	// Keyed by content hash: the id IS the reverse index, so the same text always
 	// resolves to the same token and the same blob file, across store instances
 	// sharing a backing directory and across eviction/spill cycles.
 	private strings = new Map<string, string>();
+	/** Precomputed token-estimation metrics of each tokenized string for zero-IO estimation (senpi#9309). */
+	private readonly tokenMetrics = new Map<string, ResidentStringMetrics>();
 	private readonly accounting = new ResidentSizeAccounting();
 	private readonly maxBytes: number;
 	private blobsDir?: () => string | undefined;
 	// The opened file's pages (senpi#3968), for the stats: their tokens are read back only by an awaited session read.
 	private pages: SessionEntryPager | undefined;
-	// Bumped by clear(): an asynchronous spill started before it stops instead of writing into the next backing.
+	// Bumped by clear() and stopSpills(): an asynchronous spill started before it stops instead of writing into the
+	// next backing or into a directory its owner removed.
 	private generation = 0;
 	private spillSequence = 0;
+	// Spills still writing: an owner removing the blob directory waits for them, or one lands in it afterwards.
+	private readonly spills = new Set<Promise<void>>();
 
 	constructor(options: ResidentStringStoreOptions = {}) {
 		this.maxBytes = options.maxBytes ?? DEFAULT_RESIDENT_STRING_BUDGET_BYTES;
@@ -58,10 +130,21 @@ export class ResidentStringStore {
 		this.pages = pages;
 	}
 
+	/** Ends every spill in flight at its next step; strings it has not written yet stay resident. */
+	stopSpills(): void {
+		this.generation++;
+	}
+
+	/** Resolves once no spill is writing any more. Never rejects. */
+	async whenSpillsSettled(): Promise<void> {
+		while (this.spills.size > 0) await Promise.all(this.spills);
+	}
+
 	clear(): void {
 		this.generation++;
 		this.pages = undefined;
 		this.strings.clear();
+		this.tokenMetrics.clear();
 		this.accounting.reset();
 		const dir = this.blobsDir?.();
 		if (dir) {
@@ -96,7 +179,34 @@ export class ResidentStringStore {
 	 * until then its token still resolves from memory. A failed write or a `clear()` meanwhile ends the spill and the
 	 * rest stays resident, as a failed eviction leaves it. Never rejects.
 	 */
-	async spillResidentAsync(ids: ReadonlySet<string>): Promise<void> {
+	spillResidentAsync(ids: ReadonlySet<string>): Promise<void> {
+		const spill = this._spill(ids).finally(() => this.spills.delete(spill));
+		this.spills.add(spill);
+		return spill;
+	}
+
+	/** Spills in-memory resident strings down to `targetBytes` without blocking (senpi#9309). */
+	spillAllResidentAsync(targetBytes = 0): Promise<void> {
+		if (targetBytes <= 0) return this.spillResidentAsync(new Set(this.strings.keys()));
+		let remaining = 0;
+		for (const value of this.strings.values()) remaining += value.length * 2;
+		if (remaining <= targetBytes) return Promise.resolve();
+		const ids = new Set<string>();
+		for (const [id, value] of this.strings) {
+			ids.add(id);
+			remaining -= value.length * 2;
+			if (remaining <= targetBytes) break;
+		}
+		return ids.size > 0 ? this.spillResidentAsync(ids) : Promise.resolve();
+	}
+
+	/** Precomputed token metrics for a resident token, or undefined for plain/unknown strings (senpi#9309). */
+	stringMetrics(text: string): ResidentStringMetrics | undefined {
+		if (!text.startsWith(RESIDENT_STRING_PREFIX)) return undefined;
+		return this.tokenMetrics.get(text.slice(RESIDENT_STRING_PREFIX.length));
+	}
+
+	private async _spill(ids: ReadonlySet<string>): Promise<void> {
 		const dir = this.blobsDir?.();
 		if (!dir || ids.size === 0) return;
 		const generation = this.generation;
@@ -106,6 +216,7 @@ export class ResidentStringStore {
 			return;
 		}
 		for (const id of ids) {
+			if (this.generation !== generation) return;
 			const text = this.strings.get(id);
 			if (text === undefined) continue;
 			if (!(await this._writeBlobAsync(dir, id, text)) || this.generation !== generation) return;
@@ -190,59 +301,80 @@ export class ResidentStringStore {
 	 * of every string tokenized, for `spillResident`.
 	 */
 	externalizeCopy<T>(value: T, minLength: number = RESIDENT_STRING_MIN_BYTES, tokenIds?: Set<string>): T {
-		return this._externalizeCopy(value, minLength, new Map(), tokenIds) as T;
+		return walkStrings(value, "copy", (text) => this.residentToken(text, minLength, tokenIds)) as T;
 	}
 
-	private _externalizeCopy(
-		value: unknown,
-		minLength: number,
-		copies: Map<object, unknown>,
-		tokenIds: Set<string> | undefined,
-	): unknown {
-		if (typeof value === "string") return this.residentToken(value, minLength, tokenIds);
-		if (typeof value !== "object" || value === null) return value;
-		const known = copies.get(value);
-		if (known !== undefined) return known;
-		const prototype: unknown = Object.getPrototypeOf(value);
-		if (!Array.isArray(value) && prototype !== Object.prototype && prototype !== null) return value;
-		// A cycle back to this container keeps the original; JSON-shaped messages have none.
-		copies.set(value, value);
-		const record = value as Record<string, unknown>;
-		let copy: Record<string, unknown> | undefined;
-		for (const key of Object.keys(record)) {
-			const current = record[key];
-			const next = this._externalizeCopy(current, minLength, copies, tokenIds);
-			if (next === current) continue;
-			copy ??= Array.isArray(value) ? ([...value] as unknown as Record<string, unknown>) : { ...record };
-			copy[key] = next;
-		}
-		const result = copy ?? value;
-		copies.set(value, result);
-		return result;
+	/**
+	 * Hydrate resident tokens reachable from `messages` in place, such as the copies `externalizeCopy` made, and declare
+	 * each message that got a string back as edited. Returns the ids whose string is neither in memory nor in the blob
+	 * directory: their tokens stay in the message, which must then not reach a consumer. Another process that opens the
+	 * session removes the directory under a live one (senpi#1631).
+	 */
+	materializeInPlace(
+		messages: readonly object[],
+		onEdited: (message: object) => void = messageEdited,
+	): ReadonlySet<string> {
+		const missing = new Set<string>();
+		this._hydrateInPlace(
+			messages,
+			(text) =>
+				this.materializeString(text, (id) => {
+					if (id.startsWith(PAGE_ID_MARK)) throw new Error(PAGED_BODY_READ_ERROR);
+					missing.add(id);
+					return undefined;
+				}),
+			onEdited,
+		);
+		return missing;
 	}
 
-	/** Hydrate resident tokens reachable from `value` in place, such as the copies `externalizeCopy` made. */
-	materializeInPlace(value: unknown): void {
-		this._mutateStringsInPlace(value, new Set(), (text) => this.materializeString(text));
+	/** `materializeInPlace` for strings that are back in memory: it reads no blob. Returns the ids still missing. */
+	hydrateFromMemory(
+		messages: readonly object[],
+		onEdited: (message: object) => void = messageEdited,
+	): ReadonlySet<string> {
+		const missing = new Set<string>();
+		this._hydrateInPlace(
+			messages,
+			(text) => {
+				if (!text.startsWith(RESIDENT_STRING_PREFIX)) return text;
+				const id = text.slice(RESIDENT_STRING_PREFIX.length);
+				const resident = this.strings.get(id);
+				if (resident === undefined) missing.add(id);
+				return resident ?? text;
+			},
+			onEdited,
+		);
+		return missing;
 	}
 
-	private _mutateStringsInPlace(value: unknown, seen: Set<object>, mutate: (text: string) => string): void {
-		if (typeof value !== "object" || value === null || seen.has(value)) {
-			return;
+	private _hydrateInPlace(
+		messages: readonly object[],
+		hydrate: (text: string) => string,
+		onEdited: (message: object) => void,
+	): void {
+		for (const message of messages) {
+			walkStrings(message, "hydrate", (text) => {
+				const hydrated = hydrate(text);
+				if (hydrated !== text) onEdited(message);
+				return hydrated;
+			});
 		}
-		seen.add(value);
-		const record = value as Record<string, unknown>;
-		for (const key of Object.keys(record)) {
-			const current = record[key];
-			if (typeof current === "string") {
-				const next = mutate(current);
-				// Skip the write when nothing changes: a read-only walk must stay safe on
-				// frozen or shared message objects (senpi#2525).
-				if (next !== current) record[key] = next;
-			} else if (typeof current === "object" && current !== null) {
-				this._mutateStringsInPlace(current, seen, mutate);
-			}
-		}
+	}
+
+	/** A copy of `value` with `replacement` in place of every token; `value` itself when it holds none. */
+	replaceTokens<T>(value: T, replacement: string): T {
+		return walkStrings(value, "copy", (text) => (text.startsWith(RESIDENT_STRING_PREFIX) ? replacement : text)) as T;
+	}
+
+	/** Holds every string of `value` that `wanted` names in memory again, and takes its id out of `wanted`. */
+	restore(value: object, wanted: Set<string>): void {
+		walkStrings(value, "hydrate", (text) => {
+			if (text.length < RESTORABLE_STRING_MIN_LENGTH || wanted.size === 0) return text;
+			const id = createHash("sha256").update(text, "utf8").digest("hex");
+			if (wanted.delete(id)) this.residentToken(text, 0);
+			return text;
+		});
 	}
 
 	private externalizeString(text: string): string {
@@ -262,6 +394,7 @@ export class ResidentStringStore {
 		}
 
 		const id = createHash("sha256").update(text, "utf8").digest("hex");
+		if (!this.tokenMetrics.has(id)) this.tokenMetrics.set(id, measureResidentStringMetrics(text));
 		tokenIds?.add(id);
 		if (this.strings.has(id)) {
 			// Map insertion order is the eviction order; a re-externalize refreshes recency.
@@ -281,7 +414,7 @@ export class ResidentStringStore {
 		const id = text.slice(RESIDENT_STRING_PREFIX.length);
 		if (id.startsWith(PAGE_ID_MARK)) {
 			if (onMissing) return onMissing(id) ?? text;
-			throw new Error("A paged session body can only be read through an awaited SessionManager read (senpi#3968)");
+			throw new Error(PAGED_BODY_READ_ERROR);
 		}
 		const resident = this.strings.get(id);
 		if (resident !== undefined) {

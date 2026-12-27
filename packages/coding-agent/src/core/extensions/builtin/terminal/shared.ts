@@ -91,15 +91,13 @@ export function runawayPauseSummary(bashId: string, linesPerMinute: number, minu
  *   exit 128) instead of prompting for credentials on the captured PTY where
  *   nobody can type (same opt-out `package-manager.ts` already uses for its own
  *   git calls).
- * Background sessions keep the user's real TERM and git settings for
- * interactive apps.
+ * Background sessions keep the user's TERM, git editor and prompt settings.
+ * Both modes default unset PAGER and GIT_PAGER in the bash spawn context.
  */
 export const FOREGROUND_ENV_OVERRIDES: Readonly<Record<string, string>> = {
 	NO_COLOR: "1",
 	TERM: "dumb",
 	COLORTERM: "",
-	PAGER: "cat",
-	GIT_PAGER: "cat",
 	GH_PAGER: "cat",
 	GIT_EDITOR: "true",
 	GIT_TERMINAL_PROMPT: "0",

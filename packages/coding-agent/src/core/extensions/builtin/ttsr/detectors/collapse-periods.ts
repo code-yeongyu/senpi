@@ -1,4 +1,4 @@
-import { type FixedRing, isAsciiWhitespace, type ScalarEntry } from "../stream-utils.ts";
+import { isAsciiWhitespace, type ScalarRing } from "../stream-utils.ts";
 import type { DetectorMatch } from "../types.ts";
 import { isAsciiAlphanumeric, isDecorativeScalar } from "./collapse-scalars.ts";
 
@@ -85,7 +85,7 @@ export function createShortPeriodState(): ShortPeriodState {
 	};
 }
 
-function readUnit(ring: FixedRing<ScalarEntry>, period: number): { text: string; width: number } {
+function readUnit(ring: ScalarRing, period: number): { text: string; width: number } {
 	let text = "";
 	let width = 0;
 	for (let back = period - 1; back >= 0; back--) {
@@ -97,14 +97,12 @@ function readUnit(ring: FixedRing<ScalarEntry>, period: number): { text: string;
 	return { text, width };
 }
 
-export function updateShortPeriods(
-	state: ShortPeriodState,
-	entry: ScalarEntry,
-	ring: FixedRing<ScalarEntry>,
-): DetectorMatch | null {
+/** Compares the newest scalar in `ring` with the scalar each period back from it. */
+export function updateShortPeriods(state: ShortPeriodState, ring: ScalarRing): DetectorMatch | null {
+	const code = ring.codeBack(0);
 	for (let period = PERIOD_MIN; period <= PERIOD_MAX; period++) {
-		const back = ring.getBack(period);
-		if (back === undefined || back.value !== entry.value) {
+		const back = ring.codeBack(period) === code ? ring.getBack(period) : undefined;
+		if (back === undefined) {
 			state.matched[period] = 0;
 			state.unitChecked[period] = false;
 			continue;

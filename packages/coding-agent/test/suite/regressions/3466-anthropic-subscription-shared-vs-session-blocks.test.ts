@@ -40,12 +40,12 @@ async function turn(
 	home: string,
 	failure: string | undefined,
 	now = T0,
+	model = "claude-fable-5",
 ): Promise<string[]> {
 	const attempts: string[] = [];
 	const stream = runFailover<{ type: "done" }>({
 		accounts: await stored(store),
-		selectFn: (accounts) =>
-			selectAccount(accounts, { sessionId: session, pinnedAccount: home, now, model: "claude-fable-5" }),
+		selectFn: (accounts) => selectAccount(accounts, { sessionId: session, pinnedAccount: home, now, model }),
 		runAttempt: async function* (slot) {
 			attempts.push(slot.name);
 			if (slot.name === home && failure !== undefined) throw new Error(failure);
@@ -54,7 +54,7 @@ async function turn(
 		classify: classifySdkError,
 		store,
 		providerId: PROVIDER,
-		model: "claude-fable-5",
+		model,
 		now: () => now,
 		sleep: async () => {},
 		sessionKey: session,
@@ -84,6 +84,35 @@ describe("senpi#3466 only a confirmed account-level limit moves other sessions",
 
 		// and session A remembers its own block on its next turn instead of retrying the account
 		expect(await turn(store, `a-${tag}`, shared.name, failure, T0 + 2_000)).toEqual([spare.name]);
+	});
+
+	it("an Opus success in the same session does not clear a live Fable hold (#9060)", async () => {
+		const [home, spare] = pool("cross-model");
+		const store = await storeWith([home, spare]);
+		const session = "switch-in-session";
+		const failure = "You've hit your Fable limit · resets 1pm (UTC)";
+		expect(await turn(store, session, home.name, failure)).toEqual([home.name, spare.name]);
+		expect(await turn(store, session, home.name, undefined, T0 + 1, "claude-opus-5-5")).toEqual([home.name]);
+		expect(await turn(store, session, home.name, undefined, T0 + 2)).toEqual([spare.name]);
+		expect(await turn(store, "other", home.name, undefined, T0 + 3)).toEqual([home.name]);
+		expect(await turn(store, session, home.name, undefined, T0 + 3_600_000)).toEqual([home.name]);
+	});
+
+	it("a later shared account limit does not publish the session's Fable hold (#9060)", async () => {
+		const [home, spare] = pool("later-shared");
+		const store = await storeWith([home, spare]);
+		const session = "later-shared";
+		await turn(store, session, home.name, "You've hit your Fable limit · resets 1pm (UTC)");
+		const accountLimit = "You've hit your 5-hour limit · resets in 10 minutes";
+		expect(await turn(store, session, home.name, accountLimit, T0 + 1, "claude-opus-5-5")).toEqual([
+			home.name,
+			spare.name,
+		]);
+		const shared = (await stored(store)).find((account) => account.name === home.name);
+		expect(shared?.blockedUntil).toBe(T0 + 1 + 600_000);
+		expect(shared?.modelBlocks).toBeUndefined();
+		expect(await turn(store, "sibling", home.name, undefined, T0 + 600_002)).toEqual([home.name]);
+		expect(await turn(store, session, home.name, undefined, T0 + 600_002)).toEqual([spare.name]);
 	});
 
 	it("a 529 overload moves no session at all", async () => {

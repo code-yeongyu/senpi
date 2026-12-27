@@ -186,9 +186,10 @@ async function runHostSessionRequestOnce(request: HostSessionRequest, stoppingTi
 					payload: { action: "prompt", sessionId, disposition: await client.prompt(request.text) },
 				};
 			case "steer": {
-				// An idle steer is parked until the next prompt; it does not start a run.
+				// A steer joins the running or starting turn, and otherwise starts its own: parked, it waited for a turn
+				// nothing would start, for as long as the session's background work lived (senpi#8771).
 				const streaming = (await client.getState()).isStreaming;
-				const disposition = await client.steer(request.text);
+				const disposition = await client.steer(request.text, undefined, { whenIdle: "start" });
 				return { exitCode: HOST_EXIT_OK, payload: { action: "steer", sessionId, disposition, streaming } };
 			}
 			case "abort": {

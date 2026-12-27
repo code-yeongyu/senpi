@@ -1,17 +1,13 @@
 #!/usr/bin/env node
 
-// Runner policy for every workflow (senpi#7894). This repository is public, so:
-// - compute (builds, tests, packaging, checks) runs on InstaBox for this repository's own push, dispatch, schedule,
-//   workflow_run and same-repository pull request runs, and on GitHub-hosted runners for a fork pull request;
-// - a fork pull request, an issue or an issue comment never reaches a non-hosted runner;
-// - a job that holds a credential that matters (npm publish/dist-tag credentials, npm OIDC, artifact bucket keys,
-//   model auth, the repository push token) runs on a GitHub-hosted runner and does no install, build or test;
-// - any other GitHub-hosted job in a trusted run is listed below with the reason it cannot move;
-// - every macOS and Windows job follows the runner switch (senpi#3457): the repository variable SENPI_MACOS_RUNNER /
+// Runner policy for every workflow (senpi#9084, replacing senpi#7894). This repository is public, so its GitHub-hosted
+// runners are free:
+// - with no switch set, every job of every run is GitHub-hosted;
+// - a macOS or Windows job follows the runner switch (senpi#3457): the repository variable SENPI_MACOS_RUNNER /
 //   SENPI_WINDOWS_RUNNER (or the run's dispatch input) moves it to the pool it names for a trusted run, and a fork pull
-//   request keeps it GitHub-hosted whatever the variable holds.
-// A new GitHub-hosted label, a key job on InstaBox, a key job that grows a build step or a macOS/Windows job that
-// ignores the switch fails this test.
+//   request keeps it GitHub-hosted whatever the variable holds;
+// - a job that holds a credential that matters (npm publish/dist-tag credentials, npm OIDC, artifact bucket keys,
+//   model auth, the repository push token) does no install, build or test and never follows the switch.
 
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
@@ -48,26 +44,6 @@ const KEY_SECRETS = new Set([
 
 // Steps a key job must not run: a key job downloads what a build job produced, checks it and uses the key.
 const BUILD_STEP = /\b(npm (ci|install)\b|npm run (build|check|test)|bun install|bun run (build|check|test)|vitest|cargo (build|test)|napi build|npx tsx)/;
-
-// GitHub-hosted jobs of trusted runs that stay hosted, `<file>#<job>` (or `#<job>@<label>` for one matrix row).
-const HOSTED_ALLOWED = {
-	"ci.yml#windows-combined": "Windows: no InstaBox or E2B Windows runner; SENPI_WINDOWS_RUNNER can name a Blacksmith pool (senpi#3457)",
-	"ci.yml#windows-combined-build": "Windows: no InstaBox or E2B Windows runner; SENPI_WINDOWS_RUNNER can name a Blacksmith pool (senpi#3457)",
-	"ci.yml#socket-secret-native-windows": "Windows: no InstaBox or E2B Windows runner; SENPI_WINDOWS_RUNNER can name a Blacksmith pool (senpi#3457)",
-	"ci.yml#python-kernel-windows": "Windows: no InstaBox or E2B Windows runner; SENPI_WINDOWS_RUNNER can name a Blacksmith pool (senpi#3457)",
-	"ci.yml#webview-kernel@windows-latest": "Windows: no InstaBox or E2B Windows runner; SENPI_WINDOWS_RUNNER can name a Blacksmith pool (senpi#3457)",
-	"read-summary-binary-parity.yml#parity@windows-latest": "Windows: no InstaBox or E2B Windows runner; SENPI_WINDOWS_RUNNER can name a Blacksmith pool (senpi#3457)",
-	"session-worker-compile.yml#relocated-worker@windows-latest": "Windows: no InstaBox or E2B Windows runner; SENPI_WINDOWS_RUNNER can name a Blacksmith pool (senpi#3457)",
-	"build-binaries.yml#smoke-test-binaries@windows-latest": "Windows: no InstaBox or E2B Windows runner; SENPI_WINDOWS_RUNNER can name a Blacksmith pool (senpi#3457)",
-	"native-prebuilds.yml#build@windows-latest": "Windows: no InstaBox or E2B Windows runner; SENPI_WINDOWS_RUNNER can name a Blacksmith pool (senpi#3457)",
-	// macOS legs: hosted by default; SENPI_MACOS_RUNNER=instabox-macos moves them once InstaBox has Mac capacity (senpi#3457).
-	"ci.yml#macos-combined": "macOS: hosted until SENPI_MACOS_RUNNER names another pool (senpi#3457)",
-	"read-summary-binary-parity.yml#parity@macos-latest": "macOS: hosted until SENPI_MACOS_RUNNER names another pool (senpi#3457)",
-	"session-worker-compile.yml#relocated-worker@macos-latest": "macOS: hosted until SENPI_MACOS_RUNNER names another pool (senpi#3457)",
-	"build-binaries.yml#smoke-test-binaries@macos-latest": "macOS: hosted until SENPI_MACOS_RUNNER names another pool (senpi#3457)",
-	"native-prebuilds.yml#build@macos-latest": "macOS: hosted until SENPI_MACOS_RUNNER names another pool (senpi#3457)",
-	"pty-prebuild-refresh.yml#build": "macOS: hosted until SENPI_MACOS_RUNNER names another pool (senpi#3457)",
-};
 
 // Key jobs that still break a rule, each with the pull request that removes the exception.
 const KEY_JOB_EXCEPTIONS = {
@@ -113,6 +89,7 @@ function matrixRows(file, name, job) {
 	const key = runsOn.match(/matrix\.(\w+)/)?.[1];
 	if (!key) return [[null, {}]];
 	if (file === "native-prebuilds.yml" && name === "build") return nativeTargets.map((row) => [row.runner, row]);
+	if (file === "shell-prebuild.yml" && name === "build") return job.strategy.matrix.include.map((row) => [row.runner, row]);
 	const values = job.strategy?.matrix?.[key];
 	const labels = Array.isArray(values) ? values : String(values ?? "").match(/(ubuntu|macos|windows)-[\w.]+/g);
 	assert.ok(labels?.length, `${file}: ${name}: cannot list matrix.${key}`);
@@ -140,7 +117,7 @@ function resolutions({ file, name, job }, states = VARIABLE_STATES) {
 /** The runners with no switch set: what runs today. */
 const defaults = (entry) => resolutions(entry, [{}]);
 
-describe("workflow runner policy (senpi#7894)", () => {
+describe("workflow runner policy (senpi#9084)", () => {
 	it("knows every runner label a job can resolve to", () => {
 		for (const entry of jobs) {
 			for (const { context, row, label } of resolutions(entry)) {
@@ -157,18 +134,11 @@ describe("workflow runner policy (senpi#7894)", () => {
 		}
 	});
 
-	it("runs trusted compute on InstaBox unless the job is listed with its reason", () => {
-		const hosted = new Set();
-		for (const entry of jobs) {
-			if (holdsKey(entry.job)) continue;
-			for (const { trusted, row, label } of defaults(entry)) {
-				if (trusted && HOSTED.test(label)) hosted.add(row ? `${entry.id}@${row}` : entry.id);
-			}
-		}
-		const unlisted = [...hosted].filter((id) => !(id in HOSTED_ALLOWED)).sort();
-		assert.deepEqual(unlisted, [], "GitHub-hosted jobs without a reason in HOSTED_ALLOWED");
-		const stale = Object.keys(HOSTED_ALLOWED).filter((id) => !hosted.has(id)).sort();
-		assert.deepEqual(stale, [], "HOSTED_ALLOWED entries that no longer run hosted");
+	it("runs every job GitHub-hosted while no switch is set", () => {
+		const paid = jobs.flatMap((entry) => defaults(entry)
+			.filter(({ label }) => !HOSTED.test(label))
+			.map(({ context, row, label }) => `${entry.id} (${context}${row ? `, ${row}` : ""}) -> ${label}`));
+		assert.deepEqual(paid, [], "jobs that start a paid runner by default");
 	});
 
 	it("moves every macOS and Windows job with the switch for a trusted run, and never for a fork pull request", () => {
@@ -210,10 +180,10 @@ describe("workflow runner policy (senpi#7894)", () => {
 		assert.deepEqual(stale, [], "KEY_JOB_EXCEPTIONS entries that no longer break a rule");
 	});
 
-	it("fails on a new hosted label, a key job on InstaBox and a key job that builds", () => {
+	it("catches a paid Linux job, a key job on InstaBox and a key job that builds", () => {
 		const probe = (job) => ({ file: "ci.yml", name: "probe", job, id: "ci.yml#probe" });
-		const trustedHosted = resolutions(probe({ "runs-on": "ubuntu-latest", steps: [] })).some(({ trusted, label }) => trusted && HOSTED.test(label));
-		assert.ok(trustedHosted, "a literal ubuntu-latest job is caught as trusted hosted compute");
+		const trustedOnly = { "runs-on": "${{ github.event.pull_request.head.repo.fork != true && 'instabox-large' || 'ubuntu-latest' }}", steps: [] };
+		assert.ok(defaults(probe(trustedOnly)).some(({ label }) => !HOSTED.test(label)), "a paid runner for trusted runs only is caught");
 		const keyOnBox = { "runs-on": "instabox-small", steps: [{ env: { T: "${{ secrets.NPM_TOKEN }}" }, run: "true" }] };
 		assert.ok(holdsKey(keyOnBox) && resolutions(probe(keyOnBox)).some(({ label }) => !HOSTED.test(label)));
 		const forkOnBox = resolutions(probe({ "runs-on": "instabox-large", steps: [] })).some(({ trusted, label }) => !trusted && !HOSTED.test(label));

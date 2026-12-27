@@ -4,13 +4,12 @@ import type {
 	AssistantMessageEvent,
 	AssistantMessageEventStream,
 	CursorExecHandlers,
-	ImageContent,
+	InputContent,
 	JsonValue,
 	Message,
 	Model,
 	ProviderDiagnostic,
 	SimpleStreamOptions,
-	TextContent,
 	ThinkingSelection,
 	Tool,
 	ToolResultMessage,
@@ -115,7 +114,7 @@ export interface BeforeToolCallResult {
  * There is no deep merge for `content`, `details`, or `usage`.
  */
 export interface AfterToolCallResult {
-	content?: (TextContent | ImageContent)[];
+	content?: InputContent[];
 	details?: unknown;
 	structuredContent?: JsonValue;
 	isError?: boolean;
@@ -497,7 +496,7 @@ export interface AgentLoopConfig extends SimpleStreamOptions {
  * Note: "xhigh" and "max" are only supported by selected model families. Use model
  * thinking-level metadata from @earendil-works/pi-ai to detect support for a concrete model.
  */
-export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "persistent";
 
 /**
  * Extensible interface for custom app messages.
@@ -588,8 +587,8 @@ export interface AgentState {
 
 /** Final or partial result produced by a tool. */
 export interface AgentToolResult<T = JsonValue | undefined> {
-	/** Text or image content returned to the model. */
-	content: (TextContent | ImageContent)[];
+	/** Text and media returned to the model. */
+	content: InputContent[];
 	/** Arbitrary structured details for logs or UI rendering. */
 	details: T;
 	/**

@@ -66,6 +66,10 @@ const LOCK_SITES: Record<string, LockSite> = {
 			{ file: at("core/session-move/move-ledger.ts"), fn: "commit", op: "await rename(stampStands)" },
 		],
 	},
+	[`${at("modes/rpc/remembered-permissions.ts")}#removeRememberedPermissions`]: {
+		reason: "one short read-modify-write of a project's remembered permissions",
+		writes: [{ file: at("modes/rpc/remembered-permissions.ts"), fn: "removeLocked", op: "replaceAtomically(" }],
+	},
 	[`${at("core/settings-manager.ts")}#acquireLockWithRetry`]: {
 		reason: "the async settings publish is one rename",
 		writes: [{ file: at("core/settings-manager.ts"), fn: "withPathLockAsync", op: "rename(tempPath" }],

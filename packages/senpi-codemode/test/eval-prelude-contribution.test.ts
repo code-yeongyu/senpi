@@ -61,9 +61,11 @@ class PreludeHostPi implements CodemodeExtensionAPI {
 	readonly active = new Set<string>(["eval"]);
 	/** Registered tools the session reports as eval-only (`ToolInfo.evalOnly`). */
 	readonly evalOnly = new Set<string>();
+	readonly registered = new Set<string>();
 	evalTool: EvalTool | undefined;
 
 	registerTool(tool: EvalTool): void {
+		this.registered.add(tool.name);
 		this.evalTool = tool;
 	}
 	registerRemovedToolHint(): void {}
@@ -105,10 +107,11 @@ afterEach(async () => {
 	for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
-async function startSession(): Promise<{ readonly pi: PreludeHostPi; readonly ctx: ExtensionToolContext }> {
+async function startSession(
+	pi = new PreludeHostPi(),
+): Promise<{ readonly pi: PreludeHostPi; readonly ctx: ExtensionToolContext }> {
 	const cwd = await mkdtemp(join(tmpdir(), "senpi-codemode-prelude-"));
 	await mkdir(join(cwd, ".senpi"), { recursive: true });
-	const pi = new PreludeHostPi();
 	senpiCodemode(pi);
 	const base = fakeExtensionContext();
 	const ctx: ExtensionToolContext = {
@@ -148,6 +151,25 @@ function probeValue(output: string): unknown {
 }
 
 describe.each(["js", "py"] as const)("kernel prelude contribution in the %s kernel", (language) => {
+	it("omits standalone bindings without dispatch and never registers a substitute tool", async () => {
+		const pi = Object.assign(new PreludeHostPi(), {
+			getEvalBindings: () => [
+				{
+					name: "probe",
+					javascript: "globalThis.probe = 73",
+					python: "probe = 73",
+					documentation: "probe is available",
+				},
+			],
+		});
+		const session = await startSession(pi);
+		const lookup = language === "js" ? "print(typeof probe)" : 'print("probe" in globals())';
+		const output = await runCell(session, language, lookup);
+		expect(output.split("\n")).toContain(language === "js" ? "undefined" : "False");
+		expect(pi.evalTool?.description).not.toContain("probe is available");
+		expect([...pi.registered]).toEqual(["eval"]);
+	});
+
 	it("leaves a registered but inactive tool's global undefined", async () => {
 		// Given
 		const session = await startSession();

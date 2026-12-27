@@ -133,7 +133,7 @@ describe("reasoning builtin extension (/reasoning + /efforts)", () => {
 	const FULL_EFFORTS = "minimal, low, medium, high, xhigh, max";
 	const NO_XHIGH_EFFORTS = "minimal, low, medium, high";
 	const REASONING_USAGE = "Usage: /reasoning [on|off]";
-	const EFFORTS_USAGE = "Usage: /efforts [minimal|low|medium|high|xhigh|max]";
+	const EFFORTS_USAGE = "Usage: /efforts [minimal|low|medium|high|xhigh|max|persistent]";
 	const NOT_REASONING = "Model <key> does not support reasoning.";
 	const ON_OFF_ONLY =
 		"Reasoning effort is not configurable for <key>; this model supports on/off only. Use /reasoning on or /reasoning off.";
@@ -615,5 +615,30 @@ describe("reasoning builtin extension (/reasoning + /efforts)", () => {
 
 		// then
 		expect(lastNotify(notify)).toEqual([`Model ${plain!.provider}/plain-model does not support reasoning.`, "error"]);
+	});
+
+	// =====================================================================
+	// persistent runs as max until OpenAI's mode is built (senpi#9837)
+	// =====================================================================
+
+	it.each([
+		{ name: "chosen twice", restart: false },
+		{ name: "already set when the session starts", restart: true },
+	])("says once per session that persistent runs as max: $name", async ({ restart }) => {
+		const { harness, notify, model } = await createReasoningHarness({ modelId: "gpt-6.3-astra" });
+		model.api = "openai-responses";
+		const notices = () =>
+			notify.mock.calls.filter((call: unknown[]) => String(call[0]).includes("max reasoning instead"));
+
+		harness.session.setThinkingLevel("max");
+		expect(notices()).toHaveLength(0);
+		if (restart) harness.session.agent.state.thinkingLevel = "persistent";
+		else harness.session.setThinkingLevel("persistent");
+		await harness.getExtensionRunner().emit({ type: "session_start", reason: "startup" });
+		harness.session.setThinkingLevel("high");
+		harness.session.setThinkingLevel("persistent");
+
+		expect(harness.session.thinkingLevel).toBe("persistent");
+		expect(notices()).toEqual([[expect.any(String), "info"]]);
 	});
 });

@@ -48,20 +48,9 @@ export function inTrustStoreWriteTurn(path: string, write: () => Promise<void>):
 
 /**
  * Records that a write of this realm holds the store lock for `path` until the returned release runs. Call it in the
- * same synchronous step that acquired the lock: a reader of this realm then never meets the lock without the record.
+ * same synchronous step that acquired the lock for readers from older engine copies sharing this registry.
  */
 export function holdTrustStoreLockInRealm(path: string): () => void {
 	trustStoreWriters.hold(path);
 	return () => trustStoreWriters.release(path);
-}
-
-/**
- * Whether a write of this realm holds the store lock for `path` across its awaits. A synchronous reader of the same
- * realm must not wait for that lock: its wait blocks the event loop the writer needs to finish. It reads without the
- * lock instead, which is safe because the writer replaces `trust.json` in one synchronous call. Engine copies that
- * predate this registry do not consult it: their synchronous reads and writes wait out the lock's 200 ms budget
- * while such a write holds it, and fail with `ELOCKED` if it is still held then.
- */
-export function trustStoreLockHeldInRealm(path: string): boolean {
-	return trustStoreWriters.holds(path);
 }

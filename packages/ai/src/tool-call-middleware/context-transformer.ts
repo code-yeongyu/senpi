@@ -9,7 +9,7 @@ import type {
 	TranscriptContext,
 	UserMessage,
 } from "../types.ts";
-import { contentText } from "../utils/text.ts";
+import { contentText, textOrImage } from "../utils/text.ts";
 import { getCurrentTools, getInitialSystemMessage, normalizeContext } from "../utils/transcript.ts";
 import {
 	anthropicXmlFormatToolCall,
@@ -282,7 +282,11 @@ function transformAssistantMessage(message: AssistantMessage, protocol: ToolCall
  */
 function transformToolResultMessage(message: ToolResultMessage, protocol: ToolCallProtocol): UserMessage {
 	// Format tool result as text using protocol formatter
-	const formattedResponse = protocol.formatToolResponse(message.toolName, message.toolCallId, message.content);
+	const formattedResponse = protocol.formatToolResponse(
+		message.toolName,
+		message.toolCallId,
+		message.content.map(textOrImage),
+	);
 
 	// Return as UserMessage with text content
 	return {

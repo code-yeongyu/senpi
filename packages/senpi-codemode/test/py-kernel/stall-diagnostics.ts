@@ -93,21 +93,35 @@ async function cpuSamples(pid: number): Promise<string[]> {
 	return samples;
 }
 
-async function interpreterState(pid: number) {
-	const windows = process.platform === "win32";
-	return {
-		pid,
-		stdio: stdioRecord(pid),
-		cpu: await cpuSamples(pid),
-		threads: windows
-			? await probe("powershell", [
+/** Start each snapshot at the stall, so the per-probe timeouts do not add up. */
+export async function collectDiagnostics(pids: readonly number[], windows: boolean, run = probe, sample = cpuSamples) {
+	async function interpreterState(pid: number) {
+		const stdio = stdioRecord(pid);
+		const [cpu, threads, pyspy] = await Promise.all([
+			sample(pid),
+			windows
+				? run("powershell", [
+						"-NoProfile",
+						"-Command",
+						`(Get-Process -Id ${pid}).Threads | Select-Object Id,ThreadState,WaitReason,TotalProcessorTime | ConvertTo-Json -Compress`,
+					])
+				: run("ps", ["-L", "-o", "tid,stat,wchan:32,time", "-p", String(pid)]),
+			run("py-spy", ["dump", ...(windows ? ["--native"] : []), "--pid", String(pid)]),
+		]);
+		return { pid, stdio, cpu, threads, pyspy };
+	}
+
+	const [interpreters, defender] = await Promise.all([
+		Promise.all(pids.map(interpreterState)),
+		windows
+			? run("powershell", [
 					"-NoProfile",
 					"-Command",
-					`(Get-Process -Id ${pid}).Threads | Select-Object Id,ThreadState,WaitReason,TotalProcessorTime | ConvertTo-Json -Compress`,
+					"Get-MpComputerStatus | Select-Object RealTimeProtectionEnabled,AMRunningMode | ConvertTo-Json -Compress",
 				])
-			: await probe("ps", ["-L", "-o", "tid,stat,wchan:32,time", "-p", String(pid)]),
-		pyspy: await probe("py-spy", ["dump", ...(windows ? ["--native"] : []), "--pid", String(pid)]),
-	};
+			: undefined,
+	]);
+	return { interpreters, defender };
 }
 
 async function writeBundle(
@@ -117,26 +131,18 @@ async function writeBundle(
 	events: readonly string[],
 	children: readonly WatchedChild[],
 ): Promise<string> {
-	const alive = children.filter((child) => child.exitedAt === undefined && child.pid !== undefined);
+	const alive = children.flatMap(({ exitedAt, pid }) => (exitedAt === undefined && pid !== undefined ? [pid] : []));
 	const report = {
 		label,
 		stalledForMs: stallMs,
 		events,
 		children,
-		interpreters: await Promise.all(alive.map(({ pid }) => interpreterState(pid ?? 0))),
-		defender:
-			process.platform === "win32"
-				? await probe("powershell", [
-						"-NoProfile",
-						"-Command",
-						"Get-MpComputerStatus | Select-Object RealTimeProtectionEnabled,AMRunningMode | ConvertTo-Json -Compress",
-					])
-				: undefined,
+		...(await collectDiagnostics(alive, process.platform === "win32")),
 	};
 	await mkdir(directory, { recursive: true });
 	const file = join(
 		directory,
-		`${label.replace(/[^\w.-]+/g, "_").slice(0, 80)}-${alive[0]?.pid ?? "none"}-${Date.now()}.json`,
+		`${label.replace(/[^\w.-]+/g, "_").slice(0, 80)}-${alive[0] ?? "none"}-${Date.now()}.json`,
 	);
 	await writeFile(file, JSON.stringify(report, null, 2));
 	console.warn(`[py-kernel stall diagnostics] ${label}: no progress for ${stallMs} ms; bundle at ${file}`);

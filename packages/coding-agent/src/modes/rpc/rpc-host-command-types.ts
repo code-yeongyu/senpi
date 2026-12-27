@@ -288,6 +288,22 @@ type RpcCommandBody =
 	  }
 	| {
 			id?: string;
+			/** The project's remembered "Always allow" rules (senpi#8870). Capability `remembered_permissions`. */
+			type: "list_remembered_permissions";
+			/** The project's absolute folder; no session needs to be open there. */
+			cwd: string;
+	  }
+	| {
+			id?: string;
+			/** Forgets one remembered rule, or with `all` every one; open sessions of the project ask again. */
+			type: "remove_remembered_permission";
+			cwd: string;
+			permission?: string;
+			pattern?: string;
+			all?: true;
+	  }
+	| {
+			id?: string;
 			/**
 			 * Retires the session this host holds only as a file under `durableSessionId`, without opening it
 			 * (oh-my-openagent#15268). A session an engine of this host holds is refused `session_live`.
@@ -306,6 +322,14 @@ type RpcCommandBody =
 			include_workers?: boolean;
 			/** An observing read, as on `get_protocol_info`. */
 			observe?: boolean;
+	  }
+	| {
+			id?: string;
+			/** Snapshot and optional per-connection stream of subprocesses owned by one attached in-process session. */
+			type: "list_session_spawns";
+			sessionId: string;
+			/** Subscribe this connection to launch/identified/exit events; false removes its watch. */
+			watch?: boolean;
 	  }
 	| {
 			id?: string;
@@ -406,7 +430,11 @@ export type RpcCommand = (
 			type: "claim_session";
 			cwd: string;
 	  })
-) & { readonly admissionId?: string };
+) & {
+	readonly admissionId?: string;
+	/** The session the sender means; another one behind `sessionId` refuses the record `session_identity_mismatch`. */
+	readonly expectedDurableSessionId?: string;
+};
 
 /** Stdin records: session/host commands plus extension-UI replies and progress, and host-request answers. */
 export type RpcInboundRecord =

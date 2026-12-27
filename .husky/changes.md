@@ -2,6 +2,24 @@
 
 Tracker for git hook divergence from upstream `badlogic/pi-mono`.
 
+## 2026-12-19 - Fast-path docs-only and changelog-fragment commits in pre-commit (senpi#9013)
+
+### What changed
+
+- `.husky/pre-commit` classifies staged files with `scripts/pre-commit-scope.mjs --staged` (NUL-separated `git diff --cached --name-only -z`) and runs fast fragment validation, formatting, conflict-marker checks, and NUL-safe restaging on docs-only commits while keeping the full `npm run check:fix`, package-manager, and browser smoke checks for all source, script, config, lock, and source-embedded markdown changes.
+
+### Why
+
+- Docs-only and `changes/unreleased/<pr>.md` commits previously paid the full multi-minute lint and typecheck suite despite touching no files read by those checks (#8893).
+
+### Why an extension could not handle it
+
+- `.husky/pre-commit` runs in the repository's git hook layer outside the coding-agent runtime.
+
+### Expected merge conflict zones
+
+- Keep `.husky/pre-commit` scope checks and restage invocation aligned with `scripts/pre-commit-scope.mjs`.
+
 ## 2026-12-05 - Pre-commit points a skipped package-manager verify at the nightly workflow (senpi#5355)
 
 ### What changed

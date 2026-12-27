@@ -3,7 +3,7 @@ import type { Api, Model } from "@earendil-works/pi-ai";
 import type { AutocompleteItem } from "@earendil-works/pi-tui";
 import { SettingsManager } from "../../../settings-manager.ts";
 import { classifyReasoningCapability, type ReasoningCapability } from "../../../thinking-levels.ts";
-import type { ExtensionAPI, ExtensionCommandContext } from "../../types.ts";
+import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "../../types.ts";
 
 /**
  * Capability-aware `/reasoning` (the on/off axis) and `/efforts` (the effort ladder).
@@ -15,13 +15,15 @@ import type { ExtensionAPI, ExtensionCommandContext } from "../../types.ts";
  */
 
 /** Effort ladder, ascending. `off` is deliberately absent: it is the /reasoning axis. */
-const EFFORT_LEVELS: readonly ThinkingLevel[] = ["minimal", "low", "medium", "high", "xhigh", "max"];
+const EFFORT_LEVELS: readonly ThinkingLevel[] = ["minimal", "low", "medium", "high", "xhigh", "max", "persistent"];
 /** Tokens `/efforts` recognizes grammatically; support is then checked per model. */
 const EFFORT_TOKENS: readonly string[] = ["off", ...EFFORT_LEVELS];
 const REASONING_ARGUMENTS = ["on", "off"] as const;
 const REASONING_USAGE = "Usage: /reasoning [on|off]";
-const EFFORTS_USAGE = "Usage: /efforts [minimal|low|medium|high|xhigh|max]";
+const EFFORTS_USAGE = "Usage: /efforts [minimal|low|medium|high|xhigh|max|persistent]";
 const DEFAULT_ON_LEVEL: ThinkingLevel = "medium";
+const PERSISTENT_RUNS_AS_MAX =
+	"Senpi does not support OpenAI's persistent mode yet. This session runs with max reasoning instead.";
 
 type ReasoningArgument = (typeof REASONING_ARGUMENTS)[number];
 
@@ -115,13 +117,23 @@ export default function reasoningExtension(pi: ExtensionAPI): void {
 	// Completions run outside a command context, which carries no model, so the live model is
 	// tracked from the events that change it. Handlers always read ctx.model instead.
 	let currentModel: Model<Api> | undefined;
+	let persistentNoticeShown = false;
+
+	/** `persistent` runs as `max` until OpenAI's mode is built (senpi#9837); said once per session. */
+	const notePersistentRunsAsMax = (ctx: ExtensionContext): void => {
+		if (persistentNoticeShown || pi.getThinkingLevel() !== "persistent") return;
+		persistentNoticeShown = true;
+		ctx.ui.notify(PERSISTENT_RUNS_AS_MAX, "info");
+	};
 
 	pi.on("session_start", (_event, ctx) => {
 		currentModel = ctx.model;
+		notePersistentRunsAsMax(ctx);
 	});
 	pi.on("model_select", (event) => {
 		currentModel = event.model;
 	});
+	pi.on("thinking_level_select", (_event, ctx) => notePersistentRunsAsMax(ctx));
 
 	pi.registerCommand("reasoning", {
 		description: "Show or toggle reasoning for the current model",

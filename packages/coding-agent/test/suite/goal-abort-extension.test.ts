@@ -32,6 +32,43 @@ describe("goal abort lifecycle through the agent session", () => {
 		while (harnesses.length > 0) harnesses.pop()?.cleanup();
 	});
 
+	// senpi#6194
+	it("keeps an active goal when the host interrupts manual compaction", async () => {
+		const entered = deferred();
+		const release = deferred();
+		const harness = await createHarness({
+			persistSession: true,
+			extensionFactories: [
+				goalExtension,
+				(pi) => {
+					pi.on("session_compact_requested", async () => {
+						entered.resolve();
+						await release.promise;
+					});
+				},
+			],
+		});
+		harnesses.push(harness);
+		await harness.session.bindExtensions({});
+		const ref = goalStoreRef(harness.sessionManager, harness.tempDir);
+		await createGoal(ref, "Finish after compaction");
+
+		const compaction = harness.session.compact();
+		await entered.promise;
+		try {
+			await harness.session.abort({ cause: { kind: "host_shutdown" } });
+		} finally {
+			release.resolve();
+		}
+
+		await expect(compaction).rejects.toThrow();
+		expect(harness.eventsOfType("compaction_end").at(-1)).toMatchObject({ aborted: true });
+		expect((await readGoal(ref))?.status).toBe("active");
+		expect(harness.eventsOfType("session_abort")).toEqual([
+			{ type: "session_abort", abortSource: "system", abortCause: { kind: "host_shutdown" } },
+		]);
+	});
+
 	it("keeps an ESC interruption block through the next user run while allowing an explicit completion", async () => {
 		const streamStarted = deferred();
 		const agentEnds: AgentEndSnapshot[] = [];

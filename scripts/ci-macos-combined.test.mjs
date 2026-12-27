@@ -79,10 +79,10 @@ test("shared setup preserves the toolchain pins and installs and builds once", (
 
 test("all original commands and execution guards remain with WebView last", () => {
 	assert.deepEqual(suites.map((step) => step.id),
-		["process", "rpc", "terminal_pty", "terminal_extension", "agent_dir_guard", "inspector", "webview", "webview_launch"]);
+		["process", "rpc", "terminal_pty", "terminal_extension", "agent_dir_guard", "tui_backpressure_macos", "inspector", "webview", "webview_launch"]);
 	// Keep the macOS suite budgets from #3939 until #7192; the Linux/Windows caps can change independently.
 	// webview_launch: the senpi#4174 launch file alone, after the other WebView files (senpi#7984).
-	const macosSuiteCaps = { process: 12, rpc: 15, terminal_pty: 15, terminal_extension: 15, agent_dir_guard: 5, inspector: 20, webview: 12, webview_launch: 5 };
+	const macosSuiteCaps = { process: 12, rpc: 15, terminal_pty: 15, terminal_extension: 15, agent_dir_guard: 5, tui_backpressure_macos: 5, inspector: 20, webview: 12, webview_launch: 5 };
 	for (const steps of Object.values(originals)) {
 		for (const step of steps.filter((candidate) =>
 			/run-tests\.mjs|npm run test/.test(candidate.run ?? ""))) {
@@ -129,7 +129,9 @@ test("suite conditions survive earlier failures but refuse failed installs, snap
 		const script = gate.run
 			.replace(/\$\{\{\s*needs\.platform-scope\.outputs\.full\s*\}\}/, full)
 			.replace(/\$\{\{\s*needs\.platform-scope\.outputs\.heavy\s*\}\}/, "true")
-			.replace(/\$\{\{\s*needs\.prompt-eq-scope\.outputs\.cases\s*\}\}/, "");
+			.replace(/\$\{\{\s*needs\.prompt-eq-scope\.outputs\.cases\s*\}\}/, "")
+			.replace(/\$\{\{\s*needs\.prompt-eq-scope\.outputs\.coding_agent\s*\}\}/, "false")
+			.replace(/\$\{\{\s*needs\.prompt-eq-scope\.outputs\.bundled_shell\s*\}\}/, "false");
 		const run = spawnSync("bash", ["-c", script], {
 			cwd: new URL("..", import.meta.url), encoding: "utf8", timeout: 5000,
 			env: { ...process.env, NEEDS_JSON: JSON.stringify(needs) },
@@ -160,6 +162,7 @@ const WINDOWS_PARTS = {
 		] },
 		"tui-mouse-windows": { suites: [
 			{ id: "tui_main_screen_mouse", cap: 2, dir: "packages/tui", run: "node ../../scripts/run-tests.mjs node --test --import tsx --import ./test/setup-multiplexer-env.mjs test/tui-main-screen-mouse.test.ts" },
+			{ id: "tui_windows_resize_conpty", cap: 2, dir: "packages/tui", run: "node ../../scripts/run-tests.mjs node --test --import tsx --import ./test/setup-multiplexer-env.mjs test/windows-resize-pty.test.ts" },
 			{ id: "tui_ask_user_mouse", cap: 2, dir: "packages/coding-agent", run: "node ../../scripts/run-tests.mjs vitest run test/suite/ask-user-widget-mouse.test.ts" },
 		] },
 		"claude-executable-windows": { suites: [
@@ -176,9 +179,11 @@ const WINDOWS_PARTS = {
 		] },
 		"terminal-cross-os": { suites: [
 			{ id: "terminal_pty", cap: 2, run: "npm run test --workspace @earendil-works/pi-pty" },
-			{ id: "terminal_extension", cap: 2, dir: "packages/coding-agent", shell: "bash", run: "node ../../scripts/run-tests.mjs vitest run test/suite/terminal-extension.test.ts test/suite/terminal-settings-notify.test.ts test/suite/shell-config-kind.test.ts test/suite/regressions/issue-1229-win-fswatch-noncanonical-abort.test.ts" },
+			{ id: "terminal_extension", cap: 2, dir: "packages/coding-agent", shell: "bash", run: "node ../../scripts/run-tests.mjs vitest run test/suite/terminal-extension.test.ts test/suite/terminal-settings-notify.test.ts test/suite/shell-config-kind.test.ts test/suite/regressions/issue-1229-win-fswatch-noncanonical-abort.test.ts test/suite/regressions/9454-kill-bash-programs-may-remain.test.ts" },
 			// senpi#8526: the guard's case-variant and directory-link cases need a case-insensitive file system.
 			{ id: "agent_dir_guard", cap: 2, dir: "packages/coding-agent", shell: "bash", run: "node ../../scripts/run-tests.mjs vitest run test/suite/regressions/6246-project-settings-real-home.test.ts test/suite/regressions/4753-agent-directory-command.test.ts" },
+			// senpi#5350: the report of an account that vanished overnight came from Windows.
+			{ id: "expired_sign_in", cap: 2, dir: "packages/coding-agent", shell: "bash", run: "node ../../scripts/run-tests.mjs vitest run test/suite/regressions/5350-login-expired-recovery.test.ts test/suite/regressions/5350-login-expired-lane.test.ts test/suite/regressions/5350-login-expired-notice.test.ts --reporter=verbose" },
 		] },
 	},
 	"windows-combined-build": {
@@ -201,9 +206,23 @@ const WINDOWS_PARTS = {
 			{ id: "rpc_lifecycle", cap: 4, dir: "packages/coding-agent", run: "node ../../scripts/run-tests.mjs vitest run test/rpc-host-lifecycle.test.ts --reporter=verbose" },
 			{ id: "rpc_socket_transport", cap: 2, dir: "packages/coding-agent", shell: "bash", run: "node ../../scripts/run-tests.mjs vitest run test/rpc-socket-transport.test.ts --reporter=verbose --reporter=json --outputFile=vitest-socket-transport.json" },
 			{ id: "rpc_host_cli", cap: 3, dir: "packages/coding-agent", run: "node ../../scripts/run-tests.mjs vitest run test/suite/host-cli-win32.test.ts --reporter=verbose" },
+			// senpi#7571: pipe endpoints prove the host's launch before a client writes the pipe secret.
+			{ id: "rpc_pipe_host_identity", cap: 4, dir: "packages/coding-agent", shell: "bash", run: "node ../../scripts/run-tests.mjs vitest run test/suite/regressions/7571-win32-pipe-host-identity.test.ts --reporter=verbose --reporter=json --outputFile=vitest-pipe-host-identity.json" },
 			{ id: "rpc_process_identity", cap: 2, dir: "packages/coding-agent", run: "node ../../scripts/run-tests.mjs vitest run test/suite/process-identity.test.ts --reporter=verbose" },
+			// senpi#3070: the look-ups against real Windows processes. New and unmeasured, so its cap is the floor.
+			{ id: "rpc_process_lookups", cap: 2, dir: "packages/coding-agent", run: "node ../../scripts/run-tests.mjs vitest run test/windows-process-query.win32.test.ts --reporter=verbose" },
 			{ id: "rpc_endpoint_registry", cap: 2, dir: "packages/coding-agent", run: "node ../../scripts/run-tests.mjs vitest run test/suite/rpc-endpoint-registry.test.ts --reporter=verbose" },
 			{ id: "rpc_tui_control", cap: 2, dir: "packages/coding-agent", shell: "bash", run: "node ../../scripts/run-tests.mjs vitest run test/suite/interactive-session-control-win32.test.ts src/modes/rpc/tui-socket.observer.test.ts src/modes/interactive/attach.test.ts --reporter=verbose --reporter=json --outputFile=vitest-tui-control-win32.json" },
+		] },
+	},
+};
+// The bundled shell's own job (senpi#9103) follows the same step rules, but its diff selects it too.
+const WINDOWS_SUITE_JOBS = {
+	...WINDOWS_PARTS,
+	"bundled-shell-windows": {
+		// senpi#9101: new and unmeasured, so its cap is 5 until ten main runs exist.
+		"bundled-shell-windows": { suites: [
+			{ id: "bundled_shell", cap: 5, dir: "packages/coding-agent", shell: "bash", run: "node ../../scripts/run-tests.mjs vitest run test/suite/regressions/9094-bundled-shell-windows.test.ts --reporter=default --reporter=json --outputFile=vitest-bundled-shell.json\nnode ../../scripts/vitest-executed-count.mjs --report vitest-bundled-shell.json --file test/suite/regressions/9094-bundled-shell-windows.test.ts --expect 7\n" },
 		] },
 	},
 };
@@ -226,7 +245,7 @@ test("CI runs the Windows-only suites on two shared-setup runners and gates on b
 });
 
 test("each Windows runner installs once, builds only in the build job, and caps the job at its suites plus setup", () => {
-	for (const [name, run] of [["windows-combined", "npm ci --ignore-scripts"], ["windows-combined-build", "npm ci --ignore-scripts\nnpm run build\n"]]) {
+	for (const [name, run] of [["windows-combined", "npm ci --ignore-scripts"], ["bundled-shell-windows", "npm ci --ignore-scripts"], ["windows-combined-build", "npm ci --ignore-scripts\nnpm run build\n"]]) {
 		const { steps } = jobs[name];
 		for (const setup of ["Checkout", "Setup Node.js", "Setup Bun"]) {
 			assert.deepEqual(steps.find((step) => step.name === setup), jobs["webview-kernel"].steps.find((step) => step.name === setup), `${name} ${setup}`);
@@ -239,7 +258,7 @@ test("each Windows runner installs once, builds only in the build job, and caps 
 });
 
 test("every former Windows suite keeps its command, directory, shell, env, cap and temp owner", () => {
-	for (const [name, parts] of Object.entries(WINDOWS_PARTS)) {
+	for (const [name, parts] of Object.entries(WINDOWS_SUITE_JOBS)) {
 		const steps = jobs[name].steps;
 		const expected = Object.values(parts).flatMap((part) => part.suites);
 		// RPC runs last in the build job: it is the longest part.
@@ -281,7 +300,7 @@ test("the Windows executed checks and summaries keep their base conditions", () 
 			"Summary": "always() && steps.tool_child_test_temp_snapshot.outcome == 'success'",
 			"Summarize Inspector handoff": "always() && steps.inspector_test_temp_snapshot.outcome == 'success'",
 			"Require the win32 gateway parity tests to have executed":
-				"${{ !cancelled() && steps.rpc_socket_transport.outcome == 'success' && steps.rpc_tui_control.outcome == 'success' }}",
+				"${{ !cancelled() && steps.rpc_socket_transport.outcome == 'success' && steps.rpc_pipe_host_identity.outcome == 'success' && steps.rpc_tui_control.outcome == 'success' }}",
 		},
 	};
 	for (const [name, expected] of Object.entries(guards)) {

@@ -171,6 +171,7 @@ async function claimReady(
 				host.connectionOptions?.capabilities ??
 				[],
 		);
+		await host.writer.status.prepareOpen(claimed.sessionId, entry.cwd);
 		publishOpen(host, claimed, entry);
 		await syncRetainedRecord(host, claimed.sessionId, undefined);
 		replyOpen(host, claimed, entry, command);

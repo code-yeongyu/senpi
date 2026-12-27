@@ -24,7 +24,7 @@ function createModel(id: string, provider: string, api: Api = "anthropic-message
 
 function hasOpus5CatalogSignal(model: Model<Api>): boolean {
 	const searchable = `${model.id} ${model.name}`.toLowerCase().replace(/\s+/g, "-");
-	return searchable.includes("opus-5") && !searchable.includes("opus-5-5") && !searchable.includes("opus-5.5");
+	return searchable.includes("opus-5") && !/opus-5[-.][56]/.test(searchable);
 }
 
 function getOpus5CatalogModels(): Model<Api>[] {
@@ -58,6 +58,7 @@ describe("Claude Opus 5 prompt preset", () => {
 		"claude-opus-4-8",
 		"claude-opus-5-5",
 		"claude-opus-5.5",
+		"claude-opus-5-6",
 		"claude-fable-5",
 		"some-opus-compatible-router",
 	])("does not route %s to the claude-opus-5 preset", (modelId) => {

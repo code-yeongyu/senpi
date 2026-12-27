@@ -24,8 +24,8 @@ if (classifyInvocation(process.argv.slice(2)) === "reads_table") refuseUnusableL
 await dispatchAgentDirectoryCommand(process.argv.slice(2));
 await dispatchSessionOfPidCommand(process.argv.slice(2));
 
-// A direct `cli-main` invocation (the bun binary, `--inspect` runs, tests) has no launcher parent to
-// inherit the cache from. Enabling it here is a no-op when cli.ts already published the directory.
+// For a `cli-main` that starts on its own: an isolated launch, the bun binary, tests. Loaded by cli.ts in the same
+// process, the cache is on already and this changes nothing.
 await enableStartupCompileCache();
 
 // Must precede the asynchronous bootstrap: with --inspect-brk, the recoverable Inspector
@@ -41,7 +41,7 @@ scrubBrandFromEnvironment();
 process.env.PI_CODING_AGENT = "true";
 process.emitWarning = (() => {}) as typeof process.emitWarning;
 
-(await import("./core/http-dispatcher.ts")).configureHttpDispatcher();
+await (await import("./core/undici.lazy.ts")).prepareHttpDispatcher();
 
 // Metadata commands exit above without importing the agent graph or opening any state.
 const { main } = await import("./main.ts");

@@ -21,10 +21,12 @@ import type {
 	OAuthRevocationResult,
 	ProviderAuthInteraction,
 } from "../types.ts";
+import { promptForPaste } from "./callback-server.ts";
 import {
 	authorizationResultFromManualInput,
 	type CallbackServer,
 	DEFAULT_REDIRECT_URI,
+	manualInputRefusal,
 	OpenAIReauthorizationError,
 	startCallbackServer,
 } from "./openai-chatgpt-callback.ts";
@@ -345,14 +347,18 @@ async function loginOpenAIChatGPT(
 	});
 
 	const manualAbort = new AbortController();
-	const manualCode = interaction
-		.prompt({
-			type: "manual_code",
+	const manualCode = promptForPaste(
+		interaction,
+		{
 			message: "Complete login in your browser, or paste the final redirect URL here:",
 			placeholder: redirectUri,
+		},
+		{
 			signal: AbortSignal.any([manualAbort.signal, interaction.signal]),
-		})
-		.then((input) => authorizationResultFromManualInput(input, state, redirectUri, savedClientId));
+			listening: callback !== undefined,
+			refuse: (input) => manualInputRefusal(input, state, redirectUri),
+		},
+	).then((input) => authorizationResultFromManualInput(input, state, redirectUri, savedClientId));
 
 	try {
 		const result = await (callback ? Promise.race([callback.result, manualCode]) : manualCode);

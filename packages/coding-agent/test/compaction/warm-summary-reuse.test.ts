@@ -20,6 +20,7 @@ import type {
 	ExtensionContext,
 } from "../../src/core/extensions/index.ts";
 import { ModelRegistry } from "../../src/core/model-registry.ts";
+import { SessionBodyReader } from "../../src/core/session-body-reader.ts";
 import { SessionManager } from "../../src/core/session-manager.ts";
 import { createTempAgentDir } from "../support/temp-agent-dir.ts";
 
@@ -208,6 +209,101 @@ function appendOversizedTail(sessionManager: SessionManager): void {
 }
 
 describe("warm summary reuse (senpi#5481)", () => {
+	it("reads only the retained tail once to check a finished summary (senpi#5510)", async () => {
+		const harness = createHarness();
+		const session = harness.sessionManager;
+		const kept = session.appendMessage({ role: "user", content: "kept", timestamp: Date.now() });
+		harness.registration.setResponses([() => fauxAssistantMessage("finished summary")]);
+		harness.setUsage(harness.floorTokens + 200);
+		await harness.agentEnd();
+		await settle();
+
+		const appended = session.appendMessage({ role: "user", content: "new", timestamp: Date.now() });
+		const read = vi.spyOn(SessionBodyReader.prototype, "materialize");
+		try {
+			await harness.agentEnd();
+			expect(read.mock.calls.map(([entries]) => entries.map((entry) => entry.id))).toEqual([[kept, appended]]);
+		} finally {
+			read.mockRestore();
+		}
+		expect(harness.registration.state.callCount).toBe(1);
+		expect(await harness.logEvents()).toContainEqual(expect.objectContaining({ event: "speculative_reused" }));
+	});
+
+	it("does not read a finished job's branch below the warm floor", async () => {
+		const harness = createHarness();
+		harness.registration.setResponses([() => fauxAssistantMessage("finished summary")]);
+		harness.setUsage(harness.floorTokens + 200);
+		await harness.agentEnd();
+		await settle();
+		harness.setUsage(harness.floorTokens - 1);
+		const read = vi.spyOn(SessionBodyReader.prototype, "materialize");
+		try {
+			await harness.agentEnd();
+			expect(read).not.toHaveBeenCalled();
+		} finally {
+			read.mockRestore();
+		}
+		expect(harness.registration.state.callCount).toBe(1);
+	});
+
+	it("keeps a running job that finishes while its anchor is being checked", async () => {
+		const harness = createHarness();
+		const requested = createDeferred();
+		const release = createDeferred();
+		harness.registration.setResponses([
+			async () => {
+				requested.resolve();
+				await release.promise;
+				return fauxAssistantMessage("finished during the read");
+			},
+			() => fauxAssistantMessage("unexpected regeneration"),
+		]);
+		harness.setUsage(harness.floorTokens + 200);
+		await harness.agentEnd();
+		await requested.promise;
+		const session = harness.sessionManager;
+		session.appendMessage({ role: "user", content: "small append", timestamp: Date.now() });
+		const readBranch = session.getBranch.bind(session);
+		const read = vi.spyOn(session, "getBranch").mockImplementationOnce(async (...args) => {
+			const entries = await readBranch(...args);
+			release.resolve();
+			await settle();
+			return entries;
+		});
+		try {
+			await harness.agentEnd();
+		} finally {
+			read.mockRestore();
+			release.resolve();
+		}
+		await settle();
+		await harness.agentEnd();
+		expect(harness.registration.state.callCount).toBe(1);
+		expect(await harness.logEvents()).toContainEqual(expect.objectContaining({ event: "speculative_reused" }));
+	});
+
+	it("uses edits to the retained tail even when reported usage is unchanged", async () => {
+		const harness = createHarness();
+		harness.registration.setResponses([
+			() => fauxAssistantMessage("finished summary"),
+			() => fauxAssistantMessage("fresh summary after the edit"),
+		]);
+		harness.setUsage(harness.floorTokens + 200);
+		await harness.agentEnd();
+		await settle();
+		const session = harness.sessionManager;
+		const target = session.appendMessage({ role: "user", content: "initial", timestamp: Date.now() });
+		session.appendMessage({ role: "user", content: "next", timestamp: Date.now() });
+		session.appendContextEdit(target, { content: "x".repeat(240_000) });
+		await harness.agentEnd();
+		await settle();
+		expect(harness.registration.state.callCount).toBe(2);
+		expect(await harness.logEvents()).toContainEqual(
+			expect.objectContaining({ event: "speculative_regenerated", reason: "tail-over-budget" }),
+		);
+	});
+
 	it("keeps an in-flight warm generation running when the session grows past keepRecentTokens", async () => {
 		const harness = createHarness();
 		const start = harness.floorTokens + 200;
@@ -290,6 +386,67 @@ describe("warm summary reuse (senpi#5481)", () => {
 		const events = await harness.logEvents();
 		expect(events).toContainEqual(expect.objectContaining({ event: "idle_applied" }));
 	});
+
+	// senpi#5510
+	it("does not offer the warm summary again when agent_settled arrives during idle apply", async () => {
+		const harness = createHarness();
+		const releaseSummary = createDeferred();
+		const applying = createDeferred();
+		const releaseApply = createDeferred();
+		harness.registration.setResponses([
+			async () => {
+				await releaseSummary.promise;
+				return fauxAssistantMessage("warm summary");
+			},
+		]);
+		harness.applyCompaction.mockImplementationOnce(async () => {
+			applying.resolve();
+			await releaseApply.promise;
+			return { applied: true, reason: "ok" };
+		});
+
+		harness.setUsage(harness.thresholdTokens + 500);
+		harness.setIdle(false);
+		await harness.agentEnd();
+		harness.setIdle(true);
+		releaseSummary.resolve();
+		await applying.promise;
+		try {
+			await harness.agentSettled();
+			expect(harness.applyCompaction).toHaveBeenCalledTimes(1);
+		} finally {
+			releaseApply.resolve();
+		}
+	});
+
+	it.each(["refusal", "exception"])(
+		"releases the idle apply after a host %s and keeps the summary warm",
+		async (failure) => {
+			const harness = createHarness();
+			const attempted = createDeferred();
+			harness.registration.setResponses([fauxAssistantMessage("reusable summary")]);
+			harness.applyCompaction
+				.mockImplementationOnce(async () => {
+					// Deliver the next event after the failed apply's promise has unwound.
+					setImmediate(attempted.resolve);
+					if (failure === "exception") throw new Error("apply failed");
+					return { applied: false, reason: "stale" };
+				})
+				.mockResolvedValueOnce({ applied: false, reason: "stale" });
+
+			harness.setUsage(harness.thresholdTokens + 500);
+			await harness.agentEnd();
+			await attempted.promise;
+			await harness.agentSettled();
+			expect(harness.applyCompaction).toHaveBeenCalledTimes(2);
+
+			await harness.beforeAgentStart();
+			expect(harness.registration.state.callCount).toBe(1);
+			expect(harness.applyCompaction.mock.calls[2]?.[0]).toMatchObject({
+				summary: expect.stringContaining("reusable summary"),
+			});
+		},
+	);
 
 	it("regenerates an unfit finished candidate once per lineage, not on every turn", async () => {
 		const harness = createHarness();

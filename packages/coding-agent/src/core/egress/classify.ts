@@ -98,6 +98,7 @@ const THINKING_LEVEL_MAP = [
 	"thinkingLevelMap.high",
 	"thinkingLevelMap.xhigh",
 	"thinkingLevelMap.max",
+	"thinkingLevelMap.persistent",
 ] as const;
 const INPUT_LIMITS = [
 	"inputLimits.maxRequestBytes",
@@ -114,6 +115,7 @@ function modelDefinition(): Readonly<Record<string, FieldClass>> {
 		...fields("public", [
 			"id",
 			"name",
+			"releaseDate",
 			"upstreamModelId",
 			"serviceTier",
 			"promptPreset",
@@ -145,6 +147,7 @@ function modelOverride(): Readonly<Record<string, FieldClass>> {
 	return {
 		...fields("public", [
 			"name",
+			"releaseDate",
 			"promptPreset",
 			"recoverTextToolCalls",
 			"reasoning",

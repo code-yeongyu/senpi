@@ -40,19 +40,23 @@ describe("ToolDefinition.kernelPrelude projection", () => {
 		}
 	});
 
-	it("rejects an export that shadows a built-in kernel global, naming the collision", async () => {
-		// Given
-		const colliding = { ...FIXTURE_PRELUDE, exports: ["fx", "display"] };
-		const harness = await createHarness({ extensionFactories: [fixtureToolExtension(colliding)] });
-		try {
-			// When
-			const project = () => harness.session.getAllTools();
+	// senpi#9352: shared reservation covers Python builtins and the opt-in JS scope helper too.
+	it.each(["display", "len", "open", "Exception", "scope"])(
+		"rejects an export %s that shadows a built-in kernel global, naming the collision",
+		async (name) => {
+			// Given
+			const colliding = { ...FIXTURE_PRELUDE, exports: ["fx", name] };
+			const harness = await createHarness({ extensionFactories: [fixtureToolExtension(colliding)] });
+			try {
+				// When
+				const project = () => harness.session.getAllTools();
 
-			// Then
-			expect(project).toThrow(KernelPreludeCollisionError);
-			expect(project).toThrow(/"fx".*"display"/);
-		} finally {
-			harness.cleanup();
-		}
-	});
+				// Then
+				expect(project).toThrow(KernelPreludeCollisionError);
+				expect(project).toThrow(new RegExp(`"fx".*"${name}"`));
+			} finally {
+				harness.cleanup();
+			}
+		},
+	);
 });

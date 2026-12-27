@@ -31,6 +31,7 @@ import { lockWithLossHandling } from "../core/file-lock.ts";
 import { findInitialModel, resolveCliModel } from "../core/model-resolver.ts";
 import { ModelRuntime } from "../core/model-runtime.ts";
 import { SettingsManager } from "../core/settings-manager.ts";
+import { locateBundledWindowsShell } from "../utils/bundled-shell.ts";
 import { COORDINATOR_PROTOCOL_VERSION } from "./coordinator.ts";
 import { createSessionPluginFacetLoader } from "./plugins/bundled.ts";
 import {
@@ -541,7 +542,7 @@ async function run(options: SessionWorkerOptions, createHarness: CreateSessionWo
 			exit: (code) => process.exit(code),
 		}),
 	});
-	const executionEnv = new NodeExecutionEnv({ cwd: metadata.cwd });
+	const executionEnv = new NodeExecutionEnv({ cwd: metadata.cwd, locateBundled: locateBundledWindowsShell });
 	const repo = new JsonlSessionRepo({ fileSystem: executionEnv, sessionsRoot: sessionDir });
 	let session: Session<JsonlSessionMetadata> | undefined;
 	let harness: AgentHarnessInstance | undefined;

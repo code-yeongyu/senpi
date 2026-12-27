@@ -61,6 +61,8 @@ export interface JavaScriptKernelOptions {
 	readonly attestSpawn?: AttestKernelSpawn;
 	readonly parallelPoolWidth: number;
 	readonly onMessage?: (message: KernelToHostMessage) => void;
+	/** A fresh worker is ready to run cells (initial start, explicit reset, or crash recovery). */
+	readonly onKernelStarted?: () => void;
 	readonly workerEntryUrl?: URL;
 	/** Per-session PI_* values applied to the worker environment before the first cell runs. */
 	readonly sessionEnv?: SessionEnvironment;

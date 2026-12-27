@@ -45,16 +45,32 @@ async function flushAutocomplete(): Promise<void> {
 const EXPLICIT_NEWLINE = "\x1b[13;2u";
 
 describe("Editor cursor rendering", () => {
-	it("does not draw a fake cursor when the hardware cursor is visible", () => {
-		const tui = new TuiMainScreen(new VirtualTerminal(80, 24), true);
-		const editor = new Editor(tui, defaultEditorTheme);
-		editor.focused = true;
-		editor.setText("한글");
+	it("marks every cursor position without drawing a fake cursor when the hardware cursor is visible", () => {
+		// End of text, inside text (#6890: the marker went missing there), and start of text.
+		const cases: ReadonlyArray<readonly [string, number]> = [
+			["한글", 0],
+			["한글", 1],
+			["alpha beta gamma", 6],
+			["alpha beta gamma", 16],
+		];
+		for (const [text, leftPresses] of cases) {
+			const tui = new TuiMainScreen(new VirtualTerminal(80, 24), true);
+			const editor = new Editor(tui, defaultEditorTheme);
+			editor.focused = true;
+			editor.setText(text);
+			for (let press = 0; press < leftPresses; press++) editor.handleInput("\x1b[D");
 
-		const rendered = editor.render(80).join("\n");
+			const rendered = editor.render(80).join("\n");
+			const markerIndex = rendered.indexOf(CURSOR_MARKER);
+			const label = `${text} after ${leftPresses} left presses`;
 
-		assert.ok(rendered.includes(CURSOR_MARKER));
-		assert.doesNotMatch(rendered, /\x1b\[7m/);
+			assert.notStrictEqual(markerIndex, -1, label);
+			assert.ok(
+				stripVTControlCharacters(rendered.slice(0, markerIndex)).endsWith(text.slice(0, text.length - leftPresses)),
+				label,
+			);
+			assert.doesNotMatch(rendered, /\x1b\[7m/, label);
+		}
 	});
 });
 
@@ -2396,6 +2412,74 @@ describe("Editor component", () => {
 			}
 		});
 
+		// Re-querying after the space found an empty token and listed the working directory instead.
+		it("closes an @ or Tab path picker when a space ends the path", async (t) => {
+			t.mock.timers.enable({ apis: ["setTimeout"] });
+			for (const [typed, openWithTab] of [
+				["@src/", false],
+				["src/", true],
+			] as const) {
+				const editor = new Editor(createTestTUI(), defaultEditorTheme);
+				const requested: string[] = [];
+				editor.setAutocompleteProvider({
+					getSuggestions: async (lines, cursorLine, cursorCol) => {
+						const text = (lines[cursorLine] ?? "").slice(0, cursorCol);
+						requested.push(text);
+						if (text.endsWith(" ")) return { prefix: "", items: [{ value: "cwd-entry/", label: "cwd-entry/" }] };
+						return {
+							prefix: text,
+							items: [
+								{ value: `${text}a.ts`, label: "a.ts" },
+								{ value: `${text}b.ts`, label: "b.ts" },
+							],
+						};
+					},
+					applyCompletion,
+				});
+
+				for (const char of typed) editor.handleInput(char);
+				if (openWithTab) editor.handleInput("\t");
+				t.mock.timers.tick(20);
+				await flushAutocomplete();
+				assert.strictEqual(editor.isShowingAutocomplete(), true, typed);
+
+				editor.handleInput(" ");
+				t.mock.timers.tick(20);
+				await flushAutocomplete();
+
+				assert.strictEqual(editor.getText(), `${typed} `, typed);
+				assert.strictEqual(editor.isShowingAutocomplete(), false, typed);
+				assert.ok(!requested.some((text) => text.endsWith(" ")), typed);
+			}
+		});
+
+		// A quoted @ path may contain spaces (`@"My Docs/`), so its picker keeps narrowing across one.
+		it("keeps a quoted @ path picker open across a space", async (t) => {
+			t.mock.timers.enable({ apis: ["setTimeout"] });
+			const editor = new Editor(createTestTUI(), defaultEditorTheme);
+			const requested: string[] = [];
+			editor.setAutocompleteProvider({
+				getSuggestions: async (lines, cursorLine, cursorCol) => {
+					const text = (lines[cursorLine] ?? "").slice(0, cursorCol);
+					requested.push(text);
+					return { prefix: text, items: [{ value: '@"My Docs/"', label: "My Docs/" }] };
+				},
+				applyCompletion,
+			});
+
+			for (const char of '@"My') editor.handleInput(char);
+			t.mock.timers.tick(20);
+			await flushAutocomplete();
+			assert.strictEqual(editor.isShowingAutocomplete(), true);
+
+			editor.handleInput(" ");
+			t.mock.timers.tick(20);
+			await flushAutocomplete();
+
+			assert.strictEqual(editor.isShowingAutocomplete(), true);
+			assert.strictEqual(requested.at(-1), '@"My ');
+		});
+
 		it("completes Chinese path prefixes after whitespace or CJK punctuation with Tab", async (t) => {
 			const baseDir = mkdtempSync(join(tmpdir(), "pi-editor-autocomplete-"));
 			t.after(() => rmSync(baseDir, { recursive: true, force: true }));
@@ -2441,12 +2525,14 @@ describe("Editor component", () => {
 					assert.strictEqual(editor.isShowingAutocomplete(), true);
 					editor.handleInput(separator);
 					await flushAutocomplete();
-					assert.deepStrictEqual(requests, [prefix, prefix + separator]);
+					// Whitespace closes an @ picker outright; re-querying would list the working directory.
+					const expected = trigger === "@" && /\s/.test(separator) ? [prefix] : [prefix, prefix + separator];
+					assert.deepStrictEqual(requests, expected);
 					assert.strictEqual(editor.isShowingAutocomplete(), false);
 					editor.handleInput("文");
 					t.mock.timers.tick(20);
 					await flushAutocomplete();
-					assert.deepStrictEqual(requests, [prefix, prefix + separator]);
+					assert.deepStrictEqual(requests, expected);
 				}
 			}
 		});
@@ -2815,6 +2901,63 @@ describe("Editor component", () => {
 			assert.strictEqual(editor.isShowingAutocomplete(), false);
 		});
 
+		// https://github.com/code-yeongyu/senpi/issues/9571
+		for (const { name, input, accepted } of [
+			{ name: "selects the best match of the whole list", input: "", accepted: "@m-top.ts" },
+			{ name: "keeps the row the user moved to", input: "\x1b[B", accepted: "@m-two.ts" },
+		]) {
+			it(`shows a partial @ list at once and ${name} when the search ends`, async () => {
+				const editor = new Editor(createTestTUI(), defaultEditorTheme);
+				const suggest = (...values: string[]) => ({
+					items: values.map((value) => ({ value, label: value })),
+					prefix: "@m",
+				});
+				let finish: (suggestions: ReturnType<typeof suggest>) => void = () => {};
+				const running = new Promise<Parameters<AutocompleteProvider["getSuggestions"]>[3]>((started) => {
+					editor.setAutocompleteProvider({
+						getSuggestions: (_lines, _cursorLine, _cursorCol, options) =>
+							new Promise((resolve) => {
+								finish = resolve;
+								started(options);
+							}),
+						applyCompletion,
+					});
+				});
+
+				editor.handleInput("@");
+				editor.handleInput("m");
+				const options = await running;
+				options.onPartial?.(suggest("@m-one.ts", "@m-two.ts"));
+				assert.strictEqual(editor.isShowingAutocomplete(), true);
+				assert.strictEqual(options.signal.aborted, false);
+
+				if (input) editor.handleInput(input);
+				finish(suggest("@m-top.ts", "@m-one.ts"));
+				await flushAutocomplete();
+				editor.handleInput("\r");
+
+				assert.strictEqual(editor.getText().trim(), accepted);
+			});
+		}
+
+		it("asks for no partial @ list when Tab may accept the only match", async () => {
+			const editor = new Editor(createTestTUI(), defaultEditorTheme);
+			const asked: boolean[] = [];
+			editor.setAutocompleteProvider({
+				getSuggestions: async (_lines, _cursorLine, _cursorCol, options) => {
+					asked.push(options.onPartial !== undefined);
+					return null;
+				},
+				applyCompletion,
+			});
+
+			editor.setText("@m");
+			editor.handleInput("\t");
+			await flushAutocomplete();
+
+			assert.deepStrictEqual(asked, [false]);
+		});
+
 		it("aborts active @ autocomplete when typing continues", async () => {
 			const editor = new Editor(createTestTUI(), defaultEditorTheme);
 			let aborts = 0;
@@ -2850,6 +2993,101 @@ describe("Editor component", () => {
 			await new Promise((resolve) => setTimeout(resolve, 50));
 
 			assert.strictEqual(aborts, 1);
+		});
+
+		// https://github.com/code-yeongyu/senpi/issues/2740
+		for (const { name, input } of [
+			{ name: "a space ends the token", input: " " },
+			{ name: "the line is cleared", input: "\x15" },
+			{ name: "the cursor moves away", input: "\x1b[D" },
+		]) {
+			it(`aborts a running @ request before any list is shown when ${name}`, async () => {
+				const editor = new Editor(createTestTUI(), defaultEditorTheme);
+				const running = new Promise<AbortSignal>((started) => {
+					editor.setAutocompleteProvider({
+						getSuggestions: (_lines, _cursorLine, _cursorCol, options) => {
+							started(options.signal);
+							return new Promise((resolve) => {
+								options.signal.addEventListener("abort", () => resolve(null), { once: true });
+							});
+						},
+						applyCompletion,
+					});
+				});
+
+				editor.handleInput("@");
+				editor.handleInput("m");
+				const signal = await running;
+				assert.strictEqual(signal.aborted, false);
+
+				editor.handleInput(input);
+				assert.strictEqual(signal.aborted, true);
+			});
+
+			it(`starts no @ request when ${name} during the debounce`, async (t) => {
+				t.mock.timers.enable({ apis: ["setTimeout"] });
+				const editor = new Editor(createTestTUI(), defaultEditorTheme);
+				const asked: string[] = [];
+				editor.setAutocompleteProvider({
+					getSuggestions: async (lines, cursorLine, cursorCol) => {
+						asked.push((lines[cursorLine] || "").slice(0, cursorCol));
+						return null;
+					},
+					applyCompletion,
+				});
+
+				editor.handleInput("@");
+				editor.handleInput("m");
+				editor.handleInput(input);
+				t.mock.timers.tick(20);
+				await flushAutocomplete();
+
+				assert.deepStrictEqual(asked, []);
+			});
+		}
+
+		it("starts no @ request when the cursor moves while it waits for the previous one to end", async (t) => {
+			t.mock.timers.enable({ apis: ["setTimeout"] });
+			const editor = new Editor(createTestTUI(), defaultEditorTheme);
+			const asked: string[] = [];
+			let endFirst = () => {};
+			editor.setAutocompleteProvider({
+				getSuggestions: (lines, cursorLine, cursorCol) => {
+					asked.push((lines[cursorLine] || "").slice(0, cursorCol));
+					return new Promise((resolve) => {
+						endFirst = () => resolve(null);
+					});
+				},
+				applyCompletion,
+			});
+
+			editor.handleInput("@");
+			t.mock.timers.tick(20);
+			await flushAutocomplete();
+			editor.handleInput("m");
+			t.mock.timers.tick(20);
+			editor.handleInput("\x1b[D");
+			endFirst();
+			await flushAutocomplete();
+
+			assert.deepStrictEqual(asked, ["@"]);
+		});
+
+		it("keeps a waiting slash command request when a space typed in one burst goes on to its arguments", async () => {
+			const editor = new Editor(createTestTUI(), defaultEditorTheme);
+			const asked: string[] = [];
+			editor.setAutocompleteProvider({
+				getSuggestions: async (lines, cursorLine, cursorCol) => {
+					asked.push((lines[cursorLine] || "").slice(0, cursorCol));
+					return null;
+				},
+				applyCompletion,
+			});
+
+			for (const char of "/cmd ") editor.handleInput(char);
+			await flushAutocomplete();
+
+			assert.deepStrictEqual(asked, ["/cmd "]);
 		});
 
 		it("hides autocomplete when backspacing slash command to empty", async () => {

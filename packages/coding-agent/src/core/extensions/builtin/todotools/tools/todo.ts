@@ -5,6 +5,7 @@
 
 import { todoReceipt } from "../../../../todo-model-result.ts";
 import { formatTodoSummaries } from "../todo-format.ts";
+import { registerToolArgumentValidator, StringEnum } from "@earendil-works/pi-ai";
 import { Text } from "@earendil-works/pi-tui";
 import { type Static, Type } from "typebox";
 import { partialStrikethrough, strikeRevealCount } from "../../../../../modes/interactive/components/todo-strike.ts";
@@ -20,10 +21,12 @@ import type {
 	ToolRenderContext,
 	ToolRenderResultOptions,
 } from "../../../types.ts";
-import { normalizeTodoParams, prepareTodoArguments, splitPreparedCorrections } from "../normalize.ts";
+import { isRecord } from "../todo-call-decode.ts";
+import { readTodoCall } from "../todo-call-read.ts";
+import { resolveTodoCall } from "../todo-call-resolve.ts";
+import { textsOfField } from "../todo-call-targets.ts";
 import { TODO_TOOL_DESCRIPTION } from "../prompt.ts";
 import {
-	applyParams,
 	captureListAsk,
 	clonePhases,
 	findTaskByContent,
@@ -43,39 +46,24 @@ import {
 	type TodoToolDetails,
 } from "../state.ts";
 
-const TodoOperationSchema = Type.Union(
-	[
-		Type.Literal("init"),
-		Type.Literal("start"),
-		Type.Literal("done"),
-		Type.Literal("rm"),
-		Type.Literal("drop"),
-		Type.Literal("append"),
-		Type.Literal("view"),
-	],
-	{ description: "Operation to perform. Required: always pass it explicitly." },
-);
+const TodoOperationSchema = StringEnum(["init", "append", "start", "done", "drop", "rm", "view"] as const);
 
 const TodoPhaseInputSchema = Type.Object({
-	phase: Type.String({ description: "Phase name, in the language the user writes in" }),
-	items: Type.Array(Type.String({ description: "Task content, in the language the user writes in" }), {
-		description: "Tasks for this phase",
-		minItems: 1,
-	}),
+	phase: Type.Optional(Type.String()),
+	items: Type.Array(Type.String()),
 });
 
 export const TODO_PARAMS_SCHEMA = Type.Object({
 	op: Type.Optional(TodoOperationSchema),
-	list: Type.Optional(Type.Array(TodoPhaseInputSchema, { description: "Phased task list for init" })),
-	task: Type.Optional(Type.String({ description: "Exact task text copied from the previous todo result" })),
-	phase: Type.Optional(Type.String({ description: "Exact phase name copied from the previous todo result" })),
-	// Keep this unconstrained at the schema boundary. init and append return
-	// operation-specific errors, while unrelated operations may ignore it.
-	items: Type.Optional(
-		Type.Array(Type.String({ description: "Task content, in the language the user writes in" }), {
-			description: "Task texts to append",
+	list: Type.Optional(Type.Array(TodoPhaseInputSchema, { description: "init: phases in order" })),
+	// Covers both single-phase init and append (thanks @audreyt, #8631).
+	items: Type.Optional(Type.Array(Type.String(), { description: "init or append: task texts" })),
+	task: Type.Optional(
+		Type.Union([Type.String(), Type.Array(Type.String())], {
+			description: "task text(s); omit for the current task",
 		}),
 	),
+	phase: Type.Optional(Type.String()),
 });
 
 type TodoParams = Static<typeof TODO_PARAMS_SCHEMA>;
@@ -90,45 +78,40 @@ type TodoAccessors = {
 	noteExecuted?: (toolCallId: string) => void;
 };
 
-function countInitItems(params: TodoParams): { phases: number; tasks: number } {
-	if (params.list) {
-		return {
-			phases: params.list.length,
-			tasks: params.list.reduce((total, phase) => total + phase.items.length, 0),
-		};
-	}
-	if (params.items) return { phases: params.items.length > 0 ? 1 : 0, tasks: params.items.length };
-	return { phases: 0, tasks: 0 };
-}
-
 function countLabel(count: number, singular: string): string {
 	return `${count} ${singular}${count === 1 ? "" : "s"}`;
 }
 
-function renderCallLabel(params: TodoParams): string {
-	switch (params.op) {
-		case "init": {
-			const counts = countInitItems(params);
-			return `todo init (${countLabel(counts.phases, "phase")}, ${countLabel(counts.tasks, "task")})`;
-		}
-		case "append":
-			return `todo append: ${sanitizeTodoText(params.phase ?? "") || "(missing phase)"} (${countLabel(
-				params.items?.length ?? 0,
-				"item",
+function renderCallLabel(rawArgs: unknown): string {
+	const read = readTodoCall(rawArgs);
+	if (read.op === undefined) return "todo";
+	const phased =
+		read.list.kind === "phases"
+			? read.list.phases
+			: read.items.kind === "phases"
+				? read.items.phases
+				: read.alias?.value.kind === "phases"
+					? read.alias.value.phases
+					: undefined;
+	const texts = phased
+		? phased.flatMap((entry) => entry.items)
+		: [...textsOfField(read.task), ...textsOfField(read.items), ...textsOfField(read.list)];
+	switch (read.op) {
+		case "init":
+			return `todo init (${countLabel(phased?.length ?? (texts.length > 0 ? 1 : 0), "phase")}, ${countLabel(
+				texts.length,
+				"task",
 			)})`;
+		case "append":
+			return `todo append: ${sanitizeTodoText(read.phase ?? "") || "(missing phase)"} (${countLabel(texts.length, "item")})`;
 		case "start":
 		case "done":
 		case "drop":
-			return `todo ${params.op}: ${sanitizeTodoText(params.task ?? params.phase ?? "") || "(missing target)"}`;
+			return `todo ${read.op}: ${sanitizeTodoText(texts[0] ?? read.phase ?? "") || "(missing target)"}`;
 		case "rm":
-			return `todo rm: ${sanitizeTodoText(params.task ?? params.phase ?? "all") || "all"}`;
+			return `todo rm: ${sanitizeTodoText(texts[0] ?? read.phase ?? "all") || "all"}`;
 		case "view":
 			return "todo view";
-		// Normalization can rescue a call that omitted `op`; label it generically until
-		// execute resolves the effective operation. Listing `undefined` explicitly (instead
-		// of `default`) keeps this switch exhaustive, so a new TodoOperation fails typecheck.
-		case undefined:
-			return "todo";
 	}
 }
 
@@ -200,7 +183,7 @@ function formatTaskLine(
 }
 
 function computeTouchedPhases(
-	args: TodoParams,
+	args: unknown,
 	operation: TodoOperation | undefined,
 	phases: readonly TodoPhase[],
 	completedTasks: readonly TodoCompletionTransition[],
@@ -225,13 +208,19 @@ function computeTouchedPhases(
 		case "append":
 		case "view":
 		case undefined: {
-			if (args.phase) {
+			if (isRecord(args) && typeof args.phase === "string" && args.phase) {
 				const phase = phases.find((candidate) => candidate.name === args.phase);
 				if (phase) touched.add(phase.name);
 			}
-			if (args.task) {
+			if (isRecord(args) && typeof args.task === "string" && args.task) {
 				const hit = findTaskByContent([...phases], args.task);
 				if (hit) touched.add(hit.phase.name);
+			} else if (isRecord(args) && Array.isArray(args.task)) {
+				for (const item of args.task) {
+					if (typeof item !== "string" || !item) continue;
+					const hit = findTaskByContent([...phases], item);
+					if (hit) touched.add(hit.phase.name);
+				}
 			}
 			break;
 		}
@@ -249,7 +238,7 @@ function renderTodoPhases(
 	phases: readonly TodoPhase[],
 	completedTasks: readonly TodoCompletionTransition[],
 	options: ToolRenderResultOptions,
-	args: TodoParams,
+	args: unknown,
 	operation: TodoOperation | undefined,
 	theme: Theme,
 	frame: number | undefined,
@@ -296,6 +285,9 @@ function getTextContent(result: AgentToolResult<TodoToolDetails>): string {
 }
 
 export function registerTodoTool(pi: ExtensionAPI, accessors: TodoAccessors): void {
+	// Registered so schema validation never rejects a todo call before the resolver sees it (the eval/MCP path);
+	// every repair and inference happens in the resolver at execution, from the arguments that execute.
+	registerToolArgumentValidator(TODO_PARAMS_SCHEMA, () => true);
 	const tool: ToolDefinition<typeof TODO_PARAMS_SCHEMA, TodoToolDetails, unknown> = {
 		name: "todo",
 		runs: "brain",
@@ -303,42 +295,22 @@ export function registerTodoTool(pi: ExtensionAPI, accessors: TodoAccessors): vo
 		workspaceEffect: "read",
 		label: "Todo",
 		description: TODO_TOOL_DESCRIPTION,
-		promptSnippet: "Track phased tasks with one op-based todo tool; reference tasks by their exact content.",
-		fullPromptGuidelines: [
-			"Use one todo operation at a time, batched with the real work; never end a turn with a todo call as its only tool call.",
-			"Reference tasks and phases by their exact content/name; use view when the text is uncertain.",
-			"Mark work done immediately and use drop for tasks that are no longer needed.",
-		],
+		promptSnippet: "Plan and track phased work with one todo tool.",
 		parameters: TODO_PARAMS_SCHEMA,
-		prepareArguments: (args) => prepareTodoArguments(args) as TodoParams,
 		executionMode: "sequential",
 		async execute(toolCallId, params, _signal, _onUpdate, ctx): Promise<AgentToolResult<TodoToolDetails>> {
 			accessors.noteExecuted?.(toolCallId);
 			const previousPhases = clonePhases(accessors.getCurrentPhases());
 			const previousAsk = accessors.getCurrentAsk();
-			// prepareTodoArguments carries its notices on the prepared args under a reserved key
-			// (#5332). The key is stripped here before normalizing and is never persisted or
-			// rendered, but the prepared arguments — key included — flow to the agent loop's
-			// beforeToolCall/afterToolCall hooks, so extension tool_call/tool_result hooks may
-			// observe it on the arguments they receive.
-			const prepared = splitPreparedCorrections(params as Record<string, unknown>);
-			const normalized = normalizeTodoParams(prepared.args, previousPhases);
-			if (normalized.error || !normalized.entry) {
-				const error =
-					normalized.error ?? 'Missing "op". Example: {"op":"init","list":[{"phase":"Setup","items":["..."]}]}';
-				throw new Error(`${error}\n\n${formatSummary(previousPhases, [], true, previousAsk)}`);
+			const resolved = resolveTodoCall(params, previousPhases);
+			if (resolved.kind === "refused") {
+				throw new Error(formatSummary(previousPhases, [resolved.reason], true, previousAsk));
 			}
-			const entry = normalized.entry;
-			const corrections = [...prepared.corrections, ...normalized.corrections];
-			const readOnly = entry.op === "view";
-			const errors: string[] = [];
-			const applied = readOnly
-				? { phases: previousPhases, errors }
-				: applyParams(clonePhases(previousPhases), entry, corrections);
-			if (applied.errors.length > 0) {
-				throw new Error(formatSummary(previousPhases, applied.errors, readOnly, previousAsk));
-			}
-			const completedTasks = readOnly ? [] : getCompletionTransitions(previousPhases, applied.phases);
+			const entry = { op: resolved.op };
+			const corrections = resolved.notes;
+			const readOnly = resolved.op === "view";
+			const nextPhases = resolved.phases;
+			const completedTasks = readOnly ? [] : getCompletionTransitions(previousPhases, nextPhases);
 			// Only a list-creating call re-anchors the ask; every other op keeps it.
 			const createsList =
 				entry.op === "init" || (entry.op === "append" && previousPhases.every((phase) => phase.tasks.length === 0));
@@ -348,32 +320,31 @@ export function registerTodoTool(pi: ExtensionAPI, accessors: TodoAccessors): vo
 			if (!readOnly) {
 				pi.appendEntry(TODO_STATE_ENTRY_TYPE, {
 					schema: "v2",
-					phases: clonePhases(applied.phases),
+					phases: clonePhases(nextPhases),
 					...(ask ? { ask } : {}),
 				} satisfies TodoStateEntry);
-				accessors.setCurrentPhases(clonePhases(applied.phases));
+				accessors.setCurrentPhases(clonePhases(nextPhases));
 				accessors.setCurrentAsk(ask);
 				accessors.syncWidget(ctx, completedTasks);
 			}
 
 			const details: TodoToolDetails = {
 				op: entry.op,
-				phases: clonePhases(applied.phases),
+				phases: clonePhases(nextPhases),
 				storage: ctx.sessionManager.getSessionFile() ? "session" : "memory",
 			};
 			if (ask) details.ask = ask;
-			if (corrections.length > 0) details.corrections = corrections;
+			if (corrections.length > 0) details.corrections = [...corrections];
 			if (completedTasks.length > 0) details.completedTasks = completedTasks;
 			// A chat surface posts replies to a conversation, which has no handoff block to cue (senpi#2398).
 			const surface = ctx.getSystemPromptOptions?.().surface ?? resolvePromptSurface(process.env);
+			const moment =
+				readOnly || surface === "chat" ? undefined : handoffMomentOf(previousPhases, nextPhases, createsList);
 			// The cue must name the handoff block the session's prompt defines: the GPT block presets
 			// cue their outcome-first block, the compact GPT-6 core defines no block to cue, and every
 			// other core keeps the default Ask / For you cue (senpi#6977).
-			const cue = formatHandoffCue(
-				readOnly || surface === "chat" ? undefined : handoffMomentOf(previousPhases, applied.phases, createsList),
-				presetHandoffCueKind(resolveActivePresetName(ctx), ctx.model),
-			);
-			const summary = formatTodoSummaries(applied.phases, [], readOnly, ask);
+			const cue = formatHandoffCue(moment, presetHandoffCueKind(resolveActivePresetName(ctx), ctx.model));
+			const summary = formatTodoSummaries(nextPhases, [], readOnly, ask, { includeAsk: moment !== undefined });
 			const prefix = corrections.length > 0 ? `${corrections.join("\n")}\n\n` : "";
 			const text = prefix + summary.full + cue;
 			if (!readOnly && summary.full !== summary.receipt) {

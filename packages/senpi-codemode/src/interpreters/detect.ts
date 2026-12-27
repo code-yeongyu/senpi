@@ -208,6 +208,7 @@ async function detectUncached(
 ): Promise<InterpreterDetection> {
 	if (language === "js") return { ok: true, path: "node", version: nodeVersion };
 	let timeout: string | undefined;
+	let tooOld: string | undefined;
 	for (const candidate of candidatesFor(language, hostPlatform)) {
 		const { command, args } = candidateInvocation(candidate);
 		const resolvedPath = resolveCommand(command);
@@ -223,9 +224,13 @@ async function detectUncached(
 			};
 		}
 		if (outcome.timedOut === true) timeout ??= outcome.detail;
+		if (outcome.belowMinimum === true) {
+			tooOld ??= `${candidate} ${outcome.detail}; install a newer Python or set languages.pyInterpreter`;
+		}
 	}
-	// An interpreter that exists but timed out twice is not "no interpreter" (#16652).
-	return timeout === undefined ? unavailable : { ok: false, reason: timeout };
+	// An interpreter that exists but timed out twice, or is too old (#8868), is not "no interpreter" (#16652).
+	const reason = timeout ?? tooOld;
+	return reason === undefined ? unavailable : { ok: false, reason };
 }
 
 const probeLabels = { py: "python", rb: "ruby", jl: "julia" } as const;

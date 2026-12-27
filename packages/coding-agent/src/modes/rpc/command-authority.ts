@@ -18,8 +18,9 @@ export interface AuthorityReceipt {
 
 export class CommandAuthority {
 	readonly connection: string | undefined;
-	readonly descriptor: DelegationDescriptor | undefined;
 	readonly exec: number | undefined;
+	/** The captured descriptor, or (senpi#8874) a lookup for one a declaration is still creating. */
+	private readonly descriptorSource: DelegationDescriptor | (() => DelegationDescriptor | undefined) | undefined;
 	/** A worker command of an older incarnation than the one it retained: every role check reads retired. */
 	private readonly stale: boolean;
 	private snapshot: AuthorityState | undefined;
@@ -27,14 +28,18 @@ export class CommandAuthority {
 
 	constructor(
 		connection: string | undefined,
-		descriptor: DelegationDescriptor | undefined,
+		descriptor: DelegationDescriptor | (() => DelegationDescriptor | undefined) | undefined,
 		exec: number | undefined,
 		stale = false,
 	) {
 		this.connection = connection;
-		this.descriptor = descriptor;
+		this.descriptorSource = descriptor;
 		this.exec = exec;
 		this.stale = stale;
+	}
+
+	get descriptor(): DelegationDescriptor | undefined {
+		return typeof this.descriptorSource === "function" ? this.descriptorSource() : this.descriptorSource;
 	}
 
 	get incarnation(): number | undefined {

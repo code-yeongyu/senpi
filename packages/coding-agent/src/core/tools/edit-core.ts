@@ -18,6 +18,7 @@ import {
 	type FileMutationQueue,
 	inProcessFileMutationQueue,
 	lexicalCanonicalPath,
+	refuseSpecialFile,
 	resolvePosixToolPath,
 	type ToolPathCanonicalizer,
 	type ToolPathResolver,
@@ -222,13 +223,22 @@ export function createCoreEditToolDefinition(
 					await ops.access(absolutePath);
 				} catch (error: unknown) {
 					throwIfAborted();
+					if (error instanceof Error && "code" in error && error.code === "policy_denied") throw error;
+					// A filesystem that did not answer says so in its message, which its io_error code alone would hide (senpi#6736).
 					const errorMessage =
-						error instanceof Error && "code" in error
-							? `Error code: ${fsErrorCode(error) ?? error.code}`
-							: String(error);
+						error instanceof Error && error.name === "FilesystemNotAnsweringError"
+							? error.message
+							: error instanceof Error && "code" in error
+								? `Error code: ${fsErrorCode(error) ?? error.code}`
+								: String(error);
 					throw new Error(`Could not edit file: ${path}. ${errorMessage}.`);
 				}
 				throwIfAborted();
+				// Custom operations own their filesystem; the machine's would block opening a FIFO or a device.
+				if (!options.operations) {
+					await refuseSpecialFile(machine, machine.context(signal, "caller"), absolutePath, path, "edit");
+					throwIfAborted();
+				}
 
 				// Read the file.
 				const buffer = await ops.readFile(absolutePath);

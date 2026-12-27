@@ -1,6 +1,8 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { streamSimple } from "../src/api/openai-responses.ts";
+import { normalizeContext } from "../src/utils/transcript.ts";
 import { getModel, getModels, getSupportedThinkingLevels, supportsMax, supportsXhigh } from "../src/compat.ts";
 import type { Api, Model } from "../src/types.ts";
 
@@ -113,6 +115,11 @@ const EXPECTED = {
 type FamilyId = keyof typeof EXPECTED;
 const FAMILY_IDS = Object.keys(EXPECTED) as FamilyId[];
 
+// The API's 6.3 Astra takes native audio and hosted video through Responses (#8836); the subscription route does not.
+function expectedInput(provider: string, id: FamilyId): readonly string[] {
+	return provider === "openai" && id === "gpt-6.3-astra" ? ["text", "image", "audio", "video"] : ["text", "image"];
+}
+
 function expectedContextWindow(provider: string, id: FamilyId): number {
 	return provider === "chatgpt-subscription" && (id === "gpt-6.1-sol" || id === "gpt-6.2-sol")
 		? SUBSCRIPTION_SOL_CONTEXT_WINDOW
@@ -131,7 +138,7 @@ for (const provider of ["openai", "chatgpt-subscription"] as const) {
 					provider,
 					baseUrl: provider === "openai" ? "https://api.openai.com/v1" : "https://chatgpt.com/backend-api",
 					reasoning: true,
-					input: ["text", "image"],
+					input: expectedInput(provider, id),
 					contextWindow: expectedContextWindow(provider, id),
 					maxTokens: 128000,
 					cost: EXPECTED[id].cost,
@@ -155,6 +162,7 @@ for (const provider of ["openai", "chatgpt-subscription"] as const) {
 					expect(model.thinkingLevelMap?.off).toBe("none");
 				}
 				const ladder = ["low", "medium", "high", "xhigh", "max"];
+				if (provider === "openai" && id === "gpt-6.3-astra") ladder.push("persistent");
 				expect(getSupportedThinkingLevels(model)).toEqual(EXPECTED[id].supportsNone ? ["off", ...ladder] : ladder);
 				expect(supportsXhigh(model)).toBe(true);
 				expect(supportsMax(model)).toBe(true);
@@ -182,6 +190,30 @@ for (const provider of ["openai", "chatgpt-subscription"] as const) {
 	}
 }
 
+// #8834: the local level must not leak into the Responses request. #9837: it runs as max until the real mode is built.
+it.each(["gpt-6.3-astra", "gpt-6.3-astra-fast"] as const)("sends persistent as max for %s", async (id) => {
+	const model = getModel("openai", id);
+	let payload: unknown;
+	const result = await streamSimple(
+		model,
+		normalizeContext({ messages: [{ role: "user", content: "hello", timestamp: 1 }] }),
+		{
+			apiKey: "dummy",
+			reasoning: "persistent",
+			fetch: async (url, init) => {
+				payload = await new Request(url, init).json();
+				return new Response(
+					'data: {"type":"response.completed","response":{"status":"completed","output":[]}}\n\ndata: [DONE]\n\n',
+					{
+						headers: { "content-type": "text/event-stream" },
+					},
+				);
+			},
+		},
+	).result();
+	expect(payload, result.errorMessage).toMatchObject({ reasoning: { effort: "max" } });
+});
+
 describe("GPT-6.3 Astra Ultrafast", () => {
 	it("ships no ultrafast alias on any provider", () => {
 		for (const provider of ["openai", "chatgpt-subscription"] as const) {
@@ -190,10 +222,11 @@ describe("GPT-6.3 Astra Ultrafast", () => {
 	});
 });
 
-describe.each(["gpt-6.1-sol", "gpt-6.2-sol"] as const)("ChatGPT Subscription %s Ultrafast", (id) => {
-	it("ships a subscription-only alias with Sol capabilities and unchanged cost metadata", () => {
+// senpi#6956: Astra must resolve from the shipped catalog, not just from a synthetic adapter fixture.
+describe.each(["gpt-6.1-sol", "gpt-6.2-astra", "gpt-6.2-sol"] as const)("ChatGPT Subscription %s Ultrafast", (id) => {
+	it("ships a subscription-only alias with base capabilities and unchanged cost metadata", () => {
 		const base = getModel("chatgpt-subscription", id);
-		const ultrafast = getModel("chatgpt-subscription", `${id}-ultrafast`);
+		const ultrafast = getModels("chatgpt-subscription").find((model) => model.id === `${id}-ultrafast`);
 		expect(ultrafast).toEqual({
 			...base,
 			id: `${id}-ultrafast`,
@@ -203,7 +236,7 @@ describe.each(["gpt-6.1-sol", "gpt-6.2-sol"] as const)("ChatGPT Subscription %s 
 			defaultThinkingLevel: "xhigh",
 		});
 		expect(ultrafast?.cost).toEqual(EXPECTED[id].cost);
-		expect(ultrafast?.contextWindow).toBe(SUBSCRIPTION_SOL_CONTEXT_WINDOW);
+		expect(ultrafast?.contextWindow).toBe(expectedContextWindow("chatgpt-subscription", id));
 		expect(ultrafast && getSupportedThinkingLevels(ultrafast)).toEqual(["low", "medium", "high", "xhigh", "max"]);
 		expect(getModels("openai").some((model) => model.id === `${id}-ultrafast`)).toBe(false);
 	});

@@ -12,6 +12,7 @@ import {
 	stripTurnRetrySuppressionPrefix,
 } from "@earendil-works/pi-ai";
 import type { AgentSessionRuntime } from "../core/agent-session-runtime.ts";
+import type { PromptMedia } from "../core/tools/media-file.ts";
 import {
 	describeExtensionError,
 	displayDebugLogPath,
@@ -20,6 +21,8 @@ import {
 import { flushRawStdout, waitForRawStdoutBackpressure, writeRawStdout } from "../core/output-guard.ts";
 import { describeFallbackExhaustion } from "../core/retry-fallback/exhaustion.ts";
 import { usageLimitCause, usageLimitScope } from "../core/retry-fallback/usage-limit.ts";
+import { waitingUntilText } from "../core/retry-wait.ts";
+import { formatUsageLimitResetMarker, usageLimitResetsAt } from "../core/usage-limit-reset-marker.ts";
 import { killTrackedDetachedChildren } from "../utils/shell.ts";
 import { toJsonEvent } from "./json-event.ts";
 import { formatProviderNativeBody, formatProviderNativeSummary } from "./provider-native-rendering.ts";
@@ -36,6 +39,7 @@ export interface PrintModeOptions {
 	initialMessage?: string;
 	/** Images to attach to the initial message */
 	initialImages?: ImageContent[];
+	initialContent?: PromptMedia[];
 }
 
 /**
@@ -149,9 +153,20 @@ export async function runPrintMode(runtimeHost: AgentSessionRuntime, options: Pr
 				for (const refusal of event.refusals ?? []) {
 					console.error(`Model fallback refused ${refusal.model}: ${refusal.detail}`);
 				}
+			} else if (event.type === "retry_fallback_unavailable") {
+				console.error(
+					`Model fallback unavailable: ${event.model} hit a usage limit and no fallback chain governs it`,
+				);
 			} else if (event.type === "retry_fallback_reverted") {
 				const cause = event.cause === "fallback-unusable" ? ` (${event.from} cannot serve right now)` : "";
 				console.error(`Model fallback reverted: ${event.from} -> ${event.to}${cause}`);
+			} else if (event.type === "auto_retry_start") {
+				const waiting = waitingUntilText(event.delayMs);
+				if (waiting !== undefined) {
+					console.error(
+						`${waiting}, then retrying (${event.attempt}/${event.maxAttempts}): ${event.errorMessage}`,
+					);
+				}
 			}
 			if (mode === "json") {
 				writeRawStdout(`${JSON.stringify(toJsonEvent(event))}\n`);
@@ -176,7 +191,11 @@ export async function runPrintMode(runtimeHost: AgentSessionRuntime, options: Pr
 		await rebindSession();
 
 		if (initialMessage) {
-			await session.prompt(initialMessage, { images: initialImages, sessionTitlePrompt: false });
+			await session.prompt(initialMessage, {
+				images: initialImages,
+				content: options.initialContent,
+				sessionTitlePrompt: false,
+			});
 		}
 
 		for (const message of messages) {
@@ -190,6 +209,10 @@ export async function runPrintMode(runtimeHost: AgentSessionRuntime, options: Pr
 			lastMessage?.role === "assistant" &&
 			(lastMessage.stopReason === "error" || lastMessage.stopReason === "aborted");
 		const exitCode = failed ? 1 : 0;
+		// senpi#8793: a parent schedule runner pauses a recurring job until a usage limit this turn hit resets.
+		const resetsAt =
+			failed && lastMessage?.role === "assistant" ? usageLimitResetsAt(lastMessage, Date.now()) : undefined;
+		if (resetsAt !== undefined) console.error(formatUsageLimitResetMarker(resetsAt));
 
 		if (mode === "text") {
 			if (lastMessage?.role === "assistant") {

@@ -89,8 +89,6 @@ export class TuiMainScreen extends TuiBase {
 		if (this.mouseExternalWritePending) {
 			// CPR locates the cursor, not an old frame displaced by arbitrary output.
 			// Append a new working frame without erasing diagnostics or scrollback.
-			this.mouseExternalWritePending = false;
-			this.terminal.write("\r\n");
 			this.restoreRenderState({
 				previousLines: [],
 				previousWidth: 0,
@@ -101,7 +99,7 @@ export class TuiMainScreen extends TuiBase {
 				previousViewportTop: 0,
 			});
 		}
-		super.doRender();
+		super.doRender(this.mouseExternalWritePending);
 		this.noteCommittedMouseFrame();
 		this.calibrateMouseAnchor();
 	}

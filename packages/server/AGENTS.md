@@ -1,56 +1,69 @@
 # packages/server
 
-Commit: `baf15a54d` (2026-08-24)
-
-`@code-yeongyu/senpi-server` is an experimental private package. It is a composable, transport-neutral protocol server built on `@earendil-works/pi-protocol`. The old daemon/IPC/Radius stack under `src/legacy/` and the `server` CLI bin were removed upstream in v0.84.1; applications supply their own `PiServerService`. Node `>=22.19.0`.
+`@code-yeongyu/senpi-server` is an experimental private package. It is a
+transport-neutral protocol server built on `@earendil-works/pi-protocol` and
+`@earendil-works/chord`. Applications provide a `ServerHost`; listeners provide
+already-authorized byte connections. Node `>=22.19.0`.
 
 ## STRUCTURE
 
 ```text
-src/index.ts             Re-exports errors, listener, protocol, server, types
-src/server.ts            PiServer: handshake, auth token hash, message dispatch
-src/protocol.ts          pi-ai <-> pi-protocol type bridging and transcript mapping
-src/listener.ts          PiServerListener interface (start/close, accept)
-src/connection.ts        ByteConnection, handler, ConnectionState stages
-src/sessions.ts          LiveSessionManager: session runtimes + subscriber fanout
-src/snapshots.ts         ServerSnapshotPublisher: revisioned server-snapshot broadcast
-src/errors.ts            PiServerError
-src/types.ts             PiServerOptions, PiServerService, PiSessionRuntime
-src/transports/unix/     createUnixListener, createUnixServer preset
-src/testing/             TestServerService, TestSessionRuntime, ProtocolTestClient, createTestServer
+src/index.ts             Public barrel for errors, listener, server, and types
+src/server.ts            Server lifecycle, hello handshake, framing, dispatch, shutdown
+src/session-router.ts    Session acquisition, client attachments, routed calls, and cleanup
+src/connection.ts        ByteConnection, handlers, and connection-stage state
+src/listener.ts          ServerListener interface (start/close, accept)
+src/errors.ts            Public server and routing errors
+src/types.ts             Server options, host capabilities, session handles, and attachments
+src/transports/unix/     Unix listener, socket lifecycle, address, and presets
+src/testing/             Test host, server, client, and wire-channel helpers
 ```
 
-Package exports: `.` (core), `./testing`, `./unix`.
+Package exports are `.` (core), `./testing`, and `./unix`.
 
 ## INVARIANTS
 
-- Transports are byte-level only. `ByteConnection` gives an ordered byte sink; all framing, hello handshake, and protocol-version checks belong to `PiServer` in `src/server.ts`.
-- Handshake is bounded (5s default timeout) and validates the protocol version.
-  Authentication is transport/application-specific; `PiServer` performs no token auth
-  (upstream #7551) — never add string-compare token checks to the core.
-- Connection stages progress `awaitingHello -> handshaking -> ready -> closing -> closed`; dispatch only after `ready`.
-- `LiveSessionManager` owns runtime lifecycle: unsubscribe on dispose, settle in-flight operations on disconnect, guard double-dispose via the `disposing` promise.
-- Snapshot broadcasts serialize through `broadcastQueue` and carry a monotonic revision; do not publish out of order.
-- Keep type bridging in `src/protocol.ts` exhaustive; the compile-time `Assert`/`ExactKeys` checks there must stay so pi-ai/pi-protocol drift fails typecheck.
-- Tests use native Bun with per-file isolation (`bun run test`).
+- Transports are byte-level only. `ByteConnection` supplies an ordered byte sink;
+  framing, hello handling, protocol-version checks, request dispatch, and final
+  protocol errors belong to `Server` in `src/server.ts`.
+- Handshake is bounded by a 5-second default timeout and validates the supported
+  protocol version before requests are dispatched.
+- Listener implementations perform any transport-specific authorization before
+  passing a connection to `Server`; the core does not perform token-string
+  authentication.
+- Connection stages progress `awaitingHello -> handshaking -> ready -> closing ->
+  closed`; requests are accepted only after the connection is ready, and terminal
+  connections reject or ignore further work.
+- `SessionRouter` owns routed session lifecycle: it serializes operations per
+  client, tracks attachments and in-flight calls, releases attachments on
+  detach/disconnect, shares concurrent acquisition, and closes routed sessions
+  during server shutdown.
+- Session cleanup is idempotent at the server level. Shutdown waits for in-flight
+  client operations and session acquisition, releases attachments, closes hosted
+  session handles, and reports aggregate cleanup failures.
+- Keep service-call and subscription decoding/encoding at the `Server`/Chord
+  boundary exhaustive; preserve protocol validation and bounded error conversion.
+- Tests use native Bun with per-file isolation through the package test script.
 
 ## WHERE TO LOOK
 
 | Task | Path |
 |---|---|
-| Handshake, auth, dispatch | `src/server.ts` |
-| Session runtime lifecycle | `src/sessions.ts`, `src/types.ts` |
-| Server snapshot fanout | `src/snapshots.ts` |
-| Add a transport | `src/listener.ts`, `src/connection.ts`, `src/transports/unix/` as template |
-| Unix socket specifics (stale sockets) | `src/transports/unix/listener.ts`, `test/unix.test.ts`, `test/unix-connection.test.ts`, `test/fixtures/stale-socket-server.mjs` |
-| Test harness/backend fakes | `src/testing/` |
-| Protocol conformance | `test/conformance.test.ts`, `test/protocol.test.ts` |
+| Handshake, framing, dispatch, and shutdown | `src/server.ts` |
+| Connection state and terminal checks | `src/connection.ts` |
+| Session acquisition, attachment, disconnect, and cleanup | `src/session-router.ts`, `src/types.ts` |
+| Listener composition and transport authorization boundary | `src/listener.ts` |
+| Unix socket lifecycle and stale-socket handling | `src/transports/unix/`, `test/unix.test.ts`, `test/unix-connection.test.ts` |
+| Test host/backend fakes and protocol client | `src/testing/` |
+| Protocol and routing conformance | `test/conformance.test.ts`, `test/protocol.test.ts`, `test/server.test.ts` |
 
 ## VALIDATION
 
-- `bun run test` from this package; root `bun run check` after code changes.
-- Add lifecycle tests for handshake timeout, disconnect mid-operation, duplicate close, and stale-socket takeover.
+- Run `bun run test` from this package. The script uses the repository test
+  runner with native Bun and per-file isolation.
+- Run `bun run typecheck` for the package's test/type declarations and root
+  `bun run check` after runtime changes.
+- Add focused lifecycle coverage for handshake timeout, disconnect during an
+  operation, duplicate close, concurrent session acquisition, and stale-socket
+  takeover when those behaviors change.
 - Inspect logs and fixtures for secret safety before committing.
-
----
-Updated: 2026-08-24 | Commit `baf15a54d` (was `4f26b8282`)

@@ -40,12 +40,12 @@ it("uses API-equivalent reference costs for Coding Plan models", () => {
 
 it("keeps zero costs for Coding Plan models without a matching API price", () => {
 	const zeroCost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
-	const highspeed = [...getBuiltinModels("zai"), ...getBuiltinModels("zai-coding-cn")].filter((model) =>
-		model.id.endsWith("-highspeed"),
-	);
+	// The catalog retired the -highspeed rows that used to exercise this; any Coding Plan row without a global
+	// API price must still carry zero costs.
+	const globalIds = new Set(getBuiltinModels("zai").map((model) => model.id));
+	const unpriced = getBuiltinModels("zai-coding-cn").filter((model) => !globalIds.has(model.id));
 
-	expect(highspeed.length).toBeGreaterThan(0);
-	for (const model of highspeed) {
+	for (const model of unpriced) {
 		expect(model.cost, `${model.provider}/${model.id}`).toEqual(zeroCost);
 	}
 });

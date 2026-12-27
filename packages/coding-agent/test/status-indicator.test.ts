@@ -136,6 +136,26 @@ describe("status indicators", () => {
 		}
 	});
 
+	it("names the time a retry wait of a minute or more is over (senpi#9495)", () => {
+		initTheme("dark");
+		vi.useFakeTimers();
+		vi.setSystemTime(new Date(2026, 11, 23, 14, 25));
+		const tui = { requestRender: vi.fn() } as unknown as TUI;
+		const providerTrouble = new RetryStatusIndicator(tui, 1, 5, 600_000, undefined, true, "overloaded");
+		const indicators = [new RetryStatusIndicator(tui, 1, 5, 600_000), providerTrouble];
+		try {
+			vi.advanceTimersByTime(60_000);
+			for (const indicator of indicators) {
+				const text = stripAnsi(indicator.render(160).join("\n"));
+				expect(text).toContain("Waiting until 14:35");
+				expect(text).toContain("in 540s");
+			}
+			expect(stripAnsi(providerTrouble.renderInBorder(40))).toContain("Waiting until 14:35");
+		} finally {
+			for (const indicator of indicators) indicator.dispose();
+		}
+	});
+
 	it("disposes retry countdown updates", () => {
 		initTheme("dark");
 		vi.useFakeTimers();

@@ -29,7 +29,7 @@ async function runtime(
 		session: {
 			...fakeSessionBase(options),
 			isFastModeActive: () => false,
-			agent: { state: {} },
+			agent: { state: { messages: [] } },
 			isStreaming: false,
 			// The shared state builder projects open_session through the full session
 			getContextUsage: () => undefined,

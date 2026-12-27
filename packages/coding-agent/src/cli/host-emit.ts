@@ -1,11 +1,14 @@
 import { writeSync } from "node:fs";
+import { flushStartupCompileCache } from "../compile-cache.ts";
 
 /**
- * One synchronous line, so a launcher exiting cannot truncate the caller's answer. A non-blocking pipe on fd 1 takes only
- * what its buffer holds per write (omo#14896: a list cut at 65,536 bytes), so the rest is written as the reader drains it.
+ * Writes one complete synchronous stdout payload after flushing any Bun compile cache, so a caller
+ * reading the line never waits on a post-output compile-cache flush at process exit (#9252), and a
+ * non-blocking pipe on fd 1 never truncates across partial writes (omo#14896).
  */
-export function emit(payload: Record<string, unknown>): void {
-	const line = Buffer.from(`${JSON.stringify(payload)}\n`);
+export function writeStdoutSync(text: string): void {
+	flushStartupCompileCache();
+	const line = Buffer.from(text);
 	let written = 0;
 	while (written < line.length) {
 		try {
@@ -15,4 +18,9 @@ export function emit(payload: Record<string, unknown>): void {
 			Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1);
 		}
 	}
+}
+
+/** One synchronous JSON line for machine-first host CLI commands. */
+export function emit(payload: Record<string, unknown>): void {
+	writeStdoutSync(`${JSON.stringify(payload)}\n`);
 }

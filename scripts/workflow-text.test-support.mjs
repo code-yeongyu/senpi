@@ -37,7 +37,7 @@ export function jobExpression(job, key) {
 	return match[1];
 }
 
-const TOKEN = /\s*(\(|\)|&&|\|\||==|!=|!|'(?:[^']|'')*'|-?\d+(?:\.\d+)?|[A-Za-z_][\w.-]*\(\)|[A-Za-z_][\w.-]*)/y;
+const TOKEN = /\s*(\(|\)|,|&&|\|\||==|!=|!|'(?:[^']|'')*'|-?\d+(?:\.\d+)?|[A-Za-z_][\w.-]*\(\)|[A-Za-z_][\w.-]*\(|[A-Za-z_][\w.-]*)/y;
 
 function tokenize(source) {
 	const tokens = [];
@@ -65,7 +65,7 @@ function looseEqual(left, right) {
 
 /**
  * Evaluate a GitHub Actions expression over `context` (`{inputs, needs, ...}`); a missing property reads as null.
- * Supports what job conditions use: `&&`, `||`, `!`, `==`, `!=`, parentheses, literals, `always()`.
+ * Supports what job conditions use: `&&`, `||`, `!`, `==`, `!=`, parentheses, literals, `always()`, `format()`.
  */
 export function evaluateExpression(source, context) {
 	const tokens = tokenize(source);
@@ -81,6 +81,17 @@ export function evaluateExpression(source, context) {
 		}
 		if (token === "always()") return true;
 		if (token.endsWith("()")) throw new Error(`unsupported function ${token}`);
+		if (token.endsWith("(")) {
+			if (token !== "format(") throw new Error(`unsupported function ${token})`);
+			const args = [or()];
+			while (peek() === ",") {
+				take();
+				args.push(or());
+			}
+			if (take() !== ")") throw new Error(`unbalanced parentheses in ${source}`);
+			const [template, ...values] = args;
+			return String(template).replace(/\{(\d+)\}/g, (_match, index) => String(values[Number(index)] ?? ""));
+		}
 		if (token.startsWith("'")) return token.slice(1, -1).replaceAll("''", "'");
 		if (/^-?\d/.test(token)) return Number(token);
 		if (token === "true" || token === "false") return token === "true";
@@ -130,8 +141,8 @@ export function runnerFor(job, context) {
 
 /**
  * The runner contexts a job's `runs-on` is resolved in: this repository's push, dispatch and schedule runs, a pull
- * request from a branch of this repository, and a pull request from a fork. Only the fork pull request is untrusted:
- * the public repository runs its jobs on InstaBox for the first four and on GitHub-hosted runners for the last.
+ * request from a branch of this repository, and a pull request from a fork. Only the fork pull request is untrusted: the
+ * macOS/Windows switch never applies to it.
  */
 export const REPOSITORY = "code-yeongyu/senpi";
 export const RUNNER_CONTEXTS = {
@@ -172,13 +183,9 @@ export const PLATFORM_SWITCHES = {
 export const switchExpression = (hosted) =>
 	`(github.event.inputs.${PLATFORM_SWITCHES[hosted].input} || vars.${PLATFORM_SWITCHES[hosted].variable})`;
 
-/** The InstaBox CI labels (https://instabox.sh/docs/use-cases/ci): Linux sizes. */
-const INSTABOX_LINUX = /^instabox-(small|medium|large)$/;
-
-/** True when `runs-on` resolves to a Linux runner (GitHub-hosted Ubuntu or an InstaBox Linux size) in every context. */
+/** True when `runs-on` resolves to a Linux runner (GitHub-hosted Ubuntu) in every context. */
 export function alwaysLinux(job, matrix = {}) {
 	return Object.values(RUNNER_CONTEXTS).every((github) => {
-		const label = runnerFor(job, { github, matrix });
-		return /^ubuntu-/.test(label) || INSTABOX_LINUX.test(label);
+		return /^ubuntu-/.test(runnerFor(job, { github, matrix }));
 	});
 }

@@ -14,6 +14,8 @@ export interface TerminalSessionOptions {
 	readonly rows?: number;
 	readonly timeoutMs?: number;
 	readonly rawTailBytes?: number;
+	/** Overrides the Windows job supervisor lookup (tests, embedders). */
+	readonly windowsJobSupervisor?: import("./windows-job-supervisor.ts").WindowsJobSupervisor;
 }
 
 export interface TerminalSessionNativeOptions {
@@ -74,11 +76,24 @@ export interface TerminalSessionHandle {
 	readonly kill: (signal?: TerminalSessionSignal) => TerminalSessionOperationResult | undefined;
 	readonly waitExit?: () => Promise<unknown>;
 	readonly wait?: () => Promise<unknown>;
+	readonly whenStarted?: () => Promise<void>;
 	readonly pid?: number;
 	readonly processGroupId?: number;
+	/** Windows pipe fallback only: whether a Job Object owns the session or it uses the unowned fallback. */
+	readonly windowsJobOwnership?: import("./windows-job-supervisor.ts").WindowsJobOwnership | undefined;
 	/** After the settle, whether processes the command started are still in its process group (pipe fallback only). */
 	readonly leftoverAlive?: () => boolean;
 	readonly waitLeftoverGone?: (graceMs: number) => Promise<boolean>;
+	/**
+	 * How long a stop may look for the command's programs before it ends the shell (pipe fallback on Windows only). A
+	 * forced stop before that ends the shell the lookup is anchored on, and its programs keep running (senpi#9474).
+	 */
+	readonly stopLookupMs?: number;
+	/**
+	 * Why the last kill could not account for the programs the command started, asked for at most `graceMs`; undefined
+	 * when it could (pipe fallback on Windows only).
+	 */
+	readonly programsUnaccounted?: (graceMs: number) => Promise<string | undefined>;
 }
 
 export type CreateNativeTerminalSession = (

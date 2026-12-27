@@ -1,6 +1,6 @@
 /**
  * senpi#3499 item 2: the credential notice wiring from `main.ts` (`interactiveAuthNotices`) into `InteractiveMode`,
- * proven on the real TUI. The CLI starts twice on a real terminal (script(1)) against one temp agent dir holding a
+ * proven on the real TUI. The CLI starts twice on a real pseudo-terminal against one temp agent dir holding a
  * mixed pool; the first start renders the notice exactly once and the second renders none. Frames are read through
  * the xterm-headless harness (`scripts/qa/xterm-render.mjs`), never as raw escape strings. All keys are dummies.
  */
@@ -52,8 +52,12 @@ function shellQuote(value: string): string {
 /** Starts the real CLI on a real terminal, returns everything it drew up to the startup-warnings frame, then quits. */
 async function launchTui(root: string): Promise<string> {
 	const start = `stty cols ${COLS} rows ${ROWS}; exec node ${shellQuote(cliPath)}`;
-	const args = process.platform === "darwin" ? ["-q", "/dev/null", "sh", "-c", start] : ["-qfec", start, "/dev/null"];
-	const child = spawn("script", args, {
+	// BSD script requires a terminal on its own stdin (tcgetattr fails on a Node pipe).
+	// Allocate a PTY directly on macOS and propagate the CLI's exit status.
+	const mac = process.platform === "darwin";
+	const pty = "import os, pty, sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))";
+	const args = mac ? ["-I", "-c", pty, "sh", "-c", start] : ["-qfec", start, "/dev/null"];
+	const child = spawn(mac ? "python3" : "script", args, {
 		cwd: join(root, "project"),
 		env: {
 			PATH: process.env.PATH,
@@ -69,6 +73,7 @@ async function launchTui(root: string): Promise<string> {
 	const exited = new Promise<number | null>((resolve) => child.once("exit", (code) => resolve(code)));
 	let raw = "";
 	const painted = new Promise<string>((resolve, reject) => {
+		child.once("error", reject);
 		child.stdout.setEncoding("utf8");
 		child.stdout.on("data", (chunk: string) => {
 			raw += chunk;

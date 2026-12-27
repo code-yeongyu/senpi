@@ -6,6 +6,11 @@ import { siwcRecoveryFromDiagnostic } from "./provider-diagnostic-carrier.ts";
 export const FORWARDED_EMPTY_RESPONSE_ERROR = "Model returned an empty response after streaming thinking";
 export const FORWARDED_EMPTY_TOOL_USE_ERROR = "Model returned tool_use without a tool call after streaming thinking";
 
+/** A reply of nothing but empty thinking blocks is ended here. Real replies had at most 2 in a row (oh-my-openagent#18035). */
+export const MAX_EMPTY_THINKING_BLOCKS = 100;
+export const EMPTY_THINKING_RUN_ERROR =
+	"The model produced 100 empty thinking blocks in a row, so this reply was stopped.";
+
 /**
  * Diagnostic type on a terminal assistant message whose request failed because an OAuth refresh failed
  * transiently (senpi#2893). Defined here, beside the classifier that reads it, so the retry entry graph
@@ -198,9 +203,17 @@ const RETRYABLE_PROVIDER_ERROR_PATTERN = buildProviderErrorPattern([
 	// Local credential/auth sidecar lock exhaustion is infrastructure contention,
 	// not a provider failure and must stay on the transient retry path.
 	"Credential store is busy: lock",
+	// Gemini ends a generation with MALFORMED_RESPONSE and no content, intermittently and on the server; the same
+	// request usually succeeds on the next attempt. The Google adapters report it as `Provider stopped with: <reason>`.
+	"Provider stopped with: MALFORMED_RESPONSE",
 	// Generic provider load, HTTP status, and server-side transient failures.
 	"overloaded",
 	"currently experiencing high demand",
+	// A provider busy for a moment, e.g. Anthropic-compatible proxies answering
+	// `api_error` "Service is temporarily busy. Please try again shortly." (#9062).
+	// Anthropic documents `api_error` as an unexpected internal error, transient like a 500.
+	"temporarily.?busy",
+	'"type"\\s*:\\s*"api_error"',
 	"rate.?limit",
 	"too many requests",
 	"429",
@@ -243,6 +256,10 @@ const RETRYABLE_PROVIDER_ERROR_PATTERN = buildProviderErrorPattern([
 	"timeout",
 	"terminated",
 	"ECONNRESET",
+
+	// Claude 5.6 and later output that never matched a strict schema. The request is valid and a new
+	// attempt can succeed; the Anthropic adapter also sends the session's preferred strict tools non-strict.
+	"schema_enforcement_failed",
 
 	// WebSocket transports can report close/error text instead of HTTP/fetch text.
 	"websocket.?closed",
@@ -299,6 +316,7 @@ const RETRYABLE_PROVIDER_ERROR_PATTERN = buildProviderErrorPattern([
 	// "twice" variants are deliberately absent because the wrapper already spent its own retry.
 	escapeRegExp(FORWARDED_EMPTY_RESPONSE_ERROR),
 	escapeRegExp(FORWARDED_EMPTY_TOOL_USE_ERROR),
+	escapeRegExp(EMPTY_THINKING_RUN_ERROR),
 
 	// gRPC based providers (e.g. NVIDIA NIM)
 	"ResourceExhausted",

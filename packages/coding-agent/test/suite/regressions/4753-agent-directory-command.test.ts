@@ -9,8 +9,11 @@ import { windowsSystemEnvironment } from "../../support/windows-system-env.ts";
 
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const fixtureRoots: string[] = [];
-// Every spawn here has a 10 s deadline; a per-fixture transpiler cache made each start re-transpile the CLI's import
-// graph, and on a loaded Windows runner one start crossed the deadline and came back with no exit status (senpi#7526).
+// These tests check what a start answers, not how fast. The deadline only ends a start that hangs: a start that takes
+// 45 ms here took more than 10 s three times on a loaded Windows runner (senpi#8622). It stays below the package's test
+// timeout, so a start that does hang is still reported with its signal.
+const SPAWN_DEADLINE_MS = 25_000;
+// A per-fixture transpiler cache made each start re-transpile the CLI's import graph (senpi#7526).
 // The spawns of this file share one cache directory, outside every fixture's home, removed after the file, and the
 // cache is filled once per entry before the tests, so no test's deadline pays the one-time transpile (senpi#8622).
 let transpilerCache: string | undefined;
@@ -41,6 +44,8 @@ function fixture(input: { readonly selector?: string; readonly project?: boolean
 		PATH: process.env.PATH,
 		HOME: home,
 		USERPROFILE: home,
+		// Bun 1.5 reads the account database for userInfo(). Model the harness recording this synthetic home.
+		SENPI_TEST_AGENT_DIR_GUARD_HOME: home,
 		PI_OFFLINE: "1",
 		BUN_RUNTIME_TRANSPILER_CACHE_PATH: sharedTranspilerCache(),
 		NODE_COMPILE_CACHE: join(root, "compile-cache"),
@@ -61,7 +66,7 @@ function run(
 	entry: Entry,
 	box: ReturnType<typeof fixture>,
 	args: readonly string[] = ["--json"],
-	timeout = 10_000,
+	timeout = SPAWN_DEADLINE_MS,
 ): SpawnSyncReturns<string> {
 	return spawnSync("bun", [join(packageRoot, "src", entry), "config", "agent-dir", ...args], {
 		cwd: box.cwd,
@@ -112,7 +117,7 @@ describe("read-only agent-directory command", () => {
 		const result = spawnSync(
 			"bun",
 			["--preload", preload, join(packageRoot, "src/cli-main.ts"), "config", "agent-dir", "--json", "extra"],
-			{ cwd: box.cwd, env: box.env, encoding: "utf8", timeout: 10_000 },
+			{ cwd: box.cwd, env: box.env, encoding: "utf8", timeout: SPAWN_DEADLINE_MS },
 		);
 		expect(result.status, exit(result)).toBe(2);
 		expect(JSON.parse(result.stdout)).toMatchObject({ ok: false, code: "invalid_arguments" });
@@ -136,7 +141,7 @@ describe("read-only agent-directory command", () => {
 				"--eval",
 				`import { getAgentDir } from ${JSON.stringify(join(packageRoot, "src/config.ts"))}; console.log(getAgentDir());`,
 			],
-			{ cwd: box.cwd, env: box.env, encoding: "utf8", timeout: 10_000 },
+			{ cwd: box.cwd, env: box.env, encoding: "utf8", timeout: SPAWN_DEADLINE_MS },
 		);
 		expect(canonical.status, exit(canonical)).toBe(0);
 		expect(JSON.parse(result.stdout)).toEqual({
@@ -222,7 +227,7 @@ describe("read-only agent-directory command", () => {
 			},
 		);
 
-		// senpi#8527: Bun answers `$HOME` for the account lookup, so the harness records the real home and the guard
+		// senpi#8527: older Bun versions answer `$HOME` for the account lookup, so the harness records the real home and the guard
 		// protects that one too. A redirected `$HOME` must not hide the account's config directory.
 		it("refuses the recorded account home's config directory when HOME points elsewhere", () => {
 			const box = fixture({ branded: true });

@@ -9,11 +9,13 @@
 const MAIN_REF = "refs/heads/main";
 
 /**
- * @param {{dryRun: boolean, env: Record<string, string|undefined>, what: string}} input
+ * @param {{dryRun: boolean, env: Record<string, string|undefined>, what: string, ref?: string}} input  `ref` is the one
+ *   ref a live run may be dispatched on (main by default). The npm publish passes its release tag, refs/tags/v<version>:
+ *   npm provenance records the dispatched commit as gitCommit, so only a dispatch on the tag attests the tag (senpi#9326).
  */
-export function assertLiveRunOnMain({ dryRun, env, what }) {
-	if (dryRun || env.GITHUB_ACTIONS !== "true" || env.GITHUB_REF === MAIN_REF) return;
+export function assertLiveRunOnMain({ dryRun, env, what, ref = MAIN_REF }) {
+	if (dryRun || env.GITHUB_ACTIONS !== "true" || env.GITHUB_REF === ref) return;
 	throw new Error(
-		`${what} runs live only from ${MAIN_REF}; this run was dispatched on ${env.GITHUB_REF ?? "an unknown ref"}. Dispatch on main, or pass a dry run`,
+		`${what} runs live only from ${ref}; this run was dispatched on ${env.GITHUB_REF ?? "an unknown ref"}. Dispatch on ${ref}, or pass a dry run`,
 	);
 }

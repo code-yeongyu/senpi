@@ -43,6 +43,7 @@ it("keeps a fenced-out holder's record absent after its own put-back runs", asyn
 		expect(
 			await liveSessionHolders(file, id, {
 				readProcessStartMs: async () => undefined,
+				exactStartOf: async () => undefined,
 				holderEnded: async () => true,
 			}),
 		).toEqual([]);

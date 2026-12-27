@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { windowsSystemTool } from "@earendil-works/pi-agent-core/node";
 import { type McpErrorLogger, safeDelay } from "./wrap.ts";
 
 export interface ProcessTreeDeps {
@@ -15,6 +16,8 @@ export interface ProcessTreeDeps {
 
 const execFileAsync = promisify(execFile);
 const TASKKILL_TIMEOUT_MS = 5_000;
+/** An unanswered `pgrep` reads as "no children" and orphans them, so it gets time to start on a loaded machine. */
+const PGREP_TIMEOUT_MS = 5_000;
 
 const defaultDeps: ProcessTreeDeps = {
 	platform: process.platform,
@@ -89,7 +92,7 @@ async function reapWindowsTree(
 ): Promise<void> {
 	if (!deps.isAlive(rootPid)) return;
 	try {
-		await deps.execFile("taskkill", ["/pid", String(rootPid), "/T", "/F"], {
+		await deps.execFile(windowsSystemTool("taskkill.exe"), ["/pid", String(rootPid), "/T", "/F"], {
 			timeout: TASKKILL_TIMEOUT_MS,
 			windowsHide: true,
 		});
@@ -120,7 +123,9 @@ export function delay(ms: number): Promise<void> {
 async function childPids(parentPid: number, deps: ProcessTreeDeps): Promise<number[]> {
 	if (!["darwin", "linux"].includes(deps.platform)) return [];
 	try {
-		const { stdout } = await deps.execFile("pgrep", ["-P", String(parentPid), "."], { timeout: 1000 });
+		const { stdout } = await deps.execFile("pgrep", ["-P", String(parentPid), "."], {
+			timeout: PGREP_TIMEOUT_MS,
+		});
 		return stdout
 			.split(/\s+/)
 			.map(Number)

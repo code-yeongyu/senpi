@@ -122,8 +122,17 @@ their methods runs inside it. On POSIX, a bare program name is looked up once
 on the PATH the primitive would use, and that absolute path runs
 (`program_path.py`); the host is shown the name the cell wrote while it finds
 the same file on the kernel's own PATH, and the found path otherwise. A shell
-Popen finds elsewhere on PATH is refused. Windows (`os.name == "nt"`) Popen
-does not yet pin that PATH resolution; Windows parity is tracked in #8370.
+Popen finds elsewhere on PATH is refused. On Windows (`os.name == "nt"`), Popen
+hands its program to CreateProcess, which searches for a bare name itself, in
+the kernel's own environment rather than the one passed to the child. The layer
+searches once in that order (the interpreter's directory, the working directory
+unless `NoDefaultCurrentDirectoryInExePath` is set, the system directories,
+then PATH), trying the PATHEXT extensions when the name has none. It pins
+Popen's `executable` to the path found and shows the host the name or that
+path, as on POSIX (senpi#8370). A string command line's first word is that
+program. A program that resolves to a batch file (`.bat`/`.cmd`) is refused as
+an unsupported shell, because CreateProcess runs it through cmd.exe, which
+looks the command line's first word up again.
 
 The PATH pin fixes the pathname, not the file's identity or contents. A file
 replaced between the lookup's `isfile`/`X_OK` checks and exec is not caught.

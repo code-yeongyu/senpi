@@ -6,7 +6,6 @@ import {
 	INITIAL_BUFFER_MS,
 	MAX_ARRIVAL_SAMPLE_MULTIPLIER,
 	MAX_EXTRA_CATCHUP_UNITS_PER_SEC,
-	MAX_SMOOTH_FPS,
 	MIN_ARRIVAL_UNITS_PER_SEC,
 	MIN_SMOOTH_FPS,
 	nextStep,
@@ -31,10 +30,9 @@ describe("streaming reveal pacing helpers", () => {
 		expect(CATCHUP_WINDOW_MS).toBe(267);
 		expect(MIN_SMOOTH_FPS).toBe(30);
 		expect(DEFAULT_SMOOTH_FPS).toBe(60);
-		expect(MAX_SMOOTH_FPS).toBe(120);
 	});
 
-	test("#given a fixed adaptive rate #when stepping at 30 60 and 120fps #then reveal distance is frame-rate independent", () => {
+	test("#given a fixed adaptive rate #when stepping at 30 60 120 and 960fps #then reveal distance is frame-rate independent", () => {
 		const revealDistance = (fps: number): number => {
 			const dt = 1000 / fps;
 			let revealed = 0;
@@ -47,7 +45,7 @@ describe("streaming reveal pacing helpers", () => {
 			}
 			return revealed;
 		};
-		const distances = [MIN_SMOOTH_FPS, DEFAULT_SMOOTH_FPS, MAX_SMOOTH_FPS].map(revealDistance);
+		const distances = [MIN_SMOOTH_FPS, DEFAULT_SMOOTH_FPS, 120, 960].map(revealDistance);
 
 		expect(Math.max(...distances) - Math.min(...distances)).toBeLessThanOrEqual(2);
 	});
@@ -96,6 +94,17 @@ describe("streaming reveal pacing helpers", () => {
 
 			expect(result.finalTail).toBeGreaterThanOrEqual(Math.max(0, targetReserve - tolerance));
 			expect(result.finalTail).toBeLessThanOrEqual(targetReserve + tolerance);
+		},
+	);
+
+	test.each([90, 500, 1_400])(
+		"#given a provider that grows one content array at %s units per second #when it streams #then the text on screen keeps up",
+		(rate) => {
+			vi.useFakeTimers();
+			const result = runStreamScenario({ rate, cadenceMs: 20, durationMs: 5_000, inPlace: true });
+			const targetReserve = (rate * TARGET_BUFFER_MS) / 1000;
+
+			expect(result.finalTail).toBeLessThanOrEqual(targetReserve + result.maxChunk + 2);
 		},
 	);
 

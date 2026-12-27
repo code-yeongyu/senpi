@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentSession } from "../../src/core/agent-session.ts";
 import type { AgentSessionRuntime } from "../../src/core/agent-session-runtime.ts";
@@ -298,6 +299,34 @@ describe("RPC fast-mode commands and model/tier events", () => {
 			...fromGetState,
 			lifecycle: getLifecycle,
 		});
+	});
+
+	it("keeps fast mode off after set_fast_mode false on the standard-tier fallback of a -fast model", async () => {
+		const fast = `${BASE_KEY}-fast`;
+		const rpc = await createRpcHarness({
+			models: [{ id: `${BASE_MODEL_ID}-fast` }, { id: BASE_MODEL_ID }],
+			upstreamModelId: BASE_MODEL_ID,
+			serviceTier: "priority",
+			settings: { retry: { enabled: true, baseDelayMs: 1, fallbackChains: { [fast]: [BASE_KEY] } } },
+		});
+		rpc.harness.setResponses([
+			fauxAssistantMessage("", { stopReason: "error", errorMessage: "400 The service tier is not available." }),
+			fauxAssistantMessage("standard answer"),
+			fauxAssistantMessage("next answer"),
+		]);
+		await rpc.harness.session.prompt("hello");
+		expect(rpc.harness.session.model?.id).toBe(BASE_MODEL_ID);
+
+		expect((await rpc.send({ type: "set_fast_mode", enabled: false })).success).toBe(true);
+		await rpc.harness.session.prompt("again");
+
+		expect(rpc.harness.session.model?.id).toBe(BASE_MODEL_ID);
+		expect((await rpc.send({ type: "get_fast_mode" })).data).toEqual({ enabled: false, serviceTier: null });
+
+		const fastModel = rpc.harness.getModel(`${BASE_MODEL_ID}-fast`);
+		if (!fastModel) throw new Error("Missing fixture model");
+		await rpc.harness.session.setSessionModel(fastModel);
+		expect((await rpc.send({ type: "get_fast_mode" })).data).toEqual({ enabled: false, serviceTier: null });
 	});
 
 	it("roundtrips set_fast_mode / get_fast_mode and persists per model", async () => {
