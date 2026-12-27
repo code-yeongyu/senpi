@@ -1,5 +1,11 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import { fauxAssistantMessage, fauxToolCall, type JsonObject, type TextContent, type UserMessage } from "@earendil-works/pi-ai";
+import {
+	fauxAssistantMessage,
+	fauxToolCall,
+	type JsonObject,
+	type TextContent,
+	type UserMessage,
+} from "@earendil-works/pi-ai";
 import { describe, expect, it } from "vitest";
 import { weightedChars } from "../../src/core/string-token-weight.ts";
 import { estimateTokens, estimateTokensAfresh } from "../../src/core/compaction/index.ts";

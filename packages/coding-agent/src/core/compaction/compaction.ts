@@ -444,8 +444,38 @@ function resolvedWeightedChars(text: string, stringMetrics?: StringMetricsResolv
  * may hold resident tokens (senpi#9309). Because JSON string quotes break base64 runs, each tokenized string's
  * contribution is an exact additive delta over its serialized token.
  */
+function fallbackJsonChars(
+	value: unknown,
+	weighted: boolean,
+	stringMetrics: StringMetricsResolver | undefined,
+	seen: Set<object>,
+): number {
+	if (typeof value === "string") {
+		return weighted ? resolvedWeightedChars(value, stringMetrics) : resolvedLength(value, stringMetrics);
+	}
+	if (typeof value !== "object" || value === null) return 0;
+	if (seen.has(value)) return 0;
+	seen.add(value);
+	let chars = 0;
+	if (Array.isArray(value)) {
+		for (const item of value) chars += fallbackJsonChars(item, weighted, stringMetrics, seen);
+	} else {
+		for (const [key, field] of Object.entries(value)) {
+			if (field === undefined) continue;
+			chars += resolvedLength(key, stringMetrics) + fallbackJsonChars(field, weighted, stringMetrics, seen);
+		}
+	}
+	seen.delete(value);
+	return chars;
+}
+
 function resolvedJsonChars(value: unknown, weighted: boolean, stringMetrics?: StringMetricsResolver): number {
-	const serialized = JSON.stringify(value);
+	let serialized: string | undefined;
+	try {
+		serialized = JSON.stringify(value);
+	} catch {
+		return fallbackJsonChars(value, weighted, stringMetrics, new Set());
+	}
 	if (serialized === undefined) return 0;
 	let total = weighted ? weightedChars(serialized) : serialized.length;
 	if (!stringMetrics) return total;
