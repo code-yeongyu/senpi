@@ -119,8 +119,7 @@ export function foldSeededBlock(
 			return seedBlock(draft, event.block);
 	}
 	if (!old) throw new CompactTransitionError("unknown_block", `${event.contentIndex}`);
-	if (old.phase !== "open" && !timesTheEnd(old, event))
-		throw new CompactTransitionError("invalid_phase", old.phase);
+	if (old.phase !== "open" && !timesTheEnd(old, event)) throw new CompactTransitionError("invalid_phase", old.phase);
 	switch (event.type) {
 		case "text_delta":
 		case "thinking_delta":
