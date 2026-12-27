@@ -9,7 +9,8 @@ import { StdinBuffer } from "./stdin-buffer.ts";
 import { WriteBackpressureTracker } from "./terminal-backpressure.ts";
 import { queryTmuxCursorPosition } from "./tmux-cursor-query.ts";
 import type { TmuxExecFile } from "./tmux-image-probe.ts";
-import { readTmuxReflow, type TmuxReflow } from "./tmux-reflow.ts";
+import { type PaneText, tmuxPaneReader } from "./pane-text.ts";
+import type { ScreenPosition } from "./resize-placement.ts";
 import {
 	__stdinErrorDispatcherInstalledForTests,
 	__stdinErrorSubscriberCountForTests,
@@ -33,6 +34,12 @@ const APPLE_TERMINAL_ESCAPED_RETURN_SEQUENCE = "\x1b\r";
 const DESIRED_KITTY_KEYBOARD_PROTOCOL_FLAGS = 7;
 const KEYBOARD_PROTOCOL_RESPONSE_FRAGMENT_TIMEOUT_MS = 150;
 const KITTY_KEYBOARD_PROTOCOL_QUERY = `\x1b[>${DESIRED_KITTY_KEYBOARD_PROTOCOL_FLAGS}u\x1b[?u\x1b[c`;
+
+/** A multiplexer answers from its own memory; without an answer the resize is painted as before. */
+const RESIZED_CURSOR_TIMEOUT_MS = 250;
+const LATE_CURSOR_ANSWER_MS = 1_000;
+const STATUS_REQUEST = "\x1b[5n";
+const STATUS_REPORT = "\x1b[0n";
 
 export interface CursorPosition {
 	row: number;
@@ -215,7 +222,10 @@ export interface Terminal {
 
 	/** Optional for virtual/custom terminals that cannot answer private DECXCPR. */
 	queryCursorPosition?(): Promise<CursorPosition | undefined>;
-	queryTmuxReflow?(): Promise<TmuxReflow | undefined> | undefined;
+	/** Where the cursor is after the multiplexer around this pane applied a resize; undefined without an answer in time. */
+	queryResizedCursor?(): Promise<ScreenPosition | undefined>;
+	/** What is in this pane, where the multiplexer can be asked for it. */
+	readPane?(): Promise<PaneText | undefined>;
 	/** Observe external writes without changing their output policy. */
 	observeExternalWrites?(listener: () => void): () => void;
 
@@ -345,6 +355,16 @@ export class ProcessTerminal implements Terminal {
 		tmuxPane?: string;
 		deadline: number;
 	};
+	private resizedCursorQuery?: {
+		resolve: (position: ScreenPosition | undefined) => void;
+		timer: ReturnType<typeof setTimeout>;
+		position?: ScreenPosition;
+	};
+	/** Runs while an answer that did not come in time can still come. */
+	private owedCursorAnswer?: ReturnType<typeof setTimeout>;
+	/** A report whose status has not come yet. */
+	private reportedCursor?: ScreenPosition;
+	readonly readPane = tmuxPaneReader();
 	private forwardingExternalWrite = false;
 	private inputHandler?: (data: string) => void;
 	private resizeHandler?: () => void;
@@ -388,9 +408,68 @@ export class ProcessTerminal implements Terminal {
 		return this._kittyProtocolActive;
 	}
 
-	queryTmuxReflow(): Promise<TmuxReflow | undefined> | undefined {
-		const pane = process.env.TMUX_PANE;
-		return pane && /^%\d+$/.test(pane) ? readTmuxReflow(pane) : undefined;
+	/**
+	 * The standard report, not the private one of `queryCursorPosition`: every multiplexer answers it for its own pane,
+	 * and it comes in order with what this terminal wrote before.
+	 */
+	queryResizedCursor(): Promise<ScreenPosition | undefined> {
+		if (!this.inputHandler) return Promise.resolve(undefined);
+		// A question asked again before its answer leaves that answer owed.
+		if (this.resizedCursorQuery) this.oweCursorAnswer();
+		this.settleResizedCursor();
+		return new Promise((resolve) => {
+			const timer = setTimeout(() => {
+				// With an older answer still missing, one that came alone is this one's: the older is lost.
+				if (this.resizedCursorQuery?.position === undefined) this.oweCursorAnswer();
+				this.settleResizedCursor();
+			}, RESIZED_CURSOR_TIMEOUT_MS);
+			this.resizedCursorQuery = { resolve, timer };
+			this.rawWrite(`\x1b[6n${STATUS_REQUEST}`);
+		});
+	}
+
+	private settleResizedCursor(): void {
+		const pending = this.resizedCursorQuery;
+		this.reportedCursor = undefined;
+		if (!pending) return;
+		this.resizedCursorQuery = undefined;
+		clearTimeout(pending.timer);
+		pending.resolve(pending.position);
+	}
+
+	/** Expects a late answer for a while. A terminal that never answers must not keep the keys that look like one. */
+	private oweCursorAnswer(): void {
+		clearTimeout(this.owedCursorAnswer);
+		this.owedCursorAnswer = setTimeout(() => {
+			this.owedCursorAnswer = undefined;
+		}, LATE_CURSOR_ANSWER_MS);
+		this.owedCursorAnswer.unref?.();
+	}
+
+	private dropOwedCursorAnswer(): void {
+		clearTimeout(this.owedCursorAnswer);
+		this.owedCursorAnswer = undefined;
+	}
+
+	/**
+	 * Takes the answer to `queryResizedCursor`: the last report before the status that ends the answer. Shift+F3 can look
+	 * like a report for the first row, so a report counts only once its status is there.
+	 */
+	private takeCursorReport(sequence: string): boolean {
+		const pending = this.resizedCursorQuery;
+		if (!pending && this.owedCursorAnswer === undefined) return false;
+		if (sequence === STATUS_REPORT) {
+			if (pending) pending.position = this.reportedCursor;
+			this.reportedCursor = undefined;
+			// The first of two answers owed belongs to the older question.
+			if (this.owedCursorAnswer !== undefined) this.dropOwedCursorAnswer();
+			else this.settleResizedCursor();
+			return true;
+		}
+		const match = /^\x1b\[(\d+);(\d+)R$/.exec(sequence);
+		if (!match) return false;
+		this.reportedCursor = { row: Number(match[1]), column: Number(match[2]) };
+		return true;
 	}
 
 	queryCursorPosition(): Promise<CursorPosition | undefined> {
@@ -584,6 +663,7 @@ export class ProcessTerminal implements Terminal {
 		this.installExternalStderrObserver();
 		this.keyboardNegotiationSettled = !keyboardEnhancementEnabled();
 		this.cursorQueryTimedOut = false;
+		this.dropOwedCursorAnswer();
 		this.discardingPrivateResponse = false;
 		this.inputHandler = onInput;
 		this.resizeHandler = onResize;
@@ -653,6 +733,7 @@ export class ProcessTerminal implements Terminal {
 					return;
 				}
 			}
+			if (this.takeCursorReport(sequence)) return;
 			const negotiation = this.readKeyboardProtocolNegotiationSequence(sequence);
 			if (negotiation === "pending") {
 				this.scheduleKeyboardProtocolNegotiationBufferFlush();
@@ -905,7 +986,9 @@ export class ProcessTerminal implements Terminal {
 	}
 
 	stop(): void {
+		this.dropOwedCursorAnswer();
 		this.settleCursorQuery(undefined);
+		this.settleResizedCursor();
 		this.stopExternalStderrObservation?.();
 		this.stopExternalStderrObservation = undefined;
 		if (this.clearProgressInterval()) {
