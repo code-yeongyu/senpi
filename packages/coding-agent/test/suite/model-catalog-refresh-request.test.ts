@@ -1,6 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -18,6 +18,8 @@ interface CatalogServer {
 	readonly counts: Record<string, number>;
 	holdResponses(): void;
 	releaseResponses(): void;
+	failRequests(status: number): void;
+	succeedRequests(): void;
 	close(): Promise<void>;
 }
 
@@ -25,6 +27,7 @@ async function startCatalogServer(): Promise<CatalogServer> {
 	const counts: Record<string, number> = {};
 	let gate: Promise<void> | undefined;
 	let openGate: (() => void) | undefined;
+	let failureStatus: number | undefined;
 	const server: Server = createServer((request, response) => {
 		const match = /^\/api\/models\/providers\/([^/?#]+)/u.exec(request.url ?? "");
 		const providerId = match?.[1] === undefined ? "unknown" : decodeURIComponent(match[1]);
@@ -32,6 +35,11 @@ async function startCatalogServer(): Promise<CatalogServer> {
 		const held = gate;
 		void (async () => {
 			if (held) await held;
+			if (failureStatus !== undefined) {
+				response.writeHead(failureStatus, { "content-type": "text/plain" });
+				response.end("catalog failure");
+				return;
+			}
 			const modelId = REMOTE_MODELS[providerId] ?? `${providerId}-remote-test-model`;
 			const api = providerId === "openai" ? "openai-completions" : "anthropic-messages";
 			const baseUrl = providerId === "openai" ? "https://api.openai.com/v1" : "https://api.anthropic.com";
@@ -75,6 +83,12 @@ async function startCatalogServer(): Promise<CatalogServer> {
 			openGate?.();
 			openGate = undefined;
 			gate = undefined;
+		},
+		failRequests(status: number) {
+			failureStatus = status;
+		},
+		succeedRequests() {
+			failureStatus = undefined;
 		},
 		close: () =>
 			new Promise<void>((resolve) => {
@@ -279,6 +293,43 @@ async function startHost(
 	return { host, sessionId };
 }
 
+async function waitForStoredCatalog(
+	agentDir: string,
+	predicate: (entries: Record<string, { models?: Array<{ id?: string }>; failedAt?: number }>) => boolean,
+	timeoutMs = 20_000,
+): Promise<void> {
+	const path = join(agentDir, "models-store.json");
+	const deadline = Date.now() + timeoutMs;
+	while (Date.now() < deadline) {
+		try {
+			const parsed = JSON.parse(readFileSync(path, "utf8")) as Record<
+				string,
+				{ models?: Array<{ id?: string }>; failedAt?: number }
+			>;
+			if (predicate(parsed)) return;
+		} catch {
+			// The store may not exist yet or may be mid-rename.
+		}
+		await new Promise((resolve) => setTimeout(resolve, 20));
+	}
+	throw new Error(`Timed out waiting for saved catalog at ${path}`);
+}
+
+function savedCatalogModel(providerId: string, id: string): Record<string, unknown> {
+	return {
+		id,
+		name: "Saved model",
+		api: providerId === "openai" ? "openai-completions" : "anthropic-messages",
+		provider: providerId,
+		baseUrl: providerId === "openai" ? "https://api.openai.com/v1" : "https://api.anthropic.com",
+		reasoning: false,
+		input: ["text"],
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+		contextWindow: 128000,
+		maxTokens: 4096,
+	};
+}
+
 function modelIds(response: RpcLine): string[] {
 	const models = (response.data as { models?: Array<{ id?: string }> } | undefined)?.models ?? [];
 	return models.map((model) => model.id ?? "");
@@ -434,5 +485,121 @@ describe("model catalog startup switch and RPC refresh", () => {
 		const reply = await waitForLine(host, (line) => line.type === "response" && line.id === "models-without-switch");
 		expect(reply.success).toBe(true);
 		await waitWithoutCatalogRequests(server, { anthropic: 1, openai: 1 });
+	});
+
+	test("an already-running second host reloads the saved catalog from disk for get_available_models and set_model", async () => {
+		const server = await startCatalogServer();
+		servers.push(server);
+		server.holdResponses();
+		const temp = makeRoot();
+		const first = await startHost(server, {
+			root: temp.root,
+			agentDir: temp.agentDir,
+			args: ["--no-startup-model-catalog-refresh"],
+		});
+		const second = await startHost(server, {
+			root: temp.root,
+			agentDir: temp.agentDir,
+			args: ["--no-startup-model-catalog-refresh"],
+			preload: temp.preload,
+		});
+		await waitWithoutCatalogRequests(server, {});
+
+		first.host.send({ id: "first-refresh", type: "get_available_models", sessionId: first.sessionId, refresh: true });
+		await waitForLine(first.host, (line) => line.type === "response" && line.id === "first-refresh");
+		await waitForCounts(server, 1);
+		server.releaseResponses();
+		await waitForLine(first.host, (line) => line.type === "available_models_changed");
+
+		second.host.send({ id: "second-models", type: "get_available_models", sessionId: second.sessionId });
+		const secondModels = await waitForLine(
+			second.host,
+			(line) => line.type === "response" && line.id === "second-models",
+		);
+		expect(secondModels.success, JSON.stringify(secondModels)).toBe(true);
+		expect(modelIds(secondModels)).toEqual(expect.arrayContaining([REMOTE_MODELS.anthropic, REMOTE_MODELS.openai]));
+
+		second.host.send({
+			id: "second-set-model",
+			type: "set_model",
+			sessionId: second.sessionId,
+			provider: "anthropic",
+			modelId: REMOTE_MODELS.anthropic,
+			scope: "session",
+		});
+		const setModel = await waitForLine(
+			second.host,
+			(line) => line.type === "response" && line.id === "second-set-model",
+		);
+		expect(setModel.success, JSON.stringify(setModel)).toBe(true);
+		expect((setModel.data as { id?: string } | undefined)?.id).toBe(REMOTE_MODELS.anthropic);
+		expect(server.counts).toEqual({ anthropic: 1, openai: 1 });
+	});
+
+	test("a failure persists across host restarts and keeps the saved catalog", async () => {
+		const server = await startCatalogServer();
+		servers.push(server);
+		const temp = makeRoot();
+		const savedId = "anthropic-saved-model";
+		writeFileSync(
+			join(temp.agentDir, "models-store.json"),
+			JSON.stringify({
+				anthropic: {
+					models: [savedCatalogModel("anthropic", savedId)],
+					checkedAt: Date.now() - 5 * 60 * 60_000,
+				},
+			}),
+		);
+		server.failRequests(500);
+
+		const first = await startHost(server, {
+			root: temp.root,
+			agentDir: temp.agentDir,
+			args: ["--no-startup-model-catalog-refresh"],
+		});
+		await waitWithoutCatalogRequests(server, {});
+		first.host.send({
+			id: "failing-refresh",
+			type: "get_available_models",
+			sessionId: first.sessionId,
+			refresh: true,
+		});
+		const failingReply = await waitForLine(
+			first.host,
+			(line) => line.type === "response" && line.id === "failing-refresh",
+		);
+		expect(failingReply.success).toBe(true);
+		expect(modelIds(failingReply)).toContain(savedId);
+		await waitForStoredCatalog(temp.agentDir, (entries) =>
+			Object.values(entries).every((entry) => typeof entry.failedAt === "number"),
+		);
+		expect(server.counts).toEqual({ anthropic: 3, openai: 3 });
+		const stored = JSON.parse(readFileSync(join(temp.agentDir, "models-store.json"), "utf8")) as Record<
+			string,
+			{ models?: Array<{ id?: string }>; failedAt?: number }
+		>;
+		expect(stored.anthropic?.models?.map((entry) => entry.id)).toContain(savedId);
+		await first.host.stop();
+
+		const second = await startHost(server, {
+			root: temp.root,
+			agentDir: temp.agentDir,
+			args: ["--no-startup-model-catalog-refresh"],
+			preload: temp.preload,
+		});
+		await waitWithoutCatalogRequests(server, { anthropic: 3, openai: 3 });
+		second.host.send({
+			id: "paused-refresh",
+			type: "get_available_models",
+			sessionId: second.sessionId,
+			refresh: true,
+		});
+		const pausedReply = await waitForLine(
+			second.host,
+			(line) => line.type === "response" && line.id === "paused-refresh",
+		);
+		expect(pausedReply.success).toBe(true);
+		expect(modelIds(pausedReply)).toContain(savedId);
+		await waitWithoutCatalogRequests(server, { anthropic: 3, openai: 3 });
 	});
 });

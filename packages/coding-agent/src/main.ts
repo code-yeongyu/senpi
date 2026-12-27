@@ -91,6 +91,7 @@ import {
 	resolveModelScope,
 	type ScopedModel,
 } from "./core/model-resolver.ts";
+import { startupModelCatalogRefreshDisabled } from "./core/model-catalog-refresh-policy.ts";
 import { ModelRuntime } from "./core/model-runtime.ts";
 import { recordOpenerRefusal, refusesApprovals } from "./core/opener-approvals.ts";
 import { markMovedSessions, movedHereSessionToContinue, withMovedSessions } from "./core/moved-sessions.ts";
@@ -1849,7 +1850,7 @@ export async function main(args: string[], options?: MainOptions) {
 	}
 
 	// RPC refreshes catalogs here in the background; interactive mode starts its refresh after TUI initialization.
-	if (!offlineMode && appMode === "rpc") {
+	if (!offlineMode && !startupModelCatalogRefreshDisabled() && appMode === "rpc") {
 		const controller = new AbortController();
 		const timeout = setTimeout(() => controller.abort(), 15_000);
 		void modelRuntime

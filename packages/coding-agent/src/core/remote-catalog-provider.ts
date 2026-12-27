@@ -217,7 +217,15 @@ export function withRemoteCatalog(
 				await context.publish({ persist: { ...(stored ?? { models: [] }), checkedAt, failedAt: checkedAt } });
 				throw new Error(`Model catalog request failed for ${provider.id}: ${response.status}`);
 			}
-			const refreshed = parseCatalog(provider.id, await response.json());
+			let refreshed: AnyModel[];
+			try {
+				refreshed = parseCatalog(provider.id, await response.json());
+			} catch (error) {
+				if (!context.signal.aborted) {
+					await context.publish({ persist: { ...(stored ?? { models: [] }), checkedAt, failedAt: checkedAt } });
+				}
+				throw error;
+			}
 			const lastModified = Date.parse(response.headers.get("last-modified") ?? "");
 			if (context.signal.aborted) return;
 			const entry: ModelsStoreEntry = {

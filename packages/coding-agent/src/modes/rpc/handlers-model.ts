@@ -119,6 +119,7 @@ export async function runSetModel(ctx: EffectCommandContext, command: Command<"s
 			const registry = ctx.session.modelRegistry;
 			let models: ReturnType<typeof registry.getAvailable>;
 			try {
+				await registry.modelRuntime.refreshIfCatalogStoreChanged();
 				await registry.modelRuntime.refreshIfCredentialsChanged();
 				if (delivery && !registry.modelRuntime.hasAvailabilitySnapshot()) {
 					await registry.modelRuntime.getAvailable();

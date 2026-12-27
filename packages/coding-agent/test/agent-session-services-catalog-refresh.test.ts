@@ -65,4 +65,19 @@ describe("createAgentSessionServices background catalog refresh", () => {
 		expect(fetchMock).not.toHaveBeenCalled();
 		expect(result.modelRegistry.getAll().map((model) => model.id)).not.toContain(NEW_ID);
 	});
+
+	it("stays quiet at standalone session start when the startup switch is set, and refreshes on request", async () => {
+		vi.stubEnv("PI_OFFLINE", undefined);
+		vi.stubEnv("SENPI_SKIP_STARTUP_MODEL_CATALOG_REFRESH", "1");
+		const fetchMock = catalogFetch();
+		vi.stubGlobal("fetch", fetchMock);
+		const result = await services();
+		await result.catalogRefresh;
+		expect(fetchMock).not.toHaveBeenCalled();
+		expect(result.modelRegistry.getAll().map((model) => model.id)).not.toContain(NEW_ID);
+
+		expect(await result.modelRuntime.requestModelCatalogRefresh()).toBe(true);
+		expect(fetchMock).toHaveBeenCalled();
+		expect(result.modelRegistry.getAll().map((model) => model.id)).toContain(NEW_ID);
+	});
 });

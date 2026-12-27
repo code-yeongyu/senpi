@@ -417,6 +417,35 @@ describe("remote catalog provider", () => {
 		expect(provider.getModels().map((entry) => entry.id)).toEqual(["static", "dynamic"]);
 	});
 
+	it("pauses after an invalid catalog body and retries immediately only when forced", async () => {
+		const fetchSpy = vi
+			.spyOn(globalThis, "fetch")
+			.mockResolvedValueOnce(
+				new Response("not json", { status: 200, headers: { "content-type": "application/json" } }),
+			)
+			.mockResolvedValueOnce(
+				new Response(JSON.stringify({ dynamic: model("dynamic") }), {
+					status: 200,
+					headers: { "content-type": "application/json" },
+				}),
+			);
+		const provider = testProvider();
+		const store = new InMemoryModelsStore();
+
+		await expect(refreshProvider(provider, store)).rejects.toThrow();
+		expect(await store.read(provider.id)).toMatchObject({
+			checkedAt: expect.any(Number),
+			failedAt: expect.any(Number),
+		});
+		await refreshProvider(provider, store);
+		expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+		await refreshProvider(provider, store, { force: true });
+		expect(fetchSpy).toHaveBeenCalledTimes(2);
+		expect(provider.getModels().map((entry) => entry.id)).toEqual(["static", "dynamic"]);
+		expect((await store.read(provider.id))?.failedAt).toBeUndefined();
+	});
+
 	it("treats unimplemented pi.dev catalog routes as an unavailable overlay", async () => {
 		vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("not implemented", { status: 501 }));
 		const provider = testProvider();
