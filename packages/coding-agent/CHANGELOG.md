@@ -1,12 +1,15 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.27-9] - 2026-12-27
 
 ### Breaking Changes
 
 ### Added
 
 ### Changed
+
+- RPC replay lines for a late client are built when it reads them, so a streamed update no longer serializes the growing message twice ([#9866](https://github.com/code-yeongyu/senpi/pull/9866))
+- RPC record normalization skips the change bookkeeping the event writer ignores, so each streamed update walks the record once without per-key descriptor and prototype checks ([#9867](https://github.com/code-yeongyu/senpi/pull/9867))
 
 ### Fixed
 
