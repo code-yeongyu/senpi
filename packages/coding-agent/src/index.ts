@@ -263,6 +263,7 @@ export type {
 	SessionResumedEvent,
 	SessionShutdownEvent,
 	SessionStopEvent,
+	SessionSwitchFailedEvent,
 	SessionStopFailedItem,
 	SessionStopItem,
 	SessionStopOwnerReport,
