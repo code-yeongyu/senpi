@@ -7,6 +7,7 @@ import { ASK_USER_SETTLEMENT_ENTRY, emitAskUserClosed } from "./notify.ts";
 import { getPendingQuestions } from "./registry.ts";
 import {
 	type AskUserVariant,
+	answerRequired,
 	DEFAULT_ASK_USER_TIMEOUT_MS,
 	type QuestionRequest,
 	type QuestionResponse,
@@ -111,7 +112,7 @@ function settleUnrestorable(
 	dangling: DanglingQuestion,
 	timeoutMs: number,
 ): void {
-	const required = isRecord(dangling.args) && dangling.args.required === true;
+	const required = isRecord(dangling.args) && answerRequired(dangling.variant, dangling.args);
 	const lost: QuestionRequest = {
 		requestId: dangling.toolCallId,
 		questions: [],
