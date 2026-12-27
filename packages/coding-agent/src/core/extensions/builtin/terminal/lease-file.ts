@@ -18,6 +18,7 @@ import {
 	sameBootAsOwn,
 	sameProcessStart,
 	sameRecordedStart,
+	sameStartSinceBoot,
 } from "./process-identity.ts";
 import { readProcessStartMs as defaultReadProcessStartMs } from "./process-start-probe.ts";
 
@@ -160,11 +161,11 @@ export async function reclaimLockState(lock: string, probes: LockProbes = {}): P
 				? { state: "held", holder }
 				: { state: "stale", raw };
 	}
-	if (!(await sameBootAsOwn(holder.bootAtMs))) return { state: "stale", raw };
+	const thisBoot = await sameBootAsOwn(holder.bootAtMs);
 	if (holder.pid === process.pid) {
 		// Our own pid: held only by this very process (another reclaim in flight here), never by a
 		// crashed earlier process whose pid this one now wears.
-		return sameProcessStart(holder.processStartedAtMs, ownProcessStartedAtMs())
+		return thisBoot && sameProcessStart(holder.processStartedAtMs, ownProcessStartedAtMs())
 			? { state: "held", holder }
 			: { state: "stale", raw };
 	}
@@ -172,8 +173,12 @@ export async function reclaimLockState(lock: string, probes: LockProbes = {}): P
 	const observed = await (probes.readProcessStartMs ?? defaultReadProcessStartMs)(holder.pid).catch(() => undefined);
 	// An unreadable start time cannot tell the holder from a process wearing its reused pid: held, but
 	// `unproven`, so a caller with positive evidence of the holder's death may still reclaim it.
-	if (observed === undefined) return { state: "held", holder, unproven: true };
-	return (await sameRecordedStart(holder, observed)) ? { state: "held", holder } : { state: "stale", raw };
+	if (observed === undefined) return thisBoot ? { state: "held", holder, unproven: true } : { state: "stale", raw };
+	// Setting the clock on Linux moves the boot instant and an observed start alike: only the start since the boot stays.
+	const same = thisBoot
+		? await sameRecordedStart(holder, observed)
+		: process.platform === "linux" && (await sameStartSinceBoot(holder, observed));
+	return same ? { state: "held", holder } : { state: "stale", raw };
 }
 
 /** Remove a stale lock only if it still holds `raw`; a lock someone took meanwhile is put back. */

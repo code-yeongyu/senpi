@@ -113,20 +113,25 @@ export interface RecordedProcess {
 /**
  * Whether a process observed to have started at `observedMs` is the recorded one, for a record without an exact start.
  * Linux derives an observed start from the wall clock, so setting the clock moves it, and the boot instant with it, away
- * from the record (senpi#9680). Measured from the boot, on one boot, the start stays the same.
+ * from the record (senpi#9680). Measured from the boot the start stays the same, however far the clock was set.
  */
 export async function sameRecordedStart(
 	recorded: RecordedProcess,
 	observedMs: number,
 	read: OwnBootReader = ownBootAtMs,
 ): Promise<boolean> {
-	if (sameProcessStartMs(recorded.processStartedAtMs, observedMs)) return true;
+	return sameProcessStartMs(recorded.processStartedAtMs, observedMs) || sameStartSinceBoot(recorded, observedMs, read);
+}
+
+/** The same comparison measured from the boot alone, for a record whose boot instant is not this boot's. */
+export async function sameStartSinceBoot(
+	recorded: RecordedProcess,
+	observedMs: number,
+	read: OwnBootReader = ownBootAtMs,
+): Promise<boolean> {
 	if (recorded.bootAtMs === undefined) return false;
 	const bootAtMs = await read({ fresh: true });
-	return (
-		sameBoot(bootAtMs, recorded.bootAtMs) &&
-		sameProcessStartMs(recorded.processStartedAtMs - recorded.bootAtMs, observedMs - bootAtMs)
-	);
+	return sameProcessStartMs(recorded.processStartedAtMs - recorded.bootAtMs, observedMs - bootAtMs);
 }
 
 /** This process as its records name it, so that another process can later tell it from any other with its pid. */
