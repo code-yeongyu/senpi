@@ -57,3 +57,17 @@ it("starts a replacement build on its own timer, not before it", async () => {
 		await ledger.stop();
 	}
 });
+
+it("reserves the fourth slot for a shared park when owned parks fill their three", async () => {
+	let builds = 0;
+	const build = async () => ({ sessionId: "rpc-" + String(++builds), durableSessionId: "durable-" + String(builds) });
+	const ledger = new HostParkLedger(async () => {});
+	try {
+		for (const key of ["o1", "o2", "o3"]) await ledger.park(key, build, "a", true);
+		expect(await ledger.park("o4", build, "a", true)).toBe("full");
+		expect(await ledger.park("shared", build)).toBe("parked");
+		expect(builds).toBe(4);
+	} finally {
+		await ledger.stop();
+	}
+});

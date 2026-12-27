@@ -87,8 +87,10 @@ export async function open(
 		readonly replyAs?: OpenReplyAs;
 		/** An invisible speculative open, published only when its ledger hands it to a caller. */
 		readonly park?: (opened: OpenRpcSession) => void;
-		/** The connection that owns a parked session and supplies its binding capabilities. */
+		/** The connection that owns an owned parked session and supplies its binding capabilities. */
 		readonly parkOwner?: string;
+		/** Whether this park opted into owner events (true only for `ownerEvents: true`). */
+		readonly parkOwned?: boolean;
 		/** Whether the parking connection has already fenced this park before the open finished. */
 		readonly parkReleased?: () => boolean;
 		/** A successor's reopen of a session that was live on its predecessor; never set from the wire. */
@@ -176,6 +178,7 @@ export async function open(
 		}
 		const entry = host.registry.getForCommand(openedSession.sessionId, "open_session");
 		if (!opened.attached && options?.contextOverlay !== undefined) entry.contextOverlay = options.contextOverlay;
+		if (options?.park && options.parkOwned === true) entry.parkOwned = true;
 		if (options?.park && options.parkOwner !== undefined) entry.parkOwner = options.parkOwner;
 		if (options?.park && options.parkReleased?.() === true) entry.parkClosed = true;
 		const state = entry.worker?.snapshot?.state;

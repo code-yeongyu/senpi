@@ -76,6 +76,7 @@ function admitted(host: RouterContext, command: RpcCommand, end?: DormantEnd): P
 	const parkedHidden = speculative?.speculative === true || speculative?.parkClaiming === true;
 	const parkedOwnerRequest =
 		parkedHidden &&
+		speculative?.parkOwned === true &&
 		speculative?.parkClosed !== true &&
 		command.type === "extension_request" &&
 		host.writer.currentConnection() === speculative?.parkOwner;

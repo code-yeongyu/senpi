@@ -21,13 +21,22 @@ import { RpcSessionRegistryError } from "./session-registry-types.ts";
 type ParkCommand = Extract<RpcCommand, { type: "park_session" }>;
 type ClaimCommand = Extract<RpcCommand, { type: "claim_session" }>;
 
-function profileKey(profile: RpcSessionLaunchProfile, owner: string | undefined): string {
-	return JSON.stringify([
-		owner ?? null,
+function profileBody(profile: RpcSessionLaunchProfile): unknown[] {
+	return [
 		profile.cwd,
 		profile.sessionKind ?? "interactive",
 		Object.entries(profile.sessionContext ?? {}).sort(([a], [b]) => a.localeCompare(b)),
-	]);
+	];
+}
+
+/** The shared main-compatible key: one park per folder/profile, claimed by any connection. */
+function sharedProfileKey(profile: RpcSessionLaunchProfile): string {
+	return JSON.stringify(profileBody(profile));
+}
+
+/** The owned key: distinct from the shared key and from every other connection's owned park. */
+function ownedProfileKey(profile: RpcSessionLaunchProfile, owner: string | undefined): string {
+	return JSON.stringify(["ownerEvents", owner ?? null, ...profileBody(profile)]);
 }
 
 /** Recently retired park handles kept for a late extension_request's unknown_session answer. */
@@ -38,6 +47,7 @@ async function buildPark(
 	host: RouterContext,
 	command: ParkCommand,
 	owner: string | undefined,
+	owned: boolean,
 	released?: () => boolean,
 ): Promise<OpenRpcSession> {
 	let opened: OpenRpcSession | undefined;
@@ -49,7 +59,8 @@ async function buildPark(
 					park: (result) => {
 						opened = result;
 					},
-					...(owner === undefined ? {} : { parkOwner: owner }),
+					...(owned && owner !== undefined ? { parkOwner: owner } : {}),
+					...(owned ? { parkOwned: true } : {}),
 					...(released === undefined ? {} : { parkReleased: released }),
 				}),
 			),
@@ -62,12 +73,14 @@ async function buildPark(
 
 /** Quiet teardown: speculation never owes a public terminal record or a handover park. */
 export async function closePark(host: RouterContext, opened: OpenRpcSession): Promise<void> {
-	host.retiredParkSessions.add(opened.sessionId);
-	if (host.retiredParkSessions.size > MAX_RETIRED_PARK_SESSIONS) {
-		const oldest = host.retiredParkSessions.values().next().value;
-		if (oldest !== undefined) host.retiredParkSessions.delete(oldest);
-	}
 	const entry = host.registry.peek(opened.sessionId);
+	if (entry?.parkOwned === true) {
+		host.retiredParkSessions.add(opened.sessionId);
+		if (host.retiredParkSessions.size > MAX_RETIRED_PARK_SESSIONS) {
+			const oldest = host.retiredParkSessions.values().next().value;
+			if (oldest !== undefined) host.retiredParkSessions.delete(oldest);
+		}
+	}
 	if (entry !== undefined) entry.parkClosed = true;
 	const claim = tryClaimClose(host, opened.sessionId, { drainAttachments: true });
 	if (claim?.finalizer) await finalizeClose(host, opened.sessionId, host.bindings.get(opened.sessionId));
@@ -78,11 +91,18 @@ export async function parkSession(host: RouterContext, command: ParkCommand): Pr
 	if (!host.registry.supportsParkClaim) return error(command.id, command.type, "park_claim_unsupported");
 	if (host.draining || host.drainExitRequested) return error(command.id, command.type, "host_draining");
 	const owner = host.writer.currentConnection();
+	const owned = command.ownerEvents === true;
 	const profile = validatedOpenProfile(host, { ...command, type: "open_session" });
 	if ("type" in profile) return { ...profile, command: command.type } as RpcResponse;
 	try {
-		const key = profileKey(profile, owner);
-		const state = await host.parks.park(key, (released) => buildPark(host, command, owner, released), owner);
+		const key = owned ? ownedProfileKey(profile, owner) : sharedProfileKey(profile);
+		const registeredOwner = owned ? owner : undefined;
+		const state = await host.parks.park(
+			key,
+			(released) => buildPark(host, command, registeredOwner, owned, released),
+			registeredOwner,
+			owned,
+		);
 		if (host.draining || host.drainExitRequested) return error(command.id, command.type, "host_draining");
 		return { id: command.id, type: "response", command: command.type, success: true, data: { state } };
 	} catch (cause) {
@@ -133,8 +153,14 @@ async function claimReady(
 		return miss();
 	const profile = validatedOpenProfile(host, { ...command, type: "open_session" });
 	if ("type" in profile) return { ...profile, command: command.type } as RpcResponse;
-	const key = profileKey(profile, owner);
-	const opened = host.parks.take(key);
+	let key = ownedProfileKey(profile, owner);
+	let owned = true;
+	let opened = host.parks.take(key);
+	if (!opened) {
+		key = sharedProfileKey(profile);
+		owned = false;
+		opened = host.parks.take(key);
+	}
 	if (!opened) return miss();
 	let success = false;
 	try {
@@ -212,14 +238,26 @@ async function claimReady(
 		host.parks.finish(key);
 		const connected = (): boolean =>
 			owner === undefined || (!host.releasedConnections.has(owner) && host.writer.hasConnection(owner));
-		if (success && connected()) {
+		if (success) {
 			const replacement: ParkCommand = {
 				type: "park_session",
 				cwd: command.cwd,
 				kind: command.kind,
 				context: command.context,
+				...(owned ? { ownerEvents: true } : {}),
 			};
-			host.parks.replace(key, (released) => buildPark(host, replacement, owner, released), owner, connected);
+			if (owned) {
+				if (connected())
+					host.parks.replace(
+						key,
+						(released) => buildPark(host, replacement, owner, true, released),
+						owner,
+						connected,
+						true,
+					);
+			} else {
+				host.parks.replace(key, (released) => buildPark(host, replacement, undefined, false, released));
+			}
 		}
 	}
 }

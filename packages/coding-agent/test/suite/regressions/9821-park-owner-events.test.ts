@@ -3,6 +3,7 @@ import { fauxAssistantMessage } from "@earendil-works/pi-ai/compat";
 import { afterEach, expect, it, vi } from "vitest";
 import { EXTENSION_RPC_SUBSCRIBED_CHANNEL } from "../../../src/core/event-bus.ts";
 import type { ExtensionAPI } from "../../../src/core/extensions/types.ts";
+import { rpcCommandPayloadError } from "../../../src/modes/rpc/rpc-input-validation.ts";
 import { dataOf, statusHost, type RawClient, type WireRecord } from "../rpc-session-status-support.ts";
 import { parkClaimHost } from "../rpc-park-claim-support.ts";
 
@@ -105,7 +106,9 @@ it("delivers a parked session's request to its owner, takes its answer, and star
 		extensionFactories: [parkedRequestExtension(probe)],
 	});
 	const owner = await ownerWithEvents(host);
-	expect(dataOf(await owner.request({ type: "park_session", cwd: host.cwd }))).toEqual({ state: "parked" });
+	expect(dataOf(await owner.request({ type: "park_session", cwd: host.cwd, ownerEvents: true }))).toEqual({
+		state: "parked",
+	});
 	const request = await owner.waitFor(parkedRequest);
 	const { sessionId } = requestOf(request);
 
@@ -156,7 +159,9 @@ it("keeps a parked session's events and answers private to its owner", async () 
 	});
 	const owner = await ownerWithEvents(host);
 	const observer = await ownerWithEvents(host, "observer");
-	expect(dataOf(await owner.request({ type: "park_session", cwd: host.cwd }))).toEqual({ state: "parked" });
+	expect(dataOf(await owner.request({ type: "park_session", cwd: host.cwd, ownerEvents: true }))).toEqual({
+		state: "parked",
+	});
 	const request = await owner.waitFor(parkedRequest);
 	const { sessionId } = requestOf(request);
 	await host.writer.flush();
@@ -188,7 +193,9 @@ it("ends a parked session when its owner disconnects, and a late answer gets unk
 		extensionFactories: [parkedRequestExtension(probe)],
 	});
 	const owner = await ownerWithEvents(host);
-	expect(dataOf(await owner.request({ type: "park_session", cwd: host.cwd }))).toEqual({ state: "parked" });
+	expect(dataOf(await owner.request({ type: "park_session", cwd: host.cwd, ownerEvents: true }))).toEqual({
+		state: "parked",
+	});
 	const { sessionId, durableId } = requestOf(await owner.waitFor(parkedRequest));
 
 	const beforeDrop = probe.shutdownCount;
@@ -215,7 +222,9 @@ it("expires a parked session after 60 seconds, and a late answer gets unknown_se
 	});
 	const owner = await ownerWithEvents(host);
 	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-	expect(dataOf(await owner.request({ type: "park_session", cwd: host.cwd }))).toEqual({ state: "parked" });
+	expect(dataOf(await owner.request({ type: "park_session", cwd: host.cwd, ownerEvents: true }))).toEqual({
+		state: "parked",
+	});
 	const { sessionId, durableId } = requestOf(await owner.waitFor(parkedRequest));
 
 	const beforeExpiry = probe.shutdownCount;
@@ -245,7 +254,9 @@ it("never lists a parked session while it is parked or after it is dropped", asy
 	const observer = await ownerWithEvents(host, "observer");
 	const subscription = dataOf(await observer.request({ type: "subscribe_sessions", include_workers: true }));
 	const subscriptionId = String(subscription.subscriptionId);
-	expect(dataOf(await owner.request({ type: "park_session", cwd: host.cwd }))).toEqual({ state: "parked" });
+	expect(dataOf(await owner.request({ type: "park_session", cwd: host.cwd, ownerEvents: true }))).toEqual({
+		state: "parked",
+	});
 	const { sessionId } = requestOf(await owner.waitFor(parkedRequest));
 	await host.writer.flush();
 
@@ -280,8 +291,12 @@ it("keeps two connections parking the same profile separate, and one owner's dis
 	const owner = await ownerWithEvents(host);
 	const observer = await ownerWithEvents(host, "observer");
 	const profile = { cwd: host.cwd, kind: "worker", context: { role: "draft" } };
-	expect(dataOf(await owner.request({ type: "park_session", ...profile }))).toEqual({ state: "parked" });
-	expect(dataOf(await observer.request({ type: "park_session", ...profile }))).toEqual({ state: "parked" });
+	expect(dataOf(await owner.request({ type: "park_session", ...profile, ownerEvents: true }))).toEqual({
+		state: "parked",
+	});
+	expect(dataOf(await observer.request({ type: "park_session", ...profile, ownerEvents: true }))).toEqual({
+		state: "parked",
+	});
 
 	const ownerRequest = await owner.waitFor(parkedRequest);
 	const observerRequest = await observer.waitFor(
@@ -326,7 +341,9 @@ it("delivers the post-claim replacement park's event to the claiming owner and c
 		extensionFactories: [parkedRequestExtension(probe)],
 	});
 	const owner = await ownerWithEvents(host);
-	expect(dataOf(await owner.request({ type: "park_session", cwd: host.cwd }))).toEqual({ state: "parked" });
+	expect(dataOf(await owner.request({ type: "park_session", cwd: host.cwd, ownerEvents: true }))).toEqual({
+		state: "parked",
+	});
 	const parked = requestOf(await owner.waitFor(parkedRequest));
 	expect(
 		await owner.request({
@@ -371,7 +388,9 @@ it("advertises park_owner_events with park_claim and sends nothing to a client t
 	const owner = host.client("owner");
 	const protocol = dataOf(await owner.request({ type: "get_protocol_info" }));
 	expect(protocol.capabilities).toEqual(expect.arrayContaining(["park_claim", "park_owner_events"]));
-	expect(dataOf(await owner.request({ type: "park_session", cwd: host.cwd }))).toEqual({ state: "parked" });
+	expect(dataOf(await owner.request({ type: "park_session", cwd: host.cwd, ownerEvents: true }))).toEqual({
+		state: "parked",
+	});
 	const observer = await ownerWithEvents(host, "observer");
 	await host.writer.flush();
 	expect(owner.inbox.filter(parkedRequest)).toEqual([]);
@@ -388,7 +407,7 @@ it("answers an owner's extension_request once while the claim is still in progre
 	).toMatchObject({
 		success: true,
 	});
-	expect(await host.request({ type: "park_session", cwd: host.cwd })).toMatchObject({
+	expect(await host.request({ type: "park_session", cwd: host.cwd, ownerEvents: true })).toMatchObject({
 		data: { state: "parked" },
 	});
 	expect(host.records).toContainEqual(
@@ -436,7 +455,7 @@ it("keeps model, thinking, permission, telemetry and open records in the claimin
 	expect(await host.request({ type: "subscribe_sessions", include_workers: true })).toMatchObject({
 		success: true,
 	});
-	expect(await host.request({ type: "park_session", cwd: host.cwd })).toMatchObject({
+	expect(await host.request({ type: "park_session", cwd: host.cwd, ownerEvents: true })).toMatchObject({
 		success: true,
 		data: { state: "parked" },
 	});
@@ -488,4 +507,62 @@ it("keeps model, thinking, permission, telemetry and open records in the claimin
 		"status:second:high",
 		"response:claim_session",
 	]);
+});
+
+it("prepare on connection 1, close it, claim on connection 2", async () => {
+	// omo-desktop-app apps/server/src/relayEngine/relayEnginePark.ts: makeRelayEngineParker parks on a
+	// connection of its own and releases it; claimOn later claims on the create's connection.
+	await using host = await statusHost({ deadlineMs: 6_000 });
+	const first = host.client("connection-1");
+	const second = host.client("connection-2");
+	expect(dataOf(await first.request({ type: "park_session", cwd: host.cwd }))).toEqual({ state: "parked" });
+	await host.drop("connection-1");
+	const claimed = await second.request({ type: "claim_session", cwd: host.cwd });
+	expect(claimed).toMatchObject({ success: true });
+	expect(dataOf(claimed)).toMatchObject({ sessionId: expect.any(String) });
+});
+
+it("shares an unowned park by folder between connections: already_parked, one build, no events", async () => {
+	const probe = newProbe();
+	await using host = await parkClaimHost({ extensionFactories: [parkedRequestExtension(probe)] });
+	expect(await host.request({ type: "park_session", cwd: host.cwd }, "owner")).toMatchObject({
+		success: true,
+		data: { state: "parked" },
+	});
+	expect(await host.request({ type: "park_session", cwd: host.cwd }, "observer")).toMatchObject({
+		success: true,
+		data: { state: "already_parked" },
+	});
+	expect(host.builds).toBe(1);
+	await host.writer.flush();
+	expect(host.records.some((record) => record.type === "extension_event")).toBe(false);
+	expect(probe.answers).toEqual([]);
+});
+
+it("keeps an owned park and a shared park side by side", async () => {
+	await using host = await parkClaimHost();
+	expect(await host.request({ type: "park_session", cwd: host.cwd }, "owner")).toMatchObject({
+		success: true,
+		data: { state: "parked" },
+	});
+	expect(await host.request({ type: "park_session", cwd: host.cwd, ownerEvents: true }, "owner")).toMatchObject({
+		success: true,
+		data: { state: "parked" },
+	});
+	expect(host.builds).toBe(2);
+	expect(await host.request({ type: "claim_session", cwd: host.cwd }, "owner")).toMatchObject({
+		success: true,
+		data: { sessionId: "rpc-2" },
+	});
+	expect(await host.request({ type: "claim_session", cwd: host.cwd }, "observer")).toMatchObject({
+		success: true,
+		data: { sessionId: "rpc-1" },
+	});
+});
+
+it("refuses a non-boolean ownerEvents field in park_session", () => {
+	expect(rpcCommandPayloadError({ type: "park_session", cwd: "/work", ownerEvents: "yes" })).toBe(
+		"ownerEvents must be a boolean.",
+	);
+	expect(rpcCommandPayloadError({ type: "park_session", cwd: "/work", ownerEvents: true })).toBeUndefined();
 });

@@ -179,7 +179,7 @@ it("a parked binding's own shutdown stays invisible and leaves no claimable runt
 it("fences an owner's in-flight park synchronously and still closes it before stop returns", async () => {
 	await using host = await parkClaimHost();
 	host.holdBuilds();
-	const parking = host.request({ type: "park_session", cwd: host.cwd });
+	const parking = host.request({ type: "park_session", cwd: host.cwd, ownerEvents: true });
 	await host.waitForBuild();
 	host.writer.unregisterConnection("owner");
 	let released = false;
@@ -207,7 +207,7 @@ it("waits for a released in-flight park to close before the drain exits", async 
 	vi.useRealTimers();
 	await using host = await parkClaimHost();
 	host.holdBuilds();
-	const parking = host.request({ type: "park_session", cwd: host.cwd });
+	const parking = host.request({ type: "park_session", cwd: host.cwd, ownerEvents: true });
 	await host.waitForBuild();
 	host.writer.unregisterConnection("owner");
 	await host.router.releaseConnection("owner");

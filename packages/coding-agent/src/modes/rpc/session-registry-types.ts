@@ -37,8 +37,10 @@ export interface RpcSessionEntry {
 	state: RpcSessionState;
 	/** Built speculatively: no public identity, attachment, listing, or disk persistence until claimed. */
 	speculative?: boolean;
-	/** Connection that parked this speculative session; absent on the single stdio connection. */
+	/** Connection that parked an owned speculative session; absent on shared parks and on stdio. */
 	parkOwner?: string;
+	/** Whether this park opted into `ownerEvents`; false/absent is the shared main-compatible park. */
+	parkOwned?: boolean;
 	/** Set when the park is retired, stopping its owner route before disposal. */
 	parkClosed?: boolean;
 	/** Set while a claim takes the park and before the owner is attached. */

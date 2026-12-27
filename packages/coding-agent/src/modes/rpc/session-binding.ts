@@ -91,15 +91,17 @@ export async function createRpcSessionBinding(
 	};
 	const enqueueRecord = (record: object): void => {
 		if (entry.speculative || entry.parkClaiming === true) {
-			if (entry.parkClosed) return;
-			const type = Reflect.get(record, "type");
-			if (type === "extension_event") {
-				writer.enqueueParkedExtensionEvent(sessionId, entry.parkOwner, record);
-				return;
-			}
-			if (type === "response") {
-				writer.enqueueParkedReply(sessionId, entry.parkOwner, record);
-				return;
+			if (entry.parkOwned === true) {
+				if (entry.parkClosed) return;
+				const type = Reflect.get(record, "type");
+				if (type === "extension_event") {
+					writer.enqueueParkedExtensionEvent(sessionId, entry.parkOwner, record);
+					return;
+				}
+				if (type === "response") {
+					writer.enqueueParkedReply(sessionId, entry.parkOwner, record);
+					return;
+				}
 			}
 			if (entry.speculative) return;
 		}
