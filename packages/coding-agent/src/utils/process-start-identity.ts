@@ -97,7 +97,7 @@ export async function exactStartOf(
 	pid: number,
 	platform: NodeJS.Platform = process.platform,
 ): Promise<string | undefined> {
-	if (platform !== "linux") return readExactStart(pid, platform);
+	if (platform !== "linux") return platform === "darwin" ? darwinExactStart(pid) : undefined;
 	try {
 		const ticks = startTicksOf(await readFile(`/proc/${pid}/stat`, "utf8"));
 		linuxBootId ??= (await readFile("/proc/sys/kernel/random/boot_id", "utf8")).trim();
@@ -109,8 +109,12 @@ export async function exactStartOf(
 
 function readExactStart(pid: number, platform: NodeJS.Platform = process.platform): string | undefined {
 	if (platform === "linux") return linuxExactStart(pid);
-	if (platform === "darwin") return (darwinStart ??= loadDarwinStart())(pid);
-	return undefined;
+	return platform === "darwin" ? darwinExactStart(pid) : undefined;
+}
+
+function darwinExactStart(pid: number): string | undefined {
+	darwinStart ??= loadDarwinStart();
+	return darwinStart(pid);
 }
 
 function linuxExactStart(pid: number): string | undefined {
