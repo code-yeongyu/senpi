@@ -1065,6 +1065,8 @@ Fired before each LLM call. Modify messages non-destructively. See [Session Form
 
 `ctx.prepareProviderRequest(messages, excludeExtensionPath?, options?)` returns the projected context and its payload transform. In this release the transform excludes server-search tools by default, while retaining client function tools such as `web_search`. Call `ctx.prepareProviderRequest(messages, undefined, { allowServerSearch: true })` when a request must mirror the main turn's native tools and include fields, as keepalive does. Cache-friendly compaction retains the original main-turn payload hook separately; standalone summaries and session titles exclude server search.
 
+`ctx.streamConversationFork(question, { signal })` asks a question on top of the conversation, sent exactly as the next turn would send it, so the request reads the turn's prompt cache. `question` is a text, or a function that writes the text from the messages as they are sent; when it throws, nothing is sent. It resolves to the answer's event stream. Neither the question nor the answer joins the conversation, and senpi runs no tool the answer calls: treat such an answer as unusable. A tool the provider runs itself, such as native web search, stays available to it. The promise rejects or the stream ends with an error, before anything is sent, when the provider keeps the conversation in a session of its own that it cannot fork; Cursor models always do. The method is optional; check that it exists.
+
 ```typescript
 pi.on("context", async (event, ctx) => {
   // event.messages - deep copy, safe to modify

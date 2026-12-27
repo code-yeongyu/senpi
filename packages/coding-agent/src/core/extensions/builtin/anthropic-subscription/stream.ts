@@ -10,6 +10,7 @@ import {
 import { LONG_CONTEXT_FALLBACK_DIAGNOSTIC, LONG_CONTEXT_FALLBACK_NOTICE } from "../../../provider-notices.ts";
 import { getSessionClaudeAccountPin } from "./account-command.ts";
 import { accountLabel } from "./account-context.ts";
+import { type AuthenticatedAttemptInput, closingQueryMessages } from "./auth-attempt.ts";
 import { queryWithAuthLane } from "./auth-lane.ts";
 import { coldSeedCalibration, fixedOverheadOverflow, markColdSeedOverflow } from "./cold-seed-budget.ts";
 import {
@@ -42,6 +43,7 @@ import { forgetBinding, getBinding } from "./session-reattach.ts";
 import { closeSession, getSession } from "./session-registry.ts";
 import { anthropicSubscriptionDiagnostic } from "./provider-diagnostic.ts";
 import { requireAnthropicSubscriptionCwd } from "./session-cwd.ts";
+import { forkSessionQuery } from "./session-fork.ts";
 import { residentSessionMessages } from "./session-stream.ts";
 import {
 	loadAnthropicSubscriptionProviderSettingsFromDisk,
@@ -171,8 +173,9 @@ export function streamAnthropicSubscription(
 					},
 				});
 				if (mcpServers) queryOptions.mcpServers = mcpServers;
-				// The one-shot prompt is built after this, for the lane this attempt resolved (senpi#2982).
-				if (!useResidentSession) {
+				// The one-shot prompt is built after this, for the lane this attempt resolved (senpi#2982). A fork sends no
+				// senpi breakpoint and keeps the resident session's own lifetime.
+				if (!useResidentSession && !forksSession) {
 					oneShotCacheTtl = pinOneShotPromptCacheTtl(
 						queryOptions,
 						authLane ?? providerSettings.tokenInjection ?? "ambient",
@@ -237,6 +240,7 @@ export function streamAnthropicSubscription(
 				options?.streamKind === "main" &&
 				providerSettings.resumeMode !== "off" &&
 				options.sessionId !== undefined;
+			const forksSession = !useResidentSession && options?.forkSession === true;
 			const contextTokens = () =>
 				estimateLongContextFallbackTokens(
 					context,
@@ -245,7 +249,11 @@ export function streamAnthropicSubscription(
 				);
 			const outputReserveTokens = options?.maxTokens;
 			const historyTranscript =
-				!useResidentSession && !ephemeralSession && coldSeedReplay === "frames" && framesApply(context)
+				!useResidentSession &&
+				!forksSession &&
+				!ephemeralSession &&
+				coldSeedReplay === "frames" &&
+				framesApply(context)
 					? await loadHistoryTranscript()
 					: undefined;
 			const onSeedRejected = (rejection: SeedRejection): void => {
@@ -258,6 +266,24 @@ export function streamAnthropicSubscription(
 						rejection.error,
 					),
 				];
+			};
+			const trackQuery = (query: SdkQueryHandle): void => {
+				sdkQuery = query;
+				closed = false;
+				if (wasAborted) requestAbort();
+			};
+			const forkedMessages = async function* (auth: AuthenticatedAttemptInput): AsyncGenerator<SDKMessage> {
+				const query = forkSessionQuery({
+					sessionId: options?.sessionId,
+					resumeAllowed: providerSettings.resumeMode !== "off",
+					modelId: model.id,
+					context,
+					auth,
+					customToolNameToSdk: resolvedTools.customToolNameToSdk,
+					query: getSdkBoundary().query,
+				});
+				trackQuery(query);
+				yield* closingQueryMessages(query, auth.verifyInitialization, options?.signal);
 			};
 			const oneShotMessages = (): AsyncIterable<SDKMessage> =>
 				queryWithAuthLane({
@@ -291,10 +317,10 @@ export function streamAnthropicSubscription(
 								preferredAccount:
 									getSession(options.sessionId)?.accountName ?? getBinding(options.sessionId)?.accountName,
 							}),
-					onQuery: (query) => {
-						sdkQuery = query;
-						if (wasAborted) requestAbort();
-					},
+					onQuery: trackQuery,
+					...(forksSession
+						? { createAttempt: (auth) => ({ messages: forkedMessages(auth), discard: closeQuery }) }
+						: {}),
 					buildOptions,
 					beforeAmbient: async (env, signal) => {
 						// A first message has no history to mark, and a lifetime set by hand wins anyway.
@@ -474,7 +500,7 @@ export function streamAnthropicSubscription(
 			// Unwinding the stopped attempt kept a retry checkpoint on the Claude Code session that
 			// just compacted natively. Drop it, so the next turn rebuilds the resident session from
 			// senpi's own history instead of resuming that rewritten transcript.
-			if (nativeCompactionStopped && options?.sessionId) forgetBinding(options.sessionId);
+			if (nativeCompactionStopped && options?.sessionId && !options.forkSession) forgetBinding(options.sessionId);
 			settleOpenToolArguments(argumentParsers);
 			output.stopReason = options?.signal?.aborted ? "aborted" : "error";
 			// A failed result still bills its tokens; managed and resident lanes
