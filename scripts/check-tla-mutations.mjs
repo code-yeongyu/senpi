@@ -644,6 +644,32 @@ faults["codemode-idle-park-closed"] = [
 	['  waiting = "cancelled"\n  inFlight--\n  phase = "ready"', '  inFlight--\n  phase = "ready"', "waitingCellSettles", "cancelWaiting"],
 	['if (phase !== "ready" || inFlight !== 0) return', 'if (phase === "parked") return', "parksOnlyWhenIdle", "park"],
 ];
+faults["written-files-index"] = [
+	[
+		'  copyMtime = "source"',
+		'  copyMtime = "now"',
+		"editedFileNeverReportedClean",
+		"scan",
+	],
+	[
+		'  lastReport = "unchecked"\n  if (refreshing) return\n  strikes++',
+		'  lastReport = "unchecked"\n  strikes++',
+		"noStrikeWhileRefreshing",
+		"budgetEnds",
+	],
+	[
+		'  session = "closed"\n  refreshing = false',
+		'  session = "closed"',
+		"noRefreshOutlivesSession",
+		"closeSession",
+	],
+	[
+		'  if (lock === "stale") lock = "none"',
+		'  if (false) lock = "none"',
+		"refreshedCopyIsSaved",
+		"refreshCompletes",
+	],
+];
 
 faults["openai-ws-cache"] = [
 	["  if (!busy) {\n    open = false;", "  if (true) {\n    open = false;", "leasedSocketStaysOpen", "codexHintMismatch"],
