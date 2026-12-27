@@ -7,6 +7,7 @@
  * only `--force` goes through. The other client here is a real second connection holding a real
  * session, because a count the host did not produce would prove nothing.
  */
+import { randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { afterEach, describe, expect, it } from "vitest";
 import { type FakeModelServer, MOCK_MODEL, MOCK_PROVIDER, startFakeModelServer } from "../helpers/rpc-fake-model.ts";
@@ -46,6 +47,7 @@ describe.skipIf(process.platform === "win32")("senpi host stop", () => {
 			retained: 0,
 			foreign_attached: 1,
 			foreign_retained: 0,
+			dormant: 0,
 		});
 		// The refusal left the daemon alone: it is still answering.
 		expect(onlyJsonLine(await runHostCli(qa.sandbox, ["status", "--json"]))).toMatchObject({ reachable: true });
@@ -64,32 +66,107 @@ describe.skipIf(process.platform === "win32")("senpi host stop", () => {
 		expect(await waitForPidGone(qa.pid, 30_000)).toBe(true);
 		await expect(stat(qa.sandbox.socket)).rejects.toMatchObject({ code: "ENOENT" });
 	}, 120_000);
+
+	// senpi#9877: a parked session is listed but not held, so it is counted apart and never refuses a stop.
+	it("counts a parked session apart, and stops once only parked sessions are left", async () => {
+		const qa = await daemon("parked", { SENPI_RPC_SESSION_IDLE_EVICTION_MS: "2000" });
+		const parkedHandle = await openSession(qa, { retain_on_disconnect: true });
+		const settled = qa.peer.waitFor(
+			(record) => record.type === "agent_settled" && record.sessionId === parkedHandle,
+			30_000,
+		);
+		const parked = qa.peer.waitFor(
+			(record) => record.type === "session_parked" && record.sessionId === parkedHandle,
+			60_000,
+		);
+		// A session parked before its first exchange has no transcript, so it would not be listed at all.
+		expect(
+			await qa.peer.request({ id: "prompt", type: "prompt", sessionId: parkedHandle, message: "park-me" }),
+		).toMatchObject({ success: true });
+		await settled;
+		expect(
+			await qa.peer.request({ id: "release", type: "release_attachment", sessionId: parkedHandle }),
+		).toMatchObject({ success: true });
+		await parked;
+
+		const loadedHandle = await openSession(qa);
+		const oneLoaded = {
+			total: 1,
+			interactive: 1,
+			worker: 0,
+			retained: 0,
+			foreign_attached: 1,
+			foreign_retained: 0,
+			dormant: 1,
+		};
+		const status = onlyJsonLine(await runHostCli(qa.sandbox, ["status", "--json", "--include-workers"]));
+		expect(status.sessions).toEqual(oneLoaded);
+		const rows = status.session_rows as Record<string, unknown>[];
+		// The host lists a parked session under a handle of its own, so only the loaded one is known by id.
+		expect(rows.map((row) => [row.id === loadedHandle, row.dormant]).sort()).toEqual([
+			[false, true],
+			[true, false],
+		]);
+		const refused = await runHostCli(qa.sandbox, ["stop", "--json"]);
+		expect(refused.exitCode).toBe(3);
+		expect(onlyJsonLine(refused)).toMatchObject({ reason: "sessions_live", sessions: oneLoaded });
+
+		const closed = qa.peer.waitFor(
+			(record) => record.type === "session_closed" && record.sessionId === loadedHandle,
+			30_000,
+		);
+		expect(await qa.peer.request({ id: "close", type: "close_session", sessionId: loadedHandle })).toMatchObject({
+			success: true,
+		});
+		await closed;
+
+		const stopped = await runHostCli(qa.sandbox, ["stop", "--json"]);
+		expect(stopped.exitCode, stopped.stdout).toBe(0);
+		expect(onlyJsonLine(stopped)).toMatchObject({
+			action: "stopped",
+			pid: qa.pid,
+			sessions: { total: 0, retained: 0, foreign_retained: 0, dormant: 1 },
+		});
+		expect(await waitForPidGone(qa.pid, 30_000)).toBe(true);
+	});
 });
 
-interface OccupiedDaemon {
+interface ConnectedDaemon {
 	readonly sandbox: HostCliSandbox;
 	readonly pid: number;
+	readonly peer: JsonlPeer;
 }
 
 /** A daemon this suite started, with one session held open by a second connection to it. */
-async function occupiedDaemon(label: string): Promise<OccupiedDaemon> {
+async function occupiedDaemon(label: string): Promise<ConnectedDaemon> {
+	const qa = await daemon(label);
+	await openSession(qa);
+	return qa;
+}
+
+/** A daemon this suite started, and a second connection to it. */
+async function daemon(label: string, env: Readonly<Record<string, string>> = {}): Promise<ConnectedDaemon> {
 	const sandbox = await hostCliSandbox(label);
 	const model = await startFakeModelServer();
 	models.push(model);
 	writeRpcModelsJson(sandbox.agentDir, model.origin);
-	const result = await runHostCli(sandbox, ["ensure", "--json"]);
+	const result = await runHostCli(sandbox, ["ensure", "--json"], env);
 	expect(result.exitCode, `${result.stdout}${result.stderr}`).toBe(0);
 	const ensured = onlyJsonLine(result);
 	const peer = await JsonlPeer.connect(sandbox.socket);
 	peers.push(peer);
-	openedSessionId(
-		await peer.request({
-			id: "open",
+	return { sandbox, pid: ensured.pid as number, peer };
+}
+
+async function openSession(qa: ConnectedDaemon, fields: Readonly<Record<string, unknown>> = {}): Promise<string> {
+	return openedSessionId(
+		await qa.peer.request({
+			id: `open-${randomUUID()}`,
 			type: "open_session",
-			cwd: sandbox.root,
+			cwd: qa.sandbox.root,
 			provider: MOCK_PROVIDER,
 			modelId: MOCK_MODEL,
+			...fields,
 		}),
 	);
-	return { sandbox, pid: ensured.pid as number };
 }

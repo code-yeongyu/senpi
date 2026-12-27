@@ -56,7 +56,7 @@ vi.mock("../../src/modes/rpc/host-status.ts", async (importOriginal) => ({
 	readSessionCounts: probes.counts,
 }));
 
-const IDLE = { total: 0, interactive: 0, worker: 0, retained: 0, foreign_attached: 0, foreign_retained: 0 };
+const IDLE = { total: 0, interactive: 0, worker: 0, retained: 0, foreign_attached: 0, foreign_retained: 0, dormant: 0 };
 const OCCUPIED = { ...IDLE, total: 1, interactive: 1, foreign_attached: 1 };
 
 let root: string;

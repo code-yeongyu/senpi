@@ -39,7 +39,7 @@ const STATUS_PROBE_TIMEOUT_MS = 10_000;
 const STOPPING_LISTING_TIMEOUT_MS = 2_000;
 
 /**
- * Sessions the host reports. `foreign_*` is the same count from the point of view of a client that
+ * Sessions the host holds, and apart from them the parked ones it only lists. `foreign_*` is the same count from the point of view of a client that
  * holds none of them itself: for the CLI every session belongs to somebody else, which is exactly
  * why a hard stop is gated on it.
  */
@@ -51,6 +51,8 @@ export interface HostSessionCounts {
 	readonly retained: number;
 	readonly foreign_attached: number;
 	readonly foreign_retained: number;
+	/** Parked sessions the host lists without holding them; in no other count, so they never refuse a stop. */
+	readonly dormant: number;
 }
 
 export type { HostChildRow, HostGenerationRow } from "./host-generations.ts";
@@ -285,15 +287,17 @@ async function readSessionListing(
 }
 
 function countSessions(rows: readonly HostSessionRow[]): HostSessionCounts {
-	const attached = rows.filter((row) => row.attachments > 0).length;
-	const retained = rows.length - attached;
+	const held = rows.filter((row) => !row.dormant);
+	const attached = held.filter((row) => row.attachments > 0).length;
+	const retained = held.length - attached;
 	return {
-		total: rows.length,
-		interactive: rows.filter((row) => row.kind !== "worker").length,
-		worker: rows.filter((row) => row.kind === "worker").length,
+		total: held.length,
+		interactive: held.filter((row) => row.kind !== "worker").length,
+		worker: held.filter((row) => row.kind === "worker").length,
 		retained,
 		foreign_attached: attached,
 		foreign_retained: retained,
+		dormant: rows.length - held.length,
 	};
 }
 
