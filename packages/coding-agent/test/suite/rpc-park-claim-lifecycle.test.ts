@@ -27,6 +27,7 @@ it("a worker registry refuses both commands without constructing a worker or adv
 		const protocol = await router.handle({ type: "get_protocol_info" });
 		if (protocol?.command !== "get_protocol_info" || !protocol.success) throw new Error("no protocol reply");
 		expect(protocol.data.capabilities).not.toContain("park_claim");
+		expect(protocol.data.capabilities).not.toContain("park_owner_events");
 		for (const type of ["park_session", "claim_session"] as const)
 			expect(await router.handle({ type, cwd: host.cwd })).toMatchObject({
 				command: type,

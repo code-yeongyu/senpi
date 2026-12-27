@@ -21,8 +21,9 @@ import { RpcSessionRegistryError } from "./session-registry-types.ts";
 type ParkCommand = Extract<RpcCommand, { type: "park_session" }>;
 type ClaimCommand = Extract<RpcCommand, { type: "claim_session" }>;
 
-function profileKey(profile: RpcSessionLaunchProfile): string {
+function profileKey(profile: RpcSessionLaunchProfile, owner: string | undefined): string {
 	return JSON.stringify([
+		owner ?? null,
 		profile.cwd,
 		profile.sessionKind ?? "interactive",
 		Object.entries(profile.sessionContext ?? {}).sort(([a], [b]) => a.localeCompare(b)),
@@ -30,7 +31,19 @@ function profileKey(profile: RpcSessionLaunchProfile): string {
 }
 
 /** Same open, host-context merge, kind, media and binding; no owner and no publication. */
-async function buildPark(host: RouterContext, command: ParkCommand): Promise<OpenRpcSession> {
+async function buildPark(
+	host: RouterContext,
+	command: ParkCommand,
+	owner: string | undefined,
+	background = false,
+): Promise<OpenRpcSession> {
+	if (background) {
+		// Let the claim reply reach the client and a first command enter the loop before this build takes CPU.
+		const deadline = Date.now() + 15;
+		do {
+			await new Promise<void>((resolve) => setImmediate(resolve));
+		} while (Date.now() < deadline);
+	}
 	let opened: OpenRpcSession | undefined;
 	const response = await outsideCommand(() =>
 		host.writer.connectionContext.outside(() =>
@@ -40,6 +53,7 @@ async function buildPark(host: RouterContext, command: ParkCommand): Promise<Ope
 					park: (result) => {
 						opened = result;
 					},
+					...(owner === undefined ? {} : { parkOwner: owner }),
 				}),
 			),
 		),
@@ -51,6 +65,8 @@ async function buildPark(host: RouterContext, command: ParkCommand): Promise<Ope
 
 /** Quiet teardown: speculation never owes a public terminal record or a handover park. */
 export async function closePark(host: RouterContext, opened: OpenRpcSession): Promise<void> {
+	const entry = host.registry.peek(opened.sessionId);
+	if (entry !== undefined) entry.parkClosed = true;
 	const claim = tryClaimClose(host, opened.sessionId, { drainAttachments: true });
 	if (claim?.finalizer) await finalizeClose(host, opened.sessionId, host.bindings.get(opened.sessionId));
 	else await host.finalizations.get(opened.sessionId)?.promise;
@@ -59,10 +75,12 @@ export async function closePark(host: RouterContext, opened: OpenRpcSession): Pr
 export async function parkSession(host: RouterContext, command: ParkCommand): Promise<RpcResponse> {
 	if (!host.registry.supportsParkClaim) return error(command.id, command.type, "park_claim_unsupported");
 	if (host.draining || host.drainExitRequested) return error(command.id, command.type, "host_draining");
+	const owner = host.writer.currentConnection();
 	const profile = validatedOpenProfile(host, { ...command, type: "open_session" });
 	if ("type" in profile) return { ...profile, command: command.type } as RpcResponse;
 	try {
-		const state = await host.parks.park(profileKey(profile), () => buildPark(host, command));
+		const key = profileKey(profile, owner);
+		const state = await host.parks.park(key, () => buildPark(host, command, owner), owner);
 		if (host.draining || host.drainExitRequested) return error(command.id, command.type, "host_draining");
 		return { id: command.id, type: "response", command: command.type, success: true, data: { state } };
 	} catch (cause) {
@@ -113,13 +131,14 @@ async function claimReady(
 		return miss();
 	const profile = validatedOpenProfile(host, { ...command, type: "open_session" });
 	if ("type" in profile) return { ...profile, command: command.type } as RpcResponse;
-	const key = profileKey(profile);
+	const key = profileKey(profile, owner);
 	const opened = host.parks.take(key);
 	if (!opened) return miss();
 	let success = false;
 	try {
 		const entry = host.registry.peek(opened.sessionId);
 		if (entry?.state !== "open" || !entry.runtime) return miss();
+		entry.parkClaiming = true;
 		const runtime = entry.runtime;
 		const ctx = { session: runtime.session, sessionId: opened.sessionId, by: { connectionId: owner ?? "host" } };
 		await runWithProviderScope(entry.scope, async () => {
@@ -159,6 +178,7 @@ async function claimReady(
 		if (host.draining || host.drainExitRequested) return miss();
 		entry.acceptance?.applyTranscript(runtime.session.sessionManager.drainTranscript());
 		ownOpen(host, claimed, owner);
+		entry.parkClaiming = false;
 		if (
 			(await declareTelemetry(host, claimed.sessionId, owner, command.telemetry?.consent, "answer")) !== "confirmed"
 		)
@@ -184,16 +204,20 @@ async function claimReady(
 	} catch (cause) {
 		return error(command.id, command.type, code(cause));
 	} finally {
+		const parked = host.registry.peek(opened.sessionId);
+		if (parked !== undefined) parked.parkClaiming = false;
 		if (!success) await closePark(host, opened);
 		host.parks.finish(key);
-		if (success) {
+		const connected = (): boolean =>
+			owner === undefined || (!host.releasedConnections.has(owner) && host.writer.hasConnection(owner));
+		if (success && connected()) {
 			const replacement: ParkCommand = {
 				type: "park_session",
 				cwd: command.cwd,
 				kind: command.kind,
 				context: command.context,
 			};
-			host.parks.replace(key, () => buildPark(host, replacement));
+			host.parks.replace(key, () => buildPark(host, replacement, owner, true), owner, connected);
 		}
 	}
 }

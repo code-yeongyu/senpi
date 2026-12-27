@@ -6,16 +6,22 @@ const PARK_TTL_MS = 60_000;
 
 interface Park {
 	readonly ready: Promise<void>;
+	readonly owner?: string;
 	opened?: OpenRpcSession;
 	expiry?: ReturnType<typeof setTimeout>;
 	claim?: PromiseWithResolvers<void>;
 	closing?: Promise<void>;
 }
 
+interface ScheduledReplacement {
+	readonly timer: ReturnType<typeof setTimeout>;
+	readonly owner: string | undefined;
+}
+
 /** Owns both in-flight builds and ready parks, including the races with claim, expiry and shutdown. */
 export class HostParkLedger {
 	private readonly parks = new Map<string, Park>();
-	private readonly replacements = new Map<string, ReturnType<typeof setTimeout>>();
+	private readonly replacements = new Map<string, ScheduledReplacement>();
 	private stopped = false;
 	private readonly close: (opened: OpenRpcSession) => Promise<void>;
 	constructor(close: (opened: OpenRpcSession) => Promise<void>) {
@@ -26,7 +32,11 @@ export class HostParkLedger {
 		return this.parks.size;
 	}
 
-	async park(key: string, build: () => Promise<OpenRpcSession>): Promise<"parked" | "already_parked" | "full"> {
+	async park(
+		key: string,
+		build: () => Promise<OpenRpcSession>,
+		owner?: string,
+	): Promise<"parked" | "already_parked" | "full"> {
 		const existing = this.parks.get(key);
 		if (existing && !existing.claim && !existing.closing) {
 			await existing.ready;
@@ -36,14 +46,14 @@ export class HostParkLedger {
 		if (existing) return "full";
 		const replacement = this.replacements.get(key);
 		if (replacement !== undefined) {
-			clearTimeout(replacement);
+			clearTimeout(replacement.timer);
 			this.replacements.delete(key);
 		}
 		if (this.stopped) throw new Error("host_draining");
 		if (this.parks.size + this.replacements.size >= MAX_PARKS) return "full";
 		const ready = Promise.withResolvers<void>();
 		ready.promise.catch(() => {});
-		const park: Park = { ready: ready.promise };
+		const park: Park = { ready: ready.promise, ...(owner === undefined ? {} : { owner }) };
 		// Reserved before build's first await: a second request joins, never starts another runtime.
 		this.parks.set(key, park);
 		try {
@@ -77,22 +87,50 @@ export class HostParkLedger {
 		park?.claim?.resolve();
 	}
 
-	replace(key: string, build: () => Promise<OpenRpcSession>): void {
+	replace(key: string, build: () => Promise<OpenRpcSession>, owner?: string, connected?: () => boolean): void {
 		if (this.stopped || this.replacements.has(key)) return;
 		const timer = setTimeout(() => {
 			this.replacements.delete(key);
-			void this.park(key, build).catch((cause: unknown) => {
+			if (connected !== undefined && !connected()) return;
+			void this.park(key, build, owner).catch((cause: unknown) => {
 				process.stderr.write(`senpi rpc replacement park failed: ${String(cause)}\n`);
 			});
 		}, 0);
 		timer.unref?.();
-		this.replacements.set(key, timer);
+		this.replacements.set(key, { timer, owner });
+	}
+
+	/** Retires the unclaimed parks and scheduled replacements of one connection. */
+	async releaseOwner(owner: string): Promise<void> {
+		for (const [key, replacement] of this.replacements) {
+			if (replacement.owner !== owner) continue;
+			clearTimeout(replacement.timer);
+			this.replacements.delete(key);
+		}
+		await Promise.all(
+			[...this.parks].map(async ([key, park]) => {
+				if (park.owner !== owner) return;
+				const currentClaim = (): PromiseWithResolvers<void> | undefined => park.claim;
+				const claim = currentClaim();
+				if (claim !== undefined) {
+					await claim.promise;
+					return;
+				}
+				await park.ready.catch(() => {});
+				const claimed = currentClaim();
+				if (claimed !== undefined) {
+					await claimed.promise;
+					return;
+				}
+				await this.retire(key, park);
+			}),
+		);
 	}
 
 	/** Fences new builds synchronously; every build already accepted is closed when it finishes. */
 	async stop(): Promise<void> {
 		this.stopped = true;
-		for (const timer of this.replacements.values()) clearTimeout(timer);
+		for (const replacement of this.replacements.values()) clearTimeout(replacement.timer);
 		this.replacements.clear();
 		await Promise.all(
 			[...this.parks].map(async ([key, park]) => {

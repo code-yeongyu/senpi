@@ -90,7 +90,13 @@ export async function createRpcSessionBinding(
 		return carrier && record && firstOrdinal !== undefined ? { record, carrier, ordinal, firstOrdinal } : undefined;
 	};
 	const enqueueRecord = (record: object): void => {
-		if (entry.speculative) return;
+		if (entry.speculative || entry.parkClaiming === true) {
+			if (entry.parkClosed) return;
+			const type = Reflect.get(record, "type");
+			if (type === "extension_event") writer.enqueueParkedExtensionEvent(sessionId, entry.parkOwner, record);
+			else if (type === "response") writer.enqueueParkedReply(sessionId, entry.parkOwner, record);
+			return;
+		}
 		toolSpans.observe(record);
 		const canonical = pairing?.take(record);
 		const refused = pairing?.refused(record) === true;

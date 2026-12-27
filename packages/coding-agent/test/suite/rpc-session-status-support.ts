@@ -40,6 +40,8 @@ export async function statusHost(
 		deadlineMs?: number;
 		/** The faux stream's chunk size in tokens (default 3-5): a large one streams a call's arguments in few deltas. */
 		tokenSize?: { readonly min: number; readonly max: number };
+		/** Extra per-session extension factories, for tests that need a session's own extension API. */
+		extensionFactories?: ReadonlyArray<(pi: ExtensionAPI) => void>;
 	} = {},
 ) {
 	const scratch = await mkdtemp(join(tmpdir(), "senpi-session-status-"));
@@ -86,6 +88,7 @@ export async function statusHost(
 						extensionApis.set(ctx.sessionManager.getSessionId(), pi);
 					});
 				},
+				...(options.extensionFactories ?? []),
 			],
 		},
 	);

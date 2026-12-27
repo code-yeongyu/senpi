@@ -37,6 +37,12 @@ export interface RpcSessionEntry {
 	state: RpcSessionState;
 	/** Built speculatively: no public identity, attachment, listing, or disk persistence until claimed. */
 	speculative?: boolean;
+	/** Connection that parked this speculative session; absent on the single stdio connection. */
+	parkOwner?: string;
+	/** Set when the park is retired, stopping its owner route before disposal. */
+	parkClosed?: boolean;
+	/** Set while a claim takes the park and before the owner is attached. */
+	parkClaiming?: boolean;
 	runtime?: SessionRuntime;
 	worker?: SessionWorkerClient;
 	/** The in-process session's ordered acceptance lane, present only while the compact-updates flag is on. */

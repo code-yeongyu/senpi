@@ -87,6 +87,8 @@ export async function open(
 		readonly replyAs?: OpenReplyAs;
 		/** An invisible speculative open, published only when its ledger hands it to a caller. */
 		readonly park?: (opened: OpenRpcSession) => void;
+		/** The connection that owns a parked session and supplies its binding capabilities. */
+		readonly parkOwner?: string;
 		/** A successor's reopen of a session that was live on its predecessor; never set from the wire. */
 		readonly continued?: boolean;
 		/** No connection asked for this open: it counts no attachment (the successor's restore). */
@@ -172,6 +174,7 @@ export async function open(
 		}
 		const entry = host.registry.getForCommand(openedSession.sessionId, "open_session");
 		if (!opened.attached && options?.contextOverlay !== undefined) entry.contextOverlay = options.contextOverlay;
+		if (options?.park && options.parkOwner !== undefined) entry.parkOwner = options.parkOwner;
 		const state = entry.worker?.snapshot?.state;
 		await retirement?.check(entry.runtime?.session.sessionId ?? state?.sessionId ?? entry.durableSessionId);
 		// The runtime has now published its own lease. Recheck before attaching or replying,
@@ -201,8 +204,9 @@ export async function open(
 			telemetryKind,
 		);
 		if (telemetry !== "confirmed") throw new RpcSessionRegistryError("telemetry_update_unconfirmed");
+		const bindingOwner = options?.park ? options.parkOwner : owner;
 		if (!host.bindings.has(openedSession.sessionId))
-			await installOpenBinding(host, openedSession, entry, owner, timer);
+			await installOpenBinding(host, openedSession, entry, bindingOwner, timer);
 		options?.signal?.throwIfAborted();
 		if (options?.park) {
 			options.park(openedSession);

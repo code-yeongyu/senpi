@@ -63,8 +63,22 @@ function admitted(host: RouterContext, command: RpcCommand, end?: DormantEnd): P
 	if (host.conditionalDrain) return Promise.resolve(error(command.id, command.type, "host_draining"));
 	const routed = host.routes.command(command, () => admitted(host, command));
 	if (routed) return routed;
-	if ("sessionId" in command && command.sessionId !== undefined && host.registry.peek(command.sessionId)?.speculative)
+	const speculative =
+		"sessionId" in command && command.sessionId !== undefined ? host.registry.peek(command.sessionId) : undefined;
+	if (
+		command.type === "extension_request" &&
+		"sessionId" in command &&
+		command.sessionId !== undefined &&
+		speculative === undefined
+	)
 		return Promise.resolve(error(command.id, command.type, "unknown_session"));
+	const parkedHidden = speculative?.speculative === true || speculative?.parkClaiming === true;
+	const parkedOwnerRequest =
+		parkedHidden &&
+		speculative?.parkClosed !== true &&
+		command.type === "extension_request" &&
+		host.writer.currentConnection() === speculative?.parkOwner;
+	if (parkedHidden && !parkedOwnerRequest) return Promise.resolve(error(command.id, command.type, "unknown_session"));
 	if (command.type === "park_session") {
 		const refused = identityGate(host, command, undefined);
 		return refused ? Promise.resolve(refused) : parkSession(host, command);
@@ -72,7 +86,7 @@ function admitted(host: RouterContext, command: RpcCommand, end?: DormantEnd): P
 	// Only a park has no attachment to release. An open that took the handle meanwhile gets the normal gates.
 	if (end && "sessionId" in command && command.sessionId && host.registry.peek(command.sessionId)) end = undefined;
 	const refusal =
-		(end ? undefined : attachmentGate(host, command)) ??
+		(end ? undefined : parkedOwnerRequest ? undefined : attachmentGate(host, command)) ??
 		identityGate(host, command, end?.park) ??
 		answererGate(host, command) ??
 		compactAdmissionGate(host, command);

@@ -66,6 +66,7 @@ import {
 	UNLOAD_GRACEFUL_CAPABILITY,
 	WARM_CAPABILITY,
 	PARK_CLAIM_CAPABILITY,
+	PARK_OWNER_EVENTS_CAPABILITY,
 } from "./custom-capability.ts";
 import { EFFECT_LEDGER_CAPABILITY } from "./effect-record.ts";
 import { EXPECTED_SESSION_CAPABILITY } from "./session-identity-guard.ts";
@@ -126,6 +127,7 @@ export const SET_PERMISSION_PRESET_CAPABILITY = "set_permission_preset_v1";
 export function multiSessionHostCapabilities(options: {
 	readonly warm: boolean;
 	readonly parkClaim?: boolean;
+	readonly parkOwnerEvents?: boolean;
 	readonly sessionSpawns?: boolean;
 	readonly toolRuntime: ToolRuntimeKind;
 	readonly negotiated: readonly string[];
@@ -288,12 +290,14 @@ export function multiSessionHostCapabilities(options: {
 			// Only an in-process runtime shares the loop a warm loads into (senpi#2314).
 			...(options.warm ? [WARM_CAPABILITY] : []),
 			...(options.parkClaim ? [PARK_CLAIM_CAPABILITY] : []),
+			...(options.parkOwnerEvents ? [PARK_OWNER_EVENTS_CAPABILITY] : []),
 			...toolRuntimeCapabilities(options.toolRuntime),
 			// The host alone says where tool work runs; a negotiated copy would make two answers.
 			...options.negotiated.filter(
 				(capability) =>
 					capability !== "mcp_form_presenter_v1" &&
 					capability !== PARK_CLAIM_CAPABILITY &&
+					capability !== PARK_OWNER_EVENTS_CAPABILITY &&
 					// RULING-111 (LEAK-E): only the compact negotiation owns these names; flag off echoes them as main does.
 					(!compactUpdatesEnabled() ||
 						(capability !== "compact_message_updates_v1" && capability !== "compact_events")) &&

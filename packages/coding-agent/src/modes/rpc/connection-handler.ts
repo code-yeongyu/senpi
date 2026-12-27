@@ -1537,6 +1537,7 @@ export function createRpcConnectionHandler(
 									(capability) =>
 										capability !== SESSION_HELD_CAPABILITY &&
 										capability !== "park_claim" &&
+										capability !== "park_owner_events" &&
 										!isHostOwnedToolRuntimeCapability(capability),
 								),
 							]),
