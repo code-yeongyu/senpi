@@ -102,10 +102,14 @@ describe.skipIf(process.platform === "win32")("gc and the work a killed host lef
 			await realHost(qa, qa.legacy);
 			const next = await JsonlPeer.connect(qa.legacy);
 			tracked.peers.push(next);
-			const back = await next.waitFor(
+			const opened = next.waitFor(
 				(record) => record.type === "session_opened" && record.durableSessionId === durableSessionId,
 			);
-			expect(back.durableSessionId).toBe(durableSessionId);
+			// The host announces a reopened session once. One reopened before this connection is in the list instead.
+			const listed = await next.request({ id: "list", type: "list_sessions" });
+			const { sessions } = listed.data as { sessions: { durableSessionId?: string; dormant?: boolean }[] };
+			const back = sessions.find((session) => session.durableSessionId === durableSessionId && !session.dormant);
+			expect((back ?? (await opened)).durableSessionId).toBe(durableSessionId);
 		});
 	});
 
