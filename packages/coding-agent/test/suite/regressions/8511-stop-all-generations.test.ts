@@ -8,7 +8,8 @@ import { createHostDaemonPaths } from "../../../src/modes/rpc/host-daemon-paths.
 import { writeHostRegistration } from "../../../src/modes/rpc/host-daemon-registration.ts";
 import { reservationFile } from "../../../src/modes/rpc/host-reservations.ts";
 import { stopAllHosts } from "../../../src/modes/rpc/host-stop.ts";
-import { readProcessStartTime } from "../../../src/utils/process-identity.ts";
+import { recordExactStart } from "../../../src/utils/process-start-identity.ts";
+import { type DaemonPidFile, readProcessStartTime } from "../../../src/utils/process-identity.ts";
 
 // senpi#8511. `host stop --force` signalled the generation the pointer names and nothing else: on the incident host it
 // stopped a fresh successor three times while the 9 GB predecessor beside it kept running. `all` stops every live
@@ -24,13 +25,13 @@ afterEach(async () => {
 	await rm(root, { recursive: true, force: true });
 });
 
-async function liveGeneration(): Promise<{ child: ChildProcess; pid: number; processStartTime: string }> {
+async function liveGeneration(): Promise<{ child: ChildProcess; pid: number; record: DaemonPidFile }> {
 	const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1 << 30)"], { stdio: "ignore" });
 	children.push(child);
 	await once(child, "spawn");
 	const pid = child.pid as number;
 	const processStartTime = (await readProcessStartTime(pid, process.platform, 5_000)) as string;
-	return { child, pid, processStartTime };
+	return { child, pid, record: { pid, processStartTime, ...recordExactStart(pid) } };
 }
 
 // Claims are best-effort (a failed publication still lets the open proceed), so no claim is never proof of an empty
@@ -50,7 +51,7 @@ it.skipIf(process.platform === "win32")(
 				socket,
 				instanceId,
 				generation,
-				record: { pid: host.pid, processStartTime: host.processStartTime },
+				record: host.record,
 				launchProfileId: "test",
 			});
 		}
@@ -81,7 +82,7 @@ it.skipIf(process.platform === "win32")(
 				socket,
 				instanceId,
 				generation,
-				record: { pid: host.pid, processStartTime: host.processStartTime },
+				record: host.record,
 				launchProfileId: "test",
 			});
 		}
@@ -92,7 +93,7 @@ it.skipIf(process.platform === "win32")(
 			JSON.stringify({
 				instanceId: "predecessor",
 				pid: predecessor.pid,
-				processStartTime: predecessor.processStartTime,
+				processStartTime: predecessor.record.processStartTime,
 				sessionPath,
 				attached: false,
 			}),
@@ -122,7 +123,7 @@ it.skipIf(process.platform === "win32")(
 				socket,
 				instanceId,
 				generation,
-				record: { pid: host.pid, processStartTime: host.processStartTime },
+				record: host.record,
 				launchProfileId: "test",
 			});
 		}
