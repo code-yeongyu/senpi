@@ -6,9 +6,12 @@ import {
 	type AttachEntry,
 	type DeferredSocketLine,
 	isBarrier,
+	lineBytes,
+	lineText,
 	type QueueEntry,
 	type RecoveryEntry,
 	SocketEventQueue,
+	type UnbuiltLine,
 } from "./socket-event-queue.ts";
 import { type ResyncReason, SocketPeerRecovery } from "./socket-peer-recovery.ts";
 import { type ResyncSnapshot, type ShedMode, SocketPeerShed } from "./socket-peer-shed.ts";
@@ -136,7 +139,7 @@ export class SocketEventSinkActor {
 
 	/** `held`, for a record that reaches this peer because it holds a session: whether it still does. */
 	enqueue(
-		line: string,
+		line: string | UnbuiltLine,
 		key?: string,
 		onWritten?: (written: boolean) => void,
 		demotedLine?: string,
@@ -146,7 +149,7 @@ export class SocketEventSinkActor {
 		prepare?: DeferredSocketLine,
 	): void {
 		if (this.closed) return;
-		const bytes = Buffer.byteLength(line);
+		const bytes = lineBytes(line);
 		if (this.shed.dropsRecords) {
 			if (reply) this.admitReply({ line, bytes, onWritten, reply, current, prepare });
 			else onWritten?.(false);
@@ -163,7 +166,7 @@ export class SocketEventSinkActor {
 				void this.drain();
 				return;
 			}
-			this.failOverflow(bytes, line);
+			this.failOverflow(bytes, lineText(line));
 			return;
 		}
 		this.queue.push({
@@ -360,7 +363,7 @@ export class SocketEventSinkActor {
 							performance.now() + Math.min(item.bytes / WHOLE_MESSAGE_BYTES_PER_MS, WHOLE_MESSAGE_WAIT_MAX_MS);
 					if (item.prepare === undefined) {
 						const written = live();
-						if (written) await this.write(item.line);
+						if (written) await this.write(lineText(item.line));
 						item.onWritten?.(written);
 					} else if (live()) {
 						// Keep the preview charged while waiting; then check the rendered line's actual size.

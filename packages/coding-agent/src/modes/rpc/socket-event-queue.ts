@@ -9,8 +9,19 @@ export type DeferredSocketLine = (live: () => boolean) => Promise<
 	| undefined
 >;
 
+/** A line whose text is built only when it is written. */
+export interface UnbuiltLine {
+	readonly text: string;
+	/** The text's size, or about that while it is not built. */
+	readonly bytes: number;
+}
+
+export const lineText = (line: string | UnbuiltLine): string => (typeof line === "string" ? line : line.text);
+export const lineBytes = (line: string | UnbuiltLine): number =>
+	typeof line === "string" ? Buffer.byteLength(line) : line.bytes;
+
 export type QueueEntry = {
-	line: string;
+	line: string | UnbuiltLine;
 	bytes: number;
 	key?: string;
 	/**
@@ -96,7 +107,7 @@ export class SocketEventQueue {
 		if (existing.demotedLine !== undefined) {
 			this.charged -= existing.bytes;
 			existing.line = existing.demotedLine;
-			existing.bytes = Buffer.byteLength(existing.line);
+			existing.bytes = Buffer.byteLength(existing.demotedLine);
 			this.charged += existing.bytes;
 			existing.demotedLine = undefined;
 			// The enqueued line never reaches the peer (an event lease it named is released, S13a review).

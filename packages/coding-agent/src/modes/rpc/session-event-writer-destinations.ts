@@ -1,6 +1,6 @@
 import { COMPACT_RECORD_MAX_BYTES } from "./compact-event-leases.ts";
 import { COMPACT_EVENTS_CAPABILITY, MEDIA_PLACEHOLDERS_CAPABILITY } from "./custom-capability.ts";
-import { jsonSize } from "./json-pieces.ts";
+import { approximateJsonBytes, jsonSize } from "./json-pieces.ts";
 import { serializeJsonLine } from "./jsonl.ts";
 import { prepareInlineMedia } from "./media-placeholders.ts";
 import { MESSAGE_KEY, type RpcRecord, supersededUpdate } from "./session-event-writer-compaction.ts";
@@ -9,12 +9,13 @@ import { isCorrelatedReply } from "./socket-peer-recovery.ts";
 import { planMaterializerLine } from "./compact-materializer-line.ts";
 import { declarationReply } from "./compact-negotiation.ts";
 import { unvouchedCall } from "./compact-call-identity.ts";
-import type { DeferredSocketLine } from "./socket-event-queue.ts";
+import { type DeferredSocketLine, lineText, type UnbuiltLine } from "./socket-event-queue.ts";
 
 /** A record's legacy line, encoded on first use: a record no legacy destination needs never builds it (RULING-81 X06). */
 export class RecordLine {
 	private readonly record: object;
 	private encoded: string | undefined;
+	private size: number | undefined;
 
 	constructor(record: object, encoded?: string) {
 		this.record = record;
@@ -24,6 +25,12 @@ export class RecordLine {
 	get text(): string {
 		this.encoded ??= serializeJsonLine(this.record);
 		return this.encoded;
+	}
+
+	/** What the line costs in a queue: its size, or about that while nobody needed its text. */
+	get bytes(): number {
+		this.size ??= this.encoded === undefined ? approximateJsonBytes(this.record) : Buffer.byteLength(this.encoded);
+		return this.size;
 	}
 
 	/** The line if some destination already built it; undefined otherwise. */
@@ -38,7 +45,7 @@ export class RecordLine {
  * keeps the stamp (RULING-123).
  */
 interface EventLine {
-	readonly line: string;
+	readonly line: string | UnbuiltLine;
 	readonly record?: RpcRecord;
 	readonly undelivered?: (written: boolean) => void;
 	readonly atomic?: boolean;
@@ -102,7 +109,8 @@ export abstract class SessionEventWriterDestinations extends SessionEventWriterR
 				);
 				const superseded = out.atomic ? undefined : supersededUpdate(out.record ?? tagged);
 				registered.actor.enqueue(
-					out.line,
+					// Only an update can still be written as its change alone; every other record is written as it is.
+					superseded === undefined ? lineText(out.line) : out.line,
 					superseded && MESSAGE_KEY,
 					out.undelivered,
 					superseded && serializeJsonLine(superseded),
@@ -156,7 +164,7 @@ export abstract class SessionEventWriterDestinations extends SessionEventWriterR
 			socketEpoch === undefined ||
 			!this.fanout.connectionHas(target, COMPACT_EVENTS_CAPABILITY)
 		)
-			return { line: line.text, prepare: ready && (async () => ({ line: serializeJsonLine(await ready()) })) };
+			return { line, prepare: ready && (async () => ({ line: serializeJsonLine(await ready()) })) };
 
 		// RULING-120 (#5331): only this compact peer's copy carries the ids the settled overlay pages for its message;
 		// RULING-123 (#5346): and a live call record's snapshot key, or `callUnknown` when the lane vouched for none.
@@ -216,7 +224,7 @@ export abstract class SessionEventWriterDestinations extends SessionEventWriterR
 				const record = await ready();
 				if (!live()) return undefined;
 				const rendered = render(record, new RecordLine(record));
-				return { line: rendered.line, onWritten: rendered.undelivered };
+				return { line: lineText(rendered.line), onWritten: rendered.undelivered };
 			},
 		};
 	}

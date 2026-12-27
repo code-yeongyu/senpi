@@ -106,3 +106,31 @@ it("holds through the writer, which flushes after every record", async () => {
 	expect(updates.at(-1)?.message).toEqual(message);
 	writer.unregisterConnection("reader");
 });
+
+// Building the text of every update cost more memory than sending it, at a rate no client could follow.
+it("builds the text of a large update only if that update goes out whole", async () => {
+	const writer = new SessionEventWriter(() => {});
+	const sent: string[] = [];
+	const drain = Promise.withResolvers<void>();
+	writer.registerConnection("slow", {
+		writeRaw: (line) => void sent.push(line),
+		waitForBackpressure: () => drain.promise,
+	});
+	writer.attachConnectionToSession("slow", "s");
+	const message = { role: "assistant", content: [{ type: "thinking", thinking: "x".repeat(LARGE) }] };
+	const stringify = vi.spyOn(JSON, "stringify");
+	for (let contentIndex = 0; contentIndex < 30; contentIndex++)
+		writer.enqueue("s", {
+			type: "message_update",
+			message,
+			assistantMessageEvent: { type: "thinking_end", contentIndex },
+		});
+	drain.resolve();
+	await vi.advanceTimersByTimeAsync(2_000);
+
+	const built = stringify.mock.results.filter(({ value }) => typeof value === "string" && value.length > LARGE);
+	stringify.mockRestore();
+	expect(built.length).toBeLessThanOrEqual(2);
+	expect(sent.filter((line) => line.length > LARGE)).toHaveLength(2);
+	writer.unregisterConnection("slow");
+});
