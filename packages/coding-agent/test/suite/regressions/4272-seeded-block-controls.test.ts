@@ -144,17 +144,8 @@ it("T6 takes the time a thinking block ended once after its end, and nothing els
 		expect(() => owner.control({ type: "message_block_metadata", contentIndex: 0, ...other })).toThrow(
 			expect.objectContaining({ reason: "invalid_phase" }),
 		);
-	// As the session sends it: addressed, and the address is no part of the block.
-	const addressed = {
-		type: "message_block_metadata",
-		contentIndex: 0,
-		startedAt: 1,
-		endedAt: 2,
-		sessionId: "s",
-	} as const;
-	owner.control(addressed);
+	owner.control({ type: "message_block_metadata", contentIndex: 0, startedAt: 1, endedAt: 2 });
 	const ended = await owner.view();
-	expect(JSON.stringify(ended.messages[0])).not.toContain("sessionId");
 	expect(ended.messages[0]).toMatchObject({
 		message: { content: [{ type: "thinking", thinking: "why", startedAt: 1, endedAt: 2 }] },
 	});

@@ -86,15 +86,6 @@ export function seedBlock(draft: CompactSeededDraft, block: PublicBlock, frontie
 	};
 }
 
-type BlockMetadata = Extract<SeededBlockEvent, { type: "message_block_metadata" }>;
-
-/** What a metadata record says about its block. Its other fields address the record: the session's id, for one. */
-function plainFields({ redacted, name, startedAt, endedAt }: BlockMetadata) {
-	return Object.fromEntries(
-		Object.entries({ redacted, name, startedAt, endedAt }).filter(([, value]) => value !== undefined),
-	);
-}
-
 /** The agent loop times a thinking block right after its end: that one record, once, amends an ended block (#9853). */
 const timesTheEnd = (old: SeededBlock, event: SeededBlockEvent): boolean =>
 	old.phase === "ended" &&
@@ -102,9 +93,7 @@ const timesTheEnd = (old: SeededBlock, event: SeededBlockEvent): boolean =>
 	event.type === "message_block_metadata" &&
 	event.endedAt !== undefined &&
 	!("endedAt" in old.fields) &&
-	[event.redacted, event.name, event.thinkingSignature, event.thinkingSignatureDelta, event.textSignature].every(
-		(value) => value === undefined,
-	);
+	Object.keys(event).every((key) => ["type", "contentIndex", "startedAt", "endedAt"].includes(key));
 
 /** Validation and candidate ownership precede the session owner's single publication. */
 export function foldSeededBlock(
@@ -150,7 +139,14 @@ export function foldSeededBlock(
 				parsedThrough: event.parsedThrough,
 			};
 		case "message_block_metadata": {
-			const { thinkingSignatureDelta, thinkingSignature, textSignature } = event;
+			const {
+				type: _type,
+				contentIndex: _index,
+				thinkingSignatureDelta,
+				thinkingSignature,
+				textSignature,
+				...fields
+			} = event;
 			if ((thinkingSignatureDelta !== undefined || thinkingSignature !== undefined) && old.type !== "thinking")
 				throw new CompactTransitionError("wrong_kind", old.type);
 			if (textSignature !== undefined && old.type !== "text")
@@ -163,7 +159,7 @@ export function foldSeededBlock(
 				signature,
 				fields: draft.fields(
 					{
-						...plainFields(event),
+						...fields,
 						...(thinkingSignature !== undefined || thinkingSignatureDelta !== undefined
 							? { thinkingSignature: "" }
 							: {}),
