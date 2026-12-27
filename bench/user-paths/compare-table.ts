@@ -1,4 +1,5 @@
 import type { ComparePath, CompareReport, CompareVariant, Comparison } from "./compare-report.ts";
+import { timeVerdict } from "./compare-report.ts";
 import type { Summary } from "./report.ts";
 import { COUNT_COLUMNS, countValue, fixed, ms } from "./table.ts";
 import { settleMetrics, turnMetrics } from "./turn-rows.ts";
@@ -44,12 +45,12 @@ function countPair(comparison: Comparison): string {
 }
 
 function verdictOf(comparison: Comparison): string {
-	if (comparison.usable) return "usable";
+	const verdict = timeVerdict(comparison);
 	const differing: string[] = [];
 	for (const count of comparison.counts) if (!count.within) differing.push(count.metric);
 	if (comparison.cpu !== undefined && !comparison.cpu.within) differing.push("cpuMs");
-	if (differing.length === 0) return "unusable (CPU and counts agree)";
-	return `unusable (CPU or counts differ: ${differing.join(", ")})`;
+	if (differing.length === 0) return verdict;
+	return `${verdict}; CPU or counts differ: ${differing.join(", ")}`;
 }
 
 function lineFor(
@@ -117,14 +118,14 @@ export function renderCompareTable(report: CompareReport): string {
 		const info = report.builds[name];
 		return `${info.label} senpi ${info.commits.senpi ?? "unknown"}, omo ${info.commits.omo ?? "unknown"}`;
 	};
-	const unusable = report.summary.rows.filter((row) => !row.usable);
+	const outside = report.summary.rows.filter((row) => !row.usable);
 	const text = [
 		"# Compare two builds in alternating pairs",
 		"",
-		`host: ${report.host.class}. ${report.summary.rows.length} rows, ${report.summary.usable} usable for timing, ${report.summary.unusable} unusable.`,
+		`host: ${report.host.class}. ${report.summary.rows.length} rows.`,
 		`Pairs: ${report.pairs} (order AB, BA, ...), seed runs: ${report.seed}. Times are ms per action, memory is peak RSS in MB.`,
-		`A/A difference is the difference of the two medians; the limit is the larger of 5% of the smaller median and 2 ms.`,
-		"A row outside the limit is unusable for timing; it is reported by its CPU and counted work (reads, bytes, model context, paints, processes) when they agree.",
+		`The difference is the difference of the two medians; the limit is the larger of 5% of the smaller median and 2 ms.`,
+		"A row is faster or slower when its difference is above the limit, inside the noise band otherwise. Every row is also checked by its CPU and counted work (reads, bytes, model context, paints, processes) with the same limit.",
 		"",
 		`${build("a")} — ${build("b")}`,
 		"",
@@ -132,10 +133,14 @@ export function renderCompareTable(report: CompareReport): string {
 		`| ${HEADER.map(() => "---").join(" | ")} |`,
 		...lines.map((line) => `| ${line.cells.join(" | ")} |`),
 		"",
-		`${lines.length} rows, ${report.summary.usable} usable, ${report.summary.unusable} unusable.`,
+		`${lines.length} rows: ${report.summary.usable} inside the noise band (time), ${report.summary.unusable} outside (faster or slower).`,
 	];
-	if (unusable.length > 0) {
-		text.push("", "## Unusable rows (reported by CPU and counted work)", ...unusable.map((row) => `- ${row.row}: ${row.workAgrees ? "CPU and counts agree" : "CPU or counts differ"}`));
+	if (outside.length > 0) {
+		text.push(
+			"",
+			"## Rows outside the noise band (judged also by CPU and counted work)",
+			...outside.map((row) => `- ${row.row}: ${row.workAgrees ? "CPU and counts agree" : "CPU or counts differ"}`),
+		);
 	}
 	return `${text.join("\n")}\n`;
 }

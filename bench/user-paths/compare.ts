@@ -12,7 +12,7 @@ import { parseArgs } from "node:util";
 import { installCleanupHooks, repoRoot } from "../../.agents/skills/senpi-qa/scripts/lib/common.mjs";
 import { commitOf, engineOf, isolateEnvironment, loadPaths, outputOf, RUN_LIMIT_MS } from "./cli-support.ts";
 import { exitCodeOf, incompleteRows } from "./completeness.ts";
-import { comparePath, type ComparePath, type CompareReport, summarizeCompare } from "./compare-report.ts";
+import { comparePath, type ComparePath, type CompareReport, failedSamples, summarizeCompare, timeVerdict } from "./compare-report.ts";
 import { renderCompareTable } from "./compare-table.ts";
 import { errorText, UsageError } from "./errors.ts";
 import { currentHost } from "./host.ts";
@@ -107,10 +107,11 @@ async function compareOnePath(
 	);
 	for (const [variant, own] of Object.entries(report.variants)) {
 		const verdicts = Object.values(own.comparisons)
-			.map((comparison) => `${comparison.metric}: ${comparison.usable ? "usable" : "unusable"}`)
+			.map((comparison) => `${comparison.metric}: ${timeVerdict(comparison)}`)
 			.join(", ");
 		console.log(`${path.id} / ${variant}: ${own.samples} samples, ${own.failures} failed${verdicts === "" ? "" : ` (${verdicts})`}`);
 	}
+	for (const line of failedSamples([report])) console.log(`  FAILED ${line}`);
 	return report;
 }
 
@@ -155,6 +156,7 @@ async function main(): Promise<number> {
 	};
 	await Bun.write(options.out, `${JSON.stringify(report, null, "\t")}\n`);
 	if (options.table !== undefined) await Bun.write(options.table, renderCompareTable(report));
+	for (const line of failedSamples(compared)) console.log(`FAILED ${line}`);
 	for (const line of incompleteRows(compared, options.mode)) console.log(`INCOMPLETE ${line}`);
 	return exitCodeOf(compared, options.mode);
 }

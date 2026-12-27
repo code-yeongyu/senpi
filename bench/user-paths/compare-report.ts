@@ -178,6 +178,12 @@ export function comparePath(path: PathDefinition, rowsA: readonly SampleRow[], r
 	return { id: report.id, rank: report.rank, action: report.action, variants, samples: report.samples };
 }
 
+/** Whether side B is slower than side A beyond the noise limit, faster, or inside it. */
+export function timeVerdict(comparison: Comparison): "faster" | "slower" | "inside the noise band" {
+	if (comparison.differenceMs <= comparison.allowedMs) return "inside the noise band";
+	return comparison.b.p50 > comparison.a.p50 ? "slower" : "faster";
+}
+
 export function rowLabel(pathId: string, variant: string, metric: string): string {
 	const settle = /^settle(\d+)Ms$/.exec(metric);
 	if (settle !== null) return `${pathId} / ${variant}, turn ${settle[1]} settle`;
@@ -201,4 +207,15 @@ export function summarizeCompare(paths: readonly ComparePath[]): CompareSummary 
 	}
 	const usable = rows.filter((row) => row.usable).length;
 	return { rows, usable, unusable: rows.length - usable };
+}
+
+/** Every failed sample with its reason, so a run never ends without saying which row failed and why. */
+export function* failedSamples(paths: readonly ComparePath[]): Generator<string> {
+	for (const path of paths) {
+		for (const row of path.samples) {
+			if (row.ok) continue;
+			const reason = row.error.trim() === "" ? "no reason recorded" : row.error;
+			yield `${rowLabel(path.id, row.variant, "wallMs")}${row.side === undefined ? "" : ` side ${row.side}`} run ${row.run}: ${reason}`;
+		}
+	}
 }

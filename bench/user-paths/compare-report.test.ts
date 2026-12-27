@@ -1,5 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { comparePath, countAgrees, summarizeCompare, type CompareReport } from "./compare-report.ts";
+import {
+	comparePath,
+	countAgrees,
+	failedSamples,
+	summarizeCompare,
+	timeVerdict,
+	type CompareReport,
+} from "./compare-report.ts";
 import { renderCompareTable } from "./compare-table.ts";
 import type { PathDefinition } from "./path.ts";
 import { SCHEMA_VERSION, type SampleRow } from "./report.ts";
@@ -21,6 +28,11 @@ function sideRows(
 		actions: 1,
 		metrics: { wallMs: [wall], cpuMs: [10], peakRssMb: [200], readCalls: [5], readChars: [1000], screenPaints: [1], ...extra },
 	}));
+}
+
+function toVerdict(report: ReturnType<typeof comparePath>, name: string): string | undefined {
+	const comparison = report.variants[name]?.comparisons.wallMs;
+	return comparison === undefined ? undefined : timeVerdict(comparison);
 }
 
 describe("comparePath", () => {
@@ -50,6 +62,23 @@ describe("comparePath", () => {
 			usable: 1,
 			unusable: 2,
 		});
+	});
+
+	test("names the direction of a difference or says it is inside the noise band", () => {
+		const report = comparePath(
+			demo,
+			[...sideRows("inside", "A", 100), ...sideRows("slow", "A", 100), ...sideRows("fast", "A", 120)],
+			[...sideRows("inside", "B", 103), ...sideRows("slow", "B", 120), ...sideRows("fast", "B", 100)],
+		);
+		expect(toVerdict(report, "inside")).toBe("inside the noise band");
+		expect(toVerdict(report, "slow")).toBe("slower");
+		expect(toVerdict(report, "fast")).toBe("faster");
+	});
+
+	test("lists every failed sample with its reason, never an empty one", () => {
+		const failed = (error: string): SampleRow => ({ variant: "v", run: 1, side: "B", ok: false, error });
+		const report = comparePath(demo, sideRows("v", "A", 100), [...sideRows("v", "B", 100), failed("boom"), failed("")]);
+		expect([...failedSamples([report])]).toEqual(["demo / v side B run 1: boom", "demo / v side B run 1: no reason recorded"]);
 	});
 
 	test("checks each turn of a variant separately and names the rows by turn", () => {
@@ -142,11 +171,13 @@ describe("renderCompareTable", () => {
 			summary: summarizeCompare(paths),
 		};
 		const table = renderCompareTable(report);
-		expect(table).toContain("host: 8 vCPU, 8 GiB, x86_64, Linux test. 3 rows, 1 usable for timing, 2 unusable.");
+		expect(table).toContain("host: 8 vCPU, 8 GiB, x86_64, Linux test. 3 rows.");
 		expect(table).toContain("A senpi s1, omo o1 — B senpi s2, omo o2");
 		expect(table).toContain("| demo | inside | 10/10 | 100.0 | 100.0 | 100.0 | 103.0 | 103.0 | 103.0 | 3.00 ms (3.0%, limit 5.00 ms) |");
-		expect(table).toMatch(/\| demo \| slow \|.*\| unusable \(CPU and counts agree\) \|$/m);
-		expect(table).toMatch(/\| demo \| changed \|.*\| unusable \(CPU or counts differ: readChars\) \|$/m);
+		expect(table).toMatch(/\| demo \| inside \|.*\| inside the noise band \|$/m);
+		expect(table).toMatch(/\| demo \| slow \|.*\| slower \|$/m);
+		expect(table).toMatch(/\| demo \| changed \|.*\| slower; CPU or counts differ: readChars \|$/m);
+		expect(table).toContain("3 rows: 1 inside the noise band (time), 2 outside (faster or slower).");
 		expect(table).toContain("- demo / slow: CPU and counts agree");
 		expect(table).toContain("- demo / changed: CPU or counts differ");
 	});
