@@ -33,6 +33,21 @@ describe("build-binaries.yml release recovery wiring (senpi#4173, senpi#6851)", 
 		assert.equal(publishWorkflow.on.workflow_dispatch.inputs.build_run_id.default, "");
 	});
 
+	// Run 52099747919: a hung download ate the job's whole time, so npm had the version and GitHub no release.
+	for (const name of ["stage-github-release", "smoke-test-binaries"]) {
+		it(`${name} tries a download that fails or hangs a second time, within the job's own limit`, () => {
+			const job = jobs[name];
+			const [first, second, ...rest] = job.steps.filter((s) => s.uses?.startsWith("actions/download-artifact@"));
+			assert.equal(rest.length, 0);
+			assert.equal(first["continue-on-error"], true);
+			assert.equal(second["continue-on-error"], undefined);
+			assert.deepEqual(second.with, first.with);
+			for (const [outcome, runs] of [["success", false], ["failure", true], ["cancelled", true]])
+				assert.equal(evaluateExpression(bare(second.if), { steps: { [first.id]: { outcome } } }), runs, outcome);
+			assert.ok(first["timeout-minutes"] + second["timeout-minutes"] < job["timeout-minutes"]);
+		});
+	}
+
 	it("publish-npm exposes the dispatched run id from its find step", () => {
 		const job = jobs["publish-npm"];
 		const match = /^\$\{\{\s*steps\.([\w-]+)\.outputs\.run_id\s*\}\}$/.exec(job.outputs?.run_id ?? "");
