@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.27-7] - 2026-12-27
 
 ### Breaking Changes
 
@@ -9,6 +9,8 @@
 ### Changed
 
 ### Fixed
+
+- With compact updates switched on, the connection stays open when Claude thinks and then calls a tool, now also in real turns ([#9858](https://github.com/code-yeongyu/senpi/pull/9858))
 
 ### Removed
 

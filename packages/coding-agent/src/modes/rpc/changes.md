@@ -1,3 +1,21 @@
+## 2026-12-27 - Block metadata is read by field, whatever else its record carries (senpi#9853)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/compact-seeded-block.ts`: `plainFields` picks the fields a metadata record may set on its block. `timesTheEnd` checks that no other block field is set, and no longer that the record has no further keys.
+
+### Why
+
+- The session addresses each record with its id. The key check of #9854 refused every such record, and the fold copied the id into the block.
+
+### Why an extension could not handle it
+
+- The compact state folds the engine's records before any client or extension sees them.
+
+### Expected merge conflict zones
+
+- LOW: `timesTheEnd` and the `message_block_metadata` case of `foldSeededBlock`.
+
 ## 2026-12-27 - A host is signalled only after an exact proof right before the signal (senpi#9845)
 
 ### What changed
