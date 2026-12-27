@@ -1,3 +1,25 @@
+## 2026-12-27 - A long reply no longer goes to every client in full with every update (oh-my-openagent#18035)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/session-event-writer-compaction.ts`, `packages/coding-agent/src/modes/rpc/session-event-writer.ts`: `text_*` and `thinking_*` updates carry the message so far once, in `message`; `assistantMessageEvent.partial` is `null` there. `toolcall_*` keep both.
+- `packages/coding-agent/src/modes/rpc/socket-event-fanout.ts`: a message above 64 KB is written whole only as often as its size allows at 4 KB/ms, at the latest after a second. Meanwhile it waits, and a newer one turns it into its change alone, as for a slow peer. `finish()` ends that wait before a connection closes; `flush()` does not. Each session on a connection has its own newest update and its own wait, and updates of other sessions may pass a waiting one; any other record sends it out first.
+- `packages/coding-agent/src/modes/rpc/socket-event-queue.ts`, `packages/coding-agent/src/modes/rpc/session-event-writer-destinations.ts`, `packages/coding-agent/src/modes/rpc/json-pieces.ts`: a queued update holds its record. Its text is built when it is written whole; until then its size is estimated.
+- `packages/coding-agent/src/modes/rpc/compact-admission-routing.ts`: builds the text where compact routing reads it.
+- `packages/coding-agent/src/modes/rpc/session-event-writer-connections.ts`: `flushConnection` uses `finish()`, so `packages/coding-agent/src/modes/rpc/session-event-writer-lanes.ts` no longer exports `settleActors`.
+
+### Why
+
+- One reply with 1,300 thinking blocks sent 13 GB to one client, and a host grew to 28 GB.
+
+### Why an extension could not handle it
+
+- It is the host's own wire and its queues.
+
+### Expected merge conflict zones
+
+- MEDIUM: `SocketEventSinkActor.drain` and `SessionEventWriterDestinations.deliver`.
+
 ## 2026-12-27 - A host that is shutting down is not taken for gone after a clock step (senpi#9680)
 
 ### What changed

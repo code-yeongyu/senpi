@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.27-17] - 2026-12-27
 
 ### Breaking Changes
 
@@ -9,6 +9,8 @@
 ### Changed
 
 ### Fixed
+
+- `eval` cells are faster in large and freshly cloned repositories: looking for the files a cell wrote no longer reads the whole checkout again each time ([#9899](https://github.com/code-yeongyu/senpi/pull/9899))
 
 ### Removed
 

@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.27-17] - 2026-12-27
 
 ### Breaking Changes
 
@@ -9,6 +9,9 @@
 ### Changed
 
 ### Fixed
+
+- A host needs far less memory while a long reply streams, and sends clients the whole message only now and then once it is large ([#9883](https://github.com/code-yeongyu/senpi/pull/9883))
+- `/import` of a session whose folder no longer exists leaves no copy behind when it is declined, and stores the session once when it is continued in the current folder ([#9896](https://github.com/code-yeongyu/senpi/pull/9896))
 
 ### Removed
 
