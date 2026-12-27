@@ -128,24 +128,10 @@ export function normalizeSessionName(value: string): string | undefined {
 	return name.length > 0 ? name : undefined;
 }
 
-interface ParseArgsOptions {
-	grokNeoEnabled?: boolean;
-	booleanExtensionFlags?: ReadonlySet<string>;
-}
-
-/** `--listen` names the RPC listener only in these modes; otherwise it is an extension's flag. */
-function selectsListener(args: Args): boolean {
-	return args.mode === "rpc" || args.hand === true || args.headless === true;
-}
-
-export function parseArgs(args: string[], options: ParseArgsOptions = {}): Args {
-	const result = readArgs(args, options, false);
-	// The mode may follow `--listen` (senpi#9697). The two meanings of the flag take the next argument
-	// differently, so the line is read again instead of moving the value out of `unknownFlags`.
-	return selectsListener(result) && result.unknownFlags.has("listen") ? readArgs(args, options, true) : result;
-}
-
-function readArgs(args: string[], options: ParseArgsOptions, listenerSelected: boolean): Args {
+export function parseArgs(
+	args: string[],
+	options: { grokNeoEnabled?: boolean; booleanExtensionFlags?: ReadonlySet<string> } = {},
+): Args {
 	const grokNeoEnabled = options.grokNeoEnabled ?? isGrokNeoEnabled();
 	const result: Args = {
 		messages: [],
@@ -375,7 +361,7 @@ function readArgs(args: string[], options: ParseArgsOptions, listenerSelected: b
 			if (value !== undefined && !value.startsWith("--")) i++;
 			if (value !== undefined && isToolRuntimeKind(value)) result.toolRuntime = value;
 			else result.diagnostics.push({ type: "error", message: "--tool-runtime must be in-process or child" });
-		} else if (arg === "--listen" && (listenerSelected || selectsListener(result))) {
+		} else if (arg === "--listen" && (result.mode === "rpc" || result.hand || result.headless)) {
 			const value = args[i + 1];
 			if (value === undefined || value.startsWith("--")) {
 				result.diagnostics.push({ type: "error", message: "--listen requires a value" });
