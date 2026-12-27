@@ -6,7 +6,7 @@
 import { existsSync } from "node:fs";
 import { mkdir, readdir, rm, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createHostDaemonPaths } from "../../../src/modes/rpc/host-daemon-paths.ts";
 import { gcHostEndpoints } from "../../../src/modes/rpc/host-gc.ts";
 import {
@@ -64,43 +64,50 @@ const KEPT = { removed: [], kept: ["parked_work"] };
 const REMOVED = { removed: ["socket_absent"], kept: [] };
 
 describe.skipIf(process.platform === "win32")("gc and the work a killed host left behind", () => {
-	it("keeps a killed host's cut turn through gc and through another host's ensure, and the next host reopens it", async () => {
-		const model = await HeldAnthropicModel.start();
-		tracked.models.push(model);
-		const qa = endpointScratch("gpw", model.origin);
-		await realHost(qa, qa.legacy);
-		const client = await JsonlPeer.connect(qa.legacy);
-		tracked.peers.push(client);
-		const opened = await client.request({
-			id: "open",
-			type: "open_session",
-			cwd: qa.cwd,
-			retain_on_disconnect: true,
-		});
-		const { durableSessionId } = opened.data as { durableSessionId: string };
-		client.send({ id: "p", type: "prompt", sessionId: openedSessionId(opened), message: "work" });
-		await model.requested;
-		const death = await killEndpointUnclean(qa.legacy, qa.agentDir);
-		tracked.internalDirs.push(...death.internalDirs);
-		const { dir } = createHostDaemonPaths({ socket: qa.legacy, agentDir: qa.agentDir });
+	describe("a host killed in the middle of a turn", () => {
+		let qa: EndpointScratch;
+		let dir: string;
+		let durableSessionId: string;
 
-		expect(await gcHostEndpoints(qa.agentDir)).toEqual({
-			removed: [],
-			kept: [{ socket: qa.legacy, dir, reason: "parked_work" }],
-		});
-		// The pass this ensure schedules has finished when `realHost` returns.
-		await realHost(qa, qa.shard);
-		expect(existsSync(handoverParkedDir(dir))).toBe(true);
+		beforeEach(async () => {
+			const model = await HeldAnthropicModel.start();
+			tracked.models.push(model);
+			qa = endpointScratch("gpw", model.origin);
+			dir = createHostDaemonPaths({ socket: qa.legacy, agentDir: qa.agentDir }).dir;
+			await realHost(qa, qa.legacy);
+			const client = await JsonlPeer.connect(qa.legacy);
+			tracked.peers.push(client);
+			const opened = await client.request({
+				id: "open",
+				type: "open_session",
+				cwd: qa.cwd,
+				retain_on_disconnect: true,
+			});
+			({ durableSessionId } = opened.data as { durableSessionId: string });
+			client.send({ id: "p", type: "prompt", sessionId: openedSessionId(opened), message: "work" });
+			await model.requested;
+			const death = await killEndpointUnclean(qa.legacy, qa.agentDir);
+			tracked.internalDirs.push(...death.internalDirs);
+		}, 180_000);
 
-		await realHost(qa, qa.legacy);
-		const next = await JsonlPeer.connect(qa.legacy);
-		tracked.peers.push(next);
-		const back = await next.waitFor(
-			(record) => record.type === "session_opened" && record.durableSessionId === durableSessionId,
-			60_000,
-		);
-		expect(back.durableSessionId).toBe(durableSessionId);
-	}, 180_000);
+		it("keeps its turn through gc and through another host's ensure, and the next host reopens it", async () => {
+			expect(await gcHostEndpoints(qa.agentDir)).toEqual({
+				removed: [],
+				kept: [{ socket: qa.legacy, dir, reason: "parked_work" }],
+			});
+			// The pass this ensure schedules has finished when `realHost` returns.
+			await realHost(qa, qa.shard);
+			expect(existsSync(handoverParkedDir(dir))).toBe(true);
+
+			await realHost(qa, qa.legacy);
+			const next = await JsonlPeer.connect(qa.legacy);
+			tracked.peers.push(next);
+			const back = await next.waitFor(
+				(record) => record.type === "session_opened" && record.durableSessionId === durableSessionId,
+			);
+			expect(back.durableSessionId).toBe(durableSessionId);
+		});
+	});
 
 	it.each([
 		["whose turn had ended", { records: [lifecycle(ID, 2)] }],
