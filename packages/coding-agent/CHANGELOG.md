@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.27-6] - 2026-12-27
 
 ### Breaking Changes
 
@@ -9,6 +9,8 @@
 ### Changed
 
 ### Fixed
+
+- `host stop`, also with `--force`, signals only a process that is provably the host its registration names, and refuses otherwise. It can't end a terminal that an older version started, or, on macOS under Node, any terminal ([#9856](https://github.com/code-yeongyu/senpi/pull/9856))
 
 ### Removed
 

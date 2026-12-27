@@ -1,5 +1,24 @@
 # changes
 
+## 2026-12-27 - A process's exact start stamp (senpi#9845)
+
+### What changed
+
+- `packages/coding-agent/src/utils/process-start-identity.ts`: `recordExactStart` and `matchesExactStart`.
+- `packages/coding-agent/src/utils/process-identity.ts`: `DaemonPidFile` has an optional `exactStart`; the macOS reader also returns the microseconds of a start.
+
+### Why
+
+- To tell apart two processes that wore one pid.
+
+### Why an extension could not handle it
+
+- The record is written before any session exists.
+
+### Expected merge conflict zones
+
+- LOW: `parseDaemonPidFile` and `darwinSysctlReader`.
+
 ## 2026-12-25 - Windows shell resolution: first non-launcher match, a re-probed start and a WSL failure hint (senpi#9497)
 
 ### What changed

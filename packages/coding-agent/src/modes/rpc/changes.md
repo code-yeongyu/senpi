@@ -1,3 +1,23 @@
+## 2026-12-27 - A host is signalled only after an exact proof right before the signal (senpi#9845)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/host-signal-proof.ts` (new): `provesHost` compares the kernel's own start stamp, or, where there is none to compare, looks whether the process writes the endpoint's log; `signalProven` takes the proof and signals at once.
+- `packages/coding-agent/src/modes/rpc/host-stop.ts`, `host-stop-all.ts`, `host-stop-drain.ts`, `host-predecessor-drain.ts`, `host-legacy.ts`, `host-ensure-stop.ts` and `host-ensure-unanswered.ts` signal through it. `signalGeneration` is gone. A refused stop takes back its own stop intent and nobody else's (`announceStopIntent` in `host-stop-intent.ts`).
+- `packages/coding-agent/src/modes/rpc/host-ensure-start.ts` and `host-successor.ts` record `exactStart`; `host-daemon-registration.ts` passes it on from `provenOwner`.
+
+### Why
+
+- A start time compared with a tolerance is good enough to read a record by, and not to signal by.
+
+### Why an extension could not handle it
+
+- Hosts are started, recorded and stopped outside any session.
+
+### Expected merge conflict zones
+
+- LOW: the end of `stopHostLocked`, `stopAllGenerations`, and the last lines of `drainHost`.
+
 ## 2026-12-27 - A thinking block takes its end time after its end (senpi#9853)
 
 ### What changed
