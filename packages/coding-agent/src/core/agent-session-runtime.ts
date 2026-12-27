@@ -930,25 +930,28 @@ export class AgentSessionRuntime {
 				copyFileSync(resolvedPath, destinationPath, constants.COPYFILE_EXCL);
 			}
 
-			let sessionManager: SessionManager;
+			let sessionManager: SessionManager | undefined;
 			try {
 				sessionManager = SessionManager.open(destinationPath, sessionDir, cwdOverride);
 				await assertSessionCwdExists(sessionManager, this.cwd);
+				await this.teardownCurrent("resume", sessionManager.getSessionFile(), sessionManager.getSessionId());
+				await this.apply(
+					await this.createRuntime({
+						cwd: sessionManager.getCwd(),
+						agentDir: this.services.agentDir,
+						sessionManager,
+						sessionStartEvent: { type: "session_start", reason: "resume", previousSessionFile },
+						launchProfile: replacementLaunchProfile(this._launchProfile),
+					}),
+				);
 			} catch (error) {
-				// A session that cannot be opened here is not stored either, or every further try would add a copy.
+				// A session that cannot be opened or applied here is not stored either, and its runtime must not keep
+				// the copy locked or its blob folder alive: every further try would add a copy.
+				sessionManager?.dispose();
+				await sessionManager?.whenBlobsReleased();
 				if (!sourceAlreadyStored) await rm(destinationPath, { force: true });
 				throw error;
 			}
-			await this.teardownCurrent("resume", sessionManager.getSessionFile(), sessionManager.getSessionId());
-			await this.apply(
-				await this.createRuntime({
-					cwd: sessionManager.getCwd(),
-					agentDir: this.services.agentDir,
-					sessionManager,
-					sessionStartEvent: { type: "session_start", reason: "resume", previousSessionFile },
-					launchProfile: replacementLaunchProfile(this._launchProfile),
-				}),
-			);
 		});
 		if (result.cancelled) return result;
 		await this.finishSessionReplacement();
