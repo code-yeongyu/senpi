@@ -10676,7 +10676,8 @@ export class InteractiveMode {
 			return;
 		}
 
-		const reloadBox = new Container();
+		const typed: string[] = [];
+		const reloadBox = Object.assign(new Container(), { handleInput: (data: string) => void typed.push(data) });
 		const borderColor = (s: string) => theme.fg("border", s);
 		reloadBox.addChild(new DynamicBorder(borderColor));
 		reloadBox.addChild(new Spacer(1));
@@ -10701,6 +10702,7 @@ export class InteractiveMode {
 			this.editorContainer.clear();
 			this.editorContainer.addChild(editor);
 			this.ui.setFocus(editor);
+			for (const data of typed) editor.handleInput?.(data);
 			this.ui.requestRender();
 		};
 
