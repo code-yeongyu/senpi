@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.27-10] - 2026-12-27
 
 ### Breaking Changes
 
@@ -9,6 +9,9 @@
 ### Changed
 
 ### Fixed
+
+- Setting the system clock on Linux no longer lets a second process open a session that is still in use ([#9868](https://github.com/code-yeongyu/senpi/pull/9868))
+- Taking over a session signals only a process that provably holds it, and refuses otherwise ([#9868](https://github.com/code-yeongyu/senpi/pull/9868))
 
 ### Removed
 

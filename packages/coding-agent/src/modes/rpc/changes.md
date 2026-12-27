@@ -1,3 +1,22 @@
+## 2026-12-27 - A host that is shutting down is not taken for gone after a clock step (senpi#9680)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/host-ensure-stop.ts`, `packages/coding-agent/src/modes/rpc/host-stop-drain.ts`: `resolvePidFileOwnership` and `exitedNow` ask the kernel start stamp first.
+- `packages/coding-agent/src/modes/rpc/session-held.ts`: the start of every holder is read for the daemon's own generations, because a holder proven by its stamp no longer has it read on the way.
+
+### Why
+
+- Both compared wall-clock start times, which move when the clock is set.
+
+### Why an extension could not handle it
+
+- Host lifecycle runs before and outside any session.
+
+### Expected merge conflict zones
+
+- LOW: the holder probe in `sessionHeldCheck`.
+
 ## 2026-12-25 - Record normalization skips change bookkeeping the writer never reads (senpi#9867)
 
 ### What changed
