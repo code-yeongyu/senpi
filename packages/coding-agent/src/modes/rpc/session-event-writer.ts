@@ -6,13 +6,18 @@ import { observeLifecycleDelivery } from "./lifecycle-delivery.ts";
 import { declarationReply } from "./compact-negotiation.ts";
 import type { RpcHostLifecycleEvent, RpcOpenQueuedEvent } from "./rpc-types.ts";
 import type { SecretInputRoute } from "./secret-input-requests.ts";
-import type { RpcRecord } from "./session-event-writer-compaction.ts";
+import { type RpcRecord, withoutRepeatedMessage } from "./session-event-writer-compaction.ts";
 import { RecordLine, SessionEventWriterDestinations } from "./session-event-writer-destinations.ts";
 import { causeOfRecord } from "./session-status.ts";
 import { isCorrelatedReply } from "./socket-peer-recovery.ts";
 
 export type { SessionEventWriterConnection } from "./session-event-connection.ts";
 export { MAX_SHARED_STDIO_QUEUE_BYTES, MAX_SHARED_STDIO_QUEUE_RECORDS } from "./session-event-writer-lanes.ts";
+
+/** A session record the writer hands on: the JSON-normalized object it was given. */
+function isRpcRecord(value: unknown): value is RpcRecord {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
 
 /**
  * Process-wide stdout scheduler for multi-session RPC mode.
@@ -23,11 +28,6 @@ export { MAX_SHARED_STDIO_QUEUE_BYTES, MAX_SHARED_STDIO_QUEUE_RECORDS } from "./
  * by itself: coalescing records from different sessions would obscure the
  * scheduling boundary and violate D9.
  */
-/** A session record the writer hands on: the JSON-normalized object it was given. */
-function isRpcRecord(value: unknown): value is RpcRecord {
-	return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 export class SessionEventWriter extends SessionEventWriterDestinations {
 	secretInputRoute(sessionId: string, sealed = false): SecretInputRoute {
 		return this.secretPresentations.route(sessionId, sealed);
@@ -41,7 +41,7 @@ export class SessionEventWriter extends SessionEventWriterDestinations {
 		if (declarationReply(value, undefined) === undefined) return true;
 		if (this.sealedSessions.has(sessionId)) return false;
 		const targetId = this.connectionContext.getStore();
-		const normalized = normalizeJsonValue(value, { trackChanged: false }).value;
+		const normalized = normalizeJsonValue(withoutRepeatedMessage(value), { trackChanged: false }).value;
 		if (!isRpcRecord(normalized)) throw new TypeError("a session record must be a JSON object");
 		const record = normalized;
 		const isTargeted = this.isTargetedRecord(record);

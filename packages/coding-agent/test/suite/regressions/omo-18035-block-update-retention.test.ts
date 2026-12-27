@@ -71,10 +71,10 @@ function expectLinear(lines: string[], records: Line[]): void {
 		]).flat(),
 	);
 	expect(updates.at(-1)?.message?.content).toHaveLength(BLOCKS);
-	expect(updates.at(-1)?.assistantMessageEvent?.partial?.content).toHaveLength(BLOCKS);
-	// One whole message twice (message and partial), one small record per event, and what was in flight at the start.
+	expect(updates.at(-1)?.assistantMessageEvent?.partial).toBeNull();
+	// One whole message, one small record per event, and what was in flight at the start.
 	const bytes = lines.reduce((total, line) => total + Buffer.byteLength(line), 0);
-	expect(bytes).toBeLessThan(BLOCKS * (2 * SIGNATURE.length + 2 * 1024));
+	expect(bytes).toBeLessThan(BLOCKS * (SIGNATURE.length + 2 * 1024));
 }
 
 it("replays a message of many blocks to a late peer with every event and one whole message", async () => {
