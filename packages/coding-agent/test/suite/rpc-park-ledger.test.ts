@@ -14,7 +14,7 @@ it("reserves a claimed profile's replacement slot before another profile can tak
 		ledger.finish("a");
 		ledger.replace("a", build);
 		expect(await ledger.park("e", build)).toBe("full");
-		await vi.advanceTimersByTimeAsync(0);
+		await vi.advanceTimersByTimeAsync(15);
 		expect(await ledger.park("a", build)).toBe("already_parked");
 		expect(builds).toBe(5);
 	} finally {
@@ -32,9 +32,27 @@ it("joins a scheduled replacement without building the same profile twice", asyn
 		ledger.finish("a");
 		ledger.replace("a", build);
 		await ledger.park("a", build);
-		await vi.advanceTimersByTimeAsync(0);
+		await vi.advanceTimersByTimeAsync(15);
 		expect(builds).toBe(2);
 		expect(await ledger.park("a", build)).toBe("already_parked");
+	} finally {
+		await ledger.stop();
+	}
+});
+
+it("starts a replacement build on its own timer, not before it", async () => {
+	let builds = 0;
+	const build = async () => ({ sessionId: "rpc-" + String(++builds), durableSessionId: "durable-" + String(builds) });
+	const ledger = new HostParkLedger(async () => {});
+	try {
+		await ledger.park("a", build);
+		ledger.take("a");
+		ledger.finish("a");
+		ledger.replace("a", build);
+		await vi.advanceTimersByTimeAsync(15 - 1);
+		expect(builds).toBe(1);
+		await vi.advanceTimersByTimeAsync(1);
+		expect(builds).toBe(2);
 	} finally {
 		await ledger.stop();
 	}

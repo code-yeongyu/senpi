@@ -427,3 +427,65 @@ it("answers an owner's extension_request once while the claim is still in progre
 	release.resolve();
 	expect(await claiming).toMatchObject({ success: true, data: { sessionId: "rpc-1" } });
 });
+
+it("keeps model, thinking, permission, telemetry and open records in the claiming client's order", async () => {
+	await using host = await parkClaimHost();
+	expect(
+		await host.request({ type: "set_client_info", width: 120, capabilities: ["extension_events"] }),
+	).toMatchObject({ success: true });
+	expect(await host.request({ type: "subscribe_sessions", include_workers: true })).toMatchObject({
+		success: true,
+	});
+	expect(await host.request({ type: "park_session", cwd: host.cwd })).toMatchObject({
+		success: true,
+		data: { state: "parked" },
+	});
+	const model = host.harnesses[0].models[1];
+	const claimPark = host.registry.claimPark.bind(host.registry);
+	vi.spyOn(host.registry, "claimPark").mockImplementation(async (...args) => {
+		const claimed = await claimPark(...args);
+		const entry = host.registry.peek("rpc-1");
+		await host.harnesses[0].session.setSessionModel(model, { source: "rpc" });
+		host.harnesses[0].session.setSessionThinkingLevel("high", { source: "rpc" });
+		entry?.runtime?.setPermissionPreset("ask");
+		return claimed;
+	});
+	host.records.length = 0;
+	expect(
+		await host.request({
+			type: "claim_session",
+			cwd: host.cwd,
+			telemetry: { consent: "granted" },
+		}),
+	).toMatchObject({
+		success: true,
+		data: {
+			sessionId: "rpc-1",
+			permissionPreset: "ask",
+			state: { model: { id: "second" }, thinkingLevel: "high" },
+		},
+	});
+	await host.writer.flush();
+	const owner = host.records
+		.filter((record) => record.connection === "owner")
+		.map((record) => {
+			if (record.type === "session_status") {
+				const listed = record.model;
+				const id =
+					typeof listed === "object" && listed !== null && "id" in listed
+						? String((listed as { id: unknown }).id)
+						: String(listed);
+				return "status:" + id + ":" + String(record.thinkingLevel);
+			}
+			if (record.type === "response") return "response:" + String(record.command);
+			return String(record.type);
+		});
+	expect(owner).toEqual([
+		"status:second:medium",
+		"status:second:medium",
+		"status:second:high",
+		"session_opened",
+		"status:second:high",
+		"response:claim_session",
+	]);
+});

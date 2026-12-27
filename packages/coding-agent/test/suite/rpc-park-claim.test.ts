@@ -29,7 +29,7 @@ it("claims the already built runtime, with ordinary open ownership and reply, th
 	]);
 	expect(await host.router.releaseConnection("owner")).toEqual([]);
 	expect(host.registry.list()[0].attachments).toBe(0);
-	await vi.advanceTimersByTimeAsync(0);
+	await vi.advanceTimersByTimeAsync(15);
 	expect(await host.request({ type: "park_session", ...profile })).toMatchObject({
 		data: { state: "already_parked" },
 	});

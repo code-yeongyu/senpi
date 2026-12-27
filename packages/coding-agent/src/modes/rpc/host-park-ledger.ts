@@ -3,6 +3,8 @@ import type { OpenRpcSession } from "./session-registry.ts";
 /** Speculation is bounded independently of the unlimited in-process session registry. */
 const MAX_PARKS = 4;
 const PARK_TTL_MS = 60_000;
+/** Let the claim reply and a first command reach the loop before the replacement build starts. */
+const PARK_REPLACEMENT_DELAY_MS = 15;
 
 interface Park {
 	readonly ready: Promise<void>;
@@ -11,6 +13,7 @@ interface Park {
 	expiry?: ReturnType<typeof setTimeout>;
 	claim?: PromiseWithResolvers<void>;
 	closing?: Promise<void>;
+	released?: boolean;
 }
 
 interface ScheduledReplacement {
@@ -24,8 +27,10 @@ export class HostParkLedger {
 	private readonly replacements = new Map<string, ScheduledReplacement>();
 	private stopped = false;
 	private readonly close: (opened: OpenRpcSession) => Promise<void>;
-	constructor(close: (opened: OpenRpcSession) => Promise<void>) {
+	private readonly fence: ((opened: OpenRpcSession) => void) | undefined;
+	constructor(close: (opened: OpenRpcSession) => Promise<void>, fence?: (opened: OpenRpcSession) => void) {
 		this.close = close;
+		this.fence = fence;
 	}
 
 	get size(): number {
@@ -34,11 +39,11 @@ export class HostParkLedger {
 
 	async park(
 		key: string,
-		build: () => Promise<OpenRpcSession>,
+		build: (released: () => boolean) => Promise<OpenRpcSession>,
 		owner?: string,
 	): Promise<"parked" | "already_parked" | "full"> {
 		const existing = this.parks.get(key);
-		if (existing && !existing.claim && !existing.closing) {
+		if (existing && !existing.claim && !existing.closing && !existing.released) {
 			await existing.ready;
 			return "already_parked";
 		}
@@ -57,13 +62,13 @@ export class HostParkLedger {
 		// Reserved before build's first await: a second request joins, never starts another runtime.
 		this.parks.set(key, park);
 		try {
-			park.opened = await build();
-			if (!this.stopped) {
+			park.opened = await build(() => park.released === true);
+			if (!this.stopped && !park.released) {
 				park.expiry = setTimeout(() => void this.retire(key, park), PARK_TTL_MS);
 				park.expiry.unref?.();
 			}
 			ready.resolve();
-			if (this.stopped) await this.retire(key, park);
+			if (this.stopped || park.released) await this.retire(key, park);
 			return "parked";
 		} catch (cause) {
 			this.parks.delete(key);
@@ -75,7 +80,7 @@ export class HostParkLedger {
 	/** A claim never waits for a build, and consumes the ready park synchronously. */
 	take(key: string): OpenRpcSession | undefined {
 		const park = this.parks.get(key);
-		if (this.stopped || !park?.opened || park.claim || park.closing) return undefined;
+		if (this.stopped || !park?.opened || park.claim || park.closing || park.released) return undefined;
 		clearTimeout(park.expiry);
 		park.claim = Promise.withResolvers<void>();
 		return park.opened;
@@ -87,7 +92,12 @@ export class HostParkLedger {
 		park?.claim?.resolve();
 	}
 
-	replace(key: string, build: () => Promise<OpenRpcSession>, owner?: string, connected?: () => boolean): void {
+	replace(
+		key: string,
+		build: (released: () => boolean) => Promise<OpenRpcSession>,
+		owner?: string,
+		connected?: () => boolean,
+	): void {
 		if (this.stopped || this.replacements.has(key)) return;
 		const timer = setTimeout(() => {
 			this.replacements.delete(key);
@@ -95,36 +105,26 @@ export class HostParkLedger {
 			void this.park(key, build, owner).catch((cause: unknown) => {
 				process.stderr.write(`senpi rpc replacement park failed: ${String(cause)}\n`);
 			});
-		}, 0);
+		}, PARK_REPLACEMENT_DELAY_MS);
 		timer.unref?.();
 		this.replacements.set(key, { timer, owner });
 	}
 
-	/** Retires the unclaimed parks and scheduled replacements of one connection. */
-	async releaseOwner(owner: string): Promise<void> {
+	/** Fences one connection's parks and replacements synchronously; accepted builds and closes keep going in the ledger. */
+	releaseOwner(owner: string): void {
 		for (const [key, replacement] of this.replacements) {
 			if (replacement.owner !== owner) continue;
 			clearTimeout(replacement.timer);
 			this.replacements.delete(key);
 		}
-		await Promise.all(
-			[...this.parks].map(async ([key, park]) => {
-				if (park.owner !== owner) return;
-				const currentClaim = (): PromiseWithResolvers<void> | undefined => park.claim;
-				const claim = currentClaim();
-				if (claim !== undefined) {
-					await claim.promise;
-					return;
-				}
-				await park.ready.catch(() => {});
-				const claimed = currentClaim();
-				if (claimed !== undefined) {
-					await claimed.promise;
-					return;
-				}
-				await this.retire(key, park);
-			}),
-		);
+		for (const [key, park] of this.parks) {
+			if (park.owner !== owner) continue;
+			park.released = true;
+			clearTimeout(park.expiry);
+			if (park.opened !== undefined) this.fence?.(park.opened);
+			if (park.claim !== undefined || park.opened === undefined) continue;
+			void this.retire(key, park);
+		}
 	}
 
 	/** Fences new builds synchronously; every build already accepted is closed when it finishes. */

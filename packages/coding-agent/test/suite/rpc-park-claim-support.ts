@@ -25,11 +25,13 @@ export async function parkClaimHost(
 	const exited = Promise.withResolvers<void>();
 	let buildGate: PromiseWithResolvers<void> | undefined;
 	let builds = 0;
+	const buildWaiters = new Set<() => void>();
 	const registry = new RpcSessionRegistry({
 		agentDir: cwd,
 		onSizeChange: (size) => sizes.push(size),
 		createRuntime: async (options) => {
 			builds++;
+			for (const waiter of [...buildWaiters]) waiter();
 			await buildGate?.promise;
 			await new ProjectTrustStore(options.agentDir).set(options.cwd, true);
 			const h = await createHarness({
@@ -92,6 +94,17 @@ export async function parkClaimHost(
 		exited: exited.promise,
 		get builds() {
 			return builds;
+		},
+		waitForBuild(count = 1): Promise<void> {
+			if (builds >= count) return Promise.resolve();
+			return new Promise<void>((resolve) => {
+				const check = (): void => {
+					if (builds < count) return;
+					buildWaiters.delete(check);
+					resolve();
+				};
+				buildWaiters.add(check);
+			});
 		},
 		holdBuilds() {
 			buildGate = Promise.withResolvers<void>();

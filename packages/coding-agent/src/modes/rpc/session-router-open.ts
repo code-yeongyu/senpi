@@ -89,6 +89,8 @@ export async function open(
 		readonly park?: (opened: OpenRpcSession) => void;
 		/** The connection that owns a parked session and supplies its binding capabilities. */
 		readonly parkOwner?: string;
+		/** Whether the parking connection has already fenced this park before the open finished. */
+		readonly parkReleased?: () => boolean;
 		/** A successor's reopen of a session that was live on its predecessor; never set from the wire. */
 		readonly continued?: boolean;
 		/** No connection asked for this open: it counts no attachment (the successor's restore). */
@@ -175,6 +177,7 @@ export async function open(
 		const entry = host.registry.getForCommand(openedSession.sessionId, "open_session");
 		if (!opened.attached && options?.contextOverlay !== undefined) entry.contextOverlay = options.contextOverlay;
 		if (options?.park && options.parkOwner !== undefined) entry.parkOwner = options.parkOwner;
+		if (options?.park && options.parkReleased?.() === true) entry.parkClosed = true;
 		const state = entry.worker?.snapshot?.state;
 		await retirement?.check(entry.runtime?.session.sessionId ?? state?.sessionId ?? entry.durableSessionId);
 		// The runtime has now published its own lease. Recheck before attaching or replying,

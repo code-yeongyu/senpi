@@ -30,20 +30,16 @@ function profileKey(profile: RpcSessionLaunchProfile, owner: string | undefined)
 	]);
 }
 
+/** Recently retired park handles kept for a late extension_request's unknown_session answer. */
+const MAX_RETIRED_PARK_SESSIONS = 64;
+
 /** Same open, host-context merge, kind, media and binding; no owner and no publication. */
 async function buildPark(
 	host: RouterContext,
 	command: ParkCommand,
 	owner: string | undefined,
-	background = false,
+	released?: () => boolean,
 ): Promise<OpenRpcSession> {
-	if (background) {
-		// Let the claim reply reach the client and a first command enter the loop before this build takes CPU.
-		const deadline = Date.now() + 15;
-		do {
-			await new Promise<void>((resolve) => setImmediate(resolve));
-		} while (Date.now() < deadline);
-	}
 	let opened: OpenRpcSession | undefined;
 	const response = await outsideCommand(() =>
 		host.writer.connectionContext.outside(() =>
@@ -54,6 +50,7 @@ async function buildPark(
 						opened = result;
 					},
 					...(owner === undefined ? {} : { parkOwner: owner }),
+					...(released === undefined ? {} : { parkReleased: released }),
 				}),
 			),
 		),
@@ -65,6 +62,11 @@ async function buildPark(
 
 /** Quiet teardown: speculation never owes a public terminal record or a handover park. */
 export async function closePark(host: RouterContext, opened: OpenRpcSession): Promise<void> {
+	host.retiredParkSessions.add(opened.sessionId);
+	if (host.retiredParkSessions.size > MAX_RETIRED_PARK_SESSIONS) {
+		const oldest = host.retiredParkSessions.values().next().value;
+		if (oldest !== undefined) host.retiredParkSessions.delete(oldest);
+	}
 	const entry = host.registry.peek(opened.sessionId);
 	if (entry !== undefined) entry.parkClosed = true;
 	const claim = tryClaimClose(host, opened.sessionId, { drainAttachments: true });
@@ -80,7 +82,7 @@ export async function parkSession(host: RouterContext, command: ParkCommand): Pr
 	if ("type" in profile) return { ...profile, command: command.type } as RpcResponse;
 	try {
 		const key = profileKey(profile, owner);
-		const state = await host.parks.park(key, () => buildPark(host, command, owner), owner);
+		const state = await host.parks.park(key, (released) => buildPark(host, command, owner, released), owner);
 		if (host.draining || host.drainExitRequested) return error(command.id, command.type, "host_draining");
 		return { id: command.id, type: "response", command: command.type, success: true, data: { state } };
 	} catch (cause) {
@@ -217,7 +219,7 @@ async function claimReady(
 				kind: command.kind,
 				context: command.context,
 			};
-			host.parks.replace(key, () => buildPark(host, replacement, owner, true), owner, connected);
+			host.parks.replace(key, (released) => buildPark(host, replacement, owner, released), owner, connected);
 		}
 	}
 }

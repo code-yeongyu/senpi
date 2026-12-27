@@ -93,9 +93,15 @@ export async function createRpcSessionBinding(
 		if (entry.speculative || entry.parkClaiming === true) {
 			if (entry.parkClosed) return;
 			const type = Reflect.get(record, "type");
-			if (type === "extension_event") writer.enqueueParkedExtensionEvent(sessionId, entry.parkOwner, record);
-			else if (type === "response") writer.enqueueParkedReply(sessionId, entry.parkOwner, record);
-			return;
+			if (type === "extension_event") {
+				writer.enqueueParkedExtensionEvent(sessionId, entry.parkOwner, record);
+				return;
+			}
+			if (type === "response") {
+				writer.enqueueParkedReply(sessionId, entry.parkOwner, record);
+				return;
+			}
+			if (entry.speculative) return;
 		}
 		toolSpans.observe(record);
 		const canonical = pairing?.take(record);

@@ -69,7 +69,8 @@ function admitted(host: RouterContext, command: RpcCommand, end?: DormantEnd): P
 		command.type === "extension_request" &&
 		"sessionId" in command &&
 		command.sessionId !== undefined &&
-		speculative === undefined
+		speculative === undefined &&
+		host.retiredParkSessions.has(command.sessionId)
 	)
 		return Promise.resolve(error(command.id, command.type, "unknown_session"));
 	const parkedHidden = speculative?.speculative === true || speculative?.parkClaiming === true;
