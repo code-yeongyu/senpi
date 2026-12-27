@@ -1,3 +1,21 @@
+## 2026-12-27 - A thinking block takes its end time after its end (senpi#9853)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/compact-seeded-block.ts`: an ended thinking block accepts one `message_block_metadata` with `endedAt` and nothing but `startedAt` beside it.
+
+### Why
+
+- The agent loop sends it right after `thinking_end`. Refusing it ended the compact state of the epoch, and the next checkpoint closed every compact connection that observes the session.
+
+### Why an extension could not handle it
+
+- The reducer runs inside the RPC host's acceptance lane.
+
+### Expected merge conflict zones
+
+- LOW: `compact-seeded-block.ts` is a fork file.
+
 ## 2026-12-26 - Host gc keeps the work a killed host left behind (senpi#9728)
 
 ### What changed

@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.27-5] - 2026-12-27
 
 ### Breaking Changes
 
@@ -8,7 +8,12 @@
 
 ### Changed
 
+- The question tool's parameter `required` is now `answerRequired` (`answer_required` for GPT models). Calls and stored questions with the old name keep their meaning ([#9852](https://github.com/code-yeongyu/senpi/pull/9852))
+
 ### Fixed
+
+- Kimi K3 no longer calls the question tool with empty arguments because of a parameter's name ([#9852](https://github.com/code-yeongyu/senpi/pull/9852))
+- RPC connections with compact updates no longer close after a Claude turn that thinks and then calls a tool ([#9854](https://github.com/code-yeongyu/senpi/pull/9854))
 
 ### Removed
 

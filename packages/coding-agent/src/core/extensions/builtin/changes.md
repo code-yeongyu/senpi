@@ -1,3 +1,22 @@
+## 2026-12-27 - The question tool has no parameter named `required` (senpi#9850)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/ask-user/params.ts`: the parameter is `answerRequired` (Claude form) and `answer_required` (Codex form); `ANSWER_REQUIRED` holds both names.
+- `packages/coding-agent/src/core/extensions/builtin/ask-user/schema.ts`: `withPresentNames` and `answerRequired` read a call under either name. `packages/coding-agent/src/core/extensions/builtin/ask-user/tool.ts` and `packages/coding-agent/src/core/extensions/builtin/ask-user/resume.ts` use them.
+
+### Why
+
+- Kimi K3 takes a property named `required` for the schema's own list and calls the tool with no arguments.
+
+### Why an extension could not handle it
+
+- This is the builtin extension that owns the tool.
+
+### Expected merge conflict zones
+
+- LOW: the last parameter of both forms, and `toCanonical`.
+
 ## 2026-12-14 - Multi-select answers report the user's note beside the picks (senpi#8211)
 
 ### What changed
