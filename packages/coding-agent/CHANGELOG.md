@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.27-8] - 2026-12-27
 
 ### Breaking Changes
 
@@ -9,6 +9,8 @@
 ### Changed
 
 ### Fixed
+
+- With many sessions on one MCP server, a refresh of its tool list sends one request instead of one per session ([#9862](https://github.com/code-yeongyu/senpi/pull/9862))
 
 ### Removed
 
