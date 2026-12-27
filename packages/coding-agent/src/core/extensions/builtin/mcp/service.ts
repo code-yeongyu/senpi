@@ -25,6 +25,7 @@ import { adoptMcpCachedServer, legacyMcpCacheIdentity } from "./catalog-cache-ad
 import { seedCatalogProblem, seedCatalogToCachedServer, selectServerCatalog } from "./catalog-seed.ts";
 import { loadMcpConfig, mergeExtensionMcpServers, visitSpawnableMcpServers } from "./config.ts";
 import { type McpConfigGeneration, mcpConnectionIdentity, resolveWantedMcpGenerations } from "./config-generation.ts";
+import { folderFreeHash } from "./config-identity.ts";
 import type { McpServerDeclaredConfig, ResolvedMcpConfig, ResolvedMcpServer } from "./config-schema.ts";
 import type { ServerConnection } from "./connection.ts";
 import type { ServerConnectionStateChangedEvent } from "./connection-types.ts";
@@ -1083,7 +1084,11 @@ export class McpService {
 							cache,
 							agentDir: options.agentDir,
 							serverName: name,
-							current: { configHash: identity, credentialIdentity },
+							current: {
+								configHash: identity,
+								folderFreeHash: folderFreeHash(generation.config, identity, options.agentDir),
+								credentialIdentity,
+							},
 							legacy: () => legacyMcpCacheIdentity(generation.config, name, options),
 						})
 					: undefined;
