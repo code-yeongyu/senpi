@@ -190,8 +190,8 @@ for (const provider of ["openai", "chatgpt-subscription"] as const) {
 	}
 }
 
-// #8834: the local level must not leak into the Responses request.
-it.each(["gpt-6.3-astra", "gpt-6.3-astra-fast"] as const)("sends persistent as disabled for %s", async (id) => {
+// #8834: the local level must not leak into the Responses request. #9837: it runs as max until the real mode is built.
+it.each(["gpt-6.3-astra", "gpt-6.3-astra-fast"] as const)("sends persistent as max for %s", async (id) => {
 	const model = getModel("openai", id);
 	let payload: unknown;
 	const result = await streamSimple(
@@ -211,7 +211,7 @@ it.each(["gpt-6.3-astra", "gpt-6.3-astra-fast"] as const)("sends persistent as d
 			},
 		},
 	).result();
-	expect(payload, result.errorMessage).toMatchObject({ reasoning: { effort: "disabled" } });
+	expect(payload, result.errorMessage).toMatchObject({ reasoning: { effort: "max" } });
 });
 
 describe("GPT-6.3 Astra Ultrafast", () => {
