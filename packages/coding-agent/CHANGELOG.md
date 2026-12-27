@@ -1,14 +1,21 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.27] - 2026-12-27
 
 ### Breaking Changes
 
 ### Added
 
+- `ctx.streamConversationFork(question)` lets an extension ask a question on top of the conversation at the prompt-cache price of a turn, without adding to the conversation ([#9600](https://github.com/code-yeongyu/senpi/issues/9600))
+
 ### Changed
 
 ### Fixed
+
+- On the Claude subscription, the output of a finished eval cell is sent to the model once per request, not again in the completion notice after a peek ([#9713](https://github.com/code-yeongyu/senpi/pull/9713))
+- A compaction summary reads the conversation from the prompt cache instead of paying for all of it again, on Claude subscriptions, and on the Anthropic API and Chat Completions providers while the conversation still holds its old tool output ([#9600](https://github.com/code-yeongyu/senpi/issues/9600))
+- Sandboxed memory reflection can resolve `$file` references when the trusted launcher attests the host-owned directory ancestors that Linux reports with the overflow UID ([#9823](https://github.com/code-yeongyu/senpi/issues/9823), [#9827](https://github.com/code-yeongyu/senpi/pull/9827)).
+- A file that changes inside a skill's folder, such as a log, no longer reloads the open sessions. `SKILL.md`, Markdown skills directly in the skills folder and ignore files still do ([#9838](https://github.com/code-yeongyu/senpi/pull/9838))
 
 ### Removed
 

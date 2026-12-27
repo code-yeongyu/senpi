@@ -1,3 +1,21 @@
+## 2026-12-25 - `forkSession` stream option (senpi#9600)
+
+### What changed
+
+- `packages/ai/src/types.ts`: `StreamOptions.forkSession` marks an auxiliary request that is the session's conversation plus a last message and must not become part of it.
+
+### Why
+
+- A provider that keeps the conversation in a session of its own has to answer such a request from a fork of that session. The messages alone do not tell it so.
+
+### Why an extension could not handle it
+
+- The option type belongs to the package.
+
+### Expected merge conflict zones
+
+- LOW: `StreamOptions` next to `streamKind`.
+
 ## 2026-11-30 - Store the Chat Completions Google signature separately
 
 ### What changed

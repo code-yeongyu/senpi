@@ -1,3 +1,21 @@
+## 2026-12-25 - `pi-messages` leaves out a user message's `repeatableText` (senpi#9713)
+
+### What changed
+
+- `packages/ai/src/api/pi-messages.ts`: `withoutRequestHints` removes `details.repeatableText` from user messages, next to `retainedAnswers`.
+
+### Why
+
+- A converted cell notice now carries the declaration. This adapter forwards messages as they are, and the hint is not part of the wire.
+
+### Why an extension could not handle it
+
+- The adapter builds the request body.
+
+### Expected merge conflict zones
+
+- LOW: `withoutRequestHints` in `pi-messages.ts`.
+
 ## 2026-12-27 - Claude on Bedrock drops or recovers from thinking bound elsewhere (senpi#9829)
 
 ### What changed

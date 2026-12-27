@@ -1,3 +1,21 @@
+## 2026-12-25 - `sendableReasoning` is exported (senpi#9600)
+
+### What changed
+
+- `packages/agent/src/agent-loop.ts`: exports `sendableReasoning`, the level a request is sent at.
+
+### Why
+
+- A request that repeats a turn outside the loop has to raise thinking-off on a thinking-only model the same way.
+
+### Why an extension could not handle it
+
+- The rule lives in the agent loop.
+
+### Expected merge conflict zones
+
+- LOW: the declaration of `sendableReasoning`.
+
 ## 2026-12-25 - The bundled shell's content is checked against the pin (senpi#9560)
 
 ### What changed

@@ -1,3 +1,81 @@
+## 2026-12-27 - `IGNORE_FILE_NAMES` is exported (senpi#9835)
+
+### What changed
+
+- `packages/coding-agent/src/core/skill-discovery.ts`: the list of ignore files is exported.
+
+### Why
+
+- The configuration watcher must watch the same files that discovery reads.
+
+### Why an extension could not handle it
+
+- The watcher is a builtin extension; it imports the list from here.
+
+### Expected merge conflict zones
+
+- LOW: the constant's line.
+
+## 2026-12-26 - Recognize host-attested directory ancestors in a Linux user namespace (senpi#9827)
+
+### What changed
+
+- `packages/coding-agent/src/core/config-reference-file.ts`: when a directory ancestor has the kernel overflow UID in a single-ID Linux user namespace, require its exact path and device/inode in the trusted launcher's manifest. File and symlink ownership checks do not use this exception.
+
+### Why
+
+- During sandboxed memory reflection, a host root directory can appear to have the same UID as an unrelated owner. Rejecting both prevented legitimate `$file` references from resolving (senpi#9823).
+
+### Why an extension could not handle it
+
+- The core reference reader checks ownership while walking the path, before the provider receives a value.
+
+### Expected merge conflict zones
+
+- LOW: `checkOwner` and its call sites in `walk` and `readConfigReferenceFile`.
+
+## 2026-12-25 - A question on top of the conversation, sent like a turn (senpi#9600)
+
+### What changed
+
+- `packages/coding-agent/src/core/conversation-fork.ts`: `streamConversationFork` sends a question after the conversation through the agent's own stream function, with the prompt, tools, reasoning level and hooks of a turn. It refuses Cursor models, which continue a conversation of their own by session id. The question can be a function that writes it from the messages as they are sent.
+- `packages/coding-agent/src/core/agent-session.ts`: backs `ctx.streamConversationFork`. The steps a turn's messages go through before a request moved into `_requestMessages`, which the turn and the fork share. The fork runs the `context` handlers as a projection, so they do not take it for a turn.
+- `packages/coding-agent/src/core/session-manager.ts`: `copyContextMessage` copies a message object with its entry identity. The fork sends copies, because an idle session swaps long strings out of its own messages.
+- `packages/coding-agent/src/core/prompt-cache-prefix-request.ts`: exports `loopReasoning` for it.
+- `packages/coding-agent/src/core/egress/wire.ts`: `forkSession` goes to the hand, which holds the provider's session.
+
+### Why
+
+- A request reads a turn's prompt cache only when tools, reasoning level and messages all match, and only the session knows how a turn's request is put together.
+
+### Why an extension could not handle it
+
+- The agent state, the request steps and the stream function are private to the session.
+
+### Expected merge conflict zones
+
+- MEDIUM: `_installAgentNextTurnRefresh` in `agent-session.ts`.
+- LOW: the context actions in `agent-session.ts`, the option list in `egress/wire.ts`.
+
+## 2026-12-25 - A message can declare text that another message repeats (senpi#9713)
+
+### What changed
+
+- `packages/coding-agent/src/core/repeated-text.ts` (new): `projectRepeatedText` replaces a text that a message declares in `details.repeatableText` with a line naming its source, when an earlier message of the same list carries the identical text. Only a provider lane calls it.
+- `packages/coding-agent/src/core/messages.ts`: `convertToLlm` carries a custom message's declaration over to the user message it becomes. It shortens nothing.
+
+### Why
+
+- A peek of a finished eval cell and the cell's completion notice carried the same output, and every later request sent both.
+
+### Why an extension could not handle it
+
+- The conversion of a custom message drops its `details`, so a lane could not see the declaration of a notice.
+
+### Expected merge conflict zones
+
+- LOW: the `custom` case of `convertToLlm` in `messages.ts`.
+
 ## 2026-12-27 - The session hold helper is private again (senpi#9686)
 
 ### What changed

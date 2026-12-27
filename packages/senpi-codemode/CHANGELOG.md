@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.27] - 2026-12-27
 
 ### Breaking Changes
 
@@ -9,6 +9,8 @@
 ### Changed
 
 ### Fixed
+
+- A detached cell's peek result and completion notice declare the output they carry, so a provider lane can send it once ([#9713](https://github.com/code-yeongyu/senpi/pull/9713))
 
 ### Removed
 

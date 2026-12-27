@@ -1,3 +1,21 @@
+## 2026-12-25 - `ctx.streamConversationFork` (senpi#9600)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/types.ts`, `packages/coding-agent/src/core/extensions/runner.ts`: a new optional context method that asks a question on top of the conversation exactly as the next turn would send it. It is absent when the host does not provide it.
+
+### Why
+
+- An extension that rebuilt the request itself missed the turn's prompt cache.
+
+### Why an extension could not handle it
+
+- The method is part of the public extension context.
+
+### Expected merge conflict zones
+
+- LOW: next to `getPromptCachePrefixRequest` in both files.
+
 ## 2026-12-26 - Expose read-only `pi.getToolSearchCatalog()` on `ExtensionAPI` (senpi#9784)
 
 ### What changed

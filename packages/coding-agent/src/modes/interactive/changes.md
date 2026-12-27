@@ -1,3 +1,21 @@
+## 2026-12-25 - An empty compaction progress text clears the preview (senpi#9600)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: a `compaction_progress` event with an empty `text` clears the preview instead of being ignored.
+
+### Why
+
+- The text of a dropped first summary attempt stayed in front of the summary that replaced it.
+
+### Why an extension could not handle it
+
+- The preview belongs to the interactive mode.
+
+### Expected merge conflict zones
+
+- LOW: the `compaction_progress` case.
+
 ## 2026-12-25 - A streamed answer is parsed for Mermaid only when it has a fence (senpi#9707)
 
 ### What changed

@@ -1,3 +1,21 @@
+## 2026-12-25 - `RepeatableText` is exported (senpi#9713)
+
+### What changed
+
+- `packages/coding-agent/src/index.ts`: exports the type `RepeatableText`.
+
+### Why
+
+- The codemode package declares repeatable text and shares the type.
+
+### Why an extension could not handle it
+
+- The package entry point decides what extensions can import.
+
+### Expected merge conflict zones
+
+- LOW: the `core/messages.ts` export line in `index.ts`.
+
 ## 2026-11-18 - Claude account selection can break weekly-reset ties (#6970)
 
 ### What changed

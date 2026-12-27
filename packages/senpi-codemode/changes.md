@@ -1,5 +1,23 @@
 # senpi-codemode fork changes
 
+## 2026-12-25 - Cell messages declare the output they carry (senpi#9713)
+
+### What changed
+
+- `packages/senpi-codemode/src/tool/repeatable-cell-output.ts` (new), `detached-eval-result.ts`, `detached-cell-notification.ts` and `packages/senpi-codemode/src/extension/eval-notifier.ts`: a peek or stop result and the completion notice say in `details.repeatableText` where they hold the cell's output. A notice about several cells declares each one.
+
+### Why
+
+- The Claude subscription lane then sends the output of a finished cell once per request.
+
+### Why an extension could not handle it
+
+- This is the extension.
+
+### Expected merge conflict zones
+
+- LOW: `buildDetachedCellNotification` and `createDetachedControlResult`.
+
 ## 2026-12-25 - One Windows tree kill for the worker and the host, and it reports failures (senpi#9446)
 
 ### What changed
