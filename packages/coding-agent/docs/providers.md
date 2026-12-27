@@ -603,6 +603,23 @@ OAuth credentials are also stored here after `/login` and managed automatically.
 
 ## Provider Specific Config
 
+### OpenAI persistent reasoning
+
+With an OpenAI API key, select `gpt-6.3-astra` or `gpt-6.3-astra-fast` and run `/efforts persistent`.
+Senpi supports this beta on `openai-responses`, not through ChatGPT sign-in or Azure.
+
+**A turn can run for hours and cost more than `max`.** [OpenAI's persistent reasoning mode](https://developers.openai.com/api/docs/guides/persistent-reasoning#using-persistent-reasoning)
+uses a 24-hour deadline and a server-run clock instead of a fixed reasoning effort. The deadline
+is not a spending limit. To switch back to a fixed effort, run `/efforts max`.
+
+Time spent waiting for tools counts toward the deadline. [Returning a tool result keeps the original
+deadline](https://developers.openai.com/api/docs/guides/persistent-reasoning#manage-a-deadline-across-requests).
+A new user turn after a final answer starts a fresh window.
+
+If Senpi recognizes a server rejection of the mode or clock before any output, it retries with `max`
+and notifies you once per session. Your saved level stays `persistent`. An expired deadline does not
+trigger this fallback.
+
 ### Azure OpenAI
 
 ```bash

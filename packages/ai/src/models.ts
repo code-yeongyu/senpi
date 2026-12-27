@@ -1398,10 +1398,11 @@ const GPT_6_NO_NONE_EFFORT_MODEL_IDS = ["gpt-6-astra", "gpt-6.1-sol", "gpt-6.2-a
 /** Infer documented OpenAI reasoning controls only when generated metadata is absent. */
 export function inferOpenAIThinkingLevelMap<TApi extends Api>(model: Model<TApi>): ThinkingLevelMap | undefined {
 	if (model.api === "openai-responses" && (model.id === "gpt-6.3-astra" || model.id === "gpt-6.3-astra-fast")) {
-		// OpenAI's persistent mode is not an effort: it takes a deadline and the clock tool. Until that is built, the level
-		// runs as max (senpi#9837).
+		// The Responses adapter translates this mode, never sending it as an effort (senpi#9837).
+		// Keep explicit mappings authoritative, including a veto of the fallback level.
 		const map: ThinkingLevelMap = model.thinkingLevelMap ?? GPT_6_ASTRA_THINKING_LEVEL_MAP;
-		return { persistent: map.max === undefined ? "max" : map.max, ...map };
+		const siwc = (model.compat as OpenAIResponsesCompat | undefined)?.siwc;
+		return { persistent: siwc || map.max === null ? null : "persistent", ...map };
 	}
 	if (model.thinkingLevelMap !== undefined) return model.thinkingLevelMap;
 	if (

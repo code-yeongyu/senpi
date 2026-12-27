@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { Agent } from "@earendil-works/pi-agent-core";
+import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import type { Api, Model } from "@earendil-works/pi-ai/compat";
 import { streamSimple } from "@earendil-works/pi-ai/compat";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -618,13 +619,13 @@ describe("reasoning builtin extension (/reasoning + /efforts)", () => {
 	});
 
 	// =====================================================================
-	// persistent runs as max until OpenAI's mode is built (senpi#9837)
+	// Only an actual provider fallback warrants a notice (senpi#9837).
 	// =====================================================================
 
 	it.each([
 		{ name: "chosen twice", restart: false },
 		{ name: "already set when the session starts", restart: true },
-	])("says once per session that persistent runs as max: $name", async ({ restart }) => {
+	])("reports a persistent refusal once, never on selection: $name", async ({ restart }) => {
 		const { harness, notify, model } = await createReasoningHarness({ modelId: "gpt-6.3-astra" });
 		model.api = "openai-responses";
 		const notices = () =>
@@ -638,6 +639,18 @@ describe("reasoning builtin extension (/reasoning + /efforts)", () => {
 		harness.session.setThinkingLevel("high");
 		harness.session.setThinkingLevel("persistent");
 
+		const runner = harness.getExtensionRunner();
+		await runner.emitMessageEnd({ type: "message_end", message: fauxAssistantMessage("ok") });
+		expect(notices()).toHaveLength(0);
+		for (const timestamp of [1, 2]) {
+			await runner.emitMessageEnd({
+				type: "message_end",
+				message: {
+					...fauxAssistantMessage("done"),
+					diagnostics: [{ type: "persistent_reasoning_fallback", timestamp }],
+				},
+			});
+		}
 		expect(harness.session.thinkingLevel).toBe("persistent");
 		expect(notices()).toEqual([[expect.any(String), "info"]]);
 	});

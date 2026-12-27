@@ -1,0 +1,231 @@
+import { Type } from "typebox";
+import { expect, it } from "vitest";
+import { streamSimple } from "../src/api/openai-responses.ts";
+import { getSupportedThinkingLevels } from "../src/models.ts";
+import type { Message, Model, SimpleStreamOptions } from "../src/types.ts";
+import { normalizeContext } from "../src/utils/transcript.ts";
+import { catalogModel } from "./catalog-model.ts";
+
+// senpi#9837: capture the SDK's serialized requests, including the continuation after a local tool.
+const astra = catalogModel(
+	"openai",
+	"openai-responses",
+	(model) =>
+		model.compat?.supportsConfigurationUpdate === true && getSupportedThinkingLevels(model).includes("persistent"),
+	"persistent reasoning and configuration updates",
+);
+const user = { role: "user", content: "Check the schedule", timestamp: 1 } as const;
+const tool = { name: "schedule", description: "Read schedule", parameters: Type.Object({}) };
+const refusal = { code: "unsupported_parameter", param: "reasoning.experimental", message: "Not available" };
+// Synthetic values, with the four server item shapes from OpenAI's example:
+// https://developers.openai.com/api/docs/guides/persistent-reasoning#read-timing-items
+const deadline = { type: "reasoning_deadline", id: "d1", reason: "activated", deadline: "2026-12-28T00:00:00Z" };
+const clock = { type: "clock_call", id: "c1", call_id: "clock1" };
+const timing = [
+	deadline,
+	{ type: "current_time_reminder", id: "t1", current_time: "2026-12-27T00:00:00Z" },
+	clock,
+	{ type: "clock_call_output", id: "c2", call_id: "clock1", output: "2026-12-27T00:00:01Z" },
+];
+
+function sse(events: unknown[]): Response {
+	return new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join("") + "data: [DONE]\n\n", {
+		headers: { "content-type": "text/event-stream" },
+	});
+}
+
+function completed(output: unknown[] = []): Response {
+	return sse([
+		...output.map((item, output_index) => ({ type: "response.output_item.done", output_index, item })),
+		{ type: "response.completed", response: { status: "completed", output } },
+	]);
+}
+
+function fixture(...responses: Response[]) {
+	const bodies: { input: unknown[]; reasoning?: unknown; tools?: unknown[] }[] = [];
+	const fetch: typeof globalThis.fetch = async (url, init) => {
+		bodies.push(await new Request(url, init).json());
+		return responses.shift() ?? completed();
+	};
+	const send = (messages: Message[], options: SimpleStreamOptions = {}, model: Model<"openai-responses"> = astra) =>
+		streamSimple(model, normalizeContext({ messages, tools: [tool] }), {
+			apiKey: "dummy",
+			reasoning: "persistent",
+			...options,
+			fetch,
+		}).result();
+	return { bodies, send };
+}
+
+it("replays hosted timing in order around reasoning and a local tool, only to the originating model", async () => {
+	const reasoning = { type: "reasoning", id: "rs_1", encrypted_content: "opaque", summary: [] };
+	const call = { type: "function_call", id: "fc_1", call_id: "local", name: tool.name, arguments: "{}" };
+	const output = [deadline, reasoning, ...timing.slice(1), call];
+	const answer = {
+		type: "message",
+		id: "msg_1",
+		role: "assistant",
+		phase: "final_answer",
+		status: "completed",
+		content: [{ type: "output_text", text: "Done", annotations: [] }],
+	};
+	const { send, bodies } = fixture(completed(output), completed([answer]));
+	const first = await send([user]);
+	expect(first.stopReason).toBe("toolUse");
+	expect(first.content.filter((block) => block.type === "toolCall")).toEqual([
+		{ type: "toolCall", name: tool.name, id: "local|fc_1", arguments: {} },
+	]);
+	const history: Message[] = [
+		user,
+		first,
+		{
+			role: "toolResult",
+			toolCallId: "local|fc_1",
+			toolName: tool.name,
+			content: [{ type: "text", text: "free" }],
+			isError: false,
+			timestamp: 2,
+		},
+	];
+	const second = await send(history);
+	const replay = [...output, { type: "function_call_output", call_id: "local", output: "free" }];
+	expect(bodies[1]?.input.slice(1)).toEqual(replay);
+	history.push(second, { ...user, timestamp: 3 });
+	await send(history);
+	expect(bodies[2]?.input.slice(1, -1)).toEqual([...replay, answer]);
+	// Repeat the settings, not a configuration_update that would reset the deadline.
+	// https://developers.openai.com/api/docs/guides/persistent-reasoning#manage-a-deadline-across-requests
+	for (const request of [bodies[1], bodies[2]]) {
+		expect(request).toMatchObject({
+			store: false,
+			include: ["reasoning.encrypted_content"],
+			reasoning: { experimental: { persistent: { deadline: "24h" } } },
+			tools: [{ type: "function", name: tool.name }, { type: "clock" }],
+		});
+		expect(request).not.toHaveProperty("reasoning.effort");
+	}
+	await send(history, {}, { ...astra, provider: "other" });
+	expect(bodies[3]?.input).not.toContainEqual(clock);
+});
+
+it("honors switches into and out of persistent even with an earlier cached effort", async () => {
+	const { send, bodies } = fixture();
+	const update = (effort: string): Message => ({ role: "configurationUpdate", effort, content: [], timestamp: 1 });
+	await send([update("low"), user, update("persistent"), user], { reasoning: "high" });
+	expect(bodies[0]?.reasoning).toMatchObject({ experimental: { persistent: { deadline: "24h" } } });
+	expect(bodies[0]?.reasoning).not.toHaveProperty("effort");
+	expect(bodies[0]?.input).toMatchObject([{ role: "user" }, { role: "user" }]);
+	await send([update("high"), user]);
+	expect(bodies[1]?.reasoning).toMatchObject({ effort: "high" });
+	expect(bodies[1]?.tools).toMatchObject([{ type: "function" }]);
+});
+
+it("honors an explicit effort mapping instead of enabling the beta", async () => {
+	const { send, bodies } = fixture();
+	await send([user], {}, { ...astra, thinkingLevelMap: { ...astra.thinkingLevelMap, persistent: "high" } });
+	expect(bodies[0]?.reasoning).toMatchObject({ effort: "high" });
+	expect(bodies[0]?.tools).toMatchObject([{ type: "function" }]);
+});
+
+it("does not send the clock on Sign in with ChatGPT even when the API model supports it", async () => {
+	const { send, bodies } = fixture();
+	await send([user], {}, { ...astra, compat: { ...astra.compat, siwc: true } });
+	expect(bodies[0]?.reasoning).toMatchObject({ effort: "max" });
+	expect(bodies[0]?.tools).not.toContainEqual({ type: "clock" });
+});
+
+it("removes only the clock from allowed_tools on a structured refusal", async () => {
+	const requests: unknown[] = [];
+	const result = await streamSimple(
+		astra,
+		normalizeContext({
+			messages: [user],
+			tools: [tool, { ...tool, name: "inactive" }],
+			activeToolNames: [tool.name],
+		}),
+		{
+			apiKey: "dummy",
+			reasoning: "persistent",
+			fetch: async (url, init) => {
+				requests.push(await new Request(url, init).json());
+				return requests.length === 1 ? Response.json({ error: refusal }, { status: 400 }) : completed();
+			},
+		},
+	).result();
+	expect(result.stopReason, result.errorMessage).toBe("stop");
+	const local = { type: "function", name: tool.name };
+	expect(requests).toMatchObject([
+		{ tool_choice: { type: "allowed_tools", tools: [local, { type: "clock" }] } },
+		{ tool_choice: { type: "allowed_tools", tools: [local] }, reasoning: { effort: "max" } },
+	]);
+});
+
+it.each([
+	[
+		"deadline",
+		() => Response.json({ error: { message: "Unknown parameter: reasoning.experimental" } }, { status: 400 }),
+	],
+	["clock", () => sse([{ type: "error", code: "invalid_value", message: "Unsupported tool: clock" }])],
+	["stream parameter", () => sse([{ type: "error", ...refusal }])],
+] as const)("continues at max on a %s refusal without resending timing or losing local tools", async (_, refuse) => {
+	const { send, bodies } = fixture(completed(timing), refuse());
+	const prior = await send([user]);
+	const result = await send([user, prior, user]);
+	expect(result.stopReason, result.errorMessage).toBe("stop");
+	expect(bodies).toHaveLength(3);
+	expect(bodies[1]?.input).toContainEqual(clock);
+	expect(bodies[2]?.reasoning).toEqual({ effort: "max", summary: "auto" });
+	expect(bodies[2]?.tools).toMatchObject([{ type: "function", name: tool.name }]);
+	expect(bodies[2]?.input).toMatchObject([{ role: "user" }, { role: "user" }]);
+	expect(result.diagnostics).toMatchObject([{ type: "persistent_reasoning_fallback" }]);
+});
+
+it.each([
+	"Invalid input",
+	"Persistent reasoning deadline exceeded",
+	"Unsupported function: clockwork",
+	"Invalid value: 'bad'. Supported values are: 'function', 'clock'.",
+	"Unknown parameter: tools[0].parameters.properties.clock",
+])("does not retry an unrelated 400: %s", async (message) => {
+	const { send, bodies } = fixture(Response.json({ error: { message } }, { status: 400 }));
+	expect((await send([user])).stopReason).toBe("error");
+	expect(bodies).toHaveLength(1);
+});
+
+// https://developers.openai.com/api/docs/guides/persistent-reasoning#handle-an-expired-deadline
+it("surfaces an expired deadline without starting another attempt at max", async () => {
+	const { send, bodies } = fixture(
+		sse([
+			{
+				type: "response.incomplete",
+				response: { status: "incomplete", incomplete_details: { reason: "reasoning_deadline_exceeded" } },
+			},
+		]),
+	);
+	const result = await send([user]);
+	expect(result.stopReason).toBe("error");
+	expect(result.rawStopReason).toBe("incomplete.reasoning_deadline_exceeded");
+	expect(bodies).toHaveLength(1);
+});
+
+it("does not retry a refusal after a local tool was emitted", async () => {
+	const { send, bodies } = fixture(
+		sse([
+			{
+				type: "response.output_item.done",
+				output_index: 0,
+				item: { type: "function_call", id: "fc_1", call_id: "local", name: tool.name, arguments: "{}" },
+			},
+			{ type: "error", code: "unsupported_parameter", message: "Unsupported tool: clock" },
+		]),
+	);
+	expect((await send([user])).stopReason).toBe("error");
+	expect(bodies).toHaveLength(1);
+});
+
+it("does not attempt the beta again if the fallback fails", async () => {
+	const reject = () => Response.json({ error: refusal }, { status: 400 });
+	const { send, bodies } = fixture(reject(), reject());
+	expect((await send([user])).stopReason).toBe("error");
+	expect(bodies).toHaveLength(2);
+});

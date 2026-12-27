@@ -190,8 +190,9 @@ for (const provider of ["openai", "chatgpt-subscription"] as const) {
 	}
 }
 
-// #8834: the local level must not leak into the Responses request. #9837: it runs as max until the real mode is built.
-it.each(["gpt-6.3-astra", "gpt-6.3-astra-fast"] as const)("sends persistent as max for %s", async (id) => {
+// #8834, #9837: persistent is a mode, not a wire effort.
+// https://developers.openai.com/api/docs/guides/persistent-reasoning#using-persistent-reasoning
+it.each(["gpt-6.3-astra", "gpt-6.3-astra-fast"] as const)("enables persistent reasoning for %s", async (id) => {
 	const model = getModel("openai", id);
 	let payload: unknown;
 	const result = await streamSimple(
@@ -211,7 +212,14 @@ it.each(["gpt-6.3-astra", "gpt-6.3-astra-fast"] as const)("sends persistent as m
 			},
 		},
 	).result();
-	expect(payload, result.errorMessage).toMatchObject({ reasoning: { effort: "max" } });
+	expect(result.stopReason, result.errorMessage).toBe("stop");
+	expect(payload).toMatchObject({
+		store: false,
+		include: ["reasoning.encrypted_content"],
+		reasoning: { experimental: { persistent: { deadline: "24h" } } },
+		tools: [{ type: "clock" }],
+	});
+	expect(payload).not.toHaveProperty("reasoning.effort");
 });
 
 describe("GPT-6.3 Astra Ultrafast", () => {

@@ -22,6 +22,7 @@ import {
 	getContextProvenance,
 } from "../context-provenance.ts";
 import { calculateCost, inferOpenAIThinkingLevelMap, supportsConfigurationUpdate } from "../models.ts";
+import { isTimingItem, type TimingItem } from "../openai-persistent.ts";
 import { isNativeOpenAIEndpoint } from "../openai-responses-compat.ts";
 import { isVideoMimeType } from "../types.ts";
 import type {
@@ -181,6 +182,8 @@ export interface OpenAIResponsesStreamOptions {
 }
 
 export interface ConvertResponsesMessagesOptions {
+	/** The live persistent mode replaces effort updates on this request (senpi#9837). */
+	persistent?: boolean;
 	/** Request-local uploaded file IDs keyed by the original base64 payload. */
 	videoFiles?: ReadonlyMap<string, string>;
 	includeSystemPrompt?: boolean;
@@ -233,6 +236,7 @@ type AdditionalToolsInputItem = {
 
 type ResponseInputItem =
 	| OpenAIResponseInputItem
+	| TimingItem
 	| { type?: "message"; role: "user"; content: UserPart[] }
 	| ResponseCustomToolCallItem
 	| ResponseCustomToolCallOutputItem
@@ -445,9 +449,10 @@ export function convertResponsesMessages<TApi extends Api>(
 		const isLeadingSystemMessage = sourceIndex++ === 0 && msg.role === "system";
 		if (msg.role === "configurationUpdate") {
 			// Sign in with ChatGPT rejects the item; openai-responses sends the level as reasoning.effort (senpi#6607).
+			if (options?.persistent) continue;
 			if (!supportsConfigurationUpdate(model) || (model.compat as { siwc?: boolean } | undefined)?.siwc) continue;
 			const effort = msg.effort === "persistent" ? inferOpenAIThinkingLevelMap(model)?.persistent : msg.effort;
-			if (!effort) continue;
+			if (!effort || effort === "persistent") continue;
 			const previous = messages[messages.length - 1];
 			if (previous?.type === "configuration_update") {
 				messages[messages.length - 1] = {
@@ -534,12 +539,16 @@ export function convertResponsesMessages<TApi extends Api>(
 					}
 					// Signed foreign blocks with no text are intentionally dropped.
 				} else if (block.type === "providerNative") {
+					const raw = block.raw;
+					if (isSameModel && options?.persistent && isTimingItem(raw) && block.subtype === raw.type) {
+						output.push({ ...raw });
+						continue;
+					}
 					// Responses accepts its completed web_search_call output items
 					// in the next input. Keep them only on the originating route/model;
 					// encrypted/native state must never cross provider boundaries.
 					// https://developers.openai.com/api/docs/guides/conversation-state
 					// Verified against the ChatGPT subscription endpoint for senpi#3122.
-					const raw = block.raw;
 					if (
 						isSameModel &&
 						block.subtype === "web_search_call" &&
@@ -911,12 +920,14 @@ export function responsesErrorEventFailure(
 	};
 	const code = errorEvent.error?.code ?? errorEvent.code ?? errorEvent.status;
 	const message = errorEvent.error?.message || errorEvent.message || "Unknown error";
-	const failure = new Error(code == null ? message : `Error Code ${code}: ${message}`);
+	// A gateway may identify the rejected setting only in param (senpi#9837).
+	const failure = Object.assign(new Error(code == null ? message : `Error Code ${code}: ${message}`), {
+		param: errorEvent.error?.param ?? errorEvent.param,
+	});
 	return siwc
 		? Object.assign(failure, {
 				code: typeof code === "string" ? code : undefined,
 				status: errorEvent.status,
-				param: errorEvent.error?.param ?? errorEvent.param,
 			})
 		: failure;
 }
