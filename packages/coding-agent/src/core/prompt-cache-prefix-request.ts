@@ -4,6 +4,7 @@ import {
 	getCurrentSystemPrompt,
 	getCurrentTools,
 	getInitialSystemMessage,
+	inferOpenAIThinkingLevelMap,
 	type ModelsSimpleStreamOptions,
 	type ProviderHeaders,
 	type TranscriptContext,
@@ -111,7 +112,13 @@ async function buildPromptCachePrefixRequest(
 	const model = state.model;
 	if (model === undefined) return skipped("no model selected");
 	const options: ModelsSimpleStreamOptions = {};
-	const reasoning = loopReasoning(state.reasoningBaseline, state.thinkingLevel);
+	// The preview has no transcript to carry a switch into or out of persistent mode.
+	// Match the live Responses request instead of warming the old fixed-effort prefix.
+	const useLiveLevel =
+		(state.reasoningBaseline === "persistent" || state.thinkingLevel === "persistent") &&
+		model.api === "openai-responses" &&
+		inferOpenAIThinkingLevelMap(model)?.persistent === "persistent";
+	const reasoning = loopReasoning(useLiveLevel ? undefined : state.reasoningBaseline, state.thinkingLevel);
 	if (reasoning !== undefined) options.reasoning = reasoning;
 	if (state.thinkingSelection !== undefined) options.thinkingSelection = state.thinkingSelection;
 	if (agent.thinkingBudgets !== undefined) options.thinkingBudgets = agent.thinkingBudgets;

@@ -15959,6 +15959,8 @@ export class AgentSession {
 	/** A model configuration error hops only when `retry.modelConfigFallback` allows it (senpi#4282, omo#10832). */
 	private _isHardErrorFallbackEligible(message: AssistantMessage): boolean {
 		return (
+			// The turn's time is up, even if another model is available (senpi#9837).
+			message.rawStopReason !== "incomplete.reasoning_deadline_exceeded" &&
 			!message.errorMessage?.startsWith(TURN_RETRY_SUPPRESSION_PREFIX) &&
 			!this._isLocalFailure(message) &&
 			!this._isRequiredCompactionError(message) &&

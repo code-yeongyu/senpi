@@ -130,8 +130,9 @@ type MutableResponsesPayload = ResponseCreateParamsStreaming & {
 
 const websocketSessionCache = new Map<string, CachedWebSocketConnection>();
 
-/** True when tool_choice forces a specific tool or mode (anything but "auto"/"none"). */
+/** An allowlist is a restriction, not a forced choice. Never retry it by dropping tool_choice. */
 function isForcedOpenAIResponsesToolChoice(toolChoice: MutableResponsesPayload["tool_choice"] | undefined): boolean {
+	if (typeof toolChoice === "object" && toolChoice?.type === "allowed_tools") return false;
 	return toolChoice !== undefined && toolChoice !== "auto" && toolChoice !== "none";
 }
 
@@ -450,9 +451,9 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 			params = reasoningReplay.strip(params);
 			if (compat.siwc) params = shapeSiwcRequest(params);
 			const transport = compat.siwc ? "sse" : (options?.transport ?? "sse");
-			const retryAtMax = (error: unknown, webSocket = false): boolean => {
+			const retryAtMax = (error: unknown): boolean => {
 				if (options?.signal?.aborted || output.content.length > 0) return false;
-				const fallback = persistentFallback(params, error, webSocket);
+				const fallback = persistentFallback(params, error, inferOpenAIThinkingLevelMap(model)?.max);
 				if (!fallback) return false;
 				params = fallback;
 				appendAssistantMessageDiagnostic(output, { type: "persistent_reasoning_fallback", timestamp: Date.now() });
@@ -488,7 +489,7 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 						throw new Error("Request was aborted");
 					}
 
-					stream.push({ type: "done", reason: getDoneReason(output.stopReason), message: output });
+					stream.push({ type: "done", reason: getDoneReason(output), message: output });
 					stream.end();
 					return;
 				} catch (error) {
@@ -497,7 +498,7 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 					if (refusedAllowedTools) {
 						params = restrictToAllowedTools(params);
 						refusedAllowedToolsOverWebSocket = true;
-					} else if ((transport === "websocket" || startedOverWebSocket) && !retryAtMax(error, true)) {
+					} else if ((transport === "websocket" || startedOverWebSocket) && !retryAtMax(error)) {
 						throw error;
 					}
 					if (startedOverWebSocket) {
@@ -520,7 +521,7 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 					isForced: isForcedOpenAIResponsesToolChoice,
 					prime: async (result) => ({
 						...result,
-						data: await primeResponsesStream(result.data, compat.siwc === true),
+						data: await primeResponsesStream(result.data, compat.siwc === true, body),
 					}),
 					send: (
 						request: MutableResponsesPayload,
@@ -533,8 +534,12 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 							: client.responses.create(request, requestOptions).withResponse(),
 				});
 				params = sent.params;
-				if (usesPersistentReasoning(params) && !isForcedOpenAIResponsesToolChoice(params.tool_choice)) {
-					return { ...sent.result, data: await primeResponsesStream(sent.result.data, false) };
+				const choice = params.tool_choice;
+				if (
+					(typeof choice === "object" && choice?.type === "allowed_tools") ||
+					(usesPersistentReasoning(params) && !isForcedOpenAIResponsesToolChoice(choice))
+				) {
+					return { ...sent.result, data: await primeResponsesStream(sent.result.data, false, params) };
 				}
 				return sent.result;
 			};
@@ -618,14 +623,7 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 				throw new Error("Request was aborted");
 			}
 
-			if (output.stopReason === "pending") {
-				throw new Error("OpenAI Responses stream ended without a stop reason");
-			}
-			if (output.stopReason === "aborted" || output.stopReason === "error") {
-				throw new Error(output.errorMessage || "An unknown error occurred");
-			}
-
-			stream.push({ type: "done", reason: output.stopReason, message: output });
+			stream.push({ type: "done", reason: getDoneReason(output), message: output });
 			stream.end();
 		} catch (error) {
 			for (const block of output.content) {
@@ -992,9 +990,12 @@ function applyExtraBodyToResponsesParams(
 	}
 }
 
-function getDoneReason(stopReason: AssistantMessage["stopReason"]): "stop" | "length" | "toolUse" {
-	if (stopReason === "length" || stopReason === "toolUse") return stopReason;
-	return "stop";
+function getDoneReason(output: AssistantMessage) {
+	if (output.stopReason === "pending") throw new Error("OpenAI Responses stream ended without a stop reason");
+	if (output.stopReason === "aborted" || output.stopReason === "error") {
+		throw new Error(output.errorMessage || "An unknown error occurred");
+	}
+	return output.stopReason;
 }
 
 function getWebSocketConstructor(): WebSocketConstructor | null {
@@ -1315,7 +1316,9 @@ async function processWebSocketStream(
 		onStart();
 		await options?.onResponse?.({ status: 101, headers: {} }, model);
 		stream.push({ type: "start", partial: output });
-		await processResponsesStream(parseWebSocket(socket, options?.signal), output, stream, model, {
+		const events = parseWebSocket(socket, options?.signal);
+		const source = usesPersistentReasoning(params) ? await primeResponsesStream(events, false, params) : events;
+		await processResponsesStream(source, output, stream, model, {
 			siwc: model.compat?.siwc,
 			serviceTier: options?.serviceTier,
 			grammarToolInputProperties,

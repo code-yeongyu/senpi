@@ -1,4 +1,5 @@
-import type { ResponseStreamEvent } from "openai/resources/responses/responses.js";
+import type { ResponseCreateParamsStreaming, ResponseStreamEvent } from "openai/resources/responses/responses.js";
+import { rejectsPersistentSetting, usesPersistentReasoning } from "../openai-persistent.ts";
 import { primeStreamUntilContent } from "../utils/tool-choice-fallback.ts";
 import { responsesErrorEventFailure } from "./openai-responses-shared.ts";
 
@@ -27,9 +28,21 @@ function responsesEventHasContent(event: ResponseStreamEvent): boolean {
 export function primeResponsesStream(
 	stream: AsyncIterable<ResponseStreamEvent>,
 	siwc: boolean,
+	params?: ResponseCreateParamsStreaming,
 ): Promise<AsyncIterable<ResponseStreamEvent>> {
 	return primeStreamUntilContent(stream, (event) => {
 		if (event.type === "error") throw responsesErrorEventFailure(event, siwc);
+		// Only intercept a rejected admission. Leave metered failures to the normal usage recorder.
+		if (event.type === "response.failed" && params && usesPersistentReasoning(params)) {
+			const { error, usage, output } = event.response;
+			if (error && !usage && !output?.length) {
+				const failure = Object.assign(new Error(error.message), {
+					code: error.code,
+					param: "param" in error ? error.param : undefined,
+				});
+				if (rejectsPersistentSetting(params, failure)) throw failure;
+			}
+		}
 		return responsesEventHasContent(event);
 	});
 }

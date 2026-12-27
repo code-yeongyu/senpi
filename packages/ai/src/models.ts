@@ -1402,7 +1402,8 @@ export function inferOpenAIThinkingLevelMap<TApi extends Api>(model: Model<TApi>
 		// Keep explicit mappings authoritative, including a veto of the fallback level.
 		const map: ThinkingLevelMap = model.thinkingLevelMap ?? GPT_6_ASTRA_THINKING_LEVEL_MAP;
 		const siwc = (model.compat as OpenAIResponsesCompat | undefined)?.siwc;
-		return { persistent: siwc || map.max === null ? null : "persistent", ...map };
+		const persistent = map.persistent === undefined ? "persistent" : map.persistent;
+		return { ...map, persistent: siwc || map.max === null ? null : persistent };
 	}
 	if (model.thinkingLevelMap !== undefined) return model.thinkingLevelMap;
 	if (

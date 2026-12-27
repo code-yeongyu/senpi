@@ -45,7 +45,11 @@ import type {
 	TranscriptContext,
 	Usage,
 } from "../types.ts";
-import { enableAssistantCapture, pushAssistantProgress } from "../utils/assistant-capture.ts";
+import {
+	enableAssistantCapture,
+	pushAssistantCompleteBlock,
+	pushAssistantProgress,
+} from "../utils/assistant-capture.ts";
 import { splitDeferredTools } from "../utils/deferred-tools.ts";
 import type { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { shortHash } from "../utils/hash.ts";
@@ -540,6 +544,21 @@ export function convertResponsesMessages<TApi extends Api>(
 					// Signed foreign blocks with no text are intentionally dropped.
 				} else if (block.type === "providerNative") {
 					const raw = block.raw;
+					if (isSameModel && options?.persistent && block.subtype === "responses_timing_backfill") {
+						if (
+							raw &&
+							typeof raw === "object" &&
+							"index" in raw &&
+							typeof raw.index === "number" &&
+							Number.isSafeInteger(raw.index) &&
+							raw.index >= 0 &&
+							"item" in raw &&
+							isTimingItem(raw.item)
+						) {
+							output.splice(raw.index, 0, { ...raw.item });
+						}
+						continue;
+					}
 					if (isSameModel && options?.persistent && isTimingItem(raw) && block.subtype === raw.type) {
 						output.push({ ...raw });
 						continue;
@@ -1182,6 +1201,26 @@ export async function processResponsesStream<TApi extends Api>(
 		sawTerminalResponseEvent = true;
 		backfillReasoningSignatures(response.output ?? []);
 		backfillNativeImageGenerationCalls(response.output ?? []);
+		// Some gateways include timing only in the terminal output. Keep streamed tool
+		// indexes stable; insert missing items at their original positions only on replay.
+		const items: readonly (ResponseOutputItem | TimingItem)[] = response.output ?? [];
+		if (items.some(isTimingItem)) {
+			const seen = new Set<string>();
+			for (const block of output.content) {
+				if (block.type === "providerNative" && isTimingItem(block.raw)) seen.add(block.raw.id);
+			}
+			for (const [index, item] of items.entries()) {
+				if (!isTimingItem(item) || seen.has(item.id)) continue;
+				seen.add(item.id);
+				const block = {
+					type: "providerNative",
+					subtype: "responses_timing_backfill",
+					raw: { index, item },
+				} as const;
+				output.content.push(block);
+				pushAssistantCompleteBlock(stream, output.content.length - 1, block);
+			}
+		}
 		if (response?.id) {
 			output.responseId = response.id;
 		}

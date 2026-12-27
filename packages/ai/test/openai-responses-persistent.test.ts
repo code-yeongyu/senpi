@@ -1,5 +1,5 @@
 import { Type } from "typebox";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { streamSimple } from "../src/api/openai-responses.ts";
 import { getSupportedThinkingLevels } from "../src/models.ts";
 import type { Message, Model, SimpleStreamOptions } from "../src/types.ts";
@@ -41,6 +41,99 @@ function completed(output: unknown[] = []): Response {
 	]);
 }
 
+async function socketTurn(frame: unknown, options: SimpleStreamOptions = {}) {
+	const requests: unknown[] = [];
+	class Socket extends EventTarget {
+		readyState = 1;
+		constructor() {
+			super();
+			queueMicrotask(() => this.dispatchEvent(new Event("open")));
+		}
+		send(data: string) {
+			requests.push(JSON.parse(data));
+			setImmediate(() => this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(frame) })));
+		}
+		close() {
+			this.readyState = 3;
+		}
+	}
+	vi.stubGlobal("WebSocket", Socket);
+	try {
+		const stream = streamSimple(
+			{ ...astra, compat: { ...astra.compat, supportsWebSocket: true } },
+			normalizeContext({ messages: [user] }),
+			{
+				apiKey: "dummy",
+				transport: "websocket",
+				reasoning: "persistent",
+				...options,
+				fetch: async (url, init) => {
+					requests.push(await new Request(url, init).json());
+					return completed();
+				},
+			},
+		);
+		const events = [];
+		for await (const event of stream) events.push(event.type);
+		return { requests, events, result: await stream.result() };
+	} finally {
+		vi.unstubAllGlobals();
+	}
+}
+
+it("ends a WebSocket deadline expiry with an error event, never a successful stop", async () => {
+	const { events, result, requests } = await socketTurn({
+		type: "response.incomplete",
+		response: { status: "incomplete", incomplete_details: { reason: "reasoning_deadline_exceeded" } },
+	});
+	expect(result.rawStopReason).toBe("incomplete.reasoning_deadline_exceeded");
+	expect(result.stopReason).toBe("error");
+	expect(events).toEqual(["start", "error"]);
+	expect(requests).toHaveLength(1);
+});
+
+it("retries a WebSocket admission refusal at max with only one start and terminal event", async () => {
+	const { events, result, requests } = await socketTurn({ type: "error", error: refusal });
+	expect(events).toEqual(["start", "done"]);
+	expect(requests).toMatchObject([
+		{ type: "response.create", tools: [{ type: "clock" }] },
+		{ reasoning: { effort: "max" } },
+	]);
+	expect(result.diagnostics).toMatchObject([{ type: "persistent_reasoning_fallback" }]);
+});
+
+const failed = (tokens?: number) => ({
+	type: "response.failed",
+	response: {
+		status: "failed",
+		output: [],
+		error: { ...refusal, message: "Unsupported parameter: reasoning.experimental" },
+		usage: tokens ? { input_tokens: tokens, output_tokens: 0, total_tokens: tokens } : null,
+	},
+});
+
+it("preserves a metered failure without replaying the request on either transport", async () => {
+	const ws = await socketTurn(failed(123));
+	const http = fixture(sse([failed(123)]));
+	const result = await http.send([user]);
+	expect(ws.requests).toHaveLength(1);
+	expect(http.bodies).toHaveLength(1);
+	for (const message of [ws.result, result]) {
+		expect(message.stopReason).toBe("error");
+		expect(message.usage.totalTokens).toBe(123);
+	}
+});
+
+it("does not interpret a local WebSocket callback failure as a provider refusal", async () => {
+	const { result, requests } = await socketTurn(failed(), {
+		onResponse: ({ status }) => {
+			if (status === 101) throw new Error("Unsupported parameter: reasoning.experimental");
+		},
+	});
+	expect(requests).toHaveLength(1);
+	expect(result.stopReason).toBe("error");
+});
+
 function fixture(...responses: Response[]) {
 	const bodies: { input: unknown[]; reasoning?: unknown; tools?: unknown[] }[] = [];
 	const fetch: typeof globalThis.fetch = async (url, init) => {
@@ -57,7 +150,7 @@ function fixture(...responses: Response[]) {
 	return { bodies, send };
 }
 
-it("replays hosted timing in order around reasoning and a local tool, only to the originating model", async () => {
+it.each(["streamed", "terminal-only", "partial"])("replays %s timing in order", async (mode) => {
 	const reasoning = { type: "reasoning", id: "rs_1", encrypted_content: "opaque", summary: [] };
 	const call = { type: "function_call", id: "fc_1", call_id: "local", name: tool.name, arguments: "{}" };
 	const output = [deadline, reasoning, ...timing.slice(1), call];
@@ -69,7 +162,15 @@ it("replays hosted timing in order around reasoning and a local tool, only to th
 		status: "completed",
 		content: [{ type: "output_text", text: "Done", annotations: [] }],
 	};
-	const { send, bodies } = fixture(completed(output), completed([answer]));
+	const streamed = output.map((item, output_index) => ({ type: "response.output_item.done", output_index, item }));
+	const firstResponse = sse([
+		...streamed.filter(
+			({ item }) =>
+				mode === "streamed" || item === call || item === reasoning || (mode === "partial" && item === clock),
+		),
+		{ type: "response.completed", response: { status: "completed", output } },
+	]);
+	const { send, bodies } = fixture(firstResponse, completed([answer]));
 	const first = await send([user]);
 	expect(first.stopReason).toBe("toolUse");
 	expect(first.content.filter((block) => block.type === "toolCall")).toEqual([
@@ -127,37 +228,64 @@ it("honors an explicit effort mapping instead of enabling the beta", async () =>
 	expect(bodies[0]?.tools).toMatchObject([{ type: "function" }]);
 });
 
-it("does not send the clock on Sign in with ChatGPT even when the API model supports it", async () => {
-	const { send, bodies } = fixture();
-	await send([user], {}, { ...astra, compat: { ...astra.compat, siwc: true } });
-	expect(bodies[0]?.reasoning).toMatchObject({ effort: "max" });
-	expect(bodies[0]?.tools).not.toContainEqual({ type: "clock" });
-});
+it.each([astra.thinkingLevelMap, { ...astra.thinkingLevelMap, persistent: "persistent" }])(
+	"does not send the clock or a persistent effort on Sign in with ChatGPT",
+	async (thinkingLevelMap) => {
+		const { send, bodies } = fixture();
+		await send([user], {}, { ...astra, thinkingLevelMap, compat: { ...astra.compat, siwc: true } });
+		expect(bodies[0]?.reasoning).toMatchObject({ effort: "max" });
+		expect(bodies[0]?.tools).not.toContainEqual({ type: "clock" });
+	},
+);
 
-it("removes only the clock from allowed_tools on a structured refusal", async () => {
+it.each([
+	refusal,
+	{ param: "tools[2].type", message: "'clock' is not supported" },
+	{ param: "tool_choice.tools[1].type", message: "tool_choice.tools[1].type: unsupported value: 'clock'" },
+])("preserves active tools during and after a refusal of $param", async (error) => {
 	const requests: unknown[] = [];
-	const result = await streamSimple(
-		astra,
-		normalizeContext({
-			messages: [user],
-			tools: [tool, { ...tool, name: "inactive" }],
-			activeToolNames: [tool.name],
-		}),
-		{
-			apiKey: "dummy",
-			reasoning: "persistent",
-			fetch: async (url, init) => {
-				requests.push(await new Request(url, init).json());
-				return requests.length === 1 ? Response.json({ error: refusal }, { status: 400 }) : completed();
+	const send = (reasoning: "persistent" | "max") =>
+		streamSimple(
+			astra,
+			normalizeContext({
+				messages: [user],
+				tools: [tool, { ...tool, name: "inactive" }],
+				activeToolNames: [tool.name],
+			}),
+			{
+				apiKey: "dummy",
+				reasoning,
+				fetch: async (url, init) => {
+					requests.push(await new Request(url, init).json());
+					return requests.length === 1 ? Response.json({ error }, { status: 400 }) : completed();
+				},
 			},
-		},
-	).result();
+		).result();
+	const result = await send("persistent");
 	expect(result.stopReason, result.errorMessage).toBe("stop");
+	await send("max");
 	const local = { type: "function", name: tool.name };
 	expect(requests).toMatchObject([
 		{ tool_choice: { type: "allowed_tools", tools: [local, { type: "clock" }] } },
 		{ tool_choice: { type: "allowed_tools", tools: [local] }, reasoning: { effort: "max" } },
+		{ tool_choice: { type: "allowed_tools", tools: [local] }, reasoning: { effort: "max" } },
 	]);
+});
+
+it("resolves the fallback level through the model's max mapping", async () => {
+	const { send, bodies } = fixture(Response.json({ error: refusal }, { status: 400 }));
+	const model = { ...astra, thinkingLevelMap: { ...astra.thinkingLevelMap, max: "high" } };
+	await send([user], {}, model);
+	await send([user], { reasoning: "max" }, model);
+	expect(bodies[2]?.reasoning).toMatchObject({ effort: "high" });
+	expect(bodies[1]?.reasoning).toEqual(bodies[2]?.reasoning);
+});
+
+it("does not retry a local schema error whose offending value happens to be clock", async () => {
+	const error = { param: "tools[0].parameters.properties.duration.type", message: "Invalid value: 'clock'" };
+	const { send, bodies } = fixture(Response.json({ error }, { status: 400 }));
+	expect((await send([user])).stopReason).toBe("error");
+	expect(bodies).toHaveLength(1);
 });
 
 it.each([
@@ -167,6 +295,7 @@ it.each([
 	],
 	["clock", () => sse([{ type: "error", code: "invalid_value", message: "Unsupported tool: clock" }])],
 	["stream parameter", () => sse([{ type: "error", ...refusal }])],
+	["unmetered failure", () => sse([{ type: "response.created", response: { id: "resp_1" } }, failed()])],
 ] as const)("continues at max on a %s refusal without resending timing or losing local tools", async (_, refuse) => {
 	const { send, bodies } = fixture(completed(timing), refuse());
 	const prior = await send([user]);

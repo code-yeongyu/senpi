@@ -616,9 +616,9 @@ Time spent waiting for tools counts toward the deadline. [Returning a tool resul
 deadline](https://developers.openai.com/api/docs/guides/persistent-reasoning#manage-a-deadline-across-requests).
 A new user turn after a final answer starts a fresh window.
 
-If Senpi recognizes a server rejection of the mode or clock before any output, it retries with `max`
-and notifies you once per session. Your saved level stays `persistent`. An expired deadline does not
-trigger this fallback.
+If the server rejects the mode or clock before reporting work, Senpi retries with `max` and notifies
+you once per session. Your saved level stays `persistent`. When the deadline expires, Senpi stops
+the turn instead of retrying at `max` or switching to a backup model.
 
 ### Azure OpenAI
 

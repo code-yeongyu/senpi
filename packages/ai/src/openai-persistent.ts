@@ -44,38 +44,58 @@ export function usesPersistentReasoning(params: ResponseCreateParamsStreaming): 
 	return typeof experimental === "object" && experimental !== null && "persistent" in experimental;
 }
 
-/** Only an admission refusal, never a deadline expiry, a transport failure or a partially served turn. */
-export function persistentFallback(
-	params: ResponseCreateParamsStreaming,
-	error: unknown,
-	webSocket = false,
-): ResponseCreateParamsStreaming | undefined {
-	if (!usesPersistentReasoning(params) || !(error instanceof Error)) return undefined;
-	if (!webSocket && !isRequestRefusal(error) && !("status" in error && error.status === 422)) return undefined;
+/** An indexed error must point to the hosted clock, not a similarly named function or schema field. */
+function targetsClock(params: ResponseCreateParamsStreaming, param: string): boolean {
+	const match = /^(tool_choice\.)?tools(?:\[(\d+)\]|\.(\d+))(?:\.type)?$/.exec(param);
+	if (!match) return false;
+	const choice = params.tool_choice;
+	const tools = match[1]
+		? typeof choice === "object" && choice?.type === "allowed_tools"
+			? choice.tools
+			: undefined
+		: params.tools;
+	return tools?.[Number(match[2] ?? match[3])]?.type === "clock";
+}
+
+export function rejectsPersistentSetting(params: ResponseCreateParamsStreaming, error: Error): boolean {
 	const param = "param" in error && typeof error.param === "string" ? error.param : "";
 	const code = "code" in error && typeof error.code === "string" ? error.code : "";
 	// Gateways often list valid tools after the offending value. A function schema can also
 	// contain a field named "clock"; neither is a rejection of the hosted tool.
-	const [message] = error.message.split(/supported values|allowed values|expected one of/i);
+	const message = error.message.split(/supported values|allowed values|expected one of/i)[0] ?? "";
 	const detail = `${code} ${message}`;
-	if (/deadline[_ ](?:exceeded|expired)|expired deadline/i.test(detail)) return undefined;
+	if (/deadline[_ ](?:exceeded|expired)|expired deadline/i.test(detail)) return false;
 	if (
 		!/unknown|unrecognized|unsupported|not (?:currently )?(?:supported|available|allowed)|does not support|invalid[ _]value/i.test(
 			detail,
 		)
 	)
-		return undefined;
-	const rejectsMode = /\breasoning\.experimental\b|\bpersistent (?:reasoning|mode)\b/i.test(`${message} ${param}`);
+		return false;
+	if (param) {
+		return /^reasoning\.experimental(?:\.persistent(?:\.deadline)?)?$/.test(param) || targetsClock(params, param);
+	}
+	const rejectsMode = /\breasoning\.experimental\b|\bpersistent (?:reasoning|mode)\b/i.test(message);
 	const rejectsClock =
 		/\bclock tool\b|\b(?:tool(?: type)?|value)[:\s]+['"`]?clock\b|\bclock\b (?:is )?(?:unsupported|not supported)/i.test(
 			message,
 		);
-	if (!rejectsMode && !rejectsClock) return undefined;
+	return rejectsMode || (rejectsClock && !!params.tools?.some((tool: { type: string }) => tool.type === "clock"));
+}
+
+/** Only an admission refusal, never a deadline expiry, a transport failure or a partially served turn. */
+export function persistentFallback(
+	params: ResponseCreateParamsStreaming,
+	error: unknown,
+	max: string | null = "max",
+): ResponseCreateParamsStreaming | undefined {
+	if (!max || !usesPersistentReasoning(params) || !(error instanceof Error)) return undefined;
+	if (!isRequestRefusal(error) && !("status" in error && error.status === 422)) return undefined;
+	if (!rejectsPersistentSetting(params, error)) return undefined;
 
 	// Work on the final payload so a retry neither re-runs hooks nor widens the allowed tools.
 	const fallback = { ...params };
 	fallback.reasoning = {
-		effort: "max" as NonNullable<typeof params.reasoning>["effort"],
+		effort: max as NonNullable<typeof params.reasoning>["effort"],
 		summary: params.reasoning?.summary,
 	};
 	if (Array.isArray(params.input)) fallback.input = params.input.filter((item) => !isTimingItem(item));
