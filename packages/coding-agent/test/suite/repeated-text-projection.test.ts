@@ -174,7 +174,6 @@ describe("text two messages declare", () => {
 		expect(textOf(send([...earlier, notice()]).at(-1))).toContain(OUTPUT);
 	});
 
-	// A context handler hands the request on already converted, and extensions may copy its messages.
 	it("reaches the model once when an environment message leads the notice, before or after the peek", () => {
 		const environment: AgentMessage = {
 			role: "custom",
@@ -194,6 +193,7 @@ describe("text two messages declare", () => {
 		}
 	});
 
+	// A context handler hands the request on already converted, and extensions may copy its messages.
 	it("reaches the model once when the messages were converted and copied before they are sent", () => {
 		const converted = structuredClone(convertToLlm([assistant("p1"), peek("p1"), notice()]));
 
@@ -201,6 +201,17 @@ describe("text two messages declare", () => {
 
 		expect(sent[1]).toContain(OUTPUT);
 		expect(sent[2]).not.toContain("row 3 of the finished cell");
+	});
+
+	it("stays whole when a message declares texts of different blocks", () => {
+		const declared = notice() as Extract<AgentMessage, { role: "custom" }> & {
+			details: { repeatableText: object[] };
+		};
+		const repeatableText = [...declared.details.repeatableText, { source: "another", start: 0, length: 5, block: 1 }];
+
+		const sent = send([assistant("p1"), peek("p1"), { ...declared, details: { repeatableText } }]);
+
+		expect(textOf(sent[2])).toContain(OUTPUT);
 	});
 
 	// Other lanes, compaction summaries and side queries cut or drop messages after these conversions.

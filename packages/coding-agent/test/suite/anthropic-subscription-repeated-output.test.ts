@@ -7,6 +7,7 @@ import {
 	overrideSdkBoundary,
 	resetSdkBoundary,
 } from "../../src/core/extensions/builtin/anthropic-subscription/sdk-boundary.ts";
+import { sentOncePerRequest } from "../../src/core/extensions/builtin/anthropic-subscription/sent-once.ts";
 import { registerSessionRegistry } from "../../src/core/extensions/builtin/anthropic-subscription/session-registry-wiring.ts";
 import {
 	sentHashPrefixDigest,
@@ -112,6 +113,30 @@ describe("a peeked cell's notice on the Claude subscription lane", () => {
 			sentCount: 3,
 			sentPrefixHash: sentHashPrefixDigest(sentMessageHashes(sentMessages({ messages: converted }))),
 		});
+	});
+
+	it("does not point at a message from the time Claude Code compacted its own conversation", () => {
+		const notice = (timestamp: number): Message => ({
+			...carrying("Detached eval cell c1 (js) completed."),
+			role: "user",
+			timestamp,
+		});
+		const messages = [notice(1), assistant(), notice(2), assistant(), notice(3)];
+		const whole = (sent: Message[]) => sent.map((message) => JSON.stringify(message.content).includes("row 3 of"));
+
+		vi.stubEnv("SENPI_CLAUDE_SDK_OAUTH_COMPACTION_OWNER", "sdk");
+		sentOncePerRequest(messages.slice(0, 2), "handed-back", process.cwd());
+		sentOncePerRequest([], "handed-back", process.cwd());
+		vi.stubEnv("SENPI_CLAUDE_SDK_OAUTH_COMPACTION_OWNER", "senpi");
+
+		expect(whole(sentOncePerRequest(messages, "handed-back", process.cwd()))).toEqual([
+			true,
+			false,
+			true,
+			false,
+			false,
+		]);
+		expect(whole(sentOncePerRequest(messages, "another", process.cwd()))).toEqual([true, false, false, false, false]);
 	});
 
 	it("keeps the whole output of a repeated peek for a request that must recover it", async () => {

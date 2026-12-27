@@ -3933,6 +3933,10 @@
       "class": "constant",
       "reason": "path or version resolved once at load; never written after load"
     },
+    "packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/sent-once.ts#ownedByClaudeCode": {
+      "class": "per-copy-safe",
+      "reason": "Per-session message count, written and read by the copy that serves the session; a split only forgets that compactionOwner was sdk, as a restart does."
+    },
     "packages/coding-agent/src/core/extensions/builtin/anthropic-subscription/session-binding-store.ts#storedBindingSchema": {
       "class": "constant",
       "reason": "schema or descriptor built once at load; never written after load"

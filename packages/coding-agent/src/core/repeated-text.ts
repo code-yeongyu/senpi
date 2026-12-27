@@ -51,7 +51,7 @@ function projectMessage(message: DeclaringMessage, shown: Map<string, Set<string
 	const sent = { ...message, details: others.length === 0 ? undefined : Object.fromEntries(others) };
 	const block = declared[0]?.block ?? 0;
 	const text = textOfBlock(message, block);
-	if (text === undefined) return sent;
+	if (text === undefined || declared.some((stretch) => (stretch.block ?? 0) !== block)) return sent;
 	let projected = "";
 	let copied = 0;
 	for (const { source, start, length } of declared) {
