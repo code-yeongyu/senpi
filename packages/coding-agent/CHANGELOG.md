@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.27-19] - 2026-12-27
 
 ### Breaking Changes
 
@@ -9,6 +9,9 @@
 ### Changed
 
 ### Fixed
+
+- `--listen` works before `--mode rpc`, `--hand` or `--headless` as well as after it ([#9697](https://github.com/code-yeongyu/senpi/issues/9697))
+- With the Cursor CLI provider, the notice that forced execution is off appears once per session instead of in every reply ([#9901](https://github.com/code-yeongyu/senpi/pull/9901))
 
 ### Removed
 

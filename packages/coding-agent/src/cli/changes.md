@@ -1,3 +1,21 @@
+## 2026-12-25 - `--listen` is accepted before the mode that selects it (senpi#9697)
+
+### What changed
+
+- `packages/coding-agent/src/cli/args.ts`: `parseArgs()` decides whether `--listen` names the RPC listener from the whole command line. When `--mode rpc`, `--hand` or `--headless` follows `--listen`, the line is read again with `--listen` as the listener option, so both orders give the same result.
+
+### Why
+
+- `senpi --listen <endpoint> --mode rpc` treated `--listen` as an unknown extension flag, so the endpoint was lost and the process did not start as a multi-session host.
+
+### Why an extension could not handle it
+
+- Argument parsing picks the run mode and the listener before extensions load.
+
+### Expected merge conflict zones
+
+- LOW: the `parseArgs()` signature and the `--listen` branch in `packages/coding-agent/src/cli/args.ts`.
+
 ## 2026-12-25 - `auth check` keeps the refusal of an argument (senpi#9736)
 
 ### What changed
