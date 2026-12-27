@@ -21,15 +21,61 @@ export interface BashShellConfig {
 	shell: string;
 	args: string[];
 	commandTransport?: "argv" | "stdin";
+	/** The way out named when this shell is the WSL launcher and it fails, beside a usable bundled shell. */
+	failureHint?: string;
 }
 
-function isLegacyWslBashPath(path: string): boolean {
+/** The way out named when the WSL launcher itself fails and a usable bundled shell can replace it. */
+export function wslLauncherFailureHint(): string {
+	return `The WSL launcher failed. Set ${WINDOWS_SHELL_MODE_ENV}=bundled to use the bundled shell.`;
+}
+
+/**
+ * Whether a failed WSL command was the launcher itself failing rather than the command it ran. A Linux command exits
+ * with 0-255, so an exit code outside that range came from Windows or WSL. WSL prints its own diagnostics with
+ * `Wsl/Service/...` or `Error code: Wsl/` (sometimes as UTF-16, so NUL bytes are stripped first). A command that prints
+ * that exact signature is indistinguishable and is reported as the launcher: a deliberate heuristic, not a security
+ * boundary.
+ */
+export function wslLauncherFailed(exitCode: number | null, output: string): boolean {
+	if (exitCode === 0) return false;
+	const text = output.replace(/\0/g, "");
+	if (/Wsl\/Service\/|Error code:\s*Wsl\//i.test(text)) return true;
+	return exitCode !== null && (exitCode < 0 || exitCode > 255);
+}
+
+/**
+ * Whether `path` is a bash.exe that starts WSL: Windows' launcher (`System32` or `Sysnative`) or the Store WSL app
+ * execution alias (`Microsoft\WindowsApps`). The alias runs the same legacy bash entry point (`BashMain` in WSL's
+ * `WslClient.cpp`), where `-s` reads the command from stdin, so it gets the same command transport.
+ */
+export function isWslLauncherPath(path: string): boolean {
 	const normalized = path.replace(/\//g, "\\").toLowerCase();
-	return /^[a-z]:\\windows\\(?:system32|sysnative)\\bash\.exe$/.test(normalized);
+	return (
+		/^[a-z]:\\windows\\(?:system32|sysnative)\\bash\.exe$/.test(normalized) ||
+		normalized.endsWith("\\microsoft\\windowsapps\\bash.exe")
+	);
+}
+
+/**
+ * The bash.exe a Windows PATH lookup runs. `where` can list several matches: the WSL launcher first, then the Store
+ * alias (another launcher) and a real bash later on PATH. The first match that is not a WSL launcher wins; with only
+ * launchers, the first one is the fallback.
+ */
+export function chooseBashMatch(matches: readonly string[]): string | null {
+	let launcher: string | null = null;
+	for (const match of matches) {
+		if (isWslLauncherPath(match)) {
+			launcher ??= match;
+			continue;
+		}
+		return match;
+	}
+	return launcher;
 }
 
 export function getBashShellConfig(shell: string): BashShellConfig {
-	return isLegacyWslBashPath(shell) ? { shell, args: ["-s"], commandTransport: "stdin" } : { shell, args: ["-c"] };
+	return isWslLauncherPath(shell) ? { shell, args: ["-s"], commandTransport: "stdin" } : { shell, args: ["-c"] };
 }
 
 type Host = "win32-x64" | "win32-arm64";
@@ -50,6 +96,8 @@ export interface BundledShellOptions {
 	readText: (path: string) => string | undefined;
 	/** Return stat.size for existing paths (including directories), undefined for missing paths. */
 	fileSize: (path: string) => number | undefined;
+	/** The first of `files` in `dir` whose content is not the pinned one, undefined when none is known to differ. */
+	damagedFile?: (dir: string, files: Files) => string | undefined;
 	canStart?: (bashPath: string) => { ok: true } | { ok: false; code: string };
 	expected: { version: string; artifacts: Partial<Record<Host, { files: Files }>> } | null;
 }
@@ -72,7 +120,7 @@ function inspect(
 	dir: string,
 	install: BundledShellInstall,
 	host: Host,
-	{ readText, fileSize, expected, canStart }: BundledShellOptions,
+	{ readText, fileSize, expected, damagedFile, canStart }: BundledShellOptions,
 ): BundledShellResult {
 	const invalid = (reason: string): BundledShellFailure => ({ kind: "invalid", dir, reason, install });
 	if (!expected) return { kind: "missing", searched: [] };
@@ -91,6 +139,10 @@ function inspect(
 		const pinned = expected.artifacts[host]?.files[name]?.size;
 		if (actual !== pinned) return invalid(`${name}: ${actual} bytes, pin ${expected.version} expects ${pinned}`);
 	}
+	const pinnedFiles = expected.artifacts[host]?.files;
+	const damaged = pinnedFiles && damagedFile?.(dir, pinnedFiles);
+	if (damaged !== undefined)
+		return invalid(`${damaged}: its content was changed or damaged and does not match pin ${expected.version}`);
 	const bash = join(dir, "bash.exe");
 	const probe = canStart?.(bash);
 	if (probe && !probe.ok)

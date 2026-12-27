@@ -1,3 +1,21 @@
+## 2026-11-30 - Store the Chat Completions Google signature separately
+
+### What changed
+
+- `packages/ai/src/types.ts`: give `ToolCall` a separate optional field for the Chat Completions Google signature.
+
+### Why
+
+- `packages/ai/src/types.ts`: arbitrary legacy signature strings cannot also identify the source wire field.
+
+### Why an extension could not handle it
+
+- `packages/ai/src/types.ts`: adapter streams, persisted frames, and replay share the core tool-call type.
+
+### Expected merge conflict zones
+
+- `packages/ai/src/types.ts`: optional signature fields on `ToolCall`.
+
 ## 2026-12-25 - Models carry an optional releaseDate (senpi#9674)
 
 ### What changed

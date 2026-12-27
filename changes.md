@@ -1,5 +1,24 @@
 # changes — senpi-monorepo root
 
+## 2026-12-26 - Windows pipe sessions own their programs through a job object (senpi#9474, senpi#9480)
+
+### What changed
+
+- `packages/pty/src`, `packages/pty/runtime`: a session without the native terminal module starts its shell inside a kill-on-close job object. Without Bun it keeps the process look-up, which now reads the exit code of `taskkill` and lists again after ending programs.
+- `specs/tla`: models of the start, the stop and the quit.
+
+### Why
+
+- The look-up could take longer than a stop or a quit waits, and the programs kept running.
+
+### Why an extension could not handle it
+
+- `packages/pty` starts the shell; no extension runs before that.
+
+### Expected merge conflict zones
+
+- LOW: the Windows start path in `packages/pty/src/pipe-fallback.ts`.
+
 ## 2026-12-25 - One version of each HTML parsing dependency (senpi#9748)
 
 ### What changed

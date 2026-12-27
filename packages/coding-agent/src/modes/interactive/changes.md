@@ -1,3 +1,39 @@
+## 2026-12-25 - A streamed answer is parsed for Mermaid only when it has a fence (senpi#9707)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/mermaid.ts`: the text is looked through for a Mermaid fence before the Markdown parser runs on it.
+
+### Why
+
+- Every frame of a streamed answer parsed the whole text again to find out that it holds no diagram.
+
+### Why an extension could not handle it
+
+- The transcript component calls this while it renders.
+
+### Expected merge conflict zones
+
+- LOW: the start of the segment function.
+
+## 2026-12-14 - Removing a session removes its codemode artifacts (senpi#3508)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/session-selector.ts`: `deleteSessionFile()` removes the session's `<session>-artifacts/` directory once the session file is gone and reports `artifactsError` when it cannot; the selector names a leftover artifacts directory like a leftover image directory.
+
+### Why
+
+- Eval output from a session the user deleted on purpose stayed on disk.
+
+### Why an extension could not handle it
+
+- Session deletion is a core session-file lifecycle path; no extension event fires after the session file is removed.
+
+### Expected merge conflict zones
+
+- LOW: the `deleteSessionFile()` return shape and the selector's delete status message.
+
 ## 2026-12-23 - Streamed text follows the fullscreen render rate
 
 ### What changed

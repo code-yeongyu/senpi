@@ -53,10 +53,15 @@ export async function parkClaimHost() {
 			} as unknown as CreateAgentSessionRuntimeResult;
 		},
 	});
-	const writer = new SessionEventWriter((line) => records.push(JSON.parse(line)));
+	const replies = new Map<string, PromiseWithResolvers<RpcResponse>>();
+	const record = (entry: (typeof records)[number]): void => {
+		records.push(entry);
+		if (entry.type === "response") replies.get(String(entry.id))?.resolve(entry as unknown as RpcResponse);
+	};
+	const writer = new SessionEventWriter((line) => record(JSON.parse(line)));
 	for (const id of ["owner", "observer"])
 		writer.registerConnection(id, {
-			writeRaw: (line) => records.push({ ...JSON.parse(line), connection: id }),
+			writeRaw: (line) => record({ ...JSON.parse(line), connection: id }),
 			waitForBackpressure: async () => {},
 		});
 	const router = new SessionCommandRouter(
@@ -94,11 +99,12 @@ export async function parkClaimHost() {
 		closed: (durableId: string) => closed.get(durableId)?.promise,
 		async request(command: RpcCommand, connection = "owner"): Promise<RpcResponse> {
 			const id = `request-${++next}`;
+			// A prompt is answered once the session accepted it, after `handle` has returned.
+			const reply = Promise.withResolvers<RpcResponse>();
+			replies.set(id, reply);
 			const response = await writer.withConnection(connection, () => router.handle({ ...command, id }));
 			await writer.flush();
-			const result = response ?? records.findLast((record) => record.type === "response" && record.id === id);
-			if (!result) throw new Error(`No reply for ${command.type}`);
-			return result as RpcResponse;
+			return response ?? reply.promise;
 		},
 		async [Symbol.asyncDispose]() {
 			buildGate?.resolve();

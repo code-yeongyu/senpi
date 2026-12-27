@@ -8,6 +8,11 @@ export type ActiveTarget = {
 	readonly rearmOnCreation?: string;
 };
 
+// A discovery container only rearms its watches; the files found in it carry the change. An extensions or skills
+// directory may contain only runtime state (e.g. a park's goal/no-session, or a skill's log).
+const CONTAINER_TARGET_ID =
+	/^builtin-(?:project-presence|global-extensions|project-extensions|project-skills|skill-\d+)$/;
+
 export function groupChangedPaths(
 	paths: readonly string[],
 	targets: readonly ActiveTarget[],
@@ -19,20 +24,14 @@ export function groupChangedPaths(
 		for (const activeTarget of targets) {
 			if (!targetMatchesPath(activeTarget.target, path)) continue;
 			matched = true;
-			// Discovery containers only rearm their watches; discovered files carry the change.
-			// An extensions directory may contain only runtime state (e.g. a park's goal/no-session).
-			if (
-				rearmedContainers.includes(resolve(path)) &&
-				(activeTarget.target.id === "builtin-project-presence" ||
-					activeTarget.target.id === "builtin-global-extensions" ||
-					activeTarget.target.id === "builtin-project-extensions")
-			)
-				continue;
+			if (rearmedContainers.includes(resolve(path)) && CONTAINER_TARGET_ID.test(activeTarget.target.id)) continue;
 			const group = groups.get(activeTarget.registrationId) ?? [];
 			if (!group.includes(path)) group.push(path);
 			groups.set(activeTarget.registrationId, group);
 		}
-		if (!matched) {
+		// A folder on the way to a missing one is a step, not a change: the target below it still waits for its own.
+		const isStep = (target: ActiveTarget) => target.rearmOnCreation?.startsWith(`${resolve(path)}${sep}`) ?? false;
+		if (!matched && !(rearmedContainers.includes(resolve(path)) && targets.some(isStep))) {
 			const group = groups.get("builtin") ?? [];
 			group.push(path);
 			groups.set("builtin", group);
@@ -59,5 +58,6 @@ function targetMatchesPath(target: WatchTarget, path: string): boolean {
 	) {
 		return false;
 	}
-	return target.filter?.(relativePath) ?? true;
+	if (!target.filter) return true;
+	return target.filter(relativePath) || (target.directoryFilter?.(relativePath) ?? false);
 }

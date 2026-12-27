@@ -308,14 +308,9 @@ export interface ContextUsageEstimate {
 	lastUsageIndex: number | null;
 }
 
-function getLastAssistantUsageInfo(
-	messages: AgentMessage[],
-	counted: ReadonlySet<AgentMessage>,
-): { usage: Usage; index: number } | undefined {
+function getLastAssistantUsageInfo(messages: readonly AgentMessage[]): { usage: Usage; index: number } | undefined {
 	for (let i = messages.length - 1; i >= 0; i--) {
-		const message = messages[i];
-		if (!counted.has(message)) continue;
-		const usage = getAssistantUsage(message);
+		const usage = getAssistantUsage(messages[i]);
 		if (usage) return { usage, index: i };
 	}
 	return undefined;
@@ -334,7 +329,7 @@ export function estimateContextTokens(
 	// Indices stay relative to the INPUT array because callers read
 	// `messages[lastUsageIndex]` on the array they passed in.
 	const counted = new Set<AgentMessage>(dropFailedAssistantTurns(messages));
-	const usageInfo = getLastAssistantUsageInfo(messages, counted);
+	const usageInfo = getLastAssistantUsageInfo(messages);
 
 	if (!usageInfo) {
 		let estimated = 0;
@@ -373,6 +368,29 @@ function estimateRequestPrefixTokens(requestPrefix: RequestPrefix): number {
 	).tokens;
 }
 
+/**
+ * Index in `projection.messages` of the last provider usage, which measured every message before it too; undefined
+ * without one, or when a later edit or compaction changed what it measured.
+ */
+export function trustedUsageIndex(
+	{ entries, messages }: SessionProjection,
+	branchEntries: readonly SessionEntry[],
+): number | undefined {
+	const index = getLastAssistantUsageInfo(messages)?.index;
+	if (index === undefined) return undefined;
+	let projected = 0;
+	const usageEntry = entries.find((entry) => {
+		projected += entry.messages.length;
+		return projected > index;
+	});
+	for (let i = branchEntries.length - 1; i >= 0; i--) {
+		const entry = branchEntries[i];
+		if (entry.id === usageEntry?.sourceEntry.id) return index;
+		if (entry.type === "context_edit" || entry.type === "compaction") return undefined;
+	}
+	return undefined;
+}
+
 /** Estimate projected context without trusting usage captured before a later edit or compaction. */
 export function estimateProjectedContextTokens(
 	projection: SessionProjection,
@@ -380,29 +398,8 @@ export function estimateProjectedContextTokens(
 	requestPrefix?: RequestPrefix,
 	stringMetrics?: StringMetricsResolver,
 ): ContextUsageEstimate {
-	const estimate = estimateContextTokens(projection.messages, stringMetrics);
-	if (estimate.lastUsageIndex !== null) {
-		let projectedMessageIndex = 0;
-		let usageEntryId: string | undefined;
-		for (const entry of projection.entries) {
-			const nextMessageIndex = projectedMessageIndex + entry.messages.length;
-			if (estimate.lastUsageIndex < nextMessageIndex) {
-				usageEntryId = entry.sourceEntry.id;
-				break;
-			}
-			projectedMessageIndex = nextMessageIndex;
-		}
-
-		const usageEntryIndex = usageEntryId ? branchEntries.findIndex((entry) => entry.id === usageEntryId) : -1;
-		let latestInvalidatingEntryIndex = -1;
-		for (let i = branchEntries.length - 1; i >= 0; i--) {
-			const entry = branchEntries[i];
-			if (entry.type === "context_edit" || entry.type === "compaction") {
-				latestInvalidatingEntryIndex = i;
-				break;
-			}
-		}
-		if (usageEntryIndex > latestInvalidatingEntryIndex) return estimate;
+	if (trustedUsageIndex(projection, branchEntries) !== undefined) {
+		return estimateContextTokens(projection.messages, stringMetrics);
 	}
 
 	// Without trusted usage, the request prefix is counted exactly once: the current prompt and tools replace

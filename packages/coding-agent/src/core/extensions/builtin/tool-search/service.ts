@@ -47,6 +47,8 @@ interface FeedState {
 export class ToolSearchService {
 	#runtime: ToolSearchRuntime;
 	readonly #feeds = new Map<ToolSearchSource, FeedState>();
+	/** The tools `#extensionDocs` was built from. */
+	#lazyTools: readonly ToolInfo[] = [];
 	#extensionDocs: ToolSearchDocument[] = [];
 	#extensionFingerprint = "";
 	#registryGeneration = 0;
@@ -262,6 +264,8 @@ export class ToolSearchService {
 
 	#refreshExtensionDocs(): void {
 		const lazy = this.#runtime.getAllTools().filter((tool) => tool.exposure === "search" && tool.allowLazyActivation);
+		if (sameItems(lazy, this.#lazyTools)) return;
+		this.#lazyTools = lazy;
 		const docs = extensionDocuments(lazy).sort((left, right) => left.name.localeCompare(right.name));
 		const fingerprint = contentDigest(docs);
 		if (fingerprint === this.#extensionFingerprint) return;
@@ -306,6 +310,10 @@ export class ToolSearchService {
 		const added = [...new Set(names.filter((name) => !active.has(name)))].sort();
 		this.#runtime.setActiveTools([...current, ...added]);
 	}
+}
+
+function sameItems(left: readonly ToolInfo[], right: readonly ToolInfo[]): boolean {
+	return left.length === right.length && left.every((tool, index) => tool === right[index]);
 }
 
 function isValidDocument(doc: ToolSearchDocument, source: ToolSearchSource): boolean {

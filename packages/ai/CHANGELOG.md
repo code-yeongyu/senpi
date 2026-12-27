@@ -12,6 +12,97 @@
 
 ### Removed
 
+## [2026.12.26-12] - 2026-12-26
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.26-11] - 2026-12-26
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.26-10] - 2026-12-26
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.26-9] - 2026-12-26
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.26-8] - 2026-12-26
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Expose GPT-6.2 Astra Ultrafast in the built-in ChatGPT Subscription catalog; OpenAI offers it on Pro $500 and in eligible Enterprise and Edu workspaces ([#7505](https://github.com/code-yeongyu/senpi/pull/7505)).
+- Preserve Gemini thought signatures when continuing a tool call through an OpenAI-compatible gateway without changing legacy tool signatures or encrypted reasoning replay ([#7893](https://github.com/code-yeongyu/senpi/pull/7893)).
+
+### Removed
+
+## [2026.12.26-7] - 2026-12-26
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Gemini `MALFORMED_RESPONSE` finishes are reported as `Provider stopped with: MALFORMED_RESPONSE` and retried, instead of failing the turn with `Unhandled stop reason` ([#7437](https://github.com/code-yeongyu/senpi/pull/7437))
+
+### Removed
+
+## [2026.12.26-6] - 2026-12-26
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Ollama Cloud models whose `/api/show` lists `max` in `thinking.values` now offer the `max` thinking level, including tag ids such as `deepseek-v4.1-flash:1214` ([#8847](https://github.com/code-yeongyu/senpi/issues/8847)).
+
+### Removed
+
 ## [2026.12.26-5] - 2026-12-26
 
 ### Breaking Changes

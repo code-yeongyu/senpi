@@ -152,6 +152,7 @@ export async function executeMcpCatalogEntry(
 					server: entry.server,
 					tool: entry.tool,
 				}),
+				isError: true,
 			};
 		}
 		const current = outcome.entry;

@@ -1034,7 +1034,7 @@ export async function createAgentSessionRuntime(
  * Takes the hold a new runtime for `sessionManager`'s session carries. The caller passes it to the constructor and
  * releases it itself if the runtime is never handed over.
  */
-export async function holdRuntimeSession(
+async function holdRuntimeSession(
 	sessionManager: SessionManager,
 	holderEndpoint?: SessionHolderEndpoint,
 ): Promise<SessionHold | undefined> {

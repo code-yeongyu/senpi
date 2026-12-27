@@ -22,7 +22,7 @@ import {
 /** Bytes read before falling back to the rest of SKILL.md when the closing --- is absent. */
 export const SKILL_FRONTMATTER_PREFIX_BYTES = 8192;
 
-const IGNORE_FILE_NAMES = [".gitignore", ".ignore", ".fdignore"];
+export const IGNORE_FILE_NAMES: readonly string[] = [".gitignore", ".ignore", ".fdignore"];
 const SKIP_SKILL_WALK_DIRECTORY_NAMES: ReadonlySet<string> = new Set(["node_modules", ".git"]);
 const FRONTMATTER_CLOSE_LF = Buffer.from("\n---");
 const FRONTMATTER_CLOSE_CR = Buffer.from("\r---");

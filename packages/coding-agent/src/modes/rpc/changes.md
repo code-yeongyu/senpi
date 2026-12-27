@@ -1,3 +1,133 @@
+## 2026-12-27 - Only the newest update keeps the whole message, block updates included (oh-my-openagent#18035)
+
+### What changed
+
+- `session-event-writer-compaction.ts`: `supersededUpdate` gives every `message_update` except `toolcall_start` a form without its cumulative copies.
+- `legacy-replay-store.ts`, `session-event-writer-destinations.ts`: the replay store and a socket peer's queue use it, where only `*_delta` updates had such a form.
+
+### Why
+
+- A message of many blocks was kept once per opened and closed block until it ended.
+
+### Why an extension could not handle it
+
+- Retention and queues belong to the host's event writer.
+
+### Expected merge conflict zones
+
+- LOW: `remember` in `legacy-replay-store.ts` and the queue call in `session-event-writer-destinations.ts`.
+
+## 2026-12-27 - A session entry keeps one runtime across a switch to another folder (senpi#9686)
+
+### What changed
+
+- `session-registry-switch.ts`: `createEntrySwitchSession` no longer wraps the switched session in a second `AgentSessionRuntime`.
+- `session-registry-open.ts`, `session-registry-opening.ts`: the runtime factory and the follow callback it needed are no longer passed on.
+
+### Why
+
+- A replacement waiting behind the switch ran on the retired object and reported success for a session that was not live.
+
+### Why an extension could not handle it
+
+- The registry entry and its runtime are private to the host.
+
+### Expected merge conflict zones
+
+- LOW: `createEntrySwitchSession` and its call in `session-registry-opening.ts`.
+
+## 2026-12-22 - Model and sign-in commands see a changed auth.json (senpi#6511)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/handlers-model.ts`: `set_model` and `cycle_model` refresh a changed credential store first.
+- `packages/coding-agent/src/modes/rpc/connection-handler.ts`: `get_auth_providers` and `get_model_thinking_level` do the same.
+
+### Why
+
+- A client that signs in through another process got `model_not_found` and a signed-out row from the open session.
+
+### Why an extension could not handle it
+
+- These commands are answered by the RPC connection, not by an extension.
+
+### Expected merge conflict zones
+
+- LOW: the first lines of those four command branches.
+
+## 2026-12-25 - A launch's key record appears in `rpc/keys` complete or not at all (senpi#7739)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/rpc-public-key.ts`: `RpcPublicEndpoint.publish()` writes and syncs the record as `.<launch id>.<pid>.tmp` and gives it its name with `link()`, which still never replaces an existing file. A file system without hard links gets the record created in place, as `ensureEndpointIdentity` does for `endpoint.json`. A dispose during the publication leaves no record. `gcRpcPublicKeys` removes a temporary file whose writer is not running.
+- `packages/coding-agent/src/modes/rpc/socket-transport.ts`: `syncDirectory` is exported for it.
+
+### Why
+
+- The record was created under its final name and filled afterwards, with a process lookup in between, so a reader that listed the directory could find it empty. A host-side access step refused such a record as not JSON, and its gateway could not reach the engine for about a minute.
+
+### Why an extension could not handle it
+
+- The host publishes the record before it answers any connection, before a session or extension exists.
+
+### Expected merge conflict zones
+
+- LOW: `RpcPublicEndpoint` and `gcRpcPublicKeys` in `packages/coding-agent/src/modes/rpc/rpc-public-key.ts`.
+
+## 2026-12-26 - A host that ended is gone before anybody collects it (senpi#9813)
+
+### What changed
+
+- `host-ensure-stop.ts`: `resolvePidFileOwnership` uses `processIsRunning`, which knows processes that ended and are not collected yet.
+
+### Why
+
+- In a container without an init nobody collects a dead host for a while. It counted as unknown, and the next start was refused with `host_stopping`.
+
+### Why an extension could not handle it
+
+- The decision belongs to starting and stopping the RPC host.
+
+### Expected merge conflict zones
+
+- LOW: `resolvePidFileOwnership`.
+
+## 2026-12-26 - A connected client can ask for `move_session` `copy` (senpi#9805)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/session-attachment-gate.ts`: `attachmentGate` lets `move_session` pass.
+
+### Why
+
+- `move_session` names the session it works on by `sessionPath`. Its one `sessionId` field is the id a `copy` is to be made under; no session has it yet, so every copy asked over a connection was refused with `session_not_attached`.
+
+### Why an extension could not handle it
+
+- The gate judges a command before any session or extension sees it.
+
+### Expected merge conflict zones
+
+- LOW: the exemptions inside `attachmentGate`.
+
+## 2026-12-26 - The process list is read on Windows (senpi#3070)
+
+### What changed
+
+- `session-held.ts`: `readProcessStarts` asks without a module and accepts Windows line endings.
+
+### Why
+
+- The list was always empty on Windows, so every holder cost a PowerShell start of its own.
+
+### Why an extension could not handle it
+
+- These look-ups belong to the core and to the RPC host.
+
+### Expected merge conflict zones
+
+- LOW: `readProcessStarts`.
+
 ## 2026-12-26 - A waiting set_model is visible and survives a compaction's pause (senpi#9649)
 
 ### What changed
