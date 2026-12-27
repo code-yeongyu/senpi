@@ -45,6 +45,17 @@ const DEFAULT_QUEUE_BYTES = 64 * 1024 * 1024;
 // inside its window, and only a window the loop fully served ends in a cut.
 export const DEFAULT_STALL_MS = 30_000;
 
+/**
+ * How fast whole messages may go to one peer. A long answer was sent again in full with every update, 13 GB for one
+ * reply with 1,300 thinking blocks (oh-my-openagent#18035). A whole message now takes the time its size needs at this
+ * rate; an update that comes sooner waits, and when a newer one arrives meanwhile it goes out as its own change only, as
+ * for a slow peer. So the newest update is always whole, and no change is lost.
+ */
+const WHOLE_MESSAGE_BYTES_PER_MS = 4 * 1024;
+const WHOLE_MESSAGE_WAIT_MAX_MS = 1_000;
+/** A smaller message goes out at once, however often. */
+const PACED_FROM_BYTES = 64 * 1024;
+
 /** Independent FIFO actor for one socket. It never shares a drain promise with another sink. */
 export class SocketEventSinkActor {
 	private readonly queue = new SocketEventQueue();
@@ -59,6 +70,11 @@ export class SocketEventSinkActor {
 	/** The attach frame in flight, charged against the budget until the sink accepted it. */
 	private frameBytes = 0;
 	private readonly stopped = new AbortController();
+	/** Before this instant (`performance.now()`) another whole message waits for a newer one. */
+	private nextWholeAt = 0;
+	/** Ends such a wait: another record is queued, the caller flushes, or the peer closes. */
+	private endWait?: () => void;
+	private flushing = 0;
 
 	private readonly sink: SocketSink;
 	private readonly onFailure: (cause: unknown) => void;
@@ -165,7 +181,13 @@ export class SocketEventSinkActor {
 	}
 
 	async flush(): Promise<void> {
-		while (this.draining) await this.draining;
+		this.flushing += 1;
+		this.endWait?.();
+		try {
+			while (this.draining) await this.draining;
+		} finally {
+			this.flushing -= 1;
+		}
 		if (this.failure !== undefined) throw this.failure;
 	}
 
@@ -184,6 +206,7 @@ export class SocketEventSinkActor {
 	close(): void {
 		this.closed = true;
 		this.dropQueue();
+		this.endWait?.();
 		this.stopped.abort();
 	}
 
@@ -287,11 +310,36 @@ export class SocketEventSinkActor {
 		}
 	}
 
+	/** How long the next record has to wait because it is a whole message that came too soon after the last one. */
+	private get waitForNewerMs(): number {
+		const next = this.queue.soleEntry;
+		return next?.demotedLine === undefined || this.flushing > 0 ? 0 : this.nextWholeAt - performance.now();
+	}
+
+	private async waitForNewer(waitMs: number): Promise<void> {
+		await new Promise<void>((resolve) => {
+			const timer = setTimeout(resolve, waitMs);
+			this.endWait = () => {
+				clearTimeout(timer);
+				resolve();
+			};
+		});
+		this.endWait = undefined;
+	}
+
 	private drain(): Promise<void> {
-		if (this.draining) return this.draining;
+		if (this.draining) {
+			this.endWait?.();
+			return this.draining;
+		}
 		this.draining = (async () => {
 			try {
 				while (!this.closed && this.queue.length > 0) {
+					const waitMs = this.waitForNewerMs;
+					if (waitMs > 0) {
+						await this.waitForNewer(waitMs);
+						continue;
+					}
 					const item = this.queue.shift();
 					if (item === undefined) break;
 					if (isBarrier(item)) {
@@ -305,6 +353,9 @@ export class SocketEventSinkActor {
 						continue;
 					}
 					const live = () => !this.closed && (item.held?.() ?? true) && (item.current?.() ?? true);
+					if (item.demotedLine !== undefined && item.bytes >= PACED_FROM_BYTES)
+						this.nextWholeAt =
+							performance.now() + Math.min(item.bytes / WHOLE_MESSAGE_BYTES_PER_MS, WHOLE_MESSAGE_WAIT_MAX_MS);
 					if (item.prepare === undefined) {
 						const written = live();
 						if (written) await this.write(item.line);

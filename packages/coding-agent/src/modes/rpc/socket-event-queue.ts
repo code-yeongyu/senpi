@@ -64,6 +64,12 @@ export class SocketEventQueue {
 		if (!isBarrier(item)) this.charged += item.bytes;
 	}
 
+	/** The next record when nothing waits behind it: a newer one may still take its place as the whole message. */
+	get soleEntry(): QueueEntry | undefined {
+		const [item] = this.items;
+		return this.items.length === 1 && item !== undefined && !isBarrier(item) ? item : undefined;
+	}
+
 	shift(): QueueItem | undefined {
 		const item = this.items.shift();
 		if (item !== undefined && !isBarrier(item)) this.charged -= item.bytes;
