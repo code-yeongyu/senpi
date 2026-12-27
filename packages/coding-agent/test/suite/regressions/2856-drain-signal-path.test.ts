@@ -51,6 +51,7 @@ describe("senpi#2856 predecessor drain signal", () => {
 			host: { protocolVersion: 1, serverVersion: "legacy", capabilities: [GENERATION_HANDOFF_CAPABILITY] },
 			admission: undefined,
 			socket: "/tmp/senpi-2856.sock",
+			log: "/tmp/senpi-2856.log",
 		});
 
 		expect(kill.mock.calls.filter(([, signal]) => signal !== 0)).toEqual([[PREDECESSOR_PID, "SIGUSR1"]]);
@@ -68,6 +69,7 @@ describe("senpi#2856 predecessor drain signal", () => {
 			host: { protocolVersion: 1, serverVersion: "test", capabilities },
 			admission: undefined,
 			socket: "/tmp/senpi-2856.sock",
+			log: "/tmp/senpi-2856.log",
 		});
 
 		expect(kill.mock.calls.filter(([, signal]) => signal !== 0)).toEqual([]);

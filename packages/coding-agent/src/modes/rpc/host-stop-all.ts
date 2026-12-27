@@ -11,7 +11,7 @@ import { generationPaths, type HostDaemonPaths } from "./host-daemon-paths.ts";
 import { provenOwner, readGenerationRegistration, releaseGeneration } from "./host-daemon-registration.ts";
 import { type HostGenerationRow, readGenerationRows } from "./host-generations.ts";
 import { provesHost, signalProven } from "./host-signal-proof.ts";
-import { clearStopIntent, writeStopIntent } from "./host-stop-intent.ts";
+import { announceStopIntent } from "./host-stop-intent.ts";
 
 export interface StoppedGeneration {
 	readonly instanceId: string;
@@ -61,13 +61,13 @@ export async function stopAllGenerations(
 	const unproven: { instanceId: string; pid: number }[] = [];
 	for (const row of await readGenerationRows(paths)) {
 		const owner = await provenOwner(await readGenerationRegistration(paths, row.instanceId), socket);
-		const prove = async () => owner !== undefined && provesHost(owner, socket);
+		const prove = async () => owner !== undefined && provesHost(owner, paths.stderrLog);
 		if (owner === undefined || !(await prove())) {
 			unproven.push({ instanceId: row.instanceId, pid: row.pid });
 			continue;
 		}
 		const generation = generationPaths(paths, owner.instanceId);
-		await writeStopIntent(generation, {
+		const retract = await announceStopIntent(generation, {
 			sender: { pid: process.pid, kind: "stop" },
 			targetPid: owner.pid,
 			reason: "operator_stop_all",
@@ -78,7 +78,7 @@ export async function stopAllGenerations(
 		// As for a single stop: only a generation that was already gone has its records released here.
 		const outcome = await signalProven(owner.pid, "SIGTERM", prove);
 		if (outcome === "unproven") {
-			await clearStopIntent(generation);
+			await retract();
 			unproven.push({ instanceId: row.instanceId, pid: row.pid });
 			continue;
 		}

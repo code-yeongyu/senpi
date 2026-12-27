@@ -35,7 +35,7 @@ import { allGenerationsOccupancy, type StopAllResult, stopAllGenerations } from 
 import { readGenerationRows } from "./host-generations.ts";
 import { type DrainHostResult, drainHost } from "./host-stop-drain.ts";
 import { compareStopGeneration, type HostStopGeneration } from "./host-stop-generation.ts";
-import { clearStopIntent, writeStopIntent } from "./host-stop-intent.ts";
+import { announceStopIntent } from "./host-stop-intent.ts";
 import { provesHost, signalProven } from "./host-signal-proof.ts";
 import { startedBeforeRegistration } from "./host-stop-start-time.ts";
 
@@ -145,10 +145,10 @@ async function stopHostLocked(options: StopHostOptions): Promise<StopHostResult>
 	if (target === undefined) return { action: "refuse", reason: "unknown_owner" };
 	if ("action" in target) return target;
 	// Before the stop is announced to the generation; `signalProven` proves it again right before the signal.
-	const prove = "prove" in target ? target.prove : () => provesHost(target, options.socket);
+	const prove = "prove" in target ? target.prove : () => provesHost(target, paths.stderrLog);
 	if (!(await prove())) return { action: "refuse", reason: "unknown_owner" };
 	const generation = generationPaths(paths, target.instanceId);
-	await writeStopIntent(generation, {
+	const retract = await announceStopIntent(generation, {
 		sender: { pid: process.pid, kind: "stop" },
 		targetPid: target.pid,
 		reason: "operator_stop",
@@ -158,7 +158,7 @@ async function stopHostLocked(options: StopHostOptions): Promise<StopHostResult>
 	});
 	const outcome = await signalProven(target.pid, "SIGTERM", prove);
 	if (outcome === "unproven") {
-		await clearStopIntent(generation);
+		await retract();
 		return { action: "refuse", reason: "unknown_owner" };
 	}
 	// A signal is not an exit: only the supervisor may release ownership after reaping its host.
@@ -287,6 +287,6 @@ async function recheckedTarget(
 		prove: async () =>
 			match === "bound_without_start_time"
 				? startedBeforeRegistration(expected.pid, pidFile)
-				: current !== undefined && provesHost(current.record, socket),
+				: current !== undefined && provesHost(current.record, paths.stderrLog),
 	};
 }

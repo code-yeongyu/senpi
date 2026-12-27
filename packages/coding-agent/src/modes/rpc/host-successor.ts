@@ -228,7 +228,7 @@ export async function startSuccessor(context: {
 		// when a record proved its pid. A predecessor that exited on its own in the meantime is already
 		// drained, and the handoff it was being asked to make room for has already happened.
 		if (owner !== undefined && (drainGate === undefined || (await drainGate())))
-			await requestPredecessorDrain({ owner, host, admission, socket: options.socket });
+			await requestPredecessorDrain({ owner, host, admission, socket: options.socket, log: paths.stderrLog });
 		return {
 			action: "handoff",
 			pid: child.pid,

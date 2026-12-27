@@ -55,10 +55,9 @@ export async function settleUnansweredGeneration(input: {
 	if (serving === "held" || serving === "answered") throw new HostEnsureRefusedError(socket, "host_busy", protocol);
 	await refuseIfStalled(paths, registered.instanceId, socket, protocol);
 	// A pid that is not provably this generation's host belongs to somebody else: a fresh start signals nothing.
-	if (!(await provesHost(registered.record, socket, { startTime: probe }))) return registered;
+	if (!(await provesHost(registered.record, paths.stderrLog, { startTime: probe }))) return registered;
 	await stopManagedHost(
 		registered.record,
-		socket,
 		testOptions?.stopTimeoutMs ?? DEFAULT_STOP_TIMEOUT_MS,
 		{
 			daemonDir: paths.dir,

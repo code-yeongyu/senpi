@@ -37,7 +37,7 @@ import {
 	readHostRegistration,
 } from "./host-daemon-registration.ts";
 import { handoffSupport } from "./host-decision.ts";
-import { provenLegacyOwner } from "./host-legacy.ts";
+import { legacyStderrLog, provenLegacyOwner } from "./host-legacy.ts";
 import { provesHost, signalProven } from "./host-signal-proof.ts";
 import { probeProtocolInfo } from "./host-probe.ts";
 import { isIdentityRefusal, probeOrIdentityRefusal } from "./host-identity-refusal.ts";
@@ -122,7 +122,8 @@ export async function drainHost(paths: HostDaemonPaths, options: DrainHostOption
 	if (!host || handoffSupport(host.capabilities) !== "legacy" || !answersAsTarget || process.platform === "win32") {
 		return { action: "refuse", reason: "drain_unsupported" };
 	}
-	if ((await signalProven(pid, "SIGUSR1", () => provesHost(record, options.socket))) === "unproven")
+	const log = owner === undefined ? legacyStderrLog(paths) : paths.stderrLog;
+	if ((await signalProven(pid, "SIGUSR1", () => provesHost(record, log))) === "unproven")
 		return { action: "refuse", reason: "unknown_owner" };
 	return drained(owner ?? { pid, processStartTime: undefined }, options.waitMs);
 }

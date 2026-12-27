@@ -6,7 +6,8 @@
  * the signal, because probes of a busy endpoint can take seconds.
  */
 import { execFile } from "node:child_process";
-import { readFile } from "node:fs/promises";
+import { stat } from "node:fs/promises";
+import { promisify } from "node:util";
 import { type ExactStartReader, readExactStart } from "../../utils/process-exact-start.ts";
 import {
 	type DaemonPidFile,
@@ -14,22 +15,18 @@ import {
 	processMatchesPidFile,
 	readProcessStartTime,
 } from "../../utils/process-identity.ts";
-import { sameEndpoint } from "./host-endpoint-names.ts";
 
 export interface SignalProofProbes {
 	readonly startTime?: (pid: number) => Promise<string | undefined>;
 	readonly exactStart?: ExactStartReader;
-	readonly commandLine?: (pid: number) => Promise<string | undefined>;
+	readonly writesLog?: (pid: number, log: string) => Promise<boolean>;
 }
 
 /** What became of a signal: `gone` when the process had left, `unproven` when it is not provably the host. */
 export type SignalOutcome = "sent" | "gone" | "unproven";
 
-export async function provesHost(
-	record: DaemonPidFile,
-	socket: string | undefined,
-	probes: SignalProofProbes = {},
-): Promise<boolean> {
+/** `log` is the endpoint's own log, the evidence for a record without a start stamp. */
+export async function provesHost(record: DaemonPidFile, log: string, probes: SignalProofProbes = {}): Promise<boolean> {
 	const startTime = probes.startTime ?? readProcessStartTime;
 	if (record.processStartTime === null) return false;
 	if (!(await processMatchesPidFile(record, startTime).catch(() => false))) return false;
@@ -38,9 +35,8 @@ export async function provesHost(
 		return (await startTime(record.pid).catch(() => undefined)) === record.processStartTime;
 	const exact = (probes.exactStart ?? readExactStart)(record.pid);
 	if (record.exactStart !== undefined && exact !== undefined) return record.exactStart === exact;
-	// A record of an older build, or a runtime that cannot read the stamp: the process has to be a host of this endpoint.
-	const commandLine = await (probes.commandLine ?? readCommandLine)(record.pid);
-	return socket !== undefined && commandLine !== undefined && namesHostOf(commandLine, socket);
+	// A record of an older build, or a runtime that cannot read the stamp (Node on macOS).
+	return (probes.writesLog ?? writesLog)(record.pid, log);
 }
 
 /** Takes the proof and signals at once. Nothing is sent to a process that is not provably the host. */
@@ -61,29 +57,26 @@ export async function signalProven(
 }
 
 /**
- * Whether a command line, its arguments joined by single spaces, is the process a record of `socket` names: the
- * supervisor of its host, or, from before there was one, the host itself.
+ * Whether the error output of `pid` is the log of this endpoint: every build starts a host with it, and it stays open
+ * for the life of the host. A command line would not do, because a host under Node overwrites its own (`process.title`).
  */
-export function namesHostOf(commandLine: string, socket: string): boolean {
-	const named =
-		/\s--internal-rpc-host-supervisor\s(?:.*\s)?--socket (.+)$/.exec(commandLine)?.[1] ??
-		/\s--multi-session\s(?:.*\s)?--listen (?:unix:(?:\/\/)?)?(.+)$/.exec(commandLine)?.[1];
-	if (named === undefined) return false;
-	// A path may hold spaces, so every end that leaves whole arguments is tried.
-	const parts = named.split(" ");
-	return parts.some((_, index) => sameEndpoint(parts.slice(0, index + 1).join(" "), socket));
+async function writesLog(pid: number, log: string): Promise<boolean> {
+	try {
+		const expected = await stat(log);
+		const actual = await stat(await errorOutputOf(pid));
+		return expected.isFile() && expected.dev === actual.dev && expected.ino === actual.ino;
+	} catch {
+		return false;
+	}
 }
 
-async function readCommandLine(pid: number): Promise<string | undefined> {
-	if (process.platform === "linux")
-		return readFile(`/proc/${pid}/cmdline`, "utf8").then(
-			(text) => text.split("\0").filter(Boolean).join(" "),
-			() => undefined,
-		);
-	if (process.platform !== "darwin") return undefined;
-	return new Promise((resolve) => {
-		execFile("ps", ["-ww", "-o", "command=", "-p", String(pid)], { timeout: 5_000 }, (error, stdout) =>
-			resolve(error === null ? stdout.trim() : undefined),
-		).once("error", () => resolve(undefined));
+async function errorOutputOf(pid: number): Promise<string> {
+	if (process.platform === "linux") return `/proc/${pid}/fd/2`;
+	if (process.platform !== "darwin") throw new Error("no reader for the open files of a process");
+	const { stdout } = await promisify(execFile)("/usr/sbin/lsof", ["-w", "-a", "-p", String(pid), "-d", "2", "-Fn"], {
+		timeout: 5_000,
 	});
+	const name = /^n(\/.*)$/m.exec(stdout)?.[1];
+	if (name === undefined) throw new Error(`pid ${pid} has no file as its error output`);
+	return name;
 }

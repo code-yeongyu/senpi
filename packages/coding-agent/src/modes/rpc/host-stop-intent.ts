@@ -74,6 +74,25 @@ export async function writeStopIntent(
 	}
 }
 
+/**
+ * Writes the intent of a stop that may still be refused, and returns how to take it back: what was there before returns,
+ * and an intent somebody else has written since stays.
+ */
+export async function announceStopIntent(
+	generation: HostGenerationPaths,
+	intent: HostStopIntent,
+): Promise<() => Promise<void>> {
+	const previous = await readJsonObject(generation.stopIntentFile);
+	await writeStopIntent(generation, intent);
+	return async () => {
+		const current = parseStopIntent((await readJsonObject(generation.stopIntentFile)) ?? {});
+		if (current?.sender.pid !== intent.sender.pid || current.at !== intent.at || current.reason !== intent.reason)
+			return;
+		if (previous === undefined) await clearStopIntent(generation);
+		else await writeJsonAtomic(generation.stopIntentFile, previous).catch(() => undefined);
+	};
+}
+
 /** This generation's own intent while it is fresh; a stale one is removed and reads as none. */
 export async function readStopIntent(
 	generation: HostGenerationPaths,
@@ -98,7 +117,7 @@ export async function consumeStopIntent(
 	return intent;
 }
 
-export async function clearStopIntent(generation: HostGenerationPaths): Promise<void> {
+async function clearStopIntent(generation: HostGenerationPaths): Promise<void> {
 	await rm(generation.stopIntentFile, { force: true }).catch(() => undefined);
 }
 

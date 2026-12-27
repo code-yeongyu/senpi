@@ -22,12 +22,14 @@ export async function requestPredecessorDrain(predecessor: {
 	readonly host: HostProtocolInfo;
 	readonly admission: HeldAdmission | undefined;
 	readonly socket: string;
+	/** The endpoint's log, which proves a predecessor whose record has no start stamp. */
+	readonly log: string;
 }): Promise<void> {
-	const { owner, host, admission, socket } = predecessor;
+	const { owner, host, admission, socket, log } = predecessor;
 	const { pid } = owner;
 	if (admission === undefined) {
 		if (handoffSupport(host.capabilities) === "legacy")
-			await signalProven(pid, "SIGUSR1", () => provesHost(owner, socket));
+			await signalProven(pid, "SIGUSR1", () => provesHost(owner, log));
 		return;
 	}
 	if ((await admission.drain(ADMITTED_DRAIN_TIMEOUT_MS)) !== "unconfirmed") return;

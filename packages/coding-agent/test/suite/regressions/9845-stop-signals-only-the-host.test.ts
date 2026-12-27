@@ -1,13 +1,14 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, open, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { createHostDaemonPaths } from "../../../src/modes/rpc/host-daemon-paths.ts";
+import { createHostDaemonPaths, generationPaths } from "../../../src/modes/rpc/host-daemon-paths.ts";
 import { writeHostRegistration } from "../../../src/modes/rpc/host-daemon-registration.ts";
-import { namesHostOf, provesHost } from "../../../src/modes/rpc/host-signal-proof.ts";
+import { provesHost } from "../../../src/modes/rpc/host-signal-proof.ts";
 import { stopAllHosts, stopHost } from "../../../src/modes/rpc/host-stop.ts";
+import { announceStopIntent, readStopIntent, writeStopIntent } from "../../../src/modes/rpc/host-stop-intent.ts";
 import { recordExactStart } from "../../../src/utils/process-exact-start.ts";
 import { type DaemonPidFile, readProcessStartTime } from "../../../src/utils/process-identity.ts";
 
@@ -24,8 +25,14 @@ afterEach(async () => {
 	await rm(root, { recursive: true, force: true });
 });
 
-async function start(...args: string[]): Promise<{ child: ChildProcess; pid: number; record: DaemonPidFile }> {
-	const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1 << 30)", "--", ...args], { stdio: "ignore" });
+async function start(errorOutput: number | "ignore" = "ignore"): Promise<{
+	child: ChildProcess;
+	pid: number;
+	record: DaemonPidFile;
+}> {
+	// As every host under Node does, it overwrites the command line another process can read.
+	const script = "process.title = 'senpi'; setInterval(() => {}, 1 << 30)";
+	const child = spawn(process.execPath, ["-e", script], { stdio: ["ignore", "ignore", errorOutput] });
 	children.push(child);
 	await once(child, "spawn");
 	const pid = child.pid as number;
@@ -33,8 +40,17 @@ async function start(...args: string[]): Promise<{ child: ChildProcess; pid: num
 	return { child, pid, record: { pid, processStartTime, ...recordExactStart(pid) } };
 }
 
-const asSupervisor = () =>
-	start("--internal-rpc-host-supervisor", "--socket", socket, "--session-runtime", "in-process");
+/** Started the way every build starts a host: its error output is the log of its endpoint. */
+async function startWithLog(log = createHostDaemonPaths({ socket, agentDir: root }).stderrLog) {
+	await mkdir(dirname(log), { recursive: true });
+	const file = await open(log, "a");
+	try {
+		return await start(file.fd);
+	} finally {
+		await file.close();
+	}
+}
+
 const alive = ({ child }: { child: ChildProcess }) => child.exitCode === null && child.signalCode === null;
 
 async function register(record: DaemonPidFile): Promise<void> {
@@ -76,9 +92,9 @@ describe.skipIf(process.platform === "win32")("host stop (senpi#9845)", () => {
 		expect((await exited)[1]).toBe("SIGTERM");
 	});
 
-	it("proves a record of an older build by the host's command line, and refuses any other process", async () => {
-		const host = await asSupervisor();
-		const other = await start();
+	it("proves a record of an older build by the log the host writes, and refuses any other process", async () => {
+		const host = await startWithLog();
+		const other = await startWithLog(join(root, "another-endpoint", "stderr.log"));
 		const { exactStart: _host, ...oldHost } = host.record;
 		const { exactStart: _other, ...oldOther } = other.record;
 
@@ -94,16 +110,17 @@ describe.skipIf(process.platform === "win32")("host stop (senpi#9845)", () => {
 });
 
 describe("the proof before a signal (senpi#9845)", () => {
+	const log = "/nowhere/stderr.log";
 	const never = async () => {
 		throw new Error("not asked");
 	};
 
 	it("tells two Windows processes apart that started within the same second", async () => {
 		const record = { pid: process.pid, processStartTime: "134112345678901230" };
-		const startedAt = (start: string) => ({ startTime: async () => start, commandLine: never });
+		const startedAt = (start: string) => ({ startTime: async () => start, writesLog: never });
 
-		expect(await provesHost(record, socket, startedAt("134112345678901230"))).toBe(true);
-		expect(await provesHost(record, socket, startedAt("134112345678901240"))).toBe(false);
+		expect(await provesHost(record, log, startedAt("134112345678901230"))).toBe(true);
+		expect(await provesHost(record, log, startedAt("134112345678901240"))).toBe(false);
 	});
 
 	it("compares the kernel's start stamp where a record has one", async () => {
@@ -112,24 +129,69 @@ describe("the proof before a signal (senpi#9845)", () => {
 		const probes = (stamp: string) => ({
 			startTime: async () => started,
 			exactStart: () => stamp,
-			commandLine: never,
+			writesLog: never,
 		});
 
-		expect(await provesHost(record, socket, probes("darwin:1798340400.000100"))).toBe(true);
-		expect(await provesHost(record, socket, probes("darwin:1798340400.000101"))).toBe(false);
+		expect(await provesHost(record, log, probes("darwin:1798340400.000100"))).toBe(true);
+		expect(await provesHost(record, log, probes("darwin:1798340400.000101"))).toBe(false);
 	});
 
-	it.each([
-		["omo --internal-rpc-host-supervisor --socket /run/a b/rpc.sock --owner-fd 3 --session-runtime in-process", true],
-		["omo --internal-rpc-host-supervisor --bind /run/x.next-5 --socket /run/a b/rpc.sock", true],
-		["omo --internal-rpc-host-supervisor --socket /run/other.sock --bind /run/a b/rpc.sock", false],
-		["omo --mode rpc --multi-session --listen unix:/run/a b/rpc.sock --session-runtime in-process", true],
-		["omo --mode rpc --multi-session --listen unix:///run/a b/rpc.sock", true],
-		["omo --mode rpc --multi-session --listen unix:/run/a b/rpc.sock.other", false],
-		["omo --mode rpc --multi-session --listen unix:/run/other.sock", false],
-		["omo --mode rpc --listen unix:/run/a b/rpc.sock", false],
-		["tail -f /run/a b/rpc.sock", false],
-	])("reads the host of an endpoint from %j: %s", (commandLine, expected) => {
-		expect(namesHostOf(commandLine, "/run/a b/rpc.sock")).toBe(expected);
+	it("does not prove a host whose log is gone", async () => {
+		const started = await readProcessStartTime(process.pid);
+
+		expect(await provesHost({ pid: process.pid, processStartTime: started ?? null }, log)).toBe(false);
+	});
+
+	it("asks for the log where this runtime cannot read the stamp", async () => {
+		const started = "Sun Dec 27 03:00:00 2026 UTC";
+		const record = { pid: process.pid, processStartTime: started, exactStart: "darwin:1798340400.000100" };
+		const probes = (writes: boolean) => ({
+			startTime: async () => started,
+			exactStart: () => undefined,
+			writesLog: async (_pid: number, asked: string) => writes && asked === log,
+		});
+
+		expect(await provesHost(record, log, probes(true))).toBe(true);
+		expect(await provesHost(record, log, probes(false))).toBe(false);
+	});
+});
+
+describe("the announcement of a stop that is refused (senpi#9845)", () => {
+	const intent = (reason: string, at: string) => ({
+		sender: { pid: process.pid, kind: "stop" as const },
+		targetPid: 1,
+		reason,
+		signal: "SIGTERM",
+		at,
+	});
+	const generation = async () => {
+		const paths = generationPaths(createHostDaemonPaths({ socket, agentDir: root }), "host");
+		await mkdir(paths.dir, { recursive: true });
+		return paths;
+	};
+	const now = () => new Date().toISOString();
+
+	it("gives back what was there before", async () => {
+		const paths = await generation();
+		await writeStopIntent(paths, intent("earlier", now()));
+
+		const retract = await announceStopIntent(paths, intent("operator_stop", now()));
+		expect((await readStopIntent(paths))?.reason).toBe("operator_stop");
+		await retract();
+
+		expect((await readStopIntent(paths))?.reason).toBe("earlier");
+	});
+
+	it("leaves nothing behind where nothing was, and leaves alone what somebody wrote since", async () => {
+		const paths = await generation();
+		await (
+			await announceStopIntent(paths, intent("operator_stop", now()))
+		)();
+		expect(await readStopIntent(paths)).toBeUndefined();
+
+		const retract = await announceStopIntent(paths, intent("operator_stop", now()));
+		await writeStopIntent(paths, intent("later", now()));
+		await retract();
+		expect((await readStopIntent(paths))?.reason).toBe("later");
 	});
 });

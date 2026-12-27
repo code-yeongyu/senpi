@@ -67,10 +67,15 @@ export async function retireIdleLegacyHost(
 	if (judged.verdict === "absent") return undefined;
 	if (judged.verdict === "held") return judged.detail;
 	const { record, socket } = judged.host;
-	const refused = await askToDrain(judged.host, judged.support);
+	const refused = await askToDrain(judged.host, judged.support, legacyStderrLog(paths));
 	if (refused !== undefined) return refused;
 	if (await waitUntilGone(record, probe, drainTimeoutMs)) return undefined;
 	return `pid ${record.pid} (${socket}) was asked to drain and is still running after ${drainTimeoutMs}ms; retry once it exits`;
+}
+
+/** The log a host of the flat layout writes, beside its flat record. */
+export function legacyStderrLog(paths: HostDaemonPaths): string {
+	return join(paths.flatDir, "stderr.log");
 }
 
 export async function readLegacyHost(paths: HostDaemonPaths): Promise<LegacyHost | undefined> {
@@ -162,9 +167,9 @@ export function describeSessions(sessions: number | undefined): string {
  * before the signal lands has already done what was asked, ESRCH), the grant it issues presented back for a host
  * that grants its own handoffs. Returns why the host will not be drained, when it refuses this build.
  */
-async function askToDrain(host: LegacyHost, support: "admitted" | "legacy"): Promise<string | undefined> {
+async function askToDrain(host: LegacyHost, support: "admitted" | "legacy", log: string): Promise<string | undefined> {
 	if (support === "legacy") {
-		const outcome = await signalProven(host.record.pid, "SIGUSR1", () => provesHost(host.record, host.socket));
+		const outcome = await signalProven(host.record.pid, "SIGUSR1", () => provesHost(host.record, log));
 		return outcome === "unproven"
 			? `pid ${host.record.pid} (${host.socket}) cannot be proven to be the process its record names; stop it by hand`
 			: undefined;
