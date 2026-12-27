@@ -9,6 +9,8 @@ import type { UsageLimitScope } from "./usage-limit.ts";
 export interface ActiveFallbackState {
 	chainKey: string;
 	originalSelector: string;
+	/** The episode left a `-fast` model whose chain names its base model too, so each rung runs at its own model's tier. */
+	rungsNameTiers: boolean;
 	originalThinkingLevel?: ThinkingLevel;
 	lastAppliedThinkingLevel?: ThinkingLevel;
 	/** A billing failure pinned the fallback; only a staying revert policy creates one (senpi#7989). */

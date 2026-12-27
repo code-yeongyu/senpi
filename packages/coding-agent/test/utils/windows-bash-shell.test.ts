@@ -126,7 +126,7 @@ it("forced bundled reports searched paths when absent", () => {
 			() => false,
 			() => onPath,
 			"tool",
-			() => ({ kind: "missing", searched: ["beside", "package"] }),
+			() => ({ kind: "missing", searched: ["beside", "package"], install: "npm" }),
 		),
 	).toThrow(/SENPI_WINDOWS_SHELL=bundled[\s\S]*beside[\s\S]*package/);
 });

@@ -129,6 +129,7 @@ export const BUNDLED_SHELL_PATHS = [
 	"packages/coding-agent/src/utils/shell.ts",
 	"packages/coding-agent/src/utils/windows-bash-shell.ts",
 	"packages/coding-agent/src/utils/bundled-shell.ts",
+	"packages/coding-agent/src/bun-global-launcher.ts",
 	"packages/coding-agent/src/utils/bundled-shell-pin.generated.ts",
 	"packages/senpi-codemode/src/extension/kernel-path-env.ts",
 	"packages/coding-agent/test/suite/regressions/9094-bundled-shell-windows.test.ts",

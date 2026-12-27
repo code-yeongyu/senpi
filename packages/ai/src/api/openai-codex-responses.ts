@@ -84,7 +84,10 @@ import {
 import {
 	convertResponsesMessages,
 	convertResponsesTools,
+	type FinishedResponse,
+	type OpenAIResponsesStreamOptions,
 	processResponsesStream,
+	recordResponsesUsage,
 	resolveResponsesDeferredToolsMode,
 	resolveResponsesToolPlacement,
 	ULTRAFAST_DOCUMENTED_MODEL_IDS,
@@ -758,21 +761,21 @@ async function processStream(
 	// appearing in `options.serviceTier`, and pricing must fall back to it.
 	sentServiceTier?: ResponseCreateParamsStreaming["service_tier"] | "fast" | "ultrafast",
 ): Promise<void> {
+	const pricing = codexPricing(model, sentServiceTier);
 	await processResponsesStream(
 		mapCodexEvents(
 			parseSSE(response, options?.signal, options?.onTransportActivity),
 			output,
 			model,
+			pricing,
 			options?.onProviderStreamEvent,
 		),
 		output,
 		stream,
 		model,
 		{
-			serviceTier: sentServiceTier,
 			grammarToolInputProperties,
-			resolveServiceTier: resolveCodexServiceTier,
-			applyServiceTierPricing: (usage, serviceTier) => applyServiceTierPricing(usage, serviceTier, model),
+			...pricing,
 		},
 	);
 }
@@ -859,10 +862,27 @@ function isWebSocketConnectionLimitReachedError(error: unknown): boolean {
 	return error instanceof CodexApiError && error.code === WEBSOCKET_CONNECTION_LIMIT_REACHED_CODE;
 }
 
+type CodexPricing = Pick<
+	OpenAIResponsesStreamOptions,
+	"serviceTier" | "resolveServiceTier" | "applyServiceTierPricing"
+>;
+
+function codexPricing(
+	model: Model<"openai-codex-responses">,
+	serviceTier: OpenAIResponsesStreamOptions["serviceTier"],
+): CodexPricing {
+	return {
+		serviceTier,
+		resolveServiceTier: resolveCodexServiceTier,
+		applyServiceTierPricing: (usage, tier) => applyServiceTierPricing(usage, tier, model),
+	};
+}
+
 async function* mapCodexEvents(
 	events: AsyncIterable<Record<string, unknown>>,
 	output: AssistantMessage,
 	model: Model<"openai-codex-responses">,
+	pricing: CodexPricing,
 	onProviderStreamEvent: StreamOptions["onProviderStreamEvent"] | undefined,
 ): AsyncGenerator<ResponseStreamEvent> {
 	for await (const event of events) {
@@ -894,6 +914,7 @@ async function* mapCodexEvents(
 		}
 
 		if (type === "response.failed") {
+			recordResponsesUsage((event as { response?: FinishedResponse }).response, output, model, pricing);
 			const code = getCodexEventErrorCode(event);
 			const message = getCodexEventErrorMessage(event);
 			let errorText =
@@ -1684,12 +1705,17 @@ async function processWebSocketStream(
 			recordWebSocketRequestStats(stats, requestBody, reused && !recoveredStalePreviousResponse, useCachedContext);
 			try {
 				socket.send(JSON.stringify({ type: "response.create", ...requestBody }));
+				// Price against the tier the frame just sent (senpi#2890, port of
+				// oh-my-pi v18.8.1 6428580): `onPayload` may rewrite `service_tier`,
+				// and the requested option no longer describes what went out.
+				const pricing = codexPricing(model, requestBody.service_tier);
 				await processResponsesStream(
 					startWebSocketOutputOnFirstEvent(
 						mapCodexEvents(
 							parseWebSocket(socket, options?.signal, idleTimeoutMs, options?.onTransportActivity),
 							output,
 							model,
+							pricing,
 							options?.onProviderStreamEvent,
 						),
 						onStart,
@@ -1698,13 +1724,8 @@ async function processWebSocketStream(
 					stream,
 					model,
 					{
-						// Price against the tier the frame just sent (senpi#2890, port of
-						// oh-my-pi v18.8.1 6428580): `onPayload` may rewrite `service_tier`,
-						// and the requested option no longer describes what went out.
-						serviceTier: requestBody.service_tier,
 						grammarToolInputProperties,
-						resolveServiceTier: resolveCodexServiceTier,
-						applyServiceTierPricing: (usage, serviceTier) => applyServiceTierPricing(usage, serviceTier, model),
+						...pricing,
 					},
 				);
 				break;

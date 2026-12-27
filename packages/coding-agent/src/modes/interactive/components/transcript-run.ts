@@ -31,6 +31,10 @@ export interface TranscriptMaterializer {
 	rebuild(source: TranscriptRunSource): Promise<TranscriptSegment | undefined>;
 	/** The segment's children were dropped for a dormant run: the materializer must not keep them either. */
 	released(source: TranscriptRunSource): void;
+	/** The children `rebuild` returned for `source` took its dormant run's place in the transcript. */
+	landed(source: TranscriptRunSource): void;
+	/** The transcript was cleared: every child it held, built or dormant, is gone. */
+	cleared(): void;
 }
 
 /** OSC 133 zone markers a row starts with; prompt navigation finds prompts by them, so blank reserved rows keep them. */

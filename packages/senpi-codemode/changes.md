@@ -1,5 +1,138 @@
 # senpi-codemode fork changes
 
+## 2026-12-25 - Cell messages declare the output they carry (senpi#9713)
+
+### What changed
+
+- `packages/senpi-codemode/src/tool/repeatable-cell-output.ts` (new), `detached-eval-result.ts`, `detached-cell-notification.ts` and `packages/senpi-codemode/src/extension/eval-notifier.ts`: a peek or stop result and the completion notice say in `details.repeatableText` where they hold the cell's output. A notice about several cells declares each one.
+
+### Why
+
+- The Claude subscription lane then sends the output of a finished cell once per request.
+
+### Why an extension could not handle it
+
+- This is the extension.
+
+### Expected merge conflict zones
+
+- LOW: `buildDetachedCellNotification` and `createDetachedControlResult`.
+
+## 2026-12-25 - One Windows tree kill for the worker and the host, and it reports failures (senpi#9446)
+
+### What changed
+
+- `packages/senpi-codemode/src/kernels/js/windows-tree-kill-shared.mjs`, `packages/senpi-codemode/src/kernels/js/windows-tree-kill-shared.d.mts` (new): the tree kill both sides import.
+- `packages/senpi-codemode/src/kernels/js/windows-tree-kill.js`, `packages/senpi-codemode/src/kernels/js/windows-tree-kill.d.ts`, `packages/senpi-codemode/src/kernels/js/windows-tree-kill-host.ts`: only what differs between worker and host.
+- `packages/senpi-codemode/src/kernels/js/process-tree.js`, `packages/senpi-codemode/src/kernels/js/process-tree.d.ts`, `packages/senpi-codemode/src/kernels/js/worker-runtime.js`, `packages/senpi-codemode/src/kernels/js/worker-scope.js`: pass the report to the cell's stderr.
+
+### Why
+
+- A failed list or kill was silent, and the list was slower than its limit on Windows arm64.
+
+### Why an extension could not handle it
+
+- This is the codemode extension.
+
+### Expected merge conflict zones
+
+- LOW: fork-only package.
+
+## 2026-12-25 - A cell gets the outcome a binding settled during an abort (senpi#9693)
+
+### What changed
+
+- `packages/senpi-codemode/src/bridge/host-call-contract.ts`: `dispatchBinding` rejects an aborted call one turn of the event loop later, and no longer checks the signal after the binding answered.
+
+### Why
+
+- The cell was told that its call was cancelled although the binding had acted and answered.
+
+### Why an extension could not handle it
+
+- The bridge sits between the kernel and the binding's extension.
+
+### Expected merge conflict zones
+
+- LOW: the race in `dispatchBinding`.
+
+## 2026-12-24 - A session reload waits for running eval cells (senpi#9581)
+
+### What changed
+
+- `packages/senpi-codemode/src/index.ts`: codemode answers `session_before_reload`. While a cell is unfinished it cancels the reload and names the cells. The config reload keeps the change pending and applies it afterwards.
+- `packages/senpi-codemode/src/tool/detached-cell-manager.ts`: `unfinishedCells()` lists the cells that are queued or running, being interrupted, or ended with their completion notification not handed over yet, the last for at most 10 minutes.
+
+### Why
+
+- A detached cell leaves the session idle, so an automatic config reload replaced the kernels under it. The cell was cut between two of its side effects, and an agent that ran it again repeated the first one.
+- Each cell is still bounded by its hard limit, so a cell that never ends cannot hold a reload off forever.
+
+### Why an extension could not handle it
+
+- Codemode is the extension that owns the cells. It uses the existing `session_before_reload` event.
+
+### Expected merge conflict zones
+
+- LOW: the event handlers in `packages/senpi-codemode/src/index.ts`, and `#settle()` in `packages/senpi-codemode/src/tool/detached-cell-manager.ts`.
+
+## 2026-12-23 - Python cell calls to the host have no 60 second limit (senpi#9538)
+
+### What changed
+
+- `packages/senpi-codemode/src/kernels/py/prelude.py` (`bridge_post`): a call from a Python cell to the host no longer has a socket timeout of its own. `wait()` and `packages.install()` keep their explicit bounds.
+
+### Why
+
+- Every `tool.<name>()`, `agent()` and `completion()` call from a Python cell was cut after 60 seconds with `TimeoutError: timed out`, whatever timeout the tool had been given, while the host kept working on it. JavaScript cells had no such limit.
+- A call is still bounded: by the tool's own timeout, by a cancel or the cell's hard limit (SIGINT interrupts the read), and by the loopback connection closing when the host is gone.
+
+### Why an extension could not handle it
+
+- The limit was in the Python kernel's prelude.
+
+### Expected merge conflict zones
+
+- LOW: `packages/senpi-codemode/src/kernels/py/prelude.py` (`bridge_post`).
+
+## 2026-12-23 - Stopping a Python cell stops the programs it started (senpi#9529)
+
+### What changed
+
+- `packages/senpi-codemode/src/kernels/shared/kernel-programs.ts`: reads the programs under a POSIX kernel (its process group and its descendants) with their start times, synchronously: libproc through `bun:ffi` on macOS, `/proc` on Linux, one `ps` listing on macOS under Node.
+- `packages/senpi-codemode/src/kernels/py/cell-programs.ts`: tells the programs of the running cell from those an earlier cell left running, and stops them with SIGTERM, then SIGKILL after 1 s. A pid is signalled only while its start time still matches.
+- `packages/senpi-codemode/src/kernels/py/transport.ts` and `packages/senpi-codemode/src/kernels/py/kernel.ts`: an interrupt reads the cell's programs before SIGINT and stops them after it. The cell's result triggers a second read, before the next cell starts, for what the cell started while it unwound. Closing or resetting the kernel waits until the programs of every interrupted cell are gone.
+
+### Why
+
+- An interrupt signalled the interpreter only. `subprocess.run` then killed its shell, and the programs under that shell kept running without a parent until the kernel ended.
+
+### Why an extension could not handle it
+
+- The interrupt and the kernel's process group belong to the Python kernel transport.
+
+### Expected merge conflict zones
+
+- LOW: `interrupt()`, `run()`, `close()` and `retire()` in `packages/senpi-codemode/src/kernels/py/transport.ts`, and `#onResult` in `packages/senpi-codemode/src/kernels/py/kernel.ts`.
+
+## 2026-12-23 - eval completion() reaches providers an extension registered (senpi#9531)
+
+### What changed
+
+- `packages/senpi-codemode/src/completion/handler.ts`: `completion()` sends its request through `ctx.modelRegistry.streamSimple()` instead of pi-ai's compat `completeSimple()`. It passes the session's `cwd`, which the `anthropic-subscription` lane requires, and keeps the headers as the session's `before_provider_headers` handlers left them.
+
+### Why
+
+- The compat registry holds only the built-in API ids. On a session whose model comes from `pi.registerProvider()`, such as `anthropic-subscription`, the default tier failed with `No API provider registered for api: claude-sdk-oauth`.
+
+### Why an extension could not handle it
+
+- `senpi-codemode` is the extension; this changes its own eval helper.
+
+### Expected merge conflict zones
+
+- LOW: `createCompletionHandler` and `runCompletion` in `packages/senpi-codemode/src/completion/handler.ts`.
+
 ## 2026-12-22 - Refresh non-major dependencies in packages/senpi-codemode (senpi#9416)
 
 ### What changed

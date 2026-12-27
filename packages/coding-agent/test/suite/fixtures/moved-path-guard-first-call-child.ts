@@ -4,7 +4,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import movedPathGuardExtension from "../../../src/core/extensions/builtin/moved-path-guard/index.ts";
 import type { ExtensionAPI } from "../../../src/core/extensions/types.ts";
-import { createMovedLayout } from "../moved-path-guard-fixtures.ts";
+import { createMovedLayout, stallHelperWhen } from "../moved-path-guard-fixtures.ts";
 
 // One guard check in a process that has trusted no breadcrumb yet. One real lookup is disturbed: the open of the folder's
 // breadcrumb, or the realpath of the target. "slow" delays it by 0.7 s, "hang" never answers, anything else is the code
@@ -55,8 +55,12 @@ syncBuiltinESMExports();
 
 // A pending hang holds no handle, so something else has to keep the process alive until the guard decides.
 const alive = setInterval(() => {}, 1000);
+const restoreHelper = stallHelperWhen(
+	(op, path) => disturbance === "hang" && path === disturbed && op === (lookup === "target" ? "canonical" : "read"),
+);
 const startedAt = performance.now();
 const result = await handler({ toolName: "bash", input: { command: `touch ${target}` } }, { cwd: layout.home });
+restoreHelper();
 clearInterval(alive);
 process.stdout.write(
 	JSON.stringify({

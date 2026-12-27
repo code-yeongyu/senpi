@@ -1,3 +1,147 @@
+## 2026-12-25 - Google credentials are looked up each time (senpi#9732)
+
+### What changed
+
+- `packages/ai/src/env-api-keys.ts`: `hasVertexAdcCredentials()` no longer keeps its first answer for the life of the process.
+
+### Why
+
+- Credentials created or removed after startup were not noticed until a restart.
+
+### Why an extension could not handle it
+
+- The lookup runs below the extension API, in `getEnvApiKey()`.
+
+### Expected merge conflict zones
+
+- LOW: `hasVertexAdcCredentials()`.
+
+## 2026-12-25 - The binary's sign-in flows load on first use (senpi#9887)
+
+### What changed
+
+- `packages/ai/src/bun-oauth.ts`: `registerBunOAuthFlows()` registers literal dynamic imports, which the bundler embeds, instead of loaded flows.
+
+### Why
+
+- Every start evaluated all eleven flows.
+
+### Why an extension could not handle it
+
+- The binary registers the flows before extensions load.
+
+### Expected merge conflict zones
+
+- MEDIUM: the import list and the loader table.
+
+## 2026-12-27 - The persistent level runs as max (senpi#9837)
+
+### What changed
+
+- `packages/ai/src/models.ts`: `inferOpenAIThinkingLevelMap` maps `persistent` to what `max` maps to, and `getSupportedThinkingLevels` offers the level for any effort it maps to.
+
+### Why
+
+- OpenAI's persistent mode is not an effort. It takes a deadline and the clock tool, so `disabled` alone gave roughly an ordinary turn.
+
+### Why an extension could not handle it
+
+- The level is turned into the request inside the provider.
+
+### Expected merge conflict zones
+
+- LOW: the first branch of `inferOpenAIThinkingLevelMap`.
+
+## 2026-12-25 - `forkSession` stream option (senpi#9600)
+
+### What changed
+
+- `packages/ai/src/types.ts`: `StreamOptions.forkSession` marks an auxiliary request that is the session's conversation plus a last message and must not become part of it.
+
+### Why
+
+- A provider that keeps the conversation in a session of its own has to answer such a request from a fork of that session. The messages alone do not tell it so.
+
+### Why an extension could not handle it
+
+- The option type belongs to the package.
+
+### Expected merge conflict zones
+
+- LOW: `StreamOptions` next to `streamKind`.
+
+## 2026-11-30 - Store the Chat Completions Google signature separately
+
+### What changed
+
+- `packages/ai/src/types.ts`: give `ToolCall` a separate optional field for the Chat Completions Google signature.
+
+### Why
+
+- `packages/ai/src/types.ts`: arbitrary legacy signature strings cannot also identify the source wire field.
+
+### Why an extension could not handle it
+
+- `packages/ai/src/types.ts`: adapter streams, persisted frames, and replay share the core tool-call type.
+
+### Expected merge conflict zones
+
+- `packages/ai/src/types.ts`: optional signature fields on `ToolCall`.
+
+## 2026-12-25 - Models carry an optional releaseDate (senpi#9674)
+
+### What changed
+
+- `packages/ai/src/types.ts`: `BaseModel` gains optional `releaseDate?: string`, kept verbatim from models.dev (for example `"2026-10-07"`).
+
+### Why
+
+- Clients such as desktop model pickers need the release date on engine-reported model rows; `get_available_models` spreads the model.
+
+### Why an extension could not handle it
+
+- The shared model shape is the package's provider contract.
+
+### Expected merge conflict zones
+
+- LOW: `BaseModel` in `packages/ai/src/types.ts`.
+
+## 2026-12-25 - `UserMessage.retainedAnswers` (senpi#9666)
+
+### What changed
+
+- `packages/ai/src/types.ts`: a request-only field on a compaction summary, holding how many of the usage-reporting answers after it are retained.
+
+### Why
+
+- The estimate sees only messages, and neither their order nor their times tell where the retained part ends.
+
+### Why an extension could not handle it
+
+- The message type belongs to the package.
+
+### Expected merge conflict zones
+
+- LOW: the `UserMessage` interface in `types.ts`.
+
+## 2026-12-23 - The wait a server names is read on a 503 and in a stream error (senpi#9495)
+
+### What changed
+
+- `packages/ai/src/utils/retry-hint.ts`: `parseRetryAfterMsMarker` also reads the marker at the end of a `message` field of a JSON error. A marker in the middle of a message is still ignored.
+
+### Why
+
+- The retry sent the request again after the default backoff instead of the named wait.
+
+### Why an extension could not handle it
+
+- The marker is read inside `packages/ai`.
+
+### Expected merge conflict zones
+
+- LOW: `parseRetryAfterMsMarker`.
+
 ## 2026-12-22 - The API provider registry can be captured and put back (part of senpi#9485)
 
 ### What changed

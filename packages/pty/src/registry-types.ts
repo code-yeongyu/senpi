@@ -116,6 +116,8 @@ export type StoredSessionRegistryEntry<TSession extends SessionRegistrySession> 
 	unsubscribeExit: (() => void) | null;
 	stopPromise: Promise<boolean> | null;
 	detachedCleanupPromise: Promise<void> | null;
+	/** Set while the exited entry gives up its slot, so every caller that wants the slot shares one cleanup. */
+	evictionPromise: Promise<void> | null;
 	/** Set once the entry was SIGKILLed; a second forced kill would add nothing. */
 	forceKilled: boolean;
 };

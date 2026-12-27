@@ -52,6 +52,8 @@ export const RPC_INBOUND_SAMPLES = {
 	list_sessions: { type: "list_sessions" },
 	list_session_spawns: { type: "list_session_spawns", sessionId: SAMPLE_ID },
 	find_session: { type: "find_session", durableSessionId: SAMPLE_ID },
+	list_remembered_permissions: { type: "list_remembered_permissions", cwd: `${SAMPLE_PATH_ROOT}/cwd` },
+	remove_remembered_permission: { type: "remove_remembered_permission", cwd: `${SAMPLE_PATH_ROOT}/cwd`, all: true },
 	retire_session: { type: "retire_session", durableSessionId: SAMPLE_ID },
 	list_hands: { type: "list_hands" },
 	select_hand: { type: "select_hand", sessionId: SAMPLE_ID, device: null },

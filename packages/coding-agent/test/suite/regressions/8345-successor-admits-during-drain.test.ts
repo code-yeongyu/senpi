@@ -8,7 +8,7 @@
  */
 import type { ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { readHostStatus } from "../../../src/modes/rpc/host-status.ts";
 import { observeSupervisor } from "../../helpers/observed-supervisor.ts";
 import type { HeldAnthropicModel, JsonlPeer } from "../../helpers/rpc-generation-support.ts";
@@ -84,7 +84,11 @@ describe.skipIf(process.platform === "win32")("senpi#8345: the successor admits 
 		successor = await lane.handOver(host);
 		fresh = await lane.connect(host);
 	}, 240_000);
-	afterAll(() => lane.cleanup(), 120_000);
+	let failed = false;
+	afterEach(({ task }) => {
+		failed ||= task.result?.state === "fail";
+	});
+	afterAll(() => lane.cleanup({ keepScratch: failed }), 120_000);
 
 	it("runs a new prompt on the successor while both old turns still run on the predecessor", async () => {
 		expect(processAlive(host.firstPid)).toBe(true);
@@ -182,7 +186,11 @@ describe.skipIf(process.platform === "win32")("senpi#8345: the drain timeout is 
 		worker = await lane.connect(host);
 		running = await heldTurn(worker, held, host.qa.cwd, "long");
 	}, 240_000);
-	afterAll(() => lane.cleanup(), 120_000);
+	let failed = false;
+	afterEach(({ task }) => {
+		failed ||= task.result?.state === "fail";
+	});
+	afterAll(() => lane.cleanup({ keepScratch: failed }), 120_000);
 
 	it("records the overdue drain, ends no turn, and parks the session once it settles", async () => {
 		const overdue = drainOverdue(host, 120_000);

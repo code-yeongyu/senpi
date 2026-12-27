@@ -1,8 +1,7 @@
 import { type Static, Type } from "typebox";
-import { removeMonitorStateDir, terminalStateDir } from "../monitor-state-dir.ts";
-import type { TerminalRuntimeSession } from "../runtime-session.ts";
+import { terminalStateDir } from "../monitor-state-dir.ts";
 import { TERMINAL_KILL_TOOL } from "../shared.ts";
-import { stopAllTerminalWork } from "../stop-all.ts";
+import { dropStoppedMonitorStateDir, sessionStopResult, stopAllTerminalWork } from "../stop-all.ts";
 import {
 	errorResult,
 	resolveTerminalId,
@@ -18,11 +17,6 @@ const killBashSchema = Type.Object({
 
 export type KillBashInput = Static<typeof killBashSchema>;
 
-/** What the model needs to look for the programs itself; senpi does not know which ones they are (senpi#9454). */
-function programsMayRemainText(runtime: TerminalRuntimeSession, shell: "was ended" | "had already ended"): string {
-	return `Programs it started may still be running: its shell (process id ${runtime.session.pid}) ${shell}, but senpi could not look for the programs that shell started, or could not end them (${runtime.programsMayRemain}). The command was: ${runtime.requestedCommand}`;
-}
-
 export function createKillBashTool(ctx: TerminalToolContext) {
 	return {
 		name: TERMINAL_KILL_TOOL,
@@ -34,32 +28,36 @@ export function createKillBashTool(ctx: TerminalToolContext) {
 			// An explicit kill ends a standing watch for good, so its restore state dir goes with it.
 			// A process death does NOT come through here and keeps the dir for the next restore.
 			const terminalDir = terminalStateDir(ctx.getSessionContext?.());
-			const dropStateDir = async (monitorId: string | undefined): Promise<void> => {
-				if (terminalDir !== undefined && monitorId !== undefined)
-					await removeMonitorStateDir(terminalDir, monitorId);
+			const killedResult = async (killed: string, monitorId: string | undefined): Promise<TerminalToolResult> => {
+				if (terminalDir === undefined || monitorId === undefined) return textResult(killed);
+				const leftover = await dropStoppedMonitorStateDir(terminalDir, monitorId);
+				return textResult(leftover === undefined ? killed : `${killed}\n- ${monitorId}: ${leftover}`);
 			};
 			if (input.all) {
-				const { killed, failed, programsMayRemain } = await stopAllTerminalWork(ctx);
+				const work = await stopAllTerminalWork(ctx);
+				const { failed } = sessionStopResult(work);
 				const leftovers = failed.map((item) => `- ${item.id}: ${item.reason}`);
-				const doubts = programsMayRemain.map(
-					({ id, runtime }) => `- ${id}: ${programsMayRemainText(runtime, "was ended")}`,
-				);
-				return textResult([`Killed ${killed} session(s).`, ...leftovers, ...doubts].join("\n"));
+				return textResult([`Killed ${work.killed} session(s).`, ...leftovers].join("\n"));
 			}
 			if (!input.bash_id) return errorResult("Provide `bash_id` or set `all:true`.");
 			const sessionId = resolveTerminalId(ctx.manager, input.bash_id);
 			const monitorId = input.bash_id.startsWith("mon_") ? input.bash_id : ctx.manager.monitorIdOf?.(sessionId);
 			if ((await ctx.monitorRegistry?.stopFile(sessionId)) || ctx.monitorRegistry?.stopRpc(sessionId)) {
-				await dropStateDir(monitorId);
-				return textResult(`Killed ${input.bash_id}.`);
+				return killedResult(`Killed ${input.bash_id}.`, monitorId);
 			}
-			const runtime = ctx.manager.get(sessionId);
-			if (!runtime) return errorResult(`No terminal session found with id: ${input.bash_id}`);
-			const shell = runtime.exited ? "had already ended" : "was ended";
-			await ctx.manager.stop(sessionId);
-			await dropStateDir(monitorId);
-			const killed = `Killed ${input.bash_id}.`;
-			return textResult(runtime.programsMayRemain ? `${killed} ${programsMayRemainText(runtime, shell)}` : killed);
+			const stopped = await ctx.manager.stop(sessionId);
+			switch (stopped.kind) {
+				case "not_found":
+					return errorResult(`No terminal session found with id: ${input.bash_id}`);
+				case "still_running":
+					return errorResult(`Could not confirm that ${input.bash_id} ended: ${stopped.warning}`);
+				case "programs_may_remain":
+					return killedResult(`Killed ${input.bash_id}. ${stopped.warning}`, monitorId);
+				case "start_error":
+					return killedResult(`Nothing to kill in ${input.bash_id}: ${stopped.message}`, monitorId);
+				case "ended":
+					return killedResult(`Killed ${input.bash_id}.`, monitorId);
+			}
 		},
 	};
 }

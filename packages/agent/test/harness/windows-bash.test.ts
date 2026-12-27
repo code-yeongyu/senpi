@@ -1,7 +1,6 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { expect, it } from "vitest";
 import {
 	type BundledShellFailure,
 	bundledShellBlockedHint,
@@ -11,38 +10,10 @@ import {
 	noBashShellMessage,
 	readWindowsShellMode,
 	WINDOWS_SHELL_MODE_ENV,
+	wslLauncherFailed,
+	wslLauncherFailureHint,
 } from "../../src/node.ts";
-
-const roots: string[] = [];
-afterEach(() => {
-	for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
-});
-const target = "win32-x64";
-const files = { "bash.exe": { size: 11 }, "sh.exe": { size: 7 }, "tools/timeout.exe": { size: 9 } };
-function install(dir: string, host = target) {
-	mkdirSync(join(dir, "tools"), { recursive: true });
-	for (const [name, info] of Object.entries(files)) writeFileSync(join(dir, name), Buffer.alloc(info.size));
-	writeFileSync(join(dir, "manifest.json"), JSON.stringify({ target: host, files }));
-}
-function fixture() {
-	const root = mkdtempSync(join(tmpdir(), "shell-"));
-	roots.push(root);
-	const beside = join(root, "native", "shell", target);
-	const pkg = join(root, "package");
-	const options = {
-		expected: { version: "1.0.0", artifacts: { [target]: { files } } },
-		platform: "win32",
-		arch: "x64",
-		execPath: join(root, "senpi.exe"),
-		packageDir(name: string) {
-			expect(name).toBe("@code-yeongyu/senpi-shell-win32-x64");
-			return pkg;
-		},
-		readText: (path: string) => readFileSync(path, "utf8"),
-		fileSize: (path: string) => statSync(path, { throwIfNoEntry: false })?.size,
-	};
-	return { beside, pkg, options };
-}
+import { files, fixture, install, target } from "./bundled-shell-fixture.ts";
 
 it("found beside the executable", () => {
 	const { beside, options } = fixture();
@@ -87,6 +58,18 @@ it("a size equal to the manifest but different from expected is invalid", () => 
 		reason: expect.stringContaining("12"),
 	});
 });
+it("a file whose content does not match the pin is invalid and nothing is started", () => {
+	const { beside, options } = fixture();
+	install(beside);
+	const canStart = () => {
+		throw new Error("unexpected start");
+	};
+	expect(locateBundledShell({ ...options, canStart, damagedFile: () => "tools/timeout.exe" })).toMatchObject({
+		kind: "invalid",
+		dir: beside,
+		reason: expect.stringMatching(/^tools\/timeout\.exe: .* pin 1\.0\.0$/),
+	});
+});
 it.each(["sh.exe", "tools/timeout.exe", "manifest.json"])("a missing %s is invalid", (name) => {
 	const { beside, options } = fixture();
 	install(beside);
@@ -103,7 +86,7 @@ it("rejects an arm64 manifest on x64", () => {
 });
 it("missing lists both searched paths", () => {
 	const { beside, pkg, options } = fixture();
-	expect(locateBundledShell(options)).toEqual({ kind: "missing", searched: [beside, pkg] });
+	expect(locateBundledShell(options)).toEqual({ kind: "missing", searched: [beside, pkg], install: "unpacking" });
 });
 it("non-win32 host is undefined", () => {
 	expect(bundledShellHost("linux", "x64")).toBeUndefined();
@@ -120,23 +103,39 @@ it("mode parsing", () => {
 it("message contains every searched path", () => {
 	const gitBashSearched = gitBashCandidates({ ProgramFiles: "one", "ProgramFiles(x86)": "two" });
 	expect(gitBashSearched).toEqual(["one\\Git\\bin\\bash.exe", "two\\Git\\bin\\bash.exe"]);
-	const searched = ["beside", "package-dir"];
-	const message = noBashShellMessage({ gitBashSearched, bundled: { kind: "missing", searched } });
+	const searched: [string, string] = ["beside", "package-dir"];
+	const message = noBashShellMessage({ gitBashSearched, bundled: { kind: "missing", searched, install: "npm" } });
 	for (const text of [...gitBashSearched, ...searched, "optional dependencies", "reinstall"])
 		expect(message).toContain(text);
 	expect(
-		noBashShellMessage({ gitBashSearched, bundled: { kind: "invalid", dir: "bad", reason: "wrong size" } }),
+		noBashShellMessage({
+			gitBashSearched,
+			bundled: { kind: "invalid", dir: "bad", reason: "wrong size", install: "npm" },
+		}),
 	).toContain("wrong size");
 });
 it.each<[string, BundledShellFailure, string[]]>([
 	[
 		"missing",
-		{ kind: "missing", searched: ["beside"] },
+		{ kind: "missing", searched: ["beside"], install: "npm" },
 		["optional dependencies", "git-scm.com", "PATH", "shellPath"],
 	],
+	[
+		"missing from a self-unpacking binary",
+		{ kind: "missing", searched: ["beside", "package"], install: "unpacking" },
+		["delete beside, and restart", "git-scm.com", "PATH", "shellPath"],
+	],
 	["not built for this host", { kind: "missing", searched: [] }, ["git-scm.com", "PATH", "shellPath"]],
-	["blocked", { kind: "invalid", dir: "bad", reason: "x", blocked: true }, ["git-scm.com", "PATH", "shellPath"]],
-	["damaged", { kind: "invalid", dir: "bad", reason: "Missing sh.exe" }, ["git-scm.com", "PATH", "shellPath"]],
+	[
+		"blocked",
+		{ kind: "invalid", dir: "bad", reason: "x", install: "npm", blocked: true },
+		["git-scm.com", "PATH", "shellPath"],
+	],
+	[
+		"damaged",
+		{ kind: "invalid", dir: "bad", reason: "Missing sh.exe", install: "unpacking" },
+		["git-scm.com", "PATH", "shellPath"],
+	],
 ])(
 	"numbers every option, the likeliest first, when the bundled shell is %s (senpi#9159)",
 	(_name, bundled, options) => {
@@ -170,7 +169,13 @@ it("a refusing canStart reports a blocked shell and ends with the hint", () => {
 			return { ok: false, code: "EACCES" };
 		},
 	});
-	expect(bundled).toEqual({ kind: "invalid", dir: beside, reason: "refused to start (EACCES)", blocked: true });
+	expect(bundled).toEqual({
+		kind: "invalid",
+		dir: beside,
+		reason: "refused to start (EACCES)",
+		install: "unpacking",
+		blocked: true,
+	});
 	if (bundled.kind !== "invalid") throw new Error(bundled.kind);
 	const hint = bundledShellBlockedHint(bash);
 	for (const text of [bash, "antivirus", "Smart App Control", "Git for Windows", "shellPath"])
@@ -193,4 +198,26 @@ it("explains an unavailable bundled shell without suggesting a reinstall when no
 	const message = noBashShellMessage({ gitBashSearched: [], bundled: { kind: "missing", searched: [] } });
 	expect(message).toContain("Bundled shell is not available for this build or host.");
 	expect(message).not.toMatch(/searched ;|optional dependencies|reinstall/i);
+});
+
+it("names the bundled shell only when the WSL launcher itself failed", () => {
+	// A Linux command exits 0-255: grep with no match (1) and command-not-found (127) are the command's own failure.
+	expect(wslLauncherFailed(1, "no match\n")).toBe(false);
+	expect(wslLauncherFailed(127, "bash: nope: command not found\n")).toBe(false);
+	expect(wslLauncherFailed(126, "bash: ./x: Permission denied\n")).toBe(false);
+	// An exit code outside 0-255 came from Windows or WSL (Windows shows 4294967295 or -1).
+	expect(wslLauncherFailed(4294967295, "")).toBe(true);
+	expect(wslLauncherFailed(-1, "")).toBe(true);
+	// WSL's own error id, including when wsl.exe prints UTF-16 with NUL bytes between characters.
+	expect(
+		wslLauncherFailed(
+			1,
+			"There is no distribution with the supplied name.\r\nError code: Wsl/Service/WSL_E_DISTRO_NOT_FOUND\r\n",
+		),
+	).toBe(true);
+	expect(wslLauncherFailed(1, "E\0r\0r\0o\0r\0 \0c\0o\0d\0e\0:\0 \0W\0s\0l\0/\0S\0e\0r\0v\0i\0c\0e\0/")).toBe(true);
+	// A command that prints the exact WSL error signature is indistinguishable and gets the hint: a deliberate choice.
+	expect(wslLauncherFailed(1, "Error code: Wsl/Service/WSL_E_DISTRO_NOT_FOUND\n")).toBe(true);
+	expect(wslLauncherFailed(0, "Error code: Wsl/Service/x\n")).toBe(false);
+	expect(wslLauncherFailureHint()).toContain("SENPI_WINDOWS_SHELL=bundled");
 });

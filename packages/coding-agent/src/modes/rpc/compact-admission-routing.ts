@@ -1,3 +1,4 @@
+import { lineText } from "./socket-event-queue.ts";
 import { serializeJsonLine } from "./jsonl.ts";
 import { replyAdmission } from "./compact-admission-reply.ts";
 import type { RecoveryCheckpoints } from "./compact-recovery-state.ts";
@@ -98,8 +99,8 @@ export class AdmissionRoutingActor extends SocketEventSinkActor {
 		this.peer = peer;
 		const enqueue = super.enqueue.bind(this);
 		this.enqueue = (line, key, written, demoted, reply, held, current, prepare) => {
-			const lines = this.route(line, checkpoints, socketEpoch);
-			this.retireReplied(line);
+			const lines = this.route(lineText(line), checkpoints, socketEpoch);
+			this.retireReplied(lineText(line));
 			if (lines.length === 0) {
 				written?.(false);
 				return;

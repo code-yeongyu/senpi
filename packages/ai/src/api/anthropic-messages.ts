@@ -112,6 +112,7 @@ import {
 	THINKING_BINDING_RECOVERY_DIAGNOSTIC,
 	ThinkingBindingRecovery,
 	thinkingBindingUnrecoverableError,
+	THINKING_BINDING_CONTROLS_BETA,
 } from "./anthropic-thinking-binding.ts";
 import { sanitizeAnthropicToolPairs } from "./anthropic-tool-pairs.ts";
 import { demoteToolReferenceReplay, demoteUnavailableToolReferences } from "./anthropic-tool-references.ts";
@@ -332,7 +333,6 @@ function shouldUseServerSideFallbackBeta(model: Model<"anthropic-messages">): bo
 }
 
 const MID_CONVERSATION_OUTPUT_CONFIG_BETA = "mid-conversation-output-config-2026-07-01";
-const THINKING_BINDING_CONTROLS_BETA = "thinking-binding-controls-2026-08-01";
 const MID_CONVERSATION_TOOL_CHANGES_BETA = "mid-conversation-tool-changes-2026-07-01";
 
 /**
@@ -1985,16 +1985,18 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 			}
 			output.stopReason = options?.signal?.aborted ? "aborted" : "error";
 			let errorMessage = error instanceof Error ? error.message : JSON.stringify(error);
-			// When a 429 SDK error carries response headers, extract the server's
+			// When a 429 or 503 SDK error carries response headers, extract the server's
 			// retry-after hint and append the canonical marker so the orchestration
-			// layer can recover the full delay.
-			if (error instanceof Error && (error as { status?: unknown }).status === 429) {
+			// layer can recover the full delay. A 503 names its wait only in the headers;
+			// its text is not rate-limit prose.
+			const status = error instanceof Error ? (error as { status?: unknown }).status : undefined;
+			if (status === 429 || status === 503) {
 				const sdkHeaders = (error as { headers?: Headers }).headers;
 				if (sdkHeaders instanceof Headers) {
 					const hintMs = extract429RetryAfterMs({
 						status: 429,
 						headers: sdkHeaders,
-						bodyText: errorMessage,
+						bodyText: status === 429 ? errorMessage : "",
 					});
 					if (hintMs !== undefined) {
 						errorMessage = appendRetryAfterMsMarker(errorMessage, hintMs);
@@ -2801,7 +2803,7 @@ export interface AnthropicMessageParams {
 
 /**
  * Convert a senpi history to Anthropic message params with the same rules a Messages API request applies: tool-call
- * id normalization and result pairing, thinking replay (signed same-model thinking kept, anything else as text), and
+ * id normalization and result pairing, thinking replay (Claude omits other models' thinking), and
  * tool results with their images. No cache breakpoints are set. The model only needs to be Anthropic-shaped: its
  * provider, api and id decide which assistant messages count as same-model.
  */

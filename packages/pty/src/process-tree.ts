@@ -2,10 +2,23 @@ import { type ChildProcess, spawn } from "node:child_process";
 import process from "node:process";
 import {
 	windowsProcessCreatedAtAsync,
+	windowsProcessRowsAsync,
 	windowsSystemTool,
-	windowsTreeKillArgsAsync,
 } from "../runtime/windows-process-tree.mjs";
 import type { TerminalSessionHandle, TerminalSessionSignal } from "./session-types.ts";
+
+const PROTECTED_IMAGES = new Set([
+	"system",
+	"smss.exe",
+	"csrss.exe",
+	"wininit.exe",
+	"winlogon.exe",
+	"services.exe",
+	"lsass.exe",
+	"lsaiso.exe",
+	"svchost.exe",
+]);
+const MAX_END_ROUNDS = 16;
 
 /** How often a stop path re-checks whether a process group still has members; no event reports it. */
 const GROUP_POLL_MS = 25;
@@ -92,34 +105,142 @@ export function terminateWindowsTree(
 }
 
 async function endWindowsTree(
-	child: Pick<ChildProcess, "exitCode" | "signalCode" | "kill">,
+	child: Pick<ChildProcess, "exitCode" | "signalCode" | "kill"> & { once?: ChildProcess["once"] },
 	pid: number,
 	signal: NodeJS.Signals,
 	rootIdentity: Promise<bigint>,
 	progress: { step: string },
 ): Promise<void> {
 	const direct = () => {
+		if (ended) return;
+		ended = true;
 		if (child.exitCode === null && child.signalCode === null) child.kill(signal);
 	};
-	// A forced stop must reach the owned child inside its own deadline, never behind a CIM query (identity lookup or
-	// listing can take seconds). Descendants are anchored on the root's recorded creation time, so they are still
-	// selected after the root exits; one whose identity was not recorded yet is left alone (fail-closed).
+	let ended = false;
+	// A forced stop reaches the owned shell before any lookup. A normal stop first reads the shell's identity while
+	// its handle is still open, then ends the shell, so a dead shell starts nothing new that a later listing could miss.
 	if (signal === "SIGKILL") direct();
 	try {
-		// Descendants only when the root's identity was recorded; the root itself only through the owned handle,
-		// because its PID can be reused once that handle closes.
 		const createdAt = await rootIdentity;
-		progress.step = "listing the running programs";
-		const args = await windowsTreeKillArgsAsync(pid, undefined, undefined, createdAt);
-		if (args.length === 0) return;
-		progress.step = "starting taskkill.exe";
-		const taskkill = spawn(windowsSystemTool("taskkill.exe"), args, { stdio: "ignore", windowsHide: true });
-		return new Promise((resolve, reject) => {
-			taskkill.once("spawn", resolve).once("error", reject);
-		});
+		direct();
+		if (child.exitCode === null && child.signalCode === null && child.once !== undefined) {
+			await new Promise<void>((resolve) => child.once?.("exit", () => resolve()));
+		}
+		const known = new Map<number, bigint>([[pid, createdAt]]);
+		let previousFailure: { readonly pids: readonly number[]; readonly code: number | null } | undefined;
+		for (let round = 0; round < MAX_END_ROUNDS; round++) {
+			progress.step = "listing the running programs";
+			const rows = await windowsProcessRowsAsync();
+			const byPid = new Map(rows.map((row) => [row.pid, row]));
+			for (let grew = true; grew;) {
+				grew = false;
+				for (const row of rows) {
+					const parentCreatedAt = known.get(row.parentPid);
+					if (known.has(row.pid) || parentCreatedAt === undefined) continue;
+					if (row.createdAt === 0n || row.createdAt < parentCreatedAt) continue;
+					const parentRow = byPid.get(row.parentPid);
+					if (
+						parentRow !== undefined &&
+						parentRow.createdAt !== parentCreatedAt &&
+						row.createdAt >= parentRow.createdAt
+					)
+						continue;
+					known.set(row.pid, row.createdAt);
+					grew = true;
+				}
+			}
+			const ancestors = ownAncestorPids(rows, process.pid);
+			const mine = rows.filter(
+				(row) => row.pid !== pid && known.get(row.pid) === row.createdAt && row.createdAt !== 0n,
+			);
+			if (previousFailure !== undefined) {
+				const remaining = mine.filter((row) => previousFailure?.pids.includes(row.pid));
+				if (remaining.length > 0) {
+					throw new Error(
+						`taskkill.exe exited with code ${previousFailure.code ?? "unknown"} and the programs are still running: ${remaining.map((row) => `${row.name} (${row.pid})`).join(", ")}`,
+					);
+				}
+				previousFailure = undefined;
+			}
+			if (mine.length === 0) {
+				const ownSession = byPid.get(process.pid)?.sessionId;
+				const candidates = rows.filter((row) => {
+					if (row.pid === process.pid || row.pid === pid) return false;
+					if (known.get(row.pid) === row.createdAt) return false;
+					if (row.createdAt === 0n || row.createdAt <= createdAt) return false;
+					if (ownSession === undefined || row.sessionId !== ownSession) return false;
+					if (ancestors.has(row.pid) || PROTECTED_IMAGES.has(row.name.toLowerCase())) return false;
+					const parentRow = byPid.get(row.parentPid);
+					const parentGone = parentRow === undefined;
+					const parentReplaced = parentRow !== undefined && parentRow.createdAt > row.createdAt;
+					return parentGone || parentReplaced;
+				});
+				if (candidates.length > 0) {
+					const named = candidates
+						.slice(0, 3)
+						.map((row) => `${row.name} (${row.pid})`)
+						.join(", ");
+					const more = candidates.length > 3 ? `, and ${candidates.length - 3} more` : "";
+					throw new Error(
+						`${candidates.length} unattributed process(es) younger than the shell in senpi's Windows session may still be running: ${named}${more}`,
+					);
+				}
+				return;
+			}
+			const refused = mine.filter((row) => ancestors.has(row.pid) || PROTECTED_IMAGES.has(row.name.toLowerCase()));
+			if (refused.length > 0) {
+				throw new Error(
+					`the list includes a process senpi must not end: ${refused.map((row) => `${row.name} (${row.pid})`).join(", ")}`,
+				);
+			}
+			progress.step = "starting taskkill.exe";
+			const pids = mine.map((row) => row.pid);
+			const code = await endWithTaskkill(pids);
+			previousFailure = code === 0 ? undefined : { pids, code };
+		}
+		throw new Error(`the process list did not settle after ${MAX_END_ROUNDS} rounds`);
 	} finally {
 		direct();
 	}
+}
+
+function ownAncestorPids(
+	rows: readonly { readonly pid: number; readonly parentPid: number; readonly createdAt: bigint }[],
+	selfPid: number,
+): Set<number> {
+	const byPid = new Map(rows.map((row) => [row.pid, row]));
+	const ancestors = new Set<number>([selfPid]);
+	for (let current = byPid.get(selfPid); current !== undefined;) {
+		const parent = byPid.get(current.parentPid);
+		if (parent === undefined || ancestors.has(parent.pid) || parent.createdAt > current.createdAt) break;
+		ancestors.add(parent.pid);
+		current = parent;
+	}
+	return ancestors;
+}
+
+function endWithTaskkill(pids: readonly number[]): Promise<number | null> {
+	return new Promise((resolve, reject) => {
+		const taskkill = spawn(
+			windowsSystemTool("taskkill.exe"),
+			["/F", ...pids.flatMap((pid) => ["/PID", String(pid)])],
+			{
+				stdio: "ignore",
+				windowsHide: true,
+			},
+		);
+		let settled = false;
+		taskkill.once("error", (error) => {
+			if (settled) return;
+			settled = true;
+			reject(error);
+		});
+		taskkill.once("close", (code) => {
+			if (settled) return;
+			settled = true;
+			resolve(code);
+		});
+	});
 }
 
 /** Whether process group `pgid` has a member. Only ESRCH means empty: EPERM still names a live group. */

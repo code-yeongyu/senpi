@@ -75,6 +75,7 @@ const within = (root, file) => {
 };
 // Touches the names on the way one by one and says which one is next, so the parent knows where a lookup hangs. Links are
 // read here and their target is compared first: the mount in request.dead that the path leads into is never touched.
+const ownProcess = new Error("the path names the asking process");
 function firstDead(request) {
 	const split = (text) => text.split(process.platform === "win32" ? /[\\\\/]+/ : "/").filter((name) => name && name !== ".");
 	const follow = request.op !== "lstat" && request.op !== "read";
@@ -86,6 +87,8 @@ function firstDead(request) {
 		const next = path.join(at, name);
 		const dead = request.dead.find((root) => within(root, next));
 		if (dead !== undefined) return dead;
+		// A name of the asking process is resolved by that process.
+		if (next === "/proc/self" || next === "/proc/thread-self") throw ownProcess;
 		say({ at: next });
 		let target;
 		try {
@@ -109,6 +112,11 @@ const lookups = {
 	stat: (request) => facts(fs.statSync(request.path)),
 	lstat: (request) => facts(fs.lstatSync(request.path)),
 	read: (request) => read(request.path, request.maxBytes),
+	// As text: a JSON number would round a 64-bit inode.
+	identity: (request) => {
+		const { dev, ino } = fs.statSync(request.path, { bigint: true });
+		return { dev: String(dev), ino: String(ino) };
+	},
 };
 if (process.argv[1] !== undefined) {
 	let answer;
@@ -131,7 +139,7 @@ if (process.argv[1] !== undefined) {
 				const dead = firstDead(request);
 				answer = dead === undefined ? { value: lookups[request.op](request) } : { dead };
 			} catch (error) {
-				answer = { code: codeOf(error) };
+				answer = error === ownProcess ? { own: true } : { code: codeOf(error) };
 			}
 			say(answer);
 		}

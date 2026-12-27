@@ -91,13 +91,11 @@ export function buildCompactionContext(input: {
 		branchEntries: input.branchEntries ?? [],
 	});
 	const outgoing = repairOrphanedToolResults(convertToLlm(marked));
-	const overhead = input.contextOverheadTokens ?? 0;
-	const beforePrune = estimateTotalTokens(sourceMessages) + overhead;
-	const afterPrune = estimateTotalTokens(outgoing) + overhead;
 	if (
 		managed &&
 		(state.engaged || emergency.messages !== sourceMessages) &&
-		(emergency.needsAggressiveCompaction || (afterPrune < beforePrune && input.emergencyPruneLatch.engaged))
+		(emergency.needsAggressiveCompaction ||
+			(input.emergencyPruneLatch.engaged && estimateTotalTokens(outgoing) < estimateTotalTokens(sourceMessages)))
 	)
 		state.compactionRequired = true;
 	return outgoing;

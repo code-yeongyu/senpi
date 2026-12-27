@@ -102,13 +102,19 @@ const REAL_PTY_BACKPRESSURE_DRIVER = [
 	"            if c: out_buf.extend(c)",
 	"            else: break",
 	"        except OSError: break",
+	"elif scenario == 'closed-while-waiting':",
+	"    wait_ctrl(b'EXIT_STOP_DONE\\n')",
+	"    # Later than the 250 ms for which stop() itself keeps the stdout error handler.",
+	"    time.sleep(0.6)",
+	"    os.close(master)",
+	"    wait_ctrl(b'LAST_WRITE=')",
 	"elif scenario == 'never-drain':",
 	"    # Never read master at all; verify child exits promptly without hanging.",
 	"    wait_ctrl(b'NEVER_DRAIN_EXIT_OK\\n')",
 	"rc = proc.wait(timeout=5)",
 	"elapsed_ms = int((time.monotonic() - t0) * 1000)",
 	"stderr = proc.stderr.read().decode('utf-8', 'replace')",
-	"os.close(master)",
+	"if scenario != 'closed-while-waiting': os.close(master)",
 	"os.close(ctrl_r)",
 	"out_text = out_buf.decode('utf-8', 'replace')",
 	"sys.stdout.write(json.dumps({'rc': rc, 'elapsedMs': elapsed_ms, 'ctrl': ctrl_buf.decode('utf-8', 'replace'), 'outBytes': len(out_buf), 'hasLatest': 'STREAM_LATEST_50' in out_text, 'hasOld': 'STREAM_LATEST_10' in out_text, 'hasHello': 'hello' in out_text, 'hasFinalExitFrame': 'FINAL_EXIT_FRAME_TOKEN' in out_text, 'hasShowCursor': '\\x1b[?25h' in out_text, 'hasDisablePaste': '\\x1b[?2004l' in out_text, 'stderr': stderr}))",
@@ -145,7 +151,7 @@ interface RealPtyResult {
 
 function runRealPtyScenario(
 	runtime: "node" | "bun",
-	scenario: "typing-and-drain" | "exit-while-blocked" | "never-drain",
+	scenario: "typing-and-drain" | "exit-while-blocked" | "closed-while-waiting" | "never-drain",
 ): RealPtyResult {
 	const result = spawnSync(
 		"python3",
@@ -301,6 +307,14 @@ describe("senpi#3926 TUI stdout write backpressure", () => {
 				assert.equal(run.hasDisablePaste, true, "bracketed paste disable (?2004l) must be written on exit");
 			});
 
+			it(`exits cleanly when the terminal closes while the last write is awaited (${runtime})`, () => {
+				const run = runRealPtyScenario(runtime, "closed-while-waiting");
+				assert.equal(run.rc, 0, `rc=${run.rc} stderr=${run.stderr} ctrl=${run.ctrl}`);
+				assert.ok(run.ctrl.includes("BLOCKED=1"), `expected real kernel PTY backpressure, ctrl=${run.ctrl}`);
+				assert.ok(run.ctrl.includes("LAST_WRITE=false"), `a closed terminal took nothing, ctrl=${run.ctrl}`);
+				assert.ok(run.elapsedMs < 4_000, `a closed terminal must end the wait (took ${run.elapsedMs}ms)`);
+			});
+
 			it(`never hangs exit or grows buffered writes when a real PTY never drains (${runtime})`, () => {
 				const run = runRealPtyScenario(runtime, "never-drain");
 				assert.equal(run.rc, 0, `rc=${run.rc} stderr=${run.stderr} ctrl=${run.ctrl}`);
@@ -309,6 +323,7 @@ describe("senpi#3926 TUI stdout write backpressure", () => {
 				assert.ok(m, `missing never-drain stats in ctrl=${run.ctrl}`);
 				assert.equal(Number(m[1]), 0, `expected 0 renders across 500 blocked updates, got ${m[1]}`);
 				assert.equal(Number(m[2]), 0, `expected 0 buffered write growth across 500 blocked updates, got ${m[2]}`);
+				assert.ok(run.ctrl.includes("LAST_WRITE=false"), `the wait must give up, ctrl=${run.ctrl}`);
 				assert.ok(run.elapsedMs < 5000, `exit must not hang on never-draining PTY (took ${run.elapsedMs}ms)`);
 			});
 

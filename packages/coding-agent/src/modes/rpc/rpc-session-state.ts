@@ -10,6 +10,7 @@ import { sessionQuiescence } from "../../core/session-quiescence.ts";
 import { ProjectTrustStore } from "../../core/trust-manager.ts";
 import { clientFacingIdentity } from "./client-admission-record.ts";
 import { sessionQuestionBridges } from "./connection-question-bridge.ts";
+import { EffectLedger } from "./effect-ledger.ts";
 import { observeLifecycle } from "./lifecycle-delivery.ts";
 import type { RpcSessionState } from "./rpc-types.ts";
 import { sessionUiAnswerLedger } from "./ui-answer-ledger.ts";
@@ -54,7 +55,7 @@ export function buildRpcSessionState(session: AgentSession, lastAbortSource?: Ag
 					provider: session.pendingModelSwitch.model.provider,
 					id: session.pendingModelSwitch.model.id,
 				}
-			: null,
+			: (EffectLedger.waitingModelOf(session) ?? null),
 		thinkingLevel: session.thinkingLevel,
 		...(session.thinkingSelection ? { thinkingSelection: session.thinkingSelection } : {}),
 		...(session.thinkingLevelSource === undefined ? {} : { thinkingLevelSource: session.thinkingLevelSource }),

@@ -27,7 +27,7 @@ const DEFAULT_OPEN_IN_PROGRESS_WAIT_MS = 45_000;
 const OPEN_IN_PROGRESS_WAIT_RETRY_MS = 2_000;
 
 // The wait is read at call time so a test can shorten it via SENPI_OPEN_IN_PROGRESS_WAIT_MS.
-function openInProgressWaitMs(): number {
+export function openInProgressWaitMs(): number {
 	const override = Number(process.env.SENPI_OPEN_IN_PROGRESS_WAIT_MS);
 	return Number.isFinite(override) && override > 0 ? override : DEFAULT_OPEN_IN_PROGRESS_WAIT_MS;
 }

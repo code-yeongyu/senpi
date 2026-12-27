@@ -1,3 +1,169 @@
+## 2026-12-25 - `session_switch_failed` (senpi#9890)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/types.ts`, `packages/coding-agent/src/core/extensions/event-placement.ts`, `packages/coding-agent/src/core/extensions/index.ts`: the event, its handler overload and its placement on the loop.
+
+### Why
+
+- See `src/core/changes.md`.
+
+### Why an extension could not handle it
+
+- Event types are declared in core.
+
+### Expected merge conflict zones
+
+- LOW: next to `session_before_switch`.
+
+## 2026-12-25 - Handlers that may edit a message in place are followed by a declaration (senpi#9886)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/runner.ts`: after each `message_end` handler the message counts as edited, so what was known about it is read again.
+
+### Why
+
+- A `message_end` handler gets the message itself and may write into it.
+
+### Why an extension could not handle it
+
+- The runner is what hands the message out.
+
+### Expected merge conflict zones
+
+- LOW: one line in the `settle` step of `emitMessageEnd()`.
+
+## 2026-12-25 - `ctx.streamConversationFork` (senpi#9600)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/types.ts`, `packages/coding-agent/src/core/extensions/runner.ts`: a new optional context method that asks a question on top of the conversation exactly as the next turn would send it. It is absent when the host does not provide it.
+
+### Why
+
+- An extension that rebuilt the request itself missed the turn's prompt cache.
+
+### Why an extension could not handle it
+
+- The method is part of the public extension context.
+
+### Expected merge conflict zones
+
+- LOW: next to `getPromptCachePrefixRequest` in both files.
+
+## 2026-12-26 - Expose read-only `pi.getToolSearchCatalog()` on `ExtensionAPI` (senpi#9784)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/types.ts`: added `ToolSearchCatalogEntry`, `ExtensionAPI.getToolSearchCatalog(): readonly ToolSearchCatalogEntry[]`, and `ExtensionRuntimeState.getToolSearchCatalog`.
+- `packages/coding-agent/src/core/extensions/loader.ts`: defaulted `runtime.getToolSearchCatalog` to `() => []` and exposed `pi.getToolSearchCatalog()` behind `assertActive()`.
+- `packages/coding-agent/src/core/extensions/extension-load-key.ts`: added `bindToolSearchCatalogForExtensionLoad(api, readCatalog)` backed by the existing `loadKeys` `WeakMap` (no new globals and no `loader.ts` -> `builtin/` import cycle).
+- `packages/coding-agent/src/core/extensions/index.ts` and `packages/coding-agent/src/index.ts`: re-exported `type ToolSearchCatalogEntry`.
+- `packages/coding-agent/test/extension-tool-search-catalog.test.ts`: added coverage for inactive `[]`, MCP/extension snapshots, defensive cloning, disposed service fallback, and stale-context rejection.
+
+### Why
+
+- External provider extensions need deferred `tool_search` group and source metadata (for example to surface sibling tools from the same MCP or extension group), which previously required importing internal unexported `getToolSearchServiceForExtension`.
+
+### Why an extension could not handle it
+
+- Only the host owns the extension load's `ExtensionAPI` contract and `ToolSearchService` registry; external extensions are barred from importing internal `builtin/tool-search/service.ts` helpers.
+
+### Expected merge conflict zones
+
+- LOW: `ExtensionAPI` / `ExtensionRuntimeState` in `packages/coding-agent/src/core/extensions/types.ts` and `packages/coding-agent/src/index.ts` type re-exports.
+
+## 2026-12-25 - An eval binding's settled outcome survives an abort (senpi#9693)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/eval-bindings.ts`: `dispatch()` checks for an abort only before it calls the handler, and returns the handler's outcome or error as it is.
+
+### Why
+
+- An abort that arrived while the handler finished replaced its answer with `AbortError`, so the caller was told that nothing was done although the handler had acted.
+
+### Why an extension could not handle it
+
+- The registry sits between the binding's extension and its caller.
+
+### Expected merge conflict zones
+
+- LOW: `EvalBindingRegistry.dispatch()`.
+
+## 2026-12-25 - Extension grants are described without examples
+
+### What changed
+
+- `types.ts`: the comment on `session.grants` names no extension grant.
+
+### Why
+
+- A grant the engine does not enforce has an effect only where an extension checks it.
+
+### Why an extension could not handle it
+
+- The text and the constants are the engine's own.
+
+### Expected merge conflict zones
+
+- LOW: the changed comment.
+
+## 2026-12-25 - A command context's replacement names its generation (senpi#9665)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/runner.ts`, `packages/coding-agent/src/core/extensions/types.ts`: a command context's replacement says which extension generation asked (`startedBy`).
+
+### Why
+
+- The runtime has to tell an extension whose session is being replaced from a client: the extension's replacement is cancelled, a client's waits its turn.
+
+### Why an extension could not handle it
+
+- The runner hands the call on; an extension cannot know that its session is being replaced.
+
+### Expected merge conflict zones
+
+- LOW: the `newSession`, `fork` and `switchSession` lines in `createCommandContext`.
+
+## 2026-12-25 - Every summary call of a compaction writes a usage row (senpi#7686)
+
+### What changed
+
+- `types.ts`, `runner.ts`: `ctx.recordUsage(kind, model, usage)`.
+
+### Why
+
+- The calls behind a compaction left no usage in the session file, so session statistics missed them.
+
+### Why an extension could not handle it
+
+- Extensions could append custom entries only, which no usage total counts.
+
+### Expected merge conflict zones
+
+- LOW: the context action lists in `types.ts` and `runner.ts`.
+
+## 2026-12-23 - `ctx.compact({ continuesRun })` (senpi#9528)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/types.ts`: `CompactOptions.continuesRun` says that the caller goes on with the stopped run in `onComplete`. The session records that run as cut until then.
+
+### Why
+
+- The session cannot know from the abort alone that a continuation is owed, so a host that ended meanwhile lost the run.
+
+### Why an extension could not handle it
+
+- Only the session core writes the lifecycle record a reopen reads.
+
+### Expected merge conflict zones
+
+- LOW: `CompactOptions`.
+
 ## 2026-12-22 - `getImageSettings` returns the historical image limit (senpi#9482)
 
 ### What changed

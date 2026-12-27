@@ -1,3 +1,4 @@
+import "./worker-compile-cache.ts";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { parentPort, workerData } from "node:worker_threads";
@@ -461,7 +462,7 @@ async function handle(message: HostToSessionWorker): Promise<void> {
 			if (entry?.runtime) {
 				const current = entry;
 				await runWithProviderScope(current.scope, async () => {
-					await current.runtime?.session.abort({ cause: message.cause });
+					await current.runtime?.session.abort({ cause: message.cause, closing: true });
 					await current.runtime?.session.waitForIdle();
 					await current.runtime?.dispose();
 					await current.scope.close();

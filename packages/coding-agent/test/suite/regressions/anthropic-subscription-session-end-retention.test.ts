@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -5,6 +8,10 @@ import {
 	resetPresetAppendDeprecation,
 } from "../../../src/core/extensions/builtin/anthropic-subscription/guidance.ts";
 import type { SdkQueryHandle } from "../../../src/core/extensions/builtin/anthropic-subscription/sdk-boundary.ts";
+import {
+	readStoredBinding,
+	writeStoredBinding,
+} from "../../../src/core/extensions/builtin/anthropic-subscription/session-binding-store.ts";
 import {
 	bindingInvalidationReason,
 	forgetBinding,
@@ -56,15 +63,19 @@ const userContent = { role: "user", content: "hello" } as const;
 
 type Handler = (event: unknown, ctx: unknown) => unknown;
 const handlers = new Map<string, Handler[]>();
+const ledger: unknown[] = [];
+let sessionFile: string | undefined;
 registerSessionRegistry({
 	on: ((name: string, handler: Handler) => {
 		handlers.set(name, [...(handlers.get(name) ?? []), handler]);
 	}) as never,
-	appendEntry: () => {},
+	appendEntry: (_type, data) => {
+		ledger.push(data);
+	},
 });
 
 async function fire(name: string, event: unknown): Promise<void> {
-	const ctx = { sessionManager: { getSessionId: () => SESSION_ID, getSessionFile: () => undefined } };
+	const ctx = { sessionManager: { getSessionId: () => SESSION_ID, getSessionFile: () => sessionFile } };
 	for (const handler of handlers.get(name) ?? []) await handler(event, ctx);
 }
 
@@ -121,6 +132,8 @@ afterEach(() => {
 	rememberBindingInvalidation(SESSION_ID, undefined);
 	resetPresetAppendDeprecation();
 	resetSessionRegistryBoundary();
+	ledger.length = 0;
+	sessionFile = undefined;
 });
 
 describe("anthropic-subscription per-session state after the session ends", () => {
@@ -159,13 +172,48 @@ describe("anthropic-subscription per-session state after the session ends", () =
 	});
 
 	it("keeps the extension-removal cause only while the session lives on", async () => {
+		const removed = [{ path: "<builtin:claude-sdk-oauth>", resolvedPath: "<builtin:claude-sdk-oauth>" }];
 		await fire("session_start", { reason: "new" });
 		await fire("session_shutdown", { reason: "new" });
-		await fire("session_extensions_removed", { reason: "new", removed: [] });
+		await fire("session_extensions_removed", { reason: "new", removed });
 		expect(bindingInvalidationReason(SESSION_ID)).toBeUndefined();
 
 		await fire("session_start", { reason: "new" });
-		await fire("session_extensions_removed", { reason: "reload", removed: [] });
+		await fire("session_extensions_removed", { reason: "reload", removed });
 		expect(bindingInvalidationReason(SESSION_ID)).toBe("extensions_removed");
+	});
+
+	it("leaves a replaced session resumable when the replacement drops another extension (senpi#9634)", async () => {
+		const directory = mkdtempSync(join(tmpdir(), "senpi-9634-"));
+		try {
+			sessionFile = join(directory, "session.jsonl");
+			const hash = "a".repeat(64);
+			await writeStoredBinding(sessionFile, {
+				schemaVersion: 1,
+				sessionPath: sessionFile,
+				sessionId: SESSION_ID,
+				markerEntryId: "marker",
+				sdkSessionId: "sdk-session",
+				sentCount: 1,
+				sentPrefixHash: hash,
+				assistantContentHash: hash,
+				lastAssistantUuid: null,
+				accountName: "default",
+				modelId: "claude-test",
+				systemPromptHash: hash,
+				toolsetHash: hash,
+			});
+
+			await fire("session_shutdown", { reason: "new" });
+			await fire("session_extensions_removed", {
+				reason: "new",
+				removed: [{ path: "<builtin:redraws>", resolvedPath: "<builtin:redraws>" }],
+			});
+
+			expect(await readStoredBinding(sessionFile)).toMatchObject({ sdkSessionId: "sdk-session" });
+			expect(ledger).toEqual([]);
+		} finally {
+			rmSync(directory, { recursive: true, force: true });
+		}
 	});
 });

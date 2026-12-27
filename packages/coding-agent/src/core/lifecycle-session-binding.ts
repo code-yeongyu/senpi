@@ -58,15 +58,21 @@ export class LifecycleSessionBinding {
 	private disposed = false;
 	private pendingReplay = new Map<string, "send" | "cancel-duplicate">();
 
+	/** The restored transcript's newest response failed because its context did not fit. */
+	readonly restoredOverflow: boolean;
+
 	constructor(session: AgentSession, host: LifecycleBindingHost) {
 		this.session = session;
 		this.host = host;
 		this.sessionId = session.sessionId;
 		// Folded when the session was created (senpi#3968), so the binding is built synchronously without IO.
 		const runEnd = primedHistory(session.sessionManager, lastRunEnd);
+		this.restoredOverflow = runEnd.overflowed === true;
 		const restoration = primedHistory(session.sessionManager, lifecycleHistory);
 		this.controller = new SessionLifecycleController({
-			...(runEnd.ended && runEnd.runId !== undefined ? { endedRunId: runEnd.runId } : {}),
+			...(runEnd.end !== undefined && runEnd.runId !== undefined
+				? { runEnd: { runId: runEnd.runId, end: runEnd.end, person: runEnd.person === true } }
+				: {}),
 			sessionId: session.sessionId,
 			spawnedBy: session.sessionManager.getHeader()?.spawnedBy,
 			closedTickets: restoration.closedTickets(session.sessionId),

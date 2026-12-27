@@ -190,7 +190,7 @@ async function writeStaging(staging: string, candidate: Buffer): Promise<void> {
 	}
 }
 
-async function syncDirectory(dir: string): Promise<void> {
+export async function syncDirectory(dir: string): Promise<void> {
 	const handle = await open(dir, constants.O_RDONLY);
 	try {
 		await handle.sync();

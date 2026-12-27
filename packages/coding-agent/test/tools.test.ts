@@ -499,13 +499,15 @@ describe("Coding Agent Tools", () => {
 			const result = await bashTool.execute("test-call-8", { command: "echo 'test output'" });
 
 			expect(getTextOutput(result)).toContain("test output");
-			expect(result.details).toBeUndefined();
+			// The shell card paints its `Took` row from this, live and replayed from the session.
+			expect(result.details).toEqual({ durationMs: expect.any(Number) });
 		});
 
 		it("should report non-zero exit codes as error results with structured content", async () => {
 			const result = await bashTool.execute("test-call-9", { command: "echo out; exit 3" });
 			expect(result.isError).toBe(true);
 			expect(getTextOutput(result)).toBe("out\n\n\nCommand exited with code 3");
+			expect(result.details).toEqual({ durationMs: expect.any(Number) });
 			expect(result.structuredContent).toEqual({
 				output: "out\n",
 				truncated: false,
@@ -797,8 +799,9 @@ describe("Coding Agent Tools", () => {
 			expect(result.details?.truncation?.outputLines).toBe(2000);
 			expect(output).toContain("line-2001");
 			expect(output).toContain("line-4000");
+			// Not the bare number: the notice ends with a log file's random name, which can hold any digits.
 			expect(output).toMatch(/\[Showing lines 2001-4000 of 4000\. Full output: /);
-			expect(output).not.toContain("4001");
+			expect(output).not.toContain("line-4001");
 		});
 
 		it("should decode UTF-8 characters split across output chunks", async () => {

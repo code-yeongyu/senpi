@@ -412,7 +412,7 @@ async function generateTurnPrefixSummary(
 	}
 
 	const failure = getSummarizationFailure(response, "Turn prefix summarization");
-	if (failure) throw new Error(failure);
+	if (failure) throw new Error(failure, { cause: response.errorMessage });
 	if (response.content.some((block) => block.type === "toolCall")) {
 		throw new Error("Turn prefix summarization attempted to call a tool");
 	}

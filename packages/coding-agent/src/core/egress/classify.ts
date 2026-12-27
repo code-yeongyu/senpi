@@ -115,6 +115,7 @@ function modelDefinition(): Readonly<Record<string, FieldClass>> {
 		...fields("public", [
 			"id",
 			"name",
+			"releaseDate",
 			"upstreamModelId",
 			"serviceTier",
 			"promptPreset",
@@ -146,6 +147,7 @@ function modelOverride(): Readonly<Record<string, FieldClass>> {
 	return {
 		...fields("public", [
 			"name",
+			"releaseDate",
 			"promptPreset",
 			"recoverTextToolCalls",
 			"reasoning",
