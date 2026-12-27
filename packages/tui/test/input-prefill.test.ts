@@ -21,7 +21,7 @@ describe("Input.setValue", () => {
 				terminal.sendInput("Z");
 				tui.renderNow();
 				const [line] = await terminal.flushAndGetViewport();
-				assert.equal(line, `> 한글Z${" ".repeat(13)}`);
+				assert.equal(line.trimEnd(), "> 한글Z");
 				assert.deepEqual(terminal.getCursorPosition(), { x: 7, y: 0 });
 			} finally {
 				tui.stop({ preserveScreen: true });
