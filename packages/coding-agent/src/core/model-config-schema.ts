@@ -176,10 +176,11 @@ const AnthropicMessagesCompatSchema = Type.Object({
 	),
 });
 
-const ProviderCompatSchema = Type.Union([
-	OpenAICompletionsCompatSchema,
-	OpenAIResponsesCompatSchema,
-	AnthropicMessagesCompatSchema,
+// Each union member allows extra keys. A gzip flag checked only in the Anthropic
+// branch could still pass through either of the other branches as a truthy string.
+const ProviderCompatSchema = Type.Intersect([
+	Type.Union([OpenAICompletionsCompatSchema, OpenAIResponsesCompatSchema, AnthropicMessagesCompatSchema]),
+	Type.Object({ supportsGzipRequestBody: Type.Optional(Type.Boolean()) }),
 ]);
 
 const ExtraBodySchema = Type.Record(Type.String(), Type.Unknown());
