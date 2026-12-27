@@ -1,13 +1,12 @@
 import { closeSync, mkdirSync, openSync, readFileSync, realpathSync } from "node:fs";
-import { join, resolve } from "node:path";
-import { parseArgs } from "node:util";
+import { join } from "node:path";
 import { makeSandbox, track } from "../../.agents/skills/senpi-qa/scripts/lib/common.mjs";
 import { startFakeModelServer } from "../../.agents/skills/senpi-qa/scripts/lib/fake-model-server.mjs";
 import { writeMockModelsJson } from "../../.agents/skills/senpi-qa/scripts/lib/mock-loop-support.mjs";
 import { actionCounts, countMetrics, procCountersAvailable, readProcessCounters, snapshotTree } from "./counts.ts";
 import { BenchError } from "./errors.ts";
 import { exitUsage } from "./exit-usage.ts";
-import type { Measurement, PathSession } from "./path.ts";
+import type { Measurement, PathSession, PathTarget } from "./path.ts";
 import { ProcessTree } from "./process-tree.ts";
 import { RequestLog } from "./request-log.ts";
 import { removeRuntimeSnapshots } from "./runtime-snapshots.ts";
@@ -19,11 +18,6 @@ const EXIT_LIMIT_MS = 20_000;
 /** Longest a home may be in use; the driver's own limit for a run does not reach these processes. */
 const HOME_LIMIT_MS = 60_000;
 
-interface Target {
-	readonly omoRoot: string;
-	readonly mode: Mode;
-}
-
 export interface FinishedCommand {
 	readonly output: string;
 	readonly measured: Measurement;
@@ -32,8 +26,8 @@ export interface FinishedCommand {
 export interface HomeOptions {
 	/** The fake model answers its only turn with this many stream chunks of `text`. */
 	readonly answer?: { readonly text: string; readonly chunks: number };
-	/** The omo root and mode; the driver's own command line when absent. */
-	readonly target?: Target;
+	/** The omo checkout under test and the mode, from the session that runs the path. */
+	readonly target: PathTarget;
 }
 
 /**
@@ -58,17 +52,6 @@ function waitForZombie(pid: number, startedAt: number): { readonly at: number; r
 	}
 }
 
-/** A sample can only start the omo TUI and does not name the omo root or the mode, so they are read as run.ts does. */
-function readTarget(): Target {
-	const { values } = parseArgs({
-		args: process.argv.slice(2),
-		strict: false,
-		options: { omo: { type: "string" }, counts: { type: "boolean" } },
-	});
-	if (typeof values.omo !== "string") throw new BenchError("no --omo on the command line of the driver");
-	return { omoRoot: resolve(values.omo), mode: values.counts === true ? "counts" : "timing" };
-}
-
 /** A new home with a fake model server, in which a path runs commands other than the omo TUI. */
 export class CommandHome implements AsyncDisposable {
 	readonly omoRoot: string;
@@ -85,7 +68,7 @@ export class CommandHome implements AsyncDisposable {
 	#started = 0;
 
 	private constructor(
-		{ omoRoot, mode }: Target,
+		{ omoRoot, mode }: PathTarget,
 		box: ReturnType<typeof makeSandbox>,
 		requests: RequestLog,
 		cleanup: AsyncDisposableStack,
@@ -101,7 +84,7 @@ export class CommandHome implements AsyncDisposable {
 		this.#cleanup = cleanup;
 	}
 
-	static async open({ answer, target = readTarget() }: HomeOptions = {}): Promise<CommandHome> {
+	static async open({ answer, target }: HomeOptions): Promise<CommandHome> {
 		await using cleanup = new AsyncDisposableStack();
 		const box = cleanup.adopt(makeSandbox("user-path"), (used) => {
 			used.cleanup();
@@ -229,12 +212,12 @@ export async function sampleOmoCommand(
 		return measured;
 	};
 	await session.sample({ variant: "cold" }, async (sample) => {
-		await using home = await CommandHome.open();
+		await using home = await CommandHome.open({ target: session.target });
 		sample.dropPageCache();
 		return await run(home);
 	});
 	await session.sample({ variant: "warm" }, async () => {
-		await using home = await CommandHome.open();
+		await using home = await CommandHome.open({ target: session.target });
 		await run(home);
 		return await run(home);
 	});

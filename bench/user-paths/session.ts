@@ -6,7 +6,7 @@ import { writeMockModelsJson } from "../../.agents/skills/senpi-qa/scripts/lib/m
 import { readCellRuns } from "./cell-runs.ts";
 import { BenchError, errorText } from "./errors.ts";
 import { writeLargeSession } from "./large-session.ts";
-import type { Measurement, ModelTurn, PathSession, Sample, SampleOptions } from "./path.ts";
+import type { Measurement, ModelTurn, PathSession, PathTarget, Sample, SampleOptions } from "./path.ts";
 import { runAsRoot } from "./privileged.ts";
 import type { SampleRow } from "./report.ts";
 import { RequestLog } from "./request-log.ts";
@@ -38,6 +38,10 @@ export class BenchSession implements PathSession {
 
 	constructor(target: BenchTarget) {
 		this.#target = target;
+	}
+
+	get target(): PathTarget {
+		return { omoRoot: this.#target.omoRoot, mode: this.#target.mode };
 	}
 
 	/** Begins run number `run`; samples that `limitMs` leaves no time for become failed rows. */

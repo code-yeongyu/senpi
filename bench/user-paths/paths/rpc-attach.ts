@@ -3,7 +3,7 @@ import { RpcClient } from "../../../.agents/skills/senpi-qa/scripts/lib/rpc-clie
 import { CommandHome } from "../command-home.ts";
 import { BenchError } from "../errors.ts";
 import { property } from "../json.ts";
-import type { Measurement, PathDefinition } from "../path.ts";
+import type { Measurement, PathDefinition, PathTarget } from "../path.ts";
 import { shows } from "../steps.ts";
 import type { OmoTerminal } from "../terminal.ts";
 
@@ -54,8 +54,8 @@ async function ask(client: RpcClient, command: { readonly type: string } & Recor
 	return property(response, "data");
 }
 
-async function attachOne(): Promise<Measurement> {
-	await using home = await CommandHome.open();
+async function attachOne(target: PathTarget): Promise<Measurement> {
+	await using home = await CommandHome.open({ target });
 	{
 		await using first = new Host(home);
 		await first.listening();
@@ -97,8 +97,8 @@ async function receiveAll(client: RpcClient): Promise<number> {
 	return at;
 }
 
-async function streamToAll(): Promise<Measurement> {
-	await using home = await CommandHome.open({ answer: { text: WORDS.join(""), chunks: EVENTS } });
+async function streamToAll(target: PathTarget): Promise<Measurement> {
+	await using home = await CommandHome.open({ answer: { text: WORDS.join(""), chunks: EVENTS }, target });
 	await using host = new Host(home);
 	const { terminal } = host;
 	await host.listening();
@@ -130,7 +130,8 @@ export const path: PathDefinition = {
 	action:
 		"Use omo over its socket. attach: host process start, for the second time in the same home, until a new client process has the answer to get_state. 1000-events-4-clients: the fake server has the request until the last of 4 clients has all 1,000 text events of the answer",
 	async run(session) {
-		await session.sample({ variant: "attach" }, attachOne);
-		await session.sample({ variant: "1000-events-4-clients" }, streamToAll);
+		const target = session.target;
+		await session.sample({ variant: "attach" }, () => attachOne(target));
+		await session.sample({ variant: "1000-events-4-clients" }, () => streamToAll(target));
 	},
 };

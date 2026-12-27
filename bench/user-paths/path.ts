@@ -1,5 +1,5 @@
 import type { LargeSession } from "./large-session.ts";
-import type { OmoTerminal } from "./terminal.ts";
+import type { Mode, OmoTerminal } from "./terminal.ts";
 import type { RankedPathName } from "./ranked-paths.ts";
 
 /** One user action to measure. Each file under paths/ exports one of these as `path`; run.ts finds it by itself. */
@@ -15,7 +15,15 @@ export interface PathDefinition {
 	run(session: PathSession): Promise<void>;
 }
 
+/** Where a command a driver runs finds omo: the checkout under test and the mode. */
+export interface PathTarget {
+	readonly omoRoot: string;
+	readonly mode: Mode;
+}
+
 export interface PathSession {
+	/** The omo checkout under test and the mode. Commands a driver runs take them from here, not from argv. */
+	readonly target: PathTarget;
 	/** Runs `body` in its own home, agent dir and model server. An error becomes a failed row. */
 	sample(options: SampleOptions, body: (sample: Sample) => Promise<Measurement>): Promise<void>;
 }

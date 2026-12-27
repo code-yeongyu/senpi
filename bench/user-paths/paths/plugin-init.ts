@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import { CommandHome } from "../command-home.ts";
 import { BenchError } from "../errors.ts";
 import { property } from "../json.ts";
-import type { Measurement, PathDefinition } from "../path.ts";
+import type { Measurement, PathDefinition, PathTarget } from "../path.ts";
 import { shows } from "../steps.ts";
 
 const RULE = "Always answer in whole sentences.";
@@ -33,8 +33,8 @@ const hooks = await plugin.server({
 console.log("plugin started with task tool:", typeof hooks.tool?.task?.execute);
 `;
 
-async function openProject(): Promise<CommandHome> {
-	const home = await CommandHome.open();
+async function openProject(target: PathTarget): Promise<CommandHome> {
+	const home = await CommandHome.open({ target });
 	for (const [name, text] of Object.entries(PROJECT)) {
 		const file = join(home.cwd, name);
 		mkdirSync(dirname(file), { recursive: true });
@@ -43,8 +43,8 @@ async function openProject(): Promise<CommandHome> {
 	return home;
 }
 
-async function startPlugin(): Promise<Measurement> {
-	await using home = await openProject();
+async function startPlugin(target: PathTarget): Promise<Measurement> {
+	await using home = await openProject(target);
 	const command = [process.execPath, "-e", loadPlugin(home.omoRoot)];
 	{
 		await using first = home.start(command);
@@ -67,8 +67,8 @@ function hookCommand(pluginRoot: string): readonly string[] {
 	return ["/bin/sh", "-c", command.replaceAll(/\$\{PLUGIN_ROOT\}/g, () => pluginRoot)];
 }
 
-async function runHook(): Promise<Measurement> {
-	await using home = await openProject();
+async function runHook(target: PathTarget): Promise<Measurement> {
+	await using home = await openProject(target);
 	const command = hookCommand(join(home.omoRoot, "packages/omo-codex/plugin"));
 	const input = JSON.stringify({
 		session_id: "user-path",
@@ -92,7 +92,8 @@ export const path: PathDefinition = {
 	action:
 		"Start omo inside another harness, for the second time in the same home. opencode-plugin: start of a Bun process that imports the plugin until its hooks are back. codex-session-start-hook: start of the registered hook command until it has exited with the project's rule",
 	async run(session) {
-		await session.sample({ variant: "opencode-plugin" }, startPlugin);
-		await session.sample({ variant: "codex-session-start-hook" }, runHook);
+		const target = session.target;
+		await session.sample({ variant: "opencode-plugin" }, () => startPlugin(target));
+		await session.sample({ variant: "codex-session-start-hook" }, () => runHook(target));
 	},
 };
