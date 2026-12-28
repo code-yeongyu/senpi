@@ -9,6 +9,7 @@ import {
 	type ImageDimensions,
 	imageFallback,
 	imageRows,
+	imagesStayOff,
 	payloadFingerprint,
 	Spacer,
 	sanitizeTerminalLabel,
@@ -51,8 +52,8 @@ type ImageSlot = {
 	imageId: number | undefined;
 	cancel: (() => void) | undefined;
 	/**
-	 * What names the image, for one that arrived while the terminal drew no images: no preview is made of it and
-	 * nothing of it is kept. Should the terminal draw images later, this stands where its picture would.
+	 * What names the image, for one that arrived on a terminal whose images stay off (`imagesStayOff`): no preview is
+	 * made of it and nothing of it is kept. Should the user turn images on later, this stands where its picture would.
 	 */
 	readonly name?: string;
 };
@@ -122,7 +123,8 @@ export class ToolExecutionImages extends Container {
 			if (image.type !== "image") return [];
 			const fingerprint = `${image.mimeType}:${payloadFingerprint(image.data)}`;
 			const current = this.slots[index];
-			if (current?.fingerprint === fingerprint) return [current];
+			// A slot that only names its image is not kept once images are on: the image has arrived again, with its data.
+			if (current?.fingerprint === fingerprint && (current.name === undefined || imagesStayOff())) return [current];
 			current?.cancel?.();
 			return [this.slotFor(image.data, image.mimeType, fingerprint)];
 		});
@@ -146,8 +148,9 @@ export class ToolExecutionImages extends Container {
 	}
 
 	private slotFor(data: string, mimeType: string, fingerprint: string): ImageSlot {
-		// A terminal that draws no images shows none of this: scaling each picture for it is work nobody sees.
-		if (!getCapabilities().images) {
+		// A terminal whose images stay off shows none of this: scaling each picture for it is work nobody sees. One whose
+		// images are off only for now (fullscreen in iTerm2, a tmux pane out of sight) draws the picture later.
+		if (imagesStayOff()) {
 			return {
 				fingerprint,
 				mimeType,

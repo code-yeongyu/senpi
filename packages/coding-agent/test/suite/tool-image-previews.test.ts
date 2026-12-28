@@ -2,9 +2,11 @@ import { crc32, deflateSync } from "node:zlib";
 import {
 	boundedCacheTotals,
 	imageRows,
+	imagesStayOff,
 	type ProcessTerminal,
 	resetCapabilitiesCache,
 	setCapabilities,
+	setCapabilityOverrides,
 	setCellDimensions,
 	Text,
 	TUI,
@@ -61,6 +63,29 @@ function transmittedPng(lines: readonly string[]): Buffer | undefined {
 const pixels = (image: Buffer | undefined) =>
 	image === undefined ? undefined : { width: image.readUInt32BE(16), height: image.readUInt32BE(20) };
 
+/** What a terminal's environment says of it: an xterm without an image protocol, then `set`. Detection starts over. */
+function terminalEnvironment(set: Readonly<Record<string, string>>): void {
+	const plain = { TERM: "xterm-256color", TERM_PROGRAM: "Apple_Terminal" };
+	const unset = [
+		"TMUX",
+		"STY",
+		"ZELLIJ",
+		"HERDR_ENV",
+		"KITTY_WINDOW_ID",
+		"GHOSTTY_RESOURCES_DIR",
+		"WEZTERM_PANE",
+		"WARP_SESSION_ID",
+		"WARP_TERMINAL_SESSION_UUID",
+		"ITERM_SESSION_ID",
+		"WT_SESSION",
+		"TERMINAL_EMULATOR",
+		"PI_IMAGE_PROTOCOL",
+	];
+	for (const name of unset) vi.stubEnv(name, "");
+	for (const [name, value] of Object.entries({ ...plain, ...set })) vi.stubEnv(name, value);
+	resetCapabilitiesCache();
+}
+
 /** `changed` settles when the images report their next asynchronous change. */
 function watchedImages(): { images: ToolExecutionImages; changed: () => Promise<void> } {
 	let settle: (() => void) | undefined;
@@ -84,6 +109,8 @@ describe("the images of a tool card", () => {
 	});
 	afterEach(() => {
 		setCellDimensions({ widthPx: 9, heightPx: 18 });
+		vi.unstubAllEnvs();
+		setCapabilityOverrides({});
 		resetCapabilitiesCache();
 	});
 
@@ -109,28 +136,90 @@ describe("the images of a tool card", () => {
 		images.dispose();
 	});
 
-	it("make no preview where the terminal draws no images, and name the image if it draws them later", () => {
-		// Given: a terminal without images, and a card that receives a screenshot that would have to be scaled
-		setCapabilities({ images: null, trueColor: true, hyperlinks: true });
+	it("make no preview on a terminal whose images stay off, and name the image if the user turns them on later", () => {
+		// Given: images turned off by the setting, and a card that receives a screenshot that would have to be scaled
+		setCapabilityOverrides({ images: null });
 		let changes = 0;
 		const images = new ToolExecutionImages(() => changes++);
 		images.updateResult(imageResult(png(2400, 1500)));
 		const without = images.render(100);
 
-		// When: the terminal draws images after all
-		setCapabilities({ images: "kitty", trueColor: true, hyperlinks: true });
+		// When: the setting is changed to a protocol
+		setCapabilityOverrides({ images: "kitty" });
 		const later = images.render(100);
 
 		// Then: nothing was drawn, no preview is on its way (its rows would be held under the loading label), and the
 		// image is named where its picture would be
+		const text = later.map((line) => line.replace(/\x1b\[[0-9;]*m/g, "").trim()).filter((line) => line !== "");
 		expect(without).toEqual([]);
 		expect(transmittedPng(later)).toBeUndefined();
 		expect(later.some((line) => line.includes("[Image Loading...]"))).toBe(false);
-		const text = later.map((line) => line.replace(/\x1b\[[0-9;]*m/g, "").trim()).filter((line) => line !== "");
 		expect(text).toEqual(["[Image: [image/png] 2400x1500]"]);
 		expect(changes).toBe(0);
 		images.dispose();
 	});
+
+	it("draw a picture that arrives again once images are on, in place of the name it had", () => {
+		// Given: a card that named a picture while images were turned off
+		setCapabilityOverrides({ images: null });
+		const { images } = watchedImages();
+		const original = png(300, 200, 3);
+		images.updateResult(imageResult(original));
+
+		// When: images are on and the same result arrives again
+		setCapabilityOverrides({ images: "kitty" });
+		images.updateResult(imageResult(original));
+
+		// Then
+		expect(transmittedPng(images.render(100))?.toString("base64")).toBe(original);
+		images.dispose();
+	});
+
+	it.each([
+		["a tmux pane", { TMUX: "/tmp/tmux-501/default,1,0" }],
+		["iTerm2, whose fullscreen sets images aside", { TERM_PROGRAM: "iTerm.app" }],
+		["herdr, before the terminal answers its probe", { HERDR_ENV: "1" }],
+	] as const)("make the preview where images are off only for now: %s", async (_name, environment) => {
+		// Given: a terminal that draws no images at the moment a screenshot arrives
+		terminalEnvironment(environment);
+		setCapabilities({ images: null, trueColor: true, hyperlinks: true });
+		const { images, changed } = watchedImages();
+		const ready = changed();
+		images.updateResult(imageResult(png(2400, 1500)));
+		const without = images.render(100);
+		await ready;
+
+		// When: it draws them again
+		setCapabilities({ images: "kitty", trueColor: true, hyperlinks: true });
+		const later = images.render(100);
+
+		// Then: the picture is there
+		expect(without).toEqual([]);
+		expect(pixels(transmittedPng(later))).toEqual({ width: 960, height: 600 });
+		images.dispose();
+	});
+
+	it.each([
+		["a terminal without an image protocol", {}, undefined, true],
+		["the same inside tmux", { TMUX: "/tmp/tmux-501/default,1,0" }, undefined, false],
+		["the same inside herdr", { HERDR_ENV: "1" }, undefined, false],
+		["iTerm2 with its images set aside", { TERM_PROGRAM: "iTerm.app" }, null, false],
+		[
+			"tmux with images turned off by the environment",
+			{ TMUX: "/tmp/tmux-501/default,1,0", PI_IMAGE_PROTOCOL: "none" },
+			undefined,
+			true,
+		],
+		["a terminal that draws images", { TERM_PROGRAM: "iTerm.app" }, "iterm2", false],
+	] as const)(
+		"stay off for the run only where nothing can turn them on: %s",
+		(_name, environment, explicit, expected) => {
+			terminalEnvironment(environment);
+			if (explicit !== undefined) setCapabilities({ images: explicit, trueColor: true, hyperlinks: true });
+
+			expect(imagesStayOff()).toBe(expected);
+		},
+	);
 
 	it("show a picture that already fits its cells at once, byte for byte", () => {
 		const { images } = watchedImages();
