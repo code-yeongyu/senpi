@@ -29,6 +29,7 @@ import { link, mkdir, readdir, readFile, rename, unlink, writeFile } from "node:
 import { join } from "node:path";
 import { observeSessionSpawn } from "./session-spawn-observer.ts";
 import { getAgentDir } from "../config.ts";
+import { stripAnsi } from "../utils/ansi.ts";
 import { processIsLive } from "../utils/process-identity.ts";
 import { exactStartOf } from "../utils/process-start-identity.ts";
 import { type KernelProcessIdentity, readKernelProcessIdentity } from "./kernel-process-identity.ts";
@@ -218,6 +219,22 @@ export async function survivingForegroundCommands(
 		}
 	}
 	return survivors;
+}
+
+/**
+ * What the directive of an interrupted run says about its commands that outlived the engine. It is saved with the
+ * directive, so it carries the time it was true: a pid can belong to another process later.
+ */
+export async function stillRunningNote(sessionId: string): Promise<string> {
+	const checkedAt = new Date().toISOString();
+	return (await survivingForegroundCommands(sessionId))
+		.map(
+			({ pid, processGroupId, command }) =>
+				` Checked at ${checkedAt}: a bash command from before the interruption is STILL RUNNING (pid ${pid}, group ` +
+				`${processGroupId}): ${JSON.stringify(stripAnsi(command)).replaceAll("<", "\\u003c")}. Do not start it a second time. ` +
+				`Check the process again before you rely on this, and stop it only if authorized: kill -TERM -- -${processGroupId}.`,
+		)
+		.join("");
 }
 
 /** Which session owns `pid`, from the kernel's ancestry and the spawners' records. Never throws. */

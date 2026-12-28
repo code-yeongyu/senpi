@@ -23,8 +23,10 @@ export interface StopResumeDetails {
 	readonly folded_delivery_ids?: readonly string[];
 }
 
+/** `stillRunning` names the commands of an interrupted run that outlived its engine, each as a sentence. */
 export function stopResumeDirective(
 	cause: ResumeCause = "stop",
+	stillRunning = "",
 ): Pick<CustomMessage<StopResumeDetails>, "customType" | "content" | "display" | "details"> {
 	// A person's go-ahead: it resets the engine-turn count (`resetsEngineTurnHistory`), as their message would.
 	if (cause === "engine_turn_cap")
@@ -44,6 +46,7 @@ export function stopResumeDirective(
 				"tool calls show an aborted result; they were not re-run and their side effects may be partial. If a message " +
 				"from the user follows, read it first. " +
 				RESUME_REPEAT_RULE +
+				stillRunning +
 				"</system-reminder>",
 			display: false,
 			details: { resumeCause: cause },

@@ -528,6 +528,7 @@ import {
 import { findSessionBrief } from "./session-brief.ts";
 import { PAGE_ID_MARK, RESIDENT_STRING_PREFIX } from "./session-resident-store.ts";
 import { measureStrings } from "./session-resident-store-size.ts";
+import { stillRunningNote } from "./session-spawn-attestation.ts";
 import { SessionThinkingMemory, type ThinkingLevelSource } from "./session-thinking-memory.ts";
 import { restoreMovedState } from "./session-move/extension-state.ts";
 import type { SessionRelocationHost } from "./session-relocation.ts";
@@ -9763,6 +9764,7 @@ export class AgentSession {
 		this._resumeSettlement = settlement.promise;
 		try {
 			const generation = this._userAbortGeneration;
+			const stillRunning = resumeCause === "interrupted" ? await stillRunningNote(this.sessionId) : undefined;
 			let continues: ReadonlySet<string> = new Set();
 			const prepared = new Map<string, HeldInput>();
 			let heldInputs: HeldInput[];
@@ -9791,7 +9793,15 @@ export class AgentSession {
 				);
 				// The hold is already released: include new or re-held input before sending, and omit withdrawals.
 			}
-			const started = await this._startResumeTurnWith(generation, continues, heldInputs, onQueued, resumeCause, guard);
+			const started = await this._startResumeTurnWith(
+				generation,
+				continues,
+				heldInputs,
+				stillRunning,
+				onQueued,
+				resumeCause,
+				guard,
+			);
 			started.delivered.then(
 				() => settlement.resolve(),
 				() => settlement.resolve(),
@@ -9807,6 +9817,7 @@ export class AgentSession {
 		generation: number,
 		continues: ReadonlySet<string>,
 		heldInputs: HeldInput[],
+		stillRunning: string | undefined,
 		onQueued?: () => void,
 		resumeCause: ResumeCause = "stop",
 		guard?: () => boolean,
@@ -9816,6 +9827,7 @@ export class AgentSession {
 		const heldWakes = this._engineTurnHold.messages();
 		return startRunResumeTurn({
 			resumeCause,
+			stillRunning,
 			heldInputs: () => heldInputs,
 			continueInputs: () => [...continues],
 			heldWakes: () => heldWakes,
@@ -9855,8 +9867,17 @@ export class AgentSession {
 	private _captureReleaseExtras(): void {
 		if (!this._engineTurnHold.held || this._engineTurnHold.releasing || this._releaseExtras.length > 0) return;
 		this._releaseExtrasGeneration = this._userAbortGeneration;
-		if (this._stopHoldLive())
-			this._releaseExtras.push({ role: "custom", ...stopResumeDirective(this._resumeCause()), timestamp: Date.now() });
+		if (this._stopHoldLive()) {
+			const cause = this._resumeCause();
+			const directive = (stillRunning?: string): CustomMessage => ({
+				role: "custom",
+				...stopResumeDirective(cause, stillRunning),
+				timestamp: Date.now(),
+			});
+			this._releaseExtras.push(
+				cause === "interrupted" ? stillRunningNote(this.sessionId).then(directive) : directive(),
+			);
+		}
 		const { messages, commands } = this._takeHeldInputs();
 		this._releaseExtras.push(...messages);
 		// A later capture that finds no commands keeps the run an earlier one (a question answer's) still owes.

@@ -26,7 +26,6 @@ import { MonitorStatusTicker } from "./monitor-status-ticker.ts";
 import { TerminalNotifier, type TerminalNotifierDeps } from "./notify.ts";
 import { buildTerminalPromptSection } from "./prompt.ts";
 import { createDigestSlot, registerRestoreDigestRenderer } from "./restore-digest.ts";
-import { warnAboutForegroundCommands } from "./restore-foreground.ts";
 import { detachPersistence, flushRestoreDigest, startPersistence, stopPersistence } from "./restore-session.ts";
 import { claimParkedBundle, parkBundle, teardownParkedBundle } from "./session-bundle.ts";
 import { loadTerminalSettings, TERMINAL_SETTINGS_DEFAULTS } from "./settings.ts";
@@ -183,7 +182,6 @@ export function registerTerminalExtension(pi: ExtensionAPI): void {
 	pi.registerTool(onChild(createKillBashTool(toolCtx), TERMINAL_CHILD_JOB_KINDS.kill));
 	pi.registerTool(createMonitorTool(toolCtx));
 	registerRestoreDigestRenderer(pi);
-	pi.on("context", warnAboutForegroundCommands, { mutatesMessages: false });
 
 	// A full stop (oh-my-openagent#14390): every session and watch ends, and the restore manifest is emptied so a
 	// reopen brings none of them back (the same record a graceful close leaves). A restore still in flight finishes

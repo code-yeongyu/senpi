@@ -68,7 +68,7 @@ it.skipIf(process.platform === "win32")(
 			expect(await once(run("--continue"), "exit")).toEqual([0, null]);
 			expect(processIsRunning(pid)).toBe(true);
 			const messages: unknown[] = JSON.parse(readFileSync(join(cwd, "request"), "utf8"));
-			const notice = messages.map(getMessageText).find((text) => text.includes("STILL RUNNING"));
+			const notice = messages.map(getMessageText).find((text) => text.includes("Interrupted tool calls"));
 			expect(notice).toContain("STILL RUNNING");
 			expect(notice).toContain(`pid ${pid}`);
 			expect(notice).toContain(`group ${pid}`);

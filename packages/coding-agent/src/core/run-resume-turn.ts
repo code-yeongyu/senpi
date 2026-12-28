@@ -8,6 +8,8 @@ type Part = Extract<CustomMessage["content"], readonly unknown[]>[number];
 
 export interface RunResumePorts {
 	readonly resumeCause?: ResumeCause;
+	/** What an interrupted run's directive says about commands that still run. */
+	readonly stillRunning?: string;
 	readonly heldInputs: () => readonly {
 		readonly inputId: string;
 		readonly text: string;
@@ -51,7 +53,7 @@ export async function startRunResumeTurn(
 	const inputs = ports.heldInputs();
 	const continues = ports.continueInputs();
 	const wakes = ports.heldWakes();
-	const directive = stopResumeDirective(ports.resumeCause);
+	const directive = stopResumeDirective(ports.resumeCause, ports.stillRunning);
 	// The one message carries the held peer deliveries, so its entry is the one that settles them (senpi#7628).
 	const carried = wakes.flatMap((wake) => deliveryIdsIn(wake.message));
 	// A held input's own metadata (an ask-user answer's origin, senpi#3888) stays readable on the one resume message,
