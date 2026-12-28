@@ -22,6 +22,7 @@ import {
 	ASK_USER_SETTLEMENT_ENTRY,
 	type AskUserAskedEvent,
 	type AskUserQuestionEntry,
+	type AskUserSettlementEntry,
 	emitAskUserClosed,
 	emitAskUserNotification,
 } from "./notify.ts";
@@ -35,6 +36,7 @@ import {
 } from "./registry.ts";
 import { ANSWER_REQUIRED } from "./params.ts";
 import { renderCall, renderResult } from "./render.ts";
+import { saveQuestion } from "./saved-question.ts";
 import {
 	AskUserSchemaError,
 	type AskUserVariant,
@@ -75,6 +77,17 @@ function result(
 		details: formatResultDetails(variant, response, request.requestId, request.questions, request.required === true),
 	};
 }
+/** The durable outcome of a question: a gating one that ends without a full answer refuses its action. */
+export function settlementOf(request: QuestionRequest, response: QuestionResponse): AskUserSettlementEntry {
+	const answered =
+		response.resolvedBy === TYPED_MESSAGE ||
+		((response.status === "answered" || response.status === "comment-submitted") && response.unanswered.length === 0);
+	return {
+		requestId: request.requestId,
+		status: response.status,
+		...(request.required === true && !answered ? { rejected: true } : {}),
+	};
+}
 /**
  * Deliver a settled async answer as one framed user message. The extension owns
  * this so every surface (interactive TUI, RPC) only has to RESOLVE
@@ -90,8 +103,10 @@ export function deliverAnswer(
 	request: QuestionRequest,
 	response: QuestionResponse,
 	variant: "codex" | "claude",
+	/** A restored question that gates an action has no tool result to refuse it, so a cancel is delivered as well. */
+	refusesCancelled = false,
 ): void {
-	if (response.status === "cancelled" && !showsPartialAnswers(response)) return;
+	if (response.status === "cancelled" && !refusesCancelled && !showsPartialAnswers(response)) return;
 	const content = formatUserMessage(response, request.requestId, request.questions, request.required === true);
 	// The agent asked for this answer: it goes ahead of anything the user queued meanwhile (senpi#3785).
 	// The origin marks the frame as an engine answer, unlike identical text a user typed (senpi#3888).
@@ -112,7 +127,7 @@ export function startQuestion(
 	signal: AbortSignal | undefined,
 	initialState: AskUserState,
 	variant: "codex" | "claude",
-	{ resuming = false }: { resuming?: boolean } = {},
+	{ resuming = false, askedAtMs }: { resuming?: boolean; askedAtMs?: number } = {},
 ) {
 	let pi = initialPi;
 	let ctx = initialCtx;
@@ -141,12 +156,13 @@ export function startQuestion(
 		response: QuestionResponse,
 	) => {
 		emitAskUserClosed(ownerPi, request.requestId, response);
-		if (!request.waitForAnswer)
-			ownerPi.appendEntry(ASK_USER_SETTLEMENT_ENTRY, {
-				requestId: request.requestId,
-				status: response.status,
-			});
-		if (!request.waitForAnswer || resuming) deliverAnswer(ownerPi, ownerCtx, request, response, variant);
+		// A gating question restored after a restart has no tool result to end it, so its outcome is recorded here too.
+		// The session closing is no outcome: the next open shows it again.
+		const endsRestored = resuming && request.required === true && response.cancelOrigin !== "session_closed";
+		if (!request.waitForAnswer || endsRestored)
+			ownerPi.appendEntry(ASK_USER_SETTLEMENT_ENTRY, settlementOf(request, response));
+		if (!request.waitForAnswer || resuming)
+			deliverAnswer(ownerPi, ownerCtx, request, response, variant, endsRestored);
 	};
 	const finish = (response: QuestionResponse) => {
 		if (settled) return;
@@ -181,6 +197,7 @@ export function startQuestion(
 		request,
 		now: Date.now,
 		idleTimeoutMs: request.timeoutMs,
+		...(askedAtMs === undefined ? {} : { askedAtMs }),
 		onTimeout: finish,
 	});
 	const cancel = (origin: QuestionCancelOrigin, message?: string, reportDetachedLoss = false) => {
@@ -236,6 +253,7 @@ export function startQuestion(
 	pi.appendEntry<AskUserQuestionEntry>(ASK_USER_QUESTION_ENTRY, {
 		requestId: request.requestId,
 		headers: request.questions.map((question) => question.header),
+		asked: saveQuestion(request, askedAtMs ?? Date.now()),
 	});
 	if (!request.waitForAnswer) emitWake(pi, sessionId);
 	pi.events.emit(ASK_USER_ASKED_EVENT, { ctx, request, variant } satisfies AskUserAskedEvent);
@@ -247,7 +265,7 @@ export function startQuestion(
 		signal: controller.signal,
 		// A resumed question delivers its answer as a user message (deliverAnswer), like an async one.
 		deliver: request.waitForAnswer && !resuming ? "tool-result" : "user-message",
-		hardDeadlineAtMs: Date.now() + 7_200_000,
+		hardDeadlineAtMs: (askedAtMs ?? Date.now()) + 7_200_000,
 		getDeadlineAtMs: () => pending.deadlineAtMs,
 		onProgress: (progress) => {
 			draft = { ...draft, ...progress, answers: progress.answers ?? draft.answers };
@@ -309,8 +327,11 @@ export function startQuestion(
 					...opts,
 					signal: controller.signal,
 					// The first attachment owns the whole budget; a re-attachment inherits what the
-					// authoritative idle timer has left, so a reload cannot hand the question a fresh one.
-					timeout: currentGeneration === 0 ? request.timeoutMs : pending.remainingMs(Date.now()),
+					// authoritative idle timer has left, so neither a reload nor a restart hands the question a fresh one.
+					timeout:
+						currentGeneration === 0 && askedAtMs === undefined
+							? request.timeoutMs
+							: pending.remainingMs(Date.now()),
 					initialDraft: draft,
 					onProgress: (progress) => {
 						if (attached && generation === currentGeneration) opts.onProgress(progress);

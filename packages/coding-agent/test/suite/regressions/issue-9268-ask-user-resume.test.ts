@@ -125,7 +125,7 @@ describe("omo #9268 malformed ask-user resume", () => {
 		expect(getPendingQuestions(sessionManager.getSessionId())).toEqual([]);
 		expect(await settlementStatuses(sessionManager)).toEqual(["orphaned-after-restart"]);
 		expect(userMessages).toEqual([
-			`[Answer to question ${CALL_ID}]\nThe pending question could not be resumed after a restart; continue on best judgment.`,
+			`[Answer to question ${CALL_ID}]\nThe pending question could not be resumed after a restart.\nNo answer: do not take the action it gates. Keep that action pending and end the turn.`,
 		]);
 	});
 });
