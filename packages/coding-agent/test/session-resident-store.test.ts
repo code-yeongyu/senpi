@@ -3,12 +3,35 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { RESIDENT_STRING_PREFIX, ResidentStringStore } from "../src/core/session-resident-store.ts";
+import { measureResidentStringMetrics, weightedChars } from "../src/core/string-token-weight.ts";
 
 const KB = 1024;
 
 function tempDir(prefix: string): string {
 	return mkdtempSync(join(tmpdir(), prefix));
 }
+
+describe("resident string metrics", () => {
+	const texts = [
+		"",
+		"a",
+		"A9+/=_-".repeat(72),
+		"x".repeat(510),
+		"x".repeat(511),
+		"x".repeat(600),
+		'q"'.repeat(400),
+		"한글".repeat(400),
+	];
+	it.each(texts)("measure the JSON form of a string without building it (%#)", (text) => {
+		const json = JSON.stringify(text);
+		expect(measureResidentStringMetrics(text)).toEqual({
+			length: text.length,
+			weighted: weightedChars(text),
+			jsonLength: json.length,
+			jsonWeighted: weightedChars(json),
+		});
+	});
+});
 
 describe("ResidentStringStore", () => {
 	it("releases and hydrates deep tool history three times without mutating the caller (#8747)", async () => {

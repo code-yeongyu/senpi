@@ -717,9 +717,12 @@ export function calculateImageCellSize(
 	return { columns, rows };
 }
 
+/** Enough base64 for the PNG signature and the IHDR size; decoding a whole picture for them cost its size again. */
+const PNG_HEADER_CHARS = 64;
+
 export function getPngDimensions(base64Data: string): ImageDimensions | null {
 	try {
-		const buffer = Buffer.from(base64Data, "base64");
+		const buffer = Buffer.from(base64Data.slice(0, PNG_HEADER_CHARS), "base64");
 
 		if (buffer.length < 24) {
 			return null;
