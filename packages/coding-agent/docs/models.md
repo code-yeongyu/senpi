@@ -407,6 +407,11 @@ A constant thinking-token cap can go here too, but it will not follow `thinkingB
 
 Use `thinkingLevelMap` on a model to describe model-specific thinking controls. Keys are senpi thinking levels: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. Maps may contain holes; for example, a model can expose `high` and `max` without exposing `xhigh`.
 
+For GPT-6.3 Astra on `openai-responses`, a gateway that forwards the hosted clock and deadline
+can also opt into [persistent reasoning](providers.md#openai-persistent-reasoning). Add
+`"persistent": "persistent"` to the existing map. This selects a mode, not a fixed effort.
+For a standalone custom model, include `"max": "max"` in the map to allow fallback on refusal.
+
 Values are tristate:
 
 | Value | Meaning |

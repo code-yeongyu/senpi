@@ -1,5 +1,8 @@
 import type { Model } from "./model.ts";
 import type { Api } from "./types.ts";
+import { isNativeOpenAIEndpoint } from "./utils/model-operations.ts";
+
+export { isNativeOpenAIEndpoint };
 
 export type SessionAffinityFormat = "openai" | "openai-nosession" | "openrouter";
 
@@ -49,15 +52,6 @@ export interface OpenAIResponsesCompat {
 	 * override keeps the catalog compat, the flag cannot opt a gateway in. Default: false.
 	 */
 	supportsAllowedTools?: boolean;
-}
-
-export function isNativeOpenAIEndpoint(baseUrl: string | undefined): boolean {
-	try {
-		const { hostname } = new URL(baseUrl || "https://api.openai.com/v1");
-		return hostname === "api.openai.com" || hostname.endsWith(".api.openai.com");
-	} catch {
-		return false;
-	}
 }
 
 /**

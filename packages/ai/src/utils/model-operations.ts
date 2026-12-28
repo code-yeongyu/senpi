@@ -13,6 +13,16 @@ import type {
 } from "../types.ts";
 import { ModelsError } from "./models-error.ts";
 
+/** Native Responses capabilities depend on the endpoint, even on a built-in model with a base URL override. */
+export function isNativeOpenAIEndpoint(baseUrl: string | undefined): boolean {
+	try {
+		const { hostname } = new URL(baseUrl || "https://api.openai.com/v1");
+		return hostname === "api.openai.com" || hostname.endsWith(".api.openai.com");
+	} catch {
+		return false;
+	}
+}
+
 /** The type of a model. Models without `type` are chat models. */
 export function getModelType(model: AnyModel): ModelType {
 	return model.type ?? "chat";

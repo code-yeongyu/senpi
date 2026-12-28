@@ -10,6 +10,26 @@ import {
 } from "./thinking-level-fixtures.ts";
 
 describe("clampThinkingLevelToModel", () => {
+	// senpi#9837: a gateway can explicitly expose persistent without any fixed tiers.
+	it.each(["off", "max", "persistent"] as const)("only starts a persistent turn if requested: %s", (level) => {
+		const model = {
+			...openaiXhighCeiling(),
+			id: "gpt-6.3-astra",
+			baseUrl: "https://gateway.example/v1",
+			thinkingLevelMap: {
+				off: null,
+				minimal: null,
+				low: null,
+				medium: null,
+				high: null,
+				xhigh: null,
+				max: null,
+				persistent: "persistent",
+			},
+		};
+		expect(clampThinkingLevelToModel(level, model)).toBe(level === "persistent" ? "persistent" : "off");
+	});
+
 	it("clamps max to high on Anthropic models that do not expose xhigh/max", () => {
 		expect(clampThinkingLevelToModel("max", anthropicHighCeiling())).toBe("high");
 	});

@@ -22,6 +22,7 @@ import {
 	getContextProvenance,
 } from "../context-provenance.ts";
 import { calculateCost, inferOpenAIThinkingLevelMap, supportsConfigurationUpdate } from "../models.ts";
+import { isTimingItem, type TimingItem } from "../openai-persistent.ts";
 import { isNativeOpenAIEndpoint } from "../openai-responses-compat.ts";
 import { isVideoMimeType } from "../types.ts";
 import type {
@@ -44,7 +45,11 @@ import type {
 	TranscriptContext,
 	Usage,
 } from "../types.ts";
-import { enableAssistantCapture, pushAssistantProgress } from "../utils/assistant-capture.ts";
+import {
+	enableAssistantCapture,
+	pushAssistantCompleteBlock,
+	pushAssistantProgress,
+} from "../utils/assistant-capture.ts";
 import { splitDeferredTools } from "../utils/deferred-tools.ts";
 import type { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { shortHash } from "../utils/hash.ts";
@@ -182,6 +187,10 @@ export interface OpenAIResponsesStreamOptions {
 }
 
 export interface ConvertResponsesMessagesOptions {
+	/** Only replay hosted timing when actually using persistent mode (senpi#9837). */
+	persistent?: boolean;
+	/** A saved persistent selection, including a clamp to max, replaces old fixed-effort updates. */
+	omitEffortUpdates?: boolean;
 	/** Request-local uploaded file IDs keyed by the original base64 payload. */
 	videoFiles?: ReadonlyMap<string, string>;
 	includeSystemPrompt?: boolean;
@@ -234,6 +243,7 @@ type AdditionalToolsInputItem = {
 
 type ResponseInputItem =
 	| OpenAIResponseInputItem
+	| TimingItem
 	| { type?: "message"; role: "user"; content: UserPart[] }
 	| ResponseCustomToolCallItem
 	| ResponseCustomToolCallOutputItem
@@ -446,9 +456,17 @@ export function convertResponsesMessages<TApi extends Api>(
 		const isLeadingSystemMessage = sourceIndex++ === 0 && msg.role === "system";
 		if (msg.role === "configurationUpdate") {
 			// Sign in with ChatGPT rejects the item; openai-responses sends the level as reasoning.effort (senpi#6607).
+			if (options?.persistent || options?.omitEffortUpdates) continue;
 			if (!supportsConfigurationUpdate(model) || (model.compat as { siwc?: boolean } | undefined)?.siwc) continue;
-			const effort = msg.effort === "persistent" ? inferOpenAIThinkingLevelMap(model)?.persistent : msg.effort;
-			if (!effort) continue;
+			// A resumed gateway session can append max after a saved persistent selection.
+			// Apply the same mapping as the top-level request, not a literal "max".
+			let effort: string | null | undefined = msg.effort;
+			if (effort === "persistent") effort = inferOpenAIThinkingLevelMap(model)?.persistent;
+			else if (effort === "max" && model.api === "openai-responses") {
+				const mapped = inferOpenAIThinkingLevelMap(model)?.max;
+				if (mapped !== undefined) effort = mapped;
+			}
+			if (!effort || effort === "persistent") continue;
 			const previous = messages[messages.length - 1];
 			if (previous?.type === "configuration_update") {
 				messages[messages.length - 1] = {
@@ -535,12 +553,31 @@ export function convertResponsesMessages<TApi extends Api>(
 					}
 					// Signed foreign blocks with no text are intentionally dropped.
 				} else if (block.type === "providerNative") {
+					const raw = block.raw;
+					if (isSameModel && options?.persistent && block.subtype === "responses_timing_backfill") {
+						if (
+							raw &&
+							typeof raw === "object" &&
+							"index" in raw &&
+							typeof raw.index === "number" &&
+							Number.isSafeInteger(raw.index) &&
+							raw.index >= 0 &&
+							"item" in raw &&
+							isTimingItem(raw.item)
+						) {
+							output.splice(raw.index, 0, { ...raw.item });
+						}
+						continue;
+					}
+					if (isSameModel && options?.persistent && isTimingItem(raw) && block.subtype === raw.type) {
+						output.push({ ...raw });
+						continue;
+					}
 					// Responses accepts its completed web_search_call output items
 					// in the next input. Keep them only on the originating route/model;
 					// encrypted/native state must never cross provider boundaries.
 					// https://developers.openai.com/api/docs/guides/conversation-state
 					// Verified against the ChatGPT subscription endpoint for senpi#3122.
-					const raw = block.raw;
 					if (
 						isSameModel &&
 						block.subtype === "web_search_call" &&
@@ -912,17 +949,34 @@ export function responsesErrorEventFailure(
 	};
 	const code = errorEvent.error?.code ?? errorEvent.code ?? errorEvent.status;
 	const message = errorEvent.error?.message || errorEvent.message || "Unknown error";
-	const failure = new Error(code == null ? message : `Error Code ${code}: ${message}`);
+	// A gateway may identify the rejected setting only in param (senpi#9837).
+	const failure = Object.assign(new Error(code == null ? message : `Error Code ${code}: ${message}`), {
+		param: errorEvent.error?.param ?? errorEvent.param,
+	});
 	return siwc
 		? Object.assign(failure, {
 				code: typeof code === "string" ? code : undefined,
 				status: errorEvent.status,
-				param: errorEvent.error?.param ?? errorEvent.param,
 			})
 		: failure;
 }
 
 export type FinishedResponse = Extract<ResponseStreamEvent, { type: "response.completed" }>["response"];
+
+/** Keep the rejected parameter available to the admission check on either transport. */
+export function responsesFailedEventFailure(event: Extract<ResponseStreamEvent, { type: "response.failed" }>): Error {
+	const error = event.response?.error;
+	const details = event.response?.incomplete_details;
+	const msg = error
+		? `${error.code || "unknown"}: ${error.message || "no message"}`
+		: details?.reason
+			? `incomplete: ${details.reason}`
+			: "Unknown error (no error details in response)";
+	return Object.assign(new Error(msg), {
+		code: error?.code,
+		param: error && "param" in error ? error.param : undefined,
+	});
+}
 
 /** Usage and cost of a finished response. A failed one reports them too, and what it used was paid for (senpi#7686). */
 export function recordResponsesUsage<TApi extends Api>(
@@ -1172,6 +1226,26 @@ export async function processResponsesStream<TApi extends Api>(
 		sawTerminalResponseEvent = true;
 		backfillReasoningSignatures(response.output ?? []);
 		backfillNativeImageGenerationCalls(response.output ?? []);
+		// Some gateways include timing only in the terminal output. Keep streamed tool
+		// indexes stable; insert missing items at their original positions only on replay.
+		const items: readonly (ResponseOutputItem | TimingItem)[] = response.output ?? [];
+		if (items.some(isTimingItem)) {
+			const seen = new Set<string>();
+			for (const block of output.content) {
+				if (block.type === "providerNative" && isTimingItem(block.raw)) seen.add(block.raw.id);
+			}
+			for (const [index, item] of items.entries()) {
+				if (!isTimingItem(item) || seen.has(item.id)) continue;
+				seen.add(item.id);
+				const block = {
+					type: "providerNative",
+					subtype: "responses_timing_backfill",
+					raw: { index, item },
+				} as const;
+				output.content.push(block);
+				pushAssistantCompleteBlock(stream, output.content.length - 1, block);
+			}
+		}
 		if (response?.id) {
 			output.responseId = response.id;
 		}
@@ -1409,20 +1483,7 @@ export async function processResponsesStream<TApi extends Api>(
 			sawTerminalResponseEvent = true;
 			recordResponsesUsage(event.response, output, model, options);
 			output.rawStopReason = event.response?.status;
-			const error = event.response?.error;
-			const details = event.response?.incomplete_details;
-			const msg = error
-				? `${error.code || "unknown"}: ${error.message || "no message"}`
-				: details?.reason
-					? `incomplete: ${details.reason}`
-					: "Unknown error (no error details in response)";
-			const failure = new Error(msg);
-			throw options?.siwc
-				? Object.assign(failure, {
-						code: error?.code,
-						param: error && "param" in error ? error.param : undefined,
-					})
-				: failure;
+			throw responsesFailedEventFailure(event);
 		}
 	}
 	const hasFinalizedToolCall = output.content.some((block) => block.type === "toolCall" && !("partialJson" in block));

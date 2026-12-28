@@ -88,6 +88,7 @@ import {
 	getModelType,
 	imageErrorResult,
 	isModelType,
+	isNativeOpenAIEndpoint,
 } from "./utils/model-operations.ts";
 import type { RetryPolicyProfile } from "./utils/retry-profile/types.ts";
 import { normalizeContext } from "./utils/transcript.ts";
@@ -1398,10 +1399,13 @@ const GPT_6_NO_NONE_EFFORT_MODEL_IDS = ["gpt-6-astra", "gpt-6.1-sol", "gpt-6.2-a
 /** Infer documented OpenAI reasoning controls only when generated metadata is absent. */
 export function inferOpenAIThinkingLevelMap<TApi extends Api>(model: Model<TApi>): ThinkingLevelMap | undefined {
 	if (model.api === "openai-responses" && (model.id === "gpt-6.3-astra" || model.id === "gpt-6.3-astra-fast")) {
-		// OpenAI's persistent mode is not an effort: it takes a deadline and the clock tool. Until that is built, the level
-		// runs as max (senpi#9837).
+		// The Responses adapter translates this mode, never sending it as an effort (senpi#9837).
 		const map: ThinkingLevelMap = model.thinkingLevelMap ?? GPT_6_ASTRA_THINKING_LEVEL_MAP;
-		return { persistent: map.max === undefined ? "max" : map.max, ...map };
+		const siwc = (model.compat as OpenAIResponsesCompat | undefined)?.siwc;
+		if (siwc) return { ...map, persistent: null };
+		if (map.persistent !== undefined) return map;
+		// A gateway may silently ignore the deadline and clock, leaving no effort at all.
+		return { ...map, persistent: map.max && isNativeOpenAIEndpoint(model.baseUrl) ? "persistent" : null };
 	}
 	if (model.thinkingLevelMap !== undefined) return model.thinkingLevelMap;
 	if (
@@ -1436,7 +1440,10 @@ export function clampThinkingLevel<TApi extends Api>(
 	model: Model<TApi>,
 	level: ModelThinkingLevel,
 ): ModelThinkingLevel {
-	const availableLevels = getSupportedThinkingLevels(model);
+	// A fixed effort must never clamp upward into a 24-hour turn, even on a custom map without max.
+	const availableLevels = getSupportedThinkingLevels(model).filter(
+		(candidate) => candidate !== "persistent" || level === "persistent",
+	);
 	if (availableLevels.includes(level)) return level;
 
 	const requestedIndex = EXTENDED_THINKING_LEVELS.indexOf(level);

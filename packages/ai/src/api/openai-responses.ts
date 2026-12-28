@@ -11,6 +11,7 @@ import {
 	supportsMax,
 	supportsXhigh,
 } from "../models.ts";
+import { persistentFallback, usesPersistentReasoning } from "../openai-persistent.ts";
 import { supportsAllowedToolChoice } from "../openai-responses-compat.ts";
 import { readProviderDiagnostic } from "../provider-diagnostic.ts";
 import { registerSessionResourceCleanup } from "../session-resources.ts";
@@ -34,6 +35,7 @@ import type {
 	Usage,
 } from "../types.ts";
 import { isVideoMimeType } from "../types.ts";
+import { appendAssistantMessageDiagnostic } from "../utils/diagnostics.ts";
 import { formatProviderError, normalizeProviderError } from "../utils/error-body.ts";
 import { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import {
@@ -54,6 +56,7 @@ import { isSiwcMissingResponsesScope, SIWC_MISSING_RESPONSES_SCOPE_GUIDANCE } fr
 import { UnissuedReasoningReplay } from "./openai-responses-unissued-reasoning.ts";
 import { primeResponsesStream } from "./openai-responses-forced-choice-prime.ts";
 import {
+	isInBandBeforeContent,
 	observeStreamErrors,
 	recordForcedToolChoiceStreamError,
 	sendWithForcedToolChoiceFallback,
@@ -128,8 +131,9 @@ type MutableResponsesPayload = ResponseCreateParamsStreaming & {
 
 const websocketSessionCache = new Map<string, CachedWebSocketConnection>();
 
-/** True when tool_choice forces a specific tool or mode (anything but "auto"/"none"). */
+/** An allowlist is a restriction, not a forced choice. Never retry it by dropping tool_choice. */
 function isForcedOpenAIResponsesToolChoice(toolChoice: MutableResponsesPayload["tool_choice"] | undefined): boolean {
+	if (typeof toolChoice === "object" && toolChoice?.type === "allowed_tools") return false;
 	return toolChoice !== undefined && toolChoice !== "auto" && toolChoice !== "none";
 }
 
@@ -448,9 +452,17 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 			params = reasoningReplay.strip(params);
 			if (compat.siwc) params = shapeSiwcRequest(params);
 			const transport = compat.siwc ? "sse" : (options?.transport ?? "sse");
-			let refusedAllowedToolsOverWebSocket = false;
+			const retryAtMax = (error: unknown): boolean => {
+				if (options?.signal?.aborted || output.content.length > 0) return false;
+				const fallback = persistentFallback(params, error, inferOpenAIThinkingLevelMap(model)?.max ?? null);
+				if (!fallback) return false;
+				params = fallback;
+				appendAssistantMessageDiagnostic(output, { type: "persistent_reasoning_fallback", timestamp: Date.now() });
+				return true;
+			};
+			let startedOverWebSocket = false;
+			let restrictedTools = false;
 			if (transport !== "sse" && compat.supportsWebSocket) {
-				let websocketStarted = false;
 				try {
 					await processWebSocketStream(
 						resolveOpenAIResponsesWebSocketUrl(model, options?.env),
@@ -467,7 +479,7 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 						stream,
 						model,
 						() => {
-							websocketStarted = true;
+							startedOverWebSocket = true;
 						},
 						cacheSessionId,
 						grammarToolInputProperties,
@@ -478,18 +490,21 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 						throw new Error("Request was aborted");
 					}
 
-					stream.push({ type: "done", reason: getDoneReason(output.stopReason), message: output });
+					stream.push({ type: "done", reason: getDoneReason(output), message: output });
 					stream.end();
 					return;
 				} catch (error) {
-					const refusedAllowedTools =
-						output.content.length === 0 && isAllowedToolsChoiceRefusal(error, params, { beforeContent: true });
-					if (!refusedAllowedTools && (transport === "websocket" || websocketStarted)) {
-						throw error;
+					if (transport === "websocket" || startedOverWebSocket) {
+						// Callback and transport errors can also carry status 400. Only retry a
+						// refusal read from the socket before any content (senpi#9837).
+						if (!isInBandBeforeContent(error) || options?.signal?.aborted) throw error;
+						if (!retryAtMax(error)) {
+							if (output.content.length || !isAllowedToolsChoiceRefusal(error, params)) throw error;
+							params = restrictToAllowedTools(params);
+							restrictedTools = true;
+						}
 					}
-					if (refusedAllowedTools) {
-						params = restrictToAllowedTools(params);
-						refusedAllowedToolsOverWebSocket = true;
+					if (startedOverWebSocket) {
 						output.stopReason = "pending";
 						delete output.errorMessage;
 					}
@@ -509,7 +524,7 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 					isForced: isForcedOpenAIResponsesToolChoice,
 					prime: async (result) => ({
 						...result,
-						data: await primeResponsesStream(result.data, compat.siwc === true),
+						data: await primeResponsesStream(result.data, compat.siwc === true, body),
 					}),
 					send: (
 						request: MutableResponsesPayload,
@@ -522,28 +537,29 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 							: client.responses.create(request, requestOptions).withResponse(),
 				});
 				params = sent.params;
+				const choice = params.tool_choice;
+				if (
+					(typeof choice === "object" && choice?.type === "allowed_tools") ||
+					(usesPersistentReasoning(params) && !isForcedOpenAIResponsesToolChoice(choice))
+				) {
+					return { ...sent.result, data: await primeResponsesStream(sent.result.data, false, params) };
+				}
 				return sent.result;
 			};
-			// senpi#3080: an endpoint that refuses `allowed_tools` gets the request restricted to the active
-			// tools; the model is remembered once that restricted request is accepted.
-			const sendAllowingToolsFallback = async () => {
+			const createRequest = async (): ReturnType<typeof sendOnce> => {
 				try {
 					const result = await sendOnce(params);
-					if (refusedAllowedToolsOverWebSocket) rememberAllowedToolsChoiceRefusal(model);
+					if (restrictedTools) rememberAllowedToolsChoiceRefusal(model);
 					return result;
 				} catch (error) {
-					if (!isAllowedToolsChoiceRefusal(error, params)) throw error;
-					params = restrictToAllowedTools(params);
-					const result = await sendOnce(params);
-					rememberAllowedToolsChoiceRefusal(model);
-					return result;
-				}
-			};
-			// senpi#1836: reasoning issued to another caller is dropped from the request and the request sent again.
-			const createRequest = async (): ReturnType<typeof sendAllowingToolsFallback> => {
-				try {
-					return await sendAllowingToolsFallback();
-				} catch (error) {
+					// A rejection of the clock inside allowed_tools is not a rejection of the allowlist.
+					if (retryAtMax(error)) return await createRequest();
+					if (isAllowedToolsChoiceRefusal(error, params)) {
+						params = restrictToAllowedTools(params);
+						restrictedTools = true;
+						return await createRequest();
+					}
+					// senpi#1836: drop reasoning issued to another caller and send again.
 					if (!reasoningReplay.learnFrom(error, params)) throw error;
 					params = reasoningReplay.strip(params);
 					return await createRequest();
@@ -557,7 +573,7 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 			sentForcedToolChoice = isForcedOpenAIResponsesToolChoice(params.tool_choice);
 			await options?.onResponse?.({ status: response.status, headers: headersToRecord(response.headers) }, model);
 			// A WebSocket attempt that fell through after its refusal already pushed `start`.
-			if (!refusedAllowedToolsOverWebSocket) stream.push({ type: "start", partial: output });
+			if (!startedOverWebSocket) stream.push({ type: "start", partial: output });
 
 			let streamEventCallbackThrew = false;
 			const onProviderStreamEvent = options?.onProviderStreamEvent
@@ -603,14 +619,7 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 				throw new Error("Request was aborted");
 			}
 
-			if (output.stopReason === "pending") {
-				throw new Error("OpenAI Responses stream ended without a stop reason");
-			}
-			if (output.stopReason === "aborted" || output.stopReason === "error") {
-				throw new Error(output.errorMessage || "An unknown error occurred");
-			}
-
-			stream.push({ type: "done", reason: output.stopReason, message: output });
+			stream.push({ type: "done", reason: getDoneReason(output), message: output });
 			stream.end();
 		} catch (error) {
 			for (const block of output.content) {
@@ -850,27 +859,34 @@ function buildParams(
 		context.messages,
 		resolveResponsesDeferredToolsMode(compat) !== undefined,
 	);
-	// Sign in with ChatGPT rejects configuration_update items (senpi#6607), so the newest one, the level in
-	// force, becomes the request effort instead of the cache baseline the session sends, as upstream does.
+	const thinkingLevelMap = inferOpenAIThinkingLevelMap(model);
+	// The session pins the initial effort for caching. A persistent turn instead needs the live level
+	// at the top level: sending another persistent configuration_update would renew the deadline.
+	const supportsPersistent = !compat.siwc && thinkingLevelMap?.persistent === "persistent";
+	const latest = compat.supportsConfigurationUpdate
+		? context.messages.findLast((message) => message.role === "configurationUpdate")?.effort
+		: undefined;
 	const configuredEffort =
-		compat.siwc && compat.supportsConfigurationUpdate
-			? context.messages.findLast((message) => message.role === "configurationUpdate")?.effort
-			: undefined;
-	const requestedReasoningEffort =
+		compat.siwc || latest === "persistent" || options?.reasoningEffort === "persistent" ? latest : undefined;
+	const selection =
 		configuredEffort === undefined
 			? (options?.reasoningEffort ?? (options?.reasoningSummary ? "medium" : undefined))
 			: configuredEffort === "off"
 				? undefined
 				: (configuredEffort as NonNullable<OpenAIResponsesOptions["reasoningEffort"]>);
-	const thinkingLevelMap = inferOpenAIThinkingLevelMap(model);
+	// Direct SDK requests and saved configuration updates bypass resolveSimpleOptions.
+	const requestedReasoningEffort = selection === "persistent" ? clampThinkingLevel(model, selection) : selection;
 	const mappedReasoningEffort =
 		requestedReasoningEffort === undefined ? undefined : thinkingLevelMap?.[requestedReasoningEffort];
 	const reasoningEffort = mappedReasoningEffort === undefined ? requestedReasoningEffort : mappedReasoningEffort;
+	const persistent = supportsPersistent && requestedReasoningEffort === "persistent";
 	const reasoningRequested = reasoningEffort !== undefined && reasoningEffort !== null;
 	const reasoningUnavailable = reasoningEffort === null;
 	const cacheRetention = resolveCacheRetention(options?.cacheRetention ?? model.cacheRetention, options?.env);
 	const messages = convertResponsesMessages(model, context, OPENAI_TOOL_CALL_PROVIDERS, {
 		videoFiles,
+		persistent,
+		omitEffortUpdates: selection === "persistent",
 		preserveThinking: reasoningRequested,
 		// senpi#2096: with a hosted web_search_preview tool the platform reads neither a prewarmed
 		// nor a previous prefix unless the system prompt carries an explicit breakpoint.
@@ -929,10 +945,15 @@ function buildParams(
 
 	if (model.reasoning) {
 		if (reasoningRequested) {
+			const mode = persistent
+				? { experimental: { persistent: { deadline: "24h" } } }
+				: { effort: reasoningEffort as NonNullable<typeof params.reasoning>["effort"] };
 			params.reasoning = {
-				effort: reasoningEffort as NonNullable<typeof params.reasoning>["effort"],
+				...mode,
 				...(options?.reasoningSummary === null ? {} : { summary: options?.reasoningSummary || "auto" }),
 			};
+			// The pinned SDK predates the hosted clock, just like video_read below.
+			if (persistent) params.tools = [...(params.tools ?? []), { type: "clock" }] as typeof params.tools;
 			params.include = ["reasoning.encrypted_content"];
 		} else if (!reasoningUnavailable && model.provider !== "github-copilot" && thinkingLevelMap?.off !== null) {
 			params.reasoning = {
@@ -966,9 +987,12 @@ function applyExtraBodyToResponsesParams(
 	}
 }
 
-function getDoneReason(stopReason: AssistantMessage["stopReason"]): "stop" | "length" | "toolUse" {
-	if (stopReason === "length" || stopReason === "toolUse") return stopReason;
-	return "stop";
+function getDoneReason(output: AssistantMessage) {
+	if (output.stopReason === "pending") throw new Error("OpenAI Responses stream ended without a stop reason");
+	if (output.stopReason === "aborted" || output.stopReason === "error") {
+		throw new Error(output.errorMessage || "An unknown error occurred");
+	}
+	return output.stopReason;
 }
 
 function getWebSocketConstructor(): WebSocketConstructor | null {
@@ -1289,7 +1313,11 @@ async function processWebSocketStream(
 		onStart();
 		await options?.onResponse?.({ status: 101, headers: {} }, model);
 		stream.push({ type: "start", partial: output });
-		await processResponsesStream(parseWebSocket(socket, options?.signal), output, stream, model, {
+		const events = parseWebSocket(socket, options?.signal);
+		const choice = params.tool_choice;
+		const prime = usesPersistentReasoning(params) || (typeof choice === "object" && choice?.type === "allowed_tools");
+		const source = prime ? await primeResponsesStream(events, false, params) : events;
+		await processResponsesStream(source, output, stream, model, {
 			siwc: model.compat?.siwc,
 			serviceTier: options?.serviceTier,
 			grammarToolInputProperties,

@@ -239,7 +239,10 @@ export function clampThinkingLevelToModel(
 ): ThinkingLevel {
 	if (!model?.reasoning) return "off";
 	const requested = level ?? "off";
-	const available = getSupportedThinkingLevels(model);
+	// Startup prefers lower fixed levels first. Never use a 24-hour mode as a fallback.
+	const available = getSupportedThinkingLevels(model).filter(
+		(candidate) => candidate !== "persistent" || requested === "persistent",
+	);
 	if (available.includes(requested)) return requested;
 	const ordered: ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max", "persistent"];
 	const requestedIndex = ordered.indexOf(requested);
