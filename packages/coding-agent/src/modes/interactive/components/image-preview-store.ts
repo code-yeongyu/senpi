@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getCellDimensions, type ImageDimensions } from "@earendil-works/pi-tui";
 import { type ImagePreviewBox, ImagePreviewRenderer } from "../../../utils/image-resize.ts";
+import { downscalePng } from "../../../utils/png-downscale.ts";
 
 /**
  * A tool's picture as the transcript shows it: a PNG no larger than the cells it is drawn in.
@@ -178,7 +179,10 @@ class PreviewQueue {
 		const key = keyOf(job.data, `${job.box.maxWidth}x${job.box.maxHeight}`);
 		const known = this.known.get(key);
 		if (known) return known;
-		const rendered = await renderer.render(Buffer.from(job.data, "base64"), job.box).catch(() => null);
+		const bytes = Buffer.from(job.data, "base64");
+		// A screenshot is scaled here, row by row. Any other picture is decoded whole, in the image worker.
+		const rendered =
+			(await downscalePng(bytes, job.box)) ?? (await renderer.render(bytes, job.box).catch(() => null));
 		if (!rendered) return undefined;
 		const stored = store(rendered.png, { widthPx: rendered.width, heightPx: rendered.height });
 		this.known.set(key, stored);

@@ -7677,6 +7677,14 @@
       "class": "constant",
       "reason": "literal marker text, never written after module evaluation"
     },
+    "packages/coding-agent/src/utils/png-downscale.ts#SIGNATURE": {
+      "class": "constant",
+      "reason": "the eight bytes every PNG starts with, never written after module evaluation"
+    },
+    "packages/coding-agent/src/utils/png-downscale.ts#CRC_TABLE": {
+      "class": "constant",
+      "reason": "CRC-32 lookup table computed once, never written after module evaluation"
+    },
     "packages/coding-agent/src/core/session-entry-skeleton.ts#ENTRY_CONTENT": {
       "class": "constant",
       "reason": "lookup collection filled at load; never written after load"
