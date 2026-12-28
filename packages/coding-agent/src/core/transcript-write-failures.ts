@@ -11,12 +11,14 @@ export class TranscriptWriteFailures {
 	private runFailure: { readonly error: unknown } | undefined;
 	private reported = false;
 	private unsavedStep: { readonly error: unknown } | undefined;
+	private endedForStep = false;
 	private readonly refused = new Map<AgentMessage, { readonly error: unknown }>();
 
 	startRun(): void {
 		this.runFailure = undefined;
 		this.reported = false;
 		this.unsavedStep = undefined;
+		this.endedForStep = false;
 	}
 
 	record(message: AgentMessage, error: unknown): void {
@@ -38,6 +40,12 @@ export class TranscriptWriteFailures {
 	/** The run ends because of `stepNotSaved`: tools an extension runs from here on are not steps of it. */
 	endSteps(): void {
 		this.unsavedStep = undefined;
+		this.endedForStep = true;
+	}
+
+	/** The run ended because of `stepNotSaved`; its own request must not be asked again. */
+	get endedForUnsavedStep(): boolean {
+		return this.endedForStep;
 	}
 
 	takeReport(): { readonly error: unknown } | undefined {

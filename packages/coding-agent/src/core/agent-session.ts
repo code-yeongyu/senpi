@@ -5581,8 +5581,11 @@ export class AgentSession {
 					// rejection from a superseded required compaction must not surface.
 					this._requiredCompactionAdmissionError = undefined;
 					// A cancelled retry may have removed the failed assistant. Start with the queue,
-					// since continuing from that transcript would send the original request again.
-					if (continuesWithQueue && (deadlineStopReleasesQueue || retryCancelled)) this._continueWithQueuedInput = true;
+					// since continuing from that transcript would send the original request again. So would a run that ended
+					// on a step the file refused, once more for each try while the disk stays full.
+					const startsWithQueue =
+						deadlineStopReleasesQueue || retryCancelled || this._transcriptWriteFailures.endedForUnsavedStep;
+					if (continuesWithQueue && startsWithQueue) this._continueWithQueuedInput = true;
 					this._scheduleContinuationAfterCurrentEvent();
 				}
 			}

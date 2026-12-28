@@ -265,6 +265,30 @@ describe("a turn whose session writes are refused", () => {
 		expect(ran).toEqual(["one", "after"]);
 	});
 
+	it("asks for a queued message once while the file stays refused, and never for the ended task again", async () => {
+		// Given a follow-up queued while the first tool works, and a file that does not come back
+		const ran: string[] = [];
+		let file = "";
+		const tool = stepTool(ran, () => {
+			lockFile(file);
+			void harness.session.followUp("and then this");
+		});
+		const harness = await persistedHarness(undefined, [tool]);
+		harness.setResponses([fauxAssistantMessage("warm"), ...["one", "two", "three", "four", "five"].map(callStep)]);
+		await harness.session.prompt("first");
+		file = sessionFileOf(harness);
+
+		// When the run ends on the refused result
+		await harness.session.prompt("do it").catch(() => undefined);
+		await harness.session.waitForSettledSessionWork();
+
+		// Then one more request carried the follow-up, its unsaved call did not run, and that was all
+		expect(harness.faux.state.callCount).toBe(3);
+		const sent = harness.faux.getCallLog().at(-1)?.context.messages.map(roleAndText) ?? [];
+		expect(sent.at(-1)).toBe("user:and then this");
+		expect(ran).toEqual(["one"]);
+	});
+
 	it("runs the tools of a message queued behind a refused text reply, once the file is back", async () => {
 		// Given a follow-up queued while a plain reply is refused
 		const ran: string[] = [];
