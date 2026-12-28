@@ -190,12 +190,15 @@ export async function survivingForegroundCommands(
 ): Promise<Array<ForegroundCommand & { pid: number }>> {
 	const dir = sessionSpawnsDir();
 	const files = await readdir(dir, { withFileTypes: true }).catch(() => []);
+	const own = await (ownIdentity ??= readKernelProcessIdentity(process.pid));
 	const survivors = [];
 	for (const file of files) {
 		if (!file.isFile() || !/^\d+\.json$/.test(file.name)) continue;
 		const path = join(dir, file.name);
 		const record = await readRecord(path);
 		if (!record || record.sessionId !== sessionId || !record.foreground) continue;
+		// A command this engine started and moved to the background is its own session, not a survivor.
+		if (record.hostPid === process.pid && record.hostStartedAtMs === own?.startedAtMs) continue;
 		const { pid, foreground, exactStart } = record;
 		if (
 			!Number.isSafeInteger(pid) ||

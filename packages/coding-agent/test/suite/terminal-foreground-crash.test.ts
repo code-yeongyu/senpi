@@ -41,7 +41,7 @@ it.skipIf(process.platform === "win32")(
 				{
 					cwd,
 					env: { PATH: process.env.PATH, HOME: cwd, SENPI_CODING_AGENT_DIR: join(cwd, "agent"), PI_OFFLINE: "1" },
-					timeout: 30_000,
+					timeout: 20_000,
 					killSignal: "SIGKILL",
 				},
 			);
@@ -82,5 +82,4 @@ it.skipIf(process.platform === "win32")(
 			rmSync(cwd, { recursive: true, force: true });
 		}
 	},
-	70_000,
 );

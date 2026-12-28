@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, watch, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { getAgentDir } from "../../../src/config.ts";
 import { TerminalManager } from "../../../src/core/extensions/builtin/terminal/manager.ts";
@@ -12,7 +13,9 @@ import {
 	survivingForegroundCommands,
 } from "../../../src/core/session-spawn-attestation.ts";
 import { createBashToolDefinition } from "../../../src/core/tools/bash.ts";
-import { createHarness, type Harness } from "../harness.ts";
+import { warnAboutForegroundCommands } from "../../../src/core/extensions/builtin/terminal/restore-foreground.ts";
+import { STOP_RESUME_CUSTOM_TYPE } from "../../../src/core/stop-resume-directive.ts";
+import { createHarness, getMessageText, type Harness } from "../harness.ts";
 
 /**
  * senpi#6972: both shell tool paths record the processes they spawn for a session, so a command that rewrites
@@ -109,10 +112,33 @@ describe.skipIf(!supported)("tool spawn attestation (#6972)", () => {
 			const sessionId = ctx.sessionManager.getSessionId();
 			const path = join(sessionSpawnsDir(), `${pid}.json`);
 			const raw = readFileSync(path, "utf8");
-			const record: SessionSpawnRecord = JSON.parse(raw);
+			expect(await survivingForegroundCommands(sessionId)).toEqual([]);
+			// The same command, started by an engine that is gone.
+			const record: SessionSpawnRecord = { ...JSON.parse(raw), hostStartedAtMs: 1 };
+			writeFileSync(path, JSON.stringify(record));
 			const expected = [{ pid, processGroupId: pid, command }];
 			expect(await survivingForegroundCommands(sessionId)).toEqual(expected);
 			expect(await survivingForegroundCommands("other-session")).toEqual([]);
+
+			// The warning stays while the command runs: after a failed first answer, and after a later tool call too.
+			const notice = {
+				role: "custom" as const,
+				customType: STOP_RESUME_CUSTOM_TYPE,
+				content: "interrupted",
+				display: true,
+				details: { resumeCause: "interrupted" },
+				timestamp: 1,
+			};
+			const failed = fauxAssistantMessage("", { stopReason: "error", errorMessage: "expired login" });
+			const step = fauxAssistantMessage([fauxToolCall("bash", { command: "git status" })], {
+				stopReason: "toolUse",
+			});
+			for (const later of [[], [failed], [step]]) {
+				const shown = await warnAboutForegroundCommands({ type: "context", messages: [notice, ...later] }, ctx);
+				expect(getMessageText(shown?.messages?.[0])).toContain(`STILL RUNNING (pid ${pid}`);
+			}
+			const other = { ...notice, details: { resumeCause: "stop" } };
+			expect(await warnAboutForegroundCommands({ type: "context", messages: [other] }, ctx)).toBeUndefined();
 			expect(await survivingForegroundCommands(sessionId)).toEqual(expected);
 			try {
 				// Setting the clock moves startedAtMs, never the exact start.
@@ -125,6 +151,9 @@ describe.skipIf(!supported)("tool spawn attestation (#6972)", () => {
 			} finally {
 				writeFileSync(path, raw);
 			}
+			controller.abort();
+			await run;
+			await expect.poll(() => existsSync(path)).toBe(false);
 		} finally {
 			controller.abort();
 			await run;
