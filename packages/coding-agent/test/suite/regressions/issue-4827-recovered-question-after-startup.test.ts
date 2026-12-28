@@ -2,6 +2,8 @@ import type { AssistantMessage, Usage } from "@earendil-works/pi-ai";
 import { afterEach, expect, it } from "vitest";
 import askUserExtension from "../../../src/core/extensions/builtin/ask-user/index.ts";
 import { getPendingQuestions } from "../../../src/core/extensions/builtin/ask-user/registry.ts";
+import { saveQuestion } from "../../../src/core/extensions/builtin/ask-user/saved-question.ts";
+import { toCanonical } from "../../../src/core/extensions/builtin/ask-user/schema.ts";
 import {
 	type ExtensionAPI,
 	type ExtensionContext,
@@ -103,7 +105,15 @@ async function startWithLaterStartupHandler() {
 	askUserApi.sendUserMessage = recordDelivery;
 	order.length = 0;
 	harness.session.sessionManager.appendMessage({ role: "user", content: "pick a library", timestamp: 1 });
-	harness.session.sessionManager.appendMessage(danglingQuestion());
+	const dangling = danglingQuestion();
+	harness.session.sessionManager.appendMessage(dangling);
+	const [call] = dangling.content;
+	if (call?.type !== "toolCall") throw new Error("expected the question call");
+	harness.session.sessionManager.appendCustomEntry("ask-user:question", {
+		requestId: CALL_ID,
+		headers: ["Library"],
+		asked: saveQuestion(toCanonical("claude", call.arguments), Date.now()),
+	});
 	return {
 		harness,
 		runner,

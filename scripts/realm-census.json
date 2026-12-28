@@ -4125,9 +4125,21 @@
       "class": "per-copy-safe",
       "reason": "state keyed by session, conversation, connection or path, written and read by the copy that serves it; a split only loses reuse or a learned fallback"
     },
+    "packages/coding-agent/src/core/extensions/builtin/ask-user/registry.ts#restoredAnswers": {
+      "class": "per-copy-safe",
+      "reason": "keyed by session; the built-in ask-user extension writes it and the session of the same copy reads it"
+    },
     "packages/coding-agent/src/core/extensions/builtin/ask-user/registry.ts#sessions": {
       "class": "per-copy-safe",
       "reason": "state keyed by session, conversation, connection or path, written and read by the copy that serves it; a split only loses reuse or a learned fallback"
+    },
+    "packages/coding-agent/src/core/extensions/builtin/ask-user/saved-question.ts#SAVED_QUESTION": {
+      "class": "constant",
+      "reason": "schema or descriptor built once at load; never written after load"
+    },
+    "packages/coding-agent/src/core/extensions/builtin/ask-user/saved-question.ts#validateSavedQuestion": {
+      "class": "constant",
+      "reason": "schema or descriptor built once at load; never written after load"
     },
     "packages/coding-agent/src/core/extensions/builtin/ask-user/typed-message.ts#typedMessageImages": {
       "class": "per-copy-safe",
