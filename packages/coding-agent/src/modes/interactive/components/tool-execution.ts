@@ -10,7 +10,7 @@ import {
 } from "./tool-execution-animation.ts";
 import { serializedToolResultBytes, ToolExecutionRenderCache } from "./tool-execution-cache.ts";
 import { collapseFallbackResult } from "./tool-execution-fallback-preview.ts";
-import { ToolExecutionImages } from "./tool-execution-images.ts";
+import { ToolExecutionImages, withoutImageData } from "./tool-execution-images.ts";
 import { ToolExecutionRenderer } from "./tool-execution-renderer.ts";
 import type {
 	ToolExecutionIdentity,
@@ -139,18 +139,18 @@ export class ToolExecutionComponent extends Container {
 	}
 
 	updateResult(result: ToolExecutionResult, isPartial = false): void {
-		this.result = result;
+		this.images?.updateResult(result);
+		this.result = withoutImageData(result);
 		this.isPartial = isPartial;
 		// senpi#1960: a finished card's retained result is measured once at finalize; a streaming card keeps its last figure.
 		if (!isPartial) {
 			this.argsComplete = true;
-			this.renderCache.finalizeResult(serializedToolResultBytes(result));
+			this.renderCache.finalizeResult(serializedToolResultBytes(this.result));
 		}
 		this.lastDisplaySignature = undefined;
 		this.updateSpinnerAnimation();
 		this.updateTodoStrikeAnimation();
 		this.updateDisplay();
-		this.images?.updateResult(result);
 		this.renderCache.setImages(result.content.filter((part) => part.type === "image").length);
 		this.invalidateRenderCache();
 	}

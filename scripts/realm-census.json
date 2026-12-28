@@ -9269,13 +9269,13 @@
       "class": "per-copy-safe",
       "reason": "warn-once or report-once dedupe; a split only repeats a diagnostic"
     },
-    "packages/coding-agent/src/modes/interactive/components/tool-execution-images.ts#convertedImages": {
+    "packages/coding-agent/src/modes/interactive/components/image-preview-store.ts#pack": {
       "class": "per-copy-safe",
-      "reason": "terminal or TUI render state and stats of the copy that owns the terminal; a split only loses caches or counters"
+      "reason": "temporary file of the previews this copy's tool cards made; its handles are created and read only by this copy, so a split only makes a second file"
     },
-    "packages/coding-agent/src/modes/interactive/components/tool-execution-images.ts#nextImagesKey": {
+    "packages/coding-agent/src/modes/interactive/components/image-preview-store.ts#queue": {
       "class": "per-copy-safe",
-      "reason": "counter or id sequence for this copy's own objects; a split cannot collide across them"
+      "reason": "pending preview jobs and the previews already made for this copy's tool cards; a split only renders an image once per copy"
     },
     "packages/coding-agent/src/modes/interactive/components/tool-execution-renderer.ts#RELEASED_STATE": {
       "class": "constant",

@@ -861,6 +861,24 @@ export function getImageDimensions(base64Data: string, mimeType: string): ImageD
 	return null;
 }
 
+/** The cells `renderImage` gives an image of these dimensions on a terminal with `caps`. */
+export function renderedImageCellSize(
+	imageDimensions: ImageDimensions,
+	options: ImageRenderOptions = {},
+	caps: TerminalCapabilities = getCapabilities(),
+): ImageCellSize {
+	// Reduce Kitty's cell-aligned distortion without shrinking iTerm2 reservations.
+	const size = calculateImageCellSize(
+		imageDimensions,
+		options.maxWidthCells ?? 80,
+		options.maxHeightCells,
+		getCellDimensions(),
+		caps.images === "kitty",
+	);
+	if (caps.images !== "kitty" || !caps.kittyUnicodePlaceholders) return size;
+	return { columns: Math.min(size.columns, KITTY_PLACEHOLDER_MAX), rows: Math.min(size.rows, KITTY_PLACEHOLDER_MAX) };
+}
+
 export function renderImage(
 	base64Data: string,
 	imageDimensions: ImageDimensions,
@@ -872,23 +890,14 @@ export function renderImage(
 		return null;
 	}
 
-	const maxWidth = options.maxWidthCells ?? 80;
-	// Reduce Kitty's cell-aligned distortion without shrinking iTerm2 reservations.
-	const size = calculateImageCellSize(
-		imageDimensions,
-		maxWidth,
-		options.maxHeightCells,
-		getCellDimensions(),
-		caps.images === "kitty",
-	);
+	const size = renderedImageCellSize(imageDimensions, options, caps);
 
 	if (caps.images === "kitty" && caps.kittyUnicodePlaceholders) {
 		// Virtual placement: transmit once, then show the image with plain-text
 		// placeholder cells. Under tmux the placeholder cells move/clip with the
 		// pane, so split layouts render correctly.
 		const imageId = options.imageId ?? allocateImageId();
-		const columns = Math.min(size.columns, KITTY_PLACEHOLDER_MAX);
-		const rows = Math.min(size.rows, KITTY_PLACEHOLDER_MAX);
+		const { columns, rows } = size;
 		const sequence = encodeKitty(base64Data, { columns, rows, imageId, virtual: true });
 		const lines: string[] = [];
 		for (let row = 0; row < rows; row++) {
