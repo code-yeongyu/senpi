@@ -1467,6 +1467,10 @@ export interface QueuedInputOptions extends ClientMessageIdentity {
 	expectedTurnId?: string;
 	/** Queue ahead of the input already waiting, as an answer the agent asked for is (senpi#3785). */
 	ahead?: boolean;
+	/** `false` queues the text as it is: no command, skill or template is looked up (senpi#9594). Default: true. */
+	expandPromptTemplates?: boolean;
+	/** As on `prompt()`, which takes this input while a hold keeps the queue. The queue never refuses an unknown command. */
+	unknownCommandAsText?: boolean;
 }
 
 /** Internal: the id of the `input` event a queued input passed, so its delivery can report `started`. */
@@ -8413,8 +8417,9 @@ export class AgentSession {
 		options?: QueuedInputOptions,
 	): Promise<QueuedInputDisposition> {
 		if (originOf(options) === "person") this._beginPersonInput();
+		const expands = options?.expandPromptTemplates ?? true;
 		// Check for extension commands (cannot be queued)
-		if (text.startsWith("/")) {
+		if (expands && text.startsWith("/")) {
 			this._throwIfExtensionCommand(text);
 		}
 
@@ -8429,10 +8434,10 @@ export class AgentSession {
 		if (!processedInput) return "handled";
 
 		// Expand skill commands and prompt templates
-		const skillExpansion = this._expandSkillCommand(processedInput.text);
-		let expandedText = typeof skillExpansion === "string" ? skillExpansion : await skillExpansion;
-		const templateExpansion = expandPromptTemplateWithMetadata(expandedText, [...this.promptTemplates]);
-		expandedText = templateExpansion.text;
+		const skillExpansion = expands ? this._expandSkillCommand(processedInput.text) : processedInput.text;
+		const skillText = typeof skillExpansion === "string" ? skillExpansion : await skillExpansion;
+		const templateExpansion = expandPromptTemplateWithMetadata(skillText, expands ? [...this.promptTemplates] : []);
+		const expandedText = templateExpansion.text;
 
 		const queuedOptions = { ...options, inputId: processedInput.inputId };
 		if (behavior === "steer") {
@@ -8471,7 +8476,7 @@ export class AgentSession {
 	 * Delivered after the current assistant turn finishes executing its tool calls,
 	 * before the next LLM call.
 	 * Runs `input` extension handlers, then expands skill commands and prompt templates.
-	 * Errors on extension commands.
+	 * Errors on extension commands. `expandPromptTemplates: false` skips both and takes the text as it is.
 	 * @param images Optional image attachments to include with the message
 	 * @param options Recovery enqueue order and input source; source defaults to interactive
 	 * @throws Error if text is an extension command
@@ -8486,7 +8491,7 @@ export class AgentSession {
 	 * Queue a follow-up message to be processed after the agent finishes.
 	 * Delivered only when agent has no more tool calls or steering messages.
 	 * Runs `input` extension handlers, then expands skill commands and prompt templates.
-	 * Errors on extension commands.
+	 * Errors on extension commands. `expandPromptTemplates: false` skips both and takes the text as it is.
 	 * @param images Optional image attachments to include with the message
 	 * @param options Recovery enqueue order and input source; source defaults to interactive
 	 * @throws Error if text is an extension command

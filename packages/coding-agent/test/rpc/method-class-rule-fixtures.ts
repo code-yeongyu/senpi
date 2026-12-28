@@ -24,6 +24,16 @@ const APPEND_ENTRY_CASES: ReadonlyArray<readonly [string, unknown, RpcMethodClas
 const IDLE_START_CASES: ReadonlyArray<RuleCase> = [
 	["command that starts a turn", { message: "/mcp enable x", whenIdle: "start" }, "device_admin"],
 	["command on the queue path", { message: "/mcp enable x" }, "drive"],
+	[
+		"command sent as text that starts a turn",
+		{ message: "/mcp enable x", whenIdle: "start", expandPromptTemplates: false },
+		"drive",
+	],
+	[
+		"an unknown command allowed as text can still be a known one",
+		{ message: "/mcp enable x", whenIdle: "start", unknownCommandAsText: true },
+		"device_admin",
+	],
 	["command explicitly queued", { message: "/mcp enable x", whenIdle: "queue" }, "drive"],
 	["text that starts a turn", { message: "hi", whenIdle: "start" }, "drive"],
 	["leading space is not a command", { message: " /mcp", whenIdle: "start" }, "drive"],
