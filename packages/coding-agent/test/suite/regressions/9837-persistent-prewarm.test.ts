@@ -15,6 +15,7 @@ it.each([
 		...harness.getModel(),
 		id: "gpt-6.3-astra",
 		api: "openai-responses",
+		baseUrl: "https://api.openai.com/v1",
 		reasoning: true,
 		compat: { supportsConfigurationUpdate: true },
 	};

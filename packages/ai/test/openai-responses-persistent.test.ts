@@ -1,6 +1,6 @@
 import { Type } from "typebox";
 import { expect, it, vi } from "vitest";
-import { streamSimple } from "../src/api/openai-responses.ts";
+import { stream, streamSimple } from "../src/api/openai-responses.ts";
 import { getSupportedThinkingLevels } from "../src/models.ts";
 import type { Message, Model, SimpleStreamOptions } from "../src/types.ts";
 import { normalizeContext } from "../src/utils/transcript.ts";
@@ -159,7 +159,7 @@ function fixture(...responses: Response[]) {
 			...options,
 			fetch,
 		}).result();
-	return { bodies, send };
+	return { bodies, send, fetch };
 }
 
 it.each(["streamed", "terminal-only", "partial"])("replays %s timing in order", async (mode) => {
@@ -238,6 +238,78 @@ it("honors an explicit effort mapping instead of enabling the beta", async () =>
 	await send([user], {}, { ...astra, thinkingLevelMap: { ...astra.thinkingLevelMap, persistent: "high" } });
 	expect(bodies[0]?.reasoning).toMatchObject({ effort: "high" });
 	expect(bodies[0]?.tools).toMatchObject([{ type: "function" }]);
+});
+
+// senpi#9837: changing the endpoint must not opt a gateway into the hosted clock.
+const gateway = { ...astra, baseUrl: "https://api.openai.com.gateway.example/v1" };
+
+it("sends max for a saved persistent level at a gateway, even with OpenAI catalog metadata", async () => {
+	const { send, bodies } = fixture();
+	await send([user], {}, gateway);
+	expect(bodies).toMatchObject([{ reasoning: { effort: "max" }, tools: [{ type: "function", name: tool.name }] }]);
+	expect(bodies[0]?.reasoning).not.toHaveProperty("experimental");
+	expect(getSupportedThinkingLevels(gateway)).not.toContain("persistent");
+});
+
+it("uses the gateway's mapped max for a direct persistent SDK request", async () => {
+	const { fetch, bodies } = fixture();
+	const model = { ...gateway, thinkingLevelMap: { max: "high" } };
+	await stream(model, normalizeContext({ messages: [user] }), {
+		apiKey: "dummy",
+		reasoningEffort: "persistent",
+		fetch,
+	}).result();
+	expect(bodies).toMatchObject([{ reasoning: { effort: "high" } }]);
+	expect(bodies[0]?.tools).toBeUndefined();
+});
+
+it("uses max instead of the cached effort when a gateway resumes a persistent selection", async () => {
+	const { send, bodies } = fixture();
+	const update: Message = { role: "configurationUpdate", effort: "persistent", content: [], timestamp: 1 };
+	await send([{ ...update, effort: "high" }, user, update, user], { reasoning: "low" }, gateway);
+	expect(bodies).toMatchObject([{ reasoning: { effort: "max" }, input: [{ role: "user" }, { role: "user" }] }]);
+});
+
+it("maps the live max update appended when a session clamps a saved persistent level", async () => {
+	const { send, bodies } = fixture();
+	const model = { ...gateway, thinkingLevelMap: { ...gateway.thinkingLevelMap, max: "high" } };
+	const update = (effort: string): Message => ({ role: "configurationUpdate", effort, content: [], timestamp: 1 });
+	await send([update("persistent"), update("max"), user], { reasoning: "low" }, model);
+	expect(bodies).toMatchObject([
+		{
+			reasoning: { effort: "low" },
+			input: [{ type: "configuration_update", reasoning: { effort: "high" } }, { role: "user" }],
+			tools: [{ type: "function", name: tool.name }],
+		},
+	]);
+});
+
+it.each([{ ...astra.thinkingLevelMap, persistent: "persistent" }, { persistent: "persistent" }])(
+	"sends the deadline and clock for an explicit gateway opt-in: %j",
+	async (thinkingLevelMap) => {
+		const { send, bodies } = fixture();
+		const model = { ...gateway, thinkingLevelMap };
+		await send([user], {}, model);
+		expect(bodies).toMatchObject([
+			{
+				reasoning: { experimental: { persistent: { deadline: "24h" } } },
+				tools: [{ type: "function", name: tool.name }, { type: "clock" }],
+			},
+		]);
+		expect(bodies[0]?.reasoning).not.toHaveProperty("effort");
+		expect(getSupportedThinkingLevels(model)).toContain("persistent");
+	},
+);
+
+it("does not promote max or retry at an unsupported max when only persistent is mapped", async () => {
+	const { send, bodies } = fixture(Response.json({ error: refusal }, { status: 400 }));
+	const model = { ...gateway, thinkingLevelMap: { persistent: "persistent" } };
+	expect((await send([user], {}, model)).stopReason).toBe("error");
+	expect(bodies).toHaveLength(1);
+	expect(bodies[0]?.tools).toContainEqual({ type: "clock" });
+	await send([user], { reasoning: "max" }, model);
+	expect(bodies[1]?.reasoning).toMatchObject({ effort: "high" });
+	expect(bodies[1]?.tools).not.toContainEqual({ type: "clock" });
 });
 
 it.each([astra.thinkingLevelMap, { ...astra.thinkingLevelMap, persistent: "persistent" }])(

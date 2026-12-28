@@ -3230,10 +3230,6 @@
       "class": "per-copy-safe",
       "reason": "side table keyed by objects this copy creates and reads; a key from another copy is never presented to it"
     },
-    "packages/coding-agent/src/core/agent-session.ts#THINKING_LEVELS_WITH_MAX": {
-      "class": "constant",
-      "reason": "lookup data literal; never written after load"
-    },
     "packages/coding-agent/src/core/agent-session.ts#resumeEffectHistory": {
       "class": "constant",
       "reason": "lookup data literal; never written after load"

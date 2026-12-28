@@ -187,8 +187,10 @@ export interface OpenAIResponsesStreamOptions {
 }
 
 export interface ConvertResponsesMessagesOptions {
-	/** The live persistent mode replaces effort updates on this request (senpi#9837). */
+	/** Only replay hosted timing when actually using persistent mode (senpi#9837). */
 	persistent?: boolean;
+	/** A saved persistent selection, including a clamp to max, replaces old fixed-effort updates. */
+	omitEffortUpdates?: boolean;
 	/** Request-local uploaded file IDs keyed by the original base64 payload. */
 	videoFiles?: ReadonlyMap<string, string>;
 	includeSystemPrompt?: boolean;
@@ -454,9 +456,16 @@ export function convertResponsesMessages<TApi extends Api>(
 		const isLeadingSystemMessage = sourceIndex++ === 0 && msg.role === "system";
 		if (msg.role === "configurationUpdate") {
 			// Sign in with ChatGPT rejects the item; openai-responses sends the level as reasoning.effort (senpi#6607).
-			if (options?.persistent) continue;
+			if (options?.persistent || options?.omitEffortUpdates) continue;
 			if (!supportsConfigurationUpdate(model) || (model.compat as { siwc?: boolean } | undefined)?.siwc) continue;
-			const effort = msg.effort === "persistent" ? inferOpenAIThinkingLevelMap(model)?.persistent : msg.effort;
+			// A resumed gateway session can append max after a saved persistent selection.
+			// Apply the same mapping as the top-level request, not a literal "max".
+			let effort: string | null | undefined = msg.effort;
+			if (effort === "persistent") effort = inferOpenAIThinkingLevelMap(model)?.persistent;
+			else if (effort === "max" && model.api === "openai-responses") {
+				const mapped = inferOpenAIThinkingLevelMap(model)?.max;
+				if (mapped !== undefined) effort = mapped;
+			}
 			if (!effort || effort === "persistent") continue;
 			const previous = messages[messages.length - 1];
 			if (previous?.type === "configuration_update") {

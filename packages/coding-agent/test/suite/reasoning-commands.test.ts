@@ -622,12 +622,25 @@ describe("reasoning builtin extension (/reasoning + /efforts)", () => {
 	// Only an actual provider fallback warrants a notice (senpi#9837).
 	// =====================================================================
 
+	it("keeps a fixed selection fixed on a gateway with persistent but no max", async () => {
+		const { harness, model } = await createReasoningHarness({
+			modelId: "gpt-6.3-astra",
+			thinkingLevelMap: { persistent: "persistent" },
+		});
+		model.api = "openai-responses";
+		harness.session.setThinkingLevel("persistent");
+		expect(harness.session.thinkingLevel).toBe("persistent");
+		harness.session.setThinkingLevel("max");
+		expect(harness.session.thinkingLevel).toBe("high");
+	});
+
 	it.each([
 		{ name: "chosen twice", restart: false },
 		{ name: "already set when the session starts", restart: true },
 	])("reports a persistent refusal once, never on selection: $name", async ({ restart }) => {
 		const { harness, notify, model } = await createReasoningHarness({ modelId: "gpt-6.3-astra" });
 		model.api = "openai-responses";
+		model.baseUrl = "https://api.openai.com/v1";
 		const notices = () =>
 			notify.mock.calls.filter((call: unknown[]) => String(call[0]).includes("max reasoning instead"));
 

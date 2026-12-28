@@ -606,7 +606,13 @@ OAuth credentials are also stored here after `/login` and managed automatically.
 ### OpenAI persistent reasoning
 
 With an OpenAI API key, select `gpt-6.3-astra` or `gpt-6.3-astra-fast` and run `/efforts persistent`.
-Senpi supports this beta on `openai-responses`, not through ChatGPT sign-in or Azure.
+Senpi offers this beta by default only on OpenAI's own `openai-responses` endpoints, including
+regional hosts. ChatGPT sign-in and Azure don't support it in Senpi.
+
+On a gateway, a saved `persistent` selection uses `max` if available. Some gateways may ignore
+the deadline and clock without reporting an error. If you know yours passes both through, add
+`"persistent": "persistent"` to the model's [thinking level map](models.md#thinking-level-map).
+Keep `"max": "max"` (or your existing `max` mapping) if you want the refusal fallback below.
 
 **A turn can run for hours and cost more than `max`.** [OpenAI's persistent reasoning mode](https://developers.openai.com/api/docs/guides/persistent-reasoning#using-persistent-reasoning)
 uses a 24-hour deadline and a server-run clock instead of a fixed reasoning effort. The deadline
@@ -616,8 +622,8 @@ Time spent waiting for tools counts toward the deadline. [Returning a tool resul
 deadline](https://developers.openai.com/api/docs/guides/persistent-reasoning#manage-a-deadline-across-requests).
 A new user turn after a final answer starts a fresh window.
 
-If the server rejects the mode or clock before reporting work, Senpi retries with `max` and notifies
-you once per session. Your saved level stays `persistent`. When the deadline expires, Senpi stops
+If the server rejects the mode or clock before reporting work and the model supports `max`,
+Senpi retries with `max` and notifies you once per session. Your saved level stays `persistent`. When the deadline expires, Senpi stops
 the turn instead of retrying at `max` or switching to a backup model.
 
 ### Azure OpenAI

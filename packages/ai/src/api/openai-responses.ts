@@ -454,7 +454,7 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 			const transport = compat.siwc ? "sse" : (options?.transport ?? "sse");
 			const retryAtMax = (error: unknown): boolean => {
 				if (options?.signal?.aborted || output.content.length > 0) return false;
-				const fallback = persistentFallback(params, error, inferOpenAIThinkingLevelMap(model)?.max);
+				const fallback = persistentFallback(params, error, inferOpenAIThinkingLevelMap(model)?.max ?? null);
 				if (!fallback) return false;
 				params = fallback;
 				appendAssistantMessageDiagnostic(output, { type: "persistent_reasoning_fallback", timestamp: Date.now() });
@@ -867,15 +867,15 @@ function buildParams(
 		? context.messages.findLast((message) => message.role === "configurationUpdate")?.effort
 		: undefined;
 	const configuredEffort =
-		compat.siwc || (supportsPersistent && (latest === "persistent" || options?.reasoningEffort === "persistent"))
-			? latest
-			: undefined;
-	const requestedReasoningEffort =
+		compat.siwc || latest === "persistent" || options?.reasoningEffort === "persistent" ? latest : undefined;
+	const selection =
 		configuredEffort === undefined
 			? (options?.reasoningEffort ?? (options?.reasoningSummary ? "medium" : undefined))
 			: configuredEffort === "off"
 				? undefined
 				: (configuredEffort as NonNullable<OpenAIResponsesOptions["reasoningEffort"]>);
+	// Direct SDK requests and saved configuration updates bypass resolveSimpleOptions.
+	const requestedReasoningEffort = selection === "persistent" ? clampThinkingLevel(model, selection) : selection;
 	const mappedReasoningEffort =
 		requestedReasoningEffort === undefined ? undefined : thinkingLevelMap?.[requestedReasoningEffort];
 	const reasoningEffort = mappedReasoningEffort === undefined ? requestedReasoningEffort : mappedReasoningEffort;
@@ -886,6 +886,7 @@ function buildParams(
 	const messages = convertResponsesMessages(model, context, OPENAI_TOOL_CALL_PROVIDERS, {
 		videoFiles,
 		persistent,
+		omitEffortUpdates: selection === "persistent",
 		preserveThinking: reasoningRequested,
 		// senpi#2096: with a hosted web_search_preview tool the platform reads neither a prewarmed
 		// nor a previous prefix unless the system prompt carries an explicit breakpoint.

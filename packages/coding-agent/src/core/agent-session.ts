@@ -50,6 +50,7 @@ import {
 import { localDeviceFiles } from "@earendil-works/pi-agent-core/node";
 import {
 	type AssistantMessageEvent,
+	clampThinkingLevel,
 	contentText,
 	isToolCallRecoveryStreamFailure,
 	type JsonObject,
@@ -1642,9 +1643,6 @@ function isSameOverflowSource(
 // ============================================================================
 // Constants
 // ============================================================================
-
-/** Thinking levels including native max (Opus 4.6 legacy / Opus 4.7 native). */
-const THINKING_LEVELS_WITH_MAX: ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max", "persistent"];
 
 /**
  * Cursor admission lives in its own module; the names stay exported here so
@@ -12487,8 +12485,7 @@ export class AgentSession {
 		trigger?: ModelChangeOrigin,
 		stampNoOpEffect = false,
 	): void {
-		const availableLevels = this.getAvailableThinkingLevels();
-		const effectiveLevel = availableLevels.includes(level) ? level : this._clampThinkingLevel(level, availableLevels);
+		const effectiveLevel = this.model ? clampThinkingLevel(this.model, level) : "off";
 
 		// Only persist if actually changing
 		const previousLevel = this.agent.state.thinkingLevel;
@@ -12650,7 +12647,7 @@ export class AgentSession {
 					? explicitSelection
 					: { level: requested, source: "explicit" };
 		const fromGlobalDefault = found !== undefined && foundSource === "default";
-		const level = this._clampThinkingLevel(requested, getSupportedThinkingLevels(model) as ThinkingLevel[]);
+		const level = clampThinkingLevel(model, requested);
 		const requestClamped = level !== requested && foundSource !== "default" && foundSource !== "fallback";
 		return {
 			level,
@@ -12658,22 +12655,6 @@ export class AgentSession {
 			selection: clampThinkingSelection(selection, fromGlobalDefault ? level : requested, level, model),
 			source: requestClamped ? "clamped" : foundSource,
 		};
-	}
-
-	private _clampThinkingLevel(level: ThinkingLevel, availableLevels: ThinkingLevel[]): ThinkingLevel {
-		const available = new Set(availableLevels);
-		const requestedIndex = THINKING_LEVELS_WITH_MAX.indexOf(level);
-		if (requestedIndex === -1) return availableLevels[0] ?? "off";
-
-		for (let index = requestedIndex; index < THINKING_LEVELS_WITH_MAX.length; index++) {
-			const candidate = THINKING_LEVELS_WITH_MAX[index];
-			if (candidate && available.has(candidate)) return candidate;
-		}
-		for (let index = requestedIndex - 1; index >= 0; index--) {
-			const candidate = THINKING_LEVELS_WITH_MAX[index];
-			if (candidate && available.has(candidate)) return candidate;
-		}
-		return availableLevels[0] ?? "off";
 	}
 
 	// =========================================================================
