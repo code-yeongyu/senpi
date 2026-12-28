@@ -279,6 +279,13 @@ export default function goalExtension(pi: ExtensionAPI): void {
 		if (await maybePromptResumeStoppedGoal(pi, ctx, stoppedInterruptedGoal ? "resume" : event.reason, goal)) {
 			return;
 		}
+		if (
+			goal &&
+			(await readGoalBranchFacts(ctx.sessionManager)).deadlineStop === undefined &&
+			(await monitorContinuation.restoreParkedWait(goal))
+		) {
+			return;
+		}
 		if (goal && event.reason === "reload") {
 			// A reload retires the extension generation and every armed continuation
 			// timer with it. Re-engage through the reload path: stopped goals stay
@@ -386,6 +393,7 @@ export default function goalExtension(pi: ExtensionAPI): void {
 	);
 
 	pi.on("agent_start", async (_event, ctx) => {
+		monitorContinuation.noteTurnStarted();
 		if (pendingReport) await reportPendingEnd(ctx);
 		lastAgentEnd = undefined;
 		lastTodoOutcome = undefined;
@@ -418,6 +426,7 @@ export default function goalExtension(pi: ExtensionAPI): void {
 	});
 
 	pi.on("agent_end", async (event, ctx) => {
+		monitorContinuation.noteTurnEnded();
 		const mode: GoalAccountingMode =
 			blockedThisTurnGoalId !== null
 				? "activeOrBlocked"

@@ -1,4 +1,5 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
+import { messageFact } from "./message-facts.ts";
 import { type ReplyLanguageReading, readReplyLanguage, SCRIPT_LANGUAGE_NAMES } from "./reply-language-reading.ts";
 import { REQUESTABLE_LANGUAGE_NAMES, readReplyLanguageRequest } from "./reply-language-request.ts";
 import { followerMessage, toolResultUserWords } from "./tool-result-user-words.ts";
@@ -62,63 +63,14 @@ function textOf(content: unknown): string {
 		.join("\n");
 }
 
-/**
- * A 32-bit FNV-1a hash of a message's text parts. No caller edits user content in place today
- * (context edits and the environment fold build new messages), but a context hook could; any such
- * edit, even one that keeps every length, changes the hash and invalidates the cached reading.
- */
-function contentHash(content: unknown): number {
-	let hash = 0x811c9dc5;
-	const mix = (text: string): void => {
-		for (let index = 0; index < text.length; index++) {
-			hash ^= text.charCodeAt(index);
-			hash = Math.imul(hash, 0x01000193);
-		}
-		hash ^= 0x1f;
-		hash = Math.imul(hash, 0x01000193);
-	};
-	if (typeof content === "string") mix(content);
-	else if (Array.isArray(content)) {
-		content.forEach((block: unknown) =>
-			mix(
-				typeof block === "object" && block !== null && "text" in block && typeof block.text === "string"
-					? block.text
-					: "\u0000",
-			),
-		);
-	}
-	return hash >>> 0;
-}
-
-/**
- * Each conversion re-reads the whole history, so a message's reading is kept with the message and
- * recomputed only when its content object or the content's hash changes.
- */
-const readings = new WeakMap<
-	object,
-	{ readonly content: unknown; readonly hash: number; readonly reading: UserMessageReading }
->();
-
-let readingsComputed = 0;
-
-/** Test seam: how many user-message readings this process has computed (cache misses). */
-export function replyLanguageReadingCount(): number {
-	return readingsComputed;
-}
-
-function readUserMessage(message: { readonly content: unknown }): UserMessageReading {
-	const hash = contentHash(message.content);
-	const cached = readings.get(message);
-	if (cached && cached.content === message.content && cached.hash === hash) return cached.reading;
-	readingsComputed++;
+/** What one user message says about the reply language. */
+const readUserMessage = messageFact((message: { readonly content: unknown }): UserMessageReading => {
 	const text = textOf(message.content);
 	const noted = NOTED_LANGUAGE.exec(text);
-	const reading: UserMessageReading = noted
+	return noted
 		? { noted: { language: noted[1] ?? "", requested: noted[2] === REQUESTED }, reading: { kind: "none" } }
 		: { request: readReplyLanguageRequest(text), reading: readReplyLanguage(text) };
-	readings.set(message, { content: message.content, hash, reading });
-	return reading;
-}
+});
 
 function advance(state: ReplyLanguageState, message: { readonly content: unknown }): ReplyLanguageState {
 	const { noted, request, reading } = readUserMessage(message);
@@ -158,7 +110,8 @@ export function replyLanguageOf(messages: readonly AgentMessage[]): ReplyLanguag
 	return current(state);
 }
 
-function harnessTextLength(message: AgentMessage): number {
+/** How much harness text a message puts between the user's words and the next reply. */
+const harnessTextLength = messageFact((message: AgentMessage): number => {
 	switch (message.role) {
 		case "toolResult":
 		case "custom":
@@ -170,7 +123,7 @@ function harnessTextLength(message: AgentMessage): number {
 		default:
 			return 0;
 	}
-}
+});
 
 /**
  * Inserts a reply-language note after a tool-result run that the next assistant message (or the

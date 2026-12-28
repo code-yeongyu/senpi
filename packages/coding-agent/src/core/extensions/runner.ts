@@ -33,6 +33,7 @@ import type { ModelRegistry } from "../model-registry.ts";
 import type { ScopedModel } from "../model-resolver.ts";
 import { bindQuestionInput } from "../question-input.ts";
 import { grantHolds, SESSION_GRANT } from "../session-grants.ts";
+import { messageEdited } from "../message-facts.ts";
 import type { ReadonlySessionManager, SessionManager } from "../session-manager.ts";
 import {
 	DEFAULT_EXTENSION_EVENT_HANDLER_TIMEOUT_MS,
@@ -762,7 +763,7 @@ export class ExtensionRunner {
 		keepRecentTokens: 20000,
 	});
 	private getPromptCacheSafeWaitSecondsFn: () => number | undefined = () => undefined;
-	private getPromptCacheGoalBackstopMaxSecondsFn: () => number = () => 270;
+	private getPromptCacheGoalBackstopMaxSecondsFn: () => number | undefined = () => undefined;
 	private getPromptCacheKeepAliveSettingsFn: NonNullable<ExtensionContextActions["getPromptCacheKeepAliveSettings"]> =
 		() => ({ enabled: false, maxRequestsPerSession: 3, maxCostUsdPerSession: 0.05, marginSeconds: 60 });
 	private getLookAtSettingsFn: ExtensionContextActions["getLookAtSettings"] = () => ({
@@ -2822,6 +2823,8 @@ export class ExtensionRunner {
 			},
 			settle: (index, outcome) => {
 				const { path } = entryAt(entries, index);
+				// The handler was handed the message itself, so it may have edited it in place.
+				messageEdited(currentMessage);
 				if (!outcome.ok) {
 					this.reportHandlerFailure(path, "message_end", outcome.error);
 					return;

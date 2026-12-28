@@ -246,6 +246,65 @@ describe("parseArgs", () => {
 		});
 	});
 
+	// senpi#9697: which side of --listen the listener mode is written on must not matter.
+	describe("--listen flag", () => {
+		test.each([{ selector: ["--mode", "rpc"] }, { selector: ["--hand"] }, { selector: ["--headless"] }])(
+			"names the listener before or after $selector",
+			({ selector }) => {
+				const listen = ["--listen", "unix:///tmp/x.sock"];
+				const before = parseArgs([...listen, ...selector]);
+				expect(before).toMatchObject({ mode: "rpc", listen: "unix:///tmp/x.sock", multiSession: true });
+				expect(before.unknownFlags.size).toBe(0);
+				expect(before).toEqual(parseArgs([...selector, ...listen]));
+			},
+		);
+
+		test.each([
+			{ args: ["--listen", "@x.sock", "--mode", "rpc"], listen: "@x.sock" },
+			{ args: ["--listen", "-x.sock", "--mode", "rpc"], listen: "-x.sock" },
+			{ args: ["--listen", "a.sock", "--mode", "rpc", "--listen", "b.sock"], listen: "b.sock" },
+		])("takes the listener address from $args", ({ args, listen }) => {
+			const parsed = parseArgs(args);
+			expect(parsed).toMatchObject({
+				listen,
+				multiSession: true,
+				messages: [],
+				fileArgs: [],
+				diagnostics: [],
+			});
+			expect(parsed.unknownFlags.size).toBe(0);
+		});
+
+		test("reports a missing address before --mode rpc", () => {
+			const parsed = parseArgs(["--listen", "--mode", "rpc"]);
+			expect(parsed.diagnostics).toEqual([{ type: "error", message: "--listen requires a value" }]);
+			expect(parsed.multiSession).toBeUndefined();
+			expect(parsed.unknownFlags.size).toBe(0);
+		});
+
+		test("wins over a boolean extension flag of the same name before --mode rpc", () => {
+			const parsed = parseArgs(["--listen", "x.sock", "--mode", "rpc"], {
+				booleanExtensionFlags: new Set(["listen"]),
+			});
+			expect(parsed).toMatchObject({ listen: "x.sock", messages: [] });
+			expect(parsed.unknownFlags.size).toBe(0);
+		});
+
+		test.each([
+			{ args: ["--listen", "x"], value: "x", messages: [] },
+			{ args: ["--listen=x"], value: "x", messages: [] },
+			{ args: ["--listen"], value: true, messages: [] },
+			{ args: ["--listen", "x", "--mode", "json"], value: "x", messages: [] },
+			{ args: ["--listen", "x"], booleanFlags: ["listen"], value: true, messages: ["x"] },
+		])("leaves $args to an extension flag without a listener mode", ({ args, booleanFlags, value, messages }) => {
+			const parsed = parseArgs(args, { booleanExtensionFlags: new Set(booleanFlags) });
+			expect(parsed.unknownFlags).toEqual(new Map([["listen", value]]));
+			expect(parsed.messages).toEqual(messages);
+			expect(parsed.listen).toBeUndefined();
+			expect(parsed.multiSession).toBeUndefined();
+		});
+	});
+
 	describe("--name flag", () => {
 		test("parses --name flag with value", () => {
 			const result = parseArgs(["--name", "my-session"]);

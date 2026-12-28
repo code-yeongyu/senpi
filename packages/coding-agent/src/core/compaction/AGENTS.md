@@ -11,7 +11,7 @@ compaction/
 │                             # generateSummary, prepareCompaction
 ├── compaction-execution.ts   # compact(): runs a preparation (re-exported by compaction.ts)
 ├── compaction-settings.ts    # DEFAULT_COMPACTION_SETTINGS; ideal-compaction-settings.ts holds its extra switches
-├── estimate-cache-key.ts     # Provider-visible serialization that keys token estimates
+├── wire-tokens.ts            # One message's request-sizing estimate: chars/4 plus the CJK correction
 ├── stuck-overflow.ts         # Detects a turn that context size kept from producing anything usable
 ├── chunks/                   # Deprecated re-exports; import the chunk log from pi-agent-core
 ├── branch-summarization.ts   # Branch collection/preparation/generation for forked sessions
@@ -38,6 +38,7 @@ compaction/
 
 - **The barrel is deliberately selective** (three files). `lifecycle.ts`, `stream-watchdog.ts`, and `warm-anchor.ts` are imported by path from core, the builtin compaction extension and tests. Do not widen `index.ts` into a blanket subtree export.
 - **Never cut at a tool result.** Cut-point selection must land on a message boundary that leaves no orphaned tool_use/tool_result pair; `extensions/builtin/tool-pair-guard/` and pi-ai's `repairOrphanedToolResults` (`packages/ai/src/utils/tool-pair-repair.ts`) exist because violations are expensive.
+- **A token estimate is a fact about a message** (`../message-facts.ts`): read once per message object. Code that edits a message in place calls `messageEdited` right after; the suite-wide guard in `test/support/message-fact-guard.ts` fails a test whose code does not.
 - A defined preparation must never carry empty summarizable content — return undefined instead.
 - Adaptive threshold and effective keep-recent-cap updates move together; splitting them desynchronizes admission.
 - Provider streams must be returned/consumed under both idle and duration watchdogs; an unwatched stream can hang a turn indefinitely.

@@ -92,7 +92,7 @@ export async function admitAndQueueGoalContinuation(
 		goalStoreRef(ctx.sessionManager, ctx.cwd),
 		options.input.currentSignature,
 		goal.id,
-		options.input.limitWait === true
+		options.input.limitWait === true || options.input.waitLook === true
 			? { countUnattended: false, countStreak: false }
 			: { countUnattended: options.input.path !== "monitorDelayed" },
 	);

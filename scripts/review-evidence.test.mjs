@@ -263,6 +263,7 @@ test("mixed changes select long-session memory and RPC liveness for memory, MCP 
   ];
   assert.deepEqual(reviewOwners(paths), {
     "prune-prefix": ["packages/coding-agent/src/core/compaction/overflow-retry.ts"],
+    "message-facts": ["packages/coding-agent/src/core/session-resident-store.ts"],
     "longsession-memory-and-rpc-liveness": paths,
   });
 });

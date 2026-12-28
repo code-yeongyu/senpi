@@ -169,14 +169,11 @@ function promptClass(record: object): RpcMethodClass {
 }
 
 /**
- * `steer`/`follow_up` with `whenIdle: "start"` take the prompt path, which expands commands (with no template option);
- * the queue path refuses registered commands. So a turn-starting message that is not a string or starts with `/` is
- * `device_admin`, like `prompt`; anything else is `drive`.
+ * `steer`/`follow_up` with `whenIdle: "start"` take the prompt path, so they are classed as `prompt` is; the queue path
+ * refuses registered commands and stays `drive`.
  */
 function idleStartClass(record: object): RpcMethodClass {
-	if (Reflect.get(record, "whenIdle") !== "start") return "drive";
-	const message: unknown = Reflect.get(record, "message");
-	return typeof message !== "string" || message.startsWith("/") ? "device_admin" : "drive";
+	return Reflect.get(record, "whenIdle") === "start" ? promptClass(record) : "drive";
 }
 
 /** A new session is a thread operation; naming a parent session file reads a host path. */

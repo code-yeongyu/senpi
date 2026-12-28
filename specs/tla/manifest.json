@@ -29,6 +29,17 @@
       "description": "Minimal prefix removal preserves the latest request even below its cost"
     },
     {
+      "id": "message-facts",
+      "spec": "specs/tla/message-facts.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/message-facts.ts",
+        "packages/coding-agent/src/core/user-language.ts",
+        "packages/coding-agent/src/core/session-resident-store.ts",
+        "packages/coding-agent/src/core/extensions/context-dispatch.ts"
+      ],
+      "description": "A total never uses a fact read from text the message no longer holds, across streaming, message_end handlers, idle release and return, secret scrubs and context hooks (#9703)"
+    },
+    {
       "id": "queue-admission",
       "spec": "specs/tla/queue-admission.tla.ts",
       "watch": [
@@ -613,6 +624,42 @@
         "packages/coding-agent/src/core/extensions/builtin/permission-system/external-dir.ts"
       ],
       "description": "Every path outside the folder that a shell command can open has its answer before the command runs, and nothing else is asked"
+    },
+    {
+      "id": "written-files-index",
+      "spec": "specs/tla/written-files-index.tla.ts",
+      "watch": [
+        "packages/senpi-codemode/src/written-files/private-index.ts",
+        "packages/senpi-codemode/src/written-files/scan-mode.ts",
+        "packages/senpi-codemode/src/written-files/scan-command.ts",
+        "packages/senpi-codemode/src/written-files/workspace-scan.ts",
+        "packages/senpi-codemode/src/written-files/tracker.ts",
+        "packages/senpi-codemode/src/written-files/written-files.ts"
+      ],
+      "description": "The private index copy keeps raciness, a refresh wait never strikes or saves an over_budget verdict, and closing a session ends its refresh (#9700)"
+    },
+    {
+      "id": "goal-quiet-wait",
+      "spec": "specs/tla/goal-quiet-wait.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/extensions/builtin/goal/cache-warm.ts",
+        "packages/coding-agent/src/core/extensions/builtin/goal/monitor-continuation.ts",
+        "packages/coding-agent/src/core/extensions/builtin/goal/parked-wait.ts",
+        "packages/coding-agent/src/core/extensions/builtin/goal/wait-channels.ts"
+      ],
+      "description": "A goal that waits on watched channels is re-checked early once and then rarely, one that waits on an unwatched channel at today's period, a restart costs no turn, a channel that cannot deliver any more is told, and no unfinished goal is left without a wake"
+    },
+    {
+      "id": "host-ensure-registration",
+      "spec": "specs/tla/host-ensure-registration.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/modes/rpc/host-ensure-start.ts",
+        "packages/coding-agent/src/modes/rpc/host-lifecycle-startup.ts",
+        "packages/coding-agent/src/modes/rpc/host-startup-intent.ts",
+        "packages/coding-agent/src/modes/rpc/host-startup-run.ts",
+        "packages/coding-agent/src/modes/rpc/host-startup-wire.ts"
+      ],
+      "description": "An ensure reports registration over the existing startup pipe; EOF before it stops the host, while old handoffs and old ensures keep the host alive (senpi#9820)"
     }
   ]
 }

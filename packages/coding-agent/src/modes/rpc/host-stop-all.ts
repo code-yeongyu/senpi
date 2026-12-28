@@ -10,8 +10,9 @@
 import { generationPaths, type HostDaemonPaths } from "./host-daemon-paths.ts";
 import { provenOwner, readGenerationRegistration, releaseGeneration } from "./host-daemon-registration.ts";
 import { type HostGenerationRow, readGenerationRows } from "./host-generations.ts";
-import { provesHost, signalProven } from "./host-signal-proof.ts";
+import { provesHost } from "./host-signal-proof.ts";
 import { announceStopIntent } from "./host-stop-intent.ts";
+import { stopProven } from "./host-stop-proven.ts";
 
 export interface StoppedGeneration {
 	readonly instanceId: string;
@@ -26,6 +27,8 @@ export interface StopAllResult {
 	readonly stopped: readonly StoppedGeneration[];
 	/** Live generations whose identity could not be proven: left running, never signalled. */
 	readonly unproven: readonly { readonly instanceId: string; readonly pid: number }[];
+	/** Present when the system let this process neither signal nor ask these generations: left running (senpi#8595). */
+	readonly denied?: readonly { readonly instanceId: string; readonly pid: number }[];
 }
 
 /**
@@ -59,6 +62,7 @@ export async function stopAllGenerations(
 ): Promise<StopAllResult> {
 	const stopped: StoppedGeneration[] = [];
 	const unproven: { instanceId: string; pid: number }[] = [];
+	const denied: { instanceId: string; pid: number }[] = [];
 	for (const row of await readGenerationRows(paths)) {
 		const owner = await provenOwner(await readGenerationRegistration(paths, row.instanceId), socket);
 		const prove = async () => owner !== undefined && provesHost(owner, paths.stderrLog);
@@ -76,14 +80,14 @@ export async function stopAllGenerations(
 			...(options.immediate === true ? { immediate: true } : {}),
 		});
 		// As for a single stop: only a generation that was already gone has its records released here.
-		const outcome = await signalProven(owner.pid, "SIGTERM", prove);
-		if (outcome === "unproven") {
+		const outcome = await stopProven(generation, owner.pid, "operator_stop_all", prove);
+		if (outcome === "unproven" || outcome === "denied") {
 			await retract();
-			unproven.push({ instanceId: row.instanceId, pid: row.pid });
+			(outcome === "denied" ? denied : unproven).push({ instanceId: row.instanceId, pid: row.pid });
 			continue;
 		}
 		if (outcome === "gone") await releaseGeneration(paths, { instanceId: owner.instanceId, pid: owner.pid });
 		stopped.push({ instanceId: owner.instanceId, pid: owner.pid, current: row.current });
 	}
-	return { action: "stopped_all", stopped, unproven };
+	return { action: "stopped_all", stopped, unproven, ...(denied.length > 0 && { denied }) };
 }

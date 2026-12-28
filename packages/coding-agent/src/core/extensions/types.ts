@@ -811,8 +811,8 @@ export interface ExtensionContext {
 	 * LIVE current model, so callers must not snapshot the value.
 	 */
 	getPromptCacheSafeWaitSeconds?(): number | undefined;
-	/** Maximum Goal monitor continuation backstop configured for prompt-cache waits. */
-	getPromptCacheGoalBackstopMaxSeconds?(): number;
+	/** Goal monitor continuation backstop the user configured for prompt-cache waits; `undefined` when unset. */
+	getPromptCacheGoalBackstopMaxSeconds?(): number | undefined;
 	/** Subscribe to host-authenticated activity; extensions cannot publish it. */
 	onUserActivity?(listener: (kind: UserActivityKind) => void): () => void;
 	/** Resolved opt-in prompt-cache keep-alive policy. */
@@ -1681,6 +1681,17 @@ export interface SessionBeforeSwitchEvent {
 	targetSessionFile?: string;
 }
 
+/** Closes an announced switch that did not happen: the session that got `session_before_switch` stays open. */
+export interface SessionSwitchFailedEvent {
+	type: "session_switch_failed";
+	reason: "new" | "resume";
+	targetSessionFile?: string;
+	/** True when an extension or the host refused the switch, false when it failed. */
+	cancelled: boolean;
+	/** Error text when the switch failed. */
+	errorMessage?: string;
+}
+
 /** Fired before forking a session (can be cancelled) */
 export interface SessionBeforeForkEvent {
 	type: "session_before_fork";
@@ -1950,6 +1961,7 @@ export type SessionEvent =
 	| SessionParkedEvent
 	| SessionResumedEvent
 	| SessionBeforeSwitchEvent
+	| SessionSwitchFailedEvent
 	| SessionBeforeForkEvent
 	| SessionBeforeReloadEvent
 	| SessionBeforeCompactEvent
@@ -3093,6 +3105,11 @@ export interface ExtensionAPI {
 	on(
 		event: "session_before_switch",
 		handler: ExtensionHandler<SessionBeforeSwitchEvent, SessionBeforeSwitchResult>,
+		options?: HandlerRegistrationOptions,
+	): () => void;
+	on(
+		event: "session_switch_failed",
+		handler: ExtensionHandler<SessionSwitchFailedEvent>,
 		options?: HandlerRegistrationOptions,
 	): () => void;
 	on(
@@ -4376,7 +4393,7 @@ export interface ExtensionContextActions {
 	getCompactionSettings: () => CompactionPreparation["settings"];
 	getCompactionModel?: () => Model<Api> | undefined;
 	getPromptCacheSafeWaitSeconds?: () => number | undefined;
-	getPromptCacheGoalBackstopMaxSeconds?: () => number;
+	getPromptCacheGoalBackstopMaxSeconds?: () => number | undefined;
 	onUserActivity?: (listener: (kind: UserActivityKind) => void) => () => void;
 	getPromptCacheKeepAliveSettings?: () => {
 		enabled: boolean;

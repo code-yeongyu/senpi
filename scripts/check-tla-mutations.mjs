@@ -37,6 +37,16 @@ const faults = {
 		],
 	],
 	"log-rotation-lock": [["if (guard !== \"none\") return;", "if (false) return;", "atMostOneRotator", "procCAcquiresAfterCleanup"]],
+	"message-facts": [
+		["  text++\n  known = nothing\n}\n\nexport function messageEnd", "  text++\n}\n\nexport function messageEnd", "totalUsesTheTextItPrices", "totalOfMessage"],
+		["  phase = \"ending\"\n  known = nothing\n", "  phase = \"ending\"\n", "totalUsesTheTextItPrices", "totalOfMessage"],
+		["  released = true\n  known = nothing\n", "  released = true\n", "nothingKeptWhileReleased", "bodyReleased"],
+		["  released = false\n  known = nothing\n", "  released = false\n", "totalUsesTheTextItPrices", "totalOfMessage"],
+		["released || text >= 5) return\n  text++\n  known = nothing\n", "released || text >= 5) return\n  text++\n", "totalUsesTheTextItPrices", "totalOfMessage"],
+		["  text++\n  known = nothing\n  mirrorKnown = nothing\n", "  text++\n  known = nothing\n", "totalUsesTheTextItPrices", "totalOfMirror"],
+		["  cloneText = held()\n  cloneKnown = nothing\n", "  cloneText = held()\n", "totalUsesTheTextItPrices", "totalOfClone"],
+		["  cloneBusy = false\n  cloneKnown = nothing\n", "  cloneBusy = false\n", "totalUsesTheTextItPrices", "totalOfClone"],
+	],
 	"prune-prefix": [["cut < 3", "cut < 4", "keepRequest", "advance"]],
 	"responses-stream-parse": [["parsed = raw", "parsed = raw.slice(0, -1)", "parsedMatchesPrefix", "append"]],
 	"queue-admission": [
@@ -512,6 +522,24 @@ faults["cut-run-continuation"] = [
 	['if (phase === "down" || !drainHold) return', 'if (phase === "down") return', "acknowledgedDrainContinues", "reopen"],
 ];
 
+faults["host-ensure-registration"] = [
+	[
+		'  if (expectsReport && !reported && (supervisor === "starting" || supervisor === "running")) {\n    supervisor = "aborting"\n  }',
+		'',
+		"noUnregisteredOrphan",
+		"ensureKilled",
+	],
+	['  stop = registered ? "proved" : "refused"', '  stop = "proved"', "stopOnlyWhenProved", "requestStop"],
+	['  stop = "refused"\n}', '  stop = "refused"\n  signaledReused = true\n}', "neverSignalReused", "refuseReusedStop"],
+	[
+		'  if (supervisor !== "aborting") return\n  host = "ended"\n  supervisor = "ended"',
+		'  if (supervisor !== "aborting") return\n  supervisor = "ended"',
+		"noHostAfterSupervisorEnded",
+		"supervisorAborts",
+	],
+	['  reported = false\n  expectsReport = true\n  stop = "none"\n}', '  expectsReport = true\n  stop = "none"\n}', "normalEnsureLeavesHost", "ensureEnds"],
+];
+
 const { models } = JSON.parse(readFileSync("specs/tla/manifest.json", "utf8"));
 assert.ok(models.length > 0, "No models registered");
 faults["turn-start-open-circuit"] = [
@@ -528,6 +556,29 @@ faults["turn-start-open-circuit"] = [
 		"noDuplicateTurn",
 		"fallbackAnswers",
 	],
+];
+
+faults["goal-quiet-wait"] = [
+	['if (answers === "check") grow();', "", "quietWaitIsCheap", "checkDue"],
+	['if (answers === "none") sameReplies++;', "sameReplies++;", "waitNeverBlocks", "endWithSameReply"],
+	["const lookSpendsTheCap = false;", "const lookSpendsTheCap = true;", "waitNeverBlocks", "checkDue"],
+	["armed = false;\n  afterWork = true;", "afterWork = true;", "workIsCheckedEarly", "endWithWork"],
+	["  armed = true;", "", "neverStallsUnnoticed", "endWithWork"],
+	[
+		'  wait = "early";\n  armed = false;',
+		'  wait = answers === "check" ? "first" : "early";\n  armed = false;',
+		"workIsCheckedEarly",
+		"endWithWork",
+	],
+	['armedWait = watched ? wait : "early";', "armedWait = wait;", "unwatchedIsLookedAtEarly", "endWithPoll"],
+	['if (armed) armedWait = "early";', "", "unwatchedIsLookedAtEarly", "unwatchedJoins"],
+	["  untold = true;\n  lookArmed = true;\n}\n\n// #watch", "  untold = true;\n}\n\n// #watch", "deadChannelIsTold", "oneChannelStalls"],
+	["const newlyStalled = 0;", "const newlyStalled = stalled;", "deadChannelIsTold", "oneChannelVanishes"],
+	["const dropsTheLook = false;", "const dropsTheLook = true;", "deadChannelIsTold", "unwatchedJoins"],
+	["const restoresAStoppedGoal = false;", "const restoresAStoppedGoal = true;", "stoppedStaysStopped", "restart"],
+	["  lookArmed = untold;", "", "deadChannelIsTold", "sourcesReport"],
+	["const countsAsEnded = false;", "const countsAsEnded = true;", "restartCostsNoTurn", "restart"],
+	["armedWait = before;", 'armedWait = "early";', "restartKeepsTheStep", "restart"],
 ];
 
 faults["same-model-wait-budget"] = [
@@ -633,6 +684,32 @@ faults["codemode-idle-park-closed"] = [
 	['  waiting = "cancelled"\n  inFlight--\n', '  waiting = "cancelled"\n', "noInFlightLeak", "cancelWaiting"],
 	['  waiting = "cancelled"\n  inFlight--\n  phase = "ready"', '  inFlight--\n  phase = "ready"', "waitingCellSettles", "cancelWaiting"],
 	['if (phase !== "ready" || inFlight !== 0) return', 'if (phase === "parked") return', "parksOnlyWhenIdle", "park"],
+];
+faults["written-files-index"] = [
+	[
+		'  copyMtime = "source"',
+		'  copyMtime = "now"',
+		"editedFileNeverReportedClean",
+		"scan",
+	],
+	[
+		'  lastReport = "unchecked"\n  if (refreshing) return\n  strikes++',
+		'  lastReport = "unchecked"\n  strikes++',
+		"noStrikeWhileRefreshing",
+		"budgetEnds",
+	],
+	[
+		'  session = "closed"\n  refreshing = false',
+		'  session = "closed"',
+		"noRefreshOutlivesSession",
+		"closeSession",
+	],
+	[
+		'  if (lock === "stale") lock = "none"',
+		'  if (false) lock = "none"',
+		"refreshedCopyIsSaved",
+		"refreshCompletes",
+	],
 ];
 
 faults["openai-ws-cache"] = [

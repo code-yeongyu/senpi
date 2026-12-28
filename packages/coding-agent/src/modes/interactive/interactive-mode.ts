@@ -242,6 +242,7 @@ import {
 } from "./components/ask-user-async-widget.ts";
 import { AskUserQuestionComponent } from "./components/ask-user-question.ts";
 import { formatCountdownLabel, type QuestionDraft } from "./components/ask-user-question-state.ts";
+import { AnimatedStatusText } from "./components/animated-status-text.ts";
 import { AssistantMessageComponent } from "./components/assistant-message.ts";
 import { BashExecutionView } from "./components/bash-execution.ts";
 import { BorderedLoader } from "./components/bordered-loader.ts";
@@ -397,12 +398,11 @@ import { reportUnknownCommand, submitsCommandAsText } from "./unknown-command-fe
 import { formatDisplayVersion } from "./version-label.ts";
 import {
 	formatActiveToolWorkingLabel,
-	formatToolHookStatusMessageFrame,
-	formatWorkingStatusMessageFrame,
 	largeSessionWorkingStatusInterval,
 	sanitizeWorkingStatusPlainText,
 	WorkingStatusShimmer,
 } from "./working-status.ts";
+import { hookStatusAnimation, workingStatusAnimation } from "./working-status-animation.ts";
 
 /** Footer statuses the host owns: an extension UI reset (e.g. /reload) keeps them. */
 const HOST_STATUS_KEYS: ReadonlySet<string> = new Set([LIFECYCLE_STATUS_KEY]);
@@ -3589,18 +3589,10 @@ export class InteractiveMode {
 				nextRevealInMs = nextRevealInMs === undefined ? revealInMs : Math.min(nextRevealInMs, revealInMs);
 				continue;
 			}
-			const elapsedSeconds = Math.floor(elapsedMs / 1000);
 			this.hookStatusContainer.addChild(
-				new Text(
-					formatToolHookStatusMessageFrame(
-						hook.hookName,
-						hook.statusMessage,
-						elapsedSeconds,
-						elapsedMs,
-						workingStatusFrameStyle(),
-					),
-					1,
-					0,
+				new AnimatedStatusText(
+					() => this.ui.requestRender(),
+					hookStatusAnimation(hook.hookName, hook.statusMessage, hook.startedAt, workingStatusFrameStyle),
 				),
 			);
 		}
@@ -3758,18 +3750,15 @@ export class InteractiveMode {
 				theme.getColorMode() === "truecolor"
 					? (frame, elapsedMs) => workingStatusShimmer.frameShimmer()(frame, elapsedMs)
 					: undefined,
-			messageFormatter: (message, animationElapsedMs) =>
-				formatWorkingStatusMessageFrame(
-					message,
-					this.getWorkingElapsedSeconds(),
-					keyText("app.interrupt"),
-					animationElapsedMs,
-					workingStatusFrameStyle(),
+			...workingStatusAnimation(
+				() => this.getWorkingElapsedSeconds(),
+				keyText("app.interrupt"),
+				workingStatusFrameStyle,
+				largeSessionWorkingStatusInterval(
+					sessionEntryCount,
+					DEFAULT_WORKING_STATUS_MESSAGE_ANIMATION_INTERVAL_MS,
+					LARGE_SESSION_WORKING_STATUS_MESSAGE_INTERVAL_MS,
 				),
-			messageIntervalMs: largeSessionWorkingStatusInterval(
-				sessionEntryCount,
-				DEFAULT_WORKING_STATUS_MESSAGE_ANIMATION_INTERVAL_MS,
-				LARGE_SESSION_WORKING_STATUS_MESSAGE_INTERVAL_MS,
 			),
 		};
 	}

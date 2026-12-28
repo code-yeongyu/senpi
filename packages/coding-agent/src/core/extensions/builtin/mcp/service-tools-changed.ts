@@ -1,6 +1,7 @@
 import type { ExtensionAPI } from "../../types.ts";
 import { cachedToolsToCatalogEntries, collectToolCatalog, mcpRegistrationIdentity } from "./catalog.ts";
 import { collectServerCatalogForCache, writeMcpCachedServer } from "./catalog-cache.ts";
+import { folderFreeHash } from "./config-identity.ts";
 import type { ResolvedMcpConfig } from "./config-schema.ts";
 import { mapMcpCatalogNames } from "./expose/register.ts";
 import {
@@ -82,12 +83,14 @@ export async function refreshMcpToolsOnListChanged(
 	if (connectOnly && entry.startupCatalogClaim?.ownsRegistration() === true) return;
 	try {
 		const registeredCatalog = entry.cachedCatalog;
+		const catalogIdentity = entry.generationHash ?? entry.configHash;
 		const collect = () =>
 			collectServerCatalogForCache(
 				entry.connection,
 				serverConfig,
-				entry.generationHash ?? entry.configHash,
+				catalogIdentity,
 				entry.credentialIdentity,
+				folderFreeHash(serverConfig, catalogIdentity, entry.agentDir),
 			);
 		const lease = entry.connection instanceof SharedMcpLease ? entry.connection : undefined;
 		const refreshed = lease ? await lease.catalog() : connectOnly ? undefined : await collect();

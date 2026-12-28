@@ -7,7 +7,7 @@ One persistent goal per thread, ported from standalone `pi-goal`. Registers `cre
 - **Entry**: `index.ts` (lifecycle, accounting, UI), `tool-registration.ts`, `command-registration.ts`, `command.ts`, `goal-wake.ts`, `goal-wake-command.ts`.
 - **Domain and persistence**: `types.ts`, `store.ts` (serialized mutations), `persistence.ts` (atomic writes, legacy migration), `goal-file-lock.ts`, `transitions.ts`, `validation.ts`.
 - **Admission**: `continuation.ts` (pure verdict, limits, progress fingerprints), `lifecycle-helpers.ts` (delivery and denial handling).
-- **Continuation runtime**: `monitor-continuation.ts` (timers, wake sources, direct-input holds, recovery), `agent-end-continuation.ts`, `continuation-recovery.ts`, `provider-retry.ts`, `terminal-provider-error.ts`, `direct-input-lifecycle.ts`.
+- **Continuation runtime**: `monitor-continuation.ts` (timers, direct-input holds, recovery), `wait-channels.ts` (which channels a wait still has, whether all of them are watched, and what the model has to hear about them), `agent-end-continuation.ts`, `continuation-recovery.ts`, `provider-retry.ts`, `terminal-provider-error.ts`, `direct-input-lifecycle.ts`.
 - **Session open and stop**: `session-start-continuation.ts`, `reload-reengagement.ts`, `parked-wait.ts`, `stop-pause.ts`.
 - **Prompts and gates**: `prompt.ts`, `todo-gate.ts`, `todo-owed-backstop.ts`.
 - **Branch reads**: `branch-facts.ts` answers the latest todo state and the pending deadline stop. Ask it instead of `getBranch()`, which reads the whole branch from the session file (senpi#9607).
