@@ -276,7 +276,10 @@ describe("checkpointed-file durability class", () => {
 		});
 	});
 
-	it("reports a file already present when restoring a legacy create watch without a checkpoint", async () => {
+	it.each([
+		["create", { restored: 1, lost: 0 }, true],
+		["modify", { restored: 0, lost: 1 }, false],
+	] as const)("restores a legacy %s watch saved without a checkpoint as %o", async (event, digest, reported) => {
 		const path = join(root, "legacy.txt");
 		await lane.writer.recordRegister({
 			monitorId: "mon_legacy",
@@ -284,7 +287,7 @@ describe("checkpointed-file durability class", () => {
 				kind: "file",
 				description: "legacy artifact",
 				path,
-				event: "create",
+				event,
 				timeoutMs: 300_000,
 				cwd: root,
 				persistent: true,
@@ -293,8 +296,8 @@ describe("checkpointed-file durability class", () => {
 		lane.restart();
 		await writeFile(path, "landed");
 
-		expect(await lane.restore()).toMatchObject({ restored: 1, lost: 0 });
-		expect(lane.lines()).toEqual([`changed while detached: created ${path}`]);
+		expect(await lane.restore()).toMatchObject(digest);
+		expect(lane.lines()).toEqual(reported ? [`changed while detached: created ${path}`] : []);
 	});
 
 	it("reports one modified line for a same-size, same-mtime content change (digest only)", async () => {
