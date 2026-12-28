@@ -25,16 +25,23 @@
  * the agent directory, as they can every other record under it, so this proves against a forged environment and a
  * recycled pid, not against deliberate tampering with the store.
  */
-import { link, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { link, mkdir, readdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { observeSessionSpawn } from "./session-spawn-observer.ts";
 import { getAgentDir } from "../config.ts";
+import { processIsLive } from "../utils/process-identity.ts";
+import { exactStartOf } from "../utils/process-start-identity.ts";
 import { type KernelProcessIdentity, readKernelProcessIdentity } from "./kernel-process-identity.ts";
 
 export const SESSION_SPAWNS_DIR = "session-spawns";
 const RECORD_VERSION = 1;
 /** Deeper than any tool's process tree; bounds a walk over a corrupted table. */
 const MAX_ANCESTRY_DEPTH = 64;
+
+interface ForegroundCommand {
+	readonly processGroupId: number;
+	readonly command: string;
+}
 
 export interface SessionSpawnRecord {
 	readonly version: typeof RECORD_VERSION;
@@ -45,6 +52,8 @@ export interface SessionSpawnRecord {
 	readonly sessionId: string;
 	readonly hostPid: number;
 	readonly hostStartedAtMs: number;
+	readonly foreground?: ForegroundCommand;
+	readonly exactStart?: string;
 }
 
 export type PidSession =
@@ -87,14 +96,14 @@ let ownIdentity: Promise<KernelProcessIdentity | undefined> | undefined;
 export function attestSessionSpawn(
 	sessionId: string,
 	pid: number,
-	options: SessionSpawnStoreOptions = {},
+	options: SessionSpawnStoreOptions & { readonly foreground?: ForegroundCommand } = {},
 ): SessionSpawnAttestation {
 	const identity = readKernelProcessIdentity(pid);
 	let path: string | undefined;
 	const written = (async () => {
 		const dir = options.dir ?? sessionSpawnsDir();
 		path = join(dir, `${pid}.json`);
-		return await writeRecord(dir, path, sessionId, pid, await identity);
+		return await writeRecord(dir, path, sessionId, pid, await identity, options.foreground);
 	})().catch(() => undefined);
 	// Capture the opening now. The kernel read, write and exit can each finish in a different async scope.
 	const launch = observeSessionSpawn(sessionId, pid);
@@ -108,10 +117,14 @@ export function attestSessionSpawn(
 			launch?.exited();
 			const mine = await written;
 			if (mine === undefined || path === undefined) return;
-			const current = await readRecord(path);
-			if (current !== undefined && sameRecord(current, mine)) await unlink(path).catch(() => undefined);
+			await removeRecord(path, mine);
 		},
 	};
+}
+
+async function removeRecord(path: string, mine: SessionSpawnRecord): Promise<void> {
+	const current = await readRecord(path);
+	if (current !== undefined && sameRecord(current, mine)) await unlink(path).catch(() => undefined);
 }
 
 async function writeRecord(
@@ -120,6 +133,7 @@ async function writeRecord(
 	sessionId: string,
 	pid: number,
 	child: KernelProcessIdentity | undefined,
+	foreground?: ForegroundCommand,
 ): Promise<SessionSpawnRecord | undefined> {
 	const host = await (ownIdentity ??= readKernelProcessIdentity(process.pid));
 	if (child === undefined || host === undefined || child.ppid !== process.pid) return undefined;
@@ -131,6 +145,10 @@ async function writeRecord(
 		sessionId,
 		hostPid: process.pid,
 		hostStartedAtMs: host.startedAtMs,
+		...(foreground && {
+			exactStart: await exactStartOf(pid),
+			foreground: { processGroupId: foreground.processGroupId, command: foreground.command.slice(0, 200) },
+		}),
 	};
 	await mkdir(dir, { recursive: true, mode: 0o700 });
 	const temp = `${path}.${process.pid}.tmp`;
@@ -157,12 +175,46 @@ async function writeRecord(
 function sameRecord(a: SessionSpawnRecord, b: SessionSpawnRecord): boolean {
 	return (
 		a.pid === b.pid &&
+		a.exactStart === b.exactStart &&
 		a.startedAtMs === b.startedAtMs &&
 		a.bootId === b.bootId &&
 		a.sessionId === b.sessionId &&
 		a.hostPid === b.hostPid &&
 		a.hostStartedAtMs === b.hostStartedAtMs
 	);
+}
+
+/** The spawner may be gone: unlike resolvePidSession, this needs proof of the child alone. */
+export async function survivingForegroundCommands(
+	sessionId: string,
+): Promise<Array<ForegroundCommand & { pid: number }>> {
+	const dir = sessionSpawnsDir();
+	const files = await readdir(dir, { withFileTypes: true }).catch(() => []);
+	const survivors = [];
+	for (const file of files) {
+		if (!file.isFile() || !/^\d+\.json$/.test(file.name)) continue;
+		const path = join(dir, file.name);
+		const record = await readRecord(path);
+		if (!record || record.sessionId !== sessionId || !record.foreground) continue;
+		const { pid, foreground, exactStart } = record;
+		if (
+			!Number.isSafeInteger(pid) ||
+			pid <= 1 ||
+			file.name !== `${pid}.json` ||
+			foreground.processGroupId !== pid ||
+			typeof foreground.command !== "string"
+		)
+			continue;
+		const current = await readKernelProcessIdentity(pid);
+		if (!current || current.zombie) {
+			if (current?.zombie || !processIsLive(pid)) await removeRecord(path, record);
+			continue;
+		}
+		if (typeof exactStart === "string" && (await exactStartOf(pid)) === exactStart) {
+			survivors.push({ pid, processGroupId: foreground.processGroupId, command: foreground.command.slice(0, 200) });
+		}
+	}
+	return survivors;
 }
 
 /** Which session owns `pid`, from the kernel's ancestry and the spawners' records. Never throws. */

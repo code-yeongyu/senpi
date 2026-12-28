@@ -1,11 +1,16 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, watch, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, watch, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { getAgentDir } from "../../../src/config.ts";
 import { TerminalManager } from "../../../src/core/extensions/builtin/terminal/manager.ts";
 import { createPtyBashTool } from "../../../src/core/extensions/builtin/terminal/tools/bash.ts";
-import { resolvePidSession, sessionSpawnsDir } from "../../../src/core/session-spawn-attestation.ts";
+import {
+	resolvePidSession,
+	type SessionSpawnRecord,
+	sessionSpawnsDir,
+	survivingForegroundCommands,
+} from "../../../src/core/session-spawn-attestation.ts";
 import { createBashToolDefinition } from "../../../src/core/tools/bash.ts";
 import { createHarness, type Harness } from "../harness.ts";
 
@@ -74,6 +79,56 @@ describe.skipIf(!supported)("tool spawn attestation (#6972)", () => {
 			attestedPid: pid,
 			hostPid: process.pid,
 		});
+		expect(await survivingForegroundCommands(harness.sessionManager.getSessionId())).toEqual([]);
+	});
+
+	it.skipIf(process.platform !== "linux")("checks the exact start again on every interrupted resume", async () => {
+		const ctx = harness.getExtensionRunner().createContext();
+		const tool = createPtyBashTool({
+			manager,
+			cwd: harness.tempDir,
+			defaultCols: 120,
+			defaultRows: 40,
+			getEnv: () => ({ ...process.env }),
+			getSessionContext: () => ctx,
+		});
+		const ready = Promise.withResolvers<number>();
+		const controller = new AbortController();
+		const command = "echo pid=$$; read -r finish";
+		const run = tool.execute("running", { command }, controller.signal, (update) => {
+			const match = /pid=(\d+)/.exec(update.content.map((part) => ("text" in part ? part.text : "")).join(""));
+			if (match) ready.resolve(Number(match[1]));
+		});
+		try {
+			const pid = await Promise.race([
+				ready.promise,
+				run.then(() => {
+					throw new Error("shell exited early");
+				}),
+			]);
+			const sessionId = ctx.sessionManager.getSessionId();
+			const path = join(sessionSpawnsDir(), `${pid}.json`);
+			const raw = readFileSync(path, "utf8");
+			const record: SessionSpawnRecord = JSON.parse(raw);
+			const expected = [{ pid, processGroupId: pid, command }];
+			expect(await survivingForegroundCommands(sessionId)).toEqual(expected);
+			expect(await survivingForegroundCommands("other-session")).toEqual([]);
+			expect(await survivingForegroundCommands(sessionId)).toEqual(expected);
+			try {
+				// Setting the clock moves startedAtMs, never the exact start.
+				writeFileSync(path, JSON.stringify({ ...record, startedAtMs: record.startedAtMs + 60_000 }));
+				expect(await survivingForegroundCommands(sessionId)).toEqual(expected);
+				for (const exactStart of [undefined, `${record.exactStart}0`]) {
+					writeFileSync(path, JSON.stringify({ ...record, exactStart }));
+					expect(await survivingForegroundCommands(sessionId)).toEqual([]);
+				}
+			} finally {
+				writeFileSync(path, raw);
+			}
+		} finally {
+			controller.abort();
+			await run;
+		}
 	});
 
 	// senpi#7120: a command that proves its session the moment it starts (a seat gate run from bash) must already find
