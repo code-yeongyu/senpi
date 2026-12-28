@@ -1,3 +1,21 @@
+## 2026-12-28 - An unset goal backstop is reported as unset (senpi#3877)
+
+### What changed
+
+- `packages/coding-agent/src/core/settings-manager.ts`: `getPromptCacheGoalBackstopMaxSeconds()` answers `undefined` when the period is not set, instead of the default of 270.
+
+### Why
+
+- The goal may leave more time between its looks only when the user set no period. With the default filled in, a period of exactly 270 s that a user set looked the same as none.
+
+### Why an extension could not handle it
+
+- The settings manager owns the resolved setting.
+
+### Expected merge conflict zones
+
+- LOW: one getter.
+
 ## 2026-12-23 - Reset fallback attempts when an idle wake starts on the primary (senpi#9519)
 
 ### What changed

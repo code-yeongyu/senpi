@@ -1,3 +1,21 @@
+## 2026-12-25 - Devin's catch-all invalid_argument is retryable (senpi#9660)
+
+### What changed
+
+- `packages/ai/src/utils/retry.ts`: the assistant retry classifier treats Devin's exact catch-all sentence, `There is an issue with this request, please try a different model.`, as transient while leaving concrete validation causes non-retryable.
+
+### Why
+
+- Production Connect end-stream trailers carried that exact catch-all while neighbouring identical requests in the same conversations succeeded minutes later, so the backend uses a validation-flavoured envelope for transient server-side incidents. Without this classification, one transient burst terminated the turn instead of using the bounded same-model retry policy.
+
+### Why an extension could not handle it
+
+- Retry classification is decided in the shared provider-neutral assistant error policy before session or extension recovery logic can choose another attempt.
+
+### Expected merge conflict zones
+
+- LOW: the retryable provider error pattern list in `packages/ai/src/utils/retry.ts` and its classifier tests.
+
 ## 2026-12-27 - The error of an ended empty reply is retryable (oh-my-openagent#18035)
 
 ### What changed

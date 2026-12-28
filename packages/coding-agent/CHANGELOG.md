@@ -1,14 +1,23 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.28-4] - 2026-12-28
 
 ### Breaking Changes
 
 ### Added
 
+- `websearch.json` accepts `searchapi` as a `web_search` provider: it needs an `apiKey` and sends GET requests to SearchApi's Google endpoint, reading a second page when more than ten results are asked for (capped at 20) ([#8750](https://github.com/code-yeongyu/senpi/pull/8750))
+
 ### Changed
 
+- A goal that only waits for monitors or background commands looks again after 270 seconds, 1, 2 and 4 hours, then every 4 hours, instead of every 270 seconds, and adds one short line each time ([#9919](https://github.com/code-yeongyu/senpi/pull/9919))
+
 ### Fixed
+
+- Keep working, hook and Exploring animations moving in long restored sessions while retaining slower status-content updates and cached history rendering ([#6537](https://github.com/code-yeongyu/senpi/pull/6537) by [@LarmaxHarkerX](https://github.com/LarmaxHarkerX)).
+- A lazy MCP server whose saved tool list is empty connects again at the next session start instead of staying without tools for up to a week ([#7992](https://github.com/code-yeongyu/senpi/pull/7992) by [@Burakceliks](https://github.com/Burakceliks))
+- A usage poll the Anthropic usage route refuses for the `CLAUDE_CODE_OAUTH_TOKEN` env slot now reads "limits unavailable for this token" instead of "auth stale - run /login", which `/login` cannot fix ([#9054](https://github.com/code-yeongyu/senpi/pull/9054))
+- The tools of an extension's local MCP server are in the first request also when the session starts in a new folder, so the second request no longer rewrites the cached prompt ([#9915](https://github.com/code-yeongyu/senpi/pull/9915))
 
 ### Removed
 

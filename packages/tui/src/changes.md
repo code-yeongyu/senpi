@@ -1,3 +1,21 @@
+## 2026-11-12 - Loader can animate cached message presentation (senpi#6537)
+
+### What changed
+
+- `packages/tui/src/components/loader.ts`: add optional presentation formatter/interval options, reuse an existing timer when its cadence matches, and stop the independent presentation timer with the loader.
+
+### Why
+
+- `packages/tui/src/components/loader.ts`: long-session status colors must move between slower message-content updates without speeding up decorative frames or rebuilding status content.
+
+### Why an extension could not handle it
+
+- `packages/tui/src/components/loader.ts`: the loader owns its message cache, decorative frames and timer lifecycle; a caller needs a presentation callback at that boundary.
+
+### Expected merge conflict zones
+
+- `packages/tui/src/components/loader.ts`: indicator options, timer restart/stop, and display composition. Existing callers without presentation options retain their previous behavior.
+
 ## 2026-12-28 - A resized multiplexer pane neither repeats nor loses text (oh-my-openagent#18077)
 
 ### What changed
