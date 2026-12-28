@@ -128,6 +128,12 @@ describe("loading a session file with long payloads", () => {
 			"no header": wholeLines(),
 			"an older version": [line({ ...HEADER, version: 1 }), ...wholeLines()],
 			"no final newline": [line(HEADER), cut(line(toolResult("last", [image(picture(14))])), -1)],
+			"lines longer than the room made for a long line": [
+				line(HEADER),
+				line(toolResult("huge", [image(Buffer.alloc(13_000_000, 7).toString("base64")), text("끝")])),
+				line(toolResult("escaped", [text(`${"가\\n".repeat(4_500_000)}`)])),
+				...wholeLines(),
+			],
 		};
 	};
 
@@ -151,6 +157,37 @@ describe("loading a session file with long payloads", () => {
 			);
 		}
 	});
+
+	it.each(["whole", "shifted to a boundary", "lines longer than the room made for a long line"])(
+		"gives the index each line's place in the file: %s",
+		async (name) => {
+			// Given
+			const file = write("session.jsonl", files()[name] ?? []);
+			const bytes = readFileSync(file);
+			const lines = bytes
+				.toString("latin1")
+				.split("\n")
+				.filter((value) => value.length > 0);
+
+			for (const sliced of [false, true]) {
+				// When
+				const places: string[] = [];
+				const pager = {
+					count: 0,
+					page(entry: FileEntry, offset: number, length: number): FileEntry {
+						places.push(bytes.toString("latin1", offset, offset + length));
+						return entry;
+					},
+				};
+				if (sliced) await loadEntriesFromFileAsync(file, undefined, false, pager);
+				else loadEntriesFromFile(file, false, pager);
+
+				// Then
+				expect(places.length).toBe(lines.length);
+				expect(places.every((place, index) => place === lines[index])).toBe(true);
+			}
+		},
+	);
 
 	it.each(["skeleton", "stub"] as const)("indexes every line as a whole-line parse does: %s", (form) => {
 		// Given

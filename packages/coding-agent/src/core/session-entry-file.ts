@@ -107,48 +107,75 @@ export class SessionLineSplitter {
 	}
 }
 
-/** One line of a file as bytes. A line inside one read is a view of the read buffer, valid until the next read. */
+/** One line of a file as bytes: a view of the memory it was read into. */
 interface LineBytes {
 	readonly bytes: Buffer;
 	readonly offset: number;
-	/** Whether `bytes` is the line's own memory, joined from the reads it spans. */
+	/** Whether `bytes` stays as it is. A line in the reused read buffer is valid until the next read. */
 	readonly owned: boolean;
 }
 
+/** Room for a line that does not fit the read buffer. Its pages cost nothing until a read fills them. */
+const LONG_LINE_BUFFER_SIZE = 16 * 1024 * 1024;
+
 /**
- * Splits a session file's reads into its lines without decoding them: the lines `SessionLineSplitter` returns for the
- * same chunks, as bytes, with the offsets `LineByteRanges` counts. A loader decodes a line only around its long
- * payloads, so megabytes of base64 are not turned into text just to be indexed.
+ * Reads a session file as its lines without decoding them: the lines `SessionLineSplitter` returns for the same
+ * bytes, with the offsets `LineByteRanges` counts. A loader decodes a line only around its long payloads, so megabytes
+ * of base64 are not turned into text just to be indexed.
+ *
+ * The reader owns the memory the file is read into. Short lines pass through one reused buffer. A line that outgrows
+ * it continues in a long-line buffer that is filled once and never reused, so a screenshot's line is read into place:
+ * it is neither collected in pieces nor joined.
  */
 export class SessionLineBytes {
-	private pieces: Buffer[] = [];
+	private readonly short = Buffer.allocUnsafe(SESSION_READ_BUFFER_SIZE);
+	private buffer = this.short;
+	/** The unfinished line is `buffer[start, end)`, and starts at `offset` in the file. */
 	private start = 0;
-	private seen = 0;
+	private end = 0;
+	private offset = 0;
 
-	push(chunk: Buffer): LineBytes[] {
+	/** Where the next read goes. */
+	target(): { readonly buffer: Buffer; readonly offset: number; readonly length: number } {
+		if (this.end === this.buffer.length) this.makeRoom();
+		const length = Math.min(SESSION_READ_BUFFER_SIZE, this.buffer.length - this.end);
+		return { buffer: this.buffer, offset: this.end, length };
+	}
+
+	/** The lines the last read completed, after it put `bytesRead` bytes at `target()`. */
+	push(bytesRead: number): LineBytes[] {
 		const lines: LineBytes[] = [];
-		let from = 0;
-		for (let at = chunk.indexOf(10); at !== -1; at = chunk.indexOf(10, from)) {
-			lines.push(this.line(chunk.subarray(from, at)));
-			from = at + 1;
-			this.start = this.seen + from;
+		const read = this.buffer.subarray(0, this.end + bytesRead);
+		for (let at = read.indexOf(10, this.end); at !== -1; at = read.indexOf(10, this.start)) {
+			lines.push(this.line(at));
+			this.offset += at + 1 - this.start;
+			this.start = at + 1;
 		}
-		// The read buffer is reused, so an unfinished line's bytes are copied out of it.
-		if (from < chunk.length) this.pieces.push(Buffer.from(chunk.subarray(from)));
-		this.seen += chunk.length;
+		this.end = read.length;
 		return lines;
 	}
 
 	/** The final line, after the last newline. */
 	finish(): LineBytes {
-		return this.line(Buffer.alloc(0));
+		return this.line(this.end);
 	}
 
-	private line(tail: Buffer): LineBytes {
-		const owned = this.pieces.length > 0;
-		const bytes = owned ? Buffer.concat([...this.pieces, tail]) : tail;
-		this.pieces = [];
-		return { bytes, offset: this.start, owned };
+	private line(end: number): LineBytes {
+		return { bytes: this.buffer.subarray(this.start, end), offset: this.offset, owned: this.buffer !== this.short };
+	}
+
+	/** The buffer is full: the unfinished line moves to the start of one with room for more of it. */
+	private makeRoom(): void {
+		const pending = this.buffer.subarray(this.start, this.end);
+		const next =
+			pending.length <= this.short.length / 2
+				? this.short
+				: Buffer.allocUnsafe(Math.max(LONG_LINE_BUFFER_SIZE, 2 * pending.length));
+		// Within the short buffer this moves bytes towards its start, which `copy` does in place.
+		pending.copy(next);
+		this.buffer = next;
+		this.start = 0;
+		this.end = pending.length;
 	}
 }
 
@@ -247,13 +274,12 @@ function readRawEntriesFromFile(filePath: string, captureIdentity = false, pager
 	const fd = openSync(resolvedFilePath, "r");
 	let size = 0;
 	try {
-		const buffer = Buffer.allocUnsafe(SESSION_READ_BUFFER_SIZE);
 		while (true) {
-			const bytesRead = readSync(fd, buffer, 0, buffer.length, null);
+			const target = splitter.target();
+			const bytesRead = readSync(fd, target.buffer, target.offset, target.length, null);
 			if (bytesRead === 0) break;
 			size += bytesRead;
-			for (const line of splitter.push(buffer.subarray(0, bytesRead)))
-				countEntry(entries, line, decode, base, pager);
+			for (const line of splitter.push(bytesRead)) countEntry(entries, line, decode, base, pager);
 		}
 		countEntry(entries, splitter.finish(), decode, base, pager);
 	} finally {
@@ -285,12 +311,12 @@ export async function loadEntriesFromFileAsync(
 	const handle = await open(resolvedFilePath, "r");
 	let size = 0;
 	try {
-		const buffer = Buffer.allocUnsafe(SESSION_READ_BUFFER_SIZE);
 		while (true) {
-			const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
+			const target = splitter.target();
+			const { bytesRead } = await handle.read(target.buffer, target.offset, target.length, null);
 			if (bytesRead === 0) break;
 			size += bytesRead;
-			for (const line of splitter.push(buffer.subarray(0, bytesRead))) {
+			for (const line of splitter.push(bytesRead)) {
 				countEntry(entries, line, decode, base, pager);
 				if (slicer.due) await slicer.yield();
 			}

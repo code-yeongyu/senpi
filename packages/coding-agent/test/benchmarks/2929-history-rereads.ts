@@ -89,11 +89,22 @@ async function run(mb: number) {
 	input.close();
 	if (header === undefined) throw new Error("Generated transcript has no header");
 	const targetReaders = new WeakSet<SessionLineBytes>();
+	const firstReads = new WeakMap<SessionLineBytes, Buffer | null>();
+	const target = SessionLineBytes.prototype.target;
+	SessionLineBytes.prototype.target = function () {
+		const next = target.call(this);
+		if (!firstReads.has(this)) firstReads.set(this, next.buffer);
+		return next;
+	};
 	const push = SessionLineBytes.prototype.push;
-	SessionLineBytes.prototype.push = function (chunk) {
-		if (chunk[0] === 123 && chunk.subarray(0, Buffer.byteLength(header) + 1).toString() === header + "\n")
-			targetReaders.add(this);
-		return push.call(this, chunk);
+	SessionLineBytes.prototype.push = function (bytesRead) {
+		const first = firstReads.get(this);
+		if (first) {
+			firstReads.set(this, null);
+			if (first[0] === 123 && first.subarray(0, Buffer.byteLength(header) + 1).toString() === header + "\n")
+				targetReaders.add(this);
+		}
+		return push.call(this, bytesRead);
 	};
 	const finish = SessionLineBytes.prototype.finish;
 	let sync = 0;
@@ -170,6 +181,7 @@ async function run(mb: number) {
 		restore();
 		SessionLineBytes.prototype.finish = finish;
 		SessionLineBytes.prototype.push = push;
+		SessionLineBytes.prototype.target = target;
 		harness?.cleanup();
 		await harness?.session.whenToolChildClosed();
 		rmSync(dir, { recursive: true, force: true });
