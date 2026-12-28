@@ -31,6 +31,7 @@ export class WaitChannels {
 
 	report(source: string, activeCount: number, event?: WakeSourceStateEvent): void {
 		const before = this.count(source);
+		const awaited = this.#sources.get(source)?.awaited === true;
 		const totalBefore = this.total();
 		const stalled = event?.stalled ?? [];
 		const live = Math.max(0, activeCount - stalled.length);
@@ -56,8 +57,11 @@ export class WaitChannels {
 				this.#told.delete(key);
 			}
 		for (const [key, text] of notices) this.#notices.set(key, { source, text });
+		// The wait is over, and what its last channels had to say may still be on the way: a monitor holds its lines back
+		// for a moment. Only after a restart can nothing come any more.
+		if (this.total() === 0 && !awaited) this.#losses.clear();
 		// A stall says itself why the count fell.
-		if (live + stalled.length < before) {
+		else if (live + stalled.length < before) {
 			if (this.#losses.size === 0) this.#totalBeforeLoss = totalBefore;
 			this.#losses.set(source, { from: this.#losses.get(source)?.from ?? before, to: live });
 		} else if (live >= (this.#losses.get(source)?.from ?? 0)) this.#losses.delete(source);

@@ -390,6 +390,29 @@ describe("a channel that has been silent for long", () => {
 	});
 });
 
+describe("the last channel ends", () => {
+	it("goes on without calling it a loss, because its result may still be on the way", async () => {
+		const session = await Session.open({ "terminal-monitors": 1 });
+		await session.waitQuietly();
+
+		await session.report({ source: "terminal-monitors", activeCount: 0 });
+
+		expect(await session.untilAsked(HOUR)).toBe(SECOND);
+		expect(session.asked.at(-1)).not.toContain("goal_wait_notice");
+	});
+
+	it("names it when it is gone after a restart, because nothing it had to say can come any more", async () => {
+		const session = await Session.open({ "terminal-monitors": 1 });
+		await session.waitQuietly();
+
+		await session.replace("reload");
+		await session.report({ source: "terminal-monitors", activeCount: 0 });
+
+		expect(await session.untilAsked(HOUR)).toBe(SECOND);
+		expect(session.asked.at(-1)).toContain("terminal-monitors went from 1 to 0");
+	});
+});
+
 describe("one of two channels ends", () => {
 	it("asks when it ended without a turn", async () => {
 		const session = await Session.open({ "senpi-task": 1, "terminal-monitors": 1 }, WATCHED_CHILD);
