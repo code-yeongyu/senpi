@@ -55,12 +55,18 @@ task-tool names are known.
 | Language | Default | Runtime | Notes |
 | --- | --- | --- | --- |
 | `js` | enabled | In-process worker on senpi's own runtime (Bun or Node.js 24+) | Supports top-level `await` and `return`; the eval prompt's runtime line follows the kernel. |
-| `py` | enabled | `python3` or `python` | Optional interpreter detected at session start. |
+| `py` | enabled | `python3` or `python` (3.11 or newer) | Optional interpreter detected at session start; an older interpreter is skipped. |
 | `rb` | disabled | `ruby` | Optional interpreter detected at session start. |
 | `jl` | disabled | `julia` | Optional interpreter detected at session start. |
 
 A missing optional interpreter removes that language from the session's `eval`
 schema; it is not an installation failure.
+
+An older `python3` is skipped in favour of a newer candidate, including one
+installed only as `python3.11`, `python3.12` and so on; when none fits, Python is
+unavailable with a message naming the version found, the minimum and how to
+provide a newer interpreter. An explicit `languages.pyInterpreter` below 3.11 is
+refused with its version.
 
 ### JavaScript process isolation
 

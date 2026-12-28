@@ -86,9 +86,8 @@ export async function runVersionProbe(
 	}
 }
 
-// senpi#8868: the Python kernel's permission layer relies on 3.10+ stdlib internals (importlib.readers, and pathlib
-// calling os functions directly; 3.9's pathlib goes through an accessor that bypasses the interposed os functions).
-const minimumPython = [3, 10] as const;
+// The oldest Python the kernel supports; prelude.py repeats it as MINIMUM_PYTHON.
+export const minimumPython = [3, 11] as const;
 
 function belowPythonMinimum(version: string): boolean {
 	const [major = 0, minor = 0] = version.split(".").map(Number);

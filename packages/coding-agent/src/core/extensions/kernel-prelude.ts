@@ -24,7 +24,7 @@ const KERNEL_BUILTIN_GLOBALS: ReadonlySet<string> = new Set([
 const JS_OPT_IN_KERNEL_GLOBALS: ReadonlySet<string> = new Set(["scope"]);
 
 /**
- * Public Python 3 builtins (3.10 through 3.15). Python contributions execute in `USER_NS`, so defining one of
+ * Public Python 3 builtins (3.11 through 3.15). Python contributions execute in `USER_NS`, so defining one of
  * these names silently shadows the builtin in every Python cell.
  */
 const PYTHON_BUILTIN_NAMES: ReadonlySet<string> = new Set([

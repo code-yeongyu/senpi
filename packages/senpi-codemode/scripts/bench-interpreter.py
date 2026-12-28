@@ -1,6 +1,6 @@
 #!/usr/bin/env -S uv run --script
 # /// script
-# requires-python = ">=3.10"
+# requires-python = ">=3.11"
 # dependencies = []
 # ///
 # How to run: uv run bench-interpreter.py RECEIPTS INTERPRETER FORWARD_SIGNALS [ARGS...]

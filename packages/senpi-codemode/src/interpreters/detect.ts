@@ -7,7 +7,7 @@ import {
 	type ProbeRunOutcome,
 } from "./probe-cache.ts";
 import { resolveCommandPath as defaultResolveCommandPath, type ResolveCommandPath } from "./resolve-command.ts";
-import { defaultExecFileProbe, type ExecFileProbe, runVersionProbe } from "./version-probe.ts";
+import { defaultExecFileProbe, minimumPython, type ExecFileProbe, runVersionProbe } from "./version-probe.ts";
 
 export { type CachedInterpreterProbe, createInterpreterProbeCache, type InterpreterProbeCache } from "./probe-cache.ts";
 export type { ExecFileProbe, ExecFileProbeOptions } from "./version-probe.ts";
@@ -228,15 +228,24 @@ async function detectUncached(
 			tooOld ??= `${candidate} ${outcome.detail}; install a newer Python or set languages.pyInterpreter`;
 		}
 	}
-	// An interpreter that exists but timed out twice, or is too old (#8868), is not "no interpreter" (#16652).
+	// An interpreter that exists but timed out twice, or is too old (senpi#9929), is not "no interpreter" (#16652).
 	const reason = timeout ?? tooOld;
 	return reason === undefined ? unavailable : { ok: false, reason };
 }
 
 const probeLabels = { py: "python", rb: "ruby", jl: "julia" } as const;
 
+// A missing name costs only a look at PATH; numbered names are reached only when python3 and python are missing or too old.
+const newestNumberedPythonMinor = 20;
+
 function candidatesFor(language: CodemodeLanguage, hostPlatform: NodeJS.Platform): readonly string[] {
-	if (language === "py") return hostPlatform === "win32" ? ["python", "py -3", "python3"] : ["python3", "python"];
+	if (language === "py") {
+		if (hostPlatform === "win32") return ["python", "py -3", "python3"];
+		const numbered: string[] = [];
+		for (let minor = newestNumberedPythonMinor; minor >= minimumPython[1]; minor -= 1)
+			numbered.push(`python3.${minor}`);
+		return ["python3", "python", ...numbered];
+	}
 	if (language === "rb") return ["ruby"];
 	return language === "jl" ? ["julia"] : [];
 }

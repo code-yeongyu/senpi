@@ -86,7 +86,7 @@ describe("interpreter detection", () => {
 			platform: "linux",
 			execFile: stubProbe(
 				new Map<string, string | Error>([
-					["python3 --version", "Python 3.10.1"] as const,
+					["python3 --version", "Python 3.11.1"] as const,
 					["ruby --version", new Error("ENOENT")] as const,
 					["julia --version", new Error("ENOENT")] as const,
 				]),
@@ -108,7 +108,7 @@ describe("interpreter detection", () => {
 		);
 
 		expect(availability).toEqual({
-			py: { enabled: true, detected: { ok: true, path: "python3", version: "3.10.1" } },
+			py: { enabled: true, detected: { ok: true, path: "python3", version: "3.11.1" } },
 			js: { enabled: true, detected: { ok: true, path: "node", version: "24.1.0" } },
 			rb: { enabled: false, detected: { ok: false } },
 			jl: { enabled: false, detected: { ok: false } },

@@ -186,7 +186,7 @@ jobs:
     name: codemode-tests
     needs: platform-scope
     if: needs.platform-scope.outputs.heavy == 'true'
-    # setup-python has no Python 3.9 for the Ubuntu 26.04 behind ubuntu-latest, and the minimum-version kernel test needs it.
+    # Runs on 24.04 so setup-python provides Python 3.10 for the minimum-version kernel test.
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -203,9 +203,10 @@ jobs:
       - name: Setup Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          # 3.9 only provides python3.9 for the minimum-version kernel test (senpi#8868); the last entry is the default.
+          # 3.10 provides python3.10 for the minimum-version kernel test; 3.11 is the oldest supported Python, where the Python kernel tests also run; the last entry is the default.
           python-version: |
-            3.9
+            3.10
+            3.11
             3.13
       - name: Setup Ruby
         uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
@@ -239,6 +240,14 @@ jobs:
       # The JSON report feeds the process-mode check below; dot and github-actions are the config's CI reporters.
       - name: Codemode package tests (including gate regressions)
         run: bun run --cwd packages/senpi-codemode test -- test/gate --reporter=dot --reporter=github-actions --reporter=json --outputFile.json=vitest-codemode.json
+
+      # The Python kernel tests also run on the oldest supported Python version.
+      - name: Python kernel tests on Python 3.11
+        working-directory: packages/senpi-codemode
+        shell: bash
+        run: |
+          PATH="$(dirname "$(command -v python3.11)"):$PATH" python --version
+          PATH="$(dirname "$(command -v python3.11)"):$PATH" bun ../../scripts/run-tests.mjs vitest run test/py-kernel --reporter=dot --reporter=github-actions
 
       # This job is the Linux run of test/js-process-kernel.test.ts (senpi#7700; the separate process-kernel job ran
       # that file a second time). Runs whatever the suite's outcome: a failed run is when a kernel child is most likely
