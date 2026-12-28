@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.28-2] - 2026-12-28
 
 ### Breaking Changes
 
@@ -9,6 +9,8 @@
 ### Changed
 
 ### Fixed
+
+- An idle monitor wake can use an available fallback again if the primary model fails after being restored ([#9519](https://github.com/code-yeongyu/senpi/pull/9519) by [@sleegme](https://github.com/sleegme)).
 
 ### Removed
 
