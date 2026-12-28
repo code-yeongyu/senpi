@@ -106,8 +106,8 @@ describe("comparePath", () => {
 		expect(summarizeCompare([report]).rows.map((row) => row.row)).toEqual(["demo / s, turn 1", "demo / s, turn 2"]);
 	});
 
-	test("judges each turn's settle as its own row and checks the CPU when the settle time is outside the limit", () => {
-		const settleRows = (side: "A" | "B", settle: number, cpu: number): SampleRow[] =>
+	test("judges turn 1, turn 4 and the ordinary-turn settle, not the single middle settles", () => {
+		const settleRows = (side: "A" | "B", settle1: number, settleOrdinary: number, cpu: number): SampleRow[] =>
 			Array.from({ length: 10 }, (_, index): SampleRow => ({
 				variant: "s",
 				run: index + 1,
@@ -117,21 +117,32 @@ describe("comparePath", () => {
 				metrics: {
 					wallMs: [100],
 					turn1Ms: [100],
-					settle1Ms: [settle],
+					settle1Ms: [settle1],
+					settle2Ms: [9999],
+					settle4Ms: [700],
+					settleOrdinaryMs: [settleOrdinary],
 					cpuMs: [cpu],
 					peakRssMb: [200],
 					readCalls: [5],
 					readChars: [1000],
 				},
 			}));
-		const report = comparePath(demo, settleRows("A", 500, 10), settleRows("B", 600, 13));
+		const report = comparePath(demo, settleRows("A", 500, 550, 10), settleRows("B", 600, 600, 13));
 		const checks = report.variants.s?.comparisons;
 		expect(checks?.turn1Ms?.usable).toBe(true);
 		expect(checks?.settle1Ms?.usable).toBe(false);
 		expect(checks?.settle1Ms?.countsAgree).toBe(true);
 		expect(checks?.settle1Ms?.cpu?.within).toBe(false);
 		expect(checks?.settle1Ms?.workAgrees).toBe(false);
-		expect(summarizeCompare([report]).rows.map((row) => row.row)).toEqual(["demo / s, turn 1", "demo / s, turn 1 settle"]);
+		expect(checks?.settle2Ms).toBeUndefined();
+		expect(checks?.settle4Ms?.usable).toBe(true);
+		expect(checks?.settleOrdinaryMs?.usable).toBe(false);
+		expect(summarizeCompare([report]).rows.map((row) => row.row)).toEqual([
+			"demo / s, turn 1",
+			"demo / s, turn 1 settle",
+			"demo / s, turn 4 settle",
+			"demo / s, settle, ordinary turn",
+		]);
 	});
 });
 
@@ -180,5 +191,51 @@ describe("renderCompareTable", () => {
 		expect(table).toContain("3 rows: 1 inside the noise band (time), 2 outside (faster or slower).");
 		expect(table).toContain("- demo / slow: CPU and counts agree");
 		expect(table).toContain("- demo / changed: CPU or counts differ");
+	});
+
+	test("renders the ordinary-turn settle row and leaves out the single middle settles", () => {
+		const settleRows = (side: "A" | "B", value: number): SampleRow[] =>
+			Array.from({ length: 10 }, (_, index): SampleRow => ({
+				variant: "s",
+				run: index + 1,
+				side,
+				ok: true,
+				actions: 1,
+				metrics: {
+					wallMs: [100],
+					turn1Ms: [100],
+					settle1Ms: [value],
+					settle2Ms: [value],
+					settle4Ms: [value],
+					settleOrdinaryMs: [value],
+					cpuMs: [10],
+					peakRssMb: [200],
+					readCalls: [5],
+					readChars: [1000],
+				},
+			}));
+		const paths = [comparePath(demo, settleRows("A", 500), settleRows("B", 520))];
+		const report: CompareReport = {
+			schemaVersion: SCHEMA_VERSION,
+			kind: "compare",
+			mode: "timing",
+			startedAt: "2026-12-25T00:00:00.000Z",
+			pairs: 10,
+			seed: 1,
+			host,
+			builds: {
+				a: { label: "A", commits: { senpi: "s1", omo: "o1" }, omoEngine: "1.0.0" },
+				b: { label: "B", commits: { senpi: "s2", omo: "o2" }, omoEngine: "1.0.0" },
+			},
+			runtimes: { bun: "1.5.0", node: null },
+			load: { before: [0, 0, 0], after: [0, 0, 0] },
+			paths,
+			summary: summarizeCompare(paths),
+		};
+		const table = renderCompareTable(report);
+		expect(table).toContain("| demo | s, settle, ordinary turn |");
+		expect(table).toContain("| demo | s, turn 1 settle |");
+		expect(table).toContain("| demo | s, turn 4 settle |");
+		expect(table).not.toContain("turn 2 settle");
 	});
 });

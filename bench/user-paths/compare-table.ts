@@ -2,7 +2,7 @@ import type { ComparePath, CompareReport, CompareVariant, Comparison } from "./c
 import { timeVerdict } from "./compare-report.ts";
 import type { Summary } from "./report.ts";
 import { COUNT_COLUMNS, countValue, fixed, ms } from "./table.ts";
-import { settleMetrics, turnMetrics } from "./turn-rows.ts";
+import { judgedSettleRows, turnMetrics } from "./turn-rows.ts";
 
 const HEADER = [
 	"path",
@@ -92,16 +92,14 @@ function lineFor(
 function linesOf(path: ComparePath, variant: string, own: CompareVariant): readonly Line[] {
 	const turns = turnMetrics(own.metrics);
 	if (turns.length > 0) {
-		const settles = settleMetrics(own.metrics);
 		const lines: Line[] = [];
 		for (const turn of turns) {
 			const comparison = own.comparisons[turn.metric];
 			if (comparison !== undefined) lines.push(lineFor(path, `${variant}, turn ${turn.turn}`, own, comparison));
-			const settle = settles.find((candidate) => candidate.turn === turn.turn);
-			const settleComparison = settle === undefined ? undefined : own.comparisons[settle.metric];
-			if (settle !== undefined && settleComparison !== undefined) {
-				lines.push(lineFor(path, `${variant}, turn ${turn.turn} settle`, own, settleComparison));
-			}
+		}
+		for (const settle of judgedSettleRows(own.metrics)) {
+			const comparison = own.comparisons[settle.metric];
+			if (comparison !== undefined) lines.push(lineFor(path, `${variant}, ${settle.label}`, own, comparison));
 		}
 		return lines;
 	}

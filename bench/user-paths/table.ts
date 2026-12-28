@@ -5,7 +5,7 @@ import { BenchError, errorText } from "./errors.ts";
 import { property } from "./json.ts";
 import { checkLimit } from "./repeatability.ts";
 import type { Summary } from "./report.ts";
-import { settleMetrics, turnMetrics } from "./turn-rows.ts";
+import { judgedSettleRows, turnMetrics } from "./turn-rows.ts";
 
 export interface TableSummary {
 	readonly samples: number;
@@ -184,18 +184,13 @@ function rowFor(
 	};
 }
 
-/** One row per turn when a variant carries turn1Ms..turnNMs (and one settle row per turn), else one row for its wallMs. */
+/** One row per turn when a variant carries turn1Ms..turnNMs (then its judged settles), else one row for its wallMs. */
 function rowsOf(path: TablePath, variant: string, own: TableVariant): readonly Row[] {
 	const turns = turnMetrics(own.metrics);
 	if (turns.length > 0) {
-		const settles = settleMetrics(own.metrics);
-		const rows: Row[] = [];
-		for (const turn of turns) {
-			rows.push(rowFor(path, `${variant}, turn ${turn.turn}`, turn.metric, own, turn.summary));
-			const settle = settles.find((candidate) => candidate.turn === turn.turn);
-			if (settle !== undefined) {
-				rows.push(rowFor(path, `${variant}, turn ${turn.turn} settle`, settle.metric, own, settle.summary));
-			}
+		const rows = turns.map((turn) => rowFor(path, `${variant}, turn ${turn.turn}`, turn.metric, own, turn.summary));
+		for (const settle of judgedSettleRows(own.metrics)) {
+			rows.push(rowFor(path, `${variant}, ${settle.label}`, settle.metric, own, settle.summary));
 		}
 		return rows;
 	}

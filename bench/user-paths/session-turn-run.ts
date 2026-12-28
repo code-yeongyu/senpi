@@ -5,6 +5,7 @@ import { LARGE_SESSION_CONTEXT_WINDOW } from "./large-session.ts";
 import { modelContextMetrics } from "./model-context.ts";
 import type { Measurement, ModelRequest, PathDefinition, Sample } from "./path.ts";
 import { compose, shows } from "./steps.ts";
+import { ORDINARY_SETTLE_METRIC, ordinarySettleOf } from "./turn-rows.ts";
 
 const TURNS = 6;
 const PROMPT = "say hello";
@@ -62,6 +63,7 @@ async function takeTurns(sample: Sample, bytes: number): Promise<Measurement> {
 	return omo.measure(from, walls, {
 		...perTurn("turn", walls),
 		...perTurn("settle", settles),
+		[ORDINARY_SETTLE_METRIC]: [ordinarySettleOf(settles)],
 		promptMs: prompts,
 		...modelContextMetrics(last),
 	});

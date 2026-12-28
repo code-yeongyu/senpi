@@ -4,7 +4,7 @@ import type { PathDefinition } from "./path.ts";
 import { checkLimit } from "./repeatability.ts";
 import { type PathReport, reportPath, type SampleRow, SCHEMA_VERSION, type Summary, type VariantReport } from "./report.ts";
 import type { Mode } from "./terminal.ts";
-import { timedMetrics } from "./turn-rows.ts";
+import { ORDINARY_SETTLE_METRIC, timedMetrics } from "./turn-rows.ts";
 
 /** Counted work agrees when the two sides differ by at most one percent of the smaller value or one unit. */
 export const COUNT_SHARE = 0.01;
@@ -185,6 +185,7 @@ export function timeVerdict(comparison: Comparison): "faster" | "slower" | "insi
 }
 
 export function rowLabel(pathId: string, variant: string, metric: string): string {
+	if (metric === ORDINARY_SETTLE_METRIC) return `${pathId} / ${variant}, settle, ordinary turn`;
 	const settle = /^settle(\d+)Ms$/.exec(metric);
 	if (settle !== null) return `${pathId} / ${variant}, turn ${settle[1]} settle`;
 	const match = /^turn(\d+)Ms$/.exec(metric);

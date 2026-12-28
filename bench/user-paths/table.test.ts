@@ -45,7 +45,8 @@ function turnAndSettleRows(
 	turn1: readonly [number, number],
 	turn2: readonly [number, number],
 	settle1: readonly [number, number],
-	settle2: readonly [number, number],
+	settle4: readonly [number, number],
+	ordinary: readonly [number, number],
 ): SampleRow[] {
 	const rows: SampleRow[] = [];
 	for (const side of ["A", "B"] as const) {
@@ -62,7 +63,12 @@ function turnAndSettleRows(
 					turn1Ms: [pick(turn1)],
 					turn2Ms: [pick(turn2)],
 					settle1Ms: [pick(settle1)],
-					settle2Ms: [pick(settle2)],
+					settle2Ms: [pick(ordinary)],
+					settle3Ms: [pick(ordinary)],
+					settle4Ms: [pick(settle4)],
+					settle5Ms: [pick(ordinary)],
+					settle6Ms: [pick(ordinary)],
+					settleOrdinaryMs: [pick(ordinary)],
 					cpuMs: [10],
 					peakRssMb: [200],
 					readCalls: [5],
@@ -133,14 +139,21 @@ describe("renderTable", () => {
 		expect(table).toContain("2 rows, 1 inside the limit, 1 unusable.");
 	});
 
-	test("prints a settle row for each turn with its own limit check", () => {
-		const run = reportWith(turnAndSettleRows("s", [100, 102], [200, 250], [500, 520], [500, 600]));
+	test("prints turn 1 and turn 4 settles and the ordinary-turn settle, never the single middle settles", () => {
+		const run = reportWith(
+			turnAndSettleRows("s", [100, 102], [200, 250], [500, 520], [700, 710], [550, 600]),
+		);
 		const table = renderTable([parseRun(JSON.stringify(run), "demo.json")]);
 		const lines = table.split("\n");
 		expect(lines.find((line) => line.startsWith("| demo | s, turn 1 |"))?.endsWith("| inside |")).toBe(true);
-		expect(lines.find((line) => line.startsWith("| demo | s, turn 1 settle |"))?.endsWith("| inside |")).toBe(true);
 		expect(lines.find((line) => line.startsWith("| demo | s, turn 2 |"))?.endsWith("| unusable |")).toBe(true);
-		expect(lines.find((line) => line.startsWith("| demo | s, turn 2 settle |"))?.endsWith("| unusable |")).toBe(true);
-		expect(table).toContain("4 rows, 2 inside the limit, 2 unusable.");
+		expect(lines.find((line) => line.startsWith("| demo | s, turn 1 settle |"))?.endsWith("| inside |")).toBe(true);
+		expect(lines.find((line) => line.startsWith("| demo | s, turn 4 settle |"))?.endsWith("| inside |")).toBe(true);
+		expect(lines.find((line) => line.startsWith("| demo | s, settle, ordinary turn |"))?.endsWith("| unusable |")).toBe(true);
+		expect(lines.find((line) => line.startsWith("| demo | s, turn 2 settle |"))).toBeUndefined();
+		expect(lines.find((line) => line.startsWith("| demo | s, turn 3 settle |"))).toBeUndefined();
+		expect(lines.find((line) => line.startsWith("| demo | s, turn 5 settle |"))).toBeUndefined();
+		expect(lines.find((line) => line.startsWith("| demo | s, turn 6 settle |"))).toBeUndefined();
+		expect(table).toContain("5 rows, 3 inside the limit, 2 unusable.");
 	});
 });
