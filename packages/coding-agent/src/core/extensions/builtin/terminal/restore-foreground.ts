@@ -17,9 +17,7 @@ export async function warnAboutForegroundCommands(
 	ctx: ExtensionContext,
 ): Promise<ContextEventResult | undefined> {
 	if (event.source === "projection") return;
-	const index = event.messages.findLastIndex(isInterruptedNotice);
-	const notice = event.messages[index];
-	if (notice?.role !== "custom") return;
+	if (!event.messages.some(isInterruptedNotice)) return;
 	const commands = await survivingForegroundCommands(ctx.sessionManager.getSessionId());
 	if (commands.length === 0) return;
 	const lines = commands
@@ -28,10 +26,13 @@ export async function warnAboutForegroundCommands(
 			return `Bash started in the foreground is STILL RUNNING (pid ${pid}, group ${processGroupId}): ${label}. Do not repeat it. Only if authorized to stop it, recheck the process and group first, then use kill -TERM -- -${processGroupId}.`;
 		})
 		.join("\n");
-	const text = `<system-reminder>\n${lines}\n</system-reminder>`;
-	const content =
-		typeof notice.content === "string"
-			? `${notice.content}\n${text}`
-			: [...notice.content, { type: "text" as const, text }];
-	return { messages: event.messages.with(index, { ...notice, content }) };
+	// A message of its own: replacing the notice would lose its entry id, which remote-compaction replay matches on.
+	const reminder = {
+		role: "custom" as const,
+		customType: STOP_RESUME_CUSTOM_TYPE,
+		content: `<system-reminder>\n${lines}\n</system-reminder>`,
+		display: false,
+		timestamp: Date.now(),
+	};
+	return { messages: [...event.messages, reminder] };
 }

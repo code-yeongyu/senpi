@@ -134,8 +134,14 @@ describe.skipIf(!supported)("tool spawn attestation (#6972)", () => {
 				stopReason: "toolUse",
 			});
 			for (const later of [[], [failed], [step]]) {
-				const shown = await warnAboutForegroundCommands({ type: "context", messages: [notice, ...later] }, ctx);
-				expect(getMessageText(shown?.messages?.[0])).toContain(`STILL RUNNING (pid ${pid}`);
+				const messages = [notice, ...later];
+				const shown = await warnAboutForegroundCommands({ type: "context", messages }, ctx);
+				expect(getMessageText(shown?.messages?.at(-1))).toContain(`STILL RUNNING (pid ${pid}`);
+				// The saved messages stay the same objects: remote-compaction replay finds their entry ids by identity.
+				shown?.messages?.slice(0, -1).forEach((message, index) => {
+					expect(message).toBe(messages[index]);
+				});
+				expect(shown?.messages).toHaveLength(messages.length + 1);
 			}
 			const other = { ...notice, details: { resumeCause: "stop" } };
 			expect(await warnAboutForegroundCommands({ type: "context", messages: [other] }, ctx)).toBeUndefined();
