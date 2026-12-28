@@ -6,7 +6,7 @@ import {
 import { WORKER_CREDIT_CODES } from "../../src/modes/rpc/session-worker-protocol.ts";
 import { startWorkerHost } from "./rpc-worker-host-support.ts";
 import { observePressure, PRESSURE_BYTES, pressureExtension, pressurePreload } from "./rpc-worker-pressure-support.ts";
-import { reservationPhase as pressureStep } from "./rpc-worker-reservation-support.ts";
+import { reservationStep as pressureStep } from "./rpc-worker-reservation-support.ts";
 
 it("reports oversized worker output as a session-specific failure without terminating siblings", async () => {
 	const host = await startWorkerHost(`export default function (pi) {
@@ -98,11 +98,13 @@ it.each([false, true])(
 					expect((await command).success).toBe(true);
 					const prefix = `PRESSURE_PAYLOAD:${phase}:`;
 					const payloads = wire.records.filter(
-						(record) => record.sessionId === sessionId && record.message?.startsWith(prefix),
+						(record): record is typeof record & { message: string } =>
+							record.sessionId === sessionId &&
+							typeof record.message === "string" &&
+							record.message.startsWith(prefix),
 					);
-					expect(payloads.map((record) => Number(record.message?.split(":", 3)[2]))).toEqual([0, 1]);
-					for (const record of payloads)
-						expect(record.message?.length).toBe(PRESSURE_BYTES + `${prefix}0:`.length);
+					expect(payloads.map((record) => Number(record.message.split(":", 3)[2]))).toEqual([0, 1]);
+					for (const record of payloads) expect(record.message.length).toBe(PRESSURE_BYTES + `${prefix}0:`.length);
 					process.stderr.write(
 						`PRESSURE_ROUND ${JSON.stringify({ socket, phase, pendingBytes: held.pendingBytes, credit: held.credit, records: payloads.length })}\n`,
 					);

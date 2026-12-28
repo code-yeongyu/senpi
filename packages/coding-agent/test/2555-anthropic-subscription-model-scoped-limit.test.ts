@@ -6,7 +6,10 @@ import {
 	queryWithAuthLane,
 	resetAuthLaneBoundary,
 } from "../src/core/extensions/builtin/anthropic-subscription/auth-lane.ts";
+import { classifySdkError } from "../src/core/extensions/builtin/anthropic-subscription/errors.ts";
+import { runFailover } from "../src/core/extensions/builtin/anthropic-subscription/failover.ts";
 import type { SDKMessage, SdkQuery } from "../src/core/extensions/builtin/anthropic-subscription/sdk-boundary.ts";
+import { cliLaneEnv, cliSlot } from "./support/claude-cli-test-slots.ts";
 
 // Regression for senpi#2555 / oh-my-openagent#9421: a one-model quota limit on an
 // Anthropic subscription account must block only that model on that account.
@@ -25,15 +28,7 @@ let clock = START;
 
 async function soloAccountStore(): Promise<CredentialStore> {
 	const store = new InMemoryCredentialStore();
-	await store.modify("anthropic-subscription", async () =>
-		addAccount(emptyCredential(), {
-			name: "solo",
-			access: "solo-access",
-			refresh: "solo-refresh",
-			expires: START + 30 * 24 * HOUR,
-			source: "login",
-		}),
-	);
+	await store.modify("anthropic-subscription", async () => addAccount(emptyCredential(), cliSlot("solo")));
 	return store;
 }
 
@@ -74,7 +69,7 @@ async function request(model: string, query: SdkQuery): Promise<"served" | strin
 }
 
 function configure(store: CredentialStore): void {
-	overrideAuthLaneBoundary({ createStore: () => store, env: () => ({}), now: () => clock });
+	overrideAuthLaneBoundary({ createStore: () => store, env: () => cliLaneEnv(), now: () => clock });
 }
 
 afterEach(() => {
@@ -135,5 +130,112 @@ describe("anthropic-subscription model-scoped quota limits (senpi#2555)", () => 
 			atReset: "served",
 			served: [OPUS, FABLE],
 		});
+	});
+
+	it("#given a stale account block in a live writer #when a shared:false Fable verdict is persisted #then only the model block survives", async () => {
+		const store = await soloAccountStore();
+		const stale = {
+			...cliSlot("solo"),
+			blockedUntil: START + 7 * 24 * HOUR,
+			blockReason: "rate_limit",
+			blockedAt: START - 1,
+		};
+		const served: string[] = [];
+
+		await (async () => {
+			const stream = runFailover({
+				accounts: [stale],
+				selectFn: (accounts) => {
+					const account = accounts[0];
+					if (!account) throw new Error("test account missing");
+					return account;
+				},
+				runAttempt: async () => {
+					throw new Error(FABLE_LIMIT);
+				},
+				classify: classifySdkError,
+				store,
+				providerId: "anthropic-subscription",
+				model: FABLE,
+				now: () => START,
+			});
+			await expect(
+				(async () => {
+					for await (const _event of stream) {
+						// drain
+					}
+				})(),
+			).rejects.toThrow();
+		})();
+
+		const credential = (await store.read("anthropic-subscription")) as {
+			accounts?: Array<{
+				blockedUntil?: number;
+				blockReason?: string;
+				blockedAt?: number;
+				modelBlocks?: Record<string, { blockedUntil: number }>;
+			}>;
+		};
+		const persisted = credential.accounts?.[0];
+		expect(persisted?.blockedUntil).toBeUndefined();
+		expect(persisted?.blockReason).toBeUndefined();
+		expect(persisted?.blockedAt).toBeUndefined();
+		expect(persisted?.modelBlocks?.fable?.blockedUntil).toBe(START + 3 * HOUR);
+
+		configure(store);
+		const query = scriptedQuery((model) => {
+			if (model === OPUS) return "ok";
+			served.push(model ?? "unknown");
+			return FABLE_LIMIT;
+		}, served);
+		expect(await request(OPUS, query)).toBe("served");
+		expect(served).toEqual([OPUS]);
+	});
+
+	it("#given a family-scoped verdict without a requested model #when the writer persists it #then it still stays family-scoped", async () => {
+		const store = await soloAccountStore();
+		const stale = {
+			...cliSlot("solo"),
+			blockedUntil: START + 7 * 24 * HOUR,
+			blockReason: "rate_limit",
+			blockedAt: START - 1,
+		};
+		const stream = runFailover({
+			accounts: [stale],
+			selectFn: (accounts) => {
+				const account = accounts[0];
+				if (!account) throw new Error("test account missing");
+				return account;
+			},
+			runAttempt: async () => {
+				throw new Error(FABLE_LIMIT);
+			},
+			classify: classifySdkError,
+			store,
+			providerId: "anthropic-subscription",
+			now: () => START,
+		});
+		await expect(
+			(async () => {
+				for await (const _event of stream) {
+					// drain
+				}
+			})(),
+		).rejects.toThrow();
+
+		const credential = (await store.read("anthropic-subscription")) as {
+			accounts?: Array<{
+				blockedUntil?: number;
+				blockReason?: string;
+				blockedAt?: number;
+				modelBlocks?: Record<string, { blockedUntil: number }>;
+			}>;
+		};
+		expect(credential.accounts?.[0]).toMatchObject({
+			modelBlocks: { fable: { blockedUntil: START + 3 * HOUR } },
+		});
+		expect(credential.accounts?.[0]?.blockedUntil).toBeUndefined();
+		expect(credential.accounts?.[0]?.blockReason).toBeUndefined();
+		expect(credential.accounts?.[0]?.blockedAt).toBeUndefined();
 	});
 });

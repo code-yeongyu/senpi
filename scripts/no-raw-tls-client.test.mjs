@@ -82,13 +82,19 @@ describe("no raw TLS client calls in shipped source (CVE-2026-48618, Bun before 
 			['binding call: TLSSocket (imported from "node:tls")', 'import { TLSSocket } from "node:tls";\nnew TLSSocket(sock);'],
 			['template import of "node:tls"', "const tls = await import(`node:tls`);"],
 			['template require of "node:https"', "const m = require(`node:https`);"],
+			// senpi#3116 L7: the other global spellings and plain-assignment globalThis aliases.
+			["Bun.connect(", "self.Bun.connect({ hostname: host, port: 1 });"],
+			["Bun.connect(", "window.Bun.connect({ hostname: host, port: 1 });"],
+			["Bun.connect(", "global.Bun.connect({ hostname: host, port: 1 });"],
+			["Bun.connect(", "let g; g = globalThis; g.Bun.connect({ hostname: host, port: 1 });"],
+			["Bun.connect(", "let runtime; runtime = globalThis.Bun; runtime.connect(o);"],
 		];
 		for (const [id, sample] of samples) {
 			const hits = findRawTlsClients(sample);
 			assert.ok(hits.some((hit) => hit.id === id), "sample not caught as " + id + ": " + sample);
 		}
 		const positioned = findRawTlsClients('const a = 1;\n\nawait tls.connect({ host: "x", port: 1 });');
-		assert.deepEqual(positioned, [{ line: 3, id: "tls.connect(", text: 'tls.connect({ host: "x", port: 1})' }]);
+		assert.deepEqual(positioned, [{ line: 3, id: "tls.connect(", text: 'tls.connect({host: "x", port: 1})' }]);
 	});
 
 	it("does not flag URL-parsed or inbound-server neighbors", () => {
@@ -133,7 +139,7 @@ describe("no raw TLS client calls in shipped source (CVE-2026-48618, Bun before 
 
 	it("keeps string contents distinct when normalizing", () => {
 		const paren = findRawTlsClients('tls.connect({ host: ")" + h });');
-		assert.equal(paren[0].text, 'tls.connect({ host: ")" + h})');
+		assert.equal(paren[0].text, 'tls.connect({host: ")" + h})');
 		const withSpaces = findRawTlsClients('tls.connect({ host: "a  b" });');
 		const single = findRawTlsClients('tls.connect({ host: "a b" });');
 		assert.notEqual(withSpaces[0].text, single[0].text);
@@ -172,7 +178,7 @@ describe("no raw TLS client calls in shipped source (CVE-2026-48618, Bun before 
 			];
 			const verdict = evaluateShippedSource(scan, [pinnedCallEntry()]);
 			assert.ok(
-				verdict.offenders.some((line) => line.includes('tls.connect({ host: "x", port: 1})')),
+				verdict.offenders.some((line) => line.includes('tls.connect({host: "x", port: 1})')),
 				"expected the new tls.connect to be flagged: " + JSON.stringify(verdict),
 			);
 		});
@@ -230,7 +236,9 @@ describe("no raw TLS client calls in shipped source (CVE-2026-48618, Bun before 
 		});
 	});
 
-	it("holds: shipped production source has no raw TLS client calls outside the pinned allowlist", () => {
+	// A whole-tree AST scan (~3,200 files, ~7 s on a loaded host): its own budget instead of bun test's 5 s default,
+	// which `node --test` (the CI runner) never applied.
+	it("holds: shipped production source has no raw TLS client calls outside the pinned allowlist", { timeout: 60_000 }, () => {
 		const files = collectShippedSourceFiles();
 		assert.ok(files.length > 100, "scanner lost sight of the monorepo");
 		const scan = files.map((relativePath) => ({

@@ -153,6 +153,33 @@ describe("ToolSearchService", () => {
 		expect(service.search("   ")).toEqual([]);
 	});
 
+	it("builds the documents of unchanged tools once and follows a changed list", () => {
+		let reads = 0;
+		const counted = (name: string): ToolInfo => {
+			const info = toolInfo(name);
+			return Object.defineProperty(info, "searchText", {
+				enumerable: true,
+				get: () => {
+					reads++;
+					return name;
+				},
+			});
+		};
+		const tools = [counted("weather_forecast")];
+		const service = new ToolSearchService(runtime(tools).runtime);
+		const names = () => service.getCatalog().map((doc) => doc.name);
+		expect(names()).toEqual(["weather_forecast"]);
+
+		reads = 0;
+		expect(names()).toEqual(["weather_forecast"]);
+		expect(reads).toBe(0);
+
+		tools.push(counted("traffic_report"));
+		expect(names()).toEqual(["traffic_report", "weather_forecast"]);
+		tools.splice(0, 1, toolInfo("weather_forecast", { exposure: "direct" }));
+		expect(names()).toEqual(["traffic_report"]);
+	});
+
 	it("rehydrates extension v2 markers once per catalog generation", () => {
 		const tools = [toolInfo("weather_forecast")];
 		const state = runtime(tools);
@@ -186,6 +213,14 @@ describe("ToolSearchService", () => {
 		expect(
 			definition.prepareArguments?.({ query: "weather", source: "extension", group: "plugins", server: "ignored" }),
 		).toEqual({ query: "weather", source: "extension", group: "plugins" });
+		// Models that fill every optional parameter send "" for an unset filter, which would match no tool.
+		expect(definition.prepareArguments?.({ query: "context7", source: "mcp", group: "" })).toEqual({
+			query: "context7",
+			source: "mcp",
+		});
+		expect(definition.prepareArguments?.({ query: "calendar", source: " ", group: "", server: "" })).toEqual({
+			query: "calendar",
+		});
 
 		const result = await definition.execute(
 			"call-1",
@@ -210,6 +245,12 @@ describe("ToolSearchService", () => {
 		const pi = {
 			on(name: string, handler: (event: unknown, ctx: ExtensionContext) => void | Promise<void>) {
 				handlers.set(name, [...(handlers.get(name) ?? []), handler]);
+				return () => {
+					handlers.set(
+						name,
+						(handlers.get(name) ?? []).filter((registered) => registered !== handler),
+					);
+				};
 			},
 			registerLazyToolActivator(handler: (name: string) => boolean) {
 				activator = handler;
@@ -228,6 +269,7 @@ describe("ToolSearchService", () => {
 		]);
 		const ctx = {
 			sessionManager: { getEntries: () => [{ content: marker }] },
+			isProjectTrusted: () => true,
 		} as unknown as ExtensionContext;
 
 		for (const handler of handlers.get("session_start") ?? []) {

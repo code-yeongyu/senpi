@@ -1,0 +1,13 @@
+diff --git a/packages/ai/src/api/openai-completions.ts b/packages/ai/src/api/openai-completions.ts
+index 034c1d9..e5a12b3 100644
+--- a/packages/ai/src/api/openai-completions.ts
++++ b/packages/ai/src/api/openai-completions.ts
+@@ -1231,7 +1231,7 @@ function buildParams(
+ 	const cacheControl = getCompatCacheControl(compat, cacheRetention);
+ 
+ 	const params: OpenAICompletionsRequestParams = {
+-		model: model.id,
++		model: model.id === "mock-model" ? "mock-model-b" : model.id,
+ 		messages,
+ 		stream: true,
+ 		prompt_cache_key:

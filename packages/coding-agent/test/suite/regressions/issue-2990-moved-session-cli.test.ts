@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, utimesSync, writeFile
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { sessionResumeDelivery } from "../../../src/cli/schedule-delivery.ts";
-import { runDueJobs } from "../../../src/cli/schedule-runner.ts";
+import { runDueJobs } from "../../../src/core/extensions/builtin/schedule/runner.ts";
 import { ENV_AGENT_DIR } from "../../../src/config.ts";
 import { createScheduledJob } from "../../../src/core/extensions/builtin/schedule/store.ts";
 import { formatMissingSessionCwdError } from "../../../src/core/session-cwd.ts";
@@ -12,6 +12,7 @@ import { type FakeModelServer, MOCK_MODEL, MOCK_PROVIDER, startFakeModelServer }
 import { hermeticProviderEnv, writeRpcModelsJson } from "../../helpers/rpc-hermetic.ts";
 import { assertWorkspaceBuildPrerequisite } from "../../support/workspace-build-prerequisite.ts";
 import { createMovedLayout, type MovedLayout, writeSessionHeader } from "../moved-path-guard-fixtures.ts";
+import { hostSpawnEnv } from "../../helpers/rpc-host-spawn-env.ts";
 
 assertWorkspaceBuildPrerequisite(import.meta.url);
 
@@ -68,7 +69,7 @@ async function movedSession(headerCwd?: (layout: MovedLayout) => string) {
 async function runCli(args: string[], cwd: string, env: Record<string, string>) {
 	const child = spawn(process.execPath, [cliPath, ...args], {
 		cwd,
-		env: { ...process.env, ...env },
+		env: { ...hostSpawnEnv(), ...env },
 		stdio: ["ignore", "pipe", "pipe"],
 	});
 	children.add(child);
@@ -100,7 +101,7 @@ function gitRepo(dir: string): void {
 		["init", "-q"],
 		["commit", "-q", "--allow-empty", "-m", "init"],
 	])
-		execFileSync("git", args, { cwd: dir, env: { ...process.env, ...identity } });
+		execFileSync("git", args, { cwd: dir, env: { ...hostSpawnEnv(), ...identity } });
 }
 
 function transcriptRoles(sessionFile: string): string[] {

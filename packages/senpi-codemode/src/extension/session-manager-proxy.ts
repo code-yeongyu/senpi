@@ -2,6 +2,7 @@ import type { ExtensionContext } from "@code-yeongyu/senpi";
 import type { KernelToHostMessage } from "../bridge/protocol.ts";
 import type { CompletionRequest, CompletionResult } from "../completion/handler.ts";
 import type { KernelToolsCapability } from "../kernels/js/kernel-tools-types.ts";
+import type { CellToolUpdateSink } from "../tool/nested-tool-output.ts";
 import type { EvalKernel, EvalLanguage } from "../tool/types.ts";
 import {
 	CodemodeSessionDisposedError,
@@ -101,6 +102,11 @@ export class SessionManagerProxy implements CodemodeSessionManager, EvalExecutio
 		return await current.getKernel(language, onMessage);
 	}
 
+	startedLanguages(): readonly EvalLanguage[] {
+		// The generation that runs the cell owns the answer: a replaced session's languages never carry over.
+		return this.#current?.startedLanguages?.() ?? [];
+	}
+
 	releaseKernelListener(language: EvalLanguage, onMessage: (message: KernelToHostMessage) => void): void {
 		// Best-effort like the rest of the proxy surface: a replaced or disposed
 		// generation has already cleared its listener refs, so there is nothing to release.
@@ -110,6 +116,10 @@ export class SessionManagerProxy implements CodemodeSessionManager, EvalExecutio
 	bindCellKernelTools(token: string, capability: KernelToolsCapability): () => void {
 		// Bound to the generation that runs the cell: a later generation never serves that cell's host calls.
 		return this.#current?.bindCellKernelTools?.(token, capability) ?? (() => undefined);
+	}
+
+	bindCellToolUpdates(token: string, sink: CellToolUpdateSink): () => void {
+		return this.#current?.bindCellToolUpdates?.(token, sink) ?? (() => undefined);
 	}
 
 	async complete(request: CompletionRequest, ctx: ExtensionContext): Promise<CompletionResult> {

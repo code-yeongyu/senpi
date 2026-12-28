@@ -103,6 +103,7 @@ interface ModeContext {
 	onInputCallback?: (input: UserSubmission) => void;
 	preResolvedSubmissionImages?: ImageContent[];
 	settingsManager: { getBlockImages: () => boolean; getImageAutoResize: () => boolean };
+	sessionManager: { getCwd: () => string };
 	sessionLogger: { warn: MockFn };
 	getSessionLogger: () => ModeContext["sessionLogger"];
 	ui: { requestRender: () => void };
@@ -229,6 +230,7 @@ function createModeContext(): ModeContext {
 				getBlockImages: () => false,
 				getImageAutoResize: () => true,
 			},
+			sessionManager: { getCwd: () => process.cwd() },
 			sessionLogger,
 			getSessionLogger: () => sessionLogger,
 			ui: { requestRender: vi.fn() },

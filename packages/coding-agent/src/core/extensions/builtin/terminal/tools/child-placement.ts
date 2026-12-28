@@ -48,13 +48,27 @@ export type TerminalBackgroundWake =
 			readonly id: string;
 			readonly description: string;
 			readonly startedAtMs: number;
+			readonly command?: string;
+			readonly autoReapMinutes?: number;
 	  }
 	| {
 			readonly event: "background_exit";
 			readonly id: string;
 			readonly exit: TerminalExitView["exitResult"];
 			readonly output: string;
+			readonly autoReapedAfterMinutes?: number;
+			readonly programsWarning: string | undefined;
+	  }
+	| {
+			readonly event: "background_reap_failed";
+			readonly id: string;
+			readonly autoReapMinutes: number;
+			readonly reason: string;
 	  };
+
+function optionalMinutes(value: unknown): number | undefined {
+	return typeof value === "number" && Number.isFinite(value) && value >= 1 ? Math.trunc(value) : undefined;
+}
 
 function parseBackgroundWake(value: unknown): TerminalBackgroundWake | undefined {
 	if (typeof value !== "object" || value === null) return undefined;
@@ -65,19 +79,39 @@ function parseBackgroundWake(value: unknown): TerminalBackgroundWake | undefined
 		const description: unknown = Reflect.get(value, "description");
 		const startedAtMs: unknown = Reflect.get(value, "startedAtMs");
 		if (typeof description !== "string" || typeof startedAtMs !== "number") return undefined;
-		return { event, id, description, startedAtMs };
+		const command: unknown = Reflect.get(value, "command");
+		const autoReapMinutes = optionalMinutes(Reflect.get(value, "autoReapMinutes"));
+		return {
+			event,
+			id,
+			description,
+			startedAtMs,
+			...(typeof command === "string" ? { command } : {}),
+			...(autoReapMinutes === undefined ? {} : { autoReapMinutes }),
+		};
+	}
+	if (event === "background_reap_failed") {
+		const autoReapMinutes = optionalMinutes(Reflect.get(value, "autoReapMinutes"));
+		const reason: unknown = Reflect.get(value, "reason");
+		if (autoReapMinutes === undefined || typeof reason !== "string") return undefined;
+		return { event, id, autoReapMinutes, reason };
 	}
 	if (event === "background_exit") {
 		const output: unknown = Reflect.get(value, "output");
 		const exit: unknown = Reflect.get(value, "exit");
 		if (typeof output !== "string" || (exit !== null && typeof exit !== "object")) return undefined;
-		return { event, id, exit: exit as TerminalExitView["exitResult"], output };
+		const autoReapedAfterMinutes = optionalMinutes(Reflect.get(value, "autoReapedAfterMinutes"));
+		const programsWarning: unknown = Reflect.get(value, "programsWarning");
+		return {
+			event,
+			id,
+			exit: exit as TerminalExitView["exitResult"],
+			output,
+			...(autoReapedAfterMinutes === undefined ? {} : { autoReapedAfterMinutes }),
+			programsWarning: typeof programsWarning === "string" ? programsWarning : undefined,
+		};
 	}
 	return undefined;
-}
-
-function exitView(exit: TerminalExitView["exitResult"], output: string): TerminalExitView {
-	return { exitResult: exit, fullOutput: () => output };
 }
 
 function bashIdOf(value: unknown): string | undefined {
@@ -86,7 +120,7 @@ function bashIdOf(value: unknown): string | undefined {
 	return typeof id === "string" ? id : undefined;
 }
 
-export function lostSessionResult(id: string, generation: number): AgentToolResult<unknown> {
+function lostSessionResult(id: string, generation: number): AgentToolResult<unknown> {
 	return {
 		content: [
 			{
@@ -132,7 +166,11 @@ export function terminalChildJob(
 				...(ctx.shellPath === undefined ? {} : { shellPath: ctx.shellPath }),
 				defaultCols: ctx.defaultCols,
 				defaultRows: ctx.defaultRows,
+				redactSecretsInOutput: ctx.redactSecretsInOutput === true,
 				...(ctx.timeoutAction === undefined ? {} : { timeoutAction: ctx.timeoutAction }),
+				...(ctx.backgroundAutoReapMinutes === undefined
+					? {}
+					: { backgroundAutoReapMinutes: ctx.backgroundAutoReapMinutes }),
 			};
 		},
 	};
@@ -151,23 +189,33 @@ function backgroundRelay(ctx: TerminalToolContext): Pick<ToolChildJob, "wake" | 
 			if (wake === undefined) return;
 			if (wake.event === "background_start") {
 				running.set(wake.id, generation);
-				ctx.onBackgroundStart?.(wake.id, wake.description, wake.startedAtMs);
+				ctx.onBackgroundStart?.(wake.id, wake.description, wake.startedAtMs, wake.command, wake.autoReapMinutes);
+				return;
+			}
+			if (wake.event === "background_reap_failed") {
+				ctx.onBackgroundReapFailed?.(wake.id, wake.autoReapMinutes, wake.reason);
 				return;
 			}
 			running.delete(wake.id);
-			ctx.onBackgroundExit?.(wake.id, exitView(wake.exit, wake.output));
+			ctx.onBackgroundExit?.(wake.id, {
+				exitResult: wake.exit,
+				fullOutput: () => wake.output,
+				...(wake.autoReapedAfterMinutes === undefined
+					? {}
+					: { autoReapedAfterMinutes: wake.autoReapedAfterMinutes }),
+				programsWarning: wake.programsWarning,
+			});
 		},
 		childExited: (generation) => {
 			for (const [id, startedOn] of running) {
 				if (startedOn !== generation) continue;
 				running.delete(id);
-				ctx.onBackgroundExit?.(
-					id,
-					exitView(
-						{ exitCode: null, signal: null, timedOut: false, cancelled: true },
+				ctx.onBackgroundExit?.(id, {
+					exitResult: { exitCode: null, signal: null, timedOut: false, cancelled: true },
+					fullOutput: () =>
 						`The session's tool child (generation ${generation}) exited, which ended this session and every process it started.`,
-					),
-				);
+					programsWarning: undefined,
+				});
 			}
 		},
 	};

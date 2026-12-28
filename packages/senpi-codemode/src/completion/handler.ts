@@ -1,6 +1,6 @@
 import type { ExtensionContext } from "@code-yeongyu/senpi";
-import type { Api, AssistantMessage, Context, Model, SimpleStreamOptions } from "@earendil-works/pi-ai/compat";
-import { completeSimple } from "@earendil-works/pi-ai/compat";
+import type { Api, AssistantMessage, Context, Model, ModelsSimpleStreamOptions } from "@earendil-works/pi-ai/compat";
+import { modelsAreEqual } from "@earendil-works/pi-ai/compat";
 import { injectSchemaInstruction } from "../bridges/schema-injection.ts";
 
 export interface CompletionRequest {
@@ -18,7 +18,7 @@ export type CompletionResult =
 export type CompleteSimple = (
 	model: Model<Api>,
 	context: Context,
-	options?: SimpleStreamOptions,
+	options?: ModelsSimpleStreamOptions,
 ) => Promise<AssistantMessage>;
 
 type CompletionDetails = {
@@ -39,15 +39,40 @@ class CompletionUnknownTierError extends Error {
 class CompletionTierUnavailableError extends Error {
 	readonly name = "CompletionTierUnavailableError";
 
-	constructor(tier: Exclude<CompletionTier, "default">) {
-		super(`completion() could not resolve the "${tier}" model tier: no configured models are available.`);
+	constructor(tier: Exclude<CompletionTier, "default">, scoped: boolean) {
+		const reason = scoped
+			? "no available model is in this session's model scope"
+			: "no configured models are available";
+		super(`completion() could not resolve the "${tier}" model tier: ${reason}.`);
 	}
 }
 
 export function createCompletionHandler(
-	complete: CompleteSimple = completeSimple,
+	complete?: CompleteSimple,
 ): (ctx: ExtensionContext) => (request: CompletionRequest) => Promise<CompletionResult> {
-	return (ctx) => async (request) => runCompletion(ctx, normalizeRequest(request), complete);
+	return (ctx) => async (request) =>
+		runCompletion(ctx, normalizeRequest(request), complete ?? sessionCompleteSimple(ctx));
+}
+
+/**
+ * Sends through the session's model runtime, as its own turns do. pi-ai's `completeSimple` knows only the built-in
+ * APIs, so it cannot reach a provider an extension registered, such as the Claude subscription.
+ */
+function sessionCompleteSimple(ctx: ExtensionContext): CompleteSimple {
+	return (model, context, options) => ctx.modelRegistry.streamSimple(model, context, options).result();
+}
+
+/**
+ * The session's request preparation, or undefined where this runtime has no session: on a hand the member is loop-side
+ * and reading it throws, and the brain's loop does not see a request the hand sends itself (senpi#8465 follow-up).
+ */
+function sessionPreparation(ctx: ExtensionContext): ExtensionContext["prepareProviderRequest"] {
+	try {
+		return ctx.prepareProviderRequest?.bind(ctx);
+	} catch (error) {
+		if (error instanceof Error && error.message.includes("is loop-side and not bound")) return undefined;
+		throw error;
+	}
 }
 
 async function runCompletion(
@@ -57,25 +82,37 @@ async function runCompletion(
 ): Promise<CompletionResult> {
 	const tier = resolveCompletionTier(request.model);
 	const model = resolveRequestedModel(ctx, tier);
-	if (!model) throw unavailableModelError(tier);
+	if (!model) throw unavailableModelError(ctx, tier);
 	const auth = await ctx.modelRegistry.getApiKeyAndHeaders(model);
 	if (!auth.ok) throw noModelCredentialsError(auth.error);
 	if (!auth.apiKey) throw noModelCredentialsError();
-	const requestModel = auth.upstreamModelId ? { ...model, id: auth.upstreamModelId } : model;
 	const structured = request.schema !== undefined;
 	const prompt = structured ? injectSchemaInstruction(request.prompt, request.schema) : request.prompt;
+	// A completion is a provider request of this session like any other: it passes the session's
+	// before_provider_request and header handlers, so a handler that refuses a provider stops it here too.
+	const preparation = await sessionPreparation(ctx)?.([]);
+	const headers = preparation ? await preparation.transformHeaders(auth.headers ?? {}) : auth.headers;
 	const message = await complete(
-		requestModel,
+		model,
 		{
 			systemPrompt: request.system ?? "You are a helpful assistant.",
 			messages: [{ role: "user", content: [{ type: "text", text: prompt }], timestamp: Date.now() }],
 		},
 		{
 			apiKey: auth.apiKey,
-			headers: auth.headers,
+			headers,
 			env: auth.env,
 			extraBody: auth.extraBody,
+			cwd: ctx.cwd,
 			signal: ctx.signal,
+			...(preparation === undefined
+				? {}
+				: {
+						// The runtime merges the provider's own headers back in, so one a handler removed would return.
+						transformHeaders: () => headers ?? {},
+						onPayload: async (payload: unknown, payloadModel: Model<Api>) =>
+							await preparation.transformPayload(payload, payloadModel),
+					}),
 		},
 	);
 	return formatCompletion(message, model, structured);
@@ -110,21 +147,32 @@ function resolveRequestedModel(ctx: ExtensionContext, tier: CompletionTier): Mod
 		case "default":
 			return ctx.model;
 		case "smol":
-			return lowestCostModel(ctx.modelRegistry.getAvailable());
+			return lowestCostModel(sessionModels(ctx));
 		case "slow":
-			return highestCostModel(ctx.modelRegistry.getAvailable());
+			return highestCostModel(sessionModels(ctx));
 		default:
 			return assertNever(tier);
 	}
 }
 
-function unavailableModelError(tier: CompletionTier): Error {
+/**
+ * The models this session may use: those with credentials, narrowed to the session's model scope (`--models`,
+ * `enabledModels`) when it has one. A scoped model without credentials is not usable.
+ */
+function sessionModels(ctx: ExtensionContext): readonly Model<Api>[] {
+	const available = ctx.modelRegistry.getAvailable();
+	const scope = ctx.scopedModels;
+	if (scope.length === 0) return available;
+	return available.filter((model) => scope.some((scoped) => modelsAreEqual(scoped.model, model)));
+}
+
+function unavailableModelError(ctx: ExtensionContext, tier: CompletionTier): Error {
 	switch (tier) {
 		case "default":
 			return noModelCredentialsError();
 		case "smol":
 		case "slow":
-			return new CompletionTierUnavailableError(tier);
+			return new CompletionTierUnavailableError(tier, ctx.scopedModels.length > 0);
 		default:
 			return assertNever(tier);
 	}

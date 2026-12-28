@@ -162,14 +162,49 @@ function mergeRootObjectUnion(
 		]),
 	];
 
+	// A union's merged root drops each branch's own required names; keep them visible to the model (#5138).
+	const hints =
+		selected === "allOf"
+			? []
+			: objectBranches.flatMap((branch, index) => {
+					const own = [...(branchRequiredSets[index] ?? [])].filter((name) => !required.includes(name));
+					return own.length === 0 ? [] : [`REQUIRED for ${describeBranch(branch, index)}: ${own.join(", ")}.`];
+				});
+	const description =
+		hints.length === 0
+			? undefined
+			: [typeof schema.description === "string" ? schema.description : "", ...hints].filter(Boolean).join(" ");
+
 	const rest = { ...schema };
 	for (const key of combiner ? [combiner] : ["anyOf", "oneOf"]) delete rest[key];
 	return {
 		...rest,
+		...(description === undefined ? {} : { description }),
 		type: "object",
 		properties,
 		...(required.length > 0 ? { required } : {}),
 	};
+}
+
+/** Names a union branch by its first literal-valued property (`action=run`), else by position. */
+function describeBranch(branch: Record<string, unknown>, index: number): string {
+	if (isJsonObject(branch.properties)) {
+		for (const [name, propertySchema] of Object.entries(branch.properties)) {
+			const values = literalValues(propertySchema);
+			if (values.length > 0) return `${name}=${values.join("|")}`;
+		}
+	}
+	return `option ${index + 1}`;
+}
+
+function literalValues(schema: unknown): string[] {
+	if (!isJsonObject(schema)) return [];
+	if (Object.hasOwn(schema, "const")) return [String(schema.const)];
+	if (Array.isArray(schema.enum)) return schema.enum.map(String);
+	const branches = schema.anyOf;
+	if (!Array.isArray(branches)) return [];
+	const values = branches.map((branch) => literalValues(branch));
+	return values.every((value) => value.length === 1) ? values.flat() : [];
 }
 
 function normalizeNode(node: unknown, isRoot = false): unknown {
@@ -268,16 +303,37 @@ export function resolveRootObjectSchema(schema: Record<string, unknown>): Record
 	return mergeRootObjectUnion(structuredClone(schema)) ?? schema;
 }
 
-/** Bedrock Converse rejects root combiners, including allOf, even with an object type (#1947). */
-export function normalizeToolParametersForBedrock(schema: Record<string, unknown>): Record<string, unknown> {
+/**
+ * Merge every root combiner into one object schema, for wires that accept only a plain object root: Bedrock Converse
+ * (and Devin's Cascade, senpi#3119) rejects root combiners, including allOf, even with an object type (#1947), and
+ * OpenAI Responses rejects root oneOf/anyOf/allOf with invalid_function_parameters (#7092). Tool arguments are always a
+ * JSON object, so a root branch that cannot be one (`false`, `{ type: "null" }`, a scalar type) never matches a call:
+ * it is dropped so the object branches still merge, and a combiner left with no branch is removed. A `true` branch
+ * accepts anything, so it becomes the empty object schema and no field of the other branches turns required.
+ */
+export function normalizeToolParametersForObjectRoot(schema: Record<string, unknown>): Record<string, unknown> {
 	let normalized = structuredClone(schema);
+	// A root that admits an object through a type list (`["object", "null"]`) is that object for a tool call: the
+	// arguments are always a JSON object, so the other listed types never match. Projected here, before any merge,
+	// because mergeRootObjectUnion only accepts an object or untyped branch. Nested schemas keep their type lists.
+	if (Array.isArray(normalized.type) && normalized.type.includes("object")) normalized.type = "object";
 	for (const combiner of COMBINER_KEYS) {
 		const branches = normalized[combiner];
-		if (Array.isArray(branches)) {
-			normalized[combiner] = branches.map((branch) =>
-				isJsonObject(branch) ? normalizeToolParametersForBedrock(branch) : branch,
+		if (!Array.isArray(branches)) continue;
+		const objectBranches = branches
+			.map((branch) => (branch === true ? {} : branch))
+			.filter(
+				(branch): branch is Record<string, unknown> =>
+					isJsonObject(branch) &&
+					(branch.type === undefined ||
+						branch.type === "object" ||
+						(Array.isArray(branch.type) && branch.type.includes("object"))),
 			);
+		if (objectBranches.length === 0) {
+			delete normalized[combiner];
+			continue;
 		}
+		normalized[combiner] = objectBranches.map((branch) => normalizeToolParametersForObjectRoot(branch));
 		normalized = mergeRootObjectUnion(normalized, combiner) ?? normalized;
 	}
 	return { type: "object", ...normalized };

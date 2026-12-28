@@ -56,6 +56,8 @@ export const HISTORY: Context["messages"] = makePatchHistory("openai-responses")
 export const COMPLETIONS_COMPAT = {
 	supportsStore: true,
 	supportsDeveloperRole: true,
+	omitEmptyTools: false,
+	supportsSamplingParams: true,
 	supportsReasoningEffort: true,
 	supportsUsageInStreaming: true,
 	supportsFinishReason: true,
@@ -75,6 +77,7 @@ export const COMPLETIONS_COMPAT = {
 	thinkingTokenBudgetField: undefined,
 	supportsStrictMode: true,
 	supportsOpenAIGrammarTools: false,
+	mixedStrictTools: true,
 	toolSchemaFlavor: undefined,
 	toolCallFormat: undefined,
 	cacheControlFormat: "anthropic",

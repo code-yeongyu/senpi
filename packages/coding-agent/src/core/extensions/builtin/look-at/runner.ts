@@ -52,7 +52,9 @@ export async function runLookAt(
 		);
 	}
 
-	const auth = await ctx.modelRegistry.getApiKeyAndHeaders(resolved.model);
+	const auth = await ctx.modelRegistry.getApiKeyAndHeaders(resolved.model, {
+		sessionId: ctx.sessionManager.getSessionId(),
+	});
 	if (!auth.ok) {
 		throw new Error(
 			`look_at cannot use ${resolved.model.provider}/${resolved.model.id}: ${auth.error}. ` +
@@ -81,6 +83,8 @@ export async function runLookAt(
 			dependencies.streamRunner ??
 			((model, context, options) => ctx.modelRegistry.modelRuntime.streamSimple(model, context, options));
 		const reasoning = toStreamReasoning(resolved.thinkingLevel);
+		// The request passes `before_provider_request` like any session request, so a policy can refuse it (senpi#8465).
+		const providerRequest = await ctx.prepareProviderRequest?.([userMessage]);
 		const response = await streamRunner(
 			resolved.model,
 			{ systemPrompt: LOOK_AT_SYSTEM_PROMPT, messages: [userMessage] },
@@ -89,6 +93,9 @@ export async function runLookAt(
 				...(reasoning === undefined ? {} : { reasoning }),
 				maxTokens: 4096,
 				signal: request.signal,
+				...(providerRequest === undefined
+					? {}
+					: { onPayload: async (payload, model) => await providerRequest.transformPayload(payload, model) }),
 			},
 		).result();
 

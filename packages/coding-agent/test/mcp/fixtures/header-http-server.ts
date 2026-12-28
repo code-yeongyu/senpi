@@ -8,7 +8,7 @@ import { createMcpLogger } from "../../../src/core/extensions/builtin/mcp/log.ts
 
 export async function openHeaderFixture(
 	tools: unknown[],
-	options: { legacy?: boolean; headers?: Record<string, string>; sse?: boolean } = {},
+	options: { legacy?: boolean; headers?: Record<string, string>; sse?: boolean; requiredHeader?: string } = {},
 ) {
 	const requests: Array<{
 		message: { id: string | number; method: string; params?: Record<string, unknown> };
@@ -27,6 +27,17 @@ export async function openHeaderFixture(
 		if (message.method === "server/discover" && options.legacy) {
 			response.writeHead(400, { "Content-Type": "application/json" });
 			response.end(JSON.stringify({ jsonrpc: "2.0", id: message.id, error: { code: -32601, message: "Unknown" } }));
+			return;
+		}
+		if (
+			message.method === "tools/call" &&
+			options.requiredHeader !== undefined &&
+			request.headers[options.requiredHeader.toLowerCase()] === undefined
+		) {
+			response.writeHead(400, { "Content-Type": "application/json" });
+			response.end(
+				JSON.stringify({ jsonrpc: "2.0", id: message.id, error: { code: -32020, message: "Header mismatch" } }),
+			);
 			return;
 		}
 		if (message.method === "notifications/initialized") {
@@ -61,6 +72,7 @@ export async function openHeaderFixture(
 	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
 	const address = server.address();
 	if (!address || typeof address === "string") throw new Error("Missing fixture address");
+	const logger = createMcpLogger("headers", { logDir: root });
 	const connection = new ServerConnection({
 		serverName: "configured-fixture",
 		config: normalizeServer({
@@ -69,7 +81,7 @@ export async function openHeaderFixture(
 			auth: false,
 			...("headers" in options ? { headers: options.headers } : {}),
 		}),
-		logger: createMcpLogger("headers", { logDir: root }),
+		logger,
 	});
 	const close = async () => {
 		try {
@@ -82,7 +94,7 @@ export async function openHeaderFixture(
 	};
 	try {
 		await connection.connect();
-		return { client: connection.client, requests, tools, close };
+		return { client: connection.client, requests, tools, logger, close };
 	} catch (error) {
 		await close();
 		throw error;

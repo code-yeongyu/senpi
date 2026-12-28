@@ -64,9 +64,10 @@ export default function btwExtension(pi: ExtensionAPI) {
 				return;
 			}
 
-			const snapshot = buildSessionContext(ctx.sessionManager.getEntries(), ctx.sessionManager.getLeafId());
+			const snapshot = buildSessionContext(await ctx.sessionManager.getEntries(), ctx.sessionManager.getLeafId());
 			const history = convertToLlm(filterContextExcludedMessages(snapshot.messages));
 			const systemPrompt = ctx.getSystemPrompt();
+			const systemPromptStablePrefix = ctx.getSystemPromptStablePrefix?.();
 			const thinkingLevel = pi.getThinkingLevel();
 			const sessionId = ctx.sessionManager.getSessionId();
 
@@ -92,7 +93,9 @@ export default function btwExtension(pi: ExtensionAPI) {
 				});
 			}
 
-			const auth = await ctx.modelRegistry.getApiKeyAndHeaders(model);
+			const auth = await ctx.modelRegistry.getApiKeyAndHeaders(model, {
+				sessionId: ctx.sessionManager.getSessionId(),
+			});
 			if (!auth.ok) {
 				if (active !== entry) return;
 				dismiss(ctx, { abort: false });
@@ -101,8 +104,10 @@ export default function btwExtension(pi: ExtensionAPI) {
 			}
 
 			try {
+				const providerRequest = await ctx.prepareProviderRequest?.([]);
 				const context = buildSideQueryContext({
 					systemPrompt,
+					...(systemPromptStablePrefix === undefined ? {} : { systemPromptStablePrefix }),
 					history,
 					question,
 					promptContextWindow: getSideQueryPromptContextWindow(model),
@@ -123,6 +128,13 @@ export default function btwExtension(pi: ExtensionAPI) {
 							ctx.modelRegistry.modelRuntime.streamSimple(streamModel, streamContext, {
 								...options,
 								cwd: ctx.cwd,
+								// A side question passes `before_provider_request` like the session's own requests (senpi#8465).
+								...(providerRequest === undefined
+									? {}
+									: {
+											onPayload: async (payload, model) =>
+												await providerRequest.transformPayload(payload, model),
+										}),
 							}),
 					},
 					context,

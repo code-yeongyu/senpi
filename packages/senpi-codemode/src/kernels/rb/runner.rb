@@ -9,6 +9,7 @@ $stdout.flush
 $__senpi_binding = TOPLEVEL_BINDING
 $__senpi_frame_mutex = Mutex.new
 $__senpi_current_cell = nil
+$__senpi_cell_token = nil
 $__senpi_memory_cell = nil
 $__senpi_capture_cell = nil
 $__senpi_connection = nil
@@ -277,8 +278,12 @@ def __senpi_run_cell(message)
   started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
   cell_id = message["cellId"].to_s
   $__senpi_current_cell = cell_id
+  $__senpi_cell_token = message["bridgeCellToken"].is_a?(String) ? message["bridgeCellToken"] : nil
   $__senpi_capture_cell = cell_id
   begin
+    if message.key?("modelEnv")
+      %w[PI_MODEL PI_PROVIDER PI_REASONING_LEVEL].each { |key| ENV[key] = message["modelEnv"][key] }
+    end
     source = message["code"].to_s
     value = eval(source, $__senpi_binding, "(senpi-rb)")
     STDOUT.flush
@@ -303,6 +308,7 @@ def __senpi_run_cell(message)
   ensure
     $__senpi_capture_cell = nil
     $__senpi_current_cell = nil
+    $__senpi_cell_token = nil
     $__senpi_memory_cell = cell_id
   end
 end

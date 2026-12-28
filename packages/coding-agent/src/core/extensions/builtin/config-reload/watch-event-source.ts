@@ -1,5 +1,7 @@
+import { type Stats, unwatchFile, watchFile } from "node:fs";
+import { join } from "node:path";
 import { Worker } from "node:worker_threads";
-import { watchWithErrorHandler } from "../../../../utils/fs-watch.ts";
+import { closeWatcher, watchesEndWithProcess, watchWithErrorHandler } from "../../../../utils/fs-watch.ts";
 import type { WatchEventListener, WatchEventSource } from "./watch-engine.ts";
 
 export interface RecursiveWatchWorker {
@@ -17,8 +19,11 @@ export type FsWatchEventSourceOptions = {
 	readonly createRecursiveWorker?: RecursiveWatchWorkerFactory;
 };
 
+type RecursiveWatchEvent = { readonly eventType: string; readonly filename: string | null };
+
 type RecursiveWatchMessage =
-	| { readonly kind: "event"; readonly id: number; readonly eventType: string; readonly filename: string | null }
+	| ({ readonly kind: "event"; readonly id: number } & RecursiveWatchEvent)
+	| { readonly kind: "events"; readonly id: number; readonly events: readonly RecursiveWatchEvent[] }
 	| { readonly kind: "error"; readonly id: number; readonly message: string };
 
 const RECURSIVE_WATCH_WORKER_SOURCE = `
@@ -31,9 +36,52 @@ const watchers = new Map();
 const cancelled = new Set();
 const isCancelled = (message) =>
 	cancelled.has(message.id) || (message.active !== undefined && Atomics.load(message.active, 0) === 0);
+// senpi#4999: one batch per subscription is in flight until the main thread acks it; events
+// arriving meanwhile are deduplicated here, so a busy main thread never builds a backlog.
+const MAX_PENDING_EVENTS = 256;
+const outboxes = new Map();
+const deliver = (id, eventType, filename) => {
+	let outbox = outboxes.get(id);
+	if (!outbox) {
+		outbox = { inFlight: false, overflow: false, pending: new Map() };
+		outboxes.set(id, outbox);
+	}
+	if (!outbox.inFlight) {
+		outbox.inFlight = true;
+		parentPort.postMessage({ kind: "events", id, events: [{ eventType, filename }] });
+		return;
+	}
+	if (outbox.overflow) return;
+	outbox.pending.set(JSON.stringify([eventType, filename]), { eventType, filename });
+	if (outbox.pending.size > MAX_PENDING_EVENTS) {
+		outbox.overflow = true;
+		outbox.pending.clear();
+	}
+};
+const flush = (id) => {
+	const outbox = outboxes.get(id);
+	if (!outbox) return;
+	if (outbox.overflow) {
+		outbox.overflow = false;
+		parentPort.postMessage({ kind: "events", id, events: [{ eventType: "rename", filename: null }] });
+		return;
+	}
+	if (outbox.pending.size === 0) {
+		outbox.inFlight = false;
+		return;
+	}
+	const events = [...outbox.pending.values()];
+	outbox.pending.clear();
+	parentPort.postMessage({ kind: "events", id, events });
+};
 parentPort.on("message", (message) => {
+	if (message.kind === "ack") {
+		flush(message.id);
+		return;
+	}
 	if (message.kind === "unwatch") {
 		cancelled.add(message.id);
+		outboxes.delete(message.id);
 		watchers.get(message.id)?.close();
 		watchers.delete(message.id);
 		return;
@@ -46,12 +94,7 @@ parentPort.on("message", (message) => {
 			{ recursive: message.recursive !== false, encoding: "utf8" },
 			(eventType, filename) => {
 				if (isCancelled(message)) return;
-				parentPort.postMessage({
-					kind: "event",
-					id: message.id,
-					eventType,
-					filename: typeof filename === "string" ? filename : null,
-				});
+				deliver(message.id, eventType, typeof filename === "string" ? filename : null);
 			},
 		);
 		if (isCancelled(message)) {
@@ -127,6 +170,7 @@ function isRecursiveWatchMessage(message: unknown): message is RecursiveWatchMes
 	if (typeof message !== "object" || message === null || !("kind" in message)) return false;
 	if (!("id" in message) || typeof message.id !== "number") return false;
 	if (message.kind === "error") return "message" in message && typeof message.message === "string";
+	if (message.kind === "events") return "events" in message && Array.isArray(message.events);
 	return (
 		message.kind === "event" &&
 		"eventType" in message &&
@@ -140,10 +184,39 @@ function isRecursiveWatchMessage(message: unknown): message is RecursiveWatchMes
  * Platforms whose fs.watch handles are expensive to create and tear down on the
  * interactive main thread: inotify tree walks on Linux, FSEvents stream rendezvous on
  * macOS. Non-recursive per-directory watches pay the same FSEvents setup latency —
- * measured 2.7-8.0s per watch-engine target under system load — so every watch is
- * offloaded, not only recursive ones.
+ * measured 2.7-8.0s per watch-engine target under system load — so every directory watch
+ * is offloaded, not only recursive ones.
  */
 const WORKER_OFFLOADED_WATCH_PLATFORMS: ReadonlySet<NodeJS.Platform> = new Set(["linux", "darwin"]);
+
+const ENTRY_POLL_INTERVAL_MS = 1000;
+
+/**
+ * Stats the named children instead of watching their directory. FSEvents has no
+ * non-recursive mode: with `recursive: false` the runtime drops deeper events only after
+ * fseventsd has served them, so a watch on a project root costs CPU for every write in
+ * the tree, once per session.
+ */
+function pollEntries(directory: string, entries: readonly string[], listener: WatchEventListener): () => void {
+	const stops = entries.map((entry) => {
+		const path = join(directory, entry);
+		const onStat = (current: Stats, previous: Stats): void => {
+			if (
+				current.ino !== previous.ino ||
+				current.size !== previous.size ||
+				current.mtimeMs !== previous.mtimeMs ||
+				current.ctimeMs !== previous.ctimeMs
+			) {
+				listener("change", entry);
+			}
+		};
+		watchFile(path, { interval: ENTRY_POLL_INTERVAL_MS, persistent: false }, onStat);
+		return () => unwatchFile(path, onStat);
+	});
+	return () => {
+		for (const stop of stops) stop();
+	};
+}
 
 /** Production event source. Watch setup and teardown run off the interactive main thread. */
 export function createFsWatchEventSource(
@@ -163,6 +236,17 @@ export function createFsWatchEventSource(
 		const worker = createWorker();
 		worker.on("message", (message) => {
 			if (!isRecursiveWatchMessage(message)) return;
+			if (message.kind === "events") {
+				try {
+					const subscription = recursiveSubscriptions.get(message.id);
+					if (subscription)
+						for (const event of message.events) subscription.listener(event.eventType, event.filename);
+				} finally {
+					// A retired worker (last unsubscribe, or replaced after a crash) takes no more commands.
+					if (state.worker === worker) worker.postMessage({ kind: "ack", id: message.id });
+				}
+				return;
+			}
 			const subscription = recursiveSubscriptions.get(message.id);
 			if (!subscription) return;
 			if (message.kind === "event") {
@@ -194,6 +278,9 @@ export function createFsWatchEventSource(
 	};
 
 	return (path, listener, watchOptions) => {
+		if ((options.platform ?? process.platform) === "darwin" && watchOptions?.entries) {
+			return pollEntries(path, watchOptions.entries, listener);
+		}
 		if (WORKER_OFFLOADED_WATCH_PLATFORMS.has(options.platform ?? process.platform)) {
 			const id = state.nextSubscriptionId++;
 			const recursive = watchOptions?.recursive ?? false;
@@ -205,6 +292,7 @@ export function createFsWatchEventSource(
 			return () => {
 				if (!recursiveSubscriptions.delete(id)) return closing;
 				Atomics.store(active, 0, 0);
+				if (watchesEndWithProcess()) return closing;
 				// Resolve at unsubscribe time: the worker may have been replaced after a crash.
 				const worker = state.worker;
 				if (!worker) return closing;
@@ -231,6 +319,6 @@ export function createFsWatchEventSource(
 			() => onError(new Error(`fs.watch failed for ${path}`), path),
 			{ recursive: watchOptions?.recursive ?? false },
 		);
-		return () => watcher?.close();
+		return () => closeWatcher(watcher);
 	};
 }

@@ -1,9 +1,9 @@
 import { realpath, stat } from "node:fs/promises";
+import { identityWalk } from "@code-yeongyu/senpi-machine-ops";
 import { basename, dirname, relative, resolve } from "node:path";
 import { GrepEngineError, type GrepEngineRequest, type GrepEngineResult } from "../engine.ts";
-import { argvBudget, argvCost, packArgv, roomAfter } from "./argv.ts";
+import { containsNul } from "./pinned-files.ts";
 import { pathOrder, slashPath } from "./paths.ts";
-import { MAX_FILE_BYTES } from "./prefix-pass.ts";
 import type { RgRun } from "./process.ts";
 
 export interface Root {
@@ -53,7 +53,7 @@ export async function enumerateCandidates({
 	run,
 	check,
 	result,
-	budget = argvBudget(),
+	excludes,
 }: {
 	roots: Root[];
 	cwd: string;
@@ -61,13 +61,20 @@ export async function enumerateCandidates({
 	run: RgRun;
 	check: () => void;
 	result: GrepEngineResult;
-	budget?: number | undefined;
+	/** A file it excludes is dropped here, before ordinals, binary counts and the search see it (omo#12466). */
+	excludes?: ((canonicalPath: string) => boolean) | undefined;
 }): Promise<Candidate[]> {
 	const candidates = new Map<string, Omit<Candidate, "ordinal" | "binary">>();
 	for (const root of roots) {
+		const policy = await identityWalk(root.path);
+		const prune = policy.globs.flatMap((glob) => ["-g", "!" + glob]);
+		// rg --sort uses the serial ignore walker. Even a skipped directory gets
+		// add_child() there, which opens its rule files. The parallel walker filters
+		// the child before scheduling it. Candidate order is established below.
+		const order = prune.length ? ["--threads", "2"] : ["--sort", "path"];
 		const listed = root.file
 			? [root.path]
-			: (await run(["--files", "--null", "--sort", "path", ...walk, "--", root.path], root.cwd))
+			: (await run(["--files", "--null", ...order, ...walk, ...prune, "--", root.path], root.cwd))
 					.toString("utf8")
 					.split("\0")
 					.filter(Boolean);
@@ -80,6 +87,7 @@ export async function enumerateCandidates({
 					throw new GrepEngineError("ENGINE_UNAVAILABLE", `${root.path}: No such file or directory`);
 				throw error;
 			});
+			if (excludes?.(canonical)) continue;
 			const alias = resolve(root.alias, relative(root.path, absolute));
 			const display = slashPath(relative(cwd, alias)) || basename(alias);
 			const existing = candidates.get(canonical);
@@ -88,39 +96,10 @@ export async function enumerateCandidates({
 		}
 	}
 	const binaryPaths = new Set<string>();
-	// rg ignores --max-filesize for explicit file roots (the facade's second phase).
-	// Oversized roots must be classified solely by the bounded prefix pass.
-	const scanned = roots.filter((root) => (candidates.get(root.path)?.size ?? 0) <= MAX_FILE_BYTES);
-	const files = scanned.filter((root) => root.file);
-	// Explicit files share one scan per batch; a directory root keeps its own anchored walk.
-	const nulScan = [
-		"-a",
-		"-l",
-		"--null",
-		"--sort",
-		"path",
-		"--encoding",
-		"none",
-		"--max-filesize",
-		String(MAX_FILE_BYTES),
-		...walk,
-		"-e",
-		"\\x00",
-		"--",
-	];
-	const room = roomAfter(nulScan, budget);
-	const scans = [
-		...packArgv(files, (root) => argvCost(root.path), room).map((batch) => ({
-			cwd: batch[0].cwd,
-			paths: batch.map((root) => root.path),
-		})),
-		...scanned.filter((root) => !root.file).map((root) => ({ cwd: root.cwd, paths: [root.path] })),
-	];
-	// Scan the entire normal-size file, including NULs after rg's first search buffer.
-	for (const scan of scans) {
-		const output = await run([...nulScan, ...scan.paths], scan.cwd);
-		for (const path of output.toString("utf8").split("\0").filter(Boolean))
-			binaryPaths.add(await realpath(resolve(scan.cwd, path)));
+	// Every candidate is classified over its whole content, read only through a descriptor the identity guard authorized.
+	for (const candidate of candidates.values()) {
+		check();
+		if (await containsNul(candidate.absolute)) binaryPaths.add(candidate.canonical);
 	}
 	result.skippedBinary = [...binaryPaths].filter((path) => candidates.has(path)).length;
 	return [...candidates.values()]

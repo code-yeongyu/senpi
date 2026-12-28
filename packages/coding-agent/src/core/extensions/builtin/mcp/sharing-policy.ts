@@ -1,31 +1,56 @@
 import { createHash } from "node:crypto";
+import { getConfigValueEnvVarNames } from "../../../resolve-config-value.ts";
 import type { McpServerDeclaration } from "./config-schema.ts";
 import type { ServerConnectionOptions } from "./connection-types.ts";
 
-const sessionDependent = new WeakSet<object>();
-const sessionVariable = /(?:cwd|session|^PWD$|^OLDPWD$)/i;
-const sessionTemplate = /\$\{[^}]*(?:cwd|session|PWD)[^}]*\}/i;
+type SharingScope = "host" | "directory" | "session";
+const sessionDependent = new WeakMap<object, SharingScope>();
+const cwdVariable = /(?:cwd|^PWD$|^OLDPWD$)/i;
+const cwdTemplate = /\$\{[^}]*(?:cwd|PWD)[^}]*\}/i;
+const sessionTemplate = /\$\{[^}]*session[^}]*\}/i;
 
 /** Preserve interpolation provenance without changing serialized config/cache identity. */
 export function inheritMcpSharingScope(source: McpServerDeclaration, target: McpServerDeclaration): void {
-	if (sessionDependent.has(source) || hasSessionValues(source)) sessionDependent.add(target);
+	const scope = mcpSharingScope(source);
+	if (scope !== "host") sessionDependent.set(target, scope);
 }
 
-function hasSessionValues(config: McpServerDeclaration, cwd?: string): boolean {
+/** A session input wins even when another input names a common directory. */
+export function mcpSharingScope(config: McpServerDeclaration, cwd?: string): SharingScope {
+	if (config.type === "http") return "host";
+	const inherited = sessionDependent.get(config);
 	const values = [config.command, ...(config.args ?? []), ...Object.values(config.env ?? {})];
-	return (
-		Object.keys(config.env ?? {}).some((key) => sessionVariable.test(key)) ||
-		[...values, config.cwd].some((value) => typeof value === "string" && sessionTemplate.test(value)) ||
+	const inputs = [...values, config.cwd, ...Object.values(config.headers ?? {}), config.oauth?.clientSecret];
+	// Structured references lose their variable names when a connection generation resolves them.
+	const keys = Object.keys(config.env ?? {});
+	for (const input of inputs) {
+		if (typeof input === "object") keys.push(...getConfigValueEnvVarNames(input));
+	}
+	if (
+		inherited === "session" ||
+		keys.some((key) => /session/i.test(key)) ||
+		inputs.some((value) => typeof value === "string" && sessionTemplate.test(value))
+	)
+		return "session";
+	if (
+		inherited === "directory" ||
+		keys.some((key) => cwdVariable.test(key)) ||
+		inputs.some((value) => typeof value === "string" && cwdTemplate.test(value)) ||
 		(cwd !== undefined && values.some((value) => typeof value === "string" && value.includes(cwd)))
-	);
+	)
+		return "directory";
+	return "host";
 }
 
 export function shareable(config: McpServerDeclaration, cwd?: string): boolean {
-	return config.type === "http" || (!sessionDependent.has(config) && !hasSessionValues(config, cwd));
+	return mcpSharingScope(config, cwd) === "host";
 }
 
 /** Transport identity excludes per-owner exposure and idle/keep-alive policy. */
-export function sharedMcpKey(options: ServerConnectionOptions, agentDir: string): string {
+export function sharedMcpKey(
+	options: ServerConnectionOptions & { readonly workerCwd?: string },
+	agentDir: string,
+): string {
 	const { config, env } = options;
 	const bearer = config.bearerTokenEnv;
 	const identity = {
@@ -37,9 +62,11 @@ export function sharedMcpKey(options: ServerConnectionOptions, agentDir: string)
 					skillAuthorityDigest: options.projectPolicy.provenanceDigest,
 				}),
 		credentialIdentity: options.credentialIdentity,
+		workerCwd: options.workerCwd,
 		agentDir,
 		name: options.serverName,
 		type: config.type,
+		protocol: config.protocol ?? "auto",
 		url: config.type === "http" ? config.url : undefined,
 		command: config.type === "stdio" ? config.command : undefined,
 		args: config.type === "stdio" ? config.args : undefined,

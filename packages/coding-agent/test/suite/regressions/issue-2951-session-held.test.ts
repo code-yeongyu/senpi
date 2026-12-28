@@ -89,23 +89,28 @@ it("refuses open with session_held and only the foreign holder pid/cwd", async (
 	expect(rig.registry.size).toBe(0);
 });
 
-it.each(["prompt", "steer"] as const)("refuses %s on an already-open session until the holder exits", async (type) => {
-	const handled: string[] = [];
-	await using rig = createInProcessRig(root, undefined, async (command) => {
-		handled.push(command.type);
-	});
-	await rig.open("client", { sessionPath: sessionFile });
-	const sessionId = (await rig.list())[0]?.sessionId;
-	if (sessionId === undefined) throw new Error("Host did not open session");
-	await using holder = await startHolder();
-	const refusal = await rig.send("client", { id: "blocked", type, sessionId, message: "hello" });
-	expect(refusal).toMatchObject({ success: false, error: "session_held", errorCode: "session_held" });
-	expect(refusal?.errorData).toEqual({ holders: [{ pid: holder.pid, cwd: root }] });
-	expect(handled).toEqual([]);
-	await holder.stop();
-	await rig.send("client", { id: "retry", type, sessionId, message: "hello" });
-	expect(handled).toEqual([type]);
-});
+it.each(["prompt", "steer", "account_reset"] as const)(
+	"refuses %s on an already-open session until the holder exits",
+	async (type) => {
+		const handled: string[] = [];
+		await using rig = createInProcessRig(root, undefined, async (command) => {
+			handled.push(command.type);
+		});
+		await rig.open("client", { sessionPath: sessionFile });
+		const sessionId = (await rig.list())[0]?.sessionId;
+		if (sessionId === undefined) throw new Error("Host did not open session");
+		await using holder = await startHolder();
+		const payload =
+			type === "account_reset" ? { type, provider: "openai", name: "work" } : { type, message: "hello" };
+		const refusal = await rig.send("client", { id: "blocked", sessionId, ...payload });
+		expect(refusal).toMatchObject({ success: false, error: "session_held", errorCode: "session_held" });
+		expect(refusal?.errorData).toEqual({ holders: [{ pid: holder.pid, cwd: root }] });
+		expect(handled).toEqual([]);
+		await holder.stop();
+		await rig.send("client", { id: "retry", sessionId, ...payload });
+		expect(handled).toEqual([type]);
+	},
+);
 
 it("opens after the foreign holder exits without restarting the host", async () => {
 	await using rig = createInProcessRig(root);
@@ -155,7 +160,7 @@ it("opens when a crashed holder leaves a dead-pid record", async () => {
 });
 
 it("does not block its own process holder", async () => {
-	const hold = holdSessionFile(sessionFile, SESSION_ID, { cwd: root, expectExisting: true });
+	const hold = await holdSessionFile(sessionFile, SESSION_ID, { cwd: root, expectExisting: true });
 	try {
 		await using rig = createInProcessRig(root);
 		expect(await rig.open("client", { sessionPath: sessionFile })).toMatchObject({ success: true });
@@ -186,6 +191,8 @@ it.each(["bootAtMs", "processStartedAtMs"])("ignores a complete live foreign hol
 	expect(record.bootAtMs).toEqual(expect.any(Number));
 	expect(record.processStartedAtMs).toEqual(expect.any(Number));
 	record[field] -= 600_000;
+	// As older builds wrote it: with the kernel's stamp in the record, these two no longer decide (senpi#9680).
+	delete record.exactStart;
 	await writeFile(recordFile, JSON.stringify(record));
 	await using rig = createInProcessRig(root);
 	expect(await rig.open("client", { sessionPath: sessionFile })).toMatchObject({ success: true });

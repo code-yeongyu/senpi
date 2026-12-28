@@ -31,6 +31,7 @@ export {
 	RPC_ERROR_INVALID_PATH,
 	RPC_ERROR_INVALID_RELEASE_REASON,
 	RPC_ERROR_INVALID_SESSION_CONTEXT,
+	RPC_ERROR_INVALID_SESSION_ENV,
 	RPC_ERROR_INVALID_SESSION_ID,
 	RPC_ERROR_INVALID_SESSION_KIND,
 	RPC_ERROR_INVALID_SUBSCRIPTION,
@@ -38,10 +39,14 @@ export {
 	RPC_ERROR_MISSING_SESSION_ID,
 	RPC_ERROR_MODEL_NOT_FOUND,
 	RPC_ERROR_MULTI_SESSION_DISABLED,
+	RPC_ERROR_NO_MODEL_SELECTED,
+	RPC_ERROR_TURN_CONFLICT,
 	RPC_ERROR_NOT_ASSISTANT,
 	RPC_ERROR_NOT_USER,
 	RPC_ERROR_OPEN_FAILED,
 	RPC_ERROR_OWNER_CHANGED,
+	RPC_ERROR_PROVIDER_CREDENTIALS_EXPIRED,
+	RPC_ERROR_PROVIDER_CREDENTIALS_MISSING,
 	RPC_ERROR_PROVIDER_UNAVAILABLE,
 	RPC_ERROR_RELEASE_FAILED,
 	RPC_ERROR_RELEASE_UNSUPPORTED,
@@ -52,6 +57,7 @@ export {
 	RPC_ERROR_SESSION_HELD,
 	RPC_ERROR_SESSION_ID_IN_USE,
 	RPC_ERROR_SESSION_IDENTITY_MISMATCH,
+	RPC_ERROR_SESSION_MISMATCH,
 	RPC_ERROR_SESSION_NOT_ATTACHED,
 	RPC_ERROR_SESSION_NOT_HELD,
 	RPC_ERROR_SESSION_PATH_IN_USE,
@@ -68,6 +74,8 @@ export {
 	RPC_ERROR_WARM_FAILED,
 } from "./rpc-error-types.ts";
 export type { RpcCommand, RpcInboundRecord } from "./rpc-host-command-types.ts";
+export type { RpcDetachDeferredReason } from "./rpc-host-response-types.ts";
+export type { RpcSessionSpawn, RpcSessionSpawnEvent, RpcSessionSpawnSnapshot } from "./session-spawn-inventory.ts";
 export type { RpcHostRequest, RpcHostResponse, RpcRelocationDueEvent } from "./rpc-relocation-types.ts";
 export type {
 	RpcHostKernelMemory,
@@ -94,20 +102,29 @@ export type {
 	RpcQuestionSpec,
 	RpcQuestionUiRequest,
 	RpcQuestionUpdatedEvent,
+	RpcSecretInputSettledEvent,
 } from "./rpc-question-types.ts";
 export type { RpcResponse } from "./rpc-response-types.ts";
 export type {
 	EditAssistantMessageResult,
 	EditUserMessageResult,
 	NavigateTreeResult,
+	RpcBackgroundItem,
+	RpcBackgroundSet,
 	RpcEvalCell,
 	RpcEvalCellSnapshot,
 } from "./rpc-result-types.ts";
-export type { RpcWhenIdle } from "./rpc-session-command-types.ts";
-export { STEER_WHEN_IDLE_CAPABILITY, USER_ACTIVITY_CAPABILITY } from "./rpc-session-command-types.ts";
+export type { RpcTextInputFields, RpcWhenIdle } from "./rpc-session-command-types.ts";
+export {
+	STEER_AS_TEXT_CAPABILITY,
+	STEER_WHEN_IDLE_CAPABILITY,
+	USER_ACTIVITY_CAPABILITY,
+} from "./rpc-session-command-types.ts";
 export type {
 	RpcAccountFailoverEvent,
+	RpcAccountSignInEndingEvent,
 	RpcAuthAccountsChangedEvent,
+	RpcBackgroundSetEvent,
 	RpcExtensionEvent,
 	RpcHighReasoningWarningEvent,
 	RpcLoadedSurfacesChangedEvent,
@@ -115,10 +132,13 @@ export type {
 	RpcOpenQueuedEvent,
 	RpcPendingInputUpdateEvent,
 	RpcServiceTierChangedEvent,
+	RpcSessionArchivedChangedEvent,
+	RpcSessionSettledChangedEvent,
 	RpcSessionClosedEvent,
 	RpcSessionClosedReason,
 	RpcSessionOpenedEvent,
 	RpcSessionParkedEvent,
+	RpcSessionReleasedEvent,
 	RpcSessionReplacedEvent,
 	RpcSettingsSourceSelectedEvent,
 	RpcSkillInvocationEvent,
@@ -127,6 +147,7 @@ export type {
 export type {
 	RpcAuthProvider,
 	RpcAuthStatus,
+	RpcAuthStoreError,
 	RpcLoadedExtension,
 	RpcLoadedMcpServer,
 	RpcMcpServerStatus,

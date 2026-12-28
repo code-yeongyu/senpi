@@ -15,6 +15,8 @@ const emptyUsage: Usage = {
 const compat = {
 	supportsStore: true,
 	supportsDeveloperRole: true,
+	omitEmptyTools: false,
+	supportsSamplingParams: true,
 	supportsReasoningEffort: true,
 	supportsUsageInStreaming: true,
 	supportsFinishReason: true,
@@ -36,6 +38,7 @@ const compat = {
 	toolSchemaFlavor: undefined,
 	toolCallFormat: undefined,
 	supportsOpenAIGrammarTools: false,
+	mixedStrictTools: true,
 	supportsMidConvoSystemMessages: false,
 	supportsMidConvoToolAdditions: false,
 	cacheControlFormat: "anthropic",

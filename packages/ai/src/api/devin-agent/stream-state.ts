@@ -10,13 +10,13 @@
 import type { AssistantMessage, ToolCall } from "../../types.ts";
 import { pushAssistantProgress, pushAssistantSignature } from "../../utils/assistant-capture.ts";
 import type { AssistantMessageEventStream } from "../../utils/event-stream.ts";
-import { parseStreamingJson } from "../../utils/json-parse.ts";
+import { StreamingJsonAccumulator } from "../../utils/json-parse.ts";
 import { type GetChatMessageResponse, StopReason } from "./gen/cascade_pb.ts";
 
 export interface DevinToolCallState {
 	contentIndex: number;
 	/** Raw JSON accumulated across chunks; the content block holds the parsed view. */
-	argumentsJson: string;
+	argumentParser: StreamingJsonAccumulator<ToolCall["arguments"]>;
 }
 
 export interface DevinStreamState {
@@ -107,7 +107,7 @@ function appendToolCall(
 	if (entry === undefined) {
 		const block: ToolCall = { type: "toolCall", id: toolCallId, name: call.name, arguments: {} };
 		output.content.push(block);
-		entry = { contentIndex: output.content.length - 1, argumentsJson: "" };
+		entry = { contentIndex: output.content.length - 1, argumentParser: new StreamingJsonAccumulator() };
 		state.toolCalls.set(toolCallId, entry);
 		events.push({ type: "toolcall_start", contentIndex: entry.contentIndex, partial: output });
 	}
@@ -122,12 +122,9 @@ function appendToolCall(
 	if (call.name) block.name = call.name;
 	if (!call.argumentsJson) return;
 	// A chunk either repeats everything so far plus new bytes, or carries only the new bytes.
-	const accumulated = call.argumentsJson.startsWith(entry.argumentsJson)
-		? call.argumentsJson
-		: entry.argumentsJson + call.argumentsJson;
-	const delta = accumulated.slice(entry.argumentsJson.length);
-	entry.argumentsJson = accumulated;
-	block.arguments = parseStreamingJson(accumulated);
+	const soFar = entry.argumentParser.raw;
+	const delta = call.argumentsJson.startsWith(soFar) ? call.argumentsJson.slice(soFar.length) : call.argumentsJson;
+	block.arguments = entry.argumentParser.append(delta);
 	if (delta) events.push({ type: "toolcall_delta", contentIndex: entry.contentIndex, delta, partial: output });
 }
 

@@ -5,10 +5,9 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import {
 	contentText,
-	type ImageContent,
+	type InputContent,
 	type Message,
 	type ProviderNativeContent,
-	type TextContent,
 	type ThinkingContent,
 	type ToolCall,
 } from "@earendil-works/pi-ai";
@@ -49,7 +48,7 @@ export function extractFileOpsFromMessage(message: AgentMessage, fileOps: FileOp
 		if (typeof block !== "object" || block === null) continue;
 		if (!("type" in block) || block.type !== "toolCall") continue;
 		if (!("arguments" in block) || !("name" in block)) continue;
-		addFileOp(block.name, block.arguments as Record<string, unknown> | undefined, fileOps);
+		addFileOp(block.name, block.arguments, fileOps);
 	}
 }
 
@@ -117,7 +116,7 @@ function truncateForSummary(text: string, maxChars: number): string {
 	return `${text.slice(0, maxChars)}\n\n[... ${truncatedChars} more characters truncated]`;
 }
 
-type SummaryContentBlock = TextContent | ImageContent | ThinkingContent | ToolCall | ProviderNativeContent;
+type SummaryContentBlock = InputContent | ThinkingContent | ToolCall | ProviderNativeContent;
 type PortableSummaryContentBlock = Exclude<SummaryContentBlock, ProviderNativeContent>;
 
 function isPortableSummaryContentBlock(block: SummaryContentBlock): block is PortableSummaryContentBlock {
@@ -160,7 +159,7 @@ export function serializeConversation(messages: Message[]): string {
 				if (block.type === "thinking") {
 					thinkingParts.push(block.thinking);
 				} else if (block.type === "toolCall") {
-					const args = block.arguments as Record<string, unknown>;
+					const args = block.arguments;
 					const argsStr = Object.entries(args)
 						.map(([k, v]) => `${k}=${JSON.stringify(v)}`)
 						.join(", ");

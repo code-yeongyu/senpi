@@ -25,10 +25,12 @@ import { type CursorCliAttemptOptions, type CursorCliFailoverNotice, runCursorCl
 import {
 	applyCursorCliDenyConfig,
 	CursorCliExecutionRefusalError,
+	type CursorCliGuardrailSession,
 	createCursorCliGuardrailSession,
 	resolveCursorCliExecutionPolicy,
 } from "./guardrails.ts";
 import { runInCursorAccountHome } from "./home-store.ts";
+import { cursorCliDiagnostic } from "./provider-diagnostic.ts";
 import {
 	CURSOR_CLI_OAUTH_PROVIDER_ID,
 	type CursorCliOauthConfig,
@@ -47,6 +49,7 @@ import { type CursorCliOauthProviderSettings, loadCursorCliOauthProviderSettings
 import { resolveCursorCliSpawnModel } from "./spawn-model.ts";
 import type { CursorCliStreamEvent } from "./stream-parser.ts";
 import { CursorCliAbortError, type CursorCliTransportHandle, spawnCursorCli } from "./transport.ts";
+import { projectTrustFor } from "../../../session-project-trust.ts";
 
 export { CURSOR_CLI_OAUTH_PROVIDER_ID } from "./oauth-login.ts";
 
@@ -61,6 +64,8 @@ export type CursorCliStreamDeps = {
 	readonly store?: CredentialStore;
 	readonly settings?: CursorCliOauthProviderSettings;
 	readonly router?: CursorCliSessionRouter;
+	/** Test seam; defaults to the per-session guardrail session owned by the router. */
+	readonly guardrails?: CursorCliGuardrailSession;
 	readonly oauth?: Pick<CursorCliOauthConfig, "refreshToken">;
 	readonly now?: () => number;
 	/** Credential-home log line sink; receives byte lengths only, never token material. */
@@ -436,7 +441,12 @@ export function streamCursorCliOauth(
 		try {
 			// Fresh per turn: settings, credentials, and executable resolution are
 			// never cached across turns, so back-to-back turns observe changes.
-			const settings = deps.settings ?? loadCursorCliOauthProviderSettingsFromDisk(cwdDirectory);
+			const settings =
+				deps.settings ??
+				loadCursorCliOauthProviderSettingsFromDisk(
+					cwdDirectory,
+					projectTrustFor({ sessionId: options?.sessionId, cwd: cwdDirectory }),
+				);
 			// An explicit `enabled: false` is the kill switch; the flagless ambient
 			// case is refused below, once the stored slots are known, so the turn path
 			// and `assessConfiguration` share one opt-in rule.
@@ -454,29 +464,33 @@ export function streamCursorCliOauth(
 			} catch (error) {
 				throw cursorAgentNotInstalledError(error);
 			}
-			// Guardrails decide before any spawn: an unacknowledged force attempt is
-			// the turn's error outcome, and only the policy's force/plan/sandbox
-			// verdict reaches the argv. Warnings surface as turn notices.
-			const guardrailSession = createCursorCliGuardrailSession();
-			const policy = resolveCursorCliExecutionPolicy(
-				{
-					forceExecution: settings.forceExecution,
-					noApprovalAcknowledgedAt: settings.noApprovalAcknowledgedAt,
-					executionMode: settings.executionMode,
-					sandboxMode: settings.sandboxMode,
-				},
-				guardrailSession,
+			const senpiSessionId = options?.affinitySessionId ?? options?.sessionId ?? DEFAULT_CURSOR_AFFINITY_KEY;
+			const guardrailInput = {
+				forceExecution: settings.forceExecution,
+				noApprovalAcknowledgedAt: settings.noApprovalAcknowledgedAt,
+				executionMode: settings.executionMode,
+				sandboxMode: settings.sandboxMode,
+			};
+			// An unacknowledged force refusal stays before any account work and records no warning gate.
+			const refusalPolicy = resolveCursorCliExecutionPolicy(
+				guardrailInput,
+				createCursorCliGuardrailSession(),
 				settings.denyCommands ?? [],
 			);
-			if (policy.status === "refused") throw new CursorCliExecutionRefusalError(policy.refusal);
-			for (const warning of policy.warnings) appendNotice(mapper, warning.message);
+			if (refusalPolicy.status === "refused") throw new CursorCliExecutionRefusalError(refusalPolicy.refusal);
 			const stored = await store.read(CURSOR_CLI_OAUTH_PROVIDER_ID);
 			const storedAccounts = stored?.type === "oauth" ? listAccounts(stored as CursorCliOauthCredential) : [];
 			if (!isCursorCliOauthLaneEnabled(settings, storedAccounts.length)) throw new Error(DISABLED_MESSAGE);
 			if (storedAccounts.length === 0) throw new Error(NO_ACCOUNTS_MESSAGE);
 
 			const prompt = turnPrompt(context);
-			const senpiSessionId = options?.affinitySessionId ?? options?.sessionId ?? DEFAULT_CURSOR_AFFINITY_KEY;
+			// An abort before any text arrived never showed the person a notice; do not use up its gate.
+			if (wasAborted || signal?.aborted === true) throw new CursorCliAbortError();
+			const guardrailSession = deps.guardrails ?? router.guardrails(senpiSessionId);
+			const warningsBefore = guardrailSession.warnings.length;
+			const policy = resolveCursorCliExecutionPolicy(guardrailInput, guardrailSession, settings.denyCommands ?? []);
+			if (policy.status === "refused") throw new CursorCliExecutionRefusalError(policy.refusal);
+			for (const warning of policy.warnings.slice(warningsBefore)) appendNotice(mapper, warning.message);
 			const spawnModel = resolveCursorCliSpawnModel(model as Model<"cursor-agent">, options?.thinkingSelection);
 			const turnInput: CursorCliSessionTurnInput = {
 				prompt,
@@ -677,6 +691,8 @@ export function streamCursorCliOauth(
 			const aborted = wasAborted || signal?.aborted === true;
 			mapper.output.stopReason = aborted ? "aborted" : "error";
 			mapper.output.errorMessage = turnErrorMessage(error);
+			const diagnostic = mapper.output.stopReason === "error" ? cursorCliDiagnostic(error) : undefined;
+			if (diagnostic !== undefined) mapper.output.providerDiagnostic = diagnostic;
 			stream.push({ type: "error", reason: mapper.output.stopReason, error: mapper.output });
 		} finally {
 			signal?.removeEventListener("abort", onAbort);

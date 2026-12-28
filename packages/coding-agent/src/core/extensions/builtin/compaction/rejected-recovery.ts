@@ -13,6 +13,10 @@ import { resolveEffectiveReserveTokens } from "./policy.ts";
 
 export const REJECTED_RECOVERY_ENTRY = "compaction-recovery-rejected";
 
+export function usesCursorHistoryAdmission(model: Model<string>): boolean {
+	return model.provider === "cursor" || model.provider === "cursor-cli-oauth";
+}
+
 /** Shared with core admission: a fallback's conservative estimate cannot overrule a usable summary. */
 export function wouldCompactionOverflow(
 	pathEntries: SessionEntry[],
@@ -21,8 +25,19 @@ export function wouldCompactionOverflow(
 	model: Model<string>,
 	settings: CompactionPreparation["settings"],
 ): boolean {
+	const tokens = projectCompactedContextTokens(pathEntries, compactionResult, fromExtension, model);
+	return tokens > model.contextWindow - resolveEffectiveReserveTokens(model.contextWindow, settings);
+}
+
+/** Estimated context the next request would carry if `compactionResult` were applied to `pathEntries` now. */
+export function projectCompactedContextTokens(
+	pathEntries: SessionEntry[],
+	compactionResult: CompactionResult,
+	fromExtension: boolean,
+	model: Model<string>,
+): number {
 	const currentLeaf = pathEntries.at(-1);
-	if (!currentLeaf) return false;
+	if (!currentLeaf) return 0;
 	const simulatedCompactionEntry: CompactionEntry = {
 		type: "compaction",
 		id: `simulated-${randomUUID()}`,
@@ -35,18 +50,14 @@ export function wouldCompactionOverflow(
 		fromHook: fromExtension,
 	};
 	let messages = buildSessionContext([...pathEntries, simulatedCompactionEntry], simulatedCompactionEntry.id).messages;
-	if (model.provider === "cursor" || model.provider === "cursor-cli-oauth") {
+	if (usesCursorHistoryAdmission(model)) {
 		messages =
 			admitCursorHistory({
 				messages,
 				budgetBytes: cursorAdmissionBudgetBytes(model.contextWindow),
 			}).messages ?? messages;
 	}
-	const tokens = filterContextExcludedMessages(messages).reduce(
-		(total, message) => total + estimateTokens(message),
-		0,
-	);
-	return tokens > model.contextWindow - resolveEffectiveReserveTokens(model.contextWindow, settings);
+	return filterContextExcludedMessages(messages).reduce((total, message) => total + estimateTokens(message), 0);
 }
 
 /** State, not elapsed time or a synthetic message revision, releases the latch. */

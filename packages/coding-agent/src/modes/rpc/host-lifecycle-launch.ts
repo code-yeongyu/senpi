@@ -3,14 +3,19 @@
  * argv it parses, and the host child it spawns. Split out of `host-lifecycle.ts`, which keeps the
  * supervisor's orchestration; every name stays re-exported there for existing importers.
  */
-import { type ChildProcess, spawn } from "node:child_process";
+import childProcess, { type ChildProcess } from "node:child_process";
+import { spawnWithPrivateFds } from "../../private-fd-spawn.ts";
 import { Socket } from "node:net";
 import { extname } from "node:path";
 import { isBunBinary } from "../../config.ts";
-import { runtimeExecArgv } from "../../utils/runtime-exec-argv.ts";
+import { ISOLATED_CHILD_ENV, runtimeExecArgv } from "../../utils/runtime-exec-argv.ts";
+import type { HostChildRuntime } from "./host-child-runtime.ts";
 import { resolveCliMainPath } from "./host-cli-entry.ts";
 import { HOST_DAEMON_DIR_ENV } from "./host-daemon-paths.ts";
-import { HOST_INSTANCE_ID_ENV } from "./host-identity-env.ts";
+import { HOST_INSTANCE_ID_ENV, HOST_STARTUP_EVENTS_ENV, INTERNAL_KEY_FD_ENV } from "./host-identity-env.ts";
+import { hostChildStartupHandOff } from "./host-startup-beacon.ts";
+import { assertHostKeySlot, HOST_CHILD_KEY_FD, hostChildStdio } from "./host-lifecycle-startup.ts";
+import { releaseStartupFillers } from "../../private-fd-startup-fillers.ts";
 import {
 	HOST_CLEANUP_PATHS_ENV,
 	HOST_PUBLIC_SOCKET_ENV,
@@ -21,7 +26,7 @@ import {
 	HOST_WATCH_PSTART_ENV,
 	HOST_WATCH_PSTART_TICKS_ENV,
 } from "./host-watchdog.ts";
-import type { SocketFileIdentity } from "./socket-ownership.ts";
+import { parseSocketIdentity, type SocketFileIdentity } from "./socket-ownership.ts";
 import { SOCKET_SECRET_FILE_ENV } from "./socket-transport.ts";
 
 export interface SupervisorLaunch {
@@ -47,12 +52,44 @@ export interface SupervisorLaunch {
 	 * somebody else now, and replacing it would unlink an endpoint this process cannot prove it owns.
 	 */
 	readonly replaceIdentity?: SocketFileIdentity;
+	/**
+	 * The predecessor generation whose owner token the adoption must find (senpi#4602): passed only for a predecessor
+	 * that advertises the endpoint owner fence. Without it the adoption checks the entry identity alone, as before.
+	 */
+	readonly replaceOwner?: string;
 }
 
 export { resolveCliMainPath } from "./host-cli-entry.ts";
 
 /** Hidden internal launch route: wire-invisible, never advertised by the public CLI surface. */
 export const INTERNAL_SUPERVISOR_FLAG = "--internal-rpc-host-supervisor";
+
+/**
+ * The supervisor argv that starts nothing: the program prints the engine it runs, `{ text, ordinal }`, as one JSON line
+ * on stdout and exits. A handoff asks the exact launch it is about to spawn (senpi#7044), so the engine a host judges is
+ * the successor binary's own, not the requester's build. A binary from before this flag finds no `--socket` and exits 2,
+ * which leaves its engine unknown, and an unknown engine is refused like an older one.
+ */
+export const REPORT_ENGINE_FLAG = "--report-engine";
+
+/**
+ * Answers a report-only argv (`REPORT_ENGINE_FLAG` alone) and exits once it is written; false for any other argv. The
+ * build identity is loaded only here (rpc `AGENTS.md`), keeping it out of the supervisor's startup graph.
+ */
+export function reportEngineAndExit(argv: readonly string[]): boolean {
+	if (argv.length !== 1 || argv[0] !== REPORT_ENGINE_FLAG) return false;
+	void import("../../core/engine-build-identity.ts").then(
+		({ engineBuildIdentity }) => {
+			const { text, ordinal } = engineBuildIdentity();
+			process.stdout.write(`${JSON.stringify({ text, ordinal })}\n`, () => process.exit(0));
+		},
+		(cause: unknown) => {
+			process.stderr.write(`cannot report the engine: ${cause instanceof Error ? cause.message : String(cause)}\n`);
+			process.exit(1);
+		},
+	);
+	return true;
+}
 
 /**
  * Engine-global flags a rebranded wrapper may legitimately prepend when it
@@ -97,6 +134,7 @@ export function parseSupervisorArgs(argv: readonly string[]): SupervisorLaunch |
 	let presenterBootstrapFd: number | undefined;
 	let bindSocket: string | undefined;
 	let replaceIdentity: SocketFileIdentity | undefined;
+	let replaceOwner: string | undefined;
 	for (let index = 0; index < argv.length; index++) {
 		const arg = argv[index];
 		if (arg === "--mcp-presenter-fd" && argv[index + 1] === "4") {
@@ -138,6 +176,10 @@ export function parseSupervisorArgs(argv: readonly string[]): SupervisorLaunch |
 			replaceIdentity = parseSocketIdentity(argv[++index]);
 			continue;
 		}
+		if (arg === "--replace-owner" && index + 1 < argv.length) {
+			replaceOwner = argv[++index];
+			continue;
+		}
 		hostArgs.push(arg);
 	}
 	return socket === undefined
@@ -153,6 +195,7 @@ export function parseSupervisorArgs(argv: readonly string[]): SupervisorLaunch |
 					ownerFd,
 					bindSocket,
 					replaceIdentity,
+					replaceOwner,
 					presenterBootstrapFd,
 				};
 }
@@ -173,24 +216,20 @@ export function keepOwnerPipe(child: ChildProcess): void {
 	});
 }
 
-/** `<dev>:<ino>` as the ensure captured it; anything else is no identity at all, never a guess. */
-function parseSocketIdentity(value: string): SocketFileIdentity | undefined {
-	const match = /^(\d+):(\d+)$/.exec(value);
-	return match ? { dev: Number(match[1]), ino: Number(match[2]) } : undefined;
-}
-
 /**
  * Resolves the host child spawn. Explicit child commands (desktop launchers)
  * are forwarded untouched. The default re-enters the committed CLI entry
  * through the runtime, except in compiled standalone binaries, which always
  * boot their embedded entrypoint and would parse a script path as CLI
  * arguments - there the executable itself is the CLI, so the mode flags are
- * passed directly. Exported for tests.
+ * passed directly. With `bunPath` the entry runs on that Bun at once instead of handing itself over, without this
+ * runtime's own flags, which are not Bun's (senpi#9422). Exported for tests.
  */
 export function resolveHostChildLaunch(
 	launch: SupervisorLaunch,
 	internalSocket: string,
 	compiled: boolean = isBunBinary,
+	bunPath?: string,
 ): { command: string; args: string[] } {
 	if (launch.childCommand) {
 		return {
@@ -199,9 +238,9 @@ export function resolveHostChildLaunch(
 		};
 	}
 	return {
-		command: process.execPath,
+		command: bunPath ?? process.execPath,
 		args: [
-			...(compiled ? [] : [...runtimeExecArgv(), resolveCliMainPath()]),
+			...(compiled ? [] : [...(bunPath === undefined ? runtimeExecArgv() : []), resolveCliMainPath()]),
 			"--mode",
 			"rpc",
 			"--multi-session",
@@ -251,8 +290,7 @@ export function spawnableChildLaunch(
  */
 export const HOST_CHILD_WATCH_FD = 3;
 
-/** Spawns the host child with the environment that binds it to this supervisor and its generation. */
-export function spawnHostChild(options: {
+export interface HostChildOptions {
 	readonly launch: SupervisorLaunch;
 	readonly internalSocket: string;
 	readonly internal: { readonly dir?: string; readonly secretPath: string };
@@ -264,47 +302,115 @@ export function spawnHostChild(options: {
 	readonly instanceId: string;
 	readonly cleanupPaths: readonly string[];
 	readonly publicSocket: string;
-}): ChildProcess {
-	const { launch, internalSocket, internal, internalSecret, publicSocket } = options;
-	const childLaunch = spawnableChildLaunch(resolveHostChildLaunch(launch, internalSocket));
+	/** Give the child the startup pipe and its hand-off (a coordinated start of the engine's own host, senpi#4602). */
+	readonly reportsStartup?: boolean;
+	/** Set for the engine's own host child, never for an explicit child command (`loadHostChildRuntime`). */
+	readonly runtime?: HostChildRuntime;
+	/**
+	 * The adopted engine trust generation's hand-off (`loadHostChildTrustHandOff`), empty when none was adopted. A child
+	 * that arrives without it imports trust again and re-execs, closing the startup pipe (senpi#6312).
+	 */
+	readonly trustHandOff: {
+		readonly applyTo?: (base: NodeJS.ProcessEnv, platform: NodeJS.Platform) => NodeJS.ProcessEnv;
+	};
+}
+
+/**
+ * The same hand-off an initial daemon or successor spawn carries (`engineTrustHandOffEnvironment`). Both modules load
+ * lazily, keeping the marker writer and its zod schema out of the supervisor's startup graph
+ * (`test/supervisor-import-graph.test.ts`): only a supervisor that adopted a generation loads the writer.
+ */
+export async function loadHostChildTrustHandOff(): Promise<HostChildOptions["trustHandOff"]> {
+	const { adoptedEngineTrust } = await import("../../engine-trust/adopted.ts");
+	const marker = adoptedEngineTrust();
+	if (marker === undefined) return {};
+	const { engineTrustHandOffEnvironment } = await import("../../engine-trust/hand-off.ts");
+	return { applyTo: (base, platform) => engineTrustHandOffEnvironment(marker, platform, base) };
+}
+
+/** The runtime of the engine's own host child. An explicit child command and a compiled binary decide for themselves. */
+export async function loadHostChildRuntime(
+	launch: SupervisorLaunch,
+	compiled: boolean = isBunBinary,
+): Promise<HostChildRuntime | undefined> {
+	if (launch.childCommand || compiled) return undefined;
+	const { resolveHostChildRuntime } = await import("./host-child-runtime.ts");
+	return resolveHostChildRuntime();
+}
+
+/**
+ * The variables that bind the host child to this supervisor and its generation. The public socket is
+ * passed on every platform: the child stamps it as its sessions' `host_socket`, and a host session
+ * without one cannot register a control endpoint, so nothing would drain its gateway deliveries
+ * (omo#12486). Exported for tests.
+ */
+export function hostChildEnvironment(
+	options: HostChildOptions,
+	startupHandOff: string | undefined,
+	platform: NodeJS.Platform = process.platform,
+): NodeJS.ProcessEnv {
+	const { launch, internal, internalSecret } = options;
+	return {
+		...(options.trustHandOff.applyTo?.(process.env, platform) ?? process.env),
+		...(launch.agentDir ? { SENPI_CODING_AGENT_DIR: launch.agentDir } : {}),
+		...(options.runtime?.marked ? { [ISOLATED_CHILD_ENV]: "1" } : {}),
+		// The child binds a PRIVATE socket, so it cannot derive this endpoint's daemon directory
+		// from what it listens on: it is told, and it claims its session paths there.
+		[HOST_DAEMON_DIR_ENV]: options.daemonDir,
+		[HOST_INSTANCE_ID_ENV]: options.instanceId,
+		[HOST_WATCH_FD_ENV]: String(HOST_CHILD_WATCH_FD),
+		[HOST_WATCH_PPID_ENV]: String(process.pid),
+		[HOST_WATCH_PSTART_ENV]: options.supervisorStart?.time,
+		[HOST_WATCH_PSTART_TICKS_ENV]: options.supervisorStart?.ticks,
+		[HOST_WATCH_LIFETIME_FIFO_ENV]: options.lifetimeFifo,
+		...(internal.dir ? { [HOST_SCRATCH_DIR_ENV]: internal.dir } : {}),
+		[SOCKET_SECRET_FILE_ENV]: platform === "win32" && internalSecret ? internal.secretPath : undefined,
+		[INTERNAL_KEY_FD_ENV]: options.internalKey ? String(HOST_CHILD_KEY_FD) : undefined,
+		[HOST_CLEANUP_PATHS_ENV]: options.cleanupPaths.join("\n"),
+		[HOST_PUBLIC_SOCKET_ENV]: options.publicSocket,
+		[HOST_STARTUP_EVENTS_ENV]: startupHandOff,
+	};
+}
+
+/** Spawns the host child with the environment that binds it to this supervisor and its generation. */
+export function spawnHostChild(options: HostChildOptions): ChildProcess {
+	const { launch, internalSocket } = options;
+	const childLaunch = spawnableChildLaunch(
+		resolveHostChildLaunch(launch, internalSocket, isBunBinary, options.runtime?.bunPath),
+	);
 	// A shell wrapper cannot prove preservation of the private inherited handle.
 	const bootstrap = launch.presenterBootstrapFd !== undefined && !childLaunch.shell;
 	if (bootstrap) childLaunch.args.push("--mcp-presenter-fd", "4");
-	const child = spawn(childLaunch.command, childLaunch.args, {
-		env: {
-			...process.env,
-			...(launch.agentDir ? { SENPI_CODING_AGENT_DIR: launch.agentDir } : {}),
-			// The child binds a PRIVATE socket, so it cannot derive this endpoint's daemon directory
-			// from what it listens on: it is told, and it claims its session paths there.
-			[HOST_DAEMON_DIR_ENV]: options.daemonDir,
-			[HOST_INSTANCE_ID_ENV]: options.instanceId,
-			[HOST_WATCH_FD_ENV]: String(HOST_CHILD_WATCH_FD),
-			[HOST_WATCH_PPID_ENV]: String(process.pid),
-			[HOST_WATCH_PSTART_ENV]: options.supervisorStart?.time,
-			[HOST_WATCH_PSTART_TICKS_ENV]: options.supervisorStart?.ticks,
-			[HOST_WATCH_LIFETIME_FIFO_ENV]: options.lifetimeFifo,
-			...(internal.dir ? { [HOST_SCRATCH_DIR_ENV]: internal.dir } : {}),
-			[SOCKET_SECRET_FILE_ENV]: process.platform === "win32" && internalSecret ? internal.secretPath : undefined,
-			SENPI_RPC_INTERNAL_KEY_STDIN: options.internalKey ? "1" : undefined,
-			[HOST_CLEANUP_PATHS_ENV]: options.cleanupPaths.join("\n"),
-			...(process.platform === "win32" ? {} : { [HOST_PUBLIC_SOCKET_ENV]: publicSocket }),
+	// Property access also preserves OS-level instrumentation on runtimes with captured builtin exports.
+	const keyed = options.internalKey !== undefined;
+	const startupStdio = hostChildStdio(bootstrap, options.reportsStartup === true, keyed);
+	const child = spawnWithPrivateFds(
+		(command, args, options) => {
+			// Checked on the final stdio, after forwarded descriptors took their slots and before any child exists.
+			assertHostKeySlot(options.stdio, keyed);
+			return childProcess.spawn(command, args, options);
 		},
-		// Slot 3 is the lifetime pipe: "pipe" gives the child a read end it can
-		// wait on and keeps the write end owned by this process alone.
-		shell: childLaunch.shell,
-		stdio: [
-			process.platform === "win32" ? "ignore" : "pipe",
-			"ignore",
-			"inherit",
-			"pipe",
-			...(bootstrap ? ["pipe" as const] : []),
-		],
-		// The supervisor is spawned detached, so on win32 it owns no console. A
-		// console-subsystem child started from it would allocate a fresh one,
-		// which Windows Terminal renders as an empty window that takes focus.
-		// CREATE_NO_WINDOW gives the child a console with no window instead.
-		windowsHide: true,
-	});
+		childLaunch.command,
+		childLaunch.args,
+		{
+			env: hostChildEnvironment(
+				options,
+				options.reportsStartup ? hostChildStartupHandOff(startupStdio.fillers) : undefined,
+			),
+			// Slot 3 is the lifetime pipe: "pipe" gives the child a read end it can
+			// wait on and keeps the write end owned by this process alone.
+			shell: childLaunch.shell,
+			stdio: startupStdio.stdio,
+			// The supervisor is spawned detached, so on win32 it owns no console. A
+			// console-subsystem child started from it would allocate a fresh one,
+			// which Windows Terminal renders as an empty window that takes focus.
+			// CREATE_NO_WINDOW gives the child a console with no window instead.
+			windowsHide: true,
+		},
+		// The engine ends the private descriptor chain: a host it starts later never inherits them.
+		{ final: true },
+	);
+	releaseStartupFillers(child, startupStdio.fillers);
 	if (launch.presenterBootstrapFd !== undefined) {
 		const fd = launch.presenterBootstrapFd;
 		// The opt-in helper stays outside the supervisor's fixed startup import budget.
@@ -317,10 +423,11 @@ export function spawnHostChild(options: {
 			})
 			.catch(() => child.stdio[4]?.destroy());
 	}
-	if (options.internalKey) {
-		child.stdin?.on("error", () => {});
+	const keyPipe = child.stdio.at(HOST_CHILD_KEY_FD);
+	if (options.internalKey && keyPipe && "write" in keyPipe) {
+		keyPipe.on("error", () => {});
 		// One write only. Keep its write end alive until this supervisor exits.
-		child.stdin?.write(options.internalKey);
+		keyPipe.write(options.internalKey);
 	}
 	return child;
 }

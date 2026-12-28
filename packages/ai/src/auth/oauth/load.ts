@@ -1,4 +1,5 @@
 import type { OAuthAuth } from "../types.ts";
+import type { GooglePerUserQuotaOAuthOptions } from "./google-per-user-quota.ts";
 
 /**
  * Loads an OAuth flow module through a variable specifier so bundlers cannot
@@ -12,7 +13,6 @@ const importOAuthModule = (specifier: string): Promise<unknown> => {
 };
 
 type OAuthFlowLoaders = {
-	anthropic: () => OAuthAuth | Promise<OAuthAuth>;
 	chatgptSubscription: () => OAuthAuth | Promise<OAuthAuth>;
 	openaiChatGPT: () => OAuthAuth | Promise<OAuthAuth>;
 	githubCopilot: () => OAuthAuth | Promise<OAuthAuth>;
@@ -23,6 +23,7 @@ type OAuthFlowLoaders = {
 	cursor: () => OAuthAuth | Promise<OAuthAuth>;
 	devin: () => OAuthAuth | Promise<OAuthAuth>;
 	radius: (options: { name: string; gateway: string }) => OAuthAuth | Promise<OAuthAuth>;
+	googlePerUserQuota: (options: GooglePerUserQuotaOAuthOptions) => OAuthAuth | Promise<OAuthAuth>;
 };
 
 let bundledLoaders: OAuthFlowLoaders | undefined;
@@ -31,11 +32,6 @@ let bundledLoaders: OAuthFlowLoaders | undefined;
 export function registerBundledOAuthFlowLoaders(loaders: OAuthFlowLoaders): void {
 	bundledLoaders = loaders;
 }
-
-export const loadAnthropicOAuth = async (): Promise<OAuthAuth> => {
-	if (bundledLoaders) return bundledLoaders.anthropic();
-	return ((await importOAuthModule("./anthropic.ts")) as { anthropicOAuth: OAuthAuth }).anthropicOAuth;
-};
 
 export const loadChatGptSubscriptionOAuth = async (): Promise<OAuthAuth> => {
 	if (bundledLoaders) return bundledLoaders.chatgptSubscription();
@@ -90,4 +86,14 @@ export const loadRadiusOAuth = async (options: { name: string; gateway: string }
 			createRadiusOAuth: (input: { name: string; gateway: string }) => OAuthAuth;
 		}
 	).createRadiusOAuth(options);
+};
+
+/** Google per-user quota sign-in for the host app's own client; senpi ships none (senpi#8485). */
+export const loadGooglePerUserQuotaOAuth = async (options: GooglePerUserQuotaOAuthOptions): Promise<OAuthAuth> => {
+	if (bundledLoaders) return bundledLoaders.googlePerUserQuota(options);
+	return (
+		(await importOAuthModule("./google-per-user-quota.ts")) as {
+			createGooglePerUserQuotaOAuth: (input: GooglePerUserQuotaOAuthOptions) => OAuthAuth;
+		}
+	).createGooglePerUserQuotaOAuth(options);
 };

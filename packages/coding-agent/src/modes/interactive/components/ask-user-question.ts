@@ -143,7 +143,7 @@ export class AskUserQuestionComponent extends Container implements Focusable {
 
 	set focused(value: boolean) {
 		this._focused = value;
-		this.applyFocusFlags();
+		this.updateAll();
 	}
 
 	handleInput(data: string): void {
@@ -214,9 +214,12 @@ export class AskUserQuestionComponent extends Container implements Focusable {
 		if (this.state.focus === "own-answer") {
 			const live = this.ownAnswerInput.getValue().trim();
 			if (live !== "") {
+				const question = this.state.activeQuestion;
+				// A multi-select draft keeps its ticked options beside the typed note (senpi#8211).
+				const selected = question.multiSelect ? this.state.selectedFor(question.id) : [];
 				draft.answers = {
 					...draft.answers,
-					[this.state.activeQuestion.id]: { selected: [], text: live },
+					[question.id]: { selected, text: live },
 				};
 			}
 		}
@@ -251,7 +254,10 @@ export class AskUserQuestionComponent extends Container implements Focusable {
 		);
 
 		this.listContainer.clear();
-		const lines = this.state.focus === "submit" ? renderSubmitSummary(this.state) : renderQuestionList(this.state);
+		const lines =
+			this.state.focus === "submit"
+				? renderSubmitSummary(this.state)
+				: renderQuestionList(this.state, this._focused);
 		let optionIndex = 0;
 		let description = false;
 		for (const line of lines) {

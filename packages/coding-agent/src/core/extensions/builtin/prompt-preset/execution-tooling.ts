@@ -20,10 +20,21 @@
 // produce; and perceived results (pages, images, 3D scenes) get a
 // change-render-look loop.
 //
+// 2026-11-22 (senpi#7232): "edits one at a time" gave a cadence but no destination,
+// so agents wrote source files from eval cells. The routing rule's edits item now
+// names the session's own file-editing tools (`[[...]]` below, filled from
+// `resolveFileMutationRouting` and dropped when there is none), and a call fed by
+// an unseen result is routed once, to a direct call, in stay-direct. Stay-direct's
+// closed "only when" list then left no route for two predetermined edits, so it
+// opens with the same `[[...]]` span: the offered editing tools are direct calls.
+//
 // The wait-as-subscription stance lives in the eval tool description instead:
 // `monitor` is reachable only through an eval cell, so a rule gated on it being
 // directly selected could never render, and only the description can teach the
 // `tool.monitor(...)` form the model must actually type.
+
+import type { SharedSections } from "../../../dynamic-prompt/types.ts";
+import { formatToolList, resolveFileMutationRouting } from "./file-operations.ts";
 
 export type ExecutionToolingRuleId =
 	| "eval-routing-decision"
@@ -39,7 +50,13 @@ export interface ExecutionToolingRule {
 	readonly id: ExecutionToolingRuleId;
 	readonly concern: ExecutionToolingConcern;
 	readonly directive: Readonly<Record<ExecutionToolingDialect, string>>;
+	/** The directive as worded before the senpi#5335 diet, rendered for `sharedSections: "full"` (senpi#5665). */
+	readonly fullDirective: Readonly<Record<ExecutionToolingDialect, string>>;
 }
+
+/** Pushes toward extra reads; a preset whose model already reads more than it needs drops it (Claude Opus 5.6). */
+const READ_BREADTH_RATIONALE =
+	" - an extra read-only call in that wave is nearly free, a stale assumption costs the turn -";
 
 export const EXECUTION_TOOLING_RULES = [
 	{
@@ -47,14 +64,23 @@ export const EXECUTION_TOOLING_RULES = [
 		concern: "code-cell-routing",
 		directive: {
 			claude:
-				"Sort a multi-call step before you write it: independent reads, searches, symbol lookups, and probes go into ONE `eval` cell together via `parallel(thunks)` - an extra read-only call in that wave is nearly free, a stale assumption costs the turn - while edits, side-effecting commands, deploys, approvals, and any call whose input is a result you have not seen yet run one at a time, each observed before the next.",
-			kimi: "Sort a multi-call step before you write it: put independent reads, searches, symbol lookups, and probes into one `eval` cell together with `parallel(thunks)`, and run edits, side-effecting commands, deploys, approvals, and any call that depends on a result you have not seen yet one at a time, looking at each result before the next.",
+				"Sort each multi-call step: independent reads/searches/symbol lookups/probes -> ONE `eval` cell via `parallel(thunks)`. Edits[[ ({editTools}, not cell code)]], side effects, approvals -> one at a time, observe each.",
+			kimi: "Sort a multi-call step before you write it: put independent reads, searches, symbol lookups, and probes into one `eval` cell with `parallel(thunks)`, and run edits[[ ({editTools}, not cell code)]], side-effecting commands, deploys, and approvals one at a time, looking at each result before the next.",
+		},
+		fullDirective: {
+			claude: `Sort a multi-call step before you write it: independent reads, searches, symbol lookups, and probes go into ONE \`eval\` cell via \`parallel(thunks)\`${READ_BREADTH_RATIONALE} while edits[[ ({editTools}, not cell code)]], side-effecting commands, deploys, and approvals run one at a time, each observed before the next.`,
+			kimi: "Sort a multi-call step before you write it: put independent reads, searches, symbol lookups, and probes into one `eval` cell with `parallel(thunks)`, and run edits[[ ({editTools}, not cell code)]], side-effecting commands, deploys, and approvals one at a time, looking at each result before the next.",
 		},
 	},
 	{
 		id: "eval-evidence-return",
 		concern: "code-cell-routing",
 		directive: {
+			claude:
+				"Name expected state before running a cell; on return COMPARE evidence to it; for a mutating cell also confirm nothing changed beyond it.",
+			kimi: "Name the state a cell should produce before running it; when it returns, compare the returned evidence with that state, and for a cell that changed something also check that nothing changed beyond it.",
+		},
+		fullDirective: {
 			claude:
 				"Name the state a cell should produce before running it; when it returns, COMPARE the returned evidence with that state, and for a cell that changed something also check that nothing changed beyond it. A result that hides a failed item or a truncated tail is not evidence.",
 			kimi: "Name the state a cell should produce before running it; when it returns, compare the returned evidence with that state, and for a cell that changed something also check that nothing changed beyond it. A result that hides a failed item or a truncated tail is not evidence.",
@@ -65,6 +91,11 @@ export const EXECUTION_TOOLING_RULES = [
 		concern: "code-cell-routing",
 		directive: {
 			claude:
+				"Result must be SEEN (page, component, image, 3D scene, layout): one change -> render/screenshot -> look -> next. 3D: several angles. Page: desktop + mobile widths. Compare to reference or stated intent; ask only where two readings of intent diverge.",
+			kimi: "When the result must be seen rather than read - a page, a component, an image, a 3D scene, a layout - make one change, render or screenshot it, look, then make the next; check a 3D scene from several angles and a page at desktop and mobile widths. Compare what you see with the reference or the stated intent, and ask only where two readings of that intent diverge.",
+		},
+		fullDirective: {
+			claude:
 				"When the result must be SEEN rather than read - a page, a component, an image, a 3D scene, a layout - make one change, render or screenshot it, look, then make the next; check a 3D scene from several angles and a page at desktop and mobile widths. Compare what you see with the reference or the stated intent, and ask only where two readings of that intent diverge.",
 			kimi: "When the result must be seen rather than read - a page, a component, an image, a 3D scene, a layout - make one change, render or screenshot it, look, then make the next; check a 3D scene from several angles and a page at desktop and mobile widths. Compare what you see with the reference or the stated intent, and ask only where two readings of that intent diverge.",
 		},
@@ -74,8 +105,13 @@ export const EXECUTION_TOOLING_RULES = [
 		concern: "code-cell-routing",
 		directive: {
 			claude:
-				"Call a tool directly only when one call is enough, the result decides the next call, semantic judgment sits between calls, or the action needs approval.",
-			kimi: "Use a direct tool call when one call is enough, when each result decides the next call, or when the action needs approval - then stop deliberating and make it.",
+				"Direct tool call only [[for {editTools} or ]]when one call suffices, result decides next call, semantic judgment sits between calls, or action needs approval.",
+			kimi: "Use a direct tool call [[for {editTools} or ]]when one call is enough, when each result decides the next call, or when the action needs approval - then stop deliberating and make it.",
+		},
+		fullDirective: {
+			claude:
+				"Call a tool directly only [[for {editTools} or ]]when one call is enough, the result decides the next call, semantic judgment sits between calls, or the action needs approval.",
+			kimi: "Use a direct tool call [[for {editTools} or ]]when one call is enough, when each result decides the next call, or when the action needs approval - then stop deliberating and make it.",
 		},
 	},
 ] as const satisfies readonly ExecutionToolingRule[];
@@ -87,13 +123,31 @@ const CONCERN_TOOL: Readonly<Record<ExecutionToolingConcern, string>> = {
 export interface BuildExecutionToolingSectionOptions {
 	readonly toolNames: readonly string[];
 	readonly dialect: ExecutionToolingDialect;
+	readonly sharedSections?: SharedSections;
+	/** Drops "an extra read-only call ... is nearly free" from the full Claude wording. */
+	readonly omitReadBreadthRationale?: boolean;
+}
+
+const EDIT_TOOLS_CLAUSE = /\[\[(.*?)\]\]/;
+
+/** The rule's wording for these options, its `[[...]]` clause naming the session's file-editing tools or dropped. */
+export function renderExecutionToolingDirective(
+	rule: ExecutionToolingRule,
+	options: BuildExecutionToolingSectionOptions,
+): string {
+	const wording = (options.sharedSections === "full" ? rule.fullDirective : rule.directive)[options.dialect];
+	const directive = options.omitReadBreadthRationale ? wording.replace(READ_BREADTH_RATIONALE, ",") : wording;
+	const editTools = resolveFileMutationRouting(options.toolNames).tools;
+	return directive.replace(EDIT_TOOLS_CLAUSE, (_clause, body: string) =>
+		editTools.length > 0 ? body.replace("{editTools}", formatToolList(editTools)) : "",
+	);
 }
 
 /** Directives for the selected tools, or "" when eval is not available. */
 export function buildExecutionToolingSection(options: BuildExecutionToolingSectionOptions): string {
 	const paragraphs = EXECUTION_TOOLING_RULES.filter((rule) =>
 		options.toolNames.includes(CONCERN_TOOL[rule.concern]),
-	).map((rule) => rule.directive[options.dialect]);
+	).map((rule) => renderExecutionToolingDirective(rule, options));
 	if (paragraphs.length === 0) {
 		return "";
 	}

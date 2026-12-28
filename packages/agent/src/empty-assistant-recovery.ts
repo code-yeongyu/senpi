@@ -3,6 +3,9 @@ import {
 	type AssistantMessage,
 	type AssistantMessageEvent,
 	type AssistantMessageEventStream,
+	type AssistantProgress,
+	assistantEvents,
+	carryAssistantCapture,
 	createAssistantMessageEventStream,
 	EMPTY_RESPONSE_ERROR,
 	EMPTY_TOOL_USE_ERROR,
@@ -13,22 +16,42 @@ import {
 	hasVisibleAssistantContent,
 	hasVisibleText,
 	type JsonObject,
+	type Message,
 	type Model,
+	pushAssistantProgress,
 	shouldRecoverTextToolCalls,
 } from "@earendil-works/pi-ai";
+import { watchEmptyThinking } from "./empty-thinking-run.ts";
 import type { StreamFn } from "./types.ts";
 
 type StreamFactory = () => AssistantMessageEventStream | Promise<AssistantMessageEventStream>;
+type BufferedRecord = { event: AssistantMessageEvent } | { progress: AssistantProgress };
 
-function isEmptyStop(message: AssistantMessage): boolean {
-	return message.stopReason === "stop" && !hasVisibleAssistantContent(message);
+function isEmptyStop(message: AssistantMessage, policy: CommitPolicy): boolean {
+	if (message.stopReason !== "stop" || hasVisibleAssistantContent(message)) return false;
+	// Only an explicit native end_turn can acknowledge an already delivered reply.
+	return !(policy.delivered && message.api === "anthropic-messages" && message.rawStopReason === "end_turn");
 }
 
 function isEmptyToolUse(message: AssistantMessage): boolean {
 	return message.stopReason === "toolUse" && !message.content.some((block) => block.type === "toolCall");
 }
 
+function followsDeliveredMessage(messages: readonly Message[]): boolean {
+	const last = messages.at(-1);
+	if (!last || last.role !== "toolResult" || last.isError || last.toolName !== "send_message") return false;
+	return (
+		typeof last.details === "object" &&
+		last.details !== null &&
+		"kind" in last.details &&
+		last.details.kind === "send_result" &&
+		"status" in last.details &&
+		last.details.status === "done"
+	);
+}
+
 interface CommitPolicy {
+	readonly delivered: boolean;
 	/**
 	 * Whether reasoning commits the attempt. True for models whose thinking channel is native
 	 * (Claude, antml/other text formats): a reasoning model shows its work for seconds before the
@@ -104,25 +127,35 @@ function createRetryingStream(
 	policy: CommitPolicy,
 ) {
 	const outerStream = createAssistantMessageEventStream();
+	const forward = (entry: BufferedRecord): void => {
+		if ("event" in entry) outerStream.push(entry.event);
+		else pushAssistantProgress(outerStream, entry.progress);
+	};
+	const replaced = (source: AssistantMessageEvent, error: AssistantMessage): AssistantMessageEvent =>
+		carryAssistantCapture(source, { type: "error", reason: "error", error }, error);
 
 	void (async (): Promise<void> => {
 		try {
 			let stream = firstStream;
 			let retrying = false;
 			for (;;) {
-				const buffered: AssistantMessageEvent[] = [];
+				// Controls are held beside the events they follow, so a discarded attempt discards both.
+				const buffered: BufferedRecord[] = [];
 				let forwarding = false;
 				let retry = false;
-				for await (const event of stream) {
+				// Held-back events reach the loop's own count only at the end, so they are counted here as they arrive.
+				const noteEmptyThinking = watchEmptyThinking();
+				const events = assistantEvents(stream, (progress) => {
+					if (forwarding) pushAssistantProgress(outerStream, progress);
+					else buffered.push({ progress });
+				});
+				for await (const event of events) {
+					noteEmptyThinking(event);
 					if (event.type === "done") {
 						const emptyToolUse = isEmptyToolUse(event.message);
-						if (isEmptyStop(event.message) || emptyToolUse) {
+						if (isEmptyStop(event.message, policy) || emptyToolUse) {
 							if (forwarding) {
-								outerStream.push({
-									type: "error",
-									reason: "error",
-									error: createForwardedEmptyFailure(event.message, emptyToolUse),
-								});
+								outerStream.push(replaced(event, createForwardedEmptyFailure(event.message, emptyToolUse)));
 								outerStream.end();
 								return;
 							}
@@ -130,22 +163,16 @@ function createRetryingStream(
 								retry = true;
 								break;
 							}
-							const error = createEmptyResponseFailure(event.message, emptyToolUse);
-							outerStream.push({ type: "error", reason: "error", error });
+							outerStream.push(replaced(event, createEmptyResponseFailure(event.message, emptyToolUse)));
 							outerStream.end();
 							return;
 						}
-						const terminal = retrying
-							? {
-									...event,
-									message: appendRetryDiagnostic(
-										event.message,
-										recoveryDiagnosticType(isEmptyToolUse(event.message)),
-									),
-								}
-							: event;
+						const message = retrying
+							? appendRetryDiagnostic(event.message, recoveryDiagnosticType(isEmptyToolUse(event.message)))
+							: event.message;
+						const terminal = retrying ? carryAssistantCapture(event, { ...event, message }, message) : event;
 						if (!forwarding) {
-							for (const pending of buffered) outerStream.push(pending);
+							for (const pending of buffered) forward(pending);
 						}
 						outerStream.push(terminal);
 						outerStream.end();
@@ -153,7 +180,7 @@ function createRetryingStream(
 					}
 					if (event.type === "error") {
 						if (!forwarding) {
-							for (const pending of buffered) outerStream.push(pending);
+							for (const pending of buffered) forward(pending);
 						}
 						outerStream.push(event);
 						outerStream.end();
@@ -163,9 +190,9 @@ function createRetryingStream(
 						outerStream.push(event);
 						continue;
 					}
-					buffered.push(event);
+					buffered.push({ event });
 					if (isMeaningfulContentEvent(event, policy)) {
-						for (const pending of buffered) outerStream.push(pending);
+						for (const pending of buffered) forward(pending);
 						forwarding = true;
 					}
 				}
@@ -190,9 +217,10 @@ function createRetryingStream(
 // empty-tool_use contradiction is normalized for every model by the agent loop instead.
 export function withEmptyAssistantRecovery<TApi extends Api>(model: Model<TApi>, streamFunction: StreamFn): StreamFn {
 	if (!shouldRecoverTextToolCalls(model) && getToolCallFormat(model) === undefined) return streamFunction;
-	const policy: CommitPolicy = { thinkingCommits: !hasKimiTextToolCallRecovery(model) };
+	const thinkingCommits = !hasKimiTextToolCallRecovery(model);
 	return async (requestedModel, context, options) => {
 		const createStream = (): ReturnType<StreamFn> => streamFunction(requestedModel, context, options);
+		const policy = { thinkingCommits, delivered: followsDeliveredMessage(context.messages) };
 		return createRetryingStream(await createStream(), createStream, policy);
 	};
 }

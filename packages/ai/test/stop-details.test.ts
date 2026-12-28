@@ -132,6 +132,41 @@ describe("classifier stop details", () => {
 		expect(isClassifierRefusal(ordinaryPolicyError)).toBe(false);
 	});
 
+	// senpi#7989: the wording counts only in a provider error's text, never in content or a local failure.
+	it("reads the policy wording only from a provider error, never from content or a local failure", () => {
+		const safeguards = "Cyber safeguards flagged this message. (invalid_request)";
+		const cases = [
+			["provider error", fauxAssistantMessage("", { stopReason: "error", errorMessage: safeguards }), true],
+			["reply quoting it", fauxAssistantMessage(`The log says: ${safeguards}`), false],
+			["tool call quoting it", fauxAssistantMessage(safeguards, { stopReason: "toolUse" }), false],
+			[
+				"local failure",
+				{
+					...fauxAssistantMessage("", { stopReason: "error", errorMessage: safeguards }),
+					failureSource: "local" as const,
+				},
+				false,
+			],
+		] as const;
+
+		expect(cases.map(([label, message]) => [label, isClassifierRefusal(message)])).toEqual(
+			cases.map(([label, , expected]) => [label, expected]),
+		);
+	});
+
+	// senpi#9570: a session written before its route marked the refusal holds only the provider's stop reason.
+	it("recognizes a recorded refusal by the provider's stop reason", () => {
+		const recorded = (rawStopReason: string, stopReason: "error" | "stop" = "error") => ({
+			...fauxAssistantMessage("", { stopReason }),
+			rawStopReason,
+		});
+
+		expect(isClassifierRefusal(recorded("content_filter"))).toBe(true);
+		expect(isClassifierRefusal(recorded("incomplete.content_filter"))).toBe(true);
+		expect(isClassifierRefusal(recorded("network_error"))).toBe(false);
+		expect(isClassifierRefusal(recorded("content_filter", "stop"))).toBe(false);
+	});
+
 	it("passes classifier details through faux error stream events and excludes them from retry", async () => {
 		const registration = registerFauxProvider();
 		registration.setResponses([

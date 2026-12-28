@@ -9,14 +9,11 @@ export const TERMINAL_INPUT_TOOL = "bash_input";
 export const TERMINAL_RESIZE_TOOL = "bash_resize";
 export const TERMINAL_MONITOR_TOOL = "monitor";
 
-/** Companion tools that must never dangle without a live PTY `bash`. */
-export const TERMINAL_COMPANION_TOOLS = [
-	TERMINAL_OUTPUT_TOOL,
-	TERMINAL_KILL_TOOL,
-	TERMINAL_INPUT_TOOL,
-	TERMINAL_RESIZE_TOOL,
-	TERMINAL_MONITOR_TOOL,
-] as const;
+/**
+ * Companion tools kept active beside the PTY `bash`. `bash_input` and `bash_resize` are not listed:
+ * they are search-exposed and activate on their first by-name call (senpi#4446).
+ */
+export const TERMINAL_COMPANION_TOOLS = [TERMINAL_OUTPUT_TOOL, TERMINAL_KILL_TOOL, TERMINAL_MONITOR_TOOL] as const;
 
 export const DEFAULT_COLS = 120;
 export const DEFAULT_ROWS = 40;
@@ -94,15 +91,13 @@ export function runawayPauseSummary(bashId: string, linesPerMinute: number, minu
  *   exit 128) instead of prompting for credentials on the captured PTY where
  *   nobody can type (same opt-out `package-manager.ts` already uses for its own
  *   git calls).
- * Background sessions keep the user's real TERM and git settings for
- * interactive apps.
+ * Background sessions keep the user's TERM, git editor and prompt settings.
+ * Both modes default unset PAGER and GIT_PAGER in the bash spawn context.
  */
 export const FOREGROUND_ENV_OVERRIDES: Readonly<Record<string, string>> = {
 	NO_COLOR: "1",
 	TERM: "dumb",
 	COLORTERM: "",
-	PAGER: "cat",
-	GIT_PAGER: "cat",
 	GH_PAGER: "cat",
 	GIT_EDITOR: "true",
 	GIT_TERMINAL_PROMPT: "0",
@@ -140,7 +135,7 @@ const KEY_SEQUENCES: Record<string, string> = {
 };
 
 /** Resolve a single named key to its PTY byte sequence, or null when unknown. */
-export function resolveKeySequence(key: string): string | null {
+function resolveKeySequence(key: string): string | null {
 	const normalized = key.trim().toLowerCase();
 	if (normalized.length === 0) return null;
 	const mapped = KEY_SEQUENCES[normalized];

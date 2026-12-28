@@ -112,6 +112,6 @@ it("lists several answers on their own lines when a question times out", () => {
 		autoResolvedAfterMs: 60_000,
 	};
 	expect(formatModelAnswer(response, "r", QUESTIONS).text).toBe(
-		"The user did not answer within 1 minutes. (사용자가 답변을 안하고 timeout 으로 종료됨)\nBefore going idle the user had selected:\nAuth: A\nLibrary: C\nContinue the work to completion on your best judgment; do not ask this question again this turn.",
+		"The user did not answer within 1 minute.\nBefore going idle the user had selected:\nAuth: A\nLibrary: C\nContinue the work to completion on your best judgment; do not ask this question again this turn.",
 	);
 });

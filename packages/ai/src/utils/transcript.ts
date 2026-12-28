@@ -10,13 +10,21 @@ export type { TranscriptContext } from "../types.ts";
 export function createInitialSystemMessage(
 	systemPrompt: string | undefined,
 	tools: Tool[] | undefined,
+	stablePrefix?: string,
 ): SystemMessage | undefined {
 	const hasSystemPrompt = systemPrompt !== undefined && systemPrompt.length > 0;
 	const hasTools = tools !== undefined && tools.length > 0;
 	if (!hasSystemPrompt && !hasTools) return undefined;
+	const splitsPrompt =
+		hasSystemPrompt &&
+		stablePrefix !== undefined &&
+		stablePrefix.length > 0 &&
+		stablePrefix.length < systemPrompt.length &&
+		systemPrompt.startsWith(stablePrefix);
 	return {
 		role: "system",
 		content: systemPrompt ?? "",
+		...(splitsPrompt ? { stablePrefix } : {}),
 		...(hasTools ? { toolsAdded: tools } : {}),
 		timestamp: 0,
 	};
@@ -29,7 +37,11 @@ export function createInitialSystemMessage(
  * over unchanged (senpi#2095 allowed-tools): it has no system-message representation.
  */
 export function normalizeContext(context: Context): TranscriptContext {
-	const initialMessage = createInitialSystemMessage(context.systemPrompt, context.tools);
+	const initialMessage = createInitialSystemMessage(
+		context.systemPrompt,
+		context.tools,
+		context.systemPromptStablePrefix,
+	);
 	const messages = initialMessage ? [initialMessage, ...context.messages] : context.messages;
 	return (
 		context.activeToolNames ? { messages, activeToolNames: context.activeToolNames } : { messages }
@@ -77,8 +89,10 @@ export function getCurrentSystemMessage(messages: TranscriptMessages): SystemMes
 	const content: string[] = [];
 	const sections = new Map<string, string>();
 	let timestamp: number | undefined;
+	let stablePrefix: string | undefined;
 	for (const message of messages) {
 		if (!isSystemMessage(message)) continue;
+		if (timestamp === undefined) stablePrefix = message.stablePrefix;
 		timestamp ??= message.timestamp;
 		const text = contentText(message.content);
 		if (text.length > 0) content.push(text);
@@ -92,6 +106,7 @@ export function getCurrentSystemMessage(messages: TranscriptMessages): SystemMes
 	return {
 		role: "system",
 		content: content.join("\n\n"),
+		...(stablePrefix === undefined ? {} : { stablePrefix }),
 		...(sections.size > 0 ? { sections: Object.fromEntries(sections) } : {}),
 		...(tools.length > 0 ? { toolsAdded: tools } : {}),
 		timestamp: timestamp ?? 0,
@@ -141,7 +156,24 @@ export function toToolDeclaration(tool: Tool): Tool {
  * is exact. This avoids a deep-equal dependency in a browser-safe package.
  */
 export function declarationsEqual(left: Tool, right: Tool): boolean {
-	return JSON.stringify(toToolDeclaration(left)) === JSON.stringify(toToolDeclaration(right));
+	return toolDeclarationFingerprint(left) === toolDeclarationFingerprint(right);
+}
+
+/**
+ * Serialize only the model-visible declaration fields.
+ *
+ * JSON.stringify already applies the same symbol/undefined omission semantics as the
+ * JSON round-trip in {@link toToolDeclaration}; avoiding the intermediate parse means
+ * reconciliation does one serialization per distinct tool instead of serializing the
+ * normalized clone a second time.
+ */
+function toolDeclarationFingerprint(tool: Tool): string {
+	return JSON.stringify({
+		name: tool.name,
+		description: tool.description,
+		parameters: tool.parameters,
+		...(tool.constrainedSampling === undefined ? {} : { constrainedSampling: tool.constrainedSampling }),
+	});
 }
 
 export interface ToolStateChanges {
@@ -153,17 +185,29 @@ export interface ToolStateChanges {
 export function getToolStateChanges(previous: readonly Tool[], current: readonly Tool[]): ToolStateChanges {
 	const previousTools = new Map(previous.map((tool) => [tool.name, tool]));
 	const currentTools = new Map(current.map((tool) => [tool.name, tool]));
+	// A reconciliation checkpoint commonly compares the same declaration object in both
+	// directions. Keep the normalized wire fingerprint local to this checkpoint so we
+	// avoid repeating the JSON round-trip without retaining mutable tool state across turns.
+	const fingerprints = new WeakMap<object, string>();
+	const fingerprint = (tool: Tool): string => {
+		const cached = fingerprints.get(tool);
+		if (cached !== undefined) return cached;
+		const value = toolDeclarationFingerprint(tool);
+		fingerprints.set(tool, value);
+		return value;
+	};
+	const equal = (left: Tool, right: Tool): boolean => fingerprint(left) === fingerprint(right);
 	return {
 		toolsAdded: current
 			.filter((tool) => {
 				const previousTool = previousTools.get(tool.name);
-				return previousTool === undefined || !declarationsEqual(previousTool, tool);
+				return previousTool === undefined || !equal(previousTool, tool);
 			})
 			.map(toToolDeclaration),
 		toolsRemoved: previous
 			.filter((tool) => {
 				const currentTool = currentTools.get(tool.name);
-				return currentTool === undefined || !declarationsEqual(tool, currentTool);
+				return currentTool === undefined || !equal(tool, currentTool);
 			})
 			.map((tool) => ({ name: tool.name })),
 	};

@@ -6,7 +6,6 @@ export const MAX_ARRIVAL_SAMPLE_MULTIPLIER = 4;
 export const MAX_EXTRA_CATCHUP_UNITS_PER_SEC = 600;
 export const ARRIVAL_RATE_ALPHA = 0.25;
 export const MIN_SMOOTH_FPS = 30;
-export const MAX_SMOOTH_FPS = 120;
 export const DEFAULT_SMOOTH_FPS = 60;
 
 export function updateArrivalRate(currentRate: number, appendedUnits: number, elapsedMs: number): number {

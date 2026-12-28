@@ -19,9 +19,10 @@ afterEach(() => {
 });
 function signalHost(bell = true) {
 	const fake = createFakeInteractiveMode();
-	const terminal = { write: vi.fn(), setTitle: vi.fn(), rows: 36, columns: 120 };
+	const terminal = { write: vi.fn(), rows: 36, columns: 120 };
+	const setTitle = vi.fn();
 	const emitExtensionEvent = vi.fn();
-	Object.assign(fake.ui, { terminal });
+	Object.assign(fake.ui, { terminal, setTitle });
 	Object.assign(fake.session, {
 		emitExtensionEvent,
 		settingsManager: SettingsManager.inMemory({ askUser: { ...{ bell } } }),
@@ -37,7 +38,7 @@ function signalHost(bell = true) {
 			{ id: "auth", header: "Auth", question: "Which flow?", options: [{ label: "OAuth" }], multiSelect: false },
 		],
 	};
-	return { fake, terminal, emitExtensionEvent, request, controller };
+	return { fake, terminal, setTitle, emitExtensionEvent, request, controller };
 }
 
 describe("ask-user arrival signals", () => {
@@ -50,10 +51,10 @@ describe("ask-user arrival signals", () => {
 	it("layers the pending header into the title and restores the normal title", async () => {
 		const h = signalHost();
 		const pending = h.fake.createExtensionUIContext().question!(h.request, { signal: h.controller.signal });
-		expect(h.terminal.setTitle).toHaveBeenLastCalledWith("? Auth");
+		expect(h.setTitle).toHaveBeenLastCalledWith("? Auth");
 		h.controller.abort();
 		await pending;
-		expect(h.terminal.setTitle).toHaveBeenLastCalledWith("normal-title");
+		expect(h.setTitle).toHaveBeenLastCalledWith("normal-title");
 	});
 	it.each([true, false])("writes one bell per fresh arrival when enabled=%s", async (bell) => {
 		const h = signalHost(bell);
@@ -109,7 +110,9 @@ describe("ask-user arrival signals", () => {
 				);
 				const settled = delivery.settled(ctx, "arrival");
 				expect(asked).toHaveLength(1);
-				expect(blocked).toEqual([{ active: true, id: "arrival", label: "Library - Which library?" }]);
+				expect(blocked).toEqual([
+					{ active: true, id: "arrival", label: "Library - Which library?", kind: "question" },
+				]);
 				if (outcome === "abort") controller.abort();
 				else
 					response.resolve({
@@ -124,7 +127,7 @@ describe("ask-user arrival signals", () => {
 				await Promise.resolve();
 				expect(asked).toHaveLength(1);
 				expect(blocked).toEqual([
-					{ active: true, id: "arrival", label: "Library - Which library?" },
+					{ active: true, id: "arrival", label: "Library - Which library?", kind: "question" },
 					{ active: false, id: "arrival" },
 				]);
 			},
@@ -160,4 +163,34 @@ describe("ask-user arrival signals", () => {
 		expect(h.emitExtensionEvent).toHaveBeenLastCalledWith("herdr:blocked", { active: false, id: opened.id });
 		expect(h.emitExtensionEvent).toHaveBeenCalledTimes(2);
 	});
+	it.each(["select", "confirm", "input"] as const)(
+		"marks a %s dialog about a tool call as permission",
+		async (method) => {
+			const h = signalHost();
+			const done = Promise.withResolvers<string | boolean | undefined>();
+			const methods = {
+				select: "showExtensionSelector",
+				confirm: "showExtensionConfirm",
+				input: "showExtensionInput",
+			} as const;
+			Object.assign(h.fake, { [methods[method]]: () => done.promise });
+			const ui = h.fake.createExtensionUIContext();
+			const opts = { toolCallId: "call-1" };
+			const pending =
+				method === "select"
+					? ui.select("Allow bash?", ["Allow"], opts)
+					: method === "confirm"
+						? ui.confirm("Allow bash?", "", opts)
+						: ui.input("Allow bash?", undefined, opts);
+			expect(h.emitExtensionEvent).toHaveBeenCalledExactlyOnceWith("herdr:blocked", {
+				active: true,
+				id: expect.any(String),
+				label: "Allow bash?",
+				kind: "permission",
+			});
+			done.resolve(method === "confirm" ? true : "Allow");
+			await pending;
+			expect(h.emitExtensionEvent).toHaveBeenCalledTimes(2);
+		},
+	);
 });

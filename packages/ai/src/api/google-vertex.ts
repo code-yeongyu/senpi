@@ -10,7 +10,6 @@ import { calculateCost, clampThinkingLevel } from "../models.ts";
 import type {
 	Api,
 	AssistantMessage,
-	AssistantMessageEvent,
 	Model,
 	ModelThinkingLevel,
 	ProviderEnv,
@@ -31,6 +30,7 @@ import { getPiUserAgent } from "../utils/pi-user-agent.ts";
 import { getProviderEnvValue } from "../utils/provider-env.ts";
 import { reportedCount } from "../utils/reported-count.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
+import { policyStopDetails } from "../utils/stop-details.ts";
 import { getSystemMessageText } from "../utils/text.ts";
 import { collapseSystemMessages, getCurrentTools, getInitialSystemMessage } from "../utils/transcript.ts";
 import type { GoogleApiThinkingLevel, ResolvedGoogleThinkingLevel } from "./google-shared.ts";
@@ -121,8 +121,6 @@ export const stream: StreamFunction<"google-vertex", GoogleVertexOptions> = (
 			let urlContextMetadataEmitted = false;
 			const blocks = output.content;
 			const blockIndex = () => blocks.length - 1;
-			// blockIndex() drifts past the open block once a native part is appended; capture keeps the block's own index.
-			const pushOpen = (event: AssistantMessageEvent) => stream.push(event, { contentIndex: currentIndex });
 			for await (const chunk of googleStream) {
 				await options?.onProviderStreamEvent?.(chunk, model);
 				// Vertex uses the same @google/genai GenerateContentResponse type as Gemini.
@@ -142,16 +140,16 @@ export const stream: StreamFunction<"google-vertex", GoogleVertexOptions> = (
 							) {
 								if (currentBlock) {
 									if (currentBlock.type === "text") {
-										pushOpen({
+										stream.push({
 											type: "text_end",
-											contentIndex: blocks.length - 1,
+											contentIndex: currentIndex,
 											content: currentBlock.text,
 											partial: output,
 										});
 									} else {
-										pushOpen({
+										stream.push({
 											type: "thinking_end",
-											contentIndex: blockIndex(),
+											contentIndex: currentIndex,
 											content: currentBlock.thinking,
 											partial: output,
 										});
@@ -176,9 +174,9 @@ export const stream: StreamFunction<"google-vertex", GoogleVertexOptions> = (
 									currentBlock.thinkingSignature,
 									part.thoughtSignature,
 								);
-								pushOpen({
+								stream.push({
 									type: "thinking_delta",
-									contentIndex: blockIndex(),
+									contentIndex: currentIndex,
 									delta: part.text,
 									partial: output,
 								});
@@ -189,9 +187,9 @@ export const stream: StreamFunction<"google-vertex", GoogleVertexOptions> = (
 									currentBlock.textSignature,
 									part.thoughtSignature,
 								);
-								pushOpen({
+								stream.push({
 									type: "text_delta",
-									contentIndex: blockIndex(),
+									contentIndex: currentIndex,
 									delta: part.text,
 									partial: output,
 								});
@@ -202,16 +200,16 @@ export const stream: StreamFunction<"google-vertex", GoogleVertexOptions> = (
 							handledAsKnownPart = true;
 							if (currentBlock) {
 								if (currentBlock.type === "text") {
-									pushOpen({
+									stream.push({
 										type: "text_end",
-										contentIndex: blockIndex(),
+										contentIndex: currentIndex,
 										content: currentBlock.text,
 										partial: output,
 									});
 								} else {
-									pushOpen({
+									stream.push({
 										type: "thinking_end",
-										contentIndex: blockIndex(),
+										contentIndex: currentIndex,
 										content: currentBlock.thinking,
 										partial: output,
 									});
@@ -278,6 +276,8 @@ export const stream: StreamFunction<"google-vertex", GoogleVertexOptions> = (
 
 				if (candidate?.finishReason) {
 					output.rawStopReason = candidate.finishReason;
+					const refused = policyStopDetails(output.rawStopReason);
+					if (refused) output.stopDetails = refused;
 					output.stopReason = mapStopReason(candidate.finishReason);
 					if (output.content.some((b) => b.type === "toolCall") && output.stopReason === "stop") {
 						output.stopReason = "toolUse";
@@ -309,16 +309,16 @@ export const stream: StreamFunction<"google-vertex", GoogleVertexOptions> = (
 
 			if (currentBlock) {
 				if (currentBlock.type === "text") {
-					pushOpen({
+					stream.push({
 						type: "text_end",
-						contentIndex: blockIndex(),
+						contentIndex: currentIndex,
 						content: currentBlock.text,
 						partial: output,
 					});
 				} else {
-					pushOpen({
+					stream.push({
 						type: "thinking_end",
-						contentIndex: blockIndex(),
+						contentIndex: currentIndex,
 						content: currentBlock.thinking,
 						partial: output,
 					});
@@ -575,28 +575,29 @@ function getGoogleBudget(
 	level: ResolvedGoogleThinkingLevel,
 	customBudgets?: ThinkingBudgets,
 ): number {
-	if (customBudgets?.[level] !== undefined) {
-		return customBudgets[level]!;
-	}
+	// Budgets stop at high, so xhigh uses the high budget.
+	const budgetLevel = level === "xhigh" ? "high" : level;
+	const customBudget = customBudgets?.[budgetLevel];
+	if (customBudget !== undefined) return customBudget;
 
 	if (model.id.includes("2.5-pro")) {
-		const budgets: Record<ResolvedGoogleThinkingLevel, number> = {
+		const budgets: Record<Exclude<ResolvedGoogleThinkingLevel, "xhigh">, number> = {
 			minimal: 128,
 			low: 2048,
 			medium: 8192,
 			high: 32768,
 		};
-		return budgets[level];
+		return budgets[budgetLevel];
 	}
 
 	if (model.id.includes("2.5-flash")) {
-		const budgets: Record<ResolvedGoogleThinkingLevel, number> = {
+		const budgets: Record<Exclude<ResolvedGoogleThinkingLevel, "xhigh">, number> = {
 			minimal: 128,
 			low: 2048,
 			medium: 8192,
 			high: 24576,
 		};
-		return budgets[level];
+		return budgets[budgetLevel];
 	}
 
 	return -1;

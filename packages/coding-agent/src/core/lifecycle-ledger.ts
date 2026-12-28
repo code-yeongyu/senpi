@@ -1,4 +1,5 @@
 import { LifecycleAttention } from "./lifecycle-attention.ts";
+import type { TranscriptRunEnd } from "./lifecycle-history.ts";
 import { type DurableTurnEnd, type LifecycleRecord, readLifecycleRecord } from "./lifecycle-record.ts";
 import { lifecycleTerminal } from "./session-lifecycle-reducer.ts";
 import type {
@@ -15,7 +16,8 @@ import type { SessionEntry } from "./session-manager.ts";
 export interface LifecyclePersistence {
 	readonly sessionId: string;
 	readonly spawnedBy?: SpawnedBy;
-	readonly entries: readonly SessionEntry[];
+	/** How the transcript ends its latest run (`lastRunEnd`), even if no idle record cleared that run's `runActive`. */
+	readonly runEnd?: { readonly runId: string; readonly end: TranscriptRunEnd; readonly person: boolean };
 	append(record: LifecycleRecord): void;
 	emit(event: SessionLifecycleEvent): void;
 }
@@ -31,15 +33,39 @@ export class LifecycleLedger {
 	private runCompleted: string | undefined;
 	private admissionWriteFailed = false;
 	private unwritten = false;
+	private writeFailed = false;
+	private readonly activityInstanceId: string = crypto.randomUUID();
 	runId: string | undefined;
 	runActive = false;
 	interrupted = false;
+	/**
+	 * The engine stopped the run's response to compact and starts the next one itself. Every record written meanwhile
+	 * says `interrupted`, so a process that ends before that start leaves a cut run, not an ended one. `paused` outlives
+	 * the paused run's own idle; `retry` runs inside it. `startRun` ends both.
+	 */
+	compacting: "paused" | "retry" | undefined;
+	/** The restored run was cut while it compacted. Its records keep saying so while it waits: a second reopen needs it. */
+	private restoredCompacting = false;
+	private personEnded = false;
+	/** This process cut the run itself (`cutRun`), so a person's abort that comes after still ends it. */
+	private cutHere = false;
+	/** A person ended the run: records say so before its abort has settled, so nothing goes on with it, here or later. */
+	get endedByPerson(): boolean {
+		return this.personEnded;
+	}
+	/** This host is stopping: nothing queued starts another run here. */
+	get cutByThisHost(): boolean {
+		return this.cutHere;
+	}
+	/** Whether the restored records show the restored run over: its idle record, its answer, or an abort nothing cut. */
+	readonly restoredRunOver: boolean;
 	lastTurnEnd: DurableTurnEnd | undefined;
 
-	constructor(persistence: LifecyclePersistence) {
+	/** `entries` is read here only: the restoration history is not kept for the session's life (senpi#7603). */
+	constructor(persistence: LifecyclePersistence, entries: readonly SessionEntry[]) {
 		this.persistence = persistence;
 		let restored: LifecycleRecord | undefined;
-		for (const entry of persistence.entries) {
+		for (const entry of entries) {
 			if (entry.type !== "custom" || entry.customType !== "session-lifecycle") continue;
 			const parsed = readLifecycleRecord(entry.data);
 			if (parsed?.sessionId === persistence.sessionId && (!restored || parsed.seq > restored.seq)) restored = parsed;
@@ -62,10 +88,22 @@ export class LifecycleLedger {
 					rootSessionId: spawnedBy?.rootSessionId ?? persistence.sessionId,
 					...(spawnedBy ? { parentSessionId: spawnedBy.parentSessionId, taskId: spawnedBy.taskId } : {}),
 				};
+		this.current = { ...this.current, activityRevision: { instanceId: this.activityInstanceId, revision: 0 } };
 		this.attention = new LifecycleAttention(persistence.sessionId, restored);
 		this.sealed = restored?.epochSealed ?? false;
 		this.runId = restored?.runId;
-		this.interrupted = restored?.interrupted === true || (restored?.runActive === true && !this.sealed);
+		const runEnd =
+			restored?.runId !== undefined && restored.runId === persistence.runEnd?.runId ? persistence.runEnd : undefined;
+		const end = runEnd?.end;
+		const answered = end === "answered" || (end === "truncated" && restored?.compacting !== true);
+		// A run recorded active is interrupted only when the transcript holds no end of it (senpi#7016). A failure the run
+		// did not live to retry or report is one for the person who asked; a lane nobody asked goes on with its next wake.
+		const unsettled = end === undefined || end === "overflowed" || (end === "failed" && runEnd?.person === true);
+		// A run recorded interrupted stays so over the abort that cut it, never over an answer that landed after that record.
+		this.interrupted =
+			!answered && (restored?.interrupted === true || (restored?.runActive === true && !this.sealed && unsettled));
+		this.restoredRunOver = !this.interrupted && (end !== undefined || restored?.runActive === false);
+		this.restoredCompacting = this.interrupted && restored?.compacting === true;
 		this.goalCompleted = restored?.completedGoalId;
 		this.runCompleted = restored?.completedRunId;
 		this.lastTurnEnd = restored?.lastTurnEnd;
@@ -86,6 +124,11 @@ export class LifecycleLedger {
 		this.current = { ...this.current, restoring: false };
 	}
 
+	/** Whether a human input is written at once (an open epoch) rather than carried by the next epoch's opening record. */
+	get writesHumanInputAtOnce(): boolean {
+		return this.runActive || !(this.sealed || this.current.epoch === 0);
+	}
+
 	humanInput(at: string): void {
 		this.request = undefined;
 		const { settleDecision: _decision, ...current } = this.current;
@@ -99,19 +142,63 @@ export class LifecycleLedger {
 		};
 		// Input that opens a new epoch is recorded by that epoch's opening record (senpi#3980). Input into an
 		// open epoch is written at once: it must supersede a standing settle request durably.
-		if (!this.runActive && (this.sealed || current.epoch === 0)) {
+		if (!this.writesHumanInputAtOnce) {
 			this.current = next;
 			this.unwritten = true;
 		} else if (!this.write(next, true)) this.admissionWriteFailed = true;
 	}
 
+	/** Written before the abort it explains, so no process end between the two loses the run. */
+	beginCompacting(kind: "paused" | "retry"): void {
+		if (this.runId === undefined || this.endedByPerson || (kind === "retry" && !this.runActive)) return;
+		if (this.compacting === kind) return;
+		this.compacting = kind;
+		this.checkpoint();
+	}
+
+	/** Nothing continues the compacted run any more. */
+	dropCompacting(kind: "paused" | "retry"): void {
+		if (this.compacting !== kind) return;
+		this.compacting = undefined;
+		this.checkpoint();
+	}
+
+	/**
+	 * Written before the abort settles: a process that ends in between never leaves the run to be continued. `continues`:
+	 * the restored cut run is on its way to its continuation. A cut run that only waits for a person is left as it is.
+	 * Whether this call ended a run.
+	 */
+	endRunByPerson(continues: boolean): boolean {
+		if (this.endedByPerson) return false;
+		if (!this.runActive && this.compacting === undefined && !this.cutHere && !continues) return false;
+		this.personEnded = true;
+		this.compacting = undefined;
+		this.restoredCompacting = false;
+		this.interrupted = false;
+		this.checkpoint();
+		return true;
+	}
+
+	/** The host stops with the run unfinished; a run a person ended is not cut. */
+	cutRun(): void {
+		if (this.endedByPerson) return;
+		this.interrupted = true;
+		this.cutHere = true;
+		this.checkpoint();
+	}
+
 	startRun(origin: "human" | "automatic"): void {
 		this.lastTurnEnd = undefined;
+		this.compacting = undefined;
+		this.restoredCompacting = false;
+		this.personEnded = false;
+		this.cutHere = false;
 		this.openEpoch(origin);
 		// The previous run's stop never describes this one (senpi#3864).
 		const { lastStop: _lastStop, ...current } = this.current;
 		this.current = current;
 		this.runId = crypto.randomUUID();
+		this.current = { ...this.current, runId: this.runId };
 		this.runActive = true;
 		this.admissionWriteFailed = false;
 		// A new run is unsaved state even inside an open epoch: recompute() treats records that differ only in runActive
@@ -172,6 +259,7 @@ export class LifecycleLedger {
 		readonly holds: readonly LifecycleHold[];
 		readonly failure?: SessionLifecycle["failure"];
 		readonly lastStop?: SessionLifecycle["lastStop"];
+		readonly activity?: SessionLifecycle["activity"];
 	}): void {
 		if (input.holds.length > 0 || input.state === "failed") this.request = undefined;
 		const terminal = input.state === "done" || input.state === "failed";
@@ -181,6 +269,7 @@ export class LifecycleLedger {
 			failure: _failure,
 			settleDecision: _decision,
 			lastStop: _lastStop,
+			activity: _activity,
 			...base
 		} = this.current;
 		const now = new Date().toISOString();
@@ -215,6 +304,7 @@ export class LifecycleLedger {
 				: {}),
 			...(input.state === "failed" && input.failure ? { failure: input.failure } : {}),
 			...(input.lastStop ? { lastStop: input.lastStop } : {}),
+			...(input.activity ? { activity: input.activity } : {}),
 			...(input.state === "done" && standingRequest
 				? {
 						settleDecision: this.current.settleDecision ?? { decisionId: crypto.randomUUID() },
@@ -229,9 +319,33 @@ export class LifecycleLedger {
 			// Input changes during session_start are collected, but cannot publish.
 			return;
 		}
-		if (this.current.persisted && equivalent(this.current, next)) return;
+		const sameActivity = JSON.stringify(this.current.activity) === JSON.stringify(next.activity);
+		// An unchanged lifecycle writes nothing; an unwritten revision waits for the record that carries it (senpi#3980).
+		if (this.current.persisted && sameActivity && equivalent(this.current, next)) return;
+		// Activity alone only emits, also while custody writes fail. Pending run/epoch state and a failed
+		// lifecycle write retain the ordinary durable path: activity cannot consume or clear that work.
+		if (!sameActivity && !this.unwritten && !this.writeFailed && equivalent(this.current, next)) {
+			this.current = {
+				...next,
+				activityRevision: {
+					instanceId: this.activityInstanceId,
+					revision: (this.current.activityRevision?.revision ?? 0) + 1,
+				},
+			};
+			this.persistence.emit({
+				type: "session_lifecycle",
+				sessionId: this.persistence.sessionId,
+				lifecycle: this.current,
+			});
+			return;
+		}
 		// A brand-new idle session has no completed work epoch to announce.
 		if (terminal && base.epoch === 0) {
+			// A pre-turn pause was already durable. Retire that snapshot without announcing completion.
+			if (this.current.state === "paused") {
+				this.write(next, false);
+				return;
+			}
 			this.current = next;
 			return;
 		}
@@ -248,15 +362,22 @@ export class LifecycleLedger {
 	}
 
 	private write(snapshot: SessionLifecycle, emit: boolean): boolean {
-		const next = { ...snapshot, seq: this.current.seq + 1, persisted: true };
+		const next = {
+			...snapshot,
+			seq: this.current.seq + 1,
+			persisted: true,
+			activityRevision: { instanceId: this.activityInstanceId, revision: 0 },
+		};
+		const { activity: _activity, activityRevision: _activityRevision, ...durable } = next;
 		const record: LifecycleRecord = {
-			...next,
+			...durable,
 			sessionId: this.persistence.sessionId,
 			attentionSeq: this.attention.attentionSeq,
 			synthetic: this.attention.synthetic,
 			epochSealed: this.sealed,
-			runActive: this.runActive,
-			interrupted: this.interrupted,
+			runActive: this.runActive && !this.endedByPerson,
+			interrupted: this.interrupted || this.compacting !== undefined,
+			...(this.compacting === undefined && !this.restoredCompacting ? {} : { compacting: true as const }),
 			...(this.lastTurnEnd ? { lastTurnEnd: this.lastTurnEnd } : {}),
 			...(this.goalCompleted ? { completedGoalId: this.goalCompleted } : {}),
 			...(this.runCompleted ? { completedRunId: this.runCompleted } : {}),
@@ -267,9 +388,11 @@ export class LifecycleLedger {
 		try {
 			this.persistence.append(record);
 			this.current = next;
+			this.writeFailed = false;
 		} catch (error) {
 			if (!(error instanceof Error)) throw error;
 			this.current = { ...next, persisted: false, selfSettleEligible: false };
+			this.writeFailed = true;
 		}
 		if (emit && !this.current.restoring)
 			this.persistence.emit({
@@ -299,6 +422,7 @@ function wireSnapshot(record: LifecycleRecord): SessionLifecycle {
 	const {
 		sessionId: _sessionId,
 		interrupted: _interrupted,
+		compacting: _compacting,
 		completedGoalId: _goal,
 		completedRunId: _completedRun,
 		lastTurnEnd: _lastTurnEnd,
@@ -306,7 +430,6 @@ function wireSnapshot(record: LifecycleRecord): SessionLifecycle {
 		synthetic: _synthetic,
 		epochSealed: _sealed,
 		settleRequest: _request,
-		runId: _runId,
 		runActive: _runActive,
 		...snapshot
 	} = record;

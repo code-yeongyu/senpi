@@ -5,6 +5,7 @@ import {
 	isClassifierRefusal,
 	isCursorExecResolved,
 	readProviderDiagnostic,
+	sanitizeProviderErrorMessage,
 	type ToolResultMessage,
 } from "@earendil-works/pi-ai";
 import { isOAuthRefreshUnavailableError } from "@earendil-works/pi-ai/utils/oauth-refresh-error";
@@ -21,6 +22,25 @@ const EMPTY_USAGE = {
 } satisfies AssistantMessage["usage"];
 
 type TerminalAssistantMessageEvent = Extract<AssistantMessageEvent, { type: "done" | "error" }>;
+
+/**
+ * The reason a session passes when its compaction stops the running turn to rebuild the context. The terminal message
+ * carries `abortSource: "compaction"` and this neutral text; it claims no resume, which only an admitted continuation
+ * shows (senpi#4172).
+ */
+export class CompactionAbortError extends Error {
+	constructor() {
+		super("Paused to compact the conversation");
+		this.name = "CompactionAbortError";
+	}
+}
+
+/** The `abortSource` an abort reason owns: the provider retry watchdog, or the session's compaction. */
+export function ownedAbortSource(error: unknown): { abortSource: "provider" | "compaction" } | Record<string, never> {
+	if (error instanceof ProviderRetryWatchdogAbortError) return { abortSource: "provider" };
+	if (error instanceof CompactionAbortError) return { abortSource: "compaction" };
+	return {};
+}
 
 export class ProviderRetryWatchdogAbortError extends Error {
 	readonly providerCause: string;
@@ -94,7 +114,7 @@ export function createTerminalFailureAssistantMessage(
 ): AssistantMessage {
 	const errorMessage = error instanceof Error ? error.message : String(error);
 	const providerDiagnostic = reason === "error" ? readProviderDiagnostic(error) : undefined;
-	return {
+	const message: AssistantMessage = {
 		role: "assistant",
 		content: partialMessage?.content ?? [{ type: "text", text: "" }],
 		api: partialMessage?.api ?? model.api,
@@ -117,9 +137,12 @@ export function createTerminalFailureAssistantMessage(
 		stopReason: reason,
 		errorMessage: errorMessage || (reason === "aborted" ? "Request was aborted" : "Error"),
 		...(providerDiagnostic === undefined ? {} : { providerDiagnostic }),
-		...(error instanceof ProviderRetryWatchdogAbortError ? { abortSource: "provider" as const } : {}),
+		...ownedAbortSource(error),
 		timestamp: partialMessage?.timestamp ?? Date.now(),
 	};
+	// A thrown provider error never passed the stream boundary: classify and redact it the same way (senpi#4282).
+	sanitizeProviderErrorMessage(message);
+	return message;
 }
 
 export function normalizeTerminalAssistantMessage(

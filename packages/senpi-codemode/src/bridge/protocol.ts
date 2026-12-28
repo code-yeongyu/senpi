@@ -8,6 +8,7 @@ import {
 	kernelMemoryReportSchema,
 	kernelMemoryThresholdsSchema,
 } from "./memory-protocol.ts";
+import { describeBridgeValidationError } from "./protocol-validation.ts";
 
 export const BRIDGE_FRAME_MAX_BYTES = 10 * 1024 * 1024;
 
@@ -16,6 +17,13 @@ const bridgeErrorSchema = Type.Object({
 	message: Type.String(),
 	stack: Type.Optional(Type.String()),
 	code: Type.Optional(Type.String()),
+	permissionRule: Type.Optional(
+		Type.Object({
+			permission: Type.String(),
+			pattern: Type.String(),
+			layer: Type.String(),
+		}),
+	),
 });
 
 const statusEventSchema = Type.Object({ op: Type.String() }, { additionalProperties: true });
@@ -34,13 +42,27 @@ const hostToKernelMessageSchema = Type.Union([
 		sessionId: Type.String({ minLength: 1 }),
 		connection: connectionConfigSchema,
 		sessionEnv: Type.Optional(Type.Record(Type.String(), Type.String())),
+		/** Worker-thread JS kernels: host names the worker's env copy drops, and values it sets (senpi#5635). */
+		removedEnv: Type.Optional(Type.Array(Type.String({ minLength: 1 }))),
+		inheritedSet: Type.Optional(Type.Record(Type.String(), Type.String())),
 		kernelGeneration: Type.Optional(Type.Integer({ minimum: 1 })),
 		hostToolNames: Type.Optional(Type.Array(Type.String({ minLength: 1 }))),
 		foreignLanguageNames: Type.Optional(Type.Array(Type.String({ minLength: 1 }))),
 		memory: Type.Optional(kernelMemoryThresholdsSchema),
+		/** JS kernels: the kill guard's judge module (imported by URL in the worker) and the agent host's pid (senpi#5349). */
+		killGuard: Type.Optional(
+			Type.Object({ moduleUrl: Type.String({ minLength: 1 }), agentPid: Type.Integer({ minimum: 1 }) }),
+		),
 	}),
 	Type.Object({
 		type: Type.Literal("run"),
+		modelEnv: Type.Optional(
+			Type.Object({
+				PI_PROVIDER: Type.Optional(Type.String()),
+				PI_MODEL: Type.Optional(Type.String()),
+				PI_REASONING_LEVEL: Type.Optional(Type.String()),
+			}),
+		),
 		cellId: Type.String({ minLength: 1 }),
 		code: Type.String(),
 		timeoutMs: Type.Optional(Type.Integer({ minimum: 1 })),
@@ -48,6 +70,8 @@ const hostToKernelMessageSchema = Type.Union([
 		envRoot: Type.Optional(Type.String()),
 		/** The file a `%load` cell runs; the runner compiles under its name and imports beside it. */
 		sourceFile: Type.Optional(Type.String({ minLength: 1 })),
+		/** The run's bridge secret; the kernel attaches it to the cell's `/call` requests (see `EvalKernelRunInput`). */
+		bridgeCellToken: Type.Optional(Type.String({ minLength: 1 })),
 		/** Python only: active tool globals to install before the cell and deactivated ones to remove. */
 		preludes: Type.Optional(
 			Type.Object({
@@ -77,6 +101,13 @@ const hostToKernelMessageSchema = Type.Union([
 	Type.Object({
 		type: Type.Literal("close"),
 	}),
+	/**
+	 * JS only, sent only with no cell running or queued: the kernel stops holding its event loop open for the host. With
+	 * nothing else alive in it the runtime ends the kernel; otherwise the kernel answers `retire-declined` and stays.
+	 */
+	Type.Object({
+		type: Type.Literal("retire-offer"),
+	}),
 	/** JS only: the kernel's private port to the main-thread Bun.WebView service, sent in the transfer list. */
 	Type.Object({
 		type: Type.Literal("webview-port"),
@@ -100,7 +131,7 @@ const hostToKernelMessageSchema = Type.Union([
  */
 const kernelStateSchema = Type.Union([Type.Literal("lost"), Type.Literal("restarted"), Type.Literal("not-run")]);
 
-/** Python results: the user globals defined after the cell, so a notice can name what a lost kernel took with it. */
+/** Kernel results: the user globals defined after the cell, so a notice can name what a lost kernel took with it. */
 const resultGlobalsSchema = {
 	globalCount: Type.Optional(Type.Integer({ minimum: 0 })),
 	globalNames: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { maxItems: 64 })),
@@ -121,6 +152,7 @@ const kernelToHostMessageSchema = Type.Union([
 	}),
 	Type.Object({
 		type: Type.Literal("tool-call"),
+		cellToken: Type.Optional(Type.String({ minLength: 1 })),
 		callId: Type.String({ minLength: 1 }),
 		toolName: Type.String({ minLength: 1 }),
 		args: Type.Unknown(),
@@ -139,6 +171,8 @@ const kernelToHostMessageSchema = Type.Union([
 		/** Host-set: the bracketed notice that this cell ran on a kernel restarted after its interpreter died. */
 		notice: Type.Optional(Type.String()),
 		kernelState: Type.Optional(kernelStateSchema),
+		/** Host-set: up to 50 user global names lost when the previous kernel ended. */
+		lostGlobals: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { maxItems: 50 })),
 	}),
 	Type.Object({
 		type: Type.Literal("result"),
@@ -150,8 +184,11 @@ const kernelToHostMessageSchema = Type.Union([
 		...resultGlobalsSchema,
 		notice: Type.Optional(Type.String()),
 		kernelState: Type.Optional(kernelStateSchema),
+		lostGlobals: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { maxItems: 50 })),
 	}),
 	Type.Object({ type: Type.Literal("closed") }),
+	/** JS/Python: the answer to `retire-offer` when globals or live work remain in the kernel; it stays, state intact. */
+	Type.Object({ type: Type.Literal("retire-declined") }),
 	Type.Object({ type: Type.Literal("webview-connect"), requestId: Type.String({ minLength: 1 }) }),
 	...kernelToolKernelToHostSchemas,
 	...kernelMemoryQueryKernelToHostSchemas,
@@ -163,6 +200,7 @@ export type EvalStatusEvent = { op: string } & Record<string, unknown>;
 export type BridgeError = Static<typeof bridgeErrorSchema>;
 export type BridgeConnectionConfig = Static<typeof connectionConfigSchema>;
 export type HostToKernelMessage = Static<typeof hostToKernelMessageSchema>;
+export type ModelEnvironment = NonNullable<Extract<HostToKernelMessage, { type: "run" }>["modelEnv"]>;
 type KernelToHostMessageSchema = Static<typeof kernelToHostMessageSchema>;
 type BridgeMessageSchema = Static<typeof bridgeMessageSchema>;
 export type KernelToHostMessage =
@@ -253,8 +291,7 @@ export function validateBridgeMessage(value: unknown): BridgeMessageDecodeResult
 	if (Value.Check(bridgeMessageSchema, value)) {
 		return { ok: true, message: value };
 	}
-	const firstError = Value.Errors(bridgeMessageSchema, value)[0];
-	const message = firstError ? `Invalid bridge message: ${firstError.message}` : "Invalid bridge message";
+	const message = describeBridgeValidationError(bridgeMessageSchema, value);
 	return { ok: false, error: { code: "invalid_message", message } };
 }
 

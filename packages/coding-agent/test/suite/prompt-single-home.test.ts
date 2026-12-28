@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { buildBashTimeoutPrompt } from "../../src/core/extensions/builtin/bash-timeout/timeout.ts";
 import { buildContinuationPrompt } from "../../src/core/extensions/builtin/goal/prompt.ts";
 import { registerGoalTools } from "../../src/core/extensions/builtin/goal/tool-registration.ts";
 import { buildTerminalPromptSection } from "../../src/core/extensions/builtin/terminal/prompt.ts";
-import { TASK_MANAGEMENT_SECTION, TODO_TOOL_DESCRIPTION } from "../../src/core/extensions/builtin/todotools/prompt.ts";
+import {
+	FULL_TASK_MANAGEMENT_SECTION,
+	TASK_MANAGEMENT_SECTION,
+	TODO_TOOL_DESCRIPTION,
+} from "../../src/core/extensions/builtin/todotools/prompt.ts";
 import type { ExtensionAPI } from "../../src/core/extensions/types.ts";
 
 function registeredToolDescriptions(): Map<string, string> {
@@ -33,14 +36,19 @@ function surfacesContaining(surfaces: Record<string, string>, needle: RegExp): s
 }
 
 describe("prompt surfaces render each stance in exactly one home", () => {
-	it("the todo operations table lives in the tool description, not in the Task_Management section", () => {
+	it("the todo call forms and rules live in the tool description, not in the Task_Management sections", () => {
 		// given
-		const surfaces = { toolDescription: TODO_TOOL_DESCRIPTION, taskManagementSection: TASK_MANAGEMENT_SECTION };
+		const surfaces = {
+			toolDescription: TODO_TOOL_DESCRIPTION,
+			taskManagementSection: TASK_MANAGEMENT_SECTION,
+			fullTaskManagementSection: FULL_TASK_MANAGEMENT_SECTION,
+		};
 
 		// then
 		expect(TASK_MANAGEMENT_SECTION).not.toContain(TODO_TOOL_DESCRIPTION);
-		expect(surfacesContaining(surfaces, /^\| op \|/m)).toEqual(["toolDescription"]);
-		expect(surfacesContaining(surfaces, /^## Anatomy/m)).toEqual(["toolDescription"]);
+		expect(surfacesContaining(surfaces, /^## Calls/m)).toEqual(["toolDescription"]);
+		expect(surfacesContaining(surfaces, /^## Rules/m)).toEqual(["toolDescription"]);
+		expect(surfacesContaining(surfaces, /gets none/)).toEqual(["toolDescription"]);
 	});
 
 	it("the goal audits live in the continuation prompt; update_goal states only what it enforces", () => {
@@ -65,18 +73,13 @@ describe("prompt surfaces render each stance in exactly one home", () => {
 		expect(surfacesContaining(surfaces, /three goal turns/)).toEqual(["continuation", "updateGoal"]);
 	});
 
-	it("the waiting doctrine lives in the terminal section; the timeout policy covers timeouts only", () => {
+	it("the terminal section is the one home of the waiting doctrine and the timeout facts (senpi#5335)", () => {
 		// given
-		const timeoutPolicy = buildBashTimeoutPrompt(
-			{ defaultSeconds: 1800, maxSeconds: 1800 },
-			{ foregroundWindowSeconds: 60 },
-		);
-		const surfaces = { timeoutPolicy, terminalSection: buildTerminalPromptSection({ evalOnly: false }) };
+		const terminalSection = buildTerminalPromptSection({ evalOnly: false });
 
 		// then
-		expect(surfacesContaining(surfaces, /monitor\(/)).toEqual(["terminalSection"]);
-		expect(timeoutPolicy).not.toMatch(/\bpoll|\bsleep\b/i);
-		expect(surfacesContaining(surfaces, /run_in_background/)).toEqual(["terminalSection"]);
-		expect(timeoutPolicy).toContain("kill deadline");
+		expect(terminalSection).toMatch(/monitor\(/);
+		expect(terminalSection).toContain("run_in_background");
+		expect(terminalSection).toContain("kill deadline");
 	});
 });

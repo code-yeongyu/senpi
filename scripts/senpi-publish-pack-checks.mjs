@@ -1,5 +1,6 @@
 import { ownedRegistryAliases } from "./prepare-senpi-publish-manifest.mjs";
 import { isUnpublishedForkPackage } from "./registry-packages.mjs";
+import { assertShellDependencies, readShellPin } from "./shell-pin.mjs";
 
 const SUPPORTED_NATIVE_PREBUILD_TARGETS = [
 	"darwin-arm64",
@@ -19,7 +20,19 @@ export function nativePrebuildTarget(platform = process.platform, arch = process
 }
 
 // Each native workspace vendors its host prebuild under its own file name.
-const NATIVE_PREBUILD_FILE_NAMES = new Map([["@earendil-works/pi-pty", (target) => `senpi_pty.${target}.node`]]);
+const NATIVE_PREBUILD_FILE_NAMES = new Map([
+	["@earendil-works/pi-pty", (target) => `senpi_pty.${target}.node`],
+	// The grep tool's native engine; without it every grep runs the rg fallback (senpi#3513).
+	["@code-yeongyu/senpi", (target) => `senpi_grep.${target}.node`],
+]);
+
+function assertSupportedTargets(targets) {
+	for (const target of targets) {
+		if (!SUPPORTED_NATIVE_PREBUILD_TARGETS.includes(target)) {
+			throw new Error(`Unsupported native prebuild target: ${target}`);
+		}
+	}
+}
 
 export function nativePrebuildFile(target, packageName) {
 	const fileName = NATIVE_PREBUILD_FILE_NAMES.get(packageName);
@@ -44,9 +57,10 @@ const publishedWorkspaceRequiredFiles = new Map([
 	["@earendil-works/pi-pty", ["package.json", "dist/index.js", "native/index.js"]],
 	["@earendil-works/pi-tui", ["package.json", "dist/index.js"]],
 	["@earendil-works/pi-telemetry", ["package.json", "dist/index.js"]],
+	["@earendil-works/pi-realm-registry", ["package.json", "dist/index.js"]],
 	[
 		"@code-yeongyu/senpi-codemode",
-		["package.json", "src/index.ts", "src/kernels/py/prelude.py", "README.md", "CHANGELOG.md", "LICENSE"],
+		["package.json", "src/index.ts", "src/kernels/py/prelude.py", "src/kernels/js/kill-guard.mjs", "jiti-transforms.br", "README.md", "CHANGELOG.md", "LICENSE"],
 	],
 ]);
 
@@ -77,11 +91,7 @@ function assertNoSourcemaps(filePaths, packageName) {
 
 export function assertPublishedWorkspacePackFiles(packed, sourcePackageName, options = {}) {
 	const requiredNativePrebuildTargets = options.requiredNativePrebuildTargets ?? [];
-	for (const target of requiredNativePrebuildTargets) {
-		if (!SUPPORTED_NATIVE_PREBUILD_TARGETS.includes(target)) {
-			throw new Error(`Unsupported native prebuild target: ${target}`);
-		}
-	}
+	assertSupportedTargets(requiredNativePrebuildTargets);
 	const check = publishedWorkspacePackageChecks().find(
 		(candidate) => candidate.packageName === sourcePackageName,
 	);
@@ -114,10 +124,62 @@ export function assertPublishedWorkspacePackFiles(packed, sourcePackageName, opt
 	}
 }
 
-const vendoredRequiredFiles = ["vendor/pi-client/index.js", "vendor/pi-client/index.d.ts", "vendor/pi-protocol/index.js", "vendor/pi-protocol/index.d.ts"];
+const vendoredRequiredFiles = [
+	"vendor/pi-client/index.js",
+	"vendor/pi-client/index.d.ts",
+	"vendor/pi-protocol/index.js",
+	"vendor/pi-protocol/index.d.ts",
+	"vendor/senpi-machine-ops/index.js",
+	"vendor/senpi-machine-ops/index.d.ts",
+	"vendor/senpi-machine-ops/process/in-process-holder.js",
+];
 
-export function assertSenpiPackedWorkspaceFiles(packed, manifest) {
+// The Windows socket-secret bridge has no fallback (sisyphuslabs/omo-desktop-app#4199): a publish that names its
+// targets must ship every one of them, the best-effort arm64 build included.
+const SOCKET_SECRET_BRIDGE_TARGETS = ["win32-arm64", "win32-x64"];
+
+export function socketSecretBridgeFile(target) {
+	if (!SOCKET_SECRET_BRIDGE_TARGETS.includes(target)) {
+		throw new Error(`Unsupported socket-secret bridge target: ${target}`);
+	}
+	return `native/socket-secret/prebuilds/${target}/senpi_socket_secret.${target}.node`;
+}
+
+// JavaScript under dist/ that ships as data, read from disk as text by the HTML export (config.ts getExportTemplateDir).
+const SHIPPED_JS_ASSETS = /^dist\/core\/export-html\/(?:template\.js$|vendor\/)/;
+
+/**
+ * One copy of the code per install: the package's JavaScript is the bundle, and the per-file tree it is built from ships
+ * only its declarations. Every `exports` target must be in the tarball, so a subpath cannot point at a file that was
+ * left out.
+ */
+function assertSenpiShipsOneCopy(filePaths, manifest) {
+	const perFile = [...filePaths].filter(
+		(path) => path.startsWith("dist/") && path.endsWith(".js") && !path.startsWith("dist/bundle/") && !SHIPPED_JS_ASSETS.test(path),
+	);
+	if (perFile.length > 0) {
+		throw new Error(
+			`senpi package tarball must not ship the per-file JavaScript tree (found ${perFile.length}, e.g. ${perFile.slice(0, 3).join(", ")}); its entries load dist/bundle/.`,
+		);
+	}
+	const targets = Object.values(manifest.exports ?? {}).flatMap((conditions) => Object.values(conditions));
+	const missing = targets.map((target) => target.replace(/^\.\//, "")).filter((target) => !filePaths.has(target));
+	if (missing.length > 0) {
+		throw new Error(`senpi package tarball is missing exported files: ${missing.join(", ")}`);
+	}
+}
+
+export function assertSenpiPackedWorkspaceFiles(packed, manifest, options = {}) {
+	const requiredNativePrebuildTargets = options.requiredNativePrebuildTargets ?? [];
+	assertSupportedTargets(requiredNativePrebuildTargets);
 	const filePaths = packedFilePaths(packed);
+	assertSenpiShipsOneCopy(filePaths, manifest);
+	const missingBridges = (options.requiredSocketSecretTargets ?? [])
+		.map((target) => socketSecretBridgeFile(target))
+		.filter((path) => !filePaths.has(path));
+	if (missingBridges.length > 0) {
+		throw new Error(`senpi package tarball is missing the socket-secret bridge: ${missingBridges.join(", ")}. Stage packages/coding-agent/native/socket-secret/prebuilds/<target>/ before publishing.`);
+	}
 	// The tarball ships no dependency tree: every runtime dependency is a registry edge.
 	const shippedNodeModules = [...filePaths].find((path) => path === "node_modules" || path.startsWith("node_modules/") || path.includes("/node_modules/"));
 	if (shippedNodeModules) {
@@ -138,6 +200,7 @@ export function assertSenpiPackedWorkspaceFiles(packed, manifest) {
 	if (unpublished.length > 0) {
 		throw new Error(`senpi package manifest declares packages that are never published, which bun cannot install (senpi#2141): ${unpublished.join(", ")}`);
 	}
+	assertShellDependencies(manifest, readShellPin().published, "senpi package manifest");
 	const unaliased = declared.filter(([name, spec]) => ownedRegistryAliases.has(name) && !spec.startsWith(`npm:${ownedRegistryAliases.get(name)}@`));
 	if (unaliased.length > 0) {
 		throw new Error(`senpi package manifest must reach fork workspaces through their published aliases: ${unaliased.map(([name, spec]) => `${name}=${spec}`).join(", ")}`);
@@ -145,5 +208,13 @@ export function assertSenpiPackedWorkspaceFiles(packed, manifest) {
 	const missing = vendoredRequiredFiles.filter((path) => !filePaths.has(path));
 	if (missing.length > 0) {
 		throw new Error(`senpi package tarball is missing vendored workspace files: ${missing.join(", ")}`);
+	}
+	// A publish that names its release-built targets must ship each one's grep addon, or that platform's grep runs
+	// the rg fallback (senpi#3513).
+	const missingGrep = requiredNativePrebuildTargets
+		.map((target) => nativePrebuildFile(target, "@code-yeongyu/senpi"))
+		.filter((path) => !filePaths.has(path));
+	if (missingGrep.length > 0) {
+		throw new Error(`senpi package tarball is missing native grep prebuilds: ${missingGrep.join(", ")}. Stage packages/coding-agent/native/prebuilds/<target>/ before publishing.`);
 	}
 }

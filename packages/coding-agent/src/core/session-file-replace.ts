@@ -11,6 +11,10 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { captureAndCloseFileIdentity } from "./session-file-identity.ts";
+import type { FileIdentity } from "./session-transcript-journal.ts";
+
+type CaptureIdentity = (identity: Promise<FileIdentity | undefined>) => void;
 
 /** Directory fsync is not a supported operation here; the rename itself already happened. */
 const UNSUPPORTED_DIRECTORY_SYNC = new Set(["EINVAL", "ENOTSUP", "EOPNOTSUPP", "EISDIR"]);
@@ -21,6 +25,7 @@ const DIRECTORY_NOT_WRITABLE = new Set(["EACCES", "EPERM", "EROFS"]);
 type ReplaceTarget = {
 	readonly path: string;
 	readonly mode: number | undefined;
+	readonly size?: number;
 };
 
 function errnoCode(error: unknown): string | undefined {
@@ -31,36 +36,41 @@ function errnoCode(error: unknown): string | undefined {
 function resolveTarget(filePath: string): ReplaceTarget {
 	try {
 		const path = realpathSync(filePath);
-		return { path, mode: statSync(path).mode & 0o7777 };
+		const stat = statSync(path);
+		return { path, mode: stat.mode & 0o7777, size: stat.size };
 	} catch (error) {
 		if (errnoCode(error) === "ENOENT") return { path: filePath, mode: undefined };
 		throw error;
 	}
 }
 
-function openTemp(tempPath: string): number | undefined {
+export class SessionStagingError extends Error {
+	readonly code: string;
+
+	constructor(code: string, cause: unknown) {
+		super("Cannot stage a session rewrite. Reopen after restoring directory write access.", { cause });
+		this.name = "SessionStagingError";
+		this.code = code;
+	}
+}
+
+function openTemp(tempPath: string): number {
 	try {
 		return openSync(tempPath, "wx");
 	} catch (error) {
 		const code = errnoCode(error);
-		if (code !== undefined && DIRECTORY_NOT_WRITABLE.has(code)) return undefined;
+		if (code !== undefined && DIRECTORY_NOT_WRITABLE.has(code)) throw new SessionStagingError(code, error);
 		throw error;
 	}
 }
 
-/** The pre-atomic rewrite, kept for a writable file in a directory that takes no new entries. */
-function rewriteInPlace(path: string, chunks: Iterable<string>): void {
-	const fd = openSync(path, "w");
-	try {
-		for (const chunk of chunks) {
-			writeFileSync(fd, chunk);
-		}
-	} finally {
-		closeSync(fd);
-	}
-}
-
-function writeDurably(fd: number, chunks: Iterable<string>, mode: number | undefined): void {
+function writeDurably(
+	fd: number,
+	chunks: Iterable<string | Uint8Array>,
+	mode: number | undefined,
+	path: string,
+	capture?: CaptureIdentity,
+): void {
 	try {
 		if (mode !== undefined) fchmodSync(fd, mode);
 		for (const chunk of chunks) {
@@ -68,7 +78,8 @@ function writeDurably(fd: number, chunks: Iterable<string>, mode: number | undef
 		}
 		fsyncSync(fd);
 	} finally {
-		closeSync(fd);
+		if (capture) capture(captureAndCloseFileIdentity(fd, path));
+		else closeSync(fd);
 	}
 }
 
@@ -92,19 +103,29 @@ function syncDirectory(directory: string): void {
  * MOVEFILE_REPLACE_EXISTING), then the directory entry is fsynced where supported.
  * A failure before the rename leaves the original byte-identical, removes the temp
  * file, and rethrows; if the temp file cannot be removed either, both errors surface.
- * When the directory refuses the temp file (EACCES/EPERM/EROFS) the file is rewritten
- * in place as before, so a writable file in a read-only directory still migrates.
+ * If the directory refuses staging, the caller can defer migration. Never truncate the original.
  */
-export function replaceFileAtomically(filePath: string, chunks: Iterable<string>): void {
+export function replaceFileAtomically(
+	filePath: string,
+	chunks: Iterable<string | Uint8Array>,
+	capture?: CaptureIdentity,
+	expectedSize?: number,
+): void {
+	let identity: Promise<FileIdentity | undefined> | undefined;
+	const captured: CaptureIdentity | undefined = capture
+		? (value) => {
+				identity = value;
+			}
+		: undefined;
 	const target = resolveTarget(filePath);
+	if (expectedSize !== undefined) {
+		if ((target.size ?? 0) !== expectedSize) throw new Error("Session changed before replacement; reopen it");
+		if (target.mode !== undefined && (target.mode & 0o222) === 0) throw new SessionStagingError("EACCES", undefined);
+	}
 	const tempPath = join(dirname(target.path), `.${basename(target.path)}.${randomUUID()}.tmp`);
 	const tempFd = openTemp(tempPath);
-	if (tempFd === undefined) {
-		rewriteInPlace(target.path, chunks);
-		return;
-	}
 	try {
-		writeDurably(tempFd, chunks, target.mode);
+		writeDurably(tempFd, chunks, target.mode, filePath, captured);
 		renameSync(tempPath, target.path);
 	} catch (error) {
 		try {
@@ -117,5 +138,12 @@ export function replaceFileAtomically(filePath: string, chunks: Iterable<string>
 		}
 		throw error;
 	}
-	syncDirectory(dirname(target.path));
+	if (identity) capture?.(identity);
+	try {
+		syncDirectory(dirname(target.path));
+	} catch (cause) {
+		throw Object.assign(new Error("Session replacement committed but directory sync failed", { cause }), {
+			committed: true,
+		});
+	}
 }

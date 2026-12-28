@@ -1,5 +1,7 @@
 import type { Credential } from "@earendil-works/pi-ai";
+import { stampLogin } from "@earendil-works/pi-ai/auth/pool/login-id";
 import { accountLabel } from "@earendil-works/pi-ai/auth/pool/slots";
+import { describeAccountBlock } from "../../../credential-account-status.ts";
 import type { ExtensionAPI, ExtensionCommandContext } from "../../types.ts";
 import { emitProviderAccountsChanged } from "../anthropic-subscription/account-events.ts";
 import {
@@ -35,7 +37,7 @@ import {
 
 /** Injectable seams; every default resolves real on-disk state at invocation time. */
 export type CursorCliAccountCommandDeps = {
-	readonly loadSettings?: (cwd: string) => CursorCliOauthProviderSettings;
+	readonly loadSettings?: (cwd: string, projectTrusted: boolean) => CursorCliOauthProviderSettings;
 	readonly router?: CursorCliSessionRouter;
 	readonly resolveExecutable?: (settings: CursorCliOauthProviderSettings) => string;
 	readonly probeVersion?: (executable: string) => Promise<string>;
@@ -63,9 +65,9 @@ function parseArgs(rawArgs: string): string[] {
 }
 
 function slotStatus(slot: CursorCliAccountSlot, now: number): string {
-	if (slot.blockReason === "auth_error") return "blocked until re-login";
+	if (slot.blockReason === "auth_error") return describeAccountBlock({ blocked: true, blockedReason: "auth_error" });
 	if (slot.blockedUntil !== undefined && slot.blockedUntil > now) {
-		return `blocked until ${new Date(slot.blockedUntil).toISOString()} (${slot.blockReason ?? "rate_limit"})`;
+		return describeAccountBlock({ blocked: true, blockedReason: "rate_limit", blockedUntil: slot.blockedUntil });
 	}
 	return "available";
 }
@@ -89,7 +91,7 @@ function authEventMessage(event: unknown): string {
  * fenced so a retired generation is never touched after a reload.
  */
 export function registerCursorCliAccountCommand(pi: ExtensionAPI, deps: CursorCliAccountCommandDeps = {}): void {
-	const loadSettings = deps.loadSettings ?? ((cwd: string) => loadCursorCliOauthProviderSettingsFromDisk(cwd));
+	const loadSettings = deps.loadSettings ?? loadCursorCliOauthProviderSettingsFromDisk;
 	const now = deps.now ?? Date.now;
 	// One guard per registration: a reload rebuilds the extension and gets a
 	// fresh fence, while the child registry stays process-wide.
@@ -104,7 +106,7 @@ export function registerCursorCliAccountCommand(pi: ExtensionAPI, deps: CursorCl
 				const args = parseArgs(rawArgs);
 				const action = args[0] ?? "list";
 				if (action === "list") {
-					showAccounts(ctx, loadSettings(ctx.cwd), generation, now);
+					showAccounts(ctx, loadSettings(ctx.cwd, ctx.isProjectTrusted()), generation, now);
 					return;
 				}
 				if (action === "add") {
@@ -305,7 +307,8 @@ async function importAccount(
 					: await importCredential(before, importDeps);
 			const existing = new Set(listAccounts(before).map((account) => account.name));
 			importedName = listAccounts(updated).find((account) => !existing.has(account.name))?.name;
-			return updated;
+			// An import adds a signed-in account, so it stamps a login id like a login (senpi#4099).
+			return stampLogin(updated);
 		});
 	} catch (error) {
 		ctx.ui.notify(
@@ -368,7 +371,7 @@ async function showStatus(
 	ctx: ExtensionCommandContext,
 	deps: CursorCliAccountCommandDeps,
 	bound: {
-		loadSettings: (cwd: string) => CursorCliOauthProviderSettings;
+		loadSettings: (cwd: string, projectTrusted: boolean) => CursorCliOauthProviderSettings;
 		generation: CursorCliGenerationGuard;
 		now: () => number;
 	},
@@ -378,7 +381,7 @@ async function showStatus(
 	const sessionId = ctx.sessionManager.getSessionId();
 	const report = await collectCursorCliStatus({
 		sessionId,
-		settings: bound.loadSettings(ctx.cwd),
+		settings: bound.loadSettings(ctx.cwd, ctx.isProjectTrusted()),
 		readCredential: () => ctx.modelRegistry.authStorage.get(CURSOR_CLI_OAUTH_PROVIDER_ID),
 		readNativeCredential:
 			deps.readNativeCredential ?? (() => ctx.modelRegistry.authStorage.get(NATIVE_CURSOR_PROVIDER_ID)),

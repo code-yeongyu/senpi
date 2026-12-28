@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { isMcpNeedsAuthError } from "../needs-auth.ts";
+import { loadMcpSdkTypes } from "../sdk.lazy.ts";
 import {
 	buildModernRequest,
 	classifyModernError,
@@ -10,11 +11,12 @@ import {
 	type ModernRequest,
 } from "./wire.ts";
 
-export { MODERN_PROTOCOL_VERSION } from "./wire.ts";
 export interface ProbeOptions {
 	readonly clientInfo: ModernClientInfo;
 	readonly clientCapabilities: Readonly<Record<string, unknown>>;
 	readonly supportedVersions: readonly string[];
+	/** Requested server log level for modern requests when the server declares `logging` (stdio). */
+	readonly logLevel?: string;
 }
 export type ProbeRequest = ModernRequest;
 const discoverySchema = z
@@ -22,11 +24,16 @@ const discoverySchema = z
 		resultType: z.literal("complete"),
 		supportedVersions: z.array(z.string()),
 		capabilities: z.record(z.string(), z.unknown()),
+		// serverInfo is a server-side SHOULD: absent is fine, present but malformed is not.
 		_meta: z
 			.object({
-				"io.modelcontextprotocol/serverInfo": z.object({ name: z.string(), version: z.string() }).passthrough(),
+				"io.modelcontextprotocol/serverInfo": z
+					.object({ name: z.string(), version: z.string() })
+					.passthrough()
+					.optional(),
 			})
-			.passthrough(),
+			.passthrough()
+			.optional(),
 		instructions: z.string().optional(),
 		ttlMs: z.number().nonnegative().optional(),
 		cacheScope: z.string().optional(),
@@ -60,7 +67,7 @@ export type EraOutcome =
 export type ProbeFetch = (url: URL, init: RequestInit) => Promise<Response>;
 export type ProbeSend = (request: ProbeRequest) => Promise<unknown>;
 
-export const modernError = classifyModernError;
+const modernError = classifyModernError;
 
 /** The SDK numbers its own requests from 0; a string id can never answer one of them. */
 export const STDIO_PROBE_ID = "senpi-era-probe";
@@ -107,13 +114,32 @@ function errorReply(value: unknown, id?: string | number): boolean {
 		.safeParse(value).success;
 }
 
-/** The newest version both sides support, from a -32022 rejection. */
-function mutualVersion(error: ModernError, options: ProbeOptions): string | undefined {
+type MutualVersion = { readonly kind: "modern"; readonly version: string } | { readonly kind: "legacy" };
+
+/**
+ * Preserve modern selection first; the SDK owns the implemented initialize-based versions, so a legacy match only
+ * decides the fallback and never pins a version here (senpi#4376).
+ */
+async function mutualVersion(error: ModernError, options: ProbeOptions): Promise<MutualVersion | undefined> {
 	if (error.kind !== "UnsupportedProtocolVersionError" || !error.supportedVersions) return undefined;
-	return error.supportedVersions
+	const modern = error.supportedVersions
 		.filter((candidate) => options.supportedVersions.includes(candidate))
 		.sort()
 		.at(-1);
+	if (modern) return { kind: "modern", version: modern };
+	const { SUPPORTED_PROTOCOL_VERSIONS } = await loadMcpSdkTypes();
+	return error.supportedVersions.some((candidate) => SUPPORTED_PROTOCOL_VERSIONS.includes(candidate))
+		? { kind: "legacy" }
+		: undefined;
+}
+
+function noMutualVersion(error: ModernError): EraOutcome {
+	const supported = error.kind === "UnsupportedProtocolVersionError" ? error.supportedVersions : undefined;
+	return indeterminate(
+		"no-mutual-version",
+		`Update client or server to share a supported protocol version. Server supported versions: ${supported?.join(", ") ?? "not provided"}.`,
+		{ era: "modern" },
+	);
 }
 
 function indeterminate(
@@ -137,7 +163,7 @@ function parseJson(text: string): unknown {
 	}
 }
 
-async function body(response: Response): Promise<unknown> {
+async function body(response: Response, id: ProbeRequest["id"]): Promise<unknown> {
 	const text = await response.text();
 	if (!response.headers.get("Content-Type")?.includes("text/event-stream")) return parseJson(text);
 	// This consumes only the POST's response stream, never a standalone GET.
@@ -148,7 +174,7 @@ async function body(response: Response): Promise<unknown> {
 			.map((line) => line.slice(5).replace(/^ /, ""))
 			.join("\n");
 		const value = parseJson(data);
-		if (complete(value) || modernError(value)) return value;
+		if (complete(value, id) || modernError(value) || errorReply(value, id)) return value;
 	}
 	return undefined;
 }
@@ -169,7 +195,7 @@ export async function probeHttpEra(url: URL, fetch: ProbeFetch, options: ProbeOp
 				},
 				body: JSON.stringify(discoveryRequest),
 			});
-			value = await body(response);
+			value = await body(response, discoveryRequest.id);
 		} catch (cause) {
 			// An authorization failure already started the OAuth flow; let the connect path report needs_auth.
 			if (isMcpNeedsAuthError(cause)) throw cause;
@@ -192,15 +218,10 @@ export async function probeHttpEra(url: URL, fetch: ProbeFetch, options: ProbeOp
 					{ era: "modern" },
 				);
 			}
-			const mutual = mutualVersion(error, options);
-			if (!mutual) {
-				return indeterminate(
-					"no-mutual-version",
-					"Update client or server to share a supported protocol version.",
-					{ era: "modern" },
-				);
-			}
-			version = mutual;
+			const mutual = await mutualVersion(error, options);
+			if (!mutual) return noMutualVersion(error);
+			if (mutual.kind === "legacy") return { kind: "legacy-fallback" };
+			version = mutual.version;
 			continue;
 		}
 		// A generic JSON-RPC error (no modern code) means the server does not know discovery, whatever the status.
@@ -251,9 +272,11 @@ export async function probeStdioEra(send: ProbeSend, options: ProbeOptions): Pro
 		if (!errorReply(value, id)) return attempt > 0 ? retryRejected() : { kind: "legacy-fallback", restart: true };
 		const error = modernError(value);
 		if (!error) return attempt > 0 ? retryRejected() : { kind: "legacy-fallback" };
-		const mutual = attempt === 0 ? mutualVersion(error, options) : undefined;
+		const mutual = attempt === 0 ? await mutualVersion(error, options) : undefined;
+		if (attempt === 0 && error.code === -32022 && !mutual) return noMutualVersion(error);
 		if (!mutual) return { kind, version, error };
-		version = mutual;
+		if (mutual.kind === "legacy") return { kind: "legacy-fallback" };
+		version = mutual.version;
 	}
 	return retryRejected();
 }

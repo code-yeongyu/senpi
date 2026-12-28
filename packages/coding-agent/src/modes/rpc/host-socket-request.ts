@@ -6,14 +6,14 @@
  */
 import { createConnection, type Socket } from "node:net";
 import { connectAuthenticatedRpcSocket, type RpcKeyOptions } from "./rpc-auth-client.ts";
-import { RpcEndpointAuthError } from "./rpc-auth-proof.ts";
+import { RPC_HOST_OVERLOADED, RpcEndpointAuthError } from "./rpc-auth-proof.ts";
 import {
 	readSocketSecret,
 	resolveSocketTransportAddress,
 	sendSocketHandshake,
 	socketSecretPath,
 } from "./socket-transport.ts";
-import { socketNeedsHandshake } from "./tui-socket.ts";
+import { isTuiControlSocket } from "./tui-socket.ts";
 
 export const PROBE_REQUEST_ID = "ensure-host-probe";
 
@@ -43,7 +43,7 @@ export async function connectAndAsk(
 	options: RpcKeyOptions = {},
 ): Promise<ProbeOutcome> {
 	let secret: Buffer | undefined;
-	if (socketNeedsHandshake(socketPath)) {
+	if (isTuiControlSocket(socketPath)) {
 		try {
 			secret = await readSocketSecret(socketSecretPath(socketPath));
 		} catch {
@@ -52,7 +52,7 @@ export async function connectAndAsk(
 	}
 	let authenticated: Awaited<ReturnType<typeof connectAuthenticatedRpcSocket>> | undefined;
 	const deadline = Date.now() + timeoutMs;
-	if (!socketNeedsHandshake(socketPath)) {
+	if (!isTuiControlSocket(socketPath)) {
 		try {
 			authenticated = await connectAuthenticatedRpcSocket(
 				socketPath,
@@ -61,7 +61,8 @@ export async function connectAndAsk(
 				timeoutMs,
 			);
 		} catch (cause) {
-			if (cause instanceof RpcEndpointAuthError) throw cause;
+			// An overloaded host is a live host that did not answer in time: the probe outcome it always was (senpi#7055).
+			if (cause instanceof RpcEndpointAuthError && cause.code !== RPC_HOST_OVERLOADED) throw cause;
 			return {
 				connected: cause instanceof Error && "rpcSocketConnected" in cause && cause.rpcSocketConnected === true,
 				answer: undefined,
@@ -134,13 +135,47 @@ export async function connectAndAsk(
 		});
 		socket.once("error", () => finish());
 		socket.once("close", () => finish());
-		// Register the error listener before sending the Windows named-pipe handshake.
-		// When an idle host has already removed its pipe, the handshake write can
+		// Register the error listener before sending a terminal endpoint's secret handshake.
+		// When the endpoint has already removed its pipe, the handshake write can
 		// surface ENOENT immediately; without the listener this probe escapes instead
-		// of becoming the expected "no existing host" result for the next ensure.
+		// of becoming the expected "no endpoint" result.
 		if (secret) sendSocketHandshake(socket, secret);
 		if (authenticated) send();
 		else socket.once("connect", send);
+	});
+}
+
+/**
+ * One more request over a connection `connectAndAsk` kept open: its `data`, or `undefined` when the answer does not
+ * arrive in time or the connection is gone. The answer comes from the process first asked, whoever serves the path now.
+ */
+export function askOnSocket(
+	socket: Socket,
+	request: Readonly<Record<string, unknown>> & { readonly id: string },
+	timeoutMs: number,
+): Promise<unknown> {
+	return new Promise((resolveAnswer) => {
+		let buffer = "";
+		const finish = (answer: unknown): void => {
+			clearTimeout(timeout);
+			socket.off("data", onData);
+			socket.off("close", onClose);
+			resolveAnswer(answer);
+		};
+		const onClose = (): void => finish(undefined);
+		const onData = (chunk: Buffer): void => {
+			buffer += chunk.toString("utf8");
+			for (let newline = buffer.indexOf("\n"); newline !== -1; newline = buffer.indexOf("\n")) {
+				const answer = readAnswer(buffer.slice(0, newline), request.id);
+				buffer = buffer.slice(newline + 1);
+				if (answer !== undefined) return finish(answer);
+			}
+		};
+		const timeout = setTimeout(() => finish(undefined), timeoutMs);
+		if (socket.destroyed) return finish(undefined);
+		socket.on("data", onData);
+		socket.once("close", onClose);
+		socket.write(`${JSON.stringify(request)}\n`);
 	});
 }
 

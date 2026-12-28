@@ -44,4 +44,25 @@ describe("CombinedAutocompleteProvider.getMentionRanges", () => {
 
 		assert.deepStrictEqual(provider.getMentionRanges("$model $debugging"), [{ start: 7, end: 17 }]);
 	});
+
+	it("resolves each provider against its own command list", () => {
+		const debugging = new CombinedAutocompleteProvider([{ name: "skill:debugging" }], "/tmp");
+		const frontend = new CombinedAutocompleteProvider([{ name: "skill:frontend" }], "/tmp");
+
+		assert.deepStrictEqual(debugging.getMentionRanges("$debugging $frontend"), [{ start: 0, end: 10 }]);
+		assert.deepStrictEqual(frontend.getMentionRanges("$debugging $frontend"), [{ start: 11, end: 20 }]);
+		assert.deepStrictEqual(debugging.getMentionRanges("$debugging $frontend"), [{ start: 0, end: 10 }]);
+	});
+
+	it("keeps mention ranges in step with suggestions after the caller's array changes", async () => {
+		const commands = [{ name: "skill:debugging", description: "Debug runtime failures" }];
+		const provider = new CombinedAutocompleteProvider(commands, "/tmp");
+		assert.deepStrictEqual(provider.getMentionRanges("$later"), []);
+
+		commands.push({ name: "skill:later", description: "Added after construction" });
+		const suggestions = await provider.getSuggestions(["$lat"], 0, 4, { signal: new AbortController().signal });
+		const suggestsLater = suggestions?.items.some((item) => item.value === "$later") ?? false;
+
+		assert.strictEqual(provider.getMentionRanges("$later").length > 0, suggestsLater);
+	});
 });

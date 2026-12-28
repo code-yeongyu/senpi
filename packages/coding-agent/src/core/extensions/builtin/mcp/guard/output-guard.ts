@@ -178,11 +178,12 @@ function headTailLines(text: string, maxLines: number): string {
 
 function trimBytes(text: string, maxBytes: number): string {
 	if (Buffer.byteLength(text, "utf8") <= maxBytes) return text;
-	let result = text;
-	while (result.length > 0 && Buffer.byteLength(`${result}\n[... truncated ...]`, "utf8") > maxBytes) {
-		result = result.slice(0, Math.max(0, result.length - 256));
-	}
-	return `${result}\n[... truncated ...]`;
+	const suffix = "\n[... truncated ...]";
+	const budget = maxBytes - suffix.length;
+	// A UTF-16 unit is at least one UTF-8 byte, so a cut longer than the budget cannot fit: skip those steps unmeasured.
+	let length = text.length - Math.ceil(Math.max(0, text.length - budget) / 256) * 256;
+	while (length > 0 && Buffer.byteLength(text.slice(0, length), "utf8") > budget) length -= 256;
+	return `${text.slice(0, Math.max(0, length))}${suffix}`;
 }
 
 function textForBlock(block: McpMappedContentBlock): string {

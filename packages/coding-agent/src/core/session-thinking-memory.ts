@@ -27,7 +27,16 @@ export type ThinkingLevelSource =
 	| "fallback"
 	| "clamped";
 
-const THINKING_LEVELS: ReadonlySet<string> = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
+const THINKING_LEVELS: ReadonlySet<string> = new Set([
+	"off",
+	"minimal",
+	"low",
+	"medium",
+	"high",
+	"xhigh",
+	"max",
+	"persistent",
+]);
 
 function isThinkingLevel(value: unknown): value is ThinkingLevel {
 	return typeof value === "string" && THINKING_LEVELS.has(value);
@@ -54,20 +63,28 @@ export function deriveSessionModelThinkingLevels(path: readonly SessionEntry[]):
 	return levels;
 }
 
-/** Re-derives only when the branch leaf moved, so repeated `get_state` reads stay O(1). */
+interface ThinkingMemorySource {
+	getLeafId(): string | null;
+	getBranchStructure(): readonly SessionEntry[];
+}
+
+/**
+ * Re-derives only when the branch leaf moved, so repeated `get_state` reads stay O(1). It reads the branch's structure
+ * without IO (senpi#3968): a level change holds only short, validated fields.
+ */
 export class SessionThinkingMemory {
 	private cached: { readonly leafId: string | null; readonly levels: Record<string, ThinkingLevel> } | undefined;
 
-	private readonly source: { getLeafId(): string | null; getBranch(): SessionEntry[] };
+	private readonly source: ThinkingMemorySource;
 
-	constructor(source: { getLeafId(): string | null; getBranch(): SessionEntry[] }) {
+	constructor(source: ThinkingMemorySource) {
 		this.source = source;
 	}
 
 	levels(): Record<string, ThinkingLevel> {
 		const leafId = this.source.getLeafId();
 		if (this.cached?.leafId !== leafId) {
-			this.cached = { leafId, levels: deriveSessionModelThinkingLevels(this.source.getBranch()) };
+			this.cached = { leafId, levels: deriveSessionModelThinkingLevels(this.source.getBranchStructure()) };
 		}
 		return { ...this.cached.levels };
 	}

@@ -1,23 +1,43 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomBytes } from "node:crypto";
 import { createConnection, type Socket } from "node:net";
+import { join } from "node:path";
 import { getAgentDir } from "../../config.ts";
 import { ORIGIN_HOST_INSTANCE_FIELD, originHostInstance } from "./host-observe-request.ts";
 import { attachJsonlLineReader, serializeJsonLine } from "./jsonl.ts";
 import {
 	authRecord,
 	RPC_AUTH_HEX,
+	RPC_HOST_OVERLOADED,
 	RPC_LAUNCH_ID,
 	RpcEndpointAuthError,
 	rpcAuthProof,
 	rpcProofMatches,
 } from "./rpc-auth-proof.ts";
 import { readRpcKeyRecord } from "./rpc-public-key.ts";
-import { SOCKET_HANDSHAKE_TIMEOUT_MS } from "./socket-transport.ts";
+import {
+	readSocketSecret,
+	resolveSocketTransportAddress,
+	SOCKET_HANDSHAKE_TIMEOUT_MS,
+	socketSecretPath,
+} from "./socket-transport.ts";
 
 export interface RpcKeyOptions {
 	/** Credential lookup only; never selects the session's configuration profile. */
 	readonly keyRoot?: string;
+	/** Generation-private routes must prove this exact launch; legacy grace is not a route credential. */
+	readonly expectedLaunchId?: string;
+}
+
+/**
+ * The endpoint ended the connection before it answered the handshake, and the socket raised no error that says why: an
+ * endpoint that exits after reading the client's first frame, or on darwin one that exits with that frame unread
+ * (Linux reports the second as `ECONNRESET`).
+ */
+export class RpcAuthenticationClosedError extends Error {
+	constructor(path: string) {
+		super(`RPC socket closed during authentication: ${path}`);
+	}
 }
 
 const keyRoots = new AsyncLocalStorage<string>();
@@ -43,7 +63,7 @@ export async function connectAuthenticatedRpcSocket(
 ): Promise<{ readonly socket: Socket; readonly protocol: Readonly<Record<string, unknown>> }> {
 	const deadline = Date.now() + timeoutMs;
 	for (let attempt = 0; ; attempt++) {
-		const socket = createConnection(path);
+		const socket = createConnection(await transportAddress(path));
 		// A failed attempt is destroyed below; an error its queued write reports later (Bun does, for a missing
 		// socket) must not surface as an uncaught event. The listener goes once the socket is handed over.
 		let earlyError: Error | undefined;
@@ -63,12 +83,19 @@ export async function connectAuthenticatedRpcSocket(
 				first,
 				rpcKeyRoot(options),
 				Math.max(1, deadline - Date.now()),
+				options.expectedLaunchId,
 			);
 			socket.off("error", ignoreLateError);
 			return { socket, protocol };
 		} catch (cause) {
 			socket.destroy();
 			if (attempt === 0 && cause instanceof RpcEndpointAuthError && cause.code === "auth_failed") continue;
+			// An overloaded host names when to come back; a retry that still fits the caller's deadline is taken.
+			const retryAfterMs = cause instanceof RpcEndpointAuthError ? cause.retryAfterMs : undefined;
+			if (retryAfterMs !== undefined && Date.now() + retryAfterMs < deadline) {
+				await new Promise<void>((resolve) => setTimeout(resolve, retryAfterMs));
+				continue;
+			}
 			// The socket's own failure (ENOENT, ECONNREFUSED) is how callers tell an unreachable endpoint apart.
 			const failure = !(cause instanceof RpcEndpointAuthError) && earlyError !== undefined ? earlyError : cause;
 			if (failure instanceof Error) Object.assign(failure, { rpcSocketConnected: connected });
@@ -77,12 +104,22 @@ export async function connectAuthenticatedRpcSocket(
 	}
 }
 
+/**
+ * A Windows endpoint's pipe name is derived from the secret beside it: the client reads the secret to find the pipe,
+ * and never writes it (senpi#7571).
+ */
+async function transportAddress(path: string): Promise<string> {
+	if (process.platform !== "win32") return path;
+	return resolveSocketTransportAddress(path, "win32", await readSocketSecret(socketSecretPath(path)));
+}
+
 async function authenticate(
 	socket: Socket,
 	path: string,
 	first: Readonly<Record<string, unknown>>,
 	root: string,
 	timeoutMs: number,
+	expectedLaunchId?: string,
 ): Promise<Readonly<Record<string, unknown>>> {
 	let pending:
 		| {
@@ -95,8 +132,7 @@ async function authenticate(
 	// The socket's own error (ENOENT, ECONNREFUSED) is what callers classify an unreachable endpoint by; a close
 	// that a runtime reports before it is answered a turn later, so the error wins when there is one.
 	let socketError: Error | undefined;
-	const onClose = () =>
-		setImmediate(() => reject(socketError ?? new Error(`RPC socket closed during authentication: ${path}`)));
+	const onClose = () => setImmediate(() => reject(socketError ?? new RpcAuthenticationClosedError(path)));
 	const onError = (error: Error) => {
 		socketError ??= error;
 		reject(error);
@@ -120,7 +156,9 @@ async function authenticate(
 				reject(
 					code === "auth_failed" || code === "auth_required"
 						? new RpcEndpointAuthError(code, `${path}; set SENPI_RPC_KEY_ROOT to the host's agent dir (${root})`)
-						: new Error(`RPC authentication probe refused on ${path}: ${String(response.error)}`),
+						: code === RPC_HOST_OVERLOADED
+							? new RpcEndpointAuthError(code, path, { retryAfterMs: retryAfter(response.errorData) })
+							: new Error(`RPC authentication probe refused on ${path}: ${String(response.error)}`),
 				);
 			}
 		},
@@ -130,7 +168,7 @@ async function authenticate(
 		new Promise<Readonly<Record<string, unknown>>>((resolve, reject) => {
 			if (socket.destroyed) {
 				// Bun destroys a socket whose connect failed before it emits the error; wait a turn for it.
-				setImmediate(() => reject(socketError ?? new Error(`RPC socket closed during authentication: ${path}`)));
+				setImmediate(() => reject(socketError ?? new RpcAuthenticationClosedError(path)));
 				return;
 			}
 			pending = { id: request.id, resolve, reject };
@@ -145,7 +183,14 @@ async function authenticate(
 		const nonce = randomBytes(32).toString("hex");
 		const response = await exchange({ ...first, auth: { client_nonce: nonce } });
 		const data = authRecord(response.data);
-		if (data?.auth === undefined) return response;
+		if (expectedLaunchId !== undefined && authRecord(data?.auth)?.launch_id !== expectedLaunchId)
+			throw new RpcEndpointAuthError("host_identity_unproven", path);
+		if (data?.auth === undefined) {
+			// A pipe name proves nothing about who serves it, so a Windows host must prove its launch (senpi#7571). A POSIX
+			// host without the challenge predates it, and its socket sits in the owner-only agent directory.
+			if (process.platform === "win32") throw new RpcEndpointAuthError("host_identity_unproven", path);
+			return response;
+		}
 		const auth = authRecord(data.auth);
 		if (
 			typeof auth?.launch_id !== "string" ||
@@ -156,12 +201,12 @@ async function authenticate(
 			throw new RpcEndpointAuthError("host_identity_unproven", path);
 		const record = await readRpcKeyRecord(root, auth.launch_id);
 		if (socket.destroyed) throw new Error(`RPC authentication timed out on ${path}`);
-		if (record === undefined) {
-			process.stderr.write(
-				`senpi rpc client: no key record for launch ${auth.launch_id} under ${root}; continuing unauthenticated (refused from the next release; set SENPI_RPC_KEY_ROOT to the host's agent dir)\n`,
+		// A host that challenges proves itself only through its launch's key record; without one it stays unproven (omo#15197).
+		if (record === undefined)
+			throw new RpcEndpointAuthError(
+				"host_identity_unproven",
+				`${path}: no key record ${join(root, "rpc", "keys", auth.launch_id)}; set SENPI_RPC_KEY_ROOT to the host's agent dir`,
 			);
-			return response;
-		}
 		// readRpcKeyRecord validates this field at the file boundary.
 		if (typeof record.key !== "string") throw new RpcEndpointAuthError("unsafe_key_record", root);
 		const key = Buffer.from(record.key, "hex");
@@ -179,4 +224,9 @@ async function authenticate(
 		socket.off("error", onError);
 		socket.off("close", onClose);
 	}
+}
+
+function retryAfter(errorData: unknown): number | undefined {
+	const value = authRecord(errorData)?.retry_after_ms;
+	return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
 }

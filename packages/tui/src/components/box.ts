@@ -5,6 +5,7 @@ import {
 	type TuiMouseDispatchResult,
 	type TuiMouseEvent,
 } from "../tui.ts";
+import { copyLineSources, getLineSources, setLineSource } from "../selection-source.ts";
 import { applyBackgroundToLine, flattenLines, visibleWidth } from "../utils.ts";
 
 type RenderCache = {
@@ -84,13 +85,30 @@ export class Box implements Component {
 
 	private matchCache(width: number, childLines: string[], bgSample: string | undefined): boolean {
 		const cache = this.cache;
-		return (
-			!!cache &&
-			cache.width === width &&
-			cache.bgSample === bgSample &&
-			cache.childLines.length === childLines.length &&
-			cache.childLines.every((line, i) => line === childLines[i])
-		);
+		if (
+			!cache ||
+			cache.width !== width ||
+			cache.bgSample !== bgSample ||
+			cache.childLines.length !== childLines.length
+		) {
+			return false;
+		}
+		const cachedSources = getLineSources(cache.childLines);
+		const nextSources = getLineSources(childLines);
+		return cache.childLines.every((line, i) => {
+			if (line !== childLines[i]) return false;
+			const before = cachedSources?.[i];
+			const after = nextSources?.[i];
+			if (before === after) return true;
+			if (!before || !after) return false;
+			return (
+				before.document === after.document &&
+				before.ranges === after.ranges &&
+				before.sourceRow === after.sourceRow &&
+				before.columnOffset === after.columnOffset &&
+				before.unavailable === after.unavailable
+			);
+		});
 	}
 
 	invalidate(): void {
@@ -155,10 +173,12 @@ export class Box implements Component {
 		const mouseChildren: Array<{ component: Component; height: number }> = [];
 		for (const child of this.children) {
 			const lines = child.render(contentWidth);
+			const offset = childLines.length;
 			mouseChildren.push({ component: child, height: lines.length });
 			for (const line of lines) {
 				childLines.push(line);
 			}
+			copyLineSources(lines, childLines, offset);
 		}
 		this.mouseLayout = { width: contentWidth, children: mouseChildren };
 
@@ -170,30 +190,40 @@ export class Box implements Component {
 		const bgSample = this.bgFn ? this.bgFn("test") : undefined;
 
 		// Check cache validity
-		if (this.matchCache(width, childLines, bgSample)) {
-			return this.cache!.lines;
+		const cache = this.cache;
+		if (cache && this.matchCache(width, childLines, bgSample)) {
+			return cache.lines;
 		}
 
-		// Apply background and padding
+		// Apply background and padding. A row depends only on its child line, the width and the background, so a line
+		// that is unchanged at its index keeps its row from the last render.
+		const previous = cache?.width === width && cache.bgSample === bgSample ? cache : undefined;
 		const result: string[] = [];
+		const blankRow = this.paddingY > 0 ? (previous?.lines[0] ?? this.applyBg("", width)) : "";
 
 		// Top padding
 		for (let i = 0; i < this.paddingY; i++) {
-			result.push(this.applyBg("", width));
+			result.push(blankRow);
+			setLineSource(result, result.length - 1, null);
 		}
 
 		// Content
+		let index = 0;
 		for (const line of childLines) {
-			result.push(this.applyBg(leftPad + line, width));
+			const kept = previous?.childLines[index] === line ? previous.lines[this.paddingY + index] : undefined;
+			result.push(kept ?? this.applyBg(leftPad + line, width));
+			index++;
 		}
 
 		// Bottom padding
 		for (let i = 0; i < this.paddingY; i++) {
-			result.push(this.applyBg("", width));
+			result.push(blankRow);
+			setLineSource(result, result.length - 1, null);
 		}
 
 		// Update cache
 		flattenLines(result);
+		copyLineSources(childLines, result, this.paddingY, this.paddingX);
 		this.cache = { childLines, width, bgSample, lines: result };
 
 		return result;

@@ -18,6 +18,8 @@ export function reservedDispatchContext(
 ): ReservedDispatchContext {
 	const host = runtime.ctx.evalHandleHost;
 	return {
+		bindingCell: runtime.bindingCell,
+		cellToken: message.cellToken,
 		callId: message.callId,
 		args: message.args,
 		executeTool: runtime.executeTool,
@@ -30,6 +32,9 @@ export function reservedDispatchContext(
 		...(runtime.handles === undefined ? {} : { handles: runtime.handles }),
 		...(host === undefined ? {} : { evalHandleHost: host }),
 		...(runtime.environments === undefined ? {} : { environments: runtime.environments }),
+		...(runtime.ctx.resolveSecretForFill === undefined
+			? {}
+			: { resolveSecretForFill: runtime.ctx.resolveSecretForFill }),
 	};
 }
 

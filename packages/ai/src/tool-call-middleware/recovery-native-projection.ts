@@ -1,5 +1,6 @@
 import type { AssistantMessage, AssistantMessageEventStream, ToolCall } from "../types.ts";
-import type { StreamParserEvent, ToolCallFormat } from "./types.ts";
+import { type AssistantProgress, pushAssistantProgress } from "../utils/assistant-capture.ts";
+import type { StreamParserEvent, RecoveryProtocol } from "./types.ts";
 
 type ContentBlock = AssistantMessage["content"][number];
 type ContentRange = { start: number; end: number };
@@ -19,6 +20,8 @@ export class RecoveryNativeProjection {
 	private readonly stream: AssistantMessageEventStream;
 	private readonly message: AssistantMessage;
 	private readonly rangesByInnerIndex = new Map<number, ContentRange>();
+	private readonly copiedInnerIndexes = new Set<number>();
+	private readonly pendingProgress = new Map<number, AssistantProgress[]>();
 	private readonly nativeLifecycleByInnerIndex = new Map<number, NativeLifecycle>();
 	private readonly reservedIds = new Set<string>();
 	private readonly recoveredIds = new Set<string>();
@@ -27,7 +30,7 @@ export class RecoveryNativeProjection {
 	private highestProjectedInnerIndex = -1;
 	private nextRecoveredId = 0;
 
-	constructor(stream: AssistantMessageEventStream, message: AssistantMessage, protocol: ToolCallFormat = "antml") {
+	constructor(stream: AssistantMessageEventStream, message: AssistantMessage, protocol: RecoveryProtocol = "antml") {
 		this.stream = stream;
 		this.message = message;
 		this.recoveredIdPrefix = `recovered-${protocol}-`;
@@ -56,12 +59,32 @@ export class RecoveryNativeProjection {
 	}
 
 	startText(innerIndex: number, outerIndex: number): boolean {
-		if (!this.recordRange(innerIndex, { start: outerIndex, end: this.message.content.length })) return false;
+		if (!this.recordRange(innerIndex, { start: outerIndex, end: this.message.content.length }, false)) return false;
 		return true;
 	}
 
 	recordProjectedBlock(innerIndex: number, outerIndex: number): boolean {
-		return this.recordRange(innerIndex, { start: outerIndex, end: outerIndex + 1 });
+		return this.recordRange(innerIndex, { start: outerIndex, end: outerIndex + 1 }, true);
+	}
+
+	/**
+	 * Relays a source control to the outer block that copies its source block. Controls of a block the projection
+	 * rebuilds (prose split into text and recovered calls) describe no outer block and are dropped; controls of a
+	 * block not projected yet wait for it.
+	 */
+	relayProgress(progress: AssistantProgress): void {
+		const range = this.rangesByInnerIndex.get(progress.contentIndex);
+		if (!range) {
+			const pending = this.pendingProgress.get(progress.contentIndex);
+			if (pending) pending.push(progress);
+			else this.pendingProgress.set(progress.contentIndex, [progress]);
+			return;
+		}
+		if (!this.copiedInnerIndexes.has(progress.contentIndex)) return;
+		pushAssistantProgress(
+			this.stream,
+			range.start === progress.contentIndex ? progress : Object.freeze({ ...progress, contentIndex: range.start }),
+		);
 	}
 
 	extendText(innerIndex: number): void {
@@ -77,10 +100,11 @@ export class RecoveryNativeProjection {
 		this.reservedIds.add(block.id);
 		const outerIndex = this.message.content.length;
 		this.message.content.push(cloneContentBlock(block));
-		if (!this.recordRange(innerIndex, { start: outerIndex, end: outerIndex + 1 })) return "invalid";
 		this.nativeLifecycleByInnerIndex.set(innerIndex, "started");
 		this.stream.push({ type: "toolcall_start", contentIndex: outerIndex, partial: this.message });
-		return "projected";
+		// Recorded after the start, as a thinking copy is, so controls held for the call follow its start event. The
+		// guards above already rule out both reasons recordRange refuses.
+		return this.recordRange(innerIndex, { start: outerIndex, end: outerIndex + 1 }, true) ? "projected" : "invalid";
 	}
 
 	projectNativeDelta(source: AssistantMessage, innerIndex: number, delta: string): boolean {
@@ -91,6 +115,23 @@ export class RecoveryNativeProjection {
 		this.message.content[outerIndex] = cloneContentBlock(block);
 		this.stream.push({ type: "toolcall_delta", contentIndex: outerIndex, delta, partial: this.message });
 		return true;
+	}
+
+	/** A server switch demotes the abandoned calls to providerNative blocks in place. */
+	hasCompletedReplacement(source: AssistantMessage, boundary: number): boolean {
+		if (boundary < 0) return false;
+		// An adapter can omit an unfinished block from its error snapshot. Cross-check
+		// both directions so a partial batch can never look like a completed one.
+		for (const [index, lifecycle] of this.nativeLifecycleByInnerIndex) {
+			if (index > boundary && (lifecycle !== "ended" || source.content[index]?.type !== "toolCall")) return false;
+		}
+		let completed = false;
+		for (const [index, block] of source.content.entries()) {
+			if (block.type !== "toolCall") continue;
+			if (index <= boundary || this.nativeLifecycleByInnerIndex.get(index) !== "ended") return false;
+			completed = true;
+		}
+		return completed;
 	}
 
 	projectNativeEnd(innerIndex: number, toolCall: ToolCall): boolean {
@@ -109,10 +150,10 @@ export class RecoveryNativeProjection {
 		return true;
 	}
 
-	assignRecoveredIds(events: readonly StreamParserEvent[]): StreamParserEvent[] {
+	assignRecoveredIds(events: readonly StreamParserEvent[], protocol: RecoveryProtocol): StreamParserEvent[] {
 		return events.map((event) => {
 			if (event.type === "toolcall_start") {
-				const id = this.allocateRecoveredId();
+				const id = this.allocateRecoveredId(protocol);
 				this.recoveredIdByParserIndex.set(event.index, id);
 				return { ...event, id };
 			}
@@ -131,19 +172,27 @@ export class RecoveryNativeProjection {
 		if (block.type === "toolCall" && this.recoveredIds.has(block.id)) return false;
 		const outerIndex = this.message.content.length;
 		this.message.content.push(cloneContentBlock(block));
-		return this.recordRange(innerIndex, { start: outerIndex, end: outerIndex + 1 });
+		return this.recordRange(innerIndex, { start: outerIndex, end: outerIndex + 1 }, true);
 	}
 
-	private recordRange(innerIndex: number, range: ContentRange): boolean {
+	/** Flushes the controls held for `innerIndex`; a copied block with a start event records its range after that start. */
+	private recordRange(innerIndex: number, range: ContentRange, copiesSource: boolean): boolean {
 		if (this.rangesByInnerIndex.has(innerIndex) || innerIndex <= this.highestProjectedInnerIndex) return false;
 		this.rangesByInnerIndex.set(innerIndex, range);
 		this.highestProjectedInnerIndex = innerIndex;
+		if (copiesSource) this.copiedInnerIndexes.add(innerIndex);
+		const pending = this.pendingProgress.get(innerIndex) ?? [];
+		this.pendingProgress.delete(innerIndex);
+		for (const progress of pending) this.relayProgress(progress);
 		return true;
 	}
 
-	private allocateRecoveredId(): string {
+	private allocateRecoveredId(protocol: RecoveryProtocol): string {
 		for (;;) {
-			const id = `${this.recoveredIdPrefix}${this.nextRecoveredId}`;
+			const id =
+				protocol === "replay"
+					? `recovered-${globalThis.crypto.randomUUID()}`
+					: `${this.recoveredIdPrefix}${this.nextRecoveredId}`;
 			this.nextRecoveredId += 1;
 			if (this.reservedIds.has(id)) continue;
 			this.reservedIds.add(id);

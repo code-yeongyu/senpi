@@ -5,6 +5,7 @@ import type { BedrockOptions } from "./api/bedrock-converse-stream.ts";
 import type { CursorAgentOptions } from "./api/cursor-agent/types.ts";
 import type { DevinAgentOptions } from "./api/devin-agent/types.ts";
 import type { GoogleOptions } from "./api/google-generative-ai.ts";
+import type { GoogleInteractionsOptions } from "./api/google-interactions.ts";
 import type { GoogleVertexOptions } from "./api/google-vertex.ts";
 import type { MistralOptions } from "./api/mistral-conversations.ts";
 import type { OpenAICodexResponsesOptions } from "./api/openai-codex-responses.ts";
@@ -17,12 +18,20 @@ import type {
 	SessionAffinityFormat,
 } from "./openai-responses-compat.ts";
 import type { ProviderDiagnostic } from "./provider-diagnostic.ts";
+import type { ConfigReferenceReason } from "./utils/config-reference-error.ts";
 import type { AssistantMessageDiagnostic } from "./utils/diagnostics.ts";
 import type { AssistantMessageEventStream } from "./utils/event-stream.ts";
 
 export type { Model } from "./model.ts";
 export type { SessionAffinityFormat } from "./openai-responses-compat.ts";
 export type OpenAIResponsesCompat = BaseOpenAIResponsesCompat & {
+	/**
+	 * The selected credential uses Sign in with ChatGPT plan usage on the public Responses API.
+	 * Set per credential route, not by token prefix or provider id. Forces HTTP/SSE and SIWC
+	 * request restrictions; deferred tools use additional_tools when supported, otherwise eager tools.
+	 * Default: false. Never set for API keys or the ChatGPT backend/Codex route.
+	 */
+	siwc?: boolean;
 	/**
 	 * Exact native search type for a compatible Responses endpoint.
 	 * OpenAI supports both names; xAI documents only web_search.
@@ -49,6 +58,7 @@ export type KnownApi =
 	| "bedrock-converse-stream"
 	| "google-generative-ai"
 	| "google-vertex"
+	| "google-interactions"
 	| "pi-messages";
 
 export type Api = KnownApi | (string & {});
@@ -120,7 +130,7 @@ export type KnownImagesProvider = "openai" | "openrouter";
 export type ImagesProviderId = KnownImagesProvider | string;
 
 export type ToolChoice = "auto" | "none";
-export type ThinkingLevel = "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+export type ThinkingLevel = "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "persistent";
 export type ModelThinkingLevel = "off" | ThinkingLevel;
 
 /**
@@ -207,10 +217,28 @@ export interface ProviderRequestOptions<TModel = Model<Api>> {
 	 */
 	affinitySessionId?: string;
 	/**
+	 * The originating session's policy (`open_session.persona.grants`); absent is unrestricted. A subprocess-backed
+	 * provider that loads instruction files, skills or prompt text of its own loads none the grants omit
+	 * (`context.files`, `skills`, `extensions.prompt`). Other providers ignore it.
+	 */
+	sessionGrants?: readonly string[];
+	/**
+	 * The originating session keeps no transcript (an in-memory session such as a background job). A
+	 * subprocess-backed provider must then leave no session record of its own either (no persisted CLI
+	 * session, no resumable lineage on disk). Other providers ignore it.
+	 */
+	ephemeralSession?: boolean;
+	/**
 	 * Identifies whether the stream belongs to the main agent loop or an auxiliary request.
 	 * An absent value must be treated as auxiliary as a fail-safe.
 	 */
 	streamKind?: "main" | "auxiliary";
+	/**
+	 * An auxiliary request that is the session's own conversation plus a last message, and must not become part of it.
+	 * A provider that keeps the conversation in a session of its own answers from a fork of that session, and ends the
+	 * stream with an error before sending anything when it cannot. Providers that send the whole conversation ignore it.
+	 */
+	forkSession?: boolean;
 	/**
 	 * Optional fetch implementation for provider HTTP requests.
 	 * Defaults to `globalThis.fetch`. Provider adapters that cannot inject a custom implementation may reject it.
@@ -272,6 +300,12 @@ export interface StreamOptions extends ProviderRequestOptions<Model<Api>> {
 	 * Adapter support is explicit; unsupported adapters do not invoke it.
 	 */
 	onProviderStreamEvent?: (data: unknown, model: Model<Api>) => void | Promise<void>;
+	/**
+	 * Called whenever the response body delivers bytes, keep-alives included (SSE `ping` events, `:` comments).
+	 * Liveness only: it says the connection is alive, not that the model produced anything. Adapter support is
+	 * explicit; unsupported adapters do not invoke it.
+	 */
+	onTransportActivity?: () => void;
 	temperature?: number;
 	/**
 	 * Arbitrary sampling parameters merged into the request body as-is, after the named request
@@ -298,6 +332,12 @@ export interface StreamOptions extends ProviderRequestOptions<Model<Api>> {
 	 * session-aware features. Ignored by providers that don't support it.
 	 */
 	sessionId?: string;
+	/**
+	 * Opaque, non-identifying routing key for the session. When set, Anthropic Messages sends it in
+	 * the session-affinity header instead of `sessionId`, so a gateway keeps the session on one
+	 * upstream account without learning the session id. Other providers ignore it.
+	 */
+	sessionAffinityKey?: string;
 	/**
 	 * Optional custom fields to merge into the outgoing provider request body.
 	 * Applied before `onPayload` so `onPayload` can observe/override them.
@@ -347,6 +387,7 @@ export interface ApiOptionsMap {
 	"azure-openai-responses": AzureOpenAIResponsesOptions;
 	"google-generative-ai": GoogleOptions;
 	"google-vertex": GoogleVertexOptions;
+	"google-interactions": GoogleInteractionsOptions;
 	"mistral-conversations": MistralOptions;
 	"bedrock-converse-stream": BedrockOptions;
 	"pi-messages": PiMessagesOptions;
@@ -523,11 +564,24 @@ export interface ThinkingContent {
 export interface ImageContent {
 	type: "image";
 	data: string; // base64 encoded image data
-	mimeType: string; // e.g., "image/jpeg", "image/png". Video payloads (e.g. "video/mp4") ride this
-	// same block for models that declare the "video" input modality; use isVideoMimeType() to branch.
+	mimeType: string;
 }
 
-/** True when an ImageContent block actually carries video data (e.g. "video/mp4"). */
+export interface AudioContent {
+	type: "audio";
+	data: string; // base64 encoded audio
+	mimeType: string;
+}
+
+export interface VideoContent {
+	type: "video";
+	data: string; // base64 encoded video
+	mimeType: string;
+}
+
+export type InputContent = TextContent | ImageContent | AudioContent | VideoContent;
+
+/** Older transcripts stored video bytes in image blocks. */
 export function isVideoMimeType(mimeType: string): boolean {
 	return mimeType.toLowerCase().startsWith("video/");
 }
@@ -542,6 +596,8 @@ export interface ToolCall {
 	/** Error explaining why an incomplete tool call could not be recovered. */
 	errorMessage?: string;
 	thoughtSignature?: string; // Google-specific: opaque signature for reusing thought context
+	/** Opaque `extra_content.google.thought_signature` from OpenAI Chat Completions. */
+	openAICompletionsGoogleThoughtSignature?: string;
 	/** OpenAI Responses namespace for calls to dynamically loaded or namespaced tools. */
 	namespace?: string;
 }
@@ -590,6 +646,13 @@ export interface Usage {
 	 * providers that expose a reasoning breakdown; left undefined by providers that don't.
 	 */
 	reasoning?: number;
+	/**
+	 * The billed `output` includes reasoning the provider delivered only as a summary (senpi#3399):
+	 * the summary streamed, but the reasoning itself ran before the first summary chunk. Stamped only
+	 * by adapters that know the request's reasoning-display mode; consumers must not infer it from
+	 * stream content.
+	 */
+	reasoningSummarized?: true;
 	totalTokens: number;
 	cost: {
 		input: number;
@@ -702,6 +765,14 @@ export interface SystemMessage {
 	 * the original. Avoid integer-like names; JSON objects reorder those.
 	 */
 	sections?: Record<string, string | null>;
+	/**
+	 * Leading message only: the start of the rendered prompt that is the same across sessions in the same
+	 * working directory. Providers with block-level prompt caching (Anthropic) send it as its own block
+	 * holding the system cache breakpoint when the rendered prompt still starts with it, so another session
+	 * reads it from cache even when the rest differs; a rewrite that no longer starts with it sends one block.
+	 * Request-time only; rendered text is unchanged (senpi#4447).
+	 */
+	stablePrefix?: string;
 	/** Complete definitions of tools that become available at this point. */
 	toolsAdded?: Tool[];
 	/** Tools that stop being available at this point. */
@@ -711,8 +782,17 @@ export interface SystemMessage {
 
 export interface UserMessage {
 	role: "user";
-	content: string | (TextContent | ImageContent)[];
+	content: string | InputContent[];
 	timestamp: number; // Unix timestamp in milliseconds
+	/** Optional JSON-serializable metadata, persisted with the session entry and forwarded on RPC (e.g. an ask-user answer's origin). */
+	details?: Record<string, unknown>;
+	/** Request-only hint for adapters with explicit prompt-cache breakpoints. */
+	promptCacheBreakpoint?: true;
+	/**
+	 * Set on a compaction summary: how many of the usage-reporting answers after it are older than it.
+	 * Request-only hint for context estimation, which cannot tell this from times once the clock moved back.
+	 */
+	retainedAnswers?: number;
 }
 
 /** A durable Responses configuration change projected into the message stream. */
@@ -768,17 +848,34 @@ export interface AssistantMessage {
 	stopDetails?: AssistantStopDetails;
 	deferred?: DeferredHandle;
 	errorMessage?: string;
-	/** Redaction-safe cause retained when a session projects a provider limit as user-facing advice. */
-	errorCause?: { type: "usage_limit"; scope: "account" | "model" };
+	/**
+	 * Redaction-safe cause: a provider limit, a model id its route does not serve (`model_config`,
+	 * never retried or fallen back), or local account labels requiring sign-in. `poolEmpty` marks a proxy's
+	 * "unknown provider for model": the route lists the model but its credential pool was momentarily empty.
+	 * `config_reference`: no request was sent, because a config reference the request needs was refused (senpi#9465).
+	 */
+	errorCause?:
+		| { type: "usage_limit"; scope: "account" | "model" }
+		| { type: "model_config"; model: string; poolEmpty?: true }
+		| { type: "sign_in_required"; accountNames: readonly string[] }
+		| { type: "config_reference"; reason: ConfigReferenceReason };
 	/** Structured provider failure family, minted only by a provider adapter from structured error metadata. */
 	providerDiagnostic?: ProviderDiagnostic;
-	/** Explicit owner for an abort initiated by the provider retry watchdog. */
-	abortSource?: "provider";
+	/**
+	 * Explicit owner of an abort: the provider retry watchdog, or the session's compaction, which stopped the turn to
+	 * rebuild its context and continues the work afterwards (senpi#4172).
+	 */
+	abortSource?: "provider" | "compaction";
 	/**
 	 * Set when the run failed in local code (session bookkeeping, a local file) rather than in a provider request.
 	 * No model produced the failure, so retry and model fallback must not act on it.
 	 */
 	failureSource?: "local";
+	/**
+	 * Set by the model runtime on a failed response when the same credential (provider, endpoint and key) served a
+	 * response moments before: an `auth` failure then means the provider refused this request, not the key.
+	 */
+	credentialServedRecently?: true;
 	rawStopReason?: string;
 	/**
 	 * Provider indication of whether the model explicitly ended its turn.
@@ -809,6 +906,11 @@ export interface NestedToolCallRecord {
 	/** `unfinished`: the call was still running when the calling tool finished. */
 	status: "ok" | "error" | "unfinished";
 	durationMs?: number;
+	/** Stage times on instrumented sessions. A call blocked before execution spends all its time in preflight. */
+	preflightMs?: number;
+	executeMs?: number;
+	afterMs?: number;
+	slowestHandlers?: { hookName: "PreToolUse" | "PostToolUse"; extensionPath: string; durationMs: number }[];
 	/** Error text, truncated. */
 	error?: string;
 }
@@ -826,7 +928,7 @@ export type ToolResultMessage<TDetails = JsonValue> =
 				role: "toolResult";
 				toolCallId: string;
 				toolName: string;
-				content: (TextContent | ImageContent)[]; // Supports text and images
+				content: InputContent[];
 				details?: JsonRepresentation<TDetails>;
 				/** Usage from the tool execution itself, if available. Not part of main LLM context accounting. */
 				usage?: Usage;
@@ -976,6 +1078,12 @@ export interface ToolReference {
  */
 export interface Context {
 	systemPrompt?: string;
+	/**
+	 * Leading part of `systemPrompt` that is the same across sessions in the same working directory; the rest
+	 * changes between sessions (memory, MCP instructions). Folded into the leading system message as
+	 * `stablePrefix` when `systemPrompt` starts with it (senpi#4447).
+	 */
+	systemPromptStablePrefix?: string;
 	messages: Message[];
 	tools?: Tool[];
 	/**
@@ -1056,6 +1164,23 @@ export interface OpenAICompletionsCompat {
 	supportsStore?: boolean;
 	/** Whether the provider supports the `developer` role (vs `system`). Default: auto-detected from URL. */
 	supportsDeveloperRole?: boolean;
+	/**
+	 * Whether to omit the `tools` field entirely when the request has no tools
+	 * instead of sending `tools: []` when the conversation has tool history.
+	 * Some OpenAI-compatible providers reject an empty tools array with HTTP 400
+	 * ("`tools` must not be an empty array. Either provide at least one tool or
+	 * omit the field entirely"). Default: auto-detected from URL — omit except
+	 * for api.openai.com and Anthropic-backed models, which keep `tools: []`
+	 * because the Anthropic side requires it when the history holds tool calls.
+	 */
+	omitEmptyTools?: boolean;
+	/**
+	 * Whether the model accepts sampling parameters. When false, `temperature`, `top_p` and `top_k` are dropped from
+	 * the request, whether set as the named field or through `samplingParams`; other passthrough keys stay. Default:
+	 * false for the Claude models that reject them with a 400 (Opus 4.7+, Sonnet 5.5, Haiku 5.5) on any
+	 * OpenAI-compatible route, true otherwise (senpi#2928).
+	 */
+	supportsSamplingParams?: boolean;
 	/** Whether the provider supports `reasoning_effort`. Default: auto-detected from URL. */
 	supportsReasoningEffort?: boolean;
 	/** Whether the provider supports `stream_options: { include_usage: true }` for token usage in streaming responses. Default: true. */
@@ -1123,6 +1248,8 @@ export interface OpenAICompletionsCompat {
 	supportsMidConvoToolAdditions?: boolean;
 	/** Whether the provider supports the `strict` field in tool definitions. Default: false; generated capable models enable it explicitly. */
 	supportsStrictMode?: boolean;
+	/** Whether function tools may mix strict and non-strict sampling in one request. Default: true. */
+	mixedStrictTools?: boolean;
 	/**
 	 * Provider-specific JSON Schema flavor for tool parameters. `"moonshot-mfjs"`
 	 * normalizes schemas for Moonshot / Kimi backends that enforce a stricter subset.
@@ -1428,12 +1555,13 @@ export interface BaseModel<TApi extends string> {
 	api: TApi;
 	provider: ProviderId;
 	baseUrl: string;
-	/** `"video"` rides the image block for models that declare it (see `isVideoMimeType`). */
-	input: ("text" | "image" | "video")[];
+	input: ("text" | "image" | "audio" | "video")[];
 	/** Provider input limits and cache-safe preprocessing metadata. */
 	inputLimits?: ModelInputLimits;
 	cost: ModelCost;
 	headers?: Record<string, string>;
+	/** Release date from models.dev, verbatim (for example "2026-10-07"). Absent when the source has none. */
+	releaseDate?: string;
 }
 
 export interface ImagesModelCost extends ModelCost {

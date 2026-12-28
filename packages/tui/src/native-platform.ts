@@ -20,6 +20,8 @@ export interface NativeClipboard {
 type NativePlatformHelper = NativeClipboard & {
 	enableVirtualTerminalInput?: () => boolean;
 	isModifierPressed?: (name: ModifierKey) => boolean;
+	/** Refresh rate in Hz of the display that shows the terminal's window; 0 or undefined when unknown. macOS only. */
+	getDisplayRefreshRate?: () => Promise<number | undefined> | undefined;
 };
 
 // Cache module loading, not display availability: a disconnected display can recover.

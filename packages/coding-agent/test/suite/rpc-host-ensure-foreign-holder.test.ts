@@ -9,6 +9,7 @@
  */
 import { type ChildProcess, spawn } from "node:child_process";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createConnection, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -17,7 +18,8 @@ import { createHostDaemonPaths, ensureHost } from "../../src/modes/rpc/host-ensu
 import { DEFAULT_HOST_LAUNCH_SPEC } from "../../src/modes/rpc/host-launch-spec.ts";
 import { HOST_EXIT_REFUSED, runHostRequest } from "../../src/modes/rpc/host-runner.ts";
 import { processIsLive, readProcessStartTime } from "../../src/utils/process-identity.ts";
-import { killAndWait, reapProcessesUnder } from "../helpers/spawned-host-reaper.ts";
+import { reapSpawnedHosts } from "../helpers/spawned-host-reaper.ts";
+import { hostSpawnEnv } from "../helpers/rpc-host-spawn-env.ts";
 
 const CLI_ENGINE = "2026.10.16";
 const CLI_PROFILE = "cli-profile-with-agent-mode-extensions";
@@ -27,11 +29,9 @@ const roots: string[] = [];
 const children: ChildProcess[] = [];
 
 afterEach(async () => {
-	for (const child of children.splice(0)) await killAndWait(child);
-	for (const root of roots.splice(0)) {
-		await reapProcessesUnder(root);
-		await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
-	}
+	const pending = roots.splice(0);
+	await reapSpawnedHosts({ children: children.splice(0), roots: pending });
+	for (const root of pending) await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 }, 30_000);
 
 describe.skipIf(process.platform === "win32")("a foreign_writer refusal names its holder (#3561)", () => {
@@ -50,6 +50,40 @@ describe.skipIf(process.platform === "win32")("a foreign_writer refusal names it
 		expect(refusal.message).toContain(`held by pid ${cli.pid}, engine ${CLI_ENGINE}, launch profile ${CLI_PROFILE}`);
 		expect(processIsLive(cli.pid)).toBe(true);
 	}, 20_000);
+
+	it("refuses a busy holder whose listen backlog is full, and starts nothing beside it (oh-my-openagent#15634)", async () => {
+		const qa = await scratch("backlog");
+		const cli = await startSilentCliHost(qa, spawnBusyListener);
+		const queued = await fillBacklog(qa.socket);
+		try {
+			const failure = await ensureHost({
+				agentDir: qa.agentDir,
+				socket: qa.socket,
+				_test: { existingHostProbeTimeoutMs: 500, spawn: refuseToSpawn() },
+			}).catch((error: unknown) => error);
+			expect(failure).toBeInstanceOf(HostEnsureRefusedError);
+			expect((failure as HostEnsureRefusedError).reason).toBe("foreign_writer");
+			expect((failure as HostEnsureRefusedError).holder).toEqual(cli.holder);
+			expect(processIsLive(cli.pid)).toBe(true);
+		} finally {
+			for (const socket of queued) socket.destroy();
+		}
+	});
+
+	it("elects a live generation whose pointer was dropped, so its socket is never an unnamed endpoint_occupied (oh-my-openagent#14251)", async () => {
+		const qa = await scratch("no-pointer");
+		const cli = await startSilentCliHost(qa);
+		await rm(createHostDaemonPaths({ socket: qa.socket, agentDir: qa.agentDir }).pointerFile);
+		const failure = await ensureHost({
+			agentDir: qa.agentDir,
+			socket: qa.socket,
+			_test: { existingHostProbeTimeoutMs: 500, spawn: refuseToSpawn() },
+		}).catch((error: unknown) => error);
+		expect(failure).toBeInstanceOf(HostEnsureRefusedError);
+		expect((failure as HostEnsureRefusedError).reason).toBe("foreign_writer");
+		expect((failure as HostEnsureRefusedError).holder).toEqual(cli.holder);
+		expect(processIsLive(cli.pid)).toBe(true);
+	});
 
 	it("reports the holder in the `host ensure` payload", async () => {
 		const qa = await scratch("payload");
@@ -83,8 +117,8 @@ function refuseToSpawn(): { command: string; args: string[] } {
  * generation registered by ANOTHER process (the CLI's own `host ensure`) with a different engine build
  * and launch profile than this client's.
  */
-async function startSilentCliHost(qa: Qa) {
-	const host = await spawnSilentListener(qa.socket);
+async function startSilentCliHost(qa: Qa, listen: (socket: string) => Promise<ChildProcess> = spawnSilentListener) {
+	const host = await listen(qa.socket);
 	const writer = await spawnIdleProcess();
 	const pid = host.pid ?? 0;
 	const writerPid = writer.pid ?? 0;
@@ -127,7 +161,7 @@ async function spawnSilentListener(socket: string): Promise<ChildProcess> {
 	].join(" ");
 	const child = spawn(process.execPath, ["-e", script], {
 		stdio: ["ignore", "pipe", "ignore"],
-		env: { ...process.env, HELD_SOCKET: socket },
+		env: { ...hostSpawnEnv(), HELD_SOCKET: socket },
 	});
 	children.push(child);
 	await new Promise<void>((resolve, reject) => {
@@ -135,6 +169,45 @@ async function spawnSilentListener(socket: string): Promise<ChildProcess> {
 		child.once("exit", (code) => reject(new Error(`listener exited before listening (code ${code})`)));
 	});
 	return child;
+}
+
+/**
+ * A host whose event loop is busy for good: it listens with a one-slot backlog and never accepts again, so once the
+ * kernel's queue is full a connect fails (EAGAIN on Linux, ECONNREFUSED on macOS) while the process is alive.
+ */
+async function spawnBusyListener(socket: string): Promise<ChildProcess> {
+	const script = [
+		'const net = require("node:net");',
+		"net.createServer(() => {}).listen({ path: process.env.HELD_SOCKET, backlog: 1 }, () => {",
+		'process.stdout.write("listening\\n", () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0));',
+		"});",
+	].join(" ");
+	const child = spawn(process.execPath, ["-e", script], {
+		stdio: ["ignore", "pipe", "ignore"],
+		env: { ...hostSpawnEnv(), HELD_SOCKET: socket },
+	});
+	children.push(child);
+	await new Promise<void>((resolve, reject) => {
+		child.stdout?.once("data", () => resolve());
+		child.once("exit", (code) => reject(new Error(`listener exited before listening (code ${code})`)));
+	});
+	return child;
+}
+
+/** Connects until the listener's queue refuses one more; the connections that got in stay open, holding it full. */
+async function fillBacklog(socket: string): Promise<Socket[]> {
+	const queued: Socket[] = [];
+	for (let attempt = 0; attempt < 64; attempt++) {
+		const connection = createConnection(socket);
+		const refused = await new Promise<boolean>((resolve) => {
+			connection.once("connect", () => resolve(false));
+			connection.once("error", () => resolve(true));
+		});
+		if (refused) return queued;
+		queued.push(connection);
+	}
+	for (const connection of queued) connection.destroy();
+	throw new Error("the listener's backlog never filled");
 }
 
 async function spawnIdleProcess(): Promise<ChildProcess> {

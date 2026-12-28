@@ -1,5 +1,115 @@
 # changes
 
+## 2026-12-22 - Refresh typebox in packages/protocol (senpi#9416)
+
+### What changed
+
+- `packages/protocol/package.json`: bumped `typebox` (`1.4.10` -> `1.4.11`).
+
+### Why
+
+- Keep `typebox` pinned consistently across all workspace packages.
+
+### Why an extension could not handle it
+
+- Protocol package dependencies are declared in `packages/protocol/package.json`.
+
+### Expected merge conflict zones
+
+- LOW: `dependencies.typebox` in `packages/protocol/package.json`.
+
+## 2026-12-19 - Align protocol pins with Bun 1.5 (senpi#9020)
+
+### What changed
+
+- `packages/protocol/package.json`: refresh the schema library and test runner.
+
+### Why
+
+- Keep exact pins consistent with the root dependency graph and reproducible installer locks.
+
+### Why an extension could not handle it
+
+- Package managers resolve these pins before extensions load.
+
+### Expected merge conflict zones
+
+- Concurrent updates to dependency versions in `packages/protocol/package.json`.
+
+## 2026-12-18 - Copy complete binary frame payloads once (senpi#8928)
+
+### What changed
+
+- `src/framing.ts` reads the unsigned length in place and copies the final chunk directly into the independent payload. Earlier fragments still use bounded blocks.
+- `test/framing.test.ts` covers split headers and bodies, high-bit lengths, input ownership and copying across the block boundary.
+- `scripts/lint-ratchet.baseline.json` lowers the non-null assertion count for the decoder.
+
+### Why
+
+- Staging bytes from an already complete read doubled the payload allocation above 64 KiB. A contiguous 1 MiB input now needs 1 MiB of additional buffers.
+
+### Why an extension could not handle it
+
+- Binary transport decoding precedes dispatch to a session or extension.
+
+### Expected merge conflict zones
+
+- The incremental decoder, its framing tests and the tracked lint counts.
+
+## 2026-12-08 - A heavy-run worker budget lowers the Vitest worker bound, never raises it (senpi#8011)
+
+### What changed
+
+- `packages/protocol/vitest.config.ts`: `maxWorkers` comes from `vitestMaxWorkers()` (`scripts/heavy-run-workers.mjs`): the config's own bound lowered to `HEAVY_RUN_WORKERS` when that is set, else unchanged.
+
+### Why
+
+- `scripts/run-tests.mjs` used to pass the budget as `--maxWorkers`, which replaces a config's own bound; an 8-worker budget turned the CI bound of 2 into 8 forks and starved the subprocess-heavy suites (coding-agent shard 2/13 RPC deadline timeouts on E2B whole runs). The budget now applies in the config, where the minimum of both is known.
+
+### Why an extension could not handle it
+
+- Test-runner configuration; no extension surface reaches it.
+
+### Expected merge conflict zones
+
+- LOW: the `maxWorkers` line of the test config; upstream sets no worker bound there.
+
+## 2026-10-28 - One recovery repair advice schema (S14, part of #4272)
+
+### What changed
+
+- `packages/protocol/src/index.ts`: exports `RecoveryRepairAdviceSchema`, its type and validator from `packages/protocol/src/recovery-repair.ts`.
+
+### Why
+
+- `packages/protocol/src/index.ts`: the producer and client controller must consume exactly one shared wire schema (RULING-84).
+
+### Why an extension could not handle it
+
+- `packages/protocol/src/index.ts`: shared protocol types are below extension boundaries.
+
+### Expected merge conflict zones
+
+- `packages/protocol/src/index.ts`: protocol export list only; no protocol-version change or public admission route.
+
+## 2026-10-29 - Run certified Vitest suites on Bun (senpi#4763)
+
+### What changed
+
+- `packages/protocol/package.json`: launch the existing temp-owning Vitest runner with `bun --bun` instead of Node.
+
+### Why
+
+- The full Node and Vitest-on-Bun controls match at 3 files and 133 passing tests. Bun avoids Node test workers.
+
+### Why an extension could not handle it
+
+- Package test scripts select the runtime before extensions load.
+
+### Expected merge conflict zones
+
+- `packages/protocol/package.json`: preserve the Bun launcher and forwarded Vitest arguments.
+
 ## 2026-10-10 - Test-run temporary storage has an owner (senpi#3064)
 
 ### What changed

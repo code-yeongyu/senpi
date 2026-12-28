@@ -43,7 +43,7 @@ function warmupEntries(harness: GoalHarness): GoalCacheWarmupEntryData[] {
 }
 
 function branchContext(ctx: ExtensionContext, generations: readonly GoalHarness[]): ExtensionContext {
-	const branch = () =>
+	const branch = async () =>
 		generations.flatMap((generation) =>
 			generation.entries.map((entry, index) => ({
 				type: "custom" as const,
@@ -137,7 +137,7 @@ describe("goal cache-warm wait across reloads (#2051)", () => {
 		await vi.advanceTimersByTimeAsync((parked?.dueAtMs ?? 0) - Date.now());
 		await resumed;
 		expect(warmupEntries(third)).toEqual([
-			expect.objectContaining({ phase: "resumed", iteration: 2, waitedMs: BACKSTOP_DELAY_MS }),
+			expect.objectContaining({ phase: "resumed", iteration: 2, waitedMs: parked?.delayMs }),
 		]);
 	});
 

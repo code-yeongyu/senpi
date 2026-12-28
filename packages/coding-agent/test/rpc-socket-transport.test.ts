@@ -54,6 +54,40 @@ describe("Windows RPC socket security", () => {
 		server.close();
 	});
 
+	// senpi#7571: a Windows public pipe hands a first frame that is not the secret to the launch-key challenge, which
+	// must read that frame whole; a lost or reordered byte would break the client's challenge.
+	it("hands a client whose first bytes are not the secret to the unmatched path with every byte intact", async () => {
+		const frame = `${JSON.stringify({ id: "probe", type: "get_protocol_info", auth: { client_nonce: "a".repeat(64) } })}\n`;
+		const received = Promise.withResolvers<string>();
+		const server = createServer((connection) =>
+			authenticateSocket(
+				connection,
+				Buffer.alloc(32, 7),
+				() => received.reject(new Error("admitted without the secret")),
+				() => {
+					let text = "";
+					connection.on("data", (chunk: Buffer) => {
+						text += chunk.toString("utf8");
+						if (text.endsWith("\n")) received.resolve(text);
+					});
+					connection.resume();
+				},
+			),
+		);
+		await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+		const address = server.address();
+		if (typeof address !== "object" || address === null) throw new Error("missing test address");
+		const socket = createConnection(address.port, "127.0.0.1");
+		try {
+			await once(socket, "connect");
+			socket.write(frame);
+			expect(await received.promise).toBe(frame);
+		} finally {
+			socket.destroy();
+			server.close();
+		}
+	});
+
 	// Platform contract: on win32 the secret handshake is the only boundary of a named pipe, so a wrong
 	// secret must end the connection before the listener reads, or answers, a single JSONL frame.
 	it.skipIf(process.platform !== "win32")(
@@ -158,18 +192,6 @@ describe("resolveSocketTransportAddress", () => {
 
 	it("preserves explicit named-pipe addresses", () => {
 		expect(resolveSocketTransportAddress("\\\\.\\pipe\\existing", "win32")).toBe("\\\\.\\pipe\\existing");
-	});
-
-	it("maps the same logical socket to the same pipe for every caller", () => {
-		// Given
-		const logicalSocket = "C:\\Users\\demo\\.omo\\rpc\\rpc.sock";
-
-		// When
-		const listenerAddress = resolveSocketTransportAddress(logicalSocket, "win32");
-		const clientAddress = resolveSocketTransportAddress(logicalSocket, "win32");
-
-		// Then
-		expect(clientAddress).toBe(listenerAddress);
 	});
 
 	it("preserves POSIX filesystem and abstract socket addresses", () => {

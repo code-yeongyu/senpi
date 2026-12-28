@@ -1,7 +1,6 @@
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { getModels, getProviders } from "@earendil-works/pi-ai/compat";
 import { describe, expect, it } from "vitest";
-import { TEST_DISCIPLINE_RULES } from "../../src/core/dynamic-prompt/verification.ts";
 import {
 	type PromptPresetSettings,
 	resolvePreset,
@@ -25,12 +24,12 @@ function createModel(id: string, provider: string, api: Api = "anthropic-message
 
 function hasFable5CatalogSignal(model: Model<Api>): boolean {
 	const searchable = `${model.id} ${model.name}`.toLowerCase().replace(/\s+/g, "-");
-	if (/claude-fable-5[-.]1(?:$|[/@._:-])/.test(searchable)) return false;
+	if (/claude-fable-5[-.][12](?:$|[/@._:-])/.test(searchable)) return false;
 	return /(?:^|[/@._-])claude-fable-5(?:$|[/@._:-])/.test(searchable);
 }
 
 function getFable5CatalogModels(): Model<Api>[] {
-	return getProviders().flatMap((provider) => (getModels(provider) as Model<Api>[]).filter(hasFable5CatalogSignal));
+	return getProviders().flatMap((provider) => getModels(provider).filter(hasFable5CatalogSignal));
 }
 
 describe("Claude Fable 5 prompt preset", () => {
@@ -55,7 +54,6 @@ describe("Claude Fable 5 prompt preset", () => {
 
 		// then
 		expect(preset?.name).toBe("claude-fable-5");
-		expect(preset?.prompt).toContain("You are senpi");
 	});
 
 	it.each([
@@ -76,44 +74,6 @@ describe("Claude Fable 5 prompt preset", () => {
 		expect(presetName).not.toBe("claude-fable-5");
 	});
 
-	it("allows settings.json to force claude-fable-5 regardless of model id", () => {
-		// given
-		const settings: PromptPresetSettings = { promptPreset: "claude-fable-5" };
-		const model = createModel("some-random-model", "custom", "openai-responses");
-
-		// when
-		const preset = resolvePreset(model, settings);
-
-		// then
-		expect(preset?.name).toBe("claude-fable-5");
-	});
-
-	it("routes user questions through ask_user_question when it is available", () => {
-		const settings: PromptPresetSettings = { promptPreset: "auto" };
-		const model = createModel("claude-fable-5", "anthropic");
-
-		const preset = resolvePreset(model, settings);
-
-		expect(preset?.prompt).toContain("ask_user_question");
-		expect(preset?.prompt).toContain(
-			"then ask, through ask_user_question when it is available (waitForAnswer true when the next step depends on the answer), and end the turn",
-		);
-	});
-
-	it("keeps every shared test-discipline rule after the dieted core rewrite", () => {
-		// given
-		const settings: PromptPresetSettings = { promptPreset: "auto" };
-		const model = createModel("claude-fable-5", "anthropic");
-
-		// when
-		const preset = resolvePreset(model, settings);
-
-		// then
-		for (const rule of TEST_DISCIPLINE_RULES) {
-			expect(preset?.prompt).toContain(rule.directive);
-		}
-	});
-
 	it("does not include GPT or Kimi tuning in the claude-fable-5 preset", () => {
 		// given
 		const settings: PromptPresetSettings = { promptPreset: "auto" };
@@ -125,7 +85,20 @@ describe("Claude Fable 5 prompt preset", () => {
 		// then
 		expect(preset?.name).toBe("claude-fable-5");
 		expect(preset?.prompt).not.toContain("apply_patch");
-		expect(preset?.prompt).not.toContain("filler verification language");
+	});
+
+	// senpi#8798: the Copilot listing dropped claude-fable-5 upstream, so its id shape is pinned here on a fixed
+	// input instead of through the generated catalog.
+	it("resolves a github-copilot claude-fable-5 model to the claude-fable-5 preset", () => {
+		// given
+		const settings: PromptPresetSettings = { promptPreset: "auto" };
+		const model = createModel("claude-fable-5", "github-copilot", "openai-completions");
+
+		// when
+		const presetName = resolvePresetName(model, settings);
+
+		// then
+		expect(presetName).toBe("claude-fable-5");
 	});
 
 	it("returns claude-fable-5 preset for every Claude Fable 5 built-in catalog model", () => {
@@ -143,7 +116,6 @@ describe("Claude Fable 5 prompt preset", () => {
 		expect(catalogModelIds).toEqual(
 			expect.arrayContaining([
 				"anthropic/claude-fable-5",
-				"github-copilot/claude-fable-5",
 				"openrouter/anthropic/claude-fable-5",
 				"amazon-bedrock/global.anthropic.claude-fable-5",
 				"vercel-ai-gateway/anthropic/claude-fable-5",

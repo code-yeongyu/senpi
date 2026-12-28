@@ -36,7 +36,7 @@ export type QuestionResponseStatus =
 
 export type QuestionResponse = {
 	status: QuestionResponseStatus;
-	resolvedBy?: "local_ui" | "rpc_connection" | "control_endpoint";
+	resolvedBy?: "local_ui" | "rpc_connection" | "control_endpoint" | "typed_message";
 	answers: QuestionAnswers;
 	comment?: string;
 	unanswered: string[];
@@ -58,6 +58,8 @@ export type PendingQuestionOptions = {
 	request: QuestionRequest;
 	now: () => number;
 	idleTimeoutMs: number;
+	/** When a question restored after a restart was first asked: its time runs on from there. */
+	askedAtMs?: number;
 	hardCapMs?: number;
 	onTimeout?: (result: QuestionResponse) => void;
 	setTimeout?: (handler: () => void, delayMs: number) => PendingTimerHandle;
@@ -129,7 +131,7 @@ function buildResponse(
 }
 
 export function createPendingQuestion(options: PendingQuestionOptions): PendingQuestion {
-	const createdAtMs = options.now();
+	const createdAtMs = options.askedAtMs ?? options.now();
 	const hardCapMs = options.hardCapMs ?? DEFAULT_HARD_CAP_MS;
 	const hardDeadlineAtMs = createdAtMs + hardCapMs;
 	const schedule: NonNullable<PendingQuestionOptions["setTimeout"]> =

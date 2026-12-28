@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { createServer, type ServerResponse } from "node:http";
 import { listenOnQaPort } from "./qa-port.ts";
 
@@ -10,11 +11,27 @@ export interface FakeModelRequest {
 	readonly model: string | undefined;
 	readonly apiKeyHeader: string | undefined;
 	readonly text: string;
+	/** The newest text block of the request's last message. */
+	readonly latest: string;
+	/** The text of the tool results the request's last message carries. */
+	readonly latestToolResult: string;
 }
 
 export interface FakeModelServer {
+	/** The server's own base URL. Its path tells this server's clients from a stray one of an earlier server on the port. */
 	readonly origin: string;
 	readonly requests: readonly FakeModelRequest[];
+	/**
+	 * Resolves with the first request (already received or later) that matches; rejects after `timeoutMs`, or with
+	 * `signal`'s reason once it aborts (the wait's timer and subscription end with it).
+	 */
+	waitForRequest(
+		match: (request: FakeModelRequest, index: number) => boolean,
+		timeoutMs: number,
+		signal?: AbortSignal,
+	): Promise<FakeModelRequest>;
+	/** Answers every request `holdOnLastMessage` is holding, and holds none from here on. */
+	releaseHeld(): void;
 	close(): Promise<void>;
 }
 
@@ -92,9 +109,94 @@ function writeAnthropicSse(res: ServerResponse, text: string, model: string, mul
 	res.end();
 }
 
-export async function startFakeModelServer(options: { multiDelta?: boolean } = {}): Promise<FakeModelServer> {
+function hasToolResult(body: unknown): boolean {
+	if (!isRecord(body) || !Array.isArray(body.messages)) return false;
+	return body.messages.some(
+		(message) =>
+			isRecord(message) &&
+			Array.isArray(message.content) &&
+			message.content.some((part: unknown) => isRecord(part) && part.type === "tool_result"),
+	);
+}
+
+interface ToolCall {
+	readonly name: string;
+	readonly input: Record<string, unknown>;
+}
+
+function writeAnthropicToolUseSse(res: ServerResponse, model: string, call: ToolCall): void {
+	res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
+	const send = (event: string, data: Record<string, unknown>) => {
+		res.write(`event: ${event}\n`);
+		res.write(`data: ${JSON.stringify({ type: event, ...data })}\n\n`);
+	};
+	send("message_start", {
+		message: {
+			id: "msg_rpc_tool",
+			type: "message",
+			role: "assistant",
+			model,
+			content: [],
+			stop_reason: null,
+			stop_sequence: null,
+			usage: { input_tokens: 1, output_tokens: 0 },
+		},
+	});
+	send("content_block_start", {
+		index: 0,
+		content_block: { type: "tool_use", id: `toolu_fake_${call.name}`, name: call.name, input: {} },
+	});
+	send("content_block_delta", {
+		index: 0,
+		delta: { type: "input_json_delta", partial_json: JSON.stringify(call.input) },
+	});
+	send("content_block_stop", { index: 0 });
+	send("message_delta", { delta: { stop_reason: "tool_use", stop_sequence: null }, usage: { output_tokens: 1 } });
+	send("message_stop", {});
+	res.end();
+}
+
+function latestToolResultText(body: unknown): string {
+	const last = isRecord(body) && Array.isArray(body.messages) ? body.messages.at(-1) : undefined;
+	const content = isRecord(last) ? last.content : undefined;
+	if (!Array.isArray(content)) return "";
+	return content
+		.map((part: unknown) => (isRecord(part) && part.type === "tool_result" ? textFromContent(part.content) : ""))
+		.join("\n");
+}
+
+/** The newest text block: consecutive user messages may arrive merged into one message with several blocks. */
+function latestText(body: unknown): string {
+	const last = isRecord(body) && Array.isArray(body.messages) ? body.messages.at(-1) : undefined;
+	const content = isRecord(last) ? last.content : undefined;
+	if (!Array.isArray(content)) return textFromContent(content);
+	return content.findLast(isTextContentBlock)?.text ?? "";
+}
+
+export async function startFakeModelServer(
+	options: {
+		multiDelta?: boolean;
+		/** One tool call before this session's first tool result, then the normal text response. */
+		firstTool?: (request: FakeModelRequest) => ToolCall | undefined;
+		/** Never answer a request whose newest text block contains this text (the turn stays open until close). */
+		holdOnLastMessage?: string;
+		/** Never answer a request this matches (the turn stays open until close or `releaseHeld`). */
+		holdWhen?: (request: FakeModelRequest) => boolean;
+	} = {},
+): Promise<FakeModelServer> {
 	const requests: FakeModelRequest[] = [];
+	const waiters = new Set<(request: FakeModelRequest) => void>();
+	const held: Array<() => void> = [];
+	let holding = options.holdOnLastMessage !== undefined || options.holdWhen !== undefined;
+	const path = `/${randomUUID()}`;
 	const server = createServer((req, res) => {
+		// A closed server's port can be handed to the next one while a client still retries there (senpi#3781).
+		if (!req.url?.startsWith(`${path}/`)) {
+			req.resume();
+			res.writeHead(404).end();
+			return;
+		}
+		const url = req.url.slice(path.length);
 		const chunks: Buffer[] = [];
 		req.on("data", (chunk: Buffer) => {
 			chunks.push(chunk);
@@ -104,13 +206,28 @@ export async function startFakeModelServer(options: { multiDelta?: boolean } = {
 			const body: unknown = raw ? JSON.parse(raw) : {};
 			const model = isRecord(body) && typeof body.model === "string" ? body.model : undefined;
 			const text = requestText(body);
-			requests.push({
-				url: req.url,
+			const request: FakeModelRequest = {
+				url,
 				model,
 				apiKeyHeader: typeof req.headers["x-api-key"] === "string" ? req.headers["x-api-key"] : undefined,
 				text,
-			});
-			if (req.url?.includes("/messages")) {
+				latest: latestText(body),
+				latestToolResult: latestToolResultText(body),
+			};
+			requests.push(request);
+			for (const waiter of waiters) waiter(request);
+			if (url.includes("/messages")) {
+				if (
+					holding &&
+					((options.holdOnLastMessage !== undefined && latestText(body).includes(options.holdOnLastMessage)) ||
+						options.holdWhen?.(request) === true)
+				) {
+					held.push(() => {
+						if (!res.destroyed)
+							writeAnthropicSse(res, responseTextFor(body), model ?? MOCK_MODEL, options.multiDelta);
+					});
+					return;
+				}
 				// Deterministic slow lane: prompts containing "hold-open-<ms>" keep the
 				// response (and therefore the session's streaming state) open for <ms>.
 				const holdOpenMs = /hold-open-(\d+)/.exec(requestText(body))?.[1];
@@ -123,18 +240,55 @@ export async function startFakeModelServer(options: { multiDelta?: boolean } = {
 					}, Number(holdOpenMs));
 					return;
 				}
+				if (!hasToolResult(body)) {
+					const call =
+						options.firstTool?.(request) ??
+						(text.includes("tool-call-read") ? { name: "read", input: { path: "probe.txt" } } : undefined);
+					if (call) {
+						writeAnthropicToolUseSse(res, model ?? MOCK_MODEL, call);
+						return;
+					}
+				}
 				writeAnthropicSse(res, responseTextFor(body), model ?? MOCK_MODEL, options.multiDelta);
 				return;
 			}
 			res.writeHead(404, { "content-type": "application/json" });
-			res.end(JSON.stringify({ error: { message: `no route: ${req.method ?? "GET"} ${req.url ?? "/"}` } }));
+			res.end(JSON.stringify({ error: { message: `no route: ${req.method ?? "GET"} ${url}` } }));
 		});
 	});
 
 	const port = await listenOnQaPort(server, 18998);
 	return {
-		origin: `http://127.0.0.1:${port}`,
+		origin: `http://127.0.0.1:${port}${path}`,
 		requests,
+		waitForRequest: (match, timeoutMs, signal) => {
+			const seen = requests.find((request, index) => match(request, index));
+			if (seen !== undefined) return Promise.resolve(seen);
+			if (signal?.aborted) return Promise.reject(signal.reason);
+			return new Promise((resolve, reject) => {
+				const settle = (outcome: { request: FakeModelRequest } | { error: unknown }): void => {
+					clearTimeout(timer);
+					waiters.delete(waiter);
+					signal?.removeEventListener("abort", onAbort);
+					if ("error" in outcome) reject(outcome.error);
+					else resolve(outcome.request);
+				};
+				const timer = setTimeout(
+					() => settle({ error: new Error(`no model request matched within ${timeoutMs} ms`) }),
+					timeoutMs,
+				);
+				const onAbort = (): void => settle({ error: signal?.reason });
+				const waiter = (request: FakeModelRequest): void => {
+					if (match(request, requests.indexOf(request))) settle({ request });
+				};
+				waiters.add(waiter);
+				signal?.addEventListener("abort", onAbort, { once: true });
+			});
+		},
+		releaseHeld: () => {
+			holding = false;
+			for (const answer of held.splice(0)) answer();
+		},
 		close: () =>
 			new Promise<void>((resolveClose, rejectClose) => {
 				// `server.close()` waits for every open connection to end. The slow lane

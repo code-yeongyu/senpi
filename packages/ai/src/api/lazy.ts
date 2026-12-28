@@ -1,11 +1,15 @@
+import { readProviderDiagnostic } from "../provider-diagnostic.ts";
 import type { Api, AssistantMessage, AssistantMessageEvent, Model, ProviderStreams } from "../types.ts";
 import { assistantEvents, pushAssistantProgress, setAssistantReader } from "../utils/assistant-capture.ts";
+import { configReferenceReasonOf } from "../utils/config-reference-error.ts";
 import { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { isOAuthRefreshUnavailableError } from "../utils/oauth-refresh-error.ts";
 import { describeReplacedInstall } from "../utils/provider-failure-description.ts";
 import { OAUTH_REFRESH_UNAVAILABLE_DIAGNOSTIC } from "../utils/retry.ts";
 
 function createSetupErrorMessage(model: Model<Api>, error: unknown): AssistantMessage {
+	const providerDiagnostic = readProviderDiagnostic(error);
+	const referenceReason = configReferenceReasonOf(error);
 	return {
 		role: "assistant",
 		content: [],
@@ -22,6 +26,8 @@ function createSetupErrorMessage(model: Model<Api>, error: unknown): AssistantMe
 		},
 		stopReason: "error",
 		errorMessage: describeReplacedInstall(error) ?? (error instanceof Error ? error.message : String(error)),
+		...(providerDiagnostic === undefined ? {} : { providerDiagnostic }),
+		...(referenceReason === undefined ? {} : { errorCause: { type: "config_reference", reason: referenceReason } }),
 		...(isOAuthRefreshUnavailableError(error)
 			? {
 					diagnostics: [

@@ -1,3 +1,5 @@
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import type { Model, WarmPromptCacheResult } from "@earendil-works/pi-ai";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -29,6 +31,8 @@ function harness(
 		maxRequests?: number;
 		maxCost?: number;
 		goalArmed?: boolean;
+		warmModel?: Model<"anthropic-messages">;
+		sessionContext?: () => { messages: unknown[] };
 	} = {},
 ) {
 	const handlers = new Map<string, Handler[]>();
@@ -65,7 +69,7 @@ function harness(
 	} as unknown as ExtensionAPI;
 	createCacheKeepAliveExtension({ warmPromptCache: warm })(pi);
 	const ctx = {
-		model,
+		model: options.warmModel ?? model,
 		isIdle: () => idle,
 		hasPendingMessages: () => pending,
 		getPromptCacheSafeWaitSeconds: () => 300,
@@ -84,8 +88,12 @@ function harness(
 		modelRegistry: {
 			getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "key", headers: {} }),
 		},
-		sessionManager: { getSessionId: () => "session-1", buildSessionContext: () => ({ messages: [] }) },
+		sessionManager: {
+			getSessionId: () => "session-1",
+			buildSessionContext: options.sessionContext ?? (() => ({ messages: [] })),
+		},
 		ui: { notify: (message: string) => notifications.push(message) },
+		isProjectTrusted: () => true,
 	} as unknown as ExtensionContext;
 	async function fire(event: string, data: any = { type: event }) {
 		for (const handler of handlers.get(event) ?? []) await handler(data, ctx);
@@ -128,6 +136,16 @@ const agentEnd = {
 	],
 };
 
+function collectGarbage(): void {
+	const bun = Reflect.get(globalThis, "Bun");
+	if (typeof bun === "object" && bun !== null) {
+		Reflect.get(bun, "gc").call(bun, true);
+		return;
+	}
+	setFlagsFromString("--expose-gc");
+	runInNewContext("gc")();
+}
+
 async function advance(ms: number): Promise<void> {
 	await vi.advanceTimersByTimeAsync(ms);
 }
@@ -151,6 +169,34 @@ describe("cache keep-alive", () => {
 		});
 	});
 
+	it("pings an Anthropic-compatible gateway whose model asserts cache support", async () => {
+		const h = harness({
+			warmModel: {
+				...model,
+				provider: "gateway",
+				baseUrl: "https://gateway.example.test/anthropic",
+				compat: { supportsLongCacheRetention: true },
+			},
+		});
+		await h.fire("agent_end", agentEnd);
+		await advance(240_000);
+		expect(h.warm).toHaveBeenCalledOnce();
+	});
+
+	it("does not ping an Anthropic-compatible gateway that opts out of cache support", async () => {
+		const h = harness({
+			warmModel: {
+				...model,
+				provider: "gateway",
+				baseUrl: "https://gateway.example.test/anthropic",
+				compat: { supportsLongCacheRetention: false },
+			},
+		});
+		await h.fire("agent_end", agentEnd);
+		await advance(480_000);
+		expect(h.warm).not.toHaveBeenCalled();
+	});
+
 	it("keeps warming completed extension-driven turns after reload without user activity", async () => {
 		const h = harness();
 		await h.fire("session_start", { type: "session_start", reason: "reload" });
@@ -159,6 +205,27 @@ describe("cache keep-alive", () => {
 		await advance(240_000);
 
 		expect(h.warm).toHaveBeenCalledTimes(1);
+	});
+
+	// senpi#8525: a reopened session that runs no turn must not have its context held by the keep-alive.
+	it("keeps no copy of a reopened session's context until a ping needs it", async () => {
+		vi.useRealTimers();
+		const built: WeakRef<object>[] = [];
+		const h = harness({
+			sessionContext: () => {
+				const messages = [
+					{ role: "user", content: [{ type: "image", data: "x".repeat(1_000_000) }], timestamp: 1 },
+				];
+				built.push(new WeakRef(messages));
+				return { messages };
+			},
+		});
+		await h.fire("session_start", { type: "session_start", reason: "resume" });
+		// A WeakRef keeps its target alive until the job that created it ends.
+		await new Promise((resolve) => setImmediate(resolve));
+		collectGarbage();
+		expect(built).toHaveLength(1);
+		expect(built[0]?.deref()).toBeUndefined();
 	});
 
 	it("does not schedule pings while parked, including when a detached turn finishes", async () => {

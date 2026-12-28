@@ -168,7 +168,7 @@ function hostFixture() {
 		const durableSessionId = options.sessionManager.getSessionId();
 		streaming.set(durableSessionId, false);
 		registerApiProvider(provider("rpc-isolation-provider", owner));
-		new ProjectTrustStore(options.agentDir).set(options.cwd, true);
+		await new ProjectTrustStore(options.agentDir).set(options.cwd, true);
 		return {
 			session: {
 				...fakeSessionBase(options),
@@ -178,7 +178,7 @@ function hostFixture() {
 				// answer them because both surfaces share one state builder.
 				effectiveServiceTier: undefined,
 				isFastModeActive: () => false,
-				agent: { state: {} },
+				agent: { state: { messages: [] } },
 				get isStreaming() {
 					return streaming.get(durableSessionId) ?? false;
 				},
@@ -191,7 +191,7 @@ function hostFixture() {
 				autoCompactionEnabled: false,
 				messages: [],
 				pendingMessageCount: 0,
-				extensionRunner: { hasHandlers: () => false, emit: async () => {} },
+				extensionRunner: { getFlagValues: () => new Map(), hasHandlers: () => false, emit: async () => {} },
 				abort: async () => {},
 				abortBash: () => {},
 				waitForIdle: async () => {},

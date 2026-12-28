@@ -1,5 +1,13 @@
 import type { Component, Terminal, TUI, WheelScrollLines } from "@earendil-works/pi-tui";
-import { Container, getKeybindings, isViewportTUI, ScrollView, setKeybindings, Text } from "@earendil-works/pi-tui";
+import {
+	Container,
+	getKeybindings,
+	isViewportTUI,
+	ScrollView,
+	setKeybindings,
+	Text,
+	TuiMainScreen,
+} from "@earendil-works/pi-tui";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { VirtualTerminal } from "../../tui/test/virtual-terminal.ts";
 import { KeybindingsManager } from "../src/core/keybindings.ts";
@@ -132,6 +140,8 @@ describe("createInteractiveTui", () => {
 					settingsManager: {
 						getFullscreenCopyOnSelect: () => boolean;
 						getFullscreenWheelScrollLines: () => WheelScrollLines;
+						getSmoothStreaming: () => boolean;
+						getSmoothStreamingFps: () => number;
 					};
 				};
 			};
@@ -145,7 +155,12 @@ describe("createInteractiveTui", () => {
 		const context = Object.assign(Object.create(InteractiveMode.prototype), {
 			runtimeHost: {
 				session: {
-					settingsManager: { getFullscreenCopyOnSelect: () => true, getFullscreenWheelScrollLines: () => "auto" },
+					settingsManager: {
+						getFullscreenCopyOnSelect: () => true,
+						getFullscreenWheelScrollLines: () => "auto",
+						getSmoothStreaming: () => true,
+						getSmoothStreamingFps: () => 90,
+					},
 				},
 			},
 			renderer,
@@ -201,6 +216,11 @@ describe("switchTuiMode component lifecycle", () => {
 		renderer.setFocus(component);
 
 		type SwitchContext = {
+			runtimeHost: {
+				session: {
+					settingsManager: { getSmoothStreaming: () => boolean; getSmoothStreamingFps: () => number };
+				};
+			};
 			renderer: ReturnType<typeof createInteractiveTui>;
 			ui: TUI;
 			fullscreenLayoutRoot: Component;
@@ -209,6 +229,9 @@ describe("switchTuiMode component lifecycle", () => {
 			extensionTerminalInputSubscriptions: Set<never>;
 		};
 		const context = Object.assign(Object.create(InteractiveMode.prototype), {
+			runtimeHost: {
+				session: { settingsManager: { getSmoothStreaming: () => true, getSmoothStreamingFps: () => 90 } },
+			},
 			renderer,
 			ui: undefined as unknown as TUI,
 			fullscreenLayoutRoot: component,
@@ -232,20 +255,29 @@ describe("switchTuiMode component lifecycle", () => {
 		// rendering static frames forever.
 		expect(dispose).not.toHaveBeenCalled();
 		expect(context.renderer.children).toEqual([component]);
+
+		// A renderer starts at its default rate, so the switch has to hand it the configured one.
+		const setMaxRenderFps = vi.spyOn(TuiMainScreen.prototype, "setMaxRenderFps");
+		expect(switchTuiMode.call(context, "regular", false)).toBe(true);
+		expect(setMaxRenderFps).toHaveBeenCalledWith(90);
+		setMaxRenderFps.mockRestore();
+		context.renderer.stop();
 	});
 });
 
 describe("handleReloadCommand extension UI lifecycle", () => {
 	function makeContext(session: unknown) {
 		const resetExtensionUI = vi.fn();
-		const editor = new Container();
+		const received: string[] = [];
+		const editor = Object.assign(new Container(), { handleInput: (data: string) => void received.push(data) });
 		const editorContainer = new Container();
 		editorContainer.addChild(editor);
+		const terminal = new VirtualTerminal(80, 24);
 		const ui = createInteractiveTui({
 			tuiMode: "regular",
 			showHardwareCursor: false,
 			logDirectory: "/tmp",
-			terminal: new VirtualTerminal(80, 24),
+			terminal,
 		});
 		ui.start();
 		const context = Object.assign(Object.create(InteractiveMode.prototype), {
@@ -261,7 +293,7 @@ describe("handleReloadCommand extension UI lifecycle", () => {
 			hideThinkingBlock: false,
 			outputPad: 0,
 		}) as unknown as InteractiveMode;
-		return { context, resetExtensionUI, ui };
+		return { context, received, resetExtensionUI, terminal, ui };
 	}
 	const proto = InteractiveMode.prototype as unknown as {
 		handleReloadCommand(this: InteractiveMode): Promise<void>;
@@ -275,7 +307,11 @@ describe("handleReloadCommand extension UI lifecycle", () => {
 		initTheme("dark");
 		const session = {
 			isCompacting: false,
-			settingsManager: { getHideThinkingBlock: () => false, getOutputPad: () => 0 },
+			settingsManager: {
+				getHideThinkingBlock: () => false,
+				getOutputPad: () => 0,
+				needsProjectTrustDecision: () => false,
+			},
 			checkReloadVeto: async () => ({ cancelled: false }),
 			reload: async () => ({ cancelled: true, reason: "subagents running" }),
 		};
@@ -292,7 +328,11 @@ describe("handleReloadCommand extension UI lifecycle", () => {
 		const sentinel = new Error("boom after commit point");
 		const session = {
 			isCompacting: false,
-			settingsManager: { getHideThinkingBlock: () => false, getOutputPad: () => 0 },
+			settingsManager: {
+				getHideThinkingBlock: () => false,
+				getOutputPad: () => 0,
+				needsProjectTrustDecision: () => false,
+			},
 			checkReloadVeto: async () => ({ cancelled: false }),
 			reload: async (options?: { beforeSessionStart?: () => void | Promise<void> }) => {
 				await options?.beforeSessionStart?.();
@@ -304,6 +344,31 @@ describe("handleReloadCommand extension UI lifecycle", () => {
 		await proto.handleReloadCommand.call(context);
 
 		expect(resetExtensionUI).toHaveBeenCalledOnce();
+		ui.stop();
+	});
+
+	it("hands the composer what was typed while the reload ran", async () => {
+		initTheme("dark");
+		const started = Promise.withResolvers<void>();
+		const outcome = Promise.withResolvers<{ cancelled: boolean }>();
+		const { context, received, terminal, ui } = makeContext({
+			isCompacting: false,
+			settingsManager: { needsProjectTrustDecision: async () => false },
+			checkReloadVeto: async () => ({ cancelled: false }),
+			reload: () => {
+				started.resolve();
+				return outcome.promise;
+			},
+		});
+
+		const reload = proto.handleReloadCommand.call(context);
+		await started.promise;
+		for (const key of ["h", "i", "\r"]) terminal.sendInput(key);
+		expect(received).toEqual([]);
+		outcome.resolve({ cancelled: true });
+		await reload;
+
+		expect(received).toEqual(["h", "i", "\r"]);
 		ui.stop();
 	});
 });
@@ -690,18 +755,34 @@ function renderRetryStatus(context: RetryStatusContext): string {
 }
 
 describe("retry indicator cadence", () => {
-	it("throttles retry indicator animation for large sessions", () => {
+	it.each([
+		{
+			kind: "retry indicator",
+			show: (context: RetryStatusContext) =>
+				retryInteractiveModePrototype.showRetryStatusIndicator.call(context, {
+					type: "auto_retry_start",
+					attempt: 1,
+					maxAttempts: 3,
+					delayMs: 5_000,
+				}),
+		},
+		{
+			kind: "summarization retry",
+			show: (context: RetryStatusContext) =>
+				retryInteractiveModePrototype.showSummarizationRetryStatusIndicator.call(context, {
+					type: "summarization_retry_scheduled",
+					attempt: 1,
+					maxAttempts: 3,
+					delayMs: 5_000,
+				}),
+		},
+	])("throttles $kind animation for large sessions", ({ show }) => {
 		initTheme("dark");
 		vi.useFakeTimers();
 		const context = createRetryStatusContext(1_000);
 
 		try {
-			retryInteractiveModePrototype.showRetryStatusIndicator.call(context, {
-				type: "auto_retry_start",
-				attempt: 1,
-				maxAttempts: 3,
-				delayMs: 5_000,
-			});
+			show(context);
 			const initialFrame = renderRetryStatus(context);
 
 			vi.advanceTimersByTime(999);
@@ -732,33 +813,6 @@ describe("retry indicator cadence", () => {
 			const initialFrame = renderRetryStatus(context);
 
 			vi.advanceTimersByTime(80);
-			expect(renderRetryStatus(context)).not.toBe(initialFrame);
-		} finally {
-			context.activeStatusIndicator?.dispose();
-			context.ui.stop();
-			vi.clearAllTimers();
-			vi.useRealTimers();
-		}
-	});
-
-	it("throttles summarization retry animation for large sessions", () => {
-		initTheme("dark");
-		vi.useFakeTimers();
-		const context = createRetryStatusContext(1_000);
-
-		try {
-			retryInteractiveModePrototype.showSummarizationRetryStatusIndicator.call(context, {
-				type: "summarization_retry_scheduled",
-				attempt: 1,
-				maxAttempts: 3,
-				delayMs: 5_000,
-			});
-			const initialFrame = renderRetryStatus(context);
-
-			vi.advanceTimersByTime(999);
-			expect(renderRetryStatus(context)).toBe(initialFrame);
-
-			vi.advanceTimersByTime(1);
 			expect(renderRetryStatus(context)).not.toBe(initialFrame);
 		} finally {
 			context.activeStatusIndicator?.dispose();

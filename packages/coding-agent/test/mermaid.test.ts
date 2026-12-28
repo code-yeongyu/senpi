@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { Marked } from "@earendil-works/pi-tui";
+import { describe, expect, it, vi } from "vitest";
 import type { MarkdownTransformContext } from "../src/core/extensions/types.ts";
 import type { MermaidRenderingMode } from "../src/core/settings-manager.ts";
 import { createMermaidMarkdownTransformer } from "../src/modes/interactive/components/mermaid.ts";
@@ -37,12 +38,52 @@ describe("Mermaid rendering", () => {
 		expect(rendered).toContain("After");
 	});
 
-	it("leaves unsupported and oversized diagrams unchanged", () => {
-		const unsupported = '```mermaid\npie\n  title Pets\n  "Dogs" : 4\n```';
-		const oversized = "```mermaid\nflowchart LR\n  A[Start] --> B[Done]\n```";
+	// The transformer skips lexing text without a Mermaid fence; a tilde fence is still one.
+	it("replaces tilde-fenced Mermaid code blocks", () => {
+		const rendered = transformMermaid("Before\n\n~~~mermaid\nflowchart LR\n  A[Start] --> B[Done]\n~~~\nAfter");
 
-		expect(transformMermaid(unsupported)).toBe(unsupported);
-		expect(transformMermaid(oversized, { maxWidth: 10 })).toBe(oversized);
+		expect(rendered).toContain("│ Start ├───▶│ Done │");
+		expect(rendered).not.toContain("~~~mermaid");
+		expect(rendered).toContain("After");
+	});
+
+	it("does not parse an answer whose code blocks are in another language", () => {
+		const lexer = vi.spyOn(Marked.prototype, "lexer");
+		const markdown = "Before\n\n```ts\nconst mermaid = 1;\n```\n\n~~~\nplain\n~~~\nAfter";
+
+		expect(transformMermaid(markdown, { isStreaming: true })).toBe(markdown);
+		expect(lexer).not.toHaveBeenCalled();
+		lexer.mockRestore();
+	});
+
+	it.each(["``` mermaid", "````Mermaid", "~~~~  MERMAID theme=dark"])("replaces a block opened with %j", (open) => {
+		const close = open.startsWith("~") ? "~~~~" : "````";
+		const fence = open.startsWith("``` ") ? "```" : close;
+		const rendered = transformMermaid(`${open}\nflowchart LR\n  A[Start] --> B[Done]\n${fence}`);
+
+		expect(rendered).toContain("│ Start ├───▶│ Done │");
+	});
+
+	// senpi#5695: a no-op builtin must retain authored bytes for source selection.
+	it.each(["\n", "\r\n", "\r"])("leaves ordinary Markdown unchanged with separator %j", (separator) => {
+		const markdown =
+			"Before\n\n---\n\nAfter\n\n**Bold** and *italic*.\n\nPlain text control: alpha beta gamma.\n\nUnselected".replaceAll(
+				"\n",
+				separator,
+			);
+
+		expect(transformMermaid(markdown)).toBe(markdown);
+	});
+
+	it.each(
+		["\n", "\r\n", "\r"].flatMap((separator) => [
+			{ name: "unsupported", separator, code: 'pie\n  title Pets\n  "Dogs" : 4', maxWidth: 100 },
+			{ name: "oversized", separator, code: "flowchart LR\n  A[Start] --> B[Done]", maxWidth: 10 },
+		]),
+	)("leaves $name diagrams unchanged with separator $separator", ({ separator, code, maxWidth }) => {
+		const markdown = `\`\`\`mermaid\n${code}\n\`\`\``.replaceAll("\n", separator);
+
+		expect(transformMermaid(markdown, { maxWidth })).toBe(markdown);
 	});
 
 	it("maps semantic spans through the Pi theme", () => {

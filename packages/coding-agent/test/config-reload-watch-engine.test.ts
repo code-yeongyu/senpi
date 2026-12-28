@@ -7,7 +7,9 @@ import {
 	readFileSync,
 	renameSync,
 	rmSync,
+	unwatchFile,
 	utimesSync,
+	watchFile,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -353,6 +355,51 @@ describe("config reload watch engine", () => {
 		expect(source.watchedPaths()).not.toContain(removable);
 	});
 
+	it("asks each filter for its own kind of path, and still reports a tracked file neither admits any more", () => {
+		vi.useFakeTimers();
+		tempDir = mkdtempSync(join(tmpdir(), "senpi-config-reload-watch-"));
+		const demo = join(tempDir, "demo");
+		const logs = join(demo, "logs");
+		mkdirSync(logs, { recursive: true });
+		writeFileSync(join(demo, "SKILL.md"), "skill");
+		writeFileSync(join(logs, "run.log"), "one");
+		const source = eventSource();
+		const onRealChange = vi.fn();
+		const hashed: string[] = [];
+		let open = true;
+		createEngine({
+			targets: [
+				{
+					id: "skills",
+					kind: "dir-recursive",
+					path: tempDir,
+					filter: (path) => open && path.endsWith("SKILL.md"),
+					directoryFilter: (path) => open && path === "demo",
+				},
+			],
+			subscribe: source.subscribe,
+			onRealChange,
+			hashFile: (path) => {
+				hashed.push(path);
+				return sha256(readFileSync(path, "utf8"));
+			},
+		});
+		expect(source.watchedPaths()).toEqual([tempDir, demo]);
+		expect(hashed).toEqual([join(demo, "SKILL.md")]);
+
+		open = false;
+		rmSync(demo, { recursive: true });
+		source.emit("demo");
+		vi.advanceTimersByTime(200);
+
+		expect(onRealChange).toHaveBeenCalledExactlyOnceWith({
+			changedPaths: [join(demo, "SKILL.md")],
+			created: [],
+			deleted: [join(demo, "SKILL.md")],
+		});
+		expect(source.watchedPaths()).toEqual([tempDir]);
+	});
+
 	it("reports only explicit dot-directory creation and deletion", () => {
 		vi.useFakeTimers();
 		tempDir = mkdtempSync(join(tmpdir(), "senpi-config-reload-watch-"));
@@ -437,6 +484,46 @@ describe("config reload watch engine", () => {
 		expect(onError).toHaveBeenCalledWith(expect.any(Error), unreadablePath);
 		expect(onRealChange).toHaveBeenCalledWith({ changedPaths: [readablePath], created: [], deleted: [] });
 	});
+
+	// senpi#9524: FSEvents serves a directory watch every write in the tree below it.
+	it.each(["dir", "dir-recursive"] as const)(
+		"watches only the named entries of a %s target on macOS, never the whole directory",
+		async (kind) => {
+			const projectDir = mkdtempSync(join(tmpdir(), "senpi-config-reload-watch-"));
+			tempDir = projectDir;
+			const configDir = join(projectDir, ".senpi");
+			const directoryWatches: unknown[] = [];
+			const created = new Promise<readonly string[]>((resolve) => {
+				createEngine({
+					targets: [{ id: "presence", kind, path: projectDir, allowList: [".senpi"] }],
+					subscribe: createFsWatchEventSource(undefined, {
+						platform: "darwin",
+						createRecursiveWorker: () => ({
+							on() {
+								return this;
+							},
+							postMessage: (message) => directoryWatches.push(message),
+							terminate: async () => 0,
+						}),
+					}),
+					onRealChange: (change) => resolve(change.created),
+				});
+			});
+			expect(directoryWatches).toEqual([]);
+
+			// fs.watchFile reports a missing path once, after its first stat, to every listener on that path.
+			await new Promise<void>((resolve) => {
+				const armed = (): void => {
+					unwatchFile(configDir, armed);
+					resolve();
+				};
+				watchFile(configDir, armed);
+			});
+			mkdirSync(configDir);
+
+			expect(await created).toEqual([configDir]);
+		},
+	);
 
 	it("uses the production fs.watch adapter for recursive directory events", async () => {
 		tempDir = mkdtempSync(join(tmpdir(), "senpi-config-reload-watch-"));

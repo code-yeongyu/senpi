@@ -44,6 +44,7 @@ function makeInput(overrides: Partial<VerdictInput> = {}): VerdictInput {
 		consecutiveLengthRecoveries: 0,
 		recentNormalizedOutputHashes: [],
 		toollessContinuationStreak: 0,
+		idleReplyStreak: 0,
 		continuationPending: false,
 		lastTurnStuckOnContextOverflow: false,
 		...overrides,
@@ -64,6 +65,22 @@ describe("goal continuation verdict", () => {
 	] as const)("denies as not eligible when %s", (_label, input) => {
 		expect(evaluateGoalContinuation(input)).toEqual({ kind: "deny", reason: "not-eligible" });
 	});
+
+	it.each(["immediate", "userGrace", "monitorDelayed", "sessionStart", "providerRecovery", "systemRecovery"] as const)(
+		"keeps an awaiting-input stop ineligible on %s until the user resumes (#5160)",
+		(path) => {
+			const goal = makeGoal({
+				continuationStoppedAt: 123,
+				continuationStoppedDetail: {
+					reason: "awaiting-input",
+					consecutiveContinuations: 2,
+					unattendedContinuations: 0,
+					noProgressContinuations: 0,
+				},
+			});
+			expect(evaluateGoalContinuation(makeInput({ path, goal }))).toEqual({ kind: "deny", reason: "not-eligible" });
+		},
+	);
 
 	it.each([
 		["single-flight", makeInput({ continuationPending: true })],

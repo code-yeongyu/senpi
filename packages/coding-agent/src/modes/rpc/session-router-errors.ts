@@ -3,7 +3,7 @@ import type { AgentSession } from "../../core/agent-session.ts";
 import type { RpcResponse } from "./rpc-types.ts";
 import { RPC_ERROR_OPEN_FAILED, RPC_ERROR_SESSION_CLOSING, RPC_ERROR_UNKNOWN_SESSION } from "./rpc-types.ts";
 
-import { RpcSessionRegistryError } from "./session-registry.ts";
+import { RpcSessionRegistryError } from "./session-registry-types.ts";
 
 import type { RouterContext } from "./session-router-context.ts";
 

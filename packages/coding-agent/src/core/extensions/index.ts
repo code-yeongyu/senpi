@@ -31,6 +31,7 @@ export type {
 	SwitchSessionHandler,
 } from "./runner.ts";
 export { ExtensionRunner } from "./runner.ts";
+export { SecretInputUnavailableError, type SecretInputUnavailableReason } from "./secret-input.ts";
 export * from "./session-control-types.ts";
 export type {
 	AfterProviderResponseEvent,
@@ -103,12 +104,15 @@ export type {
 	ExtensionHandler,
 	ExtensionMode,
 	ExtensionRpcRequestHandler,
+	ExtensionRpcRequestContext,
 	// Runtime
 	ExtensionRuntime,
 	ExtensionShortcut,
 	ExtensionToolContext,
 	ExtensionUIContext,
 	ExtensionUIDialogOptions,
+	PermissionPromptRequest,
+	ExtensionUIInputOptions,
 	ExtensionVirtualModel,
 	ExtensionWidgetOptions,
 	FilesystemOperation,
@@ -126,6 +130,7 @@ export type {
 	GrepToolResultEvent,
 	InlineExtension,
 	// Events - Input
+	InputAttribution,
 	InputDispositionEvent,
 	InputEvent,
 	InputEventResult,
@@ -137,6 +142,7 @@ export type {
 	LsToolResultEvent,
 	MarkdownTransformContext,
 	MarkdownTransformer,
+	McpServersChangeEvent,
 	// Events - Message
 	MessageEndEvent,
 	MessageEndEventResult,
@@ -150,6 +156,7 @@ export type {
 	NormalizedBuildSystemPromptOptions,
 	PowerShellToolCallEvent,
 	PowerShellToolResultEvent,
+	ProgramStatus,
 	ProjectTrustContext,
 	ProjectTrustEvent,
 	ProjectTrustEventDecision,
@@ -163,6 +170,7 @@ export type {
 	ReadToolResultEvent,
 	// Commands
 	RegisteredCommand,
+	RegisteredMcpServer,
 	RegisteredTool,
 	ReplacedSessionContext,
 	ResolvedCommand,
@@ -181,6 +189,8 @@ export type {
 	SessionBeforeTreeResult,
 	SessionBoundaryDraft,
 	SessionCompactEvent,
+	SessionCompactRequestedEvent,
+	SessionCompactRequestedResult,
 	SessionCompactFailedEvent,
 	SessionContext,
 	SessionEvent,
@@ -189,6 +199,13 @@ export type {
 	SessionParkedEvent,
 	SessionResumedEvent,
 	SessionShutdownEvent,
+	SessionStopEvent,
+	SessionSwitchFailedEvent,
+	SessionStopFailedItem,
+	SessionStopItem,
+	SessionStopOwnerReport,
+	SessionStopReport,
+	SessionStopResult,
 	// Events - Session
 	SessionStartEvent,
 	SessionTreeEvent,
@@ -203,6 +220,7 @@ export type {
 	// Events - Tool
 	ToolCallEvent,
 	ToolCallEventResult,
+	ToolCallReadyEvent,
 	// Tools
 	ToolDefinition,
 	// Events - Tool Execution
@@ -213,6 +231,7 @@ export type {
 	ToolExecutionUpdateEvent,
 	ToolExposure,
 	ToolInfo,
+	ToolSearchCatalogEntry,
 	ToolLoadout,
 	ToolLoadoutChanges,
 	ToolNamespace,
@@ -251,4 +270,10 @@ export {
 	isWriteToolResult,
 	RUNTIME_EXTENSION_PATH,
 } from "./types.ts";
+export {
+	isProviderRequestRefusal,
+	PROVIDER_REQUEST_REFUSAL_CAPABILITY,
+	ProviderRequestRefusedError,
+} from "./provider-request-refusal.ts";
+export { UserFacingError, type UserFacingErrorInfo, userFacingErrorOf } from "./user-facing-error.ts";
 export { wrapRegisteredTool, wrapRegisteredTools } from "./wrapper.ts";

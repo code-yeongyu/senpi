@@ -6,12 +6,21 @@
  * every other session's requests for seconds (senpi#3518). `loadEntriesFromFileAsync` reads
  * with asynchronous I/O and hands the loop back whenever its slice budget is spent.
  */
+import { isUtf8 } from "node:buffer";
 import { closeSync, existsSync, fstatSync, ftruncateSync, openSync, readSync, statSync, writeSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { StringDecoder } from "node:string_decoder";
 import { normalizePath } from "../utils/paths.ts";
 import { EventLoopSlicer } from "./event-loop-slicer.ts";
+import {
+	captureAndCloseFileIdentity,
+	captureFileIdentity,
+	LoadedBaseHash,
+	loadedFileIdentities,
+} from "./session-file-identity.ts";
 import type { FileEntry } from "./session-manager.ts";
+import { entryAfterTornPrefix } from "./session-torn-line.ts";
+import { backupTornBytes, type SessionRecovery, type SessionRecoveryCause } from "./session-write-recovery.ts";
 
 export const SESSION_READ_BUFFER_SIZE = 1024 * 1024;
 
@@ -20,8 +29,49 @@ export function parseSessionEntryLine(line: string): FileEntry | null {
 	try {
 		return JSON.parse(line) as FileEntry;
 	} catch {
-		// Skip malformed lines
-		return null;
+		// A malformed line is skipped, except for a whole entry another writer appended after a torn fragment.
+		return entryAfterTornPrefix<FileEntry>(line)?.entry ?? null;
+	}
+}
+
+/**
+ * Keeps a just-parsed entry resident in its content-free form, indexed by its line's byte range and read back
+ * asynchronously when a reader awaits it (senpi#3968, senpi#7775). A load hands it every parsed line in file order.
+ */
+export interface SessionEntryPager {
+	page(entry: FileEntry, offset: number, length: number, line: string): FileEntry;
+	/** How many lines the load indexed. */
+	readonly count: number;
+}
+
+/** The pager a load ran its entries through, keyed by the entries it returned (like the file identities). */
+export const loadedPages = new WeakMap<readonly FileEntry[], SessionEntryPager>();
+/** Actual bytes consumed by the loader, including lines the parser rejected. */
+export const loadedFileSizes = new WeakMap<readonly FileEntry[], number>();
+
+/**
+ * The byte range of each line a `SessionLineSplitter` returns for the same chunks. A newline byte never sits inside a
+ * UTF-8 sequence and always decodes to one "\n", so raw newlines mark the decoded lines exactly.
+ */
+export class LineByteRanges {
+	private start = 0;
+	private seen = 0;
+
+	/** Start and length of every line `chunk` completes, flattened in order. */
+	push(chunk: Buffer): number[] {
+		const bounds: number[] = [];
+		for (let at = chunk.indexOf(10); at !== -1; at = chunk.indexOf(10, at + 1)) {
+			const end = this.seen + at;
+			bounds.push(this.start, end - this.start);
+			this.start = end + 1;
+		}
+		this.seen += chunk.length;
+		return bounds;
+	}
+
+	/** The final line's range, after the last newline. */
+	finish(): [number, number] {
+		return [this.start, this.seen - this.start];
 	}
 }
 
@@ -30,16 +80,20 @@ export class SessionLineSplitter {
 	private pending = "";
 
 	push(chunk: Buffer): string[] {
-		this.pending += this.decoder.write(chunk);
-		const lines: string[] = [];
-		let lineStart = 0;
-		let newlineIndex = this.pending.indexOf("\n", lineStart);
-		while (newlineIndex !== -1) {
-			lines.push(this.pending.slice(lineStart, newlineIndex));
-			lineStart = newlineIndex + 1;
-			newlineIndex = this.pending.indexOf("\n", lineStart);
+		// The unfinished prefix has no newline. Searching the concatenation would flatten and rescan it on every read.
+		const text = this.decoder.write(chunk);
+		const first = text.indexOf("\n");
+		if (first === -1) {
+			this.pending += text;
+			return [];
 		}
-		this.pending = this.pending.slice(lineStart);
+		const lines = [this.pending + text.slice(0, first)];
+		let start = first + 1;
+		for (let end = text.indexOf("\n", start); end !== -1; end = text.indexOf("\n", start)) {
+			lines.push(text.slice(start, end));
+			start = end + 1;
+		}
+		this.pending = text.slice(start);
 		return lines;
 	}
 
@@ -48,16 +102,47 @@ export class SessionLineSplitter {
 	}
 }
 
+/** A parsed line becomes an entry; a capturing load fingerprints its stored id and original line (RULING-72). */
+function countEntry(
+	entries: FileEntry[],
+	line: string,
+	base: LoadedBaseHash | undefined,
+	pager?: SessionEntryPager,
+	offset = 0,
+	length = 0,
+	source?: { readonly bytes: Buffer; readonly start: number },
+): void {
+	const entry = parseSessionEntryLine(line);
+	if (!entry) return;
+	const stored = pager ? pager.page(entry, offset, length, line) : entry;
+	entries.push(stored);
+	if (!base) return;
+	// Only a complete, valid UTF-8 line in this read is byte-identical to the decoded text. Split, malformed
+	// and unterminated lines still use the splitter's text, including its replacement characters.
+	const start = source ? offset - source.start : -1;
+	const bytes = start >= 0 ? source?.bytes.subarray(start, start + length) : undefined;
+	base.add(bytes && isUtf8(bytes) ? bytes : line, stored);
+}
+
 function acceptSessionEntries(entries: FileEntry[]): FileEntry[] {
 	if (entries.length === 0) return entries;
 	const header = entries[0];
-	if (header?.type !== "session" || typeof header.id !== "string") return [];
+	if (header?.type !== "session" || typeof header.id !== "string") {
+		const rejected: FileEntry[] = [];
+		loadedFileSizes.set(rejected, loadedFileSizes.get(entries) ?? 0);
+		return rejected;
+	}
 	return entries;
 }
 
 /** Exported for testing */
-export function loadEntriesFromFile(filePath: string): FileEntry[] {
-	return acceptSessionEntries(readRawEntriesFromFile(filePath));
+export function loadEntriesFromFile(filePath: string, captureIdentity = false, pager?: SessionEntryPager): FileEntry[] {
+	return notePages(acceptSessionEntries(readRawEntriesFromFile(filePath, captureIdentity, pager)), pager);
+}
+
+function notePages(entries: FileEntry[], pager: SessionEntryPager | undefined): FileEntry[] {
+	if (pager && entries.length > 0) loadedPages.set(entries, pager);
+	return entries;
 }
 
 /** What `forkFrom` found in its source: the entries, whether the file had a header, and why it cannot be forked. */
@@ -92,28 +177,36 @@ export function readForkSource(filePath: string): ForkSource {
 	return { kind: "not-a-session" };
 }
 
-function readRawEntriesFromFile(filePath: string): FileEntry[] {
+function readRawEntriesFromFile(filePath: string, captureIdentity = false, pager?: SessionEntryPager): FileEntry[] {
 	const resolvedFilePath = normalizePath(filePath);
 	if (!existsSync(resolvedFilePath)) return [];
 
 	const entries: FileEntry[] = [];
 	const splitter = new SessionLineSplitter();
+	const ranges = pager ? new LineByteRanges() : undefined;
+	const base = captureIdentity ? new LoadedBaseHash() : undefined;
 	const fd = openSync(resolvedFilePath, "r");
+	let size = 0;
 	try {
 		const buffer = Buffer.allocUnsafe(SESSION_READ_BUFFER_SIZE);
 		while (true) {
 			const bytesRead = readSync(fd, buffer, 0, buffer.length, null);
 			if (bytesRead === 0) break;
-			for (const line of splitter.push(buffer.subarray(0, bytesRead))) {
-				const entry = parseSessionEntryLine(line);
-				if (entry) entries.push(entry);
-			}
+			size += bytesRead;
+			const chunk = buffer.subarray(0, bytesRead);
+			const bounds = ranges?.push(chunk);
+			const source = base && bounds ? { bytes: chunk, start: size - bytesRead } : undefined;
+			for (const [index, line] of splitter.push(chunk).entries())
+				countEntry(entries, line, base, pager, bounds?.[2 * index], bounds?.[2 * index + 1], source);
 		}
-		const finalEntry = parseSessionEntryLine(splitter.finish());
-		if (finalEntry) entries.push(finalEntry);
+		const [lastOffset, lastLength] = ranges?.finish() ?? [0, 0];
+		countEntry(entries, splitter.finish(), base, pager, lastOffset, lastLength);
 	} finally {
-		closeSync(fd);
+		if (captureIdentity) loadedFileIdentities.set(entries, captureAndCloseFileIdentity(fd, resolvedFilePath));
+		else closeSync(fd);
 	}
+	loadedFileSizes.set(entries, size);
+	base?.finish(entries);
 	return entries;
 }
 
@@ -124,51 +217,91 @@ function readRawEntriesFromFile(filePath: string): FileEntry[] {
 export async function loadEntriesFromFileAsync(
 	filePath: string,
 	slicer: EventLoopSlicer = new EventLoopSlicer(),
+	captureIdentity = false,
+	pager?: SessionEntryPager,
 ): Promise<FileEntry[]> {
 	const resolvedFilePath = normalizePath(filePath);
 	if (!existsSync(resolvedFilePath)) return [];
 
 	const entries: FileEntry[] = [];
 	const splitter = new SessionLineSplitter();
+	const ranges = pager ? new LineByteRanges() : undefined;
+	const base = captureIdentity ? new LoadedBaseHash() : undefined;
 	const handle = await open(resolvedFilePath, "r");
+	let size = 0;
 	try {
 		const buffer = Buffer.allocUnsafe(SESSION_READ_BUFFER_SIZE);
 		while (true) {
 			const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
 			if (bytesRead === 0) break;
-			for (const line of splitter.push(buffer.subarray(0, bytesRead))) {
-				const entry = parseSessionEntryLine(line);
-				if (entry) entries.push(entry);
+			size += bytesRead;
+			const chunk = buffer.subarray(0, bytesRead);
+			const bounds = ranges?.push(chunk);
+			const source = base && bounds ? { bytes: chunk, start: size - bytesRead } : undefined;
+			for (const [index, line] of splitter.push(chunk).entries()) {
+				countEntry(entries, line, base, pager, bounds?.[2 * index], bounds?.[2 * index + 1], source);
 				if (slicer.due) await slicer.yield();
 			}
 		}
-		const finalEntry = parseSessionEntryLine(splitter.finish());
-		if (finalEntry) entries.push(finalEntry);
+		const [lastOffset, lastLength] = ranges?.finish() ?? [0, 0];
+		countEntry(entries, splitter.finish(), base, pager, lastOffset, lastLength);
+		base?.finish(entries);
 	} finally {
+		if (captureIdentity) {
+			const identity = captureFileIdentity(handle.fd, resolvedFilePath);
+			loadedFileIdentities.set(entries, identity);
+			await identity;
+		}
 		await handle.close();
 	}
-	return acceptSessionEntries(entries);
+	loadedFileSizes.set(entries, size);
+	return notePages(acceptSessionEntries(entries), pager);
 }
+
+/** A torn final line was set aside, or could not be (the copy was refused) and must be set aside before the next append. */
+export type FinalLineRepair =
+	| { readonly kind: "set_aside"; readonly recovery: SessionRecovery }
+	| { readonly kind: "deferred" };
 
 /**
  * Make this process's appends start on a new line. A final line with no newline is either a whole entry written
  * without one (it parses: it is terminated and kept) or a line a crash tore part-way (it does not parse: it was
- * never committed, so the file is cut back to its last complete line, senpi#3549). Terminating a torn line instead
- * would turn it into a complete, corrupt line that no reader can tell from real corruption. Only the final
- * segment is read, never the whole transcript; anything but a regular file is left to the loader, as before.
+ * never committed, so it is copied to `<file>.torn-<time>` and the file is cut back to its last complete line,
+ * senpi#3549, senpi#4295). Terminating a torn line instead would turn it into a complete, corrupt line that no reader
+ * can tell from real corruption. Only the final segment is read, never the whole transcript; anything but a regular
+ * file is left to the loader, as before.
  */
-export function terminateFinalSessionLine(filePath: string): void {
-	if (!existsSync(filePath) || !statSync(filePath).isFile()) return;
+export function terminateFinalSessionLine(
+	filePath: string,
+	cause: SessionRecoveryCause = "unknown",
+): FinalLineRepair | undefined {
+	if (!existsSync(filePath) || !statSync(filePath).isFile()) return undefined;
 	const fd = openSync(filePath, "r+");
 	try {
-		const size = fstatSync(fd).size;
+		const { size, nlink } = fstatSync(fd);
+		// Another name for the inode has its own sibling lock. Do not even terminate a
+		// line under that uncertainty: the writer at the other name may still be active.
+		if (nlink !== 1) return { kind: "deferred" };
 		const segmentStart = finalSegmentStart(fd, size);
-		if (segmentStart === size) return;
+		if (segmentStart === size) return undefined;
 		const segment = Buffer.alloc(size - segmentStart);
 		readSync(fd, segment, 0, segment.length, segmentStart);
+		if (parseSessionEntryLine(segment.toString("utf8")) !== null) {
+			writeSync(fd, "\n", size);
+			return undefined;
+		}
+		let recovery: SessionRecovery;
+		try {
+			recovery = backupTornBytes(filePath, segment, cause);
+		} catch (error) {
+			// Deferred, not dropped: a full disk can refuse the copy, so the file is left as it is and the writer
+			// sets the tail aside before its first append, which fails with this error if the disk is still full.
+			if (error instanceof Error) return { kind: "deferred" };
+			throw error;
+		}
 		// Not synced on purpose: a lost truncate only brings back an uncommitted tail, and the next append syncs.
-		if (parseSessionEntryLine(segment.toString("utf8")) === null) ftruncateSync(fd, segmentStart);
-		else writeSync(fd, "\n", size);
+		ftruncateSync(fd, segmentStart);
+		return { kind: "set_aside", recovery };
 	} finally {
 		closeSync(fd);
 	}

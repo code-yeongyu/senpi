@@ -8,6 +8,7 @@ import { type MonitorEvent, MonitorRegistry } from "../../src/core/extensions/bu
 import type { ChildProcessIdentity } from "../../src/core/extensions/builtin/terminal/process-identity.ts";
 import type { ManifestMonitor } from "../../src/core/extensions/builtin/terminal/terminal-manifest.ts";
 import type { TerminalToolContext } from "../../src/core/extensions/builtin/terminal/tools/context.ts";
+import { spawnCommandSession } from "../../src/core/extensions/builtin/terminal/tools/spawn.ts";
 import type { ExtensionContext } from "../../src/core/extensions/types.ts";
 
 const GRACE_FOR_TESTS_MS = 400;
@@ -121,6 +122,22 @@ describe.runIf(process.platform !== "win32")("restartable-command restore: grace
 		expect(restoredLines).toEqual(["restored after up to 2h 3m offline; the command started fresh"]);
 	});
 
+	it("suppresses a muted command's first line but still reports its exit", async () => {
+		const result = await handler({
+			spawn: async (context, request) => {
+				const child = await spawnCommandSession(context, request);
+				if (!child.runtime.exited)
+					await new Promise<void>((resolve) => child.runtime.session.onExit(() => resolve()));
+				return child;
+			},
+		})(entry({ monitorId: "mon_MUTEDCOMMAND01", command: "echo ready", cwd: workDir, deliveryPaused: true }), {
+			downtimeMs: 0,
+		});
+		expect(result.outcome).toBe("completed");
+		expect(lines()).toEqual([]);
+		expect(events.map((event) => event.type)).toEqual(["summary"]);
+	});
+
 	it("reports a one-shot gate whose condition already holds as completed", async () => {
 		const result = await handler()(entry({ monitorId: "mon_COMPLETEDGATE1", command: "true", cwd: workDir }), {
 			downtimeMs: 0,
@@ -174,7 +191,6 @@ describe.runIf(process.platform !== "win32")("restartable-command restore: grace
 		const result = await handler({
 			spawn: async (spawnCtx, request) => {
 				requested.push(request.timeoutMs);
-				const { spawnCommandSession } = await import("../../src/core/extensions/builtin/terminal/tools/spawn.ts");
 				return spawnCommandSession(spawnCtx, request);
 			},
 		})(

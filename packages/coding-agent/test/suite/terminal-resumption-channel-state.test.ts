@@ -16,7 +16,7 @@ type EventListener = (data: unknown) => void;
 interface ToolResultLike {
 	content: Array<{ type: string; text?: string }>;
 	isError?: boolean;
-	details?: { bash_id?: string };
+	details?: { bash_id?: string; monitor_id?: string };
 }
 
 interface ToolLike {
@@ -96,6 +96,7 @@ function createRunner(): FakeRunner {
 		setActiveTools: (next: string[]) => {
 			activeTools = next;
 		},
+		isLoopRemote: () => false,
 	} as unknown as ExtensionAPI;
 
 	return {
@@ -136,6 +137,7 @@ function makeContext(cwd: string, sessionId: string): ExtensionContext {
 		model: { id: "test-model", api: "openai-completions" },
 		ui: { setStatus: () => {}, notify: () => {}, theme },
 		sessionManager: { getSessionId: () => sessionId, getSessionFile: () => undefined },
+		isProjectTrusted: () => true,
 	} as unknown as ExtensionContext;
 }
 
@@ -190,7 +192,8 @@ describe("terminal wake source state", () => {
 			command: "cat",
 			persistent: true,
 		});
-		const bashId = extractBashId(started);
+		const monitorId = started?.details?.monitor_id;
+		expect(monitorId).toMatch(/^mon_/);
 
 		const legacy = runner.legacyMonitorStates.at(-1);
 		const channel = runner.channelStates.filter((state) => state.source === "terminal-monitors").at(-1);
@@ -198,7 +201,8 @@ describe("terminal wake source state", () => {
 		expect(channel).toEqual({
 			source: "terminal-monitors",
 			activeCount: legacy?.activeCount,
-			monitors: [{ id: bashId, description: "dual emit monitor", startedAtMs: expect.any(Number) }],
+			restorableCount: 0,
+			monitors: [{ id: monitorId, description: "dual emit monitor", startedAtMs: expect.any(Number) }],
 		});
 	});
 

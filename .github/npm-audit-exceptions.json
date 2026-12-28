@@ -1,0 +1,4 @@
+{
+	"$comment": "Reviewed npm audit exceptions (scripts/npm-audit-gate.mjs). List ONLY advisories whose affected copy cannot take a published fix. Each entry expires within 30 days; renew it only after re-checking the advisory, and remove it once the copy can move.",
+	"exceptions": []
+}

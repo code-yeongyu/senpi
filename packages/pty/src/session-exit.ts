@@ -6,6 +6,30 @@ import type {
 	TerminalSessionOperationResult,
 } from "./session-types.ts";
 
+/** A grace option as a usable wait: unset, non-finite or negative values take the fallback. */
+export function normalizeGraceMs(value: number | undefined, fallback: number): number {
+	if (value === undefined || !Number.isFinite(value) || value < 0) return fallback;
+	return value;
+}
+
+/** Await a promise for at most `graceMs`; `null` means it did not fulfil in time (or there is none yet). */
+export async function settledWithin<T>(promise: Promise<T> | null, graceMs: number): Promise<T | null> {
+	if (promise === null || graceMs <= 0) return null;
+	let graceTimer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		return await Promise.race([
+			// Attaching the catch here also keeps a late backend rejection from
+			// surfacing as an unhandled rejection once the grace timer wins.
+			promise.catch(() => null),
+			new Promise<null>((resolve) => {
+				graceTimer = setTimeout(() => resolve(null), graceMs);
+			}),
+		]);
+	} finally {
+		if (graceTimer !== undefined) clearTimeout(graceTimer);
+	}
+}
+
 export function normalizeTerminalExit(
 	exit: unknown,
 	backend: TerminalSessionBackend,

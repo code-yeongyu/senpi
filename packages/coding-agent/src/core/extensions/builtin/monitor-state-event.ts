@@ -2,7 +2,33 @@ export const TERMINAL_MONITOR_STATE_EVENT = "terminal_monitor_state";
 export const TERMINAL_MONITOR_ENDED_EVENT = "terminal_monitor_ended";
 export const WAKE_SOURCE_STATE_EVENT = "wake_source_state";
 export const CONTINUATION_HOLD_STATE_EVENT = "continuation_hold_state";
+/** Live widgets of a session's long background jobs; payload `JobWidgetState` (job-widgets/view-types.ts). */
+export const JOB_WIDGET_STATE_EVENT = "job_widget_state";
 export const MONITOR_NOTIFICATION_CUSTOM_TYPE = "senpi-monitor:notification";
+/** A background terminal session's age notice or auto-reap; payload `TerminalBackgroundAgeEvent` (senpi#6201). */
+export const TERMINAL_BACKGROUND_AGE_EVENT = "terminal_background_age";
+
+/**
+ * `running`: the session is still running at `ageMinutes` (first at 10 minutes, then every 30). `reaped`: the opt-in
+ * auto-reap stopped it at `autoReapMinutes`. `reap_failed`: the auto-reap's one stop at `autoReapMinutes` did not end
+ * it, for `reason`; it keeps running and keeps reporting. `stop` is the call that stops it; `autoReapMinutes` is null
+ * when nothing will stop it automatically.
+ */
+export interface TerminalBackgroundAgeEvent {
+	readonly kind: "running" | "reaped" | "reap_failed";
+	readonly id: string;
+	readonly description: string;
+	readonly command?: string;
+	readonly startedAtMs: number;
+	readonly ageMs: number;
+	readonly ageMinutes: number;
+	readonly autoReapMinutes: number | null;
+	/** Why the auto-reap failed; set on `reap_failed` only. */
+	readonly reason?: string;
+	/** On `reaped` only: the session ended, but programs it started may still be running, and why. */
+	readonly programsWarning?: string;
+	readonly stop: { readonly tool: "kill_bash"; readonly args: { readonly bash_id: string } };
+}
 
 /** Per-monitor entry in a monitor notification's `details.monitors`. */
 export interface MonitorNotificationDetail {
@@ -14,12 +40,27 @@ export interface MonitorNotificationDetail {
 	readonly humanInput?: true;
 }
 
+/** True for any delivered monitor notification, the input of a monitor-event turn. */
+export function isMonitorNotification(message: unknown): boolean {
+	if (typeof message !== "object" || message === null) return false;
+	const candidate = message as { role?: unknown; customType?: unknown };
+	return candidate.role === "custom" && candidate.customType === MONITOR_NOTIFICATION_CUSTOM_TYPE;
+}
+
+/** The watches whose end or pause these messages tell the model about: their summary, not a plain line. */
+export function pausedMonitorsToldIn(messages: readonly unknown[]): readonly string[] {
+	return messages.filter(isMonitorNotification).flatMap((message) => {
+		const { details } = message as { details?: { monitors?: readonly MonitorNotificationDetail[] } };
+		return (details?.monitors ?? [])
+			.filter((monitor) => monitor.kinds.includes("summary"))
+			.map((monitor) => monitor.id);
+	});
+}
+
 /** True for a delivered monitor notification that carries a person's words (omo#10280). */
 export function isHumanInputMonitorNotification(message: unknown): boolean {
-	if (typeof message !== "object" || message === null) return false;
-	const candidate = message as { role?: unknown; customType?: unknown; details?: { monitors?: unknown } };
-	if (candidate.role !== "custom" || candidate.customType !== MONITOR_NOTIFICATION_CUSTOM_TYPE) return false;
-	const monitors = candidate.details?.monitors;
+	if (!isMonitorNotification(message)) return false;
+	const monitors = (message as { details?: { monitors?: unknown } }).details?.monitors;
 	return (
 		Array.isArray(monitors) &&
 		monitors.some((monitor) => typeof monitor === "object" && monitor !== null && monitor.humanInput === true)
@@ -33,11 +74,42 @@ export interface WakeSourceStateItem {
 	readonly deadlineAtMs?: number;
 }
 
+/** A channel among the `activeCount` that cannot deliver any more, and why. */
+export interface StalledWakeSourceItem {
+	readonly id: string;
+	readonly description?: string;
+	readonly reason: string;
+}
+
+/** A channel that still counts but has produced nothing since `sinceMs`, longer than its publisher expects. */
+export interface SilentWakeSourceItem {
+	readonly id: string;
+	readonly description?: string;
+	readonly sinceMs: number;
+}
+
 export interface WakeSourceStateEvent {
 	readonly source: string;
 	readonly activeCount: number;
 	readonly kind?: "children" | "background";
 	readonly items?: readonly WakeSourceStateItem[];
+	/**
+	 * How many of the `activeCount` items the publisher persists and re-arms when the session is reopened (persistent
+	 * terminal monitors): a host may unload the session past them. Absent means none.
+	 */
+	readonly restorableCount?: number;
+	/** Counted in `activeCount` too, so a consumer that does not know the field keeps today's behaviour. */
+	readonly stalled?: readonly StalledWakeSourceItem[];
+	readonly silent?: readonly SilentWakeSourceItem[];
+}
+
+/** A paused watch drops its lines, so nothing comes from it until it is re-armed. */
+export function pausedMonitorStalls(
+	monitors: readonly { readonly id: string; readonly description: string; readonly paused?: boolean }[],
+): readonly StalledWakeSourceItem[] {
+	return monitors
+		.filter((monitor) => monitor.paused === true)
+		.map(({ id, description }) => ({ id, description, reason: "the monitor is paused and drops its output" }));
 }
 
 export interface ContinuationHoldStateEvent {

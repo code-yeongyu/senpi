@@ -25,18 +25,18 @@ function runtimeWithTurnRunningUntilSettled(
 	onDispose: () => void,
 ): CreateAgentSessionRuntimeFactory {
 	return async (options) => {
-		new ProjectTrustStore(options.agentDir).set(options.cwd, true);
+		await new ProjectTrustStore(options.agentDir).set(options.cwd, true);
 		return {
 			session: {
 				...fakeSessionBase(options),
 				isFastModeActive: () => false,
-				agent: { state: {} },
+				agent: { state: { messages: [] } },
 				isStreaming: true,
 				getContextUsage: () => undefined,
 				favoriteModels: [],
 				scopedModels: [],
 				isBashRunning: false,
-				extensionRunner: { hasHandlers: () => false, emit: async () => {} },
+				extensionRunner: { getFlagValues: () => new Map(), hasHandlers: () => false, emit: async () => {} },
 				subscribe: (listener: (event: SessionEvent) => void) => {
 					listeners.add(listener);
 					return () => listeners.delete(listener);
@@ -76,10 +76,12 @@ async function hostWithRunningTurn() {
 	const as = (connection: string, command: Parameters<SessionCommandRouter["handle"]>[0]) =>
 		writer.withConnection(connection, () => router.handle(command)) as Promise<RpcResponse | undefined>;
 	const settle = () => {
+		// The engine's order: the run settles, its settle-time handlers finish, then the session goes idle (omo#11419).
 		for (const listener of [...listeners]) listener({ type: "agent_settled" });
+		for (const listener of [...listeners]) listener({ type: "agent_idle" });
 	};
 	const nextDispose = () => new Promise<void>((resolve) => disposeWaiters.push(resolve));
-	return { registry, path, dir, as, settle, nextDispose };
+	return { registry, router, path, dir, as, settle, nextDispose };
 }
 
 const attachments = (registry: RpcSessionRegistry) => registry.list().map((row) => row.attachments);
@@ -110,11 +112,33 @@ describe("detach_connection on a session whose turn is still running (senpi#3238
 		const answer = await as("ref-client", { type: "detach_connection" });
 
 		// then
-		expect(answer).toMatchObject({ success: true, data: { deferred: [sessionId] } });
+		expect(answer).toMatchObject({
+			success: true,
+			data: { deferred: [sessionId], deferredReasons: { [String(sessionId)]: "turn_running" } },
+		});
 		expect(attachments(registry)).toEqual([1]);
 		const released = nextDispose();
 		settle();
 		await released;
 		expect(registry.list().filter((row) => row.attachments > 0)).toEqual([]);
+	});
+
+	// senpi#3283: a client must tell "waiting for this turn" apart from "the host is draining".
+	it("#given the host is draining #when a client detaches #then each deferred session names host_draining as its reason", async () => {
+		// given
+		const { registry, router, path, dir, as } = await hostWithRunningTurn();
+		await as("opener", { type: "open_session", cwd: dir, sessionPath: path });
+		await as("ref-client", { type: "open_session", cwd: dir, sessionPath: path });
+		const sessionId = String(registry.list()[0]?.sessionId);
+		void router.beginDrain();
+
+		// when
+		const answer = await as("ref-client", { type: "detach_connection" });
+
+		// then
+		expect(answer).toMatchObject({
+			success: true,
+			data: { deferred: [sessionId], deferredReasons: { [sessionId]: "host_draining" } },
+		});
 	});
 });

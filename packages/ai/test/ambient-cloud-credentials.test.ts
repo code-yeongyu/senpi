@@ -44,6 +44,38 @@ describe("ambient cloud credentials", () => {
 		}
 	});
 
+	// senpi#3840: a resolution with no key and no credential header is configured only because the provider's
+	// client authenticates at send time; it must say so, ambient or not, or compaction refuses it.
+	it("#given any keyless bedrock or vertex resolution #when it resolves #then it is marked request-time auth", async () => {
+		const resolveVertex = (env: Record<string, string>, credential?: ApiKeyCredential) =>
+			googleVertexProvider().auth.apiKey?.resolve({
+				ctx: authContext(env, ["/adc.json"]),
+				credential,
+				signal: new AbortController().signal,
+			});
+		const adcEnv = {
+			GOOGLE_APPLICATION_CREDENTIALS: "/adc.json",
+			GOOGLE_CLOUD_PROJECT: "p",
+			GOOGLE_CLOUD_LOCATION: "l",
+		};
+		const keyless = {
+			"bedrock bearer token env": await resolveBedrock({ AWS_BEARER_TOKEN_BEDROCK: "bedrock-token" }),
+			"bedrock stored profile": await resolveBedrock({}, { type: "api_key", env: { AWS_PROFILE: "chosen" } }),
+			"bedrock AWS_PROFILE env": await resolveBedrock({ AWS_PROFILE: "work" }),
+			"bedrock access keys": await resolveBedrock({ AWS_ACCESS_KEY_ID: "AKIAEXAMPLE", AWS_SECRET_ACCESS_KEY: "s" }),
+			"bedrock ECS relative uri": await resolveBedrock({ AWS_CONTAINER_CREDENTIALS_RELATIVE_URI: "/v2/creds" }),
+			"bedrock ECS full uri": await resolveBedrock({ AWS_CONTAINER_CREDENTIALS_FULL_URI: "http://169.254.170.2/x" }),
+			"bedrock web identity": await resolveBedrock({ AWS_WEB_IDENTITY_TOKEN_FILE: "/token" }),
+			"vertex ambient ADC": await resolveVertex(adcEnv),
+			"vertex stored ADC choice": await resolveVertex({}, { type: "api_key", env: adcEnv }),
+		};
+		for (const [branch, resolution] of Object.entries(keyless)) {
+			expect(resolution, branch).toMatchObject({ auth: {}, requestTimeAuth: true });
+		}
+		expect((await resolveBedrock({}, { type: "api_key", key: "stored" }))?.requestTimeAuth).toBeUndefined();
+		expect((await resolveVertex({ GOOGLE_CLOUD_API_KEY: "key" }))?.requestTimeAuth).toBeUndefined();
+	});
+
 	it("#given gcloud ADC #when vertex resolves #then ADC is ambient and an API key is not", async () => {
 		const adc = {
 			GOOGLE_APPLICATION_CREDENTIALS: "/adc.json",
@@ -70,5 +102,44 @@ describe("ambient cloud credentials", () => {
 			type: "api_key",
 			ambient: true,
 		});
+	});
+
+	it("#given empty stored vertex location #when env location present #then resolves via env fallback", async () => {
+		const credential = { type: "api_key" as const, env: { GOOGLE_CLOUD_PROJECT: "p", GOOGLE_CLOUD_LOCATION: "" } };
+		const env = { GOOGLE_CLOUD_LOCATION: "us-central1", GOOGLE_APPLICATION_CREDENTIALS: "/adc.json" };
+		const resolve = await googleVertexProvider().auth.apiKey?.resolve({
+			ctx: authContext(env, ["/adc.json"]),
+			credential,
+			signal: new AbortController().signal,
+		});
+		expect(resolve).toMatchObject({ source: "stored credential" });
+	});
+
+	it("#given empty stored vertex project #when GCLOUD_PROJECT env present #then resolves via env fallback", async () => {
+		const credential = {
+			type: "api_key" as const,
+			env: { GOOGLE_CLOUD_PROJECT: "", GOOGLE_CLOUD_LOCATION: "us-central1" },
+		};
+		const env = { GCLOUD_PROJECT: "p", GOOGLE_APPLICATION_CREDENTIALS: "/adc.json" };
+		const resolve = await googleVertexProvider().auth.apiKey?.resolve({
+			ctx: authContext(env, ["/adc.json"]),
+			credential,
+			signal: new AbortController().signal,
+		});
+		expect(resolve).toMatchObject({ source: "stored credential" });
+	});
+
+	it("#given empty stored vertex credentials path #when env credentials present #then resolves via env fallback", async () => {
+		const credential = {
+			type: "api_key" as const,
+			env: { GOOGLE_CLOUD_PROJECT: "p", GOOGLE_CLOUD_LOCATION: "us-central1", GOOGLE_APPLICATION_CREDENTIALS: "" },
+		};
+		const env = { GOOGLE_APPLICATION_CREDENTIALS: "/adc.json" };
+		const resolve = await googleVertexProvider().auth.apiKey?.resolve({
+			ctx: authContext(env, ["/adc.json"]),
+			credential,
+			signal: new AbortController().signal,
+		});
+		expect(resolve).toMatchObject({ source: "stored credential" });
 	});
 });

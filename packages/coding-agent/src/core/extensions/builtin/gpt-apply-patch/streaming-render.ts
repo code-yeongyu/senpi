@@ -1,4 +1,5 @@
-import { Box, Container, Spacer, Text } from "@earendil-works/pi-tui";
+import { Box, type Component, Container, Spacer, Text } from "@earendil-works/pi-tui";
+import { getActiveTheme } from "../../../../modes/interactive/theme/theme.ts";
 import { normalizeApplyPatchArguments } from "./params.ts";
 import { renderPatchLine } from "./preview-format.ts";
 import { StreamingPatchParser } from "./streaming-parser.ts";
@@ -8,6 +9,11 @@ import type { ApplyPatchParams, ApplyPatchRenderState, ApplyPatchTheme, ParsedPa
 // Tail-window the streaming body so a long patch never takes over the viewport: a sticky
 // per-file header plus the last few lines of each file, with a "+N lines above" indicator.
 const STREAMING_TAIL_LINES_PER_FILE = 12;
+const NO_LINES: readonly string[] = [];
+
+type AddHunk = Extract<ParsedPatch, { type: "add" }>;
+type UpdateHunk = Extract<ParsedPatch, { type: "update" }>;
+type HunkLines = { added: number; removed: number; total: number; tail: string[] };
 
 function hunkOperation(hunk: ParsedPatch): string {
 	if (hunk.type === "add") return "Added";
@@ -19,56 +25,102 @@ function hunkPath(hunk: ParsedPatch): string {
 	return hunk.type === "update" && hunk.movePath ? `${hunk.filePath} → ${hunk.movePath}` : hunk.filePath;
 }
 
-function hunkDiffLines(hunk: ParsedPatch): string[] {
-	if (hunk.type === "delete") return [];
-	if (hunk.type === "add")
-		return hunk.content
-			.split("\n")
-			.filter(Boolean)
-			.map((line) => `  + ${line}`);
-	return hunk.chunks.flatMap((chunk) => [
-		...chunk.changeContexts.map((context) => `  @@ ${context}`),
-		...chunk.oldLines.map((line) => `  - ${line}`),
-		...chunk.newLines.map((line) => `  + ${line}`),
-	]);
+/** The non-empty lines of an add hunk, counted once each: the parser only appends whole lines to its content. */
+class AddedLineCount {
+	readonly hunk: AddHunk;
+	private scanned = 0;
+	private lines = 0;
+
+	constructor(hunk: AddHunk) {
+		this.hunk = hunk;
+	}
+
+	read(): number {
+		const { content } = this.hunk;
+		let start = this.scanned;
+		for (let newline = content.indexOf("\n", start); newline !== -1; newline = content.indexOf("\n", start)) {
+			if (newline > start) this.lines++;
+			start = newline + 1;
+		}
+		this.scanned = start;
+		return this.lines + (start < content.length ? 1 : 0);
+	}
 }
 
-function hunkChangeCounts(hunk: ParsedPatch): { added: number; removed: number } {
-	if (hunk.type === "add") return { added: hunk.content.split("\n").filter(Boolean).length, removed: 0 };
-	if (hunk.type === "delete") return { added: 0, removed: 0 };
+function addedTail(content: string, limit: number): string[] {
+	const tail: string[] = [];
+	let end = content.length;
+	while (tail.length < limit) {
+		const newline = end === 0 ? -1 : content.lastIndexOf("\n", end - 1);
+		if (end > newline + 1) tail.push(`  + ${content.slice(newline + 1, end)}`);
+		if (newline === -1) break;
+		end = newline;
+	}
+	return tail.reverse();
+}
+
+function updatedLines(hunk: UpdateHunk, limit: number): HunkLines {
+	const groups = hunk.chunks.flatMap(
+		(chunk) =>
+			[
+				["  @@ ", chunk.changeContexts],
+				["  - ", chunk.oldLines],
+				["  + ", chunk.newLines],
+			] as const,
+	);
+	let total = 0;
+	for (const [, lines] of groups) total += lines.length;
+	let skip = Math.max(0, total - limit);
+	const tail: string[] = [];
+	for (const [prefix, lines] of groups) {
+		if (skip >= lines.length) {
+			skip -= lines.length;
+			continue;
+		}
+		for (const line of lines.slice(skip)) tail.push(`${prefix}${line}`);
+		skip = 0;
+	}
 	// addedCount/removedCount are tracked by prefix at parse time, so context lines are excluded
-	// and a + line whose text equals a context line still counts as an addition (no set-membership
-	// or positional undercount).
+	// and a + line whose text equals a context line still counts as an addition.
 	let added = 0;
 	let removed = 0;
 	for (const chunk of hunk.chunks) {
 		added += chunk.addedCount;
 		removed += chunk.removedCount;
 	}
-	return { added, removed };
+	return { added, removed, total, tail };
+}
+
+function hunkLines(hunk: ParsedPatch, countAdded: (hunk: AddHunk) => number): HunkLines {
+	switch (hunk.type) {
+		case "add": {
+			const total = countAdded(hunk);
+			return { added: total, removed: 0, total, tail: addedTail(hunk.content, STREAMING_TAIL_LINES_PER_FILE) };
+		}
+		case "delete":
+			return { added: 0, removed: 0, total: 0, tail: [] };
+		case "update":
+			return updatedLines(hunk, STREAMING_TAIL_LINES_PER_FILE);
+	}
 }
 
 // One bounded block per file: sticky header with net counts, then the last N diff lines
 // with a "+N lines above" marker when the file outgrew the window.
-function formatStreamingHunks(hunks: readonly ParsedPatch[], partialLine: string): string {
-	const blocks: string[] = [];
-	for (const hunk of hunks) {
-		const { added, removed } = hunkChangeCounts(hunk);
-		const counts = added + removed > 0 ? ` (+${added} -${removed})` : "";
-		const header = `• ${hunkOperation(hunk)} ${hunkPath(hunk)}${counts}`;
-		const lines = hunkDiffLines(hunk);
-		if (lines.length <= STREAMING_TAIL_LINES_PER_FILE) {
-			blocks.push([header, ...lines].join("\n"));
-			continue;
-		}
-		const hidden = lines.length - STREAMING_TAIL_LINES_PER_FILE;
-		const tail = lines.slice(-STREAMING_TAIL_LINES_PER_FILE);
-		blocks.push([header, `  … (+${hidden} lines above)`, ...tail].join("\n"));
-	}
-	// The in-flight, not-yet-newline-terminated line renders dimmed as the last row.
-	const partial = partialLine.trim();
-	if (partial.length > 0) blocks.push(`  ${partial}`);
-	return blocks.join("\n");
+function hunkBlock(hunk: ParsedPatch, countAdded: (hunk: AddHunk) => number): string[] {
+	const { added, removed, total, tail } = hunkLines(hunk, countAdded);
+	const counts = added + removed > 0 ? ` (+${added} -${removed})` : "";
+	const header = `• ${hunkOperation(hunk)} ${hunkPath(hunk)}${counts}`;
+	if (total <= STREAMING_TAIL_LINES_PER_FILE) return [header, ...tail];
+	return [header, `  … (+${total - STREAMING_TAIL_LINES_PER_FILE} lines above)`, ...tail];
+}
+
+/** Body lines styled as diff lines; the in-flight, not-yet-newline-terminated last line renders dimmed. */
+function styleLines(lines: readonly string[], theme: ApplyPatchTheme, dimLastLine: boolean): string {
+	return lines
+		.map((line, index) =>
+			dimLastLine && index === lines.length - 1 ? theme.fg("toolDiffContext", line) : renderPatchLine(line, theme),
+		)
+		.join("\n");
 }
 
 function updateStreamingState(input: string, state: ApplyPatchRenderState): readonly ParsedPatch[] {
@@ -96,45 +148,86 @@ function updateStreamingState(input: string, state: ApplyPatchRenderState): read
 	return state.streamingHunks ?? [];
 }
 
-function renderBox(title: string, body: string, theme: ApplyPatchTheme, dimLastLine: boolean): Container {
-	const component = new Container();
-	const box = new Box(1, 1, (text: string) => theme.bg("toolPendingBg", text));
-	box.addChild(new Text(theme.fg("toolTitle", theme.bold(title)), 0, 0));
-	box.addChild(new Spacer(1));
-	const lines = body.split("\n");
-	box.addChild(
-		new Text(
-			lines
-				.map((line, index) =>
-					dimLastLine && index === lines.length - 1
-						? theme.fg("toolDiffContext", line)
-						: renderPatchLine(line, theme),
-				)
-				.join("\n"),
-			0,
-			0,
-		),
-	);
-	component.addChild(box);
-	return component;
-}
+/**
+ * The streaming patch box, kept across deltas so a delta styles, wraps and pads only the lines it changed. A hunk never
+ * changes once the next one starts, so the finished hunks' blocks sit in one text that is styled and wrapped once; a
+ * delta builds only the last hunk's block and the line in flight.
+ */
+class StreamingPatchBox extends Container {
+	readonly theme: ApplyPatchTheme;
+	private readonly titleText = new Text("", 0, 0);
+	private readonly settledText = new Text("", 0, 0);
+	private readonly liveText = new Text("", 0, 0);
+	/** The active theme, title and finished lines the title and settled texts were styled from. */
+	private styledTheme: ReturnType<typeof getActiveTheme>;
+	private styledTitle?: string;
+	private styledSettled?: readonly string[];
+	private hunks?: readonly ParsedPatch[];
+	private settledHunks = 0;
+	private settledLines: readonly string[] = NO_LINES;
+	/** A raw escape code in a finished line: one text would carry the style it leaves on into the lines after it. */
+	private settledEscape = false;
+	private addedLines?: AddedLineCount;
 
-// A no-change delta keeps the already-rendered body; the component renders it on demand so the
-// box persists across a redraw without a rebuild.
-class MemoizedStreamingBox extends Container {
-	private built: Container | undefined;
-	private readonly body: string;
-	private readonly hasPartial: boolean;
-	private readonly theme: ApplyPatchTheme;
-	constructor(body: string, hasPartial: boolean, theme: ApplyPatchTheme) {
+	constructor(theme: ApplyPatchTheme) {
 		super();
-		this.body = body;
-		this.hasPartial = hasPartial;
 		this.theme = theme;
+		this.styledTheme = getActiveTheme();
+		const box = new Box(1, 1, (text: string) => theme.bg("toolPendingBg", text));
+		box.addChild(this.titleText);
+		box.addChild(new Spacer(1));
+		box.addChild(this.settledText);
+		box.addChild(this.liveText);
+		this.addChild(box);
 	}
-	override render(width: number): string[] {
-		this.built ??= renderBox("Applying patch", this.body, this.theme, this.hasPartial);
-		return this.built.render(width);
+
+	showLines(title: string, lines: readonly string[]): this {
+		this.hunks = undefined;
+		this.show(title, NO_LINES, lines, false);
+		return this;
+	}
+
+	showHunks(hunks: readonly ParsedPatch[], partialLine: string): this {
+		if (hunks !== this.hunks) {
+			this.hunks = hunks;
+			this.settledHunks = 0;
+			this.settledLines = NO_LINES;
+			this.settledEscape = false;
+		}
+		const finished = hunks.slice(this.settledHunks, -1);
+		if (finished.length > 0) {
+			const blocks = finished.flatMap((hunk) => hunkBlock(hunk, (added) => new AddedLineCount(added).read()));
+			this.settledLines = [...this.settledLines, ...blocks];
+			this.settledEscape ||= blocks.some((line) => line.includes("\x1b"));
+			this.settledHunks = hunks.length - 1;
+		}
+		const live = hunkBlock(hunks[hunks.length - 1], (hunk) => this.countAdded(hunk));
+		const partial = partialLine.trim();
+		if (partial.length > 0) live.push(`  ${partial}`);
+		if (this.settledEscape)
+			this.show("Applying patch", NO_LINES, [...this.settledLines, ...live], partial.length > 0);
+		else this.show("Applying patch", this.settledLines, live, partial.length > 0);
+		return this;
+	}
+
+	private countAdded(hunk: AddHunk): number {
+		if (this.addedLines?.hunk !== hunk) this.addedLines = new AddedLineCount(hunk);
+		return this.addedLines.read();
+	}
+
+	private show(title: string, settled: readonly string[], live: readonly string[], dimLastLine: boolean): void {
+		const activeTheme = getActiveTheme();
+		const restyle = activeTheme !== this.styledTheme;
+		this.styledTheme = activeTheme;
+		if (restyle || title !== this.styledTitle) {
+			this.styledTitle = title;
+			this.titleText.setText(this.theme.fg("toolTitle", this.theme.bold(title)));
+		}
+		if (restyle || settled !== this.styledSettled) {
+			this.styledSettled = settled;
+			this.settledText.setText(styleLines(settled, this.theme, false));
+		}
+		this.liveText.setText(styleLines(live, this.theme, dimLastLine));
 	}
 }
 
@@ -142,24 +235,23 @@ export function renderStreamingPatchCall(
 	args: ApplyPatchParams,
 	theme: ApplyPatchTheme,
 	state: ApplyPatchRenderState,
-): Container | undefined {
+	lastComponent?: Component,
+): Component | undefined {
 	const input = normalizeApplyPatchArguments(args).input;
 	if (!input) return undefined;
 	const hunks = updateStreamingState(input, state);
-	if (state.streamingError) return renderBox("Invalid patch stream", state.streamingError, theme, false);
-	if (hunks.length > 0) {
-		const partialLine = state.streamingParser?.getPartialLine?.() ?? "";
-		const body = formatStreamingHunks(hunks, partialLine);
-		const hasPartial = partialLine.trim().length > 0;
-		// A no-change delta keeps the already-rendered box instead of rebuilding it; the box must
-		// still render (returning undefined here would blank the preview on any redraw).
-		if (body === state.streamingLastRenderKey && state.streamingLastRenderKey !== undefined) {
-			return new MemoizedStreamingBox(body, hasPartial, theme);
-		}
-		state.streamingLastRenderKey = body;
-		return renderBox("Applying patch", body, theme, hasPartial);
-	}
+	// The box the last delta returned keeps the styled, wrapped and padded rows this delta leaves unchanged.
+	const box = (): StreamingPatchBox =>
+		lastComponent instanceof StreamingPatchBox && lastComponent.theme === theme
+			? lastComponent
+			: new StreamingPatchBox(theme);
+	if (state.streamingError) return box().showLines("Invalid patch stream", state.streamingError.split("\n"));
+	if (hunks.length > 0) return box().showHunks(hunks, state.streamingParser?.getPartialLine?.() ?? "");
 	const paths = extractPatchedPaths(input);
-	if (paths.length === 0) return undefined;
-	return renderBox("Applying patch", paths.map((filePath) => `• ${filePath}`).join("\n"), theme, false);
+	return paths.length === 0
+		? undefined
+		: box().showLines(
+				"Applying patch",
+				paths.map((filePath) => `• ${filePath}`),
+			);
 }

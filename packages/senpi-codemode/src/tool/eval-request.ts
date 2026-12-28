@@ -6,6 +6,7 @@ import {
 	type EvalToolRequest,
 	evalLanguageOrder,
 } from "./types.ts";
+import { inferEvalLanguage } from "./eval-language-inference.ts";
 
 const NON_INTERACTIVE_MODES = new Set(["print", "json"]);
 
@@ -29,7 +30,7 @@ export class EvalIsolateInvalidError extends TypeError {
 export function parseEvalRequest(
 	params: unknown,
 	enabledLanguages: readonly EvalLanguage[] = evalLanguageOrder,
-	options: { readonly sandbox?: boolean } = {},
+	options: { readonly sandbox?: boolean; readonly startedLanguages?: readonly EvalLanguage[] } = {},
 ): EvalToolRequest {
 	if (!isRecord(params)) throw new TypeError("eval parameters must be an object");
 	if (params.action === "list") return { action: "list" };
@@ -40,16 +41,19 @@ export function parseEvalRequest(
 	}
 	if (params.action !== undefined && params.action !== "run")
 		throw new TypeError(`Unknown eval action "${String(params.action)}"`);
-	if (params.language === undefined) throw new TypeError(evalRunRequiresLanguageMessage(enabledLanguages));
-	if (!isEvalLanguage(params.language))
+	// An omitted language is filled only when unambiguous (senpi#5154, senpi#9338). This is the one place that fills it:
+	// argument validation leaves it absent, so the request says it was inferred whatever copy of the arguments arrives.
+	const inference =
+		params.language === undefined
+			? inferEvalLanguage(params.code, enabledLanguages, options.startedLanguages)
+			: undefined;
+	const language: unknown = inference?.language ?? params.language;
+	if (language === undefined) throw new TypeError(evalRunFieldRequiredMessage("language", enabledLanguages));
+	if (!isEvalLanguage(language))
 		throw new TypeError(`eval run language must be one of: ${enabledLanguages.join(", ")}`);
-	if (typeof params.code !== "string")
-		throw new TypeError("eval run requires code: the cell body to execute, verbatim");
+	if (typeof params.code !== "string") throw new TypeError(evalRunFieldRequiredMessage("code", enabledLanguages));
 	const summary = normalizeEvalSummary(params.summary);
-	if (summary === undefined)
-		throw new TypeError(
-			"eval run requires summary (one line in the user's language): what you are working on and for what purpose",
-		);
+	if (summary === undefined) throw new TypeError(evalRunFieldRequiredMessage("summary", enabledLanguages));
 	if (params.on_timeout !== undefined && params.on_timeout !== "detach" && params.on_timeout !== "error")
 		throw new TypeError(`Unknown eval on_timeout value "${String(params.on_timeout)}"`);
 	if (params.isolate !== undefined && params.isolate !== false) {
@@ -57,12 +61,11 @@ export function parseEvalRequest(
 		if (options.sandbox !== true) {
 			throw new EvalIsolateInvalidError("sandbox cells are turned off (set sandbox.enabled in codemode settings)");
 		}
-		if (params.language !== "js")
-			throw new EvalIsolateInvalidError('sandbox cells run JavaScript only (language: "js")');
+		if (language !== "js") throw new EvalIsolateInvalidError('sandbox cells run JavaScript only (language: "js")');
 		if (params.reset === true) throw new EvalIsolateInvalidError("a sandbox cell starts fresh; reset does not apply");
 	}
 	return {
-		language: params.language,
+		language,
 		code: params.code,
 		summary,
 		...(params.action === "run" ? { action: "run" as const } : {}),
@@ -70,6 +73,7 @@ export function parseEvalRequest(
 		...(params.on_timeout === "detach" || params.on_timeout === "error" ? { on_timeout: params.on_timeout } : {}),
 		...(typeof params.reset === "boolean" ? { reset: params.reset } : {}),
 		...(params.isolate === true ? { isolate: true } : {}),
+		...(inference === undefined ? {} : { language_inferred: inference.basis }),
 	};
 }
 
@@ -77,9 +81,20 @@ export function isEvalControlRequest(request: EvalToolRequest): request is EvalC
 	return request.action === "peek" || request.action === "stop" || request.action === "list";
 }
 
-export function evalTimeoutBehavior(input: EvalToolInput, ctx: ExtensionContext): "detach" | "error" {
-	if (input.on_timeout !== undefined) return input.on_timeout;
-	return NON_INTERACTIVE_MODES.has(ctx.mode) ? "error" : "detach";
+/**
+ * How long a run call may hold its turn: `idle` until the idle detach budget, `window` for the whole foreground
+ * window, `settle` until the cell ends.
+ */
+export type EvalTurnHold = "idle" | "window" | "settle";
+
+/**
+ * Only a print/json run may hold its turn until the cell ends: its process has no later turn for a notification.
+ * An interactive `on_timeout: "error"` waits longer than the default, but a person is waiting too, so the window
+ * still ends the hold (senpi#9412).
+ */
+export function evalTurnHold(input: EvalToolInput, ctx: ExtensionContext): EvalTurnHold {
+	if (NON_INTERACTIVE_MODES.has(ctx.mode)) return input.on_timeout === "detach" ? "idle" : "settle";
+	return input.on_timeout === "error" ? "window" : "idle";
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -90,6 +105,16 @@ function isEvalLanguage(value: unknown): value is EvalToolInput["language"] {
 	return value === "py" || value === "js" || value === "rb" || value === "jl";
 }
 
-function evalRunRequiresLanguageMessage(languages: readonly EvalLanguage[]): string {
-	return `eval run requires language: one of ${languages.map((language) => `"${language}"`).join(", ")}`;
+export type EvalRunField = "language" | "code" | "summary";
+
+/** The teaching error for a run call missing one of its fields, shared by argument validation and execution. */
+export function evalRunFieldRequiredMessage(field: EvalRunField, languages: readonly EvalLanguage[]): string {
+	switch (field) {
+		case "language":
+			return `eval run requires language: one of ${languages.map((language) => `"${language}"`).join(", ")}`;
+		case "code":
+			return "eval run requires code: the cell body to execute, verbatim";
+		case "summary":
+			return "eval run requires summary (one line in the user's language): what you are working on and for what purpose";
+	}
 }

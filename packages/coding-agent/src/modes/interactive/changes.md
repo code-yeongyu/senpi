@@ -1,3 +1,3179 @@
+## 2026-11-12 - Long-session animation has a separate presentation cadence (senpi#6537)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: use cached status content with independent working and hook label animation.
+- `packages/coding-agent/src/modes/interactive/working-status.ts`: export the existing message-frame style type for the presentation helper.
+- `packages/coding-agent/src/modes/interactive/working-status-animation.ts`: cache elapsed/status suffixes at the existing content cadence.
+- `packages/coding-agent/src/modes/interactive/components/animation-frame.ts` and `packages/coding-agent/src/modes/interactive/components/animated-status-text.ts`: request the next frame only while a component is painted.
+- `packages/coding-agent/src/modes/interactive/components/exploration-group.ts` and `packages/coding-agent/src/modes/interactive/components/exploration-transcript-container.ts`: pending groups request frames independently and cancel them on completion, removal, clearing, detachment or disposal.
+
+### Why
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts` previously used the long-session one-second content interval for label animation too; `packages/coding-agent/src/modes/interactive/working-status.ts` keeps that content throttle.
+- `packages/coding-agent/src/modes/interactive/working-status-animation.ts`, `packages/coding-agent/src/modes/interactive/components/animation-frame.ts` and `packages/coding-agent/src/modes/interactive/components/animated-status-text.ts` separate visual frames from status rebuilding.
+- `packages/coding-agent/src/modes/interactive/components/exploration-group.ts` sampled an 80 ms spinner only when rendered; `packages/coding-agent/src/modes/interactive/components/exploration-transcript-container.ts` owns its projected groups' animation lifetime.
+
+### Why an extension could not handle it
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts` and `packages/coding-agent/src/modes/interactive/working-status.ts` own the default status cadence and styling.
+- `packages/coding-agent/src/modes/interactive/working-status-animation.ts`, `packages/coding-agent/src/modes/interactive/components/animation-frame.ts` and `packages/coding-agent/src/modes/interactive/components/animated-status-text.ts` run inside that core presentation path.
+- `packages/coding-agent/src/modes/interactive/components/exploration-group.ts` and `packages/coding-agent/src/modes/interactive/components/exploration-transcript-container.ts` manage core transcript projections; extensions do not own their redraw or disposal boundaries.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: working indicator construction and hook status row construction.
+- `packages/coding-agent/src/modes/interactive/working-status.ts` and `packages/coding-agent/src/modes/interactive/working-status-animation.ts`: shared style type and status formatting.
+- `packages/coding-agent/src/modes/interactive/components/animation-frame.ts` and `packages/coding-agent/src/modes/interactive/components/animated-status-text.ts`: animation scheduling and disposal.
+- `packages/coding-agent/src/modes/interactive/components/exploration-group.ts` and `packages/coding-agent/src/modes/interactive/components/exploration-transcript-container.ts`: pending-group rendering and projection lifecycle.
+
+## 2026-12-28 - An attached terminal hides what is meant for the model only (sisyphuslabs/omo-desktop-app#8998)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/record-renderer.ts`: a custom message with `display: false` and a system message get no row. A shown custom message is drawn like in the ordinary terminal view, also from history, where it was left out.
+
+### Why
+
+- The wake of a finished background terminal stood in the chat with its `<system-reminder>` tags and output.
+
+### Why an extension could not handle it
+
+- The attached view draws the host's records itself.
+
+### Expected merge conflict zones
+
+- LOW: `prepend()`, `put()` and `component()`.
+
+## 2026-12-25 - Keys typed during a reload reach the composer (senpi#9882)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: the "Reloading" box that stands in for the composer keeps the keys it gets, and `dismissReloadBox()` hands them to the composer that comes back.
+
+### Why
+
+- A config edit in another window reloads an idle session, and every key typed meanwhile was dropped.
+
+### Why an extension could not handle it
+
+- The reload replaces the composer in the host itself, and extensions are being reloaded at that moment.
+
+### Expected merge conflict zones
+
+- LOW: three lines in `handleReloadCommand()`.
+
+## 2026-12-27 - A terminal's record carries its exact start (senpi#9845)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/session-control-registry.ts`: the registration of a terminal writes `exactStart`.
+
+### Why
+
+- So that `host stop` can prove it.
+
+### Why an extension could not handle it
+
+- The terminal registers itself before extensions load.
+
+### Expected merge conflict zones
+
+- LOW: the `record` of `writeHostRegistration`.
+
+## 2026-12-27 - The menus say that persistent runs as max (senpi#9839)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/settings-selector.ts` and `packages/coding-agent/src/modes/interactive/components/thinking-selector.ts`: the description of the `persistent` level.
+
+### Why
+
+- It promised persistent reasoning, which the request does not turn on yet (senpi#9837).
+
+### Why an extension could not handle it
+
+- The descriptions are part of these files.
+
+### Expected merge conflict zones
+
+- LOW: the one line of the `persistent` description.
+
+## 2026-12-25 - An empty compaction progress text clears the preview (senpi#9600)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: a `compaction_progress` event with an empty `text` clears the preview instead of being ignored.
+
+### Why
+
+- The text of a dropped first summary attempt stayed in front of the summary that replaced it.
+
+### Why an extension could not handle it
+
+- The preview belongs to the interactive mode.
+
+### Expected merge conflict zones
+
+- LOW: the `compaction_progress` case.
+
+## 2026-12-25 - A streamed answer is parsed for Mermaid only when it has a fence (senpi#9707)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/mermaid.ts`: the text is looked through for a Mermaid fence before the Markdown parser runs on it.
+
+### Why
+
+- Every frame of a streamed answer parsed the whole text again to find out that it holds no diagram.
+
+### Why an extension could not handle it
+
+- The transcript component calls this while it renders.
+
+### Expected merge conflict zones
+
+- LOW: the start of the segment function.
+
+## 2026-12-14 - Removing a session removes its codemode artifacts (senpi#3508)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/session-selector.ts`: `deleteSessionFile()` removes the session's `<session>-artifacts/` directory once the session file is gone and reports `artifactsError` when it cannot; the selector names a leftover artifacts directory like a leftover image directory.
+
+### Why
+
+- Eval output from a session the user deleted on purpose stayed on disk.
+
+### Why an extension could not handle it
+
+- Session deletion is a core session-file lifecycle path; no extension event fires after the session file is removed.
+
+### Expected merge conflict zones
+
+- LOW: the `deleteSessionFile()` return shape and the selector's delete status message.
+
+## 2026-12-23 - Streamed text follows the fullscreen render rate
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: fullscreen reveals text at `TuiAltScreen.maxRenderFps`, the reveal controllers ask for transcript-only frames, and a renderer created by a mode switch gets the configured rate.
+- `packages/coding-agent/src/modes/interactive/streaming-reveal.ts`, `tool-args-reveal.ts`, `tool-result-reveal.ts`: they tick on `steadyInterval`.
+- `packages/coding-agent/src/modes/interactive/components/progressive-transcript-container.ts`: a frame checks only messages that changed or left the kept range for output to release, and the pointer lookup no longer allocates per message.
+- `packages/coding-agent/src/modes/interactive/components/settings-selector.ts`: the "Streaming fps" description names the mode it applies to.
+
+### Why
+
+- The setting capped fullscreen at 120 fps, a mode switch fell back to 60 fps, and late reveal timers showed a reply at about 96 fps on a 100Hz display.
+
+### Why an extension could not handle it
+
+- The reveal controllers, the transcript container and the renderer switch are internal to interactive mode.
+
+### Expected merge conflict zones
+
+- LOW: the reveal controller options in `interactive-mode.ts`; `releaseFarOutput` and `handleMouse` in `progressive-transcript-container.ts`.
+
+## 2026-12-20 - Use the runtime installation ID for interactive login (senpi#9090)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts` delegates device ID resolution to the session runtime.
+
+### Why
+
+- The callback in `packages/coding-agent/src/modes/interactive/interactive-mode.ts` covered the login dialog but missed account commands.
+
+### Why an extension could not handle it
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts` calls the runtime directly from the dialog.
+
+### Expected merge conflict zones
+
+- LOW: `loginProvider` in `packages/coding-agent/src/modes/interactive/interactive-mode.ts`.
+
+## 2026-12-14 - A multi-select own answer keeps the ticked options (senpi#8211)
+
+### What changed
+- `packages/coding-agent/src/modes/interactive/components/ask-user-question-state.ts`: `setOwnAnswer()` clears the selection only for a single-select question; on a multi-select question the typed text is stored beside the ticked options.
+- `packages/coding-agent/src/modes/interactive/components/ask-user-question.ts`: `emitProgress()` sends the ticked options with the live own-answer text of a multi-select question instead of `selected: []`.
+- `packages/coding-agent/src/modes/interactive/components/ask-user-question-render.ts`: the Submit review row shows `picks; note` for a multi-select question.
+
+### Why
+Typing after ticking options opened the own-answer editor, and committing it silently dropped every tick, so the agent saw only the note (senpi#8211).
+
+### Why an extension could not handle it
+The overlay state and its response builder are the TUI's own ask-user surface; no extension hook sits between a key press and the stored selection.
+
+### Expected merge conflict zones
+- LOW: `setOwnAnswer()` in `ask-user-question-state.ts`, `emitProgress()` in `ask-user-question.ts`, `renderSubmitSummary()` in `ask-user-question-render.ts`.
+
+## 2026-11-02 - A later login step keeps an open prompt (senpi#5425)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/login-dialog.ts`: `showPrompt` and `showManualInput` remember the rows they add above the input while the prompt waits for input; submit and cancel forget them. `showAuth`, `showDeviceCode` and `showDetails` replace the dialog content through `replaceContent`, which clears the dialog, adds the new step, then puts a prompt that is still waiting back below it with its input and its own hint (not a waiting or info hint shown after it). With no open prompt the dialog behaves as before.
+- `packages/coding-agent/test/suite/regressions/5433-extension-oauth-prompt-input.test.ts`: a table case for an auth URL, a device code and setup details that arrive while a prompt is open, and a case where a waiting hint replaced the prompt hint before the auth step.
+
+### Why
+
+- In a Claude browser login, `claude auth login` prints its paste-code fallback URL (the paste-code prompt opens) before its `$BROWSER` helper reports the browser URL (`showAuth`). `showAuth` cleared the open prompt, so the user saw no place to paste the code. With the browser on another machine (SSH, WSL, a remote terminal) its localhost callback cannot reach the CLI, and the login could only time out.
+
+### Why an extension could not handle it
+
+- The order of the two URLs comes from the CLI's helper process and a file watch, so the extension cannot guarantee it; the dialog that discards the prompt is the interactive `LoginDialogComponent`, not an extension surface.
+
+### Expected merge conflict zones
+
+- LOW: `showAuth`, `showDeviceCode`, `showDetails`, `showManualInput` and `showPrompt` in `login-dialog.ts`.
+
+## 2026-12-26 - Alt+Up and Esc take back only typed messages (senpi#9591)
+
+### What changed
+
+- `interactive-mode.ts`: `clearAllQueues` takes back only typed input.
+
+### Why
+
+- Both keys dropped messages of other sessions and waiting notices.
+
+### Why an extension could not handle it
+
+- The keys belong to the built-in editor.
+
+### Expected merge conflict zones
+
+- LOW: `clearAllQueues`.
+
+## 2026-12-26 - The notice names a rebuild after a changed tool definition (senpi#9761)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/continuity-notice.ts`: a `flatten` with reason `toolset_changed` reads "Session context rebuilt after a tool's definition changed".
+
+### Why
+
+- The Claude subscription provider now rebuilds the session in this one case on purpose. The default text says that continuity was lost.
+
+### Why an extension could not handle it
+
+- The label table belongs to the interactive mode's own component.
+
+### Expected merge conflict zones
+
+- LOW: the `REBUILD_LABELS` table.
+
+## 2026-12-25 - An extension's switch keeps its origin in the terminal (senpi#9665)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: `handleResumeSession` hands on which extension generation asked, also for the second try in another folder, and cancels at once when that session is being replaced.
+
+### Why
+
+- Without its origin the switch counted as a person's `/resume`: it waited for its turn and then replaced the session that had just started.
+
+### Why an extension could not handle it
+
+- The terminal's own resume path makes the call.
+
+### Expected merge conflict zones
+
+- LOW: the first lines of `handleResumeSession` and the two `switchSession` calls in `resumeAdmittedSession`.
+
+## 2026-12-25 - File watches stay open when a quit ends the process (senpi#9646)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: `shutdown` and the exit after a fatal runtime error call `leaveWatchesToProcessExit` first.
+
+### Why
+
+- On macOS a watch closed right before `process.exit` makes Bun's exit wait for fseventsd, so the shell prompt came back seconds after the resume line.
+
+### Why an extension could not handle it
+
+- Only interactive mode knows that its shutdown ends the process.
+
+### Expected merge conflict zones
+
+- LOW: the first lines of `shutdown` in `interactive-mode.ts`.
+
+## 2026-12-25 - A second Ctrl+C that waited for a blocked event loop quits (senpi#9645)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: `handleCtrlC` opens a window that two timers close (500 ms, then 50 ms) instead of comparing the clock when a press is handled. `quitPressTimer` replaces `lastSigintTime`. When the editor holds input at the second press, that press clears it and opens a new window instead of quitting.
+
+### Why
+
+- A press made while the event loop was blocked was handled late, counted as a first press and only cleared the editor, so the session stayed open.
+- The time between the presses is not known while the loop is blocked. The first press empties the editor, so input in it at the second press was entered in between and must not be lost to a quit.
+
+### Why an extension could not handle it
+
+- Interactive mode owns the Ctrl+C handler and the shutdown.
+
+### Expected merge conflict zones
+
+- LOW: `handleCtrlC` and the `quitPressTimer` field in `interactive-mode.ts`.
+
+## 2026-12-25 - Escape interrupts a turn that is scheduled and has not started (senpi#9629)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: the Escape handler also aborts while the session has a scheduled continuation.
+
+### Why
+
+- After a compaction of an idle session the session reports idle until that turn starts, so Escape did not reach the abort.
+
+### Why an extension could not handle it
+
+- The editor's Escape handler is internal to the TUI.
+
+### Expected merge conflict zones
+
+- LOW: the first condition of `defaultEditor.onEscape` in `setupKeyHandlers`.
+
+## 2026-12-24 - A run the TUI showed live goes dormant above the window (senpi#9577)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: `settleLiveRun` reads the run's entries from the session's branch structure, after the leaf recorded at `agent_start`. It no longer collects them from `entry_appended`. It drops the prompt echoed above the run even when hidden entries come before it. `liveRun.start` moves when a segment above the run goes dormant or lands again, and the live run is dropped when the transcript is cleared.
+- `packages/coding-agent/src/modes/interactive/components/progressive-transcript-container.ts`: `releaseAboveWindow` offers every child still mounted above the window each time the window's top moves forward.
+- `packages/coding-agent/src/modes/interactive/components/transcript-run.ts`, `packages/coding-agent/src/modes/interactive/components/exploration-transcript-container.ts`: `TranscriptMaterializer.landed` reports that a rebuilt run's children took its place, and `TranscriptMaterializer.cleared` reports that the transcript was cleared.
+
+### Why
+
+- A run the TUI showed live never went dormant, so a long session kept every tool card and its result for the life of the process.
+- The session publishes `entry_appended` to RPC clients only, so a TUI run never learned its entries and its replay never matched.
+- A segment the window's top cut in two was offered in two parts and was never released.
+- `liveRun.start` was an index taken at `agent_start`. It went stale when a segment above the run went dormant, and a rebuild in the middle of a run (a compaction, `/tree`) left it pointing into a transcript that no longer existed.
+
+### Why an extension could not handle it
+
+- Interactive mode and its transcript containers own which transcript children stay mounted.
+
+### Expected merge conflict zones
+
+- LOW: `openLiveRun`, `settleLiveRun` and the `setMaterializer` call in `interactive-mode.ts`; `releaseAboveWindow` in `progressive-transcript-container.ts`.
+
+## 2026-12-23 - The pending region shows messages from other sessions (part of senpi#6425)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: `getPendingMessageRows` also draws waiting deliveries, which are not in the session's own queue list. The hint for editing queued messages appears only when one of them was typed here.
+
+### Why
+
+- A message another session sent looked delivered, or was not visible, while it waited.
+
+### Why an extension could not handle it
+
+- The pending region is a built-in part of the TUI.
+
+### Expected merge conflict zones
+
+- LOW: the row filter in `getPendingMessageRows`.
+
+## 2026-12-23 - The interactive mode waits for its last output before it exits (senpi#9545)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: `shutdown` waits up to 1 s for the last write before both exits, and before the resume line. A terminal that does not read, or is gone, gets no resume line.
+
+### Why
+
+- With a terminal that did not keep up, the cursor stayed hidden and bracketed paste stayed on after senpi had exited.
+
+### Why an extension could not handle it
+
+- The mode ends the process itself.
+
+### Expected merge conflict zones
+
+- LOW: the two `process.exit` calls in `shutdown`.
+
+## 2026-12-23 - The retry status names the time a long wait is over (senpi#9495)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/status-indicator.ts`: `RetryStatusIndicator` shows `Waiting until 14:35` for a wait of a minute or more, next to the countdown.
+
+### Why
+
+- A wait can now last up to 30 minutes, and a count of seconds does not tell when the turn goes on.
+
+### Why an extension could not handle it
+
+- The retry status row is a built-in component.
+
+### Expected merge conflict zones
+
+- LOW: the message strings in the `RetryStatusIndicator` constructor.
+
+## 2026-12-23 - Ctrl+V attaches a clipboard image in native Windows Terminal (senpi#8493)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/custom-editor.ts`: an empty bracketed paste also calls `onPasteImage` when `isWindowsTerminalNativeSession()` holds.
+
+### Why
+
+- Only the WSL sessions read the clipboard for that input, so native Windows attached nothing.
+
+### Why an extension could not handle it
+
+- The branch is in the built-in composer's input handling.
+
+### Expected merge conflict zones
+
+- LOW: the empty bracketed-paste condition in `custom-editor.ts`.
+
+## 2026-12-23 - The pending region shows the engine's status of each queued message (part of senpi#3549)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: a submission carries a `tui:` client message id, and the pending region draws the recorded text and status of every pending input, whoever sent it. Input without an id keeps its plain row.
+
+### Why
+
+- The TUI built its rows from the text queues, so an edit, a send in progress or a failure had no status there.
+
+### Why an extension could not handle it
+
+- The queue record and the pending region are internal to the session and the TUI.
+
+### Expected merge conflict zones
+
+- MEDIUM: `updatePendingMessagesDisplay` and `OptimisticUserEchoController.promptOptions` in `packages/coding-agent/src/modes/interactive/interactive-mode.ts`.
+
+## 2026-12-22 - Shortcut contexts return the historical image limit (senpi#9482)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: `getImageSettings` also returns `maxHistoricalImages`.
+
+### Why
+
+- The value matches the one other extension contexts return.
+
+### Why an extension could not handle it
+
+- The context is built by the interactive mode.
+
+### Expected merge conflict zones
+
+- LOW: the `getImageSettings` member in `packages/coding-agent/src/modes/interactive/interactive-mode.ts`.
+
+## 2026-12-22 - Keep dead-terminal stdio errors from aborting in-progress shutdown (senpi#8006, PR #9400)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: `terminalErrorHandler` returns cleanly instead of calling `emergencyTerminalExit(129)` when `this.isShuttingDown` is already true on a dead-terminal stdio error, and the final resume hint writes through `this.ui.terminal.write()`.
+
+### Why
+
+- A dead-terminal `EIO` emitted while `shutdown()` was already running aborted `dispose()` / `settingsManager.flush()` and changed the process exit code to 129 with an uncaught-crash log entry.
+
+### Why an extension could not handle it
+
+- Signal/stdio error registration and shutdown sequencing are owned directly by `InteractiveMode`.
+
+### Expected merge conflict zones
+
+- LOW: `packages/coding-agent/src/modes/interactive/interactive-mode.ts` around `shutdown()` and `registerSignalHandlers()`.
+
+## 2026-12-21 - Repaint in full on theme and light/dark changes (senpi#9302)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/theme/theme-controller.ts`: Committing a theme (`setThemeSetting`, `setThemeName`, `setThemeInstance`) invalidates every component and requests a forced render; previews keep the differential render. A color report after the first one, or a light/dark notification, also forces one full render, including when the terminal reports no colors. Light/dark notifications (DEC 2031) stay on while the controller applies a theme instead of only for the system theme or a theme pair; `disableAutoSync()` still turns them off before the terminal is handed back.
+
+### Why
+
+- A differential render rewrote only the lines it saw as changed, so lines already in the scrollback kept the old colors, and a fixed theme ignored a light/dark switch.
+
+### Why an extension could not handle it
+
+- The theme controller owns the terminal color query, the DEC 2031 subscription and the moment a theme is committed; an extension sees none of them.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/modes/interactive/theme/theme-controller.ts`: `applyTerminalColors`, `applyTerminalColorSchemeChange`, `setAutoSync` and the theme setters.
+
+## 2026-12-21 - Release tool card image conversions and payloads on dispose (senpi#9313)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/tool-execution-images.ts`: remove unbounded per-card `shownConversions` retention so PNG conversions obey the 8 MiB `convertedImages` `BoundedCache`, dispose child `Image` instances on `rebuild()`, and clear `result`, `requestedConversions`, and children on `dispose()`.
+- `packages/coding-agent/src/modes/interactive/components/tool-execution.ts`: clear `result` on `dispose()`.
+
+### Why
+
+- Per-card `shownConversions` bypassed the shared `BoundedCache` and kept both source and converted base64 image payloads alive for the life of every tool card.
+
+### Why an extension could not handle it
+
+- `ToolExecutionComponent` and `ToolExecutionImages` are built-in interactive transcript components.
+
+### Expected merge conflict zones
+
+- LOW: `ToolExecutionComponent.dispose()`, `ToolExecutionImages`.
+
+## 2026-12-20 - Release replaced session controls (senpi#9235)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: Avoid retaining startup settings in the input loop.
+- `packages/coding-agent/src/modes/interactive/session-control-endpoint.ts`, `packages/coding-agent/src/modes/interactive/session-control-host.ts`, `packages/coding-agent/src/modes/interactive/session-control-lifecycle.ts`: Release control subscriptions and generation handles even when teardown fails.
+
+### Why
+
+- The long-lived terminal could retain a previous session after switching conversations.
+
+### Why an extension could not handle it
+
+- The terminal owns the input loop and control endpoint teardown.
+
+### Expected merge conflict zones
+
+- Interactive startup and control endpoint replacement.
+
+## 2026-12-20 - Toggle startup and working tips in /settings
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/settings-selector.ts` adds Show tips next to Quiet startup.
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts` applies the preference without restarting the working indicator or choosing another tip for the same turn.
+- `packages/coding-agent/src/modes/interactive/tips/startup-header.ts` and `packages/coding-agent/src/modes/interactive/tips/tip-line.ts` let the header hide and restore both the tip and its spacer.
+
+### Why
+
+- Users can hide tips without losing the rest of the startup header or working status.
+
+### Why an extension could not handle it
+
+- The built-in settings list, header siblings and working indicator belong to interactive mode.
+
+### Expected merge conflict zones
+
+- LOW: the settings rows and callbacks near Quiet startup and the layout of the working status row.
+
+## 2026-12-20 - Keep working-tip persistence off the first answer path (senpi#9250)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: Exclude the shown tip immediately and save its display timestamp once at agent end, the next run boundary or shutdown. Startup tips and transcript writes keep their existing order.
+
+### Why
+
+- Recording a working tip queued a synchronous state-file write and rename ahead of the first visible answer. An interrupted process can now lose the pending tip if it cannot shut down normally.
+
+### Why an extension could not handle it
+
+- The interactive controller owns working-tip selection and the run boundaries. Extensions cannot reschedule its settings write.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: working-tip cache, agent boundaries and shutdown.
+
+## 2026-12-20 - Restore the terminal on interrupt and resume only in foreground (senpi#9202, senpi#2492)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`, `packages/coding-agent/src/modes/interactive/tui-renderer.ts`, `packages/coding-agent/src/modes/interactive/terminal-foreground.ts`: Bind interrupt and suspend handlers to acquisition of the default POSIX terminal. Restore through the existing shutdown and suspend paths. Check the foreground process group before restarting input on continue. If neither procfs nor `ps` can determine ownership, resume rather than stopping again on every `fg`.
+- Initial suspend sends `SIGTSTP` to the process group. After a confirmed background `SIGCONT`, the TUI intentionally sends `SIGTSTP` only to `process.pid`. This keeps the TUI off the shell’s terminal while allowing children continued by `bg` to keep running until `fg`.
+
+### Why
+
+- External interrupt and suspend bypassed terminal release. Continue unconditionally reclaimed input even if the shell still owned the terminal.
+
+### Why an extension could not handle it
+
+- The interactive host owns shutdown and transfer of terminal control to a foreground job.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`, `packages/coding-agent/src/modes/interactive/tui-renderer.ts`, `packages/coding-agent/src/modes/interactive/terminal-foreground.ts`: interactive signal registration and cleanup.
+
+## 2026-12-20 - Show the first answer glyph before the smoothing reserve fills (senpi#9209)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/streaming-reveal.ts`: Display the prefix through the first non-whitespace answer grapheme on the existing delta frame. Keep the 80 ms reserve, pacing credit, timer and single writer unchanged. Visible reasoning stays ahead of the answer.
+
+### Why
+
+- The first delta already requested a render, but the display slice stayed empty until the pacing clock advanced.
+
+### Why an extension could not handle it
+
+- The interactive controller owns the paced message slice. Another writer could overwrite that slice.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/modes/interactive/streaming-reveal.ts`: display units for the initial answer.
+
+## 2026-12-20 - Avoid clearing the resumed fullscreen frame twice (senpi#9194)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`, `packages/coding-agent/src/modes/interactive/components/extension-editor.ts`, `packages/coding-agent/examples/extensions/interactive-shell.ts`: Keep the frame painted on fullscreen restart after a suspend, external editor, extension editor or interactive shell. Keep regular redraws and explicit forced refreshes.
+
+### Why
+
+- The host requested a second full redraw immediately after fullscreen startup had already painted the restored viewport.
+
+### Why an extension could not handle it
+
+- Only the interactive host knows when it restarts a renderer.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`, `packages/coding-agent/src/modes/interactive/components/extension-editor.ts`, `packages/coding-agent/examples/extensions/interactive-shell.ts`: resume after handoff or suspend.
+
+## 2026-12-20 - Route paging keys to focused lists before the transcript (senpi#9129)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/custom-editor.ts`, `packages/coding-agent/src/modes/interactive/components/session-selector.ts`, `packages/coding-agent/src/modes/interactive/components/tree-selector.ts`: Give session and tree lists page navigation while active. Prioritize remapped completion paging.
+
+### Why
+
+- The viewport intercepted selector keys and application shortcuts could preempt autocomplete.
+
+### Why an extension could not handle it
+
+- Keyboard interception precedes component dispatch inside the built-in viewport.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/modes/interactive/components/custom-editor.ts`, `packages/coding-agent/src/modes/interactive/components/session-selector.ts`, `packages/coding-agent/src/modes/interactive/components/tree-selector.ts`: page routing and active list state.
+
+## 2026-12-20 - Publish the fullscreen transcript only at final exit (senpi#9124)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`, `packages/coding-agent/src/modes/interactive/components/extension-editor.ts`: Preserve the screen on temporary fullscreen stops for suspend, the main external editor and the extension editor. Keep regular cursor advance and the final exit policy unchanged.
+
+### Why
+
+- Temporary handoffs used the final stop path, copying the transcript into shell history on every restart.
+
+### Why an extension could not handle it
+
+- The interactive host owns both the editor and suspend lifecycle.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`, `packages/coding-agent/src/modes/interactive/components/extension-editor.ts`: temporary stop calls.
+
+## 2026-12-20 - Keep fullscreen readers on the same message across reflow (senpi#9110)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`, `packages/coding-agent/src/modes/interactive/components/exploration-transcript-container.ts`, `packages/coding-agent/src/modes/interactive/components/progressive-transcript-container.ts`: Retain the projected child and the new viewport height during reflow.
+
+### Why
+
+- Retention used the old row window and left placeholders visible in the first resized frame.
+
+### Why an extension could not handle it
+
+- Only the layout and retention owners can address the previous painted child before it reflows.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`, `packages/coding-agent/src/modes/interactive/components/exploration-transcript-container.ts`, `packages/coding-agent/src/modes/interactive/components/progressive-transcript-container.ts`: scroll layout preparation, measured child spans and reading address.
+
+## 2026-12-20 - Continue typing after prefilled single-line input (senpi#9131)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/extension-input.ts`: Correct the explanation of initial input filtering.
+
+### Why
+
+- The shared input now places the cursor after a prefill. Extension prompts still use typed input to filter control characters.
+
+### Why an extension could not handle it
+
+- The built-in prompt sets up input before extension code receives the response.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/modes/interactive/components/extension-input.ts`: ExtensionInputComponent initialValue handling.
+
+## 2026-12-20 - Separate TUI callbacks from retired conversations
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: bind private answers to the owning session without capturing it in project trust dialogs, isolate themed status callbacks from prior rows, and consume startup credential notices outside the input loop.
+
+### Why
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: retaining an old session in a trust callback could keep every preceding session reachable. Startup notices and status rows could also hold on to providers and replay segments.
+
+### Why an extension could not handle it
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: the host constructs the trust UI, owns authenticated presentation, and manages the lifetime of transcript rows.
+
+### Expected merge conflict zones
+
+- LOW: `packages/coding-agent/src/modes/interactive/interactive-mode.ts`, startup warnings, status rows and presenter registration.
+
+## 2026-12-19 - Preserve the active terminal report when changing renderers (senpi#9046)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts` passes branded reports to the active renderer only on a TTY and transfers the report when switching screen modes on the same terminal.
+
+### Why
+
+- The previous deduplication in `packages/coding-agent/src/modes/interactive/interactive-mode.ts` could not see a prompt clear a report. The renderer needs that report to restore it after a transcript redraw.
+
+### Why an extension could not handle it
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts` owns renderer replacement, TTY checks and the final clear. An extension sees turn events but not these transitions.
+
+### Expected merge conflict zones
+
+- Preserve the transfer in `switchTuiMode` and the clear before shutdown in `packages/coding-agent/src/modes/interactive/interactive-mode.ts`.
+
+## 2026-12-19 - Retry timed-out history reads in attached TUI (senpi#9007)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/attach-client.ts` adds `AttachRequestTimeoutError` and per-request `deadlineMs` and `AbortSignal` options on `AttachClient.request()` while keeping `requestDeadlineMs()` unchanged for mutation commands. Timed-out request ids are removed from `pending` immediately so late responses are dropped cleanly.
+- `packages/coding-agent/src/modes/interactive/attach.ts` retries timed-out idempotent `get_entries` history reads in `readHistory()` with capped exponential backoff (`1s` to `5s`), renders retry progress status, stays attached without duplicating `attach_session` or `subscribe_sessions`, and cancels immediately on `close()` or disconnect.
+
+### Why
+
+- On large sessions, a slow `get_entries` response crossing the 30-second acknowledgement deadline previously tore down the attached TUI and exited with code 1 (#8484).
+
+### Why an extension could not handle it
+
+- `AttachClient` and `AttachedTui` own the interactive `--attach` socket lifecycle and history pagination directly before extensions run.
+
+### Expected merge conflict zones
+
+- Keep `AttachRequestTimeoutError` handling in `packages/coding-agent/src/modes/interactive/attach.ts` aligned with `AttachClient.track()` timeout and abort cleanup in `packages/coding-agent/src/modes/interactive/attach-client.ts`.
+
+## 2026-12-19 - Render the Bash transcript once per dirty frame (senpi#9004)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/bash-execution.ts` builds each preview from a bounded suffix on render. Its public component keeps all normalized chunks for `getOutput()`.
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts` uses the view for live commands, replay and transcript rebuilding.
+
+### Why
+
+- `packages/coding-agent/src/modes/interactive/components/bash-execution.ts` joined every row after each callback and could exceed the argument limit while appending a large block. `packages/coding-agent/src/modes/interactive/interactive-mode.ts` already has the session result for persistence.
+
+### Why an extension could not handle it
+
+- Only `packages/coding-agent/src/modes/interactive/interactive-mode.ts` chooses the built-in transcript. An extension cannot change when `packages/coding-agent/src/modes/interactive/components/bash-execution.ts` marks its children dirty.
+
+### Expected merge conflict zones
+
+- Keep the three constructor sites in `packages/coding-agent/src/modes/interactive/interactive-mode.ts` aligned with the view and public component in `packages/coding-agent/src/modes/interactive/components/bash-execution.ts`.
+
+## 2026-12-18 - Settle dismissed dialogs and release their herdr blocks (senpi#6470)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts` binds each pending answer to its mounted dialog. Replacement, reset and shutdown dismiss it, and only the current dialog can admit an answer or restore the editor. The close event goes to the session that opened the block.
+- `packages/coding-agent/src/modes/interactive/components/extension-selector.ts`, `packages/coding-agent/src/modes/interactive/components/extension-input.ts` and `packages/coding-agent/src/modes/interactive/components/extension-editor.ts` notify the host when the editor container disposes the component.
+
+### Why
+
+- Replacing a question could leave its promise pending indefinitely. Even after the user answered the replacement, the terminal showed `blocked` and the session reported `waiting_human`. A late answer from a removed editor could also dismiss its successor.
+
+### Why an extension could not handle it
+
+- The host owns the editor container and the session that publishes the paired `herdr:blocked` events. An extension cannot observe every host UI replacement.
+
+### Expected merge conflict zones
+
+- Interactive mode dialog presentation and teardown, plus the disposal methods in the three extension components.
+
+## 2026-12-18 - Show Git checkout metadata on interactive control sessions (senpi#8936)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/session-control-commands.ts` decorates the control session listing.
+- `packages/coding-agent/src/modes/interactive/session-control-rpc-commands.ts` waits for the subscription snapshot before enqueuing the answer.
+
+### Why
+
+- A remote observer needs the checkout and branch on a terminal session as well as on a hosted session.
+
+### Why an extension could not handle it
+
+- The interactive endpoint owns the wire response and subscription activation.
+
+### Expected merge conflict zones
+
+- LOW around the observe methods of `packages/coding-agent/src/modes/interactive/session-control-commands.ts`.
+
+## 2026-12-18 - A retried failure takes the quiet path whatever its wording (senpi#2897)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: `auto_retry_start` always opens the quiet retry episode; an `auto_retry_end` failure closes an active episode with its one quiet final notice instead of `Retry failed after N attempts`.
+- `packages/coding-agent/src/modes/interactive/provider-error-presentation.ts`: `isRetryableProviderMessage` folds a failed attempt carrying the `oauth_refresh_unavailable` diagnostic into the episode when `isTurnRetryableFailure` says the engine retries it.
+
+### Why
+
+- The wording classifier matched "auth" inside "OAuth", so a transient OAuth refresh failure the session was retrying (senpi#2893) was painted as a hard auth error.
+
+### Why an extension could not handle it
+
+- The transcript presentation of retry events is the interactive mode's own rendering.
+
+### Expected merge conflict zones
+
+- LOW: the `auto_retry_start` / `auto_retry_end` cases in `handleEvent`, and `isRetryableProviderMessage`.
+
+## 2026-12-18 - Warn when a Claude sign-in is about to end (senpi#5350)
+
+### What changed
+
+- `account-failover-notice.ts`: `formatSignInEndingNotice` words a `sign_in_ending` event; `interactive-mode.ts` shows it as a warning.
+
+### Why
+
+- The provider now announces a sign-in that ends within three days, so the TUI must show it.
+
+### Why an extension could not handle it
+
+- The warning comes from the provider's account event bus, which the interactive mode subscribes to itself; an extension has no hook into the TUI status line for provider events.
+
+### Expected merge conflict zones
+
+- LOW: `interactive-mode.ts`, the provider account event subscription next to the failover notice.
+
+## 2026-12-17 - Terminal media labels (#8841)
+### What changed
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`, `packages/coding-agent/src/modes/interactive/attach-startup.ts` and `packages/coding-agent/src/modes/interactive/record-renderer.ts` send attachments and identify their type in chat.
+### Why
+Media-only messages need a visible label.
+### Why an extension could not handle it
+The terminal owns prompt submission and history rendering.
+### Expected merge conflict zones
+User message rendering and startup arguments.
+
+## 2026-12-17 - Thinking menus (#8840)
+### What changed
+- `packages/coding-agent/src/modes/interactive/components/settings-selector.ts`, `packages/coding-agent/src/modes/interactive/components/thinking-selector.ts` and `packages/coding-agent/src/modes/interactive/theme/theme.ts` display persistent reasoning.
+### Why
+The menu needs a label for the new option.
+### Why an extension could not handle it
+The selectors own these descriptions.
+### Expected merge conflict zones
+Level descriptions and border colors.
+
+## 2026-12-16 - Tool cards keep their content box across rebuilds and build fallbacks only on failure (senpi#8806)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/tool-execution-renderer.ts`: `update` builds the card's children first and re-attaches them only when they differ from the container's. A renderer that returns its `lastComponent` keeps the boundary and click region that show it, so the content `Box` keeps its render cache across rebuilds. The call and result fallbacks stay factories (senpi#8785) and are built only where they show.
+- `packages/coding-agent/src/modes/interactive/components/tool-renderer-boundary.ts`: `setFallback` hands a kept boundary the fallback factory for the newer state.
+
+### Why
+
+- Every rebuild attached new wrappers, which dropped the content box's render cache, so a streaming card padded every one of its rows again on each args delta. With the apply_patch and write changes, the whole doriterm#3866 card lifecycle costs 52-68% less CPU for apply_patch and 25-65% less for write (33 interleaved rounds against #8802, medians), with byte-identical frames.
+
+### Why an extension could not handle it
+
+- The card host renders every tool card.
+
+### Expected merge conflict zones
+
+- MEDIUM: `update`, `releaseContent`, `renderCall`, `renderResult`, `addRendererComponent` and the slot fields (`RenderedSlot`, `getSlot`, `setSlot`, `addFallback`) in `tool-execution-renderer.ts`.
+- LOW: `setFallback` in `ToolRendererBoundary`.
+
+## 2026-12-16 - Re-land: the TUI shows a deadline-stopped turn as stopped, not working (senpi#8804)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: re-lands #8808. On `turn_deadline_stop` the Working row is taken down and a warning shows the stopped state from `buildDeadlineStoppedStatus`; a `turn_start` of the stopped run while it settles does not bring the Working row back, and the next `agent_start` clears the state.
+
+### Why
+
+- The footer kept a running Working timer for a turn the deadline had stopped, so a stopped pane looked busy.
+
+### Why an extension could not handle it
+
+- The Working row and event-to-UI mapping are owned by interactive mode.
+
+### Expected merge conflict zones
+
+- LOW: the `agent_start`, `turn_start` and `turn_deadline_stop` cases of `handleEvent`, and an import from `core/turn-deadline.ts`.
+
+## 2026-12-16 - Revert stopped TUI state for deadline stops (senpi#8804)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts` returns to its pre-#8808/#6320 state.
+- Reverted senpi#8808 (deadline-stop force-settle, compaction rerun, stopped TUI state); #8804 is reopened to reland with asynchronous deadline paths.
+
+### Why
+
+- Main CI run 49751874904 failed its RPC session-path sync guards (no-sync-in-session-path, no-sync-callers-in-session-path) and lint:ratchet; making the new paths asynchronous is a redesign, so the change was reverted to unblock the release.
+
+### Why an extension could not handle it
+
+- This reverts core code that has no extension hook.
+
+### Expected merge conflict zones
+
+- interactive status rendering.
+
+## 2026-12-16 - The TUI shows a deadline-stopped turn as stopped, not working (senpi#8804)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: on `turn_deadline_stop` the Working row is taken down and a warning shows the stopped state from `buildDeadlineStoppedStatus`; a `turn_start` of the stopped run while it settles does not bring the Working row back. The next `agent_start` clears the state.
+
+### Why
+
+- The footer kept a running `Working (15h 23m ...)` timer for a turn the deadline had stopped, so a stopped pane looked busy.
+
+### Why an extension could not handle it
+
+- The Working row and event-to-UI mapping are owned by interactive mode.
+
+### Expected merge conflict zones
+
+- LOW: the `agent_start`, `turn_start` and new `turn_deadline_stop` cases of `handleEvent`, and a new import from `core/turn-deadline.ts`.
+
+## 2026-12-16 - Expose the active theme instance for render caches (senpi#8802)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/theme/theme.ts`: new `getActiveTheme()` returns the active `Theme` instance, the object every theme switch or reload installs; `sharedMarkdownTheme()` reads it through the accessor.
+
+### Why
+
+- The diff renderer and the edit and write cards keep styled text and must drop it when the theme changes. The exported `theme` is a proxy whose identity never changes, so it cannot key a cache.
+
+### Why an extension could not handle it
+
+- The active instance lives in a global slot that only `theme.ts` owns.
+
+### Expected merge conflict zones
+
+- LOW: the "Global Theme Instance" section of `theme.ts` (new function before `setGlobalTheme`) and the first line of `sharedMarkdownTheme`.
+
+## 2026-12-16 - Streaming edit-like cards skip spinner frames their renderer does not draw (senpi#8802)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/tool-execution-animation.ts`: the spinner ticker still advances the frame, but it invalidates and redraws the card only when the host reports that the card draws the frame (`drawsSpinnerFrame`). `streamsEditLikeArgs` names the edit-like streaming condition that `toolCardSpins` already used.
+- `packages/coding-agent/src/modes/interactive/components/tool-execution-renderer.ts`: `readSpinnerFrame` records whether the last update read the frame, through a progress line or through `context.spinnerFrame`, which is now a getter.
+- `packages/coding-agent/src/modes/interactive/components/tool-execution.ts`: `drawsSpinnerFrame()` is false only for an edit, write or apply_patch card that streams its arguments and whose last build did not read the frame. Such a card skips the tick's rebuild, and its render signature leaves the frame out, so its cached lines keep serving. Task and progress cards, and renderers that read the frame, step as before.
+
+### Why
+
+- Every 80 ms tick rebuilt each streaming edit, write and apply_patch card: it ran the call renderer again and re-wrapped the card's text, although no built-in renderer of those tools draws the spinner frame. On the doriterm#3866 fixture, a streaming card's 12 idle ticks went from 12 rebuilds to 0. Frames are byte-identical.
+
+### Why an extension could not handle it
+
+- The tick, the rebuild and the render signature belong to the core tool card component that renders every tool.
+
+### Expected merge conflict zones
+
+- LOW: `toolCardSpins`, `ToolExecutionAnimationHost` and the spinner callback in `tool-execution-animation.ts`; the `readSpinnerFrame` field, `update` and `getRenderContext` in `tool-execution-renderer.ts`; the animation host literal, the new `drawsSpinnerFrame` and `createRenderSignature` in `tool-execution.ts`.
+
+## 2026-12-15 - Radius post-login selection comment names the configured default (senpi#8786, senpi#8787)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: the comment on post-login model selection says Radius prefers the configured default (now `claude-opus-5-5`) instead of naming `balanced`. Behavior is unchanged.
+
+### Why
+
+- senpi#8786 moved the Radius default off `balanced`, which the refreshed catalog no longer serves.
+
+### Why an extension could not handle it
+
+- The comment documents core login flow code.
+
+### Expected merge conflict zones
+
+- The post-login model selection block.
+
+## 2026-12-15 - Tool cards build the generic fallback only when it is shown (senpi#8785, oh-my-openagent#16922)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/tool-execution-renderer.ts` passes the call and result fallbacks as factories and builds them only when there is no renderer or the renderer fails.
+- `packages/coding-agent/src/modes/interactive/components/tool-renderer-boundary.ts` takes a fallback factory and builds the fallback on the first render after the wrapped component fails.
+
+### Why
+
+- The call fallback serializes and re-parses the whole tool arguments, and it was built on every call render, which runs on every streamed argument delta. For a long streamed tool call that was a whole-input pass per delta.
+
+### Why an extension could not handle it
+
+- The tool card render path is core interactive mode.
+
+### Expected merge conflict zones
+
+- LOW: `renderCall`, `renderResult` and `addRendererComponent` in `tool-execution-renderer.ts`; the `ToolRendererBoundary` constructor.
+
+## 2026-12-15 - The transcript reuses its painted prefix, window and projection instead of walking its whole history each frame (senpi#8770)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/progressive-transcript-container.ts`:
+  - A child joins the stable prefix only once a paint reuses lines an earlier paint or warm pass produced (`ChildRender.reusedLines`, from each cached render's `frame`). A child that just changed (the streaming answer, a toggled card) stays in the tail, so its next change does not slice and re-join the whole prefix.
+  - A fully reused prefix keeps its children, revision and height arrays; they are copied only when a child joins. The painted mouse layout keeps the runs it painted (`PaintedLayout.runs`) instead of concatenating them. A paint that joins the same arrays, every one of them lines a revisioned child rendered in an earlier paint (`cachedOnly`), returns the previous output (`joinPainted`), the marker line included (`markerLines`). A child without a revision may return the array it returned before with new rows in it, so a paint that rendered one joins again.
+  - `keptPrefixChildren` counts, once per paint, the leading prefix children that are still the same objects at the same revisions. The count is kept per prefix (`keptCounts`, a `WeakMap`), so it never keeps a replaced prefix, and every render that prefix joined, alive after a resize. `keptHistoryStart` takes the kept prefix's rows from its paint and measures only the children after it (`rowsFromPrefix`, walked from the end like before; it falls back to the full walk at a dormant run or when the rows exceed the slack). `fullscreenRetained` reads the kept prefix's tops from `cumulativeTops`, measured once per prefix (`prefixTops`).
+  - `reusablePrefix` keeps the prefix children whose fullscreen retention did not change (`firstRetentionChange`): a child real under the painted and the current ranges, or reserved under both, paints the same rows. Before, any change of the retained ranges dropped the whole prefix.
+  - The stable prefix keeps the arrays it was joined from (`StablePrefix.chunks`, one per child). A grown prefix is joined from those arrays and the children that join it, and a partly reused one slices them; neither is joined from the previous prefix's lines. A join keeps what it was joined from until a selection reads its line sources, so joining the previous prefix would keep every earlier prefix, and every child render it had joined, alive for the rest of the session.
+- `packages/coding-agent/src/modes/interactive/components/exploration-transcript-container.ts`: `project()` keeps every projected item before the first child whose identity or projection state (`projectionMark`: a card's, answer's or custom entry's revision; a live card always counts as changed) differs from the last projection, and projects again from the item holding the child before it, which the changed child may join.
+- `scripts/realm-census.json`: classifies the new module-level `MARKER_RUN` of `progressive-transcript-container.ts` as a constant.
+
+### Why
+
+- On the main screen with the 1,000,000-line scrollback, `keptHistoryStart` measured every child on every frame, a streaming answer re-joined the whole prefix on every delta, and the exploration projection was rebuilt whenever any revision moved (every status tick). In fullscreen, `fullscreenRetained` measured every child per frame and a moved range boundary re-joined everything. Measurements are in the `packages/tui/src/changes.md` entry of the same date (the same harness and runs).
+
+### Why an extension could not handle it
+
+- The prefix, the kept window, the fullscreen ranges and the projection are private to the transcript containers; nothing outside them sees how a frame reuses them.
+
+### Expected merge conflict zones
+
+- MEDIUM: `renderRange`, `reusablePrefix`, `keptHistoryStart` and `fullscreenRetained` in `progressive-transcript-container.ts`, and `project()` in `exploration-transcript-container.ts`.
+- LOW: the new helpers (`firstRetentionChange`, `cumulativeTops`, `projectionMark`), the `paintCount`, `keptCounts`, `prefixTops`, `paintedOutput` and `markerLines` fields, `handleMouse`'s walk over `PaintedLayout.runs`, and the import of `deferLineSources`. `scripts/lint-ratchet.baseline.json` lowers this file's `typescript/no-non-null-assertion` count from 3 to 2 (one site removed).
+
+## 2026-12-15 - Notice when a usage limit hits a model no fallback chain covers (senpi#8758)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts` shows an error notice box on `retry_fallback_unavailable`.
+
+### Why
+
+- The TUI showed the provider error turn after turn without saying that no fallback could take over.
+
+### Why an extension could not handle it
+
+- Fallback notices are rendered by the interactive session event handler.
+
+### Expected merge conflict zones
+
+- The `retry_fallback_*` cases of the session event switch.
+
+## 2026-12-15 - Tool card, todo strike and hook-row animations step on the shared ticker clock (senpi#8713)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/tool-execution-animation.ts`: the tool card spinner (80 ms) and the todo strike (65 ms) run on `tickerClock` from `@earendil-works/pi-tui` instead of `setInterval`.
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: the hook-status row ticks on `tickerClock` (`hookStatusTicker` replaces `hookStatusIntervalId`). `DEFAULT_WORKING_STATUS_MESSAGE_ANIMATION_INTERVAL_MS` is `TICKER_GRID_MS`, so the shimmer and the grid cannot drift apart.
+
+### Why
+
+- The clock merges the steps that fall due before one grid tick into one frame (see the `packages/tui/src/changes.md` entry of the same date).
+- The real interactive mode from source in a 120x40 PTY with the loopback model, three bash calls running at once (codemode off, so each is a direct bash card with a progress spinner), 30 s windows, three runs per side, medians: frames 38.23/s to 29.67/s (-22.4%); Ghostty presents under the fact-A model, averaged over 60 vsync phases, 38.23/s to 29.67/s at 120 Hz (-22.4%) and 37.90/s to 29.65/s at 60 Hz (-21.8%); kitty redraws -22.4%; CLI process-tree CPU 2.12 s to 1.92 s per 30 s (-9.4%; runs 1.95-2.20 and 1.74-1.96); PTY bytes +1.0%.
+- Steps per second in the same runs: spinners 36.9 to 37.5, shimmer 29.86 to 31.26, working dots 1.67 to 1.67. An interval timer reschedules from its callback, so each period stretches by the callback latency (Bun: about 81.5 ms per 80 ms step); the clock keeps each ticker on its own phase and so gives the nominal 37.5 and 31.25 steps per second.
+- A step that falls due shortly before its ticker stops (a tool finishing) and is still waiting for its tick does not run: the stop repaints the row it would have painted.
+
+### Why an extension could not handle it
+
+- The card animations and the hook-status row are interactive-mode internals; extensions only render through them.
+
+### Expected merge conflict zones
+
+- LOW: the `@earendil-works/pi-tui` import list, the shimmer constant, the `hookStatusTicker` field and `startToolHookStatusTimer`/`stopToolHookStatusTimer` in `interactive-mode.ts`; the ticker fields, `strike`, `#startSpinner`, `#stopSpinner` and `#stopStrike` in `tool-execution-animation.ts`.
+
+## 2026-12-15 - The transcript paints its history marker in its one join and publishes its unchanged prefix (senpi#8713)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/progressive-transcript-container.ts`: the main-screen history marker is the first chunk of the painted range's single join, instead of a second `[marker, ...lines]` copy with a shifted line-source copy, and the painted mouse layout is built once with the marker slot. The stable prefix is always an array the container made (a fresh join, or the previous prefix it reuses), never a child's own array, and a painted range publishes it with `publishStableRows` so the main-screen renderer does not compare its rows while it is unchanged.
+
+### Why
+
+- The marker copy and its line-source shift were two more passes over the whole kept history on every main-screen frame (44 µs and about 60 µs at 20,000 lines). The published prefix lets the renderer skip comparing the rows that cannot have changed. Measurements and the equivalence evidence are in the `packages/tui/src/changes.md` entry of the same date.
+
+### Why an extension could not handle it
+
+- The marker and the prefix live inside the transcript's `renderRange`; nothing outside the container sees them.
+
+### Expected merge conflict zones
+
+- LOW: `paint` and the end of `renderRange` (the prefix join, `paintedLayout`, the final join and `publishStableRows`); the import list. The lint ratchet baseline for this file drops from 4 to 3 `typescript/no-non-null-assertion`.
+
+## 2026-12-15 - Titles go through the TUI, and a turn-end notice lands with the dock removal (senpi#8713)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: `applyTerminalTitle` hands the title, computed by `terminalTitle()`, to `ui.setTitle`, which writes it with the next frame and drops repeats (see the `packages/tui/src/changes.md` entry of the same date). The Windows restore after the startup package check writes through `ui.terminal.setTitle` at once, even when unchanged, because npm replaced the console title where the TUI cannot see it.
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: from a `turn_end`, noted in emit order in the `subscribeToAgent` callback before the update queue, until the next `turn_start`/`agent_start` or the dock is cleared, a status row that `showStatus` appends while the Working dock shows is held (`turnSettleNotices`): its spacer has 0 lines and its text renders nothing. `clearStatusIndicator` releases the held rows (`releaseTurnSettleNotices`: spacers grow to 1 line, texts invalidate) in the same synchronous block that removes the dock; `turn_start`/`agent_start` release them for a continuation. A row rewritten in place keeps the hold of the row it replaces.
+
+### Why
+
+- The tps extension posts its `Cache hit ...` line from `agent_end`, before the queue applies that event, and the Working dock stays until `agent_idle` (f4c565db5f). Settlement work between the two often crosses a timer boundary, so the throttled render drew the notice and its spacer above the still visible dock, pushing 2 rows into scrollback, and the next frame removed the 4-row dock and left 4 blank rows at the bottom instead of 2. 11 of 42 recorded regular-mode visual runs show it, with the two frames 15-96 ms apart. Held until the dock goes, the notice replaces it in one frame every time: `test/suite/turn-settle-notice-frame.test.ts` forces a render between the two updates and gets no added terminal line and 2 blank rows, where the previous behavior gives 2 added lines and 4 blank rows.
+- Title writes: see the `packages/tui/src/changes.md` entry of the same date.
+
+### Why an extension could not handle it
+
+- The status rows, the Working dock and the subscription that orders session events are interactive-mode internals; an extension only posts the notice.
+
+### Expected merge conflict zones
+
+- MEDIUM: `showStatus`, the head of `clearStatusIndicator`, and the event callback in `subscribeToAgent`.
+- LOW: `terminalTitle`/`applyTerminalTitle`, the Windows title restore in `run()`, the `turnSettleNotices` field beside `lastStatusText`, and the `TurnSettleNotices` type and `releaseTurnSettleNotices` function after `RenderSessionItem`.
+
+## 2026-12-15 - A growing assistant message keeps its stream states out of the shared Markdown caches (senpi#8713)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/assistant-message.ts`: a Markdown child whose text changes in place, which happens on every reveal step and delta of a growing message, receives that text as a stream state (`setText(text, true)`), so its renders stay out of the shared Markdown caches. Children a rebuild creates render and store their text as before.
+
+### Why
+
+- Each in-place update renders a longer text that no later render looks up again. Before this change every one of them left a render, parse and content-key entry: 79 of each for a 30-line answer driven through the real reveal controller. The numbers for the bench answers are in the `packages/tui/src/changes.md` entry of the same date.
+- `isStreaming` cannot carry the flag. With smooth streaming (the default) the reveal leaves it false for the whole reveal, and the message end that turns it on rebuilds the children, which then render and store the settled text. The transform context reads `isStreaming` as before, so transformer output such as Mermaid diagrams is unchanged. Without smooth streaming the last update of a message also lands in place, so its settled text is first stored by the next rebuild.
+
+### Why an extension could not handle it
+
+- The reconcile that reuses Markdown children lives inside the assistant component; no extension hook reaches it.
+
+### Expected merge conflict zones
+
+- LOW: the in-place `setText` branch of `reconcileRenderDescriptors`.
+
+## 2026-12-15 - Fewer allocations per streamed delta in the assistant head and reveal (senpi#8713)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/assistant-message.ts`: a rebuild that recorded its render inputs no longer computes the bounded message signature. An update that passes the same message object again computes the recorded signature from `renderInputs` only when the recorded values no longer match. `render` returns its cached lines without copying them; the cache is keyed by width alone, because every rebuild and invalidation already dropped it. Empty click-override maps are no longer spread into the signature.
+- `packages/coding-agent/src/modes/interactive/components/render-signature.ts`: object entries sort with one module-level `localeCompare` comparator.
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: `message_update` builds the streaming head and first tool index once and hands both to the reveal and to `syncTrailingAssistantText`. The tool-call and visible-text scans are plain loops.
+- `packages/coding-agent/src/modes/interactive/streaming-reveal.ts`: `begin`, `setTarget` and `resyncVisibility` pass the count they just made to `#applyTarget`. A previous head that holds the same live content array as the new one takes that count instead of being counted first.
+
+### Why
+
+- The signature was built on every rebuild of the streaming head, but only an update repeating the same object reads it. Rendered lines, render requests and reveal pacing are unchanged: old/new differential replays (component 160,000 ops, reveal 753,000 ops, interactive message events 124,000 steps) match op for op.
+
+### Why an extension could not handle it
+
+- The assistant component, the reveal controller and the message_update handler are interactive-mode internals.
+
+### Expected merge conflict zones
+
+- LOW: `AssistantMessageComponent.render`, `updateContent` and the signature helpers; the `message_update` case and the `syncTrailingAssistantText` signature in `interactive-mode.ts`; `StreamingRevealController.setTarget` and `#applyTarget`.
+
+## 2026-12-15 - The footer and the working-row shimmer rebuild only what their inputs changed (senpi#8713)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/footer.ts`: `render` reads every value the footer shows first. It rebuilds the main line only when one of the values it reads changed (width, theme instance, thinking-cycle key, usage and context figures, model and thinking level, cwd label, branch, session name, subscription, subagent cost, the auto-compaction flags, fast mode, the routed and pending model, the account suffix and the provider count), rebuilds the extension status line only when the width, the theme or the statuses changed, and returns the previous lines array while both lines are equal. The right label is rebuilt only when its own inputs change, and the cwd label is reused while cwd and home repeat whenever it depends on nothing else. `invalidate`, a no-op before, drops every memo.
+- `packages/coding-agent/src/modes/interactive/working-status.ts`: the new `WorkingStatusShimmer` colors the working and hook rows. `frameShimmer()` reads the theme once per frame, keeps the truecolor palette parsed from the theme while its name and its `dim` and `text` escapes stay the same, and gives every character outside the shimmer band one precomputed escape.
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: the working and hook-status frames take their styles from `workingStatusFrameStyle()`, backed by one module-level `WorkingStatusShimmer`; the default RGB constants and the escape parsing move to `working-status.ts`.
+- `scripts/realm-census.json`: moves the four default RGB constants to `working-status.ts` and classifies `interactive-mode.ts#workingStatusShimmer`.
+
+### Why
+
+- Both pieces run on every frame while a turn streams. The footer laid out and colored both lines again although most frames change nothing it shows, and the shimmer parsed the theme's two RGB escapes on every call, once per character of every frame. The lines are pure functions of the memo keys, so output is unchanged: `packages/coding-agent/test/suite/footer-render-memo.test.ts` compares the memoized footer with a fresh one after each input change and while changes pile up.
+
+### Why an extension could not handle it
+
+- The footer and the working row are interactive-mode components; extensions only supply status texts.
+
+### Expected merge conflict zones
+
+- MEDIUM: `FooterComponent.render`, now split into the memo keys and `renderMainLine`.
+- LOW: the memo fields and `invalidate` of `FooterComponent`; the shimmer helpers removed from `interactive-mode.ts` and their three call sites; `WorkingStatusShimmer` after `blendWorkingStatusShimmerRgbColor` in `working-status.ts`.
+
+## 2026-12-15 - Mermaid skips texts without a fence, and the reveal segments only what it reveals (senpi#8713)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/mermaid.ts`: the Mermaid transformer returns the Markdown unchanged, without lexing it, when the text holds neither three backticks nor `~~~`.
+- `packages/coding-agent/src/modes/interactive/streaming-reveal-content.ts`: grapheme counting and segmentation iterate `graphemeSegments` from `@earendil-works/pi-tui` (see the `packages/tui/src/changes.md` entry of the same date). `segmentFrom` first segments a window of the unrevealed tail of two code units per wanted cluster plus two, widened past a split surrogate pair, and uses it when the window yields the wanted clusters and ends after the last of them; otherwise it segments the whole tail as before (`segmentClusters`).
+
+### Why
+
+- The transformer lexed the whole text of each Markdown it was given to find Mermaid blocks, which are fenced code that a text without a fence marker cannot hold. Each reveal step segmented the whole unrevealed tail to reveal a few clusters. A grapheme boundary depends only on the text before it and the code point after it, so the clusters that end inside such a window are the tail's own clusters.
+
+### Why an extension could not handle it
+
+- The transformer and the reveal are interactive-mode internals that run inside the assistant component.
+
+### Expected merge conflict zones
+
+- LOW: the fence check after the early return of the transformer in `mermaid.ts`; `countGraphemesFrom`, `segmentFrom`, `segmentClusters` and `splitsSurrogatePair` in `streaming-reveal-content.ts`.
+
+## 2026-12-15 - The transcript's kept window stays at the automatic history size (senpi#8713)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/progressive-transcript-container.ts`: `keptHistoryLineTarget` caps the history size it scales at `MAX_HISTORY_LINES` (5,000) from `@earendil-works/pi-tui`, so the transcript lines it measures from the end stay at the automatic size when `PI_TUI_HISTORY_LINES` asks for more.
+
+### Why
+
+- The TUI now honors an explicit `PI_TUI_HISTORY_LINES` up to 1,000,000 lines for the main-screen history (see the `packages/tui/src/changes.md` entry of the same date); fullscreen keeps the automatic cache size even when the explicit size is larger.
+
+### Why an extension could not handle it
+
+- The kept window is computed inside the transcript container.
+
+### Expected merge conflict zones
+
+- LOW: `keptHistoryLineTarget` and the `@earendil-works/pi-tui` import list in `progressive-transcript-container.ts`.
+
+## 2026-12-15 - An assistant message skips rebuilds for updates that repeat what it rendered (senpi#8712)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/assistant-message.ts`: a rebuild records every primitive value it can read from the message (`recordRenderInputs`): each own field except `content` and `usage`, then each content block's own fields. `updateContent` returns without rebuilding when a new message object matches that record (`matchesRenderInputs`) and the streaming state is unchanged. A message holding a nested object or a function, such as a tool call's arguments, records nothing and rebuilds as before, because such a value can change in place behind the same reference.
+- `scripts/realm-census.json`: classifies the module constants `BLOCK_START` and `UNRENDERED_MESSAGE_FIELDS` of `assistant-message.ts`.
+
+### Why
+
+- A new message object rebuilt the descriptors, the child components and their lines even when it repeated every value the last rebuild read, as a streaming delta behind the reveal does. No render path reads `usage`, which a provider may replace on every delta. Component state changes still rebuild through `refreshContent`.
+
+### Why an extension could not handle it
+
+- The rebuild decision is internal to the interactive assistant component.
+
+### Expected merge conflict zones
+
+- LOW: the render-input helpers after `assertNever`, the `renderInputs` field, and the early return and the `recordRenderInputs` call in `updateContent`.
+
+## 2026-12-14 - Short tool hooks no longer flash a status row (senpi#8259)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: `refreshToolHookStatuses()` adds a row only for a hook that has run at least `TOOL_HOOK_STATUS_VISIBILITY_DELAY_MS` (400 ms); hooks are still tracked from their start, and the row's elapsed time counts from the original `startedAt`. A one-shot `hookStatusRevealTimeoutId` reveals the next pending row when it reaches the threshold, the elapsed-label interval starts only once a row is visible, and `stopToolHookStatusTimer()` clears both timers.
+
+### Why
+
+- Every tool call runs the builtin moved-path-guard hook, which ends in a few ms. Its row was added on `phase: "start"` and removed on `phase: "end"`, so each call rendered one frame with an extra line and the transcript above jumped up and back; parallel hooks shifted it by one line each.
+
+### Why an extension could not handle it
+
+- The hook status rows are rendered by interactive mode itself from the core tool-hook status events.
+
+### Expected merge conflict zones
+
+- LOW: the tool hook status fields and `refreshToolHookStatuses` / `startToolHookStatusTimer` / `stopToolHookStatusTimer` / `handleToolHookStatusEvent` in `interactive-mode.ts`.
+
+## 2026-12-14 - Keep only the painted transcript window materialized (senpi#8633)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/transcript-run.ts` adds `DormantTranscriptRun`, which keeps only the session entry ids and message count of a released segment.
+- `packages/coding-agent/src/modes/interactive/components/progressive-transcript-container.ts` makes whole rebuildable segments above the main-screen kept window dormant, rebuilds them before hydration publishes them, and in fullscreen drops only rendered lines and caches of far children that re-render synchronously.
+- `packages/coding-agent/src/modes/interactive/components/exploration-transcript-container.ts` releases and restores whole segments and rebuilds every dormant run before a switch to fullscreen.
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts` records replay segments, re-reads entries by id to rebuild a run, switches to fullscreen only once the transcript is materialized, and reports transcript figures to the memory report.
+- `packages/coding-agent/src/modes/interactive/components/assistant-message.ts` exposes whether a message has local toggles, which keeps it out of a releasable segment.
+- `packages/coding-agent/src/modes/interactive/components/tool-execution-cache.ts` and `packages/coding-agent/src/modes/interactive/components/tool-execution-images.ts` keep rendered card lines and converted images in shared `BoundedCache`s; a card that does not fit renders again next frame.
+
+### Why
+
+Every message and tool card of a resumed session stayed mounted with its rendered lines for the whole session, and fullscreen kept every child's output. Painted output is byte-identical: captures of resume in both modes match the previous build line for line.
+
+### Why an extension could not handle it
+
+The transcript containers, resume replay and the tool card caches are interactive-mode internals.
+
+### Expected merge conflict zones
+
+`renderSessionItems` and the TUI mode switch in `interactive-mode.ts`, `ProgressiveTranscriptContainer.render` and its history window walk, the exploration container's child bookkeeping.
+
+## 2026-12-14 - Time reconciliation after delivery emission (#8704)
+
+### What changed
+- `packages/coding-agent/src/modes/interactive/session-control-wake.ts` separates the emitted edge's wait from its drain pass, even when wakes coalesce.
+
+### Why
+An earlier drain may still be busy when a delivery reaches the transcript.
+
+### Why an extension could not handle it
+Extensions see the pass, not the scheduler queue that precedes it.
+
+### Expected merge conflict zones
+Wake batch creation, disposal and completion.
+
+## 2026-12-14 - Select an unlisted ID explicitly (senpi#8700)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts` routes `/model --custom` through `packages/coding-agent/src/modes/interactive/custom-model-command.ts` without fuzzy matching. `--context-window` sets a selection-specific limit.
+- Ordinary selections still pass only the model and origin to `setSessionModel`. Only an explicit effort adds a third argument.
+- `packages/coding-agent/src/modes/interactive/components/model-selector.ts` suggests the command on a miss. `packages/coding-agent/src/modes/interactive/components/footer.ts` marks an estimated window with `~`.
+
+### Why
+
+A user had to restart to switch to a model their provider served but did not list. The first fix passed an extra `undefined` to the session setter on ordinary picks, breaking the existing two-argument contract.
+
+### Why an extension could not handle it
+
+Interactive mode owns the built-in `/model` command, picker and token meter.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts` model command, `packages/coding-agent/src/modes/interactive/components/model-selector.ts` empty results and `packages/coding-agent/src/modes/interactive/components/footer.ts` context meter.
+
+## 2026-12-14 - Keep brief thoughts from splitting assistant replies (oh-my-openagent#16798)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/assistant-thinking-run.ts` measures adjacent thinking blocks as one run, including empty timed blocks.
+- `packages/coding-agent/src/modes/interactive/components/assistant-render-descriptors.ts` omits the duration heading for visible runs shorter than a second. When one interrupts text, the renderer shows the thought above the combined Markdown without changing the saved message.
+
+### Why
+
+- Millisecond headings interrupted consecutive tool steps. A brief thought between text fragments also split words and Markdown formatting.
+
+### Why an extension could not handle it
+
+- The built-in assistant component creates these rows for both streaming updates and replay. A message-end handler runs after the live rows have appeared.
+
+### Expected merge conflict zones
+
+- The thinking and text cases in `createAssistantRenderDescriptors`, especially changes to timing and click-to-expand labels.
+
+## 2026-12-13 - Keep idle TUI roster polls off disk (senpi#8609)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/session-control-commands.ts` answers `list_sessions` synchronously from session metadata. Empty histories use the header time.
+
+### Why
+
+- Each poll used to parse the entire session to find the last append time. Moving to an earlier branch changes the selected leaf while the last append stays the same.
+
+### Why an extension could not handle it
+
+- Extensions register the endpoint. The terminal builds its roster response internally.
+
+### Expected merge conflict zones
+
+- Low risk in the list_sessions handler and sessionRow.
+
+## 2026-12-05 - /answer skip marks its dismissal as an ask-user answer (senpi#3888)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: the `/answer skip` dismissal with nothing answered sends `details: askUserAnswerDetails(requestId)`, the marker every builtin ask-user answer frame carries.
+
+### Why
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: that dismissal is the one engine answer frame the builtin does not send itself; without the marker a reader took it for text a person typed.
+
+### Why an extension could not handle it
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: `/answer` is an interactive-mode command that sends the frame itself.
+
+### Expected merge conflict zones
+
+- LOW: `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: the ask-user format import and the `/answer skip` `sendUserMessage` options.
+
+## 2026-12-12 - A send during the settle window is queued for the next turn and shown as pending (senpi#6425)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: input the main loop buffers because it is still inside the previous prompt (the turn ended but its `agent_settled` handlers still run) is shown in the pending region as `Follow-up:` and gets its sent-message echo only when the loop hands it to the session for the next turn.
+
+### Why
+
+- The buffered input was painted as a delivered user message at once, while it actually waited behind settle and was not part of the ending turn. The owner decision for senpi#6425 item 2 is to keep submission order, queue the send for the next turn, and show it as pending until settle finishes.
+
+### Why an extension could not handle it
+
+- The main input loop, its buffer and the pending region are private to `InteractiveMode`.
+
+### Expected merge conflict zones
+
+- LOW: the normal-submission branch of the editor submit handler, `getUserInput`, and `updatePendingMessagesDisplay` in `interactive-mode.ts`.
+
+## 2026-12-09 - The fallback control-socket root is judged without following symlinks
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/session-control-registry.ts`: `resolveTuiSocket` now creates the fallback root `<tmpdir>/senpi-rpc-<8hex>` (or `/tmp/senpi-rpc-<8hex>`) without recursion, opens it with `O_DIRECTORY | O_NOFOLLOW`, and accepts it only when `fstat` on that descriptor shows a directory owned by the current uid with no group or other access bits. It no longer runs `chmod` on the root through its path, and no longer resolves it with `realpath` before checking it.
+
+### Why
+
+- The fallback root has a predictable name in a shared temp directory. Judging it through `realpath` and changing its mode through the path both follow a symlink at that name, so an entry that is not a private directory of this user could pass the check. Judging the opened descriptor bases the decision on the entry itself.
+
+### Why an extension could not handle it
+
+- The socket path is chosen in core while the terminal's control endpoint registers; no extension hook decides it.
+
+### Expected merge conflict zones
+
+- LOW: `session-control-registry.ts` is fork-only.
+
+## 2026-12-08 - Project trust covers what a project actually loads
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: `maybeSaveImplicitProjectTrustAfterReload` and the `autoTrustOnReloadCwd` option are removed: a reload never saves a trust decision. A reload that found trust-requiring content in a folder the session trusted only implicitly opens the `/trust` selector (`askForProjectTrustAfterReload`) unless a decision is saved for the folder. The trust warning passes the session's agent dir to `hasTrustRequiringProjectResources`.
+
+### Why
+
+- Project content that appears during a session must wait for the person's decision; the terminal's startup prompt cannot draw over the running TUI, so the TUI asks with its own selector.
+
+### Why an extension could not handle it
+
+- These are the interactive mode's own trust checks and reload flow.
+
+### Expected merge conflict zones
+
+- LOW: `handleReloadCommand`, `askForProjectTrustAfterReload` (replacing `maybeSaveImplicitProjectTrustAfterReload`), `renderProjectTrustWarningIfNeeded` and the `InteractiveModeOptions` interface in `interactive-mode.ts`.
+
+## 2026-11-24 - A terminal's fallback control socket stays in the temp directory 4 bytes longer (senpi#3758)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/session-control-registry.ts`: when `<agentDir>/rpc/tui/t-<16hex>.sock` is too long for `sun_path`, `resolveTuiSocket` now puts the socket directly in `<tmpdir>/senpi-rpc-<8hex>/` (no `tui/` level), falling back to `/tmp/senpi-rpc-<8hex>/` only when that is too long as well. A temp directory of up to 60 bytes (was 56) now holds the socket. The directory is still checked to be a private 0700 directory of this user.
+- `scripts/run-tests.mjs`: the run-scoped temp root is sized against the same layout without the `tui/` level.
+
+### Why
+
+- The `tui/` level added 4 bytes and no isolation, because the per-agent directory holds only TUI sockets and their secrets. Leaving the owned temp directory for the shared `/tmp` is what #3064 set out to avoid. Under a long TMPDIR, the regression test's 58-byte temp root fell back to `/tmp` even though a 101-byte path inside it fits. The test now builds roots at exactly the boundary (60 and 61 bytes) under a short base, so it gives the same result on every host.
+
+### Why an extension could not handle it
+
+- The socket path is chosen in core while the terminal's control endpoint registers; no extension hook decides it.
+
+### Expected merge conflict zones
+
+- LOW: `session-control-registry.ts` is fork-only.
+
+## 2026-11-22 - Interactive shutdown waits for queued settings writes (omo#9630)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: normal interactive shutdown awaits `SettingsManager.flush()` after session teardown and before `process.exit()`.
+
+### Why
+
+- A thinking-level change queues its per-model writes; when another writer held the state lock, the write retried asynchronously and a double Ctrl+C exited before it landed, so the next session started at the old level.
+
+### Why an extension could not handle it
+
+- The TUI owns the exit ordering; an extension cannot delay `process.exit()` on this path.
+
+### Expected merge conflict zones
+
+- LOW: `InteractiveMode.shutdown` in `interactive-mode.ts`.
+
+## 2026-11-22 - TUI-only control commands are deliberately excluded from the method-class table (senpi#6160)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/session-control-method-exclusions.ts` (new): `TUI_METHOD_CLASS_EXCLUSIONS`, the commands the TUI endpoint's `get_protocol_info.commands` lists that `RPC_METHOD_CLASS` deliberately does not classify, each with its recorded reason: `subscribe` is per-connection feed state under the `subscribe_sessions` rule (a forwarder serves the stream itself); the four presenter client records (`mcp_presenter_context`, `mcp_form_presented`, `mcp_form_response`, `mcp_form_sync`) are decided by the delegated-connection gate's `answer` grant outside the table (senpi#4249 R-1b); `mcp_presenter_secret_answer` is a sealed secret answer (senpi#6086): absent from `RPC_METHOD_CLASS`, admitted as a private record through the delegated-connection gate under the `answer` grant (`delegation_not_granted` without it), and then authorized by the presenter authority only for the connection the secret was presented to (a local raiser-lane presenter or an enrolled same-account sealed holder). The module header now scopes the relay's `method_unclassified` refusal to `subscribe` and names the gate's own refusals (`delegation_not_granted`, `delegation_unclassified`) for the presenter records.
+- `packages/coding-agent/src/modes/interactive/session-control-commands.ts`: exports `TUI_CONTROL_COMMANDS` so the coverage test consumes the exact advertised list.
+- `packages/coding-agent/test/rpc/tui-method-class-coverage.test.ts` (new): every advertised command is either classified in the table or excluded with a reason, and every exclusion is still advertised, absent from the table, and states a non-empty reason; and an exclusion's reason says the delegated gate decides it exactly when `privatePresenterVerdict` admits it under the `answer` grant.
+
+### Why
+
+- senpi#6160: since #6159 the endpoint advertises the host's `method_classes` table, but its command list also names the six commands above, so how a remote relay treated them (`method_unclassified` for `subscribe`, the delegated gate for the presenter records) was an omission rather than a decision. `RPC_METHOD_CLASS` and its digest are unchanged (one table, one digest for both endpoint kinds), and `RPC_METHOD_CLASSES_VERSION` needs no bump because no class meaning changed.
+
+### Why an extension could not handle it
+
+- The endpoint's `commands` list and the shared table are core surfaces; an extension can neither classify records for a relay nor carry the engine-side exclusion record the test enforces.
+
+### Expected merge conflict zones
+
+- LOW: the `TUI_CONTROL_COMMANDS` export in `session-control-commands.ts`; the two new files have no overlap.
+
+## 2026-11-13 - Project trust covers every settings file the engine loads
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: a reload no longer saves project trust implicitly; when gated content appears in a folder that started with none, the `/trust` selector asks for a decision.
+
+### Why
+
+- Project trust now covers every settings file the engine loads; project content is read after a trust decision.
+
+### Why an extension could not handle it
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts` owns the reload flow and the trust notice.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: the reload handler and the project-trust notice.
+
+## 2026-12-08 - Project skills held back by trust get their own startup notice (senpi#8422)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: `skill-untrusted` diagnostics are listed under "Project skills not loaded" and kept out of the invalid-skill notice. The untrusted-project warning now says that skills which are only text still load.
+
+### Why
+
+- The person must see which project skills did not load and how to trust the project.
+
+### Why an extension could not handle it
+
+- Startup diagnostics are rendered by interactive mode.
+
+### Expected merge conflict zones
+
+- LOW: the skill diagnostic grouping and `renderProjectTrustWarningIfNeeded`.
+
+## 2026-12-05 - A disposed presenter control no longer ends the terminal's own secret prompt (#8161)
+
+### What changed
+- `packages/coding-agent/src/modes/interactive/terminal-sealed-secrets.ts`: `TerminalSealedSecrets` records that it was disposed (`disposed`); `raceTerminalSecretInput` answers with the local input's own result when the sealed side ended because the control was disposed, instead of the cancelled sealed result, and no longer aborts the local input then. Holders are still told the request ended.
+
+### Why
+- senpi#5990 item 3: disposing the presenter control closed its request set, which cancelled the sealed request; the race then returned `undefined` and aborted the terminal's open secret prompt, although only the sealed offer should end.
+
+### Why an extension could not handle it
+- The race between the terminal's input component and the sealed holders is built into the interactive mode's secret input; no extension sees either side.
+
+### Expected merge conflict zones
+- LOW: `packages/coding-agent/src/modes/interactive/terminal-sealed-secrets.ts` (`dispose`, `raceTerminalSecretInput`).
+
+## 2026-12-08 - A compaction pause renders as a status, not an error (senpi#4172)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/assistant-message.ts`: renders the new `status-text` descriptor.
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: unrun tool cards of a compaction pause are not marked as errors.
+- `packages/coding-agent/src/modes/interactive/components/assistant-render-descriptors.ts`, `aborted-error-label.ts`, `replay-assistant-tools.ts`: muted status line, no relabel, `Not run: paused to compact the conversation.`
+
+### Why
+
+A compaction that stops the running turn to rebuild the context is an intentional, self-recovering pause; rendering it as `System operation aborted` and, after a transcript rebuild, `The operation was aborted` read as failures (#4172).
+
+### Why an extension could not handle it
+
+Assistant message and tool card rendering are owned by interactive mode.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: the `message_end` pending-tool result block.
+- `packages/coding-agent/src/modes/interactive/components/assistant-message.ts`: the descriptor switch.
+
+## 2026-12-08 - Credential notices are seen after paint (senpi#3499)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: after showing `authNotices`, adds an `afterFirstRender` component that calls `markSeen` once the first frame holding the notices is written and shows each failure it returns; `authNotices.markSeen` returns `readonly string[]`.
+- `packages/coding-agent/src/modes/interactive/components/after-first-render.ts` (new): a zero-line component that runs an effect on a microtask after its first render.
+
+### Why
+
+- `markSeen` ran before any frame was painted, and a failed seen-file write never reached the TUI.
+
+### Why an extension could not handle it
+
+- The startup notice path runs inside `InteractiveMode.run` before extensions bind.
+
+### Expected merge conflict zones
+
+- LOW: the `authNotices` block in `InteractiveMode.run` and the `authNotices` option type.
+
+## 2026-12-08 - An all-blocked account pool renders as a calm notice (senpi#8286)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/assistant-message.ts`: renders the new `notice-text` descriptor like `error-text` (same padding); its colour comes from the descriptor.
+- `packages/coding-agent/src/modes/interactive/components/assistant-render-descriptors.ts`: a failed turn whose `providerDiagnostic` carries `accountPool` gets one muted `notice-text` descriptor instead of the error line.
+- `packages/coding-agent/src/modes/interactive/components/account-pool-notice.ts` (new): builds the notice from the typed fields only (each account, its reason, "available again at" or "until someone acts", and the next step).
+
+### Why
+
+- senpi#8286: every account of a pool being blocked is a wait, not a fault; the TUI showed it as an error and did not say which accounts were out or when one comes back.
+
+### Why an extension could not handle it
+
+- The assistant message renderer owns how a failed turn is drawn; an extension cannot restyle that line.
+
+### Expected merge conflict zones
+
+- LOW: the descriptor kind switch in `assistant-message.ts` and the `"error"` case in `assistant-render-descriptors.ts`.
+
+## 2026-12-08 - Queued input stays visible as queued after the session view is repainted (senpi#6425)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: the rebind repaint redraws the pending region after the transcript, inside the same ordered repaint, so input the session still holds queued stays shown as queued.
+
+### Why
+
+- After a rebind (reload or session switch), the transcript was redrawn but the pending region was not, so a queued message vanished from view until the next pending-state change, and could be mistaken for delivered or lost.
+
+### Why an extension could not handle it
+
+- The rebind repaint and the pending region are private to `InteractiveMode`.
+
+### Expected merge conflict zones
+
+- LOW: the rebind repaint in `interactive-mode.ts`.
+
+## 2026-10-30 - Extension failures show as a notice box, never a stack (senpi#4990)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: `showExtensionError` renders `extensionErrorNoticeSpec(describeExtensionError(...))` through `showNoticeBox` (warning tone) instead of the `Extension "<path>" error:` headline plus every stack line.
+
+### Why
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: a user-actionable failure (omo computer use's launch-context refusal) appeared as a crash dump with internal paths and module frames.
+
+### Why an extension could not handle it
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: the runner's error listener is wired by `InteractiveMode`; extensions cannot change how their own failures are rendered.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: the body of `showExtensionError` and the import block (`extension-error-format.ts`, `error-notice.ts`).
+
+## 2026-12-07 - Continuity notice separates expected rebuilds and shows cache cost (senpi#1976)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/continuity-notice.ts`: a `flatten` diagnostic with `expectedRebuild` renders a cause label ("Session context rebuilt after compaction") instead of "Session continuity lost (<reason>)"; any notice with `cacheRead`/`cacheWrite` appends `cache read X / write Y tokens`.
+
+### Why
+
+- One alarming label covered compaction, model switches and navigation as well as real continuity loss.
+
+### Why an extension could not handle it
+
+- The transcript notice is rendered by the interactive mode from the provider diagnostic; it is not an extension surface.
+
+### Expected merge conflict zones
+
+- LOW: the label tables and the flatten branch of `ContinuityNoticeTracker.noticeFor`.
+
+## 2026-12-07 - Windows Terminal on WSL empty bracketed paste attaches the clipboard image (senpi#619)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/custom-editor.ts`: an empty bracketed paste calls `onPasteImage` when `isWarpWslSession()` or the new `isWindowsTerminalWslSession()` holds.
+
+### Why
+
+- Windows Terminal owns Ctrl+V and represents an image-only clipboard as `ESC[200~ESC[201~`; the editor only recognized that shape for Warp, so a screenshot paste attached nothing.
+
+### Why an extension could not handle it
+
+- The empty paste is consumed inside `CustomEditor.handleInput` before any extension shortcut or editor event sees content.
+
+### Expected merge conflict zones
+
+- LOW: the empty-bracketed-paste branch at the top of `CustomEditor.handleInput`.
+
+## 2026-12-06 - Provider-wait working line (senpi#4608)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: handles `provider_wait` through the new `provider-wait-status.ts` (`ProviderWaitStatus`), which shows `waiting for provider · Ns silent` on the working indicator, counted once a second, and restores the working line when the wait clears; disposed in `stop()`.
+- `packages/coding-agent/src/modes/interactive/provider-error-reason.ts`: the transport-silence error reads `provider silent 60s` in the retry status.
+
+### Why
+
+- Point 2 of the senpi#4608 policy: no stall goes unshown.
+
+### Why an extension could not handle it
+
+- The working indicator and the retry status line are owned by interactive mode.
+
+### Expected merge conflict zones
+
+- LOW: the `auto_retry_end` case of the session event switch, the fields near `pendingZeroDelayRetryIndicator`, and the head of `stop()`.
+
+## 2026-12-05 - /model fetches catalogs over the network and names each refresh error (senpi#839)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/model-catalog-refresh.ts`: new `refreshModelCatalogsOnRequest` refreshes with `allowNetwork: true` unless `OFFLINE` is set, through its own per-runtime coordinator; `refreshModelCatalogs` keeps the runtime's network policy. New `describeModelRefreshErrors` names each failed provider with its error message.
+- `packages/coding-agent/src/modes/interactive/components/model-selector.ts`: the `/model` selector refreshes through `refreshModelCatalogsOnRequest` and shows `describeModelRefreshErrors`.
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: `/model <term>` (findExactModelMatch) and the scoped-model picker refresh through `refreshModelCatalogsOnRequest` and show `describeModelRefreshErrors`. The startup background refresh still calls `refreshModelCatalogs`.
+- `packages/coding-agent/src/modes/interactive/components/scoped-models-selector.ts`: `setRefreshStatus` indents every line of a multi-line status, so each failed provider named by `describeModelRefreshErrors` gets its own indented row.
+
+### Why
+
+- `packages/coding-agent/src/modes/interactive/model-catalog-refresh.ts`: session runtimes are created offline, so every interactive refresh ran offline and a credentialed provider with an empty stored catalog (Ollama with only an env key) never listed a model.
+- `packages/coding-agent/src/modes/interactive/components/model-selector.ts`: a failed refresh showed only the provider id, hiding the cause.
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: the other user-requested refresh paths had the same offline gap; startup must stay offline.
+- `packages/coding-agent/src/modes/interactive/components/scoped-models-selector.ts`: the per-provider error text is multi-line, and only its first line was indented under the scoped-model list.
+
+### Why an extension could not handle it
+
+- `packages/coding-agent/src/modes/interactive/model-catalog-refresh.ts`: the network policy of the built-in `/model` refresh is decided inside interactive mode, before any extension hook.
+- `packages/coding-agent/src/modes/interactive/components/model-selector.ts`: the selector's error row is rendered by the built-in component.
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: `/model` and the scoped-model picker are built-in commands.
+- `packages/coding-agent/src/modes/interactive/components/scoped-models-selector.ts`: the scoped-model picker's status row is rendered by the built-in component.
+
+### Expected merge conflict zones
+
+- LOW: `packages/coding-agent/src/modes/interactive/model-catalog-refresh.ts` coordinator class; `components/model-selector.ts` `refreshModels` error branch; `interactive-mode.ts` `findExactModelMatch` and the scoped-model selector refresh call; `packages/coding-agent/src/modes/interactive/components/scoped-models-selector.ts` `setRefreshStatus`.
+
+## 2026-12-05 - A terminal's control endpoint refuses input into a sealed session (senpi#6074)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/session-control-input-commands.ts`: `admitInput` refuses `prompt`, `steer` and `follow_up` into a session file this process no longer owns with `session_moved_away` (`errorData.state`). The check runs after the shape refusals and the receipt replay, and before admission.
+- `packages/coding-agent/src/core/session-move/ownership.ts`: `movedAwayError`, the one predicate both input surfaces use.
+- `packages/coding-agent/src/modes/interactive/session-control-server.ts`: a command handler that throws is answered with the host's `internal_error` shape (`errorData.detail`, senpi#6483) instead of being dropped.
+- `packages/coding-agent/src/modes/rpc/session-status-commands.ts`: `movedAwayRefusal`, the host's wire shape for that refusal; `packages/coding-agent/src/modes/rpc/client-input-handler.ts` uses the shared predicate.
+
+### Why
+
+- The endpoint admitted the input, admission's write into the read-only file failed, and the client got no answer. The RPC host has refused the same input up front since senpi#5906.
+
+### Why an extension could not handle it
+
+- The check belongs where the endpoint decides between admitting and refusing input, before core admission. No extension hook runs there.
+
+### Expected merge conflict zones
+
+- LOW: the admission section of `admitInput`, and the `SessionMovedAwayError` neighbourhood in `ownership.ts`. All of these files are fork-only.
+
+## 2026-11-22 - An extension abort keeps queued input delivering (senpi#5239)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: the extension abort handler bound in `bindCurrentSessionExtensions` calls `session.abort({ keepQueued: true })` (senpi#7861) instead of `restoreQueuedMessagesToEditor({ abort: true })`. The session keeps the queue and starts it as the next turn once idle, from the same queue entries: images, custom messages and delivery tickets survive, and input handlers and skill or template expansion do not run again. An abort that ends no run, or one made while a Stop or run hold is live, leaves the queue waiting. `restoreQueuedMessagesToEditor` loses its `abort` option. Explicit dequeue, tree navigation while streaming, user Stop (`abortAndFireQueuedMessages`) and terminal compaction failure still hand queued input back to the editor.
+
+### Why
+
+- senpi#5239: `ctx.abort()` drained the person's submitted queued messages into the editor as unsent drafts. An unattended session never pressed Enter again, so the message stayed undelivered and the session stalled. An extension abort stops the turn, not the person's input.
+
+### Why an extension could not handle it
+
+- The handler is the TUI's own binding of `ExtensionContext.abort`, and the editor it drained is private to interactive mode. An extension calling `ctx.abort()` cannot change what the host does with the queue.
+
+### Expected merge conflict zones
+
+- LOW: the `abortHandler` entry in `bindCurrentSessionExtensions` and `restoreQueuedMessagesToEditor`.
+
+## 2026-11-22 - Show a cost lower bound for unpriced-only sessions (senpi#4075)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts` and `packages/coding-agent/src/modes/interactive/session-info-format.ts` show the existing unpriced marker even when the known sum is zero.
+- `packages/coding-agent/src/modes/interactive/components/footer.ts` includes `costUnknown` in the cost-segment display condition.
+
+### Why
+
+- Suppressing a zero known sum hid the distinction between genuinely free usage and unknown pricing.
+
+### Why an extension could not handle it
+
+- The cost section is rendered by the built-in session views.
+
+### Expected merge conflict zones
+
+- The cost-section gate in each view. For the #2471 footer segment, cost is now displayed for known spend, unpriced turns, subscription usage, or subagent spend.
+
+## 2026-11-22 - Presenter frames are advertised only when served (senpi#5782)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/session-control-commands.ts`: `get_protocol_info` lists the MCP presenter frames (`mcp_presenter_context`, `mcp_form_presented`, `mcp_form_response`, `mcp_form_sync`, `mcp_presenter_secret_answer`) only when the endpoint has a presenter surface; every other command is unchanged.
+
+### Why
+
+- A terminal endpoint without a presenter surface advertised the frames and then answered them `unsupported`, so a client that trusted `commands` sent frames it could not use.
+
+### Why an extension could not handle it
+
+- The terminal control endpoint's protocol answer is built in core; an extension cannot change the advertised command list.
+
+### Expected merge conflict zones
+
+- LOW: the `TUI_CONTROL_COMMANDS` list and the `get_protocol_info` case in `session-control-commands.ts` (fork-only file).
+
+## 2026-10-30 - Separate invalid skill files from name conflicts (senpi#4940)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: reserve Skill conflicts for collisions and show parse/read/validation diagnostics under Invalid skill files, retaining paths, parser errors and repair hints on quiet startup; unreadable skill directories also appear there.
+
+### Why
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: the former shared heading incorrectly suggested that malformed YAML and missing files were duplicate-name collisions.
+
+### Why an extension could not handle it
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: the interactive host owns startup resource notices.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: formatDiagnostics and showLoadedResources.
+
+## 2026-10-23 - Preserve Escape priority for parked goal waits (senpi#4050)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: register and clear idle-Escape handlers through the extension UI context, and invoke them in the final idle-editor branch after streaming and bash controls. An unconsumed key retains double-Escape behavior.
+
+### Why
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: raw terminal listeners run before focused dialogs, questions and autocomplete, so they cannot safely own a parked goal's interrupt key.
+
+### Why an extension could not handle it
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: the host owns the normal editor's Escape priority chain and its UI subscription lifecycle.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: extension UI creation/cleanup and the final idle branch of `setupKeyHandlers`.
+
+## 2026-11-22 - Long ask-user questions stay readable in the widget and the fullscreen dock (senpi#4331)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/ask-user-async-widget.ts`: the pending-question widget wraps the question to the terminal width with `wrapTextWithAnsi` instead of cutting it with an ellipsis; every wrapped row keeps the click-to-expand hit.
+- `packages/coding-agent/src/modes/interactive/chat-viewport.ts`: the fullscreen input dock is wrapped in a `ScrollView` (follows its end, chains unused wheel deltas to the transcript, no scrollbar), so a dock taller than the screen scrolls instead of clipping its rows.
+
+### Why
+
+- A long ask-user question ended in an ellipsis in the widget, and in fullscreen mode the expanded question overlay lost its bottom rows (question end, options, hints) when it was taller than the screen, with no way to reach them (senpi#4331).
+
+### Why an extension could not handle it
+
+- The widget and the fullscreen dock layout are core interactive-mode rendering; extensions cannot replace how the built-in ask-user widget renders or how the dock is laid out.
+
+### Expected merge conflict zones
+
+- LOW: `createChatViewport` return block in `chat-viewport.ts`; the question-row block of `AskUserAsyncWidget.render` in `ask-user-async-widget.ts`.
+
+## 2026-12-01 - Fallback notices say a fallback is turn-scoped; a server-fallback abort ends the turn (senpi#7989)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: the model-fallback notice adds that the next turn starts on the chosen model again when `scope` is `"turn"`; the server-fallback-abort notice says the turn ends on the decline and the exchange is left out of later requests, instead of promising a chain retry.
+
+### Why
+
+- A policy refusal no longer walks the fallback chain, and every fallback is turn-scoped by default (senpi#7989).
+
+### Why an extension could not handle it
+
+- These notices are the interactive mode's own rendering of core session events.
+
+### Expected merge conflict zones
+
+- LOW: `interactive-mode.ts` `retry_fallback_applied` and `server_fallback_aborted` cases.
+
+## 2026-11-30 - Terminal control endpoint advertises stream_start_timeout_state (senpi#7889)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/session-control-commands.ts`: the terminal endpoint's `get_protocol_info` lists `stream_start_timeout_state`; its `get_state` already answers through `buildRpcSessionState`.
+
+### Why
+
+- The terminal is where `streamStartTimeoutMs` changes live (the HTTP idle timeout setting), so its clients need the same capability gate as host clients.
+
+### Why an extension could not handle it
+
+- The endpoint's capability list is built in core; extensions cannot extend it.
+
+### Expected merge conflict zones
+
+- LOW: the capability import and list in `session-control-commands.ts`.
+
+## 2026-11-30 - Control endpoint answers `busy` (senpi#7890)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/session-control-input-commands.ts`: the new admission kind `busy` is answered as a refusal (nothing delivered, send again once idle).
+
+### Why
+
+- oh-my-openagent#15871 adds `busy` to the admission kinds; every switch over them answers it.
+
+### Why an extension could not handle it
+
+- The endpoint's input commands are part of the TUI host.
+
+### Expected merge conflict zones
+
+- LOW: the admission-kind switch.
+
+## 2026-11-30 - Terminal control endpoint refuses input origin (senpi#7850)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/session-control-input-commands.ts`: `origin` joins `UNSERVED_INPUT_FIELDS`, so a terminal control endpoint refuses it `unsupported_field` instead of dropping it.
+
+### Why
+
+- Terminal admission takes every input as an external sender's and cannot carry a person's origin; a silently dropped `origin` would misstate who spoke.
+
+### Why an extension could not handle it
+
+- The control endpoint's input admission is core interactive-mode code.
+
+### Expected merge conflict zones
+
+- LOW: the `UNSERVED_INPUT_FIELDS` list.
+
+## 2026-11-22 - A dead tui endpoint keeps naming its session (senpi#7341, fixes #2680)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/session-control-registry.ts`: `registerTuiEndpoint` takes the terminal's `session` and writes `tui-session.json` inside the registration's ensure lock, after `endpoint.json`.
+- `packages/coding-agent/src/modes/interactive/session-control-endpoint.ts`: registration passes `{ id, path, name, cwd }` from the live session; the dead-`tui` sweep passes `keepDeadNamingSessions: true`, so a dead endpoint that still names a session survives another terminal's registration.
+
+### Why
+
+- A terminal that died uncleanly left nothing on disk naming its session, and the startup sweep removed its endpoint within seconds of the next registration — the "kept for its next run" handle was lost twice over.
+
+### Why an extension could not handle it
+
+- Only registration, under the endpoint ensure lock, can write the record beside `endpoint.json`; an extension cannot take that lock or own the daemon directory.
+
+### Expected merge conflict zones
+
+- LOW: `registerTuiEndpoint` options and body; the `gcHostEndpoints` sweep call in `openEndpoint`.
+
+## 2026-11-22 - /login reports whether a saved API key was accepted (senpi#2725)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: after the API-key dialog saves a literal key, `reportApiKeyVerification` asks the provider once through `verifyApiKey` and shows the verdict.
+- `packages/coding-agent/src/modes/interactive/login-outcome.ts`: `describeApiKeyVerification` turns the verdict into a rejected, accepted, or saved-without-verification notice.
+
+### Why
+
+- Any key was saved with only "Saved API key for X"; a refused key surfaced on a later request with no link back to the login.
+
+### Why an extension could not handle it
+
+- The built-in `/login` dialog owns the save and its status line; extensions cannot observe or annotate that step.
+
+### Expected merge conflict zones
+
+- LOW: `showApiKeyLoginDialog` and the new `reportApiKeyVerification` method in `interactive-mode.ts`; the login-outcome helpers.
+
+## 2026-11-29 - The TUI reads session bodies asynchronously (senpi#3968)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: the tree selector, forking, `/stats`, `/share` and `/export`, the cache-miss and thinking-drop notices, ask-user answer headers and the transcript rerenders (`renderInitialMessages`, `rebuildChatFromMessages`, the compaction redraws) await the session reads. The agent subscription applies events one at a time in arrival order (module-level `applyInOrder`), and every rerender started outside an event (navigation, edits, the session-switch render, settings rebuilds) is queued with them, so a handler that awaits a read never lets a later event render first. `renderSessionItems(items, options)` and `renderSessionEntries(entries, options)` stay synchronous: `prepareTranscript` reads what they need (ask-user headers, cache misses) before the chat is touched. `renderCurrentSessionState()` stays synchronous so the rebind binds extensions and subscribes in the same step. The live notices compare against the history before the current message, which may already be persisted when its `message_end` is applied.
+
+### Why
+
+- senpi#3968: session body reads became asynchronous so an opened session holds no entry body. The session hands events to listeners without awaiting them, so once a handler awaited a read, later events rendered before it finished (notices after the next message, a replay order the live transcript did not match).
+
+### Why an extension could not handle it
+
+- These are the TUI's own reads of the core `SessionManager` and `AgentSession` APIs whose contract changed.
+
+### Expected merge conflict zones
+
+- MEDIUM: every `sessionManager.getEntries/getBranch/getTree/getEntry/buildContextEntries` call site in `interactive-mode.ts` and the methods that became async around them; `subscribeToAgent()`, `renderCurrentSessionState()`, the reload command's `beforeSessionStart` and the settings callbacks that rebuild the chat.
+
+## 2026-11-28 - The terminal control endpoint refuses a full held set (senpi#7628)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/session-control-input-commands.ts`: an admission answered `held_deliveries_full` is refused with that code, like `held_draft` and `turn_conflict`.
+
+### Why
+
+- The endpoint shares the admission's cap.
+
+### Why an extension could not handle it
+
+- The endpoint answers the engine's admission directly.
+
+### Expected merge conflict zones
+
+- LOW: the `switch` on the admission kind.
+
+## 2026-11-27 - Terminal input reports the receiver's pending position (senpi#7590)
+
+### What changed
+- `session-control-input-commands.ts` includes the admission's position and bounded hold; an input replay reads its own current position.
+
+### Why
+- An old receipt is not evidence that the same delivery is still pending.
+
+### Why an extension could not handle it
+- The interactive control endpoint owns the receipt.
+
+### Expected merge conflict zones
+- LOW: the input command's receipt projection.
+
+## 2026-11-27 - /resume claims the session before it checks for holders (senpi#5988)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: `handleResumeSession` admits the target through `admitSessionHolders` (claim, then check) and releases the claim in a `finally`; the body it wrapped moved unchanged into `resumeAdmittedSession`, which retakes the claim after a take-over and refuses with the existing "still open" warning when it cannot.
+
+### Why
+
+- The check and the switch were check-then-act across processes: a CLI start racing a /resume could pass its own check before this process published its holder record, and both became writers of one session.
+
+### Why an extension could not handle it
+
+- The holder check of /resume is core interactive control flow; no extension hook runs between the check and the runtime switch.
+
+### Expected merge conflict zones
+
+- LOW: `handleResumeSession` and the new `resumeAdmittedSession` in `interactive-mode.ts`; the `foreign-session-holders.ts` import list.
+
+## 2026-11-26 - OSC 7577 Program Resume reports (senpi#7493)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: a new `programResumeToken` option creates a `ProgramResumeReporter` (new fork-only `program-resume-reporter.ts`) when stdout is a TTY. `syncProgramResume()` runs after every session rebind (startup, new, resume, fork), on assistant `message_end` and on `agent_end`, so the terminal's record follows the session once its file is written; the SIGCONT handler re-reports with a fresh time; an interactive quit in `shutdown()` sends `clear=1` before `stop()`. Signal shutdowns (SIGHUP/SIGTERM) and dead-terminal exits send nothing.
+
+### Why
+
+- A terminal that implements the OSC 7577 Program Resume Protocol (rev 0.5) can bring the agent session back after the terminal restarts, with the command `[APP_COMMAND, "--session", <absolute session file>]` and the session cwd. The protocol forbids clearing on SIGHUP/SIGTERM, because that is when the record is needed.
+
+### Why an extension could not handle it
+
+- The report must be written to the TUI's own terminal at session rebind, on SIGCONT and at the quit/signal split of `shutdown()`, none of which the extension API exposes; the token also has to be taken before any extension or tool child starts.
+
+### Expected merge conflict zones
+
+- LOW: `InteractiveModeOptions`, the `rebindCurrentSession()` tail, the `message_end`/`agent_end` cases, the `handleCtrlZ()` SIGCONT handler and the interactive-quit branch of `shutdown()` each gain one line.
+
+## 2026-11-25 - The attached terminal answers for its own telemetry (senpi#7446)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/attach.ts`, `run-attached-tui.ts`: `--attach` sends the terminal user's own install-telemetry setting as its `attach_session.telemetry` answer.
+
+### Why
+
+- An attach without an answer is `unanswered`, which would turn a session's telemetry off for as long as its own user looks at it.
+
+### Why an extension could not handle it
+
+- The attach request is built by the attached terminal client before any extension runs.
+
+### Expected merge conflict zones
+
+- LOW: the `attach_session` request in `attach.ts`.
+
+## 2026-11-25 - Config selector writes through shared resource overrides (senpi#7450)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/config-selector.ts`: the global toggle and the project-local inherit/load/unload override logic moved to `src/core/resource-overrides/`; the component delegates to it. Rendering and key handling are unchanged.
+
+### Why
+
+- `engine.config.setResource` writes the same settings the TUI's space press writes, so both go through one implementation (senpi#7450).
+
+### Why an extension could not handle it
+
+- The config selector is the built-in `config` command's TUI.
+
+### Expected merge conflict zones
+
+- MEDIUM: the `ResourceList` toggle and override methods, now delegations.
+
+## 2026-11-25 - The control endpoint's input receipt names the engine-turn cap (senpi#7138)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/session-control-input-commands.ts`: a `held` disposition carries `engineTurnCap` when the cap stopped the delivery's turn.
+
+### Why
+
+- The receipt otherwise reads `held` with nothing naming why (senpi#7138).
+
+### Why an extension could not handle it
+
+- The receipt is built by the engine's control endpoint command.
+
+### Expected merge conflict zones
+
+- LOW: the `admitted` helper in the input command.
+
+## 2026-11-24 - A model switch from the picker no longer replays the transcript (senpi#7411)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/model-selector.ts`: an optional `layout.rowsBelow(width)` constructor argument; when it is given, `render()` caps the model list so the picker plus the rows below it fit the terminal height (at least one model), and lets a capped list grow back when the screen gets taller.
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: the model picker gets `rowsBelow` from the rendered height of `widgetContainerBelow` plus `footerContainer`; `showSelector` clears `lastStatusSpacer`/`lastStatusText`, so the first status after a selector appends a row instead of rewriting the previous status row.
+
+### Why
+
+- A picker taller than the screen pushed its top rows into scrollback, and the status after the choice rewrote a status row the picker had pushed off screen. Either way the frame changed a row above the screen while the line count changed, so the renderer cleared the scrollback and replayed the whole transcript: a full-screen flash, worst over a remote link, and a shifted screen on a phone (sisyphuslabs/doriterm#2745).
+
+### Why an extension could not handle it
+
+- The picker's sizing and the status-row collapse are core interactive-mode behavior; no extension hook sizes a built-in selector or owns the status row anchor.
+
+### Expected merge conflict zones
+
+- LOW: `ModelSelectorComponent` constructor signature and `updateList()` window sizing; `showSelector()` body and the `new ModelSelectorComponent(...)` call in `showModelSelector`.
+
+## 2026-11-22 - Match model-family warnings at name boundaries (senpi#2753)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/risky-main-model-warning.ts` distinguishes actual Qwen and MiniMax family names from unrelated words: the name must not follow a letter, digit, or combining mark and must not be followed by a letter or combining mark. These boundaries apply across scripts and still allow version suffixes.
+
+### Why
+
+- A false warning on an unrelated model undermines the notice for models it is meant to identify.
+
+### Why an extension could not handle it
+
+- The interactive model-selection surface invokes the warning directly.
+
+### Expected merge conflict zones
+
+- LOW: the family predicate in `packages/coding-agent/src/modes/interactive/risky-main-model-warning.ts`. The warning text and rendering are unchanged.
+
+## 2026-11-14 - The terminal control endpoint refuses an `interrupt` `background` other than `"stop"`
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/session-control-session-commands.ts`: the control endpoint's `interrupt` refuses a `background` other than `"stop"` with the RPC host's reason, before it touches the turn.
+
+### Why
+
+- The endpoint passed any value through, so an invalid one interrupted the turn as a plain interrupt where the RPC host refused it.
+
+### Why an extension could not handle it
+
+- The control endpoint is interactive-mode code.
+
+### Expected merge conflict zones
+
+- LOW: the `interrupt` case of `runSessionControlCommand`.
+
+## 2026-11-19 - A terminal closes its own session gracefully on request (oh-my-openagent#14313, senpi#7046)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: the control surface's `closeSession` runs the normal quit path after the close's answer is sent.
+- `packages/coding-agent/src/modes/interactive/session-control-close.ts` (new): `unload_session { graceful: true }` on the control endpoint. It refuses while the composer holds unsent text (before the fence and again after the drain), drains like a host, answers, and then asks the terminal to exit.
+- `packages/coding-agent/src/modes/interactive/session-control-commands.ts`: lists `unload_session` and the `unload_graceful` capability, and routes the command.
+
+### Why
+
+- oh-my-openagent#14313: moving or closing a terminal-hosted session needed a kill or TERM, which reopened as an interrupted run.
+
+### Why an extension could not handle it
+
+- The control endpoint's command set and the terminal's quit path are the interactive mode's own.
+
+### Expected merge conflict zones
+
+- LOW: `sessionControlContext()` in `interactive-mode.ts`.
+
+## 2026-11-19 - A peer delivery to an idle terminal starts its own turn and leaves the draft alone (senpi#7043)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: the control surface answers `submissionInFlight()` (the host's open submission tickets) and `hasDraft()` (`hasComposerDraft()`: non-blank text or pending images) instead of one `draftHold()`; `composerHold()` became the boolean `hasComposerDraft()`, which also feeds `attachEditor`.
+- `packages/coding-agent/src/modes/interactive/session-control-lifecycle.ts`: `editorHold` reports `hold_reason: "draft"` only while a submission is in flight; a draft in the composer no longer holds admission.
+- `packages/coding-agent/src/modes/interactive/session-control-commands.ts`: `TuiControlSurface` declares `submissionInFlight()` and `hasDraft()`; `get_state.editor_has_draft` is either of them, as before.
+- `packages/coding-agent/src/modes/interactive/session-control-input-commands.ts`: the `held_draft` refusal names the submitted input still on its way, not the user composing.
+
+### Why
+
+- A delivery from another session to an idle terminal with a half-typed draft was refused as `held_draft` and stayed queued with its sender until the person submitted or cleared the draft, so the delivery would run together with the person's prompt. Now it starts its own turn at once (the sender is answered `started`), and the draft stays in the composer to send on its own. Submitted input still holds admission, so a delivery never overtakes it.
+
+### Why an extension could not handle it
+
+- The composer state and the submission tickets are interactive-mode internals that feed the engine's admission gate; an extension draining deliveries only sees the gate's refusal.
+
+### Expected merge conflict zones
+
+- LOW: the `draftHold` line of `sessionControlContext`, the `composerHold` method and its `attachEditor` call site in `interactive-mode.ts`.
+
+## 2026-11-18 - `/trust` and the reload trust save await the asynchronous trust store (#6823 re-land)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: the `/trust` selector saves through the now asynchronous `ProjectTrustStore.setMany` and shows "Saved trust decision" once the save lands, or a warning when it fails; the save after `/reload` (`maybeSaveImplicitProjectTrustAfterReload`) awaits it.
+
+### Why
+
+- `ProjectTrustStore` writes are asynchronous so the RPC session path keeps no new synchronous fs calls (#6954).
+
+### Why an extension could not handle it
+
+- The `/trust` selector and reload belong to the interactive core.
+
+### Expected merge conflict zones
+
+- LOW: `showTrustSelector`, `maybeSaveImplicitProjectTrustAfterReload`.
+
+## 2026-11-17 - A terminal's session-control endpoint refuses expectedLeafId by name (senpi#6922)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/session-control-input-commands.ts`: `expectedLeafId` is in `UNSERVED_INPUT_FIELDS`, so a `prompt` carrying it is refused with `unsupported_field` instead of being admitted with the guard silently dropped.
+
+### Why
+
+- That endpoint delivers through the session's external admission, which queues the text and starts the turn later, at a leaf an admission-time check never sees; refusing by name keeps the guard's promise honest.
+
+### Why an extension could not handle it
+
+- The terminal control endpoint's field allow-list is fixed in core before any extension sees the input.
+
+### Expected merge conflict zones
+
+- LOW: `UNSERVED_INPUT_FIELDS`.
+
+## 2026-11-18 - The attached TUI applies a start's model, thinking and prompts (senpi#6914)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/attach-startup.ts` (new): `applyAttachStartup(request, sessionId, startup)` sends `set_model` with `scope: "session"` (only this session's model, as a local `--model`; the device's saved default stays), then `set_thinking_level`, then each prompt as `prompt` with `streamingBehavior: "followUp"`. A host refusal rejects, so the prompts never run on a model the session refused.
+- `packages/coding-agent/src/modes/interactive/attach.ts`: `connect(address, ref, startup?)` applies the startup once the history is shown.
+- `packages/coding-agent/src/modes/interactive/run-attached-tui.ts`: takes `startup` and passes it to `connect`.
+
+### Why
+
+- senpi#6911 L1: a terminal start's command line becomes the attached session's own commands.
+
+### Why an extension could not handle it
+
+- The attached TUI loads no extensions.
+
+### Expected merge conflict zones
+
+- LOW: the end of `connect()` in `attach.ts`; the options of `runAttachedTui`.
+
+## 2026-11-17 - The attached TUI shows the session's model live (senpi#6909)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/attach.ts`: the status line names the session's model from `get_state`, and a `model_changed` record updates it, so a switch another client of the session makes shows at once.
+
+### Why
+
+- With a terminal attached to a session the desktop also drives, a model switch in either must show in the other.
+
+### Why an extension could not handle it
+
+- The attached TUI loads no extensions.
+
+### Expected merge conflict zones
+
+- LOW: `record()` and `showStatus()` in `attach.ts`.
+
+## 2026-11-15 - Terminal control endpoint lists the settled flag (senpi#6768)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/session-control-commands.ts`, `session-control-attach.ts`: the terminal's control endpoint accepts `set_session_settled`, and its session row and status carry `settled` / `settledBy`.
+
+### Why
+
+- A terminal session is listed like a host session.
+
+### Why an extension could not handle it
+
+- The control endpoint is host code.
+
+### Expected merge conflict zones
+
+- LOW: fork-only files.
+
+## 2026-11-14 - Terminal control endpoint lists archived, activity and model (senpi#6677)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/session-control-commands.ts`, `session-control-attach.ts`: the terminal's control endpoint accepts `set_session_archived` and its session row carries the three fields.
+
+### Why
+
+- A terminal session is listed like a host session.
+
+### Why an extension could not handle it
+
+- The control endpoint is host code.
+
+### Expected merge conflict zones
+
+- LOW: fork-only files.
+
+## 2026-11-14 - The terminal control endpoint's `interrupt` takes `background: "stop"`
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/session-control-session-commands.ts`: the control endpoint's `interrupt` passes `background` to the shared `interruptRunningTurn`, so a terminal session answers the same shape as a host session. Esc in the TUI is unchanged: it is a user Stop, which holds automatic wakes, and it leaves background sessions running.
+
+### Why
+
+- One interrupt contract for every endpoint `thread_interrupt` reaches.
+
+### Why an extension could not handle it
+
+- The control endpoint is interactive-mode code.
+
+### Expected merge conflict zones
+
+- LOW: the `interrupt` case of `runSessionControlCommand`.
+
+## 2026-11-03 - Preserve Markdown selection provenance in transcript caches
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/assistant-message.ts` preserves provenance in both cached-array copies.
+- `packages/coding-agent/src/modes/interactive/components/progressive-transcript-container.ts` preserves provenance when slicing a stable prefix or prepending a history marker.
+- `packages/coding-agent/src/modes/interactive/components/mermaid.ts` returns authored Markdown unchanged unless it replaces a diagram or adds a warning.
+
+### Why
+
+- `packages/coding-agent/src/modes/interactive/components/assistant-message.ts` and `packages/coding-agent/src/modes/interactive/components/progressive-transcript-container.ts`: equal rendered text can have different original Markdown, so cached arrays must retain their source identity and offsets.
+- `packages/coding-agent/src/modes/interactive/components/mermaid.ts`: lexer normalization of CRLF during a no-op transform otherwise disables original-source copying in the default transcript chain.
+
+### Why an extension could not handle it
+
+- `packages/coding-agent/src/modes/interactive/components/assistant-message.ts` and `packages/coding-agent/src/modes/interactive/components/progressive-transcript-container.ts`: these array copies happen inside built-in transcript caches without an extension hook.
+- `packages/coding-agent/src/modes/interactive/components/mermaid.ts`: the built-in transform must preserve its input before later extension transforms receive it.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/modes/interactive/components/assistant-message.ts`: `render` and `cacheRender`.
+- `packages/coding-agent/src/modes/interactive/components/progressive-transcript-container.ts`: `paint` and `reusablePrefix`.
+- `packages/coding-agent/src/modes/interactive/components/mermaid.ts`: diagram replacement and lexer/rejoin return.
+
+## 2026-11-08 - The footer names the serving account when the pin is blocked (senpi#5983, fixes #5983)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/footer.ts`: `accountFooterSuffix` resolves the effective pin as CLI > settings > stored (new optional `pinnedAccount` option) and picks block-aware: a pin whose stored slot carries a future `blockedUntil` is skipped for the first usable slot in the same ranking, and the suffix marks the blocked pin (`@work (default blocked until 14:00)`); when every slot is blocked it names the top-ranked slot with a blocked marker. `FooterComponent` takes an optional `resolveAccountPin` resolver, used at render time. The resolver's pin is applied only when the current model uses the `anthropic-subscription` provider; a same-named slot of another pooled provider keeps its own stored pin (senpi#6222 review).
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: the default footer is constructed with a resolver built from `getSessionClaudeAccountPin` and `loadAnthropicSubscriptionProviderSettingsFromDisk(...).pinnedAccount`, so CLI and settings pins are reflected the same way as the stored pin.
+
+### Why
+
+- senpi#5983: after a usage-limit refusal moved every later turn to a sibling, the footer still showed the pinned account, so users could not tell the fallback account was spending its allowance; the footer also ignored the settings pin and `--claude-account`.
+
+### Why an extension could not handle it
+
+- The footer suffix is computed in core from the stored credential; an extension cannot change which account the footer names or inject the effective pin into the render.
+
+### Expected merge conflict zones
+
+- LOW: the `accountFooterSuffix` function and the `FooterComponent` constructor in `footer.ts`, and the footer construction site in `interactive-mode.ts`.
+
+## 2026-11-10 - Refuse speculative host sessions on terminal endpoints (senpi#6344)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/session-control-rpc-commands.ts` answers `park_session` and `claim_session` with `multi_session_disabled`.
+
+### Why
+
+- `packages/coding-agent/src/modes/interactive/session-control-rpc-commands.ts` serves a terminal that owns one session and cannot build or claim the multi-session host's speculative pool.
+
+### Why an extension could not handle it
+
+- `packages/coding-agent/src/modes/interactive/session-control-rpc-commands.ts` owns the terminal endpoint's host-command boundary.
+
+### Expected merge conflict zones
+
+- LOW: the command list and switch in `packages/coding-agent/src/modes/interactive/session-control-rpc-commands.ts`.
+
+## 2026-11-08 - A remote delivery leads with its engine-stamped device (senpi#6233)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/remote-delivery-message.ts`: a delivery with `details.remote_origin` renders "Relayed from device ..." first, then the claimed sender, over its display text.
+
+### Why
+
+The claimed sender is caller data; the device line is the provenance a reader can trust (#6233 gate condition 1).
+
+### Why an extension could not handle it
+
+The renderer is the built-in one for the engine's own delivery entry type.
+
+### Expected merge conflict zones
+
+- LOW: `renderRemoteDelivery`.
+
+## 2026-11-07 - The terminal control endpoint advertises the engine's method classes (senpi#6158)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/session-control-commands.ts`: `get_protocol_info` carries `method_classes: describeRpcMethodClasses()`, the same builder the rpc host's `protocolIdentity()` uses, so both endpoint kinds advertise one table and one digest. The table and `RPC_METHOD_CLASSES_DIGEST` are unchanged.
+
+### Why
+
+- senpi#6158: a remote forwarder classifies each command from the engine's advertised table. With no `method_classes` on the terminal endpoint it had no table for a TUI-held session and refused every command to it as unclassified (sisyphuslabs/omo-relay-daemon#745).
+
+### Why an extension could not handle it
+
+- The terminal control endpoint's `get_protocol_info` answer is built in core; an extension registers the endpoint but cannot add fields to its protocol answer.
+
+### Expected merge conflict zones
+
+- LOW: the `get_protocol_info` case of `runControlCommand` and the import block of `session-control-commands.ts`.
+
+## 2026-11-04 - Quit ends the active run before shutdown (senpi#5754, fixes #5753)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: `shutdown()` disposes the runtime with `endActiveRun: true` on both the signal and the interactive quit path.
+
+### Why
+
+- A person quitting mid-turn must not leave the run going while extensions shut down.
+
+### Why an extension could not handle it
+
+- The quit sequence belongs to the interactive controller.
+
+### Expected merge conflict zones
+
+- LOW: the two `runtimeHost.dispose(...)` calls in `shutdown()`.
+
+## 2026-11-06 - The footer names a held model switch (senpi#6097, fixes #6092)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/footer.ts`: the right label reads `session.pendingModelSwitch` next to `state.model` and hands the held target to `buildRightLabel` as `pending`.
+- `packages/coding-agent/src/modes/interactive/components/footer-right-label.ts`: `RightLabelInput.pending` renders ` → <target> (after compact)` after the running model in every form of the ladder (after the `:level` run in the compact forms), the target in the warning colour and the marker muted, so the pick survives width elision as long as the model id does. Below the compact form with the full target id sits one more rung, the floor, where the target id is head-elided to `HELD_TARGET_FLOOR_COLUMNS` (14, e.g. `…ash-ultrafast`) and ` (after compact)` is kept whole, so an 80-column terminal keeps its whole context meter and a 60-column one never shows a mid-id fragment (review LOW at e55328ce17, ruled binding by the LEAD; #6120 folded here).
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: `model_change_pending` requests a render after invalidating the footer; a new `model_change_cancelled` case does the same so a hold that ends without landing takes the marker back off; `applyModelSelection` appends ` · after the next compaction` to the `Model: <id>` status when the session holds the pick instead of applying it (and says "then the default model for new sessions" rather than "now" for a held `--default` pick).
+
+### Why
+
+- #1876 holds a switch onto a model that one compaction would admit (senpi#1873) and announces it with a warning only; the footer kept naming the model still running until the next message compacted and the switch landed, so the one place the user watches for the current model disagreed with what they had just selected (#6092).
+
+### Why an extension could not handle it
+
+- The footer component and the interactive event switch are core TUI surfaces; no extension hook renders the footer's model label or receives `model_change_pending`/`model_change_cancelled`.
+
+### Expected merge conflict zones
+
+- LOW: the right-label construction in `footer.ts` `render()`, the `model_change_pending` case and the `applyModelSelection` status line in `interactive-mode.ts`; `footer-right-label.ts` is fork-only.
+
+## 2026-11-06 - Cancel sealed input when local input rejects (senpi#6062)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/terminal-sealed-secrets.ts`: the local input and sealed latch share a cancellation signal. A local rejection cancels that request immediately and emits the existing typed `cancelled` outcome.
+
+### Why
+
+- `packages/coding-agent/src/modes/interactive/terminal-sealed-secrets.ts`: an unhandled local rejection previously left the sealed request open until its deadline.
+
+### Why an extension could not handle it
+
+- `packages/coding-agent/src/modes/interactive/terminal-sealed-secrets.ts`: the terminal adapter owns the local promise and sealed latch race.
+
+### Expected merge conflict zones
+
+- LOW: `packages/coding-agent/src/modes/interactive/terminal-sealed-secrets.ts`, `raceTerminalSecretInput`.
+
+## 2026-11-05 - Provider logout reports unconfirmed ChatGPT revocation (part of #5003)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: the provider-wide `/logout` adds the "Remote revocation was not confirmed; disconnect the app in ChatGPT Settings." warning when the runtime reports `remote_revocation_unconfirmed`.
+
+### Why
+
+- ChatGPT Subscription now revokes on logout, and `docs/rpc.md` says an unconfirmed revocation must be shown; `/gpt-account signout` already did.
+
+### Why an extension could not handle it
+
+- The builtin `/logout` selector lives in interactive mode.
+
+### Expected merge conflict zones
+
+- The `/logout` provider selector's success status.
+
+## 2026-11-05 - Terminal secret prompts race sealed holders (senpi#4249)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/terminal-sealed-secrets.ts` is new:
+  - `TerminalSealedSecrets`, the terminal session's sealed route over its presenter control;
+  - `raceTerminalSecretInput`, which races the terminal's own input against sealed answers on one latch. The first answer wins, the losing side is dismissed, and without a sealed route the input runs alone, unchanged.
+- `packages/coding-agent/src/modes/interactive/terminal-presenter-surface.ts`:
+  - `attachSealedSecrets` attaches the route;
+  - `mcp_presenter_secret_answer` is answered with `mcp_presenter_secret_reply` on the sender's connection only.
+- `packages/coding-agent/src/modes/interactive/mcp-local-presenter.ts`: the local presenter carries `admit` and the attached `sealed` route.
+- `packages/coding-agent/src/modes/interactive/session-control-rpc-commands.ts`: `mcp_presenter_secret_answer` is a terminal control command.
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: the extension UI `input` callback goes through `raceTerminalSecretInput`.
+
+### Why
+
+- D11 secret phase (senpi#4249), row S5-5: on a terminal session an enrolled same-account desktop may answer a secret prompt, sealed, and the first answer wins (compatibility table, TUI own session).
+
+### Why an extension could not handle it
+
+- The TUI's secret input, its control endpoint and the presenter surface are host internals of the interactive mode.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: one call site in `createExtensionUIContext`'s `input`.
+
+## 2026-11-05 - A terminal refuses a thread call's `chainCount` (senpi#5923)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/session-control-input-commands.ts`: `chainCount` is in `UNSERVED_INPUT_FIELDS`, so a terminal's session-control endpoint refuses a thread call carrying it with `unsupported_field` instead of admitting it.
+
+### Why
+
+A terminal admits input as text through its external admission, which cannot carry a hop count; admitting the call would restart its chain there and bypass the user's `threads.chainCountLimit` (decision K8).
+
+### Why an extension could not handle it
+
+The terminal's input admission is the session-control endpoint itself.
+
+### Expected merge conflict zones
+
+- LOW: `UNSERVED_INPUT_FIELDS`.
+
+## 2026-11-04 - Terminal control connections present MCP forms on the TUI's own authority (senpi#4249)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/terminal-presenter-surface.ts` is new: `TerminalPresenterSurface` implements `PresenterHostSurface` over the TUI's existing `McpPresenterAuthority`. A control connection that declared `interactive_user` + `mcp_form_presenter_v1` with `set_client_info` becomes a presenter connection, is attached while it holds a live attachment, and is withdrawn when it loses a role. Its private frames are answered on its own socket as `mcp_form_reply`. `startTerminalPresenters` also starts an `McpPresenterControl` over the surface when an account authority is injected.
+- `packages/coding-agent/src/modes/interactive/session-control-rpc-commands.ts`: `TUI_RPC_COMMANDS` gains `mcp_presenter_context`, `mcp_form_presented`, `mcp_form_response` and `mcp_form_sync`, which are routed to the presenter surface. `set_client_info` records the declared capabilities there. Input admission moved verbatim to the new `packages/coding-agent/src/modes/interactive/session-control-input-commands.ts`.
+- `packages/coding-agent/src/modes/interactive/session-control-attach.ts`: connection open, attach, detach and close reach the presenter surface.
+- `packages/coding-agent/src/modes/interactive/session-control-endpoint.ts`, `session-control-lifecycle.ts`: `TuiControlContext.mcpPresenter` carries the TUI's local presenter and the injected account authority. The endpoint starts the presenter surface and stops its control when the endpoint is disposed.
+- `packages/coding-agent/src/modes/interactive/mcp-local-presenter.ts`: `registerLocalMcpPresenter` returns a `LocalMcpPresenter` that also exposes its authority, binding and session id.
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: `InteractiveModeOptions.presenterAccountAuthority`, plus the control context's `mcpPresenter` when enforcement created the local presenter.
+
+### Why
+
+- D11 S3-6b (senpi#4249, design 2.9): a terminal session had no presenter connections, attachment, capabilities or private-frame route, so no same-account device could answer an MCP form on it. The terminal stays one `local_tui` holder, and the first answer wins.
+
+### Why an extension could not handle it
+
+- The MCP form authority and the terminal control endpoint are host internals. No extension can add a holder to the TUI's private form binding.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: `InteractiveModeOptions`, the `mcpLocalPresenter` field, and `sessionControlContext()`.
+
+## 2026-11-04 - The terminal endpoint refuses a takeover (S37, senpi#5732)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/session-control-rpc-commands.ts`: `attach_session { takeover: true }` on a terminal's control endpoint answers `takeover_unsupported` instead of a plain attach; without `takeover` it is unchanged.
+
+### Why
+
+- Only a headless engine takes sessions over; a terminal that silently attached would let a client believe it holds the session alone (senpi#5732).
+
+### Why an extension could not handle it
+
+- The control endpoint's command set is interactive-mode internals.
+
+### Expected merge conflict zones
+
+- LOW: one early return in `attachSession`.
+
+## 2026-11-05 - Retryable gateway failures collapse into one retry status per turn (senpi#6012)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/provider-error-presentation.ts`: `isRetryableProviderMessage` replaces `isNetworkProviderMessage` as the row-ownership test. It requires the retry engine's own decision (`isTurnRetryableFailure`, so a suppressed replay, a local failure, a model-config failure or a context overflow always keeps its row) together with transient wording, and a failure a classifier already describes in plain language keeps its row. The episode's reason resets when a retry recovers. `episodeOwnsFailure` tells `agent_end` when the quiet episode owes the turn's one final notice. The episode keeps the last short reason, and `finish()` puts it in the final notice.
+- `packages/coding-agent/src/modes/interactive/provider-error-reason.ts` (new): `providerErrorReason` reads a short cause (`429 rate limited`, `502 bad gateway`, `network error`) from a raw gateway body, whether JSON or an HTML error page. It strips the turn-retry suppression prefix first, and reads a leading number only in an HTTP-status shape.
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: `message_end`, `syncTrailingAssistantText` and session replay decide row ownership with `isRetryableProviderMessage`. `agent_end` skips the turn-end failure line when the quiet episode owns the failure. The retry indicator receives the short reason.
+- `packages/coding-agent/src/modes/interactive/components/status-indicator.ts`: `RetryStatusIndicator` takes an optional reason and shows it in the full and compact retry text.
+
+### Why
+
+- Behind a gateway, a retryable failure arrives as a verbose body: a litellm 429 JSON envelope or an nginx 502 HTML page. Row ownership used a network-only classifier, so each attempt was recorded in the retry episode and also painted as a raw row, up to `retry.maxRetries` rows per turn, with two final lines on exhaustion (senpi#6012).
+
+### Why an extension could not handle it
+
+- Transcript row ownership and the retry status are decided inside `InteractiveMode.handleEvent` and its components; no extension hook reaches them.
+
+### Expected merge conflict zones
+
+- LOW: the `message_end`, `agent_end` and replay branches of `interactive-mode.ts` that call `isRetryableProviderMessage`, and the `RetryStatusIndicator` constructor signature.
+
+## 2026-11-04 - /resume of a session a live process holds asks to cancel or take over (senpi#5750, fixes #5744)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: `handleResumeSession` checks live foreign holders (`checkSessionHolders`) before `runtimeHost.switchSession`. With a holder, a selector names it (`pid N in "<folder>"`) and offers `Cancel` or `Take over (stop it there)`. Cancel returns `{ cancelled: true }` and switches nothing. Take over is offered only when every holder is verified and single-session (`takeOverRefusal`): a holder inside a multi-session host, or one whose identity is unverified, gets Cancel only, with the reason. `stopSessionHolders` re-reads the holder set right before signalling, signals only the confirmed pids still holding it, and waits until the session is free. A holder that does not exit in time, or a stop error (shown as a warning), leaves the resume refused. A failed lookup stays advisory: the pre-switch result drives the same `Unable to inspect session holders` warning after the switch.
+- `packages/coding-agent/test/suite/regressions/5744-resume-refuses-held-session.test.ts` (new): a real holder process plus a real `InteractiveMode` resume, with both choices.
+- `packages/coding-agent/test/suite/regressions/issue-2951-resume-warning.test.ts`: keeps only the lookup-error case. The live-holder case moved to the 5744 test because the warn-and-switch it pinned is replaced.
+
+### Why
+
+- The TUI switched onto a session a live process was running and only warned. The restored lifecycle then read that process's live run as `interrupted_run`, so the next input started a second run of the same session, re-sending the in-flight prompt while the other process was still running it. The RPC host already refused this (#2951).
+
+### Why an extension could not handle it
+
+- `/resume` and extension `ctx.switchSession` both go through the interactive controller's `handleResumeSession`. An extension cannot gate the built-in picker's switch.
+
+### Expected merge conflict zones
+
+- LOW: the head of `handleResumeSession` and its two post-switch warning sites; the `foreign-session-holders` import block.
+
+## 2026-11-04 - A submit parked during startup runs once startup finishes (senpi#5737, fixes #5731)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: `handleStartupSubmit` records the text it parks (`startupParkedSubmission`). `init()` calls the new `replayStartupSubmission()` after `setupEditorSubmitHandler()`, `attachEditor()` and `adoptDefaultEditorActions()`. When the editor still holds exactly the parked text, the editor is cleared and the text goes through `defaultEditor.onSubmit` with the parked `EditorSubmitDetails` (so a leading-space ` /foo` stays text), the real submit path with its session-control submission edge. An edited draft is left in the editor, and the parked text is consumed once.
+- `packages/coding-agent/test/suite/regressions/5731-startup-submit-replays.test.ts` (new): a parked `/resume` is submitted exactly once; an edited draft stays; the raw text is carried; nothing parked submits nothing.
+- `packages/coding-agent/test/suite/regressions/issue-4826-startup-history-before-submit.test.ts`: the parked submit now replays during `init()`, so the test asserts it landed once after the restored history instead of submitting it again by hand.
+
+### Why
+
+- Startup parks a submit until the restored transcript renders (#4826), but nothing ran it afterwards, so an early `/resume` sat typed in the editor behind `Startup is still in progress` until a second Enter. On a loaded machine the window lasts seconds.
+
+### Why an extension could not handle it
+
+- The startup submit path and its handoff to the real submit handler live inside `InteractiveMode.init()`; an extension cannot see or resubmit a parked editor submission.
+
+### Expected merge conflict zones
+
+- LOW: the `adoptDefaultEditorActions(...)` line at the end of `init()`, `handleStartupSubmit`, and the private field block near `preResolvedSubmissionImages`.
+
+## 2026-11-04 - /resume never offers the live session while it holds no conversation (senpi#5730, fixes #5727)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/session-selector.ts`: `SessionList.filterSessions()` drops the current session while it has no message and no name (`isLiveSessionWithoutConversation`), in both scopes and on every partial list published while the picker loads. A current session that has a conversation, and every other session, are listed as before.
+- `packages/coding-agent/test/suite/regressions/5727-resume-hides-live-empty-session.test.ts` (new): the picker fed by `SessionManager.list()` over real files, with the live session started the way OmO starts it (`persistHeaderNow()` plus `startupBookkeeping` entries), hides that row and Enter selects the newest real session; a live session with a conversation stays listed.
+
+### Why
+
+- The session-control extension writes the live session's header at startup, so a fresh TUI's own empty session had a file and sorted as the newest row, `(no messages)  0 now`. The untouched selection sat on row 0, and Enter switched onto the session already open and printed `Resumed session` over an empty screen. With a large folder the cursor also jumped onto that row once it loaded.
+
+### Why an extension could not handle it
+
+- The session list and its default selection belong to the built-in interactive picker; extensions cannot filter the rows `/resume` shows.
+
+### Expected merge conflict zones
+
+- LOW: the start of `SessionList.filterSessions()` and the private helpers next to `isCurrentSessionPath()` in `session-selector.ts`.
+
+## 2026-10-30 - Fallback exhaustion shows each refused rung (senpi#3447)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: a `retry_fallback_exhausted` event that carries
+  `refusals` shows each refused rung with its usable window and the context it would need.
+
+### Why
+
+- Fallback that stopped because every smaller rung was refused ended with no visible reason.
+
+### Why an extension could not handle it
+
+- The exhaustion notice is rendered by the interactive mode from a core event; extensions cannot change that line.
+
+### Expected merge conflict zones
+
+- LOW: the `retry_fallback_exhausted` branch of `handleEvent`.
+
+## 2026-11-02 - IME composition on the question list shows on the own-answer row, not the footer (senpi#4400)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/ask-user-question-render.ts`: `renderQuestionList(state, focused)` ends the `Type your own answer...` row with `CURSOR_MARKER` while the focused overlay has the option list focused, so the TUI parks the hardware cursor at the end of that row.
+- `packages/coding-agent/src/modes/interactive/components/ask-user-question.ts`: passes its focus state to `renderQuestionList()` and rebuilds its rows when focus changes, so the marker appears and disappears with focus. The open own-answer editor and the comment editor keep their own cursor as before.
+
+### Why
+
+- On the option list no component emitted a cursor marker, so the hardware cursor stayed at the end of the last rendered line, the footer. macOS IMEs draw composing (preedit) text at the hardware cursor, so the first Korean syllable typed on the list showed next to the model display in the footer until the next syllable committed it and opened the answer input (senpi#4400, reported by cmj1203). A printable key on the list opens the own answer, so its row is where the typed text belongs.
+- The hardware cursor stays hidden unless `showHardwareCursor` is on; only its position changes.
+
+### Why an extension could not handle it
+
+- The question overlay is the built-in `ctx.ui.question` component; its rows and cursor placement are rendered inside it.
+
+### Expected merge conflict zones
+
+- LOW: `renderQuestionList()` in `ask-user-question-render.ts`; the `focused` setter and the `renderQuestionList` call in `updateAll()` in `ask-user-question.ts`.
+
+## 2026-10-30 - Keep SIWC ID-token hints out of terminal hyperlinks (senpi#5046)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/login-dialog.ts` renders hint-free URL text and terminal hyperlink targets while opening the original URL directly in the browser.
+
+### Why
+
+- `packages/coding-agent/src/modes/interactive/components/login-dialog.ts` must not leave retained ID tokens in terminal output or captures.
+
+### Why an extension could not handle it
+
+- `packages/coding-agent/src/modes/interactive/components/login-dialog.ts` owns the shared login dialog's terminal output.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/modes/interactive/components/login-dialog.ts`: showAuth.
+
+## 2026-11-01 - The TUI writes OSC 7501 program status (senpi#5323)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: the extension UI context implements `setProgramStatus` by writing `encodeProgramStatus(status, APP_COMMAND)` through `this.ui.terminal.write`, only when stdout is a TTY. An identical consecutive report, or a clear with no active status, writes nothing. `stop()` writes `state=clear` when a status is active and ignores later reports, so a quit never leaves a `working` or `blocked` record behind in the terminal.
+- `withBlockedHostDialog` adds `kind: "permission"` to its `herdr:blocked` event when the dialog carries `toolCallId`, the marker of a permission request.
+
+### Why
+
+- herdr-core and other OSC 7501 terminals learn the agent's state only from this sequence. The app name is the branded command, so OmO reports `omo` and standalone Senpi `senpi`.
+
+### Why an extension could not handle it
+
+- The extension UI context and the TUI terminal are owned by interactive mode; extensions cannot write around the stdout takeover.
+
+### Expected merge conflict zones
+
+- LOW: the `setTitle` neighbourhood of the extension UI context, `withBlockedHostDialog`, the field list beside `extensionTerminalTitle`, the `@earendil-works/pi-tui` import list, and the progress clear at the top of `stop()`.
+
+## 2026-10-26 - A request retried at 200k shows a transcript notice (senpi#4065)
+
+### What changed
+
+- `components/continuity-notice.ts`: `ContinuityNoticeTracker.noticeFor` uses the shared fallback diagnostic and label, and renders both notices when a turn also fell back from session resume.
+
+### Why
+
+- A window fallback changes what the model can see; the user must be told rather than find out from compaction.
+
+### Why an extension could not handle it
+
+- The continuity notices are rendered by interactive mode from the assistant message's diagnostics.
+
+### Expected merge conflict zones
+
+- LOW: the diagnostic type constants and the first checks in `noticeFor`.
+
+## 2026-10-30 - The exhaustion notice leads with the primary failure (senpi#4084)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: when earlier rungs failed, the `retry_fallback_exhausted` notice leads with the primary failure even if the last rung's error was retryable.
+
+### Why
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: senpi#4084: the notice showed only the last rung's error, so a primary 400 (usage, billing) hid behind a later rung's `Connection error.`.
+
+### Why an extension could not handle it
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: the TUI's built-in exhaustion notice is rendered by the interactive mode itself; an extension cannot replace it.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: LOW, the `retry_fallback_exhausted` case.
+
+## 2026-10-30 - Announce automatic account switches in the TUI (senpi#2304, senpi#5017)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: `registerSignalHandlers` subscribes to provider account events (cleaned up with the other process handlers) and shows a status line for each `failover` event.
+- `packages/coding-agent/src/modes/interactive/account-failover-notice.ts` (new): `formatAccountFailoverNotice` words it as `Switched <provider> account <from> -> <to>: <reason>.`
+
+### Why
+
+- No lane's account switch reached the TUI, so users with several logins could not tell a request moved to another account.
+
+### Why an extension could not handle it
+
+- The event bus is host-internal and the notice belongs to the host's status line; no extension hook receives provider account events.
+
+### Expected merge conflict zones
+
+- LOW: the end of `registerSignalHandlers` and the import block in `interactive-mode.ts`.
+
+## 2026-10-26 - Slash-command recovery for a failed compaction in the TUI (senpi#4161)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/required-compaction-wording.ts`: maps the surface-neutral failed-compaction message to the TUI wording "Run /compact to retry, or /new to start a fresh session."
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: `showError` (rejected prompts) shows that wording.
+- `packages/coding-agent/src/modes/interactive/components/assistant-render-descriptors.ts`: a turn that stopped on a failed compaction renders that wording.
+
+### Why
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: only the TUI has `/compact` and `/new`, so only the TUI names them.
+
+### Why an extension could not handle it
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: error rendering for rejected prompts and error stops is owned by interactive mode, not by an extension hook.
+
+### Expected merge conflict zones
+
+- LOW: `packages/coding-agent/src/modes/interactive/interactive-mode.ts` `showError`; `packages/coding-agent/src/modes/interactive/components/assistant-render-descriptors.ts` `case "error"` fallback text.
+
+## 2026-10-31 - The extra-usage warning no longer sniffs sk-ant-oat API keys (senpi#5131)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: `maybeWarnAboutAnthropicSubscriptionAuth` drops `isAnthropicSubscriptionAuthKey` and the `getAuth` read; it warns only on a stored `oauth` credential of `anthropic`. An `sk-ant-oat` key is refused by the provider before any request instead.
+
+### Why
+
+- senpi#5131: the warning described a request that is no longer sent.
+
+### Why an extension could not handle it
+
+- The startup warning is interactive-mode's own.
+
+### Expected merge conflict zones
+
+- LOW: the warning helper block near `ANTHROPIC_SUBSCRIPTION_AUTH_WARNING`.
+
+## 2026-10-30 - First-class private secret input (senpi#5108)
+
+### What changed
+
+- Covered files: `packages/coding-agent/src/modes/interactive/attach-client.ts`, `packages/coding-agent/src/modes/interactive/attach-dialogs.ts`, `packages/coding-agent/src/modes/interactive/attach.ts`, `packages/coding-agent/src/modes/interactive/components/extension-input.ts`, `packages/coding-agent/src/modes/interactive/interactive-mode.ts`, `packages/coding-agent/src/modes/interactive/session-control-commands.ts`.
+- Mask secret input, exclude raw extension listeners while focused, use fixed deadlines across attach re-offers, and dispose private editing state on every terminal outcome.
+
+### Why
+
+- Extension input previously exposed credentials through ordinary dialogs and RPC answer paths.
+
+### Why an extension could not handle it
+
+- Connection authorization, transport publication, host lifecycle and terminal focus are owned by the engine.
+
+### Expected merge conflict zones
+
+- MEDIUM: extension UI contracts, RPC binding/worker dispatch and interactive dialog lifecycle.
+
+## 2026-10-30 - Unrun tool cards of a failed turn say not run instead of the raw error (senpi#5064)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: at `message_end` of an aborted or error-stopped turn, each pending tool card gets `unrunToolCallText(renderedMessage)` instead of the raw `errorMessage`: "Not run: the request failed." for an error stop, the abort label for an abort.
+
+### Why
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: every unrun tool card repeated the raw provider error body next to the one classified turn notice, so one upstream failure printed one unclassified line per card.
+
+### Why an extension could not handle it
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: pending tool cards are built-in `InteractiveMode` transcript rows; extensions cannot set their result text.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: the aborted/error branch of the `message_end` handler and the `aborted-error-label.ts` import line.
+
+## 2026-10-30 - Startup lists skills hidden by ignore files (senpi#5060)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: `skill-ignored` diagnostics get their own startup notice, "Skills hidden by ignore files", and are kept out of "Skill conflicts".
+
+### Why
+
+- A hidden skill is not a name collision; grouping it under "Skill conflicts" would mislead the reader (see also senpi#4940).
+
+### Why an extension could not handle it
+
+- The startup resource notices are rendered by interactive mode itself.
+
+### Expected merge conflict zones
+
+- LOW: the diagnostic filters in `showLoadedResources`.
+
+## 2026-10-30 - A turn-ending notice shows once, live and on replay (senpi#4958)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: the live head row is marked as showing its turn-ending notice elsewhere when a trailing text run exists (`headNoticeShownElsewhere`). Session replay (`replayAssistantTools`) renders a turn as several parts that all keep its `stopReason`; exactly one part now owns the turn-ending notice (`setOwnsTurnNotice`): the text run that closes the message after a tool call, as in live mode, else the head row; an aborted turn that ends in a tool call shows it on the tool card. Every other part is marked as shown elsewhere.
+
+- `packages/coding-agent/src/modes/interactive/components/assistant-message.ts`: new `setOwnsTurnNotice(owned)` passes `ownsTurnNotice` to the render descriptors, so a replayed turn can show its error or abort notice although it holds tool calls.
+
+### Why
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: a length-stopped turn printed its max-token notice on the head and on every text run, and on replay every part of a turn with text after a tool call showed the notice, while a turn ending in a tool call showed none.
+
+- `packages/coding-agent/src/modes/interactive/components/assistant-message.ts`: the component had no way to show a turn-ending notice on a row that holds tool calls, which a replayed turn needs.
+
+### Why an extension could not handle it
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: transcript row ownership is built-in `InteractiveMode` rendering that extensions do not own.
+
+- `packages/coding-agent/src/modes/interactive/components/assistant-message.ts`: the component renders transcript rows inside built-in `InteractiveMode`; extensions cannot change its notice gating.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: the head line of `syncTrailingAssistantText`, the `addMessageToChat` signature and `assistant` case, the `replayAssistantTools` call in `renderSessionItems`, and the import block.
+
+- `packages/coding-agent/src/modes/interactive/components/assistant-message.ts`: the private field block, the setter next to `setProviderErrorOwned`, and the descriptor options passed in `updateContent`.
+
+## 2026-10-27 - /logout reports Claude CLI accounts it could not sign out (senpi#4436, S4)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: `/logout` calls `modelRuntime.logoutProvider` and appends its notices to the status line.
+
+### Why
+
+- A logout of Anthropic Subscription signs each Claude CLI account out first; when one could not be signed out the user must be told.
+
+### Why an extension could not handle it
+
+- `/logout` is owned by interactive mode.
+
+### Expected merge conflict zones
+
+- LOW: the logout selector callback in `interactive-mode.ts`.
+
+## 2026-10-27 - TUI deferred shutdown waits for agent_idle (senpi#4420, oh-my-openagent#11419)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: a deferred extension shutdown runs at `agent_idle` instead of `agent_settled`.
+
+### Why
+
+- `agent_settled` can now arrive while extension `agent_settled` handlers still run; shutting down then disposed the runtime under them.
+
+### Why an extension could not handle it
+
+- The TUI's shutdown sequencing is core interactive mode.
+
+### Expected merge conflict zones
+
+- LOW: the `agent_settled` / `agent_idle` cases of `handleEvent`.
+
+## 2026-10-29 - Preserve each status row across deferred renders (senpi#4841)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: capture each status message in its own themed row and replace only the latest consecutive status row in place.
+
+### Why
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: every row previously read the latest shared message when first rendered or invalidated, so a later cache notice could overwrite the earlier Settings row.
+
+### Why an extension could not handle it
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: the interactive host owns status component construction and consecutive-row replacement.
+
+### Expected merge conflict zones
+
+- LOW: `packages/coding-agent/src/modes/interactive/interactive-mode.ts`, the private `showStatus` method.
+
+## 2026-10-30 - One error line per provider failure (senpi#4950, senpi#4954)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: on `agent_end`, the `formatProviderFailure` line is skipped when the failed assistant row already shows classified text (`failureAlreadyDescribed`), so one failure renders one line. `syncTrailingAssistantText` lets only the text run that ends the message show the turn's error; earlier runs are marked as showing it elsewhere (senpi#4954).
+
+### Why
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: a quota failure printed the classified usage-limit row and then an extra turn-end line for the same failure, which called it unclassified when the adapter had no `error.code`; a failed turn with text between tool calls also showed the error on every text run.
+
+### Why an extension could not handle it
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: the turn-end failure line is built-in `InteractiveMode` rendering that extensions do not own.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: the `agent_end` case of `handleEvent`, the run loop of `syncTrailingAssistantText`, and the import block.
+
+## 2026-10-29 - Restored history renders before normal input is enabled (senpi#4826)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: `init()` installs `setupKeyHandlers()`, `setupEditorSubmitHandler()` and the session-control `attachEditor()` wrapper after `rebindCurrentSession()` and `renderInitialMessages()` instead of before them; until then the startup submit path keeps the text as a draft. A custom editor installed by an extension forwards `onChange` to the default editor live, and the module-level `adoptDefaultEditorActions(defaultEditor, editor)` copies the default editor's action handlers onto it, both when it is installed and once startup enables them (a free function, not an instance method, so `init()` adds no new `this` dependency and the classic chrome characterization stays byte-identical).
+
+### Why
+
+- A submit accepted while startup extension binding was still running painted its optimistic echo into the empty transcript; the restored history was appended after it, so the new message stayed above the old conversation (9 of 11 retained Linux E25 TUI captures).
+- Custom editors installed from `session_start` snapshotted `onChange` and the action handlers at install time; with the handlers now installed after binding they would have missed them.
+
+### Why an extension could not handle it
+
+- The order of startup input admission and transcript hydration is owned by the interactive host's `init()`; extensions run inside that bind and cannot delay the host's submit handler.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: the handler-enable block after `renderInitialMessages()` in `init()`, the module-level `adoptDefaultEditorActions()` helper beside `isWorkingStatusEditor()`, and the custom-editor `onChange` / action-handler wiring inside `setCustomEditorComponent()`.
+
+## 2026-10-29 - The two gpt-5.6-sol ethos tips are removed from the TUI rotation (senpi#4721)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/tips/catalog/ethos-tips.ts`: deletes the tips with id `ethos.only-harness` ("The only harness that actually knows how to drive gpt-5.6-sol. Same job, feels up to 30% faster. *we counted*") and `ethos.tuning-discipline` ("gpt-5.6-sol used to turn a sprint into a marathon. We tuned the system prompt and killed that habit: 5-minute jobs take 5 minutes, 12-hour jobs take 12."). `ETHOS_TIPS` goes from 14 to 12 entries.
+- `packages/coding-agent/test/suite/ethos-tips.test.ts`: drops the two ids from the unbound/ungated manifesto list (12 → 10 ids).
+
+### Why
+
+- A beta guest asked for the gpt-5.6-sol performance claims to stop appearing in the tip rotation; the product no longer wants to advertise gpt-5.6-sol behavior in startup/working tips.
+
+### Why an extension could not handle it
+
+- `ETHOS_TIPS` is a compile-time catalog in the interactive mode source; extensions cannot remove entries from the built-in tip registry.
+
+### Expected merge conflict zones
+
+- LOW: neighboring tip entries in `ethos-tips.ts` and the manifesto id list in `test/suite/ethos-tips.test.ts` when another PR edits the catalog.
+
+## 2026-10-26 - /logout credential-read failure names a next step (senpi#4329)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: when `/logout` cannot read the credential store, the error says the saved sign-ins could not be read and names the steps: restart senpi, then run `/login` if it happens again. The underlying error text is kept.
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts` and `login-outcome.ts`: append a sentence separator only when the underlying error has no terminal punctuation.
+- `packages/coding-agent/src/modes/interactive/components/assistant-render-descriptors.ts`: add `/login` and `/model` hints at the TUI boundary; shared provider descriptions remain neutral for RPC. Cover the auth producer's sentinel output through component renders so the boundary cannot drift. Direct Anthropic account-limit guidance retains the `/login` route to Anthropic Subscription in both live and restored messages; the subscription lane retains only `/model`.
+- `packages/coding-agent/src/modes/interactive/components/assistant-render-descriptors.ts`: preserve adapter-owned account-limit advice carrying `ACCOUNT_LIMIT_NEXT_STEP_LEAD` without adding another `/model` step. ChatGPT's existing provider-switch advice stays intact in live and restored messages; generic limits still offer `/model`. Core, compaction, and print regression tests require the actionable `retry.fallbackChains` configuration key.
+
+### Why
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: "Could not read stored credentials: <raw>" named no step.
+
+### Why an extension could not handle it
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: the text is shown by the built-in `/logout` selector in interactive mode.
+
+### Expected merge conflict zones
+
+- LOW: `packages/coding-agent/src/modes/interactive/interactive-mode.ts` `showOAuthSelector` logout branch.
+
+## 2026-10-25 - A record-driven RPC attachment presentation (senpi#4269)
+
+### What changed
+
+- `attach.ts`, `attach-client.ts`, `attach-dialogs.ts`, and `run-attached-tui.ts`: authenticate, attach, subscribe, read state and backward history, render dialogs, forward identified inputs, and release only the caller's attachment. They refuse a session that is not retained on disconnect, track each dialog answer to its reply and show the dialog again when it is refused, end the connection on a record they cannot read, restore the terminal on an uncaught throw or rejection, and leave at once on a signal during connect. The terminal is restored before the attachment is released, and a second signal while that release waits exits at once, non-zero.
+- `session-control-commands.ts`: a terminal's control-endpoint row reports `retain_on_disconnect: true`, since a release there never ends the terminal's session.
+- `record-renderer.ts`: projects persisted entries and incremental or cumulative stream records into existing message components.
+
+### Why
+
+- An explicit attachment should present an existing session without owning a runtime, changing its profile, or falling back to a new local session.
+
+### Why an extension could not handle it
+
+- A presentation without a local session must be composed before session extensions exist.
+
+### Expected merge conflict zones
+
+- LOW: new presentation modules; the existing interactive runtime is unchanged.
+- LOW: `session-control-commands.ts`: one field in `sessionRow`.
+
+## 2026-10-12 - Optional markdown emphasis theme colors
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/theme/theme.ts`: optional `mdBold`, `mdItalic`, and `mdStrikethrough` theme colors (`MarkdownEmphasisColor`). `createTheme()` passes them to `Theme` separately from `ThemeColor`, `Theme.markdownEmphasis()` colors text only when the theme sets the token, and `getMarkdownTheme()` wires them into the new `MarkdownTheme` `strong`/`emphasis`/`deleted` hooks. The tokens have no fallback, so themes that omit them, including the generated system theme, render exactly as before.
+- `packages/coding-agent/src/modes/interactive/theme/theme-json.ts` and `packages/coding-agent/src/modes/interactive/theme/theme-schema.json`: accept the three optional keys.
+
+### Why
+
+- Themes could color every markdown element except inline bold, italic, and strikethrough text.
+
+### Why an extension could not handle it
+
+- Theme loading, validation, and the markdown theme wiring are host-owned.
+
+### Expected merge conflict zones
+
+- LOW: `Theme` constructor options, `createTheme()`, and `getMarkdownTheme()`; the markdown block of the schema.
+
+## 2026-10-27 - Omitted render-signature tails are hashed iteratively (senpi#4415)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/components/render-signature.ts`: omitted array items (past 40) and omitted object entries (past 80) are folded into one FNV-1a accumulator in a single loop (`hashSignatureArrayTail`, `hashSignatureEntries`) that shares the active ancestor set, instead of re-entering the summarizer on a fresh copy of the remainder per 40 items or 80 keys. Carries the hashing from #782.
+
+### Why
+
+- Depth grew linearly and live memory quadratically with a value's width; a wide tool result aborted Node at its heap limit (80,000 keys: 4.2 GB) and cost Bun 5+ GB per signature. Now 80,000 keys take about 100 ms and 120 MB on Node.
+
+### Why an extension could not handle it
+
+- Assistant-message and tool-execution render signatures are private TUI cache keys; extensions cannot replace their hashing.
+
+### Expected merge conflict zones
+
+- LOW: the omitted array/object branches in `components/render-signature.ts` and `test/render-signature.test.ts`.
+
+## 2026-10-26 - Show the session recovery notice (senpi#4295)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: `handleEvent` shows `session_recovered` as a warning with its `notice`.
+
+### Why
+
+- The person must be told once that the last message was not saved, and where the incomplete bytes were kept.
+
+### Why an extension could not handle it
+
+- The session event switch is core interactive-mode code.
+
+### Expected merge conflict zones
+
+- LOW: `packages/coding-agent/src/modes/interactive/interactive-mode.ts`, the `case` before `continuation_error`.
+
+## 2026-10-25 - Show ordered session lifecycle status in the TUI (senpi#3864)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/lifecycle-status.ts` projects state, named child sources/reports, background items, human waits, stop provenance, failure and live activity into the interactive footer. Ordinary state follows lifecycle sequence; activity follows owner-scoped sequence/revision ordering, including explicit absence.
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts` reads the authoritative lifecycle on subscription/rebind, consumes lifecycle events separately from ordinary event effects, synchronizes unfamiliar owners from the bound session snapshot, and fences retired subscriptions on replacement/disposal. Its extension-UI reset (`/reload`) clears extension statuses but keeps the host-owned `session-lifecycle` status, so the reload keeps the existing subscription and the status never goes missing; the `session-lifecycle` status key is reserved, so an extension's `ctx.ui.setStatus` cannot overwrite or clear it; `stop()` clears the status without scheduling a frame after the footer is disposed. The existing working animation, tool output, compaction/retry progress and abort controls remain in place.
+- The lifecycle text is never empty (an idle session shows `idle`), so the interactive footer always has its extension-status line. That line keeps its existing behaviour: statuses sorted by key and truncated to the terminal width, so long lifecycle text (many named waits or child reports) can be cut and can push later-sorted extension statuses off the line.
+- `packages/coding-agent/test/suite/regressions/3864-tui-lifecycle.test.ts` renders the actual footer through the real session event subscription, compares named wait content with RPC capture, and covers stops/caps, lost custody, same-sequence activity, owner replacement and disposal. `3864-tui-lifecycle-ownership.test.ts` covers `/reload`, the reserved key and `stop()`.
+
+### Why
+
+- `packages/coding-agent/src/modes/interactive/lifecycle-status.ts` and `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: terminal users need the same authoritative coarse status as RPC consumers without mistaking an unknown activity for model work or replaying ordinary state at equal sequence.
+
+### Why an extension could not handle it
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts` and `packages/coding-agent/src/modes/interactive/lifecycle-status.ts`: the interactive host owns its session subscription, binding generation, footer data provider and status indicator lifetime.
+
+### Expected merge conflict zones
+
+- LOW: `packages/coding-agent/src/modes/interactive/interactive-mode.ts`, agent subscription, rebind, `resetExtensionUI`, extension UI `setStatus` and stop paths.
+- `packages/coding-agent/src/modes/interactive/lifecycle-status.ts`: none; new fork-only consumer.
+
+## 2026-10-25 - Make MRTR presentation lifetime explicitly optional (#4226)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts` declares `mcpMrtrPresentationLifetime` optional, creates it when UI is requested, replaces it on rebind, and aborts it on shutdown only if a presentation exists. UI requested during disposal receives an aborted lifetime rather than reviving presentation authority.
+
+### Why
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: shutdown and rebind can precede presentation creation. The optional aborts and lazy UI initialization are required, not dead code; removing them prevented session disposal, signal cleanup, and stderr restoration. The proposed guard removal in issue #4226 is declined on this evidence.
+
+### Why an extension could not handle it
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: the terminal host owns its presentation lifetime.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: extension rebind, UI context construction, and shutdown lifetime handling.
+
+## 2026-10-25 - Terminal snapshot cursors and answer receipts (#4266)
+
+### What changed
+
+- `packages/coding-agent/src/modes/interactive/session-control-rpc-commands.ts`: answers `get_snapshot` through the shared synchronous capture and connection FIFO marker path.
+- `packages/coding-agent/src/modes/interactive/session-control-commands.ts`: advertises snapshot and UI-answer receipt support and settles named answers through the session-local receipt ledger.
+
+### Why
+
+- Both endpoints must identify snapshot cuts by source order and distinguish a retried answer from another answer to an already settled request.
+
+### Why an extension could not handle it
+
+- The control endpoint owns command replies and its connection FIFO; an extension cannot insert a cursor atomically with state capture.
+
+### Expected merge conflict zones
+
+- Additive imports, capability names, snapshot dispatch, and answer receipt handling in the two named control-command files.
+
 ## 2026-10-25 - Terminal control endpoints: host drive set and every platform (senpi#4267)
 
 ### What changed

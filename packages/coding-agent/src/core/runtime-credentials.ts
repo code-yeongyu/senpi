@@ -6,6 +6,11 @@ import type {
 	OAuthAuth,
 } from "@earendil-works/pi-ai";
 import { projectSlot } from "@earendil-works/pi-ai/auth/pool/slots";
+import type { ConfigReferenceFileReader } from "./config-reference-file.ts";
+
+interface StatusCredentialReader {
+	readForStatus(providerId: string, readFile: ConfigReferenceFileReader): Promise<Credential | undefined>;
+}
 
 type ExtensionOAuthRegistry = {
 	registerOAuthProvider(providerId: string, oauth: OAuthAuth): void;
@@ -21,11 +26,13 @@ function asExtensionOAuthRegistry(store: CredentialStore): ExtensionOAuthRegistr
 }
 /** Async credential store overlay for non-persistent runtime API keys. */
 export class RuntimeCredentials implements CredentialStore {
+	readonly withRefreshLock?: CredentialStore["withRefreshLock"];
 	private readonly store: CredentialStore;
 	private readonly overrides = new Map<string, string>();
 
 	constructor(store: CredentialStore) {
 		this.store = store;
+		this.withRefreshLock = store.withRefreshLock?.bind(store);
 	}
 
 	/** The store extension OAuth providers register into; a session's ModelRegistry reads it (senpi#3434). */
@@ -62,10 +69,24 @@ export class RuntimeCredentials implements CredentialStore {
 		return typeof store.getBusyReadCount === "function" ? store.getBusyReadCount() : 0;
 	}
 
+	/** The backing store's content revision; undefined for a store without one. */
+	async revision(options?: AuthOperationOptions): Promise<string | undefined> {
+		const store = this.store as CredentialStore & {
+			revision?: (options?: AuthOperationOptions) => Promise<string | undefined>;
+		};
+		return store.revision?.(options);
+	}
+
 	async read(providerId: string, options?: AuthOperationOptions): Promise<Credential | undefined> {
 		options?.signal?.throwIfAborted();
 		const override = this.overrides.get(providerId);
 		return override ? { type: "api_key", key: override } : this.store.read(providerId, options);
+	}
+
+	/** The credential for a status answer; a store that declares no references is read as usual. */
+	async readForStatus(providerId: string, readFile: ConfigReferenceFileReader): Promise<Credential | undefined> {
+		const store: CredentialStore & Partial<StatusCredentialReader> = this.store;
+		return store.readForStatus ? store.readForStatus(providerId, readFile) : store.read(providerId);
 	}
 
 	async readSlot(
@@ -101,5 +122,13 @@ export class RuntimeCredentials implements CredentialStore {
 		options?.signal?.throwIfAborted();
 		await this.store.delete(providerId, options);
 		this.overrides.delete(providerId);
+	}
+
+	/** A backing store that cannot compare refuses (`false`) rather than removing unconditionally (senpi#7406). */
+	async deleteLogin(providerId: string, loginId: string, options?: AuthOperationOptions): Promise<boolean> {
+		options?.signal?.throwIfAborted();
+		const deleted = (await this.store.deleteLogin?.(providerId, loginId, options)) ?? false;
+		if (deleted) this.overrides.delete(providerId);
+		return deleted;
 	}
 }

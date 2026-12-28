@@ -275,6 +275,7 @@ function createExtensionContext(overrides: Partial<ExtensionContext>): Extension
 		agentDir: AGENT_DIR,
 		isProjectTrusted: () => true,
 		sessionManager: Object.assign(Object.create(null), {
+			getSessionId: () => "session-test",
 			getEntries: () => [],
 			getBranch: () => [],
 			reduceHistory: (reducer: HistoryReducer<unknown>) => reduceEntries([], reducer),
@@ -357,6 +358,7 @@ async function expectSpeculativeCompactionInvalidatedBy(
 	const ctx = createExtensionContext({
 		model: currentModel,
 		sessionManager: Object.assign(Object.create(null), {
+			getSessionId: () => "session-test",
 			getEntries: () => branchEntries,
 			getBranch: () => branchEntries,
 			reduceHistory: (reducer: HistoryReducer<unknown>) => reduceEntries(branchEntries, reducer),
@@ -432,10 +434,7 @@ function extractText(messages: AgentMessage[]): string {
 				case "toolResult":
 					return typeof message.content === "string"
 						? message.content
-						: message.content
-								.filter((block): block is { type: "text"; text: string } => block.type === "text")
-								.map((block) => block.text)
-								.join(" ");
+						: message.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join(" ");
 				case "bashExecution":
 					return `${message.command}\n${message.output}`;
 				default:
@@ -696,6 +695,36 @@ describe("findCutPoint", () => {
 	it("should return startIndex if no valid cut points in range", () => {
 		const entries: SessionEntry[] = [createMessageEntry(createAssistantMessage("a"))];
 		const result = findCutPoint(entries, 0, entries.length, 1000);
+		expect(result.firstKeptEntryIndex).toBe(0);
+	});
+
+	// senpi#4617: keepRecentTokens is measured against wire tokens, and CJK text
+	// tokenizes near 1 token per 1.5 chars, not 4. A 4000-char Korean user turn
+	// is ~1000 tokens under chars/4 but ~3000 under the CJK-weighted estimate,
+	// so a 2000-token budget must cut before it, not keep the whole history.
+	it("should weight CJK text when accumulating the keep budget", () => {
+		const entries: SessionEntry[] = [
+			createMessageEntry(createUserMessage("old")),
+			createMessageEntry(createAssistantMessage("old answer")),
+			createMessageEntry(createUserMessage("한".repeat(4000))),
+			createMessageEntry(createAssistantMessage("ok")),
+		];
+
+		const result = findCutPoint(entries, 0, entries.length, 2000);
+		expect(result.firstKeptEntryIndex).toBe(2);
+	});
+
+	it("should not change the keep budget for ASCII text", () => {
+		// Spaced prose: no base64-run weighting and no CJK correction, so the
+		// same-length ASCII turn stays at ~1000 tokens and fits the budget.
+		const entries: SessionEntry[] = [
+			createMessageEntry(createUserMessage("old")),
+			createMessageEntry(createAssistantMessage("old answer")),
+			createMessageEntry(createUserMessage("hello world ".repeat(334))),
+			createMessageEntry(createAssistantMessage("ok")),
+		];
+
+		const result = findCutPoint(entries, 0, entries.length, 2000);
 		expect(result.firstKeptEntryIndex).toBe(0);
 	});
 
@@ -1229,6 +1258,7 @@ describe("builtin compaction extension threshold regressions", () => {
 		const ctx = createExtensionContext({
 			model,
 			sessionManager: Object.assign(Object.create(null), {
+				getSessionId: () => "session-test",
 				getEntries: () => [firstUser, firstAssistant, secondUser, secondAssistant],
 				reduceHistory: (reducer: HistoryReducer<unknown>) =>
 					reduceEntries([firstUser, firstAssistant, secondUser, secondAssistant], reducer),
@@ -1260,7 +1290,7 @@ describe("builtin compaction extension threshold regressions", () => {
 		expect(order).toEqual(["auth-start", "apply-called", "hook-returned"]);
 	});
 
-	it("sends only active registered and MCP tools to blocking compaction summarization", async () => {
+	it("omits active and inactive tool schemas from a blocking Anthropic summary without tool history", async () => {
 		const handler = captureBeforeAgentStartHandler({
 			activeTools: ["registered_active"],
 			allTools: [
@@ -1286,11 +1316,12 @@ describe("builtin compaction extension threshold regressions", () => {
 		const providerToolNames: string[][] = [];
 		completeMock.mockImplementation(async (_model: Model<string>, context: Context) => {
 			providerToolNames.push((context.tools ?? []).map((tool) => tool.name));
-			return createAssistantMessage("summary constrained to active tools");
+			return createAssistantMessage("text summary");
 		});
 		const ctx = createExtensionContext({
 			model,
 			sessionManager: Object.assign(Object.create(null), {
+				getSessionId: () => "session-test",
 				getEntries: () => branchEntries,
 				getBranch: () => branchEntries,
 				reduceHistory: (reducer: HistoryReducer<unknown>) => reduceEntries(branchEntries, reducer),
@@ -1316,7 +1347,7 @@ describe("builtin compaction extension threshold regressions", () => {
 
 		await handler({ type: "before_agent_start", systemPrompt: "system" }, ctx);
 
-		expect(providerToolNames).toEqual([["registered_active"]]);
+		expect(providerToolNames).toEqual([[]]);
 	});
 
 	it("starts compaction feedback before blocking extension summary generation", async () => {
@@ -1343,6 +1374,7 @@ describe("builtin compaction extension threshold regressions", () => {
 		const ctx = createExtensionContext({
 			model,
 			sessionManager: Object.assign(Object.create(null), {
+				getSessionId: () => "session-test",
 				getEntries: () => [firstUser, firstAssistant, secondUser, secondAssistant],
 				reduceHistory: (reducer: HistoryReducer<unknown>) =>
 					reduceEntries([firstUser, firstAssistant, secondUser, secondAssistant], reducer),

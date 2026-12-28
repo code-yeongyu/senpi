@@ -90,7 +90,8 @@ export function createFakeInteractiveMode(options: { isStreaming?: boolean } = {
 		editor,
 		defaultEditor: editor,
 		ui: {
-			terminal: { write: vi.fn(), setTitle: vi.fn(), rows: 36, columns: 120 },
+			terminal: { write: vi.fn(), rows: 36, columns: 120 },
+			setTitle: vi.fn(),
 			setFocus: vi.fn((component: unknown) => {
 				focused = component;
 			}),
@@ -101,6 +102,7 @@ export function createFakeInteractiveMode(options: { isStreaming?: boolean } = {
 			acquireMouseCapture: vi.fn(() => vi.fn()),
 		},
 		keybindings: new KeybindingsManager(),
+		extensionIdleEscapeHandlers: new Set<() => boolean>(),
 		getNormalTerminalTitle: () => "senpi",
 		runtimeHost: { session },
 		onInputCallback: vi.fn(),

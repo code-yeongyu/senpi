@@ -13,7 +13,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { stripAnsi } from "../utils/ansi.ts";
 import { sanitizeBinaryOutput } from "../utils/shell.ts";
+import { BashOutputTail } from "./bash-output-tail.ts";
 import type { BashOperations } from "./tools/bash.ts";
+import { SecretOutputRedactor } from "./tools/secret-output-redactor.ts";
 import { DEFAULT_MAX_BYTES, truncateTail } from "./tools/truncate.ts";
 
 const NORMAL_CALLBACK_SETTLEMENT_TIMEOUT_MS = 5_000;
@@ -27,6 +29,12 @@ export interface BashExecutorOptions {
 	onChunk?: (chunk: string) => void;
 	/** AbortSignal for cancellation */
 	signal?: AbortSignal;
+	/** Redact credentials before callbacks, retention and spill writes. Default off. */
+	redactSecretsInOutput?: boolean;
+	/** The command's environment; absent lets the operations choose (the agent shell environment by default). */
+	env?: NodeJS.ProcessEnv;
+	/** Durable owner for the built-in local shell's spawn attestation. */
+	sessionId?: string;
 }
 
 export interface BashResult {
@@ -56,7 +64,7 @@ export async function executeBashWithOperations(
 	operations: BashOperations,
 	options?: BashExecutorOptions,
 ): Promise<BashResult> {
-	const outputChunks: string[] = [];
+	const outputTail = new BashOutputTail();
 	const callbackAbortController = new AbortController();
 	const executionSignal = options?.signal
 		? AbortSignal.any([options.signal, callbackAbortController.signal])
@@ -79,24 +87,11 @@ export async function executeBashWithOperations(
 			if (timeout) clearTimeout(timeout);
 		}
 	};
-	let outputChunkStart = 0;
-	let outputBytes = 0;
-	const maxOutputBytes = DEFAULT_MAX_BYTES * 2;
 
 	let tempFilePath: string | undefined;
 	let tempFileStream: WriteStream | undefined;
 	let tempFileError: Error | undefined;
 	let totalBytes = 0;
-
-	const compactOutputChunks = () => {
-		if (outputChunkStart < 64) {
-			return;
-		}
-		outputChunks.splice(0, outputChunkStart);
-		outputChunkStart = 0;
-	};
-
-	const outputText = () => outputChunks.slice(outputChunkStart).join("");
 
 	const ensureTempFile = () => {
 		if (tempFilePath) {
@@ -108,12 +103,9 @@ export async function executeBashWithOperations(
 		tempFileStream.on("error", (error) => {
 			tempFileError ??= error;
 		});
-		for (let i = outputChunkStart; i < outputChunks.length; i++) {
-			const chunk = outputChunks[i];
-			if (chunk !== undefined) {
-				tempFileStream.write(chunk);
-			}
-		}
+		// Before the first spill the entire sanitized prefix fits in the tail.
+		const prefix = outputTail.text();
+		if (prefix) tempFileStream.write(prefix);
 	};
 
 	const closeTempFileStream = async () => {
@@ -198,13 +190,17 @@ export async function executeBashWithOperations(
 	};
 
 	const decoder = new TextDecoder();
+	const streams =
+		options?.redactSecretsInOutput === true
+			? new Map<string, { decoder: TextDecoder; redactor: SecretOutputRedactor }>()
+			: undefined;
 
-	const onData = (data: Buffer) => {
+	const appendText = (decoded: string, byteLength = Buffer.byteLength(decoded)) => {
 		if (callbackAbortController.signal.aborted) return;
-		totalBytes += data.length;
+		totalBytes += byteLength;
 
 		// Sanitize: strip ANSI, replace binary garbage, normalize newlines
-		const text = sanitizeBinaryOutput(stripAnsi(decoder.decode(data, { stream: true }))).replace(/\r/g, "");
+		const text = sanitizeBinaryOutput(stripAnsi(decoded)).replace(/\r/g, "");
 
 		// Start writing to temp file if exceeds threshold
 		if (totalBytes > DEFAULT_MAX_BYTES) {
@@ -215,17 +211,7 @@ export async function executeBashWithOperations(
 			tempFileStream.write(text);
 		}
 
-		outputChunks.push(text);
-		outputBytes += text.length;
-		while (outputBytes > maxOutputBytes && outputChunkStart < outputChunks.length - 1) {
-			const removed = outputChunks[outputChunkStart];
-			if (removed === undefined) {
-				break;
-			}
-			outputBytes -= removed.length;
-			outputChunkStart++;
-		}
-		compactOutputChunks();
+		outputTail.append(text);
 
 		// Stream to callback
 		if (options?.onChunk) {
@@ -264,22 +250,40 @@ export async function executeBashWithOperations(
 		}
 	};
 
+	const onData = (data: Buffer, stream = "stdout") => {
+		if (!streams) return appendText(decoder.decode(data, { stream: true }), data.length);
+		let state = streams.get(stream);
+		if (!state) {
+			state = { decoder: new TextDecoder(), redactor: new SecretOutputRedactor() };
+			streams.set(stream, state);
+		}
+		const text = state.redactor.push(state.decoder.decode(data, { stream: true }));
+		if (text) return appendText(text);
+	};
+
+	let outputFinished = false;
 	const finishDecoder = () => {
-		const finalText = sanitizeBinaryOutput(stripAnsi(decoder.decode())).replace(/\r/g, "");
-		if (finalText.length > 0) {
-			onData(Buffer.from(finalText, "utf-8"));
+		if (outputFinished) return;
+		outputFinished = true;
+		if (streams) {
+			for (const state of streams.values()) {
+				const text = state.redactor.push(state.decoder.decode()) + state.redactor.finish();
+				if (text) appendText(text);
+			}
+		} else {
+			const finalText = decoder.decode();
+			if (finalText.length > 0) appendText(finalText);
 		}
 	};
 
 	const prepareFinalOutput = async () => {
 		try {
 			finishDecoder();
-			const fullOutput = outputText();
-			const truncationResult = truncateTail(fullOutput);
+			const truncationResult = truncateTail(outputTail.text());
 			if (truncationResult.truncated) {
 				ensureTempFile();
 			}
-			return { fullOutput, truncationResult };
+			return truncationResult;
 		} catch (error) {
 			return await closeTempFileAndCleanup(error);
 		}
@@ -290,15 +294,25 @@ export async function executeBashWithOperations(
 		result = await operations.exec(command, cwd, {
 			onData,
 			signal: executionSignal,
+			redactSecretsInOutput: options?.redactSecretsInOutput === true,
+			...(options?.sessionId === undefined ? {} : { sessionId: options.sessionId }),
+			...(options?.env === undefined ? {} : { env: options.env }),
 		});
 	} catch (err) {
+		if (options?.signal?.aborted && !hasCallbackError) {
+			try {
+				finishDecoder();
+			} catch (error) {
+				return await closeTempFileAndCleanup(error);
+			}
+		}
 		await waitForCallbacks(options?.signal?.aborted === true);
 		// Check if it was an abort
 		if (hasCallbackError) {
 			return await closeTempFileAndCleanup(callbackError);
 		}
 		if (options?.signal?.aborted) {
-			const { fullOutput, truncationResult } = await prepareFinalOutput();
+			const truncationResult = await prepareFinalOutput();
 			try {
 				await closeTempFileStream();
 			} catch (error) {
@@ -310,7 +324,7 @@ export async function executeBashWithOperations(
 				throw new AggregateError([cleanupError], "Bash output cleanup failed");
 			}
 			return {
-				output: truncationResult.truncated ? truncationResult.content : fullOutput,
+				output: truncationResult.content,
 				exitCode: undefined,
 				cancelled: true,
 				truncated: truncationResult.truncated,
@@ -325,6 +339,11 @@ export async function executeBashWithOperations(
 	// settles, while still allowing legitimately slow callbacks to finish. A
 	// callback that exceeds the public bound is an execution failure, not silent
 	// abandonment, so its spill is cleaned before the caller is released.
+	try {
+		finishDecoder();
+	} catch (error) {
+		return await closeTempFileAndCleanup(error);
+	}
 	const callbacksSettled = await waitForCallbacks(false);
 	if (!callbacksSettled) {
 		callbacksAbandoned = true;
@@ -335,7 +354,7 @@ export async function executeBashWithOperations(
 	if (hasCallbackError) {
 		return await closeTempFileAndCleanup(callbackError);
 	}
-	const { fullOutput, truncationResult } = await prepareFinalOutput();
+	const truncationResult = await prepareFinalOutput();
 	try {
 		await closeTempFileStream();
 	} catch (error) {
@@ -344,7 +363,7 @@ export async function executeBashWithOperations(
 	const cancelled = options?.signal?.aborted ?? false;
 
 	return {
-		output: truncationResult.truncated ? truncationResult.content : fullOutput,
+		output: truncationResult.content,
 		exitCode: cancelled ? undefined : (result.exitCode ?? undefined),
 		cancelled,
 		truncated: truncationResult.truncated,

@@ -1,23 +1,14 @@
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import type {
-	CreateAgentSessionRuntimeFactory,
-	CreateAgentSessionRuntimeResult,
-} from "../src/core/agent-session-runtime.ts";
-import { isSessionBusySnapshot } from "../src/core/session-activity.ts";
-import { ProjectTrustStore } from "../src/core/trust-manager.ts";
-import type { MultiSessionHostOptions } from "../src/modes/rpc/multi-session-host.ts";
-import * as multiSessionHost from "../src/modes/rpc/multi-session-host.ts";
+import { describe, expect, test, vi } from "vitest";
 import {
-	type RpcBindingFactory,
-	type RpcSessionIdlePolicy,
-	SessionCommandRouter,
-} from "../src/modes/rpc/session-command-router.ts";
-import { SessionEventWriter } from "../src/modes/rpc/session-event-writer.ts";
-import { type RpcSessionLaunchProfile, RpcSessionRegistry } from "../src/modes/rpc/session-registry.ts";
-import { fakeSessionBase } from "./helpers/fake-session-base.ts";
+	createRouterRig,
+	createRuntimeFactory,
+	fakeBindingFactory,
+	openedSessionId,
+	recordingWriter,
+	startHostCore,
+	useOccupancyLifecycle,
+} from "./helpers/rpc-occupancy-rig.ts";
 
 /**
  * Occupancy contract for the shared multi-session RPC host:
@@ -25,8 +16,7 @@ import { fakeSessionBase } from "./helpers/fake-session-base.ts";
  * - (4.1) sessions idle beyond a configurable window are evicted through the
  *   normal close path (never one with an active turn), and a host whose
  *   registry stays empty exits instead of residenting forever;
- * - (4.2) concurrent open_session is capped ONLY when a cap is configured
- *   explicitly; the default admits logical sessions without bound.
+ * - (4.2) the session cap is in `rpc-session-occupancy-cap.test.ts`.
  *
  * Time is driven exclusively by vitest fake timers plus the injected `now`
  * clocks, so nothing here depends on wall-clock sleeps.
@@ -34,203 +24,8 @@ import { fakeSessionBase } from "./helpers/fake-session-base.ts";
 
 const IDLE_WINDOW_MS = 1_000;
 
-/** Mirrors the real session-owned activity sources the sweep must respect. */
-interface FakeRuntimeState {
-	isStreaming: boolean;
-	isBashRunning: boolean;
-	isCompacting: boolean;
-	hasSessionWork: boolean;
-	/** Stands in for a background terminal job (published wake source). */
-	hasBackgroundJob: boolean;
-	runtimeDisposals: number;
-}
-
-function createRuntimeFactory(): {
-	createRuntime: CreateAgentSessionRuntimeFactory;
-	states: FakeRuntimeState[];
-} {
-	const states: FakeRuntimeState[] = [];
-	const createRuntime: CreateAgentSessionRuntimeFactory = async (options) => {
-		new ProjectTrustStore(options.agentDir).set(options.cwd, true);
-		const state: FakeRuntimeState = {
-			isStreaming: false,
-			isBashRunning: false,
-			isCompacting: false,
-			hasSessionWork: false,
-			hasBackgroundJob: false,
-			runtimeDisposals: 0,
-		};
-		states.push(state);
-		const flagValues = new Map<string, boolean | string>();
-		return {
-			session: {
-				...fakeSessionBase(options),
-				isFastModeActive: () => false,
-				agent: { state: {} },
-				getContextUsage: () => undefined,
-				favoriteModels: [],
-				scopedModels: [],
-				get isStreaming() {
-					return state.isStreaming;
-				},
-				get isBashRunning() {
-					return state.isBashRunning;
-				},
-				// Composed through the production predicate so this fake cannot drift
-				// from the contract the real AgentSession exposes.
-				get isSessionBusy() {
-					return isSessionBusySnapshot({
-						isStreaming: state.isStreaming,
-						isBashRunning: state.isBashRunning,
-						isCompacting: state.isCompacting,
-						hasSessionWork: state.hasSessionWork,
-						hasActiveWakeSource: state.hasBackgroundJob,
-					});
-				},
-				// Records flags like ExtensionRunner: an attach and a runtime replacement set the permission preset here.
-				extensionRunner: {
-					hasHandlers: () => false,
-					emit: async () => {},
-					setFlagValue: (name: string, value: boolean | string) => flagValues.set(name, value),
-					getFlagValues: () => new Map(flagValues),
-				},
-				abort: async () => {},
-				abortBash: () => {},
-				waitForIdle: async () => {},
-				dispose: () => {
-					state.runtimeDisposals += 1;
-				},
-				messages: [],
-				pendingMessageCount: 0,
-			},
-			services: { cwd: options.cwd, agentDir: options.agentDir },
-			diagnostics: [],
-		} as unknown as CreateAgentSessionRuntimeResult;
-	};
-	return { createRuntime, states };
-}
-
-interface RouterRig {
-	router: SessionCommandRouter;
-	registry: RpcSessionRegistry;
-	writer: SessionEventWriter;
-	records: Array<Record<string, unknown>>;
-	bindingDisposals: () => number;
-	uiRequestsCancelled: () => number;
-}
-
-/** Minimal binding stand-in: routing goes nowhere, disposal stays observable. */
-function fakeBindingFactory(onDispose?: () => void, onCancelUiRequests?: () => void): RpcBindingFactory {
-	return async () => ({
-		handle: async () => {},
-		dispose: async () => {
-			onDispose?.();
-		},
-		cancelPendingExtensionUiRequests: () => {
-			onCancelUiRequests?.();
-		},
-	});
-}
-
-function createRouterRig(
-	dir: string,
-	createRuntime: CreateAgentSessionRuntimeFactory,
-	idle?: RpcSessionIdlePolicy,
-): RouterRig {
-	const records: Array<Record<string, unknown>> = [];
-	let bindingDisposals = 0;
-	let uiRequestsCancelled = 0;
-	const registry = new RpcSessionRegistry({ agentDir: dir, createRuntime });
-	const writer = new SessionEventWriter(
-		(chunk) => records.push(JSON.parse(chunk) as Record<string, unknown>),
-		(flush) => flush(),
-	);
-	const router = new SessionCommandRouter(
-		registry,
-		writer,
-		{ cwd: dir },
-		fakeBindingFactory(
-			() => {
-				bindingDisposals += 1;
-			},
-			() => {
-				uiRequestsCancelled += 1;
-			},
-		),
-		{},
-		idle,
-	);
-	return {
-		router,
-		registry,
-		writer,
-		records,
-		bindingDisposals: () => bindingDisposals,
-		uiRequestsCancelled: () => uiRequestsCancelled,
-	};
-}
-
-/**
- * Resolved through a namespace import so the pre-fix state (no export yet)
- * fails this suite as per-test TypeErrors instead of a module-load error.
- */
-const createHostCore = (
-	multiSessionHost as unknown as {
-		createHostCore?: (
-			options: MultiSessionHostOptions,
-			writer: SessionEventWriter,
-			capabilities?: string[],
-			idle?: {
-				now?: () => number;
-				idleEvictionMs?: number;
-				emptyExitMs?: number;
-				onEmptyExit?: () => void;
-			},
-		) => { router: unknown; handle: (line: string) => Promise<void> };
-	}
-).createHostCore;
-
-function requireHostCore(): NonNullable<typeof createHostCore> {
-	if (typeof createHostCore !== "function") {
-		throw new Error("createHostCore is not exported from multi-session-host.ts");
-	}
-	return createHostCore;
-}
-
-function openedSessionId(records: Array<Record<string, unknown>>): string {
-	const sessionId = records.findLast(
-		(record) => record.command === "open_session" && record.success !== false,
-	)?.sessionId;
-	if (typeof sessionId !== "string") throw new Error("open_session did not emit a routing handle");
-	return sessionId;
-}
-
-const profile = (cwd: string, sessionPath: string): RpcSessionLaunchProfile => ({
-	cwd,
-	sessionPath,
-	permissionPreset: "default",
-	creationModel: { provider: "test", modelId: "model" },
-	initialThinkingLevel: "high",
-});
-
 describe("shared RPC host occupancy", () => {
-	const directories: string[] = [];
-
-	beforeEach(() => {
-		vi.useFakeTimers();
-	});
-
-	afterEach(async () => {
-		vi.useRealTimers();
-		vi.unstubAllEnvs();
-		await Promise.all(directories.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
-	});
-
-	async function tempDir(): Promise<string> {
-		const dir = await mkdtemp(join(tmpdir(), "senpi-rpc-occupancy-"));
-		directories.push(dir);
-		return dir;
-	}
+	const { tempDir } = useOccupancyLifecycle();
 
 	test("(4.1a) evicts sessions idle beyond the window through the normal close path", async () => {
 		const dir = await tempDir();
@@ -438,7 +233,7 @@ describe("shared RPC host occupancy", () => {
 			onEmptyExit,
 		});
 		await rig.router.handle({ id: "open", type: "open_session", cwd: dir, sessionPath: join(dir, "gone.jsonl") });
-		await rig.router.dispose();
+		await rig.dispose();
 
 		await vi.advanceTimersByTimeAsync(5_000);
 		expect(onEmptyExit).not.toHaveBeenCalled();
@@ -447,13 +242,9 @@ describe("shared RPC host occupancy", () => {
 	test("(4.1b) host core arms the empty-host exit from explicit overrides", async () => {
 		const dir = await tempDir();
 		const { createRuntime } = createRuntimeFactory();
-		const records: Array<Record<string, unknown>> = [];
-		const writer = new SessionEventWriter(
-			(chunk) => records.push(JSON.parse(chunk) as Record<string, unknown>),
-			(flush) => flush(),
-		);
+		const { writer, records } = recordingWriter();
 		const onEmptyExit = vi.fn();
-		const { handle } = requireHostCore()(
+		const { handle } = startHostCore(
 			{ agentDir: dir, createRuntime, cwd: dir, createBinding: fakeBindingFactory() },
 			writer,
 			[],
@@ -470,75 +261,5 @@ describe("shared RPC host occupancy", () => {
 
 		await vi.advanceTimersByTimeAsync(3_000);
 		expect(onEmptyExit).toHaveBeenCalledTimes(1);
-	});
-
-	test("(4.2) admits logical sessions without bound under the default policy", async () => {
-		const dir = await tempDir();
-		const { createRuntime } = createRuntimeFactory();
-		// No maxSessions and no SENPI_RPC_MAX_SESSIONS: the production default.
-		const registry = new RpcSessionRegistry({ agentDir: dir, createRuntime });
-		const opens = 12;
-
-		const sessions = [];
-		for (let index = 0; index < opens; index += 1) {
-			sessions.push(await registry.openSession(profile(dir, join(dir, `unbounded-${index}.jsonl`))));
-		}
-
-		// Every open is a distinct logical session, well past the former cap of 8.
-		expect(new Set(sessions.map((session) => session.sessionId)).size).toBe(opens);
-		expect(sessions.every((session) => session.attached === undefined)).toBe(true);
-		expect(registry.list()).toHaveLength(opens);
-		expect(registry.list().every((entry) => entry.status === "open")).toBe(true);
-
-		// Lifecycle still works at that occupancy: a close releases exactly its own
-		// session and leaves every sibling open.
-		const closed = sessions[0]!;
-		await registry.close(closed.sessionId);
-		expect(registry.list()).toHaveLength(opens - 1);
-		expect(registry.list().some((entry) => entry.sessionId === closed.sessionId)).toBe(false);
-		// The released path reopens, and attach-on-open still joins a live session.
-		// A fresh open OMITS `attached` entirely (it is only set to true on an attach),
-		// so assert on the resolved value rather than matching a present-but-undefined key.
-		const reopened = await registry.openSession(profile(dir, join(dir, "unbounded-0.jsonl")));
-		expect(reopened.attached).toBeUndefined();
-		await expect(registry.openSession(profile(dir, join(dir, "unbounded-1.jsonl")))).resolves.toMatchObject({
-			attached: true,
-		});
-	});
-
-	test("(4.2) the host core default policy leaves open_session uncapped", async () => {
-		const dir = await tempDir();
-		const { createRuntime } = createRuntimeFactory();
-		const records: Array<Record<string, unknown>> = [];
-		const writer = new SessionEventWriter(
-			(chunk) => records.push(JSON.parse(chunk) as Record<string, unknown>),
-			(flush) => flush(),
-		);
-		// Only the windows are overridden, so the session cap resolves the way a real
-		// host resolves it with SENPI_RPC_MAX_SESSIONS unset.
-		const { handle } = requireHostCore()(
-			{ agentDir: dir, createRuntime, cwd: dir, createBinding: fakeBindingFactory() },
-			writer,
-			[],
-			{ idleEvictionMs: Number.POSITIVE_INFINITY, emptyExitMs: Number.POSITIVE_INFINITY },
-		);
-
-		for (let index = 0; index < 9; index += 1) {
-			await handle(
-				JSON.stringify({
-					id: `open-${index}`,
-					type: "open_session",
-					cwd: dir,
-					sessionPath: join(dir, `host-unbounded-${index}.jsonl`),
-				}),
-			);
-		}
-
-		const opened = records.filter((record) => record.command === "open_session" && record.success !== false);
-		expect(opened).toHaveLength(9);
-		// Nine DISTINCT routing handles: a cap would have failed the 9th, and a routing
-		// bug that reused one handle must not read as nine successful opens.
-		expect(new Set(opened.map((record) => record.sessionId)).size).toBe(9);
-		expect(records.filter((record) => record.command === "open_session" && record.success === false)).toEqual([]);
 	});
 });

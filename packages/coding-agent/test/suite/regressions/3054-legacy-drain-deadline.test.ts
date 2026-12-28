@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, open, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { createHostDaemonPaths } from "../../../src/modes/rpc/host-daemon-paths.ts";
@@ -8,6 +8,7 @@ import { HostEnsureRefusedError } from "../../../src/modes/rpc/host-decision.ts"
 import { ensureHost } from "../../../src/modes/rpc/host-ensure.ts";
 import { readProcessStartTime } from "../../../src/utils/process-identity.ts";
 import { generationEnv, generationScratch } from "../../helpers/rpc-generation-support.ts";
+import { hostSpawnEnv } from "../../helpers/rpc-host-spawn-env.ts";
 
 // #3054: a legacy drain cannot inherit the supervised child's 95-second circuit breaker.
 describe.skipIf(process.platform === "win32")("legacy drain deadline", () => {
@@ -15,15 +16,20 @@ describe.skipIf(process.platform === "win32")("legacy drain deadline", () => {
 		const qa = generationScratch("ld");
 		const legacySocket = join(qa.agentDir, "rpc", "rpc.sock");
 		await mkdir(dirname(legacySocket), { recursive: true });
+		const flatDir = createHostDaemonPaths({ socket: qa.socket, agentDir: qa.agentDir }).flatDir;
+		await mkdir(flatDir, { recursive: true });
+		const log = await open(join(flatDir, "stderr.log"), "a");
 		const child = spawn(
 			process.execPath,
 			[join(import.meta.dirname, "../../fixtures/rpc-legacy-drain-deadline.ts"), legacySocket],
 			{
-				env: { ...process.env, ...generationEnv(qa), SENPI_CODING_AGENT_DIR: qa.agentDir },
-				stdio: ["ignore", "ignore", "inherit", "ipc"],
+				env: { ...hostSpawnEnv(), ...generationEnv(qa), SENPI_CODING_AGENT_DIR: qa.agentDir },
+				// A host of that layout is proven by the log it writes (senpi#9845).
+				stdio: ["ignore", "ignore", log.fd, "ipc"],
 			},
 		);
 		const exited = once(child, "exit");
+		await log.close();
 		try {
 			const ready = once(child, "message", { signal: AbortSignal.timeout(10_000) });
 			expect((await ready)[0]).toEqual({ type: "ready" });

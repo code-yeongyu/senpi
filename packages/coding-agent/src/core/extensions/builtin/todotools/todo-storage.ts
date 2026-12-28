@@ -122,9 +122,23 @@ export function isTodoPhaseArray(value: unknown): value is TodoPhase[] {
 	return Array.isArray(value) && value.every(isTodoPhase);
 }
 
-/** Latest todo list and its captured ask on the branch; the ask travels with the entry that wrote the list. */
-export function getLatestTodoStateFromBranchEntries(entries: readonly BranchEntry[]): TodoState {
-	let state: TodoState = { phases: [], ask: undefined };
+/** The list a `todo` (or legacy `todowrite`) tool result carries in its details; `undefined` for any other message. */
+export function getTodoStateFromToolResult(message: unknown): TodoState | undefined {
+	if (!isRecord(message) || message.role !== "toolResult") return undefined;
+	if (message.toolName !== "todo" && message.toolName !== "todowrite") return undefined;
+	const parsed = readTodoPayload(message.details);
+	return parsed ? { phases: clonePhases(parsed.phases), ask: parsed.ask } : undefined;
+}
+
+/**
+ * Latest todo list and its captured ask on the branch; the ask travels with the entry that wrote the list. `before` is
+ * the state of the branch the entries continue.
+ */
+export function getLatestTodoStateFromBranchEntries(
+	entries: readonly BranchEntry[],
+	before: TodoState = { phases: [], ask: undefined },
+): TodoState {
+	let state = before;
 
 	for (const entry of entries) {
 		if (entry.type === "custom" && entry.customType === TODO_STATE_ENTRY_TYPE) {
@@ -133,12 +147,8 @@ export function getLatestTodoStateFromBranchEntries(entries: readonly BranchEntr
 			continue;
 		}
 
-		if (entry.type !== "message" || !isRecord(entry.message)) continue;
-		if (entry.message.role !== "toolResult") continue;
-		if (entry.message.toolName !== "todo" && entry.message.toolName !== "todowrite") continue;
-
-		const parsed = readTodoPayload(entry.message.details);
-		if (parsed) state = { phases: clonePhases(parsed.phases), ask: parsed.ask };
+		if (entry.type !== "message") continue;
+		state = getTodoStateFromToolResult(entry.message) ?? state;
 	}
 
 	return state;

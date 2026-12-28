@@ -3,41 +3,39 @@ import { describe, expect, it } from "vitest";
 import { TODO_TOOL_DESCRIPTION } from "../../src/core/extensions/builtin/todotools/prompt.ts";
 import { TODO_PARAMS_SCHEMA } from "../../src/core/extensions/builtin/todotools/tools/todo.ts";
 
-// Behavioral guards for the TODO_TOOL_DESCRIPTION guidance additions (plan
-// todo 6). Assertions target structure/parseability, never full sentences.
+// The call forms in TODO_TOOL_DESCRIPTION are what models copy, so each one must be a payload the
+// schema accepts. Assertions target structure/parseability, never full sentences.
 
 const lines = TODO_TOOL_DESCRIPTION.split("\n");
 
-const exampleLine = lines.find((line) => line.startsWith("Example:"));
-const exampleJson = exampleLine ? exampleLine.slice("Example:".length).trim() : "";
-
-let parsed: unknown = null;
-let parseError: string | null = null;
-if (exampleJson) {
-	try {
-		parsed = JSON.parse(exampleJson);
-	} catch (err) {
-		parseError = err instanceof Error ? err.message : String(err);
+/** The balanced `{...}` span starting at each `{"op"` in the text. */
+function callForms(text: string): string[] {
+	const forms: string[] = [];
+	for (let start = text.indexOf('{"op"'); start !== -1; start = text.indexOf('{"op"', start + 1)) {
+		let depth = 0;
+		for (let end = start; end < text.length; end++) {
+			if (text[end] === "{") depth++;
+			if (text[end] === "}") depth--;
+			if (depth === 0) {
+				forms.push(text.slice(start, end + 1));
+				break;
+			}
+		}
 	}
+	return forms;
 }
 
 describe("todo prompt guidance", () => {
-	it("exposes a canonical Example: line directly under the Operations table", () => {
-		expect(exampleLine, "TODO_TOOL_DESCRIPTION must contain an 'Example:' line").toBeDefined();
+	it("teaches the plan, finish, and add call forms as payloads the schema accepts", () => {
+		const forms = callForms(TODO_TOOL_DESCRIPTION).map((form) => JSON.parse(form));
+		expect(forms.map((form) => form.op)).toEqual(["init", "done", "append"]);
+		for (const form of forms) expect(Value.Check(TODO_PARAMS_SCHEMA, form), JSON.stringify(form)).toBe(true);
 	});
 
-	it("the Example line is valid JSON", () => {
-		expect(parseError, `Example JSON did not parse: ${parseError ?? ""}`).toBeNull();
-	});
-
-	it("the Example payload validates against TODO_PARAMS_SCHEMA", () => {
-		expect(Value.Check(TODO_PARAMS_SCHEMA, parsed), "Example payload must satisfy TODO_PARAMS_SCHEMA").toBe(true);
-	});
-
-	it("the append Operations row marks phase as optional (phase?)", () => {
-		const appendRow = lines.find((line) => line.startsWith("| append |"));
-		expect(appendRow, "append row must exist in the Operations table").toBeDefined();
-		expect(appendRow ?? "", "append phase must be marked optional").toContain("phase?");
+	it("marks append phase as optional", () => {
+		const appendLine = lines.find((line) => line.includes('"op":"append"'));
+		expect(appendLine, "append call form must exist in TODO_TOOL_DESCRIPTION").toBeDefined();
+		expect(appendLine ?? "", "append phase must be marked optional").toContain('optional "phase"');
 	});
 
 	it("does not advertise auto-correction in the description", () => {

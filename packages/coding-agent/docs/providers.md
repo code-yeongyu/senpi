@@ -29,8 +29,8 @@ independent server-tool error contract; its model errors remain with core
 retry rather than receiving unsupported function-tool definitions.
 Standalone summaries, session titles and default projections exclude only server-search tools, not client function declarations. Tool-less requests do not gain empty tool arrays. Cache-friendly compaction and keepalive retain the exact main-turn payload transform, tools and include fields.
 
-Anthropic Messages supports `web_search_20250305`. The direct Anthropic API and
-Claude OAuth retain main's default-on behavior. Anthropic-compatible gateways
+Anthropic Messages supports `web_search_20250305`. The direct Anthropic API
+retains main's default-on behavior. Anthropic-compatible gateways
 must explicitly declare search and replay support. For example, merge this override into your existing provider entry,
 keeping its current credential configuration:
 
@@ -55,7 +55,7 @@ the assistant blocks and their `encrypted_content` to be replayed unchanged.
 
 | Route | In-turn tool / API | Capability and replay contract |
 | --- | --- | --- |
-| Direct Anthropic API / Claude OAuth | `web_search_20250305`, Messages | Default-on (unchanged from main); `compat.supportsWebSearch: false` opts out. No new direct-endpoint probe is claimed here. |
+| Direct Anthropic API | `web_search_20250305`, Messages | Default-on (unchanged from main); `compat.supportsWebSearch: false` opts out. No new direct-endpoint probe is claimed here. |
 | Anthropic-compatible gateways, including ccapi | `web_search_20250305`, Messages | Opt-in `compat.supportsWebSearch: true`. ccapi search and encrypted-result replay verified live. |
 | OpenAI API / Azure | `web_search_preview`, Responses | Default-on (unchanged from main). Custom Responses endpoints remain opt-in `compat.supportsWebSearchPreview: true`. The current `web_search` name is also supported. |
 | ChatGPT/Codex subscription | `web_search`, Codex Responses | First-party subscription default, except Spark; custom endpoints require opt-in. Real search and output-item replay verified. |
@@ -125,24 +125,23 @@ Use `/logout` to clear credentials. Tokens are stored in `~/.senpi/agent/auth.js
 
 Anthropic subscription auth is active for Claude Pro/Max accounts. Third-party harness usage draws from [extra usage](https://claude.ai/settings/usage) and is billed per token, not against Claude plan limits.
 
-- Run `/login anthropic` to open the browser flow. The login listens on loopback port 53692 when it is free and on an ephemeral port otherwise, so a second session on the same machine (another TUI, an RPC host, an abandoned login) can log in at the same time; the auth URL always names the port that is actually listening.
-- If the browser lands on a page saying the login belongs to a different session or an earlier attempt, that page's address was sent to another login's listener: paste the full address from the address bar into the session whose prompt is still waiting, or run the login again from that session.
-- A login that receives neither the browser callback nor a pasted redirect URL for 10 minutes fails with a timeout and releases its port; run `/login anthropic` again.
+- Sign in with `/login anthropic-subscription` (see [Anthropic Subscription](#anthropic-subscription)). senpi has no Claude sign-in of its own: the bundled Claude Code CLI runs `claude auth login` and keeps the login in its own credential store.
+- The plain `anthropic` provider and custom `anthropic-messages` providers in `models.json` send whatever key they are given as an ordinary `x-api-key` header to their `baseUrl`, a Claude OAuth token (`sk-ant-oat...`) included. senpi does not present itself as Claude Code on that path (no Bearer auth, Claude Code betas, user agent or system block), so for a Claude Pro/Max subscription use `/login anthropic-subscription`.
 
 ### Anthropic Subscription
 
 The `anthropic-subscription` provider routes LLM calls through the official [Claude Agent SDK](https://www.npmjs.com/package/@anthropic-ai/claude-agent-sdk) - it spawns the real Claude Code engine - while senpi executes every tool itself. Subscription usage flows through Anthropic's official Claude Code surface.
 
-- Run `/login anthropic-subscription` to sign in with your Claude Pro/Max subscription (PKCE, same OAuth client as the Claude Code CLI). An existing Anthropic OAuth credential is offered as an import.
+- Run `/login anthropic-subscription` to sign in with your Claude Pro/Max subscription. The bundled Claude Code CLI runs `claude auth login --claudeai` for the account in its own account dir: choose the browser login, or the copy-code login and paste the code Anthropic shows. The CLI keeps the login and renews its token; senpi stores no Claude token and refreshes none. Accounts signed in through senpi's older built-in login are signed out and ask to sign in again.
 - Multiple accounts: each `/login anthropic-subscription` adds another named account. `CLAUDE_CODE_OAUTH_TOKEN` (and `_2`..`_N`) are honored as read-only env accounts. `/claude-account` lists, adds, removes, and pins accounts; `--claude-account <name>` pins one for the session; `anthropicSubscriptionProvider.pinnedAccount` pins one in settings.
 - Session affinity: one senpi session sticks to one account (rendezvous hashing), which keeps Anthropic's prompt cache warm - accounts never rotate mid-session except on automatic failover. Rate limits and auth errors block the account (with cooldown) and retry on the next account, before any visible output; once output has started, the error surfaces instead of replaying.
-- To stop instead of spending another account's allowance, set `anthropicSubscriptionProvider.accountFallback: false`. On managed lanes (`oauth-slots` and `config-dir`), only the explicitly pinned account, otherwise the resident session's account, otherwise the deterministic affinity winner may serve the request. A blocked selected account is not skipped on later requests. Same-account transient retries and credential refresh still work; an explicit account pin can select a different account. The default is `true`. This is independent of `retry.modelFallback` / `--no-model-fallback`; disable model fallback too if you do not want a different model or provider to serve the failed turn. The ambient lane has no managed-account fallback.
-- Default lane: **ambient** - with no `tokenInjection` setting the provider inherits the environment like the upstream extension (Claude Code CLI login or `ANTHROPIC_API_KEY`). Managed lanes (`oauth-slots`, `config-dir`) are opt-in via one settings line until the live subscription spike proves a managed default.
+- To stop instead of spending another account's allowance, set `anthropicSubscriptionProvider.accountFallback: false`. On managed lanes (`oauth-slots` and `config-dir`), only the explicitly pinned account, otherwise the resident session's account, otherwise the deterministic affinity winner may serve the request. A blocked selected account is not skipped on later requests. Same-account transient retries still work; an explicit account pin can select a different account. The default is `true`. This is independent of `retry.modelFallback` / `--no-model-fallback`; disable model fallback too if you do not want a different model or provider to serve the failed turn. The ambient lane has no managed-account fallback.
+- Default lane: **ambient** - with no `tokenInjection` setting the provider inherits the host Claude Code setup like the upstream extension: the Claude Code CLI login, `CLAUDE_CODE_OAUTH_TOKEN` and the Bedrock/Vertex/Foundry switches. The host's API and gateway auth (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, `ANTHROPIC_CUSTOM_HEADERS`, `CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR`, `CLAUDE_CODE_USE_GATEWAY`, in any letter case) never reaches Claude Code or its `claude auth status` probe on this lane: Claude Code prefers a key over the subscription login and would bill it instead. To bill an API key, use the `anthropic` provider; to route the subscription through a proxy, set a models.json `baseUrl` for `anthropic-subscription`. Managed lanes (`oauth-slots`, `config-dir`) are opt-in via one settings line until the live subscription spike proves a managed default.
 - Ambient lane is explicit opt-in: a Claude Code CLI login on the host is not consent to spend that subscription, so the ambient lane is gated by `anthropicSubscriptionProvider.enabled` (default `false`, env override `SENPI_CLAUDE_SDK_OAUTH_ENABLED`). Before this gate existed, a logged-in Claude Code CLI made the provider available with no senpi-side action. An explicit senpi-side login is itself an opt-in: stored OAuth accounts in `auth.json` and `CLAUDE_CODE_OAUTH_TOKEN` / `CLAUDE_CODE_OAUTH_TOKEN_<n>` env accounts keep the provider available with the flag unset. Only the host-CLI-derived ambient lane requires the flag.
 - Settings (`anthropicSubscriptionProvider`):
-  - `systemPromptMode` — controls how the system prompt is delivered. **`full`** (default) sends senpi's composed system prompt verbatim; the lane no longer rebuilds from the SDK `claude_code` preset, so all prompt regions (project rules, response-language instructions, etc.) reach the model. **`preset-append`** is the previous behaviour (deprecated, kept for one release; emits a one-time warning). **`override`** loads the system prompt from a file (`systemPromptFile`). The legacy `appendSystemPrompt` key still works: `false` → `preset-append`, `true`/unset → `full`; setting both keys makes `systemPromptMode` win and warns.
+  - `systemPromptMode` — controls how the system prompt is delivered. **`full`** (default) sends senpi's composed system prompt verbatim; the lane no longer rebuilds from the SDK `claude_code` preset, so all prompt regions (project rules, response-language instructions, etc.) reach the model. **`preset-append`** is the previous behaviour (deprecated, kept for one release; emits a one-time warning). **`override`** loads the system prompt from a file (`systemPromptFile`). In every mode, a request that offers tools gets one short paragraph after the prompt that explains how senpi runs the tool calls. The legacy `appendSystemPrompt` key still works: `false` → `preset-append`, `true`/unset → `full`; setting both keys makes `systemPromptMode` win and warns.
   - In `full` and `override` modes, `settingSources` defaults to `[]` on every lane because senpi's prompt already carries project context — loading the SDK's own CLAUDE.md would double-inject it. The CLI always prepends its own `"You are a Claude agent, built on Anthropic's Claude Agent SDK."` block, which senpi cannot suppress; `full` means the prompt is delivered intact, not that it is the only system-prompt text.
-  - `settingSources` (filesystem settings load only in the ambient lane, so they cannot override your selected account), `strictMcpConfig`, `pinnedAccount`, `tokenInjection` (`oauth-slots` | `config-dir` | `ambient`), `resumeMode` (`auto` default | `off` restores per-turn sessions), `compactionOwner` (`senpi` default | `sdk` hands compaction to Claude Code's native auto-compact), `systemPromptFile`, `enabled` (default `false`; gates the ambient lane only).
+  - `settingSources` (filesystem settings load only in the ambient lane, so they cannot override your selected account), `strictMcpConfig`, `pinnedAccount`, `accountStrategy` (`cache-affine` default | `fill-first` | `round-robin`), `weeklyResetTieBreak` (default `false`), `tokenInjection` (`oauth-slots` | `config-dir` | `ambient`), `resumeMode` (`auto` default | `off` restores per-turn sessions), `compactionOwner` (`senpi` default | `sdk` hands compaction to Claude Code's native auto-compact), `systemPromptFile`, `enabled` (default `false`; gates the ambient lane only).
 - **Environment overrides** (precedence: `env > project settings > global settings > default`; no new CLI flags):
 
   | Variable | Purpose |
@@ -150,6 +149,7 @@ The `anthropic-subscription` provider routes LLM calls through the official [Cla
   | `SENPI_CLAUDE_SDK_OAUTH_SYSTEM_PROMPT_MODE` | `full` \| `preset-append` \| `override` |
   | `SENPI_CLAUDE_SDK_OAUTH_SYSTEM_PROMPT_FILE` | Path to the system prompt file (used with `override` mode) |
   | `SENPI_CLAUDE_SDK_OAUTH_RESUME` | `auto` (default) \| `off` — disables session reuse, restoring per-turn SDK queries |
+  | `SENPI_CLAUDE_SDK_OAUTH_MAX_IDLE_SESSIONS` | Idle resident sessions kept per process (default `8`, least recently used retire first) |
   | `SENPI_CLAUDE_SDK_OAUTH_ENABLED` | Overrides `enabled`; gates the ambient (host-CLI-derived) lane |
   | `SENPI_CLAUDE_SDK_OAUTH_TOKEN_INJECTION` | `oauth-slots` \| `config-dir` \| `ambient` |
   | `SENPI_CLAUDE_SDK_OAUTH_SETTING_SOURCES` | Overrides `settingSources` |
@@ -159,7 +159,7 @@ The `anthropic-subscription` provider routes LLM calls through the official [Cla
 
   Every `SENPI_*` variable is stripped from the Claude Code subprocess environment on all three lanes; other inherited variables are preserved.
 - **Compaction.** senpi owns compaction on this lane by default: speculative and idle compaction, restoration, degradation recovery and per-model thresholds apply, the summary is written by the session's own model unless `compaction.model` is set, and an accepted compaction cold-seeds a fresh resident session from the compacted branch. So that only one side compacts, the lane pins the SDK's session-scoped `autoCompactEnabled: false` (overriding the user's global Claude Code preference) and sets `CLAUDE_CODE_TOTAL_TOKENS_REMINDER=off` for the Claude Code subprocess, whose per-turn token reminder otherwise defeats prompt-cache reuse; at the hard limit Claude Code rejects the turn and senpi's overflow recovery compacts and retries it. If that compaction fails, the turn ends with the error instead of Claude Code compacting natively. Set `compactionOwner: "sdk"` (or `SENPI_CLAUDE_SDK_OAUTH_COMPACTION_OWNER=sdk`) to let the resident Claude Code session compact instead: the lane pins `autoCompactEnabled: true`, does not set `autoCompactWindow`, and senpi stands down its automatic compaction (manual `/compact` stays senpi's). The owner is fixed into the resident Claude Code process when it starts, so changing it mid-session restarts that process on the next turn. Under either owner senpi never rewrites a message the resident session already received, so its per-turn context reduction stays off on this lane. `resumeMode: "off"` restores per-turn sessions, where senpi always owns compaction.
-- **Session reuse.** By default one long-lived SDK query spans the entire senpi session instead of a fresh one per turn, so conversations continue with only the new delta sent. An accepted senpi compaction rewrites the transcript and forks to a fresh resident session; a rejected compaction leaves continuity unchanged. Reuse also fails closed on branch/fork navigation, account failover, an aborted turn, or any configuration change. Idle sessions retire after 30 minutes (max 32 resident); a session with an in-flight turn is never evicted. After a senpi process restart the lane always starts fresh. Set `resumeMode: "off"` (or `SENPI_CLAUDE_SDK_OAUTH_RESUME=off`) to restore the old per-turn behaviour. Accepted values are `"auto"` (default) and `"off"`; any other value is silently ignored.
+- **Session reuse.** By default one long-lived SDK query spans the entire senpi session instead of a fresh one per turn, so conversations continue with only the new delta sent. An accepted senpi compaction rewrites the transcript and forks to a fresh resident session; a rejected compaction leaves continuity unchanged. Reuse also fails closed on branch/fork navigation, account failover, an aborted turn, or any configuration change. Idle sessions retire after 30 minutes; a child session (task or delegate) releases its resident process as soon as its run settles, and at most 8 idle sessions stay resident per process (`SENPI_CLAUDE_SDK_OAUTH_MAX_IDLE_SESSIONS`), least recently used first (max 32 resident in total); a session with an in-flight turn is never evicted, and a retired session's next turn resumes the same Claude Code transcript. After a senpi process restart the lane always starts fresh. Set `resumeMode: "off"` (or `SENPI_CLAUDE_SDK_OAUTH_RESUME=off`) to restore the old per-turn behaviour. Accepted values are `"auto"` (default) and `"off"`; any other value is silently ignored.
 - Account state is exposed to desktop/automation clients: RPC `get_provider_accounts`, `account_pin`, `account_order`, `account_remove` and the `auth_accounts_changed` / `account_failover` events. Token material is never included.
 
 #### Session continuity self-check
@@ -187,7 +187,7 @@ If your Claude Pro/Max subscription usage through `anthropic-subscription` feels
 
 1. **Upgrade to v2026.8.3 or later.** Resume-first session continuity (#634-637) landed on 2026-08-03. On older builds, every turn after a divergence (compaction, abort, model switch, restart, failover) re-sends the entire conversation, which is the dominant token-burn mechanism.
 2. **Check which lane you are on.** The `ambient` lane (default) inherits the environment. `oauth-slots` and `config-dir` are managed lanes set via `SENPI_CLAUDE_SDK_OAUTH_TOKEN_INJECTION`. The `config-dir` lane keeps each account's credentials in its own `CLAUDE_CONFIG_DIR`; no official SDK API moves a transcript across roots, so account failover on that lane always flattens (re-sends the full history) — this is a declared residual, not a bug.
-3. **Read the continuity observations.** Tail the session log and filter for `flatten` — each `flatten` line means the lane re-sent the whole conversation and lost prompt-cache hits. A healthy conversation shows one `bootstrap` followed by `delta` lines. Common flatten reasons: `transcript_missing`, `registry_miss`, `resume_initialization_failed`, `cross_root_unsupported` (config-dir only). A `failed` line is a turn whose every attempt failed (quota, auth, query error); it re-sent nothing, and the retry resumes the session. Every line carries `sessionId`, so filter by it when several sessions share the log.
+3. **Read the continuity observations.** Tail the session log and filter for `flatten` — each `flatten` line means the lane re-sent the whole conversation and lost prompt-cache hits. A healthy conversation shows one `bootstrap` followed by `delta` lines. Common flatten reasons: `transcript_missing`, `registry_miss`, `resume_initialization_failed`, `cross_root_unsupported` (config-dir only), `toolset_changed` (the definition of a tool that was added during the session changed; for a built-in tool a model switch does that too). A `fork` line with `toolset_changed` keeps the cached conversation when a tool was only added or removed, on models for which Claude Code announces added tools, and only without `settingSources`, `preset-append` mode or claude.ai connectors. A changed system prompt or tool description writes the conversation to the cache once more, and so does a tool that brings its own prompt guidelines, because they are part of the system prompt; after that, each added or removed tool does so too until the next compaction. A `failed` line is a turn whose every attempt failed (quota, auth, query error); it re-sent nothing, and the retry resumes the session. Every line carries `sessionId`, so filter by it when several sessions share the log.
 4. **Prompt-cache retention.** Effective cache TTL depends on which lane you are on:
 
    | Lane | Effective TTL | Who controls it | How to override |
@@ -197,8 +197,8 @@ If your Claude Pro/Max subscription usage through `anthropic-subscription` feels
    | Anthropic-compatible providers (kimi-coding, fireworks, gateways) | 5 minutes | The 1h TTL is gated on the native `api.anthropic.com` base URL, so these lanes stay short. | `cacheRetention` |
 
    Override precedence: `cacheRetention` in `models.json` / the model catalog wins over everything. `PI_CACHE_RETENTION=long` selects long; any other set value forces short; unset falls back to the lane default above.
-5. **Goal-monitor timing.** While at least one wake source is live, the goal monitor arms one periodic backstop of `promptCache.goalBackstopMaxSeconds` (default 270, so 4m30s: the 5-minute Anthropic prompt-cache TTL minus the 30s safety buffer; hard-capped at 1h). The normal resumption is event-driven: a monitor event or a finished background job starts a turn, and when the last wake source drains, exactly one continuation is queued about a second later. The backstop is the floor underneath that: a wake source can be misconfigured (a filter that never matches, a stream that never ends), so the goal re-checks at least once per backstop interval instead of waiting an hour on a source that will never deliver. Each backstop firing is a full main-model turn that re-sends the accumulated context; at the default it lands inside the prompt-cache TTL, so the cache stays warm. Raise `goalBackstopMaxSeconds` (up to 3600) to trade that re-check frequency for cost on a wait you trust, and use `promptCache.keepAlive` (opt-in, off by default) to keep the cache warm across such a long backstop. Cache-warm notices show which warm iteration you are on.
-6. **Wake sources that hold the goal backstop.** Anything that can wake a parked session publishes a `wake_source_state` event (`{source, activeCount}`): terminal monitors (`terminal-monitors`), background bash sessions including auto-detached and killed ones (`terminal-background-sessions`), detached `eval` cells (`senpi-codemode`), and omo-senpi background task children plus owned team members (`senpi-task`). The goal extension sums every source, so a goal waits inside the prompt-cache TTL while ANY of them is on duty instead of continuing immediately. The legacy `terminal_monitor_state` event is still emitted for external consumers and is folded onto the same `terminal-monitors` count.
+5. **Goal-monitor timing.** While at least one wake source is live, the goal monitor arms one periodic backstop of `promptCache.goalBackstopMaxSeconds` (default 270, so 4m30s: the 5-minute Anthropic prompt-cache TTL minus the 30s safety buffer; hard-capped at 1h). The normal resumption is event-driven: a monitor event or a finished background job starts a turn, and when the last wake source drains, exactly one continuation is queued about a second later. The backstop is the floor underneath that: a wake source can be misconfigured (a filter that never matches, a stream that never ends), so the goal re-checks after the first interval and, while nothing changes, again after 1 h, 2 h and 4 h, then every 4 h (only while every live source is watched, see 6; any other source and a configured period keep the interval), instead of waiting an hour on a source that will never deliver. Each backstop firing is a full main-model turn that re-sends the accumulated context; at the default it lands inside the prompt-cache TTL, so the cache stays warm. Raise `goalBackstopMaxSeconds` (up to 3600) to trade that re-check frequency for cost on a wait you trust, and use `promptCache.keepAlive` (opt-in, off by default) to keep the cache warm across such a long backstop. Cache-warm notices show which warm iteration you are on.
+6. **Wake sources that hold the goal backstop.** Anything that can wake a parked session publishes a `wake_source_state` event (`{source, activeCount}`): terminal monitors (`terminal-monitors`), background bash sessions including auto-detached and killed ones (`terminal-background-sessions`), detached `eval` cells (`senpi-codemode`), and omo-senpi background task children plus owned team members (`senpi-task`). The goal extension sums every source, so a goal waits while ANY of them is on duty instead of continuing immediately. senpi watches terminal monitors and background sessions itself; a source whose events carry a `stalled` list, also an empty one, counts as watched too, and any other live source keeps the first interval. A channel listed as `stalled` (it can no longer deliver) does not count and wakes the goal once with the reason; one listed as `silent` wakes it once and still counts. A channel that ends without a turn while another lives is looked at after 30 s. After a restart the wait keeps its due time, and its sources have 5 minutes to report again. The legacy `terminal_monitor_state` event is still emitted for external consumers and is folded onto the same `terminal-monitors` count.
 7. **Directive-block deduplication.** As of v2026.8.4, the flatten serialization collapses repeated `<ultrawork-mode>` directive blocks to a single copy, preventing the issue-#494 scenario where duplicated ~17KB directive blocks consumed up to 73% of the re-sent prompt. The continuity observation reports how many were collapsed and the payload size.
 
 ### GitHub Copilot
@@ -244,10 +244,23 @@ senpi sends `prompt_cache_key` (set to the session id) on Moonshot requests. Kim
 
 Radius is a dynamic `pi-messages` gateway. `/login radius` stores OAuth tokens in `auth.json`; the gateway catalog is refreshed independently and cached in `models-store.json`. Custom Radius gateways can be declared in `models.json` with `"oauth": "radius"` and a gateway `baseUrl`.
 
+### Google AI Ultra plan (per-user quota)
+
+Google's per-user quota route lets a user on a personal Google AI Ultra plan sign in with Google, and the app's model calls then draw on the plan's monthly allowance. The provider is off by default, and senpi ships no OAuth client: Google approves each app's own "Desktop app" client, so the host app supplies its client. The variable names below use the `SENPI_` prefix; a branded distribution uses its own prefix.
+
+```bash
+export SENPI_GOOGLE_PER_USER_QUOTA=1
+export SENPI_GOOGLE_PER_USER_QUOTA_CLIENT_ID=<your app's client id>
+export SENPI_GOOGLE_PER_USER_QUOTA_CLIENT_SECRET=<your app's client secret>
+```
+
+With the flag off, or without both client values, the provider is neither registered nor listed. With them set, `/login` offers "Google AI Ultra plan". The sign-in uses a loopback browser redirect with PKCE and a DPoP-bound refresh token, and it shows Google's Unpaid Services notice. A remote browser can paste the final URL instead. The tokens and the DPoP key are kept in the OS keyring (`Bun.secrets`), never in `auth.json`, so sign-in needs the CLI to run on Bun with a working keyring. Google's grant lasts 7 days; after that, `/login` asks you to sign in again. Requests carry `<product>/<version>` of the running app as their User-Agent; a host app can set the exact value with `SENPI_GOOGLE_PER_USER_QUOTA_USER_AGENT`.
+
 ### Cursor
 
 - Run `/login cursor`, then approve the request in the browser (`cursor.com/loginDeepControl` deep link; the CLI polls until the browser approval releases the tokens)
-- Tokens are stored in `auth.json` and auto-refresh via `api2.cursor.sh/auth/exchange_user_api_key`, keeping the previous refresh token when Cursor does not rotate it
+- Tokens are stored in `auth.json`. A login session renews the way the Cursor CLI does, with a `refresh_token` grant to `api2.cursor.sh/oauth/token` under the CLI's client id (`cli`), keeping the stored refresh token unless Cursor rotates it; a session Cursor has ended (`shouldLogout`) is disabled with a re-login hint
+- A dashboard user API key (`crsr_...`) is a separate credential and still trades at `api2.cursor.sh/auth/exchange_user_api_key`
 - The model catalog is per account: after login it is discovered automatically through `GetUsableModels` (max-mode 1M-context variants included) and refreshed with `senpi update --models`
 - Chat runs over Cursor's native agent protocol (HTTP/2 Connect, `agent.v1.AgentService/Run`). Tool calling is fully supported: Cursor's server drives tools over an in-band exec channel, and senpi bridges those calls onto its real tools (`read`, `bash`, `edit`, `write`, `grep`, `find`, `ls`, plus MCP/extension tools), so approvals, sandboxing, and output truncation behave exactly like model-issued calls
 - Not supported (answered with typed refusals the model can route around): computer use, subagents, Cursor-managed background shells, canvas, smart-mode approval classification, and conversation search
@@ -487,11 +500,60 @@ behavior per provider in `models.json`:
 {
   "providers": {
     "openai": {
-      "credentials": { "rotation": true, "affinity": true, "cooldownBaseMs": 60000 }
+      "credentials": {
+        "rotation": true,
+        "affinity": true,
+        "accountStrategy": "cache-affine",
+        "cooldownBaseMs": 60000
+      }
     }
   }
 }
 ```
+
+`credentials.accountStrategy` chooses how new sessions select an account for that provider:
+
+- `"cache-affine"` (default) keeps the existing session-affine rendezvous order, with the user's stored account order taking precedence.
+- `"fill-first"` uses the user's stored account order, followed by the remaining accounts in their stored order, and selects the first usable account.
+- `"round-robin"` assigns consecutive new affinity keys to consecutive accounts. A session retains its chosen account until a block or the headroom preference requires another account. A request without an affinity key takes the next turn on every lane. A pinned request, and on the Claude lane one with `accountFallback: false`, never advances the cursor. The cursor and choices are held in memory for the life of the process; each provider keeps its 256 most recently used sessions.
+
+An explicitly configured strategy takes precedence over the legacy `affinity` toggle.
+Without `accountStrategy`, an existing `affinity: false` configuration keeps its behavior.
+Unknown strategy values produce a configuration error naming `accountStrategy`.
+
+The Claude subscription lane owns its account selection separately. Set its strategy in
+`settings.json`, under `anthropicSubscriptionProvider`, instead of its `models.json` credential policy:
+
+```json
+{
+  "anthropicSubscriptionProvider": {
+    "accountStrategy": "round-robin",
+    "weeklyResetTieBreak": true
+  }
+}
+```
+
+Project settings override global settings. The same three values and default apply.
+Claude also retains a usable resident session's account to preserve its prompt cache.
+`weeklyResetTieBreak` is opt-in and independent of `accountStrategy`. After any of the
+three strategies and the 95% headroom preference, it may swap only the first two usable
+accounts for a new session when no stored account order is configured, all live usage
+windows are within five whole percentage points, both readings are at most 15 minutes old,
+and the second account's weekly window resets within 24 hours and earlier than the first
+account's. A missing or expired window counts as 0%; when an account reports several weekly
+windows, the highest usage wins, then the earliest reset. A window scoped to a model family
+counts only for requests on that family. No account with a live window at
+95% or above is promoted. Pins, resident sessions, non-empty stored account order, stale or
+missing weekly data, and every other position keep their existing order.
+
+All three strategies prefer accounts whose reported subscription windows are below 95% usage.
+Missing usage data and windows whose reset time has passed do not cause a skip. A window that names
+no reset time stops counting 24 hours after it was reported. If every usable account is near its
+limit, the normal choice still receives the request. An explicit account pin always wins, and
+Claude's `accountFallback: false` still prevents automatic account switching. The account a headroom
+skip moved a session to is remembered, but only to choose among accounts with headroom when the
+stored order's first account has none: once that account has headroom again, the stored order wins,
+and a failover's next account is never remembered.
 
 API key credentials can also include provider-scoped environment values. These values are used before process environment variables when resolving the credential key, provider/model headers, and provider configuration such as Cloudflare account IDs, Azure OpenAI settings, Vertex project/location, Bedrock settings, `PI_CACHE_RETENTION`, and `HTTP_PROXY`/`HTTPS_PROXY`.
 
@@ -633,7 +695,7 @@ For normal senpi usage, prefer unified billing or stored BYOK. Inline BYOK requi
 ```bash
 export CLOUDFLARE_API_KEY=...           # or use /login
 export CLOUDFLARE_ACCOUNT_ID=...
-senpi --provider cloudflare-workers-ai --model "@cf/moonshotai/kimi-k2.6"
+senpi --provider cloudflare-workers-ai --model "@cf/zai-org/glm-5.3"
 ```
 
 Senpi automatically sets `x-session-affinity` for [prefix caching](https://developers.cloudflare.com/workers-ai/features/prompt-caching/) discounts.

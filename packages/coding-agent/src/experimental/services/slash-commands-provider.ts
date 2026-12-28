@@ -14,6 +14,7 @@ const THINKING_DESCRIPTIONS: Record<ThinkingLevel, string> = {
 	high: "Deep reasoning",
 	xhigh: "Extra-high reasoning",
 	max: "Maximum reasoning",
+	persistent: "Runs as max until persistent mode is supported",
 };
 
 interface RegisteredSlashCommand {

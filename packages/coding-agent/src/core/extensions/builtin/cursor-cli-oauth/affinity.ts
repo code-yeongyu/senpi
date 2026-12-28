@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { applyAccountOrder } from "@earendil-works/pi-ai/auth/pool/select";
+import { applyAccountOrder, isSlotBlocked } from "@earendil-works/pi-ai/auth/pool/select";
 
 export const DEFAULT_CURSOR_AFFINITY_KEY = "cursor-cli-oauth-default";
 
@@ -18,10 +18,19 @@ export type CursorAffinityOptions = {
 	now?: number;
 };
 
+/** One pool member when the pool refused: why it is out, and until when (absent: until a new login). */
+export type CursorBlockedAccountState = {
+	readonly name: string;
+	readonly reason: string;
+	readonly until: number | undefined;
+};
+
 export class AllCursorAccountsBlockedError extends Error {
 	readonly soonestUnblockAt: number | undefined;
+	/** Every candidate's state, so the turn error names each account and its block (senpi#8286). */
+	readonly accounts: readonly CursorBlockedAccountState[];
 
-	constructor(soonestUnblockAt: number | undefined) {
+	constructor(soonestUnblockAt: number | undefined, accounts: readonly CursorBlockedAccountState[] = []) {
 		super(
 			soonestUnblockAt === undefined
 				? "All Cursor CLI OAuth accounts are blocked until re-login."
@@ -29,10 +38,11 @@ export class AllCursorAccountsBlockedError extends Error {
 		);
 		this.name = "AllCursorAccountsBlockedError";
 		this.soonestUnblockAt = soonestUnblockAt;
+		this.accounts = accounts;
 	}
 }
 
-export function getAffinityKey(options: Pick<CursorAffinityOptions, "affinityKey" | "sessionId">): string {
+function getAffinityKey(options: Pick<CursorAffinityOptions, "affinityKey" | "sessionId">): string {
 	return options.affinityKey ?? options.sessionId ?? DEFAULT_CURSOR_AFFINITY_KEY;
 }
 
@@ -46,10 +56,6 @@ export function rendezvousOrder<T extends CursorAffinityAccountSlot>(key: string
 		.map((account) => ({ account, score: score(key, account.name) }))
 		.sort((left, right) => (right.score > left.score ? 1 : right.score < left.score ? -1 : 0))
 		.map(({ account }) => account);
-}
-
-function isBlocked(account: CursorAffinityAccountSlot, now: number): boolean {
-	return account.blockReason === "auth_error" || (account.blockedUntil !== undefined && account.blockedUntil > now);
 }
 
 /** Clears elapsed temporary blocks while retaining auth failures until the account logs in again. */
@@ -72,9 +78,9 @@ function selectUnblocked<T extends CursorAffinityAccountSlot>(
 		options.pinnedAccount === undefined
 			? undefined
 			: accounts.find((account) => account.name === options.pinnedAccount);
-	if (pinned && !isBlocked(pinned, now)) return pinned;
+	if (pinned && !isSlotBlocked(pinned, now)) return pinned;
 	return applyAccountOrder(options.accountOrder, rendezvousOrder(getAffinityKey(options), accounts)).find(
-		(account) => !isBlocked(account, now),
+		(account) => !isSlotBlocked(account, now),
 	);
 }
 
@@ -97,5 +103,12 @@ export function selectAccount<T extends CursorAffinityAccountSlot>(
 	const cleared = clearExpiredBlocks(accounts, now);
 	const afterClear = selectUnblocked(cleared, options, now);
 	if (afterClear) return afterClear;
-	throw new AllCursorAccountsBlockedError(soonestUnblockAt(accounts, now));
+	throw new AllCursorAccountsBlockedError(
+		soonestUnblockAt(accounts, now),
+		accounts.map((account) => ({
+			name: account.name,
+			reason: account.blockReason ?? "blocked",
+			until: account.blockReason === "auth_error" ? undefined : account.blockedUntil,
+		})),
+	);
 }

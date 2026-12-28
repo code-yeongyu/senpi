@@ -13,6 +13,11 @@ import {
 } from "../models.ts";
 import { supportsAllowedToolChoice } from "../openai-responses-compat.ts";
 import { readProviderDiagnostic } from "../provider-diagnostic.ts";
+import { registerSessionResourceCleanup } from "../session-resources.ts";
+import {
+	isSharedSubscriptionItemLimitMessage,
+	sharedSubscriptionItemLimitMessage,
+} from "./subscription-sharing-items.ts";
 import type {
 	Api,
 	AssistantMessage,
@@ -28,6 +33,7 @@ import type {
 	TranscriptContext,
 	Usage,
 } from "../types.ts";
+import { isVideoMimeType } from "../types.ts";
 import { formatProviderError, normalizeProviderError } from "../utils/error-body.ts";
 import { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import {
@@ -40,11 +46,20 @@ import { getPiUserAgent } from "../utils/pi-user-agent.ts";
 import {
 	awaitProviderTransport,
 	openAICompatibleProviderDiagnosticFromError,
+	siwcProviderDiagnosticFromError,
 } from "../utils/provider-diagnostic-sources.ts";
 import { getProviderEnvValue } from "../utils/provider-env.ts";
 import { retryProviderRequest } from "../utils/provider-retry.ts";
-import { sendWithForcedToolChoiceFallback } from "../utils/tool-choice-fallback.ts";
+import { isSiwcMissingResponsesScope, SIWC_MISSING_RESPONSES_SCOPE_GUIDANCE } from "../utils/siwc-errors.ts";
+import { UnissuedReasoningReplay } from "./openai-responses-unissued-reasoning.ts";
+import { primeResponsesStream } from "./openai-responses-forced-choice-prime.ts";
+import {
+	observeStreamErrors,
+	recordForcedToolChoiceStreamError,
+	sendWithForcedToolChoiceFallback,
+} from "../utils/tool-choice-fallback.ts";
 import { getDeclaredTools, normalizeContext, resolveTranscript } from "../utils/transcript.ts";
+import { withTransportActivity } from "../utils/transport-activity-fetch.ts";
 import { isCloudflareProvider, resolveCloudflareBaseUrl } from "./cloudflare.ts";
 import { createGrammarToolInputProperties } from "./constrained-sampling.ts";
 import { withGitHubCopilotFailureNote } from "./github-copilot-errors.ts";
@@ -61,6 +76,7 @@ import {
 import {
 	findPromptCacheComparisonResponseId,
 	type OpenAIPromptCacheOptionsPayload,
+	supportsOpenAIResponsesExplicitPromptCacheMode,
 	withPromptCacheComparison,
 } from "./openai-responses-prompt-cache.ts";
 import {
@@ -69,6 +85,7 @@ import {
 	processResponsesStream,
 	resolveResponsesDeferredToolsMode,
 	resolveResponsesToolPlacement,
+	ULTRAFAST_DOCUMENTED_MODEL_IDS,
 } from "./openai-responses-shared.ts";
 import { buildBaseOptions, clampMaxForOpenAI, OPENAI_RESPONSES_RESERVED_BODY_KEYS } from "./simple-options.ts";
 import { startWebSocketLiveness } from "./websocket-liveness.ts";
@@ -137,6 +154,7 @@ function resolveCacheRetention(cacheRetention?: CacheRetention, env?: ProviderEn
 function getCompat(model: Model<"openai-responses">, env?: ProviderEnv): Required<OpenAIResponsesCompat> {
 	const isNativeEndpoint = isOpenAIResponsesNativeEndpoint(model, env);
 	return {
+		siwc: model.compat?.siwc ?? false,
 		supportsDeveloperRole: model.compat?.supportsDeveloperRole ?? true,
 		supportsMidConvoSystemMessages: model.compat?.supportsMidConvoSystemMessages ?? false,
 		sessionAffinityFormat: model.compat?.sessionAffinityFormat ?? detectSessionAffinityFormat(model),
@@ -149,8 +167,8 @@ function getCompat(model: Model<"openai-responses">, env?: ProviderEnv): Require
 		supportsStrictMode: model.compat?.supportsStrictMode ?? false,
 		supportsOpenAIGrammarTools: model.compat?.supportsOpenAIGrammarTools ?? false,
 		supportsAdditionalTools: model.compat?.supportsAdditionalTools ?? false,
-		supportsToolSearch: model.compat?.supportsToolSearch ?? false,
-		supportsExplicitPromptCacheMode: model.compat?.supportsExplicitPromptCacheMode ?? false,
+		supportsToolSearch: !model.compat?.siwc && (model.compat?.supportsToolSearch ?? false),
+		supportsExplicitPromptCacheMode: supportsOpenAIResponsesExplicitPromptCacheMode(model),
 		supportsConfigurationUpdate: model.compat?.supportsConfigurationUpdate ?? false,
 		supportsMaxOutputTokens: model.compat?.supportsMaxOutputTokens ?? true,
 		supportsForcedToolChoice: model.compat?.supportsForcedToolChoice ?? true,
@@ -182,7 +200,7 @@ function getPromptCacheOptions(
 ): OpenAIPromptCacheOptionsPayload | undefined {
 	if (!compat.supportsExplicitPromptCacheMode) return undefined;
 	if (cacheRetention === "none") return { mode: "explicit" };
-	if (cacheRetention === "long" && compat.supportsLongCacheRetention) return { ttl: "30m" };
+	if (cacheRetention === "long" && compat.supportsLongCacheRetention) return { ttl: "12h" };
 	return undefined;
 }
 
@@ -245,20 +263,111 @@ function sanitizeUnsupportedNativeTools(
 	return sanitized ? (sanitized as ResponseCreateParamsStreaming) : params;
 }
 
-function formatOpenAIResponsesError(error: unknown, provider: string): string {
-	const errorMessage = formatProviderError(
+function formatOpenAIResponsesError(error: unknown, provider: string, siwc = false): string {
+	let errorMessage = formatProviderError(
 		normalizeProviderError(error),
 		`${provider === "openai" ? "OpenAI" : provider} API error`,
 	);
+	if (isSharedSubscriptionItemLimitMessage(errorMessage)) {
+		errorMessage = sharedSubscriptionItemLimitMessage(provider, errorMessage);
+	}
+	if (siwc && error instanceof Error && Reflect.get(error, "code") === "subscription_sharing_unsupported_capability") {
+		const param = Reflect.get(error, "param");
+		if (typeof param === "string") errorMessage += `\nUnsupported parameter: ${param}`;
+	}
+	if (siwc && isSiwcMissingResponsesScope(errorMessage)) {
+		errorMessage += `\n${SIWC_MISSING_RESPONSES_SCOPE_GUIDANCE}`;
+	}
 	// Sign in with ChatGPT shares the subscription's usage limit with other apps.
 	return errorMessage.includes("subscription_sharing_usage_limit_exceeded")
 		? `${errorMessage}\nCheck your ChatGPT usage: ${CHATGPT_USAGE_URL}`
 		: errorMessage;
 }
 
+/**
+ * SIWC preview restrictions apply after hooks and sampling overrides too.
+ * https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations
+ */
+function shapeSiwcRequest(params: MutableResponsesPayload): MutableResponsesPayload {
+	const body: MutableResponsesPayload & Record<string, unknown> = { ...params, store: false, stream: true };
+	for (const key of [
+		"background",
+		"conversation",
+		"max_output_tokens",
+		"max_tool_calls",
+		"metadata",
+		"moderation",
+		"multi_agent",
+		"prompt",
+		"prompt_cache_retention",
+		"safety_identifier",
+		"temperature",
+		"top_logprobs",
+		"top_p",
+		"truncation",
+		"user",
+		"previous_response_id",
+		"prompt_cache_options",
+	])
+		delete body[key];
+	body.input =
+		typeof body.input === "string"
+			? [{ role: "user", content: body.input }]
+			: body.input?.map((item) =>
+					"role" in item && item.role === "system" ? { ...item, role: "developer" as const } : item,
+				);
+	const tools = body.tools
+		?.filter(
+			(tool) =>
+				tool.type === "function" ||
+				tool.type === "custom" ||
+				tool.type === "namespace" ||
+				tool.type === "web_search",
+		)
+		.map((tool) =>
+			tool.type === "namespace"
+				? {
+						...tool,
+						tools: tool.tools.filter((nested) => nested.type === "function" || nested.type === "custom"),
+					}
+				: tool,
+		);
+	// SIWC accepts local tools in namespaces or additional_tools, not flat top-level definitions.
+	const eagerTools = tools?.filter((tool) => tool.type === "function" || tool.type === "custom") ?? [];
+	body.tools = tools?.filter((tool) => tool.type !== "function" && tool.type !== "custom");
+	if (eagerTools.length > 0) {
+		Reflect.set(body, "input", [
+			{ type: "additional_tools", role: "developer", tools: eagerTools },
+			...(body.input ?? []),
+		]);
+	}
+	const choice: unknown = body.tool_choice;
+	if (isRecord(choice)) {
+		if (choice.type === "allowed_tools" && Array.isArray(choice.tools)) {
+			const tools = choice.tools.filter(
+				(tool) =>
+					isRecord(tool) && (tool.type === "function" || tool.type === "custom" || tool.type === "web_search"),
+			);
+			Reflect.set(
+				body,
+				"tool_choice",
+				tools.length > 0
+					? {
+							...choice,
+							tools,
+						}
+					: "none",
+			);
+		} else if (choice.type !== "function" && choice.type !== "custom" && choice.type !== "web_search") {
+			delete body.tool_choice;
+		}
+	}
+	return body;
+}
+
 // OpenAI Responses-specific options
 export interface OpenAIResponsesOptions extends StreamOptions {
-	reasoningEffort?: "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+	reasoningEffort?: "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "persistent";
 	reasoningSummary?: "auto" | "detailed" | "concise" | null;
 	serviceTier?: ResponseCreateParamsStreaming["service_tier"] | "fast" | "ultrafast";
 	toolChoice?: ResponseCreateParamsStreaming["tool_choice"];
@@ -295,6 +404,8 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 			timestamp: Date.now(),
 		};
 
+		let sentForcedToolChoice = false;
+		let providerStreamError = false;
 		try {
 			const clientAuth = resolveOpenAIClientAuth(model.provider, options?.apiKey, options?.headers);
 			const cacheRetention = resolveCacheRetention(options?.cacheRetention, options?.env);
@@ -309,11 +420,12 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 				normalizedContext,
 				clientAuth.apiKey,
 				clientAuth.headers,
-				options?.fetch,
+				withTransportActivity(options?.fetch, options?.onTransportActivity),
 				cacheSessionId,
 				options?.env,
 			);
-			let params = buildParams(model, normalizedContext, options, compat, grammarToolInputProperties);
+			const videoFiles = await uploadVideos(client, model, normalizedContext, options);
+			let params = buildParams(model, normalizedContext, options, compat, grammarToolInputProperties, videoFiles);
 			const nextParams = await options?.onPayload?.(params, model);
 			if (nextParams !== undefined) {
 				params = nextParams as MutableResponsesPayload;
@@ -332,7 +444,10 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 				params = { ...params, tools: limitedTools.tools };
 				recordGitHubCopilotToolLimit(output, limitedTools.omittedCount);
 			}
-			const transport = options?.transport ?? "sse";
+			const reasoningReplay = new UnissuedReasoningReplay(model, options?.sessionId);
+			params = reasoningReplay.strip(params);
+			if (compat.siwc) params = shapeSiwcRequest(params);
+			const transport = compat.siwc ? "sse" : (options?.transport ?? "sse");
 			let refusedAllowedToolsOverWebSocket = false;
 			if (transport !== "sse" && compat.supportsWebSocket) {
 				let websocketStarted = false;
@@ -392,11 +507,17 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 					params: body,
 					acceptsForcedToolChoice: compat.supportsForcedToolChoice,
 					isForced: isForcedOpenAIResponsesToolChoice,
-					send: (request: MutableResponsesPayload) =>
-						model.provider === "github-copilot"
+					prime: async (result) => ({
+						...result,
+						data: await primeResponsesStream(result.data, compat.siwc === true),
+					}),
+					send: (
+						request: MutableResponsesPayload,
+					): Promise<{ readonly data: AsyncIterable<ResponseStreamEvent>; readonly response: Response }> =>
+						model.provider === "github-copilot" || compat.siwc
 							? awaitProviderTransport(
 									() => client.responses.create(request, requestOptions).withResponse(),
-									openAICompatibleProviderDiagnosticFromError,
+									compat.siwc ? siwcProviderDiagnosticFromError : openAICompatibleProviderDiagnosticFromError,
 								)
 							: client.responses.create(request, requestOptions).withResponse(),
 				});
@@ -405,7 +526,7 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 			};
 			// senpi#3080: an endpoint that refuses `allowed_tools` gets the request restricted to the active
 			// tools; the model is remembered once that restricted request is accepted.
-			const createRequest = async () => {
+			const sendAllowingToolsFallback = async () => {
 				try {
 					const result = await sendOnce(params);
 					if (refusedAllowedToolsOverWebSocket) rememberAllowedToolsChoiceRefusal(model);
@@ -418,21 +539,65 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 					return result;
 				}
 			};
+			// senpi#1836: reasoning issued to another caller is dropped from the request and the request sent again.
+			const createRequest = async (): ReturnType<typeof sendAllowingToolsFallback> => {
+				try {
+					return await sendAllowingToolsFallback();
+				} catch (error) {
+					if (!reasoningReplay.learnFrom(error, params)) throw error;
+					params = reasoningReplay.strip(params);
+					return await createRequest();
+				}
+			};
 			const { data: openaiStream, response } = await retryProviderRequest(() => createRequest(), {
 				maxRetries: options?.maxRetries,
 				maxRetryDelayMs: options?.maxRetryDelayMs,
 				signal: options?.signal,
 			});
+			sentForcedToolChoice = isForcedOpenAIResponsesToolChoice(params.tool_choice);
 			await options?.onResponse?.({ status: response.status, headers: headersToRecord(response.headers) }, model);
 			// A WebSocket attempt that fell through after its refusal already pushed `start`.
 			if (!refusedAllowedToolsOverWebSocket) stream.push({ type: "start", partial: output });
 
-			await processResponsesStream(openaiStream, output, stream, model, {
-				onProviderStreamEvent: options?.onProviderStreamEvent,
-				serviceTier: options?.serviceTier,
-				grammarToolInputProperties,
-				applyServiceTierPricing: (usage, serviceTier) => applyServiceTierPricing(usage, serviceTier, model),
-			});
+			let streamEventCallbackThrew = false;
+			const onProviderStreamEvent = options?.onProviderStreamEvent
+				? async (event: unknown, eventModel: Model<Api>) => {
+						try {
+							await options.onProviderStreamEvent?.(event, eventModel);
+						} catch (callbackError) {
+							streamEventCallbackThrew = true;
+							throw callbackError;
+						}
+					}
+				: undefined;
+			try {
+				await processResponsesStream(
+					observeStreamErrors(openaiStream, () => {
+						providerStreamError = true;
+					}),
+					output,
+					stream,
+					model,
+					{
+						siwc: compat.siwc,
+						onProviderStreamEvent,
+						serviceTier: options?.serviceTier,
+						grammarToolInputProperties,
+						applyServiceTierPricing: (usage, serviceTier) => applyServiceTierPricing(usage, serviceTier, model),
+					},
+				);
+			} catch (streamError) {
+				if (
+					!streamEventCallbackThrew &&
+					!(
+						streamError instanceof Error &&
+						streamError.message === "OpenAI Responses stream ended before a terminal response event"
+					)
+				) {
+					providerStreamError = true;
+				}
+				throw streamError;
+			}
 
 			if (options?.signal?.aborted) {
 				throw new Error("Request was aborted");
@@ -456,12 +621,21 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 			}
 			output.stopReason = options?.signal?.aborted ? "aborted" : "error";
 			const providerDiagnostic =
-				model.provider === "github-copilot" && output.stopReason === "error"
-					? (readProviderDiagnostic(error) ?? openAICompatibleProviderDiagnosticFromError(error))
+				(model.provider === "github-copilot" || model.compat?.siwc) && output.stopReason === "error"
+					? (readProviderDiagnostic(error) ??
+						(model.compat?.siwc
+							? siwcProviderDiagnosticFromError(error)
+							: openAICompatibleProviderDiagnosticFromError(error)))
 					: undefined;
 			if (providerDiagnostic !== undefined) output.providerDiagnostic = providerDiagnostic;
+			if (providerStreamError) {
+				recordForcedToolChoiceStreamError(output, sentForcedToolChoice, error);
+			}
 			output.errorMessage = withGitHubCopilotFailureNote(
-				formatGitHubCopilotToolLimitError(output, formatOpenAIResponsesError(error, model.provider)),
+				formatGitHubCopilotToolLimitError(
+					output,
+					formatOpenAIResponsesError(error, model.provider, model.compat?.siwc),
+				),
 				model.provider,
 				error,
 			);
@@ -496,8 +670,8 @@ function resolveSimpleOptions(
 	const reasoningEffort =
 		clampedReasoning === "off"
 			? undefined
-			: clampedReasoning === "max" && supportsMax(model)
-				? "max"
+			: clampedReasoning === "persistent" || (clampedReasoning === "max" && supportsMax(model))
+				? clampedReasoning
 				: clampMaxForOpenAI(clampedReasoning, supportsXhigh(model));
 
 	return { ...base, reasoningEffort } satisfies OpenAIResponsesOptions;
@@ -514,6 +688,7 @@ export async function warmOpenAIResponsesPromptCache(
 	context: Context,
 	options?: SimpleStreamOptions,
 ): Promise<{ usage: Usage; usageRaw: unknown }> {
+	if (model.compat?.siwc) throw new Error("SIWC requires streaming inference; prompt-cache prewarm is unsupported");
 	const prefix = normalizeContext({ ...context, messages: [] });
 	const resolved = resolveSimpleOptions(model, prefix, options);
 	const clientAuth = resolveOpenAIClientAuth(model.provider, resolved.apiKey, resolved.headers);
@@ -572,6 +747,16 @@ export async function warmOpenAIResponsesPromptCache(
 	return { usage, usageRaw };
 }
 
+/** The SDK discards nonstandard admission bodies when it selects errorResponse.error. */
+class SiwcOpenAI extends OpenAI {
+	protected override makeStatusError(status: number, body: object, message: string | undefined, headers: Headers) {
+		if (isRecord(body) && Object.hasOwn(body, "detail") && !Object.hasOwn(body, "error")) {
+			return new OpenAI.APIError(status, body, message, headers);
+		}
+		return super.makeStatusError(status, body, message, headers);
+	}
+}
+
 function createClient(
 	model: Model<"openai-responses">,
 	context: TranscriptContext,
@@ -608,13 +793,46 @@ function createClient(
 		Object.assign(headers, optionsHeaders);
 	}
 
-	return new OpenAI({
+	const Client = compat.siwc ? SiwcOpenAI : OpenAI;
+	return new Client({
 		apiKey,
 		baseURL: isCloudflareProvider(model.provider) ? resolveCloudflareBaseUrl(model, env) : model.baseUrl,
 		dangerouslyAllowBrowser: true,
 		fetch,
 		defaultHeaders: headers,
 	});
+}
+
+async function uploadVideos(
+	client: OpenAI,
+	model: Model<"openai-responses">,
+	context: TranscriptContext,
+	options?: OpenAIResponsesOptions,
+): Promise<Map<string, string>> {
+	const files = new Map<string, string>();
+	if (!model.input.includes("video")) return files;
+	for (const message of context.messages) {
+		if ((message.role !== "user" && message.role !== "toolResult") || typeof message.content === "string") continue;
+		for (const block of message.content) {
+			if (block.type !== "video" && !(block.type === "image" && isVideoMimeType(block.mimeType))) continue;
+			if (files.has(block.data)) continue;
+			const binary = atob(block.data);
+			const bytes = new Uint8Array(binary.length);
+			for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+			const extension = block.mimeType === "video/quicktime" ? "mov" : block.mimeType.split("/")[1];
+			const file = new File([bytes], `video.${extension}`, { type: block.mimeType });
+			const uploaded = await client.files.create(
+				{ purpose: "user_data", file, expires_after: { anchor: "created_at", seconds: 3600 } },
+				{
+					signal: options?.signal,
+					...(options?.timeoutMs !== undefined ? { timeout: options.timeoutMs } : {}),
+					maxRetries: 0,
+				},
+			);
+			files.set(block.data, uploaded.id);
+		}
+	}
+	return files;
 }
 
 function buildParams(
@@ -626,12 +844,24 @@ function buildParams(
 		getDeclaredTools(context.messages),
 		compat.supportsOpenAIGrammarTools,
 	),
+	videoFiles?: ReadonlyMap<string, string>,
 ) {
 	const toolPlacement = resolveResponsesToolPlacement(
 		context.messages,
 		resolveResponsesDeferredToolsMode(compat) !== undefined,
 	);
-	const requestedReasoningEffort = options?.reasoningEffort ?? (options?.reasoningSummary ? "medium" : undefined);
+	// Sign in with ChatGPT rejects configuration_update items (senpi#6607), so the newest one, the level in
+	// force, becomes the request effort instead of the cache baseline the session sends, as upstream does.
+	const configuredEffort =
+		compat.siwc && compat.supportsConfigurationUpdate
+			? context.messages.findLast((message) => message.role === "configurationUpdate")?.effort
+			: undefined;
+	const requestedReasoningEffort =
+		configuredEffort === undefined
+			? (options?.reasoningEffort ?? (options?.reasoningSummary ? "medium" : undefined))
+			: configuredEffort === "off"
+				? undefined
+				: (configuredEffort as NonNullable<OpenAIResponsesOptions["reasoningEffort"]>);
 	const thinkingLevelMap = inferOpenAIThinkingLevelMap(model);
 	const mappedReasoningEffort =
 		requestedReasoningEffort === undefined ? undefined : thinkingLevelMap?.[requestedReasoningEffort];
@@ -640,6 +870,7 @@ function buildParams(
 	const reasoningUnavailable = reasoningEffort === null;
 	const cacheRetention = resolveCacheRetention(options?.cacheRetention ?? model.cacheRetention, options?.env);
 	const messages = convertResponsesMessages(model, context, OPENAI_TOOL_CALL_PROVIDERS, {
+		videoFiles,
 		preserveThinking: reasoningRequested,
 		// senpi#2096: with a hosted web_search_preview tool the platform reads neither a prewarmed
 		// nor a previous prefix unless the system prompt carries an explicit breakpoint.
@@ -712,6 +943,11 @@ function buildParams(
 	}
 
 	applyExtraBodyToResponsesParams(params, options?.extraBody);
+	if (videoFiles?.size) {
+		// The SDK's Tool union predates hosted video_read.
+		const videoRead = { type: "video_read", execution: "server" } as const;
+		params.tools = [...(params.tools ?? []), videoRead] as typeof params.tools;
+	}
 
 	// Last so custom keys override the named request fields. Per-request keys override model defaults.
 	Object.assign(params, model.samplingParams, options?.samplingParams);
@@ -771,18 +1007,39 @@ export function scheduleSessionWebSocketExpiry(sessionId: string, entry: CachedW
 		if (entry.busy) {
 			if (!isWebSocketReusable(entry.socket)) {
 				closeWebSocketSilently(entry.socket, 1000, "idle_timeout_dead");
-				websocketSessionCache.delete(sessionId);
+				if (websocketSessionCache.get(sessionId) === entry) {
+					websocketSessionCache.delete(sessionId);
+				}
 				return;
 			}
 			scheduleSessionWebSocketExpiry(sessionId, entry);
 			return;
 		}
 		closeWebSocketSilently(entry.socket, 1000, "idle_timeout");
-		websocketSessionCache.delete(sessionId);
+		if (websocketSessionCache.get(sessionId) === entry) {
+			websocketSessionCache.delete(sessionId);
+		}
 	}, SESSION_WEBSOCKET_CACHE_TTL_MS);
 	const unref = (entry.idleTimer as { unref?: () => void }).unref;
 	if (unref) unref.call(entry.idleTimer);
 }
+
+export function closeOpenAIResponsesWebSocketSessions(sessionId?: string): void {
+	const closeEntry = (entry: CachedWebSocketConnection) => {
+		if (entry.idleTimer) clearTimeout(entry.idleTimer);
+		closeWebSocketSilently(entry.socket, 1000, "debug_close");
+	};
+	if (sessionId) {
+		const entry = websocketSessionCache.get(sessionId);
+		if (entry) closeEntry(entry);
+		websocketSessionCache.delete(sessionId);
+		return;
+	}
+	for (const entry of websocketSessionCache.values()) closeEntry(entry);
+	websocketSessionCache.clear();
+}
+
+registerSessionResourceCleanup(closeOpenAIResponsesWebSocketSessions);
 
 /** Number of sessions holding a cached websocket (diagnostics). */
 export function getOpenAIResponsesWebSocketCacheSize(): number {
@@ -873,7 +1130,9 @@ async function acquireWebSocket(
 				release: ({ keep } = {}) => {
 					if (!keep || !isWebSocketReusable(cached.socket)) {
 						closeWebSocketSilently(cached.socket);
-						websocketSessionCache.delete(sessionId);
+						if (websocketSessionCache.get(sessionId) === cached) {
+							websocketSessionCache.delete(sessionId);
+						}
 						return;
 					}
 					cached.busy = false;
@@ -883,7 +1142,9 @@ async function acquireWebSocket(
 		}
 		if (!cached.busy) {
 			closeWebSocketSilently(cached.socket);
-			websocketSessionCache.delete(sessionId);
+			if (websocketSessionCache.get(sessionId) === cached) {
+				websocketSessionCache.delete(sessionId);
+			}
 		}
 	}
 
@@ -1029,6 +1290,7 @@ async function processWebSocketStream(
 		await options?.onResponse?.({ status: 101, headers: {} }, model);
 		stream.push({ type: "start", partial: output });
 		await processResponsesStream(parseWebSocket(socket, options?.signal), output, stream, model, {
+			siwc: model.compat?.siwc,
 			serviceTier: options?.serviceTier,
 			grammarToolInputProperties,
 			applyServiceTierPricing: (usage, serviceTier) => applyServiceTierPricing(usage, serviceTier, model),
@@ -1106,7 +1368,7 @@ function getServiceTierCostMultiplier(
 		case "ultrafast":
 			// OpenAI prices GPT-6 Astra and GPT-6.1 Sol Ultrafast at 6x Standard on every
 			// token class and context tier. Any other model keeps its base rate.
-			return ["gpt-6-astra", "gpt-6.1-sol"].includes(model.upstreamModelId ?? model.id) ? 6 : 1;
+			return ULTRAFAST_DOCUMENTED_MODEL_IDS.has(model.upstreamModelId ?? model.id) ? 6 : 1;
 		case "flex":
 			return 0.5;
 		case "priority":

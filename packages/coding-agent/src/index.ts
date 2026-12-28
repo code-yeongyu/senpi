@@ -1,6 +1,16 @@
 // Core session management
+export { attachHostTools, HOST_TOOL_ROUTE_CHANNEL, HOST_TOOL_ROUTE_UNAVAILABLE } from "./host-tools.ts";
+export { showHtmlPageTool, type ShowHtmlPageDetails, writeHtmlPage } from "./extensions/html-render/tool.ts";
+export { SecretInputUnavailableError, type SecretInputUnavailableReason } from "./core/extensions/secret-input.ts";
+export type { RpcSecretInputSettledEvent } from "./modes/rpc/rpc-types.ts";
+export type {
+	PresenterAccountAuthority,
+	PresenterAttestation,
+	PresenterAttestationRefusal,
+	PresenterAttestationResult,
+} from "./modes/rpc/mcp-presenter-account.ts";
 
-export { sanitizeTerminalLabel, visibleWidth } from "@earendil-works/pi-tui";
+export { sanitizeTerminalLabel, TICKER_GRID_MS, type Ticker, tickerClock, visibleWidth } from "@earendil-works/pi-tui";
 export { type Args, parseArgs } from "./cli/args.ts";
 // The shared-daemon command surface: one JSON line, one exit code, for launchers without a shell
 export { runHostCommand } from "./cli/host-command.ts";
@@ -26,7 +36,13 @@ export {
 	parseSkillBlock,
 	type SessionStats,
 } from "./core/agent-session.ts";
-export { type OAuthCredential, readStoredCredential } from "./core/auth-storage.ts";
+export { AuthStorage, type OAuthCredential, readStoredCredential } from "./core/auth-storage.ts";
+export {
+	type ConfigValueObservation,
+	type ConfigValueObserver,
+	resolveConfigValue,
+} from "./core/resolve-config-value.ts";
+export { REQUIRED_COMPACTION_ERROR_MESSAGE, RequiredCompactionError } from "./core/required-compaction-error.ts";
 // Compaction
 export {
 	type BranchPreparation,
@@ -39,7 +55,7 @@ export {
 	collectEntriesForBranchSummary,
 	compact,
 	DEFAULT_COMPACTION_SETTINGS,
-	estimateTokens,
+	estimateTokensAfresh as estimateTokens,
 	type FileOperations,
 	findCutPoint,
 	findTurnStartIndex,
@@ -63,6 +79,45 @@ export {
 	engineBuildIdentityFrom,
 } from "./core/engine-build-identity.ts";
 export { createEventBus, type EventBus, type EventBusController } from "./core/event-bus.ts";
+export {
+	decideKillGuardRequest,
+	KILL_GUARD_TAG,
+	type KillGuardRequest,
+	type KillGuardVerdict,
+} from "./core/kill-guard/index.ts";
+export {
+	KILL_GUARD_MODULE_URL,
+	type KillGuardSetting,
+	killGuardProtectedPids,
+	readKillGuardSetting,
+} from "./core/kill-guard/host.ts";
+export {
+	type ActivateKillGuardRuntimeOptions,
+	activateKillGuardRuntime,
+	activeKillGuardEnvironment,
+	type KillGuardRuntime,
+	releaseKillGuardRuntime,
+} from "./core/kill-guard/runtime.ts";
+export { CREDENTIAL_PLACEHOLDER, withCredentialProxy } from "./core/credential-proxy/runtime.ts";
+export {
+	SECRET_RESOLVER_CODES,
+	SecretResolverConflictError,
+	type SecretFillRequest,
+	type SecretFillResolution,
+	type SecretResolutionCode,
+	type SecretResolverAnswer,
+	type SecretResolverCode,
+	type SecretResolverRegistration,
+	type SecretResolverRequest,
+} from "./core/secret-fill/resolvers.ts";
+// Job widgets: hosts register background jobs and their widget-author model route
+export * from "./core/extensions/builtin/job-widgets/public.ts";
+export {
+	type EvalBinding,
+	EvalBindingError,
+	type EvalBindingInfo,
+	type EvalBindingScope,
+} from "./core/extensions/eval-bindings.ts";
 export {
 	type CancelReceipt,
 	EVAL_HANDLE_ERROR_CODES,
@@ -133,11 +188,14 @@ export type {
 	ExtensionFlag,
 	ExtensionHandler,
 	ExtensionRpcRequestHandler,
+	ExtensionRpcRequestContext,
 	ExtensionRuntime,
 	ExtensionShortcut,
 	ExtensionToolContext,
 	ExtensionUIContext,
 	ExtensionUIDialogOptions,
+	PermissionPromptRequest,
+	ExtensionUIInputOptions,
 	ExtensionVirtualModel,
 	ExtensionWidgetOptions,
 	FilesystemOperation,
@@ -148,6 +206,7 @@ export type {
 	FindToolCallEvent,
 	GrepToolCallEvent,
 	InlineExtension,
+	InputAttribution,
 	InputDispositionEvent,
 	InputEvent,
 	InputEventResult,
@@ -159,6 +218,7 @@ export type {
 	MarkdownTransformContext,
 	MarkdownTransformer,
 	McpServerDeclaration,
+	McpServersChangeEvent,
 	MessageEndEvent,
 	MessageEndEventResult,
 	MessageRenderer,
@@ -169,6 +229,7 @@ export type {
 	ModelSelectSource,
 	NormalizedBuildSystemPromptOptions,
 	PowerShellToolCallEvent,
+	ProgramStatus,
 	ProjectTrustContext,
 	ProjectTrustEvent,
 	ProjectTrustEventDecision,
@@ -179,6 +240,7 @@ export type {
 	ProviderStreamEvent,
 	ReadToolCallEvent,
 	RegisteredCommand,
+	RegisteredMcpServer,
 	RegisteredTool,
 	ResolvedCommand,
 	ResourcesDiscoverEvent,
@@ -193,11 +255,20 @@ export type {
 	SessionBeforeTreeResult,
 	SessionBoundaryDraft,
 	SessionCompactEvent,
+	SessionCompactRequestedEvent,
+	SessionCompactRequestedResult,
 	SessionCompactFailedEvent,
 	SessionInfoChangedEvent,
 	SessionParkedEvent,
 	SessionResumedEvent,
 	SessionShutdownEvent,
+	SessionStopEvent,
+	SessionSwitchFailedEvent,
+	SessionStopFailedItem,
+	SessionStopItem,
+	SessionStopOwnerReport,
+	SessionStopReport,
+	SessionStopResult,
 	SessionStartEvent,
 	SessionTreeEvent,
 	SlashCommandInfo,
@@ -208,6 +279,7 @@ export type {
 	ToolAnnotations,
 	ToolCallEvent,
 	ToolCallEventResult,
+	ToolCallReadyEvent,
 	ToolDefinition,
 	ToolExecutionEndEvent,
 	ToolExecutionMode,
@@ -215,6 +287,7 @@ export type {
 	ToolExecutionUpdateEvent,
 	ToolExposure,
 	ToolInfo,
+	ToolSearchCatalogEntry,
 	ToolLoadout,
 	ToolLoadoutChanges,
 	ToolNamespace,
@@ -245,9 +318,15 @@ export {
 	isGrepToolResult,
 	isLsToolResult,
 	isPowerShellToolResult,
+	isProviderRequestRefusal,
 	isReadToolResult,
 	isToolCallEventType,
 	isWriteToolResult,
+	PROVIDER_REQUEST_REFUSAL_CAPABILITY,
+	ProviderRequestRefusedError,
+	UserFacingError,
+	type UserFacingErrorInfo,
+	userFacingErrorOf,
 	wrapRegisteredTool,
 	wrapRegisteredTools,
 } from "./core/extensions/index.ts";
@@ -258,6 +337,11 @@ export {
 	kernelToolsStorage,
 } from "./core/extensions/kernel-tools-context.ts";
 export { ReservedCustodyKey } from "./core/extensions/lifecycle-api.ts";
+export type {
+	ReportedToolResult,
+	ReportedToolResultFailure,
+	ReportedToolResultOutcome,
+} from "./core/extensions/reported-tool-result.ts";
 // Notice primitives
 export {
 	buildNoticeBox,
@@ -270,7 +354,15 @@ export {
 export * from "./core/extensions/session-control-types.ts";
 // Footer data provider (git branch + extension statuses - data not otherwise available to extensions)
 export type { ReadonlyFooterDataProvider } from "./core/footer-data-provider.ts";
+// The handoff block as a typed reply part (senpi#4077): history readers parse stored replies the way `message_end` does
+export {
+	findHandoffBlocks,
+	type HandoffBlock,
+	type HandoffShape,
+	type MessageHandoffBlock,
+} from "./core/handoff-block.ts";
 export { convertToLlm } from "./core/messages.ts";
+export type { RepeatableText } from "./core/repeated-text.ts";
 export { ModelRegistry } from "./core/model-registry.ts";
 export {
 	type ModelScopeDiagnostic,
@@ -303,6 +395,14 @@ export {
 	readOwnFootprint,
 	readProcessFootprint,
 } from "./core/process-footprint.ts";
+// Which session spawned a process, attested by its spawner (senpi#6972)
+export {
+	attestSessionSpawn,
+	type PidSession,
+	resolvePidSession,
+	type SessionSpawnAttestation,
+	sessionSpawnsDir,
+} from "./core/session-spawn-attestation.ts";
 export {
 	findReservedKeywordRuns,
 	findReservedKeywordSpans,
@@ -357,6 +457,7 @@ export type {
 	SpawnedBy,
 	WorkObligations,
 } from "./core/session-lifecycle-types.ts";
+export type { QuiescenceBlocker, SessionQuiescence } from "./core/session-quiescence.ts";
 export {
 	type BranchSummaryEntry,
 	buildContextEntries,
@@ -376,14 +477,18 @@ export {
 	type ProjectedSessionEntry,
 	parseSessionEntries,
 	type SessionContext,
+	SessionDisposedError,
 	type SessionEntry,
 	type SessionEntryBase,
 	type SessionHeader,
+	SessionHeaderError,
 	type SessionInfo,
 	type SessionInfoEntry,
 	SessionManager,
 	type SessionMessageEntry,
 	type SessionProjection,
+	SessionReadNotAwaitedError,
+	SessionTranscriptUnreadableError,
 	type SessionTreeNode,
 	sessionEntryToContextMessages,
 	type ThinkingLevelChangeEntry,
@@ -413,6 +518,17 @@ export {
 } from "./core/skills.ts";
 export { createSyntheticSourceInfo } from "./core/source-info.ts";
 export { type EditDiffResult, generateDiffString, generateUnifiedPatch } from "./core/tools/edit-diff.ts";
+// The device a session's tools run on (registerDeviceMachine; OMO_TOOLS_VIA_DAEMON).
+export type {
+	ExecRequest as MachineExecRequest,
+	ExecResult as MachineExecResult,
+	MachineOps,
+	OpContext,
+} from "@code-yeongyu/senpi-machine-ops";
+export { DeviceMachineConflictError } from "./core/extensions/types.ts";
+export { DeviceUnavailableError } from "./core/tools/bash.ts";
+export { createToolMachine, type ToolMachine, type ToolPathPolicy } from "./core/tools/machine.ts";
+export { isEmptyOutputPlaceholder } from "./core/tools/model-only-text.ts";
 // Tools
 export {
 	type BashOperations,
@@ -463,12 +579,31 @@ export {
 	type WriteToolOptions,
 	withFileMutationQueue,
 } from "./core/tools/index.ts";
+export { resolveToCwd } from "./core/tools/path-utils.ts";
 export {
 	type CompactReadClassification,
 	classifyRead,
 	type ReadClassifier,
 	registerReadClassifier,
 } from "./core/tools/read-classifiers.ts";
+export {
+	registerRpcRemoteSource,
+	type RpcRemoteHandlers,
+	type RpcRemoteOpenOptions,
+	type RpcRemoteSettledTurn,
+	type RpcRemoteSource,
+	type RpcRemoteState,
+	type RpcRemoteSubscription,
+	type RpcRemoteTarget,
+} from "./core/extensions/builtin/terminal/rpc-remote-source.ts";
+export {
+	classifyProjectPath,
+	isTrustGatedPath,
+	listTrustGatedProjectContent,
+	listTrustGatedProjectContentAsync,
+	type ProjectPathClass,
+	TRUST_GATED_PROJECT_CONTENT,
+} from "./core/trust-gated-content.ts";
 export {
 	hasTrustRequiringProjectResources,
 	type ProjectTrustDecision,
@@ -515,6 +650,7 @@ export {
 	HOST_EXIT_USAGE,
 	HOST_PROTOCOL_VERSION,
 	type HostAction,
+	type HostChildRow,
 	type HostDaemonPaths,
 	type HostDecision,
 	type HostDecisionClient,
@@ -546,6 +682,7 @@ export {
 	type InteractiveModeOptions,
 	isTransportGoneError,
 	type JsonAgentSessionEvent,
+	type JsonMessageEndEvent,
 	listHostEndpoints,
 	loadHostLaunchSpec,
 	type ModelInfo,
@@ -569,6 +706,11 @@ export {
 	type RpcExtensionUIRequest,
 	type RpcExtensionUIResponse,
 	type RpcResponse,
+	type RpcSessionLifecycle,
+	type RpcSessionLifecycleEvent,
+	type RpcSessionSpawn,
+	type RpcSessionSpawnEvent,
+	type RpcSessionSpawnSnapshot,
 	type RpcSessionState,
 	RpcTransportGoneError,
 	readAllHostStatus,
@@ -643,6 +785,9 @@ export {
 // Exact-pid collection of children whose owning thread is gone (#1962)
 export { collectOrphanedChildren } from "./modes/rpc/child-reaper.ts";
 // Shell utilities
+export { readSessionRetirement, retireSession, type SessionRetirement } from "./core/session-retirement.ts";
+export { agentChildEnvironmentOf, engineOnlyEnvActive } from "./core/engine-only-env.ts";
+export { childEnvironmentOf } from "./modes/rpc/host-identity-env.ts";
 export { withBundledBunCommands } from "./utils/bundled-bun.ts";
 // Clipboard utilities
 export { copyToClipboard } from "./utils/clipboard.ts";
@@ -651,3 +796,17 @@ export { convertToPng } from "./utils/image-convert.ts";
 export { formatDimensionNote, type ResizedImage, resizeImage } from "./utils/image-resize.ts";
 export { detectSupportedImageMimeTypeFromFile } from "./utils/mime.ts";
 export { getPowerShellConfig, getShellConfig } from "./utils/shell.ts";
+
+export { createSessionLogger } from "./core/session-log.ts";
+export { locateBundledWindowsShell, shellFailureLogFields } from "./utils/bundled-shell.ts";
+export { BUNDLED_SHELL_PIN } from "./utils/bundled-shell-pin.generated.ts";
+export {
+	bundledShellBlockedHint,
+	bundledShellHost,
+	explicitWindowsShell,
+	gitBashCandidates,
+	locateBundledShell,
+	noBashShellMessage,
+	readWindowsShellMode,
+	WINDOWS_SHELL_MODE_ENV,
+} from "@earendil-works/pi-agent-core/node";

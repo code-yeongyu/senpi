@@ -22,11 +22,13 @@ import type {
 	ProviderHeaders,
 } from "@earendil-works/pi-ai";
 import { getAgentDir } from "../config.ts";
+import type { KeyReferenceProblem } from "./api-key-reference-refusal.ts";
 import { AuthStorage } from "./auth-storage.ts";
 import type { ModelRuntime } from "./model-runtime.ts";
 import { ModelRuntime as DefaultModelRuntime } from "./model-runtime.ts";
 import type { AuthStatus, ProviderConfigInput } from "./provider-composer.ts";
 import { BUILT_IN_PROVIDER_DISPLAY_NAMES } from "./provider-display-names.ts";
+import type { ProviderOrigin } from "./provider-origin.ts";
 import type { VirtualModelDefinition } from "./virtual-models.ts";
 
 export type { ProviderConfigInput } from "./provider-composer.ts";
@@ -41,6 +43,7 @@ export type ResolvedRequestAuth =
 			serviceTier?: "auto" | "flex" | "priority" | "ultrafast";
 			env?: Record<string, string>;
 			ambient?: true;
+			requestTimeAuth?: true;
 	  }
 	| { ok: false; error: string };
 export { clearApiKeyCache } from "./provider-composer.ts";
@@ -52,6 +55,7 @@ export { clearApiKeyCache } from "./provider-composer.ts";
 export class ModelRegistry {
 	private readonly runtime: ModelRuntime;
 	readonly authStorage: AuthStorage;
+	private busyRetriedThisTurn = false;
 
 	constructor(runtime: ModelRuntime, authStorage: AuthStorage = AuthStorage.inMemory()) {
 		this.runtime = runtime;
@@ -124,10 +128,19 @@ export class ModelRegistry {
 	/**
 	 * The live auth check reads the in-memory credentials. When the last read found the store
 	 * locked they were never loaded, so re-read now (bounded by the sync lock budget) instead
-	 * of answering from the empty fallback for the rest of the process.
+	 * of answering from the empty fallback for the rest of the process. A store that could not be
+	 * loaded is re-read the same way, so a repaired auth.json is seen without a restart (#4413).
 	 */
 	private retryBusyCredentialRead(): void {
-		if (this.authStorage.isCredentialStoreBusy()) this.authStorage.reload();
+		if (!this.authStorage.isCredentialStoreBusy() && !this.authStorage.getLoadError()) return;
+		// A re-read of a store another process holds blocks for the sync lock budget, and a provider list
+		// re-reads once per row in one synchronous pass: wait once per pass, not once per row (#6841).
+		if (this.busyRetriedThisTurn) return;
+		if (this.authStorage.reload() !== "busy") return;
+		this.busyRetriedThisTurn = true;
+		queueMicrotask(() => {
+			this.busyRetriedThisTurn = false;
+		});
 	}
 
 	getUpstreamModelId(model: Model<Api>): string | undefined {
@@ -138,9 +151,17 @@ export class ModelRegistry {
 		return this.runtime.getCompatibilityRequestConfig(model).serviceTier;
 	}
 
-	async getApiKeyAndHeaders(model: Model<Api>): Promise<ResolvedRequestAuth> {
+	/**
+	 * Request auth for a direct provider call. A caller acting for a session passes its id so the
+	 * key belongs to the account that session's turns use; without it the stored credential is
+	 * resolved as for session-less callers.
+	 */
+	async getApiKeyAndHeaders(model: Model<Api>, options: { sessionId?: string } = {}): Promise<ResolvedRequestAuth> {
 		try {
-			const resolution = await this.runtime.getAuth(model);
+			const resolution =
+				options.sessionId === undefined
+					? await this.runtime.getAuth(model)
+					: await this.runtime.getSessionAuth(model, options.sessionId);
 			const compatibility = this.runtime.getCompatibilityRequestConfig(model);
 			if (!resolution) {
 				if (compatibility.authHeader) {
@@ -159,6 +180,7 @@ export class ModelRegistry {
 				serviceTier: compatibility.serviceTier,
 				env: resolution.env,
 				...(resolution.ambient ? { ambient: true } : {}),
+				...(resolution.requestTimeAuth ? { requestTimeAuth: true } : {}),
 			};
 		} catch (error) {
 			const cause = error instanceof Error ? error.cause : undefined;
@@ -178,6 +200,10 @@ export class ModelRegistry {
 		return this.resolveProviderAuth(provider).status;
 	}
 
+	providerAuthIsHeaderOnly(provider: string): boolean {
+		return this.runtime.providerAuthIsHeaderOnly(provider);
+	}
+
 	/** `getProviderAuthStatus` plus whether it is a non-stored sign-in, from one resolution (#3537). */
 	resolveProviderAuth(provider: string): { status: AuthStatus; signIn: boolean } {
 		this.retryBusyCredentialRead();
@@ -189,6 +215,13 @@ export class ModelRegistry {
 		// (#2249). getAuthStatus() labels the source (stored, --api-key, environment) correctly.
 		const live = this.authStorage.getAuthStatus(provider);
 		return live.configured ? { status: live, signIn: false } : resolved;
+	}
+
+	/** `ModelRuntime.apiKeyReferenceRefusal`, answered from the credentials already loaded. */
+	apiKeyReferenceRefusal(provider: string): Promise<KeyReferenceProblem | undefined> {
+		return this.runtime.apiKeyReferenceRefusal(provider, {
+			readStored: (readFile) => this.authStorage.readForStatus(provider, readFile),
+		});
 	}
 
 	getProvider(provider: string): Provider | undefined {
@@ -306,5 +339,9 @@ export class ModelRegistry {
 
 	getRegisteredProviderIds(): readonly string[] {
 		return this.runtime.getRegisteredProviderIds();
+	}
+
+	getProviderOrigin(providerName: string): ProviderOrigin | undefined {
+		return this.runtime.getProviderOrigin(providerName);
 	}
 }

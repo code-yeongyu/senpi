@@ -1,15 +1,19 @@
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { accessSync, constants } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import type { KernelToHostMessage } from "../../bridge/protocol.ts";
+import type { HostToKernelMessage, KernelToHostMessage } from "../../bridge/protocol.ts";
 import { isKernelToHostMessage, parseBridgeJsonLine, validateBridgeMessage } from "../../bridge/protocol.ts";
 import type { EvalRuntimeInfo } from "../../tool/types.ts";
 import { type CodemodeRuntimeAssetEnvironment, requireCodemodeRuntimeAsset } from "../shared/runtime-asset.ts";
+import { type AttestKernelSpawn, attestKernelChild } from "../shared/session-spawn-attestation.ts";
 import { type SubprocessLike, SubprocessProcess, spawnSubprocess } from "../shared/subprocess-process.ts";
 import type { WorkerLike } from "./inline-worker.ts";
+import { runtimeNameOf } from "./runtime-name.ts";
 import { JavaScriptWorkerExitedError } from "./worker-host.ts";
+
+export { runtimeNameOf } from "./runtime-name.ts";
 
 const PROCESS_CLOSE_GRACE_MS = 2_000;
 
@@ -22,7 +26,7 @@ export function resolveJsProcessEntryUrl(options: JavaScriptProcessEntryUrlOptio
 	return pathToFileURL(requireCodemodeRuntimeAsset(localPath, join("kernels", "js", "process-entry.js"), options));
 }
 
-export class JavaScriptProcessRuntimeUnavailableError extends Error {
+class JavaScriptProcessRuntimeUnavailableError extends Error {
 	readonly name = "JavaScriptProcessRuntimeUnavailableError";
 	readonly runtime: string;
 	readonly searchPath: string;
@@ -42,6 +46,10 @@ export interface JavaScriptProcessWorkerOptions {
 	readonly searchPath?: string;
 	readonly execPath?: string;
 	readonly env?: NodeJS.ProcessEnv;
+	/** Attests the kernel process to the session it runs for (senpi#6972). */
+	readonly attestSpawn?: AttestKernelSpawn;
+	/** The host environment the child inherits, without the RPC host's supervisor hand-off (senpi#5635). */
+	readonly inheritedEnv?: () => Readonly<Record<string, string | undefined>>;
 	readonly spawn?: (
 		command: string,
 		args: readonly string[],
@@ -53,10 +61,16 @@ export interface JavaScriptProcessWorker extends WorkerLike {
 	readonly pid?: number;
 }
 
-/**
- * The runtime that runs the kernel child: the host's own runtime (bun when senpi runs on Bun, node otherwise), taken
- * from the host's executable when that is the runtime itself, else found on PATH, the host's runtime first.
- */
+// Only the running Bun executable with an embedded entry can re-enter as Bun. A non-runtime basename alone
+// is not enough: launching an arbitrary application with process-entry.js could start another agent.
+function isCompiledBunHost(execPath: string): boolean {
+	if (execPath !== process.execPath || process.versions.bun === undefined) return false;
+	const bun: unknown = Reflect.get(globalThis, "Bun");
+	if (typeof bun !== "object" || bun === null || !("main" in bun) || typeof bun.main !== "string") return false;
+	return /^(?:\/\$bunfs\/|[A-Za-z]:[\\/]~BUN[\\/])/.test(bun.main);
+}
+
+/** Prefer a native runtime host, then installed runtimes on PATH, then the compiled host's own Bun. */
 export function resolveJavaScriptProcessCommand(
 	searchPath: string | undefined,
 	platform: NodeJS.Platform = process.platform,
@@ -66,8 +80,8 @@ export function resolveJavaScriptProcessCommand(
 	const candidates = hostRuntime === "bun" ? ["bun", "node"] : ["node", "bun"];
 	const extensions = platform === "win32" ? [".exe", ".cmd", ".bat", ""] : [""];
 	if (runtimeNameOf(execPath) !== undefined && isExecutable(execPath)) return execPath;
-	const pathValue = searchPath ?? process.env.PATH ?? "";
-	if (pathValue.trim().length === 0) throw new JavaScriptProcessRuntimeUnavailableError(hostRuntime, "");
+	const path = searchPath ?? process.env.PATH ?? "";
+	const pathValue = path.trim().length === 0 ? "" : path;
 	const directories = pathValue.split(platform === "win32" ? ";" : ":").filter((directory) => directory.length > 0);
 	for (const name of candidates) {
 		for (const directory of directories) {
@@ -77,6 +91,7 @@ export function resolveJavaScriptProcessCommand(
 			}
 		}
 	}
+	if (isCompiledBunHost(execPath) && isExecutable(execPath)) return execPath;
 	throw new JavaScriptProcessRuntimeUnavailableError(hostRuntime, pathValue);
 }
 
@@ -99,12 +114,6 @@ export function processRuntimeInfo(searchPath: string | undefined): EvalRuntimeI
 	return { name, version, path: command, isolation: "process" };
 }
 
-/** "bun" or "node" from an executable path; undefined for anything else (a compiled senpi binary, for one). */
-export function runtimeNameOf(command: string): "bun" | "node" | undefined {
-	const name = basename(command).replace(/\.(exe|cmd|bat)$/i, "");
-	return name === "bun" || name === "node" ? name : undefined;
-}
-
 function isExecutable(path: string): boolean {
 	try {
 		accessSync(path, constants.X_OK);
@@ -121,13 +130,33 @@ function isExecutable(path: string): boolean {
 	}
 }
 
+// Match the embedded file URL root, not an ordinary file with "~BUN" somewhere in its name.
+const EMBEDDED_MODULE_URL = /^file:\/\/\/(?:\$bunfs|[A-Za-z]:\/(?:~|%7E)BUN)\//;
+
+function processInit(message: Extract<HostToKernelMessage, { type: "init" }>, entry: URL, bundledBun: boolean) {
+	const guard = message.killGuard;
+	return {
+		...message,
+		// Deleting process.env alone leaves Bun.spawn's OS environment intact. The init removal also
+		// pins the cell's child environment, so launching the application again runs it, not Bun.
+		...(bundledBun ? { removedEnv: [...(message.removedEnv ?? []), "BUN_BE_BUN"] } : {}),
+		// Only a thread can import the host's embedded judge. Every separate runtime (even user Bun)
+		// needs the physical sibling of the process entry, never a module resolved from the cell cwd.
+		...(guard && isCompiledBunHost(process.execPath) && EMBEDDED_MODULE_URL.test(guard.moduleUrl)
+			? { killGuard: { ...guard, moduleUrl: new URL("./kill-guard.mjs", entry).href } }
+			: {}),
+	};
+}
+
 export function spawnProcessWorker(url: URL, options: JavaScriptProcessWorkerOptions): JavaScriptProcessWorker {
 	const command = resolveJavaScriptProcessCommand(options.searchPath, process.platform, undefined, options.execPath);
-	const isBun = runtimeNameOf(command) === "bun";
-	const args = isBun ? [fileURLToPath(url)] : ["--experimental-strip-types", fileURLToPath(url)];
+	const runtime = runtimeNameOf(command);
+	const bundledBun = runtime === undefined;
+	const args = runtime === "node" ? ["--experimental-strip-types", fileURLToPath(url)] : [fileURLToPath(url)];
 	const env: NodeJS.ProcessEnv = {
-		...process.env,
+		...(options.inheritedEnv?.() ?? process.env),
 		...options.env,
+		...(bundledBun ? { BUN_BE_BUN: "1" } : {}),
 		SENPI_CODEMODE_PROCESS_CWD: options.cwd,
 		SENPI_CODEMODE_PROCESS_POOL_WIDTH: String(options.parallelPoolWidth),
 	};
@@ -135,6 +164,7 @@ export function spawnProcessWorker(url: URL, options: JavaScriptProcessWorkerOpt
 		options.spawn === undefined
 			? spawnSubprocess(undefined, { command, args, cwd: options.cwd, env })
 			: options.spawn(command, args, { cwd: options.cwd, env });
+	attestKernelChild(options.attestSpawn, child);
 	const messageHandlers = new Set<(message: KernelToHostMessage) => void>();
 	const errorHandlers = new Set<(error: Error) => void>();
 	const frameToken = randomBytes(16).toString("hex");
@@ -202,7 +232,8 @@ export function spawnProcessWorker(url: URL, options: JavaScriptProcessWorkerOpt
 			return child.pid;
 		},
 		postMessage(message) {
-			subprocess.send(`${JSON.stringify(message)}\n`);
+			const frame = message.type === "init" ? processInit(message, url, bundledBun) : message;
+			subprocess.send(`${JSON.stringify(frame)}\n`);
 		},
 		onMessage(handler) {
 			messageHandlers.add(handler);

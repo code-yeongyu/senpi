@@ -1,3 +1,4 @@
+import type { ImageContent } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext, ExtensionUIDialogOptions, QuestionCancelOrigin } from "../../types.ts";
 import type { PendingQuestion } from "./pending.ts";
 import type { QuestionRequest, QuestionResponse } from "./schema.ts";
@@ -20,6 +21,8 @@ export interface PendingQuestionEntry {
 	detach(): void;
 	rebind(pi: ExtensionAPI, ctx: ExtensionContext, state: AskUserState): void;
 	reattach(): void;
+	/** Settles a blocking question with a message the user submitted; false when it cannot. */
+	answerWithMessage(text: string, images?: ImageContent[]): boolean;
 }
 const sessions = new Map<string, Map<string, PendingQuestionEntry>>();
 type QueuedOutcome = (pi: ExtensionAPI, ctx: ExtensionContext) => void;
@@ -40,6 +43,11 @@ export function deliverQueuedQuestionOutcomes(sessionId: string, pi: ExtensionAP
 export function getPendingQuestions(sessionId: string): readonly PendingQuestionEntry[] {
 	return [...(sessions.get(sessionId)?.values() ?? [])];
 }
+
+/** Whether a question the agent is blocked on waits in this session: the only one a submitted message can answer. */
+export function hasBlockingQuestion(sessionId: string): boolean {
+	return getPendingQuestions(sessionId).some((entry) => entry.request.waitForAnswer);
+}
 export function registerPendingQuestion(sessionId: string, entry: PendingQuestionEntry): () => void {
 	let entries = sessions.get(sessionId);
 	if (!entries) {
@@ -52,4 +60,19 @@ export function registerPendingQuestion(sessionId: string, entry: PendingQuestio
 		entries.delete(entry.request.requestId);
 		if (entries.size === 0) sessions.delete(sessionId);
 	};
+}
+
+/** Sessions whose blocking, gating question was open when the previous process ended, until that question is settled. */
+const restoredAnswers = new Map<string, Promise<boolean>>();
+
+/** `settled` tells whether the question ended with an outcome; the session closing over it is none. */
+export function awaitRestoredAnswer(sessionId: string, settled: Promise<boolean>): void {
+	const waiting = settled.finally(() => {
+		if (restoredAnswers.get(sessionId) === waiting) restoredAnswers.delete(sessionId);
+	});
+	restoredAnswers.set(sessionId, waiting);
+}
+
+export function restoredAnswer(sessionId: string): Promise<boolean> | undefined {
+	return restoredAnswers.get(sessionId);
 }

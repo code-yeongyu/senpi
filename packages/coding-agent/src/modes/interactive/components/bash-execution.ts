@@ -3,12 +3,8 @@
  */
 
 import { Container, Loader, nextRenderRevision, Spacer, Text, type TUI } from "@earendil-works/pi-tui";
-import {
-	DEFAULT_MAX_BYTES,
-	DEFAULT_MAX_LINES,
-	type TruncationResult,
-	truncateTail,
-} from "../../../core/tools/truncate.ts";
+import { BashOutputTail } from "../../../core/bash-output-tail.ts";
+import { type TruncationResult, truncateTail } from "../../../core/tools/truncate.ts";
 import { stripAnsi } from "../../../utils/ansi.ts";
 import { highlightCode, theme } from "../theme/theme.ts";
 import { DynamicBorder } from "./dynamic-border.ts";
@@ -28,13 +24,15 @@ function formatCommandHeader(command: string, colorKey: "bashMode" | "dim"): str
 	return prefix + commandDisplay;
 }
 
-export class BashExecutionComponent extends Container {
+/** The built-in transcript displays the tail. The session owns the command result and its spill. */
+export class BashExecutionView extends Container {
 	private command: string;
-	private outputLines: string[] = [];
+	private readonly tail = new BashOutputTail();
+	private displayed: Pick<TruncationResult, "content" | "truncated"> | undefined = { content: "", truncated: false };
 	private status: "running" | "complete" | "cancelled" | "error" = "running";
 	private exitCode: number | undefined = undefined;
 	private loader: Loader;
-	private truncationResult?: TruncationResult;
+	private executionTruncated = false;
 	private fullOutputPath?: string;
 	private expanded = false;
 	private contentContainer: Container;
@@ -97,17 +95,19 @@ export class BashExecutionComponent extends Container {
 		// Note: binary data is already sanitized in tui-renderer.ts executeBashCommand
 		const clean = stripAnsi(chunk).replace(/\r\n/g, "\n").replace(/\r/g, "\n");
 
-		// Append to output lines
-		const newLines = clean.split("\n");
-		if (this.outputLines.length > 0 && newLines.length > 0) {
-			// Append first chunk to last line (incomplete line continuation)
-			this.outputLines[this.outputLines.length - 1] += newLines[0];
-			this.outputLines.push(...newLines.slice(1));
-		} else {
-			this.outputLines.push(...newLines);
-		}
+		this.appendCleanOutput(clean);
+	}
 
-		this.updateDisplay();
+	protected appendCleanOutput(clean: string): void {
+		this.tail.append(clean);
+		this.displayed = undefined;
+		this.bumpRenderRevision();
+	}
+
+	override render(width: number): string[] {
+		// Many callbacks can arrive before the next frame.
+		if (!this.displayed) this.updateDisplay();
+		return super.render(width);
 	}
 
 	setComplete(
@@ -122,7 +122,7 @@ export class BashExecutionComponent extends Container {
 			: exitCode !== 0 && exitCode !== undefined && exitCode !== null
 				? "error"
 				: "complete";
-		this.truncationResult = truncationResult;
+		this.executionTruncated = truncationResult?.truncated === true;
 		this.fullOutputPath = fullOutputPath;
 
 		// Stop loader
@@ -132,12 +132,7 @@ export class BashExecutionComponent extends Container {
 	}
 
 	private updateDisplay(): void {
-		// Apply truncation for LLM context limits (same limits as bash tool)
-		const fullOutput = this.outputLines.join("\n");
-		const contextTruncation = truncateTail(fullOutput, {
-			maxLines: DEFAULT_MAX_LINES,
-			maxBytes: DEFAULT_MAX_BYTES,
-		});
+		const contextTruncation = (this.displayed ??= truncateTail(this.tail.text()));
 
 		// Get the lines to potentially display (after context truncation)
 		const availableLines = contextTruncation.content ? contextTruncation.content.split("\n") : [];
@@ -211,7 +206,7 @@ export class BashExecutionComponent extends Container {
 			}
 
 			// Add truncation warning (context truncation, not preview truncation)
-			const wasTruncated = this.truncationResult?.truncated || contextTruncation.truncated;
+			const wasTruncated = this.executionTruncated || contextTruncation.truncated;
 			if (wasTruncated && this.fullOutputPath) {
 				statusParts.push(theme.fg("warning", `Output truncated. Full output: ${this.fullOutputPath}`));
 			}
@@ -223,16 +218,23 @@ export class BashExecutionComponent extends Container {
 	}
 
 	/**
-	 * Get the raw output for creating BashExecutionMessage.
-	 */
-	getOutput(): string {
-		return this.outputLines.join("\n");
-	}
-
-	/**
 	 * Get the command that was executed.
 	 */
 	getCommand(): string {
 		return this.command;
+	}
+}
+
+/** Public component for callers that also need the complete normalized command output. */
+export class BashExecutionComponent extends BashExecutionView {
+	private readonly chunks: string[] = [];
+
+	protected override appendCleanOutput(clean: string): void {
+		if (clean) this.chunks.push(clean);
+		super.appendCleanOutput(clean);
+	}
+
+	getOutput(): string {
+		return this.chunks.join("");
 	}
 }

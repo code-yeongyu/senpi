@@ -150,11 +150,13 @@ export function buildBaseOptions(
 		transport: options?.transport,
 		cacheRetention: options?.cacheRetention ?? model.cacheRetention,
 		sessionId: options?.sessionId,
+		sessionAffinityKey: options?.sessionAffinityKey,
 		headers: options?.headers,
 		extraBody: options?.extraBody,
 		onPayload: options?.onPayload,
 		onResponse: options?.onResponse,
 		onProviderStreamEvent: options?.onProviderStreamEvent,
+		onTransportActivity: options?.onTransportActivity,
 		timeoutMs: options?.timeoutMs,
 		websocketConnectTimeoutMs: options?.websocketConnectTimeoutMs,
 		maxRetries: options?.maxRetries,
@@ -171,8 +173,10 @@ export const DEFAULT_THINKING_BUDGETS: ThinkingBudgets = {
 	high: 16384,
 };
 
-export function clampReasoning(effort: ThinkingLevel | undefined): Exclude<ThinkingLevel, "xhigh" | "max"> | undefined {
-	if (effort === "xhigh" || effort === "max") return "high";
+export function clampReasoning(
+	effort: ThinkingLevel | undefined,
+): Exclude<ThinkingLevel, "xhigh" | "max" | "persistent"> | undefined {
+	if (effort === "xhigh" || effort === "max" || effort === "persistent") return "high";
 	return effort;
 }
 
@@ -185,8 +189,8 @@ export function clampReasoning(effort: ThinkingLevel | undefined): Exclude<Think
 export function clampMaxForOpenAI(
 	effort: ThinkingLevel | undefined,
 	xhighSupported: boolean,
-): Exclude<ThinkingLevel, "max"> | undefined {
-	if (effort === "max") return xhighSupported ? "xhigh" : "high";
+): Exclude<ThinkingLevel, "max" | "persistent"> | undefined {
+	if (effort === "max" || effort === "persistent") return xhighSupported ? "xhigh" : "high";
 	return effort;
 }
 

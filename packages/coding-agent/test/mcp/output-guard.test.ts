@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ENV_AGENT_DIR } from "../../src/config.ts";
 import { applyMcpOutputGuard } from "../../src/core/extensions/builtin/mcp/guard/output-guard.ts";
 import { getMcpService, resetMcpServiceForTests } from "../../src/core/extensions/builtin/mcp/service.ts";
@@ -194,6 +194,35 @@ describe("MCP output guard", () => {
 		expect(preview).toContain("Warning: failed to write MCP output spill file");
 		expect(preview).toContain("MCP output truncated inline");
 		await expect(readdir(join(root.agentDir, "tmp", "mcp-out"))).rejects.toThrow();
+	});
+
+	it.each([
+		["ASCII", "a".repeat(131_072), "a".repeat(7_936)],
+		["ASCII that fills the budget exactly", "a".repeat(51_436), "a".repeat(8_172)],
+		["Korean", "가".repeat(100_000), "가".repeat(2_720)],
+		["an emoji split by the cut", `a${"😀".repeat(50_000)}b`, `a${"😀".repeat(2_000)}\ud83d`],
+	])("cuts a one-line result on the 256-character step below the preview budget: %s", async (_name, text, kept) => {
+		mcpRoot("one-line");
+
+		const result = await applyMcpOutputGuard([{ type: "text", text }], { server: "fx" });
+
+		const reply = result[0]?.type === "text" ? result[0].text : "";
+		expect(reply.split("\nPreview:\n")[1]).toBe(`${kept}\n[... truncated ...]`);
+	});
+
+	// Regression for #9639: every 256-character step used to copy and measure all the text that was left.
+	it("measures a large one-line result about once while cutting its preview", async () => {
+		mcpRoot("one-line-cost");
+		const text = "a".repeat(131_072);
+		const byteLength = vi.spyOn(Buffer, "byteLength");
+
+		try {
+			await applyMcpOutputGuard([{ type: "text", text }], { server: "fx" });
+			const measured = byteLength.mock.calls.reduce((sum, [value]) => sum + String(value).length, 0);
+			expect(measured).toBeLessThan(text.length * 2);
+		} finally {
+			byteLength.mockRestore();
+		}
 	});
 });
 

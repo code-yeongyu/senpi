@@ -14,10 +14,14 @@
  * session file is gone is dropped, never retried.
  */
 import { createHash } from "node:crypto";
+import { automountTriggerPathSync } from "@code-yeongyu/senpi-machine-ops";
+import { isTelemetryConsent, type TelemetryConsent } from "../../core/telemetry-consent.ts";
+import type { ThreadSettledBy } from "../../core/session-settled.ts";
 import { existsSync, renameSync } from "node:fs";
 import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import type { SessionRetryFallbackProfile } from "../../core/agent-session-runtime.ts";
+import { type SessionPersona, sessionPersonaError } from "../../core/session-persona.ts";
 import type { BrowserEngine } from "../../core/browser-engine.ts";
 import type { PromptSurface } from "../../core/dynamic-prompt/types.ts";
 import { parsePermissionPresetName } from "../../core/extensions/builtin/permission-system/cli.ts";
@@ -30,7 +34,9 @@ import {
 	sessionPromptSurfaceError,
 	sessionRetryFallbackError,
 } from "./rpc-input-validation.ts";
+import { type SessionEnv, sessionEnvShapeError } from "./session-caller-env.ts";
 import { applyContextPatch, type SessionContextOverlay } from "./session-context-patch.ts";
+import { isResidentWriter, type ResidentWriter } from "./host-handover-resident-writer.ts";
 
 export interface HandoverParkedEntry {
 	readonly sessionPath: string;
@@ -58,18 +64,53 @@ export interface HandoverParkedEntry {
 	readonly contextOverlay?: SessionContextOverlay;
 	readonly autoTitle?: boolean;
 	readonly retryFallback?: SessionRetryFallbackProfile;
+	/** The session's instructions and tool policy (omo#13057): a successor never reopens it with a wider tool surface. */
+	readonly persona?: SessionPersona;
+	/** The run asked for a designated answerer (senpi#7572): its successor reopens it with no answerer. The flag only. */
+	readonly designatedAnswerer?: true;
+	/** The session's own caller env (senpi#4381); it follows the session, never the generation's process. */
+	readonly sessionEnv?: SessionEnv;
+	/** The standing telemetry answer of the session's callers (senpi#7446); a reopen never grants by losing it. */
+	readonly telemetryConsent?: TelemetryConsent;
 	/**
 	 * The host instance that wrote the park. Its own reopen watch skips it: the park is for the NEXT
 	 * generation, and a host reopening what it just idle-parked races the client's reopen (senpi#3485).
 	 * Absent on entries an older generation wrote, which every reader treats as a predecessor's park.
 	 */
 	readonly parkedBy?: string;
+	/**
+	 * Present while the session is open on its host (senpi#6190); a park drops it. A successor reopens a stamped
+	 * entry only once that writer process is gone, so it never opens a session its live predecessor still holds.
+	 */
+	readonly residentWriter?: ResidentWriter;
+	/**
+	 * The session was loaded when the host that wrote this entry ended (senpi#7020): resident, parked by a handoff
+	 * drain, or parked by a clean stop. A successor reopens a live session as that host left it, releasing only the hold
+	 * the restart caused; an entry without it (an idle-sweep park, an unload, an older host) reopens dormant.
+	 */
+	readonly live?: true;
+	/**
+	 * What the session file said for its `list_sessions` row when the entry was written (senpi#7609): the row of a parked
+	 * session shows it, since no runtime is loaded to read the file. Read leniently; a malformed one is ignored.
+	 */
+	readonly listing?: ParkedListing;
 }
 
-const recordDir = (daemonDir: string): string => join(daemonDir, "handover-parked");
+/** The row fields only the session file knows: its name, archived flag and Done flag. */
+export interface ParkedListing {
+	readonly name?: string;
+	readonly archived: boolean;
+	readonly settled: boolean;
+	readonly settledBy?: ThreadSettledBy;
+}
+
+export const handoverParkedDir = (daemonDir: string): string => join(daemonDir, "handover-parked");
 
 const entryFile = (daemonDir: string, sessionPath: string): string =>
-	join(recordDir(daemonDir), `${createHash("sha256").update(sessionPath, "utf8").digest("hex").slice(0, 16)}.json`);
+	join(
+		handoverParkedDir(daemonDir),
+		`${createHash("sha256").update(sessionPath, "utf8").digest("hex").slice(0, 16)}.json`,
+	);
 
 let mutationChain: Promise<void> = Promise.resolve();
 
@@ -79,7 +120,7 @@ function enqueueMutation(mutation: () => Promise<void>): Promise<void> {
 	return next;
 }
 
-function isEntry(value: unknown): value is HandoverParkedEntry {
+export function isHandoverParkedEntry(value: unknown): value is HandoverParkedEntry {
 	if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
 	const record = value as Record<string, unknown>;
 	return (
@@ -88,6 +129,8 @@ function isEntry(value: unknown): value is HandoverParkedEntry {
 		(record.durableSessionId === undefined || typeof record.durableSessionId === "string") &&
 		(record.cwd === undefined || typeof record.cwd === "string") &&
 		(record.parkedBy === undefined || typeof record.parkedBy === "string") &&
+		(record.residentWriter === undefined || isResidentWriter(record.residentWriter)) &&
+		(record.live === undefined || record.live === true) &&
 		(record.thinkingLevel === undefined || typeof record.thinkingLevel === "string") &&
 		(record.permissionPreset === undefined ||
 			(typeof record.permissionPreset === "string" &&
@@ -99,6 +142,10 @@ function isEntry(value: unknown): value is HandoverParkedEntry {
 		(record.contextOverlay === undefined || !("refusal" in applyContextPatch(undefined, record.contextOverlay))) &&
 		sessionAutoTitleError(record.autoTitle) === undefined &&
 		sessionRetryFallbackError(record.retryFallback) === undefined &&
+		sessionPersonaError(record.persona) === undefined &&
+		(record.designatedAnswerer === undefined || record.designatedAnswerer === true) &&
+		sessionEnvShapeError(record.sessionEnv) === undefined &&
+		(record.telemetryConsent === undefined || isTelemetryConsent(record.telemetryConsent)) &&
 		(record.model === undefined ||
 			(typeof record.model === "object" &&
 				record.model !== null &&
@@ -108,7 +155,7 @@ function isEntry(value: unknown): value is HandoverParkedEntry {
 }
 
 async function writeEntryFile(daemonDir: string, entry: HandoverParkedEntry): Promise<void> {
-	await mkdir(recordDir(daemonDir), { recursive: true, mode: 0o700 });
+	await mkdir(handoverParkedDir(daemonDir), { recursive: true, mode: 0o700 });
 	const file = entryFile(daemonDir, entry.sessionPath);
 	const tmp = `${file}.${process.pid}.${Math.random().toString(16).slice(2, 10)}.tmp`;
 	await writeFile(tmp, `${JSON.stringify(entry, null, 2)}\n`, { mode: 0o600 });
@@ -119,31 +166,40 @@ export function recordHandoverParkedSession(daemonDir: string, entry: HandoverPa
 	return enqueueMutation(() => writeEntryFile(daemonDir, entry));
 }
 
+/** Revalidate one entry against its atomic file without reading every other park again. */
+export function readHandoverParkedSession(
+	daemonDir: string,
+	sessionPath: string,
+): Promise<HandoverParkedEntry | undefined> {
+	return readEntryFile(entryFile(daemonDir, sessionPath));
+}
+
+async function readEntryFile(file: string): Promise<HandoverParkedEntry | undefined> {
+	try {
+		const parsed: unknown = JSON.parse(await readFile(file, "utf8"));
+		// A different-version generation can write a well-formed entry this one does not recognize.
+		return isHandoverParkedEntry(parsed) ? parsed : undefined;
+	} catch (cause) {
+		// Writes are atomic. Only corrupt JSON is dropped: ENOENT can race a clear, and EMFILE/EACCES are transient.
+		if (cause instanceof SyntaxError) {
+			process.stderr.write(`senpi rpc handover-parked entry ${basename(file)} is corrupt; dropping it\n`);
+			await rm(file, { force: true });
+		}
+		return undefined;
+	}
+}
+
 export async function readHandoverParkedSessions(daemonDir: string): Promise<readonly HandoverParkedEntry[]> {
 	let names: string[];
 	try {
-		names = (await readdir(recordDir(daemonDir))).filter((name) => name.endsWith(".json"));
+		names = (await readdir(handoverParkedDir(daemonDir))).filter((name) => name.endsWith(".json"));
 	} catch {
 		return [];
 	}
 	const entries: HandoverParkedEntry[] = [];
 	for (const name of names) {
-		const file = join(recordDir(daemonDir), name);
-		try {
-			const parsed: unknown = JSON.parse(await readFile(file, "utf8"));
-			if (isEntry(parsed)) entries.push(parsed);
-			// A well-formed JSON value that fails the shape check is not corrupt: it may be an entry a
-			// different-version generation wrote (a rollback handover). Leave it alone.
-		} catch (cause) {
-			// Writes are atomic (renameSync), so a torn write cannot happen; only a genuinely corrupt
-			// payload (SyntaxError) is dropped. ENOENT is a normal race with a concurrent clear, and
-			// EMFILE/EACCES are transient - dropping an entry for any of those loses a retained session
-			// for good. On any of those, skip the entry and leave the file for the next read.
-			if (cause instanceof SyntaxError) {
-				process.stderr.write(`senpi rpc handover-parked entry ${name} is corrupt; dropping it\n`);
-				await rm(file, { force: true });
-			}
-		}
+		const entry = await readEntryFile(join(handoverParkedDir(daemonDir), name));
+		if (entry !== undefined) entries.push(entry);
 	}
 	return entries;
 }
@@ -152,7 +208,64 @@ export function clearHandoverParkedSession(daemonDir: string, sessionPath: strin
 	return enqueueMutation(() => rm(entryFile(daemonDir, sessionPath), { force: true }));
 }
 
+/**
+ * Clears an inherited entry after its reopen, unless the reopen re-recorded it as resident on
+ * `holder` (a retained session is recorded by the host it is open on, so the next start reopens it).
+ */
+export function clearInheritedParkedSession(
+	daemonDir: string,
+	sessionPath: string,
+	holder: string | undefined,
+): Promise<void> {
+	return enqueueMutation(async () => {
+		const file = entryFile(daemonDir, sessionPath);
+		if (holder !== undefined) {
+			const recorded: unknown = await readFile(file, "utf8").then(
+				(text) => JSON.parse(text),
+				() => undefined,
+			);
+			if (isHandoverParkedEntry(recorded) && recorded.parkedBy === holder) return;
+		}
+		await rm(file, { force: true });
+	});
+}
+
+/**
+ * senpi#7609: rewrites the inherited live park `read` as a plain park (no `live`, no `residentWriter`), the state an
+ * idle sweep leaves, so no later generation reopens it by itself. Resolves false, writing nothing, when the entry on
+ * disk is no longer exactly `read`: a client's open or close in between wins.
+ */
+export function parkWithoutWork(daemonDir: string, read: HandoverParkedEntry): Promise<boolean> {
+	let rewritten = false;
+	return enqueueMutation(async () => {
+		const recorded: unknown = await readFile(entryFile(daemonDir, read.sessionPath), "utf8")
+			.then((text): unknown => JSON.parse(text))
+			.catch(() => undefined);
+		if (JSON.stringify(recorded) !== JSON.stringify(read)) return;
+		const { live: _live, residentWriter: _writer, ...plain } = read;
+		await writeEntryFile(daemonDir, plain);
+		rewritten = true;
+	}).then(() => rewritten);
+}
+
+/**
+ * Clears the park `read` only while the entry on disk is still exactly `read`: an open that re-recorded the session in
+ * between (an explicit reopen of a retired session) keeps its new record (senpi#8094 review).
+ */
+export function clearParkedSessionIfUnchanged(daemonDir: string, read: HandoverParkedEntry): Promise<boolean> {
+	let cleared = false;
+	return enqueueMutation(async () => {
+		const file = entryFile(daemonDir, read.sessionPath);
+		const recorded: unknown = await readFile(file, "utf8")
+			.then((text): unknown => JSON.parse(text))
+			.catch(() => undefined);
+		if (JSON.stringify(recorded) !== JSON.stringify(read)) return;
+		await rm(file, { force: true });
+		cleared = true;
+	}).then(() => cleared);
+}
+
 export function dropHandoverParkedSessionIfFileGone(daemonDir: string, sessionPath: string): Promise<void> {
-	if (existsSync(sessionPath)) return Promise.resolve();
+	if (automountTriggerPathSync(sessionPath) === undefined && existsSync(sessionPath)) return Promise.resolve();
 	return clearHandoverParkedSession(daemonDir, sessionPath);
 }

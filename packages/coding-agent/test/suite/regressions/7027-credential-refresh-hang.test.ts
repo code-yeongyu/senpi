@@ -82,7 +82,11 @@ describe("issues #7027 and #7113 credential refresh hang", () => {
 		).resolves.toEqual({ type: "api_key", key: "secret" });
 
 		expect(runtime.getAvailableSnapshot().map((model) => model.id)).toContain(dynamicModel.id);
-		expect(await credentials.read(provider.id)).toEqual({ type: "api_key", key: "secret" });
+		expect(await credentials.read(provider.id)).toEqual({
+			type: "api_key",
+			key: "secret",
+			loginId: expect.any(String),
+		});
 		await expect(stalledRefresh).resolves.toMatchObject({ aborted: false });
 	});
 
@@ -183,10 +187,9 @@ describe("post-login model discovery", () => {
 	}
 
 	it.each([
-		{ models: ["fast", "balanced"], selected: "balanced" },
+		{ models: ["fast", defaultModelPerProvider.radius], selected: defaultModelPerProvider.radius },
 		{ models: ["fast", "powerful"], selected: "fast" },
 	])("selects $selected from the refreshed catalog $models", async ({ models, selected }) => {
-		expect(defaultModelPerProvider.radius).toBe("balanced");
 		const login = await startLogin();
 		await login.discover(models);
 		// The fork's AgentSession.setModel(model, origin) persists by default where upstream passes an
@@ -208,7 +211,7 @@ describe("post-login model discovery", () => {
 	it("preserves a model selected during refresh", async () => {
 		const login = await startLogin();
 		login.currentModel.mockReturnValue(harness!.getModel());
-		await login.discover(["fast", "balanced"]);
+		await login.discover(["fast", defaultModelPerProvider.radius]);
 		expect(login.setModel).not.toHaveBeenCalled();
 		expect(login.showError).not.toHaveBeenCalled();
 	});

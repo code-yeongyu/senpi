@@ -60,7 +60,7 @@ function isValidProviderSignature(sig: unknown, providerIsGoogle: boolean): sig 
 	return !providerIsGoogle || (sig.length % 4 === 0 && base64SignaturePattern.test(sig));
 }
 
-function hasSafeAssistantContent(content: unknown, providerIsGoogle: boolean): boolean {
+function hasSafeAssistantContent(content: unknown, providerIsGoogle: boolean, api: string): boolean {
 	if (!Array.isArray(content)) return false;
 	for (const block of content) {
 		if (!isRecord(block) || typeof block.type !== "string") return false;
@@ -105,6 +105,13 @@ function hasSafeAssistantContent(content: unknown, providerIsGoogle: boolean): b
 				) {
 					return false;
 				}
+				if (
+					block.openAICompletionsGoogleThoughtSignature !== undefined &&
+					(api !== "openai-completions" ||
+						!isValidProviderSignature(block.openAICompletionsGoogleThoughtSignature, true))
+				) {
+					return false;
+				}
 				break;
 			default:
 				return false;
@@ -142,7 +149,7 @@ function hasSafeAssistantEnvelope(message: Record<string, unknown>): boolean {
 		(message.diagnostics === undefined || Array.isArray(message.diagnostics)) &&
 		(message.errorMessage === undefined || typeof message.errorMessage === "string") &&
 		(message.rawStopReason === undefined || typeof message.rawStopReason === "string") &&
-		hasSafeAssistantContent(message.content, providerIsGoogle)
+		hasSafeAssistantContent(message.content, providerIsGoogle, message.api)
 	);
 }
 
@@ -161,6 +168,19 @@ function hasSafeToolResultEnvelope(message: Record<string, unknown>): boolean {
 	);
 }
 
+/** Reasoning-effort values a `configuration_update` entry can carry: the producer (`appendConfigurationUpdate`) writes a ThinkingLevel. */
+const CONFIGURATION_UPDATE_EFFORTS = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max", "persistent"]);
+
+function hasSafeConfigurationUpdate(message: Record<string, unknown>): boolean {
+	return (
+		typeof message.effort === "string" &&
+		CONFIGURATION_UPDATE_EFFORTS.has(message.effort) &&
+		Array.isArray(message.content) &&
+		message.content.length === 0 &&
+		isFiniteNumber(message.timestamp)
+	);
+}
+
 /** Reject any retained message that cannot be safely replayed through normalized provider conversion. */
 export function hasUnsafeRetainedContent(messages: AgentMessage[]): boolean {
 	for (const value of messages as unknown[]) {
@@ -174,6 +194,11 @@ export function hasUnsafeRetainedContent(messages: AgentMessage[]): boolean {
 				break;
 			case "toolResult":
 				if (!hasSafeToolResultEnvelope(value)) return true;
+				break;
+			case "configurationUpdate":
+				// A reasoning-effort change is a valid runtime message: normal request
+				// conversion accepts it, so a bounded one is replay-safe (senpi#8566).
+				if (!hasSafeConfigurationUpdate(value)) return true;
 				break;
 			case "custom":
 				if (

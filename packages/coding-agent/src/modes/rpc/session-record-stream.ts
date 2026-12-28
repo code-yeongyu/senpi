@@ -2,29 +2,33 @@
  * The one projection of a session's events into RPC records: invocation metadata and `agent_end` go through
  * client-message correlation; `queue_update` entries lose their host-minted ids; model and thinking changes
  * carry the selection provenance; an aborted `agent_end` names its abort source and the client that aborted
- * (`abortedBy`), and a deadline-stopped one its `deadline`; `session_abort` names the client that aborted. A
+ * (`abortedBy`), and a deadline-stopped one its `deadline`; `session_abort` names the client that aborted; an
+ * assistant `message_end` carries its reply's handoff blocks as `handoffs` (senpi#4077). A
  * host connection and a terminal control endpoint both stream a session through this, so an attached client
  * reads the same records from either.
  */
 import type { AgentAbortSource } from "../../core/agent-abort-provenance.ts";
-import type { AgentSession } from "../../core/agent-session.ts";
+import type { AgentSession, AgentSessionEventListener } from "../../core/agent-session.ts";
+import { withHandoffs } from "../json-event.ts";
 import { clientFacingIdentity } from "./client-admission-record.ts";
 import { ClientAdmissions } from "./client-admissions.ts";
 import { ClientMessageEvents } from "./client-message-events.ts";
+import { observeLifecycle } from "./lifecycle-delivery.ts";
 import type { RpcCommandInvocationEvent, RpcSkillInvocationEvent } from "./rpc-types.ts";
 
-/** Subscribes `output` to the session's records; returns the unsubscribe. */
+/** Subscribes `output` to the session's records (from `source`, by default `session.subscribe`); returns the unsubscribe. */
 export function subscribeSessionRecords(
 	session: AgentSession,
 	output: (record: object) => void,
 	onAbortSource: (source: AgentAbortSource) => void = () => {},
+	source: (listener: AgentSessionEventListener) => () => void = (listener) => session.subscribe(listener),
 ): () => void {
 	const correlatedEvents = new ClientMessageEvents(output, () => ClientAdmissions.forSession(session).hasIdentities);
-	return session.subscribe((event) => {
+	return source((event) => {
 		if (event.type === "session_lifecycle") {
 			// The connection adds the routing handle; classic stdio has no envelope.
 			const { sessionId: _sessionId, ...record } = event;
-			output(record);
+			output({ ...record, lifecycle: observeLifecycle(event.lifecycle) });
 			return;
 		}
 		if (event.type === "skill_invocation") {
@@ -62,6 +66,10 @@ export function subscribeSessionRecords(
 				...(abortedBy === undefined ? {} : { abortedBy }),
 				...(deadline === undefined ? {} : { deadline }),
 			});
+			return;
+		}
+		if (event.type === "message_end") {
+			correlatedEvents.accept(withHandoffs(event));
 			return;
 		}
 		if (event.type === "session_abort") {

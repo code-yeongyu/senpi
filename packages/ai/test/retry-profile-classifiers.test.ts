@@ -112,6 +112,8 @@ describe("classifySenpiAssistantFailure", () => {
 		["nvidia nim ResourceExhausted", nvidiaNIMResourceExhaustedMessage, true],
 		["bun fetch socket drop", bunFetchSocketClosedMessage, true],
 		["openai responses early EOF", openAIResponsesEarlyEofMessage, true],
+		["gemini MALFORMED_RESPONSE finish", "Provider stopped with: MALFORMED_RESPONSE", true],
+		["gemini MALFORMED_FUNCTION_CALL finish", "Provider stopped with: MALFORMED_FUNCTION_CALL", false],
 		["wrapped DNS lookup failure", wrappedDnsLookupError, true],
 		["anthropic orphan server-tool 400", anthropicOrphanServerToolMessage, true],
 		["gateway streaming-index replay rejection", gatewayStreamingIndexReplayRejectionMessage, true],
@@ -152,7 +154,7 @@ describe("classifySenpiAssistantFailure", () => {
 		expect(classifySenpiAssistantFailure(failure)).toEqual({ verdict: "terminal" });
 	});
 
-	describe("structured status consulted only when the regexes are unknown", () => {
+	describe("structured HTTP status", () => {
 		const opaqueFailure = (extra: Partial<RetryFailure>): RetryFailure => ({
 			origin: "senpi-assistant-test",
 			kind: "http-status",
@@ -173,6 +175,14 @@ describe("classifySenpiAssistantFailure", () => {
 			const failure = opaqueFailure({ statusCode: 429 });
 			expect(isRetryableErrorMessage(failure.message)).toBe(false);
 			expect(classifySenpiAssistantFailure(failure)).toEqual({ verdict: "rate-limited" });
+		});
+
+		it("does not treat a 400 quoting a 408 response as a timeout", () => {
+			const failure = opaqueFailure({
+				statusCode: 400,
+				message: "Expected a status other than HTTP 408 Request Timeout",
+			});
+			expect(classifySenpiAssistantFailure(failure)).toEqual({ verdict: "terminal" });
 		});
 
 		it("keeps 529 retryable for an opaque message", () => {

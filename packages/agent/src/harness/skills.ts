@@ -70,7 +70,15 @@ export async function loadSkills(
 		}
 		const rootInfo = rootInfoResult.value;
 		if ((await resolveKind(env, rootInfo, diagnostics, context)) !== "directory") continue;
-		const result = await loadSkillsFromDirInternal(env, rootInfo.path, true, ignore(), rootInfo.path, context);
+		const result = await loadSkillsFromDirInternal(
+			env,
+			rootInfo.path,
+			true,
+			ignore(),
+			rootInfo.path,
+			context,
+			new Set<string>(),
+		);
 		skills.push(...result.skills);
 		diagnostics.push(...result.diagnostics);
 	}
@@ -114,6 +122,7 @@ async function loadSkillsFromDirInternal(
 	ignoreMatcher: IgnoreMatcher,
 	rootDir: string,
 	context: Context,
+	ancestry: ReadonlySet<string>,
 ): Promise<{ skills: Skill[]; diagnostics: SkillDiagnostic[] }> {
 	const skills: Skill[] = [];
 	const diagnostics: SkillDiagnostic[] = [];
@@ -132,6 +141,14 @@ async function loadSkillsFromDirInternal(
 	}
 	const dirInfo = dirInfoResult.value;
 	if ((await resolveKind(env, dirInfo, diagnostics, context)) !== "directory") return { skills, diagnostics };
+
+	// A linked folder pointing at one of its own ancestors resolves to a canonical path already
+	// on the walk stack; recursing there would loop until the path limit (senpi#5102).
+	const canonicalResult = await env.canonicalPath(dir, context);
+	const canonical = canonicalResult.ok ? canonicalResult.value : dir;
+	if (ancestry.has(canonical)) return { skills, diagnostics };
+	const descendants = new Set(ancestry);
+	descendants.add(canonical);
 
 	await addIgnoreRules(env, ignoreMatcher, dir, rootDir, diagnostics, context);
 
@@ -162,12 +179,23 @@ async function loadSkillsFromDirInternal(
 		const kind = await resolveKind(env, entry, diagnostics, context);
 		if (!kind) continue;
 
+		// A linked entry belongs to another tree: the ignore files above it neither hide it nor reach into it,
+		// while a linked directory's own ignore files still apply inside it (senpi#5060, senpi#5069).
+		const isLink = entry.kind === "symlink";
 		const relPath = relativeEnvPath(rootDir, fullPath);
 		const ignorePath = kind === "directory" ? `${relPath}/` : relPath;
-		if (ignoreMatcher.ignores(ignorePath)) continue;
+		if (!isLink && ignoreMatcher.ignores(ignorePath)) continue;
 
 		if (kind === "directory") {
-			const result = await loadSkillsFromDirInternal(env, fullPath, false, ignoreMatcher, rootDir, context);
+			const result = await loadSkillsFromDirInternal(
+				env,
+				fullPath,
+				false,
+				isLink ? ignore() : ignoreMatcher,
+				rootDir,
+				context,
+				descendants,
+			);
 			skills.push(...result.skills);
 			diagnostics.push(...result.diagnostics);
 			continue;

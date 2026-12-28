@@ -9,7 +9,14 @@ import {
 } from "../../src/core/extensions/builtin/mcp/reconnect.ts";
 import { getMcpService, resetMcpServiceForTests } from "../../src/core/extensions/builtin/mcp/service.ts";
 import type { ExtensionToolContext } from "../../src/core/extensions/types.ts";
-import { delay, readNumberFile, readNumberFileOrZero, serverConfig, waitFor } from "./fixtures/reconnect.ts";
+import {
+	delay,
+	readNumberFile,
+	readNumberFileOrZero,
+	serverConfig,
+	waitFor,
+	waitForReconnect,
+} from "./fixtures/reconnect.ts";
 import {
 	attach,
 	awaitMcpToolRegistration,
@@ -41,7 +48,7 @@ function mcpRoot(slug: string): TestRoot {
 }
 
 describe("MCP auto reconnect", () => {
-	it("schedules jittered reconnect timers inside the expected backoff bound", async () => {
+	function scheduledReconnect() {
 		vi.useFakeTimers();
 		const root = mcpRoot("jitter");
 		const connection = new ServerConnection({
@@ -49,25 +56,47 @@ describe("MCP auto reconnect", () => {
 			logger: createMcpLogger("jitter", { logDir: root.agentDir }),
 			serverName: "jitter",
 		});
-		let attempts = 0;
+		const attempts: number[] = [];
 		configureMcpReconnect({
 			connection,
 			logger: createMcpLogger("jitter-reconnect", { logDir: root.agentDir }),
 			random: () => 0.5,
 			reconnect: async () => {
-				attempts += 1;
+				attempts.push(connection.generation);
 			},
 		});
-
+		cleanupTasks.push(async () => disposeMcpReconnect(connection));
 		connection.markDegraded(new Error("closed"));
+		return { connection, attempts };
+	}
 
+	it("schedules jittered reconnect timers inside the expected backoff bound", async () => {
+		const { connection, attempts } = scheduledReconnect();
 		expect(getMcpReconnectDebugSnapshot(connection).timerHasRef).toBe(false);
 		await vi.advanceTimersByTimeAsync(249);
-		expect(attempts).toBe(0);
+		expect(attempts).toHaveLength(0);
 		await vi.advanceTimersByTimeAsync(1);
-		expect(attempts).toBe(1);
+		expect(attempts).toEqual([connection.generation]);
+	});
 
-		disposeMcpReconnect(connection);
+	it("gives the replacement its own backoff when it fails before the old timer fires", async () => {
+		const { connection, attempts } = scheduledReconnect();
+		await vi.advanceTimersByTimeAsync(100);
+		await connection.bumpGeneration();
+		connection.markDegraded(new Error("retry failed"));
+
+		await vi.advanceTimersByTimeAsync(249);
+		expect(attempts).toHaveLength(0);
+		await vi.advanceTimersByTimeAsync(1);
+		expect(attempts).toEqual([connection.generation]);
+	});
+
+	it("leaves a suspended connection alone when its previous retry comes due", async () => {
+		const { connection, attempts } = scheduledReconnect();
+		connection.markSuspended(new Error("session expired twice"));
+
+		await vi.advanceTimersByTimeAsync(250);
+		expect(attempts).toHaveLength(0);
 	});
 
 	it("reconnects after an unexpected close with jittered backoff", async () => {
@@ -78,6 +107,9 @@ describe("MCP auto reconnect", () => {
 		await attach(root, pi);
 		await awaitMcpToolRegistration("fx");
 		const tool = registeredTool(pi, "mcp_fx_tool_1");
+		const connection = getMcpService().getConnection("fx");
+		if (connection === undefined) throw new Error("missing fx connection");
+		const recovered = waitForReconnect(connection);
 
 		const first = await tool.execute(
 			"tc-first",
@@ -86,9 +118,7 @@ describe("MCP auto reconnect", () => {
 			undefined,
 			testContext() as ExtensionToolContext,
 		);
-		await waitFor(
-			() => getMcpService().getConnection("fx")?.state === "connected" && readNumberFile(counterFile) >= 2,
-		);
+		await recovered;
 
 		expect(textContent(first)).toBe("fixture tool_1 value=first mode=alpha");
 		expect(readNumberFile(counterFile)).toBe(2);
@@ -108,9 +138,10 @@ describe("MCP auto reconnect", () => {
 		await waitFor(() => getMcpService().getConnection("fx")?.state === "suspended", 20_000);
 		await delay(500);
 
-		// Each attempt spawns twice: the child dies on the discovery probe, so the legacy handshake gets a fresh
-		// process (senpi#3304). The breaker bound is on attempts, asserted through reconnectCount below.
-		expect(readNumberFile(counterFile)).toBeLessThanOrEqual(12);
+		// The first attempt spawns twice: the child dies on the discovery probe, so the legacy handshake gets a fresh
+		// process (senpi#3304). Each reconnect spawns once, and one diagnostic rerun may follow when the child's stderr
+		// arrives late (senpi#4377). The breaker bound is on attempts, asserted through reconnectCount below.
+		expect(readNumberFile(counterFile)).toBeLessThanOrEqual(8);
 		expect(getMcpService().getServerSnapshots()).toMatchObject([
 			{
 				name: "fx",

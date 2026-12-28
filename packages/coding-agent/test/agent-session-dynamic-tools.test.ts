@@ -1,7 +1,6 @@
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { getModel } from "@earendil-works/pi-ai/compat";
 import { Type } from "typebox";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DefaultResourceLoader } from "../src/core/resource-loader.ts";
@@ -9,6 +8,7 @@ import { createAgentSession } from "../src/core/sdk.ts";
 import { SessionManager } from "../src/core/session-manager.ts";
 import { SettingsManager } from "../src/core/settings-manager.ts";
 import { createBashTool } from "../src/core/tools/bash.ts";
+import { catalogModel } from "../../ai/test/catalog-model.ts";
 
 describe("AgentSession dynamic tool registration", () => {
 	let tempDir: string;
@@ -61,7 +61,7 @@ describe("AgentSession dynamic tool registration", () => {
 		});
 		await resourceLoader.reload();
 
-		const model = getModel("anthropic", "claude-sonnet-4-5")!;
+		const model = catalogModel("anthropic", "anthropic-messages");
 		const { session } = await createAgentSession({
 			cwd: tempDir,
 			agentDir,
@@ -75,9 +75,7 @@ describe("AgentSession dynamic tool registration", () => {
 		// Eval-only routing keeps `bash` out of the model-visible tool array; it stays
 		// reachable through the registry, which is the path an eval cell uses.
 		const bashTool = session.getRegisteredTool("bash")!;
-		expect(session.systemPrompt).toContain(
-			"You can inspect PI_* environment variables for current model and session details.",
-		);
+		expect(session.systemPrompt).toContain("PI_* env vars = current model + session details.");
 		await bashTool.execute("bash-env", { command: "printf ok" });
 		expect(sessionEnv).toMatchObject({
 			PI_SESSION_ID: session.sessionId,
@@ -110,6 +108,14 @@ describe("AgentSession dynamic tool registration", () => {
 				(pi) => {
 					pi.on("session_start", () => {
 						pi.registerTool({
+							name: "bare_tool",
+							label: "Bare Tool",
+							description: "",
+							promptSnippet: "Run bare test behavior",
+							parameters: Type.Object({}),
+							execute: async () => ({ content: [{ type: "text", text: "ok" }], details: {} }),
+						});
+						pi.registerTool({
 							name: "dynamic_tool",
 							label: "Dynamic Tool",
 							description: "Tool registered from session_start",
@@ -130,7 +136,7 @@ describe("AgentSession dynamic tool registration", () => {
 		const { session } = await createAgentSession({
 			cwd: tempDir,
 			agentDir,
-			model: getModel("anthropic", "claude-sonnet-4-5")!,
+			model: catalogModel("anthropic", "anthropic-messages"),
 			settingsManager,
 			sessionManager,
 			resourceLoader,
@@ -161,9 +167,60 @@ describe("AgentSession dynamic tool registration", () => {
 			origin: "top-level",
 		});
 		expect(session.getActiveToolNames()).toContain("dynamic_tool");
-		expect(session.systemPrompt).toContain("- dynamic_tool: Run dynamic test behavior");
+		// senpi#5335: a tool whose schema carries a description gets no snippet line; one without keeps it.
+		expect(session.systemPrompt).not.toContain("- dynamic_tool:");
+		expect(session.systemPrompt).toContain("- bare_tool: Run bare test behavior");
 		expect(session.systemPrompt).toContain("- Use dynamic_tool when the user asks for dynamic behavior tests.");
 
+		session.dispose();
+	});
+
+	it("answers questions about an unchanged tool registry without projecting its tools again", async () => {
+		const settingsManager = SettingsManager.create(tempDir, agentDir);
+		const sessionManager = SessionManager.inMemory();
+		let register: ((name: string) => void) | undefined;
+		const resourceLoader = new DefaultResourceLoader({
+			cwd: tempDir,
+			agentDir,
+			settingsManager,
+			extensionFactories: [
+				(pi) => {
+					register = (name) =>
+						pi.registerTool({
+							name,
+							label: name,
+							description: `Looks up ${name}`,
+							parameters: Type.Object({}),
+							exposure: "search",
+							execute: async () => ({ content: [{ type: "text", text: "ok" }], details: {} }),
+						});
+					register("lookup_weather");
+				},
+			],
+		});
+		await resourceLoader.reload();
+		const { session } = await createAgentSession({
+			cwd: tempDir,
+			agentDir,
+			model: catalogModel("anthropic", "anthropic-messages"),
+			settingsManager,
+			sessionManager,
+			resourceLoader,
+		});
+		const names = () => session.getAllTools().map((tool) => tool.name);
+		// The first question about a lazy tool registers the search tool, so the list is settled after it.
+		expect(session.resolveToolCallName("Lookup-Weather")).toBe("lookup_weather");
+		const known = names();
+		expect(known).toContain("lookup_weather");
+
+		const tools = session.getAllTools();
+		expect(session.getAllTools().every((tool, index) => tool === tools[index])).toBe(true);
+		tools.length = 0;
+		expect(names()).toEqual(known);
+
+		register?.("lookup_traffic");
+		expect(names()).toEqual([...known, "lookup_traffic"]);
+		expect(session.resolveToolCallName("Lookup-Traffic")).toBe("lookup_traffic");
 		session.dispose();
 	});
 
@@ -180,7 +237,7 @@ describe("AgentSession dynamic tool registration", () => {
 		const { session } = await createAgentSession({
 			cwd: tempDir,
 			agentDir,
-			model: getModel("anthropic", "claude-sonnet-4-5")!,
+			model: catalogModel("anthropic", "anthropic-messages"),
 			settingsManager,
 			sessionManager,
 			resourceLoader,
@@ -237,7 +294,7 @@ describe("AgentSession dynamic tool registration", () => {
 		const { session } = await createAgentSession({
 			cwd: tempDir,
 			agentDir,
-			model: getModel("anthropic", "claude-sonnet-4-5")!,
+			model: catalogModel("anthropic", "anthropic-messages"),
 			settingsManager,
 			sessionManager,
 			resourceLoader,
@@ -281,7 +338,7 @@ describe("AgentSession dynamic tool registration", () => {
 		const { session } = await createAgentSession({
 			cwd: tempDir,
 			agentDir,
-			model: getModel("anthropic", "claude-sonnet-4-5")!,
+			model: catalogModel("anthropic", "anthropic-messages"),
 			settingsManager,
 			sessionManager,
 			resourceLoader,

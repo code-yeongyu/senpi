@@ -10,17 +10,24 @@
  *   I2 - compatibility is `protocolVersion` + capabilities, NEVER a version-string compare,
  *        and "is my build newer?" is `compareEngineOrdinal`, never `serverVersion`. An
  *        ordinal that cannot be compared (a build without git metadata, a host that reports
- *        none) is EQUAL, and since a handoff needs STRICTLY greater, such a pair attaches.
+ *        none, an ordinal outside senpi CalVer such as a compiled omo's `[5, 1, 78]`, senpi#7040) is
+ *        EQUAL, and since a handoff needs STRICTLY greater, such a pair attaches.
  *
  * The profile rule is the third guard: a handoff additionally requires the candidate's
  * extension set to be a SUPERSET of the running host's. Handing off to a narrower generation
  * would silently drop whatever the running host loaded (an editor plugin, a member bundle)
  * from every session that reopens in the new generation - so a narrower candidate attaches
- * and says so instead.
+ * and says so instead. Isolation is the exception to attach-and-warn: a client that asks for no extension discovery
+ * (`core.no_extensions`) is REFUSED by a running host that discovers, since attaching would load the very code it
+ * asked to exclude (`profile_isolation_unmet`, senpi#8586). In the other direction an automatic handoff never loosens
+ * the running host's isolation: a candidate that would discover never replaces a host that does not, because its
+ * retained sessions would reopen in the successor with discovery on. Such a client attaches to the isolated host.
  */
 import {
+	comparableEngines,
 	compareEngineOrdinal,
 	type EngineBuildIdentity,
+	engineIdentityOf,
 	type EngineOrdinal,
 } from "../../core/engine-build-identity.ts";
 import {
@@ -29,6 +36,7 @@ import {
 	SESSION_KIND_CAPABILITY,
 } from "./custom-capability.ts";
 import { describeHostHolder, type HostHolder } from "./host-holder.ts";
+import { installGoneReplaces } from "./host-install-rule.ts";
 import type { HostProtocolInfo } from "./host-protocol-info.ts";
 import type { RpcLaunchProfile } from "./rpc-types.ts";
 
@@ -42,6 +50,30 @@ export const HOST_PROTOCOL_VERSION = 1;
  * its sessions. A host without it is attach-only - it is never renamed, signalled or upgraded.
  */
 export const GENERATION_HANDOFF_CAPABILITY = "generation_handoff";
+
+/**
+ * HOST capability (senpi#7044): this host can be handed off, and it grants every handoff itself: it drains only for
+ * `drain_for_handoff` presenting the grant `admit_handoff` issued on the same connection (host-handoff-admission.ts),
+ * and ignores a bare SIGUSR1. It replaces `generation_handoff` on such a host, so a client from before the admission,
+ * which acts only on that name, never hands it off.
+ */
+export const HANDOFF_ADMISSION_CAPABILITY = "handoff_admission";
+
+/**
+ * How a host can be handed off: `admitted` asks it for a grant and presents it back, `legacy` (a host from before the
+ * admission) drains on SIGUSR1, and `undefined` is a host that cannot be handed off at all.
+ */
+export function handoffSupport(capabilities: readonly string[]): "admitted" | "legacy" | undefined {
+	if (capabilities.includes(HANDOFF_ADMISSION_CAPABILITY)) return "admitted";
+	return capabilities.includes(GENERATION_HANDOFF_CAPABILITY) ? "legacy" : undefined;
+}
+
+/**
+ * HOST capability (senpi#4602): every rename or remove this host makes on its public socket entry runs under the
+ * endpoint's mutation fence and re-reads the endpoint owner token. Only a predecessor that advertises it is handed
+ * off with the owner-token guard; an older one gets today's handoff and its late-rename race.
+ */
+export const ENDPOINT_OWNER_FENCE_CAPABILITY = "endpoint_owner_fence";
 
 /** What a daemon session needs from a host before any client may attach to it. */
 export const REQUIRED_HOST_CAPABILITIES = [
@@ -60,6 +92,11 @@ export interface HostDecisionClient {
 	 * whatever is running): such a client can prove nothing about extensions, so it never hands off.
 	 */
 	readonly launchProfile?: RpcLaunchProfile;
+	/**
+	 * The host this client would launch runs `--no-extensions`. An isolation requirement, independent of the upgrade
+	 * policy: a running host that discovers extensions is refused, never attached to with a warning.
+	 */
+	readonly requiresNoExtensions?: boolean;
 	/** True when the running host's pidfile records this process as its writer (the I1 question). */
 	readonly startedByUs: boolean;
 	/** The platform both sides run on - one daemon is machine-local, so the host shares it. */
@@ -88,7 +125,7 @@ export type HostDecision =
 	  }
 	| {
 			readonly action: "refuse";
-			readonly reason: "protocol" | "capability" | "host_stopping";
+			readonly reason: "protocol" | "capability" | "host_stopping" | "host_unresponsive" | "profile_isolation_unmet";
 			readonly upgradeable: false;
 	  }
 	| {
@@ -104,7 +141,12 @@ export type HostDecision =
 			readonly upgradeable: boolean;
 			readonly warning?: HostDecisionWarning;
 	  }
-	| { readonly action: "handoff"; readonly reason: "newer_engine" | "profile"; readonly upgradeable: true };
+	| {
+			readonly action: "handoff";
+			/** `install_gone`: the host runs this client's engine from an install no longer on disk (senpi#7086). */
+			readonly reason: "newer_engine" | "profile" | "install_gone";
+			readonly upgradeable: true;
+	  };
 
 /** What a `never` policy can answer: it attaches, starts or refuses, and never touches a running host. */
 export type AttachOnlyDecision = Extract<HostDecision, { action: "start" | "reuse" | "refuse" }>;
@@ -118,6 +160,9 @@ export type HostRefusalReason =
 	| "host_busy"
 	| "host_stopping"
 	| "host_stalled"
+	| "host_unresponsive"
+	| "profile_isolation_unmet"
+	| "launch_profile_unknown"
 	| "endpoint_occupied";
 
 /**
@@ -132,6 +177,8 @@ export class HostEnsureRefusedError extends Error {
 	readonly detail: string | undefined;
 	/** The generation in the way, when its registration names one (`foreign_writer`). */
 	readonly holder: HostHolder | undefined;
+	/** `host_stopping`: at most this long until the stopping generation's budget ends; ask again then or sooner. */
+	readonly retryAfterMs: number | undefined;
 
 	constructor(
 		socket: string,
@@ -139,6 +186,7 @@ export class HostEnsureRefusedError extends Error {
 		host: HostProtocolInfo | undefined,
 		detail?: string,
 		holder?: HostHolder,
+		retryAfterMs?: number,
 	) {
 		const heldBy = holder ? ` (held by ${describeHostHolder(holder)})` : "";
 		super(
@@ -149,6 +197,7 @@ export class HostEnsureRefusedError extends Error {
 		this.reason = reason;
 		this.detail = detail;
 		this.holder = holder;
+		this.retryAfterMs = retryAfterMs;
 	}
 }
 
@@ -172,6 +221,12 @@ function refusalDetail(reason: HostRefusalReason, host: HostProtocolInfo | undef
 			return "another process accepts connections on this socket but does not answer as a host, and no host registration names it; it is never removed while it listens, so quit the process holding it and ensure again";
 		case "host_stalled":
 			return "nothing reaches its socket, but its process is alive and its own loop-lag watchdog measured a recent stall: a stalled host is still serving its sessions, so it is neither stopped nor replaced";
+		case "profile_isolation_unmet":
+			return "this ensure asks for a host without extension discovery (core.no_extensions) and the running host discovers extensions; it is neither attached to nor replaced - hand it off, use another socket, or ask again without the flag";
+		case "launch_profile_unknown":
+			return "its supervisor answers that the host stopped answering, but it recorded no launch profile, so whether its sessions ran without extension discovery is unknown; it is not replaced - stop it explicitly and ensure again";
+		case "host_unresponsive":
+			return `its supervisor answers, but the host behind it stopped answering new connections${host?.unresponsive ? ` at ${host.unresponsive.since}` : ""}; new work is refused there, and the turns it holds keep running until a successor takes the socket`;
 		default:
 			return assertNever(reason);
 	}
@@ -196,6 +251,8 @@ export function decideHostAction(
 		return { action: "start", reason: client.startedByUs ? "restart_own_host" : "no_host", upgradeable: false };
 	}
 	if (host.lifecycle === "stopping") return { action: "refuse", reason: "host_stopping", upgradeable: false };
+	// Never attached to: it refuses every request a new client sends (oh-my-openagent#14659).
+	if (host.lifecycle === "unresponsive") return { action: "refuse", reason: "host_unresponsive", upgradeable: false };
 	if (host.protocolVersion !== client.protocolVersion) {
 		return { action: "refuse", reason: "protocol", upgradeable: false };
 	}
@@ -205,7 +262,12 @@ export function decideHostAction(
 		if (policy === "fallback") return { action: "fallback", reason: "capability", upgradeable: false };
 		return { action: "refuse", reason: "capability", upgradeable: false };
 	}
-	const upgradeable = client.platform !== "win32" && host.capabilities.includes(GENERATION_HANDOFF_CAPABILITY);
+	// Isolation is a requirement, not a preference: a host that discovers extensions would load code into every
+	// session that this client asked to exclude, so it is refused under every policy (senpi#8586).
+	if (requiresNoExtensions(client) && host.launch_profile?.core.no_extensions !== true) {
+		return { action: "refuse", reason: "profile_isolation_unmet", upgradeable: false };
+	}
+	const upgradeable = client.platform !== "win32" && handoffSupport(host.capabilities) !== undefined;
 	if (policy === "fallback" && host.engineVersion !== client.identity.text) {
 		return { action: "fallback", reason: "engine_mismatch", upgradeable };
 	}
@@ -223,24 +285,40 @@ export function decideHostAction(
 			upgradeable: true,
 		};
 	}
+	if (policy === "upgrade" && replacesGoneInstall(client, host)) {
+		return { action: "handoff", reason: "install_gone", upgradeable: true };
+	}
 	return { action: "reuse", reason: "compatible", upgradeable, ...(warning && { warning }) };
+}
+
+/** Asked for by the field, or implied by a launch profile without discovery: a direct caller may pass either. */
+function requiresNoExtensions(client: HostDecisionClient): boolean {
+	return client.requiresNoExtensions === true || client.launchProfile?.core.no_extensions === true;
+}
+
+/** The same engine, serving from an install that is gone, and an extension set that covers the host's (senpi#7086). */
+function replacesGoneInstall(client: HostDecisionClient, host: HostProtocolInfo): boolean {
+	if (!installGoneReplaces(host.installPresent) || host.engineOrdinal === undefined) return false;
+	if (loosensIsolation(client.launchProfile, host.launch_profile)) return false;
+	const running = engineIdentityOf(host.engineVersion ?? "", host.engineOrdinal);
+	if (!comparableEngines(client.identity, running) || compareEngineOrdinal(client.identity, running) !== 0)
+		return false;
+	return covers(client.launchProfile, host.launch_profile);
 }
 
 /** A strictly newer build whose extensions cover everything the host loads - the only handoff candidate. */
 function supersedes(client: HostDecisionClient, host: HostProtocolInfo): boolean {
 	if (host.engineOrdinal === undefined) return false;
-	const hostIdentity: EngineBuildIdentity = {
-		text: host.engineVersion ?? "",
-		ordinal: host.engineOrdinal,
-		scheme: host.engineOrdinal[4] > 0 ? "epoch" : "nodef",
-	};
-	if (compareEngineOrdinal(client.identity, hostIdentity) <= 0) return false;
+	if (loosensIsolation(client.launchProfile, host.launch_profile)) return false;
+	if (compareEngineOrdinal(client.identity, engineIdentityOf(host.engineVersion ?? "", host.engineOrdinal)) <= 0)
+		return false;
 	return covers(client.launchProfile, host.launch_profile);
 }
 
 function profileWarning(client: HostDecisionClient, host: HostProtocolInfo): HostDecisionWarning | undefined {
 	if (client.launchProfile === undefined || host.launch_profile === undefined) return "profile_mismatch_attached";
 	if (client.launchProfile.profile_id === host.launch_profile.profile_id) return undefined;
+	if (loosensIsolation(client.launchProfile, host.launch_profile)) return "profile_mismatch_attached";
 	const clientCoversHost = covers(client.launchProfile, host.launch_profile);
 	// The same plugin set installed under another root differs only in path: nothing to warn about.
 	if (clientCoversHost && covers(host.launch_profile, client.launchProfile)) return undefined;
@@ -257,6 +335,14 @@ function extensionRole(extension: string): string {
 	const segments = extension.split(/[\\/]+/);
 	const pluginAt = segments.lastIndexOf("plugin");
 	return pluginAt < 0 ? extension : segments.slice(pluginAt).join("/");
+}
+
+/**
+ * The candidate would discover extensions the running host excludes. A handoff to it would reopen every retained
+ * session of an isolated host with discovery on (senpi#8586), so it is never a handoff candidate.
+ */
+function loosensIsolation(candidate: RpcLaunchProfile | undefined, running: RpcLaunchProfile | undefined): boolean {
+	return running?.core.no_extensions === true && candidate?.core.no_extensions !== true;
 }
 
 /** Profile compatibility only: runtime identity (`runtimeBuildId`, the engine ordinal) is decided elsewhere. */

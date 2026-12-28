@@ -6,9 +6,12 @@
  * last open submission ticket released) and draft_cleared; the socket adds command; the watcher adds
  * inbox.
  *
- * Clean exit, in order: stop every edge source, close the socket, apply the header-only rule (a
- * session file holding nothing but its header is removed only when the registrant says nothing
- * references the session - an unanswerable question keeps the file), then remove the endpoint.
+ * Clean exit, in order and once however many owners dispose it: stop every edge source, close the
+ * socket, stop the session record stream its clients read (a session listener, which would otherwise
+ * keep the registrant's retired generation reachable for as long as the session lives), apply the
+ * header-only rule (a session file holding nothing but its header is removed only when the registrant
+ * says nothing references the session - an unanswerable question keeps the file), then remove the
+ * endpoint. The terminal's MCP presenters stop last, also when an earlier step failed.
  * A process that exits without disposing still removes its endpoint synchronously on `exit`.
  */
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
@@ -19,10 +22,12 @@ import type {
 	SessionControlWakeReason,
 } from "../../core/extensions/types.ts";
 import type { EditorHoldState } from "../../core/external-admission.ts";
+import type { ControlAttachments } from "./session-control-attach.ts";
 import type { TuiControlSurface } from "./session-control-commands.ts";
 import type { ControlFeed } from "./session-control-feed.ts";
 import { type TuiRegistryEntry, unregisterTuiEndpoint, unregisterTuiEndpointSync } from "./session-control-registry.ts";
 import type { ControlServer } from "./session-control-server.ts";
+import type { TerminalMcpPresenter } from "./terminal-presenter-surface.ts";
 import { onProcessContinue, type WakeScheduler } from "./session-control-wake.ts";
 
 export interface TuiControlContext {
@@ -30,6 +35,8 @@ export interface TuiControlContext {
 	readonly agentDir: string;
 	readonly surface: TuiControlSurface;
 	readonly editorRevision: () => number;
+	/** The terminal's own MCP form presenter, present only when enforcement is on (D11 S3-6b). */
+	readonly mcpPresenter?: TerminalMcpPresenter;
 }
 
 export interface ActiveControlEndpoint {
@@ -47,7 +54,9 @@ export interface ActivationParts {
 	readonly server: ControlServer;
 	readonly scheduler: WakeScheduler;
 	readonly feed: ControlFeed;
+	readonly attachments: ControlAttachments;
 	readonly stopInbox: () => void;
+	readonly stopPresenters?: () => Promise<void>;
 	readonly wake: (reason: SessionControlWakeReason) => Promise<SessionControlDrainResult>;
 }
 
@@ -90,6 +99,9 @@ export function activateControlEndpoint(parts: ActivationParts): ActiveControlEn
 			unsubscribeSession();
 			unsubscribeEmitted();
 			unsubscribeInputs();
+			// Stop projecting records with the other event sources. A delayed or
+			// failed socket close must not keep this generation subscribed.
+			parts.attachments.dispose();
 			stopContinue();
 			parts.stopInbox();
 			parts.scheduler.dispose();
@@ -98,12 +110,16 @@ export function activateControlEndpoint(parts: ActivationParts): ActiveControlEn
 			await parts.server.close();
 			if (!(await sessionReferenced(parts.options, surface))) await session.sessionManager.discardHeaderOnlyFile();
 			await unregisterTuiEndpoint(parts.entry);
-		})();
+		})().finally(parts.stopPresenters);
 		return disposing;
 	};
 	return {
 		socket: parts.entry.socket,
-		wake: (reason) => void wake(reason),
+		wake: (reason) => {
+			// A relayed delivery the editor's submission held enters at the same edge (senpi#6258).
+			session.externalAdmission.readmitKept();
+			void wake(reason);
+		},
 		noteState: () => feed.publish("state"),
 		noteQuestions: () => feed.publish("question", { pending: [...surface.pendingQuestionIds()] }),
 		dispose,
@@ -111,9 +127,8 @@ export function activateControlEndpoint(parts: ActivationParts): ActiveControlEn
 }
 
 function editorHold(context: TuiControlContext): EditorHoldState {
-	const hold = context.surface.draftHold();
 	const revision = context.editorRevision();
-	return hold === undefined ? { revision } : { hold_reason: hold, revision };
+	return context.surface.submissionInFlight() ? { hold_reason: "draft", revision } : { revision };
 }
 
 async function sessionReferenced(
