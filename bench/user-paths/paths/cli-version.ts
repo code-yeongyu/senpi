@@ -1,7 +1,7 @@
 import { sampleOmoCommand } from "../command-home.ts";
 import type { PathDefinition } from "../path.ts";
 
-const VERSION = /^omo \d+\.\d+\.\d+\S* \(engine: senpi \S+\)\n$/;
+const VERSION = /^omo \d+\.\d+\.\d+\S* \(engine: senpi \S+(?:; scheme \S+)?\)\n$/;
 
 export const path: PathDefinition = {
 	id: "cli-version",
