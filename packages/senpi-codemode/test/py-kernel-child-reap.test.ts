@@ -79,7 +79,11 @@ describe.skipIf(!python)("the Python kernel reaps children whose Popen handle th
 		expect(cellValue(waited)).toBe("7");
 	});
 
-	it("collects an asyncio child that exits between cells, without running the loop", async () => {
+	// Python picks the watcher by platform; since 3.14 the loop carries it, so the thread one can be set on Linux too.
+	it.each([
+		["its own watcher", "pass"],
+		["a thread that waits", "if hasattr(loop, '_watcher'): loop._watcher = unix_events._ThreadedChildWatcher()"],
+	])("collects an asyncio child that exits between cells, without running the loop: %s", async (_name, choose) => {
 		const kernel = await liveKernel();
 		kernels.push(kernel);
 		const dir = await mkdtemp(join(tmpdir(), "senpi-py-reap-"));
@@ -91,9 +95,12 @@ describe.skipIf(!python)("the Python kernel reaps children whose Popen handle th
 			kernel,
 			[
 				"import asyncio, os, pathlib, sys",
+				"from asyncio import unix_events",
+				"loop = asyncio.get_running_loop()",
+				choose,
 				`os.mkfifo(${JSON.stringify(fifo)})`,
 				`child = await asyncio.create_subprocess_exec(sys.executable, '-c', 'import sys; open(sys.argv[1]).read(); sys.exit(7)', ${JSON.stringify(fifo)})`,
-				`timer = asyncio.get_running_loop().call_later(0.2, pathlib.Path(${JSON.stringify(ranBetweenCells)}).touch)`,
+				`timer = loop.call_later(0.2, pathlib.Path(${JSON.stringify(ranBetweenCells)}).touch)`,
 				"child.pid",
 			].join("\n"),
 		);

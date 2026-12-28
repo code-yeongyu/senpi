@@ -2667,30 +2667,51 @@ def _reap_discarded_children() -> None:
 
 
 def _reap_asyncio_children() -> None:
-    # On Linux asyncio waits for a child through a pidfd on the event loop, and the loop runs only while a cell does:
-    # a child that ends between cells stays a zombie. Only asyncio's own wait callback of an exited child runs here. It
-    # reads the exit status and queues it on the loop, so the next cell sees the real code and no user task runs now.
-    selector = getattr(LOOP, "_selector", None)
-    if LOOP.is_closed() or selector is None or not hasattr(select, "poll"):
+    # Asyncio reads the exit status of a child on the event loop, which runs only while a cell does: a child that ends
+    # between cells stays a zombie. Only that one step of asyncio's own runs here. It queues the status on the loop, so
+    # the next cell sees the real code and no user task runs now.
+    if os.name != "posix" or LOOP.is_closed():
         return
+    steps = [*_exited_pidfd_waits(), *_queued_thread_waits()]
+    if not steps:
+        return
+    asyncio._set_running_loop(LOOP)
+    try:
+        for step in steps:
+            step._run()
+    finally:
+        asyncio._set_running_loop(None)
+
+
+def _waits_for_child(handle: Any, watcher: str) -> bool:
+    owner = getattr(getattr(handle, "_callback", None), "__self__", None)
+    return type(owner).__name__.lstrip("_") == watcher
+
+
+def _exited_pidfd_waits() -> list[Any]:
+    # Linux: the loop watches a pidfd, which is readable once its child has exited.
     waits = {}
-    for key in list(selector.get_map().values()):
-        reader = key.data[0] if isinstance(key.data, tuple) else None
-        owner = getattr(getattr(reader, "_callback", None), "__self__", None)
-        if type(owner).__name__.lstrip("_") == "PidfdChildWatcher":
-            waits[key.fd] = reader
+    for key in list(LOOP._selector.get_map().values()):
+        if _waits_for_child(key.data[0], "PidfdChildWatcher"):
+            waits[key.fd] = key.data[0]
     if not waits:
-        return
+        return []
     exited = select.poll()
     for fd in waits:
         exited.register(fd, select.POLLIN)
-    ready = exited.poll(0)
-    asyncio._set_running_loop(LOOP)
-    try:
-        for fd, _ in ready:
-            waits[fd]._run()
-    finally:
-        asyncio._set_running_loop(None)
+    return [waits[fd] for fd, events in exited.poll(0) if events & select.POLLIN]
+
+
+def _queued_thread_waits() -> list[Any]:
+    # macOS, and Linux without pidfd: a thread waits. Since Python 3.14 it leaves the child to a step queued on the loop.
+    queued = [
+        handle
+        for handle in LOOP._ready.copy()
+        if _waits_for_child(handle, "ThreadedChildWatcher") and handle._callback.__name__ == "_reap_and_notify"
+    ]
+    for handle in queued:
+        LOOP._ready.remove(handle)
+    return queued
 
 
 def _has_live_children() -> bool:
