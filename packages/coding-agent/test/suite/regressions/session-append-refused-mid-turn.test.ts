@@ -215,6 +215,56 @@ describe("a turn whose session writes are refused", () => {
 		expect(ran).toEqual(["saved"]);
 	});
 
+	it("runs a tool for an extension while idle, after a run that could not be saved", async () => {
+		// Given a session whose last run was refused by the file
+		const ran: string[] = [];
+		const harness = await persistedHarness(undefined, [stepTool(ran)]);
+		harness.setResponses([fauxAssistantMessage("warm"), fauxAssistantMessage("refused")]);
+		await harness.session.prompt("first");
+		const file = sessionFileOf(harness);
+		lockFile(file);
+		await harness.session.prompt("second").catch(() => undefined);
+		unlockFile(file);
+
+		// When an extension runs a tool with no new prompt before it
+		await harness.session.executeTool("step", { name: "idle" });
+
+		// Then it ran
+		expect(ran).toEqual(["idle"]);
+	});
+
+	it("delivers a message queued during the refused run once, and tools run again", async () => {
+		// Given a message queued while the first tool works, and a file that comes back after its result was refused
+		const ran: string[] = [];
+		let file = "";
+		const tool = stepTool(ran, (step) => {
+			if (step !== "one") return;
+			lockFile(file);
+			void harness.session.steer("look at this");
+		});
+		const harness = await persistedHarness(undefined, [tool]);
+		harness.setResponses([
+			fauxAssistantMessage("warm"),
+			callStep("one"),
+			callStep("after"),
+			fauxAssistantMessage("done"),
+		]);
+		await harness.session.prompt("first");
+		file = sessionFileOf(harness);
+		harness.session.subscribe((event) => {
+			if (event.type === "transcript_write_failed" && event.role === "toolResult") unlockFile(file);
+		});
+
+		// When the run ends on the refused result
+		await harness.session.prompt("do it").catch(() => undefined);
+		await harness.session.waitForSettledSessionWork();
+
+		// Then the queued message reached the model once and its tool call ran
+		const sent = harness.faux.getCallLog().at(-1)?.context.messages.map(roleAndText) ?? [];
+		expect(sent.filter((line) => line === "user:look at this")).toHaveLength(1);
+		expect(ran).toEqual(["one", "after"]);
+	});
+
 	it("reports a continuation run's refused writes as a continuation error", async () => {
 		// Given a persisted session with automatic retries
 		const harness = await persistedHarness({ retry: { enabled: true, maxRetries: 1, baseDelayMs: 0 } });

@@ -2980,8 +2980,9 @@ export class AgentSession {
 				queueWatch.stop();
 			}
 		}
-		// A tool whose call or an earlier result is missing from the session file would run again after a resume.
-		const unsaved = this._transcriptWriteFailures.current;
+		// A tool whose call or an earlier result is missing from the session file would run again after a resume. Only a
+		// run is resumed: a call an extension makes while the session is idle never reaches the file.
+		const unsaved = this._isAgentRunActive ? this._transcriptWriteFailures.current : undefined;
 		if (unsaved) {
 			const cause = unsaved.error instanceof Error ? unsaved.error.message : String(unsaved.error);
 			return {
