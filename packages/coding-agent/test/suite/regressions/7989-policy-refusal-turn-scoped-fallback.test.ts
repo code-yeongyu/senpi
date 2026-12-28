@@ -14,6 +14,11 @@ const fallback = "other-faux/faux-2";
 const POLICY_REFUSALS = [
 	["a typed refusal stop", { errorMessage: "The model refused", stopDetails: { type: "refusal" as const } }],
 	["an untyped safeguards error", { errorMessage: "Cyber safeguards flagged this message. (invalid_request)" }],
+	// senpi#9570: what an OpenAI-compatible route reports when its content filter blocked the reply.
+	[
+		"a content filter stop",
+		{ errorMessage: "Provider finish_reason: content_filter", rawStopReason: "content_filter" },
+	],
 ] as const;
 
 function failure(errorMessage: string) {
@@ -66,7 +71,7 @@ suite("senpi#7989 policy refusals and turn-scoped fallback", () => {
 			const harness = await harnessWithChain(undefined, 3);
 			harnesses.push(harness);
 			harness.setResponses([
-				fauxAssistantMessage("", { stopReason: "error", ...refusal }),
+				{ ...fauxAssistantMessage("", { stopReason: "error" }), ...refusal },
 				fauxAssistantMessage("hello back"),
 			]);
 
