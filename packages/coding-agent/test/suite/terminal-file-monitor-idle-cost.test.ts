@@ -1,30 +1,8 @@
 import { mkdirSync, mkdtempSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { open, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-
-const opened = vi.hoisted(() => ({ files: 0 }));
-const reported = vi.hoisted((): Array<(kind: string, name: string) => void> => []);
-vi.mock("node:fs", async (importOriginal) => {
-	const actual = await importOriginal<typeof import("node:fs")>();
-	const watch = (dir: string, listener: (kind: string, name: string | null) => void) => {
-		reported.push(listener);
-		return actual.watch(dir, listener);
-	};
-	return { ...actual, watch };
-});
-vi.mock("node:fs/promises", async (importOriginal) => {
-	const actual = await importOriginal<typeof import("node:fs/promises")>();
-	return {
-		...actual,
-		open: (...args: Parameters<typeof actual.open>) => {
-			opened.files += 1;
-			return actual.open(...args);
-		},
-	};
-});
-
-import { open, realpath } from "node:fs/promises";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { checkFileOnce } from "../../src/core/extensions/builtin/terminal/file-monitor-check.ts";
 import type { FileMonitorRecord } from "../../src/core/extensions/builtin/terminal/file-monitor-record.ts";
 import { FileMonitorSource } from "../../src/core/extensions/builtin/terminal/file-monitor-source.ts";
@@ -41,11 +19,13 @@ describe("a file watch with nothing to report", () => {
 	let path: string;
 	let fired: string[];
 	let settled: string[];
+	/** Polls that opened and read the file; the others only looked at its stat. */
+	let proofs: number;
 
 	beforeEach(async () => {
 		dir = await realpath(mkdtempSync(join(tmpdir(), "monitor-idle-")));
 		path = join(dir, "watched.log");
-		[fired, settled] = [[], []];
+		[fired, settled, proofs] = [[], [], 0];
 	});
 	afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -81,6 +61,7 @@ describe("a file watch with nothing to report", () => {
 	async function poll(record: FileMonitorRecord, times: number): Promise<number> {
 		for (let n = 1; n <= times; n++) {
 			await checkFileOnce(record, { fire: (line) => fired.push(line), settle: (why) => settled.push(why) });
+			if (record.checksSinceProof === 0) proofs += 1;
 			if (fired.length + settled.length > 0) return n;
 		}
 		return times;
@@ -88,13 +69,13 @@ describe("a file watch with nothing to report", () => {
 
 	it("opens the file for 2 s, then only looks at its stat, and proves it again within 30 s", async () => {
 		const record = await watching("modify");
-		opened.files = 0;
+		proofs = 0;
 		await poll(record, TWO_SECONDS);
-		expect(opened.files).toBe(TWO_SECONDS);
+		expect(proofs).toBe(TWO_SECONDS);
 		await poll(record, THIRTY_SECONDS - 1);
-		expect(opened.files).toBe(TWO_SECONDS);
+		expect(proofs).toBe(TWO_SECONDS);
 		await poll(record, 1);
-		expect(opened.files).toBe(TWO_SECONDS + 1);
+		expect(proofs).toBe(TWO_SECONDS + 1);
 		expect([fired, settled]).toEqual([[], []]);
 	});
 
@@ -142,9 +123,9 @@ describe("a file watch with nothing to report", () => {
 		pinMtime(join(dir, "next"));
 		renameSync(join(dir, "next"), path);
 		await poll(record, TWO_SECONDS + 1);
-		opened.files = 0;
+		proofs = 0;
 		await poll(record, 5);
-		expect([opened.files, fired, settled]).toEqual([0, [], []]);
+		expect([proofs, fired, settled]).toEqual([0, [], []]);
 	});
 
 	it.skipIf(process.platform === "win32")("notices on the next poll that a parent link points elsewhere", async () => {
@@ -173,10 +154,10 @@ describe("a file watch with nothing to report", () => {
 		if (!record) throw new Error("not registered");
 		record.watch.pause(); // only the reported event may start a check
 		record.sameStatChecks = TWO_SECONDS;
-		opened.files = 0;
-		reported.at(-1)?.("change", "watched.log");
+		record.checksSinceProof = 5;
+		record.watcher.emit("change", "change", "watched.log");
 		await record.checking;
-		expect(opened.files).toBe(1);
+		expect(record.checksSinceProof).toBe(0);
 		source.dispose();
 	});
 });
