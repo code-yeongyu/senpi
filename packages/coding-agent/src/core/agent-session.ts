@@ -16,7 +16,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { bindPipelineWitness } from "./execution/pipeline-witness.ts";
 import { runExecuteToolOnHost } from "./execute-tool-on-host.ts";
@@ -528,7 +528,7 @@ import {
 import { findSessionBrief } from "./session-brief.ts";
 import { PAGE_ID_MARK, RESIDENT_STRING_PREFIX } from "./session-resident-store.ts";
 import { measureStrings } from "./session-resident-store-size.ts";
-import { stillRunningNote, survivingForegroundCommands } from "./session-spawn-attestation.ts";
+import { SESSION_SPAWNS_DIR, stillRunningNote } from "./session-spawn-attestation.ts";
 import { SessionThinkingMemory, type ThinkingLevelSource } from "./session-thinking-memory.ts";
 import { restoreMovedState } from "./session-move/extension-state.ts";
 import type { SessionRelocationHost } from "./session-relocation.ts";
@@ -9592,10 +9592,27 @@ export class AgentSession {
 		return result;
 	}
 
+	private _interruptedHere(): boolean {
+		return this._stopHoldLive() && this._resumeCause() === "interrupted";
+	}
+
+	/** Counted as session work: a session that is about to resume must not look settled meanwhile. */
+	private async _stillRunningNote(): Promise<string> {
+		const finish = this._sessionWorkBarrier.begin();
+		try {
+			return await stillRunningNote(this.sessionId, join(this._agentDir, SESSION_SPAWNS_DIR));
+		} finally {
+			finish();
+		}
+	}
+
 	private async _resumeOnce(
 		request: ResumeSessionRequest,
 		onQueued?: () => void,
+		known?: string,
 	): Promise<{ answer: ResumeSessionAnswer; settled: Promise<void> }> {
+		// First, while the hold still stands: everything below reads the state after it and starts the turn in one tick.
+		const stillRunning = known ?? (this._interruptedHere() ? await this._stillRunningNote() : "");
 		const pauseSeq = this._engineTurnHold.currentPauseSeq;
 		const holds = this._engineTurnHold.holds;
 		const idle = { pauseSeq, turnStarted: false, deliveredNotices: 0, deliveredHeldInputs: 0 };
@@ -9675,9 +9692,9 @@ export class AgentSession {
 			(this._resumeCause() === "stop" ||
 				deliveredNotices === 0 ||
 				this._engineTurnHold.messages().length > 0 ||
-				survivingForegroundCommands(this.sessionId).length > 0);
+				stillRunning !== "");
 		if (resumeHeldTurn || this._engineTurnHold.fences.length > 0 || deliveredHeldInputs > 0) {
-			const { turnStarted, settled } = await this._resumeAfterStop(onQueued, undefined, guard);
+			const { turnStarted, settled } = await this._resumeAfterStop(onQueued, undefined, guard, stillRunning);
 			if (guard && !turnStarted && !guard())
 				return { answer: { ...idle, resumed: false, reason: refusal, pauseSeq: this._engineTurnHold.currentPauseSeq }, settled };
 			return {
@@ -9732,9 +9749,10 @@ export class AgentSession {
 		onQueued?: () => void,
 		resumeCause: ResumeCause = this._resumeCause(),
 		guard?: () => boolean,
+		stillRunning?: string,
 	): Promise<{ turnStarted: boolean; settled: Promise<void> }> {
 		const sources = this._engineTurnHold.releaseAll("resume_session");
-		const { turnId, delivered } = await this._startResumeTurn(onQueued, resumeCause, guard);
+		const { turnId, delivered } = await this._startResumeTurn(onQueued, resumeCause, guard, stillRunning);
 		const settled = (async () => {
 			if (!(await delivered)) {
 				if (guard && !guard()) this._engineTurnHold.abandonRelease();
@@ -9763,12 +9781,12 @@ export class AgentSession {
 		onQueued?: () => void,
 		resumeCause: ResumeCause = "stop",
 		guard?: () => boolean,
+		stillRunning?: string,
 	): ReturnType<typeof startRunResumeTurn> {
 		const settlement = Promise.withResolvers<void>();
 		this._resumeSettlement = settlement.promise;
 		try {
 			const generation = this._userAbortGeneration;
-			const stillRunning = resumeCause === "interrupted" ? stillRunningNote(this.sessionId) : undefined;
 			let continues: ReadonlySet<string> = new Set();
 			const prepared = new Map<string, HeldInput>();
 			let heldInputs: HeldInput[];
@@ -9873,8 +9891,12 @@ export class AgentSession {
 		this._releaseExtrasGeneration = this._userAbortGeneration;
 		if (this._stopHoldLive()) {
 			const cause = this._resumeCause();
-			const stillRunning = cause === "interrupted" ? stillRunningNote(this.sessionId) : undefined;
-			this._releaseExtras.push({ role: "custom", ...stopResumeDirective(cause, stillRunning), timestamp: Date.now() });
+			const directive = (stillRunning?: string): CustomMessage => ({
+				role: "custom",
+				...stopResumeDirective(cause, stillRunning),
+				timestamp: Date.now(),
+			});
+			this._releaseExtras.push(cause === "interrupted" ? this._stillRunningNote().then(directive) : directive());
 		}
 		const { messages, commands } = this._takeHeldInputs();
 		this._releaseExtras.push(...messages);
@@ -9968,17 +9990,20 @@ export class AgentSession {
 	 * it releases the holds the restart caused, through the ordinary Resume when they are the only ones, so the wakes
 	 * held during a drain are delivered, a goal resumes and an engine-started run the restart cut continues once.
 	 */
-	private _continueAfterHostRestart(): void {
+	private async _continueAfterHostRestart(): Promise<void> {
 		if (this._sessionStartEvent.continued !== true || this._restartContinued) return;
 		// The run stood still on a question that gates an action: it goes on only once that question is settled again.
 		const answer = restoredAnswer(this.sessionManager.getSessionId());
 		if (answer !== undefined) {
 			void answer.then((ended) => {
-				if (ended && !this._disposed) this._continueAfterHostRestart();
+				if (ended && !this._disposed) void this._continueAfterHostRestart();
 			});
 			return;
 		}
 		this._restartContinued = true;
+		// The open waits for this, so the release and the resume below still happen before anyone sees the session.
+		const stillRunning = this._interruptedHere() ? await this._stillRunningNote() : "";
+		if (this._disposed) return;
 		const release = restartRelease(
 			this._engineTurnHold.holds,
 			() => this.sessionManager.getBranchStructure(),
@@ -9990,7 +10015,7 @@ export class AgentSession {
 			return;
 		}
 		if (release.interruptedRun) this._lifecycleBinding.controller.continueAfterRestart();
-		void this._resumeOnce({})
+		void this._resumeOnce({}, undefined, stillRunning)
 			.then(({ settled }) => settled)
 			.catch((error: unknown) =>
 				this._sessionLogger.warn("host_restart_resume_failed", { error: String(error) }),
@@ -14919,7 +14944,7 @@ export class AgentSession {
 		if (this._lifecycleBinding.isRestored) await this._lifecycleBinding.refreshFacts();
 		if (this._lifecycleBinding.needsRestore) await this._lifecycleBinding.restore();
 		const reopenedDrained = this._engineTurnHold.getHold(HOST_DRAIN_HOLD_KEY) !== undefined;
-		this._continueAfterHostRestart();
+		await this._continueAfterHostRestart();
 		if (reopenedDrained) {
 			this._handOver.reopenedDrained = true;
 			this._runHandedOverInput();

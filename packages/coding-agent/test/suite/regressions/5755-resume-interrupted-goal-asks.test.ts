@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai/compat";
 import { afterEach, expect, it } from "vitest";
@@ -13,7 +13,7 @@ import goalExtension from "../../../src/core/extensions/builtin/goal/index.ts";
 import { createGoal, readGoal } from "../../../src/core/extensions/builtin/goal/store.ts";
 import { goalStoreRef } from "../../../src/core/extensions/builtin/goal/store-ref.ts";
 import { SessionManager } from "../../../src/core/session-manager.ts";
-import { sessionSpawnsDir } from "../../../src/core/session-spawn-attestation.ts";
+import { SESSION_SPAWNS_DIR } from "../../../src/core/session-spawn-attestation.ts";
 import { recordExactStart } from "../../../src/utils/process-start-identity.ts";
 import { createHarness, createTestUiContext, getMessageText, type Harness } from "../harness.ts";
 
@@ -137,7 +137,8 @@ async function resumeKilledGoalSession(
 	const continuations = () =>
 		session.messages.filter((message) => message.role === "custom" && message.customType === "goal-continuation")
 			.length;
-	return { session, prompts, notices, goal, continuations, providerCalls: () => providerCalls };
+	const spawns = join(h.tempDir, "agent", SESSION_SPAWNS_DIR);
+	return { session, prompts, notices, goal, continuations, spawns, providerCalls: () => providerCalls };
 }
 
 it("asks before continuing an active goal whose run was interrupted, and Leave stopped keeps it stopped", async () => {
@@ -179,11 +180,10 @@ it.skipIf(process.platform !== "linux")(
 		const command = spawn("sleep", ["60"], { stdio: "ignore" });
 		await once(command, "spawn");
 		const pid = command.pid ?? 0;
-		mkdirSync(sessionSpawnsDir(), { recursive: true });
-		const record = join(sessionSpawnsDir(), `${pid}.json`);
+		mkdirSync(fixture.spawns, { recursive: true });
+		const record = join(fixture.spawns, `${pid}.json`);
 		cleanups.push(() => {
 			command.kill("SIGKILL");
-			rmSync(record, { force: true });
 		});
 		writeFileSync(
 			record,

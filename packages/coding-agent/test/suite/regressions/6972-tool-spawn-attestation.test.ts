@@ -11,7 +11,6 @@ import {
 	type SessionSpawnRecord,
 	sessionSpawnsDir,
 	stillRunningNote,
-	survivingForegroundCommands,
 } from "../../../src/core/session-spawn-attestation.ts";
 import { createBashToolDefinition } from "../../../src/core/tools/bash.ts";
 import { processIsLive, processIsRunning } from "../../../src/utils/process-identity.ts";
@@ -83,7 +82,9 @@ describe.skipIf(!supported)("tool spawn attestation (#6972)", () => {
 			attestedPid: pid,
 			hostPid: process.pid,
 		});
-		expect(survivingForegroundCommands(harness.sessionManager.getSessionId())).toEqual([]);
+		expect(JSON.parse(readFileSync(join(sessionSpawnsDir(), `${pid}.json`), "utf8"))).not.toHaveProperty(
+			"foreground",
+		);
 	});
 
 	it.skipIf(process.platform !== "linux")("checks the exact start again on every interrupted resume", async () => {
@@ -113,49 +114,54 @@ describe.skipIf(!supported)("tool spawn attestation (#6972)", () => {
 			const sessionId = ctx.sessionManager.getSessionId();
 			const path = join(sessionSpawnsDir(), `${pid}.json`);
 			const raw = readFileSync(path, "utf8");
-			expect(survivingForegroundCommands(sessionId)).toEqual([]);
+			expect(await stillRunningNote(sessionId, sessionSpawnsDir())).toBe("");
 			// The same command, started by an engine that is gone.
 			const record: SessionSpawnRecord = { ...JSON.parse(raw), foreground: { command, hostExactStart: "gone" } };
 			writeFileSync(path, JSON.stringify(record));
-			const expected = [{ pid, command }];
-			expect(survivingForegroundCommands(sessionId)).toEqual(expected);
-			expect(survivingForegroundCommands("other-session")).toEqual([]);
+			const running = `STILL RUNNING (pid ${pid})`;
+			expect(await stillRunningNote(sessionId, sessionSpawnsDir())).toContain(running);
+			expect(await stillRunningNote("other-session", sessionSpawnsDir())).toBe("");
 			// An engine that was killed and not reaped yet is gone too, although its pid and start stamp are still there.
-			const parent = spawn("sh", ["-c", "true & echo $!; exec sleep 60"], { stdio: ["ignore", "pipe", "ignore"] });
+			const parent = spawn("sh", ["-c", "sleep 60 & echo $!; exec cat 2>&-"]);
 			try {
 				const [line] = await once(parent.stdout, "data");
 				const hostPid = Number(String(line));
+				// Its answer proves that the shell is `cat` now, which never reaps; the shell itself might have.
+				parent.stdin.write("ready\n");
+				await once(parent.stdout, "data");
+				const ended = once(parent.stderr.resume(), "end");
+				process.kill(hostPid, "SIGKILL");
+				await ended;
 				await expect.poll(() => processIsLive(hostPid) && !processIsRunning(hostPid)).toBe(true);
 				const { exactStart: hostExactStart } = recordExactStart(hostPid);
 				expect(hostExactStart).toBeDefined();
 				writeFileSync(path, JSON.stringify({ ...record, hostPid, foreground: { command, hostExactStart } }));
-				expect(survivingForegroundCommands(sessionId)).toEqual(expected);
+				expect(await stillRunningNote(sessionId, sessionSpawnsDir())).toContain(running);
 			} finally {
 				parent.kill("SIGKILL");
 			}
 			writeFileSync(path, JSON.stringify(record));
 
 			// The note an interrupted resume saves with its directive; the command text cannot close the reminder block.
-			const note = stillRunningNote(sessionId);
+			const note = await stillRunningNote(sessionId, sessionSpawnsDir());
 			expect(note).toMatch(/^ Checked at \d{4}-\d\d-\d\dT[\d:.]+Z: /);
 			expect(note).toContain(`STILL RUNNING (pid ${pid})`);
 			expect(note).toContain(`kill -TERM -- -${pid}`);
 			expect(note).not.toContain("</");
-			expect(stillRunningNote("other-session")).toBe("");
-			expect(survivingForegroundCommands(sessionId)).toEqual(expected);
+			expect(await stillRunningNote(sessionId, sessionSpawnsDir())).toContain(running);
 			try {
 				// Setting the clock moves startedAtMs, never the exact start.
 				writeFileSync(path, JSON.stringify({ ...record, startedAtMs: record.startedAtMs + 60_000 }));
-				expect(survivingForegroundCommands(sessionId)).toEqual(expected);
+				expect(await stillRunningNote(sessionId, sessionSpawnsDir())).toContain(running);
 				const { hostExactStart: _unread, ...noEngineStamp } = { command, hostExactStart: "gone" };
 				for (const changed of [{ exactStart: undefined }, { foreground: noEngineStamp }]) {
 					writeFileSync(path, JSON.stringify({ ...record, ...changed }));
-					expect(survivingForegroundCommands(sessionId)).toEqual([]);
+					expect(await stillRunningNote(sessionId, sessionSpawnsDir())).toBe("");
 					expect(existsSync(path)).toBe(true);
 				}
 				// Engine and command are both gone, the pid belongs to another process: the leftover record goes too.
 				writeFileSync(path, JSON.stringify({ ...record, exactStart: `${record.exactStart}0` }));
-				expect(survivingForegroundCommands(sessionId)).toEqual([]);
+				expect(await stillRunningNote(sessionId, sessionSpawnsDir())).toBe("");
 				expect(existsSync(path)).toBe(false);
 			} finally {
 				writeFileSync(path, raw);

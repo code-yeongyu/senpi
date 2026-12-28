@@ -25,14 +25,13 @@
  * the agent directory, as they can every other record under it, so this proves against a forged environment and a
  * recycled pid, not against deliberate tampering with the store.
  */
-import { readdirSync, readFileSync, unlinkSync } from "node:fs";
-import { link, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { link, mkdir, readdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { observeSessionSpawn } from "./session-spawn-observer.ts";
 import { getAgentDir } from "../config.ts";
 import { stripAnsi } from "../utils/ansi.ts";
-import { processIsRunning } from "../utils/process-identity.ts";
-import { exactStartOf, matchesExactStart } from "../utils/process-start-identity.ts";
+import { processIsLive } from "../utils/process-identity.ts";
+import { exactStartOf } from "../utils/process-start-identity.ts";
 import { type KernelProcessIdentity, readKernelProcessIdentity } from "./kernel-process-identity.ts";
 
 export const SESSION_SPAWNS_DIR = "session-spawns";
@@ -185,52 +184,46 @@ function sameRecord(a: SessionSpawnRecord, b: SessionSpawnRecord): boolean {
 
 /**
  * Foreground commands of `sessionId` whose engine is gone while they run on. Unlike `resolvePidSession` this needs proof
- * of the child alone, by the kernel's exact start. It reads without waiting: a resume starts its turn in the same tick
- * that releases the hold, and a gap there would let the session look settled.
+ * of the child alone, by the kernel's exact start. A process that cannot be read is neither named nor forgotten.
  */
-export function survivingForegroundCommands(sessionId: string): Array<{ pid: number; command: string }> {
-	const dir = sessionSpawnsDir();
+async function survivingForegroundCommands(
+	sessionId: string,
+	dir: string,
+): Promise<Array<{ pid: number; command: string }>> {
 	const survivors = [];
-	for (const name of recordNames(dir)) {
-		const record = readRecordNow(join(dir, name));
-		if (record?.sessionId !== sessionId || record.foreground === undefined || name !== `${record.pid}.json`) continue;
+	for (const name of await readdir(dir).catch(() => [])) {
+		if (!/^\d+\.json$/.test(name)) continue;
+		const path = join(dir, name);
+		const record = await readRecord(path);
+		if (record?.sessionId !== sessionId || name !== `${record.pid}.json`) continue;
 		const { pid, hostPid, exactStart, foreground } = record;
-		if (exactStart === undefined || foreground.hostExactStart === undefined) continue;
-		if (stillRuns(hostPid, foreground.hostExactStart)) continue;
-		if (stillRuns(pid, exactStart)) survivors.push({ pid, command: foreground.command });
-		else removeNow(join(dir, name)); // nobody else is left to remove it
+		if (exactStart === undefined || foreground?.hostExactStart === undefined) continue;
+		if ((await recordedProcess(hostPid, foreground.hostExactStart)) !== "gone") continue;
+		const command = await recordedProcess(pid, exactStart);
+		if (command === "running") survivors.push({ pid, command: foreground.command });
+		// Nobody else is left to remove the record of a command that ended after its engine.
+		else if (command === "gone") await unlink(path).catch(() => undefined);
 	}
 	return survivors;
 }
 
-/** The recorded process itself. A killed one keeps its start stamp until it is reaped, so the stamp alone is not enough. */
-function stillRuns(pid: number, exactStart: string): boolean {
-	return matchesExactStart({ pid, exactStart }) === true && processIsRunning(pid);
-}
-
-function removeNow(path: string): void {
-	try {
-		unlinkSync(path);
-	} catch {
-		// Another resume of this session removed it first.
-	}
-}
-
-function recordNames(dir: string): string[] {
-	try {
-		return readdirSync(dir).filter((name) => /^\d+\.json$/.test(name));
-	} catch {
-		return [];
-	}
+/** A killed process keeps its start stamp until it is reaped, so the stamp alone does not say that it runs. */
+async function recordedProcess(pid: number, exactStart: string): Promise<"running" | "gone" | "unknown"> {
+	const identity = await readKernelProcessIdentity(pid);
+	if (identity === undefined) return processIsLive(pid) ? "unknown" : "gone";
+	if (identity.zombie) return "gone";
+	const observed = await exactStartOf(pid);
+	if (observed === undefined) return "unknown";
+	return observed === exactStart ? "running" : "gone";
 }
 
 /**
  * What the directive of an interrupted run says about its commands that outlived the engine. It is saved with the
  * directive, so it carries the time it was true: a pid can belong to another process later.
  */
-export function stillRunningNote(sessionId: string): string {
+export async function stillRunningNote(sessionId: string, dir: string): Promise<string> {
 	const checkedAt = new Date().toISOString();
-	return survivingForegroundCommands(sessionId)
+	return (await survivingForegroundCommands(sessionId, dir))
 		.map(
 			({ pid, command }) =>
 				` Checked at ${checkedAt}: a bash command from before the interruption is STILL RUNNING (pid ${pid}): ` +
@@ -281,24 +274,21 @@ async function recordHolds(record: SessionSpawnRecord, pid: number, identity: Ke
 }
 
 async function readRecord(path: string): Promise<SessionSpawnRecord | undefined> {
-	return parseRecord(await readFile(path, "utf8").catch(() => ""));
-}
-
-function readRecordNow(path: string): SessionSpawnRecord | undefined {
+	let parsed: unknown;
 	try {
-		return parseRecord(readFileSync(path, "utf8"));
+		parsed = JSON.parse(await readFile(path, "utf8"));
 	} catch {
 		return undefined;
 	}
+	return isSessionSpawnRecord(parsed) ? parsed : undefined;
 }
 
-function parseRecord(text: string): SessionSpawnRecord | undefined {
-	try {
-		const parsed: unknown = JSON.parse(text);
-		return isSessionSpawnRecord(parsed) ? parsed : undefined;
-	} catch {
-		return undefined;
-	}
+const isOptionalString = (value: unknown): boolean => value === undefined || typeof value === "string";
+
+function isForegroundCommand(value: unknown): value is ForegroundCommand {
+	if (typeof value !== "object" || value === null) return false;
+	const { command, hostExactStart } = value as Record<string, unknown>;
+	return typeof command === "string" && isOptionalString(hostExactStart);
 }
 
 function isSessionSpawnRecord(value: unknown): value is SessionSpawnRecord {
@@ -309,6 +299,8 @@ function isSessionSpawnRecord(value: unknown): value is SessionSpawnRecord {
 		typeof record.sessionId === "string" &&
 		record.sessionId.length > 0 &&
 		(record.bootId === null || typeof record.bootId === "string") &&
-		["pid", "startedAtMs", "hostPid", "hostStartedAtMs"].every((key) => Number.isFinite(record[key]))
+		["pid", "startedAtMs", "hostPid", "hostStartedAtMs"].every((key) => Number.isFinite(record[key])) &&
+		isOptionalString(record.exactStart) &&
+		(record.foreground === undefined || isForegroundCommand(record.foreground))
 	);
 }
