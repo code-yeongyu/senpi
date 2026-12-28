@@ -105,6 +105,7 @@ async function main(): Promise<number> {
 	if (options.table !== undefined) mkdirSync(resolve(options.table, ".."), { recursive: true });
 	isolateEnvironment();
 	installCleanupHooks();
+	const omoEngine = await engineOf(options.omoRoot);
 
 	const startedAt = new Date().toISOString();
 	const before = loadavg();
@@ -128,7 +129,7 @@ async function main(): Promise<number> {
 		seed: options.seed,
 		sides: options.sides ?? null,
 		commits: { senpi: commitOf(options.senpiRoot), omo: commitOf(options.omoRoot) },
-		omoEngine: await engineOf(options.omoRoot),
+		omoEngine,
 		runtimes: { bun: Bun.version, node: outputOf(["node", "--version"]) },
 		host: currentHost(),
 		load: { before, after: loadavg() },

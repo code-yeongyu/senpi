@@ -137,7 +137,7 @@ export interface ComparePath extends Omit<PathReport, "variants"> {
 export interface BuildInfo {
 	readonly label: Side;
 	readonly commits: { readonly senpi: string | null; readonly omo: string | null };
-	readonly omoEngine: string | null;
+	readonly omoEngine: string;
 }
 
 export interface CompareRowVerdict {

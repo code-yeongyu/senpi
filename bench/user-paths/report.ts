@@ -49,8 +49,8 @@ export interface Report {
 	/** The side each counted run takes, repeating (for example "ABBA"); null when runs had no sides. */
 	readonly sides: string | null;
 	readonly commits: { readonly senpi: string | null; readonly omo: string | null };
-	/** The senpi release this omo runs. It is the installed package, not the senpi checkout of the driver. */
-	readonly omoEngine: string | null;
+	/** The engine the omo program prints for `--version`, read from the program that actually runs. */
+	readonly omoEngine: string;
 	readonly runtimes: { readonly bun: string; readonly node: string | null };
 	/** Host class and size, never a machine name. */
 	readonly host: Host;

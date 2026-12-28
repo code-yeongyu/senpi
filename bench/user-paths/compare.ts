@@ -127,6 +127,8 @@ async function main(): Promise<number> {
 	const before = loadavg();
 	const targetA = targetOf(options.a, options.mode);
 	const targetB = targetOf(options.b, options.mode);
+	const engineA = await engineOf(options.a);
+	const engineB = await engineOf(options.b);
 	const compared: ComparePath[] = [];
 	for (const path of paths) compared.push(await compareOnePath(path, targetA, targetB, options.pairs, options.seed));
 	const report: CompareReport = {
@@ -141,12 +143,12 @@ async function main(): Promise<number> {
 			a: {
 				label: "A",
 				commits: { senpi: commitOf(options.senpiA), omo: commitOf(options.a) },
-				omoEngine: await engineOf(options.a),
+				omoEngine: engineA,
 			},
 			b: {
 				label: "B",
 				commits: { senpi: commitOf(options.senpiB), omo: commitOf(options.b) },
-				omoEngine: await engineOf(options.b),
+				omoEngine: engineB,
 			},
 		},
 		runtimes: { bun: Bun.version, node: outputOf(["node", "--version"]) },

@@ -1,4 +1,4 @@
-import { realpathSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import { UsageError } from "./errors.ts";
 import type { PathDefinition } from "./path.ts";
@@ -58,11 +58,48 @@ export function outputOf(command: readonly string[]): string | null {
 
 export const commitOf = (root: string): string | null => outputOf(["git", "-C", root, "rev-parse", "HEAD"]);
 
-export async function engineOf(omoRoot: string): Promise<string | null> {
-	const manifest = Bun.file(join(omoRoot, "node_modules/@code-yeongyu/senpi/package.json"));
-	if (!(await manifest.exists())) return null;
-	const parsed: { readonly version?: unknown } = await manifest.json();
-	return typeof parsed.version === "string" ? parsed.version : null;
+export interface ProgramVersion {
+	readonly version: string;
+	readonly engine: string;
+}
+
+const PRINTED_VERSION = /^omo (\d+\.\d+\.\d+\S*) \(engine: senpi ([^;)\s]+)(?:; scheme \S+)?\)$/;
+
+/** What the program the launcher really runs prints for `--version`, not the package a checkout says it uses. */
+export function programVersionOf(omoRoot: string): ProgramVersion {
+	const launcher = join(omoRoot, "packages/omo-native/bin/omo.js");
+	if (!existsSync(launcher)) throw new UsageError(`no omo launcher at ${launcher}`);
+	const result = Bun.spawnSync(["/bin/sh", launcher, "--version"], { stdout: "pipe", stderr: "pipe" });
+	const output = result.stdout.toString().trim();
+	if (result.exitCode !== 0) {
+		const reason = result.stderr.toString().trim();
+		throw new UsageError(`the omo program at ${launcher} did not print its version${reason === "" ? "" : `: ${reason}`}`);
+	}
+	const printed = PRINTED_VERSION.exec(output);
+	if (printed === null || printed[1] === undefined || printed[2] === undefined) {
+		throw new UsageError(`the omo program at ${launcher} printed an unreadable version: ${JSON.stringify(output)}`);
+	}
+	return { version: printed[1], engine: printed[2] };
+}
+
+/** The engine the running program prints, refusing when it is not the one installed in the checkout. */
+export async function engineOf(omoRoot: string): Promise<string> {
+	const { engine } = programVersionOf(omoRoot);
+	const manifestPath = join(omoRoot, "node_modules/@code-yeongyu/senpi/package.json");
+	const manifest = Bun.file(manifestPath);
+	if (!(await manifest.exists())) return engine;
+	const parsed: unknown = await manifest.json();
+	const expected =
+		typeof parsed === "object" && parsed !== null && "version" in parsed && typeof parsed.version === "string"
+			? parsed.version
+			: null;
+	if (expected === null) throw new UsageError(`the installed engine manifest at ${manifestPath} has no version`);
+	if (expected !== engine) {
+		throw new UsageError(
+			`expected engine ${expected} in node_modules/@code-yeongyu/senpi, but the omo program printed engine ${engine}`,
+		);
+	}
+	return engine;
 }
 
 export function isolateEnvironment(): void {
