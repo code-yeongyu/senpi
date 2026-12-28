@@ -10,7 +10,10 @@ export type WatchTarget = {
 	readonly kind: "dir" | "dir-recursive";
 	readonly path: string;
 	readonly allowList?: readonly string[];
+	/** Files in scope; directories too, unless `directoryFilter` answers for those. */
 	readonly filter?: (relPath: string) => boolean;
+	/** Directories to descend into and subscribe to. */
+	readonly directoryFilter?: (relPath: string) => boolean;
 	/** Built-in config targets only: follow a symlinked config file to its regular-file target (senpi#7795). */
 	readonly followConfigFileLinks?: boolean;
 };
@@ -266,7 +269,13 @@ export class ConfigReloadWatchEngine {
 					? join(relative(state.target.path, watchedDirectory), filename)
 					: filename,
 			);
-			if (relPath && this.#matches(state.target, relPath)) {
+			// A name may stand for a file or a directory, and a deleted path can no longer be asked which it was.
+			if (
+				relPath &&
+				(this.#matches(state.target, relPath) ||
+					this.#matchesDirectory(state.target, relPath) ||
+					this.#isTracked(state, relPath))
+			) {
 				affected.add(relPath);
 				this.#pending.set(state, affected);
 			}
@@ -399,7 +408,9 @@ export class ConfigReloadWatchEngine {
 		result: ScanResult,
 		state?: TargetState,
 	): void {
-		if (relPath && !this.#matches(target, relPath)) {
+		const fileInScope = !relPath || this.#matches(target, relPath);
+		const directoryInScope = !relPath || this.#matchesDirectory(target, relPath);
+		if (!fileInScope && !directoryInScope) {
 			return;
 		}
 		let entry: Stats;
@@ -409,6 +420,9 @@ export class ConfigReloadWatchEngine {
 			if (state && !isMissing(error)) {
 				this.#reportError(error, absolutePath);
 			}
+			return;
+		}
+		if (entry.isDirectory() ? !directoryInScope : !fileInScope) {
 			return;
 		}
 		if (entry.isSymbolicLink()) {
@@ -505,6 +519,19 @@ export class ConfigReloadWatchEngine {
 	}
 
 	#matches(target: ResolvedWatchTarget, relPath: string): boolean {
+		return this.#isWithinTarget(target, relPath) && (target.filter?.(relPath) ?? true);
+	}
+
+	#matchesDirectory(target: ResolvedWatchTarget, relPath: string): boolean {
+		return this.#isWithinTarget(target, relPath) && ((target.directoryFilter ?? target.filter)?.(relPath) ?? true);
+	}
+
+	#isTracked(state: TargetState, relPath: string): boolean {
+		const path = join(state.target.path, relPath);
+		return state.hashes.has(path) || state.watchedDirectories.has(path);
+	}
+
+	#isWithinTarget(target: ResolvedWatchTarget, relPath: string): boolean {
 		if (!target.kind.includes("recursive") && relPath.includes(sep)) {
 			return false;
 		}
@@ -514,7 +541,7 @@ export class ConfigReloadWatchEngine {
 		) {
 			return false;
 		}
-		return target.filter?.(relPath) ?? true;
+		return true;
 	}
 
 	#isExplicitlyAllowedDirectory(target: ResolvedWatchTarget, relPath: string): boolean {

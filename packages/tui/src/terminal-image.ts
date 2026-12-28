@@ -10,7 +10,7 @@ import {
 	type TerminalCapabilities,
 } from "./terminal-capabilities.ts";
 import { sanitizeTerminalLabel, shortenImagePath } from "./terminal-text.ts";
-import { decideTmuxImageCapability, parseTmuxKittyTerminalOverride } from "./tmux-image-capability.ts";
+import { decideTmuxImageCapability, isRexTermName, parseTmuxKittyTerminalOverride } from "./tmux-image-capability.ts";
 import { probeTmuxImageState } from "./tmux-image-probe.ts";
 import { isOldWindowsWezTerm, WEZTERM_WINDOWS_IMAGES_HINT } from "./wezterm-windows-images.ts";
 
@@ -141,6 +141,10 @@ function detectCapabilitiesFromEnvironment(
 	}
 
 	if (termProgram === "ghostty" || term.includes("ghostty") || process.env.GHOSTTY_RESOURCES_DIR) {
+		return { images: "kitty", trueColor: true, hyperlinks: true };
+	}
+
+	if (termProgram === "rex" || isRexTermName(term)) {
 		return { images: "kitty", trueColor: true, hyperlinks: true };
 	}
 

@@ -282,7 +282,7 @@ describe("ask-user builtin", () => {
 		vi.useFakeTimers();
 		const { tool, ctx } = await setup();
 		ctx.ui.question = vi.fn(() => new Promise<QuestionResponse>(() => {}));
-		const gated = { ...args, required: true };
+		const gated = { ...args, answerRequired: true };
 
 		// when it times out, and a second required question is asked in the same turn
 		const first = required(tool).execute("gate", gated, undefined, undefined, ctx as ExtensionToolContext);
@@ -321,7 +321,7 @@ describe("ask-user builtin", () => {
 		// when the blocking call settles
 		const outcome = await required(tool).execute(
 			"gate-ui",
-			{ ...args, required: true },
+			{ ...args, answerRequired: true },
 			undefined,
 			undefined,
 			ctx as ExtensionToolContext,
@@ -350,7 +350,7 @@ describe("ask-user builtin", () => {
 		// when the blocking call settles
 		const outcome = await required(tool).execute(
 			"gate-draft",
-			{ ...args, required: true },
+			{ ...args, answerRequired: true },
 			undefined,
 			undefined,
 			ctx as ExtensionToolContext,

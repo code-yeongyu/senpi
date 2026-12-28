@@ -3,8 +3,22 @@ import { opendir } from "node:fs/promises";
 
 export const FS_WATCH_RETRY_DELAY_MS = 5000;
 
-export function closeWatcher(watcher: FSWatcher | null | undefined): void {
-	if (!watcher) {
+let processExiting = false;
+
+/**
+ * Call once the process is certain to exit. The exit ends every watch at once, but on macOS a watch closed right before
+ * it makes Bun's exit wait for an answer from fseventsd, which takes seconds on a busy host.
+ */
+export function leaveWatchesToProcessExit(): void {
+	processExiting = true;
+}
+
+export function watchesEndWithProcess(): boolean {
+	return processExiting;
+}
+
+export function closeWatcher(watcher: { close(): void } | null | undefined): void {
+	if (!watcher || processExiting) {
 		return;
 	}
 

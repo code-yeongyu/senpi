@@ -6,7 +6,11 @@ import net from "node:net";
 import { mock } from "node:test";
 import { fileURLToPath } from "node:url";
 import { runHostSupervisor } from "../../src/modes/rpc/host-lifecycle.ts";
-import { CHILD_LIVENESS_RECHECK_MS, CHILD_LIVENESS_RECHECK_PS_MS } from "../../src/modes/rpc/host-stop-intent.ts";
+import {
+	CHILD_LIVENESS_RECHECK_MS,
+	CHILD_LIVENESS_RECHECK_PS_MS,
+	exitHostChild,
+} from "../../src/modes/rpc/host-stop-intent.ts";
 
 const [mode, socket, agentDir] = process.argv.slice(2);
 // #4746: the test holds the other end of this socketpair. Its EOF means the test let go (cleanup, failure, or a
@@ -25,7 +29,8 @@ if (
 	mode === "host-term" ||
 	mode === "host-drain" ||
 	mode === "host-drain-descendant" ||
-	mode === "host-drain-early-close"
+	mode === "host-drain-early-close" ||
+	mode === "host-drain-finished"
 ) {
 	exitWhenLeaseEnds(HOST_LEASE_FD);
 	// senpi#7606: a dying process closes its descriptors before it is a zombie, so the supervisor can read the lifetime
@@ -34,6 +39,13 @@ if (
 	if (mode === "host-drain-early-close") {
 		process.on("SIGUSR1", () => fs.closeSync(3));
 		process.on("SIGUSR2", () => process.exit(0));
+	}
+	// senpi#8453: this host finishes its shutdown and reports it, but its exit never comes.
+	else if (mode === "host-drain-finished") {
+		process.on("SIGUSR1", () => {
+			mock.method(process, "exit", () => {});
+			exitHostChild(0);
+		});
 	}
 	// A drained host with nothing to park leaves through its own clean exit, as the real host's idle path does.
 	else if (mode !== "host" && mode !== "host-term") process.on("SIGUSR1", () => process.exit(0));
@@ -200,9 +212,11 @@ if (
 				? "host-drain-descendant"
 				: mode === "early-close-gate-exit"
 					? "host-drain-early-close"
-					: mode === "drain-gate-exit" || mode === "wrapped-gate-exit"
-						? "host-drain"
-						: "host";
+					: mode === "finished-gate-exit"
+						? "host-drain-finished"
+						: mode === "drain-gate-exit" || mode === "wrapped-gate-exit"
+							? "host-drain"
+							: "host";
 	// The real launch chain: the built CLI entry, relaunched isolated because it carries a runtime option.
 	const realCli = fileURLToPath(new URL("../../dist/cli.js", import.meta.url));
 	const launchCommand =

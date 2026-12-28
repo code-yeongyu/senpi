@@ -7,6 +7,7 @@ import type { McpServerConfig } from "../../src/core/extensions/builtin/mcp/conf
 import { ServerConnection } from "../../src/core/extensions/builtin/mcp/connection.ts";
 import { SessionExpiredError } from "../../src/core/extensions/builtin/mcp/errors.ts";
 import { withMcpSessionExpiryRetry } from "../../src/core/extensions/builtin/mcp/health.ts";
+import { diagnoseMcpConnectFailure } from "../../src/core/extensions/builtin/mcp/diagnose.ts";
 import { HostMcpRegistry } from "../../src/core/extensions/builtin/mcp/host-registry.ts";
 import { createMcpLogger } from "../../src/core/extensions/builtin/mcp/log.ts";
 import { reconnectMcpNow } from "../../src/core/extensions/builtin/mcp/reconnect.ts";
@@ -77,6 +78,17 @@ describe("MCP failure diagnosis", () => {
 		expect(await starts()).toBe(4);
 	});
 
+	it("diagnoses a crashing command once also when its failures are worded differently", async () => {
+		const { options, starts } = await crashingServer("rerun-wording");
+		const reruns = {};
+		for (const cause of ["timed out during connect after 1600ms", "MCP error -32000: Connection closed"]) {
+			const error = await diagnoseMcpConnectFailure({ ...options, cause: new Error(cause) }, reruns);
+			expect(error.message).toContain(cause);
+			expect(error.message).toContain("no database");
+		}
+		expect(await starts()).toBe(1);
+	});
+
 	it("diagnoses again on a manual reconnect", async () => {
 		const { connection, setReason, starts } = await crashingServer("rerun-manual");
 		await captureError(() => connection.connect());
@@ -85,11 +97,12 @@ describe("MCP failure diagnosis", () => {
 		const error = await captureError(() => reconnectMcpNow(connection));
 
 		expect(error.message).toContain("no license");
-		expect(await starts()).toBe(5);
+		// A person's reconnect probes again: one start more than an automatic one.
+		expect(await starts()).toBe(6);
 	});
 
 	it("diagnoses again on a manual reconnect through a shared connection", async () => {
-		const { options, root, setReason } = await crashingServer("rerun-shared");
+		const { options, root, setReason, starts } = await crashingServer("rerun-shared");
 		const registry = new HostMcpRegistry();
 		cleanupTasks.push(() => registry.dispose());
 		const lease = registry.attachShared(
@@ -103,6 +116,7 @@ describe("MCP failure diagnosis", () => {
 		const error = await captureError(() => reconnectMcpNow(lease));
 
 		expect(error.message).toContain("no license");
+		expect(await starts()).toBe(6);
 	});
 
 	it("diagnoses again after the server has connected in between", async () => {

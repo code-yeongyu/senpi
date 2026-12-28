@@ -14,6 +14,7 @@ import {
 	replayTerminalState,
 	sessionKeyOf,
 	type TerminalExtensionState,
+	wakeForLostSource,
 } from "./extension-state.ts";
 import { currentLeaseToken, releaseTerminalLease, retireLeaseToken } from "./manifest-lease.ts";
 import { MonitorNotifier, type MonitorSpillResult } from "./monitor-notify.ts";
@@ -35,7 +36,7 @@ import { createBashInputTool } from "./tools/bash-input.ts";
 import { createBashOutputTool } from "./tools/bash-output.ts";
 import { createBashResizeTool } from "./tools/bash-resize.ts";
 import { TERMINAL_CHILD_JOB_KINDS, terminalChildJob } from "./tools/child-placement.ts";
-import { stopAllTerminalWork } from "./stop-all.ts";
+import { sessionStopResult, stopAllTerminalWork } from "./stop-all.ts";
 import { createKillBashTool } from "./tools/kill-bash.ts";
 import { resolveForegroundWindowSeconds } from "./tools/foreground-window.ts";
 import { bindTerminalManifestWriter, createMonitorTool } from "./tools/monitor.ts";
@@ -128,8 +129,8 @@ function bindNotifiers(pi: ExtensionAPI, state: TerminalExtensionState): void {
 
 export function registerTerminalExtension(pi: ExtensionAPI): void {
 	let reducedMotion = false;
-	let agentBusy = false;
 	let stopReplay: (() => void) | undefined;
+	let stopGoalTimer: (() => void) | undefined;
 	const state: TerminalExtensionState = {
 		bundle: null,
 		settings: TERMINAL_SETTINGS_DEFAULTS,
@@ -147,7 +148,7 @@ export function registerTerminalExtension(pi: ExtensionAPI): void {
 			},
 			// Pulse only in the TUI while the agent idles on its monitors; a busy turn already has
 			// the working spinner, and non-TUI hosts would just receive extra status events.
-			animate: () => !reducedMotion && !agentBusy && state.ctx?.mode === "tui",
+			animate: () => !reducedMotion && !state.agentBusy && state.ctx?.mode === "tui",
 		}),
 		ctx: undefined,
 		shellPath: undefined,
@@ -163,6 +164,8 @@ export function registerTerminalExtension(pi: ExtensionAPI): void {
 		restoreInFlight: Promise.resolve(),
 		onMonitorDurability: () => publishMonitorWakeState(pi, state),
 		parked: false,
+		agentBusy: false,
+		lostWakeTimer: undefined,
 	};
 	bindNotifiers(pi, state);
 	const toolCtx = buildToolContext(pi, state);
@@ -186,10 +189,13 @@ export function registerTerminalExtension(pi: ExtensionAPI): void {
 	pi.on("session_stop", async () => {
 		await state.restoreInFlight;
 		const described = new Map(state.bundle?.backgroundSnapshot().map((entry) => [entry.id, entry.description]));
-		const { monitors, shells, failed } = await stopAllTerminalWork(toolCtx);
+		const work = await stopAllTerminalWork(toolCtx);
 		await state.manifestWriter?.recordClosed();
-		const named = shells.map((shell) => ({ ...shell, label: described.get(shell.id) ?? shell.label }));
-		return { stopped: [...monitors, ...named], failed };
+		const items = work.items.map(({ item, outcome }) => ({
+			item: { ...item, label: described.get(item.id) ?? item.label },
+			outcome,
+		}));
+		return sessionStopResult({ ...work, items });
 	});
 
 	pi.on("session_start", async (event, ctx) => {
@@ -198,7 +204,7 @@ export function registerTerminalExtension(pi: ExtensionAPI): void {
 		state.settings = loadTerminalSettings(settingsManager);
 		state.shellPath = settingsManager.getShellPath();
 		reducedMotion = settingsManager.getReducedMotion();
-		agentBusy = false;
+		state.agentBusy = false;
 		bindNotifiers(pi, state);
 		const sessionKey = sessionKeyOf(ctx);
 		if (event.reason === "reload") {
@@ -215,6 +221,13 @@ export function registerTerminalExtension(pi: ExtensionAPI): void {
 		}
 		state.bundle ??= createBundle(state);
 		state.bundle.monitors.setRunawayGuard(state.settings.monitorRunaway);
+		stopGoalTimer?.();
+		stopGoalTimer = pi.events?.on("goal_continuation_timer_state", (data) => {
+			if (!state.bundle) return;
+			state.bundle.goalTimerArmed =
+				typeof data === "object" && data !== null && "armed" in data && data.armed === true;
+			wakeForLostSource(state);
+		});
 		state.bundle.bind(bundleSinks(pi, state));
 		stopReplay?.();
 		stopReplay = pi.events?.on(EXTENSION_RPC_SUBSCRIBED_CHANNEL, (reply) => {
@@ -243,14 +256,20 @@ export function registerTerminalExtension(pi: ExtensionAPI): void {
 			await startPersistence({ pi, state, toolCtx, sessionKey });
 		}
 		syncToolset(pi, state);
+		if (event.reason === "reload" && state.bundle) {
+			// The reload ended the goal's timer unheard. A goal that goes on starts after this extension and arms it again.
+			state.bundle.goalTimerArmed = false;
+			wakeForLostSource(state);
+		}
 	});
 
 	pi.on("agent_start", () => {
-		agentBusy = true;
+		state.agentBusy = true;
+		state.bundle?.unseenAgeIds.clear();
 	});
 
 	pi.on("agent_end", () => {
-		agentBusy = false;
+		state.agentBusy = false;
 	});
 
 	pi.on("session_parked", () => {
@@ -302,6 +321,9 @@ export function registerTerminalExtension(pi: ExtensionAPI): void {
 	pi.on("session_shutdown", async (event, ctx) => {
 		stopReplay?.();
 		stopReplay = undefined;
+		stopGoalTimer?.();
+		stopGoalTimer = undefined;
+		clearTimeout(state.lostWakeTimer);
 		state.monitorNotifier?.dispose();
 		state.monitorNotifier = null;
 		state.notifier = null;

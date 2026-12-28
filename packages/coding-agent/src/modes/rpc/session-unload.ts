@@ -33,6 +33,7 @@ import { ClientAdmissions } from "./client-admissions.ts";
 import { beginEffect, effectAnswer, isEffectBegin, recordedEffect } from "./effect-answers.ts";
 import { EffectLedger } from "./effect-ledger.ts";
 import type { EffectActor, EffectStatus } from "./effect-record.ts";
+import { identityRefusal } from "./session-identity-guard.ts";
 import type { RpcCommand, RpcResponse, RpcUnloadAnswer, UnloadRefusalReason } from "./rpc-types.ts";
 import { sessionDialogRequests } from "./session-extension-ui-requests.ts";
 import type { RpcSessionRow } from "./session-registry-types.ts";
@@ -238,6 +239,9 @@ async function claimAndUnload(
 	const dropped = droppedOf(handedBack, drain);
 	const ready = loaded(port, command.sessionId);
 	if ("reason" in ready) return answer(command, { ...refused(ready), ...dropped });
+	// The session can be replaced while an interrupt or a drain settles.
+	const replaced = identityRefusal(command, ready.durableSessionId, "another_session", dropped);
+	if (replaced !== undefined) return replaced;
 	const stillBlocked = blockers(port, command, ready.session, ready.durableSessionId);
 	if (stillBlocked.length > 0) {
 		if (drain !== undefined) reopenAfterDrain(ready.session);

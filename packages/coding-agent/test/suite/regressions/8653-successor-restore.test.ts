@@ -37,7 +37,8 @@ describe.skipIf(process.platform === "win32")("successor takeover", () => {
 		} finally {
 			old.socket.destroy();
 		}
-	});
+		// A real host's start and three turns, not what this file asserts: the allowance the other handover files give it.
+	}, 240_000);
 
 	it("reports restoring while another client lists and prompts a live successor session", async () => {
 		const target = { socket: qa.legacy, agentDir: qa.agentDir };

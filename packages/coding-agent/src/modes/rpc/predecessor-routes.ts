@@ -17,6 +17,7 @@ import { outsideThisMachine } from "./session-path-on-this-machine.ts";
 import type { RpcSessionRow } from "./session-registry-types.ts";
 import { recordAttachment } from "./session-router-attachments.ts";
 import { ATTACH_GATE_EXEMPT } from "./session-attachment-gate.ts";
+import { identityRefusal, namesExpectedSession } from "./session-identity-guard.ts";
 import type { RouterContext } from "./session-router-context.ts";
 import { error } from "./session-router-errors.ts";
 
@@ -153,6 +154,9 @@ export class PredecessorRoutes {
 		return attachment.peer
 			.then(async (peer) => {
 				if (route.switching) return afterSwitch(this.table, route, command, local);
+				// An older predecessor would ignore the field and run the record on whatever session it holds.
+				if (!peer.checksExpectedSession && namesExpectedSession(command))
+					return identityRefusal(command, undefined, "predecessor_cannot_check");
 				const wire = { ...command, sessionId: route.upstream, relayExec: commandAuthority.getStore()?.exec };
 				// UI answers are notifications: `id` names the question on the predecessor, not a response slot.
 				if (

@@ -440,7 +440,8 @@ describe("RPC session registry", () => {
 		});
 
 		expect(result).toEqual({ cancelled: false });
-		expect(entry.runtime).not.toBe(initialRuntime);
+		// One runtime object for the entry's life: a replacement that waits behind this switch waits in it (senpi#9686).
+		expect(entry.runtime).toBe(initialRuntime);
 		expect(entry.runtime?.session.sessionManager.getCwd()).toBe(replacementCwd);
 		expect(registry.list()[0]?.cwd).toBe(replacementCwd);
 		await registry.close(opened.sessionId);

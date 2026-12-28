@@ -123,7 +123,7 @@ function setup(options: { timeoutAction?: "background" | "kill" } = {}) {
 	const backgroundExit = vi.fn();
 	const manager = {
 		get: vi.fn(() => runtime as unknown as TerminalRuntimeSession),
-		stop: vi.fn(async () => true),
+		stop: vi.fn(async () => ({ kind: "ended" })),
 	} as unknown as TerminalManager;
 	const ctx = {
 		manager,
@@ -285,7 +285,10 @@ describe("terminal bash foreground window auto-detach", () => {
 		runtime.exit({ cancelled: true, exitCode: null, signal: "SIGKILL" });
 		await flushMicrotasks();
 		expect(backgroundExit).toHaveBeenCalledTimes(1);
-		expect(backgroundExit).toHaveBeenCalledWith("bash_1", runtime);
+		expect(backgroundExit).toHaveBeenCalledWith(
+			"bash_1",
+			expect.objectContaining({ exitResult: runtime.exitResult, programsWarning: undefined }),
+		);
 	});
 
 	it("linearizes an abort exactly at the window ahead of detachment", async () => {

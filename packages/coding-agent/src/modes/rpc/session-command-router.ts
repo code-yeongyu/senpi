@@ -76,6 +76,8 @@ export class SessionCommandRouter {
 			case "unsubscribe_sessions":
 			case "list_hands":
 			case "find_session":
+			case "list_remembered_permissions":
+			case "remove_remembered_permission":
 				return false;
 			default:
 				return (

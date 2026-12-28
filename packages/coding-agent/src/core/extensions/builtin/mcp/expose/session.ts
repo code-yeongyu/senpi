@@ -47,6 +47,8 @@ export interface McpDirectRegistrationEntry {
 	readonly invocation?: McpInvocationResolver;
 	/** A startup connect still owns this server's catalog; its refresh registers it. */
 	readonly startupCatalogPending?: boolean;
+	/** The cached catalog is a shipped seed or saved cache not yet confirmed by a live connection. */
+	readonly catalogUnconfirmed?: boolean;
 	/** Service admission and registry updates never enumerate a remote server. */
 	readonly localCatalogOnly?: boolean;
 	readonly onRegistered?: (identity: string) => void;
@@ -101,6 +103,7 @@ export async function registerDirectMcpTools(
 							{
 								agentDir: entry.agentDir,
 								artifacts: entry.artifacts,
+								catalogUnconfirmed: entry.catalogUnconfirmed === true,
 								ensureFresh: entry.ensureFresh,
 								invocation: entry.invocation,
 								requestOrigin: entry.requestOrigin,

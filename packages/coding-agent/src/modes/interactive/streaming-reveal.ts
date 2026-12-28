@@ -1,11 +1,10 @@
 import type { AssistantMessage } from "@earendil-works/pi-ai";
-import { graphemeSegments } from "@earendil-works/pi-tui";
+import { graphemeSegments, steadyInterval, type Ticker } from "@earendil-works/pi-tui";
 import type { AssistantMessageComponent } from "./components/assistant-message.ts";
 import { BlockUnitCounter, buildDisplayMessage, countVisibleUnits } from "./streaming-reveal-content.ts";
 import {
 	DEFAULT_SMOOTH_FPS,
 	INITIAL_BUFFER_MS,
-	MAX_SMOOTH_FPS,
 	MIN_SMOOTH_FPS,
 	nextStep,
 	updateArrivalRate,
@@ -42,8 +41,10 @@ export class StreamingRevealController {
 		this.#unitCounter.slice(index, text, units);
 	#target: AssistantMessage | undefined;
 	#component: StreamingRevealComponent | undefined;
-	#timer: NodeJS.Timeout | undefined;
+	#timer: Ticker | undefined;
 	#timerFps: number | undefined;
+	/** Units of the target when it was set: a provider then grows the same content in place, so they cannot be recounted. */
+	#targetUnits = 0;
 	#revealed = 0;
 	#lastTickAt = 0;
 	#firstBufferedAt: number | undefined;
@@ -65,6 +66,7 @@ export class StreamingRevealController {
 		this.#target = message;
 		this.#hideThinkingBlock = this.#getHideThinkingBlock();
 		const total = this.#visibleUnits(message);
+		this.#targetUnits = total;
 		if (total > 0) {
 			const now = performance.now();
 			this.#firstBufferedAt = now;
@@ -75,20 +77,11 @@ export class StreamingRevealController {
 
 	setTarget(message: AssistantMessage): void {
 		const now = performance.now();
-		const previous = this.#target;
-		const previousHide = this.#hideThinkingBlock;
-		// Between deltas both heads usually hold the provider's live content array: the previous head then counts the
-		// blocks this one counts, so it takes this count instead of counting them first.
-		const sharesContent = previous !== undefined && previous.content === message.content;
-		let previousUnits = previous !== undefined && !sharesContent ? this.#visibleUnits(previous) : 0;
 		this.#target = message;
 		this.#hideThinkingBlock = this.#getHideThinkingBlock();
 		const total = this.#visibleUnits(message);
-		if (sharesContent) {
-			previousUnits =
-				previousHide === this.#hideThinkingBlock ? total : countVisibleUnits(message, previousHide, this.#countOf);
-		}
-		const appended = Math.max(0, total - previousUnits);
+		const appended = Math.max(0, total - this.#targetUnits);
+		this.#targetUnits = total;
 		if (appended > 0) {
 			if (this.#firstBufferedAt === undefined) this.#firstBufferedAt = now;
 			if (this.#lastTargetAt !== undefined && now > this.#lastTargetAt) {
@@ -103,6 +96,7 @@ export class StreamingRevealController {
 		if (!this.#target || !this.#component) return;
 		this.#hideThinkingBlock = this.#getHideThinkingBlock();
 		const total = this.#visibleUnits(this.#target);
+		this.#targetUnits = total;
 		this.#revealed = Math.min(this.#revealed, total);
 		this.#applyTarget(total);
 	}
@@ -123,6 +117,7 @@ export class StreamingRevealController {
 		this.#stopTimer();
 		this.#target = undefined;
 		this.#component = undefined;
+		this.#targetUnits = 0;
 		this.#revealed = 0;
 		this.#lastTickAt = 0;
 		this.#unitCounter.reset();
@@ -197,20 +192,16 @@ export class StreamingRevealController {
 
 	#startTimer(): void {
 		const configuredFps = this.#getSmoothStreamingFps();
-		const fps = Number.isFinite(configuredFps)
-			? Math.min(MAX_SMOOTH_FPS, Math.max(MIN_SMOOTH_FPS, configuredFps))
-			: DEFAULT_SMOOTH_FPS;
+		const fps = Number.isFinite(configuredFps) ? Math.max(MIN_SMOOTH_FPS, configuredFps) : DEFAULT_SMOOTH_FPS;
 		if (this.#timer && this.#timerFps === fps) return;
 		this.#stopTimer();
 		this.#lastTickAt = performance.now();
-		const timer = setInterval(() => this.#tick(), 1000 / fps);
-		timer.unref();
-		this.#timer = timer;
+		this.#timer = steadyInterval(1000 / fps, () => this.#tick());
 		this.#timerFps = fps;
 	}
 
 	#stopTimer(): void {
-		if (this.#timer) clearInterval(this.#timer);
+		this.#timer?.stop();
 		this.#timer = undefined;
 		this.#timerFps = undefined;
 	}

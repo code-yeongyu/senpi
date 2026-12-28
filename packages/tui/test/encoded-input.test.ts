@@ -35,7 +35,7 @@ describe("Kitty CSI-u and xterm modifyOtherKeys input", () => {
 				terminal.sendInput("\x1b[98:66;2:3u"); // release
 				terminal.sendInput("\x1b[27;5;69~"); // Ctrl+E
 				ui.renderNow();
-				assert.equal((await terminal.flushAndGetViewport())[0], "> A:B".padEnd(20));
+				assert.equal((await terminal.flushAndGetViewport())[0].trimEnd(), "> A:B");
 				assert.deepEqual(terminal.getCursorPosition(), { x: 5, y: 0 });
 
 				terminal.sendInput("e\u0301");
@@ -45,7 +45,7 @@ describe("Kitty CSI-u and xterm modifyOtherKeys input", () => {
 				terminal.sendInput("\x01"); // Ctrl+A; Home scrolls the fullscreen viewport
 				terminal.sendInput(shiftDelete);
 				ui.renderNow();
-				assert.equal((await terminal.flushAndGetViewport())[0], "> :".padEnd(20));
+				assert.equal((await terminal.flushAndGetViewport())[0].trimEnd(), "> :");
 				assert.deepEqual(terminal.getCursorPosition(), { x: 2, y: 0 });
 			} finally {
 				ui.stop({ preserveScreen: true });

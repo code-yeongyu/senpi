@@ -48,6 +48,12 @@ async function readJson(fetchImpl, url) {
 	}
 }
 
+export async function fileStatus(fetchImpl, url, attempt) {
+	if (typeof url !== "string") return "unnamed";
+	const response = await fetchImpl(`${url}?_senpi_readback=${Date.now()}-${attempt}`, { method: "HEAD", cache: "no-store" });
+	return response.status;
+}
+
 /**
  * The commit a published version's SLSA provenance names as its source, or null while npm serves no provenance yet.
  * senpi#9326: a publish-only run dispatched on main attested main's head, not the release tag; the readback refuses that.
@@ -96,6 +102,12 @@ export async function verifyNpmPublish({
 			const latest = tagsResult.ok && tagsResult.body?.["dist-tags"]?.[tag] === version;
 			if (!served || !latest) {
 				lastPending.push(`${packageName} (version HTTP ${versionResult.status ?? "error"}, ${tag}=${tagsResult.body?.["dist-tags"]?.[tag] ?? "unavailable"})`);
+				continue;
+			}
+			// senpi#9256: npm names a version minutes before it serves the file, and an install fails in between.
+			const tarballStatus = await fileStatus(fetchImpl, versionResult.body?.dist?.tarball, attempt);
+			if (tarballStatus !== 200) {
+				lastPending.push(`${packageName} (listed, tarball HTTP ${tarballStatus})`);
 				continue;
 			}
 			if (!gitCommit) continue;

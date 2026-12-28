@@ -56,6 +56,7 @@ import {
 	type Ticker,
 	TruncatedText,
 	type TUI,
+	TRANSCRIPT_RENDER,
 	TuiAltScreen,
 	TuiMainScreen,
 	tickerClock,
@@ -120,7 +121,7 @@ import { askUserRenderers } from "../../core/extensions/builtin/ask-user/render.
 import type {
 	AutocompleteProviderFactory,
 	EditorFactory,
-	ExtensionCommandContext,
+	ExtensionCommandContextActions,
 	ExtensionContext,
 	ExtensionRunner,
 	ExtensionUIContext,
@@ -212,6 +213,7 @@ import { getNewEntries, normalizeChangelogLinks, parseChangelog } from "../../ut
 import { signalSpawnedChild } from "../../utils/child-signal.ts";
 import { copyToClipboard, readClipboardFilePaths, readClipboardText } from "../../utils/clipboard.ts";
 import { readClipboardImage } from "../../utils/clipboard-image.ts";
+import { leaveWatchesToProcessExit } from "../../utils/fs-watch.ts";
 import { parseGitUrl } from "../../utils/git.ts";
 import { processImage } from "../../utils/image-process.ts";
 import { getCwdRelativePath } from "../../utils/paths.ts";
@@ -1286,7 +1288,8 @@ export class InteractiveMode {
 	private programStatusClosed = false;
 	private programResume: ProgramResumeReporter | undefined;
 
-	private lastSigintTime = 0;
+	/** Set while another Ctrl+C quits. */
+	private quitPressTimer: NodeJS.Timeout | undefined;
 	private lastEscapeTime = 0;
 	/** The last refused unknown-command text; submitting it again unchanged sends it as a message. */
 	private refusedUnknownCommandText: string | undefined;
@@ -1321,6 +1324,12 @@ export class InteractiveMode {
 	private pendingTools = new Map<string, ToolExecutionComponent>();
 	private requestStreamingRender(): void {
 		this.ui.requestRender();
+	}
+	/** Fullscreen reveals streamed text at the rate it renders; the main screen at the configured one. */
+	private streamingRevealFps(): number {
+		return this.renderer instanceof TuiAltScreen
+			? this.renderer.maxRenderFps
+			: this.settingsManager.getSmoothStreamingFps();
 	}
 	private applySmoothStreamingRenderFps(): void {
 		const fps = this.settingsManager.getSmoothStreaming()
@@ -1494,19 +1503,19 @@ export class InteractiveMode {
 		this.ui = createInteractiveTuiReference(() => this.renderer);
 		this.streamingReveal = new StreamingRevealController({
 			getSmoothStreaming: () => this.settingsManager.getSmoothStreaming(),
-			getSmoothStreamingFps: () => this.settingsManager.getSmoothStreamingFps(),
+			getSmoothStreamingFps: () => this.streamingRevealFps(),
 			getHideThinkingBlock: () => this.hideThinkingBlock,
-			requestRender: () => this.ui.requestRender(),
+			requestRender: () => this.ui.requestRender(false, TRANSCRIPT_RENDER),
 		});
 		this.toolArgsReveal = new ToolArgsRevealController({
 			getSmoothStreaming: () => this.settingsManager.getSmoothStreaming(),
-			getSmoothStreamingFps: () => this.settingsManager.getSmoothStreamingFps(),
-			requestRender: () => this.ui.requestRender(),
+			getSmoothStreamingFps: () => this.streamingRevealFps(),
+			requestRender: () => this.ui.requestRender(false, TRANSCRIPT_RENDER),
 		});
 		this.toolResultReveal = new ToolResultRevealController({
 			getSmoothStreaming: () => this.settingsManager.getSmoothStreaming(),
-			getSmoothStreamingFps: () => this.settingsManager.getSmoothStreamingFps(),
-			requestRender: () => this.ui.requestRender(),
+			getSmoothStreamingFps: () => this.streamingRevealFps(),
+			requestRender: () => this.ui.requestRender(false, TRANSCRIPT_RENDER),
 		});
 		this.applySmoothStreamingRenderFps();
 		this.ui.setClearOnShrink(this.settingsManager.getClearOnShrink());
@@ -1518,7 +1527,7 @@ export class InteractiveMode {
 		const transcript = new ExplorationTranscriptContainer({
 			tailBudget: DEFAULT_TAIL_BUDGET,
 			warmChunkSize: DEFAULT_WARM_CHUNK_SIZE,
-			requestRender: () => this.ui.requestRender(),
+			requestRender: () => this.ui.requestRender(false, TRANSCRIPT_RENDER),
 			historyMarker: (hidden) => theme.fg("muted", ` ${defaultHistoryMarker(hidden)}`),
 			viewport: () => this.transcriptViewport(),
 		});
@@ -1911,6 +1920,7 @@ export class InteractiveMode {
 		nextUi.invalidate();
 		nextUi.setFocus(focus);
 		if (!startRenderer) return true;
+		this.applySmoothStreamingRenderFps();
 		nextUi.start();
 		this.resumeQuestionMouseCapture();
 		this.themeController.rebindTui();
@@ -3345,6 +3355,7 @@ export class InteractiveMode {
 		if (extensionHint) {
 			this.chatContainer.addChild(new ThemedText(() => theme.fg("warning", extensionHint), this.outputPad, 0));
 		}
+		leaveWatchesToProcessExit();
 		stopThemeWatcher();
 		this.stop("transcript");
 		process.exit(1);
@@ -6159,7 +6170,7 @@ export class InteractiveMode {
 				if (this.activeStatusIndicator?.kind !== "compaction") break;
 				const nextText =
 					event.text !== undefined ? event.text : `${this.autoCompactionProgressText}${event.delta ?? ""}`;
-				if (!nextText) break;
+				if (!nextText && event.text === undefined) break;
 				this.autoCompactionProgressText = nextText;
 				const preview = nextText.length > 4_000 ? `...${nextText.slice(nextText.length - 4_000)}` : nextText;
 				this.activeStatusIndicator.setProgressText(sanitizeTerminalLabel(preview));
@@ -7676,13 +7687,20 @@ export class InteractiveMode {
 	// =========================================================================
 
 	private handleCtrlC(): void {
-		const now = Date.now();
-		if (now - this.lastSigintTime < 500) {
+		// The first press emptied the editor, so input in it now came between the presses: this press clears it.
+		if (this.quitPressTimer !== undefined && this.editor.getText() === "") {
 			void this.shutdown();
-		} else {
-			this.clearEditor();
-			this.lastSigintTime = now;
+			return;
 		}
+		clearTimeout(this.quitPressTimer);
+		this.clearEditor();
+		// Timers close the window, not the clock: a second press made while the event loop was blocked is read late and
+		// still quits. The overdue first timer can run before that press is read, so a short second one closes the window.
+		this.quitPressTimer = setTimeout(() => {
+			this.quitPressTimer = setTimeout(() => {
+				this.quitPressTimer = undefined;
+			}, 50);
+		}, 500);
 	}
 
 	private handleCtrlD(): void {
@@ -7700,6 +7718,7 @@ export class InteractiveMode {
 	private async shutdown(options?: { fromSignal?: boolean; exitCode?: number }): Promise<void> {
 		if (this.isShuttingDown) return;
 		this.isShuttingDown = true;
+		leaveWatchesToProcessExit();
 		this.mcpMrtrPresentationLifetime?.abort();
 		// Keep signal handlers registered until terminal cleanup has completed.
 		// `signal-exit` checks the listener list during the same SIGTERM/SIGHUP
@@ -8378,7 +8397,8 @@ export class InteractiveMode {
 			enqueueOrder: number;
 		}>;
 	} {
-		const clearedNative = this.session.clearQueue(options);
+		// Only what was typed here comes back; other sessions' messages and notices stay queued (senpi#9591).
+		const clearedNative = this.session.clearQueue({ ...options, inputOnly: true });
 		const { steering, followUp } = clearedNative;
 		const nativeMessages = clearedNative.ordered ?? [
 			...steering.map((text, enqueueOrder) => ({
@@ -8915,13 +8935,12 @@ export class InteractiveMode {
 					},
 					onSmoothStreamingFpsChange: (fps) => {
 						this.settingsManager.setSmoothStreamingFps(fps);
+						// The reveals read the renderer's rate, so it changes first.
+						this.applySmoothStreamingRenderFps();
 						this.toolArgsReveal.refresh();
 						this.toolResultReveal.refresh();
-						if (this.settingsManager.getSmoothStreaming()) {
-							this.applySmoothStreamingRenderFps();
-							if (this.streamingMessage) {
-								this.streamingReveal.setTarget(this.streamingMessage);
-							}
+						if (this.settingsManager.getSmoothStreaming() && this.streamingMessage) {
+							this.streamingReveal.setTarget(this.streamingMessage);
 						}
 					},
 					onMermaidRenderingModeChange: (mode) => {
@@ -9940,8 +9959,10 @@ export class InteractiveMode {
 
 	private async handleResumeSession(
 		sessionPath: string,
-		options?: Parameters<ExtensionCommandContext["switchSession"]>[1],
+		options?: Parameters<ExtensionCommandContextActions["switchSession"]>[1],
 	): Promise<{ cancelled: boolean }> {
+		// Before the target is claimed and a question about its holder is shown: this switch would be cancelled anyway.
+		if (this.runtimeHost.isReplacing(options?.startedBy)) return { cancelled: true };
 		this.clearStatusIndicator();
 		// A session another live process holds must not get a second writer here (senpi#5744): the restored
 		// lifecycle would read that process's live run as interrupted and the next input would run it again. The check
@@ -9957,7 +9978,7 @@ export class InteractiveMode {
 	private async resumeAdmittedSession(
 		sessionPath: string,
 		admission: SessionAdmission,
-		options?: Parameters<ExtensionCommandContext["switchSession"]>[1],
+		options?: Parameters<ExtensionCommandContextActions["switchSession"]>[1],
 	): Promise<{ cancelled: boolean }> {
 		const holderCheck = admission.check;
 		const stillOpen = "Not resumed: the session is still open in another process; quit it there, then /resume again.";
@@ -9995,6 +10016,7 @@ export class InteractiveMode {
 		try {
 			const result = await this.runtimeHost.switchSession(sessionPath, {
 				withSession: options?.withSession,
+				startedBy: options?.startedBy,
 				projectTrustContextFactory: (cwd) => this.createProjectTrustContext(cwd),
 			});
 			if (result.cancelled) {
@@ -10020,6 +10042,7 @@ export class InteractiveMode {
 				const result = await this.runtimeHost.switchSession(sessionPath, {
 					cwdOverride: selectedCwd,
 					withSession: options?.withSession,
+					startedBy: options?.startedBy,
 					projectTrustContextFactory: (cwd) => this.createProjectTrustContext(cwd),
 				});
 				if (result.cancelled) {
@@ -10590,16 +10613,11 @@ export class InteractiveMode {
 	): Promise<void> {
 		// A replacement recorded by another login path must not be reported as this one's.
 		this.session.modelRegistry.authStorage.takeReplacement(providerId);
-		await this.session.modelRuntime.login(
-			providerId,
-			method,
-			{
-				signal: dialog.signal,
-				prompt: (prompt) => this.showAuthPrompt(dialog, prompt),
-				notify: (event) => this.notifyAuthDialog(dialog, event),
-			},
-			{ getDeviceId: () => this.settingsManager.getOrCreateDeviceId() },
-		);
+		await this.session.modelRuntime.login(providerId, method, {
+			signal: dialog.signal,
+			prompt: (prompt) => this.showAuthPrompt(dialog, prompt),
+			notify: (event) => this.notifyAuthDialog(dialog, event),
+		});
 		// A login of the other kind replaced the stored one: say where it went (senpi#3448).
 		const replacement = this.session.modelRegistry.authStorage.takeReplacement(providerId);
 		if (replacement) this.showWarning(describeCredentialReplacement(providerId, replacement));
@@ -10658,7 +10676,8 @@ export class InteractiveMode {
 			return;
 		}
 
-		const reloadBox = new Container();
+		const typed: string[] = [];
+		const reloadBox = Object.assign(new Container(), { handleInput: (data: string) => void typed.push(data) });
 		const borderColor = (s: string) => theme.fg("border", s);
 		reloadBox.addChild(new DynamicBorder(borderColor));
 		reloadBox.addChild(new Spacer(1));
@@ -10683,6 +10702,7 @@ export class InteractiveMode {
 			this.editorContainer.clear();
 			this.editorContainer.addChild(editor);
 			this.ui.setFocus(editor);
+			for (const data of typed) editor.handleInput?.(data);
 			this.ui.requestRender();
 		};
 

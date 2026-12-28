@@ -4,13 +4,15 @@
  * After a handoff under load a predecessor can outlive its drain beside the successor, holding gigabytes of sessions
  * no client reaches. A plain stop proves and signals the pointer's generation, so on the incident host it stopped the
  * fresh successor and left the predecessor running. This stop reads every generation record, proves each one the same
- * way a plain stop proves its owner (pid + recorded start time, this endpoint), and signals each proven one. A record
+ * way a plain stop proves its owner (`host-signal-proof.ts`), and signals each proven one. A record
  * nobody can prove is never signalled (I1); it is reported as `unproven` so the operator sees what is left.
  */
 import { generationPaths, type HostDaemonPaths } from "./host-daemon-paths.ts";
 import { provenOwner, readGenerationRegistration, releaseGeneration } from "./host-daemon-registration.ts";
 import { type HostGenerationRow, readGenerationRows } from "./host-generations.ts";
-import { writeStopIntent } from "./host-stop-intent.ts";
+import { provesHost } from "./host-signal-proof.ts";
+import { announceStopIntent } from "./host-stop-intent.ts";
+import { stopProven } from "./host-stop-proven.ts";
 
 export interface StoppedGeneration {
 	readonly instanceId: string;
@@ -25,6 +27,8 @@ export interface StopAllResult {
 	readonly stopped: readonly StoppedGeneration[];
 	/** Live generations whose identity could not be proven: left running, never signalled. */
 	readonly unproven: readonly { readonly instanceId: string; readonly pid: number }[];
+	/** Present when the system let this process neither signal nor ask these generations: left running (senpi#8595). */
+	readonly denied?: readonly { readonly instanceId: string; readonly pid: number }[];
 }
 
 /**
@@ -54,17 +58,20 @@ export function allGenerationsOccupancy(
 export async function stopAllGenerations(
 	paths: HostDaemonPaths,
 	socket: string,
-	options: { readonly immediate?: boolean; readonly signal: (pid: number, signal: NodeJS.Signals) => boolean },
+	options: { readonly immediate?: boolean } = {},
 ): Promise<StopAllResult> {
 	const stopped: StoppedGeneration[] = [];
 	const unproven: { instanceId: string; pid: number }[] = [];
+	const denied: { instanceId: string; pid: number }[] = [];
 	for (const row of await readGenerationRows(paths)) {
 		const owner = await provenOwner(await readGenerationRegistration(paths, row.instanceId), socket);
-		if (owner === undefined) {
+		const prove = async () => owner !== undefined && provesHost(owner, paths.stderrLog);
+		if (owner === undefined || !(await prove())) {
 			unproven.push({ instanceId: row.instanceId, pid: row.pid });
 			continue;
 		}
-		await writeStopIntent(generationPaths(paths, owner.instanceId), {
+		const generation = generationPaths(paths, owner.instanceId);
+		const retract = await announceStopIntent(generation, {
 			sender: { pid: process.pid, kind: "stop" },
 			targetPid: owner.pid,
 			reason: "operator_stop_all",
@@ -73,9 +80,14 @@ export async function stopAllGenerations(
 			...(options.immediate === true ? { immediate: true } : {}),
 		});
 		// As for a single stop: only a generation that was already gone has its records released here.
-		if (!options.signal(owner.pid, "SIGTERM"))
-			await releaseGeneration(paths, { instanceId: owner.instanceId, pid: owner.pid });
+		const outcome = await stopProven(generation, owner.pid, "operator_stop_all", prove);
+		if (outcome === "unproven" || outcome === "denied") {
+			await retract();
+			(outcome === "denied" ? denied : unproven).push({ instanceId: row.instanceId, pid: row.pid });
+			continue;
+		}
+		if (outcome === "gone") await releaseGeneration(paths, { instanceId: owner.instanceId, pid: owner.pid });
 		stopped.push({ instanceId: owner.instanceId, pid: owner.pid, current: row.current });
 	}
-	return { action: "stopped_all", stopped, unproven };
+	return { action: "stopped_all", stopped, unproven, ...(denied.length > 0 && { denied }) };
 }

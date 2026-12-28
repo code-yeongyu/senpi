@@ -108,9 +108,18 @@ export class PiMessagesResponseError extends Error {
 	}
 }
 
-/** `promptCacheBreakpoint` is a request-local hint for adapters that place cache breakpoints; it is not part of the pi-messages wire. */
-function withoutPromptCacheBreakpoint(message: AssistantMessage | UserMessage): AssistantMessage | UserMessage {
-	const { promptCacheBreakpoint: _hint, ...rest } = message;
+/**
+ * `promptCacheBreakpoint`, `retainedAnswers` and a user message's `details.repeatableText` are request-local hints;
+ * they are not part of the pi-messages wire.
+ */
+function withoutRequestHints(message: AssistantMessage | UserMessage): AssistantMessage | UserMessage {
+	const { promptCacheBreakpoint: _breakpoint, ...rest } = message;
+	if (rest.role !== "user") return rest;
+	delete rest.retainedAnswers;
+	if (rest.details?.repeatableText === undefined) return rest;
+	const { repeatableText: _repeatable, ...details } = rest.details;
+	if (Object.keys(details).length > 0) return { ...rest, details };
+	delete rest.details;
 	return rest;
 }
 
@@ -407,8 +416,8 @@ export const stream: StreamFunction<"pi-messages", PiMessagesOptions> = (
 											: part,
 									),
 								}
-							: (message.role === "assistant" || message.role === "user") && message.promptCacheBreakpoint
-								? withoutPromptCacheBreakpoint(message)
+							: message.role === "assistant" || message.role === "user"
+								? withoutRequestHints(message)
 								: message,
 					),
 				},

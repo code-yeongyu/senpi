@@ -9,7 +9,7 @@ import { describe, expect, it } from "vitest";
 import { getDefaultSessionDir, SessionManager } from "../../src/core/session-manager.ts";
 import { SessionMovedAwayError } from "../../src/core/session-move/ownership.ts";
 import { createInProcessRig } from "./rpc-inprocess-host-support.ts";
-import { devices, importedOnB, move } from "./rpc-move-session-support.ts";
+import { devices, importedOnB, move, moveAs } from "./rpc-move-session-support.ts";
 import { SESSION_ID } from "./session-move-fixture.ts";
 
 const COPY_ID = "copy-5889";
@@ -44,6 +44,16 @@ describe("move_session copy (senpi#5889)", () => {
 		expect(() =>
 			SessionManager.open(onB).appendMessage({ role: "user", content: "after copy", timestamp: 10 }),
 		).toThrow(SessionMovedAwayError);
+	});
+
+	it("#given a client connected over the socket that holds no session #when it asks for the copy #then the copy is made (omo-desktop-app#5945)", async () => {
+		const { a, b, onB } = await revokedOnB("move-c1-connected");
+		await using _a = a;
+		await using _b = b;
+
+		const reply = await moveAs(b, "desktop", { op: "copy", sessionPath: onB, sessionId: COPY_ID });
+
+		expect(reply).toMatchObject({ success: true, command: "move_session", data: { session_id: COPY_ID } });
 	});
 
 	it("#given a sessionDir #then the copy lands there", async () => {

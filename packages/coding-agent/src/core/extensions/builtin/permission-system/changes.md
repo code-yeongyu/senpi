@@ -1,5 +1,44 @@
 # Permission System Builtin Extension
 
+## 2026-12-25 - Remembered permission rules can be listed and removed (senpi#8870)
+
+### What changed
+
+- `storage.ts`: every write of a project's store, the import of the legacy file included, takes one file lock; `appendApproved` writes only rules that would load again and returns them.
+- `storage.ts`: `clearApproved` and `compactApproved`, which nothing called, are gone.
+- `service.ts`, `index.ts`: a session drops its own copy of an answer once the store has it, notes the store's version before it reads the rules, and carries unstored answers over a preset change as answers. So a removed rule asks again everywhere, also when it goes while a session starts.
+
+### Why
+
+- A client must show a person the "Always allow" rules of a project and take them back, without editing the store file.
+
+### Why an extension could not handle it
+
+- The store and the sessions' copies belong to the permission system, and host commands are the engine's own.
+
+### Expected merge conflict zones
+
+- LOW: `persistAlways` and the shutdown handler in `index.ts`.
+
+## 2026-12-25 - A long quoted argument costs lookups only up to the longest path the system takes (senpi#9642)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/permission-system/path-facts.ts`: `longestLookup` cuts a path at the length no system call goes beyond, between two names. `PathFacts.resolves` says whether `realpath` answers.
+- `packages/coding-agent/src/core/extensions/builtin/permission-system/external-dir.ts`, `packages/coding-agent/src/core/extensions/builtin/permission-system/decide-target.ts`: the climbs to the existing ancestors in `resolveExternalPath` and `canonicalForCompare` start there and not at the end of the path. When that start resolves, `canonicalForCompare` still climbs from the full text, because the `realpath` of glibc takes a text of any length. The climbs themselves do not change.
+
+### Why
+
+- A quoted argument that starts with `/` is read as one path. Each climb made one lookup per name, and each lookup kept the whole text up to that name, although no system call takes a path that long. The memory of one command grew with the number of names times its length.
+
+### Why an extension could not handle it
+
+- This is the built-in permission extension.
+
+### Expected merge conflict zones
+
+- LOW: the first lines of the two climbs.
+
 ## 2026-12-25 - Command rules and the outside-folder question read a shell command with one reader
 
 ### What changed

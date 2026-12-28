@@ -8,6 +8,7 @@ export interface ConditionalDrainCommand {
 	readonly type: "drain_if_idle";
 	readonly id?: string;
 	readonly admissionId?: string;
+	readonly expectedDurableSessionId?: string;
 	readonly instanceId: string;
 }
 

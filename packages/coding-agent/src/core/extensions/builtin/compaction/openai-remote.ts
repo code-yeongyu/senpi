@@ -2,9 +2,11 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import {
 	type Api,
 	type AssistantMessage,
+	calculateCost,
 	type Model,
 	normalizeContext,
 	type ProviderHeaders,
+	type Usage,
 } from "@earendil-works/pi-ai";
 import { deriveOpenAIPromptCacheKey } from "@earendil-works/pi-ai/api/openai-prompt-cache";
 import { streamSimple } from "@earendil-works/pi-ai/compat";
@@ -14,7 +16,12 @@ import {
 	buildSessionContext,
 	type SessionEntry,
 } from "../../../session-manager.ts";
-import type { ProviderRequestPreparation, ServiceTier, SessionBeforeCompactEvent } from "../../types.ts";
+import type {
+	ExtensionContext,
+	ProviderRequestPreparation,
+	ServiceTier,
+	SessionBeforeCompactEvent,
+} from "../../types.ts";
 import type {
 	OpenAiCompactBody,
 	OpenAiContextCompactionItem,
@@ -60,6 +67,7 @@ import {
 	runWithRemoteTimeout,
 } from "./openai-remote-timeout.ts";
 import { leadingPromptMessages, MISSING_REMOTE_REPLAY_ORIGIN_REASON } from "./openai-remote-replay.ts";
+import { recordSummaryUsage } from "./summary-usage.ts";
 
 export type {
 	OpenAiRemoteCompactionDetails,
@@ -99,6 +107,7 @@ export type OpenAiRemoteCompactionDependencies = SpeculativeJobSettlement & {
 };
 
 type OpenAiRemoteCompactionContext = {
+	recordUsage?: ExtensionContext["recordUsage"];
 	getSystemPrompt(): string;
 	model: Model<Api> | undefined;
 	modelRegistry: {
@@ -416,6 +425,7 @@ async function runOpenAiResponsesStreamCompaction(options: {
 }
 
 async function runOpenAiCompactEndpointCompaction(options: {
+	onUsage: (usage: Usage | undefined) => void;
 	fetchImpl: typeof fetch;
 	headers: Headers;
 	model: OpenAiRemoteCompactionModel;
@@ -488,6 +498,7 @@ async function runOpenAiCompactEndpointCompaction(options: {
 		});
 		return undefined;
 	}
+	options.onUsage(usageFromCompactEndpoint(options.model, payload));
 	const compactedResponse = parseOpenAiCompactedResponse({
 		value: payload,
 		model: options.model,
@@ -557,10 +568,43 @@ function resolveRemoteStreamRunner(
 	ctx: OpenAiRemoteCompactionContext,
 	dependencies: OpenAiRemoteCompactionDependencies,
 ): OpenAiResponsesStreamRunner {
-	if (dependencies.streamRunner) return dependencies.streamRunner;
 	const runtime = ctx.modelRegistry.modelRuntime;
-	if (runtime) return (model, context, options) => runtime.streamSimple(model, context, options);
-	return (model, context, options) => streamSimple(model, context, options);
+	const run: OpenAiResponsesStreamRunner =
+		dependencies.streamRunner ??
+		((model, context, options) =>
+			runtime ? runtime.streamSimple(model, context, options) : streamSimple(model, context, options));
+	// Read now: when the call answers, the session may use another model, or this context may be retired and throw.
+	const sessionModel = ctx.model;
+	return (model, context, options) => {
+		const result = run(model, context, options).result();
+		void result.then(
+			(message) => recordSummaryUsage(ctx, sessionModel ?? model, message.usage),
+			() => {},
+		);
+		return { result: () => result };
+	};
+}
+
+/** The compact endpoint answers OpenAI's own usage shape; its input tokens include the cached ones. */
+function usageFromCompactEndpoint(model: OpenAiRemoteCompactionModel, payload: unknown): Usage | undefined {
+	if (!isRecord(payload) || !isRecord(payload.usage)) return undefined;
+	const count = (value: unknown): number => (typeof value === "number" && Number.isFinite(value) ? value : 0);
+	const raw = payload.usage;
+	const details = isRecord(raw.input_tokens_details) ? raw.input_tokens_details : {};
+	const cacheRead = count(details.cached_tokens);
+	const cacheWrite = count(details.cache_write_tokens ?? details.cache_creation_tokens);
+	const input = Math.max(0, count(raw.input_tokens) - cacheRead - cacheWrite);
+	const output = count(raw.output_tokens);
+	const usage: Usage = {
+		input,
+		output,
+		cacheRead,
+		cacheWrite,
+		totalTokens: count(raw.total_tokens) || input + output + cacheRead + cacheWrite,
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+	};
+	calculateCost(model, usage);
+	return usage;
 }
 
 export async function runOpenAiRemoteCompaction(
@@ -861,6 +905,7 @@ export async function runOpenAiRemoteCompaction(
 			}),
 		run: (signal) =>
 			runOpenAiCompactEndpointCompaction({
+				onUsage: (usage) => recordSummaryUsage(ctx, model, usage),
 				fetchImpl: dependencies.fetch ?? fetch,
 				headers: requestHeaders,
 				model: requestModel,
