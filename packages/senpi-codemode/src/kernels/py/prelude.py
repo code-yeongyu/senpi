@@ -2669,7 +2669,8 @@ def _reap_discarded_children() -> None:
 def _reap_asyncio_children() -> None:
     # Asyncio reads the exit status of a child on the event loop, which runs only while a cell does: a child that ends
     # between cells stays a zombie. Only that one step of asyncio's own runs here. It queues the status on the loop, so
-    # the next cell sees the real code and no user task runs now.
+    # the next cell sees the real code and no user task runs now. The pid is free from then on, as it is for a child
+    # that ends while a cell runs. A loop of another make, without these private fields, is left alone.
     if os.name != "posix" or LOOP.is_closed():
         return
     steps = [*_exited_pidfd_waits(), *_queued_thread_waits()]
@@ -2690,8 +2691,11 @@ def _waits_for_child(handle: Any, watcher: str) -> bool:
 
 def _exited_pidfd_waits() -> list[Any]:
     # Linux: the loop watches a pidfd, which is readable once its child has exited.
+    selector = getattr(LOOP, "_selector", None)
+    if selector is None:
+        return []
     waits = {}
-    for key in list(LOOP._selector.get_map().values()):
+    for key in list(selector.get_map().values()):
         if _waits_for_child(key.data[0], "PidfdChildWatcher"):
             waits[key.fd] = key.data[0]
     if not waits:
@@ -2704,13 +2708,16 @@ def _exited_pidfd_waits() -> list[Any]:
 
 def _queued_thread_waits() -> list[Any]:
     # macOS, and Linux without pidfd: a thread waits. Since Python 3.14 it leaves the child to a step queued on the loop.
+    ready = getattr(LOOP, "_ready", None)
+    if not ready:
+        return []
     queued = [
         handle
-        for handle in LOOP._ready.copy()
+        for handle in ready.copy()
         if _waits_for_child(handle, "ThreadedChildWatcher") and handle._callback.__name__ == "_reap_and_notify"
     ]
     for handle in queued:
-        LOOP._ready.remove(handle)
+        ready.remove(handle)
     return queued
 
 
