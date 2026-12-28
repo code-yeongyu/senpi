@@ -137,7 +137,8 @@ const ORPHAN_TEMP_SUFFIX = /^\.(\d+)\.[0-9a-f]+\.(?:tmp|reclaim)$/;
 
 /**
  * Removes orphan `<lock>.<pid>.<hex>.tmp` and `.reclaim` siblings left behind by
- * crashed or interrupted lock contenders whose process is provably gone (senpi#9306).
+ * crashed or interrupted lock contenders whose process is provably gone (senpi#9306). A `.reclaim` is a directory
+ * while (or, after a kill, because) a contender retires the directory lock of an older build (senpi#9457).
  */
 function* sweepOrphanLockTemps(lock: string): Steps<void> {
 	const dir = dirname(lock);
@@ -149,7 +150,9 @@ function* sweepOrphanLockTemps(lock: string): Steps<void> {
 		const match = ORPHAN_TEMP_SUFFIX.exec(suffix);
 		if (!match) continue;
 		const candidate = join(dir, name);
-		const raw = yield* ask<string | undefined>({ kind: "read", path: candidate });
+		const info = yield* ask<LockIdentity | undefined>({ kind: "stat", path: candidate });
+		if (info === undefined) continue;
+		const raw = info.file ? yield* ask<string | undefined>({ kind: "read", path: candidate }) : "";
 		if (raw === undefined) continue;
 		const owner = parseOwner(raw);
 		let gone = false;
@@ -161,19 +164,21 @@ function* sweepOrphanLockTemps(lock: string): Steps<void> {
 				const started = yield* ask<number | null | undefined>({ kind: "start", pid });
 				gone = started === null;
 			}
-			if (!gone) {
-				const info = yield* ask<LockIdentity | undefined>({ kind: "stat", path: candidate });
-				if (info !== undefined) gone = yield* predatesBoot(info);
-			}
+			if (!gone) gone = yield* predatesBoot(info);
 		}
-		if (gone) yield* ask({ kind: "unlink", path: candidate });
+		if (gone) yield* ask({ kind: info.file ? "unlink" : "rmdir", path: candidate });
 	}
 }
 
 function* take(lock: string): Steps<string> {
 	const taken = (yield* publish(lock)) ?? ((yield* reclaim(lock)) ? yield* publish(lock) : undefined);
 	if (taken === undefined) throw Object.assign(new Error("Session file is busy"), { code: "ELOCKED" });
-	yield* sweepOrphanLockTemps(lock);
+	try {
+		yield* sweepOrphanLockTemps(lock);
+	} catch {
+		// The lock is held from here on, so its record must reach the caller: without it nobody could release the lock,
+		// and the session would stay busy until this process ends. A leftover that cannot be swept only takes up space.
+	}
 	return taken;
 }
 
