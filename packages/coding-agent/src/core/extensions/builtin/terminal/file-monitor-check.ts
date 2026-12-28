@@ -32,7 +32,8 @@ async function nothingMoved(record: FileMonitorRecord): Promise<boolean> {
 	if (record.checksSinceProof >= CHECKS_PER_PROOF) return false;
 	let target: Stats;
 	try {
-		target = await lstat(record.canonicalPath);
+		// The path as it was asked for, so a parent that is a symlink is followed to where it points now.
+		target = await lstat(record.path);
 	} catch (error) {
 		return !record.present && (error as NodeJS.ErrnoException)?.code === "ENOENT";
 	}

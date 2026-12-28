@@ -1,7 +1,8 @@
 /**
  * File watches: one regular file under a parent directory that must exist, watched natively and fired
  * once on create or modify. Registration proves the target's identity without blocking on a wedged
- * mount (every await races the registration deadline), and every check re-proves it.
+ * mount (every await races the registration deadline), and every full check re-proves it
+ * (file-monitor-check.ts says when a check is a full one).
  */
 import { type FSWatcher, watch } from "node:fs";
 import type { FileHandle } from "node:fs/promises";

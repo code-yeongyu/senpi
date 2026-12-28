@@ -1,4 +1,4 @@
-import { mkdtempSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -31,6 +31,7 @@ import { FileMonitorSource } from "../../src/core/extensions/builtin/terminal/fi
 import { digestFileHandle } from "../../src/core/extensions/builtin/terminal/monitor-file-digest.ts";
 import { FILE_MONITOR_POLL_MS } from "../../src/core/extensions/builtin/terminal/monitor-file-watch.ts";
 import type { MonitorSourceHost } from "../../src/core/extensions/builtin/terminal/monitor-types.ts";
+import { pinMtime, untilFilesystemClockPasses } from "../extensions/source-clock.ts";
 
 const TWO_SECONDS = 2_000 / FILE_MONITOR_POLL_MS;
 const THIRTY_SECONDS = 30_000 / FILE_MONITOR_POLL_MS;
@@ -98,14 +99,13 @@ describe("a file watch with nothing to report", () => {
 	});
 
 	it("reports a rewrite that keeps size and mtime on the next poll", async () => {
-		writeFileSync(path, "");
 		const record = await watching("modify");
-		// Whole seconds, so that setting the time again gives exactly the same one and only ctime tells.
-		utimesSync(path, 1_000, 1_000);
+		pinMtime(path);
 		Object.assign(record, await seen());
 		await poll(record, TWO_SECONDS + 5);
+		untilFilesystemClockPasses(dir, statSync(path, { bigint: true }).ctimeNs);
 		writeFileSync(path, "BEFORE\n");
-		utimesSync(path, 1_000, 1_000);
+		pinMtime(path);
 		expect((await seen()).mtimeMs).toBe(record.mtimeMs);
 		expect(await poll(record, 1)).toBe(1);
 		expect(fired).toEqual([`modify ${path}`]);
@@ -135,15 +135,30 @@ describe("a file watch with nothing to report", () => {
 
 	it("comes to rest again on a file that was replaced by an equal one", async () => {
 		const record = await watching("modify");
+		pinMtime(path);
+		Object.assign(record, await seen());
 		await poll(record, TWO_SECONDS);
-		const { atimeMs, mtimeMs } = statSync(path);
 		writeFileSync(join(dir, "next"), "before\n");
-		utimesSync(join(dir, "next"), atimeMs / 1000, mtimeMs / 1000);
+		pinMtime(join(dir, "next"));
 		renameSync(join(dir, "next"), path);
 		await poll(record, TWO_SECONDS + 1);
 		opened.files = 0;
 		await poll(record, 5);
 		expect([opened.files, fired, settled]).toEqual([0, [], []]);
+	});
+
+	it.skipIf(process.platform === "win32")("notices on the next poll that a parent link points elsewhere", async () => {
+		const [here, there, current] = ["1", "2", "current"].map((name) => join(dir, name)) as [string, string, string];
+		for (const release of [here, there]) mkdirSync(release);
+		writeFileSync(join(there, "watched.log"), "before\n");
+		symlinkSync(here, current);
+		path = join(current, "watched.log");
+		const record = { ...(await watching("modify")), canonicalPath: join(here, "watched.log"), canonicalParent: here };
+		await poll(record, TWO_SECONDS + 5);
+		rmSync(current);
+		symlinkSync(there, current);
+		expect(await poll(record, 1)).toBe(1);
+		expect(settled).toEqual([`watcher error: monitored parent changed: ${current}`]);
 	});
 
 	it("proves a watch at rest at once when the file system reports the file", async () => {
