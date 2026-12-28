@@ -312,6 +312,8 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	 * answer sends the image again, so no terminal's retention policy can leave its rows blank.
 	 */
 	private readonly placedKittyImages = new Map<number, number>();
+	/** Every image this screen has asked a terminal about. An answer about any other image belongs to whoever asked. */
+	private readonly askedKittyImages = new Set<number>();
 	private readonly kittyImageRecoveries = new Map<number, { generation: number; count: number }>();
 	/** The next frame places every image again, so the terminal is asked about each. */
 	private recheckKittyImages = false;
@@ -639,6 +641,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 				return line;
 			}
 			this.placedKittyImages.set(placement.imageId, placement.transmissionGeneration);
+			this.askedKittyImages.add(placement.imageId);
 			return placement.replacementLine.replace("\x1b_Ga=p,q=2,", "\x1b_Ga=p,q=1,");
 		});
 
@@ -699,8 +702,10 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		const match = KITTY_IMAGE_REPLY.exec(data);
 		if (!match) return false;
 		const imageId = Number(match[1]);
+		if (!this.askedKittyImages.has(imageId)) return false;
 		const generation = this.placedKittyImages.get(imageId);
-		// An answer about an image is never input, also a late one for an image already sent again or forgotten.
+		// An answer to this screen's own question is never input, also a late one for an image already sent again or
+		// forgotten.
 		if (generation === undefined || match[2] === "OK") return true;
 		this.placedKittyImages.delete(imageId);
 		const earlier = this.kittyImageRecoveries.get(imageId);
@@ -942,6 +947,8 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			// So may the terminal's images: a viewer attached again starts without them. Placing them by id once more is a
 			// few bytes, and a terminal that lost one answers.
 			if (this.imageProtocol === "kitty" && this.previousScreen.some(isImageLine)) {
+				// An image given up on after repeated losses is tried again: the terminal it was lost in may be another now.
+				this.kittyImageRecoveries.clear();
 				this.recheckKittyImages = true;
 				this.requestRender();
 			}

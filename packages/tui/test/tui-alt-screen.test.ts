@@ -1673,6 +1673,61 @@ describe("TuiAltScreen", () => {
 				resetCapabilitiesCache();
 			}
 		});
+
+		it("is tried again after it was given up on, once the terminal gets the focus back", async () => {
+			try {
+				const { terminal, tui } = await placedById();
+				const sentAgainAfterLoss = async (): Promise<boolean> => {
+					const eventCount = terminal.events.length;
+					terminal.sendInput(`\x1b_Gi=${imageId};ENOENT: image not found\x1b\\`);
+					await terminal.waitForRender();
+					tui.scrollBy(1);
+					await terminal.waitForRender();
+					tui.scrollBy(-1);
+					await terminal.waitForRender();
+					return writesSince(terminal, eventCount).includes("\x1b_Ga=T");
+				};
+				const beforeFocus = [
+					await sentAgainAfterLoss(),
+					await sentAgainAfterLoss(),
+					await sentAgainAfterLoss(),
+					await sentAgainAfterLoss(),
+				];
+
+				terminal.sendInput("\x1b[I");
+				await terminal.waitForRender();
+				const afterFocus = await sentAgainAfterLoss();
+
+				assert.deepStrictEqual(
+					{ beforeFocus, afterFocus },
+					{ beforeFocus: [true, true, true, false], afterFocus: true },
+				);
+				tui.stop();
+			} finally {
+				resetCapabilitiesCache();
+			}
+		});
+
+		it("leaves an answer about an image it never asked about to whoever did", async () => {
+			try {
+				const { terminal, tui } = await placedById();
+				const heard: string[] = [];
+				tui.addInputListener((data) => {
+					heard.push(data);
+					return undefined;
+				});
+				const own = `\x1b_Gi=${imageId};OK\x1b\\`;
+				const foreign = `\x1b_Gi=${imageId + 1};OK\x1b\\`;
+
+				terminal.sendInput(own);
+				terminal.sendInput(foreign);
+
+				assert.deepStrictEqual(heard, [foreign]);
+				tui.stop();
+			} finally {
+				resetCapabilitiesCache();
+			}
+		});
 	});
 
 	describe("an image the reader scrolls to", () => {
