@@ -43,8 +43,10 @@ async function gzipText(zlib: typeof NodeZlib, text: string, tail: string): Prom
 	const finished = new Promise<void>((resolve, reject) => {
 		gzip.on("end", resolve);
 		gzip.on("error", reject);
+		// A stream destroyed without an error ends nothing; after "end" this changes nothing.
+		gzip.on("close", () => reject(new Error("The request body compressor closed before it finished")));
 	});
-	// Awaited at the end; a failure while a slice waits for room rejects there first, and must not go unhandled here.
+	// Awaited below; a failure must not go unhandled before that.
 	finished.catch(() => undefined);
 	for (let at = 0; at < text.length;) {
 		let end = Math.min(text.length, at + GZIP_INPUT_SLICE_CHARS);
@@ -52,19 +54,17 @@ async function gzipText(zlib: typeof NodeZlib, text: string, tail: string): Prom
 		const last = text.charCodeAt(end - 1);
 		if (end < text.length && last >= 0xd800 && last <= 0xdbff) end -= 1;
 		if (!gzip.write(text.slice(at, end))) {
-			// A stream that fails never drains: the wait ends on either.
-			await new Promise<void>((resolve, reject) => {
-				const drained = (): void => {
-					gzip.off("error", failed);
-					resolve();
-				};
-				const failed = (error: Error): void => {
-					gzip.off("drain", drained);
-					reject(error);
-				};
+			// A stream that has failed, now or a moment ago, never drains: the wait ends on its failure too.
+			let drained: () => void = () => {};
+			const room = new Promise<void>((resolve) => {
+				drained = resolve;
 				gzip.once("drain", drained);
-				gzip.once("error", failed);
 			});
+			try {
+				await Promise.race([room, finished]);
+			} finally {
+				gzip.off("drain", drained);
+			}
 		}
 		at = end;
 	}

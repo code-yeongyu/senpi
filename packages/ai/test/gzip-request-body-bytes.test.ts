@@ -24,6 +24,22 @@ describe("a compressor that fails", () => {
 		vi.restoreAllMocks();
 	});
 
+	it("fails the request when the compressor failed just before the next slice waits", async () => {
+		// Given: a compressor destroyed as it drains, so its error is out before the next slice starts to wait
+		const createGzip = zlib.createGzip;
+		vi.spyOn(zlib, "createGzip").mockImplementation((options) => {
+			const gzip = createGzip(options);
+			gzip.once("drain", () => gzip.destroy(new Error("compressor failed")));
+			return gzip;
+		});
+		const fetchWithGzip = withGzipRequestBodies(async () => new Response("{}", { status: 200 }));
+
+		// When, Then
+		await expect(
+			fetchWithGzip("https://gzip-failure.test/v1/messages", { method: "POST", body: base64 }),
+		).rejects.toThrow("compressor failed");
+	});
+
 	it("fails the request instead of leaving it waiting", async () => {
 		// Given: a compressor that is destroyed while a slice waits for room in it
 		const createGzip = zlib.createGzip;
