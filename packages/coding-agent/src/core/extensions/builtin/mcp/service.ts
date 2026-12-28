@@ -1207,7 +1207,8 @@ export class McpService {
 		// the background past the deadline (eager/keep-alive always; a cold lazy
 		// server that has no cached catalog also races so a slow/wedged server
 		// never gates attachSession -> before_agent_start -> the first turn).
-		// A fresh cached lazy server connects only on demand. An aged matching
+		// A fresh cached lazy server connects only on demand, unless that catalog has
+		// no tools: no call could ever trigger the connect. An aged matching
 		// catalog remains usable while its background refresh runs.
 		// A seeded lazy remote server does not connect at launch, prewarm or
 		// session open at all: the seed or the saved list serves until a tool call.
@@ -1215,7 +1216,12 @@ export class McpService {
 			return undefined;
 		}
 		const cached = plan.cachedCatalog;
-		if (!shouldRaceMcpStartup(declared.lifecycle) && cached !== undefined && !cachedCatalogNeedsRefresh(cached)) {
+		if (
+			!shouldRaceMcpStartup(declared.lifecycle) &&
+			cached !== undefined &&
+			cached.tools.length > 0 &&
+			!cachedCatalogNeedsRefresh(cached)
+		) {
 			return undefined;
 		}
 		return raceMcpStartupConnect({
