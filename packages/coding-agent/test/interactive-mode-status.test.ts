@@ -770,7 +770,8 @@ describe("InteractiveMode.getWorkingIndicatorOptions", () => {
 
 		const options = mode.getWorkingIndicatorOptions();
 
-		expect(options.messageFormatter("Working", 1_000)).toBe(options.messageFormatter("Working", 0));
+		const content = options.messageFormatter("Working", 0);
+		expect(options.presentationFormatter(content, 1_000)).toBe(options.presentationFormatter(content, 0));
 		expect(options.indicatorFormatter("•", 1_000)).toBe(options.indicatorFormatter("•", 0));
 	});
 
