@@ -1,6 +1,7 @@
-import { existsSync, readdirSync, readFileSync, rmSync, unlinkSync, watch, writeFileSync } from "node:fs";
+import fs, { existsSync, readdirSync, readFileSync, rmSync, unlinkSync, watch, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { dirname, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { republishLostHolderRecords } from "../../../src/core/session-holder-republish.ts";
 import { holdSessionFile, liveSessionHolders } from "../../../src/core/session-holders.ts";
 import { getDefaultSessionDir } from "../../../src/core/session-manager.ts";
@@ -26,6 +27,64 @@ function heldSession() {
 }
 
 describe("issue 16533: a live holder re-publishes a record another process removed", () => {
+	it.runIf(process.platform === "linux")("reconnects the watch after each holder directory removal", async () => {
+		const { cwd, sessionFile } = heldSession();
+		const hold = await holdSessionFile(sessionFile, SESSION_ID, { cwd, expectExisting: true });
+		try {
+			const root = join(dirname(sessionFile), "session-holders");
+			const [id = ""] = readdirSync(root);
+			const record = join(root, id, `${process.pid}.json`);
+			const content = readFileSync(record, "utf8");
+			for (let removal = 1; removal <= 3; removal++) {
+				rmSync(dirname(record), { recursive: true });
+				await expect.poll(() => existsSync(record), { timeout: 3_000, message: `removal ${removal}` }).toBe(true);
+				expect(readFileSync(record, "utf8")).toBe(content);
+			}
+		} finally {
+			hold.release();
+		}
+	});
+
+	it("warns once and checks held records only until refused watches recover", async () => {
+		const { cwd, sessionFile } = heldSession();
+		vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+		const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+		const refused = vi.spyOn(fs, "watch").mockImplementation(() => {
+			throw Object.assign(new Error("watch refused"), { code: "EMFILE" });
+		});
+		syncBuiltinESMExports();
+		try {
+			const hold = await holdSessionFile(sessionFile, SESSION_ID, { cwd, expectExisting: true });
+			try {
+				const root = join(dirname(sessionFile), "session-holders");
+				const [id = ""] = readdirSync(root);
+				const record = join(root, id, `${process.pid}.json`);
+				const content = readFileSync(record, "utf8");
+				unlinkSync(record);
+				await vi.advanceTimersByTimeAsync(30_000);
+				await expect.poll(() => existsSync(record)).toBe(true);
+				expect(readFileSync(record, "utf8")).toBe(content);
+				expect(stderr).toHaveBeenCalledTimes(1);
+				if (process.platform === "linux") {
+					expect(stderr).toHaveBeenCalledWith(
+						expect.stringMatching(/^.*fs\.inotify\.max_user_instances.*max_user_watches.*\n$/),
+					);
+				}
+				expect(vi.getTimerCount()).toBe(1);
+				refused.mockRestore();
+				syncBuiltinESMExports();
+				await vi.advanceTimersByTimeAsync(30_000);
+				await expect.poll(() => vi.getTimerCount()).toBe(0);
+			} finally {
+				hold.release();
+			}
+		} finally {
+			vi.restoreAllMocks();
+			syncBuiltinESMExports();
+			vi.useRealTimers();
+		}
+	});
+
 	it("restores this process's record after its whole holders directory is deleted", async () => {
 		const { cwd, sessionFile } = heldSession();
 		const hold = await holdSessionFile(sessionFile, SESSION_ID, { cwd, expectExisting: true });

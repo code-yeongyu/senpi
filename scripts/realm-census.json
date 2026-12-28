@@ -7741,6 +7741,14 @@
       "class": "per-copy-safe",
       "reason": "install-once guard or handle for a hook this copy installs; holds no A1-A3 asset"
     },
+    "packages/coding-agent/src/core/session-holder-republish.ts#poll": {
+      "class": "per-copy-safe",
+      "reason": "the timer that checks this copy's heldRecords while one of its watches is missing; holds no A1-A3 asset"
+    },
+    "packages/coding-agent/src/core/session-holder-republish.ts#watchFailureReported": {
+      "class": "per-copy-safe",
+      "reason": "warn-once flag; a second copy repeats one line on stderr"
+    },
     "packages/coding-agent/src/core/session-holder-republish.ts#watches": {
       "class": "per-copy-safe",
       "reason": "this copy's directory watches for the holder records in heldRecords; another copy watches its own"
