@@ -5,6 +5,9 @@
  * minute without bytes, so a request that receives none for the bound is dead and ends with a retryable stall. Every
  * route, enforced or not, reports a visible wait once bytes have stopped for {@link TRANSPORT_SILENCE_NOTICE_MS}, and
  * clears it with the next byte or the end of the request.
+ *
+ * Silence is measured with the monotonic clock: when the wall clock was set forward, a request that had just received
+ * bytes was ended as silent, and when it was set back, a dead one was waited on for as long as the step.
  */
 
 export const TRANSPORT_SILENCE_NOTICE_MS = 15_000;
@@ -19,7 +22,7 @@ export class StreamTransportSilentError extends Error {
 	}
 }
 
-/** `silentSince` is when the last byte arrived while the wait is shown, and `undefined` once it clears. */
+/** `silentSince` is when, on the wall clock, the last byte arrived while the wait is shown, and `undefined` once it clears. */
 export interface TransportSilenceStatus {
 	readonly silentSince: number | undefined;
 }
@@ -35,7 +38,7 @@ export function watchTransportSilence(options: {
 	readonly onStatus: ((status: TransportSilenceStatus) => void) | undefined;
 }): TransportSilenceWatch {
 	const { timeoutMs, onExpire, onStatus } = options;
-	let lastActivityAt = Date.now();
+	let lastActivityAt = performance.now();
 	let waitShown = false;
 	let disposed = false;
 	let noticeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -44,16 +47,16 @@ export function watchTransportSilence(options: {
 	// Timers are re-armed lazily when they fire, so a stream of bytes costs no timer churn.
 	const armNotice = (delayMs: number): void => {
 		noticeTimer = setTimeout(() => {
-			const silentMs = Date.now() - lastActivityAt;
+			const silentMs = performance.now() - lastActivityAt;
 			if (silentMs < TRANSPORT_SILENCE_NOTICE_MS) return armNotice(TRANSPORT_SILENCE_NOTICE_MS - silentMs);
 			noticeTimer = undefined;
 			waitShown = true;
-			onStatus?.({ silentSince: lastActivityAt });
+			onStatus?.({ silentSince: Math.round(Date.now() - silentMs) });
 		}, delayMs);
 	};
 	const armExpiry = (bound: number, delayMs: number): void => {
 		expiryTimer = setTimeout(() => {
-			const silentMs = Date.now() - lastActivityAt;
+			const silentMs = performance.now() - lastActivityAt;
 			if (silentMs < bound) return armExpiry(bound, bound - silentMs);
 			expiryTimer = undefined;
 			onExpire(new StreamTransportSilentError(bound));
@@ -66,7 +69,7 @@ export function watchTransportSilence(options: {
 	return {
 		activity: () => {
 			if (disposed) return;
-			lastActivityAt = Date.now();
+			lastActivityAt = performance.now();
 			if (!waitShown) return;
 			waitShown = false;
 			onStatus?.({ silentSince: undefined });

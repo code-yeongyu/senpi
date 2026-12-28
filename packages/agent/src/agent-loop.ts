@@ -994,9 +994,9 @@ function createPreStreamBound(
 	run<T>(work: T | Promise<T>, discardLate?: (value: T) => void): Promise<T>;
 	remainingStartMs(): number | undefined;
 } {
-	const startedAt = Date.now();
+	const startedAt = performance.now();
 	const remaining = (): number | undefined =>
-		startTimeoutMs === undefined ? idleTimeoutMs : Math.max(0, startTimeoutMs - (Date.now() - startedAt));
+		startTimeoutMs === undefined ? idleTimeoutMs : Math.max(0, startTimeoutMs - (performance.now() - startedAt));
 	const timeoutError = (): Error =>
 		startTimeoutMs === undefined
 			? new StreamIdleTimeoutError(idleTimeoutMs ?? 0)
@@ -1081,7 +1081,7 @@ function createAssistantEventReader(
 			const makeTimeoutError = useStartBound
 				? (ms: number) => new StreamStartTimeoutError(reportedStartTimeoutMs ?? ms)
 				: (ms: number) => new StreamIdleTimeoutError(idleTimeoutMs ?? ms);
-			const readStartedAt = Date.now();
+			const readStartedAt = performance.now();
 			// Keep-alives are judged against the whole configured bound, not the share of it left for this read.
 			const windowMs = useStartBound ? (reportedStartTimeoutMs ?? startTimeoutMs) : idleTimeoutMs;
 			const result = await readNextAssistantEvent(
@@ -1093,7 +1093,7 @@ function createAssistantEventReader(
 				signal,
 				liveness && windowMs !== undefined ? { liveness, windowMs } : undefined,
 			);
-			if (!result.done && isAssistantProgress(result.value)) silentMs += Date.now() - readStartedAt;
+			if (!result.done && isAssistantProgress(result.value)) silentMs += performance.now() - readStartedAt;
 			else {
 				silentMs = 0;
 				if (!result.done) {
