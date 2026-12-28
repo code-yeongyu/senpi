@@ -62,7 +62,7 @@ export class OAuthRefreshExchangeError extends Error {
 class InterruptedRefreshError extends OAuthReauthorizationRequiredError {
 	constructor(provider: string, account: string) {
 		super("invalid_grant", 400);
-		this.message = `${provider} account ${account}: sign-in lost when a process stopped during renewal. Run /login ${provider}.`;
+		this.message = `${provider} account ${account}: sign-in refused after its renewal was interrupted. Run /login ${provider}.`;
 	}
 }
 
@@ -319,29 +319,39 @@ async function exchangeAndStore(
 					throw new OAuthRefreshAccountChangedError(providerId);
 				const marks = stored.pendingOAuthRefresh;
 				interrupted = marks?.[account] === mark;
-				if (interrupted) return undefined;
+				if (interrupted || !current.refresh) return undefined;
 				return { ...stored, pendingOAuthRefresh: { ...marks, [account]: mark } };
 			},
 			{ signal },
 		);
 	}
+	if (interrupted && !current.refresh) {
+		throw new OAuthRefreshExchangeError(new InterruptedRefreshError(providerId, account));
+	}
 	const completed = (credential: Credential) => withoutPendingRefresh(credential, account);
 	let refreshed: Credential;
+	let sent = false;
 	try {
 		signal.throwIfAborted();
 		const exchangeSignal = AbortSignal.any([signal, AbortSignal.timeout(DEFAULT_OAUTH_REFRESH_TIMEOUT_MS)]);
+		sent = true;
 		refreshed = await oauth.refresh(current, exchangeSignal);
 	} catch (error) {
 		if (interrupted && grantRefused(error)) {
 			const failure = new InterruptedRefreshError(providerId, account);
 			await forgetRefusedRefresh(credentials, providerId, slotName, current, view, failure, account);
+			const saved = await credentials.read(providerId).catch(() => undefined);
+			const live = view(saved);
+			if (live?.refresh && live.refresh !== current.refresh && !request.isStale(live)) {
+				await assertAccountContinuity(providerId, current, live, oauth.accountIdentity);
+				return saved; // signed in again meanwhile
+			}
 			throw new OAuthRefreshExchangeError(failure);
 		}
-		if (
-			credentials.withRefreshLock &&
-			!interrupted &&
-			(signal.aborted || !(error instanceof OAuthReauthorizationRequiredError))
-		) {
+		// Without an answer (abort, timeout, lost connection) the provider may have rotated the grant: keep the mark.
+		const answered = error instanceof OAuthTokenEndpointError || grantRefused(error);
+		const settled = !sent || (answered && (signal.aborted || !(error instanceof OAuthReauthorizationRequiredError)));
+		if (credentials.withRefreshLock && !interrupted && settled) {
 			try {
 				await credentials.modify(providerId, async (stored) =>
 					stored && view(stored)?.refresh === current.refresh ? completed(stored) : undefined,

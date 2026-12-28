@@ -51,10 +51,10 @@ it.skipIf(process.platform !== "linux")(
 					},
 					AbortSignal.timeout(2_000),
 				);
-			await expect(attempt()).rejects.toThrow(/fixture.*default.*stopped.*\/login fixture/);
-			await expect(attempt()).resolves.toBeUndefined();
+			await expect(attempt()).rejects.toThrow(/fixture.*default.*interrupted.*\/login fixture/);
+			await expect(attempt()).rejects.toThrow(/fixture.*default.*interrupted.*\/login fixture/);
 			expect(calls).toBe(1);
-			expect(read()).not.toHaveProperty("pendingOAuthRefresh");
+			expect(read()).toMatchObject({ access: "old", refresh: "" });
 			expect(statSync(path).mode & 0o777).toBe(0o600);
 		} finally {
 			if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");

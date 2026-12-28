@@ -1,8 +1,7 @@
 import { operationSignal, raceWithAbortSignal } from "../utils/abort.ts";
 import { ModelsError } from "../utils/models-error.ts";
 import { captureOAuthRefreshes } from "./oauth-refresh.ts";
-import { clearOAuthAccounts, listSlots, projectSlot, type PooledCredential } from "./pool/slots.ts";
-export { clearTokens } from "./pool/slots.ts";
+import { listSlots, projectSlot, type PooledCredential, withoutPendingRefresh } from "./pool/slots.ts";
 import type {
 	AuthOperationOptions,
 	Credential,
@@ -52,6 +51,13 @@ export async function deleteStored(
 	if (!(await credentials.deleteLogin?.(providerId, expectedLoginId, options))) throw staleLogin(providerId);
 }
 
+/** Clear session secrets without discarding the registration's non-secret metadata: what a sign-out leaves behind. */
+export function clearTokens<T extends object>(credential: T) {
+	const cleared = { ...credential, access: "", refresh: "", expires: 0, signedOut: true };
+	Reflect.deleteProperty(cleared, "idToken");
+	return cleared;
+}
+
 /** Capture and clear atomically before network work, so later logins are not cleared. */
 export async function revokeStoredOAuth(
 	credentials: CredentialStore,
@@ -83,7 +89,24 @@ export async function revokeStoredOAuth(
 				const projected = projectSlot(current, slot.name);
 				if (projected?.type === "oauth") targets.push({ ...projected, ...slot });
 			}
-			return clearOAuthAccounts(current, options?.slotId);
+			const names = new Set(slots.map((slot) => slot.name));
+			const accounts = Array.isArray(current.accounts)
+				? current.accounts.map((slot) => (names.has(slot.name) ? clearTokens(slot) : slot))
+				: undefined;
+			let next =
+				options?.slotId === undefined ||
+				slots.some((slot) => slot.refresh === current.refresh && slot.access === current.access)
+					? clearTokens(current)
+					: { ...current };
+			if (accounts) {
+				next = { ...next, accounts };
+				// Keep the legacy flat projection on a surviving signed-in sibling, if one exists.
+				const active = accounts.find((slot) => slot.access && slot.refresh);
+				if (next.signedOut === true && active) {
+					next = { ...next, ...active, signedOut: false };
+				}
+			}
+			return slots.reduce<PooledCredential>((result, slot) => withoutPendingRefresh(result, slot.name), next);
 		})
 		.finally(() => {
 			// Include exchanges admitted until the store publishes the cleared slot.

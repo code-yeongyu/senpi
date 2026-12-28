@@ -268,40 +268,6 @@ export function withoutPendingRefresh(credential: PooledCredential, name: string
 	return Object.keys(remaining).length ? { ...rest, pendingOAuthRefresh: remaining } : rest;
 }
 
-/** Clear session secrets without discarding the registration's non-secret metadata. */
-export function clearTokens<T extends object>(credential: T) {
-	const cleared = { ...credential, access: "", refresh: "", expires: 0, signedOut: true };
-	Reflect.deleteProperty(cleared, "idToken");
-	Reflect.deleteProperty(cleared, "pendingOAuthRefresh");
-	return cleared;
-}
-
-/** A single surviving sibling may be read through the flat fields without going through rotation. */
-export function clearOAuthAccounts(
-	current: OAuthCredential & PooledCredential,
-	name?: string,
-	refusedGrant?: string,
-): Credential {
-	const target = name === undefined ? undefined : findSlot(current, name);
-	// A concurrent login may replace the named slot while the flat copy still holds the refused grant.
-	const clearTarget = refusedGrant === undefined || target?.refresh === refusedGrant;
-	const accounts = Array.isArray(current.accounts)
-		? current.accounts.map((slot) =>
-				name === undefined || (clearTarget && slot.name === name) ? clearTokens(slot) : slot,
-			)
-		: undefined;
-	const clearFlat =
-		refusedGrant !== undefined
-			? current.refresh === refusedGrant
-			: name === undefined || (target?.refresh === current.refresh && target.access === current.access);
-	const next = clearFlat ? clearTokens(current) : { ...current };
-	if (!accounts) return next;
-	const result = { ...next, accounts };
-	if (name !== undefined && current.pendingOAuthRefresh) result.pendingOAuthRefresh = current.pendingOAuthRefresh;
-	const projected = signedInProjection(result);
-	return name === undefined || !clearTarget ? projected : withoutPendingRefresh(projected, name);
-}
-
 function sameSiwcRegistration(credential: OAuthCredential, slot: CredentialSlot): boolean {
 	return (
 		credential.route === "siwc" &&
@@ -430,8 +396,9 @@ export function projectSlot(credential: PooledCredential | undefined, name: stri
 	const env = slot.env === undefined ? {} : { env: slot.env };
 	if (flat.type === "oauth") {
 		if (slot.access === undefined || slot.refresh === undefined || slot.expires === undefined) return undefined;
+		const { pendingOAuthRefresh: _marks, ...registration } = flat;
 		return withOAuthAccountFields(
-			{ ...flat, access: slot.access, refresh: slot.refresh, expires: slot.expires, ...env },
+			{ ...registration, access: slot.access, refresh: slot.refresh, expires: slot.expires, ...env },
 			slot,
 		);
 	}

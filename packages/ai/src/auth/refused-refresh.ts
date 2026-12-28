@@ -1,17 +1,14 @@
 import { OAuthReauthorizationRequiredError } from "../utils/oauth-refresh-error.ts";
-import {
-	clearOAuthAccounts,
-	findFlatOAuthSlot,
-	mergeRefreshed,
-	mergeRefreshedSlot,
-	withoutPendingRefresh,
-} from "./pool/slots.ts";
+import { refreshContinuity } from "./oauth-refresh-continuity.ts";
+import { findFlatOAuthSlot, mergeRefreshed, mergeRefreshedSlot, withoutPendingRefresh } from "./pool/slots.ts";
 import type { Credential, CredentialStore, OAuthCredential } from "./types.ts";
 
 /**
  * When the token endpoint refuses the refresh grant, remove that dead refresh token from storage so it is
  * never sent again (senpi#5033). The write compares on the refused token: an account another writer rotated
  * or signed out meanwhile keeps what it holds now. Any other failure leaves storage untouched.
+ * `interruptedAccount` keeps the mark of a cut-off renewal, bound to what is left of the account, so every later
+ * attempt can say why the sign-in is gone and a new sign-in still finds the account.
  */
 export async function forgetRefusedRefresh(
 	credentials: CredentialStore,
@@ -27,12 +24,13 @@ export async function forgetRefusedRefresh(
 		await credentials.modify(providerId, async (stored) => {
 			const account = view(stored);
 			if (stored?.type !== "oauth" || account?.refresh !== refused.refresh) return undefined;
-			if (interruptedAccount !== undefined) {
-				return clearOAuthAccounts(stored, interruptedAccount, refused.refresh);
-			}
-			const cleared: Credential = { ...account, refresh: "" };
+			const cleared: OAuthCredential = { ...account, refresh: "" };
 			const next =
 				slotName === undefined ? mergeRefreshed(stored, cleared) : mergeRefreshedSlot(stored, slotName, cleared);
+			if (interruptedAccount !== undefined && next.type === "oauth") {
+				const mark = await refreshContinuity(cleared, cleared);
+				return { ...next, pendingOAuthRefresh: { ...stored.pendingOAuthRefresh, [interruptedAccount]: mark } };
+			}
 			const name = slotName ?? findFlatOAuthSlot(stored)?.name;
 			return name === undefined ? next : withoutPendingRefresh(next, name);
 		});
