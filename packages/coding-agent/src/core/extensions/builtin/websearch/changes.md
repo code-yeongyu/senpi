@@ -1,3 +1,59 @@
+## 2026-12-15 - SearchApi web_search provider (senpi#8750)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/websearch/websearch/providers/searchapi.ts` adds the `searchapi` provider: a keyed GET to `https://www.searchapi.io/api/v1/search` with `engine=google`, the query as `q` and `Authorization: Bearer <apiKey>`. It reads `organic_results`, keeps `google.com/goto` redirect links as they are and records the site from `domain` or `source`, reads page 2 when the count is above ten (capped at 20), treats Google's "didn't return any results" answer as an empty result and any other `error` in a 200 answer as a failure.
+- `types.ts`, `config.ts`, `provider-endpoints.ts` and `providers.ts` register the provider id, its default endpoint and its module; it needs an `apiKey` like the other keyed providers and is not in the no-config default chain.
+
+### Why
+
+- SearchApi is a keyed Google results API; listing it in `websearch.json` gives `web_search` Google results without the HTML engine's bot checks.
+
+### Why an extension could not handle it
+
+- The provider registry, endpoint table and `websearch.json` validation are private to the builtin, so one module plus the registration lines is the whole change.
+
+### Expected merge conflict zones
+
+- LOW: the provider lists in `types.ts`, `config.ts`, `provider-endpoints.ts` and `providers.ts`, where other new providers are added at the same points.
+
+## 2026-12-26 - DuckDuckGo's results page is read from the parsed document
+
+### What changed
+
+- `providers/duckduckgo-html.ts`: results come from the parsed document and the shared link and text helpers, as in the other page engines.
+
+### Why
+
+- One way of reading results pages instead of two.
+
+### Why an extension could not handle it
+
+- The builtin web search reads these pages itself.
+
+### Expected merge conflict zones
+
+- LOW: `normalizeDuckDuckGoHtml`.
+
+## 2026-12-25 - Search responses have a size limit and results pages a depth limit (senpi#9748)
+
+### What changed
+
+- `response-body.ts`, `search.ts`: an engine's response is read up to 5 MB.
+- `html-document.ts`: a results page is parsed up to 512 nested levels, by the check in `core/html-page-depth.ts` that `web_fetch` uses, too.
+
+### Why
+
+- Search responses had no limit of their own; `web_fetch` has a size limit.
+
+### Why an extension could not handle it
+
+- The builtin web search reads and parses these pages itself.
+
+### Expected merge conflict zones
+
+- LOW: the two places in `search.ts` that read a page's body.
+
 ## 2026-12-13 - Honor keyless engine cooldowns while queued (senpi#4178)
 
 ### What changed

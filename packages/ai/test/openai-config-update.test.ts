@@ -56,6 +56,18 @@ describe("OpenAI mid-session configuration updates", () => {
 		]);
 	});
 
+	// senpi#9837: OpenAI's persistent mode is not an effort; the level runs as max until that mode is built.
+	it("sends max for a switch to persistent", () => {
+		const messages: Message[] = [
+			{ role: "configurationUpdate", content: [], effort: "persistent", timestamp: 1 },
+			{ role: "user", content: "next", timestamp: 2 },
+		];
+		expect(convert(catalogModel("openai", "gpt-6.3-astra"), messages)).toMatchObject([
+			{ type: "configuration_update", reasoning: { effort: "max" } },
+			{ role: "user" },
+		]);
+	});
+
 	// senpi#2094: the catalog flag, not the gpt-6-astra id, decides who gets the item.
 	it.each([
 		["openai", "gpt-6-luna"],
@@ -70,6 +82,7 @@ describe("OpenAI mid-session configuration updates", () => {
 		["openai", "gpt-6.2-astra"],
 		["openai", "gpt-6.2-sol"],
 		["chatgpt-subscription", "gpt-6.2-astra"],
+		["chatgpt-subscription", "gpt-6.2-astra-ultrafast"],
 		["chatgpt-subscription", "gpt-6.2-sol-ultrafast"],
 		["openai", "gpt-6.3-astra"],
 		["chatgpt-subscription", "gpt-6.3-astra"],
@@ -137,6 +150,7 @@ describe("configuration_update catalog flag", () => {
 			"gpt-6.1-sol-ultrafast",
 			"gpt-6.2-astra",
 			"gpt-6.2-astra-fast",
+			"gpt-6.2-astra-ultrafast",
 			"gpt-6.2-sol",
 			"gpt-6.2-sol-fast",
 			"gpt-6.2-sol-ultrafast",

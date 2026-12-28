@@ -2901,6 +2901,63 @@ describe("Editor component", () => {
 			assert.strictEqual(editor.isShowingAutocomplete(), false);
 		});
 
+		// https://github.com/code-yeongyu/senpi/issues/9571
+		for (const { name, input, accepted } of [
+			{ name: "selects the best match of the whole list", input: "", accepted: "@m-top.ts" },
+			{ name: "keeps the row the user moved to", input: "\x1b[B", accepted: "@m-two.ts" },
+		]) {
+			it(`shows a partial @ list at once and ${name} when the search ends`, async () => {
+				const editor = new Editor(createTestTUI(), defaultEditorTheme);
+				const suggest = (...values: string[]) => ({
+					items: values.map((value) => ({ value, label: value })),
+					prefix: "@m",
+				});
+				let finish: (suggestions: ReturnType<typeof suggest>) => void = () => {};
+				const running = new Promise<Parameters<AutocompleteProvider["getSuggestions"]>[3]>((started) => {
+					editor.setAutocompleteProvider({
+						getSuggestions: (_lines, _cursorLine, _cursorCol, options) =>
+							new Promise((resolve) => {
+								finish = resolve;
+								started(options);
+							}),
+						applyCompletion,
+					});
+				});
+
+				editor.handleInput("@");
+				editor.handleInput("m");
+				const options = await running;
+				options.onPartial?.(suggest("@m-one.ts", "@m-two.ts"));
+				assert.strictEqual(editor.isShowingAutocomplete(), true);
+				assert.strictEqual(options.signal.aborted, false);
+
+				if (input) editor.handleInput(input);
+				finish(suggest("@m-top.ts", "@m-one.ts"));
+				await flushAutocomplete();
+				editor.handleInput("\r");
+
+				assert.strictEqual(editor.getText().trim(), accepted);
+			});
+		}
+
+		it("asks for no partial @ list when Tab may accept the only match", async () => {
+			const editor = new Editor(createTestTUI(), defaultEditorTheme);
+			const asked: boolean[] = [];
+			editor.setAutocompleteProvider({
+				getSuggestions: async (_lines, _cursorLine, _cursorCol, options) => {
+					asked.push(options.onPartial !== undefined);
+					return null;
+				},
+				applyCompletion,
+			});
+
+			editor.setText("@m");
+			editor.handleInput("\t");
+			await flushAutocomplete();
+
+			assert.deepStrictEqual(asked, [false]);
+		});
+
 		it("aborts active @ autocomplete when typing continues", async () => {
 			const editor = new Editor(createTestTUI(), defaultEditorTheme);
 			let aborts = 0;

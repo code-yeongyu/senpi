@@ -1569,8 +1569,11 @@ directory and `rpc` must be user-owned, non-symlink directories without group/ot
 permission (0755 is supported). Only `rpc/keys` must be 0700. Before publication, the host
 tightens an existing user-owned, non-symlink `rpc/keys` directory to 0700; clients refuse
 unsafe modes rather than changing them.
-The record is exclusively created with `O_NOFOLLOW`, fsynced, and checked to be a user-owned
-regular file with mode 0600. Publication failure closes the endpoint with `key_publication_failed`.
+The record is written to a temporary file in `rpc/keys` (`.<launch_id>.<pid>.tmp`, exclusively created
+with `O_NOFOLLOW`), fsynced, checked to be a user-owned regular file with mode 0600, and then
+hard-linked to `<launch_id>`. A reader that lists the directory finds a complete record or none, and
+skips every name that is not a launch id. On a file system without hard links the record is created in
+place instead. Publication failure closes the endpoint with `key_publication_failed`.
 A group- or other-writable agent directory or `rpc` (for example one created under umask 002) is such a
 failure: the host exits, and its message names the directory and the fix, `chmod go-w <dir>`.
 A Windows stat carries no owner or mode bits. There the agent directory, `rpc` and `rpc\keys` must be real
@@ -1581,7 +1584,8 @@ control to the current user and SYSTEM only: entries another tool added are rese
 A supervised generation also publishes one record for its generation-private route endpoint (its
 `endpoint` names that `route` socket), which a successor authenticates against (senpi#7098).
 Each launch generates a new UUID and a new 32-byte key in memory. Hosts delete only their own
-record; `senpi host gc` also collects records whose process is dead or whose PID has been reused.
+record; `senpi host gc` also collects records whose process is dead or whose PID has been reused, and
+temporary files whose writer is no longer running.
 
 The JSON record is
 `{version:1, launch_id, key, pid, process_start, endpoint, created_at}`:
@@ -2271,7 +2275,8 @@ Three guards decide whether a handoff is attempted at all, and all of them fail 
   (senpi#7428). It refuses `{ action: "refuse", reason: "older_engine", upgradeable: false }` before
   spawning anything when the successor is strictly older, or when either ordinal is not senpi CalVer and the
   successor therefore cannot be proven not older (senpi#7040); `detail` names both engines. An `ensure` with the
-  upgrade policy keeps such a host and writes one `engine order uncomparable` line to stderr. `allowDowngrade` (`host handoff --allow-downgrade`)
+  upgrade policy keeps such a host and writes one `engine order uncomparable` line to stderr. The identical build, with
+  the same version text and ordinal, is not older whatever its version says (senpi#7646). `allowDowngrade` (`host handoff --allow-downgrade`)
   is the caller's explicit consent and skips the check. A host that advertises no ordinal is not judged.
   The successor engine judged is the one the launch about to be spawned reports for itself (senpi#7044): the requester
   first runs that launch with the report-only supervisor argv `--report-engine`, which prints `{ text, ordinal }` as one
@@ -2370,7 +2375,7 @@ time, about this endpoint; an unproven or unknown generation is refused `unknown
 The request needs no signal and is the same on every platform:
 
 1. A supervisor reads drain requests once it is serving and says so in `generations/<instanceId>/drain-watch.json`
-   `{ pid, at, reportsHeld }`. The asker uses the request only when that marker names the very pid it just proved.
+   `{ pid, at, reportsHeld, stops }`. The asker uses the request only when that marker names the very pid it just proved.
 2. The asker writes `generations/<instanceId>/drain-request.json` `{ sender, reason, at, nonce }` by rename.
 3. The supervisor polls that file once a second; each new `nonce` is one drain request. It runs the drain
    described under [Generation handoff](#generation-handoff-handoffhost-probehost-stophost): stop admitting, park each session as it
@@ -2382,6 +2387,17 @@ The request needs no signal and is the same on every platform:
    `reportsHeld: true`, the asker answers after that file exists, or after 1.5 seconds without it; the answer does not say which. A caller that ends
    the host right after the answer therefore cuts sessions that already carry the hold, so their runs continue at the
    next open.
+
+**A hard stop can take the same way.** macOS lets a sandboxed process signal only its own sandbox, so `host stop` from
+another launch of a sandboxed app may not signal the host. When the system refuses the signal and the marker says
+`stops: true`, the request carries `stop: true`: the supervisor then shuts down as it does on SIGTERM. Ownership proof,
+session counts and `--force` apply before that, unchanged. A generation without `stops` is never sent such a request,
+because it would drain on it; the answer is then `signal_denied` with a `detail`, and nothing was stopped.
+
+A host child's last act, on any shutdown, is `generations/<instanceId>/host-finished.json` `{ pid, exitCode, nonce }`. Node
+waits for its file operations when a process exits, so one that never returns would keep a finished host alive. Its
+supervisor therefore ends a host that is still there 5 seconds after that report, and counts it as the exit the host
+reported.
 
 A generation only a flat record proves is asked through the drain request of the instance its endpoint answers as.
 A generation without the marker - one from before the request existed - is drained by SIGUSR1 as before, and only
@@ -2850,10 +2866,18 @@ which prints the bare socket path).
   the removed entry lists it as `skipped: [{ path, type: "directory" }]`. Because the directory goes last, a
   removal that fails part-way leaves the endpoint listed for the next gc. Everything else is kept with its
   reason: `live_generation`, `live_claim`, `reachable`, `credential_unavailable` (Windows: the socket secret
-  is missing or invalid, so the pipe it names cannot be proven silent), `locked` (an ensure held the lock for 2 s),
+  is missing or invalid, so the pipe it names cannot be proven silent), `parked_work` (a session its host had loaded
+  when it ended has work to resume, see below), `locked` (an ensure held the lock for 2 s),
   `legacy_layout` (a flat directory without `layout.json` - a legacy host's, never touched), `unknown_identity`
   (nothing names the socket, so its lock cannot be taken), or `failed` (reading the evidence or removing threw;
   the entry carries `error`) - and a `failed` endpoint never stops gc from going on to the others.
+  `parked_work` keeps the sessions of a killed host for the next host on its socket (senpi#9728). gc reads the
+  endpoint's `handover-parked/` records by the restore's own rule ("Retained sessions across a host restart") and
+  keeps the endpoint while one of them would be reopened. A record it cannot read counts as work. Work is kept for 7
+  days after the record or the session file last changed, whichever is later, and a record it cannot read for 7 days
+  after that record last changed; past that the endpoint is collected, the
+  transcript stays, and only the automatic reopen is lost. After reading the records gc proves the endpoint silent
+  once more, so a host that bound meanwhile keeps it.
   One RUNNING host is different (#3268): a host of an OLDER engine runs that engine's idle decision, so when that
   decision is stuck no newer build can end it from inside. For an endpoint otherwise kept as `live_generation` or
   `reachable`, gc (`senpi host gc` and the budgeted pass `ensureHost` schedules) also judges, still under the
@@ -3809,8 +3833,8 @@ prompt appends no AGENTS.md without `context.files`.
 Every other grant means nothing to the engine and reaches the session's extensions verbatim as
 `ctx.session.grants` (a `ReadonlySet<string>`, `undefined` for an unrestricted session), on every event of that
 session including `session_start`. An extension enforces its own names with
-`grants === undefined || grants.has("<name>")`; the omo memory component honours `memory.read` and `memory.write`
-that way, and a gateway may send its own forms such as `chat.respond:room:<64 hex>`. A grant is any non-empty string
+`grants === undefined || grants.has("<name>")`, and a gateway may send its own forms such as
+`chat.respond:room:<64 hex>`. Such a grant has an effect only where an extension checks it. A grant is any non-empty string
 of at most 256 characters with no surrounding whitespace and no control character; at most 256 grants. A malformed
 list is refused with `invalid_launch_profile`. The grants are part of the persona: a session replace keeps them, a
 successor generation reopens a parked session with them, and an attach naming other grants (in any order, or none
@@ -3976,6 +4000,24 @@ When `new_session`, `switch_session`, `fork`, or `clone` swaps the live session 
 Hosts advertising `session_replaced_origin` include the previous durable ID and, when present, its backing file. A client can follow only when `replacedSessionId` matches the session it was bound to. Older hosts omit these fields.
 
 The command response reports only `{ cancelled }`, so this event is the only push channel carrying the new identity. The identity is `durableSessionId`, never `sessionId`: top-level `sessionId` is reserved for the per-connection routing handle that multi-session hosts tag every record with, and that tag is applied last, so reusing the key would overwrite the identity the event exists to deliver. Classic mode emits the event untagged.
+
+#### The session a record expects (`expected_durable_session_v1`)
+
+A routing `sessionId` stays valid while the session behind it is replaced, so a record written for the first session can arrive when the second one is there. Every record a client sends, answers to dialogs and questions included, may carry `expectedDurableSessionId`:
+
+```json
+{"type":"prompt","id":"7","sessionId":"rpc-1","expectedDurableSessionId":"session-uuid","message":"continue"}
+```
+
+When another session is behind the routing id, the record does nothing and is answered `errorCode: "session_identity_mismatch"`, with `errorData.reason`:
+
+| Reason | Meaning |
+| --- | --- |
+| `another_session` | The routing id now belongs to another session, or the value is not a session id. The answer does not name that session. |
+| `record_names_no_session` | The record carries no routing `sessionId` on a multi-session host, so there is nothing to compare. |
+| `predecessor_cannot_check` | The session still runs on an older host generation that does not know the field, so the record was not sent there. |
+
+The comparison is made right before the record starts to run. A record that replaces the session (`new_session`, `switch_session`, `fork`, `clone`, `import_jsonl`) is compared once more after the extensions were asked, right before it starts to replace. Replacements run one at a time from there on, so it never replaces a session that another one, a client's or an extension's, has installed meanwhile. A record without the field runs as before. An older host ignores the field, so rely on it only when `get_protocol_info.capabilities` lists `expected_durable_session_v1`.
 
 A replacement first stops the session's running turn. That turn's `agent_end` (`aborted: true`) arrives before `session_replaced` and names the cause, so a client that did not ask for the abort can tell it apart from a failure:
 
@@ -4758,6 +4800,9 @@ file and the durable id of the session that was sealed, read from that session i
   route, for that request; without it the client does not send the field, does not assume the release compared
   anything, and never reads the absence of `session_mismatch` as a match. With it, the client sends the durable id
   its last state read named, never the handle and never an empty string.
+- `expectedDurableSessionId`, which every record may carry (see "The session a record expects"), is compared first and
+  answers `session_identity_mismatch`. `expectSessionId` keeps its own answers; new clients need only the general field.
+  A release that a replacement crosses after that comparison still answers `session_mismatch`.
 - A hand-over that fails after it began - the header or the `session_released` entry cannot be written
   (`EACCES`, `ENOSPC`, a removed directory), or the teardown throws - answers `release_failed` with
   `errorData { detail }` (the error message), plus `interrupted: true`, `dropped` and `taken_from` after an interrupt. When
@@ -5408,7 +5453,7 @@ codes or code prefixes in `error`:
 - `turn_active` (`release_session` while a turn runs or is about to start - a prompt in preflight, an admitted delivery not yet written - without `interrupt: true`; `errorData { attachments, busy }`)
 - `session_busy` (`release_session` while other session work runs - bash, compaction, barrier-held work, another request for the session - without `interrupt: true`; `errorData { attachments, busy }`)
 - `attached` (`release_session` while OTHER connections are attached, without `force: true`; `errorData { attachments }` counts their holds)
-- `session_identity_mismatch` (`attach_session` or `reclaim_session` selected a different durable identity or host instance)
+- `session_identity_mismatch` (`attach_session` or `reclaim_session` selected a different durable identity or host instance, or a record's `expectedDurableSessionId` is not the session behind its routing id)
 - `session_busy_lifecycle` (`reclaim_session` found an opening or closing target, or `attach_session` / `reclaim_session` reached a draining or shutting-down host: then `errorData.reason` is `host_draining`)
 - `attached_elsewhere` (`reclaim_session` found another connection's holds; `errorData.attachments` counts them)
 - `takeover_unsupported` (`attach_session { takeover: true }` on a host that is not a headless engine with a takeover ledger)
@@ -5775,6 +5820,17 @@ On an idle session a plain `steer` only queues; it waits for the next turn. Pass
 ```
 
 `steer` and `follow_up` accept `expectedTurnId` with the same check as a `prompt` steer (see [Steering a specific turn](#prompt)): an input that names a turn which is not running when it enters the queue is refused `turn_conflict` and queued nowhere.
+
+**A message that is only text**: `steer` and `follow_up` take the same two fields as `prompt`, with and without
+`whenIdle: "start"` (capability `steer_as_text`; a host without it ignores them, so check first when the text comes from
+someone else). `expandPromptTemplates: false` sends the message as it is: no command, skill or template is looked up, and
+an unknown command is not refused either, for all three commands. With `unknownCommandAsText: true` templates and known
+commands still work; only a name that no command handles is sent as text. The queue refuses a registered command, as
+before, unless `expandPromptTemplates` is `false`.
+
+```json
+{"type": "steer", "message": "/goal pause", "whenIdle": "start", "expandPromptTemplates": false}
+```
 
 **Thread chains**: `prompt`, `steer` and `follow_up` accept `chainCount`, a positive integer, when the input is a thread call from another session: the hop count of its chain (1 for the first call, one more per hop; a chain may come back to a session it already visited). It is checked against the user's `threads.chainCountLimit` setting before anything of the input is recorded. A `chainCount` that is not a positive integer is refused with `errorCode: "invalid_chain_count"` and `errorData: { chainCount }`. With no limit set every valid count is admitted; past the limit the input is refused with `errorCode: "chain_count_limit"` and `errorData: { count, limit }`. An admitted count is reported on the session's `input` event as `chainCount`, so a thread call that session sends next carries one more. The limit holds while a run hold keeps automatic input as a notice: an over-limit call is refused, never held. A terminal's session-control endpoint cannot carry a hop count through its text-only admission and refuses `chainCount` with `unsupported_field`.
 
@@ -6198,7 +6254,7 @@ Each gated decision picks its preset in this order:
 
 `currentTurnId` is the id of the running turn, present only while one runs; a steer or follow-up names it as `expectedTurnId` (on `prompt`, `steer` or `follow_up`).
 
-The `model` field is a full [Model](#model) object or `null`. `pendingModelSwitch` is always present: `null` means no held switch, while an object with `provider` and `id` identifies a switch that applies after the next compaction. The `sessionName` field is the display name set via `set_session_name`, or omitted if not set.
+The `model` field is a full [Model](#model) object or `null`. `pendingModelSwitch` is always present: `null` means no held switch, while an object with `provider` and `id` identifies a switch that applies after the next compaction, or one that waits for the running turn or compaction to end. The `sessionName` field is the display name set via `set_session_name`, or omitted if not set.
 
 `pendingDialogs` contains the session's live `extension_ui_request` frames for select, confirm, input and editor dialogs, regardless of which binding raised them. It is `[]` when none await an answer. Still-open dialogs remain listed after session replacement; resolved, cancelled and timed-out requests are removed. Use these frames to reconcile dialogs during event recovery, separately from `pendingQuestions`.
 
@@ -6220,8 +6276,16 @@ nothing has reported for is absent - unknown, never 0%. The command only reads a
 
 ```json
 {"type": "get_subscription_limits"}
-{"type": "response", "command": "get_subscription_limits", "success": true, "data": {"accounts": [{"provider": "chatgpt-subscription", "account": "default", "windows": [{"id": "codex:primary", "label": "7d", "windowMinutes": 10080, "usedPercent": 99, "resetsAt": "2026-10-21T03:29:11.000Z"}], "reportedAt": "2026-10-15T02:58:10.412Z"}]}}
+{"type": "response", "command": "get_subscription_limits", "success": true, "data": {"accounts": [{"provider": "chatgpt-subscription", "account": "default", "windows": [{"id": "codex:primary", "label": "7d", "windowMinutes": 10080, "usedPercent": 99, "resetsAt": "2026-10-21T03:29:11.000Z"}], "reportedAt": "2026-10-15T02:58:10.412Z"}], "readings": {"state": "finished", "unread": [{"provider": "anthropic-subscription", "account": "work", "reason": "keychain_unreadable"}]}}}
 ```
+
+`readings` says what an absent account means. `state` is `reading` while an account's first look is not through,
+`finished` once every look is over, and `failed` when the looks cannot run, with a `reason`: `not_polling` (print
+mode, `--offline`), `accounts_unreadable` or `poll_failed`. `unread` names the stored accounts that have no entry in
+`accounts`, each with a `reason`: `reading`, `no_limits` (the provider answered without any), `token_expired`
+(renewed on the account's next turn), `keychain_unreadable`, `sign_in_required` or `no_token`. With `finished`, no
+`accounts` and no `unread`, nobody is signed in. After a sign-in the answer can be up to 30 seconds old. Treat an
+unknown `state` or `reason`, and an answer without `readings` (an older engine), as unknown.
 
 `account` is the credential slot that served the request: a stored account's name, `env` for an
 environment key, `default` for a single credential; it never carries key material. Each window has an `id`
@@ -6229,7 +6293,7 @@ stable within the account (`<limit>:<slot>`, for example `codex:primary` or `cla
 (`5h`, `7d`, `7d opus`), the window length in minutes when the provider sent it, `usedPercent` (0-100) and
 `resetsAt` (ISO) when known. ChatGPT subscriptions report them in `x-codex-primary-*`/`x-codex-secondary-*`
 response headers (one family per metered limit); Claude subscriptions in `anthropic-ratelimit-unified-*`
-headers, and through the Claude SDK lane in its `rate_limit_event` messages. A window the latest response did not mention keeps its last value. A poll answers with the account's whole window set and replaces it. `plan` is the plan the usage endpoint names (ChatGPT), when it names one; `error` says why the last poll failed (`auth stale - run /login`, `access token expired; renews on this account's next turn`, `rate limited`, `HTTP <status>`, `timed out`, `unreachable`), and the windows beside it are the last ones reported. The next successful report clears it. Every connection also hears a
+headers, and through the Claude SDK lane in its `rate_limit_event` messages. A window the latest response did not mention keeps its last value, and `windowReportedAt` then maps its `id` to the ISO time it was last reported; the map is absent when every window is as old as `reportedAt`. A poll answers with the account's whole window set and replaces it. `plan` is the plan the usage endpoint names (ChatGPT), when it names one; `error` says why the last poll failed (`auth stale - run /login`, `access token expired; renews on this account's next turn`, `rate limited`, `HTTP <status>`, `timed out`, `unreachable`), and the windows beside it are the last ones reported. The next successful report clears it. Every connection also hears a
 `subscription_limits` record (below) when an account's windows change.
 
 #### get_effect_status
@@ -7555,6 +7619,33 @@ It is bounded: a host holding more than 20,000 session files answers `find_sessi
 
 After a `found`, open the session with `open_session { sessionPath, cwd }` and compare the answer's `state.sessionId` with the durable id before binding to it: the id is the proof, the path only a hint.
 
+#### list_remembered_permissions
+
+A project's remembered "Always allow" rules, for a client that shows them to the person who gave them. Capability
+`remembered_permissions`. The request names the project's absolute folder; no session needs to be open there.
+
+```json
+{"type":"list_remembered_permissions","cwd":"/abs/project"}
+```
+
+`data` is `{"rules":[{"permission":"bash","pattern":"git *"}]}`: each rule once, in the order the answers were given. A
+store that cannot be read, or that is a link, is refused with `remembered_permissions_unavailable`. It is never answered
+with an empty list, so "none" always means none.
+
+#### remove_remembered_permission
+
+Forgets one rule, or every rule of the project with `all`.
+
+```json
+{"type":"remove_remembered_permission","cwd":"/abs/project","permission":"bash","pattern":"git *"}
+{"type":"remove_remembered_permission","cwd":"/abs/project","all":true}
+```
+
+`data` is `{"removed":1}`; a rule that is not there answers `0`. Every open session of that project on this machine asks
+again on its next matching call, the session that gave the answer included. A call that already runs is not stopped. A
+request that names neither a rule nor `all`, or both, is `invalid_argument`. Both commands need `device_admin` on a
+delegated connection.
+
 #### detach_connection
 
 Multi-session hosts that advertise the `detach_connection` capability only. Meant as a connection's last request before it closes: the host releases every session attachment this connection holds and answers only after that, so another connection's next `list_sessions` no longer counts it. Closing the socket afterwards releases nothing more. The host does not refuse later requests on the connection; a later `open_session` attaches as usual.
@@ -8258,6 +8349,12 @@ The terminal builtin replays its current state this way, even when nothing is ru
 second has `source: "terminal-background-sessions"`, `activeCount` and an `items` list, one entry
 per live background session.
 
+A `wake_source_state` snapshot can also carry `stalled` items (`id`, `description`, `reason`), channels
+that can no longer deliver, such as a paused monitor, and `silent` items (`id`, `description`,
+`sinceMs`), channels that have produced nothing for longer than the producer expects. Both are still
+part of `activeCount`. A producer that sends `stalled` in every snapshot, also as an empty list, says
+that it watches its channels, so a goal may leave more time between its looks at them.
+
 The terminal builtin emits `terminal_monitor_state` on this path whenever the active monitor set
 changes. `data` is `{ activeCount, monitors }`, where each monitor entry has `id`, `description`,
 `paused`, and `startedAtMs`. The matching in-process `pi.events` channel is unchanged and is not
@@ -8576,6 +8673,18 @@ from `message_start` and subsequent events using `contentIndex`. Treat `message_
 as authoritative. For tool calls, `toolcall_start` provides the call `id` and `toolName`;
 buffer `toolcall_delta.delta` for arguments. `toolcall_end.toolCall` contains the completed
 call.
+
+A multi-session host may still send the message so far in `message`, as a shortcut for clients that show it. Its value
+is the whole message or `null`, never a part of it:
+
+- Below 64 KB, every update carries it for a client that keeps up.
+- A larger one is sent whole at most as often as its size needs at 4 KB per millisecond, and to a client that keeps up
+  at least about once a second while updates arrive. The updates in between have `message: null` and only their own
+  change. Any other record that follows an update, a tool's output for example, sends that update out whole at once.
+- A client that doesn't keep up gets every change, and the whole message only with the newest update.
+- The newest update of each session is always whole once no other follows it, so a client that only reads `message` is
+  never left with an old state. Sessions that share a connection don't affect each other here.
+- For `text_*` and `thinking_*`, `assistantMessageEvent.partial` is `null`. `toolcall_*` keep it.
 
 ### bash_execution_update
 

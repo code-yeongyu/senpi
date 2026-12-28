@@ -125,7 +125,10 @@ describe("goal continuation resumption channels", () => {
 	it("keeps the timer and toolless streak until the total across sources reaches zero", async () => {
 		vi.useFakeTimers();
 		const notices: string[] = [];
-		const ctx = await makeGoalContext(notices, "thread-total-zero");
+		const ctx = await makeGoalContext(notices, "thread-total-zero", {
+			pendingMessages: false,
+			goalBackstopMaxSeconds: 240,
+		});
 		const harness = createHarness();
 		const { monitor, events, sent } = harness;
 		const goal = activeGoal("goal-total-zero");

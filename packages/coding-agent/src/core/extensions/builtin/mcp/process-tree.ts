@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { windowsSystemTool } from "@earendil-works/pi-agent-core/node";
 import { type McpErrorLogger, safeDelay } from "./wrap.ts";
 
 export interface ProcessTreeDeps {
@@ -91,7 +92,7 @@ async function reapWindowsTree(
 ): Promise<void> {
 	if (!deps.isAlive(rootPid)) return;
 	try {
-		await deps.execFile("taskkill", ["/pid", String(rootPid), "/T", "/F"], {
+		await deps.execFile(windowsSystemTool("taskkill.exe"), ["/pid", String(rootPid), "/T", "/F"], {
 			timeout: TASKKILL_TIMEOUT_MS,
 			windowsHide: true,
 		});

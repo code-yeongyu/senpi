@@ -1,3 +1,209 @@
+## 2026-12-08 - Automatic 1-hour Anthropic prompt-cache TTL for turns that can outlive 5 minutes (senpi#3280)
+
+### What changed
+
+- `packages/ai/src/api/anthropic-messages.ts`: `turnCanOutliveShortCache` upgrades the unset prompt-cache retention fallback in `getCacheControl` (and the session-affinity `resolveCacheRetention` call in `stream`) from `"short"` to `"long"` when a turn can outlive the 5-minute default TTL: `effort` is `"high"`, `"xhigh"`, or `"max"` (with thinking not disabled), budget-based `thinkingBudgetTokens >= 16384`, or an explicit caller `maxTokens >= 16384`. `streamSimple` tags options whose `maxTokens` came solely from `buildBaseOptions`'s `model.maxTokens` ceiling so short/low/medium simple turns on 32k-128k-output Claude models keep the 5-minute default. Explicit `options.cacheRetention`, `model.cacheRetention`, and `PI_CACHE_RETENTION` (from either `ProviderEnv` or `process.env`) always win, and `"1h"` continues to be emitted only when `allowsAnthropicLongCacheRetention(model)` is true.
+- `packages/ai/test/anthropic-auto-cache-ttl.test.ts`: unit coverage for adaptive reasoning effort, budget-based thinking, explicit `maxTokens >= 16384`, short turns through `stream` and `streamSimple`, explicit `cacheRetention` / `PI_CACHE_RETENTION=short` overrides, and non-first-party gateways.
+
+### Why
+
+- Responses with high/max reasoning or long outputs frequently take more than 5 minutes, causing the default 5-minute prompt-cache entry to expire before the next request and forcing full-cost prefix rewrites. Selecting the 1-hour tier automatically for those turns only avoids repeated cache misses without paying the 2x 1-hour cache-write cost on short turns.
+
+### Why an extension could not handle it
+
+- `cache_control` breakpoints and their `ttl` fields are constructed inside the `packages/ai` Anthropic Messages request builder from resolved per-request effort, thinking budget, and `maxTokens` options, including direct `@earendil-works/pi-ai` consumers that run without coding-agent extensions.
+
+### Expected merge conflict zones
+
+- LOW: `resolveCacheRetention`, `getCacheControl`, `streamSimple`, and `buildParams`'s `getCacheControl` call in `packages/ai/src/api/anthropic-messages.ts`.
+
+## 2026-12-28 - A content filter stop is marked as a refusal on every route (senpi#9570)
+
+### What changed
+
+- `packages/ai/src/api/openai-completions.ts`, `openai-responses-shared.ts`, `google-generative-ai.ts`, `google-vertex.ts`, `bedrock-converse-stream.ts`: a stop reason that names the provider's policy sets `stopDetails: { type: "refusal" }`.
+- `packages/ai/src/utils/stop-details.ts`: `policyStopDetails()` holds those stop reasons. `isClassifierRefusal()` also reads them from a recorded message, so older sessions recover.
+
+### Why
+
+- Only the Anthropic routes marked a refusal. On the others the turn moved to a fallback model and the refused input stayed in the conversation.
+
+### Why an extension could not handle it
+
+- The stop reason is mapped inside the provider adapters.
+
+### Expected merge conflict zones
+
+- LOW: the lines that set `rawStopReason` in each adapter.
+
+## 2026-12-25 - Bundled providers are registered as loaders (senpi#9887)
+
+### What changed
+
+- `packages/ai/src/api/bedrock-converse-stream.lazy.ts`, `packages/ai/src/api/cursor-agent.lazy.ts`, `packages/ai/src/api/devin-agent.lazy.ts`: `setBedrockProviderModule()`, `setCursorAgentProviderModule()` and `setDevinAgentProviderModule()` also take a function that loads the module, run by the first use. Passing the module itself works as before.
+
+### Why
+
+- Registering a loaded module made every start of the compiled binary evaluate the AWS SDK and the Cursor and Devin transports.
+
+### Why an extension could not handle it
+
+- The provider modules load below the extension API.
+
+### Expected merge conflict zones
+
+- MEDIUM: `setBedrockProviderModule()`; upstream takes only the module.
+
+## 2026-12-25 - `pi-messages` leaves out a user message's `repeatableText` (senpi#9713)
+
+### What changed
+
+- `packages/ai/src/api/pi-messages.ts`: `withoutRequestHints` removes `details.repeatableText` from user messages, next to `retainedAnswers`.
+
+### Why
+
+- A converted cell notice now carries the declaration. This adapter forwards messages as they are, and the hint is not part of the wire.
+
+### Why an extension could not handle it
+
+- The adapter builds the request body.
+
+### Expected merge conflict zones
+
+- LOW: `withoutRequestHints` in `pi-messages.ts`.
+
+## 2026-12-27 - Claude on Bedrock drops or recovers from thinking bound elsewhere (senpi#9829)
+
+### What changed
+
+- `bedrock-converse-stream.ts`: requests that replay signed thinking send `block_binding` and its beta; a refusal is retried once through `ThinkingBindingRecovery`.
+- `anthropic-thinking-binding.ts`: `isThinkingBindingControlRefusedText` for errors without a `status`; the beta's name moved here from `anthropic-messages.ts`.
+
+### Why
+
+- senpi#5587 was cured for `anthropic-messages` only.
+
+### Why an extension could not handle it
+
+- An extension can add the setting, but not the retry inside the provider's request.
+
+### Expected merge conflict zones
+
+- MEDIUM: the request loop and `buildAdditionalModelRequestFields` in `bedrock-converse-stream.ts`.
+
+## 2026-12-26 - A failed Responses reply keeps its reported usage (senpi#7686)
+
+### What changed
+
+- `openai-responses-shared.ts`: `recordResponsesUsage` holds the usage and cost step of a finished response; `response.failed` uses it too.
+- `openai-codex-responses.ts`: the same for Codex; `codexPricing` gives both calls one set of pricing rules.
+
+### Why
+
+- The backend reports what a failed reply used, and it was saved as zero.
+
+### Why an extension could not handle it
+
+- The event is consumed inside the provider.
+
+### Expected merge conflict zones
+
+- MEDIUM: `finalizeResponse` in `processResponsesStream`; LOW: `mapCodexEvents`.
+
+## 2026-11-30 - OpenAI completions replays Google tool-call signatures
+
+### What changed
+
+- `packages/ai/src/api/openai-completions.ts`: capture and replay `extra_content.google.thought_signature` separately from legacy signatures and encrypted reasoning details.
+- `packages/ai/src/api/transform-messages.ts`: strip the new signature outside same-model Chat Completions replay.
+
+### Why
+
+- `packages/ai/src/api/openai-completions.ts`: Google-backed gateways can require the exact signature field they sent when continuing after a tool result.
+- `packages/ai/src/api/transform-messages.ts`: provider replay state must not carry over to another model or API.
+
+### Why an extension could not handle it
+
+- `packages/ai/src/api/openai-completions.ts`: the adapter owns both the incoming tool-call deltas and the outgoing tool-call serialization.
+- `packages/ai/src/api/transform-messages.ts`: this shared transform owns cross-model replay isolation.
+
+### Expected merge conflict zones
+
+- `packages/ai/src/api/openai-completions.ts`: tool-call delta capture and same-model signature replay.
+- `packages/ai/src/api/transform-messages.ts`: signature removal when normalizing tool calls.
+
+## 2026-11-25 - Gemini MALFORMED_RESPONSE is an error stop, not an unhandled one (senpi#7437, senpi#7436)
+
+### What changed
+
+- `packages/ai/src/api/google-shared.ts`: `mapStopReason` returns `"error"` for the finish reason `MALFORMED_RESPONSE`, checked on the string before the `switch` over the SDK `FinishReason` enum. The Google Generative AI and Vertex adapters now report it as `Provider stopped with: MALFORMED_RESPONSE`, like `MALFORMED_FUNCTION_CALL`, instead of throwing `Unhandled stop reason: MALFORMED_RESPONSE`.
+
+### Why
+
+- senpi#7436. The Gemini API returns `MALFORMED_RESPONSE` for a generation that produced no content, but the `@google/genai` `FinishReason` enum does not list it (googleapis/python-genai#2937), so the exhaustive `switch` fell to its `default` branch and threw. The turn failed with an error the retry classifier does not recognise.
+
+### Why an extension could not handle it
+
+- The mapping runs inside the shared Google stream consumer while the stream is read; the throw happens before any extension hook sees the message.
+
+### Expected merge conflict zones
+
+- LOW: the first line of `mapStopReason`. Upstream's `switch` is unchanged; if the SDK enum gains `MALFORMED_RESPONSE`, the `never` check in the `switch` flags the extra line, which can then be removed.
+
+## 2026-12-18 - Keep foreign thinking out of Claude history
+
+### What changed
+
+- `packages/ai/src/api/transform-messages.ts` drops foreign thinking for Claude targets before text conversion, including subscription aliases. Other routes use the last segment of the effective model ID, or the profile name when a Bedrock application profile ARN hides the model. A `claude-code` or `claude-compatible` label does not make the target Claude, nor does a namespace. `packages/ai/src/api/anthropic-messages.ts` documents the resulting replay contract.
+
+### Why
+
+- Turning another model's reasoning into a visible assistant reply can trigger a `reasoning_extraction` refusal after a model switch.
+
+### Why an extension could not handle it
+
+- Direct Messages, Bedrock and gateway requests share the AI package transform. Once converted to text, reasoning cannot be distinguished from a visible answer.
+
+### Expected merge conflict zones
+
+- The cross-model thinking branch in `transform-messages.ts` and the message conversion documentation in `anthropic-messages.ts`.
+
+## 2026-10-26 - Generalize Responses tool-call ID serialization for all extension providers (senpi#4395)
+
+### What changed
+
+- `packages/ai/src/api/openai-responses-shared.ts`: Normalize tool call IDs for Responses-compatible providers and synthesize missing item IDs. Preserve valid same-model IDs; on model switches, omit the old ID for native OpenAI and Codex or replace it for compatible gateways. Replay native reasoning only for its originating model while retaining readable reasoning across switches.
+
+### Why
+
+The serializer previously gated foreign tool call ID normalization on a static set of built-in provider names. Some custom Responses-compatible gateways reject calls without an item ID. Same-provider model switches have a separate replay constraint: an original item ID may be paired with reasoning that is no longer replayed.
+
+### Why an extension could not handle it
+
+`packages/ai/src/api/openai-responses-shared.ts` owns wire serialization for Responses endpoints; extensions register model capabilities but cannot alter the internal transcript translation logic.
+
+### Expected merge conflict zones
+
+- LOW: `normalizeToolCallId` provider check and `function_call` object creation in `openai-responses-shared.ts`.
+
+## 2026-12-25 - `pi-messages` leaves out `retainedAnswers` (senpi#9666)
+
+### What changed
+
+- `packages/ai/src/api/pi-messages.ts`: `withoutRequestHints` removes `retainedAnswers` next to `promptCacheBreakpoint`.
+
+### Why
+
+- This adapter forwards messages as they are, and the hint is not part of the wire.
+
+### Why an extension could not handle it
+
+- The adapter builds the request body.
+
+### Expected merge conflict zones
+
+- LOW: `withoutRequestHints` and its call in `pi-messages.ts`.
+
 ## 2026-12-23 - The remaining providers read a streamed tool argument once (senpi#9550)
 
 ### What changed

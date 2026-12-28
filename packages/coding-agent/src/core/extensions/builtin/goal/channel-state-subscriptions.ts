@@ -4,12 +4,15 @@ import {
 	isContinuationHoldStateEvent,
 	isTerminalMonitorStateEvent,
 	isWakeSourceStateEvent,
+	pausedMonitorStalls,
 	TERMINAL_MONITOR_STATE_EVENT,
 	WAKE_SOURCE_STATE_EVENT,
 	type WakeSourceStateEvent,
 } from "../monitor-state-event.ts";
 
 type GoalChannelEvents = NonNullable<ExtensionAPI["events"]>;
+
+export const TERMINAL_MONITORS_WAKE_SOURCE = "terminal-monitors";
 
 interface GoalChannelCallbacks {
 	readonly onWakeSource: (source: string, activeCount: number, event?: WakeSourceStateEvent) => void;
@@ -22,7 +25,10 @@ export function subscribeGoalChannelState(
 ): Array<() => void> {
 	return [
 		events.on(TERMINAL_MONITOR_STATE_EVENT, (data) => {
-			if (isTerminalMonitorStateEvent(data)) callbacks.onWakeSource("terminal-monitors", data.activeCount);
+			if (!isTerminalMonitorStateEvent(data)) return;
+			const source = TERMINAL_MONITORS_WAKE_SOURCE;
+			const { activeCount, monitors = [] } = data;
+			callbacks.onWakeSource(source, activeCount, { source, activeCount, stalled: pausedMonitorStalls(monitors) });
 		}),
 		events.on(WAKE_SOURCE_STATE_EVENT, (data) => {
 			if (isWakeSourceStateEvent(data)) callbacks.onWakeSource(data.source, data.activeCount, data);

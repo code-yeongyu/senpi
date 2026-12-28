@@ -3,7 +3,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { networkRoot } from "../../../../utils/network-root.ts";
 import { realpathWithoutOpenWith } from "../../../../utils/realpath-without-open.ts";
-import { currentPathFacts } from "./path-facts.ts";
+import { currentPathFacts, longestLookup } from "./path-facts.ts";
 import { shellPathWords } from "./shell-path-words.ts";
 
 export type AlwaysScope = "file" | "directory";
@@ -77,7 +77,7 @@ export function resolveExternalPath(inputPath: string, cwd: string): string | un
 	} catch {
 		return normalizedTarget;
 	}
-	let ancestor = normalizedTarget;
+	let ancestor = longestLookup(normalizedTarget);
 	for (;;) {
 		try {
 			const identity = facts.stat(ancestor);

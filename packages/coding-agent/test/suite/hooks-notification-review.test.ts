@@ -8,7 +8,8 @@ import {
 	ASK_USER_SETTLED_EVENT,
 	emitAskUserNotification,
 } from "../../src/core/extensions/builtin/ask-user/notify.ts";
-import type { QuestionResponse } from "../../src/core/extensions/builtin/ask-user/schema.ts";
+import { saveQuestion } from "../../src/core/extensions/builtin/ask-user/saved-question.ts";
+import { type QuestionResponse, toCanonical } from "../../src/core/extensions/builtin/ask-user/schema.ts";
 import * as commandRunner from "../../src/core/extensions/builtin/hooks/command-runner.ts";
 import {
 	buildNotificationHookInput,
@@ -416,6 +417,11 @@ describe("Notification review regressions", () => {
 				},
 				stopReason: "toolUse",
 				timestamp: 1,
+			});
+			f.harness.sessionManager.appendCustomEntry("ask-user:question", {
+				requestId: "resumed",
+				headers: [],
+				asked: saveQuestion(toCanonical("claude", args), Date.now()),
 			});
 			const done = f.completed("resumed");
 			const runner = f.harness.getExtensionRunner();

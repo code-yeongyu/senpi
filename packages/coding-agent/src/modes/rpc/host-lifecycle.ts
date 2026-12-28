@@ -46,10 +46,12 @@ import {
 	hostChildSpawned,
 	publishSupervisorEndpoint,
 	supervisorPublished,
+	watchRegistration,
 } from "./host-lifecycle-startup.ts";
 import { createPublicProxy, ensurePublicSocketSecret } from "./host-lifecycle-proxy.ts";
 import { readSettingsFile, recordChildPid } from "./host-lifecycle-scratch.ts";
 import {
+	endFinishedChild,
 	performShutdown,
 	registerSupervisorSignals,
 	type SupervisorShutdown,
@@ -194,17 +196,20 @@ export async function runHostSupervisor(launch: SupervisorLaunch): Promise<void>
 			settled: () => state.shuttingDown,
 			onGone: () => {
 				state.childGone = true;
+				const code = state.endedAfterFinish ?? null;
 				state.childExitRecorded = noteChildExit({
 					daemonDir: paths.dir,
 					generation,
 					instanceId,
-					code: null,
+					code,
 					signal: null,
 					childStartedAt,
 				});
-				void state.childExitRecorded.then(() =>
-					shutdown("rpc host child is gone and its exit was never observed", 1),
-				);
+				const verdict =
+					code === null
+						? { reason: "rpc host child is gone and its exit was never observed", exitCode: 1 }
+						: classifyChildExit(code, null);
+				void state.childExitRecorded.then(() => shutdown(verdict.reason, verdict.exitCode));
 			},
 		}),
 	);
@@ -217,7 +222,10 @@ export async function runHostSupervisor(launch: SupervisorLaunch): Promise<void>
 			() => child.exitCode === null && child.signalCode === null,
 			() => identity.osStart(),
 		);
-	child.once("exit", (code, signal) => {
+	child.once("exit", (observedCode, observedSignal) => {
+		// A child ended after it had finished its shutdown ended the way it reported (senpi#8453).
+		const code = state.endedAfterFinish ?? observedCode;
+		const signal = state.endedAfterFinish === undefined ? observedSignal : null;
 		// Recorded BEFORE any shutdown it triggers: `shutdown` ends in `process.exit`. A stop the
 		// supervisor is performing itself is recorded too, as the engine stop it is.
 		const reason = state.shutdownReason;
@@ -274,6 +282,7 @@ export async function runHostSupervisor(launch: SupervisorLaunch): Promise<void>
 			shuttingDown: () => state.shuttingDown,
 			shutdown,
 		}),
+		watchRegistration(paths.dir, () => void shutdown("ensure exited before the host was registered", 1)),
 	);
 
 	const teardown: SupervisorShutdown = {
@@ -349,7 +358,14 @@ export async function runHostSupervisor(launch: SupervisorLaunch): Promise<void>
 					{ file: paths.pointerFile, instanceId },
 				),
 			);
-			watchers.push(await drain.acceptRequests(generation));
+			watchers.push(
+				await drain.acceptRequests(
+					generation,
+					(finished) => endFinishedChild({ child, identity, state }, finished),
+					// The same stop as the signal the caller could not send, so it is cleaned up and recorded the same way.
+					() => void shutdown("signal:SIGTERM", 143),
+				),
+			);
 			watchers.push(watchChildHealth({ internalSocket, ...hop.transport }, admission));
 		})();
 		await state.startupComplete;

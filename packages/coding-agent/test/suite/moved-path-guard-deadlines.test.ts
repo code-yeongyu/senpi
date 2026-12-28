@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { builtinExtensions } from "../../src/core/extensions/builtin/index.ts";
 import { flushGuardLog, guardLogPath } from "../../src/core/extensions/builtin/moved-path-guard/guard-log.ts";
 import { createHarness, type Harness } from "./harness.ts";
-import { createMovedLayout, type MovedLayout, runTool } from "./moved-path-guard-fixtures.ts";
+import { createMovedLayout, type MovedLayout, runTool, stallHelperWhen } from "./moved-path-guard-fixtures.ts";
 
 // code-yeongyu/senpi#2898 third review M-a and senpi#9424: a call with a path whose lookup never answers is refused. A
 // path spelled with SLOW never finishes canonicalizing here, standing in for a wedged mount; the guard's own deadline,
@@ -39,8 +39,10 @@ async function guardLogEvents(): Promise<Array<Record<string, unknown>>> {
 describe("moved-path-guard call deadline (#2898, #9424)", () => {
 	const layouts: MovedLayout[] = [];
 	const harnesses: Harness[] = [];
+	let restoreHelper: () => void;
 
 	afterEach(() => {
+		restoreHelper();
 		// The guard keeps a lookup that never ends in mind, as it must; the next test starts without one.
 		for (const release of slowStarts.release.splice(0)) release(new Error("the mount answered"));
 		vi.unstubAllEnvs();
@@ -49,6 +51,7 @@ describe("moved-path-guard call deadline (#2898, #9424)", () => {
 	});
 
 	async function setup() {
+		restoreHelper = stallHelperWhen((op, path) => op === "canonical" && path.includes("SLOW"));
 		if (!guard) throw new Error("moved-path-guard is not registered");
 		const layout = createMovedLayout();
 		layouts.push(layout);

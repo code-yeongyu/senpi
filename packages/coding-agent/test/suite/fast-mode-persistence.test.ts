@@ -288,6 +288,24 @@ describe("/fast per-model service-tier persistence", () => {
 		});
 	});
 
+	it("honors another session's /fast off when switching back to a catalog priority model", async () => {
+		const harness = await createCodexHarness({
+			models: [{ id: BASE_MODEL_ID }, { id: "gpt-5.5" }],
+			serviceTier: "priority",
+		});
+		await harness.session.bindExtensions({});
+		const other = harness.getModel("gpt-5.5");
+		if (!other) throw new Error("Missing fixture model: gpt-5.5");
+		await harness.session.setSessionModel(other);
+		const concurrent = SettingsManager.create(harness.tempDir, join(harness.tempDir, "agent"));
+		concurrent.setModelServiceTier(CODEX_PROVIDER, BASE_MODEL_ID, "auto");
+		await concurrent.flush();
+
+		await harness.session.setSessionModel(harness.getModel());
+
+		expect(harness.session.serviceTier).toBeUndefined();
+	});
+
 	it("keeps the remembered auto after switching away from the model and back", async () => {
 		// given
 		// The memory is per model, so a model switch must RE-DERIVE it for the incoming model

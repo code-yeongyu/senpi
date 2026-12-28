@@ -1,7 +1,7 @@
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TerminalManager } from "../manager.ts";
 import { spawnCommandSession } from "./spawn.ts";
 
@@ -15,6 +15,35 @@ describe.skipIf(process.platform === "win32")("spawnCommandSession behind a laun
 	afterEach(async () => {
 		await manager.teardown();
 		rmSync(dir, { recursive: true, force: true });
+	});
+
+	it("a refusal says so when the gated shell survived its stop", async () => {
+		const stop = manager.stop.bind(manager);
+		vi.spyOn(manager, "stop").mockImplementationOnce(async (id) => {
+			await stop(id);
+			return {
+				kind: "still_running",
+				warning: "its shell (process id 7) did not report an exit after a forced stop.",
+			};
+		});
+		const refusal = new Error("launch refused");
+
+		const spawned = spawnCommandSession(
+			{
+				manager,
+				cwd: dir,
+				defaultCols: 80,
+				defaultRows: 24,
+				getEnv: () => ({ ...process.env }),
+				launchBarrier: { admit: () => Promise.reject(refusal) },
+			},
+			{ command: "true", cols: 80, rows: 24 },
+		);
+
+		await expect(spawned).rejects.toMatchObject({
+			message: "launch refused: its shell (process id 7) did not report an exit after a forced stop.",
+			cause: refusal,
+		});
 	});
 
 	it("a refused launch stops the gated shell before the command runs", async () => {

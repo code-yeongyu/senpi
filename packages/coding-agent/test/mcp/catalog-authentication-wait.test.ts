@@ -4,6 +4,7 @@ import { HostMcpRegistry } from "../../src/core/extensions/builtin/mcp/host-regi
 import { loadMcpConfig } from "../../src/core/extensions/builtin/mcp/config.ts";
 import { createMcpLogger } from "../../src/core/extensions/builtin/mcp/log.ts";
 import { McpService } from "../../src/core/extensions/builtin/mcp/service.ts";
+import { SharedMcpLease } from "../../src/core/extensions/builtin/mcp/shared-lease.ts";
 import { refreshMcpToolsOnListChanged } from "../../src/core/extensions/builtin/mcp/service-tools-changed.ts";
 import type { McpConnectionEntry } from "../../src/core/extensions/builtin/mcp/service-types.ts";
 import { wrapAsync } from "../../src/core/extensions/builtin/mcp/wrap.ts";
@@ -235,6 +236,8 @@ for (const shared of [false, true]) {
 				};
 				const errors: string[] = [];
 				const entered = fixture.holdLists();
+				// A server's change drops the shared list first; without one, a lease reads the list it already has.
+				if (connection instanceof SharedMcpLease) connection.shared.connection.markToolsChanged();
 				pending = wrapAsync(
 					"catalog-notification",
 					() => refreshMcpToolsOnListChanged(entry, () => [], config, false),

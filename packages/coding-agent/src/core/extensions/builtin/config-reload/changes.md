@@ -1,5 +1,44 @@
 # config-reload Extension Changes
 
+## 2026-12-27 - Skill folders are watched for what discovery reads (senpi#9835)
+
+### What changed
+
+- `skill-watch-scope.ts` (new): which files decide the skills, and which folders discovery searches.
+- `watch-engine.ts`: `WatchTarget.directoryFilter` answers for folders, `filter` for files. A path that is already tracked passes either way, so its removal is seen.
+- `index.ts`: the extension and skill targets use both filters.
+- `change-groups.ts`: a skills folder that appears only rearms its watches, like an extensions folder. So does a folder on the way to a missing one.
+
+### Why
+
+- A skill's own log line reloaded every open session.
+
+### Why an extension could not handle it
+
+- This is the extension.
+
+### Expected merge conflict zones
+
+- LOW: `#scanPath` and `#onEvent` in `watch-engine.ts`, `buildWatchTargets` in `index.ts`.
+
+## 2026-12-25 - File watches stay open when a quit ends the process (senpi#9646)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/config-reload/watch-event-source.ts`: an unsubscribe during the process's own exit cancels the subscription but neither closes the watch nor terminates the watch worker.
+
+### Why
+
+- On macOS a watch closed right before `process.exit` makes Bun's exit wait for fseventsd, so the shell prompt came back seconds after the resume line.
+
+### Why an extension could not handle it
+
+- This is the builtin extension's own event source.
+
+### Expected merge conflict zones
+
+- LOW: the unsubscribe function in `createFsWatchEventSource`.
+
 ## 2026-12-23 - Named config entries are stat-polled on macOS instead of watching their directory (senpi#9524)
 
 ### What changed

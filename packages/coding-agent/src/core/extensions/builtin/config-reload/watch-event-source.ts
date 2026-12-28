@@ -1,7 +1,7 @@
 import { type Stats, unwatchFile, watchFile } from "node:fs";
 import { join } from "node:path";
 import { Worker } from "node:worker_threads";
-import { watchWithErrorHandler } from "../../../../utils/fs-watch.ts";
+import { closeWatcher, watchesEndWithProcess, watchWithErrorHandler } from "../../../../utils/fs-watch.ts";
 import type { WatchEventListener, WatchEventSource } from "./watch-engine.ts";
 
 export interface RecursiveWatchWorker {
@@ -292,6 +292,7 @@ export function createFsWatchEventSource(
 			return () => {
 				if (!recursiveSubscriptions.delete(id)) return closing;
 				Atomics.store(active, 0, 0);
+				if (watchesEndWithProcess()) return closing;
 				// Resolve at unsubscribe time: the worker may have been replaced after a crash.
 				const worker = state.worker;
 				if (!worker) return closing;
@@ -318,6 +319,6 @@ export function createFsWatchEventSource(
 			() => onError(new Error(`fs.watch failed for ${path}`), path),
 			{ recursive: watchOptions?.recursive ?? false },
 		);
-		return () => watcher?.close();
+		return () => closeWatcher(watcher);
 	};
 }

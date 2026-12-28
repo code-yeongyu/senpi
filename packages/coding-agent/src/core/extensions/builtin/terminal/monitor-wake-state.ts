@@ -1,7 +1,7 @@
 /** The `terminal-monitors` wake source: the live watches, and how many of them a reopen of the session re-arms. */
 
 import type { ExtensionAPI } from "../../types.ts";
-import { WAKE_SOURCE_STATE_EVENT } from "../monitor-state-event.ts";
+import { pausedMonitorStalls, WAKE_SOURCE_STATE_EVENT } from "../monitor-state-event.ts";
 import type { MonitorSnapshotEntry } from "./monitor-registry.ts";
 import type { PersistenceState } from "./restore-session.ts";
 
@@ -15,10 +15,12 @@ export function monitorsDurable(state: Pick<PersistenceState, "manifestWriter">)
 }
 
 export function monitorWakeState(snapshot: readonly MonitorSnapshotEntry[], durable: boolean) {
+	const stalled = pausedMonitorStalls(snapshot);
 	return {
 		source: "terminal-monitors",
 		activeCount: snapshot.length,
 		restorableCount: durable ? snapshot.filter((entry) => entry.persistent).length : 0,
+		...(stalled.length === 0 ? {} : { stalled }),
 		monitors: snapshot.map((entry) => ({
 			id: entry.monitorId ?? entry.id,
 			description: entry.description,

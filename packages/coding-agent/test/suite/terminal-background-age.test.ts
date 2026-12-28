@@ -15,6 +15,7 @@ import {
 	type TerminalEventSinks,
 	TerminalSessionBundle,
 } from "../../src/core/extensions/builtin/terminal/session-bundle.ts";
+import { resolveTerminalSettings } from "../../src/core/extensions/builtin/terminal/settings.ts";
 import type { TerminalExitView } from "../../src/core/extensions/builtin/terminal/tools/context.ts";
 import type { ExtensionAPI, ExtensionContext } from "../../src/core/extensions/types.ts";
 
@@ -39,6 +40,7 @@ function recordingSinks(): { sinks: TerminalEventSinks; ages: TerminalBackground
 function exitView(extra: Partial<TerminalExitView> = {}): TerminalExitView {
 	return {
 		exitResult: { exitCode: null, signal: "SIGTERM", cancelled: true, timedOut: false },
+		programsWarning: undefined,
 		fullOutput: () => "last line",
 		...extra,
 	};
@@ -191,14 +193,14 @@ describe("background session age events", () => {
 });
 
 describe("background age delivery through the extension sinks", () => {
-	function harness() {
+	function harness(terminal = bundle(), options: { loopRemote?: boolean; notify?: "wake" | "off" } = {}) {
 		const emitted: Array<{ via: "events" | "rpc"; name: string; data: unknown }> = [];
 		const messages: Array<{ content: string; options: unknown }> = [];
 		const notices: Array<{ text: string; level: string }> = [];
 		const pi = {
 			events: { emit: (name: string, data: unknown) => emitted.push({ via: "events", name, data }) },
 			rpc: { emit: (name: string, data: unknown) => emitted.push({ via: "rpc", name, data }) },
-			isLoopRemote: () => false,
+			isLoopRemote: () => options.loopRemote === true,
 		} as unknown as ExtensionAPI;
 		const ctx = {
 			mode: "tui",
@@ -209,6 +211,9 @@ describe("background age delivery through the extension sinks", () => {
 		const state = {
 			ctx,
 			parked: false,
+			agentBusy: false,
+			settings: resolveTerminalSettings(undefined),
+			bundle: terminal,
 			manifestWriter: null,
 			ensurePersistence: null,
 			recordedBackgroundIds: new Set<string>(),
@@ -216,14 +221,14 @@ describe("background age delivery through the extension sinks", () => {
 			notifier: new TerminalNotifier({
 				sendMessage: (message, options) => messages.push({ content: message.content, options }),
 				getContext: () => ctx,
-				getMode: () => "wake",
+				getMode: () => options.notify ?? "wake",
 			}),
 		} as unknown as TerminalExtensionState;
-		const terminal = bundle();
-		terminal.bind(bundleSinks(pi, state));
+		const sinks = bundleSinks(pi, state);
+		terminal.bind(sinks);
 		const ageEvents = () =>
 			emitted.filter((entry) => entry.name === TERMINAL_BACKGROUND_AGE_EVENT).map((entry) => entry.via);
-		return { terminal, emitted, messages, notices, ageEvents };
+		return { terminal, state, sinks, emitted, messages, notices, ageEvents };
 	}
 
 	it("tells the agent, the TUI and RPC drivers that a session is still running and how to stop it", () => {
@@ -244,6 +249,75 @@ describe("background age delivery through the extension sinks", () => {
 		expect(notices[0]?.text).toContain("bash_7");
 	});
 
+	it("wakes at once for a failed auto-reap even while the goal timer would wake the session", () => {
+		const { terminal, messages } = harness();
+		terminal.goalTimerArmed = true;
+		terminal.notifyBackgroundStart("bash_9", "soak", Date.now(), { autoReapMinutes: 5 });
+		vi.advanceTimersByTime(5 * MINUTE);
+		terminal.notifyBackgroundReapFailed("bash_9", 5, "EPERM: operation not permitted");
+		expect(messages.map((message) => message.options)).toEqual([{ triggerTurn: true, deliverAs: "steer" }]);
+	});
+
+	it("does not count a paused monitor as something that will wake the session", () => {
+		const { terminal, messages } = harness();
+		const entry = { id: "bash_2", description: "deploy", startedAtMs: T0 };
+		const snapshot = vi.spyOn(terminal.monitors, "snapshot");
+		terminal.notifyBackgroundStart("bash_1", "soak", Date.now());
+		snapshot.mockReturnValue([{ ...entry, paused: false }]);
+		vi.advanceTimersByTime(10 * MINUTE);
+		terminal.unseenAgeIds.clear();
+		snapshot.mockReturnValue([{ ...entry, paused: true }]);
+		vi.advanceTimersByTime(30 * MINUTE);
+		expect(messages.map((message) => message.options)).toEqual([
+			{ triggerTurn: false },
+			{ triggerTurn: true, deliverAs: "steer" },
+		]);
+	});
+
+	it("wakes at the next notice when the extension was reloaded after one was recorded without a turn", () => {
+		const first = harness();
+		first.terminal.goalTimerArmed = true;
+		first.terminal.notifyBackgroundStart("bash_1", "soak", Date.now());
+		vi.advanceTimersByTime(10 * MINUTE);
+		expect(first.messages.map((message) => message.options)).toEqual([{ triggerTurn: false }]);
+
+		first.terminal.park();
+		const reloaded = harness(first.terminal);
+		vi.advanceTimersByTime(MINUTE);
+		expect(reloaded.messages).toEqual([]);
+		vi.advanceTimersByTime(29 * MINUTE);
+		expect(reloaded.messages.map((message) => message.options)).toEqual([{ triggerTurn: true, deliverAs: "steer" }]);
+	});
+
+	it.each([
+		["a turn is already running", { agentBusy: true }, {}],
+		["it runs on a remote hand", {}, { loopRemote: true }],
+	])("delivers the notice as before when %s", (_when, patch, options) => {
+		const { terminal, state, messages } = harness(bundle(), options);
+		Object.assign(state, patch);
+		terminal.goalTimerArmed = true;
+		terminal.notifyBackgroundStart("bash_1", "soak", Date.now());
+		vi.advanceTimersByTime(10 * MINUTE);
+		expect(messages.map((message) => message.options)).toEqual([{ triggerTurn: true, deliverAs: "steer" }]);
+	});
+
+	it.each([
+		["wake" as const, [{ triggerTurn: false }, { triggerTurn: false }, { triggerTurn: true, deliverAs: "steer" }]],
+		["off" as const, []],
+	])("when the last live monitor is paused, notify %s sends %j for two recorded notices", (notify, sent) => {
+		const { terminal, sinks, messages } = harness(bundle(), { notify });
+		const entry = { id: "bash_3", description: "deploy", startedAtMs: T0 };
+		const snapshot = vi.spyOn(terminal.monitors, "snapshot").mockReturnValue([{ ...entry, paused: false }]);
+		terminal.notifyBackgroundStart("bash_1", "soak", Date.now());
+		terminal.notifyBackgroundStart("bash_2", "build", Date.now());
+		vi.advanceTimersByTime(10 * MINUTE);
+
+		snapshot.mockReturnValue([{ ...entry, paused: true }]);
+		sinks.onMonitorState(terminal.monitors.snapshot());
+		vi.advanceTimersByTime(MINUTE);
+		expect(messages.map((message) => message.options)).toEqual(sent);
+	});
+
 	it("says a session was stopped by auto-reap, in the completion notice and as a typed event", () => {
 		const { terminal, emitted, messages, notices, ageEvents } = harness();
 		terminal.notifyBackgroundStart("bash_8", "soak", Date.now(), { command: "./soak.sh", autoReapMinutes: 60 });
@@ -260,6 +334,19 @@ describe("background age delivery through the extension sinks", () => {
 		expect(messages[0]?.content).toContain("bash_8");
 		expect(messages[0]?.content).toContain("stopped automatically after 60 minutes");
 		expect(notices.map((notice) => notice.level)).toEqual(["warning"]);
+	});
+
+	it("says that the programs of an auto-reaped session may still run, in the notice, the event and the message", () => {
+		const { terminal, emitted, messages, notices } = harness();
+		const programsWarning = "Programs it started may still be running: the lookup failed.";
+		terminal.notifyBackgroundStart("bash_8", "soak", Date.now(), { command: "./soak.sh", autoReapMinutes: 60 });
+
+		terminal.notifyBackgroundExit("bash_8", exitView({ autoReapedAfterMinutes: 60, programsWarning }));
+
+		const rpc = emitted.find((entry) => entry.via === "rpc" && entry.name === TERMINAL_BACKGROUND_AGE_EVENT);
+		expect(rpc?.data).toMatchObject({ kind: "reaped", id: "bash_8", programsWarning });
+		expect(notices.map((notice) => notice.text)).toEqual([expect.stringContaining(programsWarning)]);
+		expect(messages.map((message) => message.content)).toEqual([expect.stringContaining(programsWarning)]);
 	});
 
 	it("says once that auto-reap failed and why, and the session keeps reporting its age", () => {

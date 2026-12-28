@@ -44,7 +44,7 @@ import { APP_NAME, VERSION } from "../../config.ts";
 import type { AgentAbortSource } from "../../core/agent-abort-provenance.ts";
 import type { AgentSession } from "../../core/agent-session.ts";
 import type { KeptPersonInput } from "../../core/stop-kept-person-input.ts";
-import type { AgentSessionRuntime } from "../../core/agent-session-runtime.ts";
+import { type AgentSessionRuntime, ExpectedSessionReplacedError } from "../../core/agent-session-runtime.ts";
 import { authMethodStatus, buildLoginProviderInfos } from "../../core/auth-providers.ts";
 import { ContinueFromLeafError } from "../../core/continue-from-leaf.ts";
 import { listCredentialAccounts, orderCredentialAccounts } from "../../core/credential-account-order.ts";
@@ -90,6 +90,7 @@ import { setSessionArchived } from "../../core/session-archived.ts";
 import { parseSessionSettled, setSessionSettled, settledFields } from "../../core/session-settled.ts";
 import { carryRecovery } from "../../core/session-recovery-identity.ts";
 import { subscriptionLimits } from "../../core/subscription-limits/limit-store.ts";
+import { subscriptionUsageReadings } from "../../core/subscription-limits/usage-poller.ts";
 import { storedKeyHint, verifyApiKey } from "../../core/verify-api-key.ts";
 import { type Theme, theme } from "../interactive/theme/theme.ts";
 import {
@@ -105,6 +106,7 @@ import { admitInputChain } from "./chain-admission.ts";
 import { handleClientInput } from "./client-input-handler.ts";
 import { ConnectionQuestionBridge, degradeQuestion, sessionQuestionBridges } from "./connection-question-bridge.ts";
 import { refusePromptAtMovedLeaf } from "./prompt-expected-leaf.ts";
+import { EXPECTED_SESSION_CAPABILITY, identityRefusal } from "./session-identity-guard.ts";
 import { type PromptPreflight, PromptPreflights } from "./prompt-preflights.ts";
 import { remoteOriginDeclaration, remoteOriginField } from "./remote-origin.ts";
 import { advertisedCompactCapabilities, sessionDeclaration } from "./compact-negotiation.ts";
@@ -205,6 +207,7 @@ import {
 	RPC_ERROR_INVALID_EVAL_CELL_REQUEST,
 	RPC_ERROR_MEDIA_NOT_FOUND,
 	RPC_ERROR_MODEL_NOT_FOUND,
+	STEER_AS_TEXT_CAPABILITY,
 	STEER_WHEN_IDLE_CAPABILITY,
 	USER_ACTIVITY_CAPABILITY,
 } from "./rpc-types.ts";
@@ -1373,9 +1376,6 @@ export function createRpcConnectionHandler(
 				},
 				signal: controller.signal,
 			};
-			// Sign in with ChatGPT names the host it signs in: both logins carry this installation's device id,
-			// as the TUI's does (senpi#7127).
-			const getDeviceId = () => session.settingsManager.getOrCreateDeviceId();
 			if (slotId !== undefined) {
 				const reauthorize = selectedOAuthAccount(authStorage, provider, slotId);
 				await session.modelRuntime.login(
@@ -1410,11 +1410,15 @@ export function createRpcConnectionHandler(
 							}
 						},
 					},
-					{ reauthorize, reauthorizeSlot: slotId, getDeviceId },
+					{ reauthorize, reauthorizeSlot: slotId },
 				);
 				emitProviderAccountsChanged(provider);
 			} else {
-				await authStorage.login(provider as OAuthProviderId, callbacks, { getDeviceId, appName: APP_NAME });
+				// Fresh logins bypass ModelRuntime so extension-registered OAuth providers still resolve here.
+				await authStorage.login(provider as OAuthProviderId, callbacks, {
+					getDeviceId: session.settingsManager.getInstallationDeviceId,
+					appName: APP_NAME,
+				});
 			}
 			session.modelRegistry.refresh();
 			emitProviderAccountsChanged(provider, "login");
@@ -1446,6 +1450,7 @@ export function createRpcConnectionHandler(
 		model: session.model,
 		modelRegistry: session.modelRegistry,
 		serviceTier: session.serviceTier,
+		fallbackOriginal: session.fallbackOriginalSelector,
 		isProjectTrusted: () => session.settingsManager.isProjectTrusted(),
 		notify: () => {},
 		setSessionModel: async (model) => {
@@ -1455,6 +1460,20 @@ export function createRpcConnectionHandler(
 		},
 		setSessionFastMode: (enabled) => session.setSessionFastMode(enabled),
 	});
+
+	/** Answers a replacement that named its session as every other record that names one, if another was live by then. */
+	const replaceSession = async (command: RpcCommand, run: () => Promise<RpcResponse>): Promise<RpcResponse> => {
+		try {
+			return await run();
+		} catch (cause) {
+			const refusal =
+				cause instanceof ExpectedSessionReplacedError
+					? identityRefusal(command, undefined, "another_session")
+					: undefined;
+			if (refusal === undefined) throw cause;
+			return refusal;
+		}
+	};
 
 	// Handle a single command
 	const handleCommand = async (
@@ -1488,6 +1507,7 @@ export function createRpcConnectionHandler(
 								DURABLE_CLIENT_MESSAGE_ID_CAPABILITY,
 								EFFECT_LEDGER_CAPABILITY,
 								STEER_WHEN_IDLE_CAPABILITY,
+								STEER_AS_TEXT_CAPABILITY,
 								CONTINUE_FROM_LEAF_CAPABILITY,
 								ABORT_KEEP_QUEUED_CAPABILITY,
 								STOP_KEEP_PERSON_QUEUED_CAPABILITY,
@@ -1497,6 +1517,7 @@ export function createRpcConnectionHandler(
 								PROVIDER_ACCOUNT_TEST_CAPABILITY,
 								ACCOUNT_RESET_CAPABILITY,
 								QUEUED_MESSAGE_REVISION_CAPABILITY,
+								EXPECTED_SESSION_CAPABILITY,
 								TOOL_BARRIER_CAPABILITY,
 								USER_ACTIVITY_CAPABILITY,
 								SESSION_MODEL_SCOPE_CAPABILITY,
@@ -1545,6 +1566,9 @@ export function createRpcConnectionHandler(
 						? undefined
 						: await refusePromptAtMovedLeaf(session, command, automaticInputWouldBeHeld(session, person));
 				if (leafRefusal !== undefined) return error(id, "prompt", leafRefusal.message, leafRefusal.errorCode);
+				// Reading the leaf can wait, and the session can be replaced meanwhile.
+				const replaced = identityRefusal(command, session.sessionId, "another_session");
+				if (replaced !== undefined) return replaced;
 				const chain = admitInputChain(command.chainCount, session.settingsManager);
 				if (chain.kind === "refused")
 					return error(id, "prompt", chain.refusal.message, chain.refusal.errorCode, chain.refusal.errorData);
@@ -1831,13 +1855,16 @@ export function createRpcConnectionHandler(
 				return success(id, command.type, answer.data);
 			}
 
-			case "new_session": {
-				const options = command.parentSession ? { parentSession: command.parentSession } : undefined;
-				const result = await runtimeHost.newSession(options);
-				if (routingSessionId === undefined && !result.cancelled && session !== runtimeHost.session)
-					await rebindAfterLocalReplacement();
-				return success(id, "new_session", result);
-			}
+			case "new_session":
+				return replaceSession(command, async () => {
+					const result = await runtimeHost.newSession({
+						parentSession: command.parentSession,
+						expectedSessionId: command.expectedDurableSessionId,
+					});
+					if (routingSessionId === undefined && !result.cancelled && session !== runtimeHost.session)
+						await rebindAfterLocalReplacement();
+					return success(id, "new_session", result);
+				});
 
 			// =================================================================
 			// State
@@ -1943,6 +1970,7 @@ export function createRpcConnectionHandler(
 						RPC_ERROR_INVALID_ARGUMENT,
 					);
 				}
+				await session.modelRuntime.refreshIfCredentialsChanged();
 				const models = await session.modelRegistry.getAvailable();
 				const model = models.find((m) => m.provider === command.provider && m.id === command.modelId);
 				if (!model) {
@@ -2229,19 +2257,27 @@ export function createRpcConnectionHandler(
 				return success(id, "export_jsonl", { path: await session.exportToJsonl(command.outputPath) });
 			}
 
-			case "switch_session": {
-				const result = await runtimeHost.switchSession(command.sessionPath, { cwdOverride: command.cwdOverride });
-				if (routingSessionId === undefined && !result.cancelled && session !== runtimeHost.session)
-					await rebindAfterLocalReplacement();
-				return success(id, "switch_session", result);
-			}
+			case "switch_session":
+				return replaceSession(command, async () => {
+					const result = await runtimeHost.switchSession(command.sessionPath, {
+						cwdOverride: command.cwdOverride,
+						expectedSessionId: command.expectedDurableSessionId,
+					});
+					if (routingSessionId === undefined && !result.cancelled && session !== runtimeHost.session)
+						await rebindAfterLocalReplacement();
+					return success(id, "switch_session", result);
+				});
 
-			case "fork": {
-				const result = await runtimeHost.fork(command.entryId, { position: command.position });
-				if (routingSessionId === undefined && !result.cancelled && session !== runtimeHost.session)
-					await rebindAfterLocalReplacement();
-				return success(id, "fork", { text: result.selectedText, cancelled: result.cancelled });
-			}
+			case "fork":
+				return replaceSession(command, async () => {
+					const result = await runtimeHost.fork(command.entryId, {
+						position: command.position,
+						expectedSessionId: command.expectedDurableSessionId,
+					});
+					if (routingSessionId === undefined && !result.cancelled && session !== runtimeHost.session)
+						await rebindAfterLocalReplacement();
+					return success(id, "fork", { text: result.selectedText, cancelled: result.cancelled });
+				});
 
 			case "edit_assistant_message": {
 				if (
@@ -2333,16 +2369,20 @@ export function createRpcConnectionHandler(
 				}
 			}
 
-			case "clone": {
-				const leafId = session.sessionManager.getLeafId();
-				if (!leafId) {
-					return error(id, "clone", "Cannot clone session: no current entry selected");
-				}
-				const result = await runtimeHost.fork(leafId, { position: "at" });
-				if (routingSessionId === undefined && !result.cancelled && session !== runtimeHost.session)
-					await rebindAfterLocalReplacement();
-				return success(id, "clone", { cancelled: result.cancelled });
-			}
+			case "clone":
+				return replaceSession(command, async () => {
+					const leafId = session.sessionManager.getLeafId();
+					if (!leafId) {
+						return error(id, "clone", "Cannot clone session: no current entry selected");
+					}
+					const result = await runtimeHost.fork(leafId, {
+						position: "at",
+						expectedSessionId: command.expectedDurableSessionId,
+					});
+					if (routingSessionId === undefined && !result.cancelled && session !== runtimeHost.session)
+						await rebindAfterLocalReplacement();
+					return success(id, "clone", { cancelled: result.cancelled });
+				});
 
 			case "get_fork_messages": {
 				const messages = await session.getUserMessagesForForking();
@@ -2370,12 +2410,17 @@ export function createRpcConnectionHandler(
 				return success(id, "get_last_assistant_text", { text });
 			}
 
-			case "import_jsonl": {
-				const result = await runtimeHost.importFromJsonl(command.inputPath, command.cwdOverride);
-				if (routingSessionId === undefined && !result.cancelled && session !== runtimeHost.session)
-					await rebindAfterLocalReplacement();
-				return success(id, "import_jsonl", result);
-			}
+			case "import_jsonl":
+				return replaceSession(command, async () => {
+					const result = await runtimeHost.importFromJsonl(
+						command.inputPath,
+						command.cwdOverride,
+						command.expectedDurableSessionId,
+					);
+					if (routingSessionId === undefined && !result.cancelled && session !== runtimeHost.session)
+						await rebindAfterLocalReplacement();
+					return success(id, "import_jsonl", result);
+				});
 
 			case "set_session_name": {
 				const name = command.name.trim();
@@ -2422,7 +2467,10 @@ export function createRpcConnectionHandler(
 			// =================================================================
 
 			case "get_subscription_limits": {
-				return success(id, "get_subscription_limits", { accounts: subscriptionLimits.snapshot() });
+				return success(id, "get_subscription_limits", {
+					accounts: subscriptionLimits.snapshot(),
+					readings: subscriptionUsageReadings(),
+				});
 			}
 
 			case "get_messages": {
@@ -2601,6 +2649,7 @@ export function createRpcConnectionHandler(
 			case "get_auth_providers": {
 				const modelRegistry = session.modelRegistry;
 				await modelRegistry.authStorage.readWhileBusy();
+				await session.modelRuntime.refreshIfCredentialsChanged();
 				const oauthInfos = buildLoginProviderInfos(modelRegistry, "oauth");
 				const apiKeyInfos = buildLoginProviderInfos(modelRegistry, "api_key");
 				const rows = [...oauthInfos, ...apiKeyInfos].map(async (info): Promise<RpcAuthProvider> => {
@@ -2833,6 +2882,13 @@ export function createRpcConnectionHandler(
 		const shapeError = rpcCommandShapeError(parsed);
 		if (shapeError) {
 			output(error(undefined, "parse", shapeError));
+			await waitForRpcBackpressure();
+			return;
+		}
+
+		const otherSession = identityRefusal(parsed as object, session.sessionId, "another_session");
+		if (otherSession) {
+			output(otherSession);
 			await waitForRpcBackpressure();
 			return;
 		}

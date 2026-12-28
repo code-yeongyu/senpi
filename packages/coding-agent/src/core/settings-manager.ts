@@ -891,6 +891,7 @@ export class InMemorySettingsStorage implements SettingsStorage {
 }
 
 export class SettingsManager {
+	readonly getInstallationDeviceId = (): string => this.getOrCreateDeviceId();
 	private storage: SettingsStorage;
 	private globalSettings: Settings;
 	private projectSettings: Settings;
@@ -1363,11 +1364,11 @@ export class SettingsManager {
 		for (const listener of this.providerSettingsListeners) listener();
 	}
 
-	getPromptCacheGoalBackstopMaxSeconds(): number {
+	/** The period the user set, or `undefined`: the goal then picks its own and may let a quiet wait grow. */
+	getPromptCacheGoalBackstopMaxSeconds(): number | undefined {
 		return (
 			this.projectSettings.promptCache?.goalBackstopMaxSeconds ??
-			this.globalSettings.promptCache?.goalBackstopMaxSeconds ??
-			270
+			this.globalSettings.promptCache?.goalBackstopMaxSeconds
 		);
 	}
 
@@ -2015,6 +2016,30 @@ export class SettingsManager {
 			modelMemoryKey(provider, modelId),
 			MODEL_SERVICE_TIER_VALUES,
 		) as ModelServiceTier | undefined;
+	}
+
+	/** `/fast` and other sessions write through separate managers. Read only their published state, without a reload. */
+	async readModelServiceTier(provider: string, modelId: string): Promise<ModelServiceTier | undefined> {
+		if (!this.storage.withStateLockAsync) return this.getModelServiceTier(provider, modelId);
+		const key = modelMemoryKey(provider, modelId);
+		if (Object.hasOwn(this.projectSettings.modelServiceTiers ?? {}, key)) {
+			return this.getModelServiceTier(provider, modelId);
+		}
+		let content: string | undefined;
+		try {
+			await this.storage.withStateLockAsync((current) => {
+				content = current;
+				return undefined;
+			});
+			if (!content) return undefined;
+			const state = SettingsManager.migrateSettings(parseSettingsJson(content));
+			return readModelMemoryEntry(state.modelServiceTiers, key, MODEL_SERVICE_TIER_VALUES) as
+				| ModelServiceTier
+				| undefined;
+		} catch (error) {
+			this.recordError("global", error);
+			return this.getModelServiceTier(provider, modelId);
+		}
 	}
 
 	/** Remember (or with `undefined`, forget) this model's service tier in GLOBAL settings. */

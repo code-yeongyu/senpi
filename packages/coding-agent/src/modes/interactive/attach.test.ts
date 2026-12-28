@@ -87,6 +87,41 @@ describe("attached interactive TUI", () => {
 		expect(renderer.render(80).join("\n")).toContain("Second message");
 	});
 
+	// omo-desktop-app#8998: the wake of a finished background terminal, meant for the model, stood in the chat verbatim.
+	it("shows a custom message only when it is meant to be seen, live and in history", async () => {
+		const custom = (text: string, display: boolean, timestamp: number) => ({
+			role: "custom" as const,
+			customType: "senpi-terminal:notification",
+			content: display ? [{ type: "text" as const, text }] : text,
+			display,
+			timestamp,
+		});
+		const { host, view, screen, until } = await attached();
+		for (const [index, message] of [custom("HIDDEN_WAKE", false, 11), custom("SHOWN_NOTICE", true, 12)].entries()) {
+			host.send({ type: "message_start", entryId: `custom-${index}`, message });
+			host.send({ type: "message_end", entryId: `custom-${index}`, message });
+		}
+		await until((text) => text.includes("SHOWN_NOTICE"));
+		expect(screen()).not.toContain("HIDDEN_WAKE");
+
+		view.transcript.prepend(
+			[
+				["OLD_HIDDEN", false],
+				["OLD_SHOWN", true],
+			].map(([content, display], index) => ({
+				type: "custom_message",
+				id: `old-${index}`,
+				parentId: null,
+				timestamp: "2026-01-01T00:00:00.000Z",
+				customType: "senpi-terminal:notification",
+				content: String(content),
+				display: display === true,
+			})),
+		);
+		expect(screen()).toContain("OLD_SHOWN");
+		expect(screen()).not.toContain("OLD_HIDDEN");
+	});
+
 	it("renders a scripted turn and forwards input and permission answers", async () => {
 		const { host, view, nextRender } = await attached();
 		expect(view.render(80).join("\n")).toContain("Previous question");

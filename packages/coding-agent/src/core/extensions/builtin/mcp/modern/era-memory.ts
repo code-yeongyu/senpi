@@ -34,8 +34,8 @@ export function selectEraMode(selection: McpEraSelection): McpEraMode {
 }
 
 /**
- * A legacy era is remembered once `initialize` succeeds, and dropped when it is refused the way a modern-only
- * server refuses it: method-not-found, an error naming supported versions, or an HTTP 404/405.
+ * A legacy era is remembered once `initialize` succeeds, and dropped when it is refused: with any error reply, since
+ * modern-only servers word it differently and a crashing one sends none, or with an HTTP 404/405.
  */
 export function trackLegacyInitialize(transport: Transport, memory: McpEraMemory): void {
 	let initializeId: string | number | undefined;
@@ -56,8 +56,7 @@ export function trackLegacyInitialize(transport: Transport, memory: McpEraMemory
 		const deliver = transport.onmessage;
 		transport.onmessage = (message, extra) => {
 			if (initializeId !== undefined && "id" in message && message.id === initializeId && "error" in message) {
-				const supported = (message.error.data as { supported?: unknown } | undefined)?.supported;
-				if (message.error.code === -32601 || Array.isArray(supported)) memory.forget();
+				memory.forget();
 			}
 			if (initializeId !== undefined && "id" in message && message.id === initializeId && "result" in message) {
 				memory.remember({ kind: "legacy" });

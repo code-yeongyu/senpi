@@ -48,7 +48,7 @@ const THINKING_DESCRIPTIONS: Record<ThinkingLevel, string> = {
 	high: "Deep reasoning (~16k tokens)",
 	xhigh: "Extended reasoning (~32k tokens or native xhigh effort)",
 	max: "Maximum reasoning",
-	persistent: "Persistent reasoning for long-running requests",
+	persistent: "Runs as max until persistent mode is supported",
 };
 
 const DEFAULT_PROJECT_TRUST_LABELS: Record<DefaultProjectTrust, string> = {
@@ -575,7 +575,8 @@ export class SettingsSelectorComponent extends Container {
 			{
 				id: "streaming-fps",
 				label: "Streaming fps",
-				description: "Maximum frame rate for smooth streaming",
+				description:
+					"Maximum frame rate in regular mode and over SSH; local fullscreen follows the display's refresh rate",
 				currentValue: String(config.smoothStreamingFps),
 				values: ["30", "60", "90", "120"],
 			},

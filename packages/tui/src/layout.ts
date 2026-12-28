@@ -39,7 +39,11 @@ export interface LayoutFrame {
 	height: number;
 	lines: string[];
 	primaryScrollView?: ScrollView;
+	/** What every component outside the primary scroll view rendered, for a next frame that only scrolls. */
+	rendered: RenderedLines;
 }
+
+type RenderedLines = Map<Component, Map<number, string[]>>;
 
 export interface ScrollbarGeometry {
 	column: number;
@@ -52,7 +56,7 @@ export interface ScrollbarGeometry {
 
 interface LayoutContext {
 	viewport: { width: number; height: number };
-	renderCache: Map<Component, Map<number, string[]>>;
+	renderCache: RenderedLines;
 	requestRender: () => void;
 	primaryScrollView: ScrollView | undefined;
 }
@@ -395,17 +399,23 @@ function paintBox(box: LayoutBox, screen: string[], totalWidth: number): void {
 	paintScrollbar(box, screen, totalWidth);
 }
 
+/**
+ * Lays out and paints `root`. `requestRender` is called when a scroll view moves or its scrollbar changes. With
+ * `unchanged`, the last frame of the same root and size, only the primary scroll view's content renders again: a
+ * virtualized transcript prepares rows by scroll position, and nothing else can have changed.
+ */
 export function renderLayoutFrame(
 	root: Component,
 	width: number,
 	height: number,
 	requestRender: () => void,
+	unchanged?: LayoutFrame,
 ): LayoutFrame {
 	const safeWidth = Math.max(1, Math.floor(width));
 	const safeHeight = Math.max(1, Math.floor(height));
 	const context: LayoutContext = {
 		viewport: { width: safeWidth, height: safeHeight },
-		renderCache: new Map(),
+		renderCache: new Map(unchanged?.rendered),
 		requestRender,
 		primaryScrollView: undefined,
 	};
@@ -424,11 +434,16 @@ export function renderLayoutFrame(
 	}
 	const lines = Array.from({ length: safeHeight }, () => "");
 	paintBox(rootBox, lines, safeWidth);
+	const scrolled = context.primaryScrollView && findScrollViewBox(rootBox, context.primaryScrollView);
+	if (scrolled) forgetRendered(context.renderCache, scrolled);
+	// A stack around the scroll view rendered the view's rows as part of its own.
+	for (let box = scrolled?.parent; box; box = box.parent) context.renderCache.delete(box.component);
 	return {
 		root: rootBox,
 		width: safeWidth,
 		height: safeHeight,
 		lines,
+		rendered: context.renderCache,
 		...(context.primaryScrollView === undefined ? {} : { primaryScrollView: context.primaryScrollView }),
 	};
 }
@@ -451,15 +466,21 @@ export function getLayoutBoxesAt(frame: LayoutFrame, x: number, y: number): Layo
 }
 
 export function getScrollViewBox(frame: LayoutFrame, scrollView: ScrollView): LayoutBox | undefined {
-	const visit = (box: LayoutBox): LayoutBox | undefined => {
-		if (box.scrollView === scrollView) return box;
-		for (const child of box.children) {
-			const match = visit(child);
-			if (match) return match;
-		}
-		return undefined;
-	};
-	return visit(frame.root);
+	return findScrollViewBox(frame.root, scrollView);
+}
+
+function findScrollViewBox(box: LayoutBox, scrollView: ScrollView): LayoutBox | undefined {
+	if (box.scrollView === scrollView) return box;
+	for (const child of box.children) {
+		const match = findScrollViewBox(child, scrollView);
+		if (match) return match;
+	}
+	return undefined;
+}
+
+function forgetRendered(rendered: RenderedLines, box: LayoutBox): void {
+	rendered.delete(box.component);
+	for (const child of box.children) forgetRendered(rendered, child);
 }
 
 export function getScrollViewsAt(frame: LayoutFrame, x: number, y: number): ScrollView[] {

@@ -73,6 +73,8 @@ export type AuthenticatedQueryInput = {
 	prompt: Parameters<SdkQuery>[0]["prompt"];
 	query: SdkQuery;
 	buildOptions: (lane: AnthropicSubscriptionAuthLane) => Options;
+	/** Runs before the options of a request on Claude Code's own login are built, with the environment it will get. */
+	beforeAmbient?: (env: NodeJS.ProcessEnv, signal: AbortSignal) => Promise<void>;
 	providerSettings: AnthropicSubscriptionProviderSettings;
 	/** Effective request auth environment; overrides the host for account discovery and SDK spawn. */
 	env?: Record<string, string>;
@@ -324,6 +326,7 @@ export async function* queryWithAuthLane(input: AuthenticatedQueryInput): AsyncG
 		// Lane-owned variables from buildOptions (the compaction-owner overlay) win over the host.
 		let askedLegacyLongContext = false;
 		const ambientAttempt = async () => {
+			await input.beforeAmbient?.(ambientEnvironment, signal);
 			const options = buildOptions("ambient");
 			askedLegacyLongContext = asksLegacyLongContext(options.model);
 			options.env = { ...ambientEnvironment, ...options.env };
@@ -383,6 +386,7 @@ export async function* queryWithAuthLane(input: AuthenticatedQueryInput): AsyncG
 						: { pinSource: pool.pinSource }),
 				accountFallback: input.providerSettings.accountFallback,
 				accountStrategy: input.providerSettings.accountStrategy,
+				weeklyResetTieBreak: input.providerSettings.weeklyResetTieBreak,
 				...(pool.accountOrder === undefined ? {} : { accountOrder: pool.accountOrder }),
 				...(input.preferredAccount === undefined ? {} : { preferredAccount: input.preferredAccount }),
 				now: activeBoundary.now(),

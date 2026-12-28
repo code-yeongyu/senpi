@@ -24,7 +24,11 @@ import { DETACH_CONNECTION_CAPABILITY } from "./custom-capability.ts";
 import { ORIGIN_HOST_INSTANCE_FIELD, originHostInstance } from "./host-observe-request.ts";
 import { RpcCommandError } from "./rpc-command-error.ts";
 import type { RpcRunCancellation } from "./rpc-pause-response-types.ts";
-import { type RpcWhenIdle, SESSION_MODEL_APPLY_CAPABILITY } from "./rpc-session-command-types.ts";
+import {
+	type RpcTextInputFields,
+	type RpcWhenIdle,
+	SESSION_MODEL_APPLY_CAPABILITY,
+} from "./rpc-session-command-types.ts";
 import { handleRpcReply, UnawaitedReplies } from "./rpc-client-replies.ts";
 import {
 	RpcClientAdmissions,
@@ -124,7 +128,16 @@ export interface ModelInfo {
 	id: string;
 	contextWindow: number;
 	reasoning: boolean;
+	releaseDate?: string;
 	supportedThinkingLevels?: ThinkingLevel[];
+}
+
+/** Sent only when set, so an older host sees the record it knows. */
+function textInputFields(input: RpcTextInputFields | undefined): RpcTextInputFields {
+	return {
+		...(input?.expandPromptTemplates === undefined ? {} : { expandPromptTemplates: input.expandPromptTemplates }),
+		...(input?.unknownCommandAsText === undefined ? {} : { unknownCommandAsText: input.unknownCommandAsText }),
+	};
 }
 
 type PromptOptions = ClientMessageIdentity & {
@@ -752,13 +765,14 @@ export class RpcClient {
 	async steer(
 		message: string,
 		images?: ImageContent[],
-		recovery?: ClientMessageIdentity & { enqueueOrder?: number; whenIdle?: RpcWhenIdle },
+		recovery?: ClientMessageIdentity & RpcTextInputFields & { enqueueOrder?: number; whenIdle?: RpcWhenIdle },
 	): Promise<QueuedInputDisposition> {
 		const response = await this.send({
 			type: "steer",
 			message,
 			images,
 			enqueueOrder: recovery?.enqueueOrder,
+			...textInputFields(recovery),
 			...(recovery?.whenIdle === undefined ? {} : { whenIdle: recovery.whenIdle }),
 			...clientMessageIdentity(recovery),
 		});
@@ -772,13 +786,14 @@ export class RpcClient {
 	async followUp(
 		message: string,
 		images?: ImageContent[],
-		recovery?: ClientMessageIdentity & { enqueueOrder?: number },
+		recovery?: ClientMessageIdentity & RpcTextInputFields & { enqueueOrder?: number },
 	): Promise<QueuedInputDisposition> {
 		const response = await this.send({
 			type: "follow_up",
 			message,
 			images,
 			enqueueOrder: recovery?.enqueueOrder,
+			...textInputFields(recovery),
 			...clientMessageIdentity(recovery),
 		});
 		// Older hosts omit the disposition; degrade like prompt() so clients render only canonical events.

@@ -15,6 +15,7 @@ import { delimiter, dirname, join } from "node:path";
 import { trackTempDir } from "../../../scripts/vitest-temp.ts";
 import { installAgentDirGuardPathForms } from "./support/agent-dir-guard-path-forms.ts";
 import { installHostScratchRemovalGuard } from "./support/host-scratch-removal-guard.ts";
+import "./support/message-fact-guard.ts";
 import { resolveQuarantineAgentDir, scrubAmbientAgentDirEnv, scrubHostLifecycleEnv } from "./support/quarantine.ts";
 
 installHostScratchRemovalGuard();

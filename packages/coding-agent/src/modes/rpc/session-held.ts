@@ -1,11 +1,12 @@
 import { execFile } from "node:child_process";
 import { readProcessStartMs } from "../../core/extensions/builtin/terminal/process-start-probe.ts";
 import { foreignSessionHolders } from "../../core/foreign-session-holders.ts";
-import { processStartTimeMs } from "../../utils/process-identity.ts";
+import { processStartTimeMs, windowsProcessStartsCommand } from "../../utils/process-identity.ts";
 import { holderGenerationEnded } from "./host-stalled-evidence.ts";
 import type { RpcInboundRecord } from "./rpc-types.ts";
 import { RPC_ERROR_SESSION_HELD } from "./rpc-types.ts";
 import type { RpcSessionBinding } from "./session-binding.ts";
+import { hostedDurableId } from "./session-identity-guard.ts";
 import { type RpcSessionEntry, RpcSessionRegistryError } from "./session-registry-types.ts";
 
 // Admission is conservative: a new command must pass the guard unless it is explicitly
@@ -76,12 +77,7 @@ export async function readProcessStarts(
 	const windows = process.platform === "win32";
 	const command = windows ? "powershell.exe" : "ps";
 	const args = windows
-		? [
-				"-NoProfile",
-				"-NonInteractive",
-				"-Command",
-				'Get-CimInstance Win32_Process -ErrorAction Stop | ForEach-Object { if ($null -ne $_.CreationDate) { "{0} {1}" -f $_.ProcessId, $_.CreationDate.ToUniversalTime().ToString("o") } }',
-			]
+		? ["-NoProfile", "-NonInteractive", "-Command", windowsProcessStartsCommand()]
 		: ["-axo", "pid=,lstart="];
 	const stdout = await run(command, args, {
 		timeout: windows ? 5_000 : 1_000,
@@ -90,7 +86,7 @@ export async function readProcessStarts(
 	});
 	if (stdout === undefined) return undefined;
 	const starts = new Map<number, number>();
-	for (const line of stdout.split("\n")) {
+	for (const line of stdout.split(/\r?\n/)) {
 		const row = /^\s*(\d+)\s+(.+)$/.exec(line);
 		if (!row) continue;
 		const start = processStartTimeMs(windows ? row[2] : `${row[2]} UTC`);
@@ -107,25 +103,28 @@ export function sessionHeldCheck(
 	let processStarts: Promise<ReadonlyMap<number, number> | undefined> | undefined;
 	const pidStarts = new Map<number, Promise<number | undefined>>();
 	const observedStarts = new Map<number, number | undefined>();
+	const startOf = (pid: number): Promise<number | undefined> => {
+		let probe = pidStarts.get(pid);
+		if (!probe) {
+			probe = (async () => {
+				if (process.platform !== "linux") processStarts ??= readProcessStarts();
+				const starts = await processStarts;
+				const start = starts?.get(pid) ?? (await readProcessStartMs(pid));
+				observedStarts.set(pid, start);
+				return start;
+			})();
+			pidStarts.set(pid, probe);
+		}
+		return probe;
+	};
 	return async (sessionFile, sessionId) => {
 		const holders = await foreignSessionHolders(sessionFile, sessionId, {
 			holderEnded: (generation) => holderGenerationEnded(generation),
-			readProcessStartMs: (pid) => {
-				let probe = pidStarts.get(pid);
-				if (!probe) {
-					probe = (async () => {
-						if (process.platform !== "linux") processStarts ??= readProcessStarts();
-						const starts = await processStarts;
-						const start = starts?.get(pid) ?? (await readProcessStartMs(pid));
-						observedStarts.set(pid, start);
-						return start;
-					})();
-					pidStarts.set(pid, probe);
-				}
-				return probe;
-			},
+			readProcessStartMs: startOf,
 		});
 		if (holders.length === 0) return;
+		// The daemon's own generations are told apart by these starts; a holder proven by its stamp had none read yet.
+		await Promise.all(holders.map(({ pid }) => startOf(pid)));
 		daemonPids ??= resolveDaemonPids?.(observedStarts) ?? Promise.resolve([]);
 		const family = await daemonPids;
 		const foreign = holders.filter((holder) => !family.includes(holder.pid));
@@ -179,7 +178,7 @@ export async function dispatchSessionBinding(
 		const state = entry.worker?.snapshot?.state;
 		await assertSessionNotHeld(
 			entry.runtime?.session.sessionFile ?? state?.sessionFile ?? entry.sessionPath,
-			entry.runtime?.session.sessionId ?? state?.sessionId ?? entry.durableSessionId,
+			hostedDurableId(entry),
 		);
 		if ("sessionPath" in command) await assertSessionNotHeld(command.sessionPath);
 	}
