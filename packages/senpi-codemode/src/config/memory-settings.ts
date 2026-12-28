@@ -53,16 +53,27 @@ export const RETAINED_IMAGES_ENVIRONMENT_FLAG = "SENPI_CODEMODE_RETAINED_IMAGES_
 
 const MIB = 1024 * 1024;
 
-export function defaultMemoryCeilingMb(totalBytes: number = totalmem()): number {
-	const quarterMb = Math.floor(totalBytes / MIB / 4);
-	return Math.min(CEILING_CAP_MB, Math.max(CEILING_FLOOR_MB, quarterMb));
+/** What this process may use: a container or a systemd unit can be limited to far less than the machine has. */
+function usableMemoryBytes(): number {
+	// Without a limit Bun answers with the machine's memory, Node with 0 or a number no machine has.
+	const limit = process.constrainedMemory();
+	return limit > 0 ? Math.min(limit, totalmem()) : totalmem();
 }
 
-export function defaultMemorySettings(totalBytes?: number): CodemodeMemorySettings {
+export function defaultMemoryCeilingMb(usableBytes: number = usableMemoryBytes()): number {
+	const usableMb = usableBytes / MIB;
+	const floorMb = Math.min(CEILING_FLOOR_MB, usableMb / 2);
+	return Math.min(CEILING_CAP_MB, Math.floor(Math.max(floorMb, usableMb / 4)));
+}
+
+export function defaultMemorySettings(usableBytes?: number): CodemodeMemorySettings {
+	const ceilingMb = defaultMemoryCeilingMb(usableBytes);
+	// Under a small limit the ceiling comes below the usual notice, which would then never be seen.
+	const noticeMb = Math.min(DEFAULT_MEMORY_NOTICE_MB, Math.floor(ceilingMb / 2));
 	return {
-		gcWatermarkMb: DEFAULT_MEMORY_GC_WATERMARK_MB,
-		noticeMb: DEFAULT_MEMORY_NOTICE_MB,
-		ceilingMb: defaultMemoryCeilingMb(totalBytes),
+		gcWatermarkMb: Math.min(DEFAULT_MEMORY_GC_WATERMARK_MB, noticeMb),
+		noticeMb,
+		ceilingMb,
 		retainedResultsMb: DEFAULT_RETAINED_RESULTS_MB,
 		retainedImagesMb: DEFAULT_RETAINED_IMAGES_MB,
 	};

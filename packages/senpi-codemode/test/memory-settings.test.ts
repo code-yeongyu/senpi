@@ -1,13 +1,15 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { tmpdir, totalmem } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
 	DEFAULT_MEMORY_GC_WATERMARK_MB,
 	DEFAULT_MEMORY_NOTICE_MB,
 	DEFAULT_RETAINED_IMAGES_MB,
 	DEFAULT_RETAINED_RESULTS_MB,
 	defaultMemoryCeilingMb,
+	defaultMemorySettings,
+	memorySettingsOrderWarning,
 	resolveKernelMemoryThresholds,
 } from "../src/config/memory-settings.ts";
 import { loadCodemodeSettings } from "../src/config/settings.ts";
@@ -33,6 +35,33 @@ describe("codemode memory settings", () => {
 		{ totalBytes: 128 * GIB, ceilingMb: 8192 },
 	])("defaults the ceiling to a quarter of $totalBytes bytes kept within 2-8 GiB", ({ totalBytes, ceilingMb }) => {
 		expect(defaultMemoryCeilingMb(totalBytes)).toBe(ceilingMb);
+	});
+
+	it.each([
+		{ limitGb: 6, gcWatermarkMb: 256, noticeMb: 1024, ceilingMb: 2048 },
+		{ limitGb: 1, gcWatermarkMb: 256, noticeMb: 256, ceilingMb: 512 },
+		{ limitGb: 0.5, gcWatermarkMb: 128, noticeMb: 128, ceilingMb: 256 },
+	])(
+		"Given a process limited to $limitGb GiB on a larger machine then every default stays under the limit and in order",
+		({ limitGb, ...expected }) => {
+			const limit = vi.spyOn(process, "constrainedMemory").mockReturnValue(limitGb * GIB);
+			try {
+				const defaults = defaultMemorySettings();
+				expect(defaults).toMatchObject(expected);
+				expect(memorySettingsOrderWarning(defaults)).toBeUndefined();
+			} finally {
+				limit.mockRestore();
+			}
+		},
+	);
+
+	it.each([0, 2 ** 64])("Given no limit, which Node reports as %d, then the machine's memory decides", (answer) => {
+		const limit = vi.spyOn(process, "constrainedMemory").mockReturnValue(answer);
+		try {
+			expect(defaultMemoryCeilingMb()).toBe(defaultMemoryCeilingMb(totalmem()));
+		} finally {
+			limit.mockRestore();
+		}
 	});
 
 	it("Given no settings file when thresholds resolve then the defaults apply in bytes", async () => {
