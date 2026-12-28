@@ -67,6 +67,7 @@ import { getProviderEnvValue } from "../utils/provider-env.ts";
 import { retryProviderStreamRequest } from "../utils/provider-retry.ts";
 import { reportedCount } from "../utils/reported-count.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
+import { policyStopDetails } from "../utils/stop-details.ts";
 import { getSystemMessageText, renderSystemMessageUpdate } from "../utils/text.ts";
 import {
 	observeStreamErrors,
@@ -945,6 +946,8 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 
 				if (choice.finish_reason) {
 					output.rawStopReason = choice.finish_reason;
+					const refused = policyStopDetails(output.rawStopReason);
+					if (refused) output.stopDetails = refused;
 					const finishReasonResult = mapStopReason(choice.finish_reason);
 					output.stopReason = finishReasonResult.stopReason;
 					if (finishReasonResult.errorMessage) {

@@ -986,7 +986,7 @@
       "class": "constant",
       "reason": "lookup collection filled at load; never written after load"
     },
-    "packages/ai/src/api/bedrock-converse-stream.lazy.ts#bedrockModuleOverride": {
+    "packages/ai/src/api/bedrock-converse-stream.lazy.ts#loadRegisteredBedrockModule": {
       "class": "per-copy-safe",
       "reason": "test seam or dependency override set and read inside one copy"
     },
@@ -1018,7 +1018,7 @@
       "class": "constant",
       "reason": "value computed or aliased at load; never written after load"
     },
-    "packages/ai/src/api/cursor-agent.lazy.ts#cursorAgentModuleOverride": {
+    "packages/ai/src/api/cursor-agent.lazy.ts#loadRegisteredCursorAgentModule": {
       "class": "per-copy-safe",
       "reason": "test seam or dependency override set and read inside one copy"
     },
@@ -1066,7 +1066,7 @@
       "class": "per-copy-safe",
       "reason": "state keyed by session, conversation, connection or path, written and read by the copy that serves it; a split only loses reuse or a learned fallback"
     },
-    "packages/ai/src/api/devin-agent.lazy.ts#devinAgentModuleOverride": {
+    "packages/ai/src/api/devin-agent.lazy.ts#loadRegisteredDevinAgentModule": {
       "class": "per-copy-safe",
       "reason": "test seam or dependency override set and read inside one copy"
     },
@@ -1533,10 +1533,6 @@
     "packages/ai/src/env-api-keys.ts#_join": {
       "class": "per-copy-safe",
       "reason": "lazy load or memo of a module, native binding or probe result; each copy loads its own, a split only repeats the load"
-    },
-    "packages/ai/src/env-api-keys.ts#cachedVertexAdcCredentialsExists": {
-      "class": "per-copy-safe",
-      "reason": "derived-value cache; a split only recomputes or misses"
     },
     "packages/ai/src/google-thinking-generation.ts#GENERATION_4_THINKING_LEVEL_MAP": {
       "class": "constant",
@@ -2786,6 +2782,10 @@
       "class": "constant",
       "reason": "lookup data literal; never written after load"
     },
+    "packages/ai/src/utils/stop-details.ts#POLICY_STOP_REASONS": {
+      "class": "constant",
+      "reason": "lookup collection filled at load; never written after load"
+    },
     "packages/ai/src/utils/tool-argument-validator.ts#validators": {
       "class": "per-copy-safe",
       "reason": "derived-value cache; a split only recomputes or misses"
@@ -3314,17 +3314,9 @@
       "class": "constant",
       "reason": "value computed or aliased at load; never written after load"
     },
-    "packages/coding-agent/src/core/compaction/compaction.ts#tokenEstimateCache": {
+    "packages/coding-agent/src/core/compaction/compaction.ts#estimateTokens": {
       "class": "per-copy-safe",
-      "reason": "derived-value cache; a split only recomputes or misses"
-    },
-    "packages/coding-agent/src/core/compaction/estimate-cache-key.ts#TRANSIENT": {
-      "class": "constant",
-      "reason": "unique sentinel symbol, never mutated; compared only by code of the same copy"
-    },
-    "packages/coding-agent/src/core/compaction/estimate-cache-key.ts#bunHash": {
-      "class": "constant",
-      "reason": "value computed or aliased at load; never written after load"
+      "reason": "facts read from this copy's own message objects; a split only reads a message once more"
     },
     "packages/coding-agent/src/core/compaction/ideal-compaction-settings.ts#DEFAULT_IDEAL_COMPACTION_SETTINGS": {
       "class": "constant",
@@ -3333,10 +3325,6 @@
     "packages/coding-agent/src/core/compaction/overflow-retry.ts#cutOrigins": {
       "class": "per-copy-safe",
       "reason": "provenance of this copy's own bound output, read only by the same copy's summary serializer"
-    },
-    "packages/coding-agent/src/core/compaction/overflow-retry.ts#wireEstimateCache": {
-      "class": "per-copy-safe",
-      "reason": "derived-value cache; a split only recomputes or misses"
     },
     "packages/coding-agent/src/core/compaction/stream-watchdog.ts#BUDGET_TRIP": {
       "class": "constant",
@@ -3349,6 +3337,10 @@
     "packages/coding-agent/src/core/compaction/stream-watchdog.ts#IDLE_TRIP": {
       "class": "constant",
       "reason": "value computed or aliased at load; never written after load"
+    },
+    "packages/coding-agent/src/core/compaction/wire-tokens.ts#estimateWireTokens": {
+      "class": "per-copy-safe",
+      "reason": "facts read from this copy's own message objects; a split only reads a message once more"
     },
     "packages/coding-agent/src/core/config-reference-env.ts#warnedVariables": {
       "class": "per-copy-safe",
@@ -4133,9 +4125,21 @@
       "class": "per-copy-safe",
       "reason": "state keyed by session, conversation, connection or path, written and read by the copy that serves it; a split only loses reuse or a learned fallback"
     },
+    "packages/coding-agent/src/core/extensions/builtin/ask-user/registry.ts#restoredAnswers": {
+      "class": "per-copy-safe",
+      "reason": "keyed by session; the built-in ask-user extension writes it and the session of the same copy reads it"
+    },
     "packages/coding-agent/src/core/extensions/builtin/ask-user/registry.ts#sessions": {
       "class": "per-copy-safe",
       "reason": "state keyed by session, conversation, connection or path, written and read by the copy that serves it; a split only loses reuse or a learned fallback"
+    },
+    "packages/coding-agent/src/core/extensions/builtin/ask-user/saved-question.ts#SAVED_QUESTION": {
+      "class": "constant",
+      "reason": "schema or descriptor built once at load; never written after load"
+    },
+    "packages/coding-agent/src/core/extensions/builtin/ask-user/saved-question.ts#validateSavedQuestion": {
+      "class": "constant",
+      "reason": "schema or descriptor built once at load; never written after load"
     },
     "packages/coding-agent/src/core/extensions/builtin/ask-user/typed-message.ts#typedMessageImages": {
       "class": "per-copy-safe",
@@ -4268,6 +4272,10 @@
     "packages/coding-agent/src/core/extensions/builtin/compaction/openai-remote-timeout.ts#NEXT_STEP_TEXT": {
       "class": "constant",
       "reason": "lookup data literal; never written after load"
+    },
+    "packages/coding-agent/src/core/extensions/builtin/compaction/orchestration.ts#textPartTokens": {
+      "class": "per-copy-safe",
+      "reason": "facts read from this copy's own message objects; a split only reads a message once more"
     },
     "packages/coding-agent/src/core/extensions/builtin/compaction/prompts.ts#MERGED_COMPACTION_PROMPT_USER": {
       "class": "constant",
@@ -7200,6 +7208,14 @@
       "class": "constant",
       "reason": "lookup collection filled at load; never written after load"
     },
+    "packages/coding-agent/src/core/message-facts.ts#facts": {
+      "class": "per-copy-safe",
+      "reason": "the fact tables of this copy; an edit declared here reaches every fact this copy hands out, and a split holds its own facts of its own messages"
+    },
+    "packages/coding-agent/src/core/message-facts.ts#observer": {
+      "class": "per-copy-safe",
+      "reason": "the observer of this copy's own kept facts, set only by the test suite; a split leaves the other copy unobserved"
+    },
     "packages/coding-agent/src/core/model-change-origin.ts#SDK_MODEL_CHANGE": {
       "class": "constant",
       "reason": "lookup data literal; never written after load"
@@ -8437,13 +8453,13 @@
       "class": "constant",
       "reason": "lookup data literal; never written after load"
     },
-    "packages/coding-agent/src/core/user-language.ts#readings": {
+    "packages/coding-agent/src/core/user-language.ts#harnessTextLength": {
       "class": "per-copy-safe",
-      "reason": "side table keyed by objects this copy creates and reads; a key from another copy is never presented to it"
+      "reason": "facts read from this copy's own message objects; a split only reads a message once more"
     },
-    "packages/coding-agent/src/core/user-language.ts#readingsComputed": {
+    "packages/coding-agent/src/core/user-language.ts#readUserMessage": {
       "class": "per-copy-safe",
-      "reason": "counter or id sequence for this copy's own objects; a split cannot collide across them"
+      "reason": "facts read from this copy's own message objects; a split only reads a message once more"
     },
     "packages/coding-agent/src/core/user-prose.ts#QUOTED_SPAN": {
       "class": "per-copy-safe",
@@ -10176,6 +10192,10 @@
       "class": "constant",
       "reason": "lookup collection filled at load; never written after load"
     },
+    "packages/coding-agent/src/modes/rpc/host-handover-parked-work.ts#ENDED_TASK_STATUSES": {
+      "class": "constant",
+      "reason": "lookup data literal; never written after load"
+    },
     "packages/coding-agent/src/modes/rpc/host-handover-parked.ts#mutationChain": {
       "class": "per-copy-safe",
       "reason": "promise chain or queue ordering this copy's own async work; a split only loses ordering between copies, holds no A1-A3 asset"
@@ -11391,6 +11411,14 @@
       "reason": "lazy load or memo of a module, native binding or probe result; each copy loads its own, a split only repeats the load"
     },
     "packages/coding-agent/src/utils/process-identity.ts#darwinReader": {
+      "class": "per-copy-safe",
+      "reason": "lazy load or memo of a module, native binding or probe result; each copy loads its own, a split only repeats the load"
+    },
+    "packages/coding-agent/src/utils/process-start-identity.ts#darwinStart": {
+      "class": "per-copy-safe",
+      "reason": "lazy load or memo of a module, native binding or probe result; each copy loads its own, a split only repeats the load"
+    },
+    "packages/coding-agent/src/utils/process-start-identity.ts#linuxBootId": {
       "class": "per-copy-safe",
       "reason": "lazy load or memo of a module, native binding or probe result; each copy loads its own, a split only repeats the load"
     },

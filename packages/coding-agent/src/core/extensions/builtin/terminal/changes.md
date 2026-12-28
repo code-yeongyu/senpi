@@ -1,3 +1,43 @@
+## 2026-12-26 - A reload ends a recorded age notice's wait, and the lost-source wake does not repeat it (senpi#9759)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/terminal/extension.ts`: after a reload, `session_start` ends with the goal timer read as gone and calls `wakeForLostSource`. A goal that goes on starts after the terminal extension and arms its timer again within the grace time, so it adds no wake.
+- `packages/coding-agent/src/core/extensions/builtin/terminal/extension-state.ts`, `packages/coding-agent/src/core/extensions/builtin/terminal/notify.ts`: the wake for a lost source goes through `wakeForRecordedAges`, which names the sessions and points at the notice already in the history.
+- `packages/coding-agent/src/core/extensions/builtin/terminal/session-bundle.ts`: `unseenAge` is gone; the ids are enough.
+
+### Why
+
+- On a reload this extension stops listening before the goal retires its timer. When the goal did not go on, the timer read as armed until the next goal timer, and a recorded notice waited up to 30 minutes.
+- The wake sent the same notice a second time.
+
+### Why an extension could not handle it
+
+- This is the built-in terminal extension.
+
+### Expected merge conflict zones
+
+- LOW: the end of the `session_start` handler in `extension.ts`, `wakeForLostSource` in `extension-state.ts`.
+
+## 2026-12-26 - Windows sessions without the native terminal run in a job object (senpi#9474, senpi#9480)
+
+### What changed
+
+- `manager.ts`, `runtime-session.ts`, `tools/spawn.ts`: wait for the shell pid that the job helper reports, and log a session that could not use a job (`bash_windows_job_fallback`).
+- `packages/pty`: the session owns the programs of its shell through a kill-on-close job object. Without Bun it keeps the process look-up, which now reads the exit code of `taskkill` and lists again after ending programs.
+
+### Why
+
+- Finding the programs through the start time of the shell and a process listing could take longer than a stop or a quit waits, and the programs kept running.
+
+### Why an extension could not handle it
+
+- This is the built-in terminal extension and the `packages/pty` runtime under it. The job must own the shell before its first instruction runs.
+
+### Expected merge conflict zones
+
+- LOW: the Windows start path in `packages/pty/src/pipe-fallback.ts` and the stop around it.
+
 ## 2026-12-25 - A failed WSL launcher names the bundled shell in the terminal (senpi#9497)
 
 ### What changed

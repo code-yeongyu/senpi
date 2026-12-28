@@ -39,6 +39,7 @@ import {
 	releaseSessionWhenIdle,
 	switchSessionModel,
 } from "./session-registry.ts";
+import { sentOncePerRequest } from "./sent-once.ts";
 import { sentMessageHashes, sentMessages } from "./session-sync.ts";
 
 /** This extension's id in the builtin list, which keeps the old name (AGENTS.md, NAMES). */
@@ -184,7 +185,8 @@ export function registerSessionRegistry(
 		const sessionFile = ctx.sessionManager.getSessionFile?.();
 		if (!sessionFile || !pi.appendEntry) return;
 		const context = await ctx.sessionManager.buildSessionContext();
-		const hashes = sentMessageHashes(sentMessages({ ...context, messages: convertToLlm(context.messages) }));
+		const sent = sentOncePerRequest(convertToLlm(context.messages), sessionId, ctx.cwd);
+		const hashes = sentMessageHashes(sentMessages({ ...context, messages: sent }));
 		const committedAssistantHash = assistantContentHash(event.message);
 		const recordFor = (markerEntryId: string) => {
 			const anchor = {

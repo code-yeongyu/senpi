@@ -11,6 +11,7 @@ import {
 } from "../../utils/process-identity.ts";
 import { authRecord, RPC_AUTH_HEX, RPC_LAUNCH_ID, RpcEndpointAuthError } from "./rpc-auth-proof.ts";
 import { restrictDirectoryToCurrentUser } from "./rpc-key-dir-acl.ts";
+import { syncDirectory } from "./socket-transport.ts";
 
 const MAX_KEY_RECORD_BYTES = 4096;
 
@@ -91,15 +92,20 @@ export class RpcPublicEndpoint {
 	readonly launchId = randomUUID();
 	readonly recordPath: string;
 	readonly ready: Promise<void>;
+	/** Where the record is written before it gets its name. gc reads the writer's pid from it. */
+	private readonly stagedPath: string;
+	/** The files this endpoint created and has not removed. An exit of the process takes them along. */
+	private readonly files = new Set<string>();
 	private readonly publication = Promise.withResolvers<void>();
-	private created = false;
+	private disposed = false;
 	private readonly exitCleanup = () => {
-		if (!this.created) return;
-		try {
-			unlinkSync(this.recordPath);
-		} catch (cause) {
-			if (!(cause instanceof Error && "code" in cause && cause.code === "ENOENT"))
-				process.stderr.write("senpi rpc host: could not remove own endpoint key record\n");
+		for (const path of this.files) {
+			try {
+				unlinkSync(path);
+			} catch (cause) {
+				if (!(cause instanceof Error && "code" in cause && cause.code === "ENOENT"))
+					process.stderr.write("senpi rpc host: could not remove own endpoint key record\n");
+			}
 		}
 	};
 
@@ -110,6 +116,7 @@ export class RpcPublicEndpoint {
 		this.agentDir = agentDir;
 		this.endpoint = endpoint;
 		this.recordPath = join(agentDir, "rpc", "keys", this.launchId);
+		this.stagedPath = join(agentDir, "rpc", "keys", `.${this.launchId}.${process.pid}.tmp`);
 		this.ready = this.publication.promise;
 		this.ready.catch(() => {});
 	}
@@ -127,33 +134,21 @@ export class RpcPublicEndpoint {
 			if (process.platform === "win32") await restrictDirectoryToCurrentUser(keys);
 			else if ((directory.mode & 0o7777) !== 0o700) await fs.chmod(keys, 0o700);
 			await checkRpcKeyDirectory(keys, true);
-			const handle = await fs.open(
-				this.recordPath,
-				constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
-				0o600,
+			await this.place(
+				JSON.stringify({
+					version: 1,
+					launch_id: this.launchId,
+					key: this.key.toString("hex"),
+					pid: process.pid,
+					// Windows records no start identity, as its host registrations do not (docs/rpc.md).
+					process_start: process.platform === "win32" ? null : ((await readProcessStartTime(process.pid)) ?? null),
+					endpoint: this.endpoint,
+					created_at: new Date().toISOString(),
+				}),
 			);
-			this.created = true;
-			process.once("exit", this.exitCleanup);
-			try {
-				await handle.writeFile(
-					JSON.stringify({
-						version: 1,
-						launch_id: this.launchId,
-						key: this.key.toString("hex"),
-						pid: process.pid,
-						// Windows records no start identity, as its host registrations do not (docs/rpc.md).
-						process_start:
-							process.platform === "win32" ? null : ((await readProcessStartTime(process.pid)) ?? null),
-						endpoint: this.endpoint,
-						created_at: new Date().toISOString(),
-					}),
-				);
-				await handle.sync();
-				if (!privateRecord(await handle.stat()))
-					throw new RpcEndpointAuthError("unsafe_key_record", this.recordPath);
-			} finally {
-				await handle.close();
-			}
+			// Some file systems refuse to sync a directory; every running reader sees the record either way.
+			if (process.platform !== "win32") await syncDirectory(keys).catch(() => undefined);
+			if (this.disposed) await this.dispose();
 			this.publication.resolve();
 		} catch (cause) {
 			const error = new RpcEndpointAuthError(
@@ -166,13 +161,60 @@ export class RpcPublicEndpoint {
 		}
 	}
 
+	/**
+	 * Gives the record its name in one step, so a reader of `rpc/keys` finds all of it or nothing (senpi#7739). `link()`
+	 * never replaces a file that is already there. A file system without hard links gets the record created in place, as
+	 * `ensureEndpointIdentity` does for `endpoint.json`.
+	 */
+	private async place(record: string): Promise<void> {
+		try {
+			await this.create(this.stagedPath, record);
+			try {
+				await fs.link(this.stagedPath, this.recordPath);
+				this.files.add(this.recordPath);
+			} catch (cause) {
+				if (cause instanceof Error && "code" in cause && cause.code === "EEXIST") throw cause;
+				await this.create(this.recordPath, record);
+			}
+		} finally {
+			// A staged file that cannot be removed now is left to the exit handler or to gc.
+			await this.remove(this.stagedPath).catch(() => undefined);
+		}
+	}
+
+	/** Creates a file that must not exist yet, and returns once the record in it is synced and its mode is checked. */
+	private async create(path: string, record: string): Promise<void> {
+		const handle = await fs.open(
+			path,
+			constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
+			0o600,
+		);
+		if (this.files.size === 0) process.once("exit", this.exitCleanup);
+		this.files.add(path);
+		try {
+			await handle.writeFile(record);
+			await handle.sync();
+			if (!privateRecord(await handle.stat())) throw new RpcEndpointAuthError("unsafe_key_record", path);
+		} catch (cause) {
+			await this.remove(path);
+			throw cause;
+		} finally {
+			await handle.close();
+		}
+	}
+
+	/** Removes a file this endpoint created. One it never created, or removed before, is left alone. */
+	private async remove(path: string): Promise<void> {
+		if (!this.files.has(path)) return;
+		await fs.rm(path, { force: true });
+		this.files.delete(path);
+		if (this.files.size === 0) process.off("exit", this.exitCleanup);
+	}
+
+	/** Removes the record. During a publication there is none yet, so `publish()` calls this again once there is. */
 	async dispose(): Promise<void> {
-		process.off("exit", this.exitCleanup);
-		if (!this.created) return;
-		this.created = false;
-		await fs.unlink(this.recordPath).catch((cause: unknown) => {
-			if (!(cause instanceof Error && "code" in cause && cause.code === "ENOENT")) throw cause;
-		});
+		this.disposed = true;
+		await this.remove(this.recordPath);
 	}
 }
 
@@ -228,6 +270,9 @@ export async function gcRpcPublicKeys(
 	let examined = 0;
 	for (const name of names) {
 		if (Date.now() >= (budget.deadline ?? Infinity) || examined >= (budget.maxRecords ?? Infinity)) break;
+		// A host killed while it published leaves its staged file behind.
+		const writer = /^\.[a-f0-9-]{36}\.(\d+)\.tmp$/.exec(name)?.[1];
+		if (writer !== undefined && !isLive(Number(writer))) await fs.rm(join(keys, name), { force: true });
 		if (!RPC_LAUNCH_ID.test(name)) continue;
 		examined++;
 		try {

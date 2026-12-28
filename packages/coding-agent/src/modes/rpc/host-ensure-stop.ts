@@ -12,10 +12,12 @@ import {
 	processMatchesPidFile,
 	readProcessStartTime,
 } from "../../utils/process-identity.ts";
+import { matchesExactStart } from "../../utils/process-start-identity.ts";
 import { noteEscalatedStop } from "./host-child-exit.ts";
 import type { HostStopSender } from "./host-crash-record.ts";
-import type { HostGenerationPaths } from "./host-daemon-paths.ts";
+import { type HostGenerationPaths, hostDaemonDirectoryPaths } from "./host-daemon-paths.ts";
 import type { ChildExit } from "./host-readiness.ts";
+import { provesHost, signalProven } from "./host-signal-proof.ts";
 import { activeStopProgress, childStalledStopMaxMs } from "./host-stalled-evidence.ts";
 import {
 	CHILD_KILL_EXIT_TIMEOUT_MS,
@@ -130,11 +132,12 @@ export async function stopManagedHost(
 	target: StopTarget,
 	readStartTime: (pid: number) => Promise<string | undefined> = readProcessStartTime,
 ): Promise<void> {
+	const log = hostDaemonDirectoryPaths(target.daemonDir).stderrLog;
 	const announced = await announceStop(target, pidFile.pid);
-	await signalValidated(pidFile, "SIGTERM", readStartTime);
+	await signalValidated(pidFile, log, "SIGTERM", readStartTime);
 	const gone = (ms: number) => waitForGone(pidFile, ms, readStartTime);
 	if (await waitWhileSupervisorReports(target, termTimeoutMs, gone)) return;
-	await signalValidated(pidFile, "SIGKILL", readStartTime);
+	await signalValidated(pidFile, log, "SIGKILL", readStartTime);
 	if (!(await waitForGone(pidFile, SIGKILL_GRACE_MS, readStartTime))) {
 		throw new Error(`RPC socket host pid ${pidFile.pid} remained alive after SIGKILL`);
 	}
@@ -173,6 +176,9 @@ export async function resolvePidFileOwnership(
 	pidFile: DaemonPidFile,
 	readStartTime: (pid: number) => Promise<string | undefined> = readProcessStartTime,
 ): Promise<PidFileOwnership> {
+	// A clock that was set does not move the kernel's stamp, so a host still shutting down is not taken for gone.
+	const exact = matchesExactStart(pidFile);
+	if (exact !== undefined) return exact && processIsRunning(pidFile.pid) ? "owns" : "gone";
 	try {
 		return (await processMatchesPidFile(pidFile, readStartTime, processIsRunning, { attempts: 1 })) ? "owns" : "gone";
 	} catch (error: unknown) {
@@ -183,11 +189,11 @@ export async function resolvePidFileOwnership(
 
 async function signalValidated(
 	pidFile: DaemonPidFile,
+	log: string,
 	signal: NodeJS.Signals,
 	readStartTime: (pid: number) => Promise<string | undefined> = readProcessStartTime,
 ): Promise<void> {
-	if ((await resolvePidFileOwnership(pidFile, readStartTime)) !== "owns") return;
-	signalPid(pidFile.pid, signal);
+	await signalProven(pidFile.pid, signal, () => provesHost(pidFile, log, { startTime: readStartTime }));
 }
 
 async function waitForGone(

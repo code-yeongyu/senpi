@@ -1,3 +1,57 @@
+## 2026-12-25 - `session_switch_failed` (senpi#9890)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/types.ts`, `packages/coding-agent/src/core/extensions/event-placement.ts`, `packages/coding-agent/src/core/extensions/index.ts`: the event, its handler overload and its placement on the loop.
+
+### Why
+
+- See `src/core/changes.md`.
+
+### Why an extension could not handle it
+
+- Event types are declared in core.
+
+### Expected merge conflict zones
+
+- LOW: next to `session_before_switch`.
+
+## 2026-12-25 - Handlers that may edit a message in place are followed by a declaration (senpi#9886)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/runner.ts`: after each `message_end` handler the message counts as edited, so what was known about it is read again.
+
+### Why
+
+- A `message_end` handler gets the message itself and may write into it.
+
+### Why an extension could not handle it
+
+- The runner is what hands the message out.
+
+### Expected merge conflict zones
+
+- LOW: one line in the `settle` step of `emitMessageEnd()`.
+
+## 2026-12-25 - `ctx.streamConversationFork` (senpi#9600)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/types.ts`, `packages/coding-agent/src/core/extensions/runner.ts`: a new optional context method that asks a question on top of the conversation exactly as the next turn would send it. It is absent when the host does not provide it.
+
+### Why
+
+- An extension that rebuilt the request itself missed the turn's prompt cache.
+
+### Why an extension could not handle it
+
+- The method is part of the public extension context.
+
+### Expected merge conflict zones
+
+- LOW: next to `getPromptCachePrefixRequest` in both files.
+
 ## 2026-12-26 - Expose read-only `pi.getToolSearchCatalog()` on `ExtensionAPI` (senpi#9784)
 
 ### What changed

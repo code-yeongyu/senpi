@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, describe, expect, it, onTestFailed, vi } from "vitest";
 import { VERSION } from "../src/config.ts";
+import { recordExactStart } from "../src/utils/process-start-identity.ts";
 import { type HostPidFileWriter, readHostRegistration } from "../src/modes/rpc/host-daemon-registration.ts";
 import { GENERATION_HANDOFF_CAPABILITY, HostEnsureRefusedError } from "../src/modes/rpc/host-decision.ts";
 import { createHostDaemonPaths, defaultHostLaunch, ensureHost } from "../src/modes/rpc/host-ensure.ts";
@@ -883,7 +884,7 @@ async function writeRegistration(
 	await mkdir(join(paths.generationsDir, instanceId), { recursive: true, mode: 0o700 });
 	await writeFile(
 		join(paths.generationsDir, instanceId, "host.pid"),
-		`${JSON.stringify({ ...record, instance_id: instanceId, socket: qa.socket, writer: stamp })}\n`,
+		`${JSON.stringify({ ...record, ...recordExactStart(record.pid), instance_id: instanceId, socket: qa.socket, writer: stamp })}\n`,
 		{ mode: 0o600 },
 	);
 	await writeFile(

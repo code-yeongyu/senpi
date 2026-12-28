@@ -1,5 +1,6 @@
 import type { EvalDetachedCellNotification, EvalDetachedCellSnapshot } from "./detached-cell-manager.ts";
 import { interruptionStateNote, unknownInterruptionStateNote } from "./interrupt-note.ts";
+import { repeatableCellOutput } from "./repeatable-cell-output.ts";
 import type { EvalKernelState, EvalMemoryDetails } from "./types.ts";
 
 /**
@@ -8,15 +9,18 @@ import type { EvalKernelState, EvalMemoryDetails } from "./types.ts";
  */
 export function buildDetachedCellNotification(snapshot: EvalDetachedCellSnapshot): EvalDetachedCellNotification {
 	const images = snapshot.result.content.filter((part) => part.type === "image");
-	return { cellId: snapshot.cellId, content: notificationText(snapshot, textContent(snapshot)), images };
-}
-
-function notificationText(cell: EvalDetachedCellSnapshot, output: string): string {
-	return [
-		`<system-reminder>Detached eval cell ${cell.cellId} (${cell.language}) ${outcomeOf(cell)}.`,
-		output.length === 0 ? "(no output)" : output,
-		`${stateNoteOf(cell)}</system-reminder>`,
-	].join("\n");
+	const heading = `<system-reminder>Detached eval cell ${snapshot.cellId} (${snapshot.language}) ${outcomeOf(snapshot)}.`;
+	const output = textContent(snapshot);
+	return {
+		cellId: snapshot.cellId,
+		content: [
+			heading,
+			output.length === 0 ? "(no output)" : output,
+			`${stateNoteOf(snapshot)}</system-reminder>`,
+		].join("\n"),
+		repeatableText: repeatableCellOutput(snapshot.cellId, heading, output),
+		images,
+	};
 }
 
 function textContent(cell: EvalDetachedCellSnapshot): string {

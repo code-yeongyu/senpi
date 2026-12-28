@@ -19,7 +19,8 @@
  * engine beside its own package.json (the compiled omo binary reads `{ name: "omo", version:
  * "5.1.78" }` as `VERSION`) defines `SENPI_ENGINE_VERSION` with the embedded engine's CalVer; without
  * it such a build advertised `[5, 1, 78, 0, 0]`. An ordinal that is not CalVer names no position in
- * the release order, so `compareEngineOrdinal` never orders it and `olderEngineDetail` refuses it.
+ * the release order, so `compareEngineOrdinal` never orders it and `olderEngineDetail` refuses it, except between two
+ * copies of one build (senpi#7646).
  */
 import { VERSION } from "../config.ts";
 
@@ -99,12 +100,21 @@ function orderedByEpoch(a: EngineBuildIdentity, b: EngineBuildIdentity): boolean
 	return (isDevBuild(a) || isDevBuild(b)) && a.scheme === "epoch" && b.scheme === "epoch";
 }
 
+/** Two copies of one build. The ordinal alone does not show it: every unparseable version has the ordinal zero. */
+function sameBuild(a: EngineBuildIdentity, b: EngineBuildIdentity): boolean {
+	return a.text === b.text && a.ordinal.every((part, index) => part === b.ordinal[index]);
+}
+
 /**
- * Whether two builds name positions in one order: both senpi CalVer (senpi#7040), or a dev build beside any build
- * when both carry a build epoch (senpi#7428).
+ * Whether two builds name positions in one order: both senpi CalVer (senpi#7040), a dev build beside any build
+ * when both carry a build epoch (senpi#7428), or two copies of one build, whatever its version says (senpi#7646).
  */
 export function comparableEngines(a: EngineBuildIdentity, b: EngineBuildIdentity): boolean {
-	return orderedByEpoch(a, b) || (a.ordinal[0] >= FIRST_CALVER_YEAR && b.ordinal[0] >= FIRST_CALVER_YEAR);
+	return (
+		sameBuild(a, b) ||
+		orderedByEpoch(a, b) ||
+		(a.ordinal[0] >= FIRST_CALVER_YEAR && b.ordinal[0] >= FIRST_CALVER_YEAR)
+	);
 }
 
 /**
@@ -112,8 +122,8 @@ export function comparableEngines(a: EngineBuildIdentity, b: EngineBuildIdentity
  * OR uncomparable. `[y, m, d, n]` is compared lexicographically; the build epoch breaks
  * a tie ONLY when BOTH sides carry one, so a build of unknown age can never outrank a
  * known one - the caller's handoff rule is "strictly greater", and 0 attaches instead.
- * A pair with an omo dev build is ordered by the build epoch alone (senpi#7428). Any other pair with an ordinal
- * outside senpi CalVer (an omo version, an unparseable version) is uncomparable: `[2026, 11, 18]` is not newer than an omo `[5, 1, 78]` that runs a later engine.
+ * A pair with an omo dev build is ordered by the build epoch alone (senpi#7428). Any other two different builds with an
+ * ordinal outside senpi CalVer (an omo version, an unparseable version) are uncomparable: `[2026, 11, 18]` is not newer than an omo `[5, 1, 78]` that runs a later engine.
  */
 export function compareEngineOrdinal(a: EngineBuildIdentity, b: EngineBuildIdentity): -1 | 0 | 1 {
 	if (!comparableEngines(a, b)) return 0;
@@ -133,8 +143,8 @@ export function engineIdentityOf(text: string, ordinal: EngineOrdinal): EngineBu
 /**
  * Why handing `running` over to `successor` would DOWNGRADE it (senpi#7018), or `undefined` when it would not:
  * the successor is strictly older by `compareEngineOrdinal`. Equal builds, and builds uncomparable only for a
- * missing build epoch, are not older. A pair outside senpi CalVer cannot be proven not older, so it is refused
- * (senpi#7040): the running host keeps its engine, and an explicit downgrade is the only way past it.
+ * missing build epoch, are not older. Two different builds outside senpi CalVer cannot be proven not older, so they are
+ * refused (senpi#7040): the running host keeps its engine, and an explicit downgrade is the only way past it.
  */
 export function olderEngineDetail(successor: EngineBuildIdentity, running: EngineBuildIdentity): string | undefined {
 	if (!comparableEngines(successor, running)) {

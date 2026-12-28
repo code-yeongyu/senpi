@@ -11,7 +11,15 @@
 
 import { randomUUID } from "node:crypto";
 import { link, open, readFile, rename, stat, unlink } from "node:fs/promises";
-import { ownProcessStartedAtMs, processBootAtMs, sameBootAsOwn, sameProcessStart } from "./process-identity.ts";
+import { exactStartOf as defaultExactStartOf } from "../../../../utils/process-start-identity.ts";
+import {
+	ownProcessRecord,
+	ownProcessStartedAtMs,
+	sameBootAsOwn,
+	sameProcessStart,
+	sameRecordedStart,
+	sameStartSinceBoot,
+} from "./process-identity.ts";
 import { readProcessStartMs as defaultReadProcessStartMs } from "./process-start-probe.ts";
 
 export function errorCode(error: unknown): string | undefined {
@@ -97,6 +105,7 @@ function pidAlive(pid: number): boolean {
 export interface LockProbes {
 	readonly isProcessAlive?: (pid: number) => boolean;
 	readonly readProcessStartMs?: (pid: number) => Promise<number | undefined>;
+	readonly exactStartOf?: (pid: number) => Promise<string | undefined>;
 }
 
 /** Who holds a reclaim lock: the same identity a lease records, so a reused pid is never mistaken for it. */
@@ -104,6 +113,7 @@ export interface ReclaimLockHolder {
 	readonly pid: number;
 	readonly bootAtMs: number;
 	readonly processStartedAtMs: number;
+	readonly exactStart?: string;
 }
 
 type LockState =
@@ -114,7 +124,7 @@ type LockState =
 /** A lock that cannot even be parsed was left by a crash mid-write; past this age it is abandoned. */
 const UNREADABLE_LOCK_STALE_MS = 30_000;
 
-function readLockHolder(raw: string): ReclaimLockHolder | undefined {
+export function readLockHolder(raw: string): ReclaimLockHolder | undefined {
 	try {
 		const parsed: unknown = JSON.parse(raw);
 		if (typeof parsed !== "object" || parsed === null) return undefined;
@@ -123,7 +133,9 @@ function readLockHolder(raw: string): ReclaimLockHolder | undefined {
 		if (typeof pid !== "number" || typeof bootAtMs !== "number" || typeof processStartedAtMs !== "number") {
 			return undefined;
 		}
-		return { pid, bootAtMs, processStartedAtMs };
+		const exactStart =
+			"exactStart" in parsed && typeof parsed.exactStart === "string" ? parsed.exactStart : undefined;
+		return { pid, bootAtMs, processStartedAtMs, ...(exactStart !== undefined && { exactStart }) };
 	} catch {
 		return undefined;
 	}
@@ -141,11 +153,19 @@ export async function reclaimLockState(lock: string, probes: LockProbes = {}): P
 		);
 		return age > UNREADABLE_LOCK_STALE_MS ? { state: "stale", raw } : { state: "held" };
 	}
-	if (!(await sameBootAsOwn(holder.bootAtMs))) return { state: "stale", raw };
+	// The kernel's stamp decides alone where both sides have one: a clock that was set does not move it (senpi#9680).
+	if (holder.exactStart !== undefined) {
+		const exactStart = await (probes.exactStartOf ?? defaultExactStartOf)(holder.pid);
+		if (exactStart !== undefined)
+			return exactStart === holder.exactStart && (probes.isProcessAlive ?? pidAlive)(holder.pid)
+				? { state: "held", holder }
+				: { state: "stale", raw };
+	}
+	const thisBoot = await sameBootAsOwn(holder.bootAtMs);
 	if (holder.pid === process.pid) {
 		// Our own pid: held only by this very process (another reclaim in flight here), never by a
 		// crashed earlier process whose pid this one now wears.
-		return sameProcessStart(holder.processStartedAtMs, ownProcessStartedAtMs())
+		return thisBoot && sameProcessStart(holder.processStartedAtMs, ownProcessStartedAtMs())
 			? { state: "held", holder }
 			: { state: "stale", raw };
 	}
@@ -153,8 +173,14 @@ export async function reclaimLockState(lock: string, probes: LockProbes = {}): P
 	const observed = await (probes.readProcessStartMs ?? defaultReadProcessStartMs)(holder.pid).catch(() => undefined);
 	// An unreadable start time cannot tell the holder from a process wearing its reused pid: held, but
 	// `unproven`, so a caller with positive evidence of the holder's death may still reclaim it.
-	if (observed === undefined) return { state: "held", holder, unproven: true };
-	return sameProcessStart(holder.processStartedAtMs, observed) ? { state: "held", holder } : { state: "stale", raw };
+	if (observed === undefined) return thisBoot ? { state: "held", holder, unproven: true } : { state: "stale", raw };
+	// Setting the clock on Linux moves the boot instant and an observed start alike: only the start since the boot stays.
+	// A record of an older build cannot say more, so after a reboot another process with this pid, started equally long
+	// after its boot, passes for the holder until it ends. It is never signalled for that (`provesHolder`).
+	const same = thisBoot
+		? await sameRecordedStart(holder, observed)
+		: process.platform === "linux" && (await sameStartSinceBoot(holder, observed));
+	return same ? { state: "held", holder } : { state: "stale", raw };
 }
 
 /** Remove a stale lock only if it still holds `raw`; a lock someone took meanwhile is put back. */
@@ -178,11 +204,7 @@ export async function breakStaleLock(lock: string, raw: string): Promise<void> {
 }
 
 async function takeReclaimLock(lock: string, probes: LockProbes): Promise<string | { holder?: ReclaimLockHolder }> {
-	const mine = JSON.stringify({
-		pid: process.pid,
-		bootAtMs: await processBootAtMs(),
-		processStartedAtMs: ownProcessStartedAtMs(),
-	});
+	const mine = JSON.stringify(await ownProcessRecord());
 	for (let attempt = 0; attempt < 3; attempt += 1) {
 		try {
 			await publishExclusive(lock, mine);

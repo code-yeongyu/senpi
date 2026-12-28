@@ -369,6 +369,7 @@ user sends another prompt ◄─────────────────
 
 /new (new session) or /resume (switch session)
   ├─► session_before_switch (can cancel)
+  ├─► session_switch_failed (cancelled or failed: this session stays, nothing below follows)
   ├─► session_shutdown
   ├─► session_start { reason: "new" | "resume", previousSessionFile? }
   └─► resources_discover { reason: "startup" }
@@ -619,6 +620,21 @@ pi.on("session_before_switch", async (event, ctx) => {
 
 After a successful switch or new-session action, senpi emits `session_shutdown` for the old extension instance, reloads and rebinds extensions for the new session, then emits `session_start` with `reason: "new" | "resume"` and `previousSessionFile`.
 Do cleanup work in `session_shutdown`, then reestablish any in-memory state in `session_start`.
+
+#### session_switch_failed
+
+Closes a `session_before_switch` whose switch did not happen, on the session that stays open: a handler or the host refused it, or the target could not be opened (its folder is gone, another process holds it). Undo there what `session_before_switch` prepared. It is not sent when the session is going away anyway; `session_shutdown` ends it then.
+
+```typescript
+pi.on("session_switch_failed", async (event, ctx) => {
+  // event.reason - "new" or "resume", as announced
+  // event.targetSessionFile - as announced (only for "resume")
+  // event.cancelled - true when it was refused, false when it failed
+  // event.errorMessage - present when it failed
+});
+```
+
+Every announced switch that does not happen is closed once. When another replacement is running at that moment, the event follows after it, and only if the session is still open then.
 
 #### session_before_fork
 
@@ -971,7 +987,9 @@ These additive events use `pi.events.on(...)`, not `pi.on(...)`:
 
 Track blocked IDs as a set, not a boolean: requests can overlap. Each question registration emits one active/inactive pair, including cancellation, timeout, abort and orphaned restart recovery. A dangling disk call recovered after restart gets one new runtime registration; its persisted recovery marker prevents registering it again. Reconnect replay and UI hydration reuse an existing registration and do not repeat arrival events or the terminal bell. The builtin owns question events, so UI integrations must not emit a second pair when resolving the question.
 
-Question registration also retains an `ask-user:question` custom session entry containing `{ requestId, headers }`. This is display-only metadata, excluded from model context, for labeling compact answer chips during replay; it is not another bus event. The model-facing `[Answer to question ...]` message keeps the frame and the answer's structure in its first text block; each of the user's own words (a comment, a typed answer) follows after its own label block (`[The user's comment for question <id>]`). A blocking answer keeps its words in the tool result's `details.userWords` (`{ label, text }[]`), and the session's message conversion sends them as a user message after that batch's tool results instead of inside the result. A tool of your own can do the same by setting `details.userWords`.
+Question registration also retains an `ask-user:question` custom session entry containing `{ requestId, headers, asked }`, excluded from model context; it is not another bus event. `headers` label compact answer chips during replay. `asked` is the question as it was put to the user (`{ askedAtMs, timeoutMs, waitForAnswer, required, questions }`); a restart restores the question from it.
+
+A question that must be answered stays so after a restart. It is shown again as it was asked, with the time it has left, and a run that waited for it does not go on before it is settled. It ends as refused when nobody answers in time, when it is dismissed, when its record cannot be read back, and in a start without a question UI; its `ask-user:settlement` entry then carries `rejected: true`. An open question whose session file has no `asked` record counts as one that must be answered. The model-facing `[Answer to question ...]` message keeps the frame and the answer's structure in its first text block; each of the user's own words (a comment, a typed answer) follows after its own label block (`[The user's comment for question <id>]`). A blocking answer keeps its words in the tool result's `details.userWords` (`{ label, text }[]`), and the session's message conversion sends them as a user message after that batch's tool results instead of inside the result. A tool of your own can do the same by setting `details.userWords`.
 
 `resolvedBy` is `local_ui` for a terminal answer, `rpc_connection` for an RPC client answer,
 `control_endpoint` for an answer through the terminal control endpoint, and `typed_message` when a
@@ -1065,6 +1083,8 @@ Fired before each LLM call. Modify messages non-destructively. See [Session Form
 
 `ctx.prepareProviderRequest(messages, excludeExtensionPath?, options?)` returns the projected context and its payload transform. In this release the transform excludes server-search tools by default, while retaining client function tools such as `web_search`. Call `ctx.prepareProviderRequest(messages, undefined, { allowServerSearch: true })` when a request must mirror the main turn's native tools and include fields, as keepalive does. Cache-friendly compaction retains the original main-turn payload hook separately; standalone summaries and session titles exclude server search.
 
+`ctx.streamConversationFork(question, { signal })` asks a question on top of the conversation, sent exactly as the next turn would send it, so the request reads the turn's prompt cache. `question` is a text, or a function that writes the text from the messages as they are sent; when it throws, nothing is sent. It resolves to the answer's event stream. Neither the question nor the answer joins the conversation, and senpi runs no tool the answer calls: treat such an answer as unusable. A tool the provider runs itself, such as native web search, stays available to it. The promise rejects or the stream ends with an error, before anything is sent, when the provider keeps the conversation in a session of its own that it cannot fork; Cursor models always do. The method is optional; check that it exists.
+
 ```typescript
 pi.on("context", async (event, ctx) => {
   // event.messages - deep copy, safe to modify
@@ -1085,6 +1105,8 @@ pi.on("context", (event, ctx) => {
 ```
 
 `mutatesMessages: false` is an opt-in performance declaration: the handler may return a new list and new message objects, but must never assign to a property of a message it received, or of anything nested in one. When every `context` and `context_with_system` handler about to run declares it, senpi shares the live transcript instead of cloning the whole context each turn; while any handler has not declared it, the deep copy stays for everyone.
+
+Outside `context`, `context_with_system` and `message_end` handlers, treat a message of the session as read-only and return or append a new object instead: senpi reads a message once and keeps what it learned, such as its token estimate and the language a user writes in, for as long as the object lives.
 
 #### context_with_system
 
@@ -2858,7 +2880,7 @@ export default function (pi: ExtensionAPI) {
 
 ### pi.getSubscriptionLimits()
 
-Every subscription account's latest limit windows, the same records RPC `get_subscription_limits` serves: `{ provider, account, windows, reportedAt, plan?, error? }`. The engine polls each signed-in Claude and ChatGPT subscription account's usage endpoint (interactive and RPC modes) and turns update the same records, so an account's windows are known before its first turn. An account nothing has reported for is absent. `error` says why the last poll failed (for example `auth stale - run /login`); the windows beside it are the last ones reported.
+Every subscription account's latest limit windows, the same records RPC `get_subscription_limits` serves: `{ provider, account, windows, reportedAt, windowReportedAt?, plan?, error? }`. The engine polls each signed-in Claude and ChatGPT subscription account's usage endpoint (interactive and RPC modes) and turns update the same records, so an account's windows are known before its first turn. An account nothing has reported for is absent. `error` says why the last poll failed (for example `auth stale - run /login`); the windows beside it are the last ones reported.
 
 ### pi.onSubscriptionLimits(listener)
 
@@ -2978,6 +3000,8 @@ pi.events.emit("my:event", { ... });
 ## Config reload
 
 Senpi's default-on `config-reload` builtin watches configured global surfaces and trusted project-local `.senpi` surfaces. A real content change requests the normal full session reload when the agent is idle; busy or compacting sessions defer it until a safe idle edge. When an extension vetoes the reload through `session_before_reload` (for example while subagents it owns are still running), the change also defers quietly: one `Hot-reload deferred: <reason>` notice per distinct veto reason, silent retries on later idle edges plus a periodic veto recheck, and the usual `Hot-reloading:`/`Hot-reloaded:` notifications only once the veto clears and the reload actually runs. Parseable built-in files (`settings.json`, `models.json`, and `keybindings.json`) are validated before reload, so a rejected edit keeps the running configuration active.
+
+In a skills folder, only what decides the skills counts: each `SKILL.md`, a Markdown skill directly in the folder, and `.gitignore`, `.ignore` or `.fdignore`. Other files in a skill's folder, such as logs, references and scripts, reload nothing, and nothing below a folder that holds a `SKILL.md` is watched.
 
 On macOS, a watch target that names its entries (the JSON files, a missing `.senpi` directory, or a `config-watch:register` target with literal filters) is checked by a `stat` of those paths once per second instead of a directory watch, so a change to them is noticed up to a second later. macOS serves a directory watch every change in the whole tree below it, which made each session pay for every write in the project.
 

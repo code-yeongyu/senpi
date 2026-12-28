@@ -79,7 +79,7 @@ describe("tab width accounting", () => {
 
 		try {
 			await terminal.waitForRender();
-			assert.deepStrictEqual(terminal.getViewport(), ["base 0          ", "base   X        ", "base 2          "]);
+			assert.deepStrictEqual(terminal.getViewport(), ["base 0", "base   X", "base 2"]);
 			assert.ok(!terminal.getOutput().includes("\t"));
 		} finally {
 			tui.stop();

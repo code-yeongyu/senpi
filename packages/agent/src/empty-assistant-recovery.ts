@@ -21,6 +21,7 @@ import {
 	pushAssistantProgress,
 	shouldRecoverTextToolCalls,
 } from "@earendil-works/pi-ai";
+import { watchEmptyThinking } from "./empty-thinking-run.ts";
 import type { StreamFn } from "./types.ts";
 
 type StreamFactory = () => AssistantMessageEventStream | Promise<AssistantMessageEventStream>;
@@ -142,11 +143,14 @@ function createRetryingStream(
 				const buffered: BufferedRecord[] = [];
 				let forwarding = false;
 				let retry = false;
+				// Held-back events reach the loop's own count only at the end, so they are counted here as they arrive.
+				const noteEmptyThinking = watchEmptyThinking();
 				const events = assistantEvents(stream, (progress) => {
 					if (forwarding) pushAssistantProgress(outerStream, progress);
 					else buffered.push({ progress });
 				});
 				for await (const event of events) {
+					noteEmptyThinking(event);
 					if (event.type === "done") {
 						const emptyToolUse = isEmptyToolUse(event.message);
 						if (isEmptyStop(event.message, policy) || emptyToolUse) {

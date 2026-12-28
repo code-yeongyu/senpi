@@ -1,3 +1,76 @@
+## 2026-12-22 - The credential change model has registered faults (senpi#6511)
+
+### What changed
+
+- `scripts/check-tla-mutations.mjs`: faults of the new `credential-change-visibility` model.
+
+### Why
+
+- The model states when an open session must see a saved or removed sign-in and that a running turn is never cut.
+
+### Why an extension could not handle it
+
+- It checks a repository specification.
+
+### Expected merge conflict zones
+
+- LOW: the fault table before the manifest is read.
+
+## 2026-12-27 - A release page waits until npm serves the file
+
+### What changed
+
+- `scripts/release-finalize.mjs`: `npmServes` reads the readback job of the publish run; the draft is published only when it succeeded.
+
+### Why
+
+- The build side published v2026.12.26-8's page 16 minutes before the npm file could be downloaded.
+
+### Why an extension could not handle it
+
+- This is repository release tooling.
+
+### Expected merge conflict zones
+
+- LOW: `finalizeDecision` and `main` in `release-finalize.mjs`.
+
+## 2026-12-26 - A model check gets 300 seconds and its failure is named
+
+### What changed
+
+- `scripts/ci/review-evidence.mjs`: 300 instead of 120 seconds per model, `--model-time-limit-ms` for the test, and one log line with the reason per failed model.
+
+### Why
+
+- `shell-resolve` grew with #9803 and ran into the limit on slow machines. The log didn't say which model or why.
+
+### Why an extension could not handle it
+
+- This is repository CI.
+
+### Expected merge conflict zones
+
+- LOW: `runSingleTlaModelViaNode` and the end of `main`.
+
+## 2026-12-26 - The TLA fault script checks the Windows job models (senpi#9474, senpi#9480)
+
+### What changed
+
+- `scripts/check-tla-mutations.mjs`: faults for `windows-job-start`, `windows-session-quit` and the extended `windows-stop-report`.
+- `scripts/realm-census.json`: two module values of `packages/pty`, a constant list and the helpers that failed to start.
+
+### Why
+
+- The script refuses a model without faults.
+
+### Why an extension could not handle it
+
+- These are repository validation files.
+
+### Expected merge conflict zones
+
+- NONE: the files are fork-only.
+
 ## 2026-12-26 - Two TLA models get a fault for each rule (senpi#9421)
 
 ### What changed

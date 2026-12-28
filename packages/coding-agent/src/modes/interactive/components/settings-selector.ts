@@ -48,7 +48,7 @@ const THINKING_DESCRIPTIONS: Record<ThinkingLevel, string> = {
 	high: "Deep reasoning (~16k tokens)",
 	xhigh: "Extended reasoning (~32k tokens or native xhigh effort)",
 	max: "Maximum reasoning",
-	persistent: "Persistent reasoning for long-running requests",
+	persistent: "Runs as max until persistent mode is supported",
 };
 
 const DEFAULT_PROJECT_TRUST_LABELS: Record<DefaultProjectTrust, string> = {

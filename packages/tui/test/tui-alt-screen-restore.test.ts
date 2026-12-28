@@ -56,7 +56,7 @@ it("returns the terminal to the shell exactly once when the fullscreen exit tran
 	regular.addChild(new Text("regular document", 0, 0));
 	try {
 		await terminal.frame(() => regular.start());
-		assert.deepEqual(terminal.getViewport().slice(0, 2), ["shell sentinel", "regular document".padEnd(40)]);
+		assert.deepEqual(terminal.getViewport().slice(0, 2), ["shell sentinel", "regular document"]);
 	} finally {
 		regular.stop();
 	}

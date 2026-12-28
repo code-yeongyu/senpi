@@ -20,7 +20,7 @@ Senpi has two summarization mechanisms:
 | Compaction | Context exceeds threshold, or `/compact` | Summarize old messages to free up context |
 | Branch summarization | `/tree` navigation | Preserve context when switching branches |
 
-Both use the same structured summary format and track file operations cumulatively. Compaction and branch-summary requests use fresh routing session IDs and, where supported by the provider, disable prompt-cache writes because these one-off prompts are unlikely to be reused.
+Both use the same structured summary format and track file operations cumulatively. A compaction first asks for the summary on top of the conversation, sent as the next turn would send it, so that request reads the conversation from the prompt cache. This applies on a Claude subscription, the Anthropic API and Chat Completions providers. Compaction sends a separate request that cannot read that cache on every other provider, with a configured summary model, for an append-only compaction, when the context has no room for the answer, when the turn's own requests have already lost old tool output or messages (possible past half of the context window, except on a Claude subscription), when no message can mark where the summary ends, and when the first request gave no usable summary. An answer that is empty or calls a tool, or two paid requests in a row that failed, also ends the first requests for that model in the session. Branch summaries always use a separate request.
 
 ## Compaction
 

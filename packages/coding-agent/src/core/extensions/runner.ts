@@ -33,6 +33,7 @@ import type { ModelRegistry } from "../model-registry.ts";
 import type { ScopedModel } from "../model-resolver.ts";
 import { bindQuestionInput } from "../question-input.ts";
 import { grantHolds, SESSION_GRANT } from "../session-grants.ts";
+import { messageEdited } from "../message-facts.ts";
 import type { ReadonlySessionManager, SessionManager } from "../session-manager.ts";
 import {
 	DEFAULT_EXTENSION_EVENT_HANDLER_TIMEOUT_MS,
@@ -810,6 +811,7 @@ export class ExtensionRunner {
 	private getSystemPromptOptionsFn: () => BuildSystemPromptOptions = () => ({ cwd: this.cwd });
 	private readonly sessionlessBoundMembers = new Set<string>();
 	private getPromptCachePrefixRequestFn: ExtensionContextActions["getPromptCachePrefixRequest"] = undefined;
+	private streamConversationForkFn: ExtensionContextActions["streamConversationFork"] = undefined;
 	private onUserActivityFn: ExtensionContextActions["onUserActivity"];
 	private getAgentDirFn: () => string = () => getAgentDir();
 	private getInstructionScopeFn: (() => InstructionScope) | undefined;
@@ -1091,6 +1093,7 @@ export class ExtensionRunner {
 		this.getInstructionScopeFn = contextActions.getInstructionScope;
 		this.getSystemPromptOptionsFn = contextActions.getSystemPromptOptions ?? (() => ({ cwd: this.cwd }));
 		this.getPromptCachePrefixRequestFn = contextActions.getPromptCachePrefixRequest;
+		this.streamConversationForkFn = contextActions.streamConversationFork;
 		this.onUserActivityFn = contextActions.onUserActivity;
 		this.executeToolFn = contextActions.executeTool;
 		this.sessionToolFor = contextActions.executeSessionTool;
@@ -2262,6 +2265,10 @@ export class ExtensionRunner {
 				if (build === undefined) return { status: "skipped", reason: "the host builds no prompt-cache prefix" };
 				return await build(options);
 			},
+			get streamConversationFork() {
+				runner.assertActive();
+				return runner.streamConversationForkFn;
+			},
 			beginCompaction: (options) => {
 				runner.assertActive();
 				compactionSignal = runner.beginCompactionFn?.(options);
@@ -2816,6 +2823,8 @@ export class ExtensionRunner {
 			},
 			settle: (index, outcome) => {
 				const { path } = entryAt(entries, index);
+				// The handler was handed the message itself, so it may have edited it in place.
+				messageEdited(currentMessage);
 				if (!outcome.ok) {
 					this.reportHandlerFailure(path, "message_end", outcome.error);
 					return;

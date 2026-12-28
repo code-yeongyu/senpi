@@ -1,3 +1,118 @@
+## 2026-12-28 - A content filter stop is marked as a refusal on every route (senpi#9570)
+
+### What changed
+
+- `packages/ai/src/api/openai-completions.ts`, `openai-responses-shared.ts`, `google-generative-ai.ts`, `google-vertex.ts`, `bedrock-converse-stream.ts`: a stop reason that names the provider's policy sets `stopDetails: { type: "refusal" }`.
+- `packages/ai/src/utils/stop-details.ts`: `policyStopDetails()` holds those stop reasons. `isClassifierRefusal()` also reads them from a recorded message, so older sessions recover.
+
+### Why
+
+- Only the Anthropic routes marked a refusal. On the others the turn moved to a fallback model and the refused input stayed in the conversation.
+
+### Why an extension could not handle it
+
+- The stop reason is mapped inside the provider adapters.
+
+### Expected merge conflict zones
+
+- LOW: the lines that set `rawStopReason` in each adapter.
+
+## 2026-12-25 - Bundled providers are registered as loaders (senpi#9887)
+
+### What changed
+
+- `packages/ai/src/api/bedrock-converse-stream.lazy.ts`, `packages/ai/src/api/cursor-agent.lazy.ts`, `packages/ai/src/api/devin-agent.lazy.ts`: `setBedrockProviderModule()`, `setCursorAgentProviderModule()` and `setDevinAgentProviderModule()` also take a function that loads the module, run by the first use. Passing the module itself works as before.
+
+### Why
+
+- Registering a loaded module made every start of the compiled binary evaluate the AWS SDK and the Cursor and Devin transports.
+
+### Why an extension could not handle it
+
+- The provider modules load below the extension API.
+
+### Expected merge conflict zones
+
+- MEDIUM: `setBedrockProviderModule()`; upstream takes only the module.
+
+## 2026-12-25 - `pi-messages` leaves out a user message's `repeatableText` (senpi#9713)
+
+### What changed
+
+- `packages/ai/src/api/pi-messages.ts`: `withoutRequestHints` removes `details.repeatableText` from user messages, next to `retainedAnswers`.
+
+### Why
+
+- A converted cell notice now carries the declaration. This adapter forwards messages as they are, and the hint is not part of the wire.
+
+### Why an extension could not handle it
+
+- The adapter builds the request body.
+
+### Expected merge conflict zones
+
+- LOW: `withoutRequestHints` in `pi-messages.ts`.
+
+## 2026-12-27 - Claude on Bedrock drops or recovers from thinking bound elsewhere (senpi#9829)
+
+### What changed
+
+- `bedrock-converse-stream.ts`: requests that replay signed thinking send `block_binding` and its beta; a refusal is retried once through `ThinkingBindingRecovery`.
+- `anthropic-thinking-binding.ts`: `isThinkingBindingControlRefusedText` for errors without a `status`; the beta's name moved here from `anthropic-messages.ts`.
+
+### Why
+
+- senpi#5587 was cured for `anthropic-messages` only.
+
+### Why an extension could not handle it
+
+- An extension can add the setting, but not the retry inside the provider's request.
+
+### Expected merge conflict zones
+
+- MEDIUM: the request loop and `buildAdditionalModelRequestFields` in `bedrock-converse-stream.ts`.
+
+## 2026-12-26 - A failed Responses reply keeps its reported usage (senpi#7686)
+
+### What changed
+
+- `openai-responses-shared.ts`: `recordResponsesUsage` holds the usage and cost step of a finished response; `response.failed` uses it too.
+- `openai-codex-responses.ts`: the same for Codex; `codexPricing` gives both calls one set of pricing rules.
+
+### Why
+
+- The backend reports what a failed reply used, and it was saved as zero.
+
+### Why an extension could not handle it
+
+- The event is consumed inside the provider.
+
+### Expected merge conflict zones
+
+- MEDIUM: `finalizeResponse` in `processResponsesStream`; LOW: `mapCodexEvents`.
+
+## 2026-11-30 - OpenAI completions replays Google tool-call signatures
+
+### What changed
+
+- `packages/ai/src/api/openai-completions.ts`: capture and replay `extra_content.google.thought_signature` separately from legacy signatures and encrypted reasoning details.
+- `packages/ai/src/api/transform-messages.ts`: strip the new signature outside same-model Chat Completions replay.
+
+### Why
+
+- `packages/ai/src/api/openai-completions.ts`: Google-backed gateways can require the exact signature field they sent when continuing after a tool result.
+- `packages/ai/src/api/transform-messages.ts`: provider replay state must not carry over to another model or API.
+
+### Why an extension could not handle it
+
+- `packages/ai/src/api/openai-completions.ts`: the adapter owns both the incoming tool-call deltas and the outgoing tool-call serialization.
+- `packages/ai/src/api/transform-messages.ts`: this shared transform owns cross-model replay isolation.
+
+### Expected merge conflict zones
+
+- `packages/ai/src/api/openai-completions.ts`: tool-call delta capture and same-model signature replay.
+- `packages/ai/src/api/transform-messages.ts`: signature removal when normalizing tool calls.
+
 ## 2026-11-25 - Gemini MALFORMED_RESPONSE is an error stop, not an unhandled one (senpi#7437, senpi#7436)
 
 ### What changed

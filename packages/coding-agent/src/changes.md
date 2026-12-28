@@ -1,3 +1,113 @@
+## 2026-12-25 - `SessionSwitchFailedEvent` is exported (senpi#9890)
+
+### What changed
+
+- `packages/coding-agent/src/index.ts`: exports the event type.
+
+### Why
+
+- Extensions type their handlers with it.
+
+### Why an extension could not handle it
+
+- It is the package's public entry.
+
+### Expected merge conflict zones
+
+- LOW: the list of exported event types.
+
+## 2026-12-25 - Extensions get an estimate that always reads its message (senpi#9886)
+
+### What changed
+
+- `packages/coding-agent/src/index.ts`: the exported `estimateTokens` is the plain reading, not the one core keeps with the message.
+
+### Why
+
+- An extension may edit its own messages freely, without saying so.
+
+### Why an extension could not handle it
+
+- It is the public export.
+
+### Expected merge conflict zones
+
+- LOW: one export line.
+
+## 2026-12-25 - The binary registers provider loaders (senpi#9887)
+
+### What changed
+
+- `packages/coding-agent/src/bun/runtime-modules.ts`: `registerBunRuntimeModules()` passes loaders for Bedrock, Cursor and Devin.
+
+### Why
+
+- Loading them took about 62 ms of every start.
+
+### Why an extension could not handle it
+
+- It runs before the CLI graph is imported.
+
+### Expected merge conflict zones
+
+- LOW: `registerBunRuntimeModules()`.
+
+## 2026-12-27 - The menus say that persistent runs as max (senpi#9839)
+
+### What changed
+
+- `packages/coding-agent/src/experimental/services/slash-commands-provider.ts`: the description of the `persistent` level.
+
+### Why
+
+- It promised persistent reasoning, which the request does not turn on yet (senpi#9837).
+
+### Why an extension could not handle it
+
+- The descriptions are part of these files.
+
+### Expected merge conflict zones
+
+- LOW: the one line of the `persistent` description.
+
+## 2026-12-25 - `RepeatableText` is exported (senpi#9713)
+
+### What changed
+
+- `packages/coding-agent/src/index.ts`: exports the type `RepeatableText`.
+
+### Why
+
+- The codemode package declares repeatable text and shares the type.
+
+### Why an extension could not handle it
+
+- The package entry point decides what extensions can import.
+
+### Expected merge conflict zones
+
+- LOW: the `core/messages.ts` export line in `index.ts`.
+
+## 2026-11-18 - Claude account selection can break weekly-reset ties (#6970)
+
+### What changed
+
+- `packages/coding-agent/docs/providers.md`: document the opt-in `anthropicSubscriptionProvider.weeklyResetTieBreak` setting and its deterministic first-two swap guards.
+- `packages/coding-agent/src/core/subscription-limits/limit-store.ts`, `src/core/credential-pool/selection-order.ts`, and `src/core/extensions/builtin/anthropic-subscription/`: add and wire the guarded weekly-reset tie-break for new Claude sessions, tracking freshness per retained usage window so a partial short-window event cannot refresh stale weekly data.
+- `packages/coding-agent/test/suite/regressions/claude-weekly-reset-tie-break.test.ts` (new): add deterministic setting, selection, and partial-window freshness coverage with an injected clock.
+
+### Why
+
+- New sessions can consume similarly loaded weekly allowance that will reset soon while existing affinity, pins, stored order, and blocked-account behavior remain unchanged.
+
+### Why an extension could not handle it
+
+- The account pool and the Claude subscription provider own this policy before normal extension hooks run.
+
+### Expected merge conflict zones
+
+- LOW: the Claude account-strategy documentation and option assembly.
+
 ## 2026-12-25 - Install type from omo's marker, shell content checked once per install (senpi#9560)
 
 ### What changed

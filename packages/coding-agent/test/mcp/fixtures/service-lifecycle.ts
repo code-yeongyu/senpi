@@ -57,8 +57,9 @@ export async function attach(
 	root: TestRoot,
 	reason: "startup" | "reload" | "new",
 	projectTrusted = true,
+	pi: FakePi = fakePi(),
 ): Promise<void> {
-	await service.attachSession(sessionStart(reason), contextFor(root, projectTrusted), fakePi(), {
+	await service.attachSession(sessionStart(reason), contextFor(root, projectTrusted), pi, {
 		agentDir: root.agentDir,
 	});
 }

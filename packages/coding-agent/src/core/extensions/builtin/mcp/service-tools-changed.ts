@@ -93,8 +93,9 @@ export async function refreshMcpToolsOnListChanged(
 		const refreshed = lease ? await lease.catalog() : connectOnly ? undefined : await collect();
 		if (!ownsCatalog()) return;
 		const catalog = await collectToolCatalog(entry.name, entry.connection, serverConfig, {
-			// Lease catalogs can be memoized. Only a private collection guarantees a live tools/list here.
-			listedTools: lease ? undefined : refreshed?.tools,
+			// The change dropped the shared connection's list before any lease heard of it, so what a lease reads here was
+			// listed after the change, once for all of them (oh-my-openagent#18050).
+			listedTools: refreshed?.tools,
 			agentDir: entry.agentDir,
 			outputGuard: config.settings.outputGuard,
 		});

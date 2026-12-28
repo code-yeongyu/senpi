@@ -74,6 +74,25 @@ export async function writeStopIntent(
 	}
 }
 
+/**
+ * Writes the intent of a stop that may still be refused, and returns how to take it back: what was there before returns,
+ * and an intent somebody else has written since stays.
+ */
+export async function announceStopIntent(
+	generation: HostGenerationPaths,
+	intent: HostStopIntent,
+): Promise<() => Promise<void>> {
+	const previous = await readJsonObject(generation.stopIntentFile);
+	await writeStopIntent(generation, intent);
+	return async () => {
+		const current = parseStopIntent((await readJsonObject(generation.stopIntentFile)) ?? {});
+		if (current?.sender.pid !== intent.sender.pid || current.at !== intent.at || current.reason !== intent.reason)
+			return;
+		if (previous === undefined) await clearStopIntent(generation);
+		else await writeJsonAtomic(generation.stopIntentFile, previous).catch(() => undefined);
+	};
+}
+
 /** This generation's own intent while it is fresh; a stale one is removed and reads as none. */
 export async function readStopIntent(
 	generation: HostGenerationPaths,
@@ -167,12 +186,14 @@ export interface HostDrainRequest {
 	readonly at: string;
 	/** Distinguishes one request from the next; a watcher delivers each nonce once. */
 	readonly nonce: string;
+	/** A hard stop instead of a drain: asked only of a generation whose watch says it `stops` (senpi#8595). */
+	readonly stop?: true;
 }
 
 /** Records a drain request for whoever polls `file`. Atomic: a reader sees no request or a whole one. */
 export async function writeDrainRequest(
 	file: string,
-	request: { readonly sender: HostStopSender; readonly reason: string },
+	request: { readonly sender: HostStopSender; readonly reason: string; readonly stop?: true },
 ): Promise<void> {
 	const record: HostDrainRequest = { ...request, at: new Date().toISOString(), nonce: randomUUID() };
 	await writeJsonAtomic(file, record);
@@ -270,6 +291,7 @@ export async function readDrainRequest(file: string): Promise<HostDrainRequest |
 		reason: raw.reason,
 		at: raw.at,
 		nonce: raw.nonce,
+		...(raw.stop === true ? { stop: true } : {}),
 	};
 }
 
@@ -286,6 +308,8 @@ export interface HostDrainWatch {
 	readonly pid: number;
 	/** The generation writes `drain-held.json` once a drain holds its sessions, so an asker can wait for it. */
 	readonly reportsHeld?: boolean;
+	/** The supervisor also takes a hard stop as a request. An older one would drain on it, so it is never sent there. */
+	readonly stops?: boolean;
 }
 
 export async function writeDrainWatch(file: string, watch: HostDrainWatch): Promise<void> {
@@ -300,7 +324,11 @@ export async function readDrainWatch(file: string): Promise<HostDrainWatch | und
 		const parsed: unknown = JSON.parse(raw);
 		const pid = typeof parsed === "object" && parsed !== null ? Reflect.get(parsed, "pid") : undefined;
 		if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) return undefined;
-		return { pid, reportsHeld: Reflect.get(Object(parsed), "reportsHeld") === true };
+		return {
+			pid,
+			reportsHeld: Reflect.get(Object(parsed), "reportsHeld") === true,
+			stops: Reflect.get(Object(parsed), "stops") === true,
+		};
 	} catch {
 		return undefined;
 	}

@@ -1,3 +1,57 @@
+## 2026-12-27 - The error of an ended empty reply is retryable (oh-my-openagent#18035)
+
+### What changed
+
+- `packages/ai/src/utils/retry.ts`, `packages/ai/src/utils/empty-response-errors.ts`: `MAX_EMPTY_THINKING_BLOCKS` and `EMPTY_THINKING_RUN_ERROR`; the classifier retries it.
+
+### Why
+
+- A second attempt usually answers.
+
+### Why an extension could not handle it
+
+- The classifier is shared by every retry path.
+
+### Expected merge conflict zones
+
+- LOW: the list of retryable texts.
+
+## 2026-12-27 - A refused forced tool choice is recognised with an article (senpi#9834)
+
+### What changed
+
+- `tool-choice-fallback.ts`: `isForcedToolChoiceUnsupportedError` also matches "does not support a forced tool_choice".
+
+### Why
+
+- A proxy words its refusal that way, so the request was never retried without `tool_choice`.
+
+### Why an extension could not handle it
+
+- The refusal is read and retried inside the provider.
+
+### Expected merge conflict zones
+
+- LOW: the patterns in `isForcedToolChoiceUnsupportedError`.
+
+## 2026-11-30 - Preserve the Chat Completions Google signature in assistant frames
+
+### What changed
+
+- `packages/ai/src/utils/assistant-message-frame.ts`: keep the separate signature in tool start and end frames and apply the authoritative end value during recovery.
+
+### Why
+
+- `packages/ai/src/utils/assistant-message-frame.ts`: restoring a tool call from progress frames must not lose the signature, including when it arrived late.
+
+### Why an extension could not handle it
+
+- `packages/ai/src/utils/assistant-message-frame.ts`: the frame codec controls which tool-call fields survive recovery.
+
+### Expected merge conflict zones
+
+- `packages/ai/src/utils/assistant-message-frame.ts`: tool-call frame encoding and reduction.
+
 ## 2026-11-25 - Gemini MALFORMED_RESPONSE is retried (senpi#7437, senpi#7436)
 
 ### What changed

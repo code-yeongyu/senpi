@@ -1,3 +1,43 @@
+## 2026-12-26 - A sign-in whose token response names no scope keeps its identity (senpi#9390)
+
+### What changed
+
+- `auth/oauth-grant.ts`, `auth/token-store.ts`, `auth/oauth-refresh.ts`: a sign-in whose response names no scope is proven with `scope: null`. A refresh only carries that on from a proven predecessor; a malformed scope gets no proof, as before.
+- `expose/register.ts`: a refused call returns `isError: true`.
+
+### Why
+
+- Without a proof every renewal counted as a new grant, so each other session on the same sign-in had its next call refused.
+
+### Why an extension could not handle it
+
+- This is the built-in MCP extension itself.
+
+### Expected merge conflict zones
+
+- LOW: `withGrantAuthorization`, `validGrantProof`, and the refused branch of `executeMcpCatalogEntry`.
+
+## 2026-11-11 - Route /mcp test, exposure status and the tools menu through the tolerant list path (senpi#6407)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/commands.ts`: `testServer` lists tools through `listMcpTools` instead of the SDK's strict `client.listTools`.
+- `packages/coding-agent/src/core/extensions/builtin/mcp/expose/status.ts`: `getMcpServerExposureStatus` lists tools through `listMcpTools`.
+- `packages/coding-agent/src/core/extensions/builtin/mcp/manager.ts`: the "Tools of <name>" menu lists tools through `listMcpTools`.
+- `packages/coding-agent/src/core/extensions/builtin/mcp/cli-list.ts`: `senpi mcp list` lists tools through `listMcpTools`.
+
+### Why
+
+- Modern servers negotiating 2026-07-28 (observed live: GitHub's remote MCP server) serve `outputSchema` values the SDK's legacy `ListToolsResultSchema` rejects - type arrays such as `["object","null"]` and type-less bare `oneOf` (31 of 46 GitHub tools at filing time). The strict helper failed the whole listing, so `/mcp test` reported "Server returned an unsupported or invalid result type/shape.", the exposure status silently degraded to `toolCount: null`, and the tools menu failed. The catalog path has parsed these shapes through `listModernTools` since senpi#4191; `listMcpTools` routes legacy clients to the SDK helper, so non-modern servers are unaffected.
+
+### Why an extension could not handle it
+
+- The three routes are the builtin MCP client's own command, status and manager surfaces; the era-aware tool contract lives in `tool-client.ts`.
+
+### Expected merge conflict zones
+
+- LOW: single call-site swaps plus one import in `commands.ts`, `expose/status.ts`, and `manager.ts`.
+
 ## 2026-12-25 - taskkill starts by its full path (senpi#9446)
 
 ### What changed
