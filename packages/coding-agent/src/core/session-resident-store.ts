@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { mkdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFile, mkdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { messageEdited } from "./message-facts.ts";
 import type { SessionEntryPager } from "./session-entry-file.ts";
@@ -13,6 +13,29 @@ const DEFAULT_RESIDENT_STRING_BUDGET_BYTES = 64 * 1024 * 1024;
 export const RESIDENT_STRING_PREFIX = "\u0000senpi-resident-string:v1:";
 /** Marks a token id as a page of the opened file (senpi#3968); the store's own ids are SHA-256 hex and never hold it. */
 export const PAGE_ID_MARK = "@";
+const BLOB_HEAD = '{"v":1,"text":"';
+const BLOB_TAIL = '"}';
+/** Text that JSON writes between quotes as it is: base64, which is what megabyte-sized blobs hold. */
+const NEEDS_NO_ESCAPE = /^[\w+/=-]*$/;
+
+/**
+ * The pieces of a blob's envelope, `JSON.stringify({ v: 1, text })`. A text that needs no escaping is written between
+ * the envelope's two ends as it is: serializing it first copied every screenshot once more on its way to disk.
+ */
+function blobEnvelope(text: string): readonly string[] {
+	return NEEDS_NO_ESCAPE.test(text) ? [BLOB_HEAD, text, BLOB_TAIL] : [JSON.stringify({ v: 1, text })];
+}
+
+/** The text of an envelope; undefined when it holds none. Throws on a file that is not an envelope. */
+function blobText(content: string): string | undefined {
+	if (content.startsWith(BLOB_HEAD) && content.endsWith(BLOB_TAIL)) {
+		const text = content.slice(BLOB_HEAD.length, content.length - BLOB_TAIL.length);
+		if (NEEDS_NO_ESCAPE.test(text)) return text;
+	}
+	const parsed = JSON.parse(content) as { text?: unknown };
+	return typeof parsed.text === "string" ? parsed.text : undefined;
+}
+
 const PAGED_BODY_READ_ERROR =
 	"A paged session body can only be read through an awaited SessionManager read (senpi#3968)";
 /** No owner tokenizes a shorter string, so `restore` does not hash it. */
@@ -459,7 +482,9 @@ export class ResidentStringStore {
 			if (!existsSync(final)) {
 				// Blobs are JSON envelopes so a truncated or mangled file fails the read
 				// below and falls back to JSONL recovery instead of hydrating garbage.
-				writeFileSync(temp, JSON.stringify({ v: 1, text }), "utf8");
+				const [first = "", ...rest] = blobEnvelope(text);
+				writeFileSync(temp, first, "utf8");
+				for (const piece of rest) appendFileSync(temp, piece, "utf8");
 				renameSync(temp, final);
 			}
 		} catch {
@@ -485,7 +510,9 @@ export class ResidentStringStore {
 		}
 		const temp = `${final}.${process.pid}-${++this.spillSequence}.tmp`;
 		try {
-			await writeFile(temp, JSON.stringify({ v: 1, text }), "utf8");
+			const [first = "", ...rest] = blobEnvelope(text);
+			await writeFile(temp, first, "utf8");
+			for (const piece of rest) await appendFile(temp, piece, "utf8");
 			await rename(temp, final);
 			return true;
 		} catch {
@@ -501,10 +528,8 @@ export class ResidentStringStore {
 		}
 		const file = join(dir, `${id}.blob`);
 		try {
-			const parsed = JSON.parse(readFileSync(file, "utf8")) as { text?: unknown };
-			if (typeof parsed.text === "string") {
-				return parsed.text;
-			}
+			const text = blobText(readFileSync(file, "utf8"));
+			if (text !== undefined) return text;
 		} catch {}
 		// The blob is missing or unusable. Drop whatever is there so the next eviction
 		// of this content writes a readable blob instead of skipping over a broken one.

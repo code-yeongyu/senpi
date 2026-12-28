@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -244,6 +244,33 @@ describe("ResidentStringStore", () => {
 			const token = store.externalize(text);
 			expect(store.materialize(token)).toBe(text);
 			expect(store.stats().evictedCount).toBe(0);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("writes every blob as the JSON envelope, byte for byte, and reads each text back", async () => {
+		const dir = tempDir("resident-store-envelope-");
+		const blobs = join(dir, "blobs");
+		try {
+			const texts = [
+				"iVBORw0KGgo+/=_-".repeat(3 * KB),
+				'{"v":1,"text":"quoted \\ \n 한글"}'.repeat(2 * KB),
+				`${"A".repeat(40 * KB)}"}`,
+			];
+			for (const spill of ["sync", "async"] as const) {
+				const store = new ResidentStringStore({ maxBytes: 512 * KB, blobsDir: () => join(blobs, spill) });
+				const tokens = texts.map((text) => store.externalize(text));
+				const ids = tokens.map((token) => token.slice(RESIDENT_STRING_PREFIX.length));
+				if (spill === "sync") store.spillResident();
+				else await store.spillResidentAsync(new Set(ids));
+
+				for (const [index, id] of ids.entries()) {
+					const written = readFileSync(join(blobs, spill, `${id}.blob`), "utf8");
+					expect(written === JSON.stringify({ v: 1, text: texts[index] }), `${spill} blob ${index}`).toBe(true);
+					expect(store.materialize(tokens[index]) === texts[index], `${spill} text ${index}`).toBe(true);
+				}
+			}
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
