@@ -124,11 +124,12 @@ describe("queued person input is decided from the entries queued now (senpi#3863
 	});
 
 	it.each([
-		["a person's answer", "person" as const, true],
-		["an extension's message", "extension" as const, false],
-	])(
-		"tags %s that the sendUserMessage fallback queues after prompt() rejected: %s",
-		async (_label, inputOrigin, person) => {
+		["a person's answer", "followUp", "person", true],
+		["a person's answer", "steer", "person", true],
+		["an extension's message", "followUp", "extension", false],
+	] as const)(
+		"tags %s in the %s queue when sendUserMessage falls back after prompt rejects",
+		async (_label, deliverAs, inputOrigin, person) => {
 			const { harness, release, done } = await heldTurn();
 			harnesses.push(harness);
 			const session = harness.session;
@@ -138,16 +139,14 @@ describe("queued person input is decided from the entries queued now (senpi#3863
 				throw new Error("rejected before a disposition");
 			};
 
-			const failure = await session
-				.sendUserMessage("my answer", { deliverAs: "followUp" }, undefined, inputOrigin)
-				.then(
-					() => undefined,
-					(error: unknown) => error,
-				);
+			const failure = await session.sendUserMessage("my answer", { deliverAs }, undefined, inputOrigin).then(
+				() => undefined,
+				(error: unknown) => error,
+			);
 			expect(failure).toBeInstanceOf(Error);
 			expect((failure as Error).message).toBe("rejected before a disposition");
 
-			expect(session.pendingMessageCount).toBeGreaterThan(0);
+			expect(session.getQueuedInputs()).toMatchObject([{ mode: deliverAs }]);
 			expect(session.hasQueuedPersonInput).toBe(person);
 			release();
 			await done;

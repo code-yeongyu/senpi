@@ -13,8 +13,7 @@ const SEGMENT_RESET = "\x1b[0m\x1b]8;;\x07";
 const STABLE_BOTTOM_ROWS = ["BOTTOM_SENTINEL_A", "BOTTOM_SENTINEL_B", "BOTTOM_SENTINEL_C"] as const;
 const PRE_CHANGE_TAIL_MUTATE_FALLBACK_BYTES = 430;
 const PURE_APPEND_GOLDEN =
-	`${FRAME_BEGIN}\x1b[1;5r\x1b[5;1H\n\x1b[r` +
-	`\x1b[5;1H${ROW_CLEAR}${SEGMENT_RESET}append 1${SEGMENT_RESET}${FRAME_END}`;
+	`${FRAME_BEGIN}\x1b[1;5r\x1b[5;1H\n\x1b[r` + `\x1b[5;1H${ROW_CLEAR}${SEGMENT_RESET}append 1${FRAME_END}`;
 
 class LoggingVirtualTerminal extends VirtualTerminal {
 	private writes: string[] = [];

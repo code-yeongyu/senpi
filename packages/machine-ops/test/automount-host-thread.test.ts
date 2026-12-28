@@ -1,8 +1,9 @@
 import type { ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	answerAutomountTriggersFrom,
+	type AutomountTriggerAnswers,
 	automountTriggerPath,
 	automountTriggerPathSync,
 	defaultTriggerView,
@@ -95,6 +96,52 @@ describe("automountTriggerPathSync before and after the first mount-table read",
 			expect.objectContaining({ code: UNMOUNTED_AUTOMOUNT, path: "/automount-home/alice/x" }),
 		);
 		expect(() => refuseUnmountedAutomountPath("/srv/x")).not.toThrow();
+	});
+
+	it("keeps a caller's answers per view, so a view read since answers afresh", async () => {
+		// Given answers a caller keeps, and a view where alice's home has not mounted
+		let view = homeView;
+		restores.push(answerAutomountTriggersFrom(async () => view, {}, { platform: "darwin" }));
+		await automountTriggerPath("/");
+		const answers: AutomountTriggerAnswers = new WeakMap();
+		const whileUnmounted = automountTriggerPathSync("/automount-home/alice/x", answers);
+
+		// When her home mounts and the view is read again
+		view = { ...homeView, mounts: [...homeView.mounts, { mountPoint: "/automount-home/alice", type: "nfs" }] };
+		await automountTriggerPath("/automount-home/alice/x");
+
+		// Then the same answers give the new view's answer, not the one kept for the old view
+		expect([whileUnmounted, automountTriggerPathSync("/automount-home/alice/x", answers)]).toEqual([
+			"/automount-home/alice/x",
+			undefined,
+		]);
+	});
+
+	it("starts a background re-read only once the view is older than the maximum age", () => {
+		// Given a mount table whose reads are counted, on a pinned clock
+		let reads = 0;
+		restores.push(
+			answerAutomountTriggersFrom(
+				async () => {
+					reads += 1;
+					return homeView;
+				},
+				{},
+				{ platform: "darwin" },
+			),
+		);
+		let now = 1_000_000;
+		const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+		restores.push(() => clock.mockRestore());
+
+		// When the synchronous check runs again and again within the minute, then once past it
+		for (let check = 0; check < 5; check += 1) automountTriggerPathSync("/automount-home/alice/x");
+		const readsWithinTheMinute = reads;
+		now += 60_001;
+		automountTriggerPathSync("/automount-home/alice/x");
+
+		// Then only the first check and the one past the minute started a read
+		expect([readsWithinTheMinute, reads]).toEqual([1, 2]);
 	});
 });
 

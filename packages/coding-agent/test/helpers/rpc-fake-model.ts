@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { createServer, type ServerResponse } from "node:http";
 import { listenOnQaPort } from "./qa-port.ts";
 
@@ -17,6 +18,7 @@ export interface FakeModelRequest {
 }
 
 export interface FakeModelServer {
+	/** The server's own base URL. Its path tells this server's clients from a stray one of an earlier server on the port. */
 	readonly origin: string;
 	readonly requests: readonly FakeModelRequest[];
 	/**
@@ -117,8 +119,12 @@ function hasToolResult(body: unknown): boolean {
 	);
 }
 
-// A prompt containing "tool-call-read" gets one `read` call on `probe.txt`, then plain text once its result is back.
-function writeAnthropicToolUseSse(res: ServerResponse, model: string): void {
+interface ToolCall {
+	readonly name: string;
+	readonly input: Record<string, unknown>;
+}
+
+function writeAnthropicToolUseSse(res: ServerResponse, model: string, call: ToolCall): void {
 	res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
 	const send = (event: string, data: Record<string, unknown>) => {
 		res.write(`event: ${event}\n`);
@@ -138,11 +144,11 @@ function writeAnthropicToolUseSse(res: ServerResponse, model: string): void {
 	});
 	send("content_block_start", {
 		index: 0,
-		content_block: { type: "tool_use", id: "toolu_fake_read", name: "read", input: {} },
+		content_block: { type: "tool_use", id: `toolu_fake_${call.name}`, name: call.name, input: {} },
 	});
 	send("content_block_delta", {
 		index: 0,
-		delta: { type: "input_json_delta", partial_json: JSON.stringify({ path: "probe.txt" }) },
+		delta: { type: "input_json_delta", partial_json: JSON.stringify(call.input) },
 	});
 	send("content_block_stop", { index: 0 });
 	send("message_delta", { delta: { stop_reason: "tool_use", stop_sequence: null }, usage: { output_tokens: 1 } });
@@ -170,6 +176,8 @@ function latestText(body: unknown): string {
 export async function startFakeModelServer(
 	options: {
 		multiDelta?: boolean;
+		/** One tool call before this session's first tool result, then the normal text response. */
+		firstTool?: (request: FakeModelRequest) => ToolCall | undefined;
 		/** Never answer a request whose newest text block contains this text (the turn stays open until close). */
 		holdOnLastMessage?: string;
 		/** Never answer a request this matches (the turn stays open until close or `releaseHeld`). */
@@ -180,7 +188,15 @@ export async function startFakeModelServer(
 	const waiters = new Set<(request: FakeModelRequest) => void>();
 	const held: Array<() => void> = [];
 	let holding = options.holdOnLastMessage !== undefined || options.holdWhen !== undefined;
+	const path = `/${randomUUID()}`;
 	const server = createServer((req, res) => {
+		// A closed server's port can be handed to the next one while a client still retries there (senpi#3781).
+		if (!req.url?.startsWith(`${path}/`)) {
+			req.resume();
+			res.writeHead(404).end();
+			return;
+		}
+		const url = req.url.slice(path.length);
 		const chunks: Buffer[] = [];
 		req.on("data", (chunk: Buffer) => {
 			chunks.push(chunk);
@@ -191,7 +207,7 @@ export async function startFakeModelServer(
 			const model = isRecord(body) && typeof body.model === "string" ? body.model : undefined;
 			const text = requestText(body);
 			const request: FakeModelRequest = {
-				url: req.url,
+				url,
 				model,
 				apiKeyHeader: typeof req.headers["x-api-key"] === "string" ? req.headers["x-api-key"] : undefined,
 				text,
@@ -200,7 +216,7 @@ export async function startFakeModelServer(
 			};
 			requests.push(request);
 			for (const waiter of waiters) waiter(request);
-			if (req.url?.includes("/messages")) {
+			if (url.includes("/messages")) {
 				if (
 					holding &&
 					((options.holdOnLastMessage !== undefined && latestText(body).includes(options.holdOnLastMessage)) ||
@@ -224,21 +240,26 @@ export async function startFakeModelServer(
 					}, Number(holdOpenMs));
 					return;
 				}
-				if (requestText(body).includes("tool-call-read") && !hasToolResult(body)) {
-					writeAnthropicToolUseSse(res, model ?? MOCK_MODEL);
-					return;
+				if (!hasToolResult(body)) {
+					const call =
+						options.firstTool?.(request) ??
+						(text.includes("tool-call-read") ? { name: "read", input: { path: "probe.txt" } } : undefined);
+					if (call) {
+						writeAnthropicToolUseSse(res, model ?? MOCK_MODEL, call);
+						return;
+					}
 				}
 				writeAnthropicSse(res, responseTextFor(body), model ?? MOCK_MODEL, options.multiDelta);
 				return;
 			}
 			res.writeHead(404, { "content-type": "application/json" });
-			res.end(JSON.stringify({ error: { message: `no route: ${req.method ?? "GET"} ${req.url ?? "/"}` } }));
+			res.end(JSON.stringify({ error: { message: `no route: ${req.method ?? "GET"} ${url}` } }));
 		});
 	});
 
 	const port = await listenOnQaPort(server, 18998);
 	return {
-		origin: `http://127.0.0.1:${port}`,
+		origin: `http://127.0.0.1:${port}${path}`,
 		requests,
 		waitForRequest: (match, timeoutMs, signal) => {
 			const seen = requests.find((request, index) => match(request, index));

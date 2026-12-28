@@ -409,7 +409,7 @@ describe("sanitizeProviderErrorMessage", () => {
 			const capture = getAssistantCapture(event);
 			expect(capture).toBeDefined();
 			expect(capture?.message?.errorMessage).toContain("[REDACTED]");
-			expect(capture?.message?.errorCause).toEqual({ type: "model_config", model: "faux/faux-1" });
+			expect(capture?.message?.errorCause).toEqual({ type: "model_config", model: "faux/faux-1", poolEmpty: true });
 			captured.push({ event, capture });
 		}
 		expect(captured).toHaveLength(2);
@@ -439,9 +439,18 @@ describe("sanitizeProviderErrorMessage", () => {
 	it("classifies a model configuration error on the raw text, then keeps only the redacted text", () => {
 		const message = failedMessage(modelNotFound);
 		sanitizeProviderErrorMessage(message);
-		expect(message.errorCause).toEqual({ type: "model_config", model: "faux/faux-1" });
+		expect(message.errorCause).toEqual({ type: "model_config", model: "faux/faux-1", poolEmpty: true });
 		expect(message.errorMessage).toContain("model_not_found");
 		expect(message.errorMessage).not.toContain(secret);
+	});
+
+	// omo#17080: only a proxy's "unknown provider for model" marks an empty credential pool the session may retry.
+	it("marks no empty pool for any other model configuration wording", () => {
+		const message = failedMessage(
+			'404 {"error":{"message":"The model `faux-1` does not exist","code":"model_not_found"}}',
+		);
+		sanitizeProviderErrorMessage(message);
+		expect(message.errorCause).toEqual({ type: "model_config", model: "faux/faux-1" });
 	});
 
 	for (const stopReason of ["aborted", "stop"] as const) {

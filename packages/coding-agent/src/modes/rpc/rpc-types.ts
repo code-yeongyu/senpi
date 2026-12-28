@@ -75,6 +75,7 @@ export {
 } from "./rpc-error-types.ts";
 export type { RpcCommand, RpcInboundRecord } from "./rpc-host-command-types.ts";
 export type { RpcDetachDeferredReason } from "./rpc-host-response-types.ts";
+export type { RpcSessionSpawn, RpcSessionSpawnEvent, RpcSessionSpawnSnapshot } from "./session-spawn-inventory.ts";
 export type { RpcHostRequest, RpcHostResponse, RpcRelocationDueEvent } from "./rpc-relocation-types.ts";
 export type {
 	RpcHostKernelMemory,
@@ -113,10 +114,15 @@ export type {
 	RpcEvalCell,
 	RpcEvalCellSnapshot,
 } from "./rpc-result-types.ts";
-export type { RpcWhenIdle } from "./rpc-session-command-types.ts";
-export { STEER_WHEN_IDLE_CAPABILITY, USER_ACTIVITY_CAPABILITY } from "./rpc-session-command-types.ts";
+export type { RpcTextInputFields, RpcWhenIdle } from "./rpc-session-command-types.ts";
+export {
+	STEER_AS_TEXT_CAPABILITY,
+	STEER_WHEN_IDLE_CAPABILITY,
+	USER_ACTIVITY_CAPABILITY,
+} from "./rpc-session-command-types.ts";
 export type {
 	RpcAccountFailoverEvent,
+	RpcAccountSignInEndingEvent,
 	RpcAuthAccountsChangedEvent,
 	RpcBackgroundSetEvent,
 	RpcExtensionEvent,

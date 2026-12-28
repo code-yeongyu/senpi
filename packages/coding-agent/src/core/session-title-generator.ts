@@ -107,7 +107,9 @@ export async function generateSessionTitle(options: GenerateSessionTitleOptions)
 		response = await requestTitle(options, retryReasoning);
 	}
 	if (response.stopReason === "error") {
-		throw new Error(humanizeProviderError(response.errorMessage ?? "Session title generation failed"));
+		throw new Error(humanizeProviderError(response.errorMessage ?? "Session title generation failed"), {
+			cause: response.errorMessage,
+		});
 	}
 	return parseSessionTitle(response);
 }

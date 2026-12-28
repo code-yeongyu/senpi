@@ -161,6 +161,39 @@ it("publishes successful close only after native exit removes ownership", async 
 	);
 });
 
+it("keeps one terminal reply when a failing worker exits after the explicit close grace", async () => {
+	await using host = await closeFixture();
+	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+	const closing = host.router.handle({ type: "close_session", id: "requested", sessionId: host.sessionId });
+	await vi.advanceTimersByTimeAsync(0);
+	expect(host.registry.peek(host.sessionId)?.closeStarted).toBe(true);
+	host.client.worker.emit("error", new Error("worker-failed-during-close"));
+	await vi.advanceTimersByTimeAsync(100);
+	await host.writer.flush();
+	expect(host.observations).toHaveLength(0);
+	expect(host.registry.size).toBe(1);
+
+	host.client.worker.emit("exit", 1);
+	await Promise.all([closing, host.client.exited]);
+	await host.writer.flush();
+	expect(host.registry.size).toBe(0);
+	expect(host.records).toEqual([
+		{ type: "session_error", sessionId: host.sessionId, error: "worker-failed-during-close" },
+		{ type: "session_closed", sessionId: host.sessionId, reason: "client_close" },
+		{
+			id: "requested",
+			type: "response",
+			command: "close_session",
+			success: true,
+			data: {},
+			sessionId: host.sessionId,
+		},
+	]);
+	expect(host.writer.isSessionSealed(host.sessionId)).toBe(false);
+	expect(host.writer.status["terminals"].size).toBe(0);
+	expect(host.writer.status["lastChanges"].size).toBe(0);
+});
+
 it.each(["error", "failure"] as const)(
 	"defers terminal failure publication until ownership removal (%s)",
 	async (kind) => {

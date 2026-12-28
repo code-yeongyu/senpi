@@ -10,7 +10,7 @@ export type {
 	PresenterAttestationResult,
 } from "./modes/rpc/mcp-presenter-account.ts";
 
-export { sanitizeTerminalLabel, visibleWidth } from "@earendil-works/pi-tui";
+export { sanitizeTerminalLabel, TICKER_GRID_MS, type Ticker, tickerClock, visibleWidth } from "@earendil-works/pi-tui";
 export { type Args, parseArgs } from "./cli/args.ts";
 // The shared-daemon command surface: one JSON line, one exit code, for launchers without a shell
 export { runHostCommand } from "./cli/host-command.ts";
@@ -55,7 +55,7 @@ export {
 	collectEntriesForBranchSummary,
 	compact,
 	DEFAULT_COMPACTION_SETTINGS,
-	estimateTokens,
+	estimateTokensAfresh as estimateTokens,
 	type FileOperations,
 	findCutPoint,
 	findTurnStartIndex,
@@ -112,6 +112,12 @@ export {
 } from "./core/secret-fill/resolvers.ts";
 // Job widgets: hosts register background jobs and their widget-author model route
 export * from "./core/extensions/builtin/job-widgets/public.ts";
+export {
+	type EvalBinding,
+	EvalBindingError,
+	type EvalBindingInfo,
+	type EvalBindingScope,
+} from "./core/extensions/eval-bindings.ts";
 export {
 	type CancelReceipt,
 	EVAL_HANDLE_ERROR_CODES,
@@ -257,6 +263,7 @@ export type {
 	SessionResumedEvent,
 	SessionShutdownEvent,
 	SessionStopEvent,
+	SessionSwitchFailedEvent,
 	SessionStopFailedItem,
 	SessionStopItem,
 	SessionStopOwnerReport,
@@ -280,6 +287,7 @@ export type {
 	ToolExecutionUpdateEvent,
 	ToolExposure,
 	ToolInfo,
+	ToolSearchCatalogEntry,
 	ToolLoadout,
 	ToolLoadoutChanges,
 	ToolNamespace,
@@ -310,9 +318,12 @@ export {
 	isGrepToolResult,
 	isLsToolResult,
 	isPowerShellToolResult,
+	isProviderRequestRefusal,
 	isReadToolResult,
 	isToolCallEventType,
 	isWriteToolResult,
+	PROVIDER_REQUEST_REFUSAL_CAPABILITY,
+	ProviderRequestRefusedError,
 	UserFacingError,
 	type UserFacingErrorInfo,
 	userFacingErrorOf,
@@ -351,6 +362,7 @@ export {
 	type MessageHandoffBlock,
 } from "./core/handoff-block.ts";
 export { convertToLlm } from "./core/messages.ts";
+export type { RepeatableText } from "./core/repeated-text.ts";
 export { ModelRegistry } from "./core/model-registry.ts";
 export {
 	type ModelScopeDiagnostic,
@@ -445,6 +457,7 @@ export type {
 	SpawnedBy,
 	WorkObligations,
 } from "./core/session-lifecycle-types.ts";
+export type { QuiescenceBlocker, SessionQuiescence } from "./core/session-quiescence.ts";
 export {
 	type BranchSummaryEntry,
 	buildContextEntries,
@@ -468,6 +481,7 @@ export {
 	type SessionEntry,
 	type SessionEntryBase,
 	type SessionHeader,
+	SessionHeaderError,
 	type SessionInfo,
 	type SessionInfoEntry,
 	SessionManager,
@@ -694,6 +708,9 @@ export {
 	type RpcResponse,
 	type RpcSessionLifecycle,
 	type RpcSessionLifecycleEvent,
+	type RpcSessionSpawn,
+	type RpcSessionSpawnEvent,
+	type RpcSessionSpawnSnapshot,
 	type RpcSessionState,
 	RpcTransportGoneError,
 	readAllHostStatus,
@@ -779,3 +796,17 @@ export { convertToPng } from "./utils/image-convert.ts";
 export { formatDimensionNote, type ResizedImage, resizeImage } from "./utils/image-resize.ts";
 export { detectSupportedImageMimeTypeFromFile } from "./utils/mime.ts";
 export { getPowerShellConfig, getShellConfig } from "./utils/shell.ts";
+
+export { createSessionLogger } from "./core/session-log.ts";
+export { locateBundledWindowsShell, shellFailureLogFields } from "./utils/bundled-shell.ts";
+export { BUNDLED_SHELL_PIN } from "./utils/bundled-shell-pin.generated.ts";
+export {
+	bundledShellBlockedHint,
+	bundledShellHost,
+	explicitWindowsShell,
+	gitBashCandidates,
+	locateBundledShell,
+	noBashShellMessage,
+	readWindowsShellMode,
+	WINDOWS_SHELL_MODE_ENV,
+} from "@earendil-works/pi-agent-core/node";

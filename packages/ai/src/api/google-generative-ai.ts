@@ -1,4 +1,5 @@
 import {
+	ApiError,
 	type GenerateContentConfig,
 	type GenerateContentParameters,
 	GoogleGenAI,
@@ -24,8 +25,10 @@ import { formatProviderError, normalizeProviderError } from "../utils/error-body
 import { AssistantMessageEventStream } from "../utils/event-stream.ts";
 import { providerHeadersToRecord } from "../utils/headers.ts";
 import { getPiUserAgent } from "../utils/pi-user-agent.ts";
+import { googleKeyRejectionDiagnostic } from "../utils/provider-diagnostic-sources.ts";
 import { reportedCount } from "../utils/reported-count.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
+import { policyStopDetails } from "../utils/stop-details.ts";
 import { getSystemMessageText } from "../utils/text.ts";
 import { collapseSystemMessages, getCurrentTools, getInitialSystemMessage } from "../utils/transcript.ts";
 import type { GoogleApiThinkingLevel, ResolvedGoogleThinkingLevel } from "./google-shared.ts";
@@ -100,7 +103,16 @@ export const stream: StreamFunction<"google-generative-ai", GoogleOptions> = (
 			if (nextParams !== undefined) {
 				params = nextParams as GenerateContentParameters;
 			}
-			const googleStream = await retryGoogleRequest(() => client.models.generateContentStream(params), options);
+			const googleStream = await retryGoogleRequest(
+				() => client.models.generateContentStream(params),
+				options,
+			).catch((error: unknown) => {
+				if (error instanceof ApiError && error.status === 400 && !options?.signal?.aborted) {
+					const diagnostic = googleKeyRejectionDiagnostic(error.message);
+					if (diagnostic) output.providerDiagnostic = diagnostic;
+				}
+				throw error;
+			});
 
 			stream.push({ type: "start", partial: output });
 			let currentBlock: TextContent | ThinkingContent | null = null;
@@ -265,6 +277,8 @@ export const stream: StreamFunction<"google-generative-ai", GoogleOptions> = (
 
 				if (candidate?.finishReason) {
 					output.rawStopReason = candidate.finishReason;
+					const refused = policyStopDetails(output.rawStopReason);
+					if (refused) output.stopDetails = refused;
 					output.stopReason = mapStopReason(candidate.finishReason);
 					if (output.content.some((b) => b.type === "toolCall") && output.stopReason === "stop") {
 						output.stopReason = "toolUse";
@@ -482,38 +496,39 @@ function getGoogleBudget(
 	level: ResolvedGoogleThinkingLevel,
 	customBudgets?: ThinkingBudgets,
 ): number {
-	if (customBudgets?.[level] !== undefined) {
-		return customBudgets[level]!;
-	}
+	// Budgets stop at high, so xhigh uses the high budget.
+	const budgetLevel = level === "xhigh" ? "high" : level;
+	const customBudget = customBudgets?.[budgetLevel];
+	if (customBudget !== undefined) return customBudget;
 
 	if (model.id.includes("2.5-pro")) {
-		const budgets: Record<ResolvedGoogleThinkingLevel, number> = {
+		const budgets: Record<Exclude<ResolvedGoogleThinkingLevel, "xhigh">, number> = {
 			minimal: 128,
 			low: 2048,
 			medium: 8192,
 			high: 32768,
 		};
-		return budgets[level];
+		return budgets[budgetLevel];
 	}
 
 	if (model.id.includes("2.5-flash-lite")) {
-		const budgets: Record<ResolvedGoogleThinkingLevel, number> = {
+		const budgets: Record<Exclude<ResolvedGoogleThinkingLevel, "xhigh">, number> = {
 			minimal: 512,
 			low: 2048,
 			medium: 8192,
 			high: 24576,
 		};
-		return budgets[level];
+		return budgets[budgetLevel];
 	}
 
 	if (model.id.includes("2.5-flash")) {
-		const budgets: Record<ResolvedGoogleThinkingLevel, number> = {
+		const budgets: Record<Exclude<ResolvedGoogleThinkingLevel, "xhigh">, number> = {
 			minimal: 128,
 			low: 2048,
 			medium: 8192,
 			high: 24576,
 		};
-		return budgets[level];
+		return budgets[budgetLevel];
 	}
 
 	return -1;

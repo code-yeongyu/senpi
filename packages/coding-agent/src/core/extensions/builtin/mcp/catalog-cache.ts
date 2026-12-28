@@ -12,6 +12,15 @@ import { collectAllPages } from "./expose/pagination.ts";
 import { listMcpTools } from "./tool-client.ts";
 import type { McpListedTool as ListedTool } from "./tool-contracts.ts";
 import { isModernMcpClient } from "./modern/request.ts";
+import {
+	MCP_LIST_KINDS,
+	McpListCacheHintsRecorder,
+	type McpListHintsByKind,
+	mcpListsPastTtl,
+	normalizeListCacheHints,
+} from "./list-cache-hints.ts";
+
+export { type McpListCacheHints, type McpListKind, mcpListsPastTtl } from "./list-cache-hints.ts";
 
 type ListedResource = Awaited<ReturnType<Client["listResources"]>>["resources"][number];
 type ListedResourceTemplate = Awaited<ReturnType<Client["listResourceTemplates"]>>["resourceTemplates"][number];
@@ -22,21 +31,11 @@ export interface McpCatalogCacheFile {
 	readonly servers: Record<string, McpCachedServerCatalog>;
 }
 
-export type McpListKind = "tools" | "prompts" | "resources" | "resourceTemplates";
-
-const MCP_LIST_KINDS: readonly McpListKind[] = ["tools", "prompts", "resources", "resourceTemplates"];
-
-/** A list result's caching hints (D-45): when its last page arrived, the smallest `ttlMs` over its pages,
- * and its `cacheScope`, which is recorded only: the cache is already keyed by credential identity. */
-export interface McpListCacheHints {
-	readonly receivedAt: number;
-	readonly ttlMs?: number;
-	readonly cacheScope?: string;
-}
-
 export interface McpCachedServerCatalog {
 	readonly modern?: boolean;
 	readonly configHash: string;
+	/** Matches the same local server started in any folder (`folderFreeHash`). */
+	readonly folderFreeHash?: string;
 	readonly credentialIdentity?: string;
 	readonly fetchedAt: number;
 	readonly tools: ListedTool[];
@@ -44,7 +43,7 @@ export interface McpCachedServerCatalog {
 	readonly resourceTemplates?: ListedResourceTemplate[];
 	readonly prompts: ListedPrompt[];
 	readonly instructions?: string;
-	readonly listCacheHints?: Partial<Record<McpListKind, McpListCacheHints>>;
+	readonly listCacheHints?: McpListHintsByKind;
 }
 
 const CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -85,23 +84,12 @@ export function cachedCatalogNeedsRefresh(cached: McpCachedServerCatalog, now = 
 	return now - cached.fetchedAt > CACHE_TTL_MS || mcpListsPastTtl(cached, MCP_LIST_KINDS, now);
 }
 
-/** Whether any of `kinds` was listed with a `ttlMs` that has run out by `now`. */
-export function mcpListsPastTtl(
-	cached: McpCachedServerCatalog,
-	kinds: readonly McpListKind[],
-	now = Date.now(),
-): boolean {
-	return kinds.some((kind) => {
-		const hints = cached.listCacheHints?.[kind];
-		return hints?.ttlMs !== undefined && now >= hints.receivedAt + hints.ttlMs;
-	});
-}
-
 export async function collectServerCatalogForCache(
 	connection: ServerConnection,
 	config: Pick<McpServerDeclaredConfig, "requestTimeoutMs">,
 	configHash: string,
 	credentialIdentity?: string,
+	folderFreeHash?: string,
 ): Promise<McpCachedServerCatalog> {
 	const client = connection.client;
 	const hints = new McpListCacheHintsRecorder();
@@ -140,6 +128,7 @@ export async function collectServerCatalogForCache(
 	const listCacheHints = hints.result();
 	return {
 		configHash,
+		...(folderFreeHash === undefined ? {} : { folderFreeHash }),
 		...(isModernMcpClient(client) ? { modern: true } : {}),
 		credentialIdentity,
 		fetchedAt: Date.now(),
@@ -150,40 +139,6 @@ export async function collectServerCatalogForCache(
 		resourceTemplates,
 		tools: tools.items,
 	};
-}
-
-/** Folds each list's pages into its cache hints: a fresh collection starts empty, so an absent hint
- * means today's behaviour. */
-class McpListCacheHintsRecorder {
-	readonly #hints: Partial<Record<McpListKind, McpListCacheHints>> = {};
-
-	async observe<TPage>(kind: McpListKind, page: Promise<TPage>): Promise<TPage> {
-		const result = await page;
-		const record: Record<string, unknown> = isRecord(result) ? result : {};
-		const ttlMs = normalizeTtlMs(record.ttlMs);
-		const cacheScope = typeof record.cacheScope === "string" ? record.cacheScope : undefined;
-		const previous = this.#hints[kind];
-		const smallestTtlMs =
-			ttlMs === undefined || previous?.ttlMs === undefined
-				? (ttlMs ?? previous?.ttlMs)
-				: Math.min(ttlMs, previous.ttlMs);
-		const scope = cacheScope ?? previous?.cacheScope;
-		if (smallestTtlMs === undefined && scope === undefined) return result;
-		this.#hints[kind] = {
-			receivedAt: Date.now(),
-			...(smallestTtlMs === undefined ? {} : { ttlMs: smallestTtlMs }),
-			...(scope === undefined ? {} : { cacheScope: scope }),
-		};
-		return result;
-	}
-
-	result(): Partial<Record<McpListKind, McpListCacheHints>> | undefined {
-		return Object.keys(this.#hints).length === 0 ? undefined : { ...this.#hints };
-	}
-}
-
-function normalizeTtlMs(value: unknown): number | undefined {
-	return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
 }
 
 export async function writeMcpCachedServer(
@@ -270,6 +225,7 @@ function normalizeCachedServer(value: unknown): McpCachedServerCatalog | undefin
 	const listCacheHints = normalizeListCacheHints(value.listCacheHints);
 	return {
 		configHash: value.configHash,
+		...(typeof value.folderFreeHash === "string" ? { folderFreeHash: value.folderFreeHash } : {}),
 		...(value.modern === true ? { modern: true } : {}),
 		credentialIdentity: typeof value.credentialIdentity === "string" ? value.credentialIdentity : undefined,
 		fetchedAt: value.fetchedAt,
@@ -303,22 +259,6 @@ function normalizeTools(value: unknown, modern: boolean): ListedTool[] | undefin
 		tools.push(tool);
 	}
 	return tools;
-}
-
-function normalizeListCacheHints(value: unknown): Partial<Record<McpListKind, McpListCacheHints>> | undefined {
-	if (!isRecord(value)) return undefined;
-	const hints: Partial<Record<McpListKind, McpListCacheHints>> = {};
-	for (const kind of MCP_LIST_KINDS) {
-		const entry = value[kind];
-		if (!isRecord(entry) || typeof entry.receivedAt !== "number") continue;
-		const ttlMs = normalizeTtlMs(entry.ttlMs);
-		hints[kind] = {
-			receivedAt: entry.receivedAt,
-			...(ttlMs === undefined ? {} : { ttlMs }),
-			...(typeof entry.cacheScope === "string" ? { cacheScope: entry.cacheScope } : {}),
-		};
-	}
-	return Object.keys(hints).length === 0 ? undefined : hints;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

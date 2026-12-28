@@ -12,7 +12,8 @@
  * from before layout 2 is known only through its flat record (`host-legacy.ts`); that record proves
  * it for a drain, never for a hard stop (#2423).
  *
- * The proof cannot close one race, and `signalGeneration` is where that is handled: a host is free
+ * The proof is taken again right before the signal, exact to the kernel's own start stamp (`host-signal-proof.ts`,
+ * senpi#9845). It cannot close one race: a host is free
  * to exit between the moment its identity is proven and the moment the signal is sent - a drained
  * generation reaches its empty-exit within milliseconds of being asked to drain - so the delivery
  * failure ESRCH means "already gone", not "something went wrong", and must never surface as a raw
@@ -30,9 +31,13 @@ import { isIdentityRefusal, probeOrIdentityRefusal } from "./host-identity-refus
 import type { RpcEndpointAuthErrorCode } from "./rpc-auth-proof.ts";
 import { rpcKeyRoot, withRpcKeyRoot } from "./rpc-auth-client.ts";
 import type { HostProtocolInfo } from "./host-protocol-info.ts";
+import { allGenerationsOccupancy, type StopAllResult, stopAllGenerations } from "./host-stop-all.ts";
+import { readGenerationRows } from "./host-generations.ts";
 import { type DrainHostResult, drainHost } from "./host-stop-drain.ts";
 import { compareStopGeneration, type HostStopGeneration } from "./host-stop-generation.ts";
-import { writeStopIntent } from "./host-stop-intent.ts";
+import { announceStopIntent } from "./host-stop-intent.ts";
+import { SIGNAL_DENIED_DETAIL, stopProven } from "./host-stop-proven.ts";
+import { provesHost } from "./host-signal-proof.ts";
 import { startedBeforeRegistration } from "./host-stop-start-time.ts";
 
 export interface StopHostOptions {
@@ -68,6 +73,8 @@ export type StopHostResult =
 				| "sessions_live"
 				| "sessions_unknown"
 				| "stale_generation"
+				/** The system lets this process neither signal the host nor ask it to stop (senpi#8595). */
+				| "signal_denied"
 				/** The host answered but could not be proven: it is never signalled (omo#15197). */
 				| RpcEndpointAuthErrorCode;
 			readonly detail?: string;
@@ -140,7 +147,11 @@ async function stopHostLocked(options: StopHostOptions): Promise<StopHostResult>
 	const target = expected === undefined ? owner : await recheckedTarget(paths, options.socket, expected, host);
 	if (target === undefined) return { action: "refuse", reason: "unknown_owner" };
 	if ("action" in target) return target;
-	await writeStopIntent(generationPaths(paths, target.instanceId), {
+	// Before the stop is announced to the generation; `stopProven` proves it again right before the signal.
+	const prove = "prove" in target ? target.prove : () => provesHost(target, paths.stderrLog);
+	if (!(await prove())) return { action: "refuse", reason: "unknown_owner" };
+	const generation = generationPaths(paths, target.instanceId);
+	const retract = await announceStopIntent(generation, {
 		sender: { pid: process.pid, kind: "stop" },
 		targetPid: target.pid,
 		reason: "operator_stop",
@@ -148,11 +159,57 @@ async function stopHostLocked(options: StopHostOptions): Promise<StopHostResult>
 		at: new Date().toISOString(),
 		...(options.immediate === true ? { immediate: true } : {}),
 	});
-	const delivered = signalGeneration(target.pid, "SIGTERM");
+	const outcome = await stopProven(generation, target.pid, "operator_stop", prove);
+	if (outcome === "unproven" || outcome === "denied") {
+		await retract();
+		if (outcome === "unproven") return { action: "refuse", reason: "unknown_owner" };
+		return { action: "refuse", reason: "signal_denied", detail: SIGNAL_DENIED_DETAIL };
+	}
 	// A signal is not an exit: only the supervisor may release ownership after reaping its host.
 	// Its circuit breaker deliberately leaves these records intact while the child might be alive.
-	if (!delivered) await releaseGeneration(paths, { instanceId: target.instanceId, pid: target.pid });
+	if (outcome === "gone") await releaseGeneration(paths, { instanceId: target.instanceId, pid: target.pid });
 	return { action: "stopped", pid: target.pid };
+}
+
+/** The hard-stop options that apply to every generation at once: no named, bound or drained generation. */
+export type StopAllHostsOptions = Omit<
+	StopHostOptions,
+	"drain" | "ifIdle" | "instanceId" | "waitMs" | "expectedGeneration"
+>;
+
+/**
+ * Hard-stops every proven live generation of the endpoint, not only the current one (senpi#8511), behind the same
+ * occupancy gate as a single hard stop. Under the ensure lock, so an ensure or handoff cannot publish a generation
+ * this stop never sees.
+ */
+export function stopAllHosts(options: StopAllHostsOptions): Promise<StopAllResult | StopRefusal> {
+	return withRpcKeyRoot(rpcKeyRoot({}, options.agentDir), async () => {
+		const release = await acquireHostEnsureLock(options.socket, startupEnvelope(childStalledStopMaxMs()).lockWait);
+		try {
+			return await stopAllLocked(options);
+		} finally {
+			await release();
+		}
+	});
+}
+
+async function stopAllLocked(options: StopAllHostsOptions): Promise<StopAllResult | StopRefusal> {
+	const paths = createHostDaemonPaths({
+		socket: options.socket,
+		...(options.agentDir ? { agentDir: options.agentDir } : {}),
+	});
+	const timeoutMs = options.timeoutMs ?? 10_000;
+	const host = await probeOrIdentityRefusal(() => probeProtocolInfo(options.socket, timeoutMs));
+	if (isIdentityRefusal(host)) return { action: "refuse", reason: host.refused, detail: host.detail };
+	const sessions = await probeOrIdentityRefusal(() => probeSessionCount(options.socket, timeoutMs));
+	if (isIdentityRefusal(sessions)) return { action: "refuse", reason: sessions.refused, detail: sessions.detail };
+	if (options.force !== true) {
+		const occupied = allGenerationsOccupancy(await readGenerationRows(paths), host !== undefined, sessions);
+		if (occupied !== undefined) return { action: "refuse", reason: occupied };
+	}
+	return stopAllGenerations(paths, options.socket, {
+		...(options.immediate === true && { immediate: true }),
+	});
 }
 
 type StopRefusal = Extract<StopHostResult, { action: "refuse" }>;
@@ -193,6 +250,13 @@ export async function staleStopGeneration(
 	return generationRefusal(compareStopGeneration(await readHostRegistration(paths), expected));
 }
 
+/** A confirmed generation and how to prove, at any later moment, that its pid is still that host. */
+interface StopTarget {
+	readonly pid: number;
+	readonly instanceId: string;
+	readonly prove: () => Promise<boolean>;
+}
+
 /**
  * The confirmed generation re-read after the probes, and the only pid/instance the stop may signal: the
  * expected identity itself, never a registration read that was not compared with it.
@@ -202,7 +266,7 @@ async function recheckedTarget(
 	socket: string,
 	expected: HostStopGeneration,
 	host: HostProtocolInfo | undefined,
-): Promise<StopRefusal | { readonly pid: number; readonly instanceId: string } | undefined> {
+): Promise<StopRefusal | StopTarget | undefined> {
 	const current = await readHostRegistration(paths);
 	const match = compareStopGeneration(current, expected);
 	const refusal = generationRefusal(match);
@@ -220,23 +284,13 @@ async function recheckedTarget(
 			if (host.instanceId !== expected.instanceId) return { action: "refuse", reason: "stale_generation" };
 		}
 	}
-	return { pid: expected.pid, instanceId: expected.instanceId };
-}
-
-/**
- * Signals a generation whose owner was just proven, and reports whether the signal was delivered.
- *
- * `false` means the process was gone before the signal landed - the one outcome the ownership proof
- * cannot rule out, because nothing stops a host from exiting in between. Callers want that reported,
- * not thrown: every caller here is asking the host to leave, and a host that already left satisfied
- * the request. Any OTHER signalling failure (EPERM against somebody else's process) still throws.
- */
-export function signalGeneration(pid: number, signal: NodeJS.Signals): boolean {
-	try {
-		process.kill(pid, signal);
-		return true;
-	} catch (error: unknown) {
-		if (error instanceof Error && "code" in error && error.code === "ESRCH") return false;
-		throw error;
-	}
+	const { pidFile } = generationPaths(paths, expected.instanceId);
+	return {
+		pid: expected.pid,
+		instanceId: expected.instanceId,
+		prove: async () =>
+			match === "bound_without_start_time"
+				? startedBeforeRegistration(expected.pid, pidFile)
+				: current !== undefined && provesHost(current.record, paths.stderrLog),
+	};
 }

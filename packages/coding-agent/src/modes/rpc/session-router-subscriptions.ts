@@ -4,13 +4,13 @@ import type { RouterContext } from "./session-router-context.ts";
 import { answerSubscribeSessions, answerUnsubscribeSessions } from "./session-status-commands.ts";
 
 /** `subscribe_sessions`: the snapshot answer is queued on the connection before the subscription goes live. */
-export function routeSubscribe(
+export async function routeSubscribe(
 	host: RouterContext,
 	command: Extract<RpcCommand, { type: "subscribe_sessions" }>,
-): Promise<RpcResponse | undefined> | RpcResponse | undefined {
+): Promise<RpcResponse | undefined> {
 	if (host.admissions && command.admissionId !== undefined) return compactSubscribe(host, command);
 	const connection = host.writer.currentConnection();
-	const { answer, activate } = answerSubscribeSessions(command, connection, host.writer.status);
+	const { answer, activate } = await answerSubscribeSessions(command, connection, host.writer.status);
 	// On a socket host the response is enqueued HERE, ahead of activation: a delta published
 	// while this dispatch awaited the route queues behind the snapshot it belongs after.
 	if (activate !== undefined && connection !== undefined) {

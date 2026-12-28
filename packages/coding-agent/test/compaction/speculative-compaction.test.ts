@@ -619,7 +619,7 @@ describe("speculative compaction", () => {
 		expect(messageText(lastMessage)).toContain("[INTERNAL COMPACTION INSTRUCTION");
 	});
 
-	it("passes the agent system prompt and tools to the summarization request", async () => {
+	it("preserves the system prompt without offering agent tools to the summarizer", async () => {
 		// Given
 		const context = createContext();
 		context.getSystemPrompt = () => "AGENT SYSTEM PROMPT";
@@ -631,16 +631,16 @@ describe("speculative compaction", () => {
 			},
 		];
 		const snapshot = await createSpeculativeCompactionSnapshot(context, { generation: 1, tools });
-		context.registration.setResponses([fauxAssistantMessage("with tools")]);
+		context.registration.setResponses([fauxAssistantMessage("text summary")]);
 
 		// When
 		const result = snapshot ? await runExtensionCompaction(context, snapshot) : undefined;
 
 		// Then
-		expect(result?.summary).toBe("with tools");
+		expect(result?.summary).toBe("text summary");
 		const call = context.registration.getCallLog()[0];
 		expect(call?.context.systemPrompt).toBe("AGENT SYSTEM PROMPT");
-		expect(call?.context.tools?.map((tool) => tool.name)).toEqual(["read"]);
+		expect(call?.context).not.toHaveProperty("tools");
 	});
 
 	it("throws the provider error when the summarization request fails", async () => {
@@ -717,8 +717,7 @@ describe("speculative compaction", () => {
 	});
 
 	it("rejects with an empty-summary error when the model answers with a bare tool call", async () => {
-		// Given: the summarization request forwards the agent's tools, so a model
-		// can hijack the request and respond with a tool call instead of text.
+		// A provider can still hallucinate a tool call on a text-only request.
 		const context = createContext();
 		const snapshot = await createSpeculativeCompactionSnapshot(context, { generation: 1 });
 		context.registration.setResponses([

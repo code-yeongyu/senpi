@@ -12,6 +12,7 @@ export interface WriteOperation {
 
 export interface ReplayOperation {
 	readonly kind: "replay";
+	/** May run past the replay budget between cuts; `TerminalScreen` cuts it exactly before writing it. */
 	payload: string;
 	settled: Promise<void> | null;
 	readonly settlers: OperationSettler[];

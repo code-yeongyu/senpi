@@ -1,9 +1,8 @@
 import {
 	contentText,
-	type ImageContent,
+	type InputContent,
 	type Message,
 	type ProviderNativeContent,
-	type TextContent,
 	type ThinkingContent,
 	type ToolCall,
 } from "@earendil-works/pi-ai";
@@ -95,7 +94,7 @@ function truncateForSummary(text: string, maxChars: number): string {
 	return `${text.slice(0, maxChars)}\n\n[... ${truncatedChars} more characters truncated]`;
 }
 
-type SummaryContentBlock = TextContent | ImageContent | ThinkingContent | ToolCall | ProviderNativeContent;
+type SummaryContentBlock = InputContent | ThinkingContent | ToolCall | ProviderNativeContent;
 type PortableSummaryContentBlock = Exclude<SummaryContentBlock, ProviderNativeContent>;
 
 function isPortableSummaryContentBlock(block: SummaryContentBlock): block is PortableSummaryContentBlock {

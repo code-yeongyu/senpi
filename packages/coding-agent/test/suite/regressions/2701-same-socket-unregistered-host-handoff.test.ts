@@ -16,7 +16,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHostDaemonPaths, generationPaths } from "../../../src/modes/rpc/host-daemon-paths.ts";
 import { type EnsuredHost, ensureHost } from "../../../src/modes/rpc/host-ensure.ts";
 import { type HandoffResult, handoffHost } from "../../../src/modes/rpc/host-handoff.ts";
-import { signalGeneration } from "../../../src/modes/rpc/host-stop.ts";
 import { readProcessStartTime } from "../../../src/utils/process-identity.ts";
 import {
 	GENERATION_HOST_ARGS,
@@ -29,7 +28,7 @@ import {
 	supervisorLaunch,
 } from "../../helpers/rpc-generation-support.ts";
 import { writeRpcModelsJson } from "../../helpers/rpc-hermetic.ts";
-import { reapProcessesUnder, waitForPidGone } from "../../helpers/spawned-host-reaper.ts";
+import { reapGenerations, reapProcessesUnder, waitForPidGone } from "../../helpers/spawned-host-reaper.ts";
 import { probeSandboxHost } from "../../helpers/rpc-sandbox-host.ts";
 
 const scratches: GenerationScratch[] = [];
@@ -41,11 +40,7 @@ afterEach(async () => {
 	vi.restoreAllMocks();
 	for (const release of releases.splice(0)) release();
 	for (const peer of peers.splice(0)) peer.destroy();
-	for (const pid of supervisors.splice(0)) {
-		// A drained generation can exit between any liveness read and this signal; ESRCH is success.
-		if (!signalGeneration(pid, "SIGKILL")) continue;
-		await waitForPidGone(pid, 20_000);
-	}
+	await reapGenerations(supervisors.splice(0));
 	for (const qa of scratches.splice(0)) {
 		await reapProcessesUnder(qa.root);
 		await rm(qa.root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
@@ -73,17 +68,14 @@ describe.skipIf(process.platform === "win32")("an unregistered host on the clien
 		const replaced = expectHandoff(result);
 		expect(replaced.pid).not.toBe(old.pid);
 		expect(await waitForPidGone(old.pid, 60_000)).toBe(true);
-		// The proven old host is drained, and by one of two paths only. The handoff sends it one SIGUSR1 after
-		// recounting zero sessions over the held connection - unless the old host already noticed that the
-		// successor took the socket (its supersession poll) and began draining itself, which closes that
-		// connection, so the recount gets no answer and nothing is sent. Either way it drains; it is never
-		// sent anything but a drain, and never more than one.
-		const sent = signals.sentTo(old.pid);
-		expect(sent.filter((signal) => signal !== "SIGUSR1")).toEqual([]);
-		expect(sent.length).toBeLessThanOrEqual(1);
-		if (sent.length === 0) {
-			expect(await readFile(stderrLog(old), "utf8")).toContain("another generation owns the public socket");
-		}
+		// The proven old host is drained, and by one of two paths only. It admits its own handoffs (senpi#7044),
+		// so after recounting zero sessions over the held connection the handoff shows it the admission it
+		// granted - unless the old host already noticed that the successor took the socket (its supersession
+		// poll) and began draining itself. Either way it drains, and it is never signalled.
+		expect(signals.sentTo(old.pid)).toEqual([]);
+		expect(await readFile(stderrLog(old), "utf8")).toMatch(
+			/drain requested \(admitted_handoff\)|another generation owns the public socket/,
+		);
 		expect((await probeSandboxHost(old.qa, { socket: old.socket, timeoutMs: 10_000 }))?.instanceId).toBe(replaced.instanceId);
 		// The upgraded client's next ensure attaches to the successor instead of being turned away.
 		const attached = await ensureOn(old.qa, old.socket);

@@ -1,3 +1,41 @@
+## 2026-12-25 - A paste from another ChatGPT sign-in is asked again (senpi#9574)
+
+### What changed
+
+- `packages/ai/src/auth/oauth/callback-server.ts`: `promptForPaste()` asks for the code or redirect URL until the caller has nothing against the answer, at most ten times. `waitForCallbackOrManualInput()` takes that check as an optional last argument and keeps its listener open while it asks; its prompt also ends with the login's own signal.
+- `packages/ai/src/auth/oauth/openai-chatgpt-callback.ts`: `manualInputRefusal()` says why a paste is no callback of this sign-in.
+- `packages/ai/src/auth/oauth/openai-chatgpt.ts`, `packages/ai/src/auth/oauth/chatgpt-subscription.ts`: both browser logins ask again with that reason. The checks on the accepted answer are unchanged.
+
+### Why
+
+- One stale paste ended the login and closed the listener, so the right browser answer had nowhere to go. The listener already ignored the same callback.
+
+### Why an extension could not handle it
+
+- The prompt, the listener and the state belong to the built-in login flows.
+
+### Expected merge conflict zones
+
+- LOW: `waitForCallbackOrManualInput()` in `callback-server.ts`, the manual prompt in `openai-chatgpt.ts` and `chatgpt-subscription.ts`.
+
+## 2026-12-10 - Google per-user quota sign-in loader (senpi#8486)
+
+### What changed
+
+- `packages/ai/src/auth/oauth/load.ts`: `OAuthFlowLoaders` gains `googlePerUserQuota`, and `loadGooglePerUserQuotaOAuth(options)` lazily loads the new fork-only `google-per-user-quota.ts` flow (Google AI Ultra plan sign-in with PKCE, DPoP and keyring-held tokens) for the host app's own client.
+
+### Why
+
+- senpi#8485: Google's per-user quota route needs a Node-only sign-in flow (loopback callback server), which must stay behind the lazy loader like the other flows.
+
+### Why an extension could not handle it
+
+- The bundled and lazy OAuth loader table lives in `load.ts`; the standalone Bun binary only reaches flows registered there.
+
+### Expected merge conflict zones
+
+- LOW: the `OAuthFlowLoaders` type and the end of `packages/ai/src/auth/oauth/load.ts`.
+
 ## 2026-12-08 - ChatGPT refresh without a refresh token (senpi#8390)
 
 ### What changed

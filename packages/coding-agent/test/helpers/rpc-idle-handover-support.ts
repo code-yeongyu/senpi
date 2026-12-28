@@ -19,6 +19,7 @@ import {
 	generationScratch,
 	JsonlPeer,
 	reapProcessesUnder,
+	standInThatReports,
 	supervisorLaunch,
 	type WireRecord,
 } from "./rpc-generation-support.ts";
@@ -113,7 +114,7 @@ export function beginHandoverCommand(rig: HandoverRig, overrides: WireRecord = {
 
 /** A launch whose successor exits at once: the readiness the handoff waits for never comes. */
 export function failingLaunch(): WireRecord {
-	return { command: process.execPath, args: ["-e", "process.exit(1)"] };
+	return { command: process.execPath, args: ["-e", standInThatReports("process.exit(1)"), "--"] };
 }
 
 export async function connect(rig: HandoverRig, peers: JsonlPeer[]): Promise<JsonlPeer> {

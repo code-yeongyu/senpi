@@ -563,6 +563,8 @@ it("copies across an explicit scroll while dragging", async () => {
 	const source = "**first**\n\n*second*\n\n`third`\n\nfourth";
 	const scroll = new ScrollView(new Markdown(source, 0, 0, defaultMarkdownTheme), { follow: "none" });
 	tui.setLayoutRoot(scroll);
+	// The press alone changes nothing on screen, so its frame is the render that writes nothing.
+	terminal.observeRenderer(tui);
 	try {
 		await terminal.frame(() => tui.start());
 		await terminal.frame(() => terminal.sendInput("\x1b[<0;1;1M"));

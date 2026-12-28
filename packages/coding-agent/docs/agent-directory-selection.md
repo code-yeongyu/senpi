@@ -23,3 +23,9 @@ Exit codes:
 ```
 
 A desktop integration must keep its current directory and show an actionable notice when the command fails, times out, or returns a contract it cannot validate. It must query the same runtime and effective environment that will run its sessions, not substitute another installed engine.
+
+## Runtime snapshots on a different disk
+
+If the agent directory and installation are on different filesystems, the bundled CLI prefers a private `.senpi-runtime-<uid>` directory on the installation disk, outside `node_modules`. This avoids copying the full runtime across disks. If that location is unavailable, snapshots stay in the agent directory.
+
+Each agent home has its own snapshots. Launching one home does not evict another existing home's idle snapshots. After a home is deleted, a later launch using the same registry can reclaim its unclaimed snapshots after the ten-minute grace period. The cache survives package uninstall. To remove it manually, first stop all sessions using that registry.

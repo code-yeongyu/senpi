@@ -1,3 +1,4 @@
+import type { HostShutdownCause } from "../../core/extensions/types.ts";
 import type { TelemetryCallersVerdict } from "../../core/telemetry-consent.ts";
 import type { RpcRemoteOrigin } from "./remote-origin.ts";
 import type { DelegationDescriptor } from "./delegation-record.ts";
@@ -158,7 +159,7 @@ export type HostToSessionWorker =
 	| { type: "subscription_limits"; accounts: readonly MirroredLimits[] }
 	/** The host's answer to `usage_refresh`, sent after the pass's mirror frames (senpi#3803). */
 	| { type: "usage_refreshed"; id: number; outcome: UsageRefreshOutcome }
-	| { type: "close" };
+	| { type: "close"; cause?: HostShutdownCause };
 
 export type SessionWorkerToHost =
 	| { type: "secret_select"; id: string; connection?: string; decision: SharedArrayBuffer; signal: SharedArrayBuffer }

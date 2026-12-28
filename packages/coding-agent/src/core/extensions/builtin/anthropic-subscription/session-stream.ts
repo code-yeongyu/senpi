@@ -8,10 +8,15 @@ import {
 	estimateColdSeedTokens,
 	fixedOverheadOverflow,
 } from "./cold-seed-budget.ts";
-import { buildColdSeedFrames, framesApply, seedConfigDir, withFlatFallbackOnce } from "./cold-seed-frames.ts";
+import {
+	buildColdSeedFrames,
+	framesApply,
+	type SeedRejection,
+	seedConfigDir,
+	withRejectionFallbackOnce,
+} from "./cold-seed-frames.ts";
 import { loadHistoryTranscript } from "./history-transcript.lazy.ts";
 import { buildPromptBlocks } from "./prompt-bridge.ts";
-import { pinnedPromptCacheTtl } from "./prompt-cache-ttl.ts";
 import { dedupeUltraworkBlocks, serializedPayloadBytes } from "./prompt-directive-dedupe.ts";
 import type { SDKMessage, SDKUserMessage } from "./sdk-boundary.ts";
 import { getSdkBoundary } from "./sdk-boundary.ts";
@@ -27,6 +32,13 @@ import {
 	sanitizeTerminalFailure,
 	stageContinuityDecision,
 } from "./session-observability.ts";
+import {
+	changedToolTextRemedy,
+	currentToolTexts,
+	givesEveryRecordedText,
+	newPromptRecord,
+	nextPromptRecord,
+} from "./session-prompt-record.ts";
 import { bindingFromEntry, bindingInvalidationReason, forgetBinding, getBinding } from "./session-reattach.ts";
 import {
 	type AnthropicSubscriptionSessionEntry,
@@ -66,10 +78,16 @@ export type ResidentSessionStreamInput = {
 	onContinuityDecision?: (observation: ContinuityObservation) => void;
 	/** Called once per attempt, before dispatch, with whether it re-sends the whole history and that re-send's bytes/4 estimate. */
 	onDispatchShape?: (coldSeed: boolean, estimatedTokens?: number) => void;
-	/** Called once when a native-frame seed was rejected and the turn falls back to the flat replay (senpi#1977). */
-	onFramesSeedRejected?: (error: unknown) => void;
-	/** Set by that fallback: this turn re-sends the history flat, for this reason, whatever continuity would decide. */
-	flatReplayReason?: "frames_seed_rejected";
+	/**
+	 * Called once when the API rejected the turn's request before any output, and the turn re-seeds: a native-frame
+	 * seed it refused (senpi#1977), or cache breakpoints it refused (senpi#8628).
+	 */
+	onSeedRejected?: (rejection: SeedRejection) => void;
+	/**
+	 * Set by that fallback: this turn re-sends the whole history for this reason, whatever continuity would decide, as
+	 * native frames unless `flat`.
+	 */
+	reseed?: { reason: "frames_seed_rejected" | "cache_breakpoint_rejected"; flat: boolean };
 };
 
 /** The seeded transcript the latest attempt of a turn wrote, so a rejected seed can be cleaned up. */
@@ -124,6 +142,8 @@ async function createResidentAttempt(
 	);
 	const existing = getSession(sessionId);
 	const fingerprint = configFingerprint(auth.options, input.context, auth.authLane, auth.accountName);
+	const toolTexts = currentToolTexts(auth.options, input.context, input.model.id);
+	const seesEveryText = givesEveryRecordedText(auth.options);
 	const residentHashes = existing ? (sentHashesForEntry(existing) ?? hashes) : hashes;
 	const servedLineage = getBinding(sessionId);
 	const lineageSeat = existing?.accountName ?? servedLineage?.accountName ?? binding?.accountName;
@@ -144,6 +164,7 @@ async function createResidentAttempt(
 		idleExpired: existing ? isIdleExpired(existing) : false,
 		invalidationReason: bindingInvalidationReason(sessionId),
 		credentialDigest: auth.credentialDigest,
+		changedToolTextRemedy: changedToolTextRemedy((existing ?? binding)?.promptRecord, toolTexts),
 	});
 	const firstTurn =
 		existing === undefined && getBinding(sessionId) === undefined && !contextHasPriorAssistantMessage(input.context);
@@ -155,18 +176,19 @@ async function createResidentAttempt(
 	let from = 0;
 	let flatten = decision.kind === "flatten" || decision.kind === "bootstrap";
 
-	if (input.flatReplayReason !== undefined) {
-		if (existing) closeSession(sessionId, input.flatReplayReason);
+	if (input.reseed !== undefined) {
+		if (existing) closeSession(sessionId, input.reseed.reason);
 		observedKind = "cold-seed";
-		observedReason = input.flatReplayReason;
+		observedReason = input.reseed.reason;
 		flatten = true;
 	} else if (decision.kind === "delta" && existing) {
 		entry = existing;
 		from = decision.from;
 	} else if (decision.kind === "reattach" || decision.kind === "fork") {
 		const source = getBinding(sessionId) ?? (existing ? bindingFromEntry(existing, residentHashes) : undefined);
+		// The marker describes what the source lineage holds, so the lineage this request starts does not inherit it.
 		const binding = source
-			? (({ sentPrefixHash: _persistedPrefix, ...rest }) => ({
+			? (({ sentPrefixHash: _persistedPrefix, unansweredTurnDigest: _sourceLeftover, ...rest }) => ({
 					...rest,
 					sentCount: decision.from,
 					sentHashes: hashes.slice(0, decision.from),
@@ -175,6 +197,11 @@ async function createResidentAttempt(
 					modelId: input.model.id,
 					systemPromptHash: fingerprint.systemPromptHash,
 					toolsetHash: fingerprint.toolsetHash,
+					promptRecord: nextPromptRecord(
+						source.promptRecord,
+						!seesEveryText || source.systemPromptHash !== fingerprint.systemPromptHash,
+						toolTexts,
+					),
 					...(decision.kind === "fork" ? { lastAssistantUuid: decision.atUuid } : {}),
 				}))(source)
 			: undefined;
@@ -203,14 +230,15 @@ async function createResidentAttempt(
 	const configDir = seedConfigDir(auth.options.env);
 	const historyTranscript =
 		flatten &&
-		input.flatReplayReason === undefined &&
+		input.reseed?.flat !== true &&
 		resolveColdSeedReplay(input.providerSettings) === "frames" &&
 		cwd !== undefined &&
 		configDir !== undefined &&
 		framesApply(input.context)
 			? await loadHistoryTranscript()
 			: undefined;
-	const cacheTtl = pinnedPromptCacheTtl(auth.options.env);
+	// No senpi breakpoint in a resident seed: the transcript persists, and the marker would ride every later request
+	// beside the ones Claude Code places itself (senpi#8628).
 	const framesSeed =
 		historyTranscript && cwd !== undefined
 			? buildColdSeedFrames(historyTranscript, input.context, {
@@ -219,12 +247,13 @@ async function createResidentAttempt(
 					model: input.model,
 					customToolNameToSdk: input.customToolNameToSdk,
 					...(input.toolWatchNote === undefined ? {} : { toolWatchNote: input.toolWatchNote }),
-					...(cacheTtl === undefined ? {} : { cacheTtl }),
 				})
 			: undefined;
 	const flattenResult =
 		flatten && framesSeed === undefined
-			? dedupeUltraworkBlocks(buildPromptBlocks(input.context, input.customToolNameToSdk, input.toolWatchNote))
+			? dedupeUltraworkBlocks(
+					buildPromptBlocks(input.context, input.customToolNameToSdk, input.toolWatchNote, { model: input.model }),
+				)
 			: undefined;
 	const estimatedTokens = framesSeed
 		? estimateColdSeedTokens(input.context, framesSeed.estimateBlocks)
@@ -253,6 +282,7 @@ async function createResidentAttempt(
 		accountName: auth.accountName,
 		modelId: input.model.id,
 		...fingerprint,
+		promptRecord: seesEveryText ? newPromptRecord(toolTexts) : undefined,
 		options: auth.options,
 		...(framesSeed ? { resume: { sdkSessionId: framesSeed.sdkSessionId } } : {}),
 	});
@@ -324,18 +354,29 @@ async function createResidentAttempt(
 export async function* residentSessionMessages(input: ResidentSessionStreamInput): AsyncGenerator<SDKMessage> {
 	const dispatch: FramesDispatch = {};
 	try {
-		yield* withFlatFallbackOnce(
+		yield* withRejectionFallbackOnce(
 			residentAuthLaneMessages(input, dispatch),
 			() => dispatch.transcriptPath !== undefined,
 			(rejection) => {
-				input.onFramesSeedRejected?.(rejection);
+				input.onSeedRejected?.(rejection);
+				const seedPath = dispatch.transcriptPath;
+				// A refused breakpoint on a lineage the turn resumed comes from its stored transcript: a seed from
+				// v2026.12.8-12.12 kept senpi's marker there, and Claude Code sends it uncounted (senpi#8628). The lineage is
+				// dropped and re-seeded once, as native frames, which carry no senpi marker. A seed refused itself goes flat.
+				const reseed = {
+					reason:
+						rejection.kind === "frames"
+							? ("frames_seed_rejected" as const)
+							: ("cache_breakpoint_rejected" as const),
+					flat: rejection.kind === "frames" || seedPath !== undefined,
+				};
 				const sessionId = input.streamOptions.sessionId;
 				if (sessionId !== undefined) {
-					closeSession(sessionId, "frames_seed_rejected");
+					closeSession(sessionId, reseed.reason);
 					forgetBinding(sessionId);
 				}
-				if (dispatch.transcriptPath !== undefined) rmSync(dispatch.transcriptPath, { force: true });
-				return residentAuthLaneMessages({ ...input, flatReplayReason: "frames_seed_rejected" }, {});
+				if (seedPath !== undefined) rmSync(seedPath, { force: true });
+				return residentAuthLaneMessages({ ...input, reseed }, {});
 			},
 		);
 	} catch (error) {

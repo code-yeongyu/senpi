@@ -112,6 +112,9 @@ export function attachmentGate(host: RouterContext, command: RpcCommand): RpcRes
 		command.type === "release_attachment"
 	)
 		return undefined;
+	// `move_session` names the session it works on by its file. Its one `sessionId` is the id a `copy` is to be made
+	// under: no session has it yet, so nobody can be attached to it (omo-desktop-app#5945).
+	if (command.type === "move_session") return undefined;
 	if (host.sessionsByConnection.get(owner)?.has(command.sessionId)) return undefined;
 	// A session sealed by output overflow has dropped every attachment and refuses reattach, answering each command with
 	// `session_output_overflow` and the action `unload_and_reopen` (senpi#3913). Its unload is the only way back, so it is
@@ -120,7 +123,8 @@ export function attachmentGate(host: RouterContext, command: RpcCommand): RpcRes
 	// senpi#6305: the forwarder's peer lane delivers an agent's message without ever attaching; only its admit passes.
 	if (command.type === "admit_external_message" && host.connectionRoles.grantedByForwarder(owner, "peer_agent"))
 		return undefined;
-	if (host.allowUnattached !== true)
+	// The migration flag predates subprocess observation; it never grants access to a process inventory.
+	if (host.allowUnattached !== true || command.type === "list_session_spawns")
 		return error(command.id, command.type, "session_not_attached", {
 			reason: "this connection is not attached to that session",
 			action: "attach first with attach_session { sessionId, durableSessionId } or open_session { sessionPath }",

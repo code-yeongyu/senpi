@@ -60,7 +60,7 @@ function isValidProviderSignature(sig: unknown, providerIsGoogle: boolean): sig 
 	return !providerIsGoogle || (sig.length % 4 === 0 && base64SignaturePattern.test(sig));
 }
 
-function hasSafeAssistantContent(content: unknown, providerIsGoogle: boolean): boolean {
+function hasSafeAssistantContent(content: unknown, providerIsGoogle: boolean, api: string): boolean {
 	if (!Array.isArray(content)) return false;
 	for (const block of content) {
 		if (!isRecord(block) || typeof block.type !== "string") return false;
@@ -105,6 +105,13 @@ function hasSafeAssistantContent(content: unknown, providerIsGoogle: boolean): b
 				) {
 					return false;
 				}
+				if (
+					block.openAICompletionsGoogleThoughtSignature !== undefined &&
+					(api !== "openai-completions" ||
+						!isValidProviderSignature(block.openAICompletionsGoogleThoughtSignature, true))
+				) {
+					return false;
+				}
 				break;
 			default:
 				return false;
@@ -142,7 +149,7 @@ function hasSafeAssistantEnvelope(message: Record<string, unknown>): boolean {
 		(message.diagnostics === undefined || Array.isArray(message.diagnostics)) &&
 		(message.errorMessage === undefined || typeof message.errorMessage === "string") &&
 		(message.rawStopReason === undefined || typeof message.rawStopReason === "string") &&
-		hasSafeAssistantContent(message.content, providerIsGoogle)
+		hasSafeAssistantContent(message.content, providerIsGoogle, message.api)
 	);
 }
 
@@ -162,7 +169,7 @@ function hasSafeToolResultEnvelope(message: Record<string, unknown>): boolean {
 }
 
 /** Reasoning-effort values a `configuration_update` entry can carry: the producer (`appendConfigurationUpdate`) writes a ThinkingLevel. */
-const CONFIGURATION_UPDATE_EFFORTS = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
+const CONFIGURATION_UPDATE_EFFORTS = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max", "persistent"]);
 
 function hasSafeConfigurationUpdate(message: Record<string, unknown>): boolean {
 	return (

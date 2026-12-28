@@ -13,11 +13,23 @@ import type { ChildExit } from "../../../src/modes/rpc/host-readiness.ts";
 import { hostChildAlive } from "../../../src/modes/rpc/host-stalled-evidence.ts";
 import { writeJsonAtomic } from "../../../src/modes/rpc/host-state-json.ts";
 import { prepareSocketPath } from "../../../src/modes/rpc/host-lifecycle-proxy.ts";
-import { CHILD_KILL_EXIT_TIMEOUT_MS, childLivenessRecheckMs } from "../../../src/modes/rpc/host-stop-intent.ts";
+import {
+	CHILD_KILL_EXIT_TIMEOUT_MS,
+	childLivenessRecheckMs,
+	writeDrainRequest,
+} from "../../../src/modes/rpc/host-stop-intent.ts";
 import { processStartTimeMs } from "../../../src/utils/process-identity.ts";
 import { processExitEvent } from "../../helpers/process-exit-event.ts";
 import { processAlive } from "../../helpers/spawned-host-reaper.ts";
 import { type RigHandle, releaseRigs, rigBeforeEach } from "./3054-supervisor-child-exit-support.ts";
+
+/** An operator's drain: the request `host stop --drain` writes. A bare SIGUSR1 no longer drains a generation (senpi#7044). */
+function requestDrain(r: RigHandle): Promise<void> {
+	return writeDrainRequest(r.generation.drainRequestFile, {
+		sender: { pid: process.pid, kind: "stop" },
+		reason: "operator_drain",
+	});
+}
 
 // lsof exits 1 with no output when nothing holds the path (socket-ownership.ts lsofSocketHolders).
 const DEAD_SOCKET_LSOF_EXIT = 1;
@@ -231,6 +243,11 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")("
 				if (startMs === undefined) throw new Error("fixture child start time unreadable");
 				await writeJsonAtomic(r.generation.childPidFile, {
 					pid: r.hostPid,
+					// #3067: Linux reuse evidence is boot-relative ticks, never a shifted wall time.
+					osStart:
+						process.platform === "linux" && (identity === "same" || identity === "reused")
+							? String(BigInt(recorded.osStart) - (identity === "reused" ? 1n : 0n))
+							: null,
 					processStartTime:
 						identity === "unreadable" || identity === "unreadable-heartbeat-stopped"
 							? null
@@ -360,7 +377,7 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")("
 		it("gives up the public socket, sending no signal, when its drained host is gone and the exit is never observed", async () => {
 			const r = prepared();
 			const before = r.messages.length;
-			r.child.kill("SIGUSR1");
+			await requestDrain(r);
 			await r.wait("exit-held", before);
 			// The first observation that sees the child gone; off Linux it waits on `ps`, so the confirming re-check is fired
 			// only once that first one has seen the child gone.
@@ -382,7 +399,7 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")("
 		it("stops without signalling a child that was already reaped while its exit went unobserved", async () => {
 			const r = prepared();
 			const before = r.messages.length;
-			r.child.kill("SIGUSR1");
+			await requestDrain(r);
 			await r.wait("exit-held", before);
 			r.child.kill("SIGTERM");
 			const first = await Promise.race([
@@ -398,7 +415,7 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")("
 		it("keeps a late observed exit's verdict after the child was first suspected gone", async () => {
 			const r = prepared();
 			const before = r.messages.length;
-			r.child.kill("SIGUSR1");
+			await requestDrain(r);
 			await r.wait("exit-held", before);
 			// The first re-check already saw the child gone and armed its confirmation.
 			await r.wait("wait", before, (message) => message.ms === LIVENESS_RECHECK_MS);
@@ -419,7 +436,7 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")("
 		it("gives up the public socket when its draining host closed its lifetime pipe before it was gone", async () => {
 			const r = prepared();
 			const before = r.messages.length;
-			r.child.kill("SIGUSR1");
+			await requestDrain(r);
 			await r.wait("exit-held", before);
 			await firstGoneObservation(r);
 			await expireLivenessRecheck(r);
@@ -428,6 +445,41 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")("
 			expect(signalsSince(r, before)).toEqual([]);
 			expect(r.stderr()).toContain(STILL_RUNNING_AT_EOF);
 			expect(r.stderr()).toContain("its exit was never observed");
+		});
+	});
+
+	describe("with a finished-gate-exit fixture", () => {
+		const prepared = rigBeforeEach("finished-gate-exit");
+
+		/** The supervisor's bound on a finished host that does not exit, let run out; its exit is then held back. */
+		async function endFinishedHost(r: RigHandle): Promise<number> {
+			const before = r.messages.length;
+			await requestDrain(r);
+			const bound = await r.wait("wait", before, (message) => message.ms === 5_000);
+			r.child.send({ type: "expire", id: bound.id });
+			await r.wait("exit-held", before);
+			return before;
+		}
+
+		// senpi#8453: the host reported a clean end and only its process was left, so ending that process is no crash.
+		it("ends a finished host that does not exit, as the clean exit it reported", async () => {
+			const r = prepared();
+			const before = await endFinishedHost(r);
+			r.child.send({ type: "release-exit" });
+
+			expect(await r.exited, r.stderr()).toEqual([0, null]);
+			expect(signalsSince(r, before)).toEqual(["SIGKILL"]);
+			expect(await readHostCrashRecords(r.paths.dir)).toEqual([]);
+		});
+
+		it("keeps that verdict when the end it caused is never observed as an exit", async () => {
+			const r = prepared();
+			await endFinishedHost(r);
+			await firstGoneObservation(r);
+			await expireLivenessRecheck(r);
+
+			expect(await r.exited, r.stderr()).toEqual([0, null]);
+			expect(await readHostCrashRecords(r.paths.dir)).toEqual([]);
 		});
 	});
 
@@ -440,7 +492,7 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")("
 			const r = prepared();
 			await stderrIncludes(r, "closed its lifetime pipe but");
 			const before = r.messages.length;
-			r.child.kill("SIGUSR1");
+			await requestDrain(r);
 			await r.wait("exit-held", before);
 			await expireLivenessRecheck(r);
 			await expireLivenessRecheck(r);
@@ -457,7 +509,7 @@ describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")("
 		it("notices a host that is gone while a descendant still holds its lifetime slot", async () => {
 			const r = prepared();
 			const before = r.messages.length;
-			r.child.kill("SIGUSR1");
+			await requestDrain(r);
 			await r.wait("exit-held", before);
 			await expireLivenessRecheck(r);
 			await expireLivenessRecheck(r);

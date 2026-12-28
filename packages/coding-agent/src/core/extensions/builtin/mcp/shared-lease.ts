@@ -109,6 +109,12 @@ export class SharedMcpLease extends ServerConnection {
 	override getRootPid() {
 		return this.#released ? null : this.shared.connection.getRootPid();
 	}
+	override forgetEra() {
+		this.shared.connection.forgetEra();
+	}
+	override forgetDiagnosis() {
+		this.shared.connection.forgetDiagnosis();
+	}
 	override refreshCapturedDiagnostics() {
 		this.shared.connection.refreshCapturedDiagnostics();
 	}

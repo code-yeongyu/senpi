@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, renameSync, rmdirSync, unlinkSync, writeFileSync
 import { dirname, join } from "node:path";
 import { resolveMovedPath } from "./extensions/builtin/moved-path-guard/resolve.ts";
 import { errorCode } from "./extensions/builtin/terminal/lease-file.ts";
-import { ownProcessStartedAtMs, processBootAtMs } from "./extensions/builtin/terminal/process-identity.ts";
+import { ownProcessRecord, type RecordedProcess } from "./extensions/builtin/terminal/process-identity.ts";
 import {
 	SessionHeldError,
 	type SessionHolder,
@@ -11,13 +11,22 @@ import {
 	SessionMovedError,
 	SessionMovingError,
 } from "./session-hold-errors.ts";
-import { type HolderGeneration, liveHolders, type SessionHolderProbes } from "./session-holder-records.ts";
+import {
+	askedRecord,
+	type HolderGeneration,
+	liveHolders,
+	provesByStamp,
+	provesHolder,
+	type SessionHolderProbes,
+} from "./session-holder-records.ts";
+import { keepHolderRecordPublished, stopKeepingHolderRecord } from "./session-holder-republish.ts";
 import { activeMover, underMoveLock } from "./session-move-lock.ts";
 import { encodedSessionId } from "./session-sidecar-store.ts";
 import {
 	type CarriedClaim,
 	carryStartClaim,
 	dropStartClaim,
+	START_CLAIM,
 	startClaimant,
 	takeStartClaim,
 } from "./session-start-claim.ts";
@@ -50,34 +59,34 @@ export interface SessionHold {
 }
 
 // A claim on an old spelling of a session file the desktop moved is a claim on the moved file (senpi#2898).
-function holdersDir(sessionFile: string, sessionId: string): string {
-	return join(dirname(resolveMovedPath(sessionFile)), HOLDERS_DIR, encodedSessionId(sessionId));
+function holdersDir(sessionFile: string, sessionId: string): { dir: string; resolvedFile: string } {
+	const resolvedFile = resolveMovedPath(sessionFile);
+	return { dir: join(dirname(resolvedFile), HOLDERS_DIR, encodedSessionId(sessionId)), resolvedFile };
 }
 
 /** What a holder publishes for a session it has open: its identity and, for an RPC host, that host's endpoint. */
-export interface HolderRecord extends Partial<SessionHolderEndpoint> {
-	readonly pid: number;
+export interface HolderRecord extends RecordedProcess, Partial<SessionHolderEndpoint> {
 	readonly bootAtMs: number;
-	readonly processStartedAtMs: number;
 	readonly cwd?: string;
 }
 
 async function identityRecord(cwd?: string, endpoint?: SessionHolderEndpoint): Promise<string> {
 	const record: HolderRecord = {
-		pid: process.pid,
-		bootAtMs: await processBootAtMs(),
-		processStartedAtMs: ownProcessStartedAtMs(),
+		...(await ownProcessRecord()),
 		...(cwd === undefined ? {} : { cwd }),
 		...endpoint,
 	};
 	return JSON.stringify(record);
 }
 
-function unlinkIfPresentSync(path: string): void {
-	try {
-		unlinkSync(path);
-	} catch (error) {
-		if (errorCode(error) !== "ENOENT") throw error;
+/** Removes a holder's record, also from where an interrupted take-over left it. */
+function unlinkIfPresentSync(record: string): void {
+	for (const path of [record, askedRecord(record)]) {
+		try {
+			unlinkSync(path);
+		} catch (error) {
+			if (errorCode(error) !== "ENOENT") throw error;
+		}
 	}
 }
 
@@ -118,11 +127,12 @@ export async function holdSessionFile(
 ): Promise<SessionHold> {
 	// Resolved before the reference count is read, so nothing yields between that check and the record it guards.
 	const identity = await identityRecord(options.cwd, options.holderEndpoint);
-	const dir = holdersDir(sessionFile, sessionId);
+	const { dir, resolvedFile } = holdersDir(sessionFile, sessionId);
 	const record = join(dir, `${process.pid}.json`);
 	const shared = holderRecordRefCounts.get(record) ?? 0;
 	if (shared === 0) {
 		publishHolderRecord(dir, record, identity);
+		keepHolderRecordPublished(record, identity, resolvedFile);
 		installExitCleanup();
 	}
 	holderRecordRefCounts.set(record, shared + 1);
@@ -136,6 +146,7 @@ export async function holdSessionFile(
 			return;
 		}
 		holderRecordRefCounts.delete(record);
+		stopKeepingHolderRecord(record);
 		unlinkIfPresentSync(record);
 		removeDirIfEmpty(dir);
 		removeDirIfEmpty(dirname(dir));
@@ -187,7 +198,7 @@ export async function liveSessionHolders(
 	sessionId: string,
 	probes: SessionHolderProbes = {},
 ): Promise<SessionHolder[]> {
-	const dir = holdersDir(sessionFile, sessionId);
+	const { dir } = holdersDir(sessionFile, sessionId);
 	let holders: SessionHolder[];
 	try {
 		holders = await liveHolders(dir, probes, () => advanceSessionFence(sessionFile));
@@ -200,12 +211,18 @@ export async function liveSessionHolders(
 	return claimant === undefined || holders.some(({ pid }) => pid === claimant.pid) ? holders : [...holders, claimant];
 }
 
+/** Whether `pid` provably holds `sessionFile` right now, by its record or, while it is still starting, by its claim. */
+export async function provesSessionHolder(sessionFile: string, sessionId: string, pid: number): Promise<boolean> {
+	const { dir } = holdersDir(sessionFile, sessionId);
+	return (await provesHolder(dir, pid)) || (await provesByStamp(join(dir, START_CLAIM), pid)) === true;
+}
+
 /**
  * Claims the start of `sessionFile` for this process (senpi#5988): true when it now holds the claim, false when another
  * live process does. The claim counts as a holder until this process's hold on the session publishes its record.
  */
 export async function claimSessionStart(sessionFile: string, sessionId: string): Promise<boolean> {
-	return takeStartClaim(holdersDir(sessionFile, sessionId), sessionId, await identityRecord(process.cwd()));
+	return takeStartClaim(holdersDir(sessionFile, sessionId).dir, sessionId, await identityRecord(process.cwd()));
 }
 
 /**
@@ -222,7 +239,7 @@ export async function withSessionMoveLock<T>(
 		readonly destination?: string;
 	} = {},
 ): Promise<T> {
-	const dir = holdersDir(sessionFile, sessionId);
+	const { dir } = holdersDir(sessionFile, sessionId);
 	const identity = await identityRecord();
 	const waitMs = options.waitMs ?? DEFAULT_MOVE_LOCK_WAIT_MS;
 	if (options.destination === undefined) return underMoveLock(sessionFile, dir, identity, move, waitMs);
@@ -243,7 +260,7 @@ export async function withSessionMoveLock<T>(
 
 // A destination claim held by a start that ends before its holder can be named is free again: one more try.
 async function carryToDestination(sessionId: string, destination: string): Promise<CarriedClaim | undefined> {
-	const dir = holdersDir(destination, sessionId);
+	const { dir } = holdersDir(destination, sessionId);
 	for (let attempt = 0; ; attempt += 1) {
 		const carried = await carryStartClaim(sessionId, dir, await identityRecord(process.cwd()));
 		if (carried !== false) return carried;

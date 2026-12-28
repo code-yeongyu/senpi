@@ -1,5 +1,7 @@
+import { type Stats, unwatchFile, watchFile } from "node:fs";
+import { join } from "node:path";
 import { Worker } from "node:worker_threads";
-import { watchWithErrorHandler } from "../../../../utils/fs-watch.ts";
+import { closeWatcher, watchesEndWithProcess, watchWithErrorHandler } from "../../../../utils/fs-watch.ts";
 import type { WatchEventListener, WatchEventSource } from "./watch-engine.ts";
 
 export interface RecursiveWatchWorker {
@@ -182,10 +184,39 @@ function isRecursiveWatchMessage(message: unknown): message is RecursiveWatchMes
  * Platforms whose fs.watch handles are expensive to create and tear down on the
  * interactive main thread: inotify tree walks on Linux, FSEvents stream rendezvous on
  * macOS. Non-recursive per-directory watches pay the same FSEvents setup latency —
- * measured 2.7-8.0s per watch-engine target under system load — so every watch is
- * offloaded, not only recursive ones.
+ * measured 2.7-8.0s per watch-engine target under system load — so every directory watch
+ * is offloaded, not only recursive ones.
  */
 const WORKER_OFFLOADED_WATCH_PLATFORMS: ReadonlySet<NodeJS.Platform> = new Set(["linux", "darwin"]);
+
+const ENTRY_POLL_INTERVAL_MS = 1000;
+
+/**
+ * Stats the named children instead of watching their directory. FSEvents has no
+ * non-recursive mode: with `recursive: false` the runtime drops deeper events only after
+ * fseventsd has served them, so a watch on a project root costs CPU for every write in
+ * the tree, once per session.
+ */
+function pollEntries(directory: string, entries: readonly string[], listener: WatchEventListener): () => void {
+	const stops = entries.map((entry) => {
+		const path = join(directory, entry);
+		const onStat = (current: Stats, previous: Stats): void => {
+			if (
+				current.ino !== previous.ino ||
+				current.size !== previous.size ||
+				current.mtimeMs !== previous.mtimeMs ||
+				current.ctimeMs !== previous.ctimeMs
+			) {
+				listener("change", entry);
+			}
+		};
+		watchFile(path, { interval: ENTRY_POLL_INTERVAL_MS, persistent: false }, onStat);
+		return () => unwatchFile(path, onStat);
+	});
+	return () => {
+		for (const stop of stops) stop();
+	};
+}
 
 /** Production event source. Watch setup and teardown run off the interactive main thread. */
 export function createFsWatchEventSource(
@@ -247,6 +278,9 @@ export function createFsWatchEventSource(
 	};
 
 	return (path, listener, watchOptions) => {
+		if ((options.platform ?? process.platform) === "darwin" && watchOptions?.entries) {
+			return pollEntries(path, watchOptions.entries, listener);
+		}
 		if (WORKER_OFFLOADED_WATCH_PLATFORMS.has(options.platform ?? process.platform)) {
 			const id = state.nextSubscriptionId++;
 			const recursive = watchOptions?.recursive ?? false;
@@ -258,6 +292,7 @@ export function createFsWatchEventSource(
 			return () => {
 				if (!recursiveSubscriptions.delete(id)) return closing;
 				Atomics.store(active, 0, 0);
+				if (watchesEndWithProcess()) return closing;
 				// Resolve at unsubscribe time: the worker may have been replaced after a crash.
 				const worker = state.worker;
 				if (!worker) return closing;
@@ -284,6 +319,6 @@ export function createFsWatchEventSource(
 			() => onError(new Error(`fs.watch failed for ${path}`), path),
 			{ recursive: watchOptions?.recursive ?? false },
 		);
-		return () => watcher?.close();
+		return () => closeWatcher(watcher);
 	};
 }

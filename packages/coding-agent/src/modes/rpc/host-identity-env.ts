@@ -25,6 +25,12 @@ export const HOST_GENERATION_ENV = "SENPI_RPC_HOST_GENERATION";
 export const HOST_INSTANCE_ID_ENV = "SENPI_RPC_HOST_INSTANCE_ID";
 
 /**
+ * Absolute daemon directory handed to a spawned host, which binds a private socket of its own. Owned here so the
+ * import-time bootstrap can tell a supervised host child without loading the daemon-path graph (senpi#8515).
+ */
+export const HOST_DAEMON_DIR_ENV = "SENPI_RPC_HOST_DAEMON_DIR";
+
+/**
  * The startup-event hand-off (senpi#4602): which attempt, role and budget a producer reports for on its
  * startup pipe. Set only on a coordinated launch; the producer consumes it at load, so it is never inherited.
  */
@@ -35,13 +41,16 @@ export const HOST_STARTUP_EVENTS_ENV = "SENPI_RPC_HOST_STARTUP_EVENTS";
  * this module for the same reason the two names above do: the supervisor's launch writes it, and a
  * module of its own would be one more module in the supervisor's graph, which is a budget
  * (`test/supervisor-import-graph.test.ts`). `internal-bootstrap.ts` cannot own it either - importing
- * that module CONSUMES the sentinel at load, reading stdin and arming a SIGKILL deadline - so the
+ * that module CONSUMES the sentinel at load, reading the key descriptor and arming a SIGKILL deadline - so the
  * dependency-free hand-off module owns it and the bootstrap imports it from here.
  */
 export const INTERNAL_KEY_ENV_PREFIX = "SENPI_RPC_INTERNAL_KEY";
 
-/** Set to `1` when the child must read its 32-byte internal key from stdin before anything else. */
-export const INTERNAL_KEY_STDIN_ENV = `${INTERNAL_KEY_ENV_PREFIX}_STDIN`;
+/**
+ * The inherited descriptor (an integer, 3 or above) the child reads its 32-byte internal key from before anything else,
+ * then closes. Never stdin: the child leaves fd 0 alone (senpi#4839).
+ */
+export const INTERNAL_KEY_FD_ENV = `${INTERNAL_KEY_ENV_PREFIX}_FD`;
 
 /**
  * Client capabilities a stdio RPC host starts with (comma-separated). An ensure pins it for the host it spawns
@@ -75,7 +84,7 @@ export const HOST_WATCH_ENV_NAMES = [
  */
 export const HOST_HANDOFF_ENV_NAMES = [
 	...HOST_WATCH_ENV_NAMES,
-	INTERNAL_KEY_STDIN_ENV,
+	INTERNAL_KEY_FD_ENV,
 	"SENPI_RPC_SOCKET_SECRET_FILE",
 	"SENPI_RPC_HOST_DAEMON_DIR",
 	HOST_INSTANCE_ID_ENV,

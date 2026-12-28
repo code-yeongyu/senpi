@@ -12,6 +12,8 @@ export interface AccountListEntry {
 	/** One phrase per reason the account sits out, or `available`. */
 	readonly status: readonly string[];
 	readonly limits: AccountLimits | undefined;
+	/** Why there is nothing to show yet, where the caller knows more than "not reported yet". */
+	readonly blankLimits?: string;
 }
 
 type AccountBlock = Pick<CredentialAccountSummary, "blocked" | "blockedReason" | "blockedUntil">;
@@ -63,10 +65,10 @@ export function describeBlockStatus(block: AccountBlock, now: number): string {
 	}
 }
 
-function limitRows(limits: AccountLimits | undefined, now: number): Row[] {
-	if (limits === undefined) return [["limits", "not reported yet"]];
+function limitRows(limits: AccountLimits | undefined, now: number, blank = "not reported yet"): Row[] {
+	if (limits === undefined) return [["limits", blank]];
 	if (limits.windows.length === 0) {
-		return [["limits", limits.error === undefined ? "not reported yet" : `last check failed: ${limits.error}`]];
+		return [["limits", limits.error === undefined ? blank : `last check failed: ${limits.error}`]];
 	}
 	const rows: Row[] = limits.windows.map((window) => {
 		const resetsAt = window.resetsAt === undefined ? undefined : Date.parse(window.resetsAt);
@@ -93,7 +95,7 @@ export function renderAccountList(
 		entry,
 		rows: [
 			...entry.status.map((status, index): Row => [index === 0 ? "status" : "", status]),
-			...limitRows(entry.limits, now),
+			...limitRows(entry.limits, now, entry.blankLimits),
 		],
 	}));
 	const width = Math.max(...blocks.flatMap(({ rows }) => rows.map(([label]) => label.length)));

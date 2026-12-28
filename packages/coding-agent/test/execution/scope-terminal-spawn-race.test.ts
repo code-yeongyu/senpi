@@ -78,6 +78,7 @@ function scopeA(readBootAtMs: () => Promise<number>) {
 		parked: false,
 		ctx: undefined,
 		shellPath: undefined,
+		notifier: null,
 		monitorNotifier: null,
 		ensurePersistence: null,
 	};

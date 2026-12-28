@@ -1,3 +1,4 @@
+import { withSessionStoreLocks } from "../../core/file-lock.ts";
 import type { DeferredDetach } from "./connection-detach.ts";
 import type { HandoverParkedEntry } from "./host-handover-parked.ts";
 import type { InheritedHandover } from "./host-handover-reopen.ts";
@@ -5,6 +6,7 @@ import type { RpcCommand, RpcHostKernelMemory, RpcResponse } from "./rpc-types.t
 import { releaseConnection } from "./session-router-attachments.ts";
 import { dispose, tearDownReleased } from "./session-router-close.ts";
 import { RouterContext } from "./session-router-context.ts";
+import { holdDrainedTurns } from "./session-drain-hold.ts";
 import { beginDrain, sweepIdleSessions } from "./session-router-occupancy.ts";
 import { wakeForCommand } from "./session-router-dormant.ts";
 import { reopenParked } from "./session-router-reopen.ts";
@@ -31,9 +33,14 @@ export class SessionCommandRouter {
 	}
 	/** A command that brings work to a dormant session loads it first (senpi#7609). */
 	handle(command: RpcCommand): Promise<RpcResponse | undefined> {
-		const waking = wakeForCommand(this.context, command);
-		if (waking === undefined) return handle(this.context, command);
-		return waking.then((refused) => refused ?? handle(this.context, command));
+		return withSessionStoreLocks(() => {
+			const waking = wakeForCommand(this.context, command);
+			if (waking === undefined) return handle(this.context, command);
+			return waking.then((result) => {
+				if (result && "type" in result) return result;
+				return handle(this.context, command, result);
+			});
+		});
 	}
 	configureRoutes(connection: string, record: Readonly<Record<string, unknown>>): Promise<void> {
 		return this.context.routes.configure(connection, record);
@@ -69,6 +76,8 @@ export class SessionCommandRouter {
 			case "unsubscribe_sessions":
 			case "list_hands":
 			case "find_session":
+			case "list_remembered_permissions":
+			case "remove_remembered_permission":
 				return false;
 			default:
 				return (
@@ -81,6 +90,10 @@ export class SessionCommandRouter {
 				);
 		}
 	}
+	/** Holds every open session at once: a run this host's end cuts from here on is a planned cut (senpi#8500). */
+	holdForDrain(): void {
+		holdDrainedTurns(this.context);
+	}
 	beginDrain(): Promise<void> {
 		return beginDrain(this.context);
 	}
@@ -89,6 +102,9 @@ export class SessionCommandRouter {
 	}
 	setMemoryPressure(pressure: boolean): void {
 		this.context.memoryPressure = pressure;
+	}
+	releaseSettledMemory(): number {
+		return this.context.registry.releaseSettledMemory?.() ?? 0;
 	}
 	setInheritedHandover(state: InheritedHandover | undefined): void {
 		this.context.awaitingPredecessorScan = false;

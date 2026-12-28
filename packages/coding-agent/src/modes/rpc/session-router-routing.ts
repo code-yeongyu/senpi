@@ -18,9 +18,11 @@ import { reclaimSession, releaseAttachment } from "./session-attachment-commands
 import { answerAttachSession } from "./session-attach-wake.ts";
 import { attachmentGate } from "./session-attachment-gate.ts";
 import { answererGate, withoutAnswerKey } from "./prompt-answerer-gate.ts";
+import { identityGate } from "./session-identity-guard.ts";
 import { runWithSessionAttribution } from "./session-attribution.ts";
 import { dispatchSessionBinding } from "./session-held.ts";
 import { findSession } from "./find-session.ts";
+import { answerRememberedPermissions } from "./remembered-permissions.ts";
 import { retireSessionById } from "./retire-session.ts";
 import { routeMoveSession } from "./session-move-router.ts";
 import { releaseSession } from "./session-release.ts";
@@ -28,41 +30,52 @@ import { otherAttachments, releaseConnection } from "./session-router-attachment
 import { liveIncarnation } from "./session-router-relocation.ts";
 import { close, tearDownUnloaded } from "./session-router-close.ts";
 import type { RouterContext } from "./session-router-context.ts";
-import { clearRetiredParks } from "./session-router-dormant.ts";
+import { claimDormantEnd, clearRetiredParks, type DormantEnd } from "./session-router-dormant.ts";
 import { code, detail, error } from "./session-router-errors.ts";
 import { answerListSessions, answerProtocolInfo, answerSubscriptionLimits } from "./session-router-host-reads.ts";
 import { acknowledgePrompt, otherRequestsSettled } from "./session-router-observation.ts";
 import { sweepDrain } from "./session-router-occupancy.ts";
+import { lateTurnRefusal } from "./session-drain-late-input.ts";
 import { openWithBarrier } from "./session-router-open.ts";
 import { claimSession, parkSession } from "./session-router-park.ts";
 import { syncRetainedRecord } from "./session-router-residency.ts";
 import { answerSetSessionContext, notAttachedRefusal } from "./session-status-commands.ts";
 import { routeSubscribe, routeUnsubscribe } from "./session-router-subscriptions.ts";
-import { unloadSession } from "./session-unload.ts";
+import { childSessionIds, dormantUnloadAnswer, unloadSession } from "./session-unload.ts";
 import { setTelemetryConsent } from "./session-router-telemetry.ts";
 import { readExtensionState } from "./session-router-extension-read.ts";
+import { answerListSessionSpawns } from "./session-spawn-command.ts";
 
 /**
  * Every routed command runs inside its session's attribution scope, so a stall the
  * loop-lag watchdog observes right after this dispatch can name the session that
  * caused it - and anything the command starts inherits the attribution.
  */
-export function handle(host: RouterContext, command: RpcCommand): Promise<RpcResponse | undefined> {
+export function handle(host: RouterContext, command: RpcCommand, end?: DormantEnd): Promise<RpcResponse | undefined> {
 	const malformed = invalidCompactAdmission(command);
 	if (malformed) return Promise.resolve(malformed);
 	const ownership = unknownCompactAdmission(host, command);
-	if (ownership instanceof Promise) return ownership.then((refusal) => refusal ?? admitted(host, command));
-	return ownership ? Promise.resolve(ownership) : admitted(host, command);
+	if (ownership instanceof Promise) return ownership.then((refusal) => refusal ?? admitted(host, command, end));
+	return ownership ? Promise.resolve(ownership) : admitted(host, command, end);
 }
 
-function admitted(host: RouterContext, command: RpcCommand): Promise<RpcResponse | undefined> {
+function admitted(host: RouterContext, command: RpcCommand, end?: DormantEnd): Promise<RpcResponse | undefined> {
 	if (host.conditionalDrain) return Promise.resolve(error(command.id, command.type, "host_draining"));
 	const routed = host.routes.command(command, () => admitted(host, command));
 	if (routed) return routed;
 	if ("sessionId" in command && command.sessionId !== undefined && host.registry.peek(command.sessionId)?.speculative)
 		return Promise.resolve(error(command.id, command.type, "unknown_session"));
-	if (command.type === "park_session") return parkSession(host, command);
-	const refusal = attachmentGate(host, command) ?? answererGate(host, command) ?? compactAdmissionGate(host, command);
+	if (command.type === "park_session") {
+		const refused = identityGate(host, command, undefined);
+		return refused ? Promise.resolve(refused) : parkSession(host, command);
+	}
+	// Only a park has no attachment to release. An open that took the handle meanwhile gets the normal gates.
+	if (end && "sessionId" in command && command.sessionId && host.registry.peek(command.sessionId)) end = undefined;
+	const refusal =
+		(end ? undefined : attachmentGate(host, command)) ??
+		identityGate(host, command, end?.park) ??
+		answererGate(host, command) ??
+		compactAdmissionGate(host, command);
 	if (refusal) return Promise.resolve(refusal);
 	command = withoutAnswerKey(command);
 	// RULING-111 (LEAK-B/C): the host-side pre-declaration belongs to the compact negotiation; with the flag off a
@@ -73,7 +86,8 @@ function admitted(host: RouterContext, command: RpcCommand): Promise<RpcResponse
 		if ("success" in declared) return Promise.resolve(declared);
 		command = declared;
 	}
-	const sessionId = "sessionId" in command ? command.sessionId : undefined;
+	// Ending a park is host work: a drain must wait for the disk write even though the registry is empty.
+	const sessionId = !end && "sessionId" in command ? command.sessionId : undefined;
 	// A parked handle is answered by its terminal record and connection close, never unknown_session.
 	if (host.draining && sessionId !== undefined && host.handoffClosed.has(sessionId))
 		return Promise.resolve(
@@ -87,6 +101,8 @@ function admitted(host: RouterContext, command: RpcCommand): Promise<RpcResponse
 		!(host.writer.currentConnection()?.startsWith("generation-route-") && command.expectedHostInstance !== undefined)
 	)
 		return Promise.resolve(error(command.id, command.type, "host_draining"));
+	const late = lateTurnRefusal(host, command);
+	if (late) return Promise.resolve(late);
 	// A warm holds no session and no path, so it stays out of the accounting a drain waits on (senpi#2314).
 	if (command.type === "warm")
 		return answerWarm(command, {
@@ -97,7 +113,7 @@ function admitted(host: RouterContext, command: RpcCommand): Promise<RpcResponse
 		});
 	host.activeRequests.set(sessionId, (host.activeRequests.get(sessionId) ?? 0) + 1);
 	return withAdmissionRequest(command, host.writer.currentConnection(), () =>
-		runWithSessionAttribution({ sessionId }, () => dispatch(host, command)).finally(() => {
+		runWithSessionAttribution({ sessionId }, () => dispatch(host, command, end)).finally(() => {
 			const remaining = (host.activeRequests.get(sessionId) ?? 1) - 1;
 			if (remaining > 0) host.activeRequests.set(sessionId, remaining);
 			else host.activeRequests.delete(sessionId);
@@ -111,6 +127,7 @@ function admitted(host: RouterContext, command: RpcCommand): Promise<RpcResponse
 async function dispatch(
 	host: RouterContext,
 	command: Exclude<RpcCommand, { type: "warm" | "park_session" }>,
+	end?: DormantEnd,
 ): Promise<RpcResponse | undefined> {
 	if (command.type === "reset_stream" && host.admissions) return resetStream(host, command);
 	if (command.type === "cancel_attempt" && host.admissions !== undefined) {
@@ -134,6 +151,7 @@ async function dispatch(
 		}
 		return answerListSessions(host, command);
 	}
+	if (command.type === "list_session_spawns") return answerListSessionSpawns(host, command);
 	if (command.type === "list_hands") return answerListHands(host, command);
 	if (command.type === "select_hand") return answerSelectHand(host, command);
 	if (command.type === "detach_connection")
@@ -152,6 +170,8 @@ async function dispatch(
 			{ agentDir: host.registry.agentDir ?? host.defaults.agentDir, hosted: () => host.registry.list() },
 			command,
 		);
+	if (command.type === "list_remembered_permissions" || command.type === "remove_remembered_permission")
+		return answerRememberedPermissions(host.registry.agentDir ?? host.defaults.agentDir, command);
 	if (command.type === "retire_session") {
 		const retired = await retireSessionById(
 			{ agentDir: host.registry.agentDir ?? host.defaults.agentDir, hosted: () => host.registry.list() },
@@ -162,7 +182,7 @@ async function dispatch(
 			await clearRetiredParks(host, command.durableSessionId);
 		return retired;
 	}
-	if (command.type === "close_session") return close(host, command);
+	if (command.type === "close_session") return close(host, command, end);
 	if (command.type === "release_session")
 		return releaseSession(
 			{
@@ -181,6 +201,22 @@ async function dispatch(
 		);
 	if (command.type === "move_session") return routeMoveSession(host, command);
 	if (command.type === "unload_session") {
+		if (end) {
+			const claim = claimDormantEnd(host, command, end);
+			if ("type" in claim) return claim;
+			try {
+				const parent = end.park.durableSessionId;
+				const data = dormantUnloadAnswer(
+					command,
+					parent ? childSessionIds(end.rows, parent) : [],
+					end.park.sessionPath,
+				);
+				const reply = { id: command.id, type: "response", command: command.type, success: true, data } as const;
+				return data.outcome === "unloaded" ? await claim.clear(reply) : reply;
+			} finally {
+				claim.release();
+			}
+		}
 		const caller = host.writer.currentConnection();
 		return unloadSession(
 			{
@@ -193,16 +229,7 @@ async function dispatch(
 				otherRequestsSettled: (sessionId) => otherRequestsSettled(host, sessionId),
 				pendingPrompts: (sessionId) => host.bindings.get(sessionId)?.pendingPrompts?.() ?? [],
 				otherAttachments: (sessionId) => otherAttachments(host, caller, sessionId),
-				openChildSessions: (durableSessionId) =>
-					host.registry
-						.list()
-						.filter(
-							(row) =>
-								row.durableSessionId !== durableSessionId &&
-								(row.context?.parent_session_id === durableSessionId ||
-									row.context?.root_session_id === durableSessionId),
-						)
-						.map((row) => row.sessionId),
+				openChildSessions: (durableSessionId) => childSessionIds(host.registry.list(), durableSessionId),
 				tearDown: (sessionId, sessionPath) => tearDownUnloaded(host, sessionId, sessionPath),
 			},
 			command,

@@ -2,6 +2,7 @@ import { redactResolvedReferenceValues } from "../../../config-reference-redacti
 import { loadMcpConfig } from "./config.ts";
 import type { ResolvedMcpConfig, ResolvedMcpServer } from "./config-schema.ts";
 import { getMcpService } from "./service.ts";
+import { listMcpTools } from "./tool-client.ts";
 
 export interface McpCliListDeps {
 	readonly cwd: string;
@@ -72,7 +73,7 @@ async function listRow(server: ResolvedMcpServer): Promise<McpCliListRow> {
 	if (connection === undefined) return { ...base, state: "not_spawned" };
 	try {
 		const client = await connection.connect();
-		const listed = await client.listTools({}, { timeout: server.config?.requestTimeoutMs });
+		const listed = await listMcpTools(client, {}, { timeout: server.config?.requestTimeoutMs });
 		return { ...base, state: connection.state, tools: listed.tools.length };
 	} catch (error) {
 		const message = redactResolvedReferenceValues(error instanceof Error ? error.message : String(error));

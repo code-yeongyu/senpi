@@ -8,12 +8,14 @@ export interface ScanFs {
 	stat(path: string): Promise<FileSignature | undefined>;
 	/** At most `limit` leading bytes of a file; undefined when it cannot be read. */
 	read(path: string, limit: number): Promise<Uint8Array | undefined>;
+	beginScan?: () => ScanFs;
 }
 
 export interface WorkspaceRoots {
 	readonly cwd: string;
 	/** The session's artifacts directory, wherever it lies. */
 	readonly artifactsDir: string;
+	readonly exclude?: readonly string[];
 }
 
 /**
@@ -34,59 +36,96 @@ export interface WorkspaceRoots {
  * while it was inside; and a directory swapped away and back between two checks is not seen.
  */
 export function workspaceFs(roots: WorkspaceRoots, access: FsAccess): ScanFs {
-	/** False only when the two spellings are shown to be distinct directories. */
-	const maybeSameDirectory = async (spelled: string, named: string): Promise<boolean> => {
-		const [left, right] = await Promise.all([access.identity(spelled), access.identity(named)]);
-		if (left.kind === "unknown" || right.kind === "unknown") return true;
-		if (left.kind === "absent" || right.kind === "absent") return false;
-		// Without an inode two existing directories cannot be told apart, so the spelled one counts as excluded.
-		return left.ino === 0 || right.ino === 0 || (left.dev === right.dev && left.ino === right.ino);
+	const extraExcluded = roots.exclude ?? [];
+	const createLocator = (cached: boolean) => {
+		const realpathCache = cached ? new Map<string, Promise<string | undefined>>() : undefined;
+		const aliasCache = cached ? new Map<string, Promise<boolean>>() : undefined;
+		const resolveReal = (path: string): Promise<string | undefined> => {
+			if (realpathCache === undefined) return access.realpath(path);
+			let pending = realpathCache.get(path);
+			if (pending === undefined) {
+				pending = access.realpath(path);
+				realpathCache.set(path, pending);
+			}
+			return pending;
+		};
+		const maybeSameDirectory = (spelled: string, named: string): Promise<boolean> => {
+			const compute = async (): Promise<boolean> => {
+				const [left, right] = await Promise.all([access.identity(spelled), access.identity(named)]);
+				if (left.kind === "unknown" || right.kind === "unknown") return true;
+				if (left.kind === "absent" || right.kind === "absent") return false;
+				return left.ino === 0 || right.ino === 0 || (left.dev === right.dev && left.ino === right.ino);
+			};
+			if (aliasCache === undefined) return compute();
+			const key = `${spelled}\0${named}`;
+			let pending = aliasCache.get(key);
+			if (pending === undefined) {
+				pending = compute();
+				aliasCache.set(key, pending);
+			}
+			return pending;
+		};
+		const excludedAlias = async (root: string, segments: readonly string[]): Promise<boolean> => {
+			const checks = segments.flatMap((segment, index) =>
+				excludedDirectories()
+					.filter((name) => segment !== name && segment.toUpperCase() === name.toUpperCase())
+					.map((name) => {
+						const parent = join(root, ...segments.slice(0, index));
+						return maybeSameDirectory(join(parent, segment), join(parent, name));
+					}),
+			);
+			return (await Promise.all(checks)).includes(true);
+		};
+		return async (path: string): Promise<string | undefined> => {
+			const [root, artifacts, directory] = await Promise.all([
+				resolveReal(roots.cwd),
+				resolveReal(roots.artifactsDir),
+				resolveReal(dirname(path)),
+			]);
+			if (root === undefined || directory === undefined) return undefined;
+			const located = join(directory, basename(path));
+			const inside = relative(root, located);
+			const segments = inside.split(sep);
+			if (
+				escapesWorkspace(inside) ||
+				!isSourcePath(segments.join("/"), extraExcluded) ||
+				(await excludedAlias(root, segments))
+			)
+				return undefined;
+			return artifacts === undefined || escapesWorkspace(relative(artifacts, located)) ? located : undefined;
+		};
 	};
-	const excludedAlias = async (root: string, segments: readonly string[]): Promise<boolean> => {
-		const checks = segments.flatMap((segment, index) =>
-			excludedDirectories()
-				.filter((name) => segment !== name && segment.toUpperCase() === name.toUpperCase())
-				.map((name) => {
-					const parent = join(root, ...segments.slice(0, index));
-					return maybeSameDirectory(join(parent, segment), join(parent, name));
-				}),
-		);
-		return (await Promise.all(checks)).includes(true);
-	};
-	const locate = async (path: string): Promise<string | undefined> => {
-		const [root, artifacts, directory] = await Promise.all([
-			access.realpath(roots.cwd),
-			access.realpath(roots.artifactsDir),
-			access.realpath(dirname(path)),
-		]);
-		if (root === undefined || directory === undefined) return undefined;
-		const located = join(directory, basename(path));
-		const inside = relative(root, located);
-		const segments = inside.split(sep);
-		if (escapesWorkspace(inside) || !isSourcePath(segments.join("/")) || (await excludedAlias(root, segments)))
-			return undefined;
-		return artifacts === undefined || escapesWorkspace(relative(artifacts, located)) ? located : undefined;
+	const locate = createLocator(false);
+	const read: ScanFs["read"] = async (path, limit) => {
+		const located = await locate(path);
+		if (located === undefined) return undefined;
+		const checked = await access.lstat(located);
+		if (checked === undefined || checked.ino === 0) return undefined;
+		return await access.read(located, limit, async (opened) => {
+			if (!sameFile(opened, checked)) return false;
+			const [again, real, entry] = await Promise.all([
+				locate(path),
+				access.realpath(located),
+				access.lstat(located),
+			]);
+			return again === located && real === located && entry !== undefined && sameFile(entry, checked);
+		});
 	};
 	return {
 		stat: async (path) => {
 			const located = await locate(path);
 			return located === undefined ? undefined : await access.lstat(located);
 		},
-		read: async (path, limit) => {
-			const located = await locate(path);
-			if (located === undefined) return undefined;
-			const checked = await access.lstat(located);
-			// Without an inode the opened file cannot be shown to be the checked one.
-			if (checked === undefined || checked.ino === 0) return undefined;
-			return await access.read(located, limit, async (opened) => {
-				if (!sameFile(opened, checked)) return false;
-				const [again, real, entry] = await Promise.all([
-					locate(path),
-					access.realpath(located),
-					access.lstat(located),
-				]);
-				return again === located && real === located && entry !== undefined && sameFile(entry, checked);
-			});
+		read,
+		beginScan: () => {
+			const cachedLocate = createLocator(true);
+			return {
+				stat: async (path) => {
+					const located = await cachedLocate(path);
+					return located === undefined ? undefined : await access.lstat(located);
+				},
+				read,
+			};
 		},
 	};
 }

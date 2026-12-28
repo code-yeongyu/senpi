@@ -17,6 +17,8 @@
 import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
+import { changedFilesForCommit, isAncestorOfMain, loadMainHistory } from "./auto-revert-reconcile.mjs";
+import { evaluateStaleness, latestMainRuns, parseMainHistory } from "./auto-revert-staleness.mjs";
 
 const BRANCH_PREFIX = "auto-revert/";
 const LABEL = "auto-revert";
@@ -136,18 +138,34 @@ export function autoRevert(env, io) {
 	if (!/^[0-9a-f]{40}$/.test(redSha)) throw new Error(`RED_SHA must be a full commit sha, got ${JSON.stringify(redSha)}`);
 	if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) throw new Error(`GITHUB_REPOSITORY must be owner/name, got ${JSON.stringify(repo)}`);
 
-	const history = io.git(["log", "--first-parent", `-n${HISTORY_LIMIT}`, "--format=%H%x1f%P%x1f%s", redSha])
-		.trim().split("\n").filter(Boolean)
-		.map((line) => {
-			const [sha, parents, subject] = line.split("\x1f");
-			return { sha, parents: parents.split(" ").filter(Boolean), subject };
-		});
+	const history = parseMainHistory(io.git(["log", "--first-parent", `-n${HISTORY_LIMIT}`, "--format=%H%x1f%P%x1f%s", redSha]));
 	const runs = JSON.parse(io.gh(["api", `repos/${repo}/actions/workflows/ci.yml/runs?branch=main&status=completed&per_page=100`])).workflow_runs ?? [];
 	const decision = selectCulprit({ history, conclusions: latestConclusions(runs) });
 	io.log(`auto-revert: ${decision.reason}`);
 	if (decision.action === "skip") return { outcome: "skipped", reason: decision.reason };
 
 	const { culprit, others } = decision;
+	const mainHistory = loadMainHistory(io);
+	const latestRuns = latestMainRuns(runs);
+	const targetIdx = mainHistory.findIndex((commit) => commit.sha === culprit.sha);
+	const isAncestor = targetIdx !== -1 || isAncestorOfMain(culprit.sha, io);
+	const strictlyAfter = targetIdx === -1 ? (isAncestor ? mainHistory : []) : mainHistory.slice(0, targetIdx);
+	const targetPaths = strictlyAfter.length > 0 ? changedFilesForCommit(culprit.sha, io) : [];
+	const pathsBySha = Object.fromEntries(strictlyAfter.map((c) => [c.sha, changedFilesForCommit(c.sha, io)]));
+	const staleness = evaluateStaleness({
+		targetSha: culprit.sha,
+		culpritPr: culprit.pr,
+		mainHistory,
+		latestRuns,
+		targetPaths,
+		pathsBySha,
+		isAncestor,
+	});
+	if (staleness.stale) {
+		io.log(`auto-revert: ${staleness.reason}`);
+		return { outcome: "skipped", reason: staleness.reason };
+	}
+
 	const branch = `${BRANCH_PREFIX}${culprit.sha}`;
 	const existing = JSON.parse(io.gh(["pr", "list", "--repo", repo, "--head", branch, "--state", "all", "--json", "url"]));
 	if (existing.length > 0) {

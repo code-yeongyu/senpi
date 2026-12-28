@@ -16,8 +16,8 @@ import type { EmergencyPruneLatch } from "./emergency-prune.ts";
 import { getPromptContextWindow } from "./extension-wiring.ts";
 import { isOpenAiRemoteCompactionModel } from "./openai-remote-model.ts";
 import { resolveCompactionGeometry } from "./orchestration.ts";
-import { estimateTotalTokens } from "../../../compaction/overflow-retry.ts";
 import { computeEffectiveThreshold } from "./policy.ts";
+import { createRequestOverhead } from "./request-overhead.ts";
 import type { CompactionYieldSnapshot } from "./state.ts";
 
 export function registerContextReductionLifecycle(
@@ -41,6 +41,7 @@ export function registerContextReductionLifecycle(
 	let pending: (ContextReductionRequest & { leaf: string | null }) | undefined;
 	// A navigation retires a restore still reading the branch it left.
 	let resets = 0;
+	const requestOverhead = createRequestOverhead();
 	const handoff = createReductionHandoff(pi, options.emergencyInstructions);
 	const reset = () => {
 		state = createContextReductionState();
@@ -82,13 +83,11 @@ export function registerContextReductionLifecycle(
 		handoff.reset();
 		reset();
 	});
-	pi.on("message_end", async (event, ctx) => {
+	pi.on("message_end", (event, ctx) => {
 		const request = pending;
 		if (!request || sessionId !== ctx.sessionManager.getSessionId() || event.message.role !== "assistant") return;
 		if (event.message.stopReason === "aborted" || event.message.stopReason === "error") return;
-		if (request.leaf && !(await ctx.sessionManager.getBranch()).some((entry) => entry.id === request.leaf)) return;
-		// Another request may have replaced this one while the branch was read.
-		if (pending !== request) return;
+		if (request.leaf && !ctx.sessionManager.isOnBranch(request.leaf)) return;
 		const before = JSON.stringify(snapshotReductionState(state));
 		const usage = event.message.usage;
 		recordReductionUsage(
@@ -113,9 +112,7 @@ export function registerContextReductionLifecycle(
 		const contextWindow = usage?.contextWindow ?? ctx.model?.contextWindow ?? 200_000;
 		const settings = ctx.getCompactionSettings();
 		const policy = options.getPolicy(ctx);
-		const overheadTokens = estimateTotalTokens([
-			{ role: "user", content: `${ctx.getSystemPrompt()}\n${JSON.stringify(options.getTools())}`, timestamp: 0 },
-		]);
+		const overheadTokens = requestOverhead(ctx.getSystemPrompt(), options.getTools());
 		const promptContextWindow = getPromptContextWindow(contextWindow, ctx.model?.maxTokens);
 		const { thresholdTokens, reserveTokens } = resolveCompactionGeometry({
 			contextWindow,
@@ -145,8 +142,13 @@ export function registerContextReductionLifecycle(
 			emergencyPruneLatch: live ? options.emergencyPruneLatch : { ...options.emergencyPruneLatch },
 			logEmergencyPrune: (fields) => options.logEmergencyPrune(ctx, fields),
 		});
+		// `compaction.enabled: false` turns off every automatic summarizing compaction, this handoff included;
+		// the projection above still prunes, it just never pauses the turn to compact (oh-my-openagent#17047).
 		const managed =
-			!policy.laneOwnsCompaction && !policy.appendOnlyTranscript && !isOpenAiRemoteCompactionModel(ctx.model);
+			settings.enabled &&
+			!policy.laneOwnsCompaction &&
+			!policy.appendOnlyTranscript &&
+			!isOpenAiRemoteCompactionModel(ctx.model);
 		if (!live) return { messages };
 		if (!managed) {
 			pending = undefined;

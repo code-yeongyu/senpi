@@ -73,6 +73,17 @@ async function fixture() {
 }
 
 describe("senpi#3007 goal stop decisions", () => {
+	it("rejects an old monitor wake after a question has paused the stored goal (#5160)", async () => {
+		const f = await fixture();
+		const stopped = await f.deny(f.active, { path: "monitorDelayed", askUserWaitWakes: 3 });
+		expect(stopped?.continuationStoppedDetail?.reason).toBe("awaiting-input");
+
+		// A timer can already hold the active snapshot when the stop is persisted.
+		await f.deny(f.active, { path: "monitorDelayed" });
+		expect(f.harness.sent).toHaveLength(0);
+		expect(await readGoal(f.ref)).toEqual(stopped);
+	});
+
 	it("records stale once, closes elapsed accounting, and ignores eligibility and single-flight probes", async () => {
 		vi.spyOn(Date, "now").mockReturnValue(110_000);
 		const f = await fixture();

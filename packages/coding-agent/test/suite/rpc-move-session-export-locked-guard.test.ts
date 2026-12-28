@@ -74,7 +74,12 @@ describe("the export op checks the seal again inside the move lock", () => {
 			{
 				agentDir,
 				hostedPaths: () =>
-					a.registry.list().flatMap((row) => (row.sessionPath === undefined ? [] : [row.sessionPath])),
+					a.registry
+						.list()
+						.flatMap((row) =>
+							row.sessionPath === undefined ? [] : [{ path: row.sessionPath, sessionId: row.sessionId }],
+						),
+				holdersOf: () => ({ self: 0, other: 0 }),
 				open: () => Promise.reject(new Error("an export opens no session")),
 			},
 			command,

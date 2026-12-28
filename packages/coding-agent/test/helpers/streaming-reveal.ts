@@ -62,6 +62,8 @@ export type StreamScenario = {
 	readonly cadenceMs: number;
 	readonly durationMs: number;
 	readonly rate: number;
+	/** The provider grows one content array and every head shares it, as in a live stream; otherwise each head is new. */
+	readonly inPlace?: boolean;
 };
 
 export type StreamScenarioResult = {
@@ -89,13 +91,25 @@ export function makeController(
 	return { component, controller, requestRender };
 }
 
-export function runStreamScenario({ cadenceMs, durationMs, rate }: StreamScenario): StreamScenarioResult {
+export function runStreamScenario({
+	cadenceMs,
+	durationMs,
+	rate,
+	inPlace = false,
+}: StreamScenario): StreamScenarioResult {
 	const fps = 100;
 	const frameMs = 1000 / fps;
 	let now = 0;
 	vi.spyOn(performance, "now").mockImplementation(() => now);
 	const { component, controller } = makeController({ fps: () => fps });
-	controller.begin(component, makeMessage([{ type: "text", text: "" }]));
+	const block = { type: "text" as const, text: "" };
+	const live = makeMessage([block]);
+	const headOf = (units: number): AssistantMessage => {
+		if (!inPlace) return makeMessage([{ type: "text", text: "x".repeat(units) }]);
+		block.text = "x".repeat(units);
+		return { ...live };
+	};
+	controller.begin(component, headOf(0));
 
 	let maxChunk = 0;
 	let targetUnits = 0;
@@ -106,7 +120,7 @@ export function runStreamScenario({ cadenceMs, durationMs, rate }: StreamScenari
 			const nextTargetUnits = Math.floor((rate * nextChunkAt) / 1000);
 			maxChunk = Math.max(maxChunk, nextTargetUnits - targetUnits);
 			targetUnits = nextTargetUnits;
-			controller.setTarget(makeMessage([{ type: "text", text: "x".repeat(targetUnits) }]));
+			controller.setTarget(headOf(targetUnits));
 			nextChunkAt += cadenceMs;
 		}
 		vi.advanceTimersByTime(frameMs);
@@ -116,7 +130,7 @@ export function runStreamScenario({ cadenceMs, durationMs, rate }: StreamScenari
 	const finalTargetUnits = Math.floor((rate * durationMs) / 1000);
 	maxChunk = Math.max(maxChunk, finalTargetUnits - targetUnits);
 	targetUnits = finalTargetUnits;
-	controller.setTarget(makeMessage([{ type: "text", text: "x".repeat(targetUnits) }]));
+	controller.setTarget(headOf(targetUnits));
 	const visibleUnits = textAt(latestMessage(component)).length;
 	controller.stop();
 

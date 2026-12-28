@@ -1,3 +1,144 @@
+## 2026-12-28 - Back off while a goal only waits (senpi#3877)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/goal/monitor-continuation.ts` and `cache-warm.ts`: without a configured `promptCache.goalBackstopMaxSeconds`, a timed look that changed nothing is followed by one 1 h, 2 h and 4 h later, then every 4 h, as long as every live source is watched. A new tool call, also inside a look, a todo change, input or a drained channel starts over with the early look. Only reading something is no change.
+- `packages/coding-agent/src/core/extensions/builtin/goal/wait-channels.ts` (new): owns what a goal waits for. Terminal monitors, background sessions and every source that sends a `stalled` list, also an empty one, are watched; a child task without it, a detached cell or an unknown source keeps the early look, and re-arms it when it joins a longer wait. A channel that cannot deliver any more does not count as live and wakes the goal once with the reason. One that has been silent for longer than its publisher expects wakes it once and still counts. A live channel that vanishes next to one that stalled before is still noticed: only newly stalled ones explain a lower count. A channel that ends without a turn while another one lives is looked at after 30 s, except under `/goal-wake lanes`. The reasons reach the model in `<goal_wait_notice>`.
+- `packages/coding-agent/src/core/extensions/builtin/goal/prompt.ts` and `cache-warm-renderer.ts`: a timed look asks for one line, "Still waiting: <what for>", and the wait after a quiet look is recorded with `quiet` and shows no card. The stall notification stays out of timed looks.
+- `packages/coding-agent/src/core/extensions/builtin/goal/continuation.ts` and `lifecycle-helpers.ts`: a timed look at a live wait spends neither the cap of 8 continuations in a row nor the no-progress budget, and the reply to it does not extend the repetition window. Deliveries still count.
+- `packages/coding-agent/src/core/extensions/builtin/goal/parked-wait.ts`, `index.ts` and `reload-reengagement.ts`: a restart keeps a parked wait with its due time and step and asks no model by itself. A goal whose continuation stopped stays stopped. The sources of the wait have 5 minutes to report again; one that does not, or that reports fewer channels, is named once. A new `goal-wait-parked` entry records a wait that a turn left armed.
+- `packages/coding-agent/src/core/extensions/builtin/monitor-state-event.ts` and `terminal/monitor-wake-state.ts`: `wake_source_state` can carry `stalled` and `silent` items; a paused monitor is reported as stalled.
+
+### Why
+
+- A goal that only waited asked the model every 270 s, about 250 turns a day, or was blocked for repeating "still waiting".
+- A long wait is only safe while each of its channels can still deliver, and a restart must not turn it into a paid turn.
+
+### Why an extension could not handle it
+
+- The builtin owns the timer, the channel counts, the continuation cap and the repetition window.
+
+### Expected merge conflict zones
+
+- MEDIUM: `afterAgentEnd`, `#schedule` and the channel handling in `monitor-continuation.ts`.
+
+## 2026-12-24 - The goal builtin reads the branch once and then follows it (senpi#9607)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/goal/branch-facts.ts` (new): `readGoalBranchFacts` returns the latest todo state and the pending deadline stop of the current branch. It remembers those two facts per session manager and extends them with the entries appended since. It reads the branch again when the session, a compaction or a move of the leaf makes the branch anything but a continuation. `forgetGoalBranchFacts` drops them on `session_start` (a reload keeps the session manager) and `session_tree`. A read that such a drop or a newer entry overtakes goes on until its answer is the present one, and only that answer is remembered.
+- `packages/coding-agent/src/core/extensions/builtin/goal/index.ts`, `todo-owed-backstop.ts`, `turn-end-liveness-report.ts`, `lifecycle-helpers.ts`, `monitor-continuation.ts`, `reload-reengagement.ts`, `tool-registration.ts`: ask `readGoalBranchFacts` instead of calling `getBranch()` for each question.
+- `packages/coding-agent/src/core/extensions/builtin/goal/todo-gate.ts`: `openTodoTaskContents` takes todo phases instead of branch entries.
+
+### Why
+
+- Each end of a run read every paged-out body of the branch up to five times to answer two small questions, also in a session without a goal.
+
+### Why an extension could not handle it
+
+- This is the goal builtin itself. No session core file changes.
+
+### Expected merge conflict zones
+
+- LOW: the converted call sites in the files above.
+
+## 2026-12-20 - Complete goal-wake registration (senpi#9225)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/goal/goal-wake.ts`: Register the existing wake mode reducer for the initial session load.
+
+### Why
+
+- Reading the mode at startup replayed discarded conversation entries.
+
+### Why an extension could not handle it
+
+- The builtin owns its registration before external extensions run.
+
+### Expected merge conflict zones
+
+- `packages/coding-agent/src/core/extensions/builtin/goal/goal-wake.ts`: goalWakeModes registration.
+
+## 2026-12-14 - Wait for child deliveries without periodic Goal turns (senpi#8687)
+
+### What changed
+
+- The Goal extension registers `/goal-wake lanes`, `/goal-wake default` and `/goal-wake status`. A versioned session entry stores the preference without changing the objective or passing it on to forks.
+- The monitor scheduler parks periodic checks while a child is live. A pending question keeps its deadline. Deliveries, the final silent drain, manual checks and provider recovery use the existing paths.
+
+### Why
+
+- A long-running task already reports completion. A user who trusts that delivery can avoid periodic model turns for this session without changing every other session's backstop or enabling extra cache requests.
+
+### Why an extension could not handle it
+
+- This is implemented in the built-in Goal extension. A separate extension cannot selectively park the private monitor timer while preserving Goal's own admission and recovery checks.
+
+### Expected merge conflict zones
+
+- MEDIUM: `monitor-continuation.ts` timer and wake-source transitions.
+- LOW: Goal command registration, status UI, session documentation and the reducer classification in `scripts/realm-census.json`.
+
+## 2026-12-18 - Report a queue wake only for admitted work (senpi#3900)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/goal/index.ts` waits for the host decision when a verdict depends on a retry or queued input. It publishes once for that end.
+- `packages/coding-agent/src/core/extensions/builtin/goal/turn-end-liveness-report.ts` considers a queue wake only for input that can run. `packages/coding-agent/src/core/extensions/builtin/goal/turn-end-liveness.ts` identifies a required compaction that blocked the input.
+
+### Why
+
+- This supersedes the retained-input rule from #3903 while keeping its stop precedence. `packages/coding-agent/src/core/extensions/builtin/goal/index.ts` reported before the host decided. `packages/coding-agent/src/core/extensions/builtin/goal/turn-end-liveness-report.ts` counted retained input as a wake and `packages/coding-agent/src/core/extensions/builtin/goal/turn-end-liveness.ts` lacked a hold for rejected compaction.
+
+### Why an extension could not handle it
+
+- The builtin in `packages/coding-agent/src/core/extensions/builtin/goal/index.ts` owns publication. It needs the host result for the shared collector in `packages/coding-agent/src/core/extensions/builtin/goal/turn-end-liveness-report.ts` and the verdict in `packages/coding-agent/src/core/extensions/builtin/goal/turn-end-liveness.ts`. A second extension cannot retract a false report.
+
+### Expected merge conflict zones
+
+- Keep the start and settlement handlers in `packages/coding-agent/src/core/extensions/builtin/goal/index.ts` paired with the original end. Preserve independent child wakes in `packages/coding-agent/src/core/extensions/builtin/goal/turn-end-liveness-report.ts` and stop precedence in `packages/coding-agent/src/core/extensions/builtin/goal/turn-end-liveness.ts`.
+
+## 2026-12-18 - Preserve the goal across a host stop between turns (senpi#8978)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/goal/index.ts` skips the user interruption handler on system aborts.
+
+### Why
+
+- A host stopping during manual compaction could persist a false user interruption and block the goal.
+
+### Why an extension could not handle it
+
+- The goal builtin owns the durable transition to blocked.
+
+### Expected merge conflict zones
+
+- LOW in the `session_abort` handler in `packages/coding-agent/src/core/extensions/builtin/goal/index.ts`.
+
+## 2026-12-13 - Pause a goal waiting on an unanswered question (senpi#5160)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/goal/monitor-continuation.ts` counts automatic wakes caused solely by pending questions. Input, progress, a resume or the last question settling resets the count.
+- `packages/coding-agent/src/core/extensions/builtin/goal/continuation.ts` denies a third such wake with the reason `awaiting-input`. Manual checks and other active wake sources can still wake the goal.
+- `packages/coding-agent/src/core/extensions/builtin/goal/reload-reengagement.ts` keeps stopped goals parked when questions reattach on reload. Automatic continuations honor the saved `awaiting-input` reason and `packages/coding-agent/src/core/extensions/builtin/goal/store.ts` rechecks the stop under the write lock if a timer held an older snapshot.
+- `packages/coding-agent/src/core/extensions/builtin/goal/lifecycle-helpers.ts` notifies the person, records the pause and restores missing pause entries on restart.
+- `packages/coding-agent/src/core/extensions/builtin/goal/types.ts` and `packages/coding-agent/src/core/extensions/builtin/goal/persistence.ts` allow the saved stop detail to carry that reason.
+
+### Why
+
+An unanswered question kept waking the model every idle window, even when the person alone could move the goal forward. Replies to monitor wakes are exempt from the idle reply guard.
+
+### Why an extension could not handle it
+
+The goal builtin owns the timer, the wake sources and the decision to queue a continuation.
+
+### Expected merge conflict zones
+
+- The monitor deadline handler, continuation verdict and persisted stop reasons.
+
 ## 2026-12-06 - Goal direct-input tracking ignores a delivered message (senpi#8229)
 
 ### What changed

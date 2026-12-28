@@ -149,7 +149,9 @@ async function openEndpoint(
 		server,
 		scheduler,
 		feed,
+		attachments,
 		stopInbox: inbox.stop,
+		stopPresenters: presenters?.dispose,
 		wake,
 	});
 	// Anything that reached the inbox before this point is picked up by this first pass, and anything
@@ -163,7 +165,7 @@ async function openEndpoint(
 			surface.notice(`control endpoint gc of dead terminals failed: ${errorText(error)}`),
 		);
 	});
-	return presenters ? { ...endpoint, dispose: () => endpoint.dispose().finally(presenters.dispose) } : endpoint;
+	return endpoint;
 }
 
 function errorText(error: unknown): string {

@@ -1,6 +1,7 @@
 import { isAbsolute, join, relative, sep } from "node:path";
 import { type CwdVerdictCache, nearestGitRoot } from "./cwd-verdict-cache.ts";
 import { parseNameStatus, parseStatus } from "./git-status-parse.ts";
+import { PrivateIndex, type PrivateIndexState } from "./private-index.ts";
 import {
 	defaultScheduleTimeout,
 	type FileSignature,
@@ -8,12 +9,18 @@ import {
 	type RunGit,
 	type ScheduleTimeout,
 } from "./scan-boundaries.ts";
-import { excludedDirectories, isSourcePath, SOURCE_FILE_MAX_BYTES } from "./source-file.ts";
+import {
+	createScanDeadline,
+	DEFAULT_SCAN_PATH_LIMIT,
+	DEFAULT_SCAN_TIMEOUT_MS,
+	type ScanDeadline,
+} from "./scan-budget.ts";
+import { diffArgs, statusArgs } from "./scan-command.ts";
+import { scanSignatures } from "./scan-signatures.ts";
+import { resolveScanMode, type ScanMode } from "./scan-mode.ts";
+import { excludedDirectories } from "./source-file.ts";
 import type { ScanFs } from "./workspace-fs.ts";
 
-const SCAN_TIMEOUT_MS = 500;
-const SCAN_PATH_LIMIT = 5_000;
-const STAT_BATCH = 64;
 const INITIAL_HEAD = "(initial)";
 const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
@@ -27,9 +34,13 @@ export interface ScannedFiles {
 
 export type WorkspaceScan =
 	| ({ readonly kind: "files" } & ScannedFiles)
-	| { readonly kind: "skipped"; readonly reason: ScanSkipReason; readonly permanent?: boolean };
-
-type ScanMode = { readonly kind: "repository"; readonly prefix: string } | { readonly kind: "plain" };
+	| {
+			readonly kind: "skipped";
+			readonly reason: ScanSkipReason;
+			readonly permanent?: boolean;
+			/** The private index's first refresh was still running when the scan's budget ended; not a strike. */
+			readonly refreshing?: boolean;
+	  };
 
 export interface WorkspaceScannerOptions {
 	readonly cwd: string;
@@ -38,106 +49,103 @@ export interface WorkspaceScannerOptions {
 	readonly fs: ScanFs;
 	readonly timeoutMs?: number;
 	readonly pathLimit?: number;
+	readonly exclude?: readonly string[];
+	readonly cacheConfigKey?: string;
 	readonly now?: () => number;
 	readonly scheduleTimeout?: ScheduleTimeout;
 	readonly cwdCache?: CwdVerdictCache;
 	readonly nearestGitRoot?: () => string | null;
 }
 
-type StatBatchOutcome =
-	| { readonly kind: "ok"; readonly signatures: readonly (FileSignature | undefined)[] }
-	| { readonly kind: "timeout" };
-
 export class WorkspaceScanner {
 	readonly #cwd: string;
+	readonly #cacheConfigKey: string | undefined;
 	readonly #scratchDir: string;
 	readonly #artifactsPrefix: string | undefined;
 	readonly #runGit: RunGit;
 	readonly #fs: ScanFs;
 	readonly #timeoutMs: number;
 	readonly #pathLimit: number;
+	readonly #exclude: readonly string[];
 	readonly #now: () => number;
 	readonly #scheduleTimeout: ScheduleTimeout;
 	readonly #cwdCache: CwdVerdictCache | undefined;
 	readonly #nearestGitRoot: () => string | null;
 	#mode: ScanMode | undefined;
+	#index: PrivateIndex | undefined;
 	#scratchReady = false;
 
 	constructor(options: WorkspaceScannerOptions) {
 		this.#cwd = options.cwd;
+		this.#cacheConfigKey = options.cacheConfigKey;
 		this.#scratchDir = join(options.artifactsDir, "written-files-scan");
 		const inside = relative(options.cwd, options.artifactsDir);
 		this.#artifactsPrefix =
 			inside === "" || inside.startsWith("..") || isAbsolute(inside) ? undefined : `${inside.split(sep).join("/")}/`;
 		this.#runGit = options.git;
 		this.#fs = options.fs;
-		this.#timeoutMs = options.timeoutMs ?? SCAN_TIMEOUT_MS;
-		this.#pathLimit = options.pathLimit ?? SCAN_PATH_LIMIT;
+		this.#timeoutMs = options.timeoutMs ?? DEFAULT_SCAN_TIMEOUT_MS;
+		this.#pathLimit = options.pathLimit ?? DEFAULT_SCAN_PATH_LIMIT;
+		this.#exclude = options.exclude ?? [];
 		this.#now = options.now ?? Date.now;
 		this.#scheduleTimeout = options.scheduleTimeout ?? defaultScheduleTimeout;
 		this.#cwdCache = options.cwdCache;
 		this.#nearestGitRoot = options.nearestGitRoot ?? (() => nearestGitRoot(options.cwd));
 	}
 
-	async scan(previous?: ScannedFiles): Promise<WorkspaceScan> {
-		const deadlineMs = this.#now() + this.#timeoutMs;
-		if (this.#mode === undefined) {
-			const cached = this.#cwdCache?.get(this.#cwd);
+	async scan(previous?: ScannedFiles, sharedDeadline?: ScanDeadline): Promise<WorkspaceScan> {
+		const deadline = sharedDeadline ?? createScanDeadline(this.#timeoutMs, this.#now, this.#scheduleTimeout);
+		let mode = this.#mode;
+		if (mode === undefined) {
+			const cached = this.#cwdCache?.get(this.#cwd, this.#cacheConfigKey);
 			if (cached?.kind === "over_budget") return { kind: "skipped", reason: "over_budget", permanent: true };
-			if (cached?.kind === "plain") this.#mode = { kind: "plain" };
-			else if (cached?.kind === "repository") this.#mode = { kind: "repository", prefix: cached.prefix };
+			const resolved = await resolveScanMode({
+				cwd: this.#cwd,
+				deadline,
+				cached,
+				git: (args, until) => this.#git(args, until),
+				cwdCache: this.#cwdCache,
+				cacheConfigKey: this.#cacheConfigKey,
+				nearestGitRoot: this.#nearestGitRoot,
+			});
+			if (typeof resolved === "string") return { kind: "skipped", reason: resolved };
+			mode = resolved;
+			this.#mode = mode;
+			if (mode.kind === "repository" && mode.index !== undefined) {
+				this.#index = new PrivateIndex({
+					cwd: this.#cwd,
+					sourceIndex: mode.index,
+					scratchDir: this.#scratchDir,
+					git: this.#runGit,
+					refreshArgs: statusArgs(mode.prefix, this.#exclude, true),
+				});
+			}
 		}
-		const mode = this.#mode ?? (await this.#detectMode(deadlineMs));
-		if (typeof mode === "string") return { kind: "skipped", reason: mode };
-		this.#mode = mode;
+		const scanFs = this.#fs.beginScan?.() ?? this.#fs;
 		return mode.kind === "repository"
-			? this.#scanRepository(mode.prefix, previous, deadlineMs)
-			: this.#scanPlain(deadlineMs);
+			? this.#scanRepository(mode.prefix, previous, deadline, scanFs)
+			: this.#scanPlain(deadline, scanFs);
 	}
 
-	async #detectMode(deadlineMs: number): Promise<ScanMode | ScanSkipReason> {
-		const gitRoot = this.#nearestGitRoot();
-		const located = await this.#git(["rev-parse", "--show-toplevel", "--show-prefix"], deadlineMs);
-		if (located.kind === "unavailable" || located.kind === "over_budget") return skipReason(located);
-		if (located.kind === "exit") {
-			this.#cwdCache?.set(this.#cwd, { kind: "plain", gitRoot });
-			return { kind: "plain" };
-		}
-		const prefix = located.stdout.split("\n")[1] ?? "";
-		if (prefix === "") {
-			this.#cwdCache?.set(this.#cwd, { kind: "repository", prefix, gitRoot });
-			return { kind: "repository", prefix };
-		}
-		const ignored = await this.#git(["check-ignore", "--quiet", "."], deadlineMs);
-		if (ignored.kind === "over_budget") return "over_budget";
-		const resolved: ScanMode = ignored.kind === "ok" ? { kind: "plain" } : { kind: "repository", prefix };
-		this.#cwdCache?.set(
-			this.#cwd,
-			resolved.kind === "plain"
-				? { kind: "plain", gitRoot }
-				: { kind: "repository", prefix: resolved.prefix, gitRoot },
-		);
-		return resolved;
+	close(): void {
+		this.#index?.close();
 	}
 
 	async #scanRepository(
 		prefix: string,
 		previous: ScannedFiles | undefined,
-		deadlineMs: number,
+		deadline: ScanDeadline,
+		scanFs: ScanFs,
 	): Promise<WorkspaceScan> {
+		const indexState = await this.#prepareIndex(deadline);
+		if (indexState?.kind === "refreshing") return { kind: "skipped", reason: "over_budget", refreshing: true };
+		const indexFile = indexState?.kind === "ready" ? indexState.indexFile : undefined;
+		const usingPrivateIndex = indexFile !== undefined;
 		const status = await this.#git(
-			[
-				"status",
-				"--porcelain=v2",
-				"--branch",
-				"-z",
-				"--untracked-files=all",
-				"--no-renames",
-				"--ignore-submodules=all",
-				"--",
-				".",
-			],
-			deadlineMs,
+			statusArgs(prefix, this.#exclude, usingPrivateIndex),
+			deadline,
+			indexFile,
+			usingPrivateIndex,
 		);
 		if (status.kind !== "ok") return { kind: "skipped", reason: skipReason(status) };
 		const { head, untracked, tracked, untrackedFromIndex } = parseStatus(status.stdout);
@@ -146,8 +154,9 @@ export class WorkspaceScanner {
 		if (previousHead !== undefined && head !== undefined && head !== previousHead && head !== INITIAL_HEAD) {
 			const since = previousHead === INITIAL_HEAD ? EMPTY_TREE : previousHead;
 			const diff = await this.#git(
-				["diff", "--name-status", "-z", "--no-renames", since, head, "--", "."],
-				deadlineMs,
+				diffArgs(prefix, this.#exclude, usingPrivateIndex, since, head),
+				deadline,
+				indexFile,
 			);
 			if (diff.kind === "over_budget") return { kind: "skipped", reason: "over_budget" };
 			if (diff.kind === "ok") {
@@ -163,23 +172,40 @@ export class WorkspaceScanner {
 		const unlisted = [...new Set([...inWorkspace(committed), ...(previous?.tracked ?? [])])].filter(
 			(path) => !gone.has(path) && !listed.has(path),
 		);
-		const indexed = await this.#indexed(unlisted, deadlineMs);
+		const indexed = await this.#indexed(unlisted, deadline, indexFile);
 		if (indexed === "over_budget") return { kind: "skipped", reason: "over_budget" };
 		const trackedHere = [...listed, ...unlisted.filter((path) => indexed.has(path))];
-		return this.#signatures([...inWorkspace(untracked), ...trackedHere], head, new Set(trackedHere), deadlineMs);
+		return scanSignatures([...inWorkspace(untracked), ...trackedHere], head, new Set(trackedHere), deadline, scanFs, {
+			cwd: this.#cwd,
+			exclude: this.#exclude,
+			artifactsPrefix: this.#artifactsPrefix,
+			pathLimit: this.#pathLimit,
+		});
 	}
 
-	async #indexed(paths: readonly string[], deadlineMs: number): Promise<ReadonlySet<string> | "over_budget"> {
+	async #prepareIndex(deadline: ScanDeadline): Promise<PrivateIndexState | undefined> {
+		return this.#index === undefined ? undefined : await this.#index.prepare(deadline);
+	}
+
+	async #indexed(
+		paths: readonly string[],
+		deadline: ScanDeadline,
+		indexFile: string | undefined,
+	): Promise<ReadonlySet<string> | "over_budget"> {
 		if (paths.length === 0) return new Set();
 		if (paths.length > this.#pathLimit) return "over_budget";
-		const listed = await this.#git(["--literal-pathspecs", "ls-files", "-z", "--cached", "--", ...paths], deadlineMs);
+		const listed = await this.#git(
+			["--literal-pathspecs", "ls-files", "-z", "--cached", "--", ...paths],
+			deadline,
+			indexFile,
+		);
 		if (listed.kind === "over_budget") return "over_budget";
 		return new Set(listed.kind === "ok" ? listed.stdout.split("\0").filter((path) => path !== "") : []);
 	}
 
-	async #scanPlain(deadlineMs: number): Promise<WorkspaceScan> {
+	async #scanPlain(deadline: ScanDeadline, scanFs: ScanFs): Promise<WorkspaceScan> {
 		if (!this.#scratchReady) {
-			const created = await this.#git(["init", "--quiet", this.#scratchDir], deadlineMs);
+			const created = await this.#git(["init", "--quiet", this.#scratchDir], deadline);
 			if (created.kind !== "ok") return plainSkip(created);
 			this.#scratchReady = true;
 		}
@@ -192,64 +218,32 @@ export class WorkspaceScanner {
 				"--others",
 				"--exclude-standard",
 				...excludedDirectories().map((directory) => `--exclude=${directory}/`),
+				...this.#exclude.flatMap((entry) => [`--exclude=/${entry}/`, `--exclude=/${entry}`]),
 			],
-			deadlineMs,
+			deadline,
 		);
 		if (listed.kind !== "ok") return plainSkip(listed);
-		const result = await this.#signatures(listed.stdout.split("\0"), undefined, new Set(), deadlineMs);
+		const result = await scanSignatures(listed.stdout.split("\0"), undefined, new Set(), deadline, scanFs, {
+			cwd: this.#cwd,
+			exclude: this.#exclude,
+			artifactsPrefix: this.#artifactsPrefix,
+			pathLimit: this.#pathLimit,
+		});
 		if (result.kind === "skipped" && result.reason === "over_budget") {
 			return { kind: "skipped", reason: "over_budget", permanent: true };
 		}
 		return result;
 	}
 
-	async #signatures(
-		paths: readonly string[],
-		head: string | undefined,
-		tracked: ReadonlySet<string>,
-		deadlineMs: number,
-	): Promise<WorkspaceScan> {
-		const artifacts = this.#artifactsPrefix;
-		const candidates = [...new Set(paths)].filter(
-			(path) => isSourcePath(path) && (artifacts === undefined || !path.startsWith(artifacts)),
-		);
-		if (candidates.length > this.#pathLimit) return { kind: "skipped", reason: "over_budget" };
-		const files = new Map<string, FileSignature>();
-		for (let start = 0; start < candidates.length; start += STAT_BATCH) {
-			const left = deadlineMs - this.#now();
-			if (left <= 0) return { kind: "skipped", reason: "over_budget" };
-			const batch = candidates.slice(start, start + STAT_BATCH);
-			const batchResult = await this.#statBatch(batch, left);
-			if (batchResult.kind === "timeout") return { kind: "skipped", reason: "over_budget" };
-			batch.forEach((path, index) => {
-				const signature = batchResult.signatures[index];
-				if (signature !== undefined && signature.size <= SOURCE_FILE_MAX_BYTES) files.set(path, signature);
-			});
-		}
-		return { kind: "files", files, head, tracked: new Set([...tracked].filter((path) => files.has(path))) };
-	}
-
-	async #statBatch(batch: readonly string[], timeoutMs: number): Promise<StatBatchOutcome> {
-		let cancel: (() => void) | undefined;
-		const timer = new Promise<StatBatchOutcome>((resolve) => {
-			cancel = this.#scheduleTimeout(timeoutMs, () => resolve({ kind: "timeout" }));
-		});
-		try {
-			return await Promise.race([
-				Promise.all(batch.map((path) => this.#fs.stat(join(this.#cwd, path)))).then(
-					(signatures): StatBatchOutcome => ({ kind: "ok", signatures }),
-				),
-				timer,
-			]);
-		} finally {
-			cancel?.();
-		}
-	}
-
-	#git(args: readonly string[], deadlineMs: number): Promise<GitOutcome> {
-		const left = deadlineMs - this.#now();
+	#git(args: readonly string[], deadline: ScanDeadline, indexFile?: string, allowLocks = false): Promise<GitOutcome> {
+		const left = deadline.remainingMs();
 		if (left <= 0) return Promise.resolve({ kind: "over_budget" });
-		return this.#runGit(args, { cwd: this.#cwd, timeoutMs: left });
+		return this.#runGit(args, {
+			cwd: this.#cwd,
+			timeoutMs: left,
+			...(indexFile === undefined ? {} : { indexFile }),
+			...(allowLocks ? { allowLocks: true } : {}),
+		});
 	}
 }
 

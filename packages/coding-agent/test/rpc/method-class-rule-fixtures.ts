@@ -24,6 +24,16 @@ const APPEND_ENTRY_CASES: ReadonlyArray<readonly [string, unknown, RpcMethodClas
 const IDLE_START_CASES: ReadonlyArray<RuleCase> = [
 	["command that starts a turn", { message: "/mcp enable x", whenIdle: "start" }, "device_admin"],
 	["command on the queue path", { message: "/mcp enable x" }, "drive"],
+	[
+		"command sent as text that starts a turn",
+		{ message: "/mcp enable x", whenIdle: "start", expandPromptTemplates: false },
+		"drive",
+	],
+	[
+		"an unknown command allowed as text can still be a known one",
+		{ message: "/mcp enable x", whenIdle: "start", unknownCommandAsText: true },
+		"device_admin",
+	],
 	["command explicitly queued", { message: "/mcp enable x", whenIdle: "queue" }, "drive"],
 	["text that starts a turn", { message: "hi", whenIdle: "start" }, "drive"],
 	["leading space is not a command", { message: " /mcp", whenIdle: "start" }, "drive"],
@@ -61,6 +71,23 @@ export const RULE_FIXTURES: Readonly<Record<string, ReadonlyArray<RuleCase>>> = 
 		["another scope", { level: "high", scope: "session" }, "device_admin"],
 	],
 	"set_model@1": [
+		[
+			"tracked session",
+			{
+				provider: "p",
+				modelId: "m",
+				scope: "session",
+				effectId: "e",
+				settingsRevision: "r",
+				expectedDurableSessionId: "s",
+			},
+			"drive",
+		],
+		[
+			"identity alone grants no session scope",
+			{ provider: "p", modelId: "m", effectId: "e", settingsRevision: "r", expectedDurableSessionId: "s" },
+			"device_admin",
+		],
 		["this session only", { provider: "p", modelId: "m", scope: "session" }, "drive"],
 		["persisted as the default", { provider: "p", modelId: "m" }, "device_admin"],
 		["another scope", { provider: "p", modelId: "m", scope: "turn" }, "device_admin"],

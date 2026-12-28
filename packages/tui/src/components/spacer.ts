@@ -31,11 +31,16 @@ export class Spacer implements Component {
 	}
 
 	render(_width: number): string[] {
-		const result: string[] = [];
-		for (let i = 0; i < this.lines; i++) {
-			result.push("");
-			setLineSource(result, i, null);
-		}
-		return result;
+		return spacerLines(this.lines);
 	}
+}
+
+/** Blank layout rows are excluded from selections, unlike hard blank lines in text. */
+export function spacerLines(count: number): string[] {
+	const result: string[] = [];
+	for (let i = 0; i < count; i++) {
+		result.push("");
+		setLineSource(result, i, null);
+	}
+	return result;
 }

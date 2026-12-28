@@ -1,9 +1,10 @@
 import type { Socket } from "node:net";
 import { randomUUID } from "node:crypto";
 import { attachJsonlLineReader, MAX_RPC_LINE_CHARACTERS, serializeJsonLine } from "./jsonl.ts";
-import { connectAuthenticatedRpcSocket } from "./rpc-auth-client.ts";
+import { connectAuthenticatedRpcSocket, RpcAuthenticationClosedError } from "./rpc-auth-client.ts";
 import { DEFAULT_LOOP_LAG_ERROR_MS } from "./loop-lag-threshold.ts";
 import { authRecord } from "./rpc-auth-proof.ts";
+import { EXPECTED_SESSION_CAPABILITY } from "./session-identity-guard.ts";
 
 export type RouteRecord = Readonly<Record<string, unknown>>;
 export class RouteDisconnected extends Error {
@@ -30,10 +31,12 @@ export class RouteTimedOut extends Error {
 const ROUTE_GONE_CODES: readonly unknown[] = ["ENOENT", "ECONNREFUSED", "ECONNRESET", "EPIPE"];
 /**
  * The predecessor's route endpoint ended before it proved itself: its socket is gone or refused, or it closed the
- * connection inside the handshake as it exited (a reset with the successor's frame unread, or a write into a closed
- * peer). Only the handshake was sent, so nothing reached the predecessor (senpi#7202).
+ * connection inside the handshake as it exited (a reset with the successor's frame unread, a write into a closed
+ * peer, or an end of stream with no answer). Only the handshake was sent, so nothing reached the predecessor
+ * (senpi#7202).
  */
 export function routeEndpointGone(cause: unknown): boolean {
+	if (cause instanceof RpcAuthenticationClosedError) return true;
 	return cause instanceof Error && "code" in cause && ROUTE_GONE_CODES.includes(cause.code);
 }
 export interface RouteEndpoint {
@@ -48,9 +51,18 @@ export class PredecessorPeer {
 	private readonly pending = new Map<string, ReturnType<typeof Promise.withResolvers<RouteRecord>>>();
 	private readonly socket: Socket;
 	readonly generation: number;
-	private constructor(socket: Socket, generation: number, onRecord: (record: RouteRecord) => void, onEnd: () => void) {
+	/** Whether the predecessor itself refuses a record that expects another session. */
+	readonly checksExpectedSession: boolean;
+	private constructor(
+		socket: Socket,
+		data: RouteRecord & { readonly generation: number },
+		onRecord: (record: RouteRecord) => void,
+		onEnd: () => void,
+	) {
 		this.socket = socket;
-		this.generation = generation;
+		this.generation = data.generation;
+		this.checksExpectedSession =
+			Array.isArray(data.capabilities) && data.capabilities.includes(EXPECTED_SESSION_CAPABILITY);
 		let handedOff = false;
 		const detach = attachJsonlLineReader(
 			socket,
@@ -92,7 +104,7 @@ export class PredecessorPeer {
 			socket.destroy();
 			throw new Error("predecessor_identity_mismatch");
 		}
-		return new PredecessorPeer(socket, data.generation, onRecord, onEnd);
+		return new PredecessorPeer(socket, { ...data, generation: data.generation }, onRecord, onEnd);
 	}
 	/**
 	 * Every request is bounded. `deadlineMs` is a fixed limit; without it the request waits while the predecessor stays

@@ -6,10 +6,13 @@
  *
  * Security class (host routing). Real supervisors and hosts over the public socket; nothing about routing is mocked.
  */
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { ChildProcess } from "node:child_process";
+import { once } from "node:events";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { readHostStatus } from "../../../src/modes/rpc/host-status.ts";
+import { observeSupervisor } from "../../helpers/observed-supervisor.ts";
 import type { HeldAnthropicModel, JsonlPeer } from "../../helpers/rpc-generation-support.ts";
-import { openedSessionId, processAlive, waitForPidGone } from "../../helpers/rpc-generation-support.ts";
+import { openedSessionId, processAlive } from "../../helpers/rpc-generation-support.ts";
 import { dataOf, type HandoverRig } from "../../helpers/rpc-idle-handover-support.ts";
 import { probeSandboxHost } from "../../helpers/rpc-sandbox-host.ts";
 import {
@@ -17,9 +20,47 @@ import {
 	type HeldSession,
 	heldTurn,
 	OverlapLane,
+	predecessorStallReport,
 	type Successor,
 	sessionRows,
 } from "./8345-drain-overlap-support.ts";
+
+type ObservedHost = HandoverRig & { supervisor: ChildProcess };
+
+// #8618: ensureHost detaches the supervisor and returns its pid. Observe the actual
+// child during startup so a PID poll cannot mistake a clock change or PID reuse for a stall.
+async function startObservedHost(lane: OverlapLane, ...args: Parameters<OverlapLane["start"]>) {
+	const { started, supervisor } = await observeSupervisor(
+		() => lane.start(...args),
+		({ host }) => host.firstPid,
+	);
+	return { host: { ...started.host, supervisor }, held: started.held };
+}
+
+async function settleLastSession(host: ObservedHost, worker: JsonlPeer, session: HeldSession, release: () => void) {
+	const timeoutMs = 25_000;
+	const parked = worker.waitFor(
+		(record) => record.type === "session_closed" && record.sessionId === session.sessionId,
+		timeoutMs,
+	);
+	const exited = once(host.supervisor, "exit", { signal: AbortSignal.timeout(timeoutMs) });
+	release();
+	const [record] = await Promise.all([parked, exited]).catch(async (cause: unknown) => {
+		const closed = worker.messages.find(
+			(item) => item.type === "session_closed" && item.sessionId === session.sessionId,
+		);
+		const { exitCode, signalCode } = host.supervisor;
+		const detail =
+			exitCode === null && signalCode === null
+				? await predecessorStallReport(host)
+				: `exit=${exitCode} signal=${signalCode}`;
+		throw new Error(`Final session ${session.sessionId}: close=${closed?.reason ?? "missing"}; ${detail}`, { cause });
+	});
+	expect(record).toMatchObject({ reason: "handoff_parked", sessionPath: session.sessionFile });
+	// The supervisor also exits when its watchdog proves the child gone before Node delivers
+	// its exit event. 3054-supervisor-child-exit covers that status. A signal is not a drain.
+	expect(host.supervisor.signalCode).toBeNull();
+}
 
 function occurrences(text: string, needle: string): number {
 	return text.split(needle).length - 1;
@@ -27,7 +68,7 @@ function occurrences(text: string, needle: string): number {
 
 describe.skipIf(process.platform === "win32")("senpi#8345: the successor admits new work during the drain", () => {
 	const lane = new OverlapLane();
-	let host: HandoverRig;
+	let host: ObservedHost;
 	let held: HeldAnthropicModel;
 	let worker: JsonlPeer;
 	let fresh: JsonlPeer;
@@ -36,14 +77,18 @@ describe.skipIf(process.platform === "win32")("senpi#8345: the successor admits 
 	let successor: Successor;
 
 	beforeAll(async () => {
-		({ host, held } = await lane.start("8345-overlap"));
+		({ host, held } = await startObservedHost(lane, "8345-overlap"));
 		worker = await lane.connect(host);
 		first = await heldTurn(worker, held, host.qa.cwd, "first");
 		second = await heldTurn(worker, held, host.qa.cwd, "second");
 		successor = await lane.handOver(host);
 		fresh = await lane.connect(host);
 	}, 240_000);
-	afterAll(() => lane.cleanup(), 120_000);
+	let failed = false;
+	afterEach(({ task }) => {
+		failed ||= task.result?.state === "fail";
+	});
+	afterAll(() => lane.cleanup({ keepScratch: failed }), 120_000);
 
 	it("runs a new prompt on the successor while both old turns still run on the predecessor", async () => {
 		expect(processAlive(host.firstPid)).toBe(true);
@@ -123,27 +168,29 @@ describe.skipIf(process.platform === "win32")("senpi#8345: the successor admits 
 	});
 
 	it("exits the predecessor once its last session settles while the successor keeps serving", async () => {
-		const gone = waitForPidGone(host.firstPid, 25_000);
-		held.release("second");
-		expect(await gone).toBe(true);
+		await settleLastSession(host, worker, second, () => held.release("second"));
 		expect((await probeSandboxHost(host.qa))?.instanceId).toBe(successor.instanceId);
 	});
 });
 
 describe.skipIf(process.platform === "win32")("senpi#8345: the drain timeout is the handoff grace, as before", () => {
 	const lane = new OverlapLane();
-	let host: HandoverRig;
+	let host: ObservedHost;
 	let held: HeldAnthropicModel;
 	let worker: JsonlPeer;
 	let running: HeldSession;
 	let successor: Successor;
 
 	beforeAll(async () => {
-		({ host, held } = await lane.start("8345-grace", { SENPI_RPC_HANDOFF_GRACE_MS: "1000" }));
+		({ host, held } = await startObservedHost(lane, "8345-grace", { SENPI_RPC_HANDOFF_GRACE_MS: "1000" }));
 		worker = await lane.connect(host);
 		running = await heldTurn(worker, held, host.qa.cwd, "long");
 	}, 240_000);
-	afterAll(() => lane.cleanup(), 120_000);
+	let failed = false;
+	afterEach(({ task }) => {
+		failed ||= task.result?.state === "fail";
+	});
+	afterAll(() => lane.cleanup({ keepScratch: failed }), 120_000);
 
 	it("records the overdue drain, ends no turn, and parks the session once it settles", async () => {
 		const overdue = drainOverdue(host, 120_000);
@@ -161,12 +208,6 @@ describe.skipIf(process.platform === "win32")("senpi#8345: the drain timeout is 
 				.sort(),
 		).toEqual([host.instanceId, successor.instanceId].sort());
 
-		const parked = worker.waitFor(
-			(record) => record.type === "session_closed" && record.sessionId === running.sessionId,
-		);
-		const gone = waitForPidGone(host.firstPid, 25_000);
-		held.release("long");
-		expect(await parked).toMatchObject({ reason: "handoff_parked" });
-		expect(await gone).toBe(true);
+		await settleLastSession(host, worker, running, () => held.release("long"));
 	});
 });

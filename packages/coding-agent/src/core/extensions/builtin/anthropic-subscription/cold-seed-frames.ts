@@ -5,6 +5,7 @@ import { appendSdkContentBlocks } from "./content-blocks.ts";
 import type { HistoryTranscript } from "./history-transcript.lazy.ts";
 import type { SeedTranscriptEntry } from "./history-transcript.ts";
 import { sdkFailure, visibleSdkMessage } from "./long-context-retry.ts";
+import { splitNewTurn } from "./new-turn.ts";
 import { CONTINUE_TURN_INSTRUCTION } from "./prompt-bridge.ts";
 import type { PromptCacheTtl } from "./prompt-cache-ttl.ts";
 import { serializedPayloadBytes } from "./prompt-directive-dedupe.ts";
@@ -39,7 +40,7 @@ export type ColdSeedFramesOptions = {
 export function framesApply(context: Context): boolean {
 	const final = context.messages.at(-1);
 	if (final?.role !== "user" && final?.role !== "toolResult") return false;
-	const history = final.role === "user" ? context.messages.slice(0, -1) : context.messages;
+	const history = context.messages.slice(0, splitNewTurn(context.messages).historyLength);
 	return history.some((message) => message.role !== "configurationUpdate" && message.role !== "system");
 }
 
@@ -87,7 +88,7 @@ function seededText(entries: readonly SeedTranscriptEntry[]): ContentBlockParam[
 
 /**
  * Builds a native-frame cold seed (senpi#1977). The history, with the frame image policy applied, becomes a seeded
- * transcript; the querying frame is the final user message, or `CONTINUE_TURN_INSTRUCTION` when the history ends on
+ * transcript; the querying frame is the new turn, or `CONTINUE_TURN_INSTRUCTION` when the history ends on
  * tool results (Claude Code inserts its own one-line assistant before it). The tool-watch note rides on that frame.
  */
 export function buildColdSeedFrames(
@@ -95,9 +96,7 @@ export function buildColdSeedFrames(
 	context: Context,
 	options: ColdSeedFramesOptions,
 ): ColdSeedFrames {
-	const final = context.messages.at(-1);
-	const finalUser = final?.role === "user" ? final : undefined;
-	const historyLength = finalUser ? context.messages.length - 1 : context.messages.length;
+	const { historyLength, newTurn } = splitNewTurn(context.messages);
 	const seed = historyTranscript.buildSeedTranscript(
 		{ ...context, messages: withFrameImages(context, historyLength, options.customToolNameToSdk) },
 		{
@@ -113,9 +112,10 @@ export function buildColdSeedFrames(
 		assistantUuidBySentCount.set(context.messages.slice(0, count).filter(isTransmittedMessage).length, uuid);
 	}
 	const prompt: ContentBlockParam[] = [];
-	if (finalUser === undefined) prompt.push({ type: "text", text: CONTINUE_TURN_INSTRUCTION });
-	else if (!appendSdkContentBlocks(prompt, finalUser.content))
-		prompt.push({ type: "text", text: "(see attached image)" });
+	if (newTurn.length === 0) prompt.push({ type: "text", text: CONTINUE_TURN_INSTRUCTION });
+	for (const message of newTurn) {
+		if (!appendSdkContentBlocks(prompt, message.content)) prompt.push({ type: "text", text: "(see attached image)" });
+	}
 	if (options.toolWatchNote?.trim()) {
 		prompt.push({
 			type: "text",
@@ -142,24 +142,43 @@ export function seedSessionStore(frames: ColdSeedFrames): SessionStore {
 }
 
 /** The API refused the seeded turns (their tool or thinking structure), or Claude Code could not find the seed. */
-function isFramesSeedRejection(error: unknown): boolean {
-	const text = error instanceof Error ? error.message : String(error);
+function isFramesSeedRejection(text: string): boolean {
 	if (/no conversation found/i.test(text)) return true;
 	return /invalid_request|\b400\b/i.test(text) && /tool_use|tool_result|thinking|signature/i.test(text);
 }
 
 /**
- * Runs `first`. When it carried a frames seed (`framesDispatched`) and that seed is rejected before anything visible
- * streamed, the attempt is closed and `fallback` runs once with the rejection; there is no second fallback. Messages
- * pass through as they arrive, and any other failure propagates unchanged.
+ * The API refused the request's cache breakpoints: more than its four, or a 1-hour one after a 5-minute one. Claude
+ * Code fills the limit itself and sends a `cache_control` it finds in a transcript as is (senpi#8628), so a marker
+ * senpi left in a stored transcript, or one Claude Code placed differently than senpi expected, ends here.
  */
-export async function* withFlatFallbackOnce(
+const CACHE_BREAKPOINT_REJECTION = /maximum of \d+ blocks with cache_control|cache_control block must not come after/i;
+
+export type SeedRejection = {
+	/** `frames`: the API refused the seeded turns. `cache_breakpoint`: it refused the request's cache breakpoints. */
+	kind: "frames" | "cache_breakpoint";
+	error: unknown;
+};
+
+function seedRejection(error: unknown, framesDispatched: boolean): SeedRejection | undefined {
+	const text = error instanceof Error ? error.message : String(error);
+	if (CACHE_BREAKPOINT_REJECTION.test(text)) return { kind: "cache_breakpoint", error };
+	return framesDispatched && isFramesSeedRejection(text) ? { kind: "frames", error } : undefined;
+}
+
+/**
+ * Runs `first`. When the request is rejected before anything visible streamed, because it carried a frames seed
+ * (`framesDispatched`) the API refused or because the API refused its cache breakpoints, the attempt is closed and
+ * `fallback` runs once with the rejection; there is no second fallback. Messages pass through as they arrive, and any
+ * other failure propagates unchanged.
+ */
+export async function* withRejectionFallbackOnce(
 	first: AsyncIterable<SDKMessage>,
 	framesDispatched: () => boolean,
-	fallback: (rejection: unknown) => AsyncIterable<SDKMessage>,
+	fallback: (rejection: SeedRejection) => AsyncIterable<SDKMessage>,
 ): AsyncGenerator<SDKMessage> {
 	const iterator = first[Symbol.asyncIterator]();
-	let rejection: { error: unknown } | undefined;
+	let rejection: SeedRejection | undefined;
 	let finished = false;
 	try {
 		let visible = false;
@@ -169,19 +188,17 @@ export async function* withFlatFallbackOnce(
 				next = await iterator.next();
 			} catch (error) {
 				finished = true;
-				if (visible || !framesDispatched() || !isFramesSeedRejection(error)) throw error;
-				rejection = { error };
+				rejection = visible ? undefined : seedRejection(error, framesDispatched());
+				if (rejection === undefined) throw error;
 				break;
 			}
 			if (next.done) {
 				finished = true;
 				return;
 			}
-			const failure = visible || !framesDispatched() ? undefined : sdkFailure(next.value);
-			if (failure !== undefined && isFramesSeedRejection(failure)) {
-				rejection = { error: failure };
-				break;
-			}
+			const failure = visible ? undefined : sdkFailure(next.value);
+			rejection = failure === undefined ? undefined : seedRejection(failure, framesDispatched());
+			if (rejection !== undefined) break;
 			visible ||= visibleSdkMessage(next.value);
 			yield next.value;
 		}
@@ -194,5 +211,5 @@ export async function* withFlatFallbackOnce(
 			}
 		}
 	}
-	if (rejection !== undefined) yield* fallback(rejection.error);
+	if (rejection !== undefined) yield* fallback(rejection);
 }

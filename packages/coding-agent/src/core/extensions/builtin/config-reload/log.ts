@@ -1,12 +1,11 @@
 import { closeSync, fchmodSync, mkdirSync, openSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { LOG_SINK_RETRY_MS, rotateLogIfNeeded } from "../../../log-file-rotation.ts";
+import { redactLogText } from "../../../sensitive-output.ts";
 
 const DEFAULT_MAX_BYTES = 5 * 1024 * 1024;
 const MAX_TEXT_LENGTH = 200;
 const SENSITIVE_PATH = /(^|[/\\])(?:auth\.json|credentials?(?:\.[^/\\]+)?)$/i;
-const SENSITIVE_TEXT =
-	/((?:authorization\s*[:=]\s*(?:bearer|basic)\s+)|(?:bearer\s+)|(?:[?&](?:api[_-]?key|token|secret|password|auth(?:orization)?)=))[^\s&,"'}\]]+/gi;
 
 export type ConfigReloadLogLevel = "debug" | "info" | "warn" | "error";
 
@@ -51,7 +50,8 @@ export interface ConfigReloadLogDetails {
 
 export interface ConfigReloadLogStatus {
 	written: boolean;
-	disabled: boolean;
+	/** True while the sink is paused for the retry window after a write failure (senpi#2981); it recovers on its own. */
+	paused: boolean;
 }
 
 export interface ConfigReloadLogger {
@@ -90,13 +90,13 @@ export function createConfigReloadLogger(
 		event: Event,
 		details: ConfigReloadLogDetails[Event],
 	): ConfigReloadLogStatus {
-		if (Date.now() < retryAt) return { written: false, disabled: true };
+		if (Date.now() < retryAt) return { written: false, paused: true };
 		try {
 			writeLine(filePath, JSON.stringify(formatEntry(level, event, details)), maxBytes);
-			return { written: true, disabled: false };
+			return { written: true, paused: false };
 		} catch {
 			retryAt = Date.now() + LOG_SINK_RETRY_MS;
-			return { written: false, disabled: true };
+			return { written: false, paused: true };
 		}
 	}
 
@@ -198,7 +198,7 @@ function safePaths(paths: readonly string[]): string[] {
 }
 
 function safeText(value: string): string {
-	const redacted = value.replace(SENSITIVE_TEXT, "$1[redacted]");
+	const redacted = redactLogText(value);
 	return redacted.length <= MAX_TEXT_LENGTH ? redacted : `${redacted.slice(0, MAX_TEXT_LENGTH - 3)}...`;
 }
 

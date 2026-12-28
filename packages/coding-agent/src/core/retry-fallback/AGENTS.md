@@ -24,6 +24,12 @@ Model fallback chains and hint-aware 429 retry policy for `agent-session.ts`. Pu
 | `settings.ts` | `RetrySettings` shape (chains, `fallbackRevertPolicy` `turn` \| `cooldown-expiry` \| `never`, provider retry timeouts) resolved via `settings-manager.ts` |
 | `validate.ts` | Chain validation with per-selector warnings (unknown models, unsupported thinking levels) |
 | `log.ts` | `fallback.log` writer: 5 MiB cap, key allow/blocklists, secret scrubbing |
+| `usage-limit.ts` | Whether a usage limit binds one model or the whole account, and its user-facing text |
+| `exhaustion.ts` | The rung failures of one fallback walk and their summary |
+| `session-reasons.ts`, `transient-network.ts`, `classification-text.ts` | Which failures may switch models, transport-only failures, and the part of a Claude pool refusal that is safe to classify |
+| `credential-recovery.ts` | Releases a billing pin and its holds after a sign-in or a stated limit reset |
+| `request-shape.ts`, `forced-tool-choice.ts` | Same-model recovery from a rejected request format or a refused forced tool choice |
+| `model-config-error.ts`, `profile-override.ts` | Reporter for failures caused by model config; validation of retry override settings |
 
 ## WHERE TO LOOK
 
@@ -44,7 +50,7 @@ Model fallback chains and hint-aware 429 retry policy for `agent-session.ts`. Pu
 - Under the default `fallbackRevertPolicy: "turn"` every fallback ends with its turn: the next turn boundary reverts whatever the cooldown, nothing pins, and the turn-start circuit skip does not move the session (`retry_fallback_applied.scope: "turn"`). The staying policies (`cooldown-expiry` | `never`, `scope: "session"`) keep the older rules: billing-class errors on the chain's original model (or its account) pin the fallback candidate until a sign-in or the stated reset; billing on a fallback target from another account never pins, and a session parked on an unusable fallback returns to the original at the next turn boundary regardless of cooldown or revert policy (senpi#2376); `transient`/`hard-error` fallbacks revert per the policy.
 - `canonicalizeFallbackChains` is memoized on chains content — provider-error handling calls it several times per error.
 - `fallback.log` scrubs by construction: blocked keys (`headers`, `env`, `authorization`, …), allowlisted data keys only, bearer/api-key text patterns truncated.
-- Consumers: `agent-session.ts` (controller wiring), `settings-manager.ts` (resolution), `builtin/model-fallback/` (validate + canonicalize for `/model-fallback`), `builtin/cursor-cli-oauth/settings.ts` (`isFallbackEligible` probe).
+- Consumers: `agent-session.ts` (controller wiring), `settings-manager.ts` (resolution), `builtin/model-fallback/` (validate + canonicalize for `/model-fallback`), `builtin/cursor-cli-oauth/index.ts` (the provider's `fallbackEligible` hook), and the RPC, print and interactive modes for failure text.
 
 ## ANTI-PATTERNS
 
@@ -57,5 +63,5 @@ Model fallback chains and hint-aware 429 retry policy for `agent-session.ts`. Pu
 
 ## NOTES
 
-- Tests: `test/suite/retry-fallback-*.test.ts` (20 files) — engine, chains, expansion eligibility, cooldown, hint tiers, probe scheduler, billing swap, revert, validate, log.
-- `streamRetryTimeoutMs` reconciles to `max(cap, streamStartTimeoutMs)` so a granted stream-start budget is never cut short; `0` disables.
+- Tests: `test/suite/retry-fallback-*.test.ts`.
+- `streamRetryTimeoutMs` reconciles to the larger of the cap and 1.1 times `streamStartTimeoutMs` (`core/provider-timeout-retry.ts`), so a granted stream-start budget is never cut short; `0` disables.

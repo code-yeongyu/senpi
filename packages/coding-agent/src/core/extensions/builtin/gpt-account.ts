@@ -36,6 +36,7 @@ function usage(ctx: ExtensionCommandContext): void {
 }
 
 async function showAccounts(ctx: ExtensionCommandContext): Promise<void> {
+	await ctx.modelRegistry.authStorage.readWhileBusy();
 	const activeName = ctx.modelRegistry.modelRuntime?.getActiveCredentialAccount?.(
 		CHATGPT_SUBSCRIPTION_PROVIDER_ID,
 		ctx.sessionManager.getSessionId(),

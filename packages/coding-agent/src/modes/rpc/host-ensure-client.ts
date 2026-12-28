@@ -48,16 +48,17 @@ function reportUncomparableEngine(client: EngineBuildIdentity, host: HostProtoco
 
 /** This build as a client: which protocol it speaks, what it needs from a host, and which build it is. */
 export function ensureClient(options: EnsureHostOptions, startedByUs: boolean): HostDecisionClient {
+	const launchProfile = hostLaunchProfile(hostChildArgv(options.hostArgs ?? []), process.cwd());
 	return {
 		protocolVersion: HOST_PROTOCOL_VERSION,
 		requiredCapabilities: [...REQUIRED_HOST_CAPABILITIES, ...requestedToolRuntime(options.hostArgs ?? [])],
-		identity: engineBuildIdentity(),
+		identity: options._test?.engine ?? engineBuildIdentity(),
 		// An ensure that may upgrade has to say what it would launch: the superset rule refuses to
 		// hand off to a generation that would drop what the running host loads. An ensure that may
 		// not upgrade declares nothing, and therefore can never be the newer candidate.
-		...(options.upgrade === "if-engine-differs"
-			? { launchProfile: hostLaunchProfile(hostChildArgv(options.hostArgs ?? []), process.cwd()) }
-			: {}),
+		...(options.upgrade === "if-engine-differs" ? { launchProfile } : {}),
+		// Under either policy: an ensure that asks for no discovery never attaches to a host that discovers.
+		...(launchProfile.core.no_extensions === true ? { requiresNoExtensions: true } : {}),
 		startedByUs,
 		platform: process.platform,
 	};

@@ -1,7 +1,5 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import { estimateCacheKey, isTransientMessage, serializeForEstimate } from "./estimate-cache-key.ts";
-// Through the barrel, like every caller before the move: tests inject the estimator at `compaction/index.ts`.
-import { estimateTokens } from "./index.ts";
+import { cjkExtraChars, estimateWireTokens } from "./wire-tokens.ts";
 
 /**
  * Overflow-retry policy for summarization requests (issue #650).
@@ -21,60 +19,6 @@ import { estimateTokens } from "./index.ts";
  */
 
 const MAX_SUMMARIZATION_OVERFLOW_RETRIES = 3;
-
-/**
- * CJK text tokenizes far denser than the chars/4 prose heuristic (roughly one
- * token per 1.5 Korean characters, not four). The shared estimator undercounts
- * such text by ~2.7x, so a Korean-heavy session whose estimate "fits" could
- * still produce a summarization request over provider size limits (observed
- * 2026-08-16 as gateway HTTP 413 rejections on every fallback model). Weight
- * CJK runs so request sizing stays conservative for them, mirroring the
- * estimator's existing base64-run weighting.
- */
-const CJK_RUN_RE = /[\u1100-\u11FF\u2E80-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\uFF00-\uFFEF\u{20000}-\u{2FA1F}]+/gu;
-const CJK_CHAR_WEIGHT = 3;
-
-export function cjkExtraChars(text: string): number {
-	let extra = 0;
-	for (const match of text.matchAll(CJK_RUN_RE)) {
-		extra += match[0].length * (CJK_CHAR_WEIGHT - 1);
-	}
-	return extra;
-}
-
-/**
- * Request-sizing estimate: the shared chars/4 estimate plus a CJK density
- * correction. JSON serialization carries every content field, so CJK runs are
- * counted wherever they appear (text, tool arguments, outputs, summaries).
- *
- * Cached per message object with the same JSON-text key as `estimateTokens`
- * (senpi#2525): the emergency-prune path estimates the whole context every turn,
- * and an unchanged message must not pay for another CJK scan. The key is the
- * serialization the scan needs anyway, so a miss costs nothing extra.
- */
-function estimateWireTokens(message: AgentMessage): number {
-	const serialized = serializeForEstimate(message);
-	if (serialized === undefined || isTransientMessage(message)) return computeWireTokens(message, serialized);
-	const key = estimateCacheKey(serialized);
-	const cached = wireEstimateCache.get(message);
-	if (cached !== undefined && cached.key === key) return cached.tokens;
-	const tokens = computeWireTokens(message, serialized);
-	wireEstimateCache.set(message, { key, tokens });
-	return tokens;
-}
-
-interface WireEstimateCacheEntry {
-	readonly key: string;
-	readonly tokens: number;
-}
-
-const wireEstimateCache = new WeakMap<AgentMessage, WireEstimateCacheEntry>();
-
-function computeWireTokens(message: AgentMessage, serialized: string | undefined): number {
-	const base = estimateTokens(message);
-	if (serialized === undefined) return base;
-	return base + Math.ceil(cjkExtraChars(serialized) / 4);
-}
 
 /**
  * Tokens of text exactly as it is sent (a serialized summary input): chars/4 plus the same CJK correction as the
@@ -113,11 +57,6 @@ export class SummarizationOverflowExhaustedError extends Error {
 	}
 }
 
-export interface PruneStep {
-	messages: AgentMessage[];
-	removedTokens: number;
-}
-
 export function estimateTotalTokens(messages: AgentMessage[]): number {
 	let total = 0;
 	for (const message of messages) total += estimateWireTokens(message);
@@ -141,58 +80,97 @@ function findLastUserLikeIndex(messages: AgentMessage[]): number {
 	return messages.length;
 }
 
-function removeAssistantToolPair(messages: AgentMessage[], assistantIndex: number): PruneStep {
-	const ids = getToolCallIds(messages[assistantIndex]);
-	let removedTokens = 0;
-	const pruned = messages.filter((message, index) => {
-		const remove = index === assistantIndex || (message.role === "toolResult" && ids.has(message.toolCallId));
-		if (remove) removedTokens += estimateWireTokens(message);
-		return !remove;
-	});
-	return { messages: pruned, removedTokens };
+function estimateAllWireTokens(messages: readonly AgentMessage[]): { tokens: number[]; total: number } {
+	const tokens = new Array<number>(messages.length);
+	let total = 0;
+	for (let index = 0; index < messages.length; index++) {
+		const tokensForMessage = estimateWireTokens(messages[index]);
+		tokens[index] = tokensForMessage;
+		total += tokensForMessage;
+	}
+	return { tokens, total };
 }
 
-function removeFirstOldToolPair(messages: AgentMessage[], boundaryIndex: number): PruneStep | undefined {
-	for (let index = 0; index < boundaryIndex; index++) {
+function indexToolResults(messages: readonly AgentMessage[]): Map<string, number[]> {
+	const resultsById = new Map<string, number[]>();
+	for (let index = 0; index < messages.length; index++) {
 		const message = messages[index];
-		if (!message) continue;
-		if (message.role === "assistant" && getToolCallIds(message).size > 0)
-			return removeAssistantToolPair(messages, index);
-		if (message.role === "toolResult") {
-			return {
-				messages: messages.filter((_message, candidateIndex) => candidateIndex !== index),
-				removedTokens: estimateWireTokens(message),
-			};
+		if (message.role !== "toolResult") continue;
+		const results = resultsById.get(message.toolCallId);
+		if (results) results.push(index);
+		else resultsById.set(message.toolCallId, [index]);
+	}
+	return resultsById;
+}
+
+/** Removes one assistant tool call and every matching tool result, returning its token cost. */
+function removeAssistantToolPair(
+	messages: readonly AgentMessage[],
+	tokens: readonly number[],
+	alive: Uint8Array,
+	assistantIndex: number,
+	resultsById: ReadonlyMap<string, readonly number[]>,
+): number {
+	alive[assistantIndex] = 0;
+	let removedTokens = tokens[assistantIndex];
+	for (const id of getToolCallIds(messages[assistantIndex])) {
+		const results = resultsById.get(id);
+		if (!results) continue;
+		for (const resultIndex of results) {
+			if (alive[resultIndex] === 0) continue;
+			alive[resultIndex] = 0;
+			removedTokens += tokens[resultIndex];
 		}
 	}
-	return undefined;
+	return removedTokens;
 }
 
-function removeFirstOldMessage(messages: AgentMessage[], boundaryIndex: number): PruneStep | undefined {
-	for (let index = 0; index < boundaryIndex; index++) {
-		const message = messages[index];
-		if (!message || message.role === "toolResult") continue;
-		if (message.role === "assistant" && getToolCallIds(message).size > 0)
-			return removeAssistantToolPair(messages, index);
-		return {
-			messages: messages.filter((_candidate, candidateIndex) => candidateIndex !== index),
-			removedTokens: estimateWireTokens(message),
-		};
+function collectAlive(messages: readonly AgentMessage[], alive: Uint8Array, skip = 0): AgentMessage[] {
+	const kept: AgentMessage[] = [];
+	let skipped = 0;
+	for (let index = 0; index < messages.length; index++) {
+		if (alive[index] === 0) continue;
+		if (skipped < skip) {
+			skipped++;
+			continue;
+		}
+		kept.push(messages[index]);
 	}
-	return undefined;
+	return kept;
 }
 
 export function pruneOldMessagesToBudget(messages: AgentMessage[], targetTokens: number): AgentMessage[] {
-	let pruned = messages;
-	let total = estimateTotalTokens(pruned);
-	while (total > targetTokens) {
-		const boundaryIndex = findLastUserLikeIndex(pruned);
-		const next = removeFirstOldToolPair(pruned, boundaryIndex) ?? removeFirstOldMessage(pruned, boundaryIndex);
-		if (!next || next.messages.length === pruned.length) break;
-		pruned = next.messages;
-		total -= next.removedTokens;
+	const { tokens, total: initialTotal } = estimateAllWireTokens(messages);
+	if (initialTotal <= targetTokens) return messages;
+	let total = initialTotal;
+	const boundary = findLastUserLikeIndex(messages);
+	const alive = new Uint8Array(messages.length).fill(1);
+	const resultsById = indexToolResults(messages);
+	let removed = false;
+	// One forward pass removes the same oldest tool groups the restarting scan did, without recounting.
+	for (let index = 0; index < boundary && total > targetTokens; index++) {
+		if (alive[index] === 0) continue;
+		const message = messages[index];
+		if (message.role === "toolResult") {
+			alive[index] = 0;
+			removed = true;
+			total -= tokens[index];
+			continue;
+		}
+		if (message.role !== "assistant" || getToolCallIds(message).size === 0) continue;
+		total -= removeAssistantToolPair(messages, tokens, alive, index, resultsById);
+		removed = true;
 	}
-	return pruned;
+	if (total <= targetTokens) return removed ? collectAlive(messages, alive) : messages;
+	// No old tool groups remain. Removing a plain prefix cannot expose another group.
+	let cut = 0;
+	for (let index = 0; index < boundary && total > targetTokens; index++) {
+		if (alive[index] === 0) continue;
+		total -= tokens[index];
+		cut++;
+	}
+	if (cut === 0 && !removed) return messages;
+	return collectAlive(messages, alive, cut);
 }
 
 /** Estimated-token budget for the history portion of a summarization request. */
@@ -201,15 +179,6 @@ export function summarizationHistoryBudget(contextWindow: number, promptTokens: 
 		MIN_HISTORY_BUDGET_TOKENS,
 		Math.floor(contextWindow * SUMMARIZATION_INPUT_BUDGET_RATIO) - promptTokens,
 	);
-}
-
-function removeFirstToolPairAfter(messages: AgentMessage[], boundaryIndex: number): PruneStep | undefined {
-	for (let index = boundaryIndex + 1; index < messages.length; index++) {
-		const message = messages[index];
-		if (message?.role === "assistant" && getToolCallIds(message).size > 0)
-			return removeAssistantToolPair(messages, index);
-	}
-	return undefined;
 }
 
 /** Shortest request text a truncation keeps, so the summary still sees what was asked. */
@@ -284,15 +253,21 @@ function truncateRequestToBudget(messages: AgentMessage[], targetTokens: number)
  * pruning keeps using `pruneOldMessagesToBudget`, which never touches the last turn.
  */
 function pruneSummarizationInputToBudget(messages: AgentMessage[], targetTokens: number): AgentMessage[] {
-	let pruned = pruneOldMessagesToBudget(messages, targetTokens);
-	let total = estimateTotalTokens(pruned);
-	while (total > targetTokens) {
-		const next = removeFirstToolPairAfter(pruned, findLastUserLikeIndex(pruned));
-		if (!next) break;
-		pruned = next.messages;
-		total -= next.removedTokens;
+	const pruned = pruneOldMessagesToBudget(messages, targetTokens);
+	const { tokens, total: initialTotal } = estimateAllWireTokens(pruned);
+	if (initialTotal <= targetTokens) return pruned;
+	let total = initialTotal;
+	const boundary = findLastUserLikeIndex(pruned);
+	const alive = new Uint8Array(pruned.length).fill(1);
+	const resultsById = indexToolResults(pruned);
+	let removed = false;
+	for (let index = boundary + 1; index < pruned.length && total > targetTokens; index++) {
+		const message = pruned[index];
+		if (message.role !== "assistant" || getToolCallIds(message).size === 0) continue;
+		total -= removeAssistantToolPair(pruned, tokens, alive, index, resultsById);
+		removed = true;
 	}
-	return pruned;
+	return removed ? collectAlive(pruned, alive) : pruned;
 }
 
 /**

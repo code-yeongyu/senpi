@@ -232,7 +232,7 @@ afterEach(async () => {
 });
 
 describe.runIf(executable !== undefined)("senpi#1977: a cold seed replays the history as native frames", () => {
-	it("resident lane: native turns in order, the image inside its tool_result, one senpi tail breakpoint", async () => {
+	it("resident lane: native turns in order, the image inside its tool_result, no senpi breakpoint", async () => {
 		const api = await fakeMessagesApi();
 		const cwd = await laneAgainst(api.url);
 
@@ -243,9 +243,8 @@ describe.runIf(executable !== undefined)("senpi#1977: a cold seed replays the hi
 		const messages = api.requests[0] ?? [];
 		expectNativeHistory(messages);
 		expect(shape(messages.slice(3, 4))).toEqual(["assistant[text]"]);
-		expect(blocks(messages[3]).filter((block) => block.cache_control)).toEqual([
-			{ type: "text", text: "A2 the page is blank", cache_control: { type: "ephemeral", ttl: "1h" } },
-		]);
+		// The resident transcript persists: a senpi marker there would ride every later request (senpi#8628).
+		expect(blocks(messages[3]).filter((block) => block.cache_control)).toEqual([]);
 		expect(blocks(messages.at(-1)).some((block) => block.text === "NEW QUESTION")).toBe(true);
 		expect(blocks(messages.at(-1)).some((block) => block.type === "image")).toBe(false);
 	});

@@ -24,7 +24,6 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import { mkdir, readFile, rename, rm, writeFile } from "fs/promises";
 import { homedir } from "os";
 import { dirname, join, relative } from "path";
-import lockfile from "proper-lockfile";
 import { isDeepStrictEqual } from "util";
 import { assertSettingsWriteAllowedInTests, getAgentDir } from "../config.ts";
 import { resolveProjectSettingsDirectory, resolveProjectSettingsSource } from "./trust-gated-content.ts";
@@ -44,7 +43,7 @@ import {
 	MAX_ENGINE_TURNS_PER_USER_INPUT,
 	MAX_TOOL_FREE_ENGINE_TURNS_PER_WINDOW,
 } from "./engine-turn-limit.ts";
-import { type HeldFileLock, lockWithLossHandling } from "./file-lock.ts";
+import { type HeldFileLock, lockStoreSync, lockWithLossHandling } from "./file-lock.ts";
 import { DEFAULT_HTTP_IDLE_TIMEOUT_MS, parseHttpIdleTimeoutMs } from "./http-dispatcher.ts";
 import {
 	CredentialStoreBusyError,
@@ -63,6 +62,7 @@ import {
 import type { RetryPolicyOverride } from "./retry-fallback/profile-override.ts";
 import { validateRetryProviderOverrides } from "./retry-fallback/profile-override.ts";
 import {
+	DEFAULT_MAX_SAME_MODEL_WAIT_MS,
 	type FallbackRevertPolicy,
 	type ResolvedHintPolicySettings,
 	type ResolvedRetryFallbackSettings,
@@ -178,6 +178,7 @@ const THINKING_LEVEL_VALUES: ReadonlySet<string> = new Set<ThinkingLevel>([
 	"high",
 	"xhigh",
 	"max",
+	"persistent",
 ]);
 
 const MODEL_SERVICE_TIER_VALUES: ReadonlySet<string> = new Set<ModelServiceTier>(["auto", "flex", "priority"]);
@@ -675,7 +676,7 @@ export class FileSettingsStorage implements SettingsStorage {
 
 	private tryAcquireLockSync(path: string): () => void {
 		try {
-			return lockfile.lockSync(path, { ...FILE_STORAGE_LOCK_OPTIONS, retries: 0 });
+			return lockStoreSync(path, { ...FILE_STORAGE_LOCK_OPTIONS, retries: 0 });
 		} catch (error) {
 			if (isLockError(error)) throw new SettingsLockBusy();
 			throw error;
@@ -687,7 +688,7 @@ export class FileSettingsStorage implements SettingsStorage {
 		let attempt = 0;
 		while (true) {
 			try {
-				return lockfile.lockSync(path, { ...FILE_STORAGE_LOCK_OPTIONS, retries: 0 });
+				return lockStoreSync(path, { ...FILE_STORAGE_LOCK_OPTIONS, retries: 0 });
 			} catch (error) {
 				if (!isLockError(error)) throw error;
 				const waitedMs = Date.now() - startedAt;
@@ -890,6 +891,7 @@ export class InMemorySettingsStorage implements SettingsStorage {
 }
 
 export class SettingsManager {
+	readonly getInstallationDeviceId = (): string => this.getOrCreateDeviceId();
 	private storage: SettingsStorage;
 	private globalSettings: Settings;
 	private projectSettings: Settings;
@@ -1256,6 +1258,15 @@ export class SettingsManager {
 		return structuredClone(this.projectSettings);
 	}
 
+	/** Read one layer for the permission system without copying unrelated rules on every state request. */
+	getRawPermissionPreset(scope: SettingsScope): unknown {
+		const settings = scope === "global" ? this.globalSettings : this.projectSettings;
+		if (!("permissionPreset" in settings)) return undefined;
+		const value = settings.permissionPreset;
+		// A malformed preset can be an object. Keep it isolated for the caller's validation.
+		return typeof value === "string" ? value : structuredClone(value);
+	}
+
 	/**
 	 * `contextFiles.globalPath` from the user's own layers only: session overrides, then global
 	 * settings. A project's `.senpi/settings.json` never redirects the user's global context file
@@ -1353,11 +1364,11 @@ export class SettingsManager {
 		for (const listener of this.providerSettingsListeners) listener();
 	}
 
-	getPromptCacheGoalBackstopMaxSeconds(): number {
+	/** The period the user set, or `undefined`: the goal then picks its own and may let a quiet wait grow. */
+	getPromptCacheGoalBackstopMaxSeconds(): number | undefined {
 		return (
 			this.projectSettings.promptCache?.goalBackstopMaxSeconds ??
-			this.globalSettings.promptCache?.goalBackstopMaxSeconds ??
-			270
+			this.globalSettings.promptCache?.goalBackstopMaxSeconds
 		);
 	}
 
@@ -2007,6 +2018,30 @@ export class SettingsManager {
 		) as ModelServiceTier | undefined;
 	}
 
+	/** `/fast` and other sessions write through separate managers. Read only their published state, without a reload. */
+	async readModelServiceTier(provider: string, modelId: string): Promise<ModelServiceTier | undefined> {
+		if (!this.storage.withStateLockAsync) return this.getModelServiceTier(provider, modelId);
+		const key = modelMemoryKey(provider, modelId);
+		if (Object.hasOwn(this.projectSettings.modelServiceTiers ?? {}, key)) {
+			return this.getModelServiceTier(provider, modelId);
+		}
+		let content: string | undefined;
+		try {
+			await this.storage.withStateLockAsync((current) => {
+				content = current;
+				return undefined;
+			});
+			if (!content) return undefined;
+			const state = SettingsManager.migrateSettings(parseSettingsJson(content));
+			return readModelMemoryEntry(state.modelServiceTiers, key, MODEL_SERVICE_TIER_VALUES) as
+				| ModelServiceTier
+				| undefined;
+		} catch (error) {
+			this.recordError("global", error);
+			return this.getModelServiceTier(provider, modelId);
+		}
+	}
+
 	/** Remember (or with `undefined`, forget) this model's service tier in GLOBAL settings. */
 	setModelServiceTier(provider: string, modelId: string, tier: ModelServiceTier | undefined): void {
 		const key = modelMemoryKey(provider, modelId);
@@ -2098,6 +2133,17 @@ export class SettingsManager {
 	/** True when the user explicitly configured retry.maxAgentDelayMs in settings (not the shipped default). */
 	isRetryMaxAgentDelayMsConfigured(): boolean {
 		return this.settings.retry?.maxAgentDelayMs !== undefined;
+	}
+
+	/**
+	 * Provider attempt time one turn may spend on one model's failed attempts before trying the
+	 * fallback chain (senpi#9420). `retry.maxSameModelWaitMs`; 0 disables the cap.
+	 */
+	getSameModelRetryBudgetMs(): number {
+		const configured = this.settings.retry?.maxSameModelWaitMs;
+		return typeof configured === "number" && Number.isFinite(configured) && configured >= 0
+			? configured
+			: DEFAULT_MAX_SAME_MODEL_WAIT_MS;
 	}
 
 	getRetrySettings(): {
@@ -2545,6 +2591,12 @@ export class SettingsManager {
 
 	getTipsEnabled(): boolean {
 		return this.settings.tips ?? true;
+	}
+
+	setTipsEnabled(enabled: boolean): void {
+		this.globalSettings.tips = enabled;
+		this.markModified("tips");
+		this.save();
 	}
 
 	getReducedMotion(): boolean {

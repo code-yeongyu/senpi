@@ -56,6 +56,7 @@ export type ContinuityReason =
 	| "session_shutdown"
 	| "timeout_retry"
 	| "frames_seed_rejected"
+	| "cache_breakpoint_rejected"
 	| "other";
 
 export type ContinuityObservation = ContinuityTurnCost & {
@@ -88,6 +89,7 @@ const EXPECTED_REBUILD_REASONS: ReadonlySet<ContinuityReason> = new Set<Continui
 	"branch_diverged",
 	"tainted_fork",
 	"cross_root_unsupported",
+	"toolset_changed",
 ]);
 
 export type ContinuityObservabilityBoundary = {
@@ -135,6 +137,7 @@ const SANITIZED_REASONS = new Set<string>([
 	"session_shutdown",
 	"timeout_retry",
 	"frames_seed_rejected",
+	"cache_breakpoint_rejected",
 	"other",
 ]);
 

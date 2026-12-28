@@ -408,6 +408,7 @@ describe("Claude SDK OAuth continuity observations", () => {
 		["branch_diverged", true],
 		["tainted_fork", true],
 		["cross_root_unsupported", true],
+		["toolset_changed", true],
 		["assistant_rewritten", false],
 		["registry_miss", false],
 		["sent_stream_diverged", false],

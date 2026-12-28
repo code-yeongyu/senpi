@@ -30,6 +30,7 @@ export interface SubprocessKernelStart {
 		readonly inheritedEnv?: InheritedEnvironment;
 		readonly connection: BridgeConnectionConfig;
 		readonly onMessage: (message: KernelToHostMessage) => void;
+		readonly onKernelStarted?: () => void;
 	};
 	readonly peerKernelToolsDescribe?: PeerKernelToolsDescribe;
 }

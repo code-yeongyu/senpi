@@ -2,11 +2,12 @@
  * Process @file CLI arguments into text content and image attachments
  */
 
-import { access, readFile, stat } from "node:fs/promises";
+import { access, readFile, stat, realpath } from "node:fs/promises";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import chalk from "chalk";
-import { resolve } from "path";
+import { resolve, relative, isAbsolute, sep } from "path";
 import { resolveReadPath } from "../core/tools/path-utils.ts";
+import { mediaMimeType, mediaPart, type PromptMedia } from "../core/tools/media-file.ts";
 import { processImage } from "../utils/image-process.ts";
 import { detectSupportedImageMimeTypeFromFile } from "../utils/mime.ts";
 import { stripBom } from "../utils/text.ts";
@@ -14,6 +15,7 @@ import { stripBom } from "../utils/text.ts";
 export interface ProcessedFiles {
 	text: string;
 	images: ImageContent[];
+	content: PromptMedia[];
 }
 
 export interface ProcessFileOptions {
@@ -21,11 +23,33 @@ export interface ProcessFileOptions {
 	autoResizeImages?: boolean;
 }
 
+/** Only local editor submissions can attach workspace files, never RPC or replayed text. */
+export async function mentionedMedia(text: string, cwd: string): Promise<PromptMedia[]> {
+	const parts: PromptMedia[] = [];
+	const seen = new Set<string>();
+	for (const match of text.matchAll(/(?:^|\s)@(?:"([^"\n]+)"|([^\s"]+))(?=\s|$)/g)) {
+		const name = match[1] ?? match[2];
+		const mimeType = mediaMimeType(name);
+		if (!mimeType) continue;
+		const path = await realpath(resolve(cwd, name));
+		const local = relative(await realpath(cwd), path);
+		if (isAbsolute(local) || local.startsWith(`..${sep}`) || local === "..")
+			throw new Error("Media mention outside the workspace");
+		if (seen.has(path)) continue;
+		seen.add(path);
+		const info = await stat(path);
+		if (!info.isFile() || info.size > 100 * 1024 * 1024) throw new Error("Expected a media file up to 100 MiB.");
+		parts.push(mediaPart(mimeType, await readFile(path)));
+	}
+	return parts;
+}
+
 /** Process @file arguments into text content and image attachments */
 export async function processFileArguments(fileArgs: string[], options?: ProcessFileOptions): Promise<ProcessedFiles> {
 	const autoResizeImages = options?.autoResizeImages ?? true;
 	let text = "";
 	const images: ImageContent[] = [];
+	const media: PromptMedia[] = [];
 
 	for (const fileArg of fileArgs) {
 		// Expand and resolve path (handles ~ expansion and macOS screenshot Unicode spaces)
@@ -48,7 +72,12 @@ export async function processFileArguments(fileArgs: string[], options?: Process
 
 		const mimeType = await detectSupportedImageMimeTypeFromFile(absolutePath);
 
-		if (mimeType) {
+		const mediaType = mediaMimeType(absolutePath);
+		if (!mimeType && mediaType) {
+			if (!stats.isFile() || stats.size > 100 * 1024 * 1024) throw new Error("Expected a media file up to 100 MiB.");
+			media.push(mediaPart(mediaType, await readFile(absolutePath)));
+			text += `<file name="${absolutePath}"></file>\n`;
+		} else if (mimeType) {
 			// Handle image file
 			const content = await readFile(absolutePath);
 			const processed = await processImage(content, mimeType, { autoResizeImages });
@@ -84,5 +113,5 @@ export async function processFileArguments(fileArgs: string[], options?: Process
 		}
 	}
 
-	return { text, images };
+	return { text, images, content: media };
 }

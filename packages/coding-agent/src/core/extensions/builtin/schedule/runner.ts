@@ -39,6 +39,8 @@ export type RunnerEvent =
 			readonly firedAt: number;
 			readonly dueAt: number;
 			readonly nextDueAt?: number;
+			/** The occurrence hit a usage limit that resets then; the recurring job's next occurrence waits for it. */
+			readonly usageLimitResetsAt?: number;
 	  }
 	| { readonly event: "deferred"; readonly id: string; readonly sessionId: string; readonly reason: string }
 	| {
@@ -211,6 +213,13 @@ async function deliverClaimed(
 		}
 		return { event: "deferred", id: job.id, sessionId: job.sessionId, reason: result.error };
 	}
+	const resetsAt = result.ok ? undefined : result.usageLimitResetsAt;
+	if (resetsAt !== undefined && nextDueAt !== undefined && resetsAt > nextDueAt) {
+		// senpi#8793: every occurrence before the usage-limit reset would fail into the same limit, so the recurring job
+		// resumes at the reset. This occurrence still settles once and is never retried.
+		nextDueAt = resetsAt;
+		await rearmRecurringJob(options.dir, { ...job, fireCount: occurrence, lastFiredAt: firedAt, dueAt: nextDueAt });
+	}
 	await settleOccurrence(
 		options.dir,
 		record,
@@ -225,6 +234,7 @@ async function deliverClaimed(
 		occurrence,
 		outcome: result.ok ? "delivered" : "failed",
 		...(result.ok ? {} : { error: result.error }),
+		...(resetsAt === undefined ? {} : { usageLimitResetsAt: resetsAt }),
 		firedAt,
 		dueAt: job.dueAt,
 		...(nextDueAt === undefined || (await isCancelled(options.dir, job.id)) ? {} : { nextDueAt }),

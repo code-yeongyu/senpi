@@ -75,7 +75,7 @@ function result(uuid: string, sessionId: string, failure: string | false): SDKMe
 	} as unknown as SDKMessage;
 }
 
-/** The NEXT user turn's admission (a new message, so the same-turn retry checkpoint does not apply). */
+/** The admission of the next request, which carries a new message after the first turn. */
 function decide(binding: ReturnType<typeof getBinding>) {
 	return decideNativeContinuity({
 		entry: undefined,
@@ -87,6 +87,11 @@ function decide(binding: ReturnType<typeof getBinding>) {
 		transcriptAvailable: true,
 		crossAccountResumeSupported: true,
 	});
+}
+
+/** The same binding without the un-answered turn, so only the confirmation of the id decides. */
+function unmarked(binding: ReturnType<typeof getBinding>): ReturnType<typeof getBinding> {
+	return binding && { ...binding, unansweredTurnDigest: undefined };
 }
 
 function init(sessionId: string): SDKMessage {
@@ -140,7 +145,8 @@ describe("claude-sdk-oauth unconfirmed continuity bindings", () => {
 		const binding = getBinding(SESSION_ID);
 		expect(binding).toMatchObject({ sdkSessionId: entry.sdkSessionId, sdkSessionIdConfirmed: false });
 		// A cold seed, not a resume of the dead id.
-		expect(decide(binding)).toEqual({ kind: "flatten", reason: "session_unconfirmed" });
+		expect(decide(binding)).toEqual({ kind: "flatten", reason: "timeout_retry" });
+		expect(decide(unmarked(binding))).toEqual({ kind: "flatten", reason: "session_unconfirmed" });
 	});
 
 	it("confirms the id from the SDK's replay echo even without an init message", async () => {
@@ -153,7 +159,9 @@ describe("claude-sdk-oauth unconfirmed continuity bindings", () => {
 		await expect(consuming).rejects.toThrow("does not support this model");
 		const binding = getBinding(SESSION_ID);
 		expect(binding).toMatchObject({ sdkSessionId: entry.sdkSessionId, sdkSessionIdConfirmed: true });
-		expect(decide(binding).kind).toBe("reattach");
+		// senpi#9533: the failed first turn is still in that session, so the next request starts a fresh one.
+		expect(decide(binding)).toEqual({ kind: "flatten", reason: "timeout_retry" });
+		expect(decide(unmarked(binding)).kind).toBe("reattach");
 	});
 
 	it("forgets a resumed id that Claude Code reports as missing", async () => {

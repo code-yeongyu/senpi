@@ -1,11 +1,14 @@
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { ImageContent } from "@earendil-works/pi-ai";
+import type { RealtimeInput } from "@earendil-works/pi-ai/api/openai-realtime";
+import type { PromptMedia } from "../../core/tools/media-file.ts";
 
 import type { SessionRetryFallbackProfile } from "../../core/agent-session-runtime.ts";
 import type { BashResult } from "../../core/bash-executor.ts";
 
 import type { ClientMessageIdentity } from "../../core/client-message-identity.ts";
 
+import type { RunHoldOwner } from "../../core/run-holds.ts";
 import type { SessionEntry } from "../../core/session-manager.ts";
 import type { ThreadSettledBy } from "../../core/session-settled.ts";
 import type { ToolBarrierSpec } from "../../core/tool-barrier.ts";
@@ -28,6 +31,7 @@ export type RpcSessionCommand =
 			id?: string;
 			type: "prompt";
 			message: string;
+			content?: PromptMedia[];
 			images?: ImageContent[];
 			streamingBehavior?: "steer" | "followUp";
 			thinkingLevel?: ThinkingLevel;
@@ -88,7 +92,8 @@ export type RpcSessionCommand =
 			whenIdle?: RpcWhenIdle;
 			/** The turn (`get_state.currentTurnId`) this input is for; any other turn refuses it `turn_conflict` (senpi#5776). */
 			expectedTurnId?: string;
-	  } & ClientMessageIdentity)
+	  } & RpcTextInputFields &
+			ClientMessageIdentity)
 	| ({
 			id?: string;
 			type: "follow_up";
@@ -102,7 +107,8 @@ export type RpcSessionCommand =
 			whenIdle?: RpcWhenIdle;
 			/** The turn (`get_state.currentTurnId`) this input is for; any other turn refuses it `turn_conflict` (senpi#5776). */
 			expectedTurnId?: string;
-	  } & ClientMessageIdentity)
+	  } & RpcTextInputFields &
+			ClientMessageIdentity)
 	/**
 	 * `effectId` (1-256 chars, capability `effect_ledger`) records the abort as a durable effect BEFORE it is
 	 * dispatched and makes a retry with the same id a replay; without it the abort behaves exactly as before.
@@ -147,14 +153,9 @@ export type RpcSessionCommand =
 			origin?: "human";
 	  }
 	| { id?: string; type: "withdraw_held_input"; inputId: string }
-	/** Task-parent connections only: pause or resume this child for its parent's run (senpi#3811). */
-	| {
-			id?: string;
-			type: "pause_for_run";
-			parentSessionId: string;
-			parentPauseSeq: number;
-			runRef: { kind: "dag" | "task" | "workpool" | "team"; id: string };
-	  }
+	/** Task-parent connections only: pause, cancel or resume this child for its parent's run. */
+	| ({ id?: string; type: "pause_for_run" } & RunHoldOwner)
+	| ({ id?: string; type: "cancel_for_run" } & RunHoldOwner)
 	| {
 			id?: string;
 			type: "resume_for_run";
@@ -209,7 +210,16 @@ export type RpcSessionCommand =
 
 	// Model
 	/** `scope: "session"` switches only this session's model; without it the device's default model follows. */
-	| { id?: string; type: "set_model"; provider: string; modelId: string; scope?: "session"; effectId?: string }
+	| {
+			id?: string;
+			type: "set_model";
+			provider: string;
+			modelId: string;
+			scope?: "session";
+			effectId?: string;
+			/** Opt in to a tracked session-only selection; it must name its `expectedDurableSessionId`. */
+			settingsRevision?: string;
+	  }
 	| { id?: string; type: "set_favorite_models"; models: RpcSessionModelEntry[] }
 	| { id?: string; type: "set_scoped_models"; models: RpcSessionModelEntry[] }
 	| { id?: string; type: "cycle_model"; direction?: "forward" | "backward" }
@@ -240,6 +250,21 @@ export type RpcSessionCommand =
 	| { id?: string; type: "set_auto_retry"; enabled: boolean }
 	| { id?: string; type: "abort_retry" }
 	| { id?: string; type: "set_retry_fallback"; retryFallback: SessionRetryFallbackProfile }
+	| {
+			id?: string;
+			type: "realtime";
+			input:
+				| {
+						type: "start";
+						model?: string;
+						instructions?: string;
+						voice?: string;
+						manualTurn?: boolean;
+						transcriptionModel?: string;
+				  }
+				| RealtimeInput
+				| { type: "close" };
+	  }
 
 	// Bash
 	| {
@@ -443,14 +468,26 @@ export type RpcSessionCommand =
 			remoteOrigin?: RpcRemoteOrigin;
 	  };
 
+/** How `steer`/`follow_up` read a leading slash, with the meaning the same fields have on `prompt` (capability `steer_as_text`). */
+export type RpcTextInputFields = {
+	/** `false` sends the message as it is: no command, skill or template is looked up, and nothing is refused as one. */
+	expandPromptTemplates?: boolean;
+	/** Templates still expand; a name that no command handles is sent as text instead of being refused. */
+	unknownCommandAsText?: boolean;
+};
+
 /** What `steer`/`follow_up` do on an idle session: queue (default) or start a turn. */
 export type RpcWhenIdle = "queue" | "start";
 
 /** Capability: `steer`/`follow_up` accept `whenIdle: "start"`. */
 export const STEER_WHEN_IDLE_CAPABILITY = "steer_when_idle";
 
+/** Capability: `steer`/`follow_up` honour `expandPromptTemplates` and `unknownCommandAsText` (senpi#9594); a host without it ignores them. */
+export const STEER_AS_TEXT_CAPABILITY = "steer_as_text";
+
 /** Capability: `record_user_activity` reports composer draft activity (senpi#3859). */
 export const USER_ACTIVITY_CAPABILITY = "user_activity";
 
 /** Capability: `set_model` honours `scope: "session"` and leaves the default model alone (senpi#5933). */
 export const SESSION_MODEL_SCOPE_CAPABILITY = "session_model_scope";
+export const SESSION_MODEL_APPLY_CAPABILITY = "session_model_apply_v1";

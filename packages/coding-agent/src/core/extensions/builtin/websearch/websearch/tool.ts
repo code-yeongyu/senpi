@@ -206,7 +206,7 @@ export function createWebSearchTool(getConfig: ConfigProvider, options: WebSearc
 }
 
 function withFreeChainGuidance(text: string, details: SearchDetails, ctx: ExtensionContext): string {
-	const blocked = (details.attempts ?? []).filter((attempt) => attempt.blocked || attempt.skipped);
+	const blocked = (details.attempts ?? []).filter((attempt) => attempt.keylessBlock || attempt.skipped);
 	if (blocked.length === 0 || !details.error) return text;
 	const paths = websearchConfigPaths(ctx.cwd ?? process.cwd(), homedir(), ctx.isProjectTrusted());
 	return [

@@ -76,6 +76,7 @@ interface ToolCall {
   name: string;
   arguments: Record<string, any>;
   thoughtSignature?: string;
+  openAICompletionsGoogleThoughtSignature?: string; // replay only via the originating Chat Completions model
   namespace?: string;
 }
 ```
@@ -87,8 +88,11 @@ interface UserMessage {
   role: "user";
   content: string | (TextContent | ImageContent)[];
   timestamp: number;  // Unix ms
+  details?: Record<string, unknown>;  // engine metadata, never sent to a provider
 }
 ```
+
+An ask-user answer frame the engine sends (`[Answer to question <id>]`, including the `/answer skip` dismissal) is stored with `details: { origin: "ask-user-answer", requestId: "<id>" }`. Identical text a person typed has no `details`, so readers take the origin from `details`, never from the text (senpi#3888). An answer a Stop held is stored as a `custom` message of type `extension-user-message` with the same `details`; an answer held for a paused run is folded into that run's resume message, whose `details.held_input_details` lists `{ inputId, details }` for each held input that had them.
 
 A `message` entry holding a user message the session admitted through `prompt`, `steer` or `followUp` (including an extension's `sendUserMessage`) also carries `inputSource` on the entry itself: `"interactive"`, `"rpc"` or `"extension"`, the same value the message's `input` event reported. It is stored on the entry and never on the message, so it is not part of any provider request. Queued input restored after a host restart keeps the source its durable record carries. Input whose record has no source, input requeued by a session move, and edited input have no `inputSource`; treat an absent value as unknown origin, never as typed input.
 
@@ -352,6 +356,7 @@ Use `customType` to identify your extension's entries on reload. Interactive mod
 
 These custom entries are persisted in the session and delivered to RPC clients as `entry_appended`. They do not enter model context. Existing `engine-turn-limit`, `ttsr-loop-stopped`, and notices remain unchanged.
 
+- `goal-wake-mode`: `data` is `{ version: 1, mode: "default" | "lanes", sessionId: string }`. The latest entry for the current session wins; a fork or a new session ignores the copied parent entry because the session id differs. The command is user-only and never changes the goal.
 - `goal-continuation-stopped`: `data` is `{ goalId: string, reason: "stale" | "repetition" | "cap" | "no-progress" | "length-exhausted" | "context-overflow", consecutiveContinuations: number, unattendedContinuations: number, noProgressContinuations: number, at: number }`. `no-progress` (omo#10280) replaced `unattended`, which older sessions may still contain; `unattendedContinuations` counts deliveries since the last human input and no longer stops anything. Every active-goal denial except `not-eligible` and `single-flight` records one decision, not one entry per evaluation probe. Blocking guards still block; stale leaves the goal active but commits the remaining measured time and closes its measurement window. An accepted user message or `/goal resume` resets the stop and continuation streak and opens accounting again. The stop entry remains historical; a subsequent continuation can stop again.
 - `engine-paused`: `data` is `{ reason: "repetition" | "goal-repeat" | "cap-per-message" | "cap-per-minute" | "goal-stale", rule?: string, customType?: string, count?: number, at: number }`. The engine limit maps `per-user-input` to `cap-per-message` (`count` is `sinceUserInput`) and `tool-free-rate` to `cap-per-minute` (`count` is `toolFreeInWindow`). TTSR uses `repetition` and names the rule when it refuses another correction or its one-shot repetitive-turns correction reaches final idle without another turn starting. Goal output repetition uses `goal-repeat`; stale uses `goal-stale`, with the consecutive-continuation count and `customType: "goal-continuation"`.
 
@@ -521,6 +526,7 @@ An opened session keeps entry bodies in its file, not in memory. Every method th
 ### Instance Methods - Tree Navigation
 - `getLeafId()` - Current position
 - `getLeafEntry()` - Get current leaf entry (async)
+- `isOnBranch(id)` - Whether the entry is on the path from the current position to the root, without reading bodies
 - `getEntry(id)` - Get entry by ID (async)
 - `getBranch(fromId?)` - Walk from entry to root (async)
 - `getTree()` - Get full tree structure (async)

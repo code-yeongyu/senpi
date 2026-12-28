@@ -5,6 +5,7 @@ import { dirname, join, resolve } from "node:path";
 import type { Api, AssistantMessage, Context, Message, Model } from "@earendil-works/pi-ai";
 import type { AnthropicMessageParams } from "@earendil-works/pi-ai/api/anthropic-messages";
 import { bundledClaudeCodeVersion } from "./executable-version.ts";
+import { splitNewTurn } from "./new-turn.ts";
 import type { PromptCacheTtl } from "./prompt-cache-ttl.ts";
 import { mapPiToolNameToSdk } from "./tools.ts";
 
@@ -51,7 +52,7 @@ export type SeedTranscriptOptions = {
 	/** The model the seeded session runs on; assistant messages from it keep their signed thinking. */
 	model: Model<Api>;
 	customToolNameToSdk?: ReadonlyMap<string, string>;
-	/** Lifetime of the one senpi breakpoint at the tail of the history; without it no breakpoint is written. */
+	/** Lifetime of the one senpi breakpoint at the tail of the history (see `withTailBreakpoint`); without it none is written. */
 	cacheTtl?: PromptCacheTtl;
 };
 
@@ -89,18 +90,24 @@ function withSdkToolNames(
 	);
 }
 
-/** Claude Code drops a breakpoint set on an image, so the last text or tool_result block carries it. */
-function withTailBreakpoint(content: MessageParam["content"], ttl: PromptCacheTtl): MessageParam["content"] {
-	const cacheControl = { type: "ephemeral" as const, ttl };
-	if (typeof content === "string") return [{ type: "text", text: content, cache_control: cacheControl }];
-	for (let index = content.length - 1; index >= 0; index--) {
-		const block = content[index];
-		if (block?.type !== "text" && block?.type !== "tool_result") continue;
-		const marked = [...content];
-		marked[index] = { ...block, cache_control: cacheControl };
-		return marked;
-	}
-	return content;
+/**
+ * Claude Code places its own breakpoints on every request and fills the API's limit of four itself: two on the system
+ * prompt, one on the last message and, under a per-account server flag, one on the last message before it that can
+ * hold a marker. A `cache_control` already in the transcript goes out as it is, uncounted (senpi#8628). So the seed's
+ * breakpoint goes only where that second marker lands: the closing text of a final assistant turn, which the prompt
+ * directly follows. A history ending on a user turn gets none: Claude Code puts its own assistant line between that
+ * turn and the prompt, and marks that line.
+ */
+function withTailBreakpoint(
+	role: MessageParam["role"],
+	content: MessageParam["content"],
+	ttl: PromptCacheTtl,
+): MessageParam["content"] {
+	if (role !== "assistant") return content;
+	const blocks: ContentBlock[] = typeof content === "string" ? [{ type: "text", text: content }] : content;
+	const last = blocks.at(-1);
+	if (last?.type !== "text" || last.text.trim() === "") return content;
+	return [...blocks.slice(0, -1), { ...last, cache_control: { type: "ephemeral", ttl } }];
 }
 
 function hasToolUse(content: MessageParam["content"]): boolean {
@@ -114,12 +121,10 @@ function hasToolResult(content: MessageParam["content"]): boolean {
 /**
  * Build the history of `context` as a Claude Code session transcript, so a query resumed from it sends the history as
  * native turns: tool calls as `tool_use`, results as `tool_result` with their images, and thinking per the Anthropic
- * replay rules (`toAnthropicMessageParams`). A final user message is not seeded; it is the prompt of the resumed
- * query. Pure and deterministic: the same history and options give byte-identical entries.
+ * replay rules (`toAnthropicMessageParams`). The new turn is not seeded; it is the prompt of the resumed query. Pure and deterministic: the same history and options give byte-identical entries.
  */
 export function buildSeedTranscript(context: Context, options: SeedTranscriptOptions): SeedTranscript {
-	const finalMessage = context.messages.at(-1);
-	const historyLength = finalMessage?.role === "user" ? context.messages.length - 1 : context.messages.length;
+	const { historyLength } = splitNewTurn(context.messages);
 	const history: Message[] = [];
 	for (let index = 0; index < historyLength; index++) {
 		const message = context.messages[index];
@@ -146,7 +151,8 @@ export function buildSeedTranscript(context: Context, options: SeedTranscriptOpt
 		if (param.role !== "user" && param.role !== "assistant") continue;
 		const isLast = paramIndex === converted.messages.length - 1;
 		const named = withSdkToolNames(param.content, options.customToolNameToSdk);
-		const content = isLast && options.cacheTtl !== undefined ? withTailBreakpoint(named, options.cacheTtl) : named;
+		const content =
+			isLast && options.cacheTtl !== undefined ? withTailBreakpoint(param.role, named, options.cacheTtl) : named;
 		const source = converted.assistantSources.get(paramIndex) as TaggedAssistantMessage | undefined;
 		if (source !== undefined) timestampMs = source.timestamp;
 		const uuid = deterministicUuid(options.sessionId, parentUuid ?? "", JSON.stringify(content));

@@ -1,6 +1,8 @@
 import type { AssistantMessage } from "@earendil-works/pi-ai";
+import { estimateContextTokens } from "@earendil-works/pi-ai/utils/estimate";
 import { describe, expect, it } from "vitest";
 import { BACKGROUND_CONTEXT } from "../../src/harness/context.ts";
+import { convertToLlm } from "../../src/harness/messages.ts";
 import { buildSessionContext } from "../../src/harness/session/context.ts";
 import type {
 	BranchSummaryEntry,
@@ -121,13 +123,40 @@ describe("session context projection", () => {
 		};
 
 		expect(await buildSessionContext([compaction], undefined, BACKGROUND_CONTEXT)).toEqual([
-			{ role: "compactionSummary", summary: "summary", tokensBefore: 100, timestamp: NOW },
+			{ role: "compactionSummary", summary: "summary", tokensBefore: 100, timestamp: NOW, retainedAnswers: 0 },
 			user,
 			stopped,
 			toolUse,
 			length,
 		]);
 	});
+
+	it("keeps retained usage out of the context size when the clock moved back before the summary", async () => {
+		const answer = (tokens: number, timestamp: number): AssistantMessage => ({
+			...assistantMessage("stop", "answer"),
+			usage: { ...usage, input: tokens, totalTokens: tokens },
+			timestamp,
+		});
+		const compaction: CompactionEntry = {
+			id: "compaction",
+			parentId: null,
+			seq: 1,
+			timestamp: NOW - 2_000,
+			type: "compaction",
+			summary: "summary",
+			retainedTail: [answer(174_708, NOW)],
+			tokensBefore: 187_350,
+			fromHook: false,
+		};
+		const next = messageEntry("next", compaction.id, 2, answer(59_756, NOW - 1_800));
+		const usedTokens = async (entries: (CompactionEntry | MessageEntry)[]) =>
+			estimateContextTokens(convertToLlm(await buildSessionContext(entries, undefined, BACKGROUND_CONTEXT)))
+				.usageTokens;
+
+		expect(await usedTokens([compaction])).toBe(0);
+		expect(await usedTokens([compaction, next])).toBe(59_756);
+	});
+
 	it("uses only the latest compaction checkpoint and entries after it", async () => {
 		const beforeFirst = messageEntry("before-first", null, 1, userMessage("before first"));
 		const first: CompactionEntry = {
@@ -158,7 +187,13 @@ describe("session context projection", () => {
 		expect(
 			await buildSessionContext([beforeFirst, first, between, latest, after], undefined, BACKGROUND_CONTEXT),
 		).toEqual([
-			{ role: "compactionSummary", summary: "latest summary", tokensBefore: 200, timestamp: NOW },
+			{
+				role: "compactionSummary",
+				summary: "latest summary",
+				tokensBefore: 200,
+				timestamp: NOW,
+				retainedAnswers: 0,
+			},
 			userMessage("latest tail"),
 			userMessage("after latest"),
 		]);
@@ -230,7 +265,7 @@ describe("session context projection", () => {
 
 		expect(projectedIds).toEqual([syncCustom.id, asyncCustom.id]);
 		expect(messages).toEqual([
-			{ role: "compactionSummary", summary: "summary", tokensBefore: 100, timestamp: NOW },
+			{ role: "compactionSummary", summary: "summary", tokensBefore: 100, timestamp: NOW, retainedAnswers: 0 },
 			userMessage(`projected:${syncCustom.id}`),
 			userMessage(`projected:${asyncCustom.id}`),
 		]);

@@ -6,13 +6,18 @@ import { observeLifecycleDelivery } from "./lifecycle-delivery.ts";
 import { declarationReply } from "./compact-negotiation.ts";
 import type { RpcHostLifecycleEvent, RpcOpenQueuedEvent } from "./rpc-types.ts";
 import type { SecretInputRoute } from "./secret-input-requests.ts";
-import type { RpcRecord } from "./session-event-writer-compaction.ts";
+import { type RpcRecord, withoutRepeatedMessage } from "./session-event-writer-compaction.ts";
 import { RecordLine, SessionEventWriterDestinations } from "./session-event-writer-destinations.ts";
 import { causeOfRecord } from "./session-status.ts";
 import { isCorrelatedReply } from "./socket-peer-recovery.ts";
 
 export type { SessionEventWriterConnection } from "./session-event-connection.ts";
 export { MAX_SHARED_STDIO_QUEUE_BYTES, MAX_SHARED_STDIO_QUEUE_RECORDS } from "./session-event-writer-lanes.ts";
+
+/** A session record the writer hands on: the JSON-normalized object it was given. */
+function isRpcRecord(value: unknown): value is RpcRecord {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
 
 /**
  * Process-wide stdout scheduler for multi-session RPC mode.
@@ -36,7 +41,9 @@ export class SessionEventWriter extends SessionEventWriterDestinations {
 		if (declarationReply(value, undefined) === undefined) return true;
 		if (this.sealedSessions.has(sessionId)) return false;
 		const targetId = this.connectionContext.getStore();
-		const record = normalizeJsonValue(value).value as RpcRecord;
+		const normalized = normalizeJsonValue(withoutRepeatedMessage(value), { trackChanged: false }).value;
+		if (!isRpcRecord(normalized)) throw new TypeError("a session record must be a JSON object");
+		const record = normalized;
 		const isTargeted = this.isTargetedRecord(record);
 		// A stale reply is consumed, not a session failure: the worker still gets its output credit.
 		const current = isTargeted ? this.connectionContext.currentGuard() : undefined;
@@ -130,9 +137,9 @@ export class SessionEventWriter extends SessionEventWriterDestinations {
 	/**
 	 * Queue one session record for a single attached connection, outside the session's stream: it is neither retained
 	 * for later attachments nor delivered to the session's other connections. It is written only while that same
-	 * attachment still holds the session, checked again when the record leaves the queue.
+	 * attachment still holds the session and any narrower grant still applies, checked at dequeue.
 	 */
-	enqueueForAttachment(sessionId: string, connection: string, value: object): void {
+	enqueueForAttachment(sessionId: string, connection: string, value: object, allowed?: () => boolean): void {
 		if (this.sealedSessions.has(sessionId)) return;
 		const held = this.fanout.attachmentOf(connection, sessionId, false, undefined);
 		const target = this.fanout.get(connection);
@@ -144,7 +151,7 @@ export class SessionEventWriter extends SessionEventWriterDestinations {
 			undefined,
 			false,
 			held,
-			held,
+			allowed ? () => held() && allowed() : held,
 		);
 		this.requestFlush();
 	}
@@ -201,7 +208,7 @@ export class SessionEventWriter extends SessionEventWriterDestinations {
 	 * about the host. If the connection is gone the record is dropped rather than queued - a
 	 * position is worthless to a client that already left.
 	 */
-	sendOpenQueued(connection: string, record: RpcOpenQueuedEvent): void {
+	sendOpenQueued(connection: string | undefined, record: RpcOpenQueuedEvent): void {
 		// Reconstruct so desktop `refresh-senpi-events.ts` sees a literal `type:` site in this file.
 		const wire: RpcRecord = {
 			type: "queued",
@@ -209,7 +216,15 @@ export class SessionEventWriter extends SessionEventWriterDestinations {
 			position: record.position,
 			in_flight: record.in_flight,
 		};
-		const target = this.fanout.get(connection);
+		const target = connection === undefined ? undefined : this.fanout.get(connection);
+		if (connection === undefined && this.fanout.isEmpty()) {
+			const line = serializeJsonLine(wire);
+			if (this.exceedsStdioCapacity(line)) return;
+			this.records.append(this.controlQueue, wire);
+			this.markReady(this.controlQueue);
+			this.requestFlush();
+			return;
+		}
 		if (target === undefined) return;
 		target.actor.enqueue(serializeJsonLine(wire));
 		this.requestFlush();

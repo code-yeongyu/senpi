@@ -56,6 +56,10 @@ export class StopKeptPersonInput {
 		};
 	}
 
+	get hasKeptInput(): boolean {
+		return this.pending?.ended === false && this.host.personQueued().length > 0;
+	}
+
 	/** The stopped run reached idle: input arriving from now on waits behind the kept input. */
 	runEnded(): void {
 		const pending = this.pending;

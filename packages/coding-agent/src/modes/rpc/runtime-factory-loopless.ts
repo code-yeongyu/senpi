@@ -164,9 +164,9 @@ export function createLooplessRuntimeFactory(
 			isModelIssuedToolCall: brainCalls.isModelIssuedToolCall,
 			promptSurfaceOf: brainCalls.promptSurfaceOf,
 			inlineHtmlOf: brainCalls.inlineHtmlOf,
+			scopedModels: brainCalls.scopedModels,
 			getAllTools: () =>
-				toolInfosOf(
-					registry.definitions,
+				toolInfosOf(registry.definitions, () =>
 					registeredEvalOnlyToolNames(
 						armedEvalOnlyToolNames(
 							resolveEvalOnlyToolNames(registry.definitions, undefined),

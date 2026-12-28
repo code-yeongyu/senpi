@@ -77,6 +77,42 @@ function expectGapFreeSeq(client: RawClient, subscriptionId: string, snapshotSeq
 }
 
 describe("effect_status stream", () => {
+	it("publishes one correlated terminal outcome after a queued selection is interrupted", async () => {
+		const rig = await host();
+		holdTurns(rig);
+		const a = rig.client("A");
+		const b = rig.client("B");
+		const sessionId = String(dataOf(await a.request({ type: "open_session", cwd: rig.cwd })).sessionId);
+		const sub = await subscribe(b, { effects: true });
+		const durableSessionId = String(sub.snapshot[0].durableSessionId);
+		const request = {
+			type: "set_model",
+			scope: "session",
+			sessionId,
+			expectedDurableSessionId: durableSessionId,
+			provider: "faux",
+			modelId: "queued",
+			effectId: "pick",
+			settingsRevision: "opaque-1",
+		};
+		const started = a.waitFor((record) => record.type === "agent_start" && record.sessionId === sessionId);
+		await a.request({ type: "prompt", sessionId, message: "run" });
+		await started;
+		expect(dataOf(await a.request(request))).toMatchObject({ state: "accepted" });
+		await a.request({ type: "abort", sessionId });
+		const failed = await nextEffect(b, sub.subscriptionId, "failed", sessionId);
+		expect(failed).toMatchObject({
+			effectId: "pick",
+			durableSessionId,
+			outcome: { reason: "interrupted" },
+			modelRequest: { settingsRevision: "opaque-1" },
+		});
+		expect(dataOf(await a.request(request))).toMatchObject({ state: "failed", replayed: true });
+		expect(
+			effectRecords(b, sub.subscriptionId).filter((r) => r.effectId === "pick" && r.state === "failed"),
+		).toHaveLength(1);
+	});
+
 	it("delivers accepted -> applied -> done for an abort with effectId, in order after the causing record", async () => {
 		const rig = await host();
 		holdTurns(rig);

@@ -37,6 +37,9 @@ describe("every extension event has a placement (RT11)", () => {
 				"agent_before_settle",
 				"agent_start",
 				"after_provider_response",
+				// The loop's retry wait on a transient provider failure (senpi#8791, #8894).
+				"auto_retry_end",
+				"auto_retry_start",
 				"before_provider_headers",
 				"before_provider_request",
 				"context",
@@ -61,6 +64,7 @@ describe("every extension event has a placement (RT11)", () => {
 				"session_info_changed",
 				"session_move_export",
 				"session_move_import",
+				"session_switch_failed",
 				"session_tree",
 				"system_prompt_change",
 				"thinking_level_select",

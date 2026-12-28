@@ -4,7 +4,10 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 
 const root = join(import.meta.dirname, "..");
-const sdkLockPath = "packages/coding-agent/node_modules/@anthropic-ai/claude-agent-sdk";
+// npm nests the SDK under its only dependent or hoists it to the root.
+const findSdk = (lock) =>
+	lock.packages["packages/coding-agent/node_modules/@anthropic-ai/claude-agent-sdk"] ??
+	lock.packages["node_modules/@anthropic-ai/claude-agent-sdk"];
 
 function readJson(path) {
 	return JSON.parse(readFileSync(path, "utf8"));
@@ -13,8 +16,8 @@ function readJson(path) {
 describe("Claude Agent SDK platform binaries", () => {
 	it("locks every native optional declared by the Claude Agent SDK", () => {
 		const lock = readJson(join(root, "package-lock.json"));
-		const sdk = lock.packages[sdkLockPath];
-		assert.ok(sdk, `${sdkLockPath} must be present in the root lock`);
+		const sdk = findSdk(lock);
+		assert.ok(sdk, "the Claude Agent SDK must be present in the root lock");
 
 		for (const [packageName, version] of Object.entries(sdk.optionalDependencies)) {
 			const binary = lock.packages[`node_modules/${packageName}`];
@@ -33,7 +36,7 @@ describe("Claude Agent SDK platform binaries", () => {
 
 	it("covers the platforms the executable resolver probes", () => {
 		const lock = readJson(join(root, "package-lock.json"));
-		const sdk = lock.packages[sdkLockPath];
+		const sdk = findSdk(lock);
 		const locked = new Set(Object.keys(sdk.optionalDependencies));
 
 		for (const platform of ["darwin-arm64", "darwin-x64", "linux-x64", "linux-x64-musl", "win32-x64"]) {

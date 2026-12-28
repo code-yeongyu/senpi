@@ -10,8 +10,11 @@ import { createConnection } from "node:net";
 import { join } from "node:path";
 import type { Duplex } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { hostDaemonDirectoryPaths } from "../../../src/modes/rpc/host-daemon-paths.ts";
+import { generationPaths } from "../../../src/modes/rpc/host-generation-paths.ts";
 import { spawnHostChild } from "../../../src/modes/rpc/host-lifecycle-launch.ts";
 import { waitForListener } from "../../../src/modes/rpc/host-lifecycle-readiness.ts";
+import { writeDrainRequest } from "../../../src/modes/rpc/host-stop-intent.ts";
 import { connectInternalConnection } from "../../../src/modes/rpc/internal-channel.ts";
 import { attachJsonlLineReader } from "../../../src/modes/rpc/jsonl.ts";
 import {
@@ -110,13 +113,20 @@ async function supervisedHost() {
 				clientConnectedAt === undefined ? {} : { clientConnectedAt },
 			),
 		);
-	return { qa, held, child, hop };
+	// What its supervisor sends to drain it: the relayed request, then SIGUSR1 as the wake. The host ignores a bare
+	// SIGUSR1 that no relayed request backs (senpi#7044).
+	const drain = async () => {
+		const relay = generationPaths(hostDaemonDirectoryPaths(daemonDir), "generation-5188").childDrainRequestFile;
+		await writeDrainRequest(relay, { sender: { pid: process.pid, kind: "supervisor" }, reason: "supervisor_drain" });
+		child.kill("SIGUSR1");
+	};
+	return { qa, held, child, hop, drain };
 }
 
 describe.skipIf(process.platform === "win32")("a hop that lands after the drain began (senpi#5188)", () => {
 	it("#given a client that connected before the drain #when its hop reaches the host after the drain began #then it receives the handoff announcement", async () => {
 		// given: a turn keeps the drain open, and a public client connected before it began
-		const { qa, held, child, hop } = await supervisedHost();
+		const { qa, held, drain, hop } = await supervisedHost();
 		const attached = await hop();
 		attached.send({ id: "open", type: "open_session", cwd: qa.cwd, sessionPath: join(qa.sessionDir, "s.jsonl") });
 		const sessionId = openedSessionId(await attached.waitFor((record) => record.id === "open"));
@@ -126,7 +136,7 @@ describe.skipIf(process.platform === "win32")("a hop that lands after the drain 
 
 		// when: the drain begins, and only then does that client's hop reach the host
 		const announced = attached.waitFor((record) => record.type === "host_superseded");
-		child.kill("SIGUSR1");
+		await drain();
 		await announced;
 		const late = await hop(connectedBeforeDrain);
 
@@ -139,7 +149,7 @@ describe.skipIf(process.platform === "win32")("a hop that lands after the drain 
 	});
 
 	it("#given a client that connected after the drain began #when its hop arrives #then it is closed without the announcement", async () => {
-		const { qa, held, child, hop } = await supervisedHost();
+		const { qa, held, drain, hop } = await supervisedHost();
 		const attached = await hop();
 		attached.send({ id: "open", type: "open_session", cwd: qa.cwd, sessionPath: join(qa.sessionDir, "s.jsonl") });
 		const sessionId = openedSessionId(await attached.waitFor((record) => record.id === "open"));
@@ -147,7 +157,7 @@ describe.skipIf(process.platform === "win32")("a hop that lands after the drain 
 		await held.requested;
 
 		const announced = attached.waitFor((record) => record.type === "host_superseded");
-		child.kill("SIGUSR1");
+		await drain();
 		await announced;
 		const late = await hop(Date.now() + 60_000).catch(() => undefined);
 

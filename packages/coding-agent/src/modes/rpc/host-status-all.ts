@@ -62,6 +62,9 @@ export interface HostEndpointStatus extends Omit<HostStatusReport, "socket"> {
 	readonly owner: TuiEndpointOwner | null;
 	/** A running older-engine host that holds nothing and outlived its idle window: `senpi host gc` stops it. */
 	readonly stale_old_engine: boolean;
+	/** A lifetime-bound supervisor has lost its owner and sees no remaining lease or work. */
+	readonly reclaimable?: true;
+	readonly reclaim_reason?: "owner_gone";
 }
 
 /**
@@ -129,7 +132,16 @@ async function endpointStatus(endpoint: HostEndpointEntry, options: StatusAllOpt
 		endpoint.endpoint_kind === "rpc_host" && verdict === "routable"
 			? await staleOldEngine(endpoint.socket, options)
 			: false;
-	return { ...report, ...located, ...livenessFields(verdict), owner, stale_old_engine: stale };
+	return {
+		...report,
+		...located,
+		...livenessFields(verdict),
+		owner,
+		stale_old_engine: stale,
+		...(endpoint.endpoint_kind === "rpc_host" &&
+			verdict === "routable" &&
+			answered?.reclaim_reason === "owner_gone" && { reclaimable: true, reclaim_reason: answered.reclaim_reason }),
+	};
 }
 
 async function staleOldEngine(socket: string, options: StatusAllOptions): Promise<boolean> {

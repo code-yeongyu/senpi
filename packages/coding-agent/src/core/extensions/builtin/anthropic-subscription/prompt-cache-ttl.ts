@@ -17,20 +17,14 @@ function parsePromptCacheTtl(value: string | undefined): PromptCacheTtl | undefi
 
 type QueryEnvironment = { env?: Record<string, string | undefined> };
 
-/** The lifetime Claude Code will write with this child environment, or undefined when it picks one per request. */
-export function pinnedPromptCacheTtl(environment: QueryEnvironment["env"]): PromptCacheTtl | undefined {
-	if (isTruthy(environment?.[FORCE_PROMPT_CACHING_5M_ENV])) return "5m";
-	return parsePromptCacheTtl(environment?.[PROMPT_CACHE_TTL_ENV]);
-}
-
 /**
  * Pin Claude Code's prompt-cache lifetime for a one-shot query and return it, so senpi's history breakpoint uses the
  * same lifetime (senpi#2982). The Messages API rejects a 1-hour breakpoint that follows a 5-minute one, and Claude Code
  * otherwise picks its lifetime per request: 1 hour on a subscription within its usage limits, 5 minutes on an API key
  * or after the limits. `FORCE_PROMPT_CACHING_5M` wins, as it does in Claude Code; then a lifetime from a loaded
  * settings file. The managed subscription lanes pin 1 hour,
- * Claude Code's subscription default; so does the `claude-cli` lane, whose account is a verified first-party claude.ai login. The ambient lane can be an API key or a subscription login, so nothing is
- * pinned there unless a lifetime is set explicitly — and a lifetime set in a loaded settings file counts as explicit
+ * Claude Code's subscription default; so does the `claude-cli` lane, whose account is a verified first-party claude.ai login. The ambient lane can be an API key or a subscription login; `ambientTtl` is
+ * the lifetime for the one Claude Code reports (`ambientCacheTtl`), and nothing is pinned without it. There, a lifetime set in a loaded settings file counts as explicit
  * (senpi#2988): Claude Code applies the `env` block of the settings files it loads, so `settingsEnv` carries the
  * effective settings env for the sources this attempt loads. Precedence is settings env, then explicit env, then the
  * lane default: Claude Code writes each settings source's env over the process env, and launch-env keys are only
@@ -43,6 +37,7 @@ export function pinOneShotPromptCacheTtl(
 	authLane: AnthropicSubscriptionAuthLane,
 	environment: Readonly<Record<string, string | undefined>>,
 	settingsEnv?: Readonly<Record<string, string | undefined>>,
+	ambientTtl?: PromptCacheTtl,
 ): PromptCacheTtl | undefined {
 	const forced5m =
 		isTruthy(options.env?.[FORCE_PROMPT_CACHING_5M_ENV]) ||
@@ -53,7 +48,7 @@ export function pinOneShotPromptCacheTtl(
 		parsePromptCacheTtl(settingsEnv?.[PROMPT_CACHE_TTL_ENV]) ??
 		parsePromptCacheTtl(options.env?.[PROMPT_CACHE_TTL_ENV]) ??
 		parsePromptCacheTtl(environment[PROMPT_CACHE_TTL_ENV]) ??
-		(authLane === "ambient" ? undefined : "1h");
+		(authLane === "ambient" ? ambientTtl : "1h");
 	if (ttl === undefined) return undefined;
 	options.env = { ...options.env, [PROMPT_CACHE_TTL_ENV]: ttl };
 	return ttl;

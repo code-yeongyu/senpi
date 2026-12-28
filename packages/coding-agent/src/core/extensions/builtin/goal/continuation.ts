@@ -13,6 +13,12 @@ export const GOAL_REPETITION_HASH_STREAK = 3;
  * leaves the stall check (at 3) several answers.
  */
 export const GOAL_IDLE_REPLY_STREAK = 8;
+/**
+ * Monitor-delayed wakes in a row that fired only because a question to the user was still pending, before the goal
+ * pauses instead of waking again (#5160). Each wake waits out the question's idle window (`askUser.timeoutMinutes`,
+ * 30 min by default), so without a bound an unanswered question re-prompted the model every window all night.
+ */
+export const GOAL_ASK_USER_WAIT_WAKE_LIMIT = 2;
 export const GOAL_LENGTH_RECOVERY_LIMIT = 1;
 /**
  * Consecutive automatic continuations without progress before the goal blocks (omo#10280).
@@ -47,6 +53,8 @@ export type GoalContinuationInput = {
 	readonly toollessContinuationStreak: number;
 	/** Unattended replies in a row that made no progress (#5160); see `isIdleReplyLoop`. */
 	readonly idleReplyStreak: number;
+	/** Monitor-delayed wakes in a row whose only live wake source was a pending ask-user question (#5160). */
+	readonly askUserWaitWakes?: number;
 	readonly continuationPending: boolean;
 	/** The last turn was rejected (or silently starved) by context size and recovery did not shrink it. */
 	readonly lastTurnStuckOnContextOverflow: boolean;
@@ -56,6 +64,11 @@ export type GoalContinuationInput = {
 	 * neither the continuation cap nor the no-progress budget (senpi#4085).
 	 */
 	readonly limitWait?: boolean;
+	/**
+	 * A timed look at a wait with a live channel. Waiting is not a stall either: the looks may go on for days, and the
+	 * delivery that ends the wait must still find the cap unspent (senpi#3877).
+	 */
+	readonly waitLook?: boolean;
 };
 
 export type GoalContinuationVerdict =
@@ -69,6 +82,7 @@ export type GoalContinuationVerdict =
 				| "stale"
 				| "repetition"
 				| "idle"
+				| "awaiting-input"
 				| "length-exhausted"
 				| "no-progress"
 				| "context-overflow";
@@ -121,6 +135,9 @@ function isAbortedToolResult(message: ToolResultAgentMessage): boolean {
 }
 
 export function evaluateGoalContinuation(input: GoalContinuationInput): GoalContinuationVerdict {
+	// A reloaded monitor starts with fresh counters. The saved stop lasts until input or an explicit resume.
+	if (input.goal?.continuationStoppedDetail?.reason === "awaiting-input")
+		return { kind: "deny", reason: "not-eligible" };
 	// Re-sending an overflowed context fails identically on every path (#1422).
 	if (input.goal?.status === "active" && input.lastTurnStuckOnContextOverflow) {
 		return { kind: "deny", reason: "context-overflow" };
@@ -130,9 +147,11 @@ export function evaluateGoalContinuation(input: GoalContinuationInput): GoalCont
 	if (hasRepeatedNormalizedOutputHash(input.recentNormalizedOutputHashes))
 		return { kind: "deny", reason: "repetition" };
 	if (isIdleReplyLoop(input)) return { kind: "deny", reason: "idle" };
+	if (isUnansweredQuestionWait(input)) return { kind: "deny", reason: "awaiting-input" };
 	const limitWait = (input.path === "providerRecovery" || input.path === "sessionStart") && input.limitWait === true;
-	if (!limitWait && isNoProgressBudgetExhausted(input)) return { kind: "deny", reason: "no-progress" };
-	if (!limitWait && input.consecutiveContinuations >= GOAL_CONTINUATION_CAP) {
+	const waits = limitWait || input.waitLook === true;
+	if (!waits && isNoProgressBudgetExhausted(input)) return { kind: "deny", reason: "no-progress" };
+	if (!waits && input.consecutiveContinuations >= GOAL_CONTINUATION_CAP) {
 		return { kind: "deny", reason: "cap" };
 	}
 	if (
@@ -260,6 +279,18 @@ export function toolEffectFingerprint(messages: readonly AgentMessage[]): string
 	return succeeded ? hashAssistantText(parts.join("\u0000")) : undefined;
 }
 
+/** The calls of a turn in which something succeeded, numbers masked as in `toolEffectFingerprint`; results are left out. */
+export function toolCallSignatures(messages: readonly AgentMessage[]): readonly string[] {
+	if (toolEffectFingerprint(messages) === undefined) return [];
+	return messages.flatMap((message) =>
+		message?.role !== "assistant"
+			? []
+			: message.content.flatMap((content) =>
+					content.type === "toolCall" ? [`${content.name}:${callArguments(content.name, content.arguments)}`] : [],
+				),
+	);
+}
+
 export function continuationTurnUsedTools(messages: readonly AgentMessage[]): boolean {
 	return messages.some((message) => {
 		if (message?.role === "toolResult") return true;
@@ -306,6 +337,11 @@ function hasRepeatedNormalizedOutputHash(hashes: readonly string[]): boolean {
 function isIdleReplyLoop(input: GoalContinuationInput): boolean {
 	if (input.path !== "immediate" && input.path !== "userGrace") return false;
 	return input.idleReplyStreak >= GOAL_IDLE_REPLY_STREAK;
+}
+
+/** Only the person can answer a pending question: past the wake limit, waking the model again cannot move the goal. */
+function isUnansweredQuestionWait(input: GoalContinuationInput): boolean {
+	return input.path === "monitorDelayed" && (input.askUserWaitWakes ?? 0) > GOAL_ASK_USER_WAIT_WAKE_LIMIT;
 }
 
 function shouldShowStallNotice(input: GoalContinuationInput): boolean {

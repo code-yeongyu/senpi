@@ -58,7 +58,13 @@ export async function answerGetEntries(session: AgentSession, command: GetEntrie
 	let beforeSeen = false;
 	let firstInRange: string | undefined;
 	let lastInRange: string | undefined;
-	for await (const entry of session.sessionManager.entries()) {
+	// One extra entry lets the existing window establish hasMore, including when the byte cap binds.
+	// Named bounds still need the full walk to validate both ids and preserve error precedence.
+	const options =
+		pager.kind === "tail" && command.tail !== undefined && since === undefined && before === undefined
+			? { tail: command.tail + 1 }
+			: undefined;
+	for await (const entry of session.sessionManager.entries(options)) {
 		if (before !== undefined && entry.id === before) beforeSeen = true;
 		else if (sinceSeen && !beforeSeen) {
 			firstInRange ??= entry.id;

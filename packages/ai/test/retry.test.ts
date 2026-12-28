@@ -41,6 +41,8 @@ const apitopiaToolSchemaRejectionMessage =
 const moonshotToolSchemaRejectionMessage =
 	"500 server_error: Invalid request: tools.0.function.parameters: invalid tool schema";
 const gatewayModelRequestRejectedMessage = "Error: The model request was rejected. Check the request and try again.";
+const devinCatchAllInvalidArgumentMessage =
+	"Devin stream error invalid_argument: There is an issue with this request, please try a different model.";
 const nonCanonicalModelRequestRejectionMessages = [
 	"Error: The model request was rejected because this API key does not have permission to use it.",
 	"Error: The model request was rejected because max_tokens must be greater than or equal to 1.",
@@ -50,6 +52,22 @@ const azurePeakLoadError =
 	"The system is currently experiencing high demand and cannot process your request. Your request exceeds the maximum usage size allowed during peak load. For improved capacity reliability, consider switching to Provisioned Throughput.";
 
 describe("provider retry classification", () => {
+	it.each([
+		"Service is temporarily busy. Please try again shortly.",
+		'{"type":"error","error":{"type":"api_error","message":"Service is temporarily busy. Please try again shortly."}}',
+		'{"type":"error","error":{"type":"api_error","message":"An unexpected error occurred."}}',
+	])("retries a provider that is busy for a moment (senpi#9062): %s", (errorMessage) => {
+		expect(isRetryableErrorMessage(errorMessage)).toBe(true);
+	});
+
+	it("keeps quota and billing api_error responses terminal", () => {
+		expect(
+			isRetryableErrorMessage(
+				'{"type":"error","error":{"type":"api_error","message":"Your credit balance is too low. Visit billing."}}',
+			),
+		).toBe(false);
+	});
+
 	it.each([
 		["408 upstream request did not complete", true],
 		["Provider failed with status 408", true],
@@ -453,6 +471,25 @@ describe("provider retry classification", () => {
 				}),
 			),
 		).toBe(true);
+	});
+
+	it("retries Devin's catch-all invalid_argument without widening validation failures", () => {
+		// Devin collapses transient server-side incidents and genuine request-shape
+		// rejections into the same invalid_argument envelope. Only the exact catch-all
+		// sentence is retryable; validation text with a concrete cause must fail fast.
+		expect(
+			isRetryableAssistantError(
+				fauxAssistantMessage("", { stopReason: "error", errorMessage: devinCatchAllInvalidArgumentMessage }),
+			),
+		).toBe(true);
+		expect(
+			isRetryableAssistantError(
+				fauxAssistantMessage("", {
+					stopReason: "error",
+					errorMessage: "Devin stream error invalid_argument: max_tokens must be greater than or equal to 1",
+				}),
+			),
+		).toBe(false);
 	});
 
 	it("matches the canonical gateway model-request rejection as transient", () => {

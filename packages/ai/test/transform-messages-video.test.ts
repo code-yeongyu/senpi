@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
+import { toAnthropicMessageParams } from "../src/api/anthropic-messages.ts";
 import { transformMessages } from "../src/api/transform-messages.ts";
 import type { Api, Message, Model } from "../src/types.ts";
 
-function makeModel(input: ("text" | "image" | "video")[]): Model<Api> {
+function makeModel(input: Model<Api>["input"]): Model<Api> {
 	return {
 		id: "test-model",
 		name: "Test Model",
@@ -40,6 +41,43 @@ function toolResultMessage(): Message {
 }
 
 describe("transformMessages video downgrade", () => {
+	it("sends first-class video in Kimi user and tool blocks", () => {
+		const video = { ...VIDEO_BLOCK, type: "video" as const };
+		const model = { ...makeModel(["text", "image", "video"]), provider: "kimi-coding" };
+		const wire = { type: "video", source: { type: "base64", media_type: "video/mp4", data: "AAAA" } };
+		const user = toAnthropicMessageParams([{ role: "user", content: [video], timestamp: 1 }], model);
+		expect(user.messages[0].content).toContainEqual(wire);
+		const tool = toAnthropicMessageParams(
+			[{ role: "toolResult", toolName: "read", toolCallId: "a", isError: false, content: [video], timestamp: 2 }],
+			model,
+		);
+		expect(tool.messages[0].content).toContainEqual(
+			expect.objectContaining({ type: "tool_result", content: expect.arrayContaining([wire]) }),
+		);
+	});
+
+	// #8834: each modality is independent, including when replaying a tool result.
+	it("keeps only supported media in mixed user and tool content", () => {
+		const audio = { type: "audio" as const, data: "CCCC", mimeType: "audio/wav" };
+		const video = { ...VIDEO_BLOCK, type: "video" as const };
+		const content = [audio, video, IMAGE_BLOCK];
+		const messages: Message[] = [
+			{ role: "user", content, timestamp: 1 },
+			{ role: "toolResult", toolName: "read", toolCallId: "a", isError: false, content, timestamp: 2 },
+		];
+		const result = transformMessages(messages, makeModel(["text", "audio"]));
+		expect(result[0].content).toEqual([
+			audio,
+			{ type: "text", text: "(video omitted: model does not support video input)" },
+			{ type: "text", text: "(image omitted: model does not support images)" },
+		]);
+		expect(transformMessages(messages, makeModel(["text", "video", "image"]))[1].content).toEqual([
+			{ type: "text", text: "(tool audio omitted: model does not support audio input)" },
+			video,
+			IMAGE_BLOCK,
+		]);
+	});
+
 	it("preserves video blocks for models with the video modality", () => {
 		const result = transformMessages([userMessage(), toolResultMessage()], makeModel(["text", "image", "video"]));
 		const user = result[0];

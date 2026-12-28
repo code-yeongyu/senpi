@@ -36,6 +36,8 @@ export interface SubprocessKernelOptions extends KernelLifecycle {
 	readonly connection: BridgeConnectionConfig;
 	readonly spawn?: SubprocessSpawn;
 	readonly onMessage?: (message: KernelToHostMessage) => void;
+	/** A fresh interpreter is ready to run cells (initial start, explicit reset, or implicit restart). */
+	readonly onKernelStarted?: () => void;
 	readonly memory?: SubprocessKernelMemory & { readonly language: EvalLanguage };
 	/** Fails a start that stops making progress before `ready`; absent, the kernel waits for `ready` indefinitely. */
 	readonly startup?: SubprocessStartupOptions;

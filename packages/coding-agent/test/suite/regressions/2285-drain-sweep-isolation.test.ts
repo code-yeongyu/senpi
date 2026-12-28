@@ -69,7 +69,7 @@ it("retries a drain pass that failed as a whole on the armed drain timer", async
 	const { rig, reasons, exited } = await drainRig();
 	vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
 	vi.spyOn(process.stderr, "write").mockImplementation(() => true);
-	const list = vi.spyOn(rig.registry, "list").mockImplementationOnce(() => {
+	const list = vi.spyOn(rig.registry, "sweepRows").mockImplementationOnce(() => {
 		throw Object.assign(new Error("ENOENT: no such file or directory, lstat '/gone'"), { code: "ENOENT" });
 	});
 
@@ -86,7 +86,7 @@ it("retries a drain pass that failed as a whole on the armed drain timer", async
 it("completes when the drain is requested again after a failed pass", async () => {
 	const { rig, reasons, exited } = await drainRig();
 	vi.spyOn(process.stderr, "write").mockImplementation(() => true);
-	vi.spyOn(rig.registry, "list").mockImplementationOnce(() => {
+	vi.spyOn(rig.registry, "sweepRows").mockImplementationOnce(() => {
 		throw new Error("listing failed");
 	});
 

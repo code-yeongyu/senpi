@@ -6,12 +6,19 @@
 
 import { agentDirMismatch } from "./host-handoff-agent-dir.ts";
 import {
+	ADMIT_HANDOFF_COMMAND,
+	DRAIN_FOR_HANDOFF_COMMAND,
+	type HandoffAdmissionHooks,
+	handoffUnsupportedAnswer,
+	HostHandoffAdmissions,
+} from "./host-handoff-admission.ts";
+import {
 	BEGIN_HANDOVER_COMMAND,
 	beginHandoverResponse,
 	parseBeginHandover,
 	withHostIdentity,
 } from "./host-handover-wire.ts";
-import { HostIdleHandover, type HostIdleHandoverOptions } from "./host-idle-handover.ts";
+import { HostIdleHandover, type HostIdleHandoverOptions, type IdleHandoverRequest } from "./host-idle-handover.ts";
 import { type HostInstall, readHostInstall } from "./host-install.ts";
 import type { RpcCommand, RpcResponse } from "./rpc-types.ts";
 import type { ConditionalDrainDecision } from "./host-conditional-drain.ts";
@@ -28,6 +35,8 @@ export interface HostCoreHooks {
 	readonly installPath?: string;
 	/** Present on a host that can hand over to another runtime (a POSIX socket host). */
 	readonly handover?: HostIdleHandoverOptions;
+	/** Present on a host that grants its own handoffs (`admit_handoff`, `drain_for_handoff`, senpi#7044). */
+	readonly admission?: HandoffAdmissionHooks;
 	/** This host's agent dir and public socket: a `begin_handover` naming another agent dir is refused (#3560). */
 	readonly endpoint?: { readonly agentDir: string; readonly socket: string };
 	/** Called with the in-process registry's session count after every open and close. */
@@ -58,6 +67,7 @@ export class HostCoreGate {
 	/** Read again before every `begin_handover` is judged, so the idle handover sees the install as it is now. */
 	private installPresent: boolean | undefined;
 	private readonly endpoint: HostCoreHooks["endpoint"];
+	private readonly admissions: HostHandoffAdmissions | undefined;
 	private inFlight = 0;
 	private readonly answering = new Set<Promise<void>>();
 	private readonly route: (command: RpcCommand) => Promise<RpcResponse | undefined>;
@@ -69,6 +79,7 @@ export class HostCoreGate {
 		this.runtimeBuildId = hooks.runtimeBuildId;
 		this.installPath = hooks.installPath;
 		this.endpoint = hooks.endpoint;
+		this.admissions = hooks.admission === undefined ? undefined : new HostHandoffAdmissions(hooks.admission);
 		const handover = hooks.handover;
 		this.handover =
 			handover === undefined
@@ -81,8 +92,11 @@ export class HostCoreGate {
 					});
 	}
 
-	/** Answers a `begin_handover` record through `deliver` and returns true, or returns false for anything else. */
-	async intercept(parsed: unknown, deliver: (answer: object) => Promise<void>): Promise<boolean> {
+	/**
+	 * Answers a host-level record (`drain_if_idle`, `admit_handoff`, `drain_for_handoff`, `begin_handover`) through
+	 * `deliver` and returns true, or returns false for anything else. `connection` is what a handoff grant is bound to.
+	 */
+	async intercept(parsed: unknown, deliver: (answer: object) => Promise<void>, connection?: string): Promise<boolean> {
 		if (isRecord(parsed) && parsed.type === "drain_if_idle") {
 			// Register the answer before the transaction can start an empty-host shutdown.
 			const answering = Promise.resolve().then(() => {
@@ -107,6 +121,13 @@ export class HostCoreGate {
 			}
 			return true;
 		}
+		if (isRecord(parsed) && (parsed.type === ADMIT_HANDOFF_COMMAND || parsed.type === DRAIN_FOR_HANDOFF_COMMAND)) {
+			const admissions = this.admissions;
+			if (admissions === undefined || connection === undefined) await deliver(handoffUnsupportedAnswer(parsed));
+			else if (parsed.type === ADMIT_HANDOFF_COMMAND) await deliver(await admissions.admit(parsed, connection));
+			else await admissions.drain(parsed, connection, deliver);
+			return true;
+		}
 		if (!isRecord(parsed) || parsed.type !== BEGIN_HANDOVER_COMMAND) return false;
 		const answering = this.answerBegin(parsed).then(deliver);
 		this.answering.add(answering);
@@ -122,8 +143,9 @@ export class HostCoreGate {
 		if (this.handover === undefined) {
 			return beginHandoverResponse(parsed.id, { kind: "refused", reason: "handover_unsupported" });
 		}
-		const request = parseBeginHandover(parsed);
-		if (typeof request === "string") return beginHandoverResponse(parsed.id, request);
+		const parsedRequest = parseBeginHandover(parsed);
+		if (typeof parsedRequest === "string") return beginHandoverResponse(parsed.id, parsedRequest);
+		const request = await this.withAuthorizedDowngrade(parsedRequest, parsed.downgrade_consent);
 		this.installPresent = (await this.currentInstall())?.present;
 		// Settled before `begin` so its claim on the operation stays free of awaits.
 		const detail =
@@ -136,6 +158,26 @@ export class HostCoreGate {
 				? await this.handover.begin(request)
 				: { kind: "refused", reason: "foreign_agent_dir", detail },
 		);
+	}
+
+	/**
+	 * An idle handover's `allow_downgrade` stands only with the operator's consent in this generation's directory
+	 * (senpi#7044); without it the flag is dropped and logged, and the requested engine is judged as stated.
+	 */
+	private async withAuthorizedDowngrade(request: IdleHandoverRequest, nonce: unknown): Promise<IdleHandoverRequest> {
+		if (request.allowDowngrade !== true) return request;
+		const admission = this.hooks.admission;
+		if (admission !== undefined && (await admission.consent(nonce))) return request;
+		admission?.log(
+			`handover ${request.operationId}: allow_downgrade ignored: no operator consent in this generation's directory backs it`,
+		);
+		const { allowDowngrade: _ignored, ...judged } = request;
+		return judged;
+	}
+
+	/** A connection that ended takes the handoff grant it held with it. */
+	connectionClosed(connection: string): void {
+		this.admissions?.release(connection);
 	}
 
 	/**

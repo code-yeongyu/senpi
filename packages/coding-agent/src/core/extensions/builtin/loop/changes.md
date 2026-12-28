@@ -1,3 +1,21 @@
+## 2026-12-18 - Suspend loops at shutdown without a user pause (senpi#8978)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/loop/index.ts` leaves system aborts to the shutdown handler.
+
+### Why
+
+- A host stop could tell the user to resume a loop they had never paused.
+
+### Why an extension could not handle it
+
+- The loop builtin owns the scheduler and its pause notice.
+
+### Expected merge conflict zones
+
+- LOW in the `session_abort` handler in `packages/coding-agent/src/core/extensions/builtin/loop/index.ts`.
+
 ## 2026-12-06 - Loop input handling ignores a delivered message (senpi#8229)
 
 ### What changed

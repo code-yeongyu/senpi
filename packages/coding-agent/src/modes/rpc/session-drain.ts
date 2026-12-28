@@ -1,5 +1,6 @@
 import { isHandoffBusy } from "./handoff-activity.ts";
-import type { RpcSessionEntry, RpcSessionRegistry } from "./session-registry.ts";
+import type { RpcSessionEntry } from "./session-registry.ts";
+import { type SweepRegistry, sweepRows } from "./session-sweep.ts";
 
 export interface DrainVerdicts {
 	/** Settled sessions a handoff parks: the successor reopens each by its `sessionPath`. */
@@ -18,14 +19,14 @@ export interface DrainVerdicts {
  * own: the gone check only stats the directory of the path the registry already holds.
  */
 export function selectDrainVerdicts(
-	registry: Pick<RpcSessionRegistry, "list" | "peek">,
+	registry: SweepRegistry,
 	inFlight: (sessionId: string) => boolean,
 	unreadable: (sessionId: string, cause: unknown) => void,
 	directoryRemoved: (sessionFile: string) => boolean,
 ): DrainVerdicts {
 	const park: string[] = [];
 	const gone: string[] = [];
-	for (const { sessionId, status, sessionPath } of registry.list()) {
+	for (const { sessionId, status, sessionPath } of sweepRows(registry)) {
 		if (status !== "open" || inFlight(sessionId)) continue;
 		const entry = registry.peek(sessionId);
 		if (!entry || handoffBusy(entry, sessionId, unreadable)) continue;
@@ -35,7 +36,7 @@ export function selectDrainVerdicts(
 	return { park, gone };
 }
 
-function handoffBusy(
+export function handoffBusy(
 	entry: RpcSessionEntry,
 	sessionId: string,
 	unreadable: (sessionId: string, cause: unknown) => void,
@@ -54,7 +55,7 @@ function handoffBusy(
 
 /** One drain pass for the host: logs what it skips, and `undefined` when the pass failed as a whole. */
 export function readDrainVerdicts(
-	registry: Pick<RpcSessionRegistry, "list" | "peek">,
+	registry: SweepRegistry,
 	inFlight: (sessionId: string) => boolean,
 	directoryRemoved: (sessionFile: string) => boolean,
 ): DrainVerdicts | undefined {

@@ -133,3 +133,21 @@ export function reAddUnreleasedSections(version, date, dryRun, capturedSubsectio
 		log(`  re-added [Unreleased] to ${file}`);
 	}
 }
+
+/**
+ * Restore an empty `## [Unreleased]` block in changelogs that lack one (for example a tagged
+ * release commit checked out by hotfix mode, senpi#8577) so fragment compilation can insert into it.
+ */
+export function ensureUnreleasedSections(dryRun, log, dryRunLog, files = CHANGELOGS) {
+	const block = buildUnreleasedBlock(DEFAULT_UNRELEASED_SUBSECTIONS);
+	for (const file of files) {
+		const content = readFileSync(file, "utf-8");
+		if (extractUnreleasedSubsections(content) !== null) continue;
+		if (dryRun) {
+			dryRunLog(`ensure [Unreleased] block in ${file} before compiling fragments`);
+			continue;
+		}
+		writeFileSync(file, insertUnreleasedBlock(content, "", "", block));
+		log(`  restored [Unreleased] in ${file} for hotfix fragment compilation`);
+	}
+}

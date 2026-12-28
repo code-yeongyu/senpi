@@ -1,3 +1,4 @@
+import { FilesystemNotAnsweringError } from "@code-yeongyu/senpi-machine-ops";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type { TextContent } from "@earendil-works/pi-ai";
 import nodePath from "path";
@@ -51,7 +52,9 @@ function machineLsOperations(machine: ToolMachine, signal: AbortSignal | undefin
 			try {
 				await machine.ops.files.stat({ path }, ctx);
 				return true;
-			} catch {
+			} catch (error) {
+				// A filesystem that does not answer is not an absence (senpi#6736).
+				if (error instanceof FilesystemNotAnsweringError) throw error;
 				return false;
 			}
 		},

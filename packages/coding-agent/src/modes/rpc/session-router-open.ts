@@ -134,7 +134,11 @@ export async function open(
 		options?.signal?.throwIfAborted();
 		if (invalidSpawnedBy(command)) return error(command.id, "open_session", "invalid_spawned_by");
 		const agentDir = host.registry.agentDir ?? host.defaults.agentDir;
-		retirement = await admitRetirement(agentDir, command, options?.explicitReopen);
+		retirement = await admitRetirement(agentDir, command, options?.explicitReopen, {
+			pending: host.opensByDurableId,
+			graceMs: host.registry.closeGraceMs,
+			signal: options?.signal,
+		});
 		const ancestry = command.spawnedBy;
 		const routed = host.routes.handleFor(command.sessionPath);
 		opened = await openUnderDormantHandle(host, command.sessionPath, routed, (routedHandle) =>
@@ -143,6 +147,7 @@ export async function open(
 				// Host lifecycle policy, deliberately outside the immutable launch profile.
 				{
 					routedHandle,
+					admittedSessionId: retirement?.id,
 					retainOnDisconnect: command.retain_on_disconnect === true,
 					attachOnly: command.expectedHostInstance !== undefined,
 					...(options?.park ? { speculative: true } : {}),
@@ -168,7 +173,7 @@ export async function open(
 		const entry = host.registry.getForCommand(openedSession.sessionId, "open_session");
 		if (!opened.attached && options?.contextOverlay !== undefined) entry.contextOverlay = options.contextOverlay;
 		const state = entry.worker?.snapshot?.state;
-		retirement?.check(entry.runtime?.session.sessionId ?? state?.sessionId ?? entry.durableSessionId);
+		await retirement?.check(entry.runtime?.session.sessionId ?? state?.sessionId ?? entry.durableSessionId);
 		// The runtime has now published its own lease. Recheck before attaching or replying,
 		// so an opener racing the initial lookup is rolled back rather than admitted.
 		await assertSessionNotHeld(
@@ -203,6 +208,8 @@ export async function open(
 			options.park(openedSession);
 			return undefined;
 		}
+		await host.writer.status.prepareOpen(openedSession.sessionId, entry.cwd);
+		options?.signal?.throwIfAborted();
 		publishOpen(host, openedSession, entry);
 		host.routes.adopt(openedSession.sessionId);
 		if (!options?.accept && !host.draining && owner !== undefined && host.releasedConnections.has(owner)) {

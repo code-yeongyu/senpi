@@ -1,6 +1,6 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { getCurrentSystemMessage } from "@earendil-works/pi-ai";
-import { markTransientMessage } from "../compaction/estimate-cache-key.ts";
+import { messageEdited } from "../message-facts.ts";
 import { getSessionContextEntryId, SESSION_CONTEXT_ENTRY_ID } from "../session-manager.ts";
 import type {
 	ContextEvent,
@@ -13,6 +13,12 @@ import type {
 import { extensionFailureFields } from "./user-facing-error.ts";
 
 type HandlerSnapshot = { ext: Extension; handlers: NonNullable<ReturnType<Extension["handlers"]["get"]>> };
+type Handler = HandlerSnapshot["handlers"][number];
+
+/** Whether `handler` may edit the messages it receives in place: it has not declared `mutatesMessages: false`. */
+function mayEditMessages(ext: Extension, handler: Handler): boolean {
+	return ext.nonMutatingContextHandlers?.has(handler) !== true;
+}
 
 function cloneJsonValue<T>(value: T): T {
 	const serialized = JSON.stringify(value);
@@ -51,6 +57,7 @@ export async function dispatchContextMessages(
 		contextWithSystemHandlers: HandlerSnapshot[];
 		createContext: (extensionPath: string) => ExtensionContext;
 		emitError: (error: ExtensionError) => void;
+		shouldReportHandlerFailure: (thrown: unknown) => boolean;
 		excludeExtensionPath?: string;
 		source: ContextEvent["source"];
 	},
@@ -68,19 +75,19 @@ export async function dispatchContextMessages(
 	const handlersShareTranscript = [contextHandlers, contextWithSystemHandlers].every((snapshot) =>
 		snapshot.every(
 			({ ext, handlers }) =>
-				ext.path === input.excludeExtensionPath ||
-				handlers.every((handler) => ext.nonMutatingContextHandlers?.has(handler) === true),
+				ext.path === input.excludeExtensionPath || !handlers.some((handler) => mayEditMessages(ext, handler)),
 		),
 	);
 	let currentMessages = handlersShareTranscript
 		? messages.slice()
 		: cloneJsonValue(messages).map((message, index) => {
 				const entryId = getSessionContextEntryId(messages[index]!);
-				// A per-turn clone never repeats, so the estimators skip their caches for it.
-				return markTransientMessage(
-					entryId ? Object.assign(message, { [SESSION_CONTEXT_ENTRY_ID]: entryId }) : message,
-				);
+				return entryId ? Object.assign(message, { [SESSION_CONTEXT_ENTRY_ID]: entryId }) : message;
 			});
+	// Runs after each handler, failed ones included: any message it was given or returned may have changed in place.
+	const declareEditsOf = (ext: Extension, handler: Handler) => {
+		if (mayEditMessages(ext, handler)) for (const message of currentMessages) messageEdited(message);
+	};
 
 	for (const { ext, handlers } of contextHandlers) {
 		if (ext.path === input.excludeExtensionPath) continue;
@@ -107,11 +114,15 @@ export async function dispatchContextMessages(
 					? restoreSystemMessages(currentMessages, visibleSnapshot, returned)
 					: returned;
 			} catch (err) {
-				input.emitError({
-					extensionPath: ext.path,
-					event: "context",
-					...extensionFailureFields(err),
-				});
+				if (input.shouldReportHandlerFailure(err)) {
+					input.emitError({
+						extensionPath: ext.path,
+						event: "context",
+						...extensionFailureFields(err),
+					});
+				}
+			} finally {
+				declareEditsOf(ext, handler);
 			}
 		}
 	}
@@ -136,11 +147,15 @@ export async function dispatchContextMessages(
 					});
 				}
 			} catch (err) {
-				input.emitError({
-					extensionPath: ext.path,
-					event: "context_with_system",
-					...extensionFailureFields(err),
-				});
+				if (input.shouldReportHandlerFailure(err)) {
+					input.emitError({
+						extensionPath: ext.path,
+						event: "context_with_system",
+						...extensionFailureFields(err),
+					});
+				}
+			} finally {
+				declareEditsOf(ext, handler);
 			}
 		}
 	}

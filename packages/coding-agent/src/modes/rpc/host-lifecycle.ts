@@ -31,8 +31,10 @@ import {
 import { prepareInternalHop } from "./host-lifecycle-internal-key.ts";
 import {
 	HOST_CHILD_WATCH_FD,
+	loadHostChildRuntime,
 	loadHostChildTrustHandOff,
 	parseSupervisorArgs,
+	reportEngineAndExit,
 	type SupervisorLaunch,
 	spawnHostChild,
 } from "./host-lifecycle-launch.ts";
@@ -44,10 +46,12 @@ import {
 	hostChildSpawned,
 	publishSupervisorEndpoint,
 	supervisorPublished,
+	watchRegistration,
 } from "./host-lifecycle-startup.ts";
 import { createPublicProxy, ensurePublicSocketSecret } from "./host-lifecycle-proxy.ts";
 import { readSettingsFile, recordChildPid } from "./host-lifecycle-scratch.ts";
 import {
+	endFinishedChild,
 	performShutdown,
 	registerSupervisorSignals,
 	type SupervisorShutdown,
@@ -55,7 +59,7 @@ import {
 	supervisorSender,
 } from "./host-lifecycle-shutdown.ts";
 import { startSupervisorTicker } from "./host-lifecycle-ticker.ts";
-import { errorMessage, writeHostReady, writeStderrLine } from "./host-supervisor-log.ts";
+import { errorMessage, installHostLogPrefix, writeHostReady, writeStderrLine } from "./host-supervisor-log.ts";
 import { RpcPublicEndpoint } from "./rpc-public-key.ts";
 import { PUBLIC_SOCKET_IDENTITY_FILE, statSocketIdentity, writeSocketIdentityFile } from "./socket-ownership.ts";
 
@@ -67,6 +71,7 @@ export {
 	findInternalSupervisorArgs,
 	INTERNAL_SUPERVISOR_FLAG,
 	parseSupervisorArgs,
+	reportEngineAndExit,
 	resolveCliMainPath,
 	resolveHostChildLaunch,
 	type SupervisorLaunch,
@@ -95,6 +100,7 @@ export async function runHostSupervisor(launch: SupervisorLaunch): Promise<void>
 	// (the hidden supervisor route, with no ensure behind it) names itself so its child agrees.
 	const told = process.env[HOST_INSTANCE_ID_ENV];
 	const instanceId = told !== undefined && told.trim() !== "" ? told : randomUUID();
+	installHostLogPrefix(instanceId);
 	const generation = generationPaths(paths, instanceId);
 	// A direct launch registers its own endpoint; an ensured one finds it registered. Neither recreates a collected
 	// endpoint directory (senpi#7564): a generation that cannot be made inside a registered endpoint fails startup.
@@ -117,8 +123,7 @@ export async function runHostSupervisor(launch: SupervisorLaunch): Promise<void>
 	const settings = await readSettingsFile(paths.settingsFile);
 	const policy = resolveHostPolicy(settings, process.env);
 	const publicSocket = launch.socket;
-	const publicEndpoint =
-		process.platform === "win32" ? undefined : new RpcPublicEndpoint(launch.agentDir ?? getAgentDir(), publicSocket);
+	const publicEndpoint = new RpcPublicEndpoint(launch.agentDir ?? getAgentDir(), publicSocket);
 	// A successor generation binds its own name and adopts the public one by rename; an ordinary
 	// start binds the public name directly. Everything downstream - the child's environment, the
 	// ownership token, the teardown - is expressed in terms of the PUBLIC path either way.
@@ -156,6 +161,7 @@ export async function runHostSupervisor(launch: SupervisorLaunch): Promise<void>
 		launch,
 		reportsStartup: hostChildReportsStartup(launch.childCommand),
 		trustHandOff: await loadHostChildTrustHandOff(),
+		runtime: await loadHostChildRuntime(launch),
 		internalSocket,
 		internal,
 		...hop.transport,
@@ -190,17 +196,20 @@ export async function runHostSupervisor(launch: SupervisorLaunch): Promise<void>
 			settled: () => state.shuttingDown,
 			onGone: () => {
 				state.childGone = true;
+				const code = state.endedAfterFinish ?? null;
 				state.childExitRecorded = noteChildExit({
 					daemonDir: paths.dir,
 					generation,
 					instanceId,
-					code: null,
+					code,
 					signal: null,
 					childStartedAt,
 				});
-				void state.childExitRecorded.then(() =>
-					shutdown("rpc host child is gone and its exit was never observed", 1),
-				);
+				const verdict =
+					code === null
+						? { reason: "rpc host child is gone and its exit was never observed", exitCode: 1 }
+						: classifyChildExit(code, null);
+				void state.childExitRecorded.then(() => shutdown(verdict.reason, verdict.exitCode));
 			},
 		}),
 	);
@@ -213,7 +222,10 @@ export async function runHostSupervisor(launch: SupervisorLaunch): Promise<void>
 			() => child.exitCode === null && child.signalCode === null,
 			() => identity.osStart(),
 		);
-	child.once("exit", (code, signal) => {
+	child.once("exit", (observedCode, observedSignal) => {
+		// A child ended after it had finished its shutdown ended the way it reported (senpi#8453).
+		const code = state.endedAfterFinish ?? observedCode;
+		const signal = state.endedAfterFinish === undefined ? observedSignal : null;
 		// Recorded BEFORE any shutdown it triggers: `shutdown` ends in `process.exit`. A stop the
 		// supervisor is performing itself is recorded too, as the engine stop it is.
 		const reason = state.shutdownReason;
@@ -236,20 +248,22 @@ export async function runHostSupervisor(launch: SupervisorLaunch): Promise<void>
 	const admission = new HostAdmission(
 		{ protocolVersion: 1, serverVersion: VERSION, capabilities: [], instanceId },
 		(request) => activity.listSessions(request),
+		() => owner.reclaimable(activity),
 	);
 	const drain = new SupervisorDrain(
 		child,
 		() => state.shuttingDown,
 		() => admission.stop(),
-		{ file: generation.childDrainRequestFile, sender: supervisorSender(instanceId) },
+		{ file: generation.childDrainRequestFile, sender: supervisorSender(instanceId), supervisorDir: internal.dir },
 		(drainingForMs) => recordDrainOverdue(paths.dir, instanceId, drainingForMs),
 		identity,
+		(drainingForMs) => void shutdown(`drain still running after ${drainingForMs}ms: retiring this generation`, 0),
 	);
 	const server = createPublicProxy({
 		internalSocket,
 		...hop.transport,
 		...(publicSecret ? { publicSecret } : {}),
-		...(publicEndpoint ? { publicEndpoint } : {}),
+		publicEndpoint,
 		clients: activity.clients,
 		admission,
 		onDetach: () => activity.refresh(),
@@ -268,6 +282,7 @@ export async function runHostSupervisor(launch: SupervisorLaunch): Promise<void>
 			shuttingDown: () => state.shuttingDown,
 			shutdown,
 		}),
+		watchRegistration(paths.dir, () => void shutdown("ensure exited before the host was registered", 1)),
 	);
 
 	const teardown: SupervisorShutdown = {
@@ -283,7 +298,7 @@ export async function runHostSupervisor(launch: SupervisorLaunch): Promise<void>
 		drain,
 		admission,
 		state,
-		...(publicEndpoint ? { publicEndpoint } : {}),
+		publicEndpoint,
 		stopWatchers: () => {
 			for (const stop of watchers.splice(0)) stop();
 		},
@@ -299,7 +314,7 @@ export async function runHostSupervisor(launch: SupervisorLaunch): Promise<void>
 	// Registered before the startup handshake, not after it: the private internal directory already
 	// exists, so a SIGTERM arriving during host startup must run the same cleanup instead of Node's
 	// default kill, which would leave that directory behind.
-	registerSupervisorSignals(shutdown, () => drain.drain());
+	registerSupervisorSignals(shutdown);
 	startupRegistered = true;
 	try {
 		// Direct supervisor launches predate owner records and may have no generation settings.
@@ -343,7 +358,14 @@ export async function runHostSupervisor(launch: SupervisorLaunch): Promise<void>
 					{ file: paths.pointerFile, instanceId },
 				),
 			);
-			watchers.push(await drain.acceptRequests(generation));
+			watchers.push(
+				await drain.acceptRequests(
+					generation,
+					(finished) => endFinishedChild({ child, identity, state }, finished),
+					// The same stop as the signal the caller could not send, so it is cleaned up and recorded the same way.
+					() => void shutdown("signal:SIGTERM", 143),
+				),
+			);
 			watchers.push(watchChildHealth({ internalSocket, ...hop.transport }, admission));
 		})();
 		await state.startupComplete;
@@ -365,7 +387,7 @@ export async function runHostSupervisor(launch: SupervisorLaunch): Promise<void>
 	await new Promise<never>(() => {});
 }
 
-if (!isBundledNode && isCliModuleEntry(import.meta.url)) {
+if (!isBundledNode && isCliModuleEntry(import.meta.url) && !reportEngineAndExit(process.argv.slice(2))) {
 	const launch = parseSupervisorArgs(process.argv.slice(2));
 	if (!launch) {
 		writeStderrLine("usage: host-lifecycle.ts --socket <path> [host cli args...]");

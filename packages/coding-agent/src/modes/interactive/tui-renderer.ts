@@ -12,10 +12,45 @@ export interface InteractiveTuiOptions {
 	readonly showHardwareCursor: boolean;
 	readonly logDirectory: string;
 	readonly terminal?: Terminal;
+	readonly jobControl?: { interrupt: () => void; suspend: () => void };
 	readonly onRightClickPaste?: () => void;
 	readonly fullscreenCopyOnSelect?: boolean;
 	readonly mouse?: boolean;
 	readonly fullscreenWheelScrollLines?: WheelScrollLines;
+}
+
+// An editor or shell owns job control while the interactive terminal is stopped.
+class InteractiveTerminal extends ProcessTerminal {
+	private listening = false;
+	private readonly job: InteractiveTuiOptions["jobControl"];
+
+	constructor(job: InteractiveTuiOptions["jobControl"]) {
+		super({
+			onExternalStdoutWrite: appendHiddenTuiStdout,
+			observeExternalStderrWrites: observeVisibleStderrWrites,
+		});
+		this.job = job;
+	}
+
+	override enableRawInput(): void {
+		super.enableRawInput();
+		if (!this.job || process.platform === "win32" || this.listening) return;
+		process.on("SIGINT", this.job.interrupt);
+		process.on("SIGTSTP", this.job.suspend);
+		this.listening = true;
+	}
+
+	override stop(): void {
+		try {
+			super.stop();
+		} finally {
+			if (this.job && this.listening) {
+				process.off("SIGINT", this.job.interrupt);
+				process.off("SIGTSTP", this.job.suspend);
+				this.listening = false;
+			}
+		}
+	}
 }
 
 /** Composition root shared by coding-agent presentations. */
@@ -23,12 +58,7 @@ export function createInteractiveTui(options: InteractiveTuiOptions & { readonly
 export function createInteractiveTui(options: InteractiveTuiOptions & { readonly tuiMode: "regular" }): TuiMainScreen;
 export function createInteractiveTui(options: InteractiveTuiOptions): TuiMainScreen | TuiAltScreen;
 export function createInteractiveTui(options: InteractiveTuiOptions): TuiMainScreen | TuiAltScreen {
-	const terminal =
-		options.terminal ??
-		new ProcessTerminal({
-			onExternalStdoutWrite: appendHiddenTuiStdout,
-			observeExternalStderrWrites: observeVisibleStderrWrites,
-		});
+	const terminal = options.terminal ?? new InteractiveTerminal(options.jobControl);
 	if (options.tuiMode === "fullscreen") {
 		const styleSearchMatch = (text: string) => theme.bg("searchMatchBg", theme.fg("searchMatchText", text));
 		return new TuiAltScreen(terminal, options.showHardwareCursor, options.logDirectory, {

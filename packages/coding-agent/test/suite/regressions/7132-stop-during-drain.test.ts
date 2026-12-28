@@ -4,6 +4,7 @@ import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createDaemonDirectories, createHostDaemonPaths } from "../../../src/modes/rpc/host-daemon-paths.ts";
+import { generationPaths } from "../../../src/modes/rpc/host-generation-paths.ts";
 import { writeHostRegistration } from "../../../src/modes/rpc/host-daemon-registration.ts";
 import { writeHostSettings } from "../../../src/modes/rpc/host-daemon-state.ts";
 import { settledOpportunisticHostGc } from "../../../src/modes/rpc/host-gc-pass.ts";
@@ -11,6 +12,8 @@ import { probeSessionCount } from "../../../src/modes/rpc/host-probe.ts";
 import { readSessionCounts } from "../../../src/modes/rpc/host-status.ts";
 import { withRpcKeyRoot } from "../../../src/modes/rpc/rpc-auth-client.ts";
 import { stopHost } from "../../../src/modes/rpc/host-stop.ts";
+import { writeDrainRequest } from "../../../src/modes/rpc/host-stop-intent.ts";
+import { recordExactStart } from "../../../src/utils/process-start-identity.ts";
 import { readProcessStartTime } from "../../../src/utils/process-identity.ts";
 import { generationEnv, generationScratch } from "../../helpers/rpc-generation-support.ts";
 import { hostSpawnEnv } from "../../helpers/rpc-host-spawn-env.ts";
@@ -82,13 +85,23 @@ async function rig(fixture = liveSession) {
 	});
 	await seen("ready");
 	await writeHostRegistration(paths, {
-		record: { pid: supervisor.pid, processStartTime: (await readProcessStartTime(supervisor.pid)) ?? null },
+		record: {
+			pid: supervisor.pid,
+			processStartTime: (await readProcessStartTime(supervisor.pid)) ?? null,
+			...recordExactStart(supervisor.pid),
+		},
 		socket: qa.socket,
 		instanceId: INSTANCE,
 		generation: 0,
 		launchProfileId: "fixture",
 	});
-	return { qa, supervisor, messages, seen };
+	// An operator's drain: the request `host stop --drain` writes. A bare SIGUSR1 no longer drains a generation (senpi#7044).
+	const requestDrain = () =>
+		writeDrainRequest(generationPaths(paths, INSTANCE).drainRequestFile, {
+			sender: { pid: process.pid, kind: "stop" },
+			reason: "operator_drain",
+		});
+	return { qa, supervisor, messages, seen, requestDrain };
 }
 
 afterEach(async () => {
@@ -111,7 +124,7 @@ describe.skipIf(process.platform === "win32")(
 
 		it("still counts the session and still refuses once the drain has begun", async () => {
 			const r = await rig();
-			r.supervisor.kill("SIGUSR1");
+			await r.requestDrain();
 			await r.seen("child-draining");
 
 			// What a stop decision reads: the host's own count, through both readers.
@@ -131,7 +144,7 @@ describe.skipIf(process.platform === "win32")(
 
 		it("stops a draining host that reports no session, without waiting for it to empty", async () => {
 			const r = await rig(noSession);
-			r.supervisor.kill("SIGUSR1");
+			await r.requestDrain();
 			await r.seen("child-draining");
 
 			// An answered zero, not an unanswered count: the stop goes through at once.

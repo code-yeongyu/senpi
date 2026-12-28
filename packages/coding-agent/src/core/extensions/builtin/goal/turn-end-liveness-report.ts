@@ -1,5 +1,6 @@
 import { createSessionLogger } from "../../../session-log.ts";
 import type { AgentEndEvent, ExtensionAPI, ExtensionContext } from "../../types.ts";
+import { readGoalBranchFacts } from "./branch-facts.ts";
 import { lastAssistantText } from "./lifecycle-helpers.ts";
 import type { MonitorAwareGoalContinuation } from "./monitor-continuation.ts";
 import { providerRetryAt } from "./provider-retry.ts";
@@ -54,7 +55,7 @@ export async function collectTurnEndLivenessInput(
 	state: TurnEndLivenessState,
 ): Promise<TurnEndLivenessInput> {
 	const { goal, todoOutcome, monitor } = state;
-	const openTodos = openTodoTaskContents(await ctx.sessionManager.getBranch()).length;
+	const openTodos = openTodoTaskContents((await readGoalBranchFacts(ctx.sessionManager)).todo.phases).length;
 	const openWork: OpenWork =
 		goal?.status === "active"
 			? { kind: "active-goal", goalId: goal.id }
@@ -65,7 +66,8 @@ export async function collectTurnEndLivenessInput(
 	const timer = monitor.scheduledContinuation();
 	if (timer !== undefined) expectations.push({ kind: "armed-timer", timer });
 	if (monitor.hasStagedRecovery()) expectations.push({ kind: "recovery-staged" });
-	if (ctx.hasPendingMessages()) {
+	const { continuation } = event;
+	if ((continuation === undefined || continuation === "queued") && ctx.hasPendingMessages()) {
 		expectations.push(personInputQueued(ctx) ? { kind: "user-input-queued" } : { kind: "pending-messages" });
 	}
 	if (calledAskUser(event.messages) || endsWithQuestion(lastAssistantText(event.messages))) {
@@ -75,8 +77,9 @@ export async function collectTurnEndLivenessInput(
 		isChildSession: ctx.sessionManager.getHeader?.()?.parentSession !== undefined,
 		mode: ctx.mode,
 		ledgerHold: ledgerHold(ctx),
-		endedBy: classifyTurnEnd(event),
-		willRetry: event.willRetry === true,
+		endedBy: classifyTurnEnd(continuation === undefined ? event : { ...event, willRetry: false }),
+		willRetry: continuation === undefined ? event.willRetry === true : continuation === "retry",
+		requiredCompaction: continuation === "required-compaction",
 		deadlineStop: state.deadlineStop,
 		goalStopped: goal?.status === "paused" || goal?.status === "blocked",
 		openWork,

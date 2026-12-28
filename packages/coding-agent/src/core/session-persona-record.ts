@@ -1,7 +1,7 @@
 import { dirname, resolve } from "node:path";
 import { resolveMovedPath } from "./extensions/builtin/moved-path-guard/resolve.ts";
 import { fsJournalDurability, type JournalDurability } from "./pending-input-journal.ts";
-import type { HistoryReducer } from "./session-history-reduce.ts";
+import { foldAtLoad, type HistoryReducer } from "./session-history-reduce.ts";
 import type { SessionManager } from "./session-manager.ts";
 import { frozenPersona, type SessionPersona, samePersona, sessionPersonaError } from "./session-persona.ts";
 
@@ -49,31 +49,25 @@ type RecordingSession = Pick<
 	"appendCustomEntry" | "getSessionFile" | "isPersisted" | "isTranscriptFlushed" | "persistHeaderNow" | "reduceHistory"
 >;
 
-interface FirstRecord {
-	found: boolean;
-	data: unknown;
-}
-
-/** The data of the first record in the whole history (every branch): a fork or clone carries its source's. */
-const firstPersonaRecord: HistoryReducer<FirstRecord> = {
-	initial: () => ({ found: false, data: undefined }),
+// Only the first record counts across all branches. Keep its policy, never the raw custom payload.
+// An invalid record is final too, so a later record cannot replace it.
+const firstPersonaRecord: HistoryReducer<PersonaRecord | "invalid" | undefined> = {
+	initial: () => undefined,
 	add: (state, entry) => {
-		if (state.found || entry.type !== "custom" || entry.customType !== SESSION_PERSONA_ENTRY_TYPE) return state;
-		state.found = true;
-		state.data = entry.data;
-		return state;
+		if (state !== undefined || entry.type !== "custom" || entry.customType !== SESSION_PERSONA_ENTRY_TYPE)
+			return state;
+		return parseRecord(entry.data);
 	},
 };
 
-function parseRecord(data: unknown): PersonaRecord {
+foldAtLoad(firstPersonaRecord);
+
+function parseRecord(data: unknown): PersonaRecord | "invalid" {
 	const record =
 		typeof data === "object" && data !== null && !Array.isArray(data) ? (data as Record<string, unknown>) : {};
 	const { persona, cwd } = record;
 	if (persona === undefined || sessionPersonaError(persona) !== undefined || typeof cwd !== "string" || cwd === "")
-		throw new SessionPersonaRefusedError(
-			"persona_record_invalid",
-			"the session file records a persona this engine cannot restore",
-		);
+		return "invalid";
 	return { persona: frozenPersona(persona as SessionPersona), cwd };
 }
 
@@ -93,9 +87,13 @@ export async function durableSessionPersona(
 	cwd: string,
 	durability: JournalDurability = fsJournalDurability(),
 ): Promise<SessionPersona | undefined> {
-	const first = await session.reduceHistory(firstPersonaRecord);
-	if (first.found) {
-		const recorded = parseRecord(first.data);
+	const recorded = await session.reduceHistory(firstPersonaRecord);
+	if (recorded === "invalid")
+		throw new SessionPersonaRefusedError(
+			"persona_record_invalid",
+			"the session file records a persona this engine cannot restore",
+		);
+	if (recorded !== undefined) {
 		if (requested !== undefined && !samePersona(requested, recorded.persona))
 			throw new SessionPersonaRefusedError("persona_mismatch", "the session file records another persona");
 		if (!sameFolder(cwd, recorded.cwd))

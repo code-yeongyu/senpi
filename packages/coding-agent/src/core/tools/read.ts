@@ -1,6 +1,5 @@
 import { type AgentTool, selectedReadFolder } from "@earendil-works/pi-agent-core";
 import { processImage } from "../../utils/image-process.ts";
-import { detectSupportedImageMimeTypeFromFile } from "../../utils/mime.ts";
 import type { ToolDefinition } from "../extensions/types.ts";
 import { canonicalizeFilesystemPath } from "./filesystem-policy.ts";
 import { defaultToolMachine } from "./machine.ts";
@@ -40,7 +39,6 @@ export function createReadToolDefinition(
 			machine: options.machine ?? defaultToolMachine(),
 			resolveReadPath: resolveReadPathAsync,
 			canonicalizePath: canonicalizeFilesystemPath,
-			detectImageMimeType: detectSupportedImageMimeTypeFromFile,
 			processImage,
 		}),
 		...readRenderers,

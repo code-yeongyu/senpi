@@ -1,3 +1,4 @@
+import type { ScanDeadline } from "./scan-budget.ts";
 import type { ScanSkipReason } from "./workspace-scan.ts";
 
 export interface ChangedFile {
@@ -20,6 +21,12 @@ export function withoutCeded(selection: WrittenFilesSelection, ceded: readonly C
 	if (ceded.length === 0) return selection;
 	const listed = selection.listed.filter((file) => !ceded.includes(file));
 	return { listed, total: selection.total - ceded.length, hooks: selection.hooks };
+}
+
+export type WrittenFilesSelectResult = WrittenFilesSelection | { readonly kind: "over_budget" };
+
+export function isSelectionOverBudget(result: WrittenFilesSelectResult): result is { readonly kind: "over_budget" } {
+	return "kind" in result && result.kind === "over_budget";
 }
 
 export type WrittenFilesChange =
@@ -56,7 +63,9 @@ export interface WrittenFilesWindow {
 	 * the settling scan, and the cell owns the listed files it will hook until it lets go of them. The returned
 	 * selection leaves out a file a model call took meanwhile.
 	 */
-	settle(select: (changed: readonly ChangedFile[]) => Promise<WrittenFilesSelection>): Promise<WrittenFilesChange>;
+	settle(
+		select: (changed: readonly ChangedFile[], deadline?: ScanDeadline) => Promise<WrittenFilesSelectResult>,
+	): Promise<WrittenFilesChange>;
 	/**
 	 * Whether the cell starts the write hooks for a file now: only `started` lets it. From there the claim lasts until
 	 * `hooked`, even past `close`.

@@ -1,4 +1,13 @@
 import type { RpcSessionRegistry } from "./session-registry.ts";
+import type { WorkerSessionRegistry } from "./worker-session-registry.ts";
+
+export type SweepRegistry = Pick<RpcSessionRegistry, "peek"> &
+	(Pick<RpcSessionRegistry, "sweepRows"> | Pick<WorkerSessionRegistry, "list">);
+
+/** Worker registries already list from their last snapshots without touching the filesystem. */
+export function sweepRows(registry: SweepRegistry) {
+	return "sweepRows" in registry ? registry.sweepRows() : registry.list();
+}
 
 export interface SweepVerdicts {
 	/** Open sessions idle past the window: a retained one parks, any other closes as `idle_evicted`. */
@@ -28,7 +37,7 @@ const DETACHED_RETIREMENT_GRACE_MS = 5_000;
  * A non-finite window evicts nothing idle.
  */
 export function selectSweepEvictions(
-	registry: Pick<RpcSessionRegistry, "list" | "peek">,
+	registry: SweepRegistry,
 	now: number,
 	idleEvictionMs: number,
 	hasPendingRequest: (sessionId: string) => boolean,
@@ -36,7 +45,7 @@ export function selectSweepEvictions(
 ): SweepVerdicts {
 	const idle: string[] = [];
 	const orphaned: string[] = [];
-	for (const { sessionId, status, sessionPath } of registry.list()) {
+	for (const { sessionId, status, sessionPath } of sweepRows(registry)) {
 		if (status !== "open") continue;
 		const entry = registry.peek(sessionId);
 		if (!entry) continue;

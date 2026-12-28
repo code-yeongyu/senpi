@@ -1,4 +1,4 @@
-import { Text, type TUI, visibleWidth } from "@earendil-works/pi-tui";
+import { Text, TICKER_GRID_MS, type TUI, visibleWidth } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { beforeAll, describe, expect, test, vi } from "vitest";
 import type { ToolDefinition } from "../../src/core/extensions/types.ts";
@@ -80,7 +80,8 @@ describe("atomic tool rows", () => {
 			bash.updateResult(textResult(Array.from({ length: 18 }, (_, index) => `line ${index}`).join("\n")), true);
 			expect(stripAnsi(firstLine(bash, 60)).startsWith("bash ⠋ bun test · 18 lines")).toBe(true);
 
-			vi.advanceTimersByTime(160);
+			// Two 80 ms steps; the shared ticker runs each at its next grid point.
+			vi.advanceTimersByTime(160 + TICKER_GRID_MS);
 			expect(stripAnsi(firstLine(bash, 60)).startsWith("bash ⠙ bun test · 18 lines")).toBe(true);
 
 			bash.updateResult(textResult("done"));

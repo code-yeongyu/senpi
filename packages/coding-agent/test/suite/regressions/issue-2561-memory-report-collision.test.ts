@@ -18,7 +18,9 @@ function unsavedSource(sessionId: string): MemoryReportSessionSource {
 	return {
 		sessionId: () => sessionId,
 		sessionFile: () => undefined,
-		residentStore: () => ({ entries: 0, approxBytes: 0 }),
+		residentStore: () => ({ entries: 0, approxBytes: 0, utf8Bytes: 0 }),
+		runtimeMessages: () => ({ count: 0, utf16Units: 0, representationBytes: 0 }),
+		sessionIndex: () => ({ fileEntries: 0, indexedEntries: 0 }),
 		reporters: () => [],
 	};
 }

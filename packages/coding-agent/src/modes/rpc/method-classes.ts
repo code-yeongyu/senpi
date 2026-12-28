@@ -169,14 +169,11 @@ function promptClass(record: object): RpcMethodClass {
 }
 
 /**
- * `steer`/`follow_up` with `whenIdle: "start"` take the prompt path, which expands commands (with no template option);
- * the queue path refuses registered commands. So a turn-starting message that is not a string or starts with `/` is
- * `device_admin`, like `prompt`; anything else is `drive`.
+ * `steer`/`follow_up` with `whenIdle: "start"` take the prompt path, so they are classed as `prompt` is; the queue path
+ * refuses registered commands and stays `drive`.
  */
 function idleStartClass(record: object): RpcMethodClass {
-	if (Reflect.get(record, "whenIdle") !== "start") return "drive";
-	const message: unknown = Reflect.get(record, "message");
-	return typeof message !== "string" || message.startsWith("/") ? "device_admin" : "drive";
+	return Reflect.get(record, "whenIdle") === "start" ? promptClass(record) : "drive";
 }
 
 /** A new session is a thread operation; naming a parent session file reads a host path. */
@@ -189,6 +186,7 @@ export const RPC_METHOD_CLASS = {
 	get_protocol_info: "observe",
 	get_subscription_limits: "observe",
 	list_sessions: "observe",
+	list_session_spawns: "device_admin",
 	list_hands: "observe",
 	get_state: "observe",
 	get_snapshot: "observe",
@@ -251,7 +249,9 @@ export const RPC_METHOD_CLASS = {
 	// like a preset-naming open_session: it changes what the agent may do without asking
 	set_permission_preset: "device_admin",
 	set_retry_fallback: "drive",
+	realtime: "drive",
 	pause_for_run: "drive",
+	cancel_for_run: "drive",
 	resume_for_run: "drive",
 	wake: "drive",
 	// the engine writes its own fixed delivery entry: no role=user, input event, command or template expansion (senpi#6233)
@@ -294,6 +294,9 @@ export const RPC_METHOD_CLASS = {
 	resolve_path: "device_admin",
 	// Answers a session file's path and its folder, which is what makes a path-naming open_session device_admin.
 	find_session: "device_admin",
+	// Both name a host path; one tells what the agent may do without asking, the other changes it.
+	list_remembered_permissions: "device_admin",
+	remove_remembered_permission: "device_admin",
 	login_start: "device_admin",
 	login_cancel: "device_admin",
 	login_api_key: "device_admin",

@@ -1,6 +1,6 @@
 import type { AssistantMessage, AssistantMessageEventStream, TextContent, ToolCall } from "../types.ts";
 import type { AssistantMessageDiagnostic } from "../utils/diagnostics.ts";
-import { parseStreamingJson } from "../utils/json-parse.ts";
+import { parseStreamingJson, StreamingJsonAccumulator } from "../utils/json-parse.ts";
 import { cloneAssistantMessageMetadata, syncAssistantMessageMetadata } from "./stream-message-metadata.ts";
 import { StreamThinkingProjection } from "./stream-thinking-projection.ts";
 import type { StreamParserEvent } from "./types.ts";
@@ -30,6 +30,7 @@ export class StreamMessageProjection {
 	private readonly textBlockIndexByInnerIndex = new Map<number, number | null>();
 	private readonly lastTextBlockIndexByInnerIndex = new Map<number, number>();
 	private readonly toolCallIndexByParserIndex = new Map<number, number>();
+	private readonly argumentParserByParserIndex = new Map<number, StreamingJsonAccumulator<ToolCall["arguments"]>>();
 	private readonly projectedDiagnostics: AssistantMessageDiagnostic[] = [];
 	private readonly thinking: StreamThinkingProjection;
 	private readonly preserveSourceMetadata: boolean;
@@ -144,7 +145,7 @@ export class StreamMessageProjection {
 				type: "toolCall",
 				id: block.id,
 				name: block.name,
-				arguments: block.arguments,
+				arguments: parseStreamingJson(block.partialJson),
 				incomplete: true,
 				errorMessage: "Tool call stream ended before completion",
 			};
@@ -215,6 +216,7 @@ export class StreamMessageProjection {
 		};
 		this.message.content.push(toolCall);
 		this.toolCallIndexByParserIndex.set(event.index, contentIndex);
+		this.argumentParserByParserIndex.set(event.index, new StreamingJsonAccumulator());
 		if (this.currentInnerTextIndex != null) this.textBlockIndexByInnerIndex.set(this.currentInnerTextIndex, null);
 		this.stream.push({ type: "toolcall_start", contentIndex, partial: this.message });
 	}
@@ -223,9 +225,10 @@ export class StreamMessageProjection {
 		const contentIndex = this.toolCallIndexByParserIndex.get(parserIndex);
 		if (contentIndex == null) return;
 		const block = this.message.content[contentIndex];
-		if (!isPartialToolCall(block)) return;
+		const argumentParser = this.argumentParserByParserIndex.get(parserIndex);
+		if (!isPartialToolCall(block) || !argumentParser) return;
 		block.partialJson += delta;
-		block.arguments = parseStreamingJson<ToolCall["arguments"]>(block.partialJson);
+		block.arguments = argumentParser.append(delta);
 		this.stream.push({ type: "toolcall_delta", contentIndex, delta, partial: this.message });
 	}
 
@@ -242,6 +245,7 @@ export class StreamMessageProjection {
 		};
 		this.message.content[contentIndex] = finalToolCall;
 		this.toolCallIndexByParserIndex.delete(event.index);
+		this.argumentParserByParserIndex.delete(event.index);
 		this.stream.push({ type: "toolcall_end", contentIndex, toolCall: finalToolCall, partial: this.message });
 		return finalToolCall;
 	}

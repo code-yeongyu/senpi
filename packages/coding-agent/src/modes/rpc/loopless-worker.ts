@@ -1,3 +1,4 @@
+import "./worker-compile-cache.ts";
 import { parentPort } from "node:worker_threads";
 import "../../windows-power-throttling-startup.ts";
 import { isBunBinary } from "../../config.ts";

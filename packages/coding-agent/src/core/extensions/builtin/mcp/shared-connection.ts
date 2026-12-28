@@ -1,6 +1,7 @@
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { collectServerCatalogForCache, type McpCachedServerCatalog, writeMcpCachedServer } from "./catalog-cache.ts";
 import { McpConfigGenerationChangedError } from "./config-generation.ts";
+import { folderFreeHash } from "./config-identity.ts";
 import type { McpServerConfig } from "./config-schema.ts";
 import { ServerConnection } from "./connection.ts";
 import type { ServerConnectionOptions } from "./connection-types.ts";
@@ -9,9 +10,11 @@ import type { McpLogger } from "./log.ts";
 import { configureMcpReconnect, disposeMcpReconnect } from "./reconnect.ts";
 import { releaseMcpResourceInterest } from "./resources.ts";
 import { SharedMcpLease } from "./shared-lease.ts";
+import type { McpShutdownMode } from "./transport.ts";
 import { safeInterval, safeTimer } from "./wrap.ts";
 
 export interface SharedMcpOptions extends ServerConnectionOptions {
+	readonly workerCwd?: string;
 	readonly agentDir: string;
 	readonly configHash: string;
 }
@@ -213,11 +216,13 @@ export class SharedMcpConnection {
 			generation === this.connection.generation &&
 			!this.#disposed &&
 			[...this.leases].some((lease) => lease.options.credentialsCurrent?.() !== false);
+		const { config, configHash, agentDir } = this.#options;
 		const catalog = await collectServerCatalogForCache(
 			this.connection,
-			this.#options.config,
-			this.#options.configHash,
+			config,
+			configHash,
 			this.#options.credentialIdentity,
+			folderFreeHash(config, configHash, agentDir),
 		);
 		if (!ownsCatalog()) return catalog;
 		if (this.#cacheGeneration !== generation) {
@@ -235,7 +240,7 @@ export class SharedMcpConnection {
 		return catalog;
 	}
 
-	async dispose(): Promise<void> {
+	async dispose(mode: McpShutdownMode = "graceful"): Promise<void> {
 		if (this.#disposed) return;
 		this.#disposed = true;
 		this.#clearIdle();
@@ -243,7 +248,7 @@ export class SharedMcpConnection {
 		disposeMcpReconnect(this.connection);
 		for (const lease of [...this.leases]) await lease.dispose();
 		this.#onDispose();
-		await this.connection.dispose();
+		await this.connection.dispose(mode);
 	}
 	async invalidate(): Promise<void> {
 		this.#catalog = undefined;

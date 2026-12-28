@@ -4,6 +4,7 @@ import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, r
 import { dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
+import { prepareCodemodeJudge } from "./prepare-codemode-judge.mjs";
 
 const [outputRootArgument, manifestPathArgument] = process.argv.slice(2);
 if (!outputRootArgument) {
@@ -116,6 +117,11 @@ for (const entry of manifest.files) {
 		throw new Error(`Codemode package file does not exist: ${sourcePath}`);
 	}
 	cpSync(sourcePath, join(targetRoot, normalizedEntry), { recursive: true, dereference: true });
+}
+
+// Source checkouts need the judge staged here. A published codemode already carries its own.
+if (existsSync(join(targetRoot, "src/kernels/js/process-entry.js")) && !existsSync(join(targetRoot, "src/kernels/js/kill-guard.mjs"))) {
+	prepareCodemodeJudge(targetRoot);
 }
 
 const excludedPackage = process.env.SENPI_SIDECAR_EXCLUDE;

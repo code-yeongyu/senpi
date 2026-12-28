@@ -11,7 +11,6 @@ import { VERSION } from "../../config.ts";
 import type { AgentSession } from "../../core/agent-session.ts";
 import { engineBuildIdentity } from "../../core/engine-build-identity.ts";
 import { isSessionArchived, setSessionArchived } from "../../core/session-archived.ts";
-import type { SessionEntry } from "../../core/session-manager.ts";
 import {
 	parseSessionSettled,
 	readSessionSettled,
@@ -126,7 +125,9 @@ export async function runControlCommand(
 			});
 		}
 		case "list_sessions":
-			return success(id, type, { sessions: [await sessionRow(session)] });
+			return success(id, type, {
+				sessions: await context.attachments.writer.status.observeWorktrees([sessionRow(session)]),
+			});
 		case "get_state":
 			return success(id, type, {
 				...buildRpcSessionState(session),
@@ -186,12 +187,9 @@ export async function runControlCommand(
 	}
 }
 
-async function sessionRow(session: AgentSession): Promise<Readonly<Record<string, unknown>>> {
+function sessionRow(session: AgentSession) {
 	const manager = session.sessionManager;
 	const created = manager.getHeader()?.timestamp ?? null;
-	// The last entry appended, on whatever branch: the leaf can sit on an earlier one after a tree navigation.
-	let last: SessionEntry | undefined;
-	for await (const entry of manager.entries()) last = entry;
 	return {
 		sessionId: session.sessionId,
 		sessionPath: session.sessionFile ?? null,
@@ -201,7 +199,7 @@ async function sessionRow(session: AgentSession): Promise<Readonly<Record<string
 		cwd: manager.getCwd(),
 		name: session.sessionName ?? null,
 		created_at: created,
-		updated_at: last?.timestamp ?? created,
+		updated_at: manager.getLastEntryTimestamp() ?? created,
 		attachments: 1,
 		// A release here never ends the terminal's own session.
 		retain_on_disconnect: true,

@@ -16,6 +16,7 @@ concurrency:
   group: ci-checkpoint
   cancel-in-progress: false
 
+# GitHub-hosted for every run, like ci.yml (scripts/workflow-runner-policy.test.mjs).
 jobs:
   checkpoint:
     name: Dispatch CI when the main head has no run

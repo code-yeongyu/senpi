@@ -87,6 +87,12 @@ it("list_sessions carries the takeover in progress as handover, and drops it onc
 		{ idleEvictionMs: Number.POSITIVE_INFINITY },
 	);
 	try {
+		// senpi#8653: the cheap status probe must see recovery even if the full listing cannot answer.
+		router.setInheritedHandover({ pending: 3, predecessorDraining: false });
+		expect(await router.handle({ id: "probe", type: "get_protocol_info" })).toMatchObject({
+			success: true,
+			data: { restoring: true },
+		});
 		router.setInheritedHandover({ pending: 3, predecessorDraining: true });
 		const during = await router.handle({ id: "list-1", type: "list_sessions" });
 		expect(during).toMatchObject({
@@ -94,6 +100,9 @@ it("list_sessions carries the takeover in progress as handover, and drops it onc
 			data: { sessions: [{ sessionId: "rpc-1" }], handover: { pending: 3, predecessor_draining: true } },
 		});
 		router.setInheritedHandover(undefined);
+		const ready = await router.handle({ id: "ready", type: "get_protocol_info" });
+		expect(ready).toMatchObject({ success: true, data: { mode: "multi" } });
+		expect(ready).not.toHaveProperty("data.restoring");
 		const after = await router.handle({ id: "list-2", type: "list_sessions" });
 		expect(after?.success === true && "data" in after ? after.data : undefined).not.toHaveProperty("handover");
 	} finally {

@@ -9,6 +9,7 @@ import {
 	HAND_CONTROL_LANE,
 	type RemoteHandMessage,
 	type RemoteInvoke,
+	type RemoteScopedModel,
 	toRemoteToolResult,
 } from "./remote-protocol.ts";
 import { authorize, fenceSender, type HandAuthority } from "./grant-verify.ts";
@@ -28,6 +29,8 @@ export interface HandCall {
 	readonly promptSurface?: string;
 	/** Whether the issuing session's client shows a page inline, when it sent that (see `RemoteInvoke.inlineHtml`). */
 	readonly inlineHtml?: boolean;
+	/** The issuing session's model scope, when it sent one (see `RemoteInvoke.scopedModels`). */
+	readonly scopedModels?: readonly RemoteScopedModel[];
 	/** The nested planes the brain serves to this call (S26b); empty when it serves none. */
 	readonly planes?: readonly string[];
 }
@@ -209,6 +212,7 @@ export function createRemoteExecutor(options: RemoteExecutorOptions): RemoteExec
 								nested: planes.requestFor(call.executionId, lane, controller.signal),
 								...(call.promptSurface === undefined ? {} : { promptSurface: call.promptSurface }),
 								...(call.inlineHtml === undefined ? {} : { inlineHtml: call.inlineHtml }),
+								...(call.scopedModels === undefined ? {} : { scopedModels: call.scopedModels }),
 								planes: call.planes ?? [],
 							})
 						: scope.file === undefined

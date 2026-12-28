@@ -12,6 +12,7 @@ import { refuseIfForeignHeld, refuseIfStalled, writerGone } from "./host-ensure-
 import { DEFAULT_STOP_TIMEOUT_MS } from "./host-ensure-start.ts";
 import { ensureSender, stopManagedHost } from "./host-ensure-stop.ts";
 import type { EnsureHostOptions } from "./host-ensure-types.ts";
+import { provesHost } from "./host-signal-proof.ts";
 import { readProcessStartTime } from "../../utils/process-identity.ts";
 
 /**
@@ -36,9 +37,12 @@ export async function settleUnansweredGeneration(input: {
 	const managed = input.startedByUs || (serving === "unserved" && (await writerGone(registered.writer, probe)));
 	if (!managed) {
 		// The socket is silent, but the process behind it is alive. Anyone else refuses rather than signalling
-		// somebody else's host.
-		await refuseIfForeignHeld(paths, registered, socket, protocol, serving);
+		// somebody else's host. While something accepts at the public path the generation may own it, so the foreign
+		// refusal comes first. When nothing accepts, fresh stall evidence is named first: a stalled host's listener stays
+		// live with a full backlog, which refuseIfForeignHeld reports as a foreign writer since senpi#8905.
+		if (serving !== "absent") await refuseIfForeignHeld(paths, registered, socket, protocol, serving);
 		await refuseIfStalled(paths, registered.instanceId, socket, protocol);
+		if (serving === "absent") await refuseIfForeignHeld(paths, registered, socket, protocol, serving);
 		// A foreign record whose public endpoint accepts NOTHING names a generation nobody can reach: its entry
 		// was replaced (so it is already draining, #1893) or removed, or a dead listener left the entry behind.
 		// Refusing here locked every client out until that process happened to exit (#1936). Binding a fresh
@@ -50,6 +54,8 @@ export async function settleUnansweredGeneration(input: {
 	// to replace a host that was never broken, so a socket that holds or answers is refused instead of signalled.
 	if (serving === "held" || serving === "answered") throw new HostEnsureRefusedError(socket, "host_busy", protocol);
 	await refuseIfStalled(paths, registered.instanceId, socket, protocol);
+	// A pid that is not provably this generation's host belongs to somebody else: a fresh start signals nothing.
+	if (!(await provesHost(registered.record, paths.stderrLog, { startTime: probe }))) return registered;
 	await stopManagedHost(
 		registered.record,
 		testOptions?.stopTimeoutMs ?? DEFAULT_STOP_TIMEOUT_MS,

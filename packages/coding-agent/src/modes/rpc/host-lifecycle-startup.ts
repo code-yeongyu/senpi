@@ -8,7 +8,7 @@
  */
 import type { ChildProcess } from "node:child_process";
 import { read } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { readFile, rm } from "node:fs/promises";
 import type { Server } from "node:net";
 import { join } from "node:path";
 import { Readable } from "node:stream";
@@ -17,16 +17,19 @@ import type { SupervisorLaunch } from "./host-lifecycle-launch.ts";
 import { relayHostStartupEvents, reportStartupMilestone, startupHandOff } from "./host-startup-beacon.ts";
 import { listen, prepareSocketPath } from "./host-lifecycle-proxy.ts";
 import { waitForListener } from "./host-lifecycle-readiness.ts";
-import { writeJsonAtomic } from "./host-state-json.ts";
-import { supervisorLog } from "./host-supervisor-log.ts";
+import { readJsonObject, writeJsonAtomic } from "./host-state-json.ts";
+import { errorMessage, supervisorLog } from "./host-supervisor-log.ts";
 import { unlinkOwnedSocket } from "./socket-ownership.ts";
 import { withStartupPipe } from "../../private-fd-startup-fillers.ts";
+import { ADOPTABLE_MAX } from "../../private-fds.ts";
 import {
 	ADOPTION_GRANT_FILE,
 	MAX_STARTUP_EVENT_BYTES,
 	STARTUP_ATTEMPT_FILE,
 	STARTUP_EVENT_FD,
+	STARTUP_INTENT_FILE,
 	startupGrantLine,
+	startupRegistrationLine,
 } from "./host-startup-wire.ts";
 import type { RpcPublicEndpoint } from "./rpc-public-key.ts";
 
@@ -142,6 +145,10 @@ export async function publishSupervisorEndpoint(options: {
 			expected: launch.replaceIdentity,
 			expectedOwner: launch.replaceOwner,
 			token: token,
+			// Read only when a retiring predecessor admitted one particular engine (senpi#7044); loaded lazily, like
+			// `reportEngineAndExit`, to keep the build identity out of the supervisor's startup graph.
+			successorEngine: () =>
+				import("../../core/engine-build-identity.ts").then(({ engineBuildIdentity }) => engineBuildIdentity()),
 			...(granted ? { granted } : {}),
 		});
 	} catch (cause) {
@@ -173,53 +180,136 @@ async function awaitPublicationGrant(generationDir: string): Promise<(() => Prom
 	};
 }
 
-const GRANT_READ_RETRY_MS = 50;
+/** How long to wait before reading an empty non-blocking startup pipe again. */
+const STARTUP_LINE_RETRY_MS = 50;
 
-function readGrantLine(expected: string, budgetMs: number): Promise<void> {
-	return new Promise((resolveGrant, reject) => {
-		const buffer = Buffer.alloc(MAX_STARTUP_EVENT_BYTES);
-		let pending = "";
-		let settled = false;
-		const settle = (error?: Error): void => {
-			if (settled) return;
-			settled = true;
-			clearTimeout(timer);
-			if (error) reject(error);
-			else resolveGrant();
+type StartupLineOutcome = "matched" | "closed" | "oversized";
+
+/** Reads the startup pipe until the launcher writes `expected` on it; other lines are skipped. */
+function waitForStartupLine(expected: string): { readonly done: Promise<StartupLineOutcome>; cancel(): void } {
+	const buffer = Buffer.alloc(MAX_STARTUP_EVENT_BYTES);
+	let pending = "";
+	let ended = false;
+	let retry: ReturnType<typeof setTimeout> | undefined;
+	const done = new Promise<StartupLineOutcome>((resolve) => {
+		const finish = (outcome: StartupLineOutcome): void => {
+			ended = true;
+			resolve(outcome);
 		};
-		const timer = setTimeout(() => settle(new Error(`no publication grant within ${budgetMs}ms`)), budgetMs);
 		const next = (): void => {
 			read(STARTUP_EVENT_FD, buffer, 0, buffer.length, null, (error, bytes) => {
-				if (settled) return;
+				if (ended) return;
 				if (error?.code === "EAGAIN") {
-					setTimeout(next, GRANT_READ_RETRY_MS);
+					retry = setTimeout(next, STARTUP_LINE_RETRY_MS);
 					return;
 				}
-				if (error || bytes === 0) return settle(new Error("the startup pipe closed before the publication grant"));
+				if (error || bytes === 0) return finish("closed");
 				pending += buffer.toString("utf8", 0, bytes);
 				for (let newline = pending.indexOf("\n"); newline >= 0; newline = pending.indexOf("\n")) {
-					if (pending.slice(0, newline) === expected) return settle();
+					if (pending.slice(0, newline) === expected) return finish("matched");
 					pending = pending.slice(newline + 1);
 				}
-				if (pending.length > MAX_STARTUP_EVENT_BYTES) return settle(new Error("oversized startup grant record"));
+				if (pending.length > MAX_STARTUP_EVENT_BYTES) return finish("oversized");
 				next();
 			});
 		};
 		next();
 	});
+	return {
+		done,
+		cancel: () => {
+			ended = true;
+			clearTimeout(retry);
+		},
+	};
 }
 
 /**
- * The host child's stdio: stdin for the internal key, inherited stderr, the lifetime pipe at 3, the presenter
- * channel at 4 when bootstrapped, and on a coordinated start the startup pipe at 16 with its fillers.
+ * Ends this supervisor when its launcher is gone before it registered the host: nobody could stop that host any more
+ * (senpi#9820). The launcher reports the registration on the startup pipe, so the pipe closing first means that it
+ * ended. A launcher that doesn't say it reports, such as an older one, leaves the host running as before. Returns how
+ * to stop watching.
  */
-export function hostChildStdio(bootstrap: boolean, reportsStartup: boolean) {
-	const base = [
-		process.platform === "win32" ? "ignore" : "pipe",
-		"ignore",
-		"inherit",
-		"pipe",
-		...(bootstrap ? ["pipe" as const] : []),
-	] as const;
-	return reportsStartup ? withStartupPipe(base) : { stdio: [...base], fillers: [] as number[] };
+export function watchRegistration(daemonDir: string, onLauncherGone: () => void): () => void {
+	const handOff = startupHandOff();
+	if (handOff?.registrationReport !== true) return () => {};
+	const { attempt, instanceId } = handOff.binding;
+	const report = waitForStartupLine(startupRegistrationLine(attempt).trimEnd());
+	void report.done.then((outcome) => {
+		if (outcome === "matched") return;
+		void clearOwnStartupIntent(daemonDir, instanceId);
+		onLauncherGone();
+	});
+	return report.cancel;
+}
+
+/** The launcher's intent would refuse the next start: with this generation gone, nobody could identify its candidate. */
+async function clearOwnStartupIntent(daemonDir: string, instanceId: string): Promise<void> {
+	const file = join(daemonDir, STARTUP_INTENT_FILE);
+	try {
+		if ((await readJsonObject(file))?.instanceId === instanceId) await rm(file, { force: true });
+	} catch (error) {
+		supervisorLog(`could not clear the startup intent ${file}: ${errorMessage(error)}`);
+	}
+}
+
+async function readGrantLine(expected: string, budgetMs: number): Promise<void> {
+	const wait = waitForStartupLine(expected);
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		const outcome = await Promise.race([
+			wait.done,
+			new Promise<"timeout">((resolve) => {
+				timer = setTimeout(() => resolve("timeout"), budgetMs);
+			}),
+		]);
+		if (outcome === "timeout") throw new Error(`no publication grant within ${budgetMs}ms`);
+		if (outcome === "closed") throw new Error("the startup pipe closed before the publication grant");
+		if (outcome === "oversized") throw new Error("oversized startup grant record");
+	} finally {
+		if (timer !== undefined) clearTimeout(timer);
+		wait.cancel();
+	}
+}
+
+/**
+ * Child stdio slot carrying the internal key (POSIX): the supervisor writes the 32 bytes once and keeps the write end
+ * open for its own lifetime. The child reads it, reopens it as its lifetime fd and closes it; stdin is /dev/null from
+ * the start and the child never touches fd 0 (senpi#4839).
+ *
+ * It sits above every slot a forwarded private descriptor (at most `ADOPTABLE_MAX`) or the startup pipe can take: a
+ * private-fd spawn places each forwarded descriptor at its own number, so a key slot inside that range was replaced by
+ * the forwarded channel and the host never got its key.
+ */
+export const HOST_CHILD_KEY_FD = Math.max(ADOPTABLE_MAX, STARTUP_EVENT_FD) + 1;
+
+/**
+ * The host child's stdio: /dev/null stdin, inherited stderr, the lifetime pipe at 3, the presenter channel at 4 when
+ * bootstrapped, on a coordinated start the startup pipe at 16, and the internal key pipe at `HOST_CHILD_KEY_FD` when
+ * keyed. Every unused slot below a high pipe is a filler (see `withStartupPipe`: macOS libuv aborts the spawn
+ * otherwise); pass `fillers` to `releaseStartupFillers` after the spawn.
+ */
+export function hostChildStdio(bootstrap: boolean, reportsStartup: boolean, keyed: boolean) {
+	const base = ["ignore", "ignore", "inherit", "pipe", ...(bootstrap ? ["pipe" as const] : [])] as const;
+	const spawn = reportsStartup ? withStartupPipe(base) : { stdio: [...base], fillers: [] as number[] };
+	if (!keyed) return spawn;
+	const stdio: (typeof spawn.stdio)[number][] = [...spawn.stdio];
+	const fillers = [...spawn.fillers];
+	for (let slot = 3; slot < HOST_CHILD_KEY_FD; slot += 1) {
+		if (stdio[slot] === undefined || stdio[slot] === "ignore") {
+			stdio[slot] = "pipe";
+			fillers.push(slot);
+		}
+	}
+	stdio[HOST_CHILD_KEY_FD] = "pipe";
+	return { stdio, fillers };
+}
+
+/**
+ * Refuses a keyed host spawn whose final stdio no longer has the key pipe at `HOST_CHILD_KEY_FD` (a forwarded
+ * descriptor took the slot): the host would otherwise wait out its key deadline and die without a cause.
+ */
+export function assertHostKeySlot(stdio: unknown, keyed: boolean): void {
+	if (keyed && (!Array.isArray(stdio) || stdio[HOST_CHILD_KEY_FD] !== "pipe"))
+		throw new Error(`internal_key_unavailable: key slot ${HOST_CHILD_KEY_FD} is taken by a forwarded descriptor`);
 }

@@ -5,8 +5,10 @@
 //
 // The legacy host here is a REAL supervisor + host. It is started through the production ensure,
 // then made legacy the way the incident's machine had it: its layout-2 pointer is gone and the flat
-// record `{ pid, processStartTime }` is the only thing naming it. It still advertises
-// `generation_handoff`, so SIGUSR1 drains it - exactly what the old engine did when drained by hand.
+// record `{ pid, processStartTime }` is the only thing naming it. This build's host decides its own
+// handoffs (senpi#7044) and ignores SIGUSR1, so the flat record licenses ASKING it: `stop --drain` writes
+// the drain request its supervisor reads, and an ensure requests the admission a handoff would. A host from
+// before the admission is signalled instead (test/suite/regressions/3054-legacy-drain-deadline.test.ts).
 import { randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -15,7 +17,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { createHostDaemonPaths, generationPaths } from "../../../src/modes/rpc/host-daemon-paths.ts";
 import { HostEnsureRefusedError } from "../../../src/modes/rpc/host-decision.ts";
 import { type EnsuredHost, ensureHost } from "../../../src/modes/rpc/host-ensure.ts";
-import { signalGeneration, stopHost } from "../../../src/modes/rpc/host-stop.ts";
+import { stopHost } from "../../../src/modes/rpc/host-stop.ts";
 import { readProcessStartTime } from "../../../src/utils/process-identity.ts";
 import {
 	GENERATION_HOST_ARGS,
@@ -27,7 +29,7 @@ import {
 	supervisorLaunch,
 } from "../../helpers/rpc-generation-support.ts";
 import { writeRpcModelsJson } from "../../helpers/rpc-hermetic.ts";
-import { reapProcessesUnder, waitForPidGone } from "../../helpers/spawned-host-reaper.ts";
+import { reapGenerations, reapProcessesUnder, waitForPidGone } from "../../helpers/spawned-host-reaper.ts";
 import { probeSandboxHost } from "../../helpers/rpc-sandbox-host.ts";
 
 const scratches: GenerationScratch[] = [];
@@ -38,11 +40,7 @@ const releases: Array<() => void> = [];
 afterEach(async () => {
 	for (const release of releases.splice(0)) release();
 	for (const peer of peers.splice(0)) peer.destroy();
-	for (const pid of supervisors.splice(0)) {
-		// A drained generation can exit between any liveness read and this signal; ESRCH is success.
-		if (!signalGeneration(pid, "SIGKILL")) continue;
-		await waitForPidGone(pid, 20_000);
-	}
+	await reapGenerations(supervisors.splice(0));
 	for (const qa of scratches.splice(0)) {
 		await reapProcessesUnder(qa.root);
 		await rm(qa.root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });

@@ -6,6 +6,11 @@ import { siwcRecoveryFromDiagnostic } from "./provider-diagnostic-carrier.ts";
 export const FORWARDED_EMPTY_RESPONSE_ERROR = "Model returned an empty response after streaming thinking";
 export const FORWARDED_EMPTY_TOOL_USE_ERROR = "Model returned tool_use without a tool call after streaming thinking";
 
+/** A reply of nothing but empty thinking blocks is ended here. Real replies had at most 2 in a row (oh-my-openagent#18035). */
+export const MAX_EMPTY_THINKING_BLOCKS = 100;
+export const EMPTY_THINKING_RUN_ERROR =
+	"The model produced 100 empty thinking blocks in a row, so this reply was stopped.";
+
 /**
  * Diagnostic type on a terminal assistant message whose request failed because an OAuth refresh failed
  * transiently (senpi#2893). Defined here, beside the classifier that reads it, so the retry entry graph
@@ -104,6 +109,10 @@ const QUOTA_EXHAUSTION_PATTERNS = [
 
 	// Anthropic billing a subscription token as a third-party app (senpi#3259).
 	escapeRegExp(ANTHROPIC_THIRD_PARTY_BILLING_MARKER),
+
+	// Google per-user quota route (senpi#8485): the monthly allowance all plan models share is used up
+	// until it resets, so neither a retry nor another plan model can serve the request.
+	"Monthly Google AI Ultra plan allowance reached",
 ] as const;
 
 const QUOTA_EXHAUSTION_PATTERN = buildProviderErrorPattern(QUOTA_EXHAUSTION_PATTERNS);
@@ -129,9 +138,17 @@ const STRONG_QUOTA_EXHAUSTION_PATTERN = buildProviderErrorPattern(
 const TRANSIENT_SERVER_SIGNAL_PATTERN =
 	/(?:^|[^0-9])(?:500|502|503|504|520|522|524)(?:[^0-9]|$)|"type"\s*:\s*"server_error"/i;
 
+/**
+ * Google per-user quota route (senpi#8485): Google answers a per-minute burst limit with "Quota exceeded for quota
+ * metric ...PerMinute", which would read as a spent account. The route's classifier appends this marker to such a
+ * 429, and it outranks every quota and terminal pattern: the request is retryable and the account is not exhausted.
+ */
+export const GOOGLE_PLAN_RATE_LIMIT_MARKER = "Per-minute limit on the Google AI Ultra plan";
+
 export function isQuotaExhaustionMessage(errorMessage: string | undefined): boolean {
 	if (errorMessage === undefined) return false;
 	const text = stripProviderRequestIds(errorMessage);
+	if (text.includes(GOOGLE_PLAN_RATE_LIMIT_MARKER)) return false;
 	if (!QUOTA_EXHAUSTION_PATTERN.test(text)) return false;
 	// senpi#4632: bare "billing" prose on a transient 5xx is not a quota
 	// exhaustion unless a stronger quota marker is also present.
@@ -161,6 +178,10 @@ const NON_QUOTA_NON_RETRYABLE_PATTERNS = [
 	"does not support disabled thinking",
 	"thinking\\.type\\.disabled\\W{0,3}is not supported",
 
+	// Google per-user quota route (senpi#8485): a model or feature the plan does not include is refused
+	// the same way on every attempt.
+	"(?:is not|are not) (?:supported|available) on the Google AI Ultra plan",
+
 	// Legacy text-only SIWC failures. Structured diagnostics take precedence below;
 	// this code alone proves no reset time.
 	"subscription_sharing_usage_limit_exceeded",
@@ -182,9 +203,17 @@ const RETRYABLE_PROVIDER_ERROR_PATTERN = buildProviderErrorPattern([
 	// Local credential/auth sidecar lock exhaustion is infrastructure contention,
 	// not a provider failure and must stay on the transient retry path.
 	"Credential store is busy: lock",
+	// Gemini ends a generation with MALFORMED_RESPONSE and no content, intermittently and on the server; the same
+	// request usually succeeds on the next attempt. The Google adapters report it as `Provider stopped with: <reason>`.
+	"Provider stopped with: MALFORMED_RESPONSE",
 	// Generic provider load, HTTP status, and server-side transient failures.
 	"overloaded",
 	"currently experiencing high demand",
+	// A provider busy for a moment, e.g. Anthropic-compatible proxies answering
+	// `api_error` "Service is temporarily busy. Please try again shortly." (#9062).
+	// Anthropic documents `api_error` as an unexpected internal error, transient like a 500.
+	"temporarily.?busy",
+	'"type"\\s*:\\s*"api_error"',
 	"rate.?limit",
 	"too many requests",
 	"429",
@@ -227,6 +256,10 @@ const RETRYABLE_PROVIDER_ERROR_PATTERN = buildProviderErrorPattern([
 	"timeout",
 	"terminated",
 	"ECONNRESET",
+
+	// Claude 5.6 and later output that never matched a strict schema. The request is valid and a new
+	// attempt can succeed; the Anthropic adapter also sends the session's preferred strict tools non-strict.
+	"schema_enforcement_failed",
 
 	// WebSocket transports can report close/error text instead of HTTP/fetch text.
 	"websocket.?closed",
@@ -283,6 +316,7 @@ const RETRYABLE_PROVIDER_ERROR_PATTERN = buildProviderErrorPattern([
 	// "twice" variants are deliberately absent because the wrapper already spent its own retry.
 	escapeRegExp(FORWARDED_EMPTY_RESPONSE_ERROR),
 	escapeRegExp(FORWARDED_EMPTY_TOOL_USE_ERROR),
+	escapeRegExp(EMPTY_THINKING_RUN_ERROR),
 
 	// gRPC based providers (e.g. NVIDIA NIM)
 	"ResourceExhausted",
@@ -306,6 +340,15 @@ const RETRYABLE_PROVIDER_ERROR_PATTERN = buildProviderErrorPattern([
 	// failures can arrive mid-stream without an HTTP 503 in the message.
 	"subscription_sharing_usage_unavailable",
 	"subscription_sharing_user_unavailable",
+
+	// Devin's agent backend answers transient server-side incidents with this
+	// catch-all invalid_argument. Production Connect end-stream trailers carried
+	// exactly "There is an issue with this request, please try a different model."
+	// while neighbouring identical requests in the same conversations succeeded
+	// minutes later (observed 2026-12-22/24). The sentence is the only signal the
+	// backend exposes, so the bounded retry policy absorbs the transient burst;
+	// unrelated validation text still falls through as non-retryable.
+	"there is an issue with this request, please try a different model",
 ]);
 
 /**
@@ -710,6 +753,7 @@ export function classifyErrorMessage(
 	httpStatus?: number,
 ): "non-retryable" | "retryable" | "unknown" {
 	const text = stripProviderRequestIds(errorMessage);
+	if (text.includes(GOOGLE_PLAN_RATE_LIMIT_MARKER)) return "retryable";
 	if (NON_RETRYABLE_PROVIDER_ERROR_PATTERN.test(text)) {
 		// senpi#4632: when the only non-retryable signal is bare "billing" prose
 		// on a transient 5xx, the failure is a server-side transient, not a

@@ -64,7 +64,12 @@ interface OpenFields {
 	readonly auto_title?: boolean;
 	readonly promptSurface?: "terminal" | "app" | "chat";
 	readonly browserEngine?: "connected" | "builtin" | "none";
-	readonly retryFallback?: { modelFallback: boolean; fallbackChains: Record<string, string[]> };
+	readonly retryFallback?: {
+		modelFallback: boolean;
+		fallbackChains: Record<string, string[]>;
+		modelConfigFallback?: boolean;
+		retryReasons?: readonly import("../../src/core/retry-fallback/session-reasons.ts").SessionRetryReason[];
+	};
 	readonly env?: Record<string, string>;
 	readonly spawnedBy?: { parentSessionId: string; rootSessionId: string; taskId: string };
 	readonly retain_on_disconnect?: boolean;

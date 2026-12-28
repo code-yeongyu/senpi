@@ -18,7 +18,7 @@ import {
 import { summaryBlock } from "./render-cell.ts";
 import { nestedToolCallBlock, renderDetailedLines, renderJsonOutputs, toolCallRows } from "./render-detail.ts";
 import { heldCellWait, isFirstInLine, withHeldWait } from "./held-cell-waits.ts";
-import { hasLiveCell } from "./render-live.ts";
+import { hasLiveCell, liveCellStartedAt } from "./render-live.ts";
 import { formatThroughputBadge, renderStatusEvents } from "./render-status.ts";
 import { formatRuntimeBadge } from "./runtime-label.ts";
 import { formatDuration, type NestedToolRenderers } from "./tool-widgets.ts";
@@ -107,6 +107,7 @@ export function renderEvalResult(
 		hasLiveCell(details) || (options.isPartial && isFirstInLine(details)),
 		context.invalidate,
 		expanded ? "expanded" : "collapsed",
+		liveCellStartedAt(details),
 	);
 	if (details?.cells !== undefined && details.cells.length > 0) {
 		const blocks: RenderBlock[] = [

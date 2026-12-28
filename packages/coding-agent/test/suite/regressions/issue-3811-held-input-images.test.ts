@@ -74,6 +74,34 @@ describe("senpi#3811 held human input keeps what the person sent", () => {
 		expect(fixture.h.session.pausedHeldInputCount).toBe(0);
 	});
 
+	// senpi#3888 review: the delivered held-input message keeps the answer's origin marker.
+	it("delivers a held ask-user answer with its origin marker when a human prompt releases the Stop", async () => {
+		// Given a person-originated ask-user answer whose admission sees a Stop
+		const fixture = await textFixture();
+		fixtures.push(fixture);
+		stopDuringNextAdmission(fixture);
+		const details = { origin: "ask-user-answer", requestId: "req-held" };
+		await fixture.h.session.sendUserMessage(
+			"[Answer to question req-held]\nLibrary: OAuth",
+			{ deliverAs: "followUp", details },
+			undefined,
+			"person",
+		);
+		await settle(fixture);
+		expect(fixture.h.session.pausedHeldInputCount).toBe(1);
+
+		// When the person releases the Stop with an ordinary prompt
+		await fixture.h.session.prompt("Go");
+		await settle(fixture);
+
+		// Then the persisted message that delivered the answer carries the marker
+		const delivered = (await fixture.h.sessionManager.getEntries()).flatMap((entry) =>
+			entry.type === "custom_message" && entry.customType === "held-input" ? [entry] : [],
+		);
+		expect(delivered).toHaveLength(1);
+		expect(delivered[0]?.details).toEqual(details);
+	});
+
 	it("holds a replayed client message once while the run is paused", async () => {
 		// Given a child paused for its parent's run
 		const fixture = await textFixture();
