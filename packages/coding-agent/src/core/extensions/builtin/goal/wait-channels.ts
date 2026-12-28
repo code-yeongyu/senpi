@@ -7,9 +7,10 @@ import type { ResumptionChannelCounts } from "./monitor-continuation-types.ts";
  */
 const WATCHED_SOURCES: ReadonlySet<string> = new Set(["terminal-monitors", "terminal-background-sessions"]);
 
+/** Channels that can deliver, and the ids of those that no longer can. */
+type Channels = { readonly live: number; readonly stalled: ReadonlySet<string> };
 /** One producer's channels. `awaited`: the count is the parked wait's, the source has not reported since the start. */
-type Source = {
-	readonly live: number;
+type Source = Channels & {
 	readonly children: boolean;
 	readonly awaited: boolean;
 	readonly watched: boolean;
@@ -30,18 +31,19 @@ export class WaitChannels {
 	#told = new Set<string>();
 
 	report(source: string, activeCount: number, event?: WakeSourceStateEvent): void {
-		const before = this.count(source);
-		const awaited = this.#sources.get(source)?.awaited === true;
+		const before = this.#sources.get(source) ?? { live: 0, stalled: new Set<string>(), awaited: false };
 		const totalBefore = this.total();
 		const stalled = event?.stalled ?? [];
-		const live = Math.max(0, activeCount - stalled.length);
+		const now: Channels = {
+			live: Math.max(0, activeCount - stalled.length),
+			stalled: new Set(stalled.map((item) => item.id)),
+		};
 		const children = event?.kind === "children" || (event?.kind === undefined && source === "senpi-task");
 		const watched = WATCHED_SOURCES.has(source) || event?.stalled !== undefined;
-		this.#sources.set(source, { live, children, awaited: false, watched });
+		this.#sources.set(source, { ...now, children, awaited: false, watched });
 		const notices = new Map<string, string>([
 			...stalled.map(
-				(item) =>
-					[`stalled:${source}:${item.id}`, `${label(item)} can no longer deliver: ${item.reason}.`] as const,
+				(item) => [stalledKey(source, item.id), `${label(item)} can no longer deliver: ${item.reason}.`] as const,
 			),
 			...(event?.silent ?? []).map(
 				(item) =>
@@ -59,12 +61,11 @@ export class WaitChannels {
 		for (const [key, text] of notices) this.#notices.set(key, { source, text });
 		// The wait is over, and what its last channels had to say may still be on the way: a monitor holds its lines back
 		// for a moment. Only after a restart can nothing come any more.
-		if (this.total() === 0 && !awaited) this.#losses.clear();
-		// A stall says itself why the count fell.
-		else if (live + stalled.length < before) {
+		if (this.total() === 0 && !before.awaited) this.#losses.clear();
+		else if (someVanished(before, now)) {
 			if (this.#losses.size === 0) this.#totalBeforeLoss = totalBefore;
-			this.#losses.set(source, { from: this.#losses.get(source)?.from ?? before, to: live });
-		} else if (live >= (this.#losses.get(source)?.from ?? 0)) this.#losses.delete(source);
+			this.#losses.set(source, { from: this.#losses.get(source)?.from ?? before.live, to: now.live });
+		} else if (now.live >= (this.#losses.get(source)?.from ?? 0)) this.#losses.delete(source);
 	}
 
 	/** After a restart: the parked wait's sources count as live until they report, and one that reported less has lost some. */
@@ -72,15 +73,20 @@ export class WaitChannels {
 		this.#told = new Set(told);
 		for (const [source, from] of Object.entries(parked)) {
 			const known = this.#sources.get(source);
+			const prefix = stalledKey(source, "");
+			const before: Channels = {
+				live: from,
+				stalled: new Set(told.filter((key) => key.startsWith(prefix)).map((key) => key.slice(prefix.length))),
+			};
 			if (known === undefined)
 				// The parked wait was as long as its sources allowed; what this source allows now is decided by its report.
 				this.#sources.set(source, {
-					live: from,
+					...before,
 					children: source === "senpi-task",
 					awaited: from > 0,
 					watched: true,
 				});
-			else if (known.live < from) this.#losses.set(source, { from, to: known.live });
+			else if (someVanished(before, known)) this.#losses.set(source, { from, to: known.live });
 		}
 		this.#totalBeforeLoss = Object.values(parked).reduce((total, count) => total + count, 0);
 	}
@@ -103,7 +109,7 @@ export class WaitChannels {
 
 	/** A turn heard by itself that these channels stalled: their own notice was among its messages. */
 	noteTold(source: string, ids: readonly string[]): void {
-		for (const id of ids) this.#told.add(`stalled:${source}:${id}`);
+		for (const id of ids) this.#told.add(stalledKey(source, id));
 	}
 
 	/** A count that fell is explained by the turn that starts now. */
@@ -177,6 +183,16 @@ export class WaitChannels {
 		this.#notices.clear();
 		this.#told.clear();
 	}
+}
+
+/** Whether live channels are gone without a word. One that stalled in between is not: its own notice names it. */
+function someVanished(before: Channels, now: Channels): boolean {
+	const newlyStalled = [...now.stalled].filter((id) => !before.stalled.has(id)).length;
+	return now.live + newlyStalled < before.live;
+}
+
+function stalledKey(source: string, id: string): string {
+	return `stalled:${source}:${id}`;
 }
 
 function label(item: { readonly id: string; readonly description?: string }): string {

@@ -598,10 +598,11 @@ export class MonitorAwareGoalContinuation {
 	 * Goes on with the wait the branch records as parked, after a reload or in a new host: same iteration, cache snapshot,
 	 * step and due time, no second card and no model turn. Most sources report only after this extension started, the
 	 * task extension after it has re-attached its children, so each of the wait's sources counts as live until it reports
-	 * or GOAL_REPORT_GRACE_MS has passed. Answers false when no wait is parked.
+	 * or GOAL_REPORT_GRACE_MS has passed. Answers false when no wait is parked, and for a goal whose continuation stopped:
+	 * it is still active, and its parked wait is still on the branch, but only a person's words start it again (#5160).
 	 */
 	async restoreParkedWait(goal: Goal): Promise<boolean> {
-		if (goal.status !== "active") return false;
+		if (goal.status !== "active" || goal.continuationStoppedAt !== undefined) return false;
 		const parked = await this.#parkedWait(goal.id);
 		if (parked === undefined) return false;
 		this.#channels.expect(parked.wakeSources, parked.toldNotices);
@@ -1305,12 +1306,10 @@ export class MonitorAwareGoalContinuation {
 			(this.#scheduledDelayMs ?? 0) > this.#wakeSourceWaitMs();
 		if (this.#scheduledContinuationKind === "monitor" && !this.#suppressedMonitorWait) {
 			if ((joinedUnwatched || previousDeadline !== this.#askUserDeadlineAtMs) && this.#goal !== null) {
-				this.#cancelTimer();
+				// Only the wait changes: a channel that is due to be told about keeps its time.
+				this.#cancelWait();
 				this.#schedule(this.#goal, "monitor", true);
-				this.#notifyWakeState();
-				return;
-			}
-			this.#waitTicker?.setChannelCounts(this.#wakeSourceSnapshot());
+			} else this.#waitTicker?.setChannelCounts(this.#wakeSourceSnapshot());
 		}
 		this.#watchChannels();
 		this.#notifyWakeState();
@@ -1484,6 +1483,11 @@ export class MonitorAwareGoalContinuation {
 	}
 
 	#cancelTimer(): void {
+		this.#clearChannelTimer();
+		this.#cancelWait();
+	}
+
+	#cancelWait(): void {
 		const kind = this.#scheduledContinuationKind;
 		this.#scheduledAtMs = undefined;
 		this.#scheduledDueAtMs = undefined;
@@ -1493,7 +1497,6 @@ export class MonitorAwareGoalContinuation {
 		this.#heldTimer = undefined;
 		this.#suppressedMonitorWait = false;
 		this.#clearArmedTimers();
-		this.#clearChannelTimer();
 		this.#scheduledContinuationKind = undefined;
 		if (kind !== undefined) this.#publish(GOAL_CONTINUATION_TIMER_STATE_EVENT, { armed: false, kind });
 		this.#waitTicker?.stop();

@@ -1,5 +1,7 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { readGoal, recordGoalContinuationStopped } from "../../src/core/extensions/builtin/goal/store.ts";
+import { goalStoreRef } from "../../src/core/extensions/builtin/goal/store-ref.ts";
 import {
 	WAKE_SOURCE_STATE_EVENT,
 	type WakeSourceStateEvent,
@@ -93,9 +95,11 @@ class Session {
 		{
 			early = {},
 			signal = {},
+			signals = {},
 		}: {
 			readonly early?: Readonly<Record<string, number>>;
 			readonly signal?: { readonly stalled?: readonly { readonly id: string; readonly reason: string }[] };
+			readonly signals?: Readonly<Record<string, WakeSourceStateEvent["stalled"]>>;
 		} = {},
 	): Promise<void> {
 		if (this.#generations.length > 0)
@@ -106,7 +110,13 @@ class Session {
 				this.#ctx,
 			);
 		this.#generations.push(createGoalHarness());
-		for (const [source, activeCount] of Object.entries(early)) await this.report({ source, activeCount, ...signal });
+		for (const [source, activeCount] of Object.entries(early))
+			await this.report({
+				source,
+				activeCount,
+				...signal,
+				...(signals[source] === undefined ? {} : { stalled: signals[source] }),
+			});
 		await runGoalHandlers(this.harness.handlers, "session_start", { type: "session_start", reason }, this.#ctx);
 	}
 
@@ -154,6 +164,21 @@ class Session {
 			expect(await this.untilAsked(delay + SECOND)).toBe(delay);
 			await this.turn();
 		}
+	}
+
+	/** What the continuation guard leaves of a goal that went stale: still active, with the stop on record. */
+	async stopContinuation(): Promise<void> {
+		const ref = goalStoreRef(this.#ctx.sessionManager, this.#ctx.cwd);
+		const goal = await readGoal(ref);
+		if (goal === null) throw new Error("No goal");
+		const stopped = {
+			reason: "stale",
+			consecutiveContinuations: 0,
+			unattendedContinuations: 0,
+			noProgressContinuations: 0,
+		} as const;
+		await recordGoalContinuationStopped(ref, goal, Date.now(), undefined, stopped);
+		this.harness.entries.push({ customType: "goal-continuation-stopped", data: { goalId: goal.id, ...stopped } });
 	}
 
 	async waitQuietly(): Promise<void> {
@@ -257,6 +282,21 @@ describe.each(["reload", "resume", "startup"] as const)("a wait after the sessio
 	});
 });
 
+describe("a goal whose continuation stopped", () => {
+	it("stays stopped over a reload although the branch still holds its parked wait", async () => {
+		const session = await Session.open({ "terminal-monitors": 1 });
+		await session.waitQuietly();
+		const asked = session.asked.length;
+		await session.stopContinuation();
+
+		await session.replace("reload", { early: { "terminal-monitors": 1 } });
+
+		expect(session.armedDueAt()).toBeUndefined();
+		await vi.advanceTimersByTimeAsync(5 * HOUR);
+		expect(session.asked).toHaveLength(asked);
+	});
+});
+
 describe("the long steps only apply while every live source is watched", () => {
 	it.each<[string, Readonly<Record<string, number>>]>([
 		["a detached cell, which may itself wait for a child", { "senpi-codemode": 1 }],
@@ -298,6 +338,20 @@ describe("the long steps only apply while every live source is watched", () => {
 		await session.report({ source: "senpi-task", activeCount: 1 });
 
 		expect(await session.untilAsked(HOUR)).toBe(4.5 * MINUTE);
+	});
+
+	it("tells at once that the unobserved child which joined has been silent for long", async () => {
+		const session = await Session.open({ "terminal-monitors": 1 });
+		await session.armFourthHourWait();
+
+		await session.report({
+			source: "senpi-task",
+			activeCount: 1,
+			silent: [{ id: "st_1", description: "port the parser", sinceMs: Date.now() - 3 * HOUR }],
+		});
+
+		expect(await session.untilAsked(HOUR)).toBe(SECOND);
+		expect(session.asked.at(-1)).toContain("port the parser");
 	});
 
 	it("after a reload keeps the parked wait until the child reports, then the report decides", async () => {
@@ -360,6 +414,75 @@ describe("a channel that can no longer deliver", () => {
 
 		expect(await session.untilAsked(HOUR)).toBe(SECOND);
 		expect(session.asked.at(-1)).toContain("it is paused");
+	});
+});
+
+describe("a live channel that vanishes next to one that stalled before", () => {
+	const stalled = [{ id: "c1", description: "watch the log", reason: "it is paused" }];
+
+	async function toldAboutTheStall(): Promise<Session> {
+		const session = await Session.open({ "senpi-task": 3, "terminal-monitors": 1 }, WATCHED_CHILD);
+		await session.armFourthHourWait();
+		await session.report({ source: "senpi-task", activeCount: 3, stalled });
+		expect(await session.untilAsked(HOUR)).toBe(SECOND);
+		await session.turn();
+		return session;
+	}
+
+	it("is named after 30 s", async () => {
+		const session = await toldAboutTheStall();
+
+		await session.report({ source: "senpi-task", activeCount: 2, stalled });
+
+		expect(await session.untilAsked(HOUR)).toBe(30 * SECOND);
+		expect(session.asked.at(-1)).toContain("senpi-task went from 2 to 1");
+	});
+
+	it("is named when it vanished over a restart", async () => {
+		const session = await toldAboutTheStall();
+
+		await session.replace("reload", { early: { "terminal-monitors": 1 } });
+		await session.report({ source: "senpi-task", activeCount: 2, stalled });
+
+		expect(await session.untilAsked(HOUR)).toBe(30 * SECOND);
+		expect(session.asked.at(-1)).toContain("senpi-task went from 2 to 1");
+	});
+
+	it("is not suspected when only the stalled one was removed", async () => {
+		const session = await toldAboutTheStall();
+
+		await session.report({ source: "senpi-task", activeCount: 2, stalled: [] });
+
+		expect(await session.untilAsked(HOUR)).toBeUndefined();
+	});
+
+	it("is not suspected when a second one stalls, which says so itself, also over a restart", async () => {
+		const both = [...stalled, { id: "c2", description: "watch the tests", reason: "it is paused" }];
+		for (const restarted of [false, true]) {
+			const session = await toldAboutTheStall();
+
+			if (restarted) await session.replace("reload");
+			await session.report({ source: "senpi-task", activeCount: 3, stalled: both });
+			if (restarted) await session.report({ source: "terminal-monitors", activeCount: 1 });
+
+			expect(await session.untilAsked(HOUR)).toBe(SECOND);
+			expect(session.asked.at(-1)).toContain("watch the tests");
+			expect(session.asked.at(-1)).not.toContain("went from");
+		}
+	});
+
+	it("is not suspected when it stalled before the goal extension started again", async () => {
+		const both = [...stalled, { id: "c2", description: "watch the tests", reason: "it is paused" }];
+		const session = await toldAboutTheStall();
+
+		await session.replace("reload", {
+			early: { "senpi-task": 3, "terminal-monitors": 1 },
+			signals: { "senpi-task": both },
+		});
+
+		expect(await session.untilAsked(HOUR)).toBe(SECOND);
+		expect(session.asked.at(-1)).toContain("watch the tests");
+		expect(session.asked.at(-1)).not.toContain("went from");
 	});
 });
 
@@ -432,6 +555,27 @@ describe("one of two channels ends", () => {
 
 		expect(await session.untilAsked(HOUR)).toBe(30 * SECOND);
 		expect(session.asked.at(-1)).toContain("senpi-task");
+	});
+
+	it("asks 30 s later although the person keeps typing an answer, which moves the question's deadline", async () => {
+		const session = await Session.open({ "terminal-monitors": 2 });
+		const question = () =>
+			session.report({
+				source: "ask-user",
+				activeCount: 1,
+				items: [{ id: "q1", description: "Which branch?", deadlineAtMs: Date.now() + 30 * MINUTE }],
+			});
+		await question();
+		await session.turn();
+		await session.report({ source: "terminal-monitors", activeCount: 1 });
+
+		for (let typed = 0; typed < 2; typed++) {
+			await vi.advanceTimersByTimeAsync(10 * SECOND);
+			await question();
+		}
+
+		expect(await session.untilAsked(HOUR)).toBe(10 * SECOND);
+		expect(session.asked.at(-1)).toContain("terminal-monitors went from 2 to 1");
 	});
 
 	it("asks nothing extra when it delivered its result", async () => {

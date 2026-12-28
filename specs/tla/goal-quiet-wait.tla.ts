@@ -18,6 +18,10 @@ let nearChecks = 0;
 let watched = true;
 let joins = 0;
 let waitBlocked = false;
+// goal.continuationStoppedAt: still active, its parked wait still on the branch, but only a person starts it again.
+let stopped = false;
+// Channels that are still listed although they can no longer deliver.
+let stalled = 0;
 // A channel was lost or stalled and the model has not heard of it; the look is the short timer that tells it.
 let untold = false;
 let lookArmed = false;
@@ -94,6 +98,8 @@ export function unwatchedJoins() {
   joins++;
   watched = false;
   if (armed) armedWait = "early";
+  const dropsTheLook = false;
+  if (dropsTheLook) lookArmed = false;
 }
 
 // The unwatched channel is gone; the wait goes on from the step it had reached.
@@ -119,14 +125,14 @@ export function checkDue() {
 
 // A monitor event or a child result starts a turn; an armed re-check stays.
 export function channelDelivers() {
-  if (running || live === 0 || blocked || !reported) return;
+  if (running || live === 0 || blocked || stopped || !reported) return;
   running = true;
   answers = "delivery";
 }
 
 // #setWakeSourceCount to zero: the drain continuation.
 export function channelEnds() {
-  if (live !== 1 || running || !reported) return;
+  if (live !== 1 || running || stopped || !reported) return;
   live = 0;
   watched = true;
   if (blocked) return;
@@ -136,10 +142,29 @@ export function channelEnds() {
   wait = "early";
 }
 
-// WaitChannels.report: one of two channels is gone without a turn, or it is still listed but cannot deliver any more.
-export function oneChannelDies() {
-  if (running || blocked || live === 0 || !reported) return;
+// The continuation guard, and session_start after it: only a restart is left to try to wake the goal.
+export function continuationStops() {
+  if (running || !armed || blocked || !reported) return;
+  stopped = true;
+  armed = false;
+  lookArmed = false;
+}
+
+// WaitChannels.report, someVanished: one channel is gone without a word, and only the counts show it.
+export function oneChannelVanishes() {
+  if (running || blocked || stopped || live === 0 || !reported) return;
+  const before = live;
   live--;
+  untold = true;
+  const newlyStalled = 0;
+  if (live + newlyStalled < before) lookArmed = true;
+}
+
+// WaitChannels.report: one channel is still listed but can no longer deliver, and says so.
+export function oneChannelStalls() {
+  if (running || blocked || stopped || live === 0 || !reported) return;
+  live--;
+  stalled++;
   untold = true;
   lookArmed = true;
 }
@@ -155,8 +180,13 @@ export function lookDue() {
 
 // session_start after a reload or a host replacement: the sources report later, restoreParkedWait keeps the wait.
 export function restart() {
-  if (running || !armed || blocked || restarts > 0) return;
+  if (running || (!armed && !stopped) || blocked || restarts > 0) return;
   restarts++;
+  const restoresAStoppedGoal = false;
+  if (stopped) {
+    armed = restoresAStoppedGoal;
+    return;
+  }
   reported = false;
   lookArmed = false;
   const before = armedWait;
@@ -188,8 +218,9 @@ export function sourceComesBackWithLess() {
 export const quietWaitIsCheap = () => nearChecks <= 2;
 export const waitNeverBlocks = () => !waitBlocked;
 export const unwatchedIsLookedAtEarly = () => watched || !armed || armedWait === "early";
-export const neverStallsUnnoticed = () => running || armed || blocked;
-export const deadChannelIsTold = () => !untold || running || lookArmed || !reported || blocked;
+export const neverStallsUnnoticed = () => running || armed || blocked || stopped;
+export const deadChannelIsTold = () => !untold || running || lookArmed || !reported || blocked || stopped;
+export const stoppedStaysStopped = () => !stopped || !armed;
 export const restartCostsNoTurn = () => restartTurns === 0;
 export const restartKeepsTheStep = () => stepKept;
 export const workIsCheckedEarly = () => !afterWork || !armed || armedWait === "early";
