@@ -8,8 +8,13 @@ import { GOAL_CACHE_WARMUP_ENTRY_TYPE } from "./cache-warm.ts";
 import { isSameGoalCacheWarmCard, renderGoalCacheWarmupEntry } from "./cache-warm-renderer.ts";
 import { registerGoalCommand } from "./command-registration.ts";
 import { GOAL_CONTINUATION_CAP } from "./continuation.ts";
-import { registerGoalWakeCommand } from "./goal-wake-command.ts";
-import { GOAL_WAKE_MODE_ENTRY_TYPE, goalWakeModeEntryData, type GoalWakeMode, readGoalWakeMode } from "./goal-wake.ts";
+import { registerGoalWakeCommand, type GoalWakePreferenceUpdate } from "./goal-wake-command.ts";
+import {
+	GOAL_WAKE_MODE_ENTRY_TYPE,
+	goalWakeModeEntryData,
+	type GoalWakePreference,
+	readGoalWakePreference,
+} from "./goal-wake.ts";
 import { GoalDirectInputLifecycle } from "./direct-input-lifecycle.ts";
 import { GoalElapsedTicker } from "./elapsed-ticker.ts";
 import { formatGoalForTool, goalStatusLabel } from "./format.ts";
@@ -150,12 +155,12 @@ export default function goalExtension(pi: ExtensionAPI): void {
 		refreshGoalUi,
 	});
 	registerGoalWakeCommand(pi, {
-		syncMode: syncGoalWakeMode,
-		setMode: setGoalWakeMode,
+		sync: syncGoalWakePreference,
+		set: setGoalWakePreference,
 		snapshot: async (commandCtx) => {
 			const goal = await readGoal(goalStoreRef(commandCtx));
 			monitorContinuation.syncGoal(goal);
-			return monitorContinuation.goalWakeState();
+			return monitorContinuation.goalWakeState(commandCtx.getPromptCacheSafeWaitSeconds?.());
 		},
 	});
 
@@ -207,7 +212,7 @@ export default function goalExtension(pi: ExtensionAPI): void {
 		clearGoalWakeFooter(ctx);
 		activeContext = ctx;
 		monitorContinuation.start(ctx);
-		await syncGoalWakeMode(ctx);
+		await syncGoalWakePreference(ctx);
 		unsubscribeWaitInterrupt?.();
 		unsubscribeWaitInterrupt = registerGoalWaitInterrupt(ctx, monitorContinuation, onUserAbort);
 		retireLifecycleCollector?.();
@@ -350,11 +355,11 @@ export default function goalExtension(pi: ExtensionAPI): void {
 		forgetGoalBranchFacts(ctx.sessionManager);
 		ctx.ui.setStatus("todo-waiting", undefined);
 		todoOwedBackstop.resetChain();
-		await syncGoalWakeMode(ctx);
+		await syncGoalWakePreference(ctx);
 	});
 
 	pi.on("session_compact", async (_event, ctx) => {
-		await syncGoalWakeMode(ctx);
+		await syncGoalWakePreference(ctx);
 	});
 
 	pi.on("input", async (event, ctx) => {
@@ -523,16 +528,23 @@ export default function goalExtension(pi: ExtensionAPI): void {
 		monitorContinuation.dispose();
 	});
 
-	async function syncGoalWakeMode(ctx: ExtensionContext): Promise<GoalWakeMode> {
-		const mode = await readGoalWakeMode(ctx.sessionManager);
-		monitorContinuation.setGoalWakeMode(mode);
+	async function syncGoalWakePreference(ctx: ExtensionContext): Promise<GoalWakePreference> {
+		const preference = await readGoalWakePreference(ctx.sessionManager);
+		monitorContinuation.applyGoalWakePreference(preference.mode, preference.backstopSeconds);
 		renderGoalWakeUi(ctx);
-		return mode;
+		return preference;
 	}
 
-	async function setGoalWakeMode(ctx: ExtensionContext, mode: GoalWakeMode): Promise<void> {
-		pi.appendEntry(GOAL_WAKE_MODE_ENTRY_TYPE, goalWakeModeEntryData(mode, ctx.sessionManager.getSessionId()));
-		monitorContinuation.setGoalWakeMode(mode);
+	async function setGoalWakePreference(ctx: ExtensionContext, update: GoalWakePreferenceUpdate): Promise<void> {
+		const current = await readGoalWakePreference(ctx.sessionManager);
+		const mode = update.mode ?? current.mode;
+		const backstopSeconds =
+			update.backstopSeconds === undefined ? current.backstopSeconds : (update.backstopSeconds ?? undefined);
+		pi.appendEntry(
+			GOAL_WAKE_MODE_ENTRY_TYPE,
+			goalWakeModeEntryData(mode, ctx.sessionManager.getSessionId(), update.backstopSeconds),
+		);
+		monitorContinuation.applyGoalWakePreference(mode, backstopSeconds);
 		renderGoalWakeUi(ctx);
 	}
 
