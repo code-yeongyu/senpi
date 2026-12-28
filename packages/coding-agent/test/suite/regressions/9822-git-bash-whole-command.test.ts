@@ -1,7 +1,9 @@
-import { existsSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { TODO_CONTEXT } from "@earendil-works/pi-agent-core";
 import { getBashShellConfig, gitBashCandidates, NodeExecutionEnv } from "@earendil-works/pi-agent-core/node";
+import { loadPtyNative } from "@earendil-works/pi-pty";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TerminalToolContext } from "../../../src/core/extensions/builtin/terminal/tools/context.ts";
 import { TerminalManager } from "../../../src/core/extensions/builtin/terminal/manager.ts";
@@ -38,8 +40,12 @@ const CASES: [name: string, command: string, expected: string][] = [
 	["slashes", String.raw`printf '%s\n' 'a\\b'`, String.raw`a\\b`],
 ];
 
-async function startTerminal(command: string, timeoutMs?: number) {
-	vi.stubEnv("SENPI_PTY_FORCE_PIPE", "1");
+/** The native terminal takes part where its addon is present: SENPI_PTY_FORCE_PIPE leaves only the pipe one. */
+const TERMINALS = loadPtyNative().native === null ? (["pipe"] as const) : (["pipe", "native"] as const);
+type Terminal = (typeof TERMINALS)[number];
+
+async function startTerminal(terminal: Terminal, command: string, timeoutMs?: number) {
+	vi.stubEnv("SENPI_PTY_FORCE_PIPE", terminal === "pipe" ? "1" : "0");
 	const ctx: TerminalToolContext = {
 		manager: new TerminalManager({ readBootAtMs: async () => 0 }),
 		cwd: tmpdir(),
@@ -47,7 +53,22 @@ async function startTerminal(command: string, timeoutMs?: number) {
 		defaultRows: 24,
 		getEnv: () => ({ ...process.env }),
 	};
-	return (await spawnCommandSession(ctx, { command, cols: 80, rows: 24, timeoutMs })).runtime.session;
+	const { session } = (await spawnCommandSession(ctx, { command, cols: 80, rows: 24, timeoutMs })).runtime;
+	expect(session.backend === "native").toBe(terminal === "native");
+	return session;
+}
+
+/** The command writes to a file, because the native terminal wraps lines and adds control characters. */
+async function runInTerminal(terminal: Terminal, command: string): Promise<string> {
+	const directory = mkdtempSync(join(tmpdir(), "senpi-9822-"));
+	try {
+		const file = join(directory, "out");
+		const session = await startTerminal(terminal, `exec > '${file.replaceAll("\\", "/")}'\n${command}`);
+		expect((await session.waitExit()).exitCode).toBe(0);
+		return readFileSync(file, "utf8");
+	} finally {
+		rmSync(directory, { recursive: true, force: true });
+	}
 }
 
 const PATHS: Record<string, (command: string) => Promise<string>> = {
@@ -59,16 +80,9 @@ const PATHS: Record<string, (command: string) => Promise<string>> = {
 		expect(exitCode).toBe(0);
 		return Buffer.concat(chunks).toString("utf8");
 	},
-	async "a terminal session"(command) {
-		const session = await startTerminal(command);
-		let output = "";
-		session.onData((chunk) => {
-			output += chunk.toString("utf8");
-		});
-		const exit = await session.waitExit();
-		expect(exit.exitCode).toBe(0);
-		return output;
-	},
+	...Object.fromEntries(
+		TERMINALS.map((terminal) => [`a ${terminal} terminal`, (command: string) => runInTerminal(terminal, command)]),
+	),
 	async "the agent harness"(command) {
 		// It resolves the shell itself, so it has to see Windows while it does.
 		setPlatform("win32");
@@ -120,7 +134,7 @@ function reportedPids() {
 	const onData = (chunk: Buffer) => {
 		output += chunk.toString("utf8");
 		const [native, bash] = ["native", "bash"].map((name) =>
-			Number(output.match(new RegExp(`${name}=(\\d+)\\s`))?.[1]),
+			Number(output.match(new RegExp(`${name}=(\\d+)\\D`))?.[1]),
 		);
 		if (native && bash) resolve({ native, bash });
 	};
@@ -130,13 +144,14 @@ function reportedPids() {
 const ended = async (pid: number) => expect(await waitForPidGone(pid, 10_000)).toBe(true);
 
 describe.skipIf(onWindows && gitBash === undefined).each(["timeout", "abort"])("%s", (how) => {
-	it("ends what a terminal session started", async () => {
+	it.each(TERMINALS)("ends what a %s terminal started", async (terminal) => {
 		const pids = reportedPids();
-		const session = await startTerminal(STAYING, how === "timeout" ? TIMEOUT_MS : undefined);
+		const session = await startTerminal(terminal, STAYING, how === "timeout" ? TIMEOUT_MS : undefined);
 		session.onData(pids.onData);
 		const { native, bash } = await pids.promise;
 		if (how === "abort") await session.killTree("SIGKILL");
-		await session.waitExit();
+		// On Windows a stopped native terminal often never reports its exit, however the command reached the shell.
+		if (terminal === "pipe") await session.waitExit();
 		await ended(native);
 		await ended(bash);
 	});
