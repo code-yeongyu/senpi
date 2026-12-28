@@ -44,14 +44,26 @@ async function gzipText(zlib: typeof NodeZlib, text: string, tail: string): Prom
 		gzip.on("end", resolve);
 		gzip.on("error", reject);
 	});
+	// Awaited at the end; a failure while a slice waits for room rejects there first, and must not go unhandled here.
+	finished.catch(() => undefined);
 	for (let at = 0; at < text.length;) {
 		let end = Math.min(text.length, at + GZIP_INPUT_SLICE_CHARS);
 		// A slice that ended between the two halves of a character would encode each half as a replacement character.
 		const last = text.charCodeAt(end - 1);
 		if (end < text.length && last >= 0xd800 && last <= 0xdbff) end -= 1;
 		if (!gzip.write(text.slice(at, end))) {
-			await new Promise<void>((resolve) => {
-				gzip.once("drain", resolve);
+			// A stream that fails never drains: the wait ends on either.
+			await new Promise<void>((resolve, reject) => {
+				const drained = (): void => {
+					gzip.off("error", failed);
+					resolve();
+				};
+				const failed = (error: Error): void => {
+					gzip.off("drain", drained);
+					reject(error);
+				};
+				gzip.once("drain", drained);
+				gzip.once("error", failed);
 			});
 		}
 		at = end;

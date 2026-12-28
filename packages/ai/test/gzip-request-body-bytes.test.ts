@@ -1,5 +1,5 @@
-import { gunzipSync, gzipSync } from "node:zlib";
-import { describe, expect, it } from "vitest";
+import zlib, { gunzipSync, gzipSync } from "node:zlib";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { withGzipRequestBodies } from "../src/utils/gzip-request-body.ts";
 
 const SLICE = 1024 * 1024;
@@ -18,6 +18,28 @@ async function sent(body: string): Promise<Buffer> {
 	if (!(received instanceof Uint8Array)) throw new Error("the body was not compressed");
 	return Buffer.from(received);
 }
+
+describe("a compressor that fails", () => {
+	afterEach(() => {
+		vi.restoreAllMocks();
+	});
+
+	it("fails the request instead of leaving it waiting", async () => {
+		// Given: a compressor that is destroyed while a slice waits for room in it
+		const createGzip = zlib.createGzip;
+		vi.spyOn(zlib, "createGzip").mockImplementation((options) => {
+			const gzip = createGzip(options);
+			setImmediate(() => gzip.destroy(new Error("compressor failed")));
+			return gzip;
+		});
+		const fetchWithGzip = withGzipRequestBodies(async () => new Response("{}", { status: 200 }));
+
+		// When, Then
+		await expect(
+			fetchWithGzip("https://gzip-failure.test/v1/messages", { method: "POST", body: base64 }),
+		).rejects.toThrow("compressor failed");
+	});
+});
 
 describe("the bytes of a gzip request body", () => {
 	it.each([
