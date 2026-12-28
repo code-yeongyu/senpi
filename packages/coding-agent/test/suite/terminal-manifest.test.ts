@@ -27,6 +27,7 @@ import {
 } from "../../src/core/extensions/builtin/terminal/tools/monitor.ts";
 import type { ExtensionContext } from "../../src/core/extensions/types.ts";
 import { InvalidSidecarStoreError } from "../../src/core/session-sidecar-store.ts";
+import * as fsWatch from "../../src/utils/fs-watch.ts";
 
 interface Fixture {
 	writer: TerminalManifestWriter;
@@ -409,6 +410,65 @@ describe("terminal manifest spec capture through the monitor tool", () => {
 			unbindTerminalManifestWriter(fixture.sessionId);
 		}
 	});
+
+	const endings = [
+		["shell first", "signal"],
+		["engine first", "signal"],
+		["shell only", "signal"],
+		["shell first", 7],
+		["engine first", 7],
+		["shell only", 7],
+		["shell only", 0],
+		["shell only", "stop"],
+	] as const;
+	it.skipIf(process.platform === "win32").each(endings)(
+		"keeps an interrupted watch only across process shutdown: %s, %s",
+		async (order, ending) => {
+			const fixture = await makeFixture();
+			const { writer, sessionId } = fixture;
+			bindTerminalManifestWriter(sessionId, writer);
+			const { tool, manager, registry } = makeHarness(fixture);
+			const exiting = vi.spyOn(fsWatch, "watchesEndWithProcess").mockReturnValue(false);
+			try {
+				const command = typeof ending === "number" ? `read -r line; exit ${ending}` : "exec cat";
+				const watch = await tool.execute("watch", { description: "unit", command, persistent: true });
+				const id = String(watch.details?.bash_id);
+				const runtime = manager.get(id);
+				if (!runtime?.session.pid) throw new Error("watch did not start");
+				if (ending === "stop") {
+					await manager.stop(id);
+				} else {
+					vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+					if (order === "engine first") exiting.mockReturnValue(true);
+					const ended = runtime.session.waitExit();
+					if (ending === "signal") {
+						process.kill(runtime.session.pid, "SIGTERM");
+						expect(await ended).toMatchObject({ signal: "SIGTERM", cancelled: false });
+					} else {
+						runtime.session.write("done\n");
+						expect(await ended).toMatchObject({ signal: null, exitCode: ending, cancelled: false });
+					}
+					if (order === "shell first") {
+						await writer.flush();
+						expect((await writer.store.read())?.monitors[0]?.monitorId).toBe(watch.details?.monitor_id);
+						exiting.mockReturnValue(true);
+					}
+					if (ending !== 0) await vi.advanceTimersByTimeAsync(250);
+				}
+				await writer.recordShutdown();
+				const saved = await writer.store.read();
+				if (order === "shell only") expect(saved).toBeNull();
+				else expect(saved?.monitors).toMatchObject([{ monitorId: watch.details?.monitor_id, suspended: true }]);
+			} finally {
+				vi.useRealTimers();
+				exiting.mockRestore();
+				registry.dispose();
+				await manager.teardown();
+				await writer.flush();
+				unbindTerminalManifestWriter(sessionId);
+			}
+		},
+	);
 
 	it("emits 500 matching PTY lines without any additional manifest writes", async () => {
 		const fixture = await makeFixture();

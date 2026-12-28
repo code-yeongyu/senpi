@@ -23,6 +23,7 @@ type UncaughtCrashThis = {
 
 type InteractiveModePrototypeWithUncaughtCrash = {
 	uncaughtCrash(this: UncaughtCrashThis, error: Error, origin: UncaughtExceptionOrigin): void;
+	unhandledRejection(this: UncaughtCrashThis, reason: unknown): void;
 };
 
 const interactiveModePrototype = InteractiveMode.prototype as unknown as InteractiveModePrototypeWithUncaughtCrash;
@@ -49,6 +50,25 @@ afterEach(() => {
 });
 
 describe("uncaughtCrash dead-terminal classification", () => {
+	test.each(["before", "during", "without"])("a terminal write rejects %s signal shutdown", (when) => {
+		const context = createCrashContext();
+		const eio = Object.assign(new Error("write failed"), { code: "EIO" });
+		vi.useFakeTimers();
+		try {
+			context.isShuttingDown = when === "during";
+			interactiveModePrototype.unhandledRejection.call(context, eio);
+			if (when === "before") context.isShuttingDown = true;
+			if (when === "without") {
+				expect(() => vi.runAllTimers()).toThrow(ProcessExitError);
+			} else {
+				vi.runAllTimers();
+				expect(context.emergencyTerminalExit).not.toHaveBeenCalled();
+			}
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	test("routes a stdin read EIO to the silent emergency exit instead of the crash banner", () => {
 		// Given a running session whose controlling terminal vanished under it.
 		const context = createCrashContext();
