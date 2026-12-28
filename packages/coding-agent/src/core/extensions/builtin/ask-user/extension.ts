@@ -10,7 +10,7 @@ import {
 	resumeDanglingQuestions,
 	resumesDanglingQuestions,
 } from "./resume.ts";
-import { type AskUserState, createAskUserTool } from "./tool.ts";
+import { askUserDisabled, type AskUserState, createAskUserTool } from "./tool.ts";
 
 export default function askUserExtension(pi: ExtensionAPI): void {
 	pi.registerFlag("no-ask-user", {
@@ -44,7 +44,7 @@ export default function askUserExtension(pi: ExtensionAPI): void {
 	};
 	const sync = (ctx: ExtensionContext, model = ctx.model) => {
 		const rest = pi.getActiveTools().filter((name) => !Object.values(TOOL_NAMES).includes(name));
-		if (ctx.getAskUserSettings?.().enabled === false || pi.getFlag("no-ask-user") === true) {
+		if (askUserDisabled(pi, ctx)) {
 			cancelPending(
 				ctx,
 				"ask_user_disabled",
@@ -52,7 +52,7 @@ export default function askUserExtension(pi: ExtensionAPI): void {
 				true,
 			);
 			pi.setActiveTools(rest);
-			return;
+			return false;
 		}
 		if (!registered) {
 			pi.registerTool(createAskUserTool("codex", pi, state));
@@ -60,6 +60,7 @@ export default function askUserExtension(pi: ExtensionAPI): void {
 			registered = true;
 		}
 		pi.setActiveTools(state.unavailable ? rest : [...rest, TOOL_NAMES[pickVariant(model)]]);
+		return true;
 	};
 	pi.on("session_start", async (event, ctx) => {
 		state.timedOut = false;
@@ -68,13 +69,14 @@ export default function askUserExtension(pi: ExtensionAPI): void {
 		const sessionId = ctx.sessionManager.getSessionId();
 		for (const entry of getPendingQuestions(sessionId)) entry.rebind(pi, ctx, state);
 		deliverQueuedQuestionOutcomes(sessionId, pi, ctx);
-		sync(ctx);
+		const enabled = sync(ctx);
 		for (const entry of getPendingQuestions(sessionId)) entry.reattach();
 		// senpi#4827: publish a recovered question only after every startup handler returned, so its answer
 		// cannot be admitted while later handlers still prepare the session. Never awaits the answer.
 		// The runner skips it once this session is retired and reports its rejection.
-		if (!resumesDanglingQuestions(event, ctx)) {
-			if (event.reason === "startup" && !event.sizesOnly)
+		const restore = resumesDanglingQuestions(event, ctx);
+		if (!enabled || !restore) {
+			if (restore || (event.reason === "startup" && !event.sizesOnly))
 				refuseGatingQuestions(pi, findDanglingQuestions(await ctx.sessionManager.getBranch(), sessionId));
 			return;
 		}

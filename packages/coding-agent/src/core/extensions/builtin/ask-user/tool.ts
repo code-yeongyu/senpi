@@ -55,6 +55,15 @@ export interface AskUserState {
 	/** One refusal per turn of residue calls; the re-calls in a later turn open as written (oh-my-openagent#12797). */
 	escapeResidue: EscapeResidueRetry;
 }
+
+export function askUserDisabled(pi: ExtensionAPI, ctx: ExtensionContext): boolean {
+	return (
+		ctx.sessionManager.getHeader()?.spawnedBy !== undefined ||
+		ctx.getAskUserSettings?.().enabled === false ||
+		pi.getFlag("no-ask-user") === true
+	);
+}
+
 const REASK = "The user did not answer the previous question this turn; continue without asking again.";
 const REASK_REQUIRED =
 	"The user did not answer the previous question this turn, so this one gets no answer either. No answer: do not take the action it gates. Keep that action pending and end the turn.";
@@ -396,8 +405,7 @@ export function createAskUserTool(variant: AskUserVariant, pi: ExtensionAPI, sta
 			}
 			if (
 				state.unavailable ||
-				ctx.getAskUserSettings?.().enabled === false ||
-				pi.getFlag("no-ask-user") === true ||
+				askUserDisabled(pi, ctx) ||
 				ctx.mode === "print" ||
 				ctx.mode === "json" ||
 				!ctx.ui.question
