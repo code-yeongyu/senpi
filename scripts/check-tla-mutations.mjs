@@ -522,6 +522,24 @@ faults["cut-run-continuation"] = [
 	['if (phase === "down" || !drainHold) return', 'if (phase === "down") return', "acknowledgedDrainContinues", "reopen"],
 ];
 
+faults["host-ensure-registration"] = [
+	[
+		'  if (expectsReport && !reported && (supervisor === "starting" || supervisor === "running")) {\n    supervisor = "aborting"\n  }',
+		'',
+		"noUnregisteredOrphan",
+		"ensureKilled",
+	],
+	['  stop = registered ? "proved" : "refused"', '  stop = "proved"', "stopOnlyWhenProved", "requestStop"],
+	['  stop = "refused"\n}', '  stop = "refused"\n  signaledReused = true\n}', "neverSignalReused", "refuseReusedStop"],
+	[
+		'  if (supervisor !== "aborting") return\n  host = "ended"\n  supervisor = "ended"',
+		'  if (supervisor !== "aborting") return\n  supervisor = "ended"',
+		"noHostAfterSupervisorEnded",
+		"supervisorAborts",
+	],
+	['  reported = false\n  expectsReport = true\n  stop = "none"\n}', '  expectsReport = true\n  stop = "none"\n}', "normalEnsureLeavesHost", "ensureEnds"],
+];
+
 const { models } = JSON.parse(readFileSync("specs/tla/manifest.json", "utf8"));
 assert.ok(models.length > 0, "No models registered");
 faults["turn-start-open-circuit"] = [
