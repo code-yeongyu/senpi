@@ -540,6 +540,29 @@ faults["turn-start-open-circuit"] = [
 	],
 ];
 
+faults["goal-quiet-wait"] = [
+	['if (answers === "check") grow();', "", "quietWaitIsCheap", "checkDue"],
+	['if (answers === "none") sameReplies++;', "sameReplies++;", "waitNeverBlocks", "endWithSameReply"],
+	["const lookSpendsTheCap = false;", "const lookSpendsTheCap = true;", "waitNeverBlocks", "checkDue"],
+	["armed = false;\n  afterWork = true;", "afterWork = true;", "workIsCheckedEarly", "endWithWork"],
+	["  armed = true;", "", "neverStallsUnnoticed", "endWithWork"],
+	[
+		'  wait = "early";\n  armed = false;',
+		'  wait = answers === "check" ? "first" : "early";\n  armed = false;',
+		"workIsCheckedEarly",
+		"endWithWork",
+	],
+	['armedWait = watched ? wait : "early";', "armedWait = wait;", "unwatchedIsLookedAtEarly", "endWithPoll"],
+	['if (armed) armedWait = "early";', "", "unwatchedIsLookedAtEarly", "unwatchedJoins"],
+	["  untold = true;\n  lookArmed = true;\n}\n\n// #watch", "  untold = true;\n}\n\n// #watch", "deadChannelIsTold", "oneChannelStalls"],
+	["const newlyStalled = 0;", "const newlyStalled = stalled;", "deadChannelIsTold", "oneChannelVanishes"],
+	["const dropsTheLook = false;", "const dropsTheLook = true;", "deadChannelIsTold", "unwatchedJoins"],
+	["const restoresAStoppedGoal = false;", "const restoresAStoppedGoal = true;", "stoppedStaysStopped", "restart"],
+	["  lookArmed = untold;", "", "deadChannelIsTold", "sourcesReport"],
+	["const countsAsEnded = false;", "const countsAsEnded = true;", "restartCostsNoTurn", "restart"],
+	["armedWait = before;", 'armedWait = "early";', "restartKeepsTheStep", "restart"],
+];
+
 faults["same-model-wait-budget"] = [
 	[
 		"const canRetry = retries < MAX_RETRIES && (rungsLeft === 0 || attemptMs < WAIT_BUDGET_MS)",

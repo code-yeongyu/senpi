@@ -811,8 +811,8 @@ export interface ExtensionContext {
 	 * LIVE current model, so callers must not snapshot the value.
 	 */
 	getPromptCacheSafeWaitSeconds?(): number | undefined;
-	/** Maximum Goal monitor continuation backstop configured for prompt-cache waits. */
-	getPromptCacheGoalBackstopMaxSeconds?(): number;
+	/** Goal monitor continuation backstop the user configured for prompt-cache waits; `undefined` when unset. */
+	getPromptCacheGoalBackstopMaxSeconds?(): number | undefined;
 	/** Subscribe to host-authenticated activity; extensions cannot publish it. */
 	onUserActivity?(listener: (kind: UserActivityKind) => void): () => void;
 	/** Resolved opt-in prompt-cache keep-alive policy. */
@@ -4393,7 +4393,7 @@ export interface ExtensionContextActions {
 	getCompactionSettings: () => CompactionPreparation["settings"];
 	getCompactionModel?: () => Model<Api> | undefined;
 	getPromptCacheSafeWaitSeconds?: () => number | undefined;
-	getPromptCacheGoalBackstopMaxSeconds?: () => number;
+	getPromptCacheGoalBackstopMaxSeconds?: () => number | undefined;
 	onUserActivity?: (listener: (kind: UserActivityKind) => void) => () => void;
 	getPromptCacheKeepAliveSettings?: () => {
 		enabled: boolean;

@@ -24,6 +24,13 @@ export const GOAL_MONITOR_BACKSTOP_DEFAULT_DELAY_MS = 270_000;
  * inside, so the goal only needs the long liveness re-check, not a cache-preservation wake.
  */
 export const GOAL_MONITOR_BEST_EFFORT_BACKSTOP_SECONDS = 3570;
+/** The waits after re-checks that changed nothing (senpi#3877); the last one repeats. */
+const GOAL_QUIET_WAIT_MAX_DELAY_MS = 14_400_000;
+const GOAL_QUIET_WAIT_STEPS_MS: readonly number[] = [3_600_000, 7_200_000, GOAL_QUIET_WAIT_MAX_DELAY_MS];
+/** How long a channel that went away may take to deliver its result before the goal looks what happened to it. */
+export const GOAL_LOSS_GRACE_MS = 30_000;
+/** How long the sources of a parked wait may take to report after a restart; re-attaching child tasks takes the longest. */
+export const GOAL_REPORT_GRACE_MS = 300_000;
 const GOAL_MONITOR_CONTINUATION_MIN_DELAY_MS = 1_000;
 const GOAL_MONITOR_CONTINUATION_HARD_CEILING_MS = 3_600_000;
 
@@ -54,18 +61,24 @@ export function resolveGoalMonitorContinuationDelayMs(goalBackstopMaxSeconds: nu
 
 /**
  * Backstop ceiling in seconds for the active model's cache lifetime. The built-in 270s default exists
- * to land the re-check inside a 5-minute TTL; a best-effort cache has no TTL, so an unconfigured
- * backstop becomes the long liveness re-check. The settings getter reports an unset value as the
- * 270s default, so a value equal to it is treated as the default.
+ * to land the re-check inside a 5-minute TTL; a best-effort cache has no TTL, so an unset backstop
+ * becomes the long liveness re-check. A period the user set is kept, also when it equals the default.
  */
 export function resolveGoalBackstopMaxSecondsForCache(
 	goalBackstopMaxSeconds: number | undefined,
 	lifetime: PromptCacheLifetime | undefined,
 ): number | undefined {
-	if (lifetime?.kind !== "best-effort") return goalBackstopMaxSeconds;
-	const isDefault =
-		goalBackstopMaxSeconds === undefined || goalBackstopMaxSeconds * 1000 === GOAL_MONITOR_BACKSTOP_DEFAULT_DELAY_MS;
-	return isDefault ? GOAL_MONITOR_BEST_EFFORT_BACKSTOP_SECONDS : goalBackstopMaxSeconds;
+	return goalBackstopMaxSeconds === undefined && lifetime?.kind === "best-effort"
+		? GOAL_MONITOR_BEST_EFFORT_BACKSTOP_SECONDS
+		: goalBackstopMaxSeconds;
+}
+
+/**
+ * The wait after a re-check that waited `checkedAfterMs` and changed nothing: the next step, at least twice as long. A
+ * best-effort cache starts at about an hour (`GOAL_MONITOR_BEST_EFFORT_BACKSTOP_SECONDS`), so its next look is after two.
+ */
+export function nextGoalWaitDelayMs(checkedAfterMs: number): number {
+	return GOAL_QUIET_WAIT_STEPS_MS.find((stepMs) => stepMs >= checkedAfterMs * 2) ?? GOAL_QUIET_WAIT_MAX_DELAY_MS;
 }
 
 /** Prompt-cache lifetime of the active model, from the provider's documented cache contract. */
@@ -112,7 +125,11 @@ export interface GoalCacheWarmupEntryData {
 	readonly activeMonitorCount: number;
 	/** Full source-keyed snapshot; absent on entries written before wake sources were generalized. */
 	readonly wakeSources?: Readonly<Record<string, number>>;
+	/** Keys of the notices about those channels the model has read; a restarted session does not repeat them. */
+	readonly toldNotices?: readonly string[];
 	readonly cache?: GoalCacheWarmMetrics;
+	/** The wait goes on after a look that found nothing new: recorded for a restart, without a card (senpi#3877). */
+	readonly quiet?: true;
 }
 
 /** Live entries always carry an iteration; the ordinal is intentionally not persisted into Goal state. */
@@ -127,7 +144,9 @@ export function createGoalCacheWarmScheduleData(options: {
 	readonly iteration: number;
 	readonly activeMonitorCount: number;
 	readonly wakeSources: Readonly<Record<string, number>>;
+	readonly toldNotices: readonly string[];
 	readonly cache?: GoalCacheWarmMetrics;
+	readonly quiet: boolean;
 }): GoalCacheWarmScheduleData {
 	return {
 		goalId: options.goalId,
@@ -136,7 +155,9 @@ export function createGoalCacheWarmScheduleData(options: {
 		iteration: options.iteration,
 		activeMonitorCount: options.activeMonitorCount,
 		wakeSources: options.wakeSources,
+		...(options.toldNotices.length > 0 ? { toldNotices: options.toldNotices } : {}),
 		...(options.cache !== undefined ? { cache: options.cache } : {}),
+		...(options.quiet ? { quiet: true } : {}),
 	};
 }
 

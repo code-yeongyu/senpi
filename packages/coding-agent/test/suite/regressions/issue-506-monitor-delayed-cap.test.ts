@@ -2,10 +2,7 @@ import { join } from "node:path";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { admitAndQueueGoalContinuation } from "../../../src/core/extensions/builtin/goal/lifecycle-helpers.ts";
-import {
-	GOAL_MONITOR_BACKSTOP_DEFAULT_DELAY_MS,
-	MonitorAwareGoalContinuation,
-} from "../../../src/core/extensions/builtin/goal/monitor-continuation.ts";
+import { MonitorAwareGoalContinuation } from "../../../src/core/extensions/builtin/goal/monitor-continuation.ts";
 import { readGoal, writeGoal } from "../../../src/core/extensions/builtin/goal/store.ts";
 import type { Goal } from "../../../src/core/extensions/builtin/goal/types.ts";
 import type { ExtensionAPI, ExtensionContext } from "../../../src/core/extensions/types.ts";
@@ -45,6 +42,13 @@ function assistantStopWithText(text: string): AgentMessage {
 	const message = cleanAssistantStop();
 	if (message.role !== "assistant") throw new Error("Expected an assistant stop message");
 	return { ...message, content: [{ type: "text", text }] };
+}
+
+/** The delivery that ends a wait counts toward the cap; a timed look at a live wait does not (senpi#3877). */
+async function endMonitor(events: TestEventBus): Promise<void> {
+	events.emit("terminal_monitor_state", { activeCount: 0 });
+	await events.flush();
+	await vi.advanceTimersByTimeAsync(1_000);
 }
 
 describe("issue #506: monitor-delayed continuation cap", () => {
@@ -90,7 +94,7 @@ describe("issue #506: monitor-delayed continuation cap", () => {
 				messages: [assistantStopWithText("still waiting")],
 			});
 			const delayedDeliveryRecorded = waitForSentCount(harness, 1);
-			await vi.advanceTimersByTimeAsync(GOAL_MONITOR_BACKSTOP_DEFAULT_DELAY_MS);
+			await endMonitor(events);
 			await delayedDeliveryRecorded;
 
 			expect(harness.sent).toHaveLength(1);
@@ -99,6 +103,8 @@ describe("issue #506: monitor-delayed continuation cap", () => {
 				consecutiveContinuations: 8,
 			});
 
+			events.emit("terminal_monitor_state", { activeCount: 1 });
+			await events.flush();
 			const countedGoal = await readGoal(goalStoreRef(ctx));
 			if (countedGoal === null) throw new Error("Expected persisted goal");
 			await monitor.afterAgentEnd({
@@ -107,7 +113,7 @@ describe("issue #506: monitor-delayed continuation cap", () => {
 				messages: [assistantStopWithText("still waiting")],
 			});
 			const guardTripped = waitForEventCount(events, "goal_continuation_guard_tripped", 1);
-			await vi.advanceTimersByTimeAsync(GOAL_MONITOR_BACKSTOP_DEFAULT_DELAY_MS);
+			await endMonitor(events);
 			await guardTripped;
 
 			expect(harness.sent).toHaveLength(1);

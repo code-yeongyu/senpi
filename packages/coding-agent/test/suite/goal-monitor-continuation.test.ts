@@ -657,7 +657,7 @@ describe("goal continuation while a monitor is active", () => {
 		expect(sent[0]?.message.customType).toBe("goal-continuation");
 	});
 
-	it("re-checks on every default backstop while a wake source never delivers", async () => {
+	it("re-checks on every configured backstop while a wake source never delivers", async () => {
 		vi.useFakeTimers();
 		const notices: string[] = [];
 		const harness = createGoalHarness();
@@ -665,6 +665,7 @@ describe("goal continuation while a monitor is active", () => {
 		const ctx = await makeGoalContext(notices, "thread-monitor-never-delivers", {
 			pendingMessages: false,
 			cacheSafeWaitSeconds: 270,
+			goalBackstopMaxSeconds: 240,
 		});
 		await runGoalHandlers(handlers, "session_start", { type: "session_start", reason: "reload" }, ctx);
 		await tools
@@ -677,7 +678,7 @@ describe("goal continuation while a monitor is active", () => {
 		for (let turn = 1; turn <= 2; turn++) {
 			await runGoalHandlers(handlers, "agent_start", { type: "agent_start" }, ctx);
 			await runGoalHandlers(handlers, "agent_end", { type: "agent_end", messages: [cleanAssistantStop()] }, ctx);
-			await vi.advanceTimersByTimeAsync(270_000 - 1);
+			await vi.advanceTimersByTimeAsync(240_000 - 1);
 			expect(sent).toHaveLength(turn - 1);
 			const delivered = waitForSentCount(harness, turn);
 			await vi.advanceTimersByTimeAsync(1);
@@ -688,7 +689,7 @@ describe("goal continuation while a monitor is active", () => {
 		const scheduledDelays = events.emitted
 			.filter((event) => event.channel === "goal_continuation_scheduled")
 			.map((event) => (event.data as { delayMs: number }).delayMs);
-		expect(scheduledDelays).toEqual([270_000, 270_000]);
+		expect(scheduledDelays).toEqual([240_000, 240_000]);
 	});
 
 	it("continues immediately after a clean continuation turn when no monitor is active", async () => {
