@@ -6113,14 +6113,6 @@
       "class": "per-copy-safe",
       "reason": "state keyed by session, conversation, connection or path, written and read by the copy that serves it; a split only loses reuse or a learned fallback"
     },
-    "packages/coding-agent/src/core/extensions/builtin/terminal/monitor-file-watch.ts#polled": {
-      "class": "per-copy-safe",
-      "reason": "the file watches of this copy, which it alone checks; a second copy polls its own"
-    },
-    "packages/coding-agent/src/core/extensions/builtin/terminal/monitor-file-watch.ts#timer": {
-      "class": "per-copy-safe",
-      "reason": "the one timer for the watches of this copy; a second copy runs one more for its own"
-    },
     "packages/coding-agent/src/core/extensions/builtin/terminal/monitor-notify.ts#systemScheduler": {
       "class": "constant",
       "reason": "lookup data literal; never written after load"

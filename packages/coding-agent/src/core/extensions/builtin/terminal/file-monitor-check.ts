@@ -23,7 +23,7 @@ export interface FileCheckActions {
  * coarse clock: a write in the same tick as the last look can leave size, mtime and ctime as they were.
  */
 const SAME_STAT_CHECKS = 8;
-/** A full check at least every 30 s: for a parent that was replaced, and for writes a stat never shows (mmap). */
+/** A full check at least every 30 s: for a replaced parent, and for writes a stat does not show (mmap, a cached network mount). */
 const CHECKS_PER_PROOF = 120;
 
 async function nothingMoved(record: FileMonitorRecord): Promise<boolean> {
@@ -107,7 +107,7 @@ export async function checkFileOnce(record: FileMonitorRecord, actions: FileChec
 				(current!.mtimeMs !== record.mtimeMs || current!.size !== record.size || digest !== record.digest);
 	record.pendingChange ||= changed;
 	if (!sameStat(record, current)) record.sameStatChecks = 0;
-	if (!record.present && current) {
+	if (current) {
 		record.device = current.dev;
 		record.inode = current.ino;
 	}

@@ -1,9 +1,18 @@
-import { mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdtempSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const opened = vi.hoisted(() => ({ files: 0 }));
+const reported = vi.hoisted((): Array<(kind: string, name: string) => void> => []);
+vi.mock("node:fs", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("node:fs")>();
+	const watch = (dir: string, listener: (kind: string, name: string | null) => void) => {
+		reported.push(listener);
+		return actual.watch(dir, listener);
+	};
+	return { ...actual, watch };
+});
 vi.mock("node:fs/promises", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("node:fs/promises")>();
 	return {
@@ -18,8 +27,10 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 import { open, realpath } from "node:fs/promises";
 import { checkFileOnce } from "../../src/core/extensions/builtin/terminal/file-monitor-check.ts";
 import type { FileMonitorRecord } from "../../src/core/extensions/builtin/terminal/file-monitor-record.ts";
+import { FileMonitorSource } from "../../src/core/extensions/builtin/terminal/file-monitor-source.ts";
 import { digestFileHandle } from "../../src/core/extensions/builtin/terminal/monitor-file-digest.ts";
-import { FILE_MONITOR_POLL_MS, FileWatchLoop } from "../../src/core/extensions/builtin/terminal/monitor-file-watch.ts";
+import { FILE_MONITOR_POLL_MS } from "../../src/core/extensions/builtin/terminal/monitor-file-watch.ts";
+import type { MonitorSourceHost } from "../../src/core/extensions/builtin/terminal/monitor-types.ts";
 
 const TWO_SECONDS = 2_000 / FILE_MONITOR_POLL_MS;
 const THIRTY_SECONDS = 30_000 / FILE_MONITOR_POLL_MS;
@@ -87,11 +98,15 @@ describe("a file watch with nothing to report", () => {
 	});
 
 	it("reports a rewrite that keeps size and mtime on the next poll", async () => {
+		writeFileSync(path, "");
 		const record = await watching("modify");
+		// Whole seconds, so that setting the time again gives exactly the same one and only ctime tells.
+		utimesSync(path, 1_000, 1_000);
+		Object.assign(record, await seen());
 		await poll(record, TWO_SECONDS + 5);
-		const { atime, mtime } = statSync(path);
 		writeFileSync(path, "BEFORE\n");
-		utimesSync(path, atime, mtime);
+		utimesSync(path, 1_000, 1_000);
+		expect((await seen()).mtimeMs).toBe(record.mtimeMs);
 		expect(await poll(record, 1)).toBe(1);
 		expect(fired).toEqual([`modify ${path}`]);
 	});
@@ -118,19 +133,35 @@ describe("a file watch with nothing to report", () => {
 		expect(fired).toEqual([`create ${path}`]);
 	});
 
-	it("wakes the process once for all watches, and not at all once none is left", () => {
-		vi.useFakeTimers();
-		try {
-			const checks = [0, 0, 0];
-			const loops = checks.map((_, index) => new FileWatchLoop(() => void checks[index]++));
-			expect(vi.getTimerCount()).toBe(1);
-			loops[1]?.pause();
-			vi.advanceTimersByTime(FILE_MONITOR_POLL_MS * 2);
-			expect(checks).toEqual([2, 0, 2]);
-			for (const loop of loops) loop.stop();
-			expect(vi.getTimerCount()).toBe(0);
-		} finally {
-			vi.useRealTimers();
-		}
+	it("comes to rest again on a file that was replaced by an equal one", async () => {
+		const record = await watching("modify");
+		await poll(record, TWO_SECONDS);
+		const { atimeMs, mtimeMs } = statSync(path);
+		writeFileSync(join(dir, "next"), "before\n");
+		utimesSync(join(dir, "next"), atimeMs / 1000, mtimeMs / 1000);
+		renameSync(join(dir, "next"), path);
+		await poll(record, TWO_SECONDS + 1);
+		opened.files = 0;
+		await poll(record, 5);
+		expect([opened.files, fired, settled]).toEqual([0, [], []]);
+	});
+
+	it("proves a watch at rest at once when the file system reports the file", async () => {
+		writeFileSync(path, "before\n");
+		const source = new FileMonitorSource(
+			{ emit: () => {}, emitRaw: () => {}, changed: () => {}, ended: () => {} } as unknown as MonitorSourceHost,
+			undefined,
+		);
+		const options = { description: "probe", path, event: "modify", timeoutMs: 10_000, cwd: dir } as const;
+		const { id } = await source.registerFile(options);
+		const record = source.get(id);
+		if (!record) throw new Error("not registered");
+		record.watch.pause(); // only the reported event may start a check
+		record.sameStatChecks = TWO_SECONDS;
+		opened.files = 0;
+		reported.at(-1)?.("change", "watched.log");
+		await record.checking;
+		expect(opened.files).toBe(1);
+		source.dispose();
 	});
 });
