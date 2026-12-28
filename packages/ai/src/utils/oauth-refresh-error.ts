@@ -19,6 +19,19 @@ export class OAuthTokenEndpointError extends Error {
 	}
 }
 
+/**
+ * OAuth error codes with which a token endpoint refuses the refresh grant itself (RFC 6749
+ * `invalid_grant`, OpenAI's refresh_token_* and `token_revoked`). Besides a token endpoint's 401,
+ * these make a failed refresh a verdict on the account.
+ */
+export const REFUSED_GRANT_CODES: ReadonlySet<string> = new Set([
+	"invalid_grant",
+	"refresh_token_expired",
+	"refresh_token_invalidated",
+	"refresh_token_reused",
+	"token_revoked",
+]);
+
 export type OAuthReauthorizationCode =
 	| "invalid_grant"
 	| "invalid_refresh_token"

@@ -127,6 +127,14 @@ describe("a failed OAuth refresh blocks the account only when the grant itself w
 				refreshFailed(new OAuthTokenEndpointError("token refresh failed", 401, { oauthError: "invalid_client" })),
 			FAIL_REQUEST,
 		],
+		[
+			"xAI 400 invalid_grant carried as the error's OAuth code",
+			() =>
+				refreshFailed(
+					new OAuthTokenEndpointError("xAI token refresh failed", 400, { oauthError: "invalid_grant" }),
+				),
+			SIGN_IN,
+		],
 		// Kimi's refresh decides the refusal itself and throws prose with no OAuth JSON
 		// ("Kimi Code token refresh unauthorized (status N): <description>"), carrying the facts on the error.
 		[

@@ -1,7 +1,7 @@
 import { operationSignal, raceWithAbortSignal } from "../utils/abort.ts";
 import { ModelsError } from "../utils/models-error.ts";
 import { captureOAuthRefreshes } from "./oauth-refresh.ts";
-import { listSlots, projectSlot, type PooledCredential } from "./pool/slots.ts";
+import { listSlots, projectSlot, type PooledCredential, withoutPendingRefresh } from "./pool/slots.ts";
 import type {
 	AuthOperationOptions,
 	Credential,
@@ -106,7 +106,7 @@ export async function revokeStoredOAuth(
 					next = { ...next, ...active, signedOut: false };
 				}
 			}
-			return next;
+			return slots.reduce<PooledCredential>((result, slot) => withoutPendingRefresh(result, slot.name), next);
 		})
 		.finally(() => {
 			// Include exchanges admitted until the store publishes the cleared slot.

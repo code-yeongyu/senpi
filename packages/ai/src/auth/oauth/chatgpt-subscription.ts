@@ -106,9 +106,19 @@ async function fetchWithLoginCancellation(input: string, init: RequestInit): Pro
 async function readTokenResponse(response: Response, operation: TokenOperation): Promise<OAuthToken> {
 	if (!response.ok) {
 		const text = await response.text().catch(() => "");
+		let oauthError: string | undefined;
+		try {
+			const body: unknown = JSON.parse(text);
+			const error: unknown = body && typeof body === "object" && "error" in body ? body.error : undefined;
+			const code = error && typeof error === "object" && "code" in error ? error.code : error;
+			if (typeof code === "string") oauthError = code;
+		} catch {
+			// A proxy error page has an HTTP status but no grant verdict.
+		}
 		throw new OAuthTokenEndpointError(
 			`ChatGPT Subscription token ${operation} failed (${response.status}): ${text || response.statusText}`,
 			response.status,
+			{ oauthError },
 		);
 	}
 

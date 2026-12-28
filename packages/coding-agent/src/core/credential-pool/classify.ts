@@ -5,6 +5,7 @@ import { ModelsError } from "@earendil-works/pi-ai/utils/models-error";
 import {
 	isOAuthRefreshUnavailableError,
 	OAuthTokenEndpointError,
+	REFUSED_GRANT_CODES,
 } from "@earendil-works/pi-ai/utils/oauth-refresh-error";
 import { getOverflowPatterns } from "@earendil-works/pi-ai/utils/overflow";
 import { extract429RetryAfterMs, parseRetryAfterMsMarker } from "@earendil-works/pi-ai/utils/retry-hint";
@@ -95,16 +96,6 @@ const INVALID_KEY_TEXT = /invalid[ _-]?(?:api[ _-]?)?key|authentication[_ ]?erro
 // never blocks the account.
 const REVOKED_TOKEN_TEXT =
 	/invalidated (?:oauth )?token|(?<!\b(?:session|csrf|xsrf|page|pagination|continuation|cursor|sync|stream|upload|idempotency|request|nonce|state)[ _-])token(?:[ _-](?:invalidated|revoked)|\s(?:has been|was) (?:invalidated|revoked))/i;
-// OAuth error codes with which a token endpoint refuses the refresh grant itself (RFC 6749
-// `invalid_grant`, OpenAI's refresh_token_* and `token_revoked`). Besides a token endpoint's 401,
-// these make a failed refresh a verdict on the account.
-const REFUSED_GRANT_CODES: ReadonlySet<string> = new Set([
-	"invalid_grant",
-	"refresh_token_expired",
-	"refresh_token_invalidated",
-	"refresh_token_reused",
-	"token_revoked",
-]);
 const REFUSED_GRANT_TOKEN =
 	/(?<![a-z_])(invalid_grant|refresh_token_(?:expired|invalidated|reused)|token_revoked)(?![a-z_])/;
 // RFC 6749 section 5.2 codes that name a fault of the client application or of the request itself.

@@ -18,9 +18,21 @@
  */
 
 import { raceWithAbortSignal } from "../utils/abort.ts";
-import { oauthRefreshFailureCause } from "../utils/oauth-refresh-error.ts";
+import {
+	OAuthReauthorizationRequiredError,
+	OAuthTokenEndpointError,
+	oauthRefreshFailureCause,
+	REFUSED_GRANT_CODES,
+} from "../utils/oauth-refresh-error.ts";
 import { compareOAuthAccounts, refreshContinuity } from "./oauth-refresh-continuity.ts";
-import { DEFAULT_SLOT_NAME, findFlatOAuthSlot, mergeRefreshed, mergeRefreshedSlot, projectSlot } from "./pool/slots.ts";
+import {
+	DEFAULT_SLOT_NAME,
+	findFlatOAuthSlot,
+	mergeRefreshed,
+	mergeRefreshedSlot,
+	projectSlot,
+	withoutPendingRefresh,
+} from "./pool/slots.ts";
 import { forgetRefusedRefresh } from "./refused-refresh.ts";
 import type { Credential, CredentialStore, OAuthAuth, OAuthCredential } from "./types.ts";
 
@@ -43,10 +55,33 @@ export interface OAuthRefreshRequest {
 /** The provider rejected or timed out the token exchange. */
 export class OAuthRefreshExchangeError extends Error {
 	constructor(cause: unknown) {
-		super("OAuth token exchange failed", { cause });
+		super(cause instanceof InterruptedRefreshError ? cause.message : "OAuth token exchange failed", { cause });
 		this.name = "OAuthRefreshExchangeError";
 	}
 }
+
+class InterruptedRefreshError extends OAuthReauthorizationRequiredError {
+	constructor(provider: string, account: string) {
+		super("invalid_grant", 400);
+		this.message = `${provider} account ${account}: sign-in refused after its renewal was interrupted. Run /login ${provider}.`;
+	}
+}
+
+/** Proof that the grant is dead. A refusal without such a code, a firewall's 403 for example, is not. */
+function grantRefused(error: unknown): boolean {
+	if (error instanceof OAuthReauthorizationRequiredError) return true;
+	if (error instanceof OAuthTokenEndpointError) return REFUSED_GRANT_CODES.has(error.oauthError ?? "");
+	return error instanceof Error && /^invalid_grant(?:$|:)/.test(error.message);
+}
+
+/** `oauthRefreshFailureCause` of a request that never reached the token endpoint, so the grant is unused. */
+const NEVER_SENT: ReadonlySet<string | undefined> = new Set([
+	"connection_refused",
+	"enotfound",
+	"eai_again",
+	"failedtoopensocket",
+	"und_err_connect_timeout",
+]);
 
 /** The credential store failed to read or write around the exchange. */
 export class OAuthRefreshStoreError extends Error {
@@ -271,11 +306,65 @@ async function exchangeAndStore(
 			: { name: initialFlatSlot.name, access: initialFlatSlot.access, refresh: initialFlatSlot.refresh };
 	const initialFlat = latest?.type === "oauth" ? { access: latest.access, refresh: latest.refresh } : undefined;
 
+	const account = slotName ?? initialFlatSlot?.name ?? DEFAULT_SLOT_NAME;
+	let interrupted = false;
+	if (credentials.withRefreshLock) {
+		// A login can replace the same slot, and older writers may copy metadata. Bind the mark to this grant.
+		const mark = await refreshContinuity(current, current);
+		await credentials.modify(
+			providerId,
+			async (stored) => {
+				const slot = view(stored);
+				if (stored?.type !== "oauth" || !slot || slot.refresh !== current.refresh || slot.access !== current.access)
+					throw new OAuthRefreshAccountChangedError(providerId);
+				const marks = stored.pendingOAuthRefresh;
+				interrupted = marks?.[account] === mark;
+				if (interrupted || !current.refresh) return undefined;
+				return { ...stored, pendingOAuthRefresh: { ...marks, [account]: mark } };
+			},
+			{ signal },
+		);
+	}
+	if (interrupted && !current.refresh) {
+		throw new OAuthRefreshExchangeError(new InterruptedRefreshError(providerId, account));
+	}
+	const completed = (credential: Credential) => withoutPendingRefresh(credential, account);
 	let refreshed: Credential;
+	let sent = false;
 	try {
+		signal.throwIfAborted();
 		const exchangeSignal = AbortSignal.any([signal, AbortSignal.timeout(DEFAULT_OAUTH_REFRESH_TIMEOUT_MS)]);
+		sent = true;
 		refreshed = await oauth.refresh(current, exchangeSignal);
 	} catch (error) {
+		if (interrupted && grantRefused(error)) {
+			// Without the lock another holder may be saving its reply right now.
+			signal.throwIfAborted();
+			const failure = new InterruptedRefreshError(providerId, account);
+			await forgetRefusedRefresh(credentials, providerId, slotName, current, view, failure, account);
+			const saved = await credentials.read(providerId).catch(() => undefined);
+			const live = view(saved);
+			if (live?.refresh && live.refresh !== current.refresh && !request.isStale(live)) {
+				await assertAccountContinuity(providerId, current, live, oauth.accountIdentity);
+				return saved; // signed in again meanwhile
+			}
+			throw new OAuthRefreshExchangeError(failure);
+		}
+		// Without an answer (abort, timeout, lost connection) the provider may have rotated the grant: keep the mark.
+		const answered = error instanceof OAuthTokenEndpointError || grantRefused(error);
+		const settled =
+			!sent ||
+			NEVER_SENT.has(oauthRefreshFailureCause(error)) ||
+			(answered && (signal.aborted || !(error instanceof OAuthReauthorizationRequiredError)));
+		if (credentials.withRefreshLock && !interrupted && settled) {
+			try {
+				await credentials.modify(providerId, async (stored) =>
+					stored && view(stored)?.refresh === current.refresh ? completed(stored) : undefined,
+				);
+			} catch {
+				// A failed cleanup leaves the grant unresolved. Report the original exchange failure.
+			}
+		}
 		signal.throwIfAborted();
 		const causeClass = oauthRefreshFailureCause(error);
 		if (causeClass !== undefined) {
@@ -328,12 +417,12 @@ async function exchangeAndStore(
 				if (Array.isArray(stored.accounts) && stored.accounts.length > 0 && !unchanged) {
 					reconciliationLost = true;
 				}
-				return mergeRefreshed(stored, refreshed, unchanged ? matched : null);
+				return completed(mergeRefreshed(stored, refreshed, unchanged ? matched : null));
 			}
 			const flatUnchanged =
 				initialFlat !== undefined && stored.access === initialFlat.access && stored.refresh === initialFlat.refresh;
 			const matchedFlat = flatUnchanged ? findFlatOAuthSlot(stored, oauth.accountIdentity) : undefined;
-			return mergeRefreshedSlot(stored, slotName, refreshed, matchedFlat ?? null);
+			return completed(mergeRefreshedSlot(stored, slotName, refreshed, matchedFlat ?? null));
 		});
 	} catch (error) {
 		throw new OAuthRefreshStoreError(error);

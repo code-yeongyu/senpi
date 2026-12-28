@@ -15,6 +15,7 @@ describe("stored credential fields", () => {
 		["oauth", "idToken", "device-only"],
 		["oauth", "scopes", "device-only"],
 		["oauth", "refreshContinuity", "device-only"],
+		["oauth", "pendingOAuthRefresh", "device-only"],
 		["oauth", "planUsageEnabled", "public"],
 		["oauth", "route", "public"],
 	] as const)("%s.%s is %s", (type, key, expected) => {
@@ -75,6 +76,7 @@ describe("credentialDeviceReasons", () => {
 	it.each([
 		["a plain api key", { type: "api_key", key: "k", env: {}, loginId: "l" }],
 		["a plain OAuth token", { type: "oauth", access: "a", refresh: "r", expires: 1, scopes: ["s"] }],
+		["a pending renewal", { type: "oauth", pendingOAuthRefresh: { default: "fingerprint" } }],
 		[
 			"a pool without env",
 			{ type: "api_key", accounts: [{ name: "a", key: "k", displayName: "me@x.test" }], order: ["a"] },

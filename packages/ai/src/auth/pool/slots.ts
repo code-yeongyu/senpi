@@ -255,6 +255,19 @@ export function findSlot(credential: PooledCredential | undefined, name: string)
 	return listSlots(credential).find((slot) => slot.name === name);
 }
 
+export function withoutPendingRefresh(credential: PooledCredential, name: string): PooledCredential {
+	if (
+		credential.type !== "oauth" ||
+		!credential.pendingOAuthRefresh ||
+		!Object.hasOwn(credential.pendingOAuthRefresh, name)
+	)
+		return credential;
+	const { pendingOAuthRefresh, ...rest } = credential;
+	const remaining = { ...pendingOAuthRefresh };
+	delete remaining[name];
+	return Object.keys(remaining).length ? { ...rest, pendingOAuthRefresh: remaining } : rest;
+}
+
 function sameSiwcRegistration(credential: OAuthCredential, slot: CredentialSlot): boolean {
 	return (
 		credential.route === "siwc" &&
@@ -315,7 +328,10 @@ export function upsertSlot(credential: PooledCredential | undefined, slot: Crede
 		index >= 0
 			? existing.map((candidate) => (candidate.name === slot.name ? { ...candidate, ...slot } : candidate))
 			: [...existing, slot];
-	return { ...base, accounts };
+	const previous = existing[index];
+	const changed =
+		previous && (previous.access !== accounts[index].access || previous.refresh !== accounts[index].refresh);
+	return { ...(changed ? withoutPendingRefresh(base, slot.name) : base), accounts };
 }
 
 /** Whether the flat top-level fields are this slot's material rather than a sibling's. */
@@ -357,7 +373,7 @@ export function removeSlot(credential: PooledCredential | undefined, name: strin
 	if (accounts.length === 0) return undefined;
 	const reprojected =
 		removed && slotMirrorsFlat(credential, removed) ? projectFlatFields(credential, accounts[0]) : credential;
-	const next: PooledCredential = { ...reprojected, accounts };
+	const next: PooledCredential = { ...withoutPendingRefresh(reprojected, name), accounts };
 	if (next.pinned === name) delete next.pinned;
 	return next;
 }
@@ -380,8 +396,9 @@ export function projectSlot(credential: PooledCredential | undefined, name: stri
 	const env = slot.env === undefined ? {} : { env: slot.env };
 	if (flat.type === "oauth") {
 		if (slot.access === undefined || slot.refresh === undefined || slot.expires === undefined) return undefined;
+		const { pendingOAuthRefresh: _marks, ...registration } = flat;
 		return withOAuthAccountFields(
-			{ ...flat, access: slot.access, refresh: slot.refresh, expires: slot.expires, ...env },
+			{ ...registration, access: slot.access, refresh: slot.refresh, expires: slot.expires, ...env },
 			slot,
 		);
 	}
@@ -439,16 +456,18 @@ function mergeProvidedPool(
 	provided: readonly CredentialSlot[],
 ): PooledCredential {
 	const providedByName = new Map(provided.map((slot) => [slot.name, slot]));
-	let refreshed = false;
+	let base = current;
 	const merged = existing.map((slot) => {
 		const candidate = providedByName.get(slot.name);
 		if (!candidate || !hasNewerMaterial(candidate, slot)) return slot;
-		refreshed = true;
+		base = withoutPendingRefresh(base, slot.name);
 		return candidate;
 	});
 	const known = new Set(existing.map((slot) => slot.name));
 	const added = provided.filter((slot) => !known.has(slot.name));
-	return added.length === 0 && !refreshed ? current : { ...current, accounts: [...merged, ...added] };
+	return added.length === 0 && merged.every((slot, index) => slot === existing[index])
+		? current
+		: { ...base, accounts: [...merged, ...added] };
 }
 
 function hasNewerMaterial(candidate: CredentialSlot, stored: CredentialSlot): boolean {
@@ -589,9 +608,9 @@ export function appendLoginSlot(
 			};
 			const next = slotMirrorsFlat(current, matched) ? projectFlatFields(current, replacement) : current;
 			onAllocated?.(matched.name, "replaced");
-			if (!storedAccounts) return next;
+			if (!storedAccounts) return withoutPendingRefresh(next, matched.name);
 			const pooled: PooledCredential = {
-				...next,
+				...withoutPendingRefresh(next, matched.name),
 				accounts: existing.map((slot) => (slot === matched ? replacement : slot)),
 			};
 			return pooled;
@@ -702,7 +721,7 @@ function restoreReauthorizedSlot(
 	const reproject = wholeSignedOut || slotMirrorsFlat(current, target);
 	const next: PooledCredential = { ...(reproject ? projectFlatFields(current, fresh) : current), accounts };
 	if (reproject) Reflect.deleteProperty(next, "signedOut");
-	return next;
+	return withoutPendingRefresh(next, target.name);
 }
 
 /**
@@ -766,7 +785,7 @@ function replaceSameAccount(
 		next.order = order.filter((name, index) => order.indexOf(name) === index);
 	}
 	onAllocated?.(kept.name, "replaced");
-	return next;
+	return matches.reduce((result, slot) => withoutPendingRefresh(result, slot.name), next);
 }
 
 /**
