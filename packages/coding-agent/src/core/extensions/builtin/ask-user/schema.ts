@@ -51,12 +51,10 @@ function readWaitFlag(variant: AskUserVariant, args: Record<string, unknown>): b
 export function withPresentNames(variant: AskUserVariant, args: Record<string, unknown>): Record<string, unknown> {
 	if (args.required === undefined) return args;
 	const { required, ...rest } = args;
-	return { [ANSWER_REQUIRED[variant]]: required, ...rest };
-}
-
-/** Whether the call says that an action depends on the answer. */
-export function answerRequired(variant: AskUserVariant, args: Record<string, unknown>): boolean {
-	return withPresentNames(variant, args)[ANSWER_REQUIRED[variant]] === true;
+	// Whichever name says that an action depends on the answer, it does.
+	return required === true
+		? { ...rest, [ANSWER_REQUIRED[variant]]: true }
+		: { [ANSWER_REQUIRED[variant]]: required, ...rest };
 }
 
 function parseOptions(

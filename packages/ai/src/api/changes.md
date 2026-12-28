@@ -1,3 +1,22 @@
+## 2026-12-28 - A content filter stop is marked as a refusal on every route (senpi#9570)
+
+### What changed
+
+- `packages/ai/src/api/openai-completions.ts`, `openai-responses-shared.ts`, `google-generative-ai.ts`, `google-vertex.ts`, `bedrock-converse-stream.ts`: a stop reason that names the provider's policy sets `stopDetails: { type: "refusal" }`.
+- `packages/ai/src/utils/stop-details.ts`: `policyStopDetails()` holds those stop reasons. `isClassifierRefusal()` also reads them from a recorded message, so older sessions recover.
+
+### Why
+
+- Only the Anthropic routes marked a refusal. On the others the turn moved to a fallback model and the refused input stayed in the conversation.
+
+### Why an extension could not handle it
+
+- The stop reason is mapped inside the provider adapters.
+
+### Expected merge conflict zones
+
+- LOW: the lines that set `rawStopReason` in each adapter.
+
 ## 2026-12-25 - Bundled providers are registered as loaders (senpi#9887)
 
 ### What changed

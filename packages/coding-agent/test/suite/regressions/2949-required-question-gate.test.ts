@@ -141,6 +141,14 @@ describe("senpi#2949 a question that gates an action", () => {
 		},
 	);
 
+	it("gates the action when either name says so", () => {
+		for (const flags of [
+			{ required: true, answerRequired: false },
+			{ required: false, answerRequired: true },
+		])
+			expect(toCanonical("claude", { ...CLAUDE_ARGS, ...flags }).required).toBe(true);
+	});
+
 	it("leaves the flag out of a request that does not set it, and refuses one that is not a boolean", () => {
 		expect("required" in toCanonical("codex", CODEX_ARGS)).toBe(false);
 		for (const name of ["required", "answerRequired"])
