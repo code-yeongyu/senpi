@@ -25,6 +25,10 @@ on:
         type: string
         default: ''
 
+# What a job gets that names nothing itself; a job that needs more says so.
+permissions:
+  contents: read
+
 # A pull request has one run group (its ref is refs/pull/<n>/merge): a push or restack cancels the run it
 # supersedes. A main push gets its own group per commit, so its run never waits behind another main run and is
 # never cancelled or replaced by a later merge: every main commit ends with its own "Check and test" result, which
