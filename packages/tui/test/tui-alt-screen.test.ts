@@ -19,6 +19,7 @@ import {
 	encodeKitty,
 	hyperlink,
 	registerKittyImageMetadata,
+	renderImage,
 	resetCapabilitiesCache,
 	setCapabilities,
 } from "../src/terminal-image.ts";
@@ -56,6 +57,14 @@ class InputOverlay {
 
 class RecordingTerminal extends VirtualTerminal {
 	readonly events: Array<{ type: "write"; data: string } | { type: "start" } | { type: "stop" }> = [];
+	private awaited: { readonly text: string; readonly found: () => void } | undefined;
+
+	/** Settles on the next write that contains `text`. */
+	nextWriteWith(text: string): Promise<void> {
+		return new Promise((resolve) => {
+			this.awaited = { text, found: resolve };
+		});
+	}
 
 	override start(onInput: (data: string) => void, onResize: () => void): void {
 		this.events.push({ type: "start" });
@@ -65,6 +74,11 @@ class RecordingTerminal extends VirtualTerminal {
 	override write(data: string): void {
 		this.events.push({ type: "write", data });
 		super.write(data);
+		if (this.awaited && data.includes(this.awaited.text)) {
+			const { found } = this.awaited;
+			this.awaited = undefined;
+			found();
+		}
 	}
 
 	override stop(): void {
@@ -1582,7 +1596,7 @@ describe("TuiAltScreen", () => {
 		async function placedById(): Promise<{ terminal: RecordingTerminal; tui: TuiAltScreen; focused: string[] }> {
 			setCapabilities({ images: "kitty", trueColor: true, hyperlinks: true });
 			const terminal = new RecordingTerminal(20, 1);
-			const tui = new TuiAltScreen(terminal);
+			const tui = new TuiAltScreen(terminal, false, undefined, { imageSettleMs: 0 });
 			const imageLine = encodeKitty("AAAA", { columns: 2, rows: 1, imageId, moveCursor: false });
 			registerKittyImageMetadata({ imageId, columns: 2, rows: 1, widthPx: 100, heightPx: 50 });
 			const focused: string[] = [];
@@ -1661,11 +1675,121 @@ describe("TuiAltScreen", () => {
 		});
 	});
 
+	describe("an image the reader scrolls to", () => {
+		const imageId = 888;
+		const writesSince = (terminal: RecordingTerminal, from: number): string =>
+			terminal.events
+				.slice(from)
+				.filter((event): event is { type: "write"; data: string } => event.type === "write")
+				.map((event) => event.data)
+				.join("");
+		const imageLine = (): string => {
+			registerKittyImageMetadata({ imageId, columns: 18, rows: 1, widthPx: 100, heightPx: 50 });
+			return encodeKitty("AAAA", { columns: 18, rows: 1, imageId, moveCursor: false });
+		};
+
+		it("holds its row under a loading label while the view moves and is sent once it rests", async () => {
+			setCapabilities({ images: "kitty", trueColor: true, hyperlinks: true });
+			try {
+				const terminal = new RecordingTerminal(20, 2);
+				const tui = new TuiAltScreen(terminal);
+				const lines = ["one", "two", "three", imageLine(), "after"];
+				tui.setLayoutRoot(new ScrollView({ render: () => lines, invalidate: () => {} }, { primary: true }));
+				tui.start();
+				await terminal.waitForRender();
+				tui.scrollToTop();
+				await terminal.waitForRender();
+				const eventCount = terminal.events.length;
+				const sent = terminal.nextWriteWith("\x1b_Ga=T");
+
+				tui.scrollBy(2);
+				await terminal.waitForRender();
+
+				const moving = writesSince(terminal, eventCount);
+				assert.ok(!moving.includes("\x1b_Ga=T"), "the image is not sent while the view moves");
+				assert.deepStrictEqual(
+					terminal.getViewport().map((line) => line.trimEnd()),
+					["three", "[Image Loading...]"],
+				);
+
+				await sent;
+				await terminal.flush();
+				assert.deepStrictEqual(
+					terminal.getViewport().map((line) => line.trimEnd()),
+					["three", ""],
+				);
+				tui.stop();
+			} finally {
+				resetCapabilitiesCache();
+			}
+		});
+
+		it("is sent at once when it arrives under a view that follows the end", async () => {
+			setCapabilities({ images: "kitty", trueColor: true, hyperlinks: true });
+			try {
+				const terminal = new RecordingTerminal(20, 2);
+				const tui = new TuiAltScreen(terminal);
+				const lines = ["one", "two", "three"];
+				tui.setLayoutRoot(
+					new ScrollView({ render: () => lines, invalidate: () => {} }, { follow: "end", primary: true }),
+				);
+				tui.start();
+				await terminal.waitForRender();
+				const eventCount = terminal.events.length;
+
+				lines.push(imageLine(), "after");
+				tui.requestRender();
+				await terminal.waitForRender();
+
+				assert.ok(writesSince(terminal, eventCount).includes("\x1b_Ga=T"));
+				tui.stop();
+			} finally {
+				resetCapabilitiesCache();
+			}
+		});
+
+		it("is placed by id, not sent again, when a component renders the same image a second time", async () => {
+			setCapabilities({ images: "kitty", trueColor: true, hyperlinks: true });
+			try {
+				const terminal = new RecordingTerminal(20, 1);
+				const tui = new TuiAltScreen(terminal, false, undefined, { imageSettleMs: 0 });
+				const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/a9sAAAAASUVORK5CYII=";
+				// A card released by the transcript builds its image again from the same data, under the same id.
+				const again = (): string[] => {
+					const image = renderImage(
+						png,
+						{ widthPx: 1, heightPx: 1 },
+						{ maxWidthCells: 2, imageId, moveCursor: false },
+					);
+					return [image?.sequence ?? "", "after"];
+				};
+				tui.setLayoutRoot(new ScrollView({ render: again, invalidate: () => {} }, { primary: true }));
+				tui.start();
+				await terminal.waitForRender();
+				assert.ok(writesSince(terminal, 0).includes("\x1b_Ga=T"));
+				const eventCount = terminal.events.length;
+
+				tui.scrollBy(1);
+				await terminal.waitForRender();
+				tui.scrollBy(-1);
+				await terminal.waitForRender();
+
+				const back = writesSince(terminal, eventCount);
+				assert.ok(back.includes("\x1b_Ga=p,q=1,"));
+				assert.ok(!back.includes("\x1b_Ga=T"));
+				tui.stop();
+			} finally {
+				resetCapabilitiesCache();
+			}
+		});
+	});
+
 	it("evicts the least recently visible Kitty image when the cache is full", async () => {
 		setCapabilities({ images: "kitty", trueColor: true, hyperlinks: true });
 		try {
 			const terminal = new RecordingTerminal(20, 1);
-			const tui = new TuiAltScreen(terminal);
+			// Every image is sent in the frame that first shows it, so each scroll step counts one upload.
+			const tui = new TuiAltScreen(terminal, false, undefined, { imageSettleMs: 0 });
 			const firstImageId = 500;
 			const imageLines = Array.from({ length: 18 }, (_, index) => {
 				const imageId = firstImageId + index;

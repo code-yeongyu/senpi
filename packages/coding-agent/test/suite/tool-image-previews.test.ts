@@ -91,8 +91,11 @@ describe("the images of a tool card", () => {
 		await ready;
 		const shown = images.render(100);
 
-		// Then: the rows it held are the rows the picture takes, and the terminal gets 960 pixels instead of 2400
+		// Then: the rows it held, under a loading label, are the rows the picture takes, and the terminal gets 960 pixels
+		// instead of 2400
+		const labelled = (lines: readonly string[]) => lines.filter((line) => line.includes("[Image Loading...]")).length;
 		expect(transmittedPng(held)).toBeUndefined();
+		expect({ held: labelled(held), shown: labelled(shown) }).toEqual({ held: 1, shown: 0 });
 		expect(shown).toHaveLength(held.length);
 		expect(pixels(transmittedPng(shown))).toEqual({ width: 960, height: 600 });
 		images.dispose();

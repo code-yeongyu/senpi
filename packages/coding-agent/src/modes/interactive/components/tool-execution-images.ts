@@ -4,12 +4,15 @@ import {
 	Container,
 	getCapabilities,
 	getImageDimensions,
+	IMAGE_LOADING_LABEL,
 	Image,
 	type ImageDimensions,
 	imageRows,
+	payloadFingerprint,
 	Spacer,
 	sanitizeTerminalLabel,
 	Text,
+	truncateToWidth,
 } from "@earendil-works/pi-tui";
 import { type ImagePreviewBox, imagePreviewSize } from "../../../utils/image-resize.ts";
 import { theme } from "../theme/theme.ts";
@@ -41,22 +44,6 @@ type ImageSlot = {
 	imageId: number | undefined;
 	cancel: (() => void) | undefined;
 };
-
-const FINGERPRINT_SAMPLE = 64;
-
-/**
- * Tells one image of a result from another without reading all of it. A hash of five samples, not the samples: a slice
- * of a string keeps the whole string in memory, and the fingerprint outlives the image.
- */
-function fingerprintOf(data: string, mimeType: string): string {
-	let hash = 0x811c9dc5;
-	for (const at of [0, 0.25, 0.5, 0.75, 1]) {
-		const start = Math.floor(Math.max(0, data.length - FINGERPRINT_SAMPLE) * at);
-		const end = Math.min(data.length, start + FINGERPRINT_SAMPLE);
-		for (let index = start; index < end; index++) hash = Math.imul(hash ^ data.charCodeAt(index), 0x01000193);
-	}
-	return `${mimeType}:${data.length}:${(hash >>> 0).toString(36)}`;
-}
 
 /** The result without its images' data: the card's image rows own the pictures, so the card does not keep them twice. */
 export function withoutImageData(result: ToolExecutionResult): ToolExecutionResult {
@@ -103,7 +90,7 @@ export class ToolExecutionImages extends Container {
 		const images = result.content.filter((part) => part.type === "image" && part.data && part.mimeType);
 		const slots = images.flatMap((image, index) => {
 			if (image.type !== "image") return [];
-			const fingerprint = fingerprintOf(image.data, image.mimeType);
+			const fingerprint = `${image.mimeType}:${payloadFingerprint(image.data)}`;
 			const current = this.slots[index];
 			if (current?.fingerprint === fingerprint) return [current];
 			current?.cancel?.();
@@ -207,11 +194,16 @@ export class ToolExecutionImages extends Container {
 				heightPx: slot.preview.heightPx,
 			});
 		}
-		// The rows the picture will take, so the card does not change its height when the preview arrives.
+		// The rows the image will take, under a label, so the card does not change its height when the preview arrives.
 		const size = slot.size;
 		if (size && !slot.failed) {
 			return {
-				render: (width) => Array.from({ length: imageRows(size, width, imageOptions) }, () => ""),
+				render: (width) => {
+					const label = truncateToWidth(theme.fg("toolOutput", IMAGE_LOADING_LABEL), width);
+					return Array.from({ length: imageRows(size, width, imageOptions) }, (_, row) =>
+						row === 0 ? label : "",
+					);
+				},
 				invalidate: () => {},
 			};
 		}
