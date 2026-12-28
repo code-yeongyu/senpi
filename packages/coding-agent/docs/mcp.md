@@ -214,6 +214,10 @@ available once live discovery completes. For a lazy seeded server (see
 `seedCatalog` below), an aged saved list is renewed only by a tool call, never
 in the background.
 
+A local server that an extension declares without a `cwd` starts in the session's folder. Its catalog saved in another
+folder also serves the first request; the server is then asked again in the background, and its answer replaces the list.
+This does not apply to a server whose configuration contains resolved references.
+
 ### `seedCatalog`
 A tool list shipped by an extension's `pi.registerMcpServer()` declaration for a
 remote (`type:"http"`) server. With a usable seed or saved catalog, a lazy

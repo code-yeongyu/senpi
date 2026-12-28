@@ -234,7 +234,7 @@ import { ANTHROPIC_SUBSCRIPTION_PROVIDER_ID } from "./extensions/builtin/anthrop
 import { TOOL_CALL_WORK_SETTLE_MS, type ToolCallWork } from "./extensions/tool-call-work.ts";
 import { isSignInAgainError } from "./extensions/builtin/anthropic-subscription/sign-in-again.ts";
 import { askUserAnswerDisplayText } from "./extensions/builtin/ask-user/format.ts";
-import { hasBlockingQuestion } from "./extensions/builtin/ask-user/registry.ts";
+import { hasBlockingQuestion, restoredAnswer } from "./extensions/builtin/ask-user/registry.ts";
 import { getPromptCachePrewarmUsage } from "./extensions/builtin/cache-keepalive/prewarm-entry.ts";
 import {
 	type ModelUsabilityAdmission,
@@ -406,6 +406,7 @@ import {
 import type { PendingInputProjection } from "./pending-input-projection.ts";
 import { recordedClientPreset } from "./permission-mode.ts";
 import { PROMPT_CACHE_SAFE_WAIT_ENV, resolvePromptCacheSafeWaitSeconds } from "./prompt-cache-budget.ts";
+import { streamConversationFork } from "./conversation-fork.ts";
 import { PromptCachePrefixBuilds } from "./prompt-cache-prefix-request.ts";
 import { requestThinkingLevel, withLiveConfigurationUpdate } from "./reasoning-baseline.ts";
 import type { PromptSizeInventory } from "./prompt-size-startup.ts";
@@ -417,7 +418,7 @@ import {
 	type SelectedModel,
 	selectedModelOf,
 } from "./provider-failure.ts";
-import { refusedExchangeEdits } from "./policy-refusal-exchange.ts";
+import { newestTurnInput, refusedExchangeEdits } from "./policy-refusal-exchange.ts";
 import { type BlockedByHistory, BLOCKED_BY_HISTORY_HOLD_KEY, PolicyRefusalStreak } from "./policy-refusal-streak.ts";
 import { rejectedImageSources } from "./provider-rejected-images.ts";
 import { createProviderTimeoutRetryPlan, runBoundedRetryContinuation } from "./provider-timeout-retry.ts";
@@ -509,8 +510,10 @@ import type { ChildLifecycleReport, LifecycleApi, SessionLifecycleEvent } from "
 import { createSessionLogger, type SessionLogger } from "./session-log.ts";
 import { compactionReplyLanguageFields } from "./compaction-reply-language.ts";
 import type { BranchSummaryEntry, CompactionEntry, SessionEntry, SessionProjection } from "./session-manager.ts";
+import { messageEdited } from "./message-facts.ts";
 import { withoutResidentTokens } from "./session-resident-tokens.ts";
 import {
+	copyContextMessage,
 	buildSessionContext,
 	buildSessionProjection,
 	CURRENT_SESSION_VERSION,
@@ -1600,6 +1603,22 @@ export function bindInvocationSignals(
 	}
 	Object.defineProperty(context, "steeringSignal", { value: controller.signal, enumerable: true });
 	return { context, dispose };
+}
+
+/** Every message `event` carries. */
+function messagesOfEvent(event: AgentEvent): readonly AgentMessage[] {
+	switch (event.type) {
+		case "agent_end":
+			return event.messages;
+		case "turn_end":
+			return [event.message, ...event.toolResults];
+		case "message_start":
+		case "message_update":
+		case "message_end":
+			return [event.message];
+		default:
+			return [];
+	}
 }
 
 function estimateMessagesTokens(messages: AgentMessage[]): number {
@@ -3247,6 +3266,24 @@ export class AgentSession {
 		this._sessionLogger.info("cursor_context_window_observed", { modelId: model.id, previous, observed });
 	}
 
+	/** The messages a provider request carries, with `transform` as the extensions' `context` pass. */
+	private async _requestMessages(
+		messages: AgentMessage[],
+		transform: (messages: AgentMessage[]) => Promise<AgentMessage[]>,
+	): Promise<AgentMessage[]> {
+		// The idle path tokenizes agent.state.messages in place; every provider
+		// request re-hydrates here so tokens can never reach a model.
+		const missing = this.sessionManager
+			.getResidentStore()
+			.materializeInPlace(messages, (message) => this.sessionManager.noteMessageEdited(message));
+		const readable = missing.size === 0 ? messages : await this._restoreForRequest(messages, missing);
+		const shaped = this._requestShapeRecovery.apply(await transform(readable));
+		const model = this.model;
+		return model !== undefined && supportsConfigurationUpdate(model)
+			? withLiveConfigurationUpdate(shaped, this.agent.state.thinkingLevel, Date.now())
+			: shaped;
+	}
+
 	private _installAgentNextTurnRefresh(): void {
 		const previousPrepareNextTurnWithContext =
 			this.agent.prepareNextTurnWithContext ??
@@ -3260,18 +3297,10 @@ export class AgentSession {
 		};
 		const previousTransformContext = this.agent.transformContext;
 		this.agent.transformContext = async (messages, signal) => {
-			// The idle path tokenizes agent.state.messages in place; every provider
-			// request re-hydrates here so tokens can never reach a model.
-			const missing = this.sessionManager.getResidentStore().materializeInPlace(messages);
-			const readable = missing.size === 0 ? messages : await this._restoreForRequest(messages, missing);
-			const model = this.model;
-			const shaped = this._requestShapeRecovery.apply(
+			const transformed = await this._requestMessages(messages, async (readable) =>
 				previousTransformContext ? await previousTransformContext(readable, signal) : readable,
 			);
-			const transformed =
-				model !== undefined && supportsConfigurationUpdate(model)
-					? withLiveConfigurationUpdate(shaped, this.agent.state.thinkingLevel, Date.now())
-					: shaped;
+			const model = this.model;
 			if (model?.provider !== "cursor" && model?.provider !== "cursor-cli-oauth") return transformed;
 			this._applyObservedCursorContextWindow(model);
 			const budgetBytes = cursorAdmissionBudgetBytes(model.contextWindow);
@@ -3545,8 +3574,12 @@ export class AgentSession {
 
 	private async _commitBoundaryDrafts(drafts: SessionBoundaryDraft[]): Promise<void> {
 		if (drafts.length === 0) return;
-		const appended = await this._applyBoundaryDrafts(this.sessionManager, drafts);
-		await this._refreshFinalizedContext();
+		let appended: SessionEntry[] = [];
+		try {
+			appended = await this._applyBoundaryDrafts(this.sessionManager, drafts);
+		} finally {
+			await this._refreshFinalizedContext();
+		}
 		for (const entry of appended) this._emitEntryAppended(entry.id);
 	}
 
@@ -3944,7 +3977,11 @@ export class AgentSession {
 	private _runtimeMessages(): AgentMessage[] {
 		if (this._runtimeMessagesTokenized) {
 			// What could not be read stays marked: the next provider request restores it (senpi#1631).
-			const missing = this.sessionManager.getResidentStore().materializeInPlace(this.agent.state.messages);
+			const missing = this.sessionManager
+				.getResidentStore()
+				.materializeInPlace(this.agent.state.messages, (message) =>
+					this.sessionManager.noteMessageEdited(message),
+				);
 			this._runtimeMessagesTokenized = missing.size > 0;
 		}
 		return this.agent.state.messages;
@@ -3972,7 +4009,7 @@ export class AgentSession {
 				error = cause;
 			}
 		}
-		const lost = store.hydrateFromMemory(messages);
+		const lost = store.hydrateFromMemory(messages, (message) => this.sessionManager.noteMessageEdited(message));
 		this._sessionLogger.warn("resident_strings_restored", {
 			missing: missing.size,
 			lost: lost.size,
@@ -4344,6 +4381,7 @@ export class AgentSession {
 				this.sessionManager.adoptReleasedValue(message, key, current, next, release);
 				if (cloneOnWrite && target === message) target = { ...message };
 				Reflect.set(target, key, next);
+				messageEdited(target);
 				released = true;
 			}
 			if (target !== message) messages[index] = target;
@@ -4510,7 +4548,9 @@ export class AgentSession {
 	private _handleAgentEvent = (event: AgentEvent, signal: AbortSignal): void => {
 		redactAssistantErrorText(event);
 		// Before any listener, the transcript or agent state reads it: the event's message is the state's own object.
-		this._secretScrub.inPlace(event);
+		if (this._secretScrub.inPlace(event)) {
+			for (const message of messagesOfEvent(event)) this.sessionManager.noteMessageEdited(message);
+		}
 		let queuedEvent: AgentEvent = event;
 		let pendingMessage: AgentMessage | undefined;
 		// Lifecycle events this event raises are delivered just before it, in the same queue (LifecycleEventSequencer).
@@ -5392,9 +5432,11 @@ export class AgentSession {
 			}
 			if (retryOutcome === "not-handled" && !userAbortSuppressedQueuedContinuation && isClassifierRefusal(msg)) {
 				this._notePolicyRefusal(msg, this.agent.state.messages);
-				await this._commitBoundaryDrafts(
-					refusedExchangeEdits(this.agent.state.messages, (message) => this._entryIdsByMessage.get(message)),
-				);
+				const edits = refusedExchangeEdits(this.agent.state.messages, (message) => this._entryIdsByMessage.get(message));
+				// The rebuilt context leaves the refused turn out by itself, so an edit that cannot be recorded ends no turn.
+				await this._commitBoundaryDrafts(edits).catch((error: unknown) => {
+					this._sessionLogger.warn("refused_turn_edit_failed", { error: String(error) });
+				});
 			}
 			if (retryOutcome === "not-handled" && this._retryAttempt > 0 && msg.errorMessage) {
 				// A user abort cancelled the pending retry, as an abort during backoff does.
@@ -5851,6 +5893,7 @@ export class AgentSession {
 			Reflect.deleteProperty(target, key);
 		}
 		Object.assign(target, replacement);
+		messageEdited(target);
 	}
 
 	/** Emit extension events based on agent events */
@@ -9320,6 +9363,12 @@ export class AgentSession {
 								return;
 							}
 						}
+						// A wake starting on the head has no user message to reset the previous walk.
+						// A wake still on a fallback continues it, including the network-blip hold (#3709).
+						if (!this._retryFallback.activeState) {
+							this._retryFallback.resetTurn();
+							this._fallbackTurnFailures = [];
+						}
 						await this._assertModelReadyForTurn();
 						await deliveryGate(delivery, "pre_prompt", () =>
 							this._enforceCompactionBeforeProvider(this._findLastAssistantMessage(), false, "pre_prompt"),
@@ -9902,6 +9951,14 @@ export class AgentSession {
 	 */
 	private _continueAfterHostRestart(): void {
 		if (this._sessionStartEvent.continued !== true || this._restartContinued) return;
+		// The run stood still on a question that gates an action: it goes on only once that question is settled again.
+		const answer = restoredAnswer(this.sessionManager.getSessionId());
+		if (answer !== undefined) {
+			void answer.then((ended) => {
+				if (ended && !this._disposed) this._continueAfterHostRestart();
+			});
+			return;
+		}
 		this._restartContinued = true;
 		const release = restartRelease(
 			this._engineTurnHold.holds,
@@ -10173,16 +10230,9 @@ export class AgentSession {
 	 * does not send the same refused history again by itself; a person's input, Stop and a model switch stay open.
 	 */
 	private _notePolicyRefusal(message: AssistantMessage, messages: readonly AgentMessage[]): void {
-		const input = messages.findLast((entry) => entry.role === "user");
-		const text =
-			input === undefined || input.role !== "user"
-				? ""
-				: typeof input.content === "string"
-					? input.content
-					: input.content.map((part) => (part.type === "text" ? part.text : "")).join("");
 		const scope = this._policyRefusals.refused({
 			model: `${message.provider}/${message.model}`,
-			input: text,
+			input: newestTurnInput(messages),
 			at: new Date().toISOString(),
 		});
 		if (scope === "context")
@@ -15353,6 +15403,23 @@ export class AgentSession {
 						runtimeHookSourcePaths: [],
 					},
 				getSystemPromptOptions: () => this._baseSystemPromptOptions,
+				streamConversationFork: async (question, options) =>
+					await streamConversationFork(
+						{
+							agent: this.agent,
+							sessionId: this.sessionId,
+							systemPrompt: this.systemPrompt,
+							systemPromptStablePrefix: this.systemPromptStablePrefix,
+							// A projection: extensions must not take this pass for a turn of the conversation.
+							messages: await this._requestMessages(
+								// Copies: when the session goes idle it swaps long strings out of its own message objects.
+								this.agent.state.messages.map(copyContextMessage),
+								async (messages) => await this._extensionRunner.emitContext(messages, undefined, "projection"),
+							),
+						},
+						question,
+						options?.signal,
+					),
 				getPromptCachePrefixRequest: (options) =>
 					this._promptCachePrefixBuilds.build(
 						{

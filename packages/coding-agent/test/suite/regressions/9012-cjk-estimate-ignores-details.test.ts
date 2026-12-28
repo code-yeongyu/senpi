@@ -2,6 +2,7 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { describe, expect, test } from "vitest";
 import { estimateTokens, findCutPoint } from "../../../src/core/compaction/compaction.ts";
 import { estimateTotalTokens } from "../../../src/core/compaction/overflow-retry.ts";
+import { messageEdited } from "../../../src/core/message-facts.ts";
 import { createCompactionSummaryMessage, createCustomMessage } from "../../../src/core/messages.ts";
 import type { SessionEntry } from "../../../src/core/session-manager.ts";
 
@@ -74,6 +75,7 @@ describe("senpi#9012: CJK wire token estimate ignores non-wire details metadata"
 		};
 		const before = estimateTotalTokens([mutable]);
 		mutable.content = [{ type: "text", text: cjkRun }];
+		messageEdited(mutable);
 		const after = estimateTotalTokens([mutable]);
 		expect(after).toBeGreaterThan(before + 200);
 	});

@@ -1,3 +1,59 @@
+## 2026-12-27 - Terminal leases and reclaim locks compare the kernel start stamp first (senpi#9680)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/terminal/process-identity.ts`: `ownProcessRecord`, `sameRecordedStart` and `sameStartSinceBoot`.
+- `packages/coding-agent/src/core/extensions/builtin/terminal/lease-file.ts`, `packages/coding-agent/src/core/extensions/builtin/terminal/manifest-lease.ts`: records carry `exactStart`, and it decides alone where both sides have one. Records without it are also compared by their start since the boot.
+
+### Why
+
+- The same clock step made a live terminal's lease look abandoned.
+
+### Why an extension could not handle it
+
+- This is the builtin extension that owns the leases.
+
+### Expected merge conflict zones
+
+- LOW: `reclaimLockState` and `classifyLease`.
+
+## 2026-12-27 - Sessions on a shared MCP connection use its one refreshed list (oh-my-openagent#18050)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/mcp/service-tools-changed.ts`: a lease registers the tools from the shared catalog it just read, instead of listing them once more itself.
+
+### Why
+
+- A host with many sessions sent one `tools/list` per session at each refresh, each over its own socket.
+
+### Why an extension could not handle it
+
+- This is the builtin extension that owns the connection.
+
+### Expected merge conflict zones
+
+- LOW: the `collectToolCatalog` call in `refreshMcpToolsOnListChanged`.
+
+## 2026-12-27 - The question tool has no parameter named `required` (senpi#9850)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/ask-user/params.ts`: the parameter is `answerRequired` (Claude form) and `answer_required` (Codex form); `ANSWER_REQUIRED` holds both names.
+- `packages/coding-agent/src/core/extensions/builtin/ask-user/schema.ts`: `withPresentNames` and `answerRequired` read a call under either name. `packages/coding-agent/src/core/extensions/builtin/ask-user/tool.ts` and `packages/coding-agent/src/core/extensions/builtin/ask-user/resume.ts` use them.
+
+### Why
+
+- Kimi K3 takes a property named `required` for the schema's own list and calls the tool with no arguments.
+
+### Why an extension could not handle it
+
+- This is the builtin extension that owns the tool.
+
+### Expected merge conflict zones
+
+- LOW: the last parameter of both forms, and `toCanonical`.
+
 ## 2026-12-14 - Multi-select answers report the user's note beside the picks (senpi#8211)
 
 ### What changed

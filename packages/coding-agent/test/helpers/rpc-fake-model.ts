@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { createServer, type ServerResponse } from "node:http";
 import { listenOnQaPort } from "./qa-port.ts";
 
@@ -17,6 +18,7 @@ export interface FakeModelRequest {
 }
 
 export interface FakeModelServer {
+	/** The server's own base URL. Its path tells this server's clients from a stray one of an earlier server on the port. */
 	readonly origin: string;
 	readonly requests: readonly FakeModelRequest[];
 	/**
@@ -186,7 +188,15 @@ export async function startFakeModelServer(
 	const waiters = new Set<(request: FakeModelRequest) => void>();
 	const held: Array<() => void> = [];
 	let holding = options.holdOnLastMessage !== undefined || options.holdWhen !== undefined;
+	const path = `/${randomUUID()}`;
 	const server = createServer((req, res) => {
+		// A closed server's port can be handed to the next one while a client still retries there (senpi#3781).
+		if (!req.url?.startsWith(`${path}/`)) {
+			req.resume();
+			res.writeHead(404).end();
+			return;
+		}
+		const url = req.url.slice(path.length);
 		const chunks: Buffer[] = [];
 		req.on("data", (chunk: Buffer) => {
 			chunks.push(chunk);
@@ -197,7 +207,7 @@ export async function startFakeModelServer(
 			const model = isRecord(body) && typeof body.model === "string" ? body.model : undefined;
 			const text = requestText(body);
 			const request: FakeModelRequest = {
-				url: req.url,
+				url,
 				model,
 				apiKeyHeader: typeof req.headers["x-api-key"] === "string" ? req.headers["x-api-key"] : undefined,
 				text,
@@ -206,7 +216,7 @@ export async function startFakeModelServer(
 			};
 			requests.push(request);
 			for (const waiter of waiters) waiter(request);
-			if (req.url?.includes("/messages")) {
+			if (url.includes("/messages")) {
 				if (
 					holding &&
 					((options.holdOnLastMessage !== undefined && latestText(body).includes(options.holdOnLastMessage)) ||
@@ -243,13 +253,13 @@ export async function startFakeModelServer(
 				return;
 			}
 			res.writeHead(404, { "content-type": "application/json" });
-			res.end(JSON.stringify({ error: { message: `no route: ${req.method ?? "GET"} ${req.url ?? "/"}` } }));
+			res.end(JSON.stringify({ error: { message: `no route: ${req.method ?? "GET"} ${url}` } }));
 		});
 	});
 
 	const port = await listenOnQaPort(server, 18998);
 	return {
-		origin: `http://127.0.0.1:${port}`,
+		origin: `http://127.0.0.1:${port}${path}`,
 		requests,
 		waitForRequest: (match, timeoutMs, signal) => {
 			const seen = requests.find((request, index) => match(request, index));

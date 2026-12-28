@@ -1,3 +1,178 @@
+## 2026-12-28 - `host stop` works where the system refuses the signal (senpi#8595)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/host-stop-proven.ts` (new): `stopProven()` signals a proven generation; on EPERM it writes a stop request into that generation's directory, if its supervisor advertises that it takes one.
+- `packages/coding-agent/src/modes/rpc/host-stop.ts`, `host-stop-all.ts`, `host-stop-outcome.ts`: use it, and answer `signal_denied` with a `detail` when neither way is open.
+- `packages/coding-agent/src/modes/rpc/host-stop-intent.ts`, `host-lifecycle-drain.ts`, `host-lifecycle.ts`: a drain request can carry `stop: true`, the supervisor advertises `stops: true` and runs its SIGTERM shutdown on it.
+
+### Why
+
+- macOS lets a sandboxed process signal only its own sandbox. A stop from a second launch of the desktop app ended with `host_error` and left the host running; with a running turn there was no way out at all.
+
+### Why an extension could not handle it
+
+- Stopping the host happens outside any session.
+
+### Expected merge conflict zones
+
+- LOW: the end of `stopHostLocked()` and of the loop in `stopAllGenerations()`.
+
+## 2026-12-27 - A long reply no longer goes to every client in full with every update (oh-my-openagent#18035)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/session-event-writer-compaction.ts`, `packages/coding-agent/src/modes/rpc/session-event-writer.ts`: `text_*` and `thinking_*` updates carry the message so far once, in `message`; `assistantMessageEvent.partial` is `null` there. `toolcall_*` keep both.
+- `packages/coding-agent/src/modes/rpc/socket-event-fanout.ts`: a message above 64 KB is written whole only as often as its size allows at 4 KB/ms, at the latest after a second. Meanwhile it waits, and a newer one turns it into its change alone, as for a slow peer. `finish()` ends that wait before a connection closes; `flush()` does not. Each session on a connection has its own newest update and its own wait, and updates of other sessions may pass a waiting one; any other record sends it out first.
+- `packages/coding-agent/src/modes/rpc/socket-event-queue.ts`, `packages/coding-agent/src/modes/rpc/session-event-writer-destinations.ts`, `packages/coding-agent/src/modes/rpc/json-pieces.ts`: a queued update holds its record. Its text is built when it is written whole; until then its size is estimated.
+- `packages/coding-agent/src/modes/rpc/compact-admission-routing.ts`: builds the text where compact routing reads it.
+- `packages/coding-agent/src/modes/rpc/session-event-writer-connections.ts`: `flushConnection` uses `finish()`, so `packages/coding-agent/src/modes/rpc/session-event-writer-lanes.ts` no longer exports `settleActors`.
+
+### Why
+
+- One reply with 1,300 thinking blocks sent 13 GB to one client, and a host grew to 28 GB.
+
+### Why an extension could not handle it
+
+- It is the host's own wire and its queues.
+
+### Expected merge conflict zones
+
+- MEDIUM: `SocketEventSinkActor.drain` and `SessionEventWriterDestinations.deliver`.
+
+## 2026-12-27 - A host that is shutting down is not taken for gone after a clock step (senpi#9680)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/host-ensure-stop.ts`, `packages/coding-agent/src/modes/rpc/host-stop-drain.ts`: `resolvePidFileOwnership` and `exitedNow` ask the kernel start stamp first.
+- `packages/coding-agent/src/modes/rpc/session-held.ts`: the start of every holder is read for the daemon's own generations, because a holder proven by its stamp no longer has it read on the way.
+
+### Why
+
+- Both compared wall-clock start times, which move when the clock is set.
+
+### Why an extension could not handle it
+
+- Host lifecycle runs before and outside any session.
+
+### Expected merge conflict zones
+
+- LOW: the holder probe in `sessionHeldCheck`.
+
+## 2026-12-25 - Record normalization skips change bookkeeping the writer never reads (senpi#9867)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/json-normal-value.ts`: `normalizeJsonValue(input, { trackChanged: false })` walks the value without per-key property-descriptor, prototype and extra-own-key checks and reports `changed: false`; plain keys are assigned instead of defined (a `__proto__` key is still defined).
+- `packages/coding-agent/src/modes/rpc/session-event-writer.ts`: `enqueue` normalizes each record with that option.
+
+### Why
+
+- Every streamed update copied the growing record with the bookkeeping that only decides `changed`, which the writer ignores; the returned value and its line are identical.
+
+### Why an extension could not handle it
+
+- Record acceptance and normalization belong to the RPC event writer.
+
+### Expected merge conflict zones
+
+- LOW: `visit` in `json-normal-value.ts`, the `normalizeJsonValue` call in `enqueue`.
+
+## 2026-12-25 - A late client's replay lines are built when it reads them (senpi#9866)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/legacy-replay-store.ts`: the legacy replay store keeps the writer's normalized record and builds its JSON line on the first cursor or resync read; a superseded delta still shrinks to its delta-only line when the newer record arrives.
+- `packages/coding-agent/src/modes/rpc/session-event-fanout.ts`, `packages/coding-agent/src/modes/rpc/session-event-writer-destinations.ts`: `rememberSnapshot` no longer takes a prebuilt line.
+
+### Why
+
+- Every streamed update serialized the whole growing assistant message twice (the cumulative line and the delta-only line) for a terminal that had no client attached; both existed only for a client that attaches in the middle of an answer.
+
+### Why an extension could not handle it
+
+- Record retention and serialization belong to the RPC event writer, below the extension API.
+
+### Expected merge conflict zones
+
+- LOW: `remember` and the snapshot helpers in `legacy-replay-store.ts`, and the `rememberSnapshot` call in `session-event-writer-destinations.ts`.
+
+## 2026-12-27 - Block metadata is read by field, whatever else its record carries (senpi#9853)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/compact-seeded-block.ts`: `plainFields` picks the fields a metadata record may set on its block. `timesTheEnd` checks that no other block field is set, and no longer that the record has no further keys.
+
+### Why
+
+- The session addresses each record with its id. The key check of #9854 refused every such record, and the fold copied the id into the block.
+
+### Why an extension could not handle it
+
+- The compact state folds the engine's records before any client or extension sees them.
+
+### Expected merge conflict zones
+
+- LOW: `timesTheEnd` and the `message_block_metadata` case of `foldSeededBlock`.
+
+## 2026-12-27 - A host is signalled only after an exact proof right before the signal (senpi#9845)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/host-signal-proof.ts` (new): `provesHost` compares the kernel's own start stamp, or, where there is none to compare, looks whether the process writes the endpoint's log; `signalProven` takes the proof and signals at once.
+- `packages/coding-agent/src/modes/rpc/host-stop.ts`, `host-stop-all.ts`, `host-stop-drain.ts`, `host-predecessor-drain.ts`, `host-legacy.ts`, `host-ensure-stop.ts` and `host-ensure-unanswered.ts` signal through it. `signalGeneration` is gone. A refused stop takes back its own stop intent and nobody else's (`announceStopIntent` in `host-stop-intent.ts`).
+- `packages/coding-agent/src/modes/rpc/host-ensure-start.ts` and `host-successor.ts` record `exactStart`; `host-daemon-registration.ts` passes it on from `provenOwner`.
+
+### Why
+
+- A start time compared with a tolerance is good enough to read a record by, and not to signal by.
+
+### Why an extension could not handle it
+
+- Hosts are started, recorded and stopped outside any session.
+
+### Expected merge conflict zones
+
+- LOW: the end of `stopHostLocked`, `stopAllGenerations`, and the last lines of `drainHost`.
+
+## 2026-12-27 - A thinking block takes its end time after its end (senpi#9853)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/compact-seeded-block.ts`: an ended thinking block accepts one `message_block_metadata` with `endedAt` and nothing but `startedAt` beside it.
+
+### Why
+
+- The agent loop sends it right after `thinking_end`. Refusing it ended the compact state of the epoch, and the next checkpoint closed every compact connection that observes the session.
+
+### Why an extension could not handle it
+
+- The reducer runs inside the RPC host's acceptance lane.
+
+### Expected merge conflict zones
+
+- LOW: `compact-seeded-block.ts` is a fork file.
+
+## 2026-12-26 - Host gc keeps the work a killed host left behind (senpi#9728)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/host-gc.ts`: keeps a dead endpoint with the reason `parked_work` while a parked session has work the next host would reopen, and proves the endpoint silent again before it removes one.
+- `packages/coding-agent/src/modes/rpc/host-handover-parked-work.ts`: new. The question whether a park has work, asked without a host, 7 days at most.
+- `packages/coding-agent/src/modes/rpc/host-handover-reopen.ts`, `packages/coding-agent/src/modes/rpc/host-handover-parked.ts`: the two predicates of the restore and the record directory are shared.
+
+### Why
+
+- A host that crashed left its unfinished sessions in `handover-parked/`, and gc, or the pass every ensure starts, removed them before the next host could reopen them.
+
+### Why an extension could not handle it
+
+- gc runs outside any session, under the endpoint's ensure lock.
+
+### Expected merge conflict zones
+
+- LOW: `host-gc.ts` and `host-handover-reopen.ts` are fork files.
+
 ## 2026-12-27 - Only the newest update keeps the whole message, block updates included (oh-my-openagent#18035)
 
 ### What changed

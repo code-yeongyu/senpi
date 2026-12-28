@@ -234,6 +234,12 @@ export interface ProviderRequestOptions<TModel = Model<Api>> {
 	 */
 	streamKind?: "main" | "auxiliary";
 	/**
+	 * An auxiliary request that is the session's own conversation plus a last message, and must not become part of it.
+	 * A provider that keeps the conversation in a session of its own answers from a fork of that session, and ends the
+	 * stream with an error before sending anything when it cannot. Providers that send the whole conversation ignore it.
+	 */
+	forkSession?: boolean;
+	/**
 	 * Optional fetch implementation for provider HTTP requests.
 	 * Defaults to `globalThis.fetch`. Provider adapters that cannot inject a custom implementation may reject it.
 	 * This does not affect WebSocket transports.

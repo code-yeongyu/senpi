@@ -25,6 +25,7 @@ import { adoptMcpCachedServer, legacyMcpCacheIdentity } from "./catalog-cache-ad
 import { seedCatalogProblem, seedCatalogToCachedServer, selectServerCatalog } from "./catalog-seed.ts";
 import { loadMcpConfig, mergeExtensionMcpServers, visitSpawnableMcpServers } from "./config.ts";
 import { type McpConfigGeneration, mcpConnectionIdentity, resolveWantedMcpGenerations } from "./config-generation.ts";
+import { folderFreeHash } from "./config-identity.ts";
 import type { McpServerDeclaredConfig, ResolvedMcpConfig, ResolvedMcpServer } from "./config-schema.ts";
 import type { ServerConnection } from "./connection.ts";
 import type { ServerConnectionStateChangedEvent } from "./connection-types.ts";
@@ -1083,7 +1084,11 @@ export class McpService {
 							cache,
 							agentDir: options.agentDir,
 							serverName: name,
-							current: { configHash: identity, credentialIdentity },
+							current: {
+								configHash: identity,
+								folderFreeHash: folderFreeHash(generation.config, identity, options.agentDir),
+								credentialIdentity,
+							},
 							legacy: () => legacyMcpCacheIdentity(generation.config, name, options),
 						})
 					: undefined;
@@ -1202,7 +1207,8 @@ export class McpService {
 		// the background past the deadline (eager/keep-alive always; a cold lazy
 		// server that has no cached catalog also races so a slow/wedged server
 		// never gates attachSession -> before_agent_start -> the first turn).
-		// A fresh cached lazy server connects only on demand. An aged matching
+		// A fresh cached lazy server connects only on demand, unless that catalog has
+		// no tools: no call could ever trigger the connect. An aged matching
 		// catalog remains usable while its background refresh runs.
 		// A seeded lazy remote server does not connect at launch, prewarm or
 		// session open at all: the seed or the saved list serves until a tool call.
@@ -1210,7 +1216,12 @@ export class McpService {
 			return undefined;
 		}
 		const cached = plan.cachedCatalog;
-		if (!shouldRaceMcpStartup(declared.lifecycle) && cached !== undefined && !cachedCatalogNeedsRefresh(cached)) {
+		if (
+			!shouldRaceMcpStartup(declared.lifecycle) &&
+			cached !== undefined &&
+			cached.tools.length > 0 &&
+			!cachedCatalogNeedsRefresh(cached)
+		) {
 			return undefined;
 		}
 		return raceMcpStartupConnect({

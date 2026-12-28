@@ -31,7 +31,7 @@ import type { SpeculativeCompactionContext, SpeculativeCompactionSnapshot } from
 import { normalizeSummarizationTurnOrder } from "./summarization-turn-order.ts";
 import { recordSummaryUsage } from "./summary-usage.ts";
 
-const SUMMARY_TOKEN_HEADROOM = 32_768;
+export const SUMMARY_TOKEN_HEADROOM = 32_768;
 const SUMMARY_CONTEXT_WINDOW_RESERVE_RATIO = 0.5;
 type CompactionProgressCallback = (delta: string) => void;
 

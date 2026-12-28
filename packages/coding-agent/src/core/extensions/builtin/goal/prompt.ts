@@ -121,6 +121,27 @@ export function buildTruncationRecoveryPrompt(): string {
 	].join("\n");
 }
 
+/** What changed about the channels a goal waited for; the continuation prompt follows it. */
+export function buildGoalWaitNotice(notices: readonly string[]): string {
+	return [
+		"<goal_wait_notice>",
+		"This wait was checked early because of the channels it depends on:",
+		...notices.map((notice) => `- ${escapeXmlText(notice)}`),
+		"Do not go on waiting for a channel that cannot deliver: re-arm it, replace it, or continue without it.",
+		"</goal_wait_notice>",
+	].join("\n");
+}
+
+/** Asks for the one row a timed look at a wait may add when nothing happened (senpi#3877). */
+export function buildGoalWaitLookNotice(): string {
+	return [
+		"<goal_wait_look>",
+		"This is a timed look at a wait; no channel has reported anything since the last turn.",
+		'If nothing changed, reply with exactly one short line, "Still waiting: <what for>", in the language of the conversation, and end the turn. No summary, no plan, no blocker you have already reported.',
+		"</goal_wait_look>",
+	].join("\n");
+}
+
 export function buildGoalStallNotice(
 	consecutiveToollessTurns: number,
 	options: { liveSources: readonly string[] },

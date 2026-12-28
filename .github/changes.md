@@ -1,3 +1,39 @@
+## 2026-12-28 - The skill-location tests of the Claude subscription route run on Windows (senpi#9588)
+
+### What changed
+
+- `.github/workflows/ci.yml`: `windows-combined` gains the step `subscription_skill_read` (2-minute cap, job cap 36 to 38 minutes) that runs `test/suite/regressions/6107-subscription-skill-read.test.ts`; `scripts/ci-macos-combined.test.mjs` lists it.
+
+### Why
+
+- Eight of the file's 13 tests failed on Windows and no job ran them there. The tests compared a path spelled with the runner's short folder name to the long one senpi reports.
+
+### Why an extension could not handle it
+
+- CI configuration only.
+
+### Expected merge conflict zones
+
+- LOW: the last suite step of `windows-combined`.
+
+## 2026-12-27 - A hung release download gets a limit and a second try (senpi#9871)
+
+### What changed
+
+- `.github/workflows/build-binaries.yml`: in `stage-github-release` and `smoke-test-binaries`, each try of the release files' download has 4 minutes, and an incomplete one is deleted and tried once more. The job limits go from 15 to 20 and from 10 to 12 minutes.
+
+### Why
+
+- While v2026.12.27-9 was released, that download hung until its job was cancelled, so npm had the version and GitHub had no release.
+
+### Why an extension could not handle it
+
+- It is the repository's release workflow; no extension runs there.
+
+### Expected merge conflict zones
+
+- LOW: the download steps of the two jobs.
+
 ## 2026-12-22 - The session worker compile test runs in CI; its switched-off workflow is deleted (PR #9442)
 
 ### What changed

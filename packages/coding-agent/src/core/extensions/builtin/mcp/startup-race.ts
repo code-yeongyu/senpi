@@ -1,4 +1,5 @@
 import { collectServerCatalogForCache, type McpCachedServerCatalog, writeMcpCachedServer } from "./catalog-cache.ts";
+import { folderFreeHash } from "./config-identity.ts";
 import type { ResolvedMcpServer } from "./config-schema.ts";
 import type { ServerConnection } from "./connection.ts";
 import { markMcpConnectionNeedsAuth } from "./health.ts";
@@ -178,12 +179,14 @@ async function refreshConnectedMcpCatalog(
 		return;
 	}
 	if (entry.cacheRefreshedAfterConnect && entry.catalogGeneration === generation) return;
+	const identity = entry.generationHash ?? entry.configHash;
 	try {
 		const catalog = await collectServerCatalogForCache(
 			entry.connection,
 			serverConfig,
-			entry.generationHash ?? entry.configHash,
+			identity,
 			entry.credentialIdentity,
+			folderFreeHash(serverConfig, identity, entry.agentDir),
 		);
 		if (!ownsCatalog()) {
 			if (entry.credentialsCurrent?.() === false) await entry.onCredentialsChanged?.();

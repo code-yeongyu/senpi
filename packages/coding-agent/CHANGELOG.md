@@ -12,6 +12,327 @@
 
 ### Removed
 
+## [2026.12.28-3] - 2026-12-28
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.28-2] - 2026-12-28
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- An idle monitor wake can use an available fallback again if the primary model fails after being restored ([#9519](https://github.com/code-yeongyu/senpi/pull/9519) by [@sleegme](https://github.com/sleegme)).
+
+### Removed
+
+## [2026.12.28] - 2026-12-28
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- A turn blocked by a content filter no longer moves to a fallback model, and it leaves the conversation, also in sessions recorded earlier ([#9907](https://github.com/code-yeongyu/senpi/pull/9907))
+- `senpi host stop` also stops a host that another sandboxed launch of the same app started on macOS, and names the reason when it cannot ([#9908](https://github.com/code-yeongyu/senpi/pull/9908))
+- A question that must be answered stays so when the engine restarts while it is open: it is shown again with its remaining time, the run waits for it, and no answer counts as no ([#9910](https://github.com/code-yeongyu/senpi/pull/9910))
+
+### Removed
+
+## [2026.12.27-19] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- `--listen` works before `--mode rpc`, `--hand` or `--headless` as well as after it ([#9697](https://github.com/code-yeongyu/senpi/issues/9697))
+- With the Cursor CLI provider, the notice that forced execution is off appears once per session instead of in every reply ([#9901](https://github.com/code-yeongyu/senpi/pull/9901))
+
+### Removed
+
+## [2026.12.27-18] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- `senpi auth check --model` names the problem when the model does not exist, instead of answering `invalid` ([#9902](https://github.com/code-yeongyu/senpi/pull/9902))
+
+### Removed
+
+## [2026.12.27-17] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- A host needs far less memory while a long reply streams, and sends clients the whole message only now and then once it is large ([#9883](https://github.com/code-yeongyu/senpi/pull/9883))
+- `/import` of a session whose folder no longer exists leaves no copy behind when it is declined, and stores the session once when it is continued in the current folder ([#9896](https://github.com/code-yeongyu/senpi/pull/9896))
+
+### Removed
+
+## [2026.12.27-16] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- The reply-language note no longer reads every user message and tool result again on each request. ([#9895](https://github.com/code-yeongyu/senpi/pull/9895))
+
+### Removed
+
+## [2026.12.27-15] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.27-14] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+- Extensions are told with `session_switch_failed` when an announced session switch is refused or fails and the session stays open ([#9890](https://github.com/code-yeongyu/senpi/pull/9890)) ([#9890](https://github.com/code-yeongyu/senpi/pull/9890))
+
+### Changed
+
+### Fixed
+
+- Requests in long sessions no longer slow down with every message: a token estimate is kept with its message instead of being checked against the full text. ([#9886](https://github.com/code-yeongyu/senpi/pull/9886))
+
+### Removed
+
+## [2026.12.27-13] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- The compiled binary starts faster: the AWS SDK, the Cursor and Devin transports and the sign-in flows load with their first use ([#PR](https://github.com/code-yeongyu/senpi/pull/PR)) ([#9887](https://github.com/code-yeongyu/senpi/pull/9887))
+
+### Fixed
+
+- A terminal attached to a running host no longer shows messages that are meant for the model only, such as the wake of a finished background command, and shows visible extension messages in full ([#9889](https://github.com/code-yeongyu/senpi/pull/9889))
+
+### Removed
+
+## [2026.12.27-12] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Keys typed while a config reload runs are no longer lost; the composer gets them when the reload ends. ([#9882](https://github.com/code-yeongyu/senpi/pull/9882))
+
+### Removed
+
+## [2026.12.27-11] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.27-10] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- Setting the system clock on Linux no longer lets a second process open a session that is still in use ([#9868](https://github.com/code-yeongyu/senpi/pull/9868))
+- Taking over a session signals only a process that provably holds it, and refuses otherwise ([#9868](https://github.com/code-yeongyu/senpi/pull/9868))
+
+### Removed
+
+## [2026.12.27-9] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- RPC replay lines for a late client are built when it reads them, so a streamed update no longer serializes the growing message twice ([#9866](https://github.com/code-yeongyu/senpi/pull/9866))
+- RPC record normalization skips the change bookkeeping the event writer ignores, so each streamed update walks the record once without per-key descriptor and prototype checks ([#9867](https://github.com/code-yeongyu/senpi/pull/9867))
+
+### Fixed
+
+### Removed
+
+## [2026.12.27-8] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- With many sessions on one MCP server, a refresh of its tool list sends one request instead of one per session ([#9862](https://github.com/code-yeongyu/senpi/pull/9862))
+
+### Removed
+
+## [2026.12.27-7] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- With compact updates switched on, the connection stays open when Claude thinks and then calls a tool, now also in real turns ([#9858](https://github.com/code-yeongyu/senpi/pull/9858))
+
+### Removed
+
+## [2026.12.27-6] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- `host stop`, also with `--force`, signals only a process that is provably the host its registration names, and refuses otherwise. It can't end a terminal that an older version started, or, on macOS under Node, any terminal ([#9856](https://github.com/code-yeongyu/senpi/pull/9856))
+
+### Removed
+
+## [2026.12.27-5] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- The question tool's parameter `required` is now `answerRequired` (`answer_required` for GPT models). Calls and stored questions with the old name keep their meaning ([#9852](https://github.com/code-yeongyu/senpi/pull/9852))
+
+### Fixed
+
+- Kimi K3 no longer calls the question tool with empty arguments because of a parameter's name ([#9852](https://github.com/code-yeongyu/senpi/pull/9852))
+- RPC connections with compact updates no longer close after a Claude turn that thinks and then calls a tool ([#9854](https://github.com/code-yeongyu/senpi/pull/9854))
+
+### Removed
+
+## [2026.12.27-4] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+- A message that a model's safety rules refused no longer goes out again after a compaction, or when a finished job or another automatic wake started the turn, and the task before it stays ([#9848](https://github.com/code-yeongyu/senpi/pull/9848))
+
+### Removed
+
+## [2026.12.27-3] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+### Fixed
+
+### Removed
+
+## [2026.12.27-2] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+### Changed
+
+- The `persistent` thinking level for GPT-6.3 Astra runs as `max` and says so once per session, until OpenAI's persistent mode is supported ([#9839](https://github.com/code-yeongyu/senpi/pull/9839))
+
+### Fixed
+
+- `senpi host gc`, and the cleanup every `host ensure` starts, keep the unfinished sessions of a crashed host for the next host on its socket, for up to 7 days ([#9754](https://github.com/code-yeongyu/senpi/pull/9754))
+- A request goes out again without `tool_choice` when a server answers "does not support a forced tool_choice", so job widgets work with such a server ([#9836](https://github.com/code-yeongyu/senpi/pull/9836))
+
+### Removed
+
+## [2026.12.27] - 2026-12-27
+
+### Breaking Changes
+
+### Added
+
+- `ctx.streamConversationFork(question)` lets an extension ask a question on top of the conversation at the prompt-cache price of a turn, without adding to the conversation ([#9600](https://github.com/code-yeongyu/senpi/issues/9600))
+
+### Changed
+
+### Fixed
+
+- On the Claude subscription, the output of a finished eval cell is sent to the model once per request, not again in the completion notice after a peek ([#9713](https://github.com/code-yeongyu/senpi/pull/9713))
+- A compaction summary reads the conversation from the prompt cache instead of paying for all of it again, on Claude subscriptions, and on the Anthropic API and Chat Completions providers while the conversation still holds its old tool output ([#9600](https://github.com/code-yeongyu/senpi/issues/9600))
+- Sandboxed memory reflection can resolve `$file` references when the trusted launcher attests the host-owned directory ancestors that Linux reports with the overflow UID ([#9823](https://github.com/code-yeongyu/senpi/issues/9823), [#9827](https://github.com/code-yeongyu/senpi/pull/9827)).
+- A file that changes inside a skill's folder, such as a log, no longer reloads the open sessions. `SKILL.md`, Markdown skills directly in the skills folder and ignore files still do ([#9838](https://github.com/code-yeongyu/senpi/pull/9838))
+
+### Removed
+
 ## [2026.12.26-12] - 2026-12-26
 
 ### Breaking Changes

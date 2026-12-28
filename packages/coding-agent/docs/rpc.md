@@ -2375,7 +2375,7 @@ time, about this endpoint; an unproven or unknown generation is refused `unknown
 The request needs no signal and is the same on every platform:
 
 1. A supervisor reads drain requests once it is serving and says so in `generations/<instanceId>/drain-watch.json`
-   `{ pid, at, reportsHeld }`. The asker uses the request only when that marker names the very pid it just proved.
+   `{ pid, at, reportsHeld, stops }`. The asker uses the request only when that marker names the very pid it just proved.
 2. The asker writes `generations/<instanceId>/drain-request.json` `{ sender, reason, at, nonce }` by rename.
 3. The supervisor polls that file once a second; each new `nonce` is one drain request. It runs the drain
    described under [Generation handoff](#generation-handoff-handoffhost-probehost-stophost): stop admitting, park each session as it
@@ -2387,6 +2387,12 @@ The request needs no signal and is the same on every platform:
    `reportsHeld: true`, the asker answers after that file exists, or after 1.5 seconds without it; the answer does not say which. A caller that ends
    the host right after the answer therefore cuts sessions that already carry the hold, so their runs continue at the
    next open.
+
+**A hard stop can take the same way.** macOS lets a sandboxed process signal only its own sandbox, so `host stop` from
+another launch of a sandboxed app may not signal the host. When the system refuses the signal and the marker says
+`stops: true`, the request carries `stop: true`: the supervisor then shuts down as it does on SIGTERM. Ownership proof,
+session counts and `--force` apply before that, unchanged. A generation without `stops` is never sent such a request,
+because it would drain on it; the answer is then `signal_denied` with a `detail`, and nothing was stopped.
 
 A host child's last act, on any shutdown, is `generations/<instanceId>/host-finished.json` `{ pid, exitCode, nonce }`. Node
 waits for its file operations when a process exits, so one that never returns would keep a finished host alive. Its
@@ -2860,10 +2866,18 @@ which prints the bare socket path).
   the removed entry lists it as `skipped: [{ path, type: "directory" }]`. Because the directory goes last, a
   removal that fails part-way leaves the endpoint listed for the next gc. Everything else is kept with its
   reason: `live_generation`, `live_claim`, `reachable`, `credential_unavailable` (Windows: the socket secret
-  is missing or invalid, so the pipe it names cannot be proven silent), `locked` (an ensure held the lock for 2 s),
+  is missing or invalid, so the pipe it names cannot be proven silent), `parked_work` (a session its host had loaded
+  when it ended has work to resume, see below), `locked` (an ensure held the lock for 2 s),
   `legacy_layout` (a flat directory without `layout.json` - a legacy host's, never touched), `unknown_identity`
   (nothing names the socket, so its lock cannot be taken), or `failed` (reading the evidence or removing threw;
   the entry carries `error`) - and a `failed` endpoint never stops gc from going on to the others.
+  `parked_work` keeps the sessions of a killed host for the next host on its socket (senpi#9728). gc reads the
+  endpoint's `handover-parked/` records by the restore's own rule ("Retained sessions across a host restart") and
+  keeps the endpoint while one of them would be reopened. A record it cannot read counts as work. Work is kept for 7
+  days after the record or the session file last changed, whichever is later, and a record it cannot read for 7 days
+  after that record last changed; past that the endpoint is collected, the
+  transcript stays, and only the automatic reopen is lost. After reading the records gc proves the endpoint silent
+  once more, so a host that bound meanwhile keeps it.
   One RUNNING host is different (#3268): a host of an OLDER engine runs that engine's idle decision, so when that
   decision is stuck no newer build can end it from inside. For an endpoint otherwise kept as `live_generation` or
   `reachable`, gc (`senpi host gc` and the budgeted pass `ensureHost` schedules) also judges, still under the
@@ -8324,6 +8338,12 @@ The terminal builtin replays its current state this way, even when nothing is ru
 second has `source: "terminal-background-sessions"`, `activeCount` and an `items` list, one entry
 per live background session.
 
+A `wake_source_state` snapshot can also carry `stalled` items (`id`, `description`, `reason`), channels
+that can no longer deliver, such as a paused monitor, and `silent` items (`id`, `description`,
+`sinceMs`), channels that have produced nothing for longer than the producer expects. Both are still
+part of `activeCount`. A producer that sends `stalled` in every snapshot, also as an empty list, says
+that it watches its channels, so a goal may leave more time between its looks at them.
+
 The terminal builtin emits `terminal_monitor_state` on this path whenever the active monitor set
 changes. `data` is `{ activeCount, monitors }`, where each monitor entry has `id`, `description`,
 `paused`, and `startedAtMs`. The matching in-process `pi.events` channel is unchanged and is not
@@ -8642,6 +8662,18 @@ from `message_start` and subsequent events using `contentIndex`. Treat `message_
 as authoritative. For tool calls, `toolcall_start` provides the call `id` and `toolName`;
 buffer `toolcall_delta.delta` for arguments. `toolcall_end.toolCall` contains the completed
 call.
+
+A multi-session host may still send the message so far in `message`, as a shortcut for clients that show it. Its value
+is the whole message or `null`, never a part of it:
+
+- Below 64 KB, every update carries it for a client that keeps up.
+- A larger one is sent whole at most as often as its size needs at 4 KB per millisecond, and to a client that keeps up
+  at least about once a second while updates arrive. The updates in between have `message: null` and only their own
+  change. Any other record that follows an update, a tool's output for example, sends that update out whole at once.
+- A client that doesn't keep up gets every change, and the whole message only with the newest update.
+- The newest update of each session is always whole once no other follows it, so a client that only reads `message` is
+  never left with an old state. Sessions that share a connection don't affect each other here.
+- For `text_*` and `thinking_*`, `assistantMessageEvent.partial` is `null`. `toolcall_*` keep it.
 
 ### bash_execution_update
 

@@ -15,6 +15,7 @@ import {
 	readHandoverParkedSession,
 	readHandoverParkedSessions,
 } from "./host-handover-parked.ts";
+import { endedTaskStatus, servedWhenHostEnded } from "./host-handover-parked-work.ts";
 import { type ParkClassification, parkClassifier } from "./host-handover-resume-fact.ts";
 import { type ResidentWriter, residentWriterProbe } from "./host-handover-resident-writer.ts";
 import { hostChildAlive } from "./host-stalled-evidence.ts";
@@ -209,11 +210,6 @@ interface ReopenState {
 	readonly classify: () => Promise<ParkClassification>;
 }
 
-/** A park the restore reopens by itself: the session was loaded when its host ended (senpi#7020, senpi#7426). */
-function servedWhenHostEnded(entry: HandoverParkedEntry): boolean {
-	return entry.live === true;
-}
-
 /** Whether another generation of this endpoint (a draining predecessor) still has a live supervisor or host child. */
 async function predecessorAlive(paths: HostDaemonPaths, self: string | undefined): Promise<boolean> {
 	for (const instanceId of await readdir(paths.generationsDir).catch(() => [] as string[])) {
@@ -255,14 +251,8 @@ async function reopenOne(
 	{ attempts, heldPolls, tally, classify }: ReopenState,
 	holder?: ReopenHolder,
 ): Promise<void> {
-	const taskStatus =
-		entry.contextOverlay && Object.hasOwn(entry.contextOverlay, "task_status")
-			? entry.contextOverlay.task_status
-			: entry.sessionContext?.task_status;
-	if (
-		typeof taskStatus === "string" &&
-		["completed", "cancelled", "error", "failed", "lost", "interrupted"].includes(taskStatus)
-	) {
+	const taskStatus = endedTaskStatus(entry);
+	if (taskStatus !== undefined) {
 		await clearHandoverParkedSession(daemonDir, entry.sessionPath);
 		process.stderr.write(
 			`senpi rpc successor dropped a terminal parked session (${taskStatus}): ${entry.sessionPath}\n`,
