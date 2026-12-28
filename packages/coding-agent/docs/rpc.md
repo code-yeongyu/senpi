@@ -2375,7 +2375,7 @@ time, about this endpoint; an unproven or unknown generation is refused `unknown
 The request needs no signal and is the same on every platform:
 
 1. A supervisor reads drain requests once it is serving and says so in `generations/<instanceId>/drain-watch.json`
-   `{ pid, at, reportsHeld }`. The asker uses the request only when that marker names the very pid it just proved.
+   `{ pid, at, reportsHeld, stops }`. The asker uses the request only when that marker names the very pid it just proved.
 2. The asker writes `generations/<instanceId>/drain-request.json` `{ sender, reason, at, nonce }` by rename.
 3. The supervisor polls that file once a second; each new `nonce` is one drain request. It runs the drain
    described under [Generation handoff](#generation-handoff-handoffhost-probehost-stophost): stop admitting, park each session as it
@@ -2387,6 +2387,12 @@ The request needs no signal and is the same on every platform:
    `reportsHeld: true`, the asker answers after that file exists, or after 1.5 seconds without it; the answer does not say which. A caller that ends
    the host right after the answer therefore cuts sessions that already carry the hold, so their runs continue at the
    next open.
+
+**A hard stop can take the same way.** macOS lets a sandboxed process signal only its own sandbox, so `host stop` from
+another launch of a sandboxed app may not signal the host. When the system refuses the signal and the marker says
+`stops: true`, the request carries `stop: true`: the supervisor then shuts down as it does on SIGTERM. Ownership proof,
+session counts and `--force` apply before that, unchanged. A generation without `stops` is never sent such a request,
+because it would drain on it; the answer is then `signal_denied` with a `detail`, and nothing was stopped.
 
 A host child's last act, on any shutdown, is `generations/<instanceId>/host-finished.json` `{ pid, exitCode, nonce }`. Node
 waits for its file operations when a process exits, so one that never returns would keep a finished host alive. Its

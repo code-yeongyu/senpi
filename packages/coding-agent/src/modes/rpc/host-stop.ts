@@ -36,7 +36,8 @@ import { readGenerationRows } from "./host-generations.ts";
 import { type DrainHostResult, drainHost } from "./host-stop-drain.ts";
 import { compareStopGeneration, type HostStopGeneration } from "./host-stop-generation.ts";
 import { announceStopIntent } from "./host-stop-intent.ts";
-import { provesHost, signalProven } from "./host-signal-proof.ts";
+import { SIGNAL_DENIED_DETAIL, stopProven } from "./host-stop-proven.ts";
+import { provesHost } from "./host-signal-proof.ts";
 import { startedBeforeRegistration } from "./host-stop-start-time.ts";
 
 export interface StopHostOptions {
@@ -72,6 +73,8 @@ export type StopHostResult =
 				| "sessions_live"
 				| "sessions_unknown"
 				| "stale_generation"
+				/** The system lets this process neither signal the host nor ask it to stop (senpi#8595). */
+				| "signal_denied"
 				/** The host answered but could not be proven: it is never signalled (omo#15197). */
 				| RpcEndpointAuthErrorCode;
 			readonly detail?: string;
@@ -144,7 +147,7 @@ async function stopHostLocked(options: StopHostOptions): Promise<StopHostResult>
 	const target = expected === undefined ? owner : await recheckedTarget(paths, options.socket, expected, host);
 	if (target === undefined) return { action: "refuse", reason: "unknown_owner" };
 	if ("action" in target) return target;
-	// Before the stop is announced to the generation; `signalProven` proves it again right before the signal.
+	// Before the stop is announced to the generation; `stopProven` proves it again right before the signal.
 	const prove = "prove" in target ? target.prove : () => provesHost(target, paths.stderrLog);
 	if (!(await prove())) return { action: "refuse", reason: "unknown_owner" };
 	const generation = generationPaths(paths, target.instanceId);
@@ -156,10 +159,11 @@ async function stopHostLocked(options: StopHostOptions): Promise<StopHostResult>
 		at: new Date().toISOString(),
 		...(options.immediate === true ? { immediate: true } : {}),
 	});
-	const outcome = await signalProven(target.pid, "SIGTERM", prove);
-	if (outcome === "unproven") {
+	const outcome = await stopProven(generation, target.pid, "operator_stop", prove);
+	if (outcome === "unproven" || outcome === "denied") {
 		await retract();
-		return { action: "refuse", reason: "unknown_owner" };
+		if (outcome === "unproven") return { action: "refuse", reason: "unknown_owner" };
+		return { action: "refuse", reason: "signal_denied", detail: SIGNAL_DENIED_DETAIL };
 	}
 	// A signal is not an exit: only the supervisor may release ownership after reaping its host.
 	// Its circuit breaker deliberately leaves these records intact while the child might be alive.
