@@ -3,7 +3,9 @@ import { once } from "node:events";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai/compat";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
+import { cleanupKilledMidRun, engineStarted, killedMidRun, reopenContinued } from "./7020-killed-mid-run-support.ts";
+import { within } from "./7020-live-park-support.ts";
 import {
 	AgentSessionRuntime,
 	type AgentSessionServices,
@@ -173,45 +175,67 @@ it("continues the goal when the person chooses Resume goal", async () => {
 	expect(fixture.providerCalls()).toBeGreaterThan(0);
 });
 
-it.skipIf(process.platform !== "linux")(
-	"names a command that outlived the engine before the goal goes on",
-	async () => {
-		const fixture = await resumeKilledGoalSession("Resume goal");
-		const command = spawn("sleep", ["60"], { stdio: "ignore" });
-		await once(command, "spawn");
-		const pid = command.pid ?? 0;
-		mkdirSync(fixture.spawns, { recursive: true });
-		const record = join(fixture.spawns, `${pid}.json`);
-		cleanups.push(() => {
-			command.kill("SIGKILL");
-		});
-		writeFileSync(
-			record,
-			JSON.stringify({
-				version: 1,
-				pid,
-				startedAtMs: 1,
-				bootId: null,
-				sessionId: fixture.session.sessionId,
-				hostPid: process.pid,
-				hostStartedAtMs: 1,
-				...recordExactStart(pid),
-				foreground: { command: "./deploy.sh", hostExactStart: "an engine that is gone" },
-			}),
-		);
+/** A command of `sessionId` that still runs although the engine that started it is gone. */
+async function survivingCommand(spawns: string, sessionId: string): Promise<string> {
+	const command = spawn("sleep", ["60"], { stdio: "ignore" });
+	await once(command, "spawn");
+	const pid = command.pid ?? 0;
+	cleanups.push(() => {
+		command.kill("SIGKILL");
+	});
+	mkdirSync(spawns, { recursive: true });
+	writeFileSync(
+		join(spawns, `${pid}.json`),
+		JSON.stringify({
+			version: 1,
+			pid,
+			startedAtMs: 1,
+			bootId: null,
+			sessionId,
+			hostPid: process.pid,
+			hostStartedAtMs: 1,
+			...recordExactStart(pid),
+			foreground: { command: "./deploy.sh", hostExactStart: "an engine that is gone" },
+		}),
+	);
+	return `STILL RUNNING (pid ${pid}): "./deploy.sh"`;
+}
 
-		await fixture.session.resumeSession();
-		await fixture.session.waitForIdle();
-
-		const texts = fixture.session.messages.map(getMessageText);
-		const named = texts.findIndex((text) => text.includes(`STILL RUNNING (pid ${pid}): "./deploy.sh"`));
-		const goal = fixture.session.messages.findIndex(
+describe.skipIf(process.platform !== "linux")("a command that outlived the engine", () => {
+	it("is named before the goal goes on", async () => {
+		const { session, spawns } = await resumeKilledGoalSession("Resume goal");
+		const warning = await survivingCommand(spawns, session.sessionId);
+		await session.resumeSession();
+		await session.waitForIdle();
+		const named = session.messages.findIndex((message) => getMessageText(message).includes(warning));
+		const goal = session.messages.findIndex(
 			(message) => message.role === "custom" && message.customType === "goal-continuation",
 		);
 		expect(named).toBeGreaterThan(-1);
 		expect(goal).toBeGreaterThan(named);
-	},
-);
+	});
+
+	it("is named when the person pressed Stop before resuming", async () => {
+		const { session, spawns } = await resumeKilledGoalSession("Leave stopped");
+		const warning = await survivingCommand(spawns, session.sessionId);
+		await session.stop();
+		await session.resumeSession();
+		await session.waitForIdle();
+		expect(session.messages.map(getMessageText).join("\n")).toContain(warning);
+	});
+
+	it("is named when the next host continues the run by itself", async () => {
+		cleanups.push(cleanupKilledMidRun);
+		const { base, file } = await killedMidRun(engineStarted);
+		const warning = await survivingCommand(
+			join(base.tempDir, "agent", SESSION_SPAWNS_DIR),
+			base.sessionManager.getSessionId(),
+		);
+		const { h, turn } = await reopenContinued(base, file);
+		await within(turn, 10_000, "the continuation by the next host");
+		expect(h.session.messages.map(getMessageText).join("\n")).toContain(warning);
+	});
+});
 
 it("over RPC, keeps the crashed session's goal blocked: the client's resume runs one turn and no goal continuation", async () => {
 	// An RPC client binds a UI context, so the goal is stopped the same way, but switch_session cannot answer a nested

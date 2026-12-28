@@ -12,7 +12,7 @@ const DIRECTIVE =
 	"<system-reminder>The user stopped the previous turn and has now resumed. Tool calls that the Stop interrupted show " +
 	"an aborted result; they were not re-run and their side effects may be partial. Before repeating an aborted call " +
 	"that writes, sends, spends or changes anything outside your working directory, check what it already did. Then " +
-	"continue the work.</system-reminder>";
+	"continue the work.";
 
 /** What a Resume continues: a person's Stop, an interrupted run, or a session the engine-turn cap paused (senpi#7138). */
 export type ResumeCause = "stop" | "interrupted" | "engine_turn_cap";
@@ -51,5 +51,9 @@ export function stopResumeDirective(
 			display: false,
 			details: { resumeCause: cause },
 		};
-	return { customType: STOP_RESUME_CUSTOM_TYPE, content: DIRECTIVE, display: false };
+	return {
+		customType: STOP_RESUME_CUSTOM_TYPE,
+		content: `${DIRECTIVE}${stillRunning}</system-reminder>`,
+		display: false,
+	};
 }

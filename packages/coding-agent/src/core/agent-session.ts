@@ -9593,7 +9593,7 @@ export class AgentSession {
 	}
 
 	private _interruptedHere(): boolean {
-		return this._stopHoldLive() && this._resumeCause() === "interrupted";
+		return this._engineTurnHold.holds.some((hold) => hold.kind === "session_hold" && hold.key === "interrupted-run");
 	}
 
 	/** Counted as session work: a session that is about to resume must not look settled meanwhile. */
@@ -9611,12 +9611,16 @@ export class AgentSession {
 		onQueued?: () => void,
 		known?: string,
 	): Promise<{ answer: ResumeSessionAnswer; settled: Promise<void> }> {
+		const requestedAt = { pauseSeq: this._engineTurnHold.currentPauseSeq, aborts: this._userAbortGeneration };
 		// First, while the hold still stands: everything below reads the state after it and starts the turn in one tick.
 		const stillRunning = known ?? (this._interruptedHere() ? await this._stillRunningNote() : "");
 		const pauseSeq = this._engineTurnHold.currentPauseSeq;
 		const holds = this._engineTurnHold.holds;
 		const idle = { pauseSeq, turnStarted: false, deliveredNotices: 0, deliveredHeldInputs: 0 };
 		const answered = (answer: ResumeSessionAnswer) => ({ answer, settled: Promise.resolve() });
+		// A Stop during that lookup is newer than this request and keeps its hold.
+		if (requestedAt.pauseSeq !== pauseSeq || requestedAt.aborts !== this._userAbortGeneration)
+			return answered({ resumed: false, reason: "stopped", ...idle });
 		if (request.mode === "interrupted" && (request.unlessStopped !== true || request.expectedSeq === undefined))
 			return answered({ resumed: false, reason: "stale", ...idle });
 		// Nothing held: the engine-turn cap may still pause automatic turns, and Resume continues those too (senpi#7138).
@@ -9896,7 +9900,7 @@ export class AgentSession {
 				...stopResumeDirective(cause, stillRunning),
 				timestamp: Date.now(),
 			});
-			this._releaseExtras.push(cause === "interrupted" ? this._stillRunningNote().then(directive) : directive());
+			this._releaseExtras.push(this._interruptedHere() ? this._stillRunningNote().then(directive) : directive());
 		}
 		const { messages, commands } = this._takeHeldInputs();
 		this._releaseExtras.push(...messages);

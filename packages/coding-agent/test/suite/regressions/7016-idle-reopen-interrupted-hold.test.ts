@@ -248,43 +248,68 @@ it("a remote resume_session with unlessStopped never releases a person's Stop", 
 	expect(fixture.session.holds.some((hold) => hold.key !== "interrupted-run")).toBe(true);
 });
 
-it.each(["person", "parent"] as const)(
-	"a %s Stop during interrupted resume admission retains all work",
-	async (owner) => {
-		const { fixture } = await interruptedOverRpc();
-		const { session } = fixture;
-		fixture.harness.setResponses([fauxAssistantMessage("unexpected turn")]);
-		await monitorWake(fixture.harness);
-		session.holdInput({ inputId: "pending", revision: 0, text: "use staging" });
-		const resume = session.beginResume({
-			expectedSeq: session.pauseView.pauseSeq,
-			unlessStopped: true,
-			effectId: "r",
-		});
-		// A held input makes preparation asynchronous. Place the Stop before the prepared turn reaches the model.
+it.each([
+	["person", "lookup"],
+	["parent", "lookup"],
+	["person", "admission"],
+	["parent", "admission"],
+] as const)("a %s Stop during the %s of an interrupted resume retains all work", async (owner, moment) => {
+	const stop = async (): Promise<void> => {
 		if (owner === "person") await session.stop();
 		else await session.pauseForRun({ parentSessionId: "p", parentPauseSeq: 1, runRef: { kind: "task", id: "t" } });
-		const { answer, settled } = await resume;
-		await settled;
-		expect({
-			resumed: answer.resumed,
-			reason: answer.reason,
-			started: answer.turnStarted,
-			modelCalls: fixture.harness.faux.state.callCount,
-			inputs: session.pausedHeldInputCount,
-			notices: session.pausedNoticeCount,
-			stopHeld: session.automaticInputHoldLive(),
-		}).toEqual({
-			resumed: false,
-			reason: "stopped",
-			started: false,
-			modelCalls: 0,
-			inputs: 1,
-			notices: 1,
-			stopHeld: true,
-		});
-	},
-);
+	};
+	const admitted = Promise.withResolvers<void>();
+	const { fixture } = await interruptedOverRpc((api) => {
+		// Before the prepared turn reaches the model. Not awaited: the Stop itself waits for this turn to end.
+		if (moment === "admission")
+			api.on("before_agent_start", () => {
+				admitted.resolve(stop());
+			});
+	});
+	const { session } = fixture;
+	fixture.harness.setResponses([fauxAssistantMessage("unexpected turn")]);
+	await monitorWake(fixture.harness);
+	session.holdInput({ inputId: "pending", revision: 0, text: "use staging" });
+	const resume = session.beginResume({
+		expectedSeq: session.pauseView.pauseSeq,
+		unlessStopped: true,
+		effectId: "r",
+	});
+	await (moment === "lookup" ? stop() : admitted.promise);
+	const { answer, settled } = await resume;
+	await settled;
+	expect({
+		resumed: answer.resumed,
+		reason: answer.reason,
+		started: answer.turnStarted,
+		modelCalls: fixture.harness.faux.state.callCount,
+		inputs: session.pausedHeldInputCount,
+		notices: session.pausedNoticeCount,
+		stopHeld: session.automaticInputHoldLive(),
+	}).toEqual({
+		resumed: false,
+		reason: "stopped",
+		started: false,
+		modelCalls: 0,
+		inputs: 1,
+		notices: 1,
+		stopHeld: true,
+	});
+});
+
+it("a Stop right after a person's own Resume wins over it", async () => {
+	const { fixture } = await interruptedOverRpc();
+	const { session } = fixture;
+	fixture.harness.setResponses([fauxAssistantMessage("unexpected turn")]);
+	const resume = session.beginResume({});
+	await session.stop();
+	const { answer, settled } = await resume;
+	await settled;
+	expect(answer).toMatchObject({ resumed: false, reason: "stopped", turnStarted: false });
+	expect(fixture.harness.faux.state.callCount).toBe(0);
+	expect(session.paused).toBe(true);
+	expect(session.automaticInputHoldLive()).toBe(true);
+});
 
 it("replays a successful guarded effect without running a second turn", async () => {
 	const { fixture, rpc } = await interruptedOverRpc();
