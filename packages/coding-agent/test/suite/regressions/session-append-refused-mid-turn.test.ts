@@ -1,6 +1,8 @@
 import { chmodSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { fauxAssistantMessage } from "@earendil-works/pi-ai";
+import type { AgentTool } from "@earendil-works/pi-agent-core";
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
+import { Type } from "typebox";
 import { afterEach, describe, expect, it } from "vitest";
 import { SessionManager } from "../../../src/core/session-manager.ts";
 import { createHarness, getMessageText, type Harness, type HarnessOptions } from "../harness.ts";
@@ -55,8 +57,8 @@ function unlockFile(file: string): void {
 	lockedFiles.splice(lockedFiles.indexOf(file), 1);
 }
 
-async function persistedHarness(settings?: HarnessOptions["settings"]) {
-	const harness = await createHarness({ persistSession: true, extensionFactories: [], settings });
+async function persistedHarness(settings?: HarnessOptions["settings"], tools?: AgentTool[]) {
+	const harness = await createHarness({ persistSession: true, extensionFactories: [], settings, tools });
 	harnesses.push(harness);
 	return harness;
 }
@@ -66,6 +68,24 @@ function sessionFileOf(harness: Harness): string {
 	if (!file) throw new Error("test setup: persisted session has no file");
 	return file;
 }
+
+/** A tool that records each run; `onRun` stands for the disk filling while it works. */
+function stepTool(ran: string[], onRun: (step: string) => void = () => {}): AgentTool {
+	return {
+		name: "step",
+		label: "Step",
+		description: "Record one step",
+		parameters: Type.Object({ name: Type.String() }),
+		execute: async (_id, params) => {
+			const { name } = params as { name: string };
+			ran.push(name);
+			onRun(name);
+			return { content: [{ type: "text", text: `did ${name}` }], details: {} };
+		},
+	};
+}
+
+const callStep = (name: string) => fauxAssistantMessage([fauxToolCall("step", { name })], { stopReason: "toolUse" });
 
 const roleAndText = (message: { role: string }) => `${message.role}:${getMessageText(message)}`;
 
@@ -133,6 +153,66 @@ describe("a turn whose session writes are refused", () => {
 		const sent = harness.faux.getCallLog().at(-1)?.context.messages.map(roleAndText);
 		expect(reloaded).toEqual(["user:first", "assistant:first reply"]);
 		expect(sent).toEqual([...reloaded, "user:third"]);
+	});
+
+	it("starts no further tool once a tool result was refused, and asks the model nothing more", async () => {
+		// Given a run whose first tool fills the disk while it works
+		const ran: string[] = [];
+		let file = "";
+		const tool = stepTool(ran, (step) => {
+			if (step === "one") lockFile(file);
+		});
+		const harness = await persistedHarness(undefined, [tool]);
+		harness.setResponses([
+			fauxAssistantMessage("warm"),
+			callStep("one"),
+			callStep("two"),
+			fauxAssistantMessage("done"),
+		]);
+		await harness.session.prompt("first");
+		file = sessionFileOf(harness);
+
+		// When the run goes on
+		const refused = await harness.session.prompt("do both steps").then(
+			() => undefined,
+			(error: unknown) => error,
+		);
+		unlockFile(file);
+
+		// Then only the first step ran, the model was not asked for a second one, and the prompt says why
+		expect(ran).toEqual(["one"]);
+		expect(harness.faux.state.callCount).toBe(2);
+		expect(refused).toMatchObject({ code: "EACCES" });
+		// And a reload knows the step was called, so it is not taken for one that never started
+		const reloaded = (await SessionManager.open(file).buildSessionContext()).messages;
+		expect(JSON.stringify(reloaded)).toContain('"name":"one"');
+	});
+
+	it("does not run a tool whose call was refused, and runs tools again once a turn can be saved", async () => {
+		// Given a session file that turns read-only while the model answers with a tool call
+		const ran: string[] = [];
+		let file = "";
+		const harness = await persistedHarness(undefined, [stepTool(ran)]);
+		harness.setResponses([
+			fauxAssistantMessage("warm"),
+			() => {
+				lockFile(file);
+				return callStep("unsaved");
+			},
+			callStep("saved"),
+			fauxAssistantMessage("done"),
+		]);
+		await harness.session.prompt("first");
+		file = sessionFileOf(harness);
+
+		// When the call cannot be written, and the person asks again once it can
+		await harness.session.prompt("second").catch(() => undefined);
+		expect(ran).toEqual([]);
+		unlockFile(file);
+		await harness.session.prompt("third");
+
+		// Then only the call that was written ran
+		expect(ran).toEqual(["saved"]);
 	});
 
 	it("reports a continuation run's refused writes as a continuation error", async () => {

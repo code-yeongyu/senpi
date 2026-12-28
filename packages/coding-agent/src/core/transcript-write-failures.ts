@@ -24,6 +24,11 @@ export class TranscriptWriteFailures {
 		return this.refused.get(message);
 	}
 
+	/** The first refused write of the current run, reported or not. */
+	get current(): { readonly error: unknown } | undefined {
+		return this.runFailure;
+	}
+
 	takeReport(): { readonly error: unknown } | undefined {
 		if (this.reported || !this.runFailure) return undefined;
 		this.reported = true;

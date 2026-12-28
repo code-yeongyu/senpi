@@ -8985,7 +8985,8 @@ Emitted without a request id when the loaded skill, extension, or MCP inventory 
 Emitted when the session file refuses to save a message of the running turn (permission denied, a full disk, a removed
 session directory). The message is not in the transcript and will not be in a reloaded session. The next prompt that starts a run while the
 session is idle leaves it out of the model context too; a steer or follow-up queued (`streamingBehavior`) during the
-refused run still sends it to the model on its turn. A prompt accepted with `success: true` reports this failure only
+refused run still sends it to the model on its turn. No further tool starts in that run: a later tool call answers with an
+error instead of running, and the run ends after that turn. A prompt accepted with `success: true` reports this failure only
 through this event.
 
 ```json

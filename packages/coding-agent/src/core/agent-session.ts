@@ -2980,6 +2980,15 @@ export class AgentSession {
 				queueWatch.stop();
 			}
 		}
+		// A tool whose call or an earlier result is missing from the session file would run again after a resume.
+		const unsaved = this._transcriptWriteFailures.current;
+		if (unsaved) {
+			const cause = unsaved.error instanceof Error ? unsaved.error.message : String(unsaved.error);
+			return {
+				block: true,
+				reason: `Not run: the session file did not save this run (${cause}). The run stops here so that no step is repeated after a resume.`,
+			};
+		}
 		const preflightWatch = watchForStall(thresholdMs, (elapsedMs) =>
 			warnStalled("tool_call_preflight_stalled", elapsedMs),
 		);
@@ -3246,6 +3255,8 @@ export class AgentSession {
 			);
 			const extensionContinue = await this._dispatchTurnEndBoundary(turn.message, turn.toolResults);
 			const previousDecision = await previousFinishTurn?.(turn, signal);
+			// Every further tool call would be blocked (preflightToolCall), so another request cannot help.
+			if (turn.toolResults.length > 0 && this._transcriptWriteFailures.current) return { action: "end" };
 			if (previousDecision?.action === "end") return previousDecision;
 			if (extensionContinue || previousDecision?.action === "continue") return { action: "continue" };
 			return undefined;
