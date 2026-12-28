@@ -41,6 +41,8 @@ export interface OAuthCredentials {
 /** Stored canonical OAuth credential. */
 export interface OAuthCredential extends OAuthCredentials {
 	type: "oauth";
+	/** Fingerprints of unsettled refreshes, keyed by stable account name. Never sent to another device. */
+	pendingOAuthRefresh?: Readonly<Record<string, string>>;
 	/** Verified account identity, retained only by flows that validate an ID token. */
 	subject?: string;
 	/** Display metadata only; not proof of identity or workspace membership. */

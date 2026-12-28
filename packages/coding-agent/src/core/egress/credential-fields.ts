@@ -28,6 +28,7 @@ const OAUTH_CREDENTIAL_FIELDS = {
 	route: "public",
 	// A hash over the refresh input and output tokens, read only by the on-device refresh, like `refresh` itself.
 	refreshContinuity: "device-only",
+	pendingOAuthRefresh: "device-only",
 	loginId: "device-only",
 } as const satisfies Classified<OAuthCredential>;
 

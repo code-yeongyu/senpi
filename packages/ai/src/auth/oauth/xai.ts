@@ -108,6 +108,7 @@ function requestFailure(action: string, response: OAuthHttpResponse): Error {
 	return new OAuthTokenEndpointError(
 		`xAI OAuth ${action} failed (HTTP ${response.status})${detail ? `: ${detail}` : ""}`,
 		response.status,
+		{ oauthError: error },
 	);
 }
 
