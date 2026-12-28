@@ -16,14 +16,7 @@ import {
 	legacyProviderIdRejection,
 	modelsAreEqual,
 } from "@earendil-works/pi-ai";
-import type {
-	AssistantMessage,
-	ImageContent,
-	Message,
-	Model,
-	ToolResultMessage,
-	Usage,
-} from "@earendil-works/pi-ai/compat";
+import type { AssistantMessage, ImageContent, Message, Model, Usage } from "@earendil-works/pi-ai/compat";
 import type { PromptMedia } from "../../core/tools/media-file.ts";
 import type {
 	AutocompleteItem,
@@ -399,6 +392,7 @@ import { buildTmuxSetupWarning } from "./tmux-setup.ts";
 import { ToolArgsRevealController } from "./tool-args-reveal.ts";
 import { readToolProgress } from "./tool-progress.ts";
 import { ToolResultRevealController } from "./tool-result-reveal.ts";
+import { hasOmittedImage, loadToolResult, readTranscriptEntries } from "./transcript-image-reads.ts";
 import { ownsForegroundTerminal } from "./terminal-foreground.ts";
 import { createInteractiveTui, createInteractiveTuiReference } from "./tui-renderer.ts";
 import { reportUnknownCommand, submitsCommandAsText } from "./unknown-command-feedback.ts";
@@ -650,57 +644,6 @@ function headShowsText(message: AssistantMessage): boolean {
 		if (block.type === "text" && block.text.trim() !== "") return true;
 	}
 	return false;
-}
-
-/** Whether a message, or the message of an entry, holds an image part that a read left without its data. */
-function hasOmittedImage(value: SessionEntry | AgentMessage): boolean {
-	const message: unknown = "message" in value ? value.message : value;
-	const content: unknown =
-		typeof message === "object" && message !== null ? Reflect.get(message, "content") : undefined;
-	return (
-		Array.isArray(content) &&
-		content.some(
-			(part: unknown) =>
-				typeof part === "object" &&
-				part !== null &&
-				Reflect.get(part, "type") === "image" &&
-				Reflect.get(part, "data") === "",
-		)
-	);
-}
-
-/**
- * The entries the transcript is built from. Fullscreen builds every card at once but shows a screen of them, so it
- * reads the tool results without their images: megabytes each, for cards that may never be scrolled to. A card reads
- * its own when it comes near the viewport (`loadToolResult`). An entry that is no tool result (a message with
- * attachments) is read whole here, as is everything on the main screen, which prints every card.
- */
-async function readTranscriptEntries(
-	ui: unknown,
-	sessionManager: Pick<SessionManager, "buildContextEntries" | "getEntry">,
-): Promise<SessionEntry[]> {
-	if (!(ui instanceof TuiAltScreen)) return sessionManager.buildContextEntries();
-	const entries = await sessionManager.buildContextEntries({ withoutImages: true });
-	return Promise.all(
-		entries.map(async (entry) =>
-			entry.type === "message" && entry.message.role === "toolResult"
-				? entry
-				: hasOmittedImage(entry)
-					? ((await sessionManager.getEntry(entry.id)) ?? entry)
-					: entry,
-		),
-	);
-}
-
-/** The tool result of `entryId` with its images, if that entry still is the result of `toolCallId`. */
-async function loadToolResult(
-	sessionManager: Pick<SessionManager, "getEntry">,
-	entryId: string,
-	toolCallId: string,
-): Promise<ToolResultMessage | undefined> {
-	const entry = await sessionManager.getEntry(entryId);
-	if (entry?.type !== "message" || entry.message.role !== "toolResult") return undefined;
-	return entry.message.toolCallId === toolCallId ? entry.message : undefined;
 }
 
 /** The session entry a transcript item was read from, when it was read from one. */

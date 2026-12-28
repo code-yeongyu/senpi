@@ -127,7 +127,10 @@ export class ToolExecutionImages extends Container {
 			if (current?.fingerprint === fingerprint) return [current];
 			current?.cancel?.();
 			if (image.data) return [this.slotFor(image.data, image.mimeType, fingerprint)];
-			return [this.deferredSlot(image.mimeType, fingerprint, imageSizeOf(image))];
+			// The head of a PNG or a GIF tells the size it is shown with. A JPEG or WebP may be laid on its side by an
+			// orientation the head does not hold: without a size the card reads it at once.
+			const sized = image.mimeType === "image/png" || image.mimeType === "image/gif";
+			return [this.deferredSlot(image.mimeType, fingerprint, sized ? imageSizeOf(image) : undefined)];
 		});
 		for (const dropped of this.slots.slice(slots.length)) dropped.cancel?.();
 		this.slots = slots;

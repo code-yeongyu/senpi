@@ -376,6 +376,28 @@ describe("the images of a tool card", () => {
 			lazy.dispose();
 		});
 
+		it("are read at once when their head does not tell the size they are shown with", async () => {
+			// Given: a JPEG left in the file. An orientation that lays it on its side may be anywhere in it.
+			const jpeg = {
+				content: [{ type: "image" as const, data: "/9j/".padEnd(48_000, "A"), mimeType: "image/jpeg" }],
+				isError: false,
+			};
+			const line = Buffer.from(JSON.stringify({ type: "message", id: "1", parentId: null, message: jpeg }));
+			const left = (parseSessionEntryBytes(line, { withoutImages: true }) as unknown as { message: typeof jpeg })
+				.message;
+			const lazy = card();
+			const load = vi.fn(async () => jpeg);
+
+			// When: no viewport has been reported
+			lazy.updateResult(left, false, load);
+			await settled();
+
+			// Then
+			expect(left.content[0]?.data).toBe("");
+			expect(load).toHaveBeenCalledTimes(1);
+			lazy.dispose();
+		});
+
 		it("are read at once for a tool whose own renderer reads them", async () => {
 			// Given
 			const seen: string[] = [];
