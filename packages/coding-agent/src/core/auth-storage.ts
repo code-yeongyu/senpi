@@ -90,6 +90,7 @@ import {
 	SeenCredentialNotices,
 } from "./auth-notices.ts";
 import { lockStoreSync, lockWithLossHandling } from "./file-lock.ts";
+import { reclaimRefreshLock, refreshOwnerRecord } from "./oauth-refresh-lock.ts";
 import { isLinkedSignInStore, LinkedSignInError } from "./linked-sign-in.ts";
 import {
 	CredentialStoreBusyError,
@@ -414,6 +415,7 @@ export class FileAuthStorageBackend implements AuthStorageBackend {
 		signal?.throwIfAborted();
 		const startedAt = Date.now();
 		let attempt = 0;
+		const refresh = path !== this.authPath;
 		// The retry loop stays here rather than delegating to proper-lockfile's own
 		// `retries`, so an abort is observed between attempts instead of after the
 		// whole budget, and `onCompromised` is rebound per attempt.
@@ -421,6 +423,8 @@ export class FileAuthStorageBackend implements AuthStorageBackend {
 			try {
 				const { release } = await lockWithLossHandling(path, {
 					...FILE_STORAGE_LOCK_OPTIONS,
+					// A live refresh owner outranks age. Keep the same heartbeat for older readers.
+					...(refresh && { stale: Infinity, ownerRecord: refreshOwnerRecord }),
 					retries: 0,
 					onLost: onCompromised,
 				});
@@ -432,6 +436,7 @@ export class FileAuthStorageBackend implements AuthStorageBackend {
 			} catch (error) {
 				signal?.throwIfAborted();
 				if (!isLockError(error)) throw error;
+				if (refresh && (await reclaimRefreshLock(this.authPath, `${path}.lock`))) continue;
 				const waitedMs = Date.now() - startedAt;
 				if (waitedMs >= budgetMs) {
 					throw new CredentialStoreBusyError(path, waitedMs, error);
