@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { watch } from "node:fs";
+import { type FSWatcher, watch } from "node:fs";
 import { link, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { hostname } from "node:os";
 import { join } from "node:path";
@@ -186,10 +186,21 @@ function errorCode(error: unknown): string | undefined {
 	return error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : undefined;
 }
 
+/** Only wakes a waiter sooner: with no watch left (ENOSPC, EMFILE), or one that failed later, the recheck does the work. */
+function watchLock(base: string, onChange: () => void): FSWatcher | undefined {
+	try {
+		const watcher = watch(base, onChange);
+		watcher.on("error", () => watcher.close());
+		return watcher;
+	} catch {
+		return undefined;
+	}
+}
+
 /** Wakes when the lock file goes away; the periodic recheck covers dropped file-watch events and staleness. */
 function waitForRelease(base: string, path: string, signal?: AbortSignal): Promise<void> {
 	return new Promise((resolve, reject) => {
-		const watcher = watch(base, () => check());
+		const watcher = watchLock(base, () => check());
 		const timer = setInterval(() => check(), RECHECK_MS);
 		const onAbort = () => done(() => reject(signal?.reason));
 		signal?.addEventListener("abort", onAbort, { once: true });
@@ -197,7 +208,7 @@ function waitForRelease(base: string, path: string, signal?: AbortSignal): Promi
 		function done(settle: () => void): void {
 			if (settled) return;
 			settled = true;
-			watcher.close();
+			watcher?.close();
 			clearInterval(timer);
 			signal?.removeEventListener("abort", onAbort);
 			settle();
