@@ -150,8 +150,11 @@ export class ImagePreviewRenderer {
 		this.worker ??= createResizeWorker(specifier);
 		const worker = this.worker;
 		const bytes = toTransferableBytes(inputBytes);
+		// A worker waiting for its next preview does not keep the process from exiting; one at work does.
+		worker.ref();
 		return new Promise<ImagePreview | null>((resolve, reject) => {
 			const stop = (): void => {
+				worker.unref();
 				worker.off("message", onMessage);
 				worker.off("error", onError);
 				worker.off("exit", onExit);

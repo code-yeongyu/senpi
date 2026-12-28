@@ -119,11 +119,17 @@ interface PreviewJob {
 }
 
 /** Makes the previews one at a time, the newest request first: a resumed session asks for its whole transcript at once, and its end is what is on screen. */
+/** How long the image worker waits for another preview before it is closed. */
+const WORKER_IDLE_MS = 2000;
+
 class PreviewQueue {
 	private readonly jobs: PreviewJob[] = [];
 	/** Previews by the image they were made from and the box they fit, so a rebuilt transcript makes none again. */
 	private readonly known = new Map<string, StoredImagePreview>();
 	private draining = false;
+	/** The worker of the last run of previews, kept while more may follow, and what closes it. */
+	private renderer: ImagePreviewRenderer | undefined;
+	private idle: ReturnType<typeof setTimeout> | undefined;
 
 	request(data: string, box: ImagePreviewBox, done: PreviewJob["done"]): () => void {
 		const job: PreviewJob = { data, box, done, cancelled: false };
@@ -145,7 +151,9 @@ class PreviewQueue {
 
 	private async drain(): Promise<void> {
 		this.draining = true;
-		const renderer = new ImagePreviewRenderer();
+		clearTimeout(this.idle);
+		this.renderer ??= new ImagePreviewRenderer();
+		const renderer = this.renderer;
 		try {
 			for (let job = this.jobs.pop(); job !== undefined; job = this.jobs.pop()) {
 				// Input and frames go between two previews.
@@ -156,7 +164,13 @@ class PreviewQueue {
 			}
 		} finally {
 			this.draining = false;
-			renderer.close();
+			// A turn's screenshots arrive one by one: closing the worker after each started a new one for the next, and a
+			// worker with its decoder costs more to start than a preview to make.
+			this.idle = setTimeout(() => {
+				this.renderer = undefined;
+				renderer.close();
+			}, WORKER_IDLE_MS);
+			this.idle.unref();
 		}
 	}
 
