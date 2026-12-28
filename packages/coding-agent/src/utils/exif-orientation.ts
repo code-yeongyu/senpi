@@ -94,7 +94,8 @@ function hasExifHeader(bytes: Uint8Array, offset: number): boolean {
 	);
 }
 
-function getExifOrientation(bytes: Uint8Array): number {
+/** The EXIF orientation (1 to 8) of a JPEG or WebP, 1 when it has none or is another format. */
+export function getExifOrientation(bytes: Uint8Array): number {
 	let tiffOffset = -1;
 
 	// JPEG: starts with FF D8

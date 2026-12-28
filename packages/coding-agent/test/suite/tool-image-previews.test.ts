@@ -18,6 +18,7 @@ import { ToolExecutionImages } from "../../src/modes/interactive/components/tool
 import type { ToolRenderers } from "../../src/modes/interactive/components/tool-execution-types.ts";
 import { initTheme } from "../../src/modes/interactive/theme/theme.ts";
 import { ImagePreviewRenderer, imagePreviewSize } from "../../src/utils/image-resize.ts";
+import { loadPhoton } from "../../src/utils/photon.ts";
 
 function pngChunk(type: string, body: Buffer): Buffer {
 	const header = Buffer.alloc(8);
@@ -278,6 +279,41 @@ describe("the images of a tool card", () => {
 		expect(sent?.width).toBeLessThan(width);
 		expect({ width: metadata?.widthPx, height: metadata?.heightPx }).toEqual(sent);
 		expect(metadata?.rows).toBe(imageRows({ widthPx: width, heightPx: height }, 100, { maxWidthCells: 60 }));
+		images.dispose();
+	});
+
+	it("hold the rows of a photo as it is shown when its EXIF orientation lays it on its side", async () => {
+		// Given: a 160x120 JPEG whose orientation (6) says it is shown turned, as 120x160
+		const photon = await loadPhoton();
+		if (!photon) throw new Error("Photon is not available");
+		const plain = Buffer.from(
+			new photon.PhotonImage(new Uint8Array(160 * 120 * 4).fill(128), 160, 120).get_bytes_jpeg(80),
+		);
+		const exif = Buffer.concat([
+			Buffer.from("Exif\0\0"),
+			Buffer.from("49492a0008000000010012010300010000000600000000000000", "hex"),
+		]);
+		const app1 = Buffer.alloc(4);
+		app1.writeUInt16BE(0xffe1, 0);
+		app1.writeUInt16BE(exif.length + 2, 2);
+		const photo = Buffer.concat([plain.subarray(0, 2), app1, exif, plain.subarray(2)]).toString("base64");
+		const { images, changed } = watchedImages();
+		const ready = changed();
+		images.updateResult({ content: [{ type: "image", data: photo, mimeType: "image/jpeg" }], isError: false });
+
+		// When: it renders before and after its upright preview is made
+		const held = images.render(100);
+		await ready;
+		const shown = images.render(100);
+		const metadata = getKittyImageMetadata(shown.find((line) => line.includes("\x1b_G")) ?? "");
+
+		// Then: the rows held are those of the upright photo, and it is drawn in the upright box it has on main (45x30
+		// cells; laid out for the header's 160x120 it would be 60x23)
+		const upright = { widthPx: 120, heightPx: 160 };
+		expect(pixels(transmittedPng(shown))).toEqual({ width: 120, height: 160 });
+		expect(held).toHaveLength(1 + imageRows(upright, 100, { maxWidthCells: 60 }));
+		expect(shown).toHaveLength(held.length);
+		expect({ columns: metadata?.columns, rows: metadata?.rows }).toEqual({ columns: 45, rows: 30 });
 		images.dispose();
 	});
 

@@ -15,6 +15,7 @@ import {
 	truncateToWidth,
 } from "@earendil-works/pi-tui";
 import { withoutImageDataKeepingSize } from "../../../core/tools/render-utils.ts";
+import { getExifOrientation } from "../../../utils/exif-orientation.ts";
 import { type ImagePreviewBox, imagePreviewSize } from "../../../utils/image-resize.ts";
 import { theme } from "../theme/theme.ts";
 import {
@@ -38,8 +39,9 @@ type ImageSlot = {
 	/** What the tool returned, held until the preview is stored; held for good when no preview can be made. */
 	source: string | undefined;
 	/**
-	 * The pixels the image's rows are laid out for: its own, read from its header, so the rows are those of the image as
-	 * the tool returned it and are known before a preview exists. A preview's, when the header could not be read.
+	 * The pixels the image's rows are laid out for: its own as it is shown (`shownSize`), read from its header, so the
+	 * rows are those of the image as the tool returned it and are known before a preview exists. A preview's, when the
+	 * header could not be read.
 	 */
 	size: ImageDimensions | undefined;
 	preview: StoredImagePreview | undefined;
@@ -48,6 +50,18 @@ type ImageSlot = {
 	imageId: number | undefined;
 	cancel: (() => void) | undefined;
 };
+
+/**
+ * The pixels an image is shown with: its header's, with the sides swapped when an EXIF orientation lays it on its
+ * side. The preview of such a photo is made upright, and the card holds the rows of that.
+ */
+function shownSize(data: string, mimeType: string): ImageDimensions | undefined {
+	const size = getImageDimensions(data, mimeType) ?? undefined;
+	// PNG and GIF carry no orientation the preview follows.
+	if (!size || mimeType === "image/png" || mimeType === "image/gif") return size;
+	const onItsSide = getExifOrientation(Buffer.from(data, "base64")) >= 5;
+	return onItsSide ? { widthPx: size.heightPx, heightPx: size.widthPx } : size;
+}
 
 /**
  * The result without its images' data: the card's image rows own the pictures, so the card does not keep them twice.
@@ -130,7 +144,7 @@ export class ToolExecutionImages extends Container {
 			fingerprint,
 			mimeType,
 			source: data,
-			size: getImageDimensions(data, mimeType) ?? undefined,
+			size: shownSize(data, mimeType),
 			preview: undefined,
 			failed: false,
 			imageId: undefined,
