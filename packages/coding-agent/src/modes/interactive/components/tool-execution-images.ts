@@ -7,6 +7,7 @@ import {
 	IMAGE_LOADING_LABEL,
 	Image,
 	type ImageDimensions,
+	imageFallback,
 	imageRows,
 	payloadFingerprint,
 	Spacer,
@@ -49,6 +50,11 @@ type ImageSlot = {
 	/** One Kitty id for every time the image is built again, so a terminal replaces it instead of collecting copies. */
 	imageId: number | undefined;
 	cancel: (() => void) | undefined;
+	/**
+	 * What names the image, for one that arrived while the terminal drew no images: no preview is made of it and
+	 * nothing of it is kept. Should the terminal draw images later, this stands where its picture would.
+	 */
+	readonly name?: string;
 };
 
 /**
@@ -140,6 +146,20 @@ export class ToolExecutionImages extends Container {
 	}
 
 	private slotFor(data: string, mimeType: string, fingerprint: string): ImageSlot {
+		// A terminal that draws no images shows none of this: scaling each picture for it is work nobody sees.
+		if (!getCapabilities().images) {
+			return {
+				fingerprint,
+				mimeType,
+				source: undefined,
+				size: undefined,
+				preview: undefined,
+				failed: false,
+				imageId: undefined,
+				cancel: undefined,
+				name: imageFallback(mimeType, getImageDimensions(data, mimeType) ?? undefined),
+			};
+		}
 		const slot: ImageSlot = {
 			fingerprint,
 			mimeType,
@@ -210,6 +230,7 @@ export class ToolExecutionImages extends Container {
 	private componentFor(slot: ImageSlot, images: "kitty" | "iterm2"): Component | undefined {
 		const imageOptions = { maxWidthCells: this.options.maxWidthCells, imageId: slot.imageId };
 		const imageTheme = { fallbackColor: (text: string) => theme.fg("toolOutput", text) };
+		if (slot.name !== undefined) return new Text(theme.fg("toolOutput", slot.name), 0, 0);
 		const data = slot.preview?.base64();
 		if (slot.preview && data !== undefined) {
 			// Laid out for the image's own size, not the preview's rounded one: the rows a card takes do not depend on

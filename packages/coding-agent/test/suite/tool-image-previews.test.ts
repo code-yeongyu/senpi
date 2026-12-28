@@ -109,6 +109,29 @@ describe("the images of a tool card", () => {
 		images.dispose();
 	});
 
+	it("make no preview where the terminal draws no images, and name the image if it draws them later", () => {
+		// Given: a terminal without images, and a card that receives a screenshot that would have to be scaled
+		setCapabilities({ images: null, trueColor: true, hyperlinks: true });
+		let changes = 0;
+		const images = new ToolExecutionImages(() => changes++);
+		images.updateResult(imageResult(png(2400, 1500)));
+		const without = images.render(100);
+
+		// When: the terminal draws images after all
+		setCapabilities({ images: "kitty", trueColor: true, hyperlinks: true });
+		const later = images.render(100);
+
+		// Then: nothing was drawn, no preview is on its way (its rows would be held under the loading label), and the
+		// image is named where its picture would be
+		expect(without).toEqual([]);
+		expect(transmittedPng(later)).toBeUndefined();
+		expect(later.some((line) => line.includes("[Image Loading...]"))).toBe(false);
+		const text = later.map((line) => line.replace(/\x1b\[[0-9;]*m/g, "").trim()).filter((line) => line !== "");
+		expect(text).toEqual(["[Image: [image/png] 2400x1500]"]);
+		expect(changes).toBe(0);
+		images.dispose();
+	});
+
 	it("show a picture that already fits its cells at once, byte for byte", () => {
 		const { images } = watchedImages();
 		const original = png(300, 200);
