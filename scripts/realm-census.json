@@ -3454,10 +3454,6 @@
       "class": "constant",
       "reason": "lookup collection filled at load; never written after load"
     },
-    "packages/coding-agent/src/core/credential-pool/classify.ts#REFUSED_GRANT_CODES": {
-      "class": "constant",
-      "reason": "lookup collection filled at load; never written after load"
-    },
     "packages/coding-agent/src/core/credential-pool/failover.ts#OUT_OF_POOL_REASONS": {
       "class": "constant",
       "reason": "lookup collection filled at load; never written after load"
@@ -13387,6 +13383,14 @@
     "packages/tui/src/wsl-session.ts#WSL_ENV_MARKERS": {
       "class": "constant",
       "reason": "lookup data literal; never written after load"
+    },
+    "packages/ai/src/utils/oauth-refresh-error.ts#REFUSED_GRANT_CODES": {
+      "class": "constant",
+      "reason": "lookup collection filled at load; never written after load"
+    },
+    "packages/ai/src/auth/oauth-refresh.ts#NEVER_SENT": {
+      "class": "constant",
+      "reason": "lookup collection filled at load; never written after load"
     }
   }
 }
