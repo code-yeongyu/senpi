@@ -136,6 +136,8 @@ export default function senpiCodemode(pi: CodemodeExtensionAPI, options: SenpiCo
 		renderCall: renderEvalCall,
 		renderResult: (...[result, options, theme, context]: Parameters<typeof renderEvalResult>) =>
 			renderEvalResult(result, options, theme, context, registeredRenderers(pi)),
+		// It names an image by its type only, and a cell's screenshots are megabytes each.
+		renderResultWithoutImageData: true,
 	};
 	const bunSkillPath = activeBunSkillPath();
 	let activeRuntime: SessionRuntime | undefined;

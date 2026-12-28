@@ -14,6 +14,7 @@ import {
 	Text,
 	truncateToWidth,
 } from "@earendil-works/pi-tui";
+import { withoutImageDataKeepingSize } from "../../../core/tools/render-utils.ts";
 import { type ImagePreviewBox, imagePreviewSize } from "../../../utils/image-resize.ts";
 import { theme } from "../theme/theme.ts";
 import {
@@ -36,7 +37,10 @@ type ImageSlot = {
 	readonly mimeType: string;
 	/** What the tool returned, held until the preview is stored; held for good when no preview can be made. */
 	source: string | undefined;
-	/** The preview's pixels, known from the image's header before the preview exists. */
+	/**
+	 * The pixels the image's rows are laid out for: its own, read from its header, so the rows are those of the image as
+	 * the tool returned it and are known before a preview exists. A preview's, when the header could not be read.
+	 */
 	size: ImageDimensions | undefined;
 	preview: StoredImagePreview | undefined;
 	failed: boolean;
@@ -45,10 +49,16 @@ type ImageSlot = {
 	cancel: (() => void) | undefined;
 };
 
-/** The result without its images' data: the card's image rows own the pictures, so the card does not keep them twice. */
+/**
+ * The result without its images' data: the card's image rows own the pictures, so the card does not keep them twice.
+ * Each image part keeps its size, which is all the text of a card says about an image.
+ */
 export function withoutImageData(result: ToolExecutionResult): ToolExecutionResult {
 	if (!result.content.some((part) => part.type === "image" && part.data)) return result;
-	return { ...result, content: result.content.map((part) => (part.type === "image" ? { ...part, data: "" } : part)) };
+	return {
+		...result,
+		content: result.content.map((part) => (part.type === "image" ? withoutImageDataKeepingSize(part) : part)),
+	};
 }
 
 /**
@@ -120,7 +130,7 @@ export class ToolExecutionImages extends Container {
 			fingerprint,
 			mimeType,
 			source: data,
-			size: undefined,
+			size: getImageDimensions(data, mimeType) ?? undefined,
 			preview: undefined,
 			failed: false,
 			imageId: undefined,
@@ -141,7 +151,7 @@ export class ToolExecutionImages extends Container {
 			slot.cancel = undefined;
 			if (preview) {
 				slot.preview = preview;
-				slot.size = { widthPx: preview.widthPx, heightPx: preview.heightPx };
+				slot.size ??= { widthPx: preview.widthPx, heightPx: preview.heightPx };
 				slot.source = undefined;
 			} else slot.failed = true;
 			this.onAsyncChange();
@@ -150,7 +160,7 @@ export class ToolExecutionImages extends Container {
 
 	/** Stores `png` as the slot's preview: at once when it already fits the cells, else when the queue has scaled it. */
 	private preview(slot: ImageSlot, png: string): void {
-		const dimensions = getImageDimensions(png, "image/png");
+		const dimensions = slot.size;
 		// A PNG without a readable header cannot be decoded either: it is shown as it came.
 		if (!dimensions) {
 			slot.failed = true;
@@ -158,7 +168,6 @@ export class ToolExecutionImages extends Container {
 		}
 		const box = imagePreviewBox(this.options.maxWidthCells);
 		const size = imagePreviewSize(dimensions.widthPx, dimensions.heightPx, box);
-		slot.size = { widthPx: size.width, heightPx: size.height };
 		if (size.width === dimensions.widthPx && size.height === dimensions.heightPx) {
 			slot.preview = keepImageAsPreview(png, dimensions);
 			slot.source = undefined;
@@ -189,10 +198,10 @@ export class ToolExecutionImages extends Container {
 		const imageTheme = { fallbackColor: (text: string) => theme.fg("toolOutput", text) };
 		const data = slot.preview?.base64();
 		if (slot.preview && data !== undefined) {
-			return new Image(data, "image/png", imageTheme, imageOptions, {
-				widthPx: slot.preview.widthPx,
-				heightPx: slot.preview.heightPx,
-			});
+			// Laid out for the image's own size, not the preview's rounded one: the rows a card takes do not depend on
+			// how its picture was scaled.
+			const layout = slot.size ?? { widthPx: slot.preview.widthPx, heightPx: slot.preview.heightPx };
+			return new Image(data, "image/png", imageTheme, imageOptions, layout);
 		}
 		// The rows the image will take, under a label, so the card does not change its height when the preview arrives.
 		const size = slot.size;

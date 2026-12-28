@@ -81,7 +81,7 @@ describe("eval renderer image integration", () => {
 		expect(rendered).toContain("\x1b_G");
 	});
 
-	it("Given Kitty when a valid JPEG conversion completes then the fallback is replaced by the native image", async () => {
+	it("Given Kitty when a valid JPEG conversion completes then the rows held for it show the native image", async () => {
 		// Given
 		setCapabilities({ images: "kitty", trueColor: true, hyperlinks: true });
 		const toolDefinition: ToolDefinition = {
@@ -106,14 +106,18 @@ describe("eval renderer image integration", () => {
 			details: { language: "js", durationMs: 1, toolCalls: [], truncated: false },
 			isError: false,
 		});
-		expect(component.render(80).join("\n")).toContain("[image: image/jpeg]");
+		// Its size is in its header, so its rows are held under the loading label like a PNG's.
+		const held = component.render(80);
+		expect(held.join("\n")).toContain("[Image Loading...]");
+		expect(held.join("\n")).not.toContain("[image: image/jpeg]");
 
 		// When
 		await vi.waitFor(
 			() => {
-				const rendered = component.render(80).join("\n");
-				expect(rendered).toContain("\x1b_G");
-				expect(rendered).not.toContain("[image: image/jpeg]");
+				const rendered = component.render(80);
+				expect(rendered.join("\n")).toContain("\x1b_G");
+				expect(rendered.join("\n")).not.toContain("[Image Loading...]");
+				expect(rendered).toHaveLength(held.length);
 			},
 			{ timeout: 3000, interval: 10 },
 		);

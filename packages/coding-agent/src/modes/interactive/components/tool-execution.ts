@@ -1,5 +1,6 @@
 import { Container, Spacer, type TUI } from "@earendil-works/pi-tui";
 import { isModelOnlyText } from "../../../core/tools/model-only-text.ts";
+import { isBuiltInResultRenderer } from "../../../core/tools/renderers/index.ts";
 import { GrokToolRow } from "../grok/tool-row.ts";
 import { createBoundedRenderSignature } from "./render-signature.ts";
 import {
@@ -140,7 +141,7 @@ export class ToolExecutionComponent extends Container {
 
 	updateResult(result: ToolExecutionResult, isPartial = false): void {
 		this.images?.updateResult(result);
-		this.result = withoutImageData(result);
+		this.result = this.ownRendererReadsImages() ? result : withoutImageData(result);
 		this.isPartial = isPartial;
 		// senpi#1960: a finished card's retained result is measured once at finalize; a streaming card keeps its last figure.
 		if (!isPartial) {
@@ -153,6 +154,20 @@ export class ToolExecutionComponent extends Container {
 		this.updateDisplay();
 		this.renderCache.setImages(result.content.filter((part) => part.type === "image").length);
 		this.invalidateRenderCache();
+	}
+
+	/**
+	 * Whether the result goes to a renderer that may read its images' data: one the tool brought itself and did not
+	 * declare free of that. The built-in renderers and the fallback read an image's size only.
+	 */
+	private ownRendererReadsImages(): boolean {
+		const definition = this.identity.toolDefinition;
+		const renderer = definition?.renderResult;
+		return (
+			renderer !== undefined &&
+			!isBuiltInResultRenderer(renderer) &&
+			definition?.renderResultWithoutImageData !== true
+		);
 	}
 
 	stopAnimation(): void {

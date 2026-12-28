@@ -1,16 +1,22 @@
 import { crc32, deflateSync } from "node:zlib";
 import {
 	boundedCacheTotals,
+	imageRows,
 	type ProcessTerminal,
 	resetCapabilitiesCache,
 	setCapabilities,
 	setCellDimensions,
+	Text,
 	TUI,
 } from "@earendil-works/pi-tui";
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { withBuiltInRenderers } from "../../src/core/tools/renderers/index.ts";
+import { imagePreviewBox } from "../../src/modes/interactive/components/image-preview-store.ts";
 import { ToolExecutionComponent } from "../../src/modes/interactive/components/tool-execution.ts";
 import { ToolExecutionImages } from "../../src/modes/interactive/components/tool-execution-images.ts";
+import type { ToolRenderers } from "../../src/modes/interactive/components/tool-execution-types.ts";
 import { initTheme } from "../../src/modes/interactive/theme/theme.ts";
+import { ImagePreviewRenderer, imagePreviewSize } from "../../src/utils/image-resize.ts";
 
 function pngChunk(type: string, body: Buffer): Buffer {
 	const header = Buffer.alloc(8);
@@ -147,8 +153,13 @@ describe("the images of a tool card", () => {
 		images.dispose();
 	});
 
+	const terminal = { columns: 100, rows: 30 } as ProcessTerminal;
+	const kept = (card: ToolExecutionComponent) =>
+		(card.presentationSnapshot.state.result?.content ?? []).map((part) =>
+			part.type === "image" ? { type: part.type, data: part.data, mimeType: part.mimeType } : part,
+		);
+
 	it("leave the card's retained result without image data", () => {
-		const terminal = { columns: 100, rows: 30 } as ProcessTerminal;
 		const card = new ToolExecutionComponent("custom_tool", "preview-card", {}, {}, undefined, new TUI(terminal), "/");
 		const original = png(300, 200, 9);
 		card.updateResult({
@@ -156,11 +167,123 @@ describe("the images of a tool card", () => {
 			content: [{ type: "text", text: "done" }, ...imageResult(original).content],
 		});
 
-		expect(card.presentationSnapshot.state.result?.content).toEqual([
+		expect(kept(card)).toEqual([
 			{ type: "text", text: "done" },
 			{ type: "image", data: "", mimeType: "image/png" },
 		]);
+		expect(JSON.stringify(card.presentationSnapshot.state.result?.content)).toBe(JSON.stringify(kept(card)));
 		expect(transmittedPng(card.render(100))?.toString("base64")).toBe(original);
 		card.dispose();
+	});
+
+	it.each([
+		["a tool without a renderer", undefined],
+		["the built-in read tool", withBuiltInRenderers("read", undefined)],
+	] as const)("are still named with their size where a terminal shows none: %s", (_name, definition) => {
+		// Given: a terminal without images, and a card whose result keeps no image data
+		setCapabilities({ images: null, trueColor: true, hyperlinks: true });
+		const name = definition ? "read" : "custom_tool";
+		const card = new ToolExecutionComponent(
+			name,
+			"text-card",
+			{ path: "shot.png" },
+			{},
+			definition,
+			new TUI(terminal),
+			"/",
+		);
+		card.setExpanded(true);
+		card.updateResult({
+			content: [{ type: "text", text: "ok" }, ...imageResult(png(2000, 1468)).content],
+			isError: false,
+		});
+
+		// When
+		const text = card
+			.render(100)
+			.join("\n")
+			.replace(/\x1b\[[0-9;]*m/g, "");
+
+		// Then: the line a card has always shown for an image it cannot draw
+		expect(kept(card).at(-1)).toEqual({ type: "image", data: "", mimeType: "image/png" });
+		expect(text).toContain("[Image: [image/png] 2000x1468]");
+		card.dispose();
+	});
+
+	it.each([
+		["whole, as it always was", {}, (original: string) => original],
+		["without data when it says it reads none", { renderResultWithoutImageData: true }, () => ""],
+	] as const)("are handed to a tool's own result renderer %s", (_name, flag, expected) => {
+		// Given: a tool that draws its own result
+		const seen: string[] = [];
+		const definition: ToolRenderers = {
+			renderResult: (result) => {
+				seen.push(...result.content.flatMap((part) => (part.type === "image" ? [part.data] : [])));
+				return new Text("own", 0, 0);
+			},
+			...flag,
+		};
+		const card = new ToolExecutionComponent("shot_tool", "own-card", {}, {}, definition, new TUI(terminal), "/");
+		const original = png(300, 200, 5);
+
+		// When
+		card.updateResult(imageResult(original));
+		card.render(100);
+
+		// Then
+		expect(seen.at(-1)).toBe(expected(original));
+		card.dispose();
+	});
+
+	it("take the rows the image takes as it came, whatever size its preview is rounded to", () => {
+		// Given: sizes whose preview, rounded to whole pixels, would take one row more or less than the image itself
+		const box = imagePreviewBox(60);
+		const rows = (widthPx: number, heightPx: number) => imageRows({ widthPx, heightPx }, 100, { maxWidthCells: 60 });
+		const sizes: [number, number][] = [];
+		for (let width = 961; width < 2000 && sizes.length < 4; width += 13) {
+			for (let height = 700; height < 2000 && sizes.length < 4; height += 7) {
+				const preview = imagePreviewSize(width, height, box);
+				if (rows(preview.width, preview.height) !== rows(width, height)) sizes.push([width, height]);
+			}
+		}
+		expect(sizes).toHaveLength(4);
+
+		for (const [width, height] of sizes) {
+			// When: the card holds the rows for a picture of that size
+			const { images } = watchedImages();
+			images.updateResult(imageResult(png(width, height)));
+			const held = images.render(100);
+			images.dispose();
+
+			// Then: a spacer and the rows of the image itself
+			expect(held).toHaveLength(1 + rows(width, height));
+		}
+	});
+
+	it("go on with the pictures queued behind one that could not be handled", async () => {
+		// Given: three pictures only the image worker can read, and a worker call that throws for the first one tried
+		const preview = { png: Buffer.from(png(8, 8), "base64"), width: 8, height: 8 };
+		const render = vi
+			.spyOn(ImagePreviewRenderer.prototype, "render")
+			.mockImplementationOnce(() => {
+				throw new RangeError("Out of memory");
+			})
+			.mockResolvedValue(preview);
+		const cards = [1, 2, 3].map((shade) => {
+			const watched = watchedImages();
+			const settled = watched.changed();
+			const data = Buffer.from(`not a png, picture ${shade}`).toString("base64");
+			watched.images.updateResult({ content: [{ type: "image", data, mimeType: "image/jpeg" }], isError: false });
+			return { ...watched, settled };
+		});
+
+		// When: the queue has gone through them
+		await Promise.all(cards.map((card) => card.settled));
+
+		// Then: each was tried, and the two the worker could read are shown
+		expect(render).toHaveBeenCalledTimes(3);
+		expect(cards.filter((card) => transmittedPng(card.images.render(100)) !== undefined)).toHaveLength(2);
+		for (const card of cards) card.images.dispose();
+		render.mockRestore();
 	});
 });

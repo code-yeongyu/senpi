@@ -3643,7 +3643,9 @@ renderCall(args, theme, context) {
 
 #### renderResult
 
-Renders the tool result or output:
+Renders the tool result or output. The card shows the images of a result itself, in rows of its own, so a renderer does not draw them.
+
+A tool with its own `renderResult` is handed the result's image parts whole, and its card keeps them whole for as long as it lives: megabytes for each screenshot. If the renderer reads no image data, set `renderResultWithoutImageData: true` on the tool definition. The card then keeps display-size previews instead, and `renderResult` gets each image part with an empty `data`; its `type`, `mimeType` and place in `content` stay.
 
 ```typescript
 renderResult(result, { expanded, isPartial }, theme, context) {
