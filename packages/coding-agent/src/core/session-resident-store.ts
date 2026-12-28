@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { appendFile, mkdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { messageEdited } from "./message-facts.ts";
@@ -482,9 +482,9 @@ export class ResidentStringStore {
 			if (!existsSync(final)) {
 				// Blobs are JSON envelopes so a truncated or mangled file fails the read
 				// below and falls back to JSONL recovery instead of hydrating garbage.
-				const [first = "", ...rest] = blobEnvelope(text);
-				writeFileSync(temp, first, "utf8");
-				for (const piece of rest) appendFileSync(temp, piece, "utf8");
+				// One synchronous write: the session path takes no further blocking call (the asynchronous spill below
+				// writes the pieces one by one and copies nothing).
+				writeFileSync(temp, blobEnvelope(text).join(""), "utf8");
 				renameSync(temp, final);
 			}
 		} catch {
