@@ -5821,6 +5821,17 @@ On an idle session a plain `steer` only queues; it waits for the next turn. Pass
 
 `steer` and `follow_up` accept `expectedTurnId` with the same check as a `prompt` steer (see [Steering a specific turn](#prompt)): an input that names a turn which is not running when it enters the queue is refused `turn_conflict` and queued nowhere.
 
+**A message that is only text**: `steer` and `follow_up` take the same two fields as `prompt`, with and without
+`whenIdle: "start"` (capability `steer_as_text`; a host without it ignores them, so check first when the text comes from
+someone else). `expandPromptTemplates: false` sends the message as it is: no command, skill or template is looked up, and
+an unknown command is not refused either, for all three commands. With `unknownCommandAsText: true` templates and known
+commands still work; only a name that no command handles is sent as text. The queue refuses a registered command, as
+before, unless `expandPromptTemplates` is `false`.
+
+```json
+{"type": "steer", "message": "/goal pause", "whenIdle": "start", "expandPromptTemplates": false}
+```
+
 **Thread chains**: `prompt`, `steer` and `follow_up` accept `chainCount`, a positive integer, when the input is a thread call from another session: the hop count of its chain (1 for the first call, one more per hop; a chain may come back to a session it already visited). It is checked against the user's `threads.chainCountLimit` setting before anything of the input is recorded. A `chainCount` that is not a positive integer is refused with `errorCode: "invalid_chain_count"` and `errorData: { chainCount }`. With no limit set every valid count is admitted; past the limit the input is refused with `errorCode: "chain_count_limit"` and `errorData: { count, limit }`. An admitted count is reported on the session's `input` event as `chainCount`, so a thread call that session sends next carries one more. The limit holds while a run hold keeps automatic input as a notice: an over-limit call is refused, never held. A terminal's session-control endpoint cannot carry a hop count through its text-only admission and refuses `chainCount` with `unsupported_field`.
 
 ```json
