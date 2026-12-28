@@ -14,7 +14,8 @@ import {
 	Text,
 	truncateToWidth,
 } from "@earendil-works/pi-tui";
-import { imageSizeOf, withoutImageDataKeepingSize } from "../../../core/tools/render-utils.ts";
+import { omittedImageHead } from "../../../core/session-line-payloads.ts";
+import { withoutImageDataKeepingSize } from "../../../core/tools/render-utils.ts";
 import { getExifOrientation } from "../../../utils/exif-orientation.ts";
 import { type ImagePreviewBox, imagePreviewSize } from "../../../utils/image-resize.ts";
 import { theme } from "../theme/theme.ts";
@@ -63,6 +64,29 @@ function shownSize(data: string, mimeType: string): ImageDimensions | undefined 
 	if (!size || mimeType === "image/png" || mimeType === "image/gif") return size;
 	const onItsSide = getExifOrientation(Buffer.from(data, "base64")) >= 5;
 	return onItsSide ? { widthPx: size.heightPx, heightPx: size.widthPx } : size;
+}
+
+/**
+ * Whether the head of an image holds everything that says how it is shown, so that `shownSize` of the head is that
+ * of the image. A PNG or a GIF: always. A JPEG: when the head reaches its scan, since the segments before the scan are
+ * all that can hold an orientation. A WebP: when it says that it carries no EXIF data, which would follow the picture.
+ */
+function headTellsShownSize(head: string, mimeType: string): boolean {
+	if (mimeType === "image/png" || mimeType === "image/gif") return true;
+	const bytes = Buffer.from(head, "base64");
+	if (mimeType === "image/jpeg") {
+		for (let at = 2; at + 4 <= bytes.length && bytes[at] === 0xff;) {
+			const marker = bytes[at + 1];
+			if (marker === 0xda) return true;
+			at += marker === 0xff ? 1 : 2 + (((bytes[at + 2] ?? 0) << 8) | (bytes[at + 3] ?? 0));
+		}
+		return false;
+	}
+	if (mimeType === "image/webp") {
+		const extended = bytes.toString("latin1", 12, 16) === "VP8X";
+		return bytes.length >= 21 && (!extended || ((bytes[20] ?? 0) & 0x08) === 0);
+	}
+	return false;
 }
 
 /**
@@ -127,10 +151,13 @@ export class ToolExecutionImages extends Container {
 			if (current?.fingerprint === fingerprint) return [current];
 			current?.cancel?.();
 			if (image.data) return [this.slotFor(image.data, image.mimeType, fingerprint)];
-			// The head of a PNG or a GIF tells the size it is shown with. A JPEG or WebP may be laid on its side by an
-			// orientation the head does not hold: without a size the card reads it at once.
-			const sized = image.mimeType === "image/png" || image.mimeType === "image/gif";
-			return [this.deferredSlot(image.mimeType, fingerprint, sized ? imageSizeOf(image) : undefined)];
+			// Without a size the card cannot hold the image's rows, and reads it at once.
+			const head = omittedImageHead(image);
+			const size =
+				head !== undefined && headTellsShownSize(head, image.mimeType)
+					? shownSize(head, image.mimeType)
+					: undefined;
+			return [this.deferredSlot(image.mimeType, fingerprint, size)];
 		});
 		for (const dropped of this.slots.slice(slots.length)) dropped.cancel?.();
 		this.slots = slots;

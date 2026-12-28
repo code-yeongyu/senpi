@@ -62,7 +62,7 @@ export function withoutImageDataKeepingSize(part: ImageContent): ImageContent {
  * The pixel size of an image part: read from its data, or, for a part whose data stayed in the session file, from the
  * head of that data the reader passed on, or kept from when the data was let go.
  */
-export function imageSizeOf(part: { readonly data?: string; readonly mimeType?: string }): ImageDimensions | undefined {
+function imageSizeOf(part: { readonly data?: string; readonly mimeType?: string }): ImageDimensions | undefined {
 	if (!part.mimeType) return undefined;
 	const text = part.data || omittedImageHead(part);
 	const read = text ? getImageDimensions(text, part.mimeType) : null;

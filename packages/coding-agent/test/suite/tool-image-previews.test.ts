@@ -376,6 +376,48 @@ describe("the images of a tool card", () => {
 			lazy.dispose();
 		});
 
+		it("hold the rows of a photo on its side from its head, and show it in them", async () => {
+			// Given: a 640x480 JPEG that its orientation (6) shows as 480x640, too large to be read with its entry
+			const photon = await loadPhoton();
+			if (!photon) throw new Error("Photon is not available");
+			const noise = Uint8Array.from(
+				{ length: 640 * 480 * 4 },
+				(_, index) => (index * 7919 + (index >> 3) * 31) % 256,
+			);
+			const plain = Buffer.from(new photon.PhotonImage(noise, 640, 480).get_bytes_jpeg(95));
+			const exif = Buffer.concat([
+				Buffer.from("Exif\0\0"),
+				Buffer.from("49492a0008000000010012010300010000000600000000000000", "hex"),
+			]);
+			const app1 = Buffer.alloc(4);
+			app1.writeUInt16BE(0xffe1, 0);
+			app1.writeUInt16BE(exif.length + 2, 2);
+			const data = Buffer.concat([plain.subarray(0, 2), app1, exif, plain.subarray(2)]).toString("base64");
+			const photo = { content: [{ type: "image" as const, data, mimeType: "image/jpeg" }], isError: false };
+			const line = Buffer.from(JSON.stringify({ type: "message", id: "1", parentId: null, message: photo }));
+			const left = (parseSessionEntryBytes(line, { withoutImages: true }) as unknown as { message: typeof photo })
+				.message;
+			expect(left.content[0]?.data).toBe("");
+			const whole = card();
+			whole.updateResult(photo);
+			const lazy = card();
+			const load = vi.fn(async () => photo);
+
+			// When: the card is rendered without the photo, then comes near the viewport
+			lazy.updateResult(left, false, load);
+			const held = imageLines(lazy);
+			const unread = load.mock.calls.length;
+			lazy.nearViewport();
+			await vi.waitFor(() => expect(imageLines(lazy).sent).toBe(true), { timeout: 3000, interval: 10 });
+
+			// Then: the rows held without reading it are those of the photo shown upright, as a card given it whole holds
+			expect({ unread, labelled: held.labelled }).toEqual({ unread: 0, labelled: 1 });
+			expect(held.count).toBe(imageLines(whole).count);
+			expect(imageLines(lazy).count).toBe(held.count);
+			lazy.dispose();
+			whole.dispose();
+		});
+
 		it("are read at once when their head does not tell the size they are shown with", async () => {
 			// Given: a JPEG left in the file. An orientation that lays it on its side may be anywhere in it.
 			const jpeg = {
