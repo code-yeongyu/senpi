@@ -1,0 +1,117 @@
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { parseSessionEntryLine } from "../../src/core/session-entry-file.ts";
+import { parseSessionEntryBytes } from "../../src/core/session-line-payloads.ts";
+import { type SessionEntry, SessionManager } from "../../src/core/session-manager.ts";
+
+const PICTURE = Buffer.alloc(60_000, 7).toString("base64");
+const OTHER_PICTURE = Buffer.alloc(60_000, 9).toString("base64");
+const CAPTION = '그림 "설명" \\ data":" 끝';
+
+const entry = (id: string, parentId: string | null, content: unknown, details?: unknown) => ({
+	type: "message",
+	id,
+	parentId,
+	timestamp: "2026-01-01T00:00:00.000Z",
+	message: {
+		role: "toolResult",
+		toolCallId: `call-${id}`,
+		toolName: "read",
+		content,
+		details,
+		isError: false,
+		timestamp: 1,
+	},
+});
+const image = (data: string) => ({ type: "image", data, mimeType: "image/png" });
+const text = (value: string) => ({ type: "text", text: value });
+
+describe("a session line with pictures", () => {
+	it.each([
+		["pictures around text", entry("1", null, [text(CAPTION), image(PICTURE), text("뒤"), image(OTHER_PICTURE)])],
+		["a small picture", entry("1", null, [image("AAAA"), text(CAPTION)])],
+		[
+			"a long data field that is not a picture",
+			entry("1", null, [text(CAPTION)], { data: PICTURE, nested: { data: PICTURE } }),
+		],
+		[
+			"long data with escapes or non-ASCII text",
+			entry("1", null, [text(CAPTION)], { data: 'a"\\'.repeat(20_000), more: { data: "한".repeat(40_000) } }),
+		],
+		["data as a key inside text", entry("1", null, [text(`{"data":"${PICTURE}"}`), image(PICTURE)])],
+	])("reads %s as the decoded text does", (_name, value) => {
+		const line = JSON.stringify(value);
+		expect(parseSessionEntryBytes(Buffer.from(line))).toStrictEqual(parseSessionEntryLine(line));
+	});
+
+	it("rejects a line cut inside a picture", () => {
+		const line = JSON.stringify(entry("1", null, [image(PICTURE)]));
+		expect(parseSessionEntryBytes(Buffer.from(line.slice(0, 50_000)))).toBeNull();
+	});
+});
+
+describe("withoutImages", () => {
+	let dir: string;
+	let manager: SessionManager | undefined;
+
+	beforeEach(() => {
+		dir = realpathSync(mkdtempSync(join(tmpdir(), "image-reads-")));
+	});
+
+	afterEach(() => {
+		manager?.dispose();
+		manager = undefined;
+		rmSync(dir, { recursive: true, force: true });
+	});
+
+	const pictures = (entries: readonly SessionEntry[]): string[] =>
+		entries.flatMap((item) =>
+			item.type === "message" && item.message.role === "toolResult"
+				? item.message.content.flatMap((part) => (part.type === "image" ? [part.data] : []))
+				: [],
+		);
+
+	it("leaves the payloads of loaded and appended pictures out and everything else in place", async () => {
+		const header = { type: "session", version: 3, id: "pictures", timestamp: "2026-01-01T00:00:00.000Z", cwd: dir };
+		const lines = [header, entry("00000001", null, [text(CAPTION), image(PICTURE)], { data: PICTURE })];
+		const file = join(dir, "2026-01-01T00-00-00-000Z_pictures.jsonl");
+		writeFileSync(file, `${lines.map((line) => JSON.stringify(line)).join("\n")}\n`);
+		manager = SessionManager.open(file);
+		manager.appendMessage({
+			role: "toolResult",
+			toolCallId: "call-2",
+			toolName: "read",
+			content: [
+				{ type: "text", text: CAPTION },
+				{ type: "image", data: OTHER_PICTURE, mimeType: "image/png" },
+			],
+			isError: false,
+			timestamp: 2,
+		});
+
+		const whole = await manager.getBranch();
+		expect(pictures(whole)).toEqual([PICTURE, OTHER_PICTURE]);
+
+		const withoutImages = { withoutImages: true } as const;
+		const expected = structuredClone(whole);
+		for (const item of expected) {
+			if (item.type !== "message" || item.message.role !== "toolResult") continue;
+			for (const part of item.message.content) if (part.type === "image") part.data = "";
+		}
+		expect(await manager.getBranch(undefined, withoutImages)).toEqual(expected);
+		expect(await manager.getEntries(withoutImages)).toEqual(expected);
+		const streamed: SessionEntry[] = [];
+		for await (const item of manager.entries(withoutImages)) streamed.push(item);
+		expect(streamed).toEqual(expected);
+		expect((await manager.buildSessionContext(withoutImages)).messages).toHaveLength(2);
+		const collect = {
+			initial: (): string[] => [],
+			add: (all: string[], item: SessionEntry) => [...all, ...pictures([item])],
+		};
+		expect(await manager.reduceHistory({ ...collect, ...withoutImages })).toEqual(["", ""]);
+		expect(await manager.reduceHistory(collect)).toEqual([PICTURE, OTHER_PICTURE]);
+		expect(pictures(await manager.getBranch())).toEqual([PICTURE, OTHER_PICTURE]);
+	});
+});

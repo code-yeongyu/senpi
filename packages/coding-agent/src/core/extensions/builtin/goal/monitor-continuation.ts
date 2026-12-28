@@ -634,7 +634,7 @@ export class MonitorAwareGoalContinuation {
 	/** A retired ctx throws from its getters (see `#ctxHasUI`); it has no branch to restore from. */
 	async #parkedWait(goalId: string): Promise<ParkedGoalWait | undefined> {
 		try {
-			return findParkedGoalWait((await this.#ctx?.sessionManager?.getBranch()) ?? [], goalId);
+			return findParkedGoalWait((await this.#ctx?.sessionManager?.getBranch(undefined, { withoutImages: true })) ?? [], goalId);
 		} catch (error) {
 			if (isStaleExtensionContextError(error)) return undefined;
 			throw error;

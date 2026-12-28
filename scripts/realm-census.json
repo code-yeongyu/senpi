@@ -7669,6 +7669,14 @@
       "class": "per-copy-safe",
       "reason": "side table keyed by objects this copy creates and reads; a key from another copy is never presented to it"
     },
+    "packages/coding-agent/src/core/session-line-payloads.ts#DATA_FIELD": {
+      "class": "constant",
+      "reason": "bytes of a literal JSON key, never written after module evaluation"
+    },
+    "packages/coding-agent/src/core/session-line-payloads.ts#PLACEHOLDER": {
+      "class": "constant",
+      "reason": "literal marker text, never written after module evaluation"
+    },
     "packages/coding-agent/src/core/session-entry-skeleton.ts#ENTRY_CONTENT": {
       "class": "constant",
       "reason": "lookup collection filled at load; never written after load"

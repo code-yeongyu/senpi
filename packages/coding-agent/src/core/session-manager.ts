@@ -506,6 +506,11 @@ type TokenHistory = {
 export interface ReadOptions {
 	/** Aborts the read: it rejects with the signal's reason and releases its file handle. */
 	readonly signal?: AbortSignal;
+	/**
+	 * Leaves picture payloads of 32 KiB and more on disk: their image parts come back in place with an empty `data`. For
+	 * readers that look for a marker, a count or text. Never build a model request or a new session file from such a read.
+	 */
+	readonly withoutImages?: boolean;
 }
 
 /** Options of `SessionManager.entries()`. */
@@ -1419,11 +1424,11 @@ export class SessionManager {
 		generation: () => this.historyGeneration,
 		count: () => this.fullEntryCount,
 		appendedSince: (count) => this._appendedSince(count),
-		readAll: (count, signal, scope) => {
+		readAll: (count, signal, scope, withoutImages) => {
 			const snapshot =
 				scope && "entries" in scope ? async () => scope.entries : this._historySnapshot(scope?.branch, count, false);
 			// Only a complete reduction owns its progress through the file. Public iterators and selections stay exact.
-			return this._streamEntries(snapshot, signal, scope === undefined);
+			return this._streamEntries(snapshot, { signal, withoutImages }, scope === undefined);
 		},
 	});
 	// The mirror's entries without its header, token-bearing; rebuilt after a mutation.
@@ -3640,7 +3645,7 @@ export class SessionManager {
 	 * `SessionDisposedError`.
 	 */
 	entries(options: EntriesOptions = {}): AsyncIterableIterator<SessionEntry> {
-		const { branch, signal, tail } = options;
+		const { branch, tail } = options;
 		if (tail !== undefined && (!Number.isInteger(tail) || tail < 1)) throw new RangeError("Invalid entry tail");
 		let snapshot: EntrySnapshot | undefined;
 		// Only the verbatim suffix is guaranteed to match file order after compaction.
@@ -3658,7 +3663,7 @@ export class SessionManager {
 			const history = this._historySnapshot(branch, this.fullEntryCount);
 			snapshot = tail === undefined ? history : async (reader) => (await history(reader)).slice(-tail);
 		}
-		return this._streamEntries(snapshot, signal);
+		return this._streamEntries(snapshot, options);
 	}
 
 	/**
@@ -3794,10 +3799,10 @@ export class SessionManager {
 	/** The snapshot's entries with their bodies, one at a time, through one reader (senpi#3968). */
 	private async *_streamEntries(
 		snapshot: EntrySnapshot,
-		signal: AbortSignal | undefined,
+		options: ReadOptions,
 		sequential = false,
 	): AsyncGenerator<SessionEntry, void, undefined> {
-		const reader = this._openReader(signal, sequential);
+		const reader = this._openReader(options, sequential);
 		// Several rows can now resolve without a trip through the filesystem. Keep sockets and timers running.
 		const slicer = sequential ? new EventLoopSlicer() : undefined;
 		try {
@@ -3814,7 +3819,7 @@ export class SessionManager {
 
 	/** One awaited read: a reader over the indexes the session's entries may name, closed when `read` settles. */
 	private async _read<T>(options: ReadOptions | undefined, read: (reader: SessionBodyReader) => Promise<T>): Promise<T> {
-		const reader = this._openReader(options?.signal);
+		const reader = this._openReader(options);
 		try {
 			return await read(reader);
 		} finally {
@@ -3822,7 +3827,8 @@ export class SessionManager {
 		}
 	}
 
-	private _openReader(signal: AbortSignal | undefined, sequential = false): SessionBodyReader {
+	private _openReader(options: ReadOptions | undefined, sequential = false): SessionBodyReader {
+		const { signal, withoutImages } = options ?? {};
 		const sessionFile = this.sessionFile;
 		const pagers = [this.pages, this.pagedHistory?.pages].filter((pages) => pages !== undefined);
 		const reader = new SessionBodyReader(
@@ -3830,6 +3836,7 @@ export class SessionManager {
 				residentStore: this.residentStore,
 				pagers,
 				sequential,
+				withoutImages,
 				recover: async (ids, readSignal) => {
 					const found = new Map<string, SessionEntry>();
 					if (sessionFile === undefined) return found;

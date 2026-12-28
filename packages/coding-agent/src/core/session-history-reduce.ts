@@ -16,6 +16,8 @@ import type { SessionEntry } from "./session-manager.ts";
 export interface HistoryReducer<S> {
 	readonly initial: () => S;
 	readonly add: (state: S, entry: SessionEntry) => S;
+	/** The fold keeps no picture, so a read for it alone leaves their payloads on disk (`ReadOptions.withoutImages`). */
+	readonly withoutImages?: true;
 }
 
 export interface HistorySource {
@@ -34,6 +36,7 @@ export interface HistorySource {
 		count: number,
 		signal: AbortSignal | undefined,
 		scope?: { readonly branch: string } | { readonly entries: readonly SessionEntry[] },
+		withoutImages?: boolean,
 	) => AsyncIterable<SessionEntry>;
 }
 
@@ -246,7 +249,8 @@ export class HistoryReductions {
 			}
 		}
 		let state = reducer.initial();
-		for await (const entry of this.source.readAll(count, signal, { branch: tip })) state = reducer.add(state, entry);
+		for await (const entry of this.source.readAll(count, signal, { branch: tip }, reducer.withoutImages))
+			state = reducer.add(state, entry);
 		return state;
 	}
 
@@ -267,7 +271,7 @@ export class HistoryReductions {
 				? this.source.appendedSince(window.count)
 				: undefined;
 		const scope = window && tail ? { entries: [...window.entries, ...tail] } : undefined;
-		const state = await this.foldAll(reducer, this.source.readAll(count, signal, scope));
+		const state = await this.foldAll(reducer, this.source.readAll(count, signal, scope, reducer.withoutImages));
 		// A history replaced while the fold read keeps no memo: the next call folds the new one.
 		if (generation !== this.source.generation()) return state;
 		return this.store(reducer, generation, count, state);
