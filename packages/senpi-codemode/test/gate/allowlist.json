@@ -8967,6 +8967,16 @@
 			],
 			"reason": "senpi#9700: the written-files scanner copies the user's index into its scratch directory and refreshes it there; five new extension and first-kernel imports and eighteen contracts cover the private index.",
 			"changes": []
+		},
+		"senpi#9947": {
+			"additions": [
+				"legacyContracts/test/written-files-boundaries.test.ts/the written-files tracker baseline runs no scan for a cell closed before its baseline scan starts",
+				"legacyContracts/test/written-files-boundaries.test.ts/the written-files tracker baseline stays unchecked after an over-budget selection dropped the baseline",
+				"legacyContracts/test/written-files-boundaries.test.ts/the workspace scanner leaves out files under the artifacts directory inside the workspace",
+				"legacyContracts/test/written-files-boundaries.test.ts/the workspace scanner runs no git mode detection when the cache says the workspace is plain"
+			],
+			"reason": "senpi#9947: four contracts for the written-files tracker and scanner, so that a broken step in them turns a test red. Tests only: no import, prompt, schema or helper changes.",
+			"changes": []
 		}
 	}
 }
