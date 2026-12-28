@@ -125,13 +125,20 @@ function workerSpecifiers(): (string | URL)[] {
 export class ImagePreviewRenderer {
 	private readonly specifiers = workerSpecifiers();
 	private worker: Worker | undefined;
+	/** Whether a worker started from the first place has answered: that place is then known to work. */
+	private answered = false;
 
 	async render(inputBytes: Uint8Array, box: ImagePreviewBox): Promise<ImagePreview | null> {
 		while (this.specifiers.length > 0) {
 			try {
-				return await this.ask(inputBytes, box);
+				const preview = await this.ask(inputBytes, box);
+				this.answered = true;
+				return preview;
 			} catch {
 				this.close();
+				// A worker that has answered failed on this image, not on where it was started from. The image gets no
+				// preview, and the next one a new worker: decoding it here would bring the crash to this thread.
+				if (this.answered) return null;
 				this.specifiers.shift();
 			}
 		}

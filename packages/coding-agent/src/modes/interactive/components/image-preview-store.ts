@@ -36,6 +36,11 @@ export class StoredImagePreview {
 		}
 	}
 
+	/** Whether the bytes are in this object, not in the file: such a preview is freed with the card that holds it. */
+	get inMemory(): boolean {
+		return this.memory !== undefined;
+	}
+
 	base64(): string | undefined {
 		if (this.memory) return Buffer.from(this.memory).toString("base64");
 		return pack.read(this.offset, this.length)?.toString("base64");
@@ -146,7 +151,7 @@ class PreviewQueue {
 		const known = this.known.get(key);
 		if (known) return known;
 		const stored = store(Buffer.from(data, "base64"), size);
-		this.known.set(key, stored);
+		this.remember(key, stored);
 		return stored;
 	}
 
@@ -185,8 +190,13 @@ class PreviewQueue {
 			(await downscalePng(bytes, job.box)) ?? (await renderer.render(bytes, job.box).catch(() => null));
 		if (!rendered) return undefined;
 		const stored = store(rendered.png, { widthPx: rendered.width, heightPx: rendered.height });
-		this.known.set(key, stored);
+		this.remember(key, stored);
 		return stored;
+	}
+
+	/** Only a preview in the file is kept for later cards: one in memory would stay here after its card is gone. */
+	private remember(key: string, stored: StoredImagePreview): void {
+		if (!stored.inMemory) this.known.set(key, stored);
 	}
 }
 
