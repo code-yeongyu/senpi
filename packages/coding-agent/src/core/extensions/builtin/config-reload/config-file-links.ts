@@ -94,6 +94,14 @@ export class ConfigFileLinkTracker {
 			.map(([linkPath]) => linkPath);
 	}
 
+	/** Forgets the subscription of a directory that was moved away, so the next reconcile watches what is there now. */
+	drop(directory: string, release: (directory: string, unsubscribe: () => void) => void): void {
+		const unsubscribe = this.#subscriptions.get(directory);
+		if (!unsubscribe) return;
+		this.#subscriptions.delete(directory);
+		release(directory, unsubscribe);
+	}
+
 	/** The root is skipped: the engine's own subscription there reports a change of a sibling target. */
 	reconcile(
 		links: ReadonlyMap<string, string>,
