@@ -135,7 +135,7 @@ describe.skipIf(process.platform !== "linux")("shared OAuth refresh after a cras
 		await expect(enter(2_000)).resolves.toBe("entered");
 	});
 
-	it.each(["legacy", "foreign", "reused", "unreadable", "missing"])(
+	it.each(["legacy", "foreign", "boot", "directory", "reused", "unreadable", "missing"])(
 		"checks %s ownership before early removal",
 		async (kind) => {
 			const { stop, owner, lock, enter } = await holder();
@@ -147,6 +147,11 @@ describe.skipIf(process.platform !== "linux")("shared OAuth refresh after a cras
 				writeFileSync(owner, JSON.stringify({ token, pid, processStartedAtMs }));
 			} else if (kind === "foreign") {
 				writeFileSync(owner, JSON.stringify({ ...saved, pidNamespace: "pid:[0]" }));
+			} else if (kind === "boot") {
+				const exactStart = saved.exactStart.replace(saved.boot, "another-boot");
+				writeFileSync(owner, JSON.stringify({ ...saved, boot: "another-boot", exactStart }));
+			} else if (kind === "directory") {
+				writeFileSync(owner, JSON.stringify({ ...saved, directory: "another directory" }));
 			} else if (kind === "missing") {
 				rmSync(owner);
 			} else if (kind === "unreadable") {

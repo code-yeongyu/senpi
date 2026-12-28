@@ -10,10 +10,13 @@ let ownIdentity: ReturnType<typeof readOwnIdentity> | undefined;
 
 /** Read once: a waiter asks on every try, and on macOS the boot id takes a process to read. */
 function localIdentity(): ReturnType<typeof readOwnIdentity> {
-	ownIdentity ??= readOwnIdentity().catch(() => {
-		ownIdentity = undefined;
-		return undefined;
-	});
+	ownIdentity ??= readOwnIdentity()
+		.catch(() => undefined)
+		.then((identity) => {
+			// A failed read is not kept: one busy moment must not cost this process the early takeover for good.
+			if (!identity?.boot) ownIdentity = undefined;
+			return identity;
+		});
 	return ownIdentity;
 }
 
@@ -87,7 +90,8 @@ const ignoreMissing = (error: NodeJS.ErrnoException): void => {
 
 /**
  * Frees the lock of a proven dead owner before its 30 seconds are over. Every other lock keeps the age rule of the lock
- * library. Only competing reapers need the short store lock: the same directory and owner are checked again under it.
+ * library. The short store lock orders competing reapers, and the same directory and owner are checked again under it. The
+ * age rule does not take that lock, so a takeover by age in the instant between that check and the removal is not excluded.
  */
 export async function refreshLockRecheck(dir: string) {
 	const previous = await deadOwner(dir);
