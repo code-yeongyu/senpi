@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2026.12.28] - 2026-12-28
 
 ### Breaking Changes
 
@@ -9,6 +9,8 @@
 ### Changed
 
 ### Fixed
+
+- A reply blocked by the provider's content filter is reported as a refusal on OpenAI-compatible, Responses, Gemini and Bedrock routes too ([#9907](https://github.com/code-yeongyu/senpi/pull/9907))
 
 ### Removed
 
