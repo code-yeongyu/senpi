@@ -3,6 +3,7 @@ import { once } from "node:events";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createPermissionRequester, createPermissionSlots } from "../src/kernels/js/permission-slots.mjs";
 import { terminateProcessTrees } from "../src/kernels/js/process-tree-host.ts";
 import { IdleTimeout } from "../src/timeouts/idle-timeout.ts";
 import { RunBudget } from "../src/timeouts/run-budget.ts";
@@ -51,6 +52,27 @@ describe("limits of a cell when the wall clock is set", () => {
 	});
 });
 
+describe("the wait for a permission answer when the wall clock is set", () => {
+	it("never waits longer than its own deadline", () => {
+		const realNow = Date.now;
+		const waits: (number | undefined)[] = [];
+		const client = createPermissionRequester(createPermissionSlots(), {
+			deadlineMs: 2_000,
+			wake: () => {},
+			wait: (_control, _index, _value, ms) => {
+				waits.push(ms);
+				// Woken without an answer, and an hour earlier than before.
+				vi.spyOn(Date, "now").mockImplementation(() => realNow() - HOUR_MS);
+				return waits.length === 1 ? "ok" : "timed-out";
+			},
+		});
+		const request = { token: "one", call: { tool: "write" as const, input: { path: "file" } } };
+		expect(() => client.check(request)).toThrow("Permission check interrupted or timed out");
+		expect(waits).toHaveLength(2);
+		expect(Math.max(...waits.map(Number))).toBeLessThanOrEqual(2_000);
+	});
+});
+
 describe.skipIf(process.platform === "win32")("the grace period of a process that ignores SIGTERM", () => {
 	// The worker imports this plain-JS module; .ts files may not import .js, so it is loaded by URL.
 	const inWorker = pathToFileURL(join(process.cwd(), "src", "kernels", "js", "process-tree.js")).href;
@@ -69,9 +91,15 @@ describe.skipIf(process.platform === "win32")("the grace period of a process tha
 			let asked = 0;
 			vi.spyOn(Date, "now").mockImplementation(() => realNow() - (asked++ === 0 ? 0 : HOUR_MS));
 
-			await retire([child.pid ?? 0], { graceMs: 100 });
-
-			expect((await ended)[1]).toBe("SIGKILL");
+			try {
+				const retired = retire([child.pid ?? 0], { graceMs: 100 });
+				await Promise.race([retired, ended, new Promise((resolve) => setTimeout(resolve, 5_000))]);
+				expect(child.signalCode).toBe("SIGKILL");
+			} finally {
+				vi.restoreAllMocks();
+				child.kill("SIGKILL");
+				await ended;
+			}
 		},
 		10_000,
 	);

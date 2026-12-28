@@ -55,6 +55,8 @@ export async function runEvalCell(
 	const bridgeContext: ExtensionContext = { ...invocation.ctx, signal: cellSignal };
 	const runtime =
 		invocation.input.isolate === true ? sandboxRuntimeInfo() : options.runtimes?.[invocation.input.language];
+	// Elapsed time for the foreground window; `startedAt` is the time that is shown.
+	const submittedMs = performance.now();
 	const state: CellState = {
 		input: invocation.input,
 		...(runtime === undefined ? {} : { runtime }),
@@ -94,7 +96,7 @@ export async function runEvalCell(
 			new EvalBackgroundCapacityError(
 				cellManager.maxDetachedCells,
 				invocation.cellId,
-				Date.now() - state.startedAt,
+				performance.now() - submittedMs,
 				liveCells.map((live) => live.cellId),
 			),
 		);
@@ -109,7 +111,7 @@ export async function runEvalCell(
 						maxPauseGraceMs: foregroundWindowMs,
 						onTimeout: (error: Error) => {
 							if (detach()) return;
-							const remainingMs = foregroundWindowMs - (Date.now() - state.startedAt);
+							const remainingMs = foregroundWindowMs - (performance.now() - submittedMs);
 							if (remainingMs <= 0) cancelAtCapacity(error);
 							else
 								execution.rearmIdle(remainingMs, () => {
