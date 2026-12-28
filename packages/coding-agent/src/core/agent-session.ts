@@ -4480,9 +4480,10 @@ export class AgentSession {
 			this._failedResponse = undefined;
 			this._recordSelection();
 			this._requiredCompactionAdmissionError = undefined;
-			this._transcriptWriteFailures.startRun();
 			this._promptOwnsRun = true;
+			// A prompt that meets a run already streaming joins it: that run's refused writes still stand.
 			if (!this.agent.state.isStreaming) {
+				this._transcriptWriteFailures.startRun();
 				const withoutRefused = this._transcriptWriteFailures.takeRefusedOut(this.agent.state.messages);
 				if (withoutRefused) {
 					this.agent.state.messages = withoutRefused;
