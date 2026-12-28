@@ -96,7 +96,14 @@ async function reopen(file: string, { continued = false, headless = false } = {}
 		}),
 	);
 	const uiContext = createTestUiContext(
-		headless ? {} : { question: (request: QuestionRequest, options) => (shown(request, options), answer.promise) },
+		headless
+			? {}
+			: {
+					question: (request: QuestionRequest, options) => {
+						shown(request, options);
+						return answer.promise;
+					},
+				},
 	);
 	await harness.session.bindExtensions(headless ? { mode: "print" } : { mode: "rpc", uiContext });
 	await harness.session.waitForIdle();
