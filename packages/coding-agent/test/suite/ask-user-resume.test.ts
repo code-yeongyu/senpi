@@ -2,6 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AssistantMessage, JsonValue, Usage } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createEventBus } from "../../src/core/event-bus.ts";
 import { formatUserMessage } from "../../src/core/extensions/builtin/ask-user/format.ts";
@@ -16,6 +17,7 @@ import type {
 	ToolDefinition,
 } from "../../src/core/extensions/types.ts";
 import { SessionManager } from "../../src/core/session-manager.ts";
+import { createHarness, createTestUiContext, getMessageText } from "./harness.ts";
 
 const CALL_ID = "call_ask_user_1";
 const TIMEOUT_MS = 30 * 60 * 1000;
@@ -241,6 +243,63 @@ async function emitStart(
 }
 
 describe("ask-user resume", () => {
+	it.each(["engine wake", "prompt after reopening"])(
+		"delivers a delegated async refusal exactly once on %s without starting a turn",
+		async (nextTurn) => {
+			const manager = await danglingSession(false, true, spawnedBy);
+			manager.appendMessage({
+				role: "toolResult",
+				toolCallId: CALL_ID,
+				toolName: "ask_user_question",
+				content: [{ type: "text", text: "accepted" }],
+				details: { accepted: true, requestId: CALL_ID, status: "pending" },
+				isError: false,
+				timestamp: 3,
+			});
+			const file = manager.getSessionFile();
+			if (!file) throw new Error("missing session file");
+			const question = vi.fn(async () => ANSWER);
+			const seen: string[] = [];
+			const open = async () => {
+				const harness = await createHarness({
+					sessionManager: SessionManager.open(file),
+					restoreSessionContext: true,
+					sessionStartEvent: { type: "session_start", reason: "resume" },
+					extensionFactories: [askUserExtension],
+				});
+				harness.setResponses([
+					(context) => {
+						seen.push(...context.messages.map(getMessageText));
+						return fauxAssistantMessage("done");
+					},
+				]);
+				await harness.session.bindExtensions({ mode: "rpc", uiContext: createTestUiContext({ question }) });
+				await harness.session.waitForIdle();
+				expect(harness.faux.state.callCount).toBe(0);
+				return harness;
+			};
+			let worker = await open();
+			try {
+				if (nextTurn === "engine wake") {
+					await worker.session.sendCustomMessage(
+						{ customType: "goal-continuation", content: "continue", display: false },
+						{ triggerTurn: true },
+					);
+				} else {
+					worker.cleanup();
+					worker = await open();
+					await worker.session.prompt("continue");
+				}
+				await worker.session.waitForIdle();
+				expect(question).not.toHaveBeenCalled();
+				expect(worker.faux.state.callCount).toBe(1);
+				expect(seen.filter((text) => text.includes("do not take the action it gates"))).toHaveLength(1);
+			} finally {
+				worker.cleanup();
+			}
+		},
+	);
+
 	it("refuses even a previously registered tool when the session switches to a child", async () => {
 		const manager = SessionManager.inMemory();
 		const { handlers, tools } = install(manager);
@@ -266,7 +325,7 @@ describe("ask-user resume", () => {
 			expect(question).not.toHaveBeenCalled();
 			expect(tools.size).toBe(0);
 			expect(sendMessage).toHaveBeenCalledWith(expect.objectContaining({ customType: "ask-user-refused" }), {
-				deliverAs: "nextTurn",
+				triggerTurn: false,
 			});
 			await emitStart(handlers, "reload", ctx(manager, question));
 			expect(sendMessage).toHaveBeenCalledTimes(1);
