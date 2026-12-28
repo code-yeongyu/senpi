@@ -9,7 +9,7 @@ import {
 	unlinkIfPresent,
 } from "./extensions/builtin/terminal/lease-file.ts";
 import { SessionHeldError, SessionMovingError } from "./session-hold-errors.ts";
-import { liveHolders, type SessionHolderProbes } from "./session-holder-records.ts";
+import { liveHolders } from "./session-holder-records.ts";
 import { removeEmptyDir, startClaimant } from "./session-start-claim.ts";
 
 /**
@@ -79,7 +79,6 @@ export async function underMoveLock<T>(
 	identity: string,
 	move: () => T | Promise<T>,
 	waitMs: number,
-	probes: SessionHolderProbes = {},
 ): Promise<T> {
 	const lock = join(dir, MOVE_LOCK);
 	await takeMoveLock(sessionFile, lock, identity, waitMs);
@@ -87,7 +86,7 @@ export async function underMoveLock<T>(
 		// Another process's start claim blocks a move; this process's own (a rebind right after admission) does not.
 		const claimant = await startClaimant(dir);
 		const holders = [
-			...(await liveHolders(dir, probes)),
+			...(await liveHolders(dir)),
 			...(claimant === undefined || claimant.pid === process.pid ? [] : [claimant]),
 		];
 		if (holders.length > 0) throw new SessionHeldError(sessionFile, holders);

@@ -8,9 +8,8 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { getDefaultSessionDir } from "../../../src/core/session-manager.ts";
 import { askedRecord, liveHolders } from "../../../src/core/session-holder-records.ts";
-import { type SessionHolder, SessionHeldError } from "../../../src/core/session-hold-errors.ts";
+import type { SessionHolder } from "../../../src/core/session-hold-errors.ts";
 import { holdSessionFile } from "../../../src/core/session-holders.ts";
-import { underMoveLock } from "../../../src/core/session-move-lock.ts";
 import { encodedSessionId } from "../../../src/core/session-sidecar-store.ts";
 import { cleanupIssue2184, isolateAgentDir, SESSION_ID, tempDir, writeSession } from "./issue-2184-support.ts";
 
@@ -91,36 +90,19 @@ describe("senpi#9943 live holder records", () => {
 		expect(holders).toEqual([]);
 	});
 
-	it("refuses a session move when the holder record moved aside during the move check", async () => {
-		const { sessionPath, hold, dir, record } = await holdingSetup();
-		let moved = false;
-		let moveCalled = false;
-		const failed = await underMoveLock(
-			sessionPath,
-			dir,
-			"move-test-identity",
-			() => {
-				moveCalled = true;
-				return "moved";
+	it("still reports a holder whose record is briefly empty on the second read", async () => {
+		const { hold, dir, record } = await holdingSetup();
+		const original = readFileSync(record, "utf8");
+		let reads = 0;
+		const holders = await liveHolders(dir, {
+			isProcessAlive: () => {
+				reads += 1;
+				if (reads === 1) writeFileSync(record, "");
+				return true;
 			},
-			0,
-			{
-				isProcessAlive: (pid) => {
-					if (!moved && pid === process.pid) {
-						moved = true;
-						renameSync(record, askedRecord(record));
-					}
-					return true;
-				},
-			},
-		).then(
-			() => undefined,
-			(caught: unknown) => caught,
-		);
+		});
+		writeFileSync(record, original);
 		hold.release();
-		expect(moved).toBe(true);
-		expect(moveCalled).toBe(false);
-		expect(failed).toBeInstanceOf(SessionHeldError);
-		expect((failed as SessionHeldError).holders.map((holder) => holder.pid)).toEqual([process.pid]);
+		expect(pidsOf(holders)).toEqual([process.pid]);
 	});
 });

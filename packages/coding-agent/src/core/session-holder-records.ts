@@ -148,10 +148,12 @@ export async function liveHolders(
 				lastHeld = undefined;
 				break;
 			}
-			if (located.state.state !== "held" || located.state.holder === undefined) {
+			if (located.state.state !== "held") {
 				lastHeld = undefined;
 				break;
 			}
+			// Being written right now, or unreadable: what an earlier read said about the holder stands.
+			if (located.state.holder === undefined) continue;
 			lastHeld = {
 				pid: located.state.holder.pid,
 				...(probes.markUnproven === true && located.state.unproven === true ? { unproven: true as const } : {}),

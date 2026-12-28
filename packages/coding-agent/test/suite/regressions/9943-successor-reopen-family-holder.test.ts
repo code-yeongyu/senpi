@@ -97,56 +97,32 @@ async function markPredecessor(
 }
 
 describe("senpi#9943 a family holder is not a standalone terminal", () => {
-	it("keeps the park while the predecessor holds the session, then opens once it lets go", async () => {
+	it("keeps the park while the predecessor holds the session, then opens it with unfinished work once it lets go", async () => {
 		const { agentDir, cwd, sessionPath, socket, paths, parks, park } = scene();
 		const holder = await holdingChild(sessionPath, cwd);
 		await markPredecessor(paths, sessionPath, holder.child.pid as number);
 		await park();
-		const opened: string[] = [];
+		const reopened: HandoverParkedEntry[] = [];
 		let heldOnce = false;
 		const open = async (entry: HandoverParkedEntry): Promise<void> => {
 			if (!heldOnce) {
 				heldOnce = true;
 				throw new RpcSessionRegistryError("session_path_in_use");
 			}
-			opened.push(entry.sessionPath);
-		};
-		let checks = 0;
-		const twoChecks = { hostInstance: "successor", shouldReopen: () => checks++ < 2 };
-
-		await reopenHandoverParkedSessions(open, agentDir, socket, twoChecks);
-		expect(opened).toEqual([]);
-		expect(await parks()).toEqual([sessionPath]);
-
-		await releaseHolder(holder);
-		checks = 0;
-		await reopenHandoverParkedSessions(open, agentDir, socket, twoChecks);
-		expect(opened).toEqual([sessionPath]);
-		expect(await parks()).toEqual([]);
-	});
-
-	it("continues a session with unfinished work after the family holder lets go", async () => {
-		const { agentDir, cwd, sessionPath, socket, paths, parks, park } = scene();
-		const holder = await holdingChild(sessionPath, cwd);
-		await markPredecessor(paths, sessionPath, holder.child.pid as number);
-		await park();
-		const reopened: HandoverParkedEntry[] = [];
-		let attempts = 0;
-		const open = async (entry: HandoverParkedEntry): Promise<void> => {
-			attempts += 1;
-			if (attempts === 1) throw new RpcSessionRegistryError("session_path_in_use");
 			reopened.push(entry);
 		};
 		let checks = 0;
 		const twoChecks = { hostInstance: "successor", shouldReopen: () => checks++ < 2 };
 
 		await reopenHandoverParkedSessions(open, agentDir, socket, twoChecks);
+		expect(reopened).toEqual([]);
 		expect(await parks()).toEqual([sessionPath]);
 
 		await releaseHolder(holder);
 		checks = 0;
 		await reopenHandoverParkedSessions(open, agentDir, socket, twoChecks);
-		expect(reopened).toEqual([expect.objectContaining({ sessionPath, live: true, durableSessionId: SESSION_ID })]);
+		expect(reopened.map((entry) => entry.sessionPath)).toEqual([sessionPath]);
+		expect(reopened[0]).toMatchObject({ live: true, durableSessionId: SESSION_ID });
 		expect(await parks()).toEqual([]);
 	});
 
