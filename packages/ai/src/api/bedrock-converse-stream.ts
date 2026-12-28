@@ -65,6 +65,7 @@ import {
 } from "../utils/prompt-cache-ttl.ts";
 import { getProviderEnvValue } from "../utils/provider-env.ts";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.ts";
+import { policyStopDetails } from "../utils/stop-details.ts";
 import { getSystemMessageText, textOrImage } from "../utils/text.ts";
 import { normalizeToolCallId } from "../utils/tool-call-id.ts";
 import { normalizeToolParametersForObjectRoot } from "../utils/tool-schema-compat.ts";
@@ -410,6 +411,8 @@ export const stream: StreamFunction<"bedrock-converse-stream", BedrockOptions> =
 					handleContentBlockStop(item.contentBlockStop, blocks, output, stream);
 				} else if (item.messageStop) {
 					output.rawStopReason = item.messageStop.stopReason;
+					const refused = policyStopDetails(output.rawStopReason);
+					if (refused) output.stopDetails = refused;
 					const { stopReason, errorMessage } = mapStopReason(item.messageStop.stopReason);
 					output.stopReason = stopReason;
 					if (errorMessage) {

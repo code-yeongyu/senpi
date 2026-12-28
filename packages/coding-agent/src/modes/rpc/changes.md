@@ -1,3 +1,23 @@
+## 2026-12-28 - `host stop` works where the system refuses the signal (senpi#8595)
+
+### What changed
+
+- `packages/coding-agent/src/modes/rpc/host-stop-proven.ts` (new): `stopProven()` signals a proven generation; on EPERM it writes a stop request into that generation's directory, if its supervisor advertises that it takes one.
+- `packages/coding-agent/src/modes/rpc/host-stop.ts`, `host-stop-all.ts`, `host-stop-outcome.ts`: use it, and answer `signal_denied` with a `detail` when neither way is open.
+- `packages/coding-agent/src/modes/rpc/host-stop-intent.ts`, `host-lifecycle-drain.ts`, `host-lifecycle.ts`: a drain request can carry `stop: true`, the supervisor advertises `stops: true` and runs its SIGTERM shutdown on it.
+
+### Why
+
+- macOS lets a sandboxed process signal only its own sandbox. A stop from a second launch of the desktop app ended with `host_error` and left the host running; with a running turn there was no way out at all.
+
+### Why an extension could not handle it
+
+- Stopping the host happens outside any session.
+
+### Expected merge conflict zones
+
+- LOW: the end of `stopHostLocked()` and of the loop in `stopAllGenerations()`.
+
 ## 2026-12-27 - A long reply no longer goes to every client in full with every update (oh-my-openagent#18035)
 
 ### What changed

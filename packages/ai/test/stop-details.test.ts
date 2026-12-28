@@ -154,6 +154,19 @@ describe("classifier stop details", () => {
 		);
 	});
 
+	// senpi#9570: a session written before its route marked the refusal holds only the provider's stop reason.
+	it("recognizes a recorded refusal by the provider's stop reason", () => {
+		const recorded = (rawStopReason: string, stopReason: "error" | "stop" = "error") => ({
+			...fauxAssistantMessage("", { stopReason }),
+			rawStopReason,
+		});
+
+		expect(isClassifierRefusal(recorded("content_filter"))).toBe(true);
+		expect(isClassifierRefusal(recorded("incomplete.content_filter"))).toBe(true);
+		expect(isClassifierRefusal(recorded("network_error"))).toBe(false);
+		expect(isClassifierRefusal(recorded("content_filter", "stop"))).toBe(false);
+	});
+
 	it("passes classifier details through faux error stream events and excludes them from retry", async () => {
 		const registration = registerFauxProvider();
 		registration.setResponses([
