@@ -62,13 +62,16 @@ async function goalSession(thread: string) {
 		.get("create_goal")
 		?.execute("create", { objective: "Keep working" }, undefined, undefined, ctx as ExtensionToolContext);
 	const refusedTurn = async (message: AgentMessage, fallbackExhausted?: { resumeAt?: number }) => {
-		await runGoalHandlers(harness.handlers, "agent_start", { type: "agent_start" }, ctx);
-		await runGoalHandlers(
-			harness.handlers,
-			"agent_end",
-			{ type: "agent_end", aborted: false, willRetry: false, messages: [message] },
-			ctx,
-		);
+		// The host retries inside the turn before it gives up; each try ends a run.
+		for (const willRetry of [true, false]) {
+			await runGoalHandlers(harness.handlers, "agent_start", { type: "agent_start" }, ctx);
+			await runGoalHandlers(
+				harness.handlers,
+				"agent_end",
+				{ type: "agent_end", aborted: false, willRetry, messages: [message] },
+				ctx,
+			);
+		}
 		await runGoalHandlers(
 			harness.handlers,
 			"agent_settled",

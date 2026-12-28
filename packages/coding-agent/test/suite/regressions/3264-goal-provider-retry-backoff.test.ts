@@ -31,12 +31,21 @@ async function goalSession(thread: string) {
 		?.execute("create", { objective: "Keep going" }, undefined, undefined, ctx as ExtensionToolContext);
 	const failTurn = async (errorMessage: string, text?: string) => {
 		// The host retries inside the turn first, and every try ends a run of its own.
+		const failed = providerFailure(errorMessage);
 		for (let retry = 0; retry < 2; retry++) {
 			await runGoalHandlers(harness.handlers, "agent_start", { type: "agent_start" }, ctx);
 			await runGoalHandlers(
 				harness.handlers,
 				"agent_end",
-				{ ...providerFailure(errorMessage), willRetry: true },
+				retry === 0
+					? { ...failed, willRetry: true }
+					: // A provider timeout reaches the goal as an aborted run.
+						{
+							...failed,
+							willRetry: true,
+							abortSource: "provider",
+							messages: failed.messages.map((message) => ({ ...message, stopReason: "aborted" as const })),
+						},
 				ctx,
 			);
 		}
@@ -105,6 +114,25 @@ describe("goal continuation backs off while the provider is down (senpi#3264)", 
 			ctx,
 		);
 		await failTurn("server_error: upstream unavailable");
+
+		await waitForSentCount(harness, 3, { timeoutMs: 5_000 });
+		expect(sent).toHaveLength(3);
+		expect(armedTimers(events.emitted)).toHaveLength(armedBefore);
+	});
+
+	it("starts over when the run that failed for good had worked before", async () => {
+		vi.useFakeTimers({ now: NOW });
+		const { harness, sent, events, handlers, ctx, failTurn } = await goalSession("thread-3264-worked-first");
+		for (let attempt = 0; attempt < 3; attempt++) await failTurn("server_error: upstream unavailable");
+		const armedBefore = armedTimers(events.emitted).length;
+		await vi.advanceTimersByTimeAsync(30_000);
+		await waitForSentCount(harness, 2, { timeoutMs: 5_000 });
+
+		const failure = providerFailure("server_error: upstream unavailable");
+		const answer = { ...cleanAssistantStop(), stopReason: "toolUse" as const };
+		await runGoalHandlers(handlers, "agent_start", { type: "agent_start" }, ctx);
+		await runGoalHandlers(handlers, "agent_end", { ...failure, messages: [answer, ...failure.messages] }, ctx);
+		await runGoalHandlers(handlers, "agent_settled", { type: "agent_settled" }, ctx);
 
 		await waitForSentCount(harness, 3, { timeoutMs: 5_000 });
 		expect(sent).toHaveLength(3);
