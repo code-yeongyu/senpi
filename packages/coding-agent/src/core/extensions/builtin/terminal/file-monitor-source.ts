@@ -101,7 +101,10 @@ export class FileMonitorSource {
 			// async pool first so a wedged mount fails at the registration deadline instead of freezing.
 			await this.#guard.await(pending, probeDirectoryOpenable(activationParent));
 			watcher = watch(canonicalWatchPath(activationParent), (_kind, name) => {
-				if (!name || basename(String(name)) === basename(path)) void this.#checkFile(id);
+				if (name && basename(String(name)) !== basename(path)) return;
+				const record = this.#files.get(id);
+				if (record) record.sameStatChecks = 0;
+				void this.#checkFile(id);
 			});
 		} catch (error) {
 			this.#guard.finish(pending);

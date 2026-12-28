@@ -9,6 +9,7 @@ const WATCH_GLYPH = "◉";
 /**
  * Gentle pulse for the watch glyph while the agent idles on monitors: one frame per elapsed
  * second, so a waiting footer never reads as frozen. Same glyph family keeps the width stable.
+ * It stops with the seconds, after the first minute: each frame redraws the footer of a resting session.
  */
 const WATCH_PULSE_FRAMES = ["◉", "◎", "○", "◎"] as const;
 
@@ -92,7 +93,8 @@ export function formatMonitorStatus(
 ): string | undefined {
 	if (snapshot.length === 0) return undefined;
 	const elapsedSeconds = monitorElapsedSeconds(snapshot, nowMs);
-	const glyph = animate ? WATCH_PULSE_FRAMES[elapsedSeconds % WATCH_PULSE_FRAMES.length] : WATCH_GLYPH;
+	const glyph =
+		animate && elapsedSeconds < 60 ? WATCH_PULSE_FRAMES[elapsedSeconds % WATCH_PULSE_FRAMES.length] : WATCH_GLYPH;
 	const pausedCount = snapshot.filter((entry) => entry.paused).length;
 	const pausedPart = pausedCount === 0 ? "" : pausedCount === snapshot.length ? ", muted" : `, ${pausedCount} muted`;
 	const suffix = ` (${formatElapsedSeconds(elapsedSeconds)}${pausedPart})${formatExpirySuffix(snapshot, nowMs)}`;

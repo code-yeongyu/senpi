@@ -27,6 +27,12 @@ describe("monitor watching pulse", () => {
 		expect(formatMonitorStatus([entry], T0 + 1000, true)).toBe("◎ watching deploy errors (1s)");
 	});
 
+	it("rests with the seconds after the first minute, so a waiting session redraws once a minute", () => {
+		const labels = [59, 60, 61, 62, 119].map((second) => formatMonitorStatus([entry], T0 + second * 1000, true));
+		expect(new Set(labels.slice(1))).toEqual(new Set(["◉ watching deploy errors (1m)"]));
+		expect(labels[0]).toBe("◎ watching deploy errors (59s)");
+	});
+
 	it("keeps the static glyph when not animated", () => {
 		const glyphs = [0, 1, 2].map((second) => glyphOf(formatMonitorStatus([entry], T0 + second * 1000)));
 		expect(glyphs).toEqual(["◉", "◉", "◉"]);

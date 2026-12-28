@@ -47,7 +47,11 @@ export interface FileMonitorRecord extends MonitorRecordBase {
 	present: boolean;
 	mtimeMs: number;
 	size: number;
+	ctimeMs: number;
 	digest: string;
+	/** Full checks in a row that found the same stat; 0 makes the next check a full one. */
+	sameStatChecks: number;
+	checksSinceProof: number;
 	device: number;
 	inode: number;
 	pendingChange: boolean;
@@ -104,7 +108,10 @@ export function newFileRecord(input: NewFileRecordInput): FileMonitorRecord {
 		present: initial !== null,
 		mtimeMs: initial?.mtimeMs ?? 0,
 		size: initial?.size ?? 0,
+		ctimeMs: initial?.ctimeMs ?? 0,
 		digest,
+		sameStatChecks: 0,
+		checksSinceProof: 0,
 		device: initial?.dev ?? 0,
 		inode: initial?.ino ?? 0,
 		pendingChange: false,

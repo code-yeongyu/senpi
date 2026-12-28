@@ -1,8 +1,10 @@
 /**
  * One check pass of a file watch: re-prove the target's identity (no symlink, the same inode, the
  * parent unchanged) without blocking on open(2), digest it, and decide whether the watched event
- * happened. The watch settles on a failed proof and fires (then completes) on its event.
+ * happened. The watch settles on a failed proof and fires (then completes) on its event. While
+ * nothing moves, most passes are one lstat.
  */
+import type { Stats } from "node:fs";
 import { type FileHandle, lstat, open, stat } from "node:fs/promises";
 import { dirname } from "node:path";
 import { realpathWithoutOpenAsync } from "../permission-system/path-facts.ts";
@@ -16,8 +18,43 @@ export interface FileCheckActions {
 	fire(line: string): void;
 }
 
+/**
+ * Full checks (2 s of them) that must find the same stat before the short one is trusted. Kernels stamp files with a
+ * coarse clock: a write in the same tick as the last look can leave size, mtime and ctime as they were.
+ */
+const SAME_STAT_CHECKS = 8;
+/** A full check at least every 30 s: for a parent that was replaced, and for writes a stat never shows (mmap). */
+const CHECKS_PER_PROOF = 120;
+
+async function nothingMoved(record: FileMonitorRecord): Promise<boolean> {
+	record.checksSinceProof += 1;
+	if (record.pendingChange || record.sameStatChecks < SAME_STAT_CHECKS) return false;
+	if (record.checksSinceProof >= CHECKS_PER_PROOF) return false;
+	let target: Stats;
+	try {
+		target = await lstat(record.canonicalPath);
+	} catch (error) {
+		return !record.present && (error as NodeJS.ErrnoException)?.code === "ENOENT";
+	}
+	return record.present && !target.isSymbolicLink() && sameStat(record, target);
+}
+
+function sameStat(record: FileMonitorRecord, target: Stats | null): boolean {
+	if (target === null) return !record.present;
+	return (
+		target.dev === record.device &&
+		target.ino === record.inode &&
+		target.size === record.size &&
+		target.mtimeMs === record.mtimeMs &&
+		target.ctimeMs === record.ctimeMs
+	);
+}
+
 export async function checkFileOnce(record: FileMonitorRecord, actions: FileCheckActions): Promise<void> {
-	if (record.settled) return;
+	if (record.settled || (await nothingMoved(record)) || record.settled) return;
+	// An event of fs.watch during this check sets it back to 0, so it is counted up here and not at the end.
+	record.sameStatChecks += 1;
+	record.checksSinceProof = 0;
 	let current: Awaited<ReturnType<typeof stat>> | null = null;
 	let handle: FileHandle | undefined;
 	try {
@@ -69,6 +106,7 @@ export async function checkFileOnce(record: FileMonitorRecord, actions: FileChec
 				present &&
 				(current!.mtimeMs !== record.mtimeMs || current!.size !== record.size || digest !== record.digest);
 	record.pendingChange ||= changed;
+	if (!sameStat(record, current)) record.sameStatChecks = 0;
 	if (!record.present && current) {
 		record.device = current.dev;
 		record.inode = current.ino;
@@ -76,6 +114,7 @@ export async function checkFileOnce(record: FileMonitorRecord, actions: FileChec
 	record.present = present;
 	record.mtimeMs = current?.mtimeMs ?? 0;
 	record.size = current?.size ?? 0;
+	record.ctimeMs = current?.ctimeMs ?? 0;
 	record.digest = digest;
 	if (!record.pendingChange || record.paused || record.settled) return;
 	record.pendingChange = false;
