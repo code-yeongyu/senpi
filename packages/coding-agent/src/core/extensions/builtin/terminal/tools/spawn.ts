@@ -97,9 +97,7 @@ export async function spawnCommandSession(
 	if (request.sessionId !== undefined && session.pid !== undefined) {
 		const attestation = attestSessionSpawn(request.sessionId, session.pid, {
 			foreground:
-				request.foreground && session.processGroupId !== undefined
-					? { processGroupId: session.processGroupId, command: request.command }
-					: undefined,
+				request.foreground && session.processGroupId === session.pid ? { command: request.command } : undefined,
 		});
 		session.onExit(() => void attestation.release());
 		await attestation.recorded;

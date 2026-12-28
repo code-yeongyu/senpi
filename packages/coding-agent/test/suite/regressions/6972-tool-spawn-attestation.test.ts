@@ -80,7 +80,7 @@ describe.skipIf(!supported)("tool spawn attestation (#6972)", () => {
 			attestedPid: pid,
 			hostPid: process.pid,
 		});
-		expect(await survivingForegroundCommands(harness.sessionManager.getSessionId())).toEqual([]);
+		expect(survivingForegroundCommands(harness.sessionManager.getSessionId())).toEqual([]);
 	});
 
 	it.skipIf(process.platform !== "linux")("checks the exact start again on every interrupted resume", async () => {
@@ -110,29 +110,29 @@ describe.skipIf(!supported)("tool spawn attestation (#6972)", () => {
 			const sessionId = ctx.sessionManager.getSessionId();
 			const path = join(sessionSpawnsDir(), `${pid}.json`);
 			const raw = readFileSync(path, "utf8");
-			expect(await survivingForegroundCommands(sessionId)).toEqual([]);
+			expect(survivingForegroundCommands(sessionId)).toEqual([]);
 			// The same command, started by an engine that is gone.
-			const record: SessionSpawnRecord = { ...JSON.parse(raw), hostStartedAtMs: 1 };
+			const record: SessionSpawnRecord = { ...JSON.parse(raw), foreground: { command, hostExactStart: "gone" } };
 			writeFileSync(path, JSON.stringify(record));
-			const expected = [{ pid, processGroupId: pid, command }];
-			expect(await survivingForegroundCommands(sessionId)).toEqual(expected);
-			expect(await survivingForegroundCommands("other-session")).toEqual([]);
+			const expected = [{ pid, command }];
+			expect(survivingForegroundCommands(sessionId)).toEqual(expected);
+			expect(survivingForegroundCommands("other-session")).toEqual([]);
 
 			// The note an interrupted resume saves with its directive; the command text cannot close the reminder block.
-			const note = await stillRunningNote(sessionId);
+			const note = stillRunningNote(sessionId);
 			expect(note).toMatch(/^ Checked at \d{4}-\d\d-\d\dT[\d:.]+Z: /);
-			expect(note).toContain(`STILL RUNNING (pid ${pid}, group ${pid})`);
+			expect(note).toContain(`STILL RUNNING (pid ${pid})`);
 			expect(note).toContain(`kill -TERM -- -${pid}`);
 			expect(note).not.toContain("</");
-			expect(await stillRunningNote("other-session")).toBe("");
-			expect(await survivingForegroundCommands(sessionId)).toEqual(expected);
+			expect(stillRunningNote("other-session")).toBe("");
+			expect(survivingForegroundCommands(sessionId)).toEqual(expected);
 			try {
 				// Setting the clock moves startedAtMs, never the exact start.
 				writeFileSync(path, JSON.stringify({ ...record, startedAtMs: record.startedAtMs + 60_000 }));
-				expect(await survivingForegroundCommands(sessionId)).toEqual(expected);
+				expect(survivingForegroundCommands(sessionId)).toEqual(expected);
 				for (const exactStart of [undefined, `${record.exactStart}0`]) {
 					writeFileSync(path, JSON.stringify({ ...record, exactStart }));
-					expect(await survivingForegroundCommands(sessionId)).toEqual([]);
+					expect(survivingForegroundCommands(sessionId)).toEqual([]);
 				}
 			} finally {
 				writeFileSync(path, raw);

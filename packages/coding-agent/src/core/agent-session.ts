@@ -9764,7 +9764,7 @@ export class AgentSession {
 		this._resumeSettlement = settlement.promise;
 		try {
 			const generation = this._userAbortGeneration;
-			const stillRunning = resumeCause === "interrupted" ? await stillRunningNote(this.sessionId) : undefined;
+			const stillRunning = resumeCause === "interrupted" ? stillRunningNote(this.sessionId) : undefined;
 			let continues: ReadonlySet<string> = new Set();
 			const prepared = new Map<string, HeldInput>();
 			let heldInputs: HeldInput[];
@@ -9869,14 +9869,8 @@ export class AgentSession {
 		this._releaseExtrasGeneration = this._userAbortGeneration;
 		if (this._stopHoldLive()) {
 			const cause = this._resumeCause();
-			const directive = (stillRunning?: string): CustomMessage => ({
-				role: "custom",
-				...stopResumeDirective(cause, stillRunning),
-				timestamp: Date.now(),
-			});
-			this._releaseExtras.push(
-				cause === "interrupted" ? stillRunningNote(this.sessionId).then(directive) : directive(),
-			);
+			const stillRunning = cause === "interrupted" ? stillRunningNote(this.sessionId) : undefined;
+			this._releaseExtras.push({ role: "custom", ...stopResumeDirective(cause, stillRunning), timestamp: Date.now() });
 		}
 		const { messages, commands } = this._takeHeldInputs();
 		this._releaseExtras.push(...messages);

@@ -71,7 +71,6 @@ it.skipIf(process.platform === "win32")(
 			const notice = messages.map(getMessageText).find((text) => text.includes("Interrupted tool calls"));
 			expect(notice).toContain("STILL RUNNING");
 			expect(notice).toContain(`pid ${pid}`);
-			expect(notice).toContain(`group ${pid}`);
 			expect(notice).toContain("mv started ready");
 			expect(notice).not.toContain("xxxxxxxxend");
 			expect(notice).toContain(`kill -TERM -- -${pid}`);
