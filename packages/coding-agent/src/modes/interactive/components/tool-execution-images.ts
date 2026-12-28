@@ -199,9 +199,14 @@ export class ToolExecutionImages extends Container {
 		const data = slot.preview?.base64();
 		if (slot.preview && data !== undefined) {
 			// Laid out for the image's own size, not the preview's rounded one: the rows a card takes do not depend on
-			// how its picture was scaled.
-			const layout = slot.size ?? { widthPx: slot.preview.widthPx, heightPx: slot.preview.heightPx };
-			return new Image(data, "image/png", imageTheme, imageOptions, layout);
+			// how its picture was scaled. The pixels are the preview's: they are what a terminal decodes.
+			return new Image(
+				data,
+				"image/png",
+				imageTheme,
+				{ ...imageOptions, layoutDimensions: slot.size },
+				{ widthPx: slot.preview.widthPx, heightPx: slot.preview.heightPx },
+			);
 		}
 		// The rows the image will take, under a label, so the card does not change its height when the preview arrives.
 		const size = slot.size;

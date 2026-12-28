@@ -42,6 +42,11 @@ export interface ImageRenderOptions {
 	imageId?: number;
 	/** Whether Kitty should apply its default cursor movement after placement. */
 	moveCursor?: boolean;
+	/**
+	 * The pixels the image is laid out for, when they are not its own: a preview is given the cells of the picture it
+	 * was made from. The image's own pixels still say what a terminal decodes and where a crop cuts it.
+	 */
+	layoutDimensions?: ImageDimensions;
 }
 
 const cachedCapabilities: {
@@ -921,7 +926,7 @@ export function renderImage(
 		return null;
 	}
 
-	const size = renderedImageCellSize(imageDimensions, options, caps);
+	const size = renderedImageCellSize(options.layoutDimensions ?? imageDimensions, options, caps);
 
 	if (caps.images === "kitty" && caps.kittyUnicodePlaceholders) {
 		// Virtual placement: transmit once, then show the image with plain-text

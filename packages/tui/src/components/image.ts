@@ -38,6 +38,8 @@ export interface ImageOptions {
 	filename?: string;
 	/** Kitty image ID. If provided, reuses this ID (for animations/updates). */
 	imageId?: number;
+	/** The pixels the image is laid out for, when they are not its own (`ImageRenderOptions.layoutDimensions`). */
+	layoutDimensions?: ImageDimensions;
 }
 
 /** The cell box an `Image` fits its picture in at a render width. */
@@ -111,6 +113,7 @@ export class Image implements Component {
 				...box,
 				imageId: this.imageId,
 				moveCursor: false,
+				layoutDimensions: this.options.layoutDimensions,
 			});
 
 			if (result) {

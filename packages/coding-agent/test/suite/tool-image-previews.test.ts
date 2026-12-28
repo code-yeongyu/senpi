@@ -10,6 +10,7 @@ import {
 	TUI,
 } from "@earendil-works/pi-tui";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { getKittyImageMetadata } from "../../../tui/src/terminal-image.ts";
 import { withBuiltInRenderers } from "../../src/core/tools/renderers/index.ts";
 import { imagePreviewBox } from "../../src/modes/interactive/components/image-preview-store.ts";
 import { ToolExecutionComponent } from "../../src/modes/interactive/components/tool-execution.ts";
@@ -258,6 +259,26 @@ describe("the images of a tool card", () => {
 			// Then: a spacer and the rows of the image itself
 			expect(held).toHaveLength(1 + rows(width, height));
 		}
+	});
+
+	it("tell the screen the pixels of the preview it is sent, in the rows of the image as it came", async () => {
+		// Given: a screenshot whose preview, rounded to whole pixels, would take another number of rows than it does
+		const [width, height] = [1467, 2000];
+		const { images, changed } = watchedImages();
+		const ready = changed();
+		images.updateResult(imageResult(png(width, height)));
+		await ready;
+
+		// When
+		const lines = images.render(100);
+		const sent = pixels(transmittedPng(lines));
+		const metadata = getKittyImageMetadata(lines.find((line) => line.includes("\x1b_G")) ?? "");
+
+		// Then: what the screen counts against a terminal's image memory, and cuts when it crops, is the preview
+		expect(sent?.width).toBeLessThan(width);
+		expect({ width: metadata?.widthPx, height: metadata?.heightPx }).toEqual(sent);
+		expect(metadata?.rows).toBe(imageRows({ widthPx: width, heightPx: height }, 100, { maxWidthCells: 60 }));
+		images.dispose();
 	});
 
 	it("go on with the pictures queued behind one that could not be handled", async () => {
