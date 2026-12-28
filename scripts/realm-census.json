@@ -7372,6 +7372,10 @@
       "class": "constant",
       "reason": "stateless helper instance; holds no mutable state"
     },
+    "packages/coding-agent/src/core/oauth-refresh-lock.ts#ownIdentity": {
+      "class": "per-copy-safe",
+      "reason": "this process's own pid namespace, boot and start, the same in every copy; holds no A1-A3 asset"
+    },
     "packages/coding-agent/src/core/open-timing.ts#DISABLED": {
       "class": "constant",
       "reason": "lookup data literal; never written after load"

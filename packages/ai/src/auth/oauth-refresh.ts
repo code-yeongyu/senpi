@@ -18,11 +18,7 @@
  */
 
 import { raceWithAbortSignal } from "../utils/abort.ts";
-import {
-	OAuthReauthorizationRequiredError,
-	OAuthTokenEndpointError,
-	oauthRefreshFailureCause,
-} from "../utils/oauth-refresh-error.ts";
+import { oauthRefreshFailureCause } from "../utils/oauth-refresh-error.ts";
 import { compareOAuthAccounts, refreshContinuity } from "./oauth-refresh-continuity.ts";
 import { DEFAULT_SLOT_NAME, findFlatOAuthSlot, mergeRefreshed, mergeRefreshedSlot, projectSlot } from "./pool/slots.ts";
 import { forgetRefusedRefresh } from "./refused-refresh.ts";
@@ -47,35 +43,9 @@ export interface OAuthRefreshRequest {
 /** The provider rejected or timed out the token exchange. */
 export class OAuthRefreshExchangeError extends Error {
 	constructor(cause: unknown) {
-		super(cause instanceof InterruptedRefreshError ? cause.message : "OAuth token exchange failed", { cause });
+		super("OAuth token exchange failed", { cause });
 		this.name = "OAuthRefreshExchangeError";
 	}
-}
-
-class InterruptedRefreshError extends OAuthReauthorizationRequiredError {
-	constructor(provider: string, account: string) {
-		super("invalid_grant", 400);
-		this.message = `${provider} account ${account}: sign-in lost. A process stopped during renewal. Run /login ${provider} to sign in again.`;
-	}
-}
-
-function grantRefused(error: unknown): boolean {
-	if (error instanceof OAuthTokenEndpointError)
-		return (
-			(error.status === 400 || error.status === 401) &&
-			(error.oauthError === "invalid_grant" || error.oauthError === "refresh_token_reused")
-		);
-	return error instanceof Error && /^invalid_grant(?:$|:)/.test(error.message);
-}
-
-/** Key by slot, not the flat projection: sibling accounts can be renewing at the same time. */
-function pendingExchange(credential: Credential, slot: string, value?: string): Credential {
-	if (credential.type !== "oauth") return credential;
-	const { pendingOAuthRefresh, ...rest } = credential;
-	const marks = typeof pendingOAuthRefresh === "object" && pendingOAuthRefresh ? { ...pendingOAuthRefresh } : {};
-	if (value !== undefined) return { ...rest, pendingOAuthRefresh: { ...marks, [slot]: value } };
-	Reflect.deleteProperty(marks, slot);
-	return Object.keys(marks).length ? { ...rest, pendingOAuthRefresh: marks } : rest;
 }
 
 /** The credential store failed to read or write around the exchange. */
@@ -301,42 +271,11 @@ async function exchangeAndStore(
 			: { name: initialFlatSlot.name, access: initialFlatSlot.access, refresh: initialFlatSlot.refresh };
 	const initialFlat = latest?.type === "oauth" ? { access: latest.access, refresh: latest.refresh } : undefined;
 
-	const account = slotName ?? initialFlatSlot?.name ?? DEFAULT_SLOT_NAME;
-	let interrupted = false;
-	if (credentials.withRefreshLock) {
-		// A login can replace the same slot, and older writers may copy metadata. Bind the mark to this grant.
-		const mark = await refreshContinuity(current, current);
-		await credentials.modify(
-			providerId,
-			async (stored) => {
-				const slot = view(stored);
-				if (stored?.type !== "oauth" || !slot || slot.refresh !== current.refresh || slot.access !== current.access)
-					throw new OAuthRefreshAccountChangedError(providerId);
-				const marks = stored.pendingOAuthRefresh;
-				interrupted = !!marks && typeof marks === "object" && Reflect.get(marks, account) === mark;
-				return pendingExchange(stored, account, mark);
-			},
-			{ signal },
-		);
-	}
-	const completed = (credential: Credential) =>
-		credentials.withRefreshLock ? pendingExchange(credential, account) : credential;
 	let refreshed: Credential;
 	try {
-		signal.throwIfAborted();
 		const exchangeSignal = AbortSignal.any([signal, AbortSignal.timeout(DEFAULT_OAUTH_REFRESH_TIMEOUT_MS)]);
 		refreshed = await oauth.refresh(current, exchangeSignal);
 	} catch (error) {
-		if (interrupted && grantRefused(error)) {
-			const failure = new InterruptedRefreshError(providerId, account);
-			await forgetRefusedRefresh(credentials, providerId, slotName, current, view, failure, completed, true);
-			throw new OAuthRefreshExchangeError(failure);
-		}
-		if (credentials.withRefreshLock && (signal.aborted || !(error instanceof OAuthReauthorizationRequiredError))) {
-			await credentials.modify(providerId, async (stored) =>
-				stored && view(stored)?.refresh === current.refresh ? completed(stored) : undefined,
-			);
-		}
 		signal.throwIfAborted();
 		const causeClass = oauthRefreshFailureCause(error);
 		if (causeClass !== undefined) {
@@ -349,7 +288,7 @@ async function exchangeAndStore(
 				}),
 			);
 		}
-		await forgetRefusedRefresh(credentials, providerId, slotName, current, view, error, completed);
+		await forgetRefusedRefresh(credentials, providerId, slotName, current, view, error);
 		throw new OAuthRefreshExchangeError(error);
 	}
 
@@ -389,12 +328,12 @@ async function exchangeAndStore(
 				if (Array.isArray(stored.accounts) && stored.accounts.length > 0 && !unchanged) {
 					reconciliationLost = true;
 				}
-				return completed(mergeRefreshed(stored, refreshed, unchanged ? matched : null));
+				return mergeRefreshed(stored, refreshed, unchanged ? matched : null);
 			}
 			const flatUnchanged =
 				initialFlat !== undefined && stored.access === initialFlat.access && stored.refresh === initialFlat.refresh;
 			const matchedFlat = flatUnchanged ? findFlatOAuthSlot(stored, oauth.accountIdentity) : undefined;
-			return completed(mergeRefreshedSlot(stored, slotName, refreshed, matchedFlat ?? null));
+			return mergeRefreshedSlot(stored, slotName, refreshed, matchedFlat ?? null);
 		});
 	} catch (error) {
 		throw new OAuthRefreshStoreError(error);

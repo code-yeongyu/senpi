@@ -1,31 +1,41 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import {
+	existsSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	utimesSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
-import { afterEach, describe, expect, it } from "vitest";
-import { AuthStorage } from "../../../src/core/auth-storage.ts";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { AuthStorage, FileAuthStorageBackend } from "../../../src/core/auth-storage.ts";
+import { LocalCredentialStoreBusyError } from "../../../src/core/lockfile-policy.ts";
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
 	for (const cleanup of cleanups.splice(0)) await cleanup();
 });
 
-async function holder(stage: "lock" | "exchange") {
+async function holder(unreaped = false) {
 	const dir = mkdtempSync(join(tmpdir(), "refresh-crash-"));
 	const path = join(dir, "auth.json");
 	const fixture = { type: "oauth", access: "access-fixture", refresh: "refresh-fixture", expires: 1 };
 	writeFileSync(path, JSON.stringify({ fixture }), { mode: 0o600 });
 	const root = resolve(import.meta.dirname, "../../../../..");
 	const child = spawn(
-		"bun",
+		unreaped ? "sh" : "bun",
 		[
+			...(unreaped ? ["-c", 'exec 3<&0; bun "$@" <&3 & exec sleep 60 >/dev/null', "parent"] : []),
 			"--tsconfig-override",
 			join(root, "tsconfig.json"),
 			join(import.meta.dirname, "refresh-lock-holder.mjs"),
 			path,
-			stage,
 		],
 		{
 			env: { PATH: process.env.PATH, HOME: dir, SENPI_CODING_AGENT_DIR: dir },
@@ -42,7 +52,7 @@ async function holder(stage: "lock" | "exchange") {
 		rmSync(dir, { recursive: true, force: true });
 	});
 	const lines = createInterface({ input: child.stdout });
-	expect(await Promise.race([once(lines, "line"), exited])).toEqual([stage === "lock" ? "locked" : "answered"]);
+	expect(await Promise.race([once(lines, "line"), exited])).toEqual(["locked"]);
 	const name = readdirSync(dir).find((entry) => entry.includes(".refresh-") && entry.endsWith(".lock"));
 	if (!name) throw new Error("No refresh lock");
 	const lock = join(dir, name);
@@ -50,12 +60,12 @@ async function holder(stage: "lock" | "exchange") {
 	const store = AuthStorage.create(path);
 	const enter = (ms: number) =>
 		store.withRefreshLock?.("fixture", "default", async () => "entered", { signal: AbortSignal.timeout(ms) });
-	return { path, stop, enter, owner, lock, store };
+	return { path, stop, enter, owner, lock };
 }
 
 describe.skipIf(process.platform !== "linux")("shared OAuth refresh after a crash", () => {
 	it("recovers a dead holder before the stale window with one winner", async () => {
-		const { stop, path } = await holder("lock");
+		const { stop, path } = await holder();
 		await stop();
 		let calls = 0;
 		const results = await Promise.all(
@@ -79,17 +89,53 @@ describe.skipIf(process.platform !== "linux")("shared OAuth refresh after a cras
 		);
 		expect(results.every((item) => item && item.expires > Date.now())).toBe(true);
 		expect(calls).toBe(1);
-		expect(JSON.parse(readFileSync(path, "utf8")).fixture).not.toHaveProperty("pendingOAuthRefresh");
+	});
+
+	it("takes over while the killed holder is still a zombie", async () => {
+		const { owner, enter } = await holder(true);
+		const pid = JSON.parse(readFileSync(owner, "utf8")).pid;
+		expect(pid).toBeGreaterThan(1);
+		process.kill(pid, "SIGKILL");
+		const state = () => readFileSync(`/proc/${pid}/stat`, "utf8").split(") ")[1]?.[0];
+		await expect.poll(state).toBe("Z");
+		await expect(enter(2_000)).resolves.toBe("entered");
+		expect(state()).toBe("Z");
+	});
+
+	it("reports local contention to a synchronous writer during the guarded recheck", async () => {
+		const { path, owner, stop, enter } = await holder();
+		const dead = JSON.parse(readFileSync(owner, "utf8")).pid;
+		await stop();
+		const sync = new FileAuthStorageBackend(path);
+		let failure: unknown;
+		const kill = process.kill.bind(process);
+		const probe = vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
+			if (pid === dead && signal === 0 && existsSync(`${path}.lock`)) {
+				try {
+					sync.withLock(() => ({ result: undefined }));
+				} catch (error) {
+					failure = error;
+				}
+			}
+			return kill(pid, signal);
+		});
+		try {
+			await expect(enter(2_000)).resolves.toBe("entered");
+			expect(failure).toBeInstanceOf(LocalCredentialStoreBusyError);
+		} finally {
+			probe.mockRestore();
+		}
 	});
 
 	it("does not take a slow live holder even when its heartbeat is old", async () => {
-		const { lock, enter } = await holder("lock");
+		const { lock, enter } = await holder();
 		utimesSync(lock, new Date(0), new Date(0));
 		await expect(enter(350)).rejects.toMatchObject({ name: "TimeoutError" });
 	});
 
 	it.each(["legacy", "foreign", "reused", "unreadable"])("checks %s ownership before early removal", async (kind) => {
-		const { stop, owner, enter } = await holder("lock");
+		const { stop, owner, enter } = await holder();
+		expect(statSync(owner).mode & 0o777).toBe(0o600);
 		await stop();
 		const saved = JSON.parse(readFileSync(owner, "utf8"));
 		if (kind === "legacy") {
@@ -108,39 +154,5 @@ describe.skipIf(process.platform !== "linux")("shared OAuth refresh after a cras
 			return;
 		}
 		await expect(enter(350)).rejects.toMatchObject({ name: "TimeoutError" });
-	});
-
-	it("reports a lost rotation once, without exposing the response or retrying that login", async () => {
-		const { stop, store, path, owner } = await holder("exchange");
-		expect(statSync(owner).mode & 0o777).toBe(0o600);
-		const mark = JSON.parse(readFileSync(path, "utf8")).fixture.pendingOAuthRefresh;
-		expect(mark).toEqual({ default: expect.stringMatching(/^[a-f0-9]{64}$/) });
-		await stop();
-		let calls = 0;
-		const renew = (storage: AuthStorage) =>
-			storage.refreshOAuthCredential(
-				"fixture",
-				{
-					name: "fixture",
-					login: async () => {
-						throw new Error("unexpected login");
-					},
-					toAuth: async () => ({}),
-					refresh: async () => {
-						calls++;
-						throw new Error("invalid_grant: refresh token already used (private-response)");
-					},
-				},
-				AbortSignal.timeout(2_000),
-			);
-		const error = await renew(store).catch((cause: unknown) => cause);
-		expect(error).toMatchObject({
-			cause: { message: expect.stringMatching(/fixture.*default.*stopped.*\/login fixture/i) },
-		});
-		expect(JSON.stringify(error, ["cause", "message", "stack"])).not.toContain("private-response");
-		await expect(renew(AuthStorage.create(path))).resolves.toBeUndefined();
-		expect(calls).toBe(1);
-		expect(JSON.parse(readFileSync(path, "utf8")).fixture).not.toHaveProperty("pendingOAuthRefresh");
-		expect(statSync(path).mode & 0o777).toBe(0o600);
 	});
 });

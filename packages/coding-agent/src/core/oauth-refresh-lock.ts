@@ -3,11 +3,19 @@ import { lstat, readFile, readlink, rmdir, unlink } from "node:fs/promises";
 import { promisify } from "node:util";
 import { processIsLive } from "../utils/process-identity.ts";
 import { exactStartOf } from "../utils/process-start-identity.ts";
-import { lockWithLossHandling } from "./file-lock.ts";
+import { readKernelProcessIdentity } from "./kernel-process-identity.ts";
 import { lockOwnerRecord } from "./lock-owner.ts";
-import { FILE_STORAGE_LOCK_OPTIONS, isLockError } from "./lockfile-policy.ts";
+import { FILE_STORAGE_LOCK_OPTIONS } from "./lockfile-policy.ts";
 
-async function localIdentity() {
+let ownIdentity: ReturnType<typeof readOwnIdentity> | undefined;
+
+/** Read once: a waiter asks on every try, and on macOS the boot id takes a process to read. */
+function localIdentity(): ReturnType<typeof readOwnIdentity> {
+	ownIdentity ??= readOwnIdentity().catch(() => undefined);
+	return ownIdentity;
+}
+
+async function readOwnIdentity() {
 	const exactStart = await exactStartOf(process.pid);
 	if (!exactStart) return undefined;
 	if (process.platform === "linux") {
@@ -28,7 +36,7 @@ async function directory(path: string) {
 /** Keep the directory empty: older versions remove it with rmdir and compare the entire sibling token. */
 export async function refreshOwnerRecord(dir: string): Promise<string> {
 	const record = lockOwnerRecord();
-	const identity = await localIdentity().catch(() => undefined);
+	const identity = await localIdentity();
 	if (!identity?.boot) return record;
 	return JSON.stringify({ ...JSON.parse(record), ...identity, directory: (await directory(dir))?.id });
 }
@@ -62,7 +70,7 @@ async function ownerState(raw: string, id: string): Promise<"live" | "dead" | "u
 			? exactStart.startsWith(`linux:${local.boot}:`) && /^linux:[^:]+:\d+$/.test(exactStart)
 			: /^darwin:\d+\.\d{6}$/.test(exactStart);
 	if (!valid) return "unknown";
-	if (!processIsLive(pid)) return "dead";
+	if (!processIsLive(pid) || (await readKernelProcessIdentity(pid))?.zombie) return "dead";
 	const observed = await exactStartOf(pid);
 	if (observed === undefined) return "unknown";
 	return observed === exactStart ? "live" : "dead";
@@ -78,34 +86,23 @@ async function abandoned(dir: string) {
 	return { ...entry, raw };
 }
 
-/** Serialize only competing reapers, never the exchange, under the store's existing short lock. */
-export async function reclaimRefreshLock(store: string, dir: string): Promise<boolean> {
+/** Only competing reapers need the short store lock. Recheck the same directory under it. */
+export async function refreshLockRecheck(dir: string) {
 	const previous = await abandoned(dir).catch(() => undefined);
-	if (!previous) return false;
-	const guard = await lockWithLossHandling(store, FILE_STORAGE_LOCK_OPTIONS).catch((error: unknown) => {
-		if (!isLockError(error)) throw error;
-		return undefined;
-	});
-	if (!guard) return false;
-	try {
-		const current = await abandoned(dir);
+	if (!previous) return undefined;
+	return async (assertHeld: () => void) => {
+		const current = await abandoned(dir).catch(() => undefined);
 		if (
 			!current ||
 			current.id !== previous.id ||
 			current.raw !== previous.raw ||
 			current.modified !== previous.modified
 		)
-			return false;
-		guard.assertHeld();
+			return;
+		assertHeld();
 		await unlink(`${dir}.owner`).catch((error: NodeJS.ErrnoException) => {
 			if (error.code !== "ENOENT") throw error;
 		});
 		await rmdir(dir);
-		return true;
-	} catch (error) {
-		if (error instanceof Error && "code" in error && error.code === "ENOENT") return false;
-		throw error;
-	} finally {
-		await guard.release();
-	}
+	};
 }

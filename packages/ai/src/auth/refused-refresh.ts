@@ -14,20 +14,16 @@ export async function forgetRefusedRefresh(
 	refused: OAuthCredential,
 	view: (credential: Credential | undefined) => OAuthCredential | undefined,
 	failure: unknown,
-	completed: (credential: Credential) => Credential,
-	signOut = false,
 ): Promise<void> {
 	if (!(failure instanceof OAuthReauthorizationRequiredError)) return;
 	try {
 		await credentials.modify(providerId, async (stored) => {
 			const account = view(stored);
 			if (stored?.type !== "oauth" || account?.refresh !== refused.refresh) return undefined;
-			const cleared: Credential = signOut
-				? { ...account, access: "", refresh: "", expires: 0, signedOut: true, idToken: undefined }
-				: { ...account, refresh: "" };
-			return completed(
-				slotName === undefined ? mergeRefreshed(stored, cleared) : mergeRefreshedSlot(stored, slotName, cleared),
-			);
+			const cleared: Credential = { ...account, refresh: "" };
+			return slotName === undefined
+				? mergeRefreshed(stored, cleared)
+				: mergeRefreshedSlot(stored, slotName, cleared);
 		});
 	} catch {
 		// The refusal is what the caller must see; the next refresh compares against the same token again.

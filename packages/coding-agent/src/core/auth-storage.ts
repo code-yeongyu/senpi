@@ -90,7 +90,7 @@ import {
 	SeenCredentialNotices,
 } from "./auth-notices.ts";
 import { lockStoreSync, lockWithLossHandling } from "./file-lock.ts";
-import { reclaimRefreshLock, refreshOwnerRecord } from "./oauth-refresh-lock.ts";
+import { refreshLockRecheck, refreshOwnerRecord } from "./oauth-refresh-lock.ts";
 import { isLinkedSignInStore, LinkedSignInError } from "./linked-sign-in.ts";
 import {
 	CredentialStoreBusyError,
@@ -416,15 +416,17 @@ export class FileAuthStorageBackend implements AuthStorageBackend {
 		const startedAt = Date.now();
 		let attempt = 0;
 		const refresh = path !== this.authPath;
+		let recheck: Awaited<ReturnType<typeof refreshLockRecheck>>;
 		// The retry loop stays here rather than delegating to proper-lockfile's own
 		// `retries`, so an abort is observed between attempts instead of after the
 		// whole budget, and `onCompromised` is rebound per attempt.
 		while (true) {
 			try {
-				const { release } = await lockWithLossHandling(path, {
+				const lockPath = recheck ? resolve(this.authPath) : path;
+				const { release, assertHeld } = await lockWithLossHandling(lockPath, {
 					...FILE_STORAGE_LOCK_OPTIONS,
 					// A live refresh owner outranks age. Keep the same heartbeat for older readers.
-					...(refresh && { stale: Infinity, ownerRecord: refreshOwnerRecord }),
+					...(refresh && !recheck && { stale: Infinity, ownerRecord: refreshOwnerRecord }),
 					retries: 0,
 					onLost: onCompromised,
 				});
@@ -432,11 +434,28 @@ export class FileAuthStorageBackend implements AuthStorageBackend {
 					await release();
 					signal.throwIfAborted();
 				}
+				if (recheck) {
+					const owner = Symbol();
+					localAsyncAuthLocks.set(lockPath, owner);
+					try {
+						await recheck(assertHeld);
+					} finally {
+						await release().finally(() => {
+							if (localAsyncAuthLocks.get(lockPath) === owner) localAsyncAuthLocks.delete(lockPath);
+						});
+					}
+					recheck = undefined;
+					continue;
+				}
 				return release;
 			} catch (error) {
 				signal?.throwIfAborted();
 				if (!isLockError(error)) throw error;
-				if (refresh && (await reclaimRefreshLock(this.authPath, `${path}.lock`))) continue;
+				if (refresh && !recheck) {
+					recheck = await refreshLockRecheck(`${path}.lock`);
+					if (recheck) continue;
+				}
+				recheck = undefined;
 				const waitedMs = Date.now() - startedAt;
 				if (waitedMs >= budgetMs) {
 					throw new CredentialStoreBusyError(path, waitedMs, error);
