@@ -30,6 +30,16 @@ async function goalSession(thread: string) {
 		.get("create_goal")
 		?.execute("create", { objective: "Keep going" }, undefined, undefined, ctx as ExtensionToolContext);
 	const failTurn = async (errorMessage: string, text?: string) => {
+		// The host retries inside the turn first, and every try ends a run of its own.
+		for (let retry = 0; retry < 2; retry++) {
+			await runGoalHandlers(harness.handlers, "agent_start", { type: "agent_start" }, ctx);
+			await runGoalHandlers(
+				harness.handlers,
+				"agent_end",
+				{ ...providerFailure(errorMessage), willRetry: true },
+				ctx,
+			);
+		}
 		await runGoalHandlers(harness.handlers, "agent_start", { type: "agent_start" }, ctx);
 		await runGoalHandlers(harness.handlers, "agent_end", providerFailure(errorMessage, text), ctx);
 		await runGoalHandlers(harness.handlers, "agent_settled", { type: "agent_settled" }, ctx);
@@ -74,6 +84,31 @@ describe("goal continuation backs off while the provider is down (senpi#3264)", 
 
 		expect(sent).toHaveLength(1);
 		expect(armedTimers(events.emitted).map((timer) => (timer.dueAtMs ?? 0) - NOW)).toEqual([15_000, 30_000, 60_000]);
+	});
+
+	it("starts over at an immediate retry once the provider has answered", async () => {
+		vi.useFakeTimers({ now: NOW });
+		const { harness, sent, events, handlers, ctx, failTurn } = await goalSession("thread-3264-answer-reset");
+		for (let attempt = 0; attempt < 3; attempt++) await failTurn("server_error: upstream unavailable");
+		const armedBefore = armedTimers(events.emitted).length;
+		await vi.advanceTimersByTimeAsync(30_000);
+		await waitForSentCount(harness, 2, { timeoutMs: 5_000 });
+
+		// The provider answers with a tool call, then fails again in the same run.
+		const failure = providerFailure("server_error: upstream unavailable");
+		const answer = { ...cleanAssistantStop(), stopReason: "toolUse" as const };
+		await runGoalHandlers(handlers, "agent_start", { type: "agent_start" }, ctx);
+		await runGoalHandlers(
+			handlers,
+			"agent_end",
+			{ ...failure, messages: [answer, ...failure.messages], willRetry: true },
+			ctx,
+		);
+		await failTurn("server_error: upstream unavailable");
+
+		await waitForSentCount(harness, 3, { timeoutMs: 5_000 });
+		expect(sent).toHaveLength(3);
+		expect(armedTimers(events.emitted)).toHaveLength(armedBefore);
 	});
 
 	it("wakes when the pool says an account frees up", async () => {

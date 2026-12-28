@@ -126,6 +126,10 @@ function providerPauseNotice(retryAt: number): string {
 	return `Goal paused until ${local} (${new Date(retryAt).toISOString()}): the provider cannot serve before then. It resumes once at that time.`;
 }
 
+function isProviderAnswer(message: AgentMessage): boolean {
+	return message.role === "assistant" && message.stopReason !== "error" && message.stopReason !== "aborted";
+}
+
 export class MonitorAwareGoalContinuation {
 	readonly #pi: ExtensionAPI;
 	readonly #isContinuationPending: () => boolean;
@@ -268,10 +272,14 @@ export class MonitorAwareGoalContinuation {
 		if (this.#scheduledContinuationKind !== undefined && this.#scheduledContinuationKind !== "monitor") {
 			this.#cancelTimer();
 		}
-		this.#providerRetryAttempts = 0;
-		this.#limitWait = false;
-		this.#limitWakes = 0;
-		this.#limitParked = false;
+		// A failed run that the host retries inside the turn ends here too. It is still the same outage: only an answer
+		// starts the provider backoff over (senpi#3264).
+		if (lastAssistantMessage(options.messages)?.stopReason !== "error" || options.messages.some(isProviderAnswer)) {
+			this.#providerRetryAttempts = 0;
+			this.#limitWait = false;
+			this.#limitWakes = 0;
+			this.#limitParked = false;
+		}
 		this.#ctx = options.ctx;
 		this.#goal = options.goal;
 		this.#lastAgentEndMessages = options.messages;
