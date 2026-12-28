@@ -48,7 +48,7 @@ export interface StartupAttempt {
 	/** `base` with the startup pipe and its fillers, for a coordinated launch; `base` unchanged otherwise. */
 	stdio<T>(base: readonly T[]): (T | "pipe")[];
 	attach(child: ChildProcess, childExit: Promise<ChildExit>): void;
-	/** Reports on the startup pipe, after writeHostRegistration, that the host is registered. */
+	/** Tells the supervisor on the startup pipe, after writeHostRegistration, that the host is registered. */
 	reportRegistration(child: ChildProcess): Promise<void>;
 }
 
@@ -125,8 +125,10 @@ export function beginStartupAttempt(options: {
 			if (!registrationReport) return;
 			const stream: unknown = (child.stdio as readonly unknown[])[STARTUP_EVENT_FD];
 			if (!(stream instanceof Writable)) throw new Error("the startup registration report pipe is missing");
-			await new Promise<void>((resolve, reject) => {
-				stream.write(startupRegistrationLine(binding.attempt), (error) => (error ? reject(error) : resolve()));
+			// A failed write is not a failure of the start: the supervisor closed its end, so it is ending, and
+			// `driveStartupToReady` reports that with its exit code and stderr.
+			await new Promise<void>((resolve) => {
+				stream.write(startupRegistrationLine(binding.attempt), () => resolve());
 			});
 		},
 	};

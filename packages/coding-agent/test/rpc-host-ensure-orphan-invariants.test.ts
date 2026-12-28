@@ -1,6 +1,9 @@
+import { existsSync, watch } from "node:fs";
+import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { endpointScratch, sweepEndpointScratches } from "./helpers/rpc-host-endpoint-scratch.ts";
 import { collectSpawnedHosts, processesUnder, reapProcessesUnder } from "./helpers/spawned-host-reaper.ts";
+import { ensureHost } from "../src/modes/rpc/host-ensure.ts";
 import { stopHost } from "../src/modes/rpc/host-stop.ts";
 import { readHostRegistration } from "../src/modes/rpc/host-daemon-registration.ts";
 import { createHostDaemonPaths } from "../src/modes/rpc/host-daemon-paths.ts";
@@ -11,7 +14,54 @@ afterEach(async () => {
 	await sweepEndpointScratches();
 });
 
+/** Closes its end of the startup pipe at once, and ends with a reason as soon as it is registered. */
+const DYING_SUPERVISOR = `
+const fs = require("node:fs");
+const path = require("node:path");
+fs.closeSync(16);
+const dir = process.env.SENPI_RPC_HOST_DAEMON_DIR;
+fs.writeFileSync(path.join(dir, "pipe-closed"), "");
+const endOnceRegistered = () => {
+	if (!fs.existsSync(path.join(dir, "host.pid"))) return;
+	process.stderr.write("the supervisor could not bind its socket\\n");
+	process.exit(3);
+};
+fs.watch(dir, endOnceRegistered);
+endOnceRegistered();
+`;
+
+function fileAppears(path: string): Promise<void> {
+	return new Promise((resolve) => {
+		const check = () => {
+			if (!existsSync(path)) return;
+			watcher.close();
+			resolve();
+		};
+		const watcher = watch(dirname(path), check);
+		check();
+	});
+}
+
 describe("ensure registration invariants", () => {
+	it("names the supervisor's own reason when it dies between the registration and the report", async () => {
+		const qa = endpointScratch("orphan-dying-supervisor");
+		const { dir } = createHostDaemonPaths({ socket: qa.legacy, agentDir: qa.agentDir });
+		const started = ensureHost({
+			socket: qa.legacy,
+			agentDir: qa.agentDir,
+			_test: {
+				readinessTimeoutMs: 20_000,
+				launch: () => ({ command: process.execPath, args: ["-e", DYING_SUPERVISOR], reportsStartup: true }),
+				beforePidFileWrite: () => fileAppears(join(dir, "pipe-closed")),
+			},
+		});
+
+		await expect(started).rejects.toThrow(/exit(ed)?.*3[\s\S]*the supervisor could not bind its socket/);
+		expect(
+			await readHostRegistration(createHostDaemonPaths({ socket: qa.legacy, agentDir: qa.agentDir })),
+		).toBeUndefined();
+	});
+
 	it("normal ensure registers and leaves a proved-stoppable host", async () => {
 		const qa = endpointScratch("orphan-normal");
 		const ensure = startEnsure(qa, "normal");
