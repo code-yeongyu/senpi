@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { parseSessionEntryLine } from "../../src/core/session-entry-file.ts";
-import { parseSessionEntryBytes } from "../../src/core/session-line-payloads.ts";
+import { longPayloads, parseLineAroundPayloads, parseSessionEntryBytes } from "../../src/core/session-line-payloads.ts";
 import { type SessionEntry, SessionManager } from "../../src/core/session-manager.ts";
 
 const PICTURE = Buffer.alloc(60_000, 7).toString("base64");
@@ -41,9 +41,32 @@ describe("a session line with pictures", () => {
 			entry("1", null, [text(CAPTION)], { data: 'a"\\'.repeat(20_000), more: { data: "한".repeat(40_000) } }),
 		],
 		["data as a key inside text", entry("1", null, [text(`{"data":"${PICTURE}"}`), image(PICTURE)])],
+		[
+			"a key that ends in a quote and data",
+			entry("1", null, [text(CAPTION), image(PICTURE)], { 'foo"data': "A".repeat(40_000), data: OTHER_PICTURE }),
+		],
+		["the same data key twice", `{"type":"custom","id":"1","data":"${PICTURE}","data":"${OTHER_PICTURE}"}`],
 	])("reads %s as the decoded text does", (_name, value) => {
-		const line = JSON.stringify(value);
+		const line = typeof value === "string" ? value : JSON.stringify(value);
 		expect(parseSessionEntryBytes(Buffer.from(line))).toStrictEqual(parseSessionEntryLine(line));
+	});
+
+	it("takes no payload from a key that only ends in data", () => {
+		const line = Buffer.from(JSON.stringify({ type: "custom", id: "1", 'foo"data': "A".repeat(40_000) }));
+
+		expect(longPayloads(line)).toEqual([]);
+	});
+
+	it("parses a line whole when a payload cut out of it is no data value of its entry", () => {
+		// Given: the value of a key that is not `data`, cut out as if it were a payload
+		const line = Buffer.from(JSON.stringify({ type: "custom", id: "1", 'foo"data': "A".repeat(40_000) }));
+		const start = line.indexOf("AAAA");
+
+		// When
+		const parsed = parseLineAroundPayloads(line, [[start, start + 40_000]], (bytes) => bytes.toString("utf8"));
+
+		// Then: nothing is handed out with a placeholder in it
+		expect(parsed).toBeUndefined();
 	});
 
 	it("rejects a line cut inside a picture", () => {

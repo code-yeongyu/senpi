@@ -37,7 +37,15 @@ export function longPayloads(line: Buffer): PayloadRange[] {
 		const end = line.indexOf(QUOTE, start);
 		if (end === -1) break;
 		const value = line.subarray(start, end);
-		if (value.length >= MIN_PAYLOAD_BYTES && isAscii(value) && !value.includes(BACKSLASH) && !value.includes(0))
+		// A quote after a backslash is inside a key that ends in `"data`: it does not open a `data` field.
+		const opensField = at === 0 || line[at - 1] !== BACKSLASH;
+		if (
+			opensField &&
+			value.length >= MIN_PAYLOAD_BYTES &&
+			isAscii(value) &&
+			!value.includes(BACKSLASH) &&
+			!value.includes(0)
+		)
 			payloads.push([start, end]);
 		at = line.indexOf(DATA_FIELD, end);
 	}
@@ -131,6 +139,13 @@ export function parseLineAroundPayloads(
 		return undefined;
 	}
 	if (typeof entry !== "object" || entry === null) return undefined;
+	// A payload is put back where the entry holds its placeholder under a `data` key. Whatever the bytes looked like,
+	// a line whose entry does not hold every one of them there is parsed whole, so no placeholder can be left behind.
+	let held = 0;
+	eachPlaceholder(entry, () => {
+		held++;
+	});
+	if (held !== ranges.length) return undefined;
 	return { entry: entry as FileEntry, text, payloads: new LinePayloads(line, ranges) };
 }
 

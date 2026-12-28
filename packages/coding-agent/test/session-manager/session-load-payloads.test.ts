@@ -44,6 +44,14 @@ const wholeLines = (): Buffer[] => [
 	line(message("u2", "user", [text("see"), image(picture(4))])),
 	line({ type: "custom", id: "c1", parentId: null, timestamp: "t", customType: "x", data: picture(5) }),
 	line({ type: "custom", id: "c2", parentId: null, timestamp: "t", customType: "x", data: { data: picture(6) } }),
+	line({
+		type: "custom",
+		id: "c3",
+		parentId: null,
+		timestamp: "t",
+		customType: "x",
+		data: { 'foo"data': picture(15), data: picture(16) },
+	}),
 	// Not payloads: a value with an escape, and a short one.
 	line(toolResult("t3", [image(`${picture(7)}\\n${picture(8)}`), image("AAAA")])),
 	Buffer.from("\n"),
