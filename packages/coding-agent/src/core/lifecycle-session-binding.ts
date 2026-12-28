@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { AgentSession } from "./agent-session.ts";
 import { cutQuestionNote, type SavedQuestion, savedQuestionOf } from "./extensions/builtin/ask-user/saved-question.ts";
@@ -20,6 +21,7 @@ import { goalGuardAfter, type RunStopFacts } from "./lifecycle-stop.ts";
 import { wakeSourceItems } from "./lifecycle-wait-items.ts";
 import { primedHistory } from "./session-history-reduce.ts";
 import { SessionDisposedError } from "./session-read-errors.ts";
+import { SESSION_SPAWNS_DIR, stillRunningNote } from "./session-spawn-attestation.ts";
 import { SessionLifecycleController } from "./session-lifecycle.ts";
 import type { SessionLifecycleEvent } from "./session-lifecycle-types.ts";
 import type { TurnDeadline, TurnDeadlineStopEvent } from "./turn-deadline.ts";
@@ -318,6 +320,20 @@ export class LifecycleSessionBinding {
 		// A run this process started (a restored monitor's wake that ran while the extensions bound, senpi#7033) is live:
 		// only work of a run from before the restart can have been interrupted by it.
 		const liveRun = this.controller.runStartedHere;
+		// A foreground command can outlive the engine that waited for it. The interrupted call's own result says so: whatever
+		// continues the session, a Resume, a prompt, a goal or the next host, the model reads it before it can start the
+		// command a second time.
+		const { sessionId, agentDir, sessionManager } = this.session;
+		const stillRunning =
+			liveRun === undefined ? await stillRunningNote(sessionId, join(agentDir, SESSION_SPAWNS_DIR)) : "";
+		if (this.disposed) return;
+		const cuts: Array<{ readonly from: string | undefined; readonly stillRunning: string }> = [];
+		if (stillRunning !== "") {
+			const interrupted = sessionManager
+				.getBranchStructure()
+				.findLast((entry) => entry.type === "message" && entry.message.role === "assistant");
+			cuts.push({ from: interrupted?.id, stillRunning });
+		}
 		for (const record of this.controller.obligations.active) {
 			if (!record.ticketId) continue;
 			if (liveRun !== undefined && record.runId === liveRun) continue;
@@ -342,7 +358,10 @@ export class LifecycleSessionBinding {
 				)
 			)
 				this.hostAppendInterruption(ticketId, record.runId);
-			await this.recordInterruptedTools(transcript?.id ?? record.transcriptEntryId);
+			cuts.push({ from: transcript?.id ?? record.transcriptEntryId, stillRunning: "" });
+		}
+		for (const cut of cuts) {
+			await this.recordInterruptedTools(cut.from, cut.stillRunning);
 			if (this.disposed) return;
 		}
 		this.restored = true;
@@ -412,7 +431,8 @@ export class LifecycleSessionBinding {
 		);
 	}
 
-	private async recordInterruptedTools(transcriptEntryId: string | undefined): Promise<void> {
+	/** With `stillRunning` only the call that waited for those commands gets its result here, and says so. */
+	private async recordInterruptedTools(transcriptEntryId: string | undefined, stillRunning: string): Promise<void> {
 		if (!transcriptEntryId) return;
 		let started = false;
 		const pending = new Map<string, { readonly id: string; readonly name: string }>();
@@ -428,7 +448,9 @@ export class LifecycleSessionBinding {
 				for (const part of entry.message.content) if (part.type === "toolCall") pending.set(part.id, part);
 			} else if (entry.message.role === "toolResult") pending.delete(entry.message.toolCallId);
 		}
-		for (const call of pending.values())
+		const calls = [...pending.values()];
+		const cut = stillRunning === "" ? calls : calls.filter(({ id }) => !questions.has(id)).slice(0, 1);
+		for (const call of cut)
 			this.write(() =>
 				this.session.sessionManager.appendMessage({
 					role: "toolResult",
@@ -437,7 +459,7 @@ export class LifecycleSessionBinding {
 					content: [
 						{
 							type: "text",
-							text: `INTERRUPTED: the consuming run ended before this tool result was recorded. Side effects may be partial. The tool was not re-run.${cutQuestionNote(call.name, questions.get(call.id))}`,
+							text: `INTERRUPTED: the consuming run ended before this tool result was recorded. Side effects may be partial. The tool was not re-run.${cutQuestionNote(call.name, questions.get(call.id))}${stillRunning}`,
 						},
 					],
 					details: { interrupted: { reason: "host_restart" } },
@@ -446,7 +468,7 @@ export class LifecycleSessionBinding {
 				}),
 			);
 		if (this.disposed) return;
-		if (pending.size > 0)
+		if (cut.length > 0)
 			this.session.agent.state.messages = (await this.session.sessionManager.buildSessionContext()).messages;
 	}
 
