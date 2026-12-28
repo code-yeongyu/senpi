@@ -43,6 +43,14 @@ if (mode === "owner") {
 		}
 		return execFile(...args);
 	});
+	// Linux starts no ps for a probe: it reads the owner's /proc entry.
+	const readFileSync = fs.readFileSync;
+	mock.method(fs, "readFileSync", (...args: Parameters<typeof fs.readFileSync>) => {
+		if (args[0] === `/proc/${ownerPid}/stat` && new Error().stack?.includes("readLinuxIdentity")) {
+			process.send?.({ type: "probe", now });
+		}
+		return readFileSync(...args);
+	});
 	const spawn = childProcess.spawn;
 	mock.method(childProcess, "spawn", (...args: Parameters<typeof childProcess.spawn>) => {
 		const child = spawn(...args);

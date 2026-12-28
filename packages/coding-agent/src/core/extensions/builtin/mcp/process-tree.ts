@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { windowsSystemTool } from "@earendil-works/pi-agent-core/node";
+import { listLinuxPids, readLinuxProcess } from "../../../../utils/process-identity.ts";
 import { type McpErrorLogger, safeDelay } from "./wrap.ts";
 
 export interface ProcessTreeDeps {
@@ -38,13 +39,14 @@ const defaultDeps: ProcessTreeDeps = {
 
 export async function collectProcessTree(rootPid: number, deps: ProcessTreeDeps = defaultDeps): Promise<number[]> {
 	if (!isSignalablePid(rootPid)) return [];
+	const childrenOf = deps.platform === "linux" ? linuxChildPids() : (pid: number) => childPids(pid, deps);
 	const seen = new Set<number>();
 	const queue = [rootPid];
 	for (let index = 0; index < queue.length; index++) {
 		const pid = queue[index];
 		if (seen.has(pid)) continue;
 		seen.add(pid);
-		for (const childPid of await childPids(pid, deps)) {
+		for (const childPid of await childrenOf(pid)) {
 			if (!seen.has(childPid)) queue.push(childPid);
 		}
 	}
@@ -120,8 +122,14 @@ export function delay(ms: number): Promise<void> {
 	return safeDelay(ms);
 }
 
+/** The children of any pid, from one reading of /proc: a minimal Linux image has no `pgrep`. */
+function linuxChildPids(): (parentPid: number) => readonly number[] {
+	const children = Map.groupBy(listLinuxPids(), (pid) => readLinuxProcess(pid)?.ppid);
+	return (parentPid) => children.get(parentPid) ?? [];
+}
+
 async function childPids(parentPid: number, deps: ProcessTreeDeps): Promise<number[]> {
-	if (!["darwin", "linux"].includes(deps.platform)) return [];
+	if (deps.platform !== "darwin") return [];
 	try {
 		const { stdout } = await deps.execFile("pgrep", ["-P", String(parentPid), "."], {
 			timeout: PGREP_TIMEOUT_MS,

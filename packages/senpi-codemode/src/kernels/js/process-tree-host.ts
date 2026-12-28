@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { readdirSync, readFileSync } from "node:fs";
 import { killWindowsTree, listWindowsRows } from "./windows-tree-kill-host.ts";
 
 // Host-side twin of worker-runtime's `process-tree.js`. The worker file must stay plain
@@ -10,7 +11,7 @@ import { killWindowsTree, listWindowsRows } from "./windows-tree-kill-host.ts";
 export interface TerminateProcessTreesOptions {
 	readonly graceMs: number;
 	readonly killWaitMs?: number;
-	// When set, only roots `ps` still lists as direct children of this pid are signalled, so a
+	// When set, only roots the process table still lists as direct children of this pid are signalled, so a
 	// reused pid belonging to another process is never killed.
 	readonly ownerPid?: number;
 }
@@ -52,15 +53,46 @@ function ps(args: readonly string[]): Promise<string> {
 	});
 }
 
+interface ProcessRow {
+	readonly pid: number;
+	readonly ppid: number;
+	readonly state: string;
+}
+
+// Linux answers from /proc: a minimal image has no `ps`, and a missing one would read as "no children".
+function readLinuxRow(pid: number): ProcessRow | undefined {
+	try {
+		const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+		// The command name may hold spaces and parentheses: the fields start after its last ")".
+		const [state = "", ppid] = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+		return { pid, ppid: Number(ppid), state };
+	} catch {
+		return undefined; // It exited before this read.
+	}
+}
+
+/** The whole process table, or the rows of `pids` that still exist. */
+async function readProcessRows(pids?: readonly number[]): Promise<ProcessRow[]> {
+	if (process.platform === "linux") {
+		const listed =
+			pids ??
+			readdirSync("/proc")
+				.filter((entry) => /^\d+$/u.test(entry))
+				.map(Number);
+		return listed.flatMap((pid) => readLinuxRow(pid) ?? []);
+	}
+	const stdout = await ps(
+		pids === undefined ? ["-axo", "pid=,ppid=,stat="] : ["-o", "pid=,ppid=,stat=", "-p", pids.join(",")],
+	);
+	return stdout.split("\n").flatMap((line) => {
+		const [pid, ppid, state] = line.trim().split(/\s+/u);
+		return state === undefined ? [] : { pid: Number(pid), ppid: Number(ppid), state };
+	});
+}
+
 async function readProcessTable(): Promise<Map<number, number[]>> {
 	const children = new Map<number, number[]>();
-	if (process.platform === "win32") return children;
-	const stdout = await ps(["-axo", "pid=,ppid="]);
-	for (const line of stdout.split("\n")) {
-		const [pidText, ppidText] = line.trim().split(/\s+/u);
-		const pid = Number(pidText);
-		const ppid = Number(ppidText);
-		if (!Number.isInteger(pid) || !Number.isInteger(ppid)) continue;
+	for (const { pid, ppid } of await readProcessRows()) {
 		const siblings = children.get(ppid);
 		if (siblings) siblings.push(pid);
 		else children.set(ppid, [pid]);
@@ -126,7 +158,7 @@ export async function terminateProcessTrees(
 }
 
 // `kill(pid, 0)` still succeeds for a zombie, and a child whose owning worker is blocked or
-// gone is never reaped, so liveness also consults `ps` state.
+// gone is never reaped, so liveness also consults the process state.
 async function waitForExit(pids: readonly number[], graceMs: number): Promise<number[]> {
 	const deadline = performance.now() + graceMs;
 	let remaining = await withoutZombies(pids.filter(isProcessAlive));
@@ -144,11 +176,7 @@ async function waitForExit(pids: readonly number[], graceMs: number): Promise<nu
 
 async function withoutZombies(pids: number[]): Promise<number[]> {
 	if (pids.length === 0 || process.platform === "win32") return pids;
-	const stdout = await ps(["-o", "pid=,stat=", "-p", pids.join(",")]);
-	const zombies = new Set<number>();
-	for (const line of stdout.split("\n")) {
-		const [pidText, stat] = line.trim().split(/\s+/u);
-		if (typeof stat === "string" && stat.startsWith("Z")) zombies.add(Number(pidText));
-	}
+	const rows = await readProcessRows(pids);
+	const zombies = new Set(rows.filter((row) => row.state.startsWith("Z")).map((row) => row.pid));
 	return pids.filter((pid) => !zombies.has(pid));
 }

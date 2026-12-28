@@ -1,5 +1,5 @@
 import { execFile, execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 
 const WINDOWS_FILETIME_EPOCH = 116444736000000000n;
 export const PROCESS_START_TOLERANCE_MS = 3_000;
@@ -213,6 +213,7 @@ export async function readProcessIdentity(
 		}
 		return info.zombie ? { kind: "absent" } : { kind: "present", identity: `${info.osStart} ${timeZone}` };
 	}
+	if (platform === "linux") return readLinuxIdentity(pid, isLive);
 	const command =
 		platform === "win32"
 			? {
@@ -309,6 +310,8 @@ export function processIsRunning(pid: number): boolean {
 	if (process.platform === "win32") return true;
 	const zombie = kernelZombieState(pid);
 	if (zombie !== undefined) return !zombie;
+	// No /proc entry: it was reaped since the check above, or the mount hides it from this user.
+	if (process.platform === "linux") return processIsLive(pid);
 	if (process.platform === "darwin" && process.versions.bun) return true;
 	try {
 		const state = execFileSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8", timeout: 2_000 });
@@ -339,17 +342,76 @@ const SZOMB = 5;
 
 let darwinReader: DarwinReader | null | undefined;
 
+export interface LinuxProcess {
+	readonly state: string;
+	readonly ppid: number;
+	readonly pgid: number;
+	readonly threads: number;
+	readonly startTicks: number;
+}
+
+/**
+ * One process as `/proc/<pid>/stat` has it, or `undefined` once it is gone. A minimal image has no `ps` or `pgrep`,
+ * so nothing about a Linux process may depend on them.
+ */
+export function readLinuxProcess(pid: number): LinuxProcess | undefined {
+	let stat: string;
+	try {
+		stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+	} catch {
+		return undefined;
+	}
+	// The command name may hold spaces and parentheses: the fields start after its last ")".
+	const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+	return {
+		state: fields[0] ?? "",
+		ppid: Number(fields[1]),
+		pgid: Number(fields[2]),
+		threads: Number(fields[17]),
+		startTicks: Number(fields[19]),
+	};
+}
+
+export function listLinuxPids(): number[] {
+	return readdirSync("/proc")
+		.filter((entry) => /^\d+$/u.test(entry))
+		.map(Number);
+}
+
+/** The Linux USER_HZ every supported kernel exports to userspace. */
+const LINUX_CLOCK_TICKS_PER_SECOND = 100;
+
+/**
+ * The start exactly as `ps -o lstart=` prints it, padded day included: the boot second plus the start in clock ticks
+ * since that boot. Recovery owners are compared with this text (`rootOwnerState`), also those an older build wrote.
+ */
+export function linuxStartUtc(bootSeconds: number, startTicks: number): string {
+	const start = new Date((bootSeconds + Math.floor(startTicks / LINUX_CLOCK_TICKS_PER_SECOND)) * 1000);
+	return `${osStartUtc(start).replace(/ (\d) /u, "  $1 ")} UTC`;
+}
+
+function readLinuxIdentity(pid: number, isLive: (pid: number) => boolean): ProcessIdentityResult {
+	const found = readLinuxProcess(pid);
+	if (found === undefined)
+		return isLive(pid)
+			? { kind: "error", error: new Error(`cannot read process identity for live pid ${pid}`) }
+			: { kind: "absent" };
+	if (found.state === "Z") return { kind: "absent" };
+	try {
+		const bootSeconds = Number(/^btime (\d+)$/mu.exec(readFileSync("/proc/stat", "utf8"))?.[1]);
+		if (!(bootSeconds > 0)) throw new Error("/proc/stat names no boot time");
+		return { kind: "present", identity: linuxStartUtc(bootSeconds, found.startTicks) };
+	} catch (error) {
+		return { kind: "error", error };
+	}
+}
+
 function kernelZombieState(pid: number): boolean | undefined {
 	if (process.platform === "linux") {
-		try {
-			const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-			const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
-			// A killed process whose main thread has ended reads Z at once. Its other threads (field 20 counts them all)
-			// can hold its sockets some milliseconds longer, so it has ended only with the last of them.
-			return fields[0] === "Z" && Number(fields[17]) <= 1;
-		} catch {
-			return undefined;
-		}
+		const found = readLinuxProcess(pid);
+		// A killed process whose main thread has ended reads Z at once. Its other threads can hold its sockets some
+		// milliseconds longer, so it has ended only with the last of them.
+		return found === undefined ? undefined : found.state === "Z" && found.threads <= 1;
 	}
 	return process.platform === "darwin" ? readDarwinProcess(pid)?.zombie : undefined;
 }

@@ -12500,6 +12500,10 @@
       "class": "per-copy-safe",
       "reason": "kernel-side module evaluated inside the JS kernel worker or child process, not in the engine realm"
     },
+    "packages/senpi-codemode/src/kernels/js/process-tree.js#readProc": {
+      "class": "per-copy-safe",
+      "reason": "kernel-side module evaluated inside the JS kernel worker or child process, not in the engine realm"
+    },
     "packages/senpi-codemode/src/kernels/js/typescript-cell.ts#AsyncFunction": {
       "class": "constant",
       "reason": "intrinsic constructor read at load; never written after load"

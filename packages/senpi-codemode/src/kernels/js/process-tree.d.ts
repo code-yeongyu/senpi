@@ -7,7 +7,7 @@ export interface TerminateProcessTreesOptions {
 	readonly killWaitMs?: number;
 	/** Resolves once every owned handle has exited; shortens the wait when it settles early. */
 	readonly settled?: Promise<unknown>;
-	/** When set, only roots `ps` still lists as direct children of this pid are signalled (guards against pid reuse). */
+	/** When set, only roots the process table still lists as direct children of this pid are signalled (guards against pid reuse). */
 	readonly ownerPid?: number;
 	/** Told what kept a tree from being checked or killed on Windows. */
 	readonly report: (message: string) => void;

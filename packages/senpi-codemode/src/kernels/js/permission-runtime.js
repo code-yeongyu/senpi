@@ -189,9 +189,9 @@ export async function initializePermissionRuntime(install, workerData, engine) {
 	const { createWorkerCore } = await import("./worker-core.js");
 	const { initializeResolverIO } = await import("./worker-package-resolve.js");
 	initializeResolverIO(engine.resolverIO);
-	const { initializeProcessCleanup } = await import("./process-tree.js");
+	const { createProcReader, initializeProcessCleanup } = await import("./process-tree.js");
 	const { initializeWindowsCleanup } = await import("./windows-tree-kill.js");
-	initializeProcessCleanup(engine.cleanupExecFile);
+	initializeProcessCleanup(engine.cleanupExecFile, createProcReader(engine.resolverIO));
 	const { initializeKillGuardSpawn } = await import("./worker-kill-guard.js");
 	initializeKillGuardSpawn(engine.killGuardSpawnSync);
 	initializeWindowsCleanup(engine.cleanupExecFile);

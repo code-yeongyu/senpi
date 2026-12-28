@@ -1,4 +1,6 @@
 import { execFile } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { readdir } from "node:fs/promises";
 import { killWindowsTree, listWindowsRows } from "./windows-tree-kill.js";
 import { signalUnjudged as signal, spawnAsEngine } from "./worker-kill-guard.js";
 
@@ -14,12 +16,25 @@ const ZOMBIE_CHECK_INTERVAL_MS = 250;
 // Elapsed time, taken before a cell can replace it: a grace period must end when it is over, whatever the wall clock says.
 const elapsedMs = performance.now.bind(performance);
 let cleanupExecFile = execFile;
+let readProc = createProcReader({ readdir, readFileSync });
 let initializedCleanup = false;
 
-export function initializeProcessCleanup(original) {
+/**
+ * The two reads of /proc a cleanup needs. Under permissions `io` is the engine's unchecked file access, so this names
+ * the paths itself: `>>> 0` turns any argument into a pid, whatever a cell did to the globals.
+ */
+export function createProcReader(io) {
+	return Object.freeze({
+		pids: async () => (await io.readdir("/proc")).filter((entry) => /^\d+$/u.test(entry)).map(Number),
+		stat: (pid) => io.readFileSync(`/proc/${pid >>> 0}/stat`, "utf8"),
+	});
+}
+
+export function initializeProcessCleanup(original, procReader) {
 	if (initializedCleanup) throw new Error("Process cleanup already initialized");
 	initializedCleanup = true;
 	cleanupExecFile = original;
+	readProc = procReader;
 }
 
 export function isProcessAlive(pid) {
@@ -42,19 +57,39 @@ export function signalProcess(pid, signalName) {
 	}
 }
 
+// Linux answers from /proc: a minimal image has no `ps`, and a missing one would read as "no children".
+function readLinuxRow(pid) {
+	try {
+		const stat = readProc.stat(pid);
+		// The command name may hold spaces and parentheses: the fields start after its last ")".
+		const [state, ppid, pgid] = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+		return { pid, ppid: Number(ppid), pgid: Number(pgid), state };
+	} catch {
+		return undefined; // It exited before this read.
+	}
+}
+
+/** The whole process table, or the rows of `pids` that still exist. */
+async function readProcessRows(pids, psOptions) {
+	if (process.platform === "linux") {
+		return (pids ?? (await readProc.pids())).flatMap((pid) => readLinuxRow(pid) ?? []);
+	}
+	const columns = "pid=,ppid=,pgid=,stat=";
+	const stdout = await ps(pids === undefined ? ["-axo", columns] : ["-o", columns, "-p", pids.join(",")], psOptions);
+	return stdout.split("\n").flatMap((line) => {
+		const [pid, ppid, pgid, state] = line.trim().split(/\s+/u);
+		return state === undefined ? [] : { pid: Number(pid), ppid: Number(ppid), pgid: Number(pgid), state };
+	});
+}
+
 /**
- * Parent-to-children map of every process visible to `ps`. Windows has no
- * `ps`; callers there kill the checked tree from `windows-tree-kill.js`.
+ * Parent-to-children map of every visible process. Windows callers kill the checked tree from
+ * `windows-tree-kill.js` instead.
  */
 export async function readProcessTable() {
 	if (process.platform === "win32") return new Map();
-	const stdout = await ps(["-axo", "pid=,ppid="]);
 	const children = new Map();
-	for (const line of stdout.split("\n")) {
-		const [pidText, ppidText] = line.trim().split(/\s+/u);
-		const pid = Number(pidText);
-		const ppid = Number(ppidText);
-		if (!Number.isInteger(pid) || !Number.isInteger(ppid)) continue;
+	for (const { pid, ppid } of await readProcessRows()) {
 		const siblings = children.get(ppid);
 		if (siblings) siblings.push(pid);
 		else children.set(ppid, [pid]);
@@ -78,7 +113,7 @@ export function collectDescendants(table, roots) {
 	return descendants;
 }
 
-/** Roots that `ps` still reports as direct children of `parentPid`; a reused pid belongs to someone else. */
+/** Roots the table still lists as direct children of `parentPid`; a reused pid belongs to someone else. */
 export function ownedRoots(table, parentPid, roots) {
 	const owned = new Set(table.get(parentPid) ?? []);
 	return roots.filter((pid) => owned.has(pid));
@@ -155,12 +190,11 @@ function signalGroup(pgid, signalName) {
 }
 
 async function processGroupOf(pid) {
-	const text = (await ps(["-o", "pgid=", "-p", String(pid)], { timeout: PS_LOOKUP_TIMEOUT_MS })).trim();
-	return /^\d+$/u.test(text) ? Number(text) : undefined;
+	return (await readProcessRows([pid], { timeout: PS_LOOKUP_TIMEOUT_MS }))[0]?.pgid;
 }
 
 // `kill(pid, 0)` still succeeds for a zombie, and a child whose owning worker is
-// blocked or gone is never reaped, so liveness also consults `ps` state.
+// blocked or gone is never reaped, so liveness also consults the process state.
 async function waitForExit(pids, graceMs, settled) {
 	const deadline = elapsedMs() + graceMs;
 	let remaining = await withoutZombies(pids.filter(isProcessAlive));
@@ -183,12 +217,8 @@ async function waitForExit(pids, graceMs, settled) {
 
 async function withoutZombies(pids) {
 	if (pids.length === 0 || process.platform === "win32") return pids;
-	const stdout = await ps(["-o", "pid=,stat=", "-p", pids.join(",")]);
-	const zombies = new Set();
-	for (const line of stdout.split("\n")) {
-		const [pidText, stat] = line.trim().split(/\s+/u);
-		if (typeof stat === "string" && stat.startsWith("Z")) zombies.add(Number(pidText));
-	}
+	const rows = await readProcessRows(pids);
+	const zombies = new Set(rows.filter((row) => row.state.startsWith("Z")).map((row) => row.pid));
 	return pids.filter((pid) => !zombies.has(pid));
 }
 

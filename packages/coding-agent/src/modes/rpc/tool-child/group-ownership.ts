@@ -10,6 +10,7 @@ import { execFile } from "node:child_process";
 import {
 	processIsRunning,
 	processStartTimeMs,
+	readLinuxProcess,
 	readProcessStartTime,
 	sameProcessStartMs,
 } from "../../../utils/process-identity.ts";
@@ -95,6 +96,7 @@ async function drain(
 
 function processGroupOf(pid: number): Promise<number | undefined> {
 	if (process.platform === "win32") return Promise.resolve(undefined);
+	if (process.platform === "linux") return Promise.resolve(readLinuxProcess(pid)?.pgid);
 	return new Promise((resolve) => {
 		execFile("ps", ["-o", "pgid=", "-p", String(pid)], { timeout: 2_000 }, (error, stdout) => {
 			const text = String(stdout).trim();

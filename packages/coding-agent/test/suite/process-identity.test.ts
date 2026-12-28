@@ -39,7 +39,8 @@ describe("process identity", () => {
 	});
 
 	// senpi#7823: the bound IS the behaviour here, so this case runs on the real clock (execFile's own kill timer).
-	it.skipIf(process.platform === "win32")(
+	// Linux starts no ps for this: it reads /proc.
+	it.skipIf(process.platform === "win32" || process.platform === "linux")(
 		"a POSIX ps that never answers ends as an unknown identity at the default bound",
 		async () => {
 			const bin = await mkdtemp(join(tmpdir(), "senpi-hung-ps-"));

@@ -45,6 +45,8 @@ describe("MCP protocol setting and era fallback (D-35)", () => {
 		await awaitRequestLog(log, (lines) => lines.some((line) => line.method === "initialize"));
 		// initialize stays unanswered for min(5 s, half the remaining budget): the child is restarted once.
 		await vi.advanceTimersByTimeAsync(5_000);
+		// Linux reads the child's tree without waiting for a program, so its two kill waits (200 ms each) start on this clock.
+		await vi.advanceTimersByTimeAsync(500);
 		vi.useRealTimers();
 		const client = await withinDeadline(connected, "connect after the silent-child restart");
 		await client.listTools({}, { timeout: 5_000 });
