@@ -77,30 +77,26 @@ describe.skipIf(process.platform === "win32")("the grace period of a process tha
 	// The worker imports this plain-JS module; .ts files may not import .js, so it is loaded by URL.
 	const inWorker = pathToFileURL(join(process.cwd(), "src", "kernels", "js", "process-tree.js")).href;
 
-	it.each(["host", "worker"])(
-		"ends in SIGKILL although the clock is set back an hour (%s)",
-		async (where) => {
-			const retire: typeof terminateProcessTrees =
-				where === "host" ? terminateProcessTrees : (await import(inWorker)).terminateProcessTrees;
-			const child = spawn("sh", ["-c", "trap '' TERM; echo ready; while :; do sleep 1; done"], {
-				stdio: ["ignore", "pipe", "ignore"],
-			});
-			const ended = once(child, "exit");
-			await once(child.stdout, "data");
-			const realNow = Date.now;
-			let asked = 0;
-			vi.spyOn(Date, "now").mockImplementation(() => realNow() - (asked++ === 0 ? 0 : HOUR_MS));
+	it.each(["host", "worker"])("ends in SIGKILL although the clock is set back an hour (%s)", async (where) => {
+		const retire: typeof terminateProcessTrees =
+			where === "host" ? terminateProcessTrees : (await import(inWorker)).terminateProcessTrees;
+		const child = spawn("sh", ["-c", "trap '' TERM; echo ready; while :; do sleep 1; done"], {
+			stdio: ["ignore", "pipe", "ignore"],
+		});
+		const ended = once(child, "exit");
+		await once(child.stdout, "data");
+		const realNow = Date.now;
+		let asked = 0;
+		vi.spyOn(Date, "now").mockImplementation(() => realNow() - (asked++ === 0 ? 0 : HOUR_MS));
 
-			try {
-				const retired = retire([child.pid ?? 0], { graceMs: 100 });
-				await Promise.race([retired, ended, new Promise((resolve) => setTimeout(resolve, 5_000))]);
-				expect(child.signalCode).toBe("SIGKILL");
-			} finally {
-				vi.restoreAllMocks();
-				child.kill("SIGKILL");
-				await ended;
-			}
-		},
-		10_000,
-	);
+		try {
+			const retired = retire([child.pid ?? 0], { graceMs: 100 });
+			await Promise.race([retired, ended, new Promise((resolve) => setTimeout(resolve, 3_000))]);
+			expect(child.signalCode).toBe("SIGKILL");
+		} finally {
+			vi.restoreAllMocks();
+			child.kill("SIGKILL");
+			await ended;
+		}
+	});
 });
