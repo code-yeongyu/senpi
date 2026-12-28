@@ -1249,7 +1249,7 @@ describe("TuiAltScreen", () => {
 			tui.renderNow();
 			await terminal.flush();
 			const redraw = writesSince(index);
-			const placement = redraw.indexOf("\x1b[2;6H\x1b_Ga=p,q=2,");
+			const placement = redraw.indexOf("\x1b[2;6H\x1b_Ga=p,q=1,");
 			const redrawnRow = tui.getScreenLines()[1] ?? "";
 			const redrawnTransfer = /(?:\x1b_G[^\x1b]*\x1b\\)+/.exec(redrawnRow);
 			assert.ok(redrawnTransfer);
@@ -1311,7 +1311,7 @@ describe("TuiAltScreen", () => {
 			tui.renderNow();
 			await terminal.flush();
 			const redraw = writesSince(index);
-			assert.ok(redraw.includes("\x1b[1;6H\x1b_Ga=p,q=2,"));
+			assert.ok(redraw.includes("\x1b[1;6H\x1b_Ga=p,q=1,"));
 			assert.ok(redraw.indexOf("right") < redraw.indexOf("\x1b_Ga=p"));
 			assert.ok(redraw.indexOf("changed") < redraw.indexOf("\x1b_Ga=p"));
 			assert.ok(!redraw.includes("\x1b_Ga=T"));
@@ -1397,7 +1397,7 @@ describe("TuiAltScreen", () => {
 						.filter((event): event is { type: "write"; data: string } => event.type === "write")
 						.map((event) => event.data)
 						.join("");
-					const placement = registered ? "\x1b_Ga=p,q=2" : "\x1b_Ga=T";
+					const placement = registered ? "\x1b_Ga=p,q=1" : "\x1b_Ga=T";
 					assert.ok(frame.indexOf(placement) > frame.indexOf("changed"), `image ${imageId} must be replaced`);
 					if (registered) assert.ok(!frame.includes("\x1b_Ga=T"), "cached images must not be retransmitted");
 
@@ -1487,7 +1487,7 @@ describe("TuiAltScreen", () => {
 				.filter((event): event is { type: "write"; data: string } => event.type === "write")
 				.map((event) => event.data)
 				.join("");
-			const placementIndex = redrawWrites.indexOf("\x1b_Ga=p,q=2");
+			const placementIndex = redrawWrites.indexOf("\x1b_Ga=p,q=1");
 			assert.ok(redrawWrites.includes("\x1b_Ga=d,d=a,q=2\x1b\\"));
 			assert.ok(placementIndex > redrawWrites.indexOf("changed"));
 			assert.ok(!redrawWrites.includes("\x1b_Ga=T"));
@@ -1530,13 +1530,135 @@ describe("TuiAltScreen", () => {
 				.filter((event): event is { type: "write"; data: string } => event.type === "write")
 				.map((event) => event.data)
 				.join("");
-			assert.ok(reentryWrites.includes("\x1b_Ga=p,q=2"));
+			assert.ok(reentryWrites.includes("\x1b_Ga=p,q=1"));
 			assert.ok(!reentryWrites.includes("\x1b_Ga=T"));
 			assert.ok(!reentryWrites.includes(`\x1b_Ga=d,d=I,i=${imageId},q=2\x1b\\`));
 			tui.stop();
 		} finally {
 			resetCapabilitiesCache();
 		}
+	});
+
+	it("keeps uploaded Kitty image data through a resize: no ED 2, and a placement by id", async () => {
+		setCapabilities({ images: "kitty", trueColor: true, hyperlinks: true });
+		try {
+			const terminal = new RecordingTerminal(20, 3);
+			const tui = new TuiAltScreen(terminal);
+			const imageId = 654;
+			const imageLine = encodeKitty("AAAA", { columns: 2, rows: 1, imageId, moveCursor: false });
+			registerKittyImageMetadata({ imageId, columns: 2, rows: 1, widthPx: 100, heightPx: 50 });
+			tui.addChild({ render: () => [imageLine, "after"], invalidate: () => {} });
+			tui.start();
+			await terminal.waitForRender();
+			const eventCount = terminal.events.length;
+
+			terminal.resize(20, 5);
+			await terminal.waitForRender();
+			const resized = terminal.events
+				.slice(eventCount)
+				.filter((event): event is { type: "write"; data: string } => event.type === "write")
+				.map((event) => event.data)
+				.join("");
+			assert.ok(!resized.includes("\x1b[2J"));
+			assert.ok(!resized.includes("\x1b_Ga=T"));
+			assert.ok(resized.includes("\x1b_Ga=p,q=1"));
+			for (let row = 1; row <= 5; row++) assert.ok(resized.includes(`\x1b[${row};1H\x1b[2K`), `row ${row}`);
+			assert.deepStrictEqual(terminal.getViewport().map((line) => line.trimEnd())[1], "after");
+			tui.stop();
+		} finally {
+			resetCapabilitiesCache();
+		}
+	});
+
+	describe("an image the terminal no longer holds", () => {
+		const imageId = 777;
+		const writesSince = (terminal: RecordingTerminal, from: number): string =>
+			terminal.events
+				.slice(from)
+				.filter((event): event is { type: "write"; data: string } => event.type === "write")
+				.map((event) => event.data)
+				.join("");
+
+		async function placedById(): Promise<{ terminal: RecordingTerminal; tui: TuiAltScreen; focused: string[] }> {
+			setCapabilities({ images: "kitty", trueColor: true, hyperlinks: true });
+			const terminal = new RecordingTerminal(20, 1);
+			const tui = new TuiAltScreen(terminal);
+			const imageLine = encodeKitty("AAAA", { columns: 2, rows: 1, imageId, moveCursor: false });
+			registerKittyImageMetadata({ imageId, columns: 2, rows: 1, widthPx: 100, heightPx: 50 });
+			const focused: string[] = [];
+			const view = new ScrollView({ render: () => [imageLine, "after"], invalidate: () => {} }, { primary: true });
+			tui.setLayoutRoot(view);
+			tui.setFocus({
+				render: () => [],
+				invalidate: () => {},
+				handleInput: (data: string) => void focused.push(data),
+			});
+			tui.start();
+			await terminal.waitForRender();
+			tui.scrollBy(1);
+			await terminal.waitForRender();
+			tui.scrollBy(-1);
+			await terminal.waitForRender();
+			return { terminal, tui, focused };
+		}
+
+		it("is asked for with the placement and sent again when the terminal answers that it is gone", async () => {
+			try {
+				const { terminal, tui, focused } = await placedById();
+				assert.ok(writesSince(terminal, 0).includes(`\x1b_Ga=p,q=1,`));
+				const eventCount = terminal.events.length;
+
+				terminal.sendInput(`\x1b_Gi=${imageId};ENOENT: image not found\x1b\\`);
+				await terminal.waitForRender();
+
+				assert.ok(writesSince(terminal, eventCount).includes("\x1b_Ga=T"));
+				// A second answer to an earlier placement arrives after the image was sent again.
+				terminal.sendInput(`\x1b_Gi=${imageId};ENOENT: image not found\x1b\\`);
+				assert.deepStrictEqual(focused, []);
+				tui.stop();
+			} finally {
+				resetCapabilitiesCache();
+			}
+		});
+
+		it("is asked for again when the terminal gets the focus back", async () => {
+			try {
+				const { terminal, tui, focused } = await placedById();
+				const eventCount = terminal.events.length;
+
+				terminal.sendInput("\x1b[I");
+				await terminal.waitForRender();
+
+				const frame = writesSince(terminal, eventCount);
+				assert.ok(frame.includes(`\x1b_Ga=p,q=1,`));
+				assert.ok(!frame.includes("\x1b_Ga=T"));
+				assert.deepStrictEqual(focused, []);
+				tui.stop();
+			} finally {
+				resetCapabilitiesCache();
+			}
+		});
+
+		it("is not sent on every frame to a terminal that never keeps it", async () => {
+			try {
+				const { terminal, tui } = await placedById();
+				let transmissions = 0;
+				for (let round = 0; round < 6; round++) {
+					const eventCount = terminal.events.length;
+					terminal.sendInput(`\x1b_Gi=${imageId};ENOENT: image not found\x1b\\`);
+					await terminal.waitForRender();
+					tui.scrollBy(1);
+					await terminal.waitForRender();
+					tui.scrollBy(-1);
+					await terminal.waitForRender();
+					if (writesSince(terminal, eventCount).includes("\x1b_Ga=T")) transmissions += 1;
+				}
+				assert.strictEqual(transmissions, 3);
+				tui.stop();
+			} finally {
+				resetCapabilitiesCache();
+			}
+		});
 	});
 
 	it("evicts the least recently visible Kitty image when the cache is full", async () => {

@@ -1985,6 +1985,11 @@ export abstract class TuiBase extends Container {
 		this.terminal.write(buildKittyGraphicsQuery(imageId));
 	}
 
+	/** A terminal's reply about an image this screen placed; true when it is not input. */
+	protected consumeImageReply(_data: string): boolean {
+		return false;
+	}
+
 	private consumeKittyGraphicsProbeResponse(data: string): boolean {
 		const probe = this.pendingKittyGraphicsProbe;
 		if (!probe) return false;
@@ -2322,6 +2327,7 @@ export abstract class TuiBase extends Container {
 		if (this.consumeKittyGraphicsProbeResponse(data)) {
 			return;
 		}
+		if (this.consumeImageReply(data)) return;
 		const kittyError = this.mainScreenKittyCache.consumeErrorResponse(data);
 		if (kittyError.consumed) {
 			if (kittyError.needsRecovery && !this.stopped) {

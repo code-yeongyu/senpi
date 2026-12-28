@@ -96,7 +96,12 @@ const PAGE_SCROLL_OVERLAP = 4;
 const ALT_WHEEL_SCROLL_MULTIPLIER = 5;
 const MAX_CACHED_OFFSCREEN_KITTY_IMAGES = 16;
 const MAX_CACHED_OFFSCREEN_KITTY_TRANSMISSION_BYTES = 32 * 1024 * 1024;
-const MAX_CACHED_OFFSCREEN_KITTY_DECODED_BYTES = 64 * 1024 * 1024;
+// A terminal on the WebAssembly Ghostty engine (Doriterm) stores 32 MiB of decoded images and drops what does not fit.
+// Half of that for the images off screen leaves the other half to the ones on it.
+const MAX_CACHED_OFFSCREEN_KITTY_DECODED_BYTES = 16 * 1024 * 1024;
+/** Times one transmission is sent again for a terminal that keeps answering that the image is gone. */
+const MAX_KITTY_IMAGE_RECOVERIES = 3;
+const KITTY_IMAGE_REPLY = /^\x1b_Gi=(\d+)(?:,[^;]*)?;([^\x1b]*)\x1b\\$/;
 const DOUBLE_CLICK_INTERVAL_MS = 500;
 const COPY_ERROR_FLASH_DURATION_MS = 5000;
 // Regular mode delegates double-click selection to the terminal emulator. Fullscreen owns mouse selection,
@@ -150,6 +155,12 @@ function splitStationaryKittyPlacement(
 	const column = visibleWidth(prefix);
 	if (column >= width) return undefined;
 	return { text: prefix + suffix, sequence: line.slice(start, end), column };
+}
+
+function eraseRows(height: number): string {
+	let sequence = "";
+	for (let row = 1; row <= height; row++) sequence += `\x1b[${row};1H\x1b[2K`;
+	return sequence;
 }
 
 interface CachedKittyImage {
@@ -286,6 +297,15 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	private imageProtocol: ImageProtocol = null;
 	private savedCapabilities?: TerminalCapabilities;
 	private readonly uploadedKittyImages = new Map<number, CachedKittyImage>();
+	/**
+	 * Images the frames placed by id alone, with the transmission each placement relied on. Such a placement asks the
+	 * terminal to answer when it no longer holds the image (a storage limit, a full erase, a viewer attached later): the
+	 * answer sends the image again, so no terminal's retention policy can leave its rows blank.
+	 */
+	private readonly placedKittyImages = new Map<number, number>();
+	private readonly kittyImageRecoveries = new Map<number, { generation: number; count: number }>();
+	/** The next frame places every image again, so the terminal is asked about each. */
+	private recheckKittyImages = false;
 	private selectionAnchor?: SelectionPoint;
 	/** The pre-wrap clipboard payload, or null when a layout change lost the selected source. */
 	private reflowedSelection?: string | null;
@@ -471,7 +491,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		this.flashes.dispose();
 		const capabilities = getCapabilities();
 		this.imageProtocol = capabilities.images;
-		this.uploadedKittyImages.clear();
+		this.forgetKittyImages();
 		this.lastDocument = [];
 		this.reflowedSelection = undefined;
 		this.selectionAnchor = undefined;
@@ -525,7 +545,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			`${BEGIN_SYNCHRONIZED_OUTPUT}${this.deleteAltScreenKittyImages()}${this.mouseEnabled ? DISABLE_MOUSE : ""}${ENABLE_AUTOWRAP}${END_SYNCHRONIZED_OUTPUT}`,
 		);
 		if (this.exitScreen) this.exitScreen.mouse = "";
-		this.uploadedKittyImages.clear();
+		this.forgetKittyImages();
 	}
 
 	protected override afterTerminalStop(options: TuiStopOptions): void {
@@ -578,9 +598,12 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			if (cachedImage) this.uploadedKittyImages.delete(placement.imageId);
 			this.uploadedKittyImages.set(placement.imageId, nextCachedImage);
 
-			return cachedImage?.transmissionGeneration === placement.transmissionGeneration
-				? placement.replacementLine
-				: line;
+			if (cachedImage?.transmissionGeneration !== placement.transmissionGeneration) {
+				this.placedKittyImages.delete(placement.imageId);
+				return line;
+			}
+			this.placedKittyImages.set(placement.imageId, placement.transmissionGeneration);
+			return placement.replacementLine.replace("\x1b_Ga=p,q=2,", "\x1b_Ga=p,q=1,");
 		});
 
 		let cachedOffscreenImageCount = 0;
@@ -604,12 +627,44 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			}
 			if (visibleImageIds.has(imageId)) continue;
 			evictedImageDeletion += deleteKittyImage(imageId);
-			this.uploadedKittyImages.delete(imageId);
+			this.forgetKittyImage(imageId);
 			cachedOffscreenImageCount -= 1;
 			cachedOffscreenTransmissionBytes -= cachedImage.transmissionBytes;
 			cachedOffscreenDecodedBytes -= cachedImage.estimatedDecodedBytes;
 		}
 		return { lines, evictedImageDeletion };
+	}
+
+	private forgetKittyImage(imageId: number): void {
+		this.uploadedKittyImages.delete(imageId);
+		this.placedKittyImages.delete(imageId);
+		this.kittyImageRecoveries.delete(imageId);
+	}
+
+	private forgetKittyImages(): void {
+		this.uploadedKittyImages.clear();
+		this.placedKittyImages.clear();
+		this.kittyImageRecoveries.clear();
+		this.recheckKittyImages = false;
+	}
+
+	protected override consumeImageReply(data: string): boolean {
+		const match = KITTY_IMAGE_REPLY.exec(data);
+		if (!match) return false;
+		const imageId = Number(match[1]);
+		const generation = this.placedKittyImages.get(imageId);
+		// An answer about an image is never input, also a late one for an image already sent again or forgotten.
+		if (generation === undefined || match[2] === "OK") return true;
+		this.placedKittyImages.delete(imageId);
+		const earlier = this.kittyImageRecoveries.get(imageId);
+		const count = earlier?.generation === generation ? earlier.count + 1 : 1;
+		this.kittyImageRecoveries.set(imageId, { generation, count });
+		// A terminal that never keeps this image is not sent it on every frame.
+		if (count > MAX_KITTY_IMAGE_RECOVERIES) return true;
+		this.uploadedKittyImages.delete(imageId);
+		this.recheckKittyImages = true;
+		this.requestRender();
+		return true;
 	}
 
 	protected override resetRenderState(): void {
@@ -837,6 +892,12 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			// The display may have changed while another window had the focus.
 			this.#focused = true;
 			void this.followDisplayRefreshRate();
+			// So may the terminal's images: a viewer attached again starts without them. Placing them by id once more is a
+			// few bytes, and a terminal that lost one answers.
+			if (this.imageProtocol === "kitty" && this.previousScreen.some(isImageLine)) {
+				this.recheckKittyImages = true;
+				this.requestRender();
+			}
 			return { consume: true };
 		}
 		// The wheel also reaches a window without the focus, and not every terminal reports that it lost it.
@@ -1872,6 +1933,10 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 					.some((coveredLine, offset) => coveredLine !== this.previousScreen[row + offset]);
 			});
 		}
+		if (this.recheckKittyImages) {
+			this.recheckKittyImages = false;
+			imagesNeedRedraw = true;
+		}
 		const redrawImages = fullRedraw || imagesNeedRedraw;
 		const hadUploadedKittyImages = this.uploadedKittyImages.size > 0;
 		const preparedKittyScreen =
@@ -1882,11 +1947,11 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		let buffer = "";
 		if (fullRedraw) {
 			this.fullRedrawCount += 1;
-			const clearImages =
+			// ED 2 makes a Ghostty engine free every image left without a placement, and the rows below place them by id.
+			buffer +=
 				this.imageProtocol === "kitty" && hadUploadedKittyImages
-					? deleteAllKittyPlacements()
-					: this.deleteAltScreenKittyImages();
-			buffer += `${clearImages}\x1b[2J`;
+					? deleteAllKittyPlacements() + eraseRows(height)
+					: `${this.deleteAltScreenKittyImages()}\x1b[2J`;
 		} else if (imagesNeedRedraw) {
 			if (this.imageProtocol === "iterm2") buffer += "\x1b[2J";
 			else if (this.imageProtocol === "kitty") buffer += deleteAllKittyPlacements();
