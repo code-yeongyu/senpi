@@ -26,7 +26,7 @@ interface StallHarness {
 async function createStallHarness(threadId: string, monitorsActive = true): Promise<StallHarness> {
 	const notices: string[] = [];
 	const harness = createGoalHarness();
-	const ctx = await makeGoalContext(notices, threadId);
+	const ctx = await makeGoalContext(notices, threadId, { pendingMessages: false, goalBackstopMaxSeconds: 240 });
 	await runGoalHandlers(harness.handlers, "session_start", { type: "session_start", reason: "reload" }, ctx);
 	await harness.tools
 		.get("create_goal")
@@ -108,7 +108,8 @@ describe("goal monitor continuation stall check", () => {
 		expect(harness.sent[2]?.message.content).toContain("bash_output");
 		expect(harness.sent[2]?.message.content).toContain("kill_bash");
 		expect(stallEvents(harness)).toEqual([expect.objectContaining({ consecutiveContinuations: 3, toolless: true })]);
-		expect(notices.some((notice) => /stall/i.test(notice))).toBe(true);
+		// The model's reply is the one row of a timed look (senpi#3877).
+		expect(notices.some((notice) => /stall/i.test(notice))).toBe(false);
 
 		await runMonitorContinuationCycle(harness, ctx);
 		expect(harness.sent[3]?.message.content).toContain(STALL_MARKER);
@@ -116,7 +117,7 @@ describe("goal monitor continuation stall check", () => {
 	});
 
 	it("injects the stall check from the third toolless immediate continuation", async () => {
-		const { harness, ctx } = await createStallHarness("thread-stall-no-monitor", false);
+		const { harness, ctx, notices } = await createStallHarness("thread-stall-no-monitor", false);
 
 		for (let turn = 1; turn <= 3; turn++) {
 			await runContinuationCycle(harness, ctx, [cleanAssistantStopWithText(`toolless turn ${turn}`)]);
@@ -127,6 +128,7 @@ describe("goal monitor continuation stall check", () => {
 		expect(harness.sent[1]?.message.content).not.toContain(STALL_MARKER);
 		expect(harness.sent[2]?.message.content).toContain(STALL_MARKER);
 		expect(harness.sent[2]?.message.content).not.toContain("bash_output");
+		expect(notices.some((notice) => /stall/i.test(notice))).toBe(true);
 		expect(stallEvents(harness)).toEqual([expect.objectContaining({ consecutiveContinuations: 3, toolless: true })]);
 	});
 

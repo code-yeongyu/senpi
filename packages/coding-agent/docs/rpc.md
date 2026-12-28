@@ -8338,6 +8338,12 @@ The terminal builtin replays its current state this way, even when nothing is ru
 second has `source: "terminal-background-sessions"`, `activeCount` and an `items` list, one entry
 per live background session.
 
+A `wake_source_state` snapshot can also carry `stalled` items (`id`, `description`, `reason`), channels
+that can no longer deliver, such as a paused monitor, and `silent` items (`id`, `description`,
+`sinceMs`), channels that have produced nothing for longer than the producer expects. Both are still
+part of `activeCount`. A producer that sends `stalled` in every snapshot, also as an empty list, says
+that it watches its channels, so a goal may leave more time between its looks at them.
+
 The terminal builtin emits `terminal_monitor_state` on this path whenever the active monitor set
 changes. `data` is `{ activeCount, monitors }`, where each monitor entry has `id`, `description`,
 `paused`, and `startedAtMs`. The matching in-process `pi.events` channel is unchanged and is not

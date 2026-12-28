@@ -637,6 +637,17 @@
         "packages/senpi-codemode/src/written-files/written-files.ts"
       ],
       "description": "The private index copy keeps raciness, a refresh wait never strikes or saves an over_budget verdict, and closing a session ends its refresh (#9700)"
+    },
+    {
+      "id": "goal-quiet-wait",
+      "spec": "specs/tla/goal-quiet-wait.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/core/extensions/builtin/goal/cache-warm.ts",
+        "packages/coding-agent/src/core/extensions/builtin/goal/monitor-continuation.ts",
+        "packages/coding-agent/src/core/extensions/builtin/goal/parked-wait.ts",
+        "packages/coding-agent/src/core/extensions/builtin/goal/wait-channels.ts"
+      ],
+      "description": "A goal that waits on watched channels is re-checked early once and then rarely, one that waits on an unwatched channel at today's period, a restart costs no turn, a channel that cannot deliver any more is told, and no unfinished goal is left without a wake"
     }
   ]
 }

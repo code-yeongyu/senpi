@@ -4,6 +4,7 @@ import type { ExtensionAPI, ExtensionContext } from "../../types.ts";
 import {
 	isHumanInputMonitorNotification,
 	isMonitorNotification,
+	pausedMonitorsToldIn,
 	type WakeSourceStateEvent,
 	type WakeSourceStateItem,
 } from "../monitor-state-event.ts";
@@ -12,15 +13,18 @@ import {
 	createGoalCacheWarmScheduleData,
 	estimateCacheWarmMetrics,
 	GOAL_CACHE_WARMUP_ENTRY_TYPE,
+	GOAL_LOSS_GRACE_MS,
 	GOAL_MONITOR_CONTINUATION_FALLBACK_DELAY_MS,
+	GOAL_REPORT_GRACE_MS,
 	type GoalCacheWarmMetrics,
 	type GoalCacheWarmupEntryData,
 	type LiveGoalCacheWarmupEntryData,
+	nextGoalWaitDelayMs,
 	resolveGoalBackstopMaxSecondsForCache,
 	resolveGoalMonitorContinuationDelayMs,
 	resolveGoalPromptCacheLifetime,
 } from "./cache-warm.ts";
-import { subscribeGoalChannelState } from "./channel-state-subscriptions.ts";
+import { subscribeGoalChannelState, TERMINAL_MONITORS_WAKE_SOURCE } from "./channel-state-subscriptions.ts";
 import { type GoalContinuationFireNowResult, publishGoalContinuationEvent } from "./rpc-wait-surface.ts";
 import type { GoalWakeMode, GoalWakeState } from "./goal-wake.ts";
 
@@ -41,6 +45,7 @@ import {
 	hashAssistantText,
 	isMalformedToolUseTurn,
 	normalizeAssistantText,
+	toolCallSignatures,
 	toolEffectFingerprint,
 } from "./continuation.ts";
 import { lastAssistantMessage } from "./last-assistant-message.ts";
@@ -56,11 +61,22 @@ import type {
 	DelayedContinuationKind,
 	GoalContinuationAdmission,
 	ProviderRecoveryOptions,
-	ResumptionChannelCounts,
 	SystemAbortOptions,
 } from "./monitor-continuation-types.ts";
-import { findParkedGoalWait, type ParkedGoalWait } from "./parked-wait.ts";
-import { buildContinuationPrompt, buildGoalStallNotice, buildTruncationRecoveryPrompt } from "./prompt.ts";
+import {
+	findParkedGoalWait,
+	GOAL_WAIT_PARKED_ENTRY_TYPE,
+	type GoalWaitParkedEntryData,
+	type ParkedGoalTimer,
+	type ParkedGoalWait,
+} from "./parked-wait.ts";
+import {
+	buildContinuationPrompt,
+	buildGoalStallNotice,
+	buildGoalWaitLookNotice,
+	buildGoalWaitNotice,
+	buildTruncationRecoveryPrompt,
+} from "./prompt.ts";
 import {
 	exhaustedLadderResumeDelayMs,
 	GOAL_LIMIT_WAIT_WAKE_LIMIT,
@@ -79,6 +95,7 @@ import { goalStoreRef } from "./store-ref.ts";
 import { stopHoldLive } from "./stop-pause.ts";
 import { collectAssistantUsage } from "./turn-usage.ts";
 import type { Goal, TokenUsageSnapshot } from "./types.ts";
+import { WaitChannels } from "./wait-channels.ts";
 import type { GoalWaitTicker } from "./wait-ticker.ts";
 
 /** Wake source the ask-user extension publishes while an async question is pending. */
@@ -93,8 +110,8 @@ const GOAL_MONITOR_STALL_EVENT = "goal_monitor_continuation_stall";
 /** A limit outlasted GOAL_LIMIT_WAIT_WAKE_LIMIT re-checks: the goal waits for a sign-in, a block reset or input. */
 const GOAL_LIMIT_WAIT_PARKED_EVENT = "goal_limit_wait_parked";
 
-/** One producer snapshot: a child source is a notifying lane; anything else is background work. */
-type WakeSourceRecord = { readonly count: number; readonly kind: "children" | "background" };
+/** Why a wait fires: its timer, the last channel ended, a person asked, or a channel cannot be waited for any longer. */
+type WaitFire = "timer" | "drained" | "manual" | "channel";
 
 /** The one notice a provider-limit park shows: when the goal resumes, in local time and as the exact instant. */
 function providerPauseNotice(retryAt: number): string {
@@ -115,7 +132,12 @@ export class MonitorAwareGoalContinuation {
 	readonly #markContinuationPending: () => void;
 	readonly #waitTicker: GoalWaitTicker | undefined;
 	readonly #onWakeState: ((state: GoalWakeState) => void) | undefined;
-	#wakeSources = new Map<string, WakeSourceRecord>();
+	readonly #channels = new WaitChannels();
+	/** Looks at a lost, stalled or silent channel before the wait's own timer is due. */
+	#channelTimer: { readonly handle: ReturnType<typeof setTimeout>; readonly dueAtMs: number } | undefined;
+	/** Ends the time the sources of a restored wait have to report. */
+	#reportTimer: ReturnType<typeof setTimeout> | undefined;
+	#turnRunning = false;
 	#hasStarted = false;
 	#ctx: ExtensionContext | undefined;
 	#goal: Goal | null = null;
@@ -130,11 +152,16 @@ export class MonitorAwareGoalContinuation {
 	#recentNormalizedOutputHashes: string[] = [];
 	#toollessContinuationStreak = 0;
 	#recentToolEffects: string[] = [];
+	#recentToolCalls: string[] = [];
 	#idleReplyStreak = 0;
 	/** Timer wakes in a row that fired only because a question to the user was still pending (#5160). */
 	#askUserWaitWakes = 0;
 	/** The next turn answers an admitted monitor-delayed continuation (a backstop or drain fire). */
 	#awaitingMonitorWakeReply = false;
+	/** The next turn answers a timer re-check of a wait; the value is how long that re-check waited. */
+	#answeringWaitCheckMs: number | undefined;
+	/** How long an unconfigured wait lasts before its next re-check; undefined is the first re-check's delay. */
+	#quietWaitMs: number | undefined;
 	#toollessStreakGoalId: string | null = null;
 	#endedTurnWasUserInitiated = false;
 	#lastTurnUsage: TokenUsageSnapshot | undefined;
@@ -220,6 +247,8 @@ export class MonitorAwareGoalContinuation {
 		this.#ctx = ctx;
 		this.#goalWakeMode = "default";
 		this.#suppressedMonitorWait = false;
+		this.#clearReportTimer();
+		this.#turnRunning = false;
 		if (this.#hasStarted) this.#clearWakeSources();
 		else this.#hasStarted = true;
 		this.#goal = null;
@@ -233,6 +262,8 @@ export class MonitorAwareGoalContinuation {
 		const answeredMonitorWake =
 			this.#awaitingMonitorWakeReply || options.messages.some((message) => isMonitorNotification(message));
 		this.#awaitingMonitorWakeReply = false;
+		const checkedAfterMs = this.#answeringWaitCheckMs;
+		this.#answeringWaitCheckMs = undefined;
 		if (options.goal?.id !== this.#goal?.id) this.#resetContinuationState();
 		if (this.#scheduledContinuationKind !== undefined && this.#scheduledContinuationKind !== "monitor") {
 			this.#cancelTimer();
@@ -249,7 +280,7 @@ export class MonitorAwareGoalContinuation {
 		const turnUsedTools = continuationTurnUsedTools(options.messages);
 		// A person's words delivered by a human-input monitor are new input, exactly like a typed message.
 		const humanInput = options.messages.some(isHumanInputMonitorNotification);
-		this.#recordAssistantOutput(options.messages, turnUsedTools || humanInput);
+		this.#recordAssistantOutput(options.messages, turnUsedTools || humanInput, answeredMonitorWake);
 		if (options.goal?.status !== "active") {
 			this.#cancelTimer();
 			this.#resetContinuationState();
@@ -266,6 +297,20 @@ export class MonitorAwareGoalContinuation {
 		const madeProgress = toolEffect.progress || otherProgress;
 		// Work done between wakes means the goal is not only waiting on the question.
 		if (toolEffect.newEffect || otherProgress) this.#askUserWaitWakes = 0;
+		this.#channels.noteTold(TERMINAL_MONITORS_WAKE_SOURCE, pausedMonitorsToldIn(options.messages));
+		const lostDuringTurn = this.#channels.hasLoss();
+		this.#channels.explainLosses();
+		if (
+			otherProgress ||
+			toolEffect.newCall ||
+			lostDuringTurn ||
+			(checkedAfterMs === undefined && toolEffect.newEffect)
+		) {
+			// The far re-check armed during the quiet wait would hide a goal that stopped early after this work.
+			if (this.#quietWaitMs !== undefined && this.#scheduledContinuationKind === "monitor") this.#cancelTimer();
+			this.#quietWaitMs = undefined;
+		} else if (checkedAfterMs !== undefined)
+			this.#quietWaitMs = nextGoalWaitDelayMs(checkedAfterMs);
 		const goal =
 			!this.#endedTurnWasUserInitiated && (madeProgress || hasGoalContinuationProgress(immediateInput))
 				? ((await resetContinuationStreak(goalStoreRef(options.ctx.sessionManager, options.ctx.cwd), {
@@ -287,7 +332,8 @@ export class MonitorAwareGoalContinuation {
 			this.#endedTurnWasUserInitiated = false;
 			this.#cancelTimer();
 			if (immediateVerdict.kind === "continue") {
-				this.#schedule(goal, this.#activeWakeSourceCount() > 0 ? "monitor" : "userGrace");
+				if (this.#activeWakeSourceCount() > 0) this.#waitForChannels(goal);
+				else this.#schedule(goal, "userGrace");
 				return goal;
 			}
 			switch (immediateVerdict.reason) {
@@ -317,7 +363,7 @@ export class MonitorAwareGoalContinuation {
 			const admission = await this.#admitAndQueue(options.ctx, goal, "immediate", options.messages);
 			return admission.goal;
 		}
-		this.#schedule(goal, "monitor");
+		this.#waitForChannels(goal);
 		return goal;
 	}
 
@@ -342,7 +388,7 @@ export class MonitorAwareGoalContinuation {
 			this.#cancelSuppressedMonitorWait();
 			return options.goal;
 		}
-		if (this.#activeWakeSourceCount() > 0) this.#schedule(options.goal, "monitor");
+		if (this.#activeWakeSourceCount() > 0) this.#waitForChannels(options.goal);
 		else if (lastAssistantMessage(options.messages)?.stopReason === "error") {
 			this.#pendingSystemRecovery = options;
 		}
@@ -374,7 +420,7 @@ export class MonitorAwareGoalContinuation {
 			this.#scheduledDueAtMs <= Date.now() &&
 			this.#directInputHolds.size === 0
 		) {
-			await this.#continueIfEligible(kind, this.#armedDrainFire);
+			await this.#continueIfEligible(kind, this.#armedDrainFire ? "drained" : "timer");
 		}
 		const pendingSystem = this.#pendingSystemRecovery;
 		const pendingProvider = this.#pendingProviderRecovery;
@@ -507,8 +553,8 @@ export class MonitorAwareGoalContinuation {
 		return {
 			mode: this.#goalWakeMode,
 			goalActive: this.#goal?.status === "active",
-			childCount: this.#liveChildCount(),
-			wakeSourceCount: this.#liveWakeSourceCount(),
+			childCount: this.#channels.children(),
+			wakeSourceCount: this.#activeWakeSourceCount(),
 			questionPending: this.#questionPending(),
 			scheduled,
 			effective: this.#policySuppressesMonitor() && this.#goal?.status === "active",
@@ -540,14 +586,48 @@ export class MonitorAwareGoalContinuation {
 	 * Re-arms the monitor-delayed backstop a reload tore down with the retired
 	 * generation, so a later wake-source drain can still deliver the goal
 	 * continuation. No-op unless the goal is active, a wake source is live, and
-	 * no continuation is already scheduled. A wait the branch still records as
-	 * parked is restored as-is (iteration, cache snapshot, original due time) so
-	 * a reload never appends a second card or pushes the wake past the cache TTL.
+	 * no continuation is already scheduled.
 	 */
-	async rearmMonitorBackstop(goal: Goal): Promise<void> {
+	rearmMonitorBackstop(goal: Goal): void {
 		if (goal.status !== "active" || this.#activeWakeSourceCount() === 0) return;
 		this.#goal = goal;
-		this.#schedule(goal, "monitor", false, await this.#parkedWait(goal.id));
+		this.#schedule(goal, "monitor");
+	}
+
+	/**
+	 * Goes on with the wait the branch records as parked, after a reload or in a new host: same iteration, cache snapshot,
+	 * step and due time, no second card and no model turn. Most sources report only after this extension started, the
+	 * task extension after it has re-attached its children, so each of the wait's sources counts as live until it reports
+	 * or GOAL_REPORT_GRACE_MS has passed. Answers false when no wait is parked.
+	 */
+	async restoreParkedWait(goal: Goal): Promise<boolean> {
+		if (goal.status !== "active") return false;
+		const parked = await this.#parkedWait(goal.id);
+		if (parked === undefined) return false;
+		this.#channels.expect(parked.wakeSources, parked.toldNotices);
+		if (this.#activeWakeSourceCount() === 0 && !this.#channels.hasLoss()) return false;
+		this.#goal = goal;
+		if (parked.timer?.quiet === true) this.#quietWaitMs = parked.timer.delayMs;
+		this.#schedule(goal, "monitor", false, parked.timer);
+		if (this.#channels.awaitsReports())
+			this.#reportTimer = setTimeout(() => {
+				this.#reportTimer = undefined;
+				this.#channels.giveUpOnUnreported();
+				this.#followChannels();
+			}, GOAL_REPORT_GRACE_MS);
+		this.#watchChannels();
+		return true;
+	}
+
+	/** A turn is running from here to `noteTurnEnded`; it tells the model itself what its channels delivered. */
+	noteTurnStarted(): void {
+		this.#turnRunning = true;
+		this.#clearChannelTimer();
+		this.#channels.explainLosses();
+	}
+
+	noteTurnEnded(): void {
+		this.#turnRunning = false;
 	}
 
 	/** A retired ctx throws from its getters (see `#ctxHasUI`); it has no branch to restore from. */
@@ -620,6 +700,7 @@ export class MonitorAwareGoalContinuation {
 
 	dispose(): void {
 		this.#cancelTimer();
+		this.#clearReportTimer();
 		for (const unsubscribe of this.#channelStateUnsubscribers) unsubscribe();
 		this.#channelStateUnsubscribers = [];
 		this.#ctx = undefined;
@@ -630,9 +711,40 @@ export class MonitorAwareGoalContinuation {
 		this.#resetContinuationState();
 	}
 
-	#schedule(goal: Goal, kind: DelayedContinuationKind, repark = false, parked?: ParkedGoalWait): void {
+	/** The turn ended while channels are live: arms the wait, or keeps the one a delivery interrupted. */
+	#waitForChannels(goal: Goal): void {
+		const kept = this.#scheduledContinuationKind === "monitor" && !this.#suppressedMonitorWait;
+		this.#schedule(goal, "monitor");
+		// The turn's messages follow the wait's own entry, so a restart would no longer find it.
+		if (kept) this.#recordParkedWait(goal);
+		this.#watchChannels();
+	}
+
+	#recordParkedWait(goal: Goal): void {
+		const iteration = this.#scheduledCacheWarmIteration;
+		const delayMs = this.#scheduledDelayMs;
+		const dueAtMs = this.#scheduledDueAtMs;
+		const cache = this.#scheduledCache;
+		this.#pi.appendEntry?.<GoalWaitParkedEntryData>(GOAL_WAIT_PARKED_ENTRY_TYPE, {
+			goalId: goal.id,
+			...(iteration !== undefined && delayMs !== undefined && dueAtMs !== undefined
+				? {
+						iteration,
+						delayMs,
+						dueAtMs,
+						...(cache !== undefined ? { cache } : {}),
+						...(this.#quietWaitMs !== undefined && !this.#questionPending() ? { quiet: true } : {}),
+					}
+				: {}),
+			wakeSources: this.#channels.snapshot(),
+			toldNotices: this.#channels.told(),
+		});
+	}
+
+	#schedule(goal: Goal, kind: DelayedContinuationKind, repark = false, parked?: ParkedGoalTimer): void {
 		if (kind === "monitor" && this.#policySuppressesMonitor()) {
 			this.#parkRequestedMonitor();
+			this.#recordParkedWait(goal);
 			return;
 		}
 		if (this.#scheduledContinuationKind !== undefined) return;
@@ -644,17 +756,13 @@ export class MonitorAwareGoalContinuation {
 		// on, so the wait is parked on the question's own deadline instead.
 		// A best-effort prompt cache has no TTL to land inside, so an unconfigured
 		// backstop there is the long liveness re-check (senpi#831).
+		// Without a period of the user's own, a wait on watched channels whose re-check changed nothing grows (`#quietWaitMs`).
 		const askUserWaitMs = kind === "monitor" ? this.#askUserWaitMs() : undefined;
 		const delayMs =
 			kind === "monitor"
 				? (parked?.delayMs ??
 					askUserWaitMs ??
-					resolveGoalMonitorContinuationDelayMs(
-						resolveGoalBackstopMaxSecondsForCache(
-							this.#ctx?.getPromptCacheGoalBackstopMaxSeconds?.(),
-							resolveGoalPromptCacheLifetime(this.#ctx?.model, process.env),
-						),
-					))
+					this.#wakeSourceWaitMs())
 				: kind === "providerRetry"
 					? (this.#providerRetryDelayMs ?? PROVIDER_RETRY_BASE_MS)
 					: GOAL_USER_GRACE_DELAY_MS;
@@ -680,7 +788,9 @@ export class MonitorAwareGoalContinuation {
 				iteration,
 				activeMonitorCount: this.#activeWakeSourceCount(),
 				wakeSources,
+				toldNotices: this.#channels.told(),
 				...(cache !== undefined ? { cache } : {}),
+				quiet: this.#quietWaitMs !== undefined && askUserWaitMs === undefined,
 			});
 			this.#publish(GOAL_CONTINUATION_SCHEDULED_EVENT, scheduleData);
 			// Progress adjusts this wait; it is not another cache-warm iteration
@@ -702,6 +812,20 @@ export class MonitorAwareGoalContinuation {
 			return;
 		}
 		this.#armTimer(kind, remainingMs, delayMs);
+	}
+
+	/** The wait on a live wake source that is not a question: the configured period, or one that grows while it is quiet. */
+	#wakeSourceWaitMs(): number {
+		const configured = this.#ctx?.getPromptCacheGoalBackstopMaxSeconds?.();
+		const periodMs = resolveGoalMonitorContinuationDelayMs(
+			resolveGoalBackstopMaxSecondsForCache(
+				configured,
+				resolveGoalPromptCacheLifetime(this.#ctx?.model, process.env),
+			),
+		);
+		return configured === undefined && this.#channels.allWatched()
+			? Math.max(periodMs, this.#quietWaitMs ?? 0)
+			: periodMs;
 	}
 
 	/**
@@ -732,6 +856,60 @@ export class MonitorAwareGoalContinuation {
 		}
 	}
 
+	/** Runs from a bare setTimeout: anything thrown there escapes as an uncaughtException and kills the session. */
+	#noteFireFailure(error: unknown): void {
+		// A retired ctx cannot be notified, and its own staleness is the expected cause of this rejection after a session
+		// replacement, so drop it quietly. A session disposed while the continuation read its history is the same
+		// retirement seen from the read side.
+		if (isStaleExtensionContextError(error) || error instanceof SessionDisposedError || !this.#ctxHasUI()) return;
+		const message = error instanceof Error ? error.message : String(error);
+		this.#ctx?.ui.notify(`Goal continuation delivery failed: ${message}`, "error");
+	}
+
+	/** The channels changed while the goal waits: an ended wait fires, a doubtful channel is looked at soon. */
+	#followChannels(): void {
+		if (this.#activeWakeSourceCount() === 0 && this.#scheduledContinuationKind === "monitor" && !this.#channels.hasLoss())
+			this.#armDrainFire();
+		else this.#watchChannels();
+	}
+
+	/**
+	 * Arms the early look at a channel that stalled, has been silent for long, or went away. One that went away gets time
+	 * to deliver: a turn that starts meanwhile, or a queue that takes its place, calls the look off.
+	 */
+	#watchChannels(): void {
+		if (this.#turnRunning || this.#scheduledContinuationKind !== "monitor") return;
+		const graceMs = this.#channels.hasUntoldNotice()
+			? 1_000
+			: this.#channels.hasLoss() && !this.#policySuppressesMonitor()
+				? GOAL_LOSS_GRACE_MS
+				: undefined;
+		if (graceMs === undefined) return this.#clearChannelTimer();
+		const dueAtMs = Date.now() + graceMs;
+		if (this.#channelTimer !== undefined && this.#channelTimer.dueAtMs <= dueAtMs) return;
+		this.#clearChannelTimer();
+		const handle = setTimeout(() => {
+			this.#channelTimer = undefined;
+			// The person is typing: look again once they had time to send it.
+			if (this.#directInputHolds.size > 0) return this.#watchChannels();
+			this.#continueIfEligible("monitor", "channel").catch((error: unknown) => {
+				this.#cancelTimer();
+				this.#noteFireFailure(error);
+			});
+		}, graceMs);
+		this.#channelTimer = { handle, dueAtMs };
+	}
+
+	#clearChannelTimer(): void {
+		if (this.#channelTimer !== undefined) clearTimeout(this.#channelTimer.handle);
+		this.#channelTimer = undefined;
+	}
+
+	#clearReportTimer(): void {
+		clearTimeout(this.#reportTimer);
+		this.#reportTimer = undefined;
+	}
+
 	#armTimer(kind: DelayedContinuationKind, delayMs: number, totalMs: number, drainFire = false): void {
 		this.#clearArmedTimers();
 		const generation = this.#timerGeneration;
@@ -750,17 +928,10 @@ export class MonitorAwareGoalContinuation {
 		const fire = () => {
 			if (generation !== this.#timerGeneration || running) return;
 			running = true;
-			void this.#continueIfEligible(kind, drainFire)
+			void this.#continueIfEligible(kind, drainFire ? "drained" : "timer")
 				.catch((error: unknown) => {
 					if (generation === this.#timerGeneration) this.#cancelTimer();
-					// Runs from a bare setTimeout: anything thrown here escapes as an
-					// uncaughtException and kills the session. A retired ctx cannot be
-					// notified, and its own staleness is the expected cause of this
-					// rejection after a session replacement, so drop it quietly. A session disposed while
-					// the continuation read its history is the same retirement seen from the read side.
-					if (isStaleExtensionContextError(error) || error instanceof SessionDisposedError || !this.#ctxHasUI()) return;
-					const message = error instanceof Error ? error.message : String(error);
-					this.#ctx?.ui.notify(`Goal continuation delivery failed: ${message}`, "error");
+					this.#noteFireFailure(error);
 				})
 				.finally(() => {
 					running = false;
@@ -772,7 +943,8 @@ export class MonitorAwareGoalContinuation {
 		this.#deadlineTimer = setTimeout(fire, delayMs + 1_000);
 	}
 
-	async #continueIfEligible(kind: DelayedContinuationKind, drainFire = false, manual = false): Promise<void> {
+	async #continueIfEligible(kind: DelayedContinuationKind, cause: WaitFire): Promise<void> {
+		const drainFire = cause === "drained";
 		const ctx = this.#ctx;
 		const goal = this.#goal;
 		if (ctx === undefined || goal?.status !== "active") {
@@ -783,7 +955,7 @@ export class MonitorAwareGoalContinuation {
 			this.#cancelTimer();
 			return;
 		}
-		if (kind === "monitor" && !drainFire && !manual && this.#policySuppressesMonitor()) {
+		if (kind === "monitor" && cause === "timer" && this.#policySuppressesMonitor()) {
 			this.#parkMonitorForPolicy();
 			return;
 		}
@@ -791,6 +963,7 @@ export class MonitorAwareGoalContinuation {
 		// the independent deadline retries once, and agent_settled retries as soon as the run is idle.
 		if (!ctx.isIdle() || ctx.hasPendingMessages() || this.#directInputHolds.size > 0) return;
 		this.#clearArmedTimers();
+		this.#clearChannelTimer();
 		this.#scheduledDueAtMs = undefined;
 		this.#scheduledContinuationKind = undefined;
 		this.#suppressedMonitorWait = false;
@@ -813,21 +986,27 @@ export class MonitorAwareGoalContinuation {
 		this.#scheduledDelayMs = undefined;
 		this.#scheduledCacheWarmIteration = undefined;
 		if ((await readGoalBranchFacts(ctx.sessionManager)).deadlineStop !== undefined) return;
-		if (kind === "monitor" && this.#activeWakeSourceCount() === 0 && !drainFire) return;
+		if (kind === "monitor" && this.#activeWakeSourceCount() === 0 && !drainFire && cause !== "channel") return;
 		// A wake source armed during the grace owns the resumption; park on it instead of re-prompting (#5160).
 		if (kind === "userGrace" && this.#activeWakeSourceCount() > 0) {
 			this.#schedule(goal, "monitor");
 			return;
 		}
 		// A wait that only a pending question keeps alive counts toward the ask-user wake limit; a manual "Check now" does not.
-		if (kind === "monitor" && !drainFire && !manual && this.#onlyAskUserIsLive()) this.#askUserWaitWakes += 1;
+		if (kind === "monitor" && cause === "timer" && this.#onlyAskUserIsLive()) this.#askUserWaitWakes += 1;
+		const timedLook = kind === "monitor" && cause === "timer" && !this.#questionPending();
+		const quiet = timedLook && this.#quietWaitMs !== undefined;
 		const admission = await this.#admitAndQueue(
 			ctx,
 			goal,
 			kind === "monitor" ? "monitorDelayed" : kind === "providerRetry" ? "providerRecovery" : "userGrace",
 			this.#lastAgentEndMessages,
+			timedLook,
 		);
-		if (kind === "monitor" && admission.admitted) this.#awaitingMonitorWakeReply = true;
+		if (kind === "monitor" && admission.admitted) {
+			this.#awaitingMonitorWakeReply = true;
+			if (timedLook) this.#answeringWaitCheckMs = delayMs;
+		}
 		if (kind !== "monitor" || !admission.admitted || iteration === undefined) return;
 		const wakeSources = this.#wakeSourceSnapshot();
 		this.#publish(GOAL_CONTINUATION_RESUMED_EVENT, {
@@ -852,6 +1031,7 @@ export class MonitorAwareGoalContinuation {
 			activeMonitorCount: this.#activeWakeSourceCount(),
 			wakeSources,
 			...(cache !== undefined ? { cache } : {}),
+			...(quiet ? { quiet: true } : {}),
 		});
 		if (drainFire || admission.goal.status !== "active") this.#resetCacheWarmIteration();
 	}
@@ -861,15 +1041,17 @@ export class MonitorAwareGoalContinuation {
 		goal: Goal,
 		path: GoalContinuationPath,
 		messages: readonly AgentMessage[],
+		timedLook = false,
 	): Promise<GoalContinuationAdmission> {
 		const input = {
 			...(await this.#buildVerdictInput(ctx, goal, path, messages)),
 			...(path === "providerRecovery" && this.#limitWait ? { limitWait: true } : {}),
+			...(timedLook ? { waitLook: true } : {}),
 		};
 		const verdict = evaluateGoalContinuation({ goal, ...input });
 		const admittedGoal = await admitAndQueueGoalContinuation(this.#pi, ctx, goal, {
 			input,
-			content: (continuationVerdict) => this.#buildContinuationContent(ctx, goal, continuationVerdict),
+			content: (continuationVerdict) => this.#buildContinuationContent(ctx, goal, continuationVerdict, timedLook),
 			markContinuationPending: this.#markContinuationPending,
 		});
 		if (admittedGoal === null) {
@@ -919,11 +1101,19 @@ export class MonitorAwareGoalContinuation {
 		};
 	}
 
-	#buildContinuationContent(ctx: ExtensionContext, goal: Goal, verdict: ContinuingGoalContinuationVerdict): string {
+	#buildContinuationContent(
+		ctx: ExtensionContext,
+		goal: Goal,
+		verdict: ContinuingGoalContinuationVerdict,
+		timedLook: boolean,
+	): string {
 		let content =
 			verdict.prompt === "minimal"
 				? buildTruncationRecoveryPrompt()
 				: buildContinuationPrompt(goal, { modelId: ctx.model?.id });
+		const notices = this.#channels.takeNotices();
+		if (notices.length > 0) content = `${buildGoalWaitNotice(notices)}\n\n${content}`;
+		else if (timedLook) content = `${buildGoalWaitLookNotice()}\n\n${content}`;
 		if (!verdict.stallNotice) return content;
 
 		const liveSources = this.liveWakeSources();
@@ -932,7 +1122,8 @@ export class MonitorAwareGoalContinuation {
 			consecutiveContinuations: this.#toollessContinuationStreak,
 			toolless: true,
 		});
-		if (this.#ctxHasUI(ctx)) {
+		// A timed look may add one row, the model's own line.
+		if (!timedLook && this.#ctxHasUI(ctx)) {
 			const context =
 				liveSources.length > 0 ? `while ${liveSources.join(", ")} channels stayed active` : "without tool use";
 			ctx.ui.notify(
@@ -944,12 +1135,20 @@ export class MonitorAwareGoalContinuation {
 		return content;
 	}
 
-	/** A tool-using turn is forward progress, so it clears the repetition window instead of extending it. */
-	#recordAssistantOutput(messages: readonly AgentMessage[], turnUsedTools: boolean): void {
+	/**
+	 * A tool-using turn is forward progress, so it clears the repetition window instead of extending it. "Still waiting"
+	 * is the right answer to every re-check of a wait, so a reply to a monitor wake holds the window.
+	 */
+	#recordAssistantOutput(
+		messages: readonly AgentMessage[],
+		turnUsedTools: boolean,
+		answeredMonitorWake: boolean,
+	): void {
 		if (turnUsedTools) {
 			this.#recentNormalizedOutputHashes = [];
 			return;
 		}
+		if (answeredMonitorWake) return;
 		const text = lastAssistantText(messages);
 		if (normalizeAssistantText(text).length === 0) return;
 		this.#recentNormalizedOutputHashes = [...this.#recentNormalizedOutputHashes, hashAssistantText(text)].slice(-3);
@@ -960,13 +1159,17 @@ export class MonitorAwareGoalContinuation {
 	 * (first turn, or after a reload or input reset) there is nothing to prove change against, so it only seeds the
 	 * no-progress guard; `newEffect` still reports it, because for the idle-reply streak a first real action is new.
 	 */
-	#recordToolEffect(messages: readonly AgentMessage[]): { progress: boolean; newEffect: boolean } {
+	#recordToolEffect(messages: readonly AgentMessage[]): { progress: boolean; newEffect: boolean; newCall: boolean } {
 		const fingerprint = toolEffectFingerprint(messages);
-		if (fingerprint === undefined) return { progress: false, newEffect: false };
+		if (fingerprint === undefined) return { progress: false, newEffect: false, newCall: false };
+		// Reading the same thing again is not work, whatever it answers.
+		const calls = toolCallSignatures(messages);
+		const newCall = calls.some((call) => !this.#recentToolCalls.includes(call));
+		this.#recentToolCalls = [...this.#recentToolCalls, ...calls].slice(-GOAL_TOOL_EFFECT_WINDOW);
 		const seen = this.#recentToolEffects.includes(fingerprint);
 		const seeding = this.#recentToolEffects.length === 0;
 		this.#recentToolEffects = [...this.#recentToolEffects, fingerprint].slice(-GOAL_TOOL_EFFECT_WINDOW);
-		return { progress: !seen && !seeding, newEffect: !seen };
+		return { progress: !seen && !seeding, newEffect: !seen, newCall };
 	}
 
 	/**
@@ -1030,7 +1233,7 @@ export class MonitorAwareGoalContinuation {
 	 * monitor's own ceiling.
 	 */
 	#askUserWaitMs(): number | undefined {
-		if ((this.#wakeSources.get(ASK_USER_WAKE_SOURCE)?.count ?? 0) <= 0) return undefined;
+		if (!this.#questionPending()) return undefined;
 		const remainingMs = (this.#askUserDeadlineAtMs ?? 0) - Date.now();
 		const waitMs = remainingMs > 0 ? remainingMs : this.#askUserIdleTimeoutMs();
 		return resolveGoalMonitorContinuationDelayMs(waitMs / 1000);
@@ -1060,14 +1263,14 @@ export class MonitorAwareGoalContinuation {
 			this.#askUserDeadlineAtMs = Math.min(...deadlines);
 			return;
 		}
-		const previousCount = this.#wakeSources.get(ASK_USER_WAKE_SOURCE)?.count ?? 0;
+		const previousCount = this.#channels.count(ASK_USER_WAKE_SOURCE);
 		if (activeCount > previousCount || this.#askUserDeadlineAtMs === undefined) {
 			this.#askUserDeadlineAtMs = Date.now() + this.#askUserIdleTimeoutMs();
 		}
 	}
 
 	#clearWakeSources(): void {
-		this.#wakeSources.clear();
+		this.#channels.clear();
 		this.#askUserDeadlineAtMs = undefined;
 	}
 
@@ -1076,11 +1279,8 @@ export class MonitorAwareGoalContinuation {
 		const previousDeadline = this.#askUserDeadlineAtMs;
 		const wasSuppressed = this.#policySuppressesMonitor();
 		if (source === ASK_USER_WAKE_SOURCE) this.#noteAskUserWait(activeCount, event?.items);
-		const kind =
-			event?.kind === "children" || (event?.kind === undefined && source === "senpi-task")
-				? "children"
-				: "background";
-		this.#wakeSources.set(source, { count: Math.max(0, activeCount), kind });
+		this.#channels.report(source, activeCount, event);
+		if (!this.#channels.awaitsReports()) this.#clearReportTimer();
 		const nextTotal = this.#activeWakeSourceCount();
 		const nowSuppressed = this.#policySuppressesMonitor();
 		if (nowSuppressed) {
@@ -1093,11 +1293,18 @@ export class MonitorAwareGoalContinuation {
 			else this.#resetCacheWarmIteration();
 			this.#resetToollessContinuationStreak();
 			this.#idleReplyStreak = 0;
+			this.#quietWaitMs = undefined;
 			this.#notifyWakeState();
 			return;
 		}
+		// A channel nobody watches joined a grown wait: its silence says nothing, so the goal looks again on the short period.
+		const joinedUnwatched =
+			this.#quietWaitMs !== undefined &&
+			!this.#questionPending() &&
+			!this.#channels.allWatched() &&
+			(this.#scheduledDelayMs ?? 0) > this.#wakeSourceWaitMs();
 		if (this.#scheduledContinuationKind === "monitor" && !this.#suppressedMonitorWait) {
-			if (previousDeadline !== this.#askUserDeadlineAtMs && this.#goal !== null) {
+			if ((joinedUnwatched || previousDeadline !== this.#askUserDeadlineAtMs) && this.#goal !== null) {
 				this.#cancelTimer();
 				this.#schedule(this.#goal, "monitor", true);
 				this.#notifyWakeState();
@@ -1105,6 +1312,7 @@ export class MonitorAwareGoalContinuation {
 			}
 			this.#waitTicker?.setChannelCounts(this.#wakeSourceSnapshot());
 		}
+		this.#watchChannels();
 		this.#notifyWakeState();
 	}
 
@@ -1127,49 +1335,28 @@ export class MonitorAwareGoalContinuation {
 	}
 
 	#onlyAskUserIsLive(): boolean {
-		const askUser = this.#wakeSources.get(ASK_USER_WAKE_SOURCE)?.count ?? 0;
+		const askUser = this.#channels.count(ASK_USER_WAKE_SOURCE);
 		return askUser > 0 && askUser === this.#activeWakeSourceCount();
 	}
 
 	#activeWakeSourceCount(): number {
-		let total = 0;
-		for (const record of this.#wakeSources.values()) total += record.count;
-		return total;
+		return this.#channels.total();
 	}
 
-	#wakeSourceSnapshot(): ResumptionChannelCounts {
-		return Object.fromEntries(
-			[...this.#wakeSources.entries()]
-				.map(([source, record]) => [source, record.count] as const)
-				.sort(([left], [right]) => left.localeCompare(right)),
-		);
+	#wakeSourceSnapshot() {
+		return this.#channels.snapshot();
 	}
 
 	liveWakeSources(): string[] {
-		return [...this.#wakeSources.entries()]
-			.filter(([, record]) => record.count > 0)
-			.map(([source]) => source)
-			.sort();
-	}
-
-	#liveChildCount(): number {
-		let total = 0;
-		for (const record of this.#wakeSources.values()) {
-			if (record.kind === "children") total += record.count;
-		}
-		return total;
-	}
-
-	#liveWakeSourceCount(): number {
-		return this.#activeWakeSourceCount();
+		return this.#channels.live();
 	}
 
 	#questionPending(): boolean {
-		return (this.#wakeSources.get(ASK_USER_WAKE_SOURCE)?.count ?? 0) > 0;
+		return this.#channels.count(ASK_USER_WAKE_SOURCE) > 0;
 	}
 
 	#policySuppressesMonitor(): boolean {
-		return this.#goalWakeMode === "lanes" && this.#liveChildCount() > 0 && !this.#questionPending();
+		return this.#goalWakeMode === "lanes" && this.#channels.children() > 0 && !this.#questionPending();
 	}
 
 	/**
@@ -1246,9 +1433,12 @@ export class MonitorAwareGoalContinuation {
 		this.#consecutiveLengthRecoveries.clear();
 		this.#recentNormalizedOutputHashes = [];
 		this.#recentToolEffects = [];
+		this.#recentToolCalls = [];
 		this.#idleReplyStreak = 0;
 		this.#askUserWaitWakes = 0;
 		this.#awaitingMonitorWakeReply = false;
+		this.#answeringWaitCheckMs = undefined;
+		this.#quietWaitMs = undefined;
 		this.#resetToollessContinuationStreak();
 		this.#resetCacheWarmIteration();
 	}
@@ -1277,7 +1467,7 @@ export class MonitorAwareGoalContinuation {
 		const parkedMonitor = kind === "monitor" && this.#suppressedMonitorWait;
 		if (this.#timer === undefined && !parkedMonitor) return { fired: false, reason: "not_armed" };
 		if (parkedMonitor && this.#directInputHolds.size > 0) return { fired: false, reason: "held" };
-		await this.#continueIfEligible(kind, this.#armedDrainFire, true);
+		await this.#continueIfEligible(kind, this.#armedDrainFire ? "drained" : "manual");
 		return { fired: true, kind };
 	}
 
@@ -1303,6 +1493,7 @@ export class MonitorAwareGoalContinuation {
 		this.#heldTimer = undefined;
 		this.#suppressedMonitorWait = false;
 		this.#clearArmedTimers();
+		this.#clearChannelTimer();
 		this.#scheduledContinuationKind = undefined;
 		if (kind !== undefined) this.#publish(GOAL_CONTINUATION_TIMER_STATE_EVENT, { armed: false, kind });
 		this.#waitTicker?.stop();
