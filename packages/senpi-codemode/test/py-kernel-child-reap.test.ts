@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -76,5 +77,33 @@ describe.skipIf(!python)("the Python kernel reaps children whose Popen handle th
 		const waited = await runCell(kernel, "owned.wait()");
 
 		expect(cellValue(waited)).toBe("7");
+	});
+
+	it("collects an asyncio child that exits between cells, without running the loop", async () => {
+		const kernel = await liveKernel();
+		kernels.push(kernel);
+		const dir = await mkdtemp(join(tmpdir(), "senpi-py-reap-"));
+		dirs.push(dir);
+		const fifo = join(dir, "release");
+		const ranBetweenCells = join(dir, "ran");
+
+		const started = await runCell(
+			kernel,
+			[
+				"import asyncio, os, pathlib, sys",
+				`os.mkfifo(${JSON.stringify(fifo)})`,
+				`child = await asyncio.create_subprocess_exec(sys.executable, '-c', 'import sys; open(sys.argv[1]).read(); sys.exit(7)', ${JSON.stringify(fifo)})`,
+				`timer = asyncio.get_running_loop().call_later(0.2, pathlib.Path(${JSON.stringify(ranBetweenCells)}).touch)`,
+				"child.pid",
+			].join("\n"),
+		);
+		const pid = Number(cellValue(started));
+		expect(processStat(pid)).not.toBeNull();
+
+		await writeFile(fifo, "");
+
+		await vi.waitFor(() => expect(processStat(pid)).toBeNull(), STATE_WAIT);
+		expect(existsSync(ranBetweenCells)).toBe(false);
+		expect(cellValue(await runCell(kernel, "await child.wait()"))).toBe("7");
 	});
 });

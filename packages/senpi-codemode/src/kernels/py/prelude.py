@@ -30,6 +30,7 @@ import locale
 import math
 import os
 import re
+import select
 import signal
 import subprocess
 import time
@@ -2662,6 +2663,34 @@ _BASELINE_THREAD_IDENTS: frozenset[int] = frozenset()
 
 def _reap_discarded_children() -> None:
     subprocess._cleanup()
+    _reap_asyncio_children()
+
+
+def _reap_asyncio_children() -> None:
+    # On Linux asyncio waits for a child through a pidfd on the event loop, and the loop runs only while a cell does:
+    # a child that ends between cells stays a zombie. Only asyncio's own wait callback of an exited child runs here. It
+    # reads the exit status and queues it on the loop, so the next cell sees the real code and no user task runs now.
+    selector = getattr(LOOP, "_selector", None)
+    if LOOP.is_closed() or selector is None or not hasattr(select, "poll"):
+        return
+    waits = {}
+    for key in list(selector.get_map().values()):
+        reader = key.data[0] if isinstance(key.data, tuple) else None
+        owner = getattr(getattr(reader, "_callback", None), "__self__", None)
+        if type(owner).__name__.lstrip("_") == "PidfdChildWatcher":
+            waits[key.fd] = reader
+    if not waits:
+        return
+    exited = select.poll()
+    for fd in waits:
+        exited.register(fd, select.POLLIN)
+    ready = exited.poll(0)
+    asyncio._set_running_loop(LOOP)
+    try:
+        for fd, _ in ready:
+            waits[fd]._run()
+    finally:
+        asyncio._set_running_loop(None)
 
 
 def _has_live_children() -> bool:
