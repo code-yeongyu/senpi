@@ -4308,8 +4308,8 @@ A supervisor is detached into its own session, but on Linux a process stays in t
 supervisor started by `host ensure` or `host handoff` from a transient unit (a terminal's per-terminal service, an ssh
 session scope, a CI job) therefore used to die with that unit (senpi#7099). Where `systemctl --user is-system-running`
 answers for the spawn environment (`XDG_RUNTIME_DIR` set) and `systemd-run` is on its `PATH`, the supervisor normally
-starts in its own `senpi-host-<instanceId>.scope`. Inside the user manager it keeps the caller's nearest slice and
-the smallest finite `memory.max` on the caller or its ancestors. A login session or system unit stays in its
+starts in its own `senpi-host-<instanceId>.scope` with the smallest finite `memory.max` on the caller or its
+ancestors, and inside the user manager also in the caller's nearest slice. A login session or system unit stays in its
 original unit if `loginctl` reports `Linger=no`: the user manager can stop after the last logout. An unavailable
 answer within one second leaves the normal scope placement in effect.
 

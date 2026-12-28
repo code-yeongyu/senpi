@@ -154,7 +154,8 @@ export async function startSuccessor(context: {
 			}),
 			...attempt.env,
 		};
-		// The successor gets its own unit too, never the unit of whoever asked for the handoff (senpi#7099).
+		// The successor gets its own unit too, not the unit of whoever asked for the handoff (senpi#7099), unless that one is
+		// outside the user manager and the user does not linger.
 		const placed = await placeHostLaunch(launch, instanceId, env);
 		const spawned = spawnWithPrivateFds(spawn, placed.command, [...placed.args], {
 			detached: true,

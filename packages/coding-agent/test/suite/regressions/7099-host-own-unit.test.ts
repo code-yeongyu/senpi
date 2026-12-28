@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import type { Readable } from "node:stream";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished } from "vitest";
 import { readHostStatus } from "../../../src/modes/rpc/host-status.ts";
 import {
 	callerScope,
@@ -17,6 +17,7 @@ import {
 	hostUnitFromCgroupTable,
 	placedLaunch,
 	probeHostUnitPlacement,
+	userLingers,
 } from "../../../src/modes/rpc/host-unit-placement.ts";
 import { stopHost } from "../../../src/modes/rpc/host-stop.ts";
 import { STOP_WAIT_BUDGET_MS } from "../../../src/modes/rpc/host-ensure-stop.ts";
@@ -195,6 +196,26 @@ describe("where a generation's supervisor is placed", () => {
 		},
 	);
 
+	it("keeps the limit of a caller outside the user manager whose user lingers", async () => {
+		const memoryMax = async (path: string) => (path === "/system.slice/server.service" ? "1572864000\n" : "max\n");
+		expect(await callerScope("/system.slice/server.service", 1000, { memoryMax, lingers: async () => true })).toEqual(
+			{
+				memoryMax: "1572864000",
+			},
+		);
+	});
+
+	it.skipIf(process.platform === "win32").each([
+		['[ "$*" = "show-user 1000 -p Linger --value" ] && echo no', false],
+		["echo yes", true],
+		["echo no; exit 1", true],
+	])("takes only a clear answer of loginctl for a user who does not linger (%s)", async (script, lingers) => {
+		const bin = await realpath(await mkdtemp(join(tmpdir(), "s7099-bin-")));
+		onTestFinished(() => rm(bin, { recursive: true, force: true }));
+		await writeFile(join(bin, "loginctl"), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+		expect(await userLingers(1000, { PATH: bin })).toBe(lingers);
+	});
+
 	it.skipIf(process.platform === "win32")(
 		"keeps today's spawn when the manager answers but systemd-run refuses the transient scope",
 		async () => {
@@ -248,6 +269,10 @@ describe.skipIf(!reachable)(
 			const qa = endpointScratch("u7099");
 			const unit = `senpi-test-7099-${randomBytes(4).toString("hex")}.service`;
 			const slice = `app-senpi${randomBytes(4).toString("hex")}.slice`;
+			// systemd keeps the slice it made for the unit; this runs after the units in it were swept.
+			onTestFinished(async () => {
+				await systemctl("stop", slice);
+			});
 			const passed = ["PATH", "HOME", "LANG", "TMPDIR", "XDG_RUNTIME_DIR", "BUN_RUNTIME_TRANSPILER_CACHE_PATH"]
 				.filter((name) => process.env[name] !== undefined)
 				.map((name) => `--setenv=${name}=${process.env[name]}`);

@@ -41,8 +41,8 @@ export async function callerScope(
 	probes: { memoryMax: (path: string) => Promise<string | undefined>; lingers: () => Promise<boolean> },
 ): Promise<ScopeLimits | "no_linger"> {
 	const inside = cgroup.split(`/user@${uid}.service/`)[1];
-	if (inside === undefined) return (await probes.lingers()) ? {} : "no_linger";
-	const slice = inside.split("/").findLast((name) => name.endsWith(".slice"));
+	if (inside === undefined && !(await probes.lingers())) return "no_linger";
+	const slice = inside?.split("/").findLast((name) => name.endsWith(".slice"));
 	let memoryMax: string | undefined;
 	for (let path = cgroup; path.startsWith("/") && path !== "/"; path = posix.dirname(path)) {
 		const value = (await probes.memoryMax(path))?.trim();
@@ -155,7 +155,7 @@ function scopeStarts(systemdRun: string, env: NodeJS.ProcessEnv, limits: ScopeLi
 }
 
 /** Only a definite "no" ties the user manager's lifetime to the last login. */
-function userLingers(uid: number, env: NodeJS.ProcessEnv): Promise<boolean> {
+export function userLingers(uid: number, env: NodeJS.ProcessEnv): Promise<boolean> {
 	return new Promise((resolve) => {
 		execFile(
 			"loginctl",
