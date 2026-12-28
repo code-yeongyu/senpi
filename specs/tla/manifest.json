@@ -660,6 +660,17 @@
         "packages/coding-agent/src/modes/rpc/host-startup-wire.ts"
       ],
       "description": "An ensure reports registration over the existing startup pipe; EOF before it stops the host, while old handoffs and old ensures keep the host alive (senpi#9820)"
+    },
+    {
+      "id": "host-handover-parked-reopen",
+      "spec": "specs/tla/host-handover-parked-reopen.tla.ts",
+      "watch": [
+        "packages/coding-agent/src/modes/rpc/host-handover-reopen.ts",
+        "packages/coding-agent/src/modes/rpc/host-reservations.ts",
+        "packages/coding-agent/src/modes/rpc/session-held.ts",
+        "packages/coding-agent/src/core/session-holder-records.ts"
+      ],
+      "description": "A successor keeps a handover-parked session for a family holder (also without host_instance), still drops it for a standalone terminal, and does not count a reused pid as family"
     }
   ]
 }
