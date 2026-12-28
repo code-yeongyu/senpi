@@ -119,6 +119,7 @@ export async function startHost(
 			generation,
 			attempt: nonce,
 			coordinated: "reportsStartup" in launch && launch.reportsStartup === true,
+			registrationReport: true,
 			...(testOptions?.readinessTimeoutMs ? { decisionBudgetMs: testOptions.readinessTimeoutMs } : {}),
 			...(options.onStartupMark === undefined ? {} : { onMark: options.onStartupMark }),
 		});
@@ -196,6 +197,7 @@ export async function startHost(
 			launchProfileId: hostLaunchProfile(hostChildArgv(options.hostArgs ?? []), process.cwd()).profile_id,
 			build: engineBuildIdentity(),
 		});
+		await attempt.reportRegistration(child);
 		child.unref();
 	} catch (error: unknown) {
 		// Whether the child died on its own decides which diagnostic is true, and the
