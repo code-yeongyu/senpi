@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -28,6 +28,8 @@ describe("senpi#9457 the sweep of lock leftovers never decides about a lock that
 	it("leaves the directory that a live process is reclaiming", async () => {
 		const reclaiming = `${lock}.${process.pid}.abcd1234.reclaim`;
 		mkdirSync(reclaiming);
+		// It was the lock of a process from before this boot, and moving it aside kept its time.
+		utimesSync(reclaiming, 1, 1);
 		await takeTwice();
 		expect(existsSync(reclaiming)).toBe(true);
 	});
@@ -39,12 +41,15 @@ describe("senpi#9457 the sweep of lock leftovers never decides about a lock that
 		expect(existsSync(left)).toBe(false);
 	});
 
-	it("hands out the lock when a leftover cannot be swept", async () => {
+	it("hands out the lock when a leftover cannot be swept, and sweeps the others", async () => {
 		// Not empty, so rmdir refuses it on every platform and for every user.
 		const stuck = `${lock}.99999999.abcd1234.reclaim`;
 		mkdirSync(stuck);
 		writeFileSync(join(stuck, "kept"), "");
+		const others = ["11111111", "ffffffff"].map((hex) => `${lock}.99999999.${hex}.tmp`);
+		for (const other of others) writeFileSync(other, "");
 		await takeTwice();
 		expect(existsSync(join(stuck, "kept"))).toBe(true);
+		expect(others.filter((other) => existsSync(other))).toEqual([]);
 	});
 });

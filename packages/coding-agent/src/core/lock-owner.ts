@@ -129,7 +129,11 @@ function* publish(lock: string): Steps<string | undefined> {
 		// A filesystem without hard links: an exclusive create, which a kill mid-write leaves without a readable record.
 		return (yield* ask<boolean>({ kind: "create", path: lock, content: record })) ? record : undefined;
 	} finally {
-		yield* ask({ kind: "unlink", path: temp });
+		try {
+			yield* ask({ kind: "unlink", path: temp });
+		} catch {
+			// The record may be published by now, and only the caller can release it. The sweep takes the file later.
+		}
 	}
 }
 
@@ -146,28 +150,33 @@ function* sweepOrphanLockTemps(lock: string): Steps<void> {
 	const names = yield* ask<string[]>({ kind: "readdir", path: dir });
 	for (const name of names) {
 		if (!name.startsWith(prefix)) continue;
-		const suffix = name.slice(prefix.length);
-		const match = ORPHAN_TEMP_SUFFIX.exec(suffix);
+		const match = ORPHAN_TEMP_SUFFIX.exec(name.slice(prefix.length));
 		if (!match) continue;
-		const candidate = join(dir, name);
-		const info = yield* ask<LockIdentity | undefined>({ kind: "stat", path: candidate });
-		if (info === undefined) continue;
-		const raw = info.file ? yield* ask<string | undefined>({ kind: "read", path: candidate }) : "";
-		if (raw === undefined) continue;
-		const owner = parseOwner(raw);
-		let gone = false;
-		if (owner !== undefined) {
-			gone = yield* ownerGone(owner);
-		} else {
-			const pid = Number(match[1]);
-			if (Number.isInteger(pid) && pid > 0 && pid !== process.pid) {
-				const started = yield* ask<number | null | undefined>({ kind: "start", pid });
-				gone = started === null;
-			}
-			if (!gone) gone = yield* predatesBoot(info);
+		try {
+			yield* sweepOrphan(join(dir, name), Number(match[1]));
+		} catch {
+			// One leftover that cannot be read or removed must not keep the ones after it.
 		}
-		if (gone) yield* ask({ kind: info.file ? "unlink" : "rmdir", path: candidate });
 	}
+}
+
+function* sweepOrphan(candidate: string, pid: number): Steps<void> {
+	const info = yield* ask<LockIdentity | undefined>({ kind: "stat", path: candidate });
+	if (info === undefined) return;
+	const raw = info.file ? yield* ask<string | undefined>({ kind: "read", path: candidate }) : "";
+	if (raw === undefined) return;
+	const owner = parseOwner(raw);
+	let gone = false;
+	if (owner !== undefined) {
+		gone = yield* ownerGone(owner);
+	} else {
+		if (Number.isInteger(pid) && pid > 0 && pid !== process.pid) {
+			gone = (yield* ask<number | null | undefined>({ kind: "start", pid })) === null;
+		}
+		// A directory keeps the time of the old lock it was, which says nothing about the process that moved it aside.
+		if (!gone && info.file) gone = yield* predatesBoot(info);
+	}
+	if (gone) yield* ask({ kind: info.file ? "unlink" : "rmdir", path: candidate });
 }
 
 function* take(lock: string): Steps<string> {
@@ -177,7 +186,7 @@ function* take(lock: string): Steps<string> {
 		yield* sweepOrphanLockTemps(lock);
 	} catch {
 		// The lock is held from here on, so its record must reach the caller: without it nobody could release the lock,
-		// and the session would stay busy until this process ends. A leftover that cannot be swept only takes up space.
+		// and the session would stay busy until this process ends. What could not be swept only takes up space.
 	}
 	return taken;
 }
