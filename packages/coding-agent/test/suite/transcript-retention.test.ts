@@ -726,6 +726,68 @@ describe("pictures in the fullscreen transcript", () => {
 	});
 });
 
+describe("children near the viewport in fullscreen", () => {
+	/** Fourteen rows; counts how often it was told that it is near the viewport. */
+	class WaitingMessage implements Component {
+		near = 0;
+		private readonly revision = nextRenderRevision();
+		render(): string[] {
+			return Array.from({ length: 14 }, (_, row) => `row ${row}`);
+		}
+		invalidate(): void {}
+		getRenderRevision(): number {
+			return this.revision;
+		}
+		nearViewport(): void {
+			this.near++;
+		}
+	}
+
+	it("are told so, and no child that was only rendered to be measured", () => {
+		// Given: sixty children under a 20-row screen that follows the end
+		const transcript = new ProgressiveTranscriptContainer({
+			tailBudget: 1000,
+			warmChunkSize: 1000,
+			requestRender: () => {},
+			viewport: () => ({
+				scrollTop: view.scrollTop,
+				height: view.viewportHeight,
+				followingEnd: view.isFollowingEnd,
+			}),
+		});
+		const children = Array.from({ length: 60 }, () => new WaitingMessage());
+		for (const child of children) transcript.addChild(child);
+		const view = new ScrollView(transcript, { follow: "end", primary: true });
+		const terminal = new RecordingTerminal();
+		terminal.rows = 20;
+		const tui = new TuiAltScreen(terminal, false);
+		tui.setLayoutRoot(view);
+		tui.start();
+		try {
+			// When: the end is painted
+			tui.renderNow();
+			tui.renderNow();
+			const told = children.map((child) => child.near > 0);
+
+			// Then: only the last few, the screen and one screen above it, were told
+			const first = told.indexOf(true);
+			expect(first).toBeGreaterThanOrEqual(54);
+			expect(told.slice(first).every(Boolean)).toBe(true);
+
+			// When: the reader goes to the start
+			view.scrollToStart();
+			tui.renderNow();
+			tui.renderNow();
+
+			// Then: the first children are told, and the middle never was
+			expect(children[0]?.near).toBeGreaterThan(0);
+			expect(children[30]?.near).toBe(0);
+		} finally {
+			tui.stop();
+		}
+	});
+});
+
 describe("far messages in fullscreen", () => {
 	/** Two rows; `held` while it keeps what it rendered. */
 	class HoldingMessage implements Component {

@@ -12,6 +12,7 @@ import type { Theme } from "../../modes/interactive/theme/theme.ts";
 import { stripAnsi } from "../../utils/ansi.ts";
 import { resolvePath } from "../../utils/paths.ts";
 import { sanitizeBinaryOutput } from "../../utils/shell.ts";
+import { omittedImageHead } from "../session-line-payloads.ts";
 import { isModelOnlyText } from "./model-only-text.ts";
 
 export function shortenPath(path: unknown): string {
@@ -51,10 +52,21 @@ const RETAINED_IMAGE_SIZE = Symbol.for("senpi.retainedImageSize");
  * through a spread and is in no serialized form of it.
  */
 export function withoutImageDataKeepingSize(part: ImageContent): ImageContent {
-	const size = part.data && part.mimeType ? getImageDimensions(part.data, part.mimeType) : null;
 	const kept: ImageContent = { ...part, data: "" };
+	const size = imageSizeOf(part);
 	if (size) Object.defineProperty(kept, RETAINED_IMAGE_SIZE, { value: size, enumerable: true });
 	return kept;
+}
+
+/**
+ * The pixel size of an image part: read from its data, or, for a part whose data stayed in the session file, from the
+ * head of that data the reader passed on, or kept from when the data was let go.
+ */
+export function imageSizeOf(part: { readonly data?: string; readonly mimeType?: string }): ImageDimensions | undefined {
+	if (!part.mimeType) return undefined;
+	const text = part.data || omittedImageHead(part);
+	const read = text ? getImageDimensions(text, part.mimeType) : null;
+	return read ?? retainedImageSize(part);
 }
 
 function retainedImageSize(part: object): ImageDimensions | undefined {
@@ -80,10 +92,7 @@ export function getTextOutput(
 		const imageIndicators = imageBlocks
 			.map((img) => {
 				const mimeType = img.mimeType ?? "image/unknown";
-				const dims =
-					img.data && img.mimeType
-						? (getImageDimensions(img.data, img.mimeType) ?? undefined)
-						: retainedImageSize(img);
+				const dims = imageSizeOf(img);
 				return imageFallback(mimeType, dims);
 			})
 			.join("\n");

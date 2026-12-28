@@ -14,7 +14,7 @@ import {
 	Text,
 	truncateToWidth,
 } from "@earendil-works/pi-tui";
-import { withoutImageDataKeepingSize } from "../../../core/tools/render-utils.ts";
+import { imageSizeOf, withoutImageDataKeepingSize } from "../../../core/tools/render-utils.ts";
 import { getExifOrientation } from "../../../utils/exif-orientation.ts";
 import { type ImagePreviewBox, imagePreviewSize } from "../../../utils/image-resize.ts";
 import { theme } from "../theme/theme.ts";
@@ -46,6 +46,8 @@ type ImageSlot = {
 	size: ImageDimensions | undefined;
 	preview: StoredImagePreview | undefined;
 	failed: boolean;
+	/** The image's data is still in the session file: the card reads it when it comes near the viewport. */
+	deferred: boolean;
 	/** One Kitty id for every time the image is built again, so a terminal replaces it instead of collecting copies. */
 	imageId: number | undefined;
 	cancel: (() => void) | undefined;
@@ -110,18 +112,40 @@ export class ToolExecutionImages extends Container {
 		this.options = normalizedOptions;
 	}
 
-	updateResult(result: ToolExecutionResult): void {
-		const images = result.content.filter((part) => part.type === "image" && part.data && part.mimeType);
+	/**
+	 * `deferred`: the result was read without its images' data, which the card reads later. Such an image holds its
+	 * rows, known from the head of its data, until then.
+	 */
+	updateResult(result: ToolExecutionResult, deferred = false): void {
+		const images = result.content.filter((part) => part.type === "image" && part.mimeType && (part.data || deferred));
 		const slots = images.flatMap((image, index) => {
 			if (image.type !== "image") return [];
-			const fingerprint = `${image.mimeType}:${payloadFingerprint(image.data)}`;
+			const fingerprint = image.data
+				? `${image.mimeType}:${payloadFingerprint(image.data)}`
+				: `deferred:${image.mimeType}:${index}`;
 			const current = this.slots[index];
 			if (current?.fingerprint === fingerprint) return [current];
 			current?.cancel?.();
-			return [this.slotFor(image.data, image.mimeType, fingerprint)];
+			if (image.data) return [this.slotFor(image.data, image.mimeType, fingerprint)];
+			return [this.deferredSlot(image.mimeType, fingerprint, imageSizeOf(image))];
 		});
 		for (const dropped of this.slots.slice(slots.length)) dropped.cancel?.();
 		this.slots = slots;
+	}
+
+	/** Whether an image of the result is still to be read. */
+	get hasDeferred(): boolean {
+		return this.slots.some((slot) => slot.deferred && !slot.failed);
+	}
+
+	/** Whether an image that is still to be read has no known size, so its rows cannot be held. */
+	get hasUnsizedDeferred(): boolean {
+		return this.slots.some((slot) => slot.deferred && !slot.failed && slot.size === undefined);
+	}
+
+	/** The images that were to be read could not be: each is shown as the text that stands for it. */
+	failDeferred(): void {
+		for (const slot of this.slots) if (slot.deferred) slot.failed = true;
 	}
 
 	override render(width: number): string[] {
@@ -139,6 +163,20 @@ export class ToolExecutionImages extends Container {
 		super.dispose();
 	}
 
+	private deferredSlot(mimeType: string, fingerprint: string, size: ImageDimensions | undefined): ImageSlot {
+		return {
+			fingerprint,
+			mimeType,
+			source: undefined,
+			size,
+			preview: undefined,
+			failed: false,
+			deferred: true,
+			imageId: undefined,
+			cancel: undefined,
+		};
+	}
+
 	private slotFor(data: string, mimeType: string, fingerprint: string): ImageSlot {
 		const slot: ImageSlot = {
 			fingerprint,
@@ -147,6 +185,7 @@ export class ToolExecutionImages extends Container {
 			size: shownSize(data, mimeType),
 			preview: undefined,
 			failed: false,
+			deferred: false,
 			imageId: undefined,
 			cancel: undefined,
 		};
@@ -234,6 +273,14 @@ export class ToolExecutionImages extends Container {
 				},
 				invalidate: () => {},
 			};
+		}
+		// An image that is still to be read and whose size its head did not tell holds one row until it is.
+		if (slot.deferred && !slot.failed) {
+			return new Text(truncateToWidth(theme.fg("toolOutput", IMAGE_LOADING_LABEL), 200), 0, 0);
+		}
+		// An image that could not be read from the session: the text that stands for one.
+		if (slot.deferred) {
+			return new Text(theme.fg("toolOutput", `[image: ${sanitizeTerminalLabel(slot.mimeType)}]`), 0, 0);
 		}
 		// Not a PNG yet, or never one: Kitty shows only PNGs, other protocols take the image as the tool returned it.
 		if (slot.source === undefined) return undefined;

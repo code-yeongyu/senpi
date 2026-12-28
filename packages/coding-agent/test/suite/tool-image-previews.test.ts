@@ -11,6 +11,7 @@ import {
 } from "@earendil-works/pi-tui";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { getKittyImageMetadata } from "../../../tui/src/terminal-image.ts";
+import { parseSessionEntryBytes } from "../../src/core/session-line-payloads.ts";
 import { withBuiltInRenderers } from "../../src/core/tools/renderers/index.ts";
 import { imagePreviewBox } from "../../src/modes/interactive/components/image-preview-store.ts";
 import { ToolExecutionComponent } from "../../src/modes/interactive/components/tool-execution.ts";
@@ -235,6 +236,168 @@ describe("the images of a tool card", () => {
 		// Then
 		expect(seen.at(-1)).toBe(expected(original));
 		card.dispose();
+	});
+
+	describe("that stayed in the session file", () => {
+		/** A PNG too large to be read with its entry: every pixel another shade, so it does not compress away. */
+		const screenshot = (width: number, height: number): string => {
+			const ihdr = Buffer.alloc(13);
+			ihdr.writeUInt32BE(width, 0);
+			ihdr.writeUInt32BE(height, 4);
+			ihdr[8] = 8;
+			const raw = Buffer.alloc((width + 1) * height);
+			for (let index = 0; index < raw.length; index++)
+				raw[index] = index % (width + 1) === 0 ? 0 : (index * 7919) % 251;
+			return Buffer.concat([
+				Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+				pngChunk("IHDR", ihdr),
+				pngChunk("IDAT", deflateSync(raw, { level: 0 })),
+				pngChunk("IEND", Buffer.alloc(0)),
+			]).toString("base64");
+		};
+		const original = screenshot(1200, 900);
+		const whole = { content: [{ type: "image" as const, data: original, mimeType: "image/png" }], isError: false };
+		/** The result as a read that leaves images in the file gives it. */
+		const withoutItsImage = () => {
+			const line = Buffer.from(JSON.stringify({ type: "message", id: "1", parentId: null, message: whole }));
+			const entry = parseSessionEntryBytes(line, { withoutImages: true }) as unknown as { message: typeof whole };
+			return entry.message;
+		};
+		const rows = () => imageRows({ widthPx: 1200, heightPx: 900 }, 100, { maxWidthCells: 60 });
+		const imageLines = (card: ToolExecutionComponent) => {
+			const lines = card.render(100);
+			return {
+				labelled: lines.filter((line) => line.includes("[Image Loading...]")).length,
+				sent: transmittedPng(lines) !== undefined,
+				count: lines.length,
+			};
+		};
+		const settled = () => new Promise<void>((resolve) => setImmediate(resolve));
+		/** A screen that is asked to render and paints nothing: these cards are rendered by hand. */
+		const quietScreen = (): TUI => {
+			const ui = new TUI(terminal);
+			vi.spyOn(ui, "requestRender").mockImplementation(() => {});
+			return ui;
+		};
+		const card = () => new ToolExecutionComponent("custom_tool", "lazy-card", {}, {}, undefined, quietScreen(), "/");
+
+		it("hold their rows without being read, and are read when the card comes near the viewport", async () => {
+			// Given: a card built from a result read without its image
+			const lazy = card();
+			const load = vi.fn(async () => whole);
+			const result = withoutItsImage();
+			expect(result.content[0]?.data).toBe("");
+			lazy.updateResult(result, false, load);
+
+			// When: it is rendered, as the transcript renders every card once to measure it
+			const measured = imageLines(lazy);
+
+			// Then: the rows of the image are held under the label, and nothing was read for it
+			expect(measured.labelled).toBe(1);
+			expect(measured.sent).toBe(false);
+			expect(load).not.toHaveBeenCalled();
+
+			// When: the card comes near the viewport, and its image has been read and scaled
+			lazy.nearViewport();
+			lazy.nearViewport();
+			await vi.waitFor(() => expect(imageLines(lazy).sent).toBe(true), { timeout: 3000, interval: 10 });
+
+			// Then: read once, shown in the rows that were held
+			expect(load).toHaveBeenCalledTimes(1);
+			expect(imageLines(lazy)).toEqual({ labelled: 0, sent: true, count: measured.count });
+			expect(measured.count).toBeGreaterThan(rows());
+			lazy.dispose();
+		});
+
+		it.each([
+			["is gone from the session", async () => undefined],
+			["cannot be read", async () => Promise.reject(new Error("unreadable"))],
+		] as const)("show the text that stands for an image when the entry %s", async (_name, load) => {
+			// Given
+			const lazy = card();
+			lazy.updateResult(withoutItsImage(), false, load);
+
+			// When
+			lazy.nearViewport();
+			await settled();
+			await settled();
+			const text = lazy
+				.render(100)
+				.join("\n")
+				.replace(/\x1b\[[0-9;]*m/g, "");
+
+			// Then
+			expect(text).toContain("[image: image/png]");
+			expect(text).not.toContain("[Image Loading...]");
+			expect(transmittedPng(lazy.render(100))).toBeUndefined();
+			lazy.dispose();
+		});
+
+		it("keep a result that arrived while they were being read", async () => {
+			// Given: a read that ends after the card was given another result
+			const lazy = card();
+			let finish: (result: typeof whole) => void = () => {};
+			const load = () =>
+				new Promise<typeof whole>((resolve) => {
+					finish = resolve;
+				});
+			lazy.updateResult(withoutItsImage(), false, load);
+			lazy.nearViewport();
+			const newer = png(300, 200, 4);
+			lazy.updateResult(imageResult(newer));
+
+			// When
+			finish(whole);
+			await settled();
+
+			// Then
+			expect(transmittedPng(lazy.render(100))?.toString("base64")).toBe(newer);
+			lazy.dispose();
+		});
+
+		it("are not read where a terminal shows no images, and are still named with their size", () => {
+			// Given
+			setCapabilities({ images: null, trueColor: true, hyperlinks: true });
+			const lazy = card();
+			const load = vi.fn(async () => whole);
+			lazy.setExpanded(true);
+			lazy.updateResult(withoutItsImage(), false, load);
+
+			// When
+			lazy.nearViewport();
+			const text = lazy
+				.render(100)
+				.join("\n")
+				.replace(/\x1b\[[0-9;]*m/g, "");
+
+			// Then
+			expect(load).not.toHaveBeenCalled();
+			expect(text).toContain("[Image: [image/png] 1200x900]");
+			lazy.dispose();
+		});
+
+		it("are read at once for a tool whose own renderer reads them", async () => {
+			// Given
+			const seen: string[] = [];
+			const definition: ToolRenderers = {
+				renderResult: (result) => {
+					seen.push(...result.content.flatMap((part) => (part.type === "image" ? [part.data] : [])));
+					return new Text("own", 0, 0);
+				},
+			};
+			const own = new ToolExecutionComponent("shot_tool", "own-lazy", {}, {}, definition, quietScreen(), "/");
+			const load = vi.fn(async () => whole);
+
+			// When: no viewport has been reported
+			own.updateResult(withoutItsImage(), false, load);
+			await settled();
+			own.render(100);
+
+			// Then
+			expect(load).toHaveBeenCalledTimes(1);
+			expect(seen.at(-1)).toBe(original);
+			own.dispose();
+		});
 	});
 
 	it("take the rows the image takes as it came, whatever size its preview is rounded to", () => {

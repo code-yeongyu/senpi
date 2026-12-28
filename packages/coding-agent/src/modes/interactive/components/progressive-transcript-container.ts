@@ -164,6 +164,15 @@ function sameKey(left: RenderKey, right: RenderKey): boolean {
 	);
 }
 
+/** A child that does something when it comes near the viewport, such as reading what it left in the session file. */
+interface ViewportAware {
+	nearViewport(): void;
+}
+
+function isViewportAware(child: Component): child is Component & ViewportAware {
+	return typeof (child as Partial<ViewportAware>).nearViewport === "function";
+}
+
 function inRange([first, last]: ChildRange, index: number): boolean {
 	return index >= first && index < last;
 }
@@ -605,6 +614,7 @@ export class ProgressiveTranscriptContainer extends Container {
 		const retained = this.lastRetained;
 		this.farReleased = undefined;
 		if (retained === undefined) return;
+		this.tellNearViewport(retained);
 		// A child that neither changed nor moved out of the kept range was released by an earlier frame.
 		const unchanged = this.unchangedChildren;
 		const settled =
@@ -623,6 +633,19 @@ export class ProgressiveTranscriptContainer extends Container {
 		}
 		this.farReleased = { ...key, retained };
 		if (picturesReleased) this.requestRender();
+	}
+
+	/**
+	 * Tells the children on the screen and within a screen of it that they are there. A child is rendered far from the
+	 * viewport too, once, to be measured: being rendered does not tell it that it is about to be seen.
+	 */
+	private tellNearViewport(retained: RetainedRanges): void {
+		for (const [first, last] of retained.close) {
+			for (let index = first; index < last; index++) {
+				const child = this.children[index];
+				if (child !== undefined && isViewportAware(child)) child.nearViewport();
+			}
+		}
 	}
 
 	private readonly hasPictures = (index: number): boolean => {

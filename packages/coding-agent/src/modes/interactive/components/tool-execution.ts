@@ -1,4 +1,4 @@
-import { Container, Spacer, type TUI } from "@earendil-works/pi-tui";
+import { Container, getCapabilities, Spacer, type TUI } from "@earendil-works/pi-tui";
 import { isModelOnlyText } from "../../../core/tools/model-only-text.ts";
 import { isBuiltInResultRenderer } from "../../../core/tools/renderers/index.ts";
 import { GrokToolRow } from "../grok/tool-row.ts";
@@ -45,6 +45,10 @@ export class ToolExecutionComponent extends Container {
 	private executionStarted = false;
 	private argsComplete = false;
 	private result?: ToolExecutionResult;
+	/** Counts the results the card was given, so a read that ends after a newer result arrived is dropped. */
+	private resultRevision = 0;
+	/** Reads the result again with the image data it was first given without. */
+	private loadImages: (() => Promise<ToolExecutionResult | undefined>) | undefined;
 	private lastDisplaySignature?: string;
 	/** Built content was dropped by `invalidate`; the next render rebuilds it. */
 	private displayReleased = false;
@@ -139,9 +143,24 @@ export class ToolExecutionComponent extends Container {
 		this.ui.requestRender();
 	}
 
-	updateResult(result: ToolExecutionResult, isPartial = false): void {
-		this.images?.updateResult(result);
+	/**
+	 * `loadImages`: the result was read from the session without its images' data, and this reads it with them. The
+	 * card calls it when it comes near the viewport (`nearViewport`), and holds the images' rows until then.
+	 */
+	updateResult(
+		result: ToolExecutionResult,
+		isPartial = false,
+		loadImages?: () => Promise<ToolExecutionResult | undefined>,
+	): void {
+		this.resultRevision++;
+		this.loadImages = loadImages;
+		this.images?.updateResult(result, loadImages !== undefined);
 		this.result = this.ownRendererReadsImages() ? result : withoutImageData(result);
+		// Two cards do not wait for the viewport: one whose own renderer reads the images, and one that cannot hold an
+		// image's rows because the read told it no size.
+		if (loadImages !== undefined && (this.ownRendererReadsImages() || this.images?.hasUnsizedDeferred === true)) {
+			this.nearViewport();
+		}
 		this.isPartial = isPartial;
 		// senpi#1960: a finished card's retained result is measured once at finalize; a streaming card keeps its last figure.
 		if (!isPartial) {
@@ -154,6 +173,30 @@ export class ToolExecutionComponent extends Container {
 		this.updateDisplay();
 		this.renderCache.setImages(result.content.filter((part) => part.type === "image").length);
 		this.invalidateRenderCache();
+	}
+
+	/**
+	 * The card is on the screen or within a screen of it: images that stayed in the session file are read now. A tool
+	 * with a renderer of its own that reads images does not wait for this (`updateResult`).
+	 */
+	nearViewport(): void {
+		const load = this.loadImages;
+		if (load === undefined) return;
+		// Where no image is drawn, a card says all it says about its images without their data. The loader stays, for a
+		// setting that turns images on later.
+		const drawn = this.showImages && getCapabilities().images !== null && this.images?.hasDeferred === true;
+		if (!drawn && !this.ownRendererReadsImages()) return;
+		this.loadImages = undefined;
+		const revision = this.resultRevision;
+		const settle = (result: ToolExecutionResult | undefined): void => {
+			// A result that arrived meanwhile is the newer one.
+			if (this.resultRevision !== revision) return;
+			if (result) this.updateResult(result, this.isPartial);
+			else this.images?.failDeferred();
+			this.invalidateRenderCache();
+			this.ui.requestRender();
+		};
+		void load().then(settle, () => settle(undefined));
 	}
 
 	/**
