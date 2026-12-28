@@ -1,3 +1,21 @@
+## 2026-12-28 - No todo reminder for a blocked or paused goal (senpi#9921)
+
+### What changed
+
+- `packages/coding-agent/src/core/extensions/builtin/goal/todo-owed-backstop.ts`: the reminder stands down for every goal that shows as blocked or paused, as it already did for an active goal whose continuation stopped.
+
+### Why
+
+- The model could only repeat why it had stopped, twice per block, each time a paid turn.
+
+### Why an extension could not handle it
+
+- The builtin owns the reminder.
+
+### Expected merge conflict zones
+
+- LOW: one condition in `firstTodoOwedSuppression`.
+
 ## 2026-12-28 - Back off while a goal only waits (senpi#3877)
 
 ### What changed
