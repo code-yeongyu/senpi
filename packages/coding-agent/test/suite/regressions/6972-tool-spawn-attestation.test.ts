@@ -1,4 +1,5 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
 import { existsSync, mkdirSync, readFileSync, watch, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -13,6 +14,8 @@ import {
 	survivingForegroundCommands,
 } from "../../../src/core/session-spawn-attestation.ts";
 import { createBashToolDefinition } from "../../../src/core/tools/bash.ts";
+import { processIsLive, processIsRunning } from "../../../src/utils/process-identity.ts";
+import { recordExactStart } from "../../../src/utils/process-start-identity.ts";
 import { createHarness, type Harness } from "../harness.ts";
 
 /**
@@ -117,6 +120,20 @@ describe.skipIf(!supported)("tool spawn attestation (#6972)", () => {
 			const expected = [{ pid, command }];
 			expect(survivingForegroundCommands(sessionId)).toEqual(expected);
 			expect(survivingForegroundCommands("other-session")).toEqual([]);
+			// An engine that was killed and not reaped yet is gone too, although its pid and start stamp are still there.
+			const parent = spawn("sh", ["-c", "true & echo $!; exec sleep 60"], { stdio: ["ignore", "pipe", "ignore"] });
+			try {
+				const [line] = await once(parent.stdout, "data");
+				const hostPid = Number(String(line));
+				await expect.poll(() => processIsLive(hostPid) && !processIsRunning(hostPid)).toBe(true);
+				const { exactStart: hostExactStart } = recordExactStart(hostPid);
+				expect(hostExactStart).toBeDefined();
+				writeFileSync(path, JSON.stringify({ ...record, hostPid, foreground: { command, hostExactStart } }));
+				expect(survivingForegroundCommands(sessionId)).toEqual(expected);
+			} finally {
+				parent.kill("SIGKILL");
+			}
+			writeFileSync(path, JSON.stringify(record));
 
 			// The note an interrupted resume saves with its directive; the command text cannot close the reminder block.
 			const note = stillRunningNote(sessionId);
@@ -130,10 +147,16 @@ describe.skipIf(!supported)("tool spawn attestation (#6972)", () => {
 				// Setting the clock moves startedAtMs, never the exact start.
 				writeFileSync(path, JSON.stringify({ ...record, startedAtMs: record.startedAtMs + 60_000 }));
 				expect(survivingForegroundCommands(sessionId)).toEqual(expected);
-				for (const exactStart of [undefined, `${record.exactStart}0`]) {
-					writeFileSync(path, JSON.stringify({ ...record, exactStart }));
+				const { hostExactStart: _unread, ...noEngineStamp } = { command, hostExactStart: "gone" };
+				for (const changed of [{ exactStart: undefined }, { foreground: noEngineStamp }]) {
+					writeFileSync(path, JSON.stringify({ ...record, ...changed }));
 					expect(survivingForegroundCommands(sessionId)).toEqual([]);
+					expect(existsSync(path)).toBe(true);
 				}
+				// Engine and command are both gone, the pid belongs to another process: the leftover record goes too.
+				writeFileSync(path, JSON.stringify({ ...record, exactStart: `${record.exactStart}0` }));
+				expect(survivingForegroundCommands(sessionId)).toEqual([]);
+				expect(existsSync(path)).toBe(false);
 			} finally {
 				writeFileSync(path, raw);
 			}

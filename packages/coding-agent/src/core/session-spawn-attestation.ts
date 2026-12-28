@@ -25,7 +25,7 @@
  * the agent directory, as they can every other record under it, so this proves against a forged environment and a
  * recycled pid, not against deliberate tampering with the store.
  */
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync, unlinkSync } from "node:fs";
 import { link, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { observeSessionSpawn } from "./session-spawn-observer.ts";
@@ -194,12 +194,26 @@ export function survivingForegroundCommands(sessionId: string): Array<{ pid: num
 	for (const name of recordNames(dir)) {
 		const record = readRecordNow(join(dir, name));
 		if (record?.sessionId !== sessionId || record.foreground === undefined || name !== `${record.pid}.json`) continue;
-		const { pid, hostPid, foreground } = record;
-		if (matchesExactStart({ pid: hostPid, exactStart: foreground.hostExactStart }) === true) continue;
-		if (matchesExactStart(record) === true && processIsRunning(pid))
-			survivors.push({ pid, command: foreground.command });
+		const { pid, hostPid, exactStart, foreground } = record;
+		if (exactStart === undefined || foreground.hostExactStart === undefined) continue;
+		if (stillRuns(hostPid, foreground.hostExactStart)) continue;
+		if (stillRuns(pid, exactStart)) survivors.push({ pid, command: foreground.command });
+		else removeNow(join(dir, name)); // nobody else is left to remove it
 	}
 	return survivors;
+}
+
+/** The recorded process itself. A killed one keeps its start stamp until it is reaped, so the stamp alone is not enough. */
+function stillRuns(pid: number, exactStart: string): boolean {
+	return matchesExactStart({ pid, exactStart }) === true && processIsRunning(pid);
+}
+
+function removeNow(path: string): void {
+	try {
+		unlinkSync(path);
+	} catch {
+		// Another resume of this session removed it first.
+	}
 }
 
 function recordNames(dir: string): string[] {

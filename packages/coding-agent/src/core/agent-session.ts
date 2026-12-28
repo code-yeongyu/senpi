@@ -528,7 +528,7 @@ import {
 import { findSessionBrief } from "./session-brief.ts";
 import { PAGE_ID_MARK, RESIDENT_STRING_PREFIX } from "./session-resident-store.ts";
 import { measureStrings } from "./session-resident-store-size.ts";
-import { stillRunningNote } from "./session-spawn-attestation.ts";
+import { stillRunningNote, survivingForegroundCommands } from "./session-spawn-attestation.ts";
 import { SessionThinkingMemory, type ThinkingLevelSource } from "./session-thinking-memory.ts";
 import { restoreMovedState } from "./session-move/extension-state.ts";
 import type { SessionRelocationHost } from "./session-relocation.ts";
@@ -9668,10 +9668,14 @@ export class AgentSession {
 			};
 		}
 		// Payload-free notices (including goals) revalidate through their producer after release.
-		// An interruption must not add a directive-only turn when that work has already completed.
+		// An interruption must not add a directive-only turn when that work has already completed, unless a command of
+		// the interrupted run still runs: the work that goes on has to hear of it first.
 		const resumeHeldTurn =
 			this._stopHoldLive() &&
-			(this._resumeCause() === "stop" || deliveredNotices === 0 || this._engineTurnHold.messages().length > 0);
+			(this._resumeCause() === "stop" ||
+				deliveredNotices === 0 ||
+				this._engineTurnHold.messages().length > 0 ||
+				survivingForegroundCommands(this.sessionId).length > 0);
 		if (resumeHeldTurn || this._engineTurnHold.fences.length > 0 || deliveredHeldInputs > 0) {
 			const { turnStarted, settled } = await this._resumeAfterStop(onQueued, undefined, guard);
 			if (guard && !turnStarted && !guard())

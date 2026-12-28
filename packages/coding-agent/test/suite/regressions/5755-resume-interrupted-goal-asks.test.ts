@@ -1,3 +1,6 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai/compat";
 import { afterEach, expect, it } from "vitest";
@@ -10,7 +13,9 @@ import goalExtension from "../../../src/core/extensions/builtin/goal/index.ts";
 import { createGoal, readGoal } from "../../../src/core/extensions/builtin/goal/store.ts";
 import { goalStoreRef } from "../../../src/core/extensions/builtin/goal/store-ref.ts";
 import { SessionManager } from "../../../src/core/session-manager.ts";
-import { createHarness, createTestUiContext, type Harness } from "../harness.ts";
+import { sessionSpawnsDir } from "../../../src/core/session-spawn-attestation.ts";
+import { recordExactStart } from "../../../src/utils/process-start-identity.ts";
+import { createHarness, createTestUiContext, getMessageText, type Harness } from "../harness.ts";
 
 // senpi#5755: a session whose process died mid-turn keeps its goal `active`. Resuming it must ask, exactly as for
 // a goal a clean quit stopped (#5754), before any goal continuation runs.
@@ -166,6 +171,47 @@ it("continues the goal when the person chooses Resume goal", async () => {
 	expect(fixture.continuations()).toBeGreaterThan(0);
 	expect(fixture.providerCalls()).toBeGreaterThan(0);
 });
+
+it.skipIf(process.platform !== "linux")(
+	"names a command that outlived the engine before the goal goes on",
+	async () => {
+		const fixture = await resumeKilledGoalSession("Resume goal");
+		const command = spawn("sleep", ["60"], { stdio: "ignore" });
+		await once(command, "spawn");
+		const pid = command.pid ?? 0;
+		mkdirSync(sessionSpawnsDir(), { recursive: true });
+		const record = join(sessionSpawnsDir(), `${pid}.json`);
+		cleanups.push(() => {
+			command.kill("SIGKILL");
+			rmSync(record, { force: true });
+		});
+		writeFileSync(
+			record,
+			JSON.stringify({
+				version: 1,
+				pid,
+				startedAtMs: 1,
+				bootId: null,
+				sessionId: fixture.session.sessionId,
+				hostPid: process.pid,
+				hostStartedAtMs: 1,
+				...recordExactStart(pid),
+				foreground: { command: "./deploy.sh", hostExactStart: "an engine that is gone" },
+			}),
+		);
+
+		await fixture.session.resumeSession();
+		await fixture.session.waitForIdle();
+
+		const texts = fixture.session.messages.map(getMessageText);
+		const named = texts.findIndex((text) => text.includes(`STILL RUNNING (pid ${pid}): "./deploy.sh"`));
+		const goal = fixture.session.messages.findIndex(
+			(message) => message.role === "custom" && message.customType === "goal-continuation",
+		);
+		expect(named).toBeGreaterThan(-1);
+		expect(goal).toBeGreaterThan(named);
+	},
+);
 
 it("over RPC, keeps the crashed session's goal blocked: the client's resume runs one turn and no goal continuation", async () => {
 	// An RPC client binds a UI context, so the goal is stopped the same way, but switch_session cannot answer a nested
