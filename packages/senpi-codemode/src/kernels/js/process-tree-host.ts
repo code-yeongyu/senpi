@@ -128,15 +128,15 @@ export async function terminateProcessTrees(
 // `kill(pid, 0)` still succeeds for a zombie, and a child whose owning worker is blocked or
 // gone is never reaped, so liveness also consults `ps` state.
 async function waitForExit(pids: readonly number[], graceMs: number): Promise<number[]> {
-	const deadline = Date.now() + graceMs;
+	const deadline = performance.now() + graceMs;
 	let remaining = await withoutZombies(pids.filter(isProcessAlive));
-	let nextZombieCheck = Date.now() + ZOMBIE_CHECK_INTERVAL_MS;
-	while (remaining.length > 0 && Date.now() < deadline) {
+	let nextZombieCheck = performance.now() + ZOMBIE_CHECK_INTERVAL_MS;
+	while (remaining.length > 0 && performance.now() < deadline) {
 		await sleep(EXIT_POLL_MS);
 		remaining = remaining.filter(isProcessAlive);
-		if (remaining.length > 0 && Date.now() >= nextZombieCheck) {
+		if (remaining.length > 0 && performance.now() >= nextZombieCheck) {
 			remaining = await withoutZombies(remaining);
-			nextZombieCheck = Date.now() + ZOMBIE_CHECK_INTERVAL_MS;
+			nextZombieCheck = performance.now() + ZOMBIE_CHECK_INTERVAL_MS;
 		}
 	}
 	return remaining;

@@ -143,9 +143,9 @@ function interruption(
 	const fired = new Promise<never>((_resolve, reject) => {
 		if (timeoutSeconds !== undefined && timeoutSeconds > 0) {
 			// A timer longer than the platform maximum fires at once, so a long deadline is armed in chunks.
-			const deadline = Date.now() + timeoutSeconds * 1_000;
+			const deadline = performance.now() + timeoutSeconds * 1_000;
 			const arm = (): void => {
-				const remainingMs = deadline - Date.now();
+				const remainingMs = deadline - performance.now();
 				if (remainingMs <= 0) {
 					reject(timeoutError(timeoutSeconds, refs, outcomes));
 					return;

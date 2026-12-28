@@ -11,6 +11,8 @@ const EXIT_POLL_MS = 25;
 // A hung `ps` must not hold a cell's retirement; empty output then means nothing is signalled.
 const PS_LOOKUP_TIMEOUT_MS = 2_000;
 const ZOMBIE_CHECK_INTERVAL_MS = 250;
+// Elapsed time, taken before a cell can replace it: a grace period must end when it is over, whatever the wall clock says.
+const elapsedMs = performance.now.bind(performance);
 let cleanupExecFile = execFile;
 let initializedCleanup = false;
 
@@ -126,9 +128,9 @@ export async function terminateProcessGroups(groups, options) {
 	if (ownGroup === undefined) return;
 	const live = candidates.filter((group) => group.pgid !== ownGroup && ours(group));
 	for (const group of live) signalGroup(group.pgid, "SIGTERM");
-	const deadline = Date.now() + options.graceMs;
+	const deadline = elapsedMs() + options.graceMs;
 	let remaining = live;
-	while (remaining.length > 0 && Date.now() < deadline) {
+	while (remaining.length > 0 && elapsedMs() < deadline) {
 		await sleep(EXIT_POLL_MS);
 		remaining = remaining.filter(ours);
 	}
@@ -160,10 +162,10 @@ async function processGroupOf(pid) {
 // `kill(pid, 0)` still succeeds for a zombie, and a child whose owning worker is
 // blocked or gone is never reaped, so liveness also consults `ps` state.
 async function waitForExit(pids, graceMs, settled) {
-	const deadline = Date.now() + graceMs;
+	const deadline = elapsedMs() + graceMs;
 	let remaining = await withoutZombies(pids.filter(isProcessAlive));
-	let nextZombieCheck = Date.now() + ZOMBIE_CHECK_INTERVAL_MS;
-	while (remaining.length > 0 && Date.now() < deadline) {
+	let nextZombieCheck = elapsedMs() + ZOMBIE_CHECK_INTERVAL_MS;
+	while (remaining.length > 0 && elapsedMs() < deadline) {
 		if (settled) {
 			const outcome = await Promise.race([settled.then(() => "settled"), sleep(EXIT_POLL_MS).then(() => "tick")]);
 			if (outcome === "settled") settled = undefined;
@@ -171,9 +173,9 @@ async function waitForExit(pids, graceMs, settled) {
 			await sleep(EXIT_POLL_MS);
 		}
 		remaining = remaining.filter(isProcessAlive);
-		if (remaining.length > 0 && Date.now() >= nextZombieCheck) {
+		if (remaining.length > 0 && elapsedMs() >= nextZombieCheck) {
 			remaining = await withoutZombies(remaining);
-			nextZombieCheck = Date.now() + ZOMBIE_CHECK_INTERVAL_MS;
+			nextZombieCheck = elapsedMs() + ZOMBIE_CHECK_INTERVAL_MS;
 		}
 	}
 	return remaining;
