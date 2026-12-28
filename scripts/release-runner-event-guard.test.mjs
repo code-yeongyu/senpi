@@ -122,8 +122,25 @@ describe("release runner and event guard", () => {
 		const github = { ...RUNNER_CONTEXTS["fork pull request"], workflow: release.name };
 		const matrix = { linux: true, runner: "instabox-large" };
 		for (const [name, job] of Object.entries(native.jobs)) {
+			if (name === "linux-native") continue;
 			assert.equal(runnerFor(job, { github, matrix }), "ubuntu-latest", name);
 		}
+	});
+
+	// It needs a machine of each architecture. The releases that call this workflow never start it.
+	it("runs the Linux native tests on GitHub-hosted Ubuntu of both architectures, and in no release", () => {
+		const job = native.jobs["linux-native"];
+		assert.deepEqual(job.strategy.matrix, { os: ["ubuntu-latest", "ubuntu-24.04-arm"] });
+		assert.equal(job["runs-on"], "${{ matrix.os }}");
+		const runs = (github, build = "success") =>
+			evaluateExpression(job.if.trim().slice(3, -2), { github, needs: { plan: { result: "success" }, build: { result: build } } });
+		for (const build of ["success", "skipped"]) {
+			assert.equal(runs(RUNNER_CONTEXTS["fork pull request"], build), true, build);
+			assert.equal(runs({ ...RUNNER_CONTEXTS.push, ref: "refs/heads/main" }, build), true, build);
+		}
+		assert.equal(runs(RUNNER_CONTEXTS["fork pull request"], "failure"), false);
+		assert.equal(runs({ ...RUNNER_CONTEXTS.push, ref: "refs/tags/v1" }), false, "Build Binaries");
+		assert.equal(runs(RUNNER_CONTEXTS.workflow_dispatch), false, "Release");
 	});
 
 	// The release path never waits for InstaBox; macOS and Windows rows keep their own runner.
@@ -135,7 +152,7 @@ describe("release runner and event guard", () => {
 			for (const caller of callers) {
 				const github = { ...context, workflow: caller };
 				for (const [name, job] of Object.entries(native.jobs)) {
-					if (name === "build") continue;
+					if (name === "build" || name === "linux-native") continue;
 					assert.equal(runnerFor(job, { github }), "ubuntu-latest", `${name} ${label} ${caller}`);
 				}
 				for (const matrix of targets) {

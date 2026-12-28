@@ -544,6 +544,96 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # The Linux rows are cross-built for glibc 2.17, so `build` never runs them, and the Linux jobs of ci.yml have no
+  # addon and test the pipe fallback. This job runs the files a Linux user gets, reused or just built, on a machine of
+  # each architecture. A release does not wait for it: main has already run it for the same inputs.
+  linux-native:
+    name: Linux native tests (${{ matrix.os }})
+    needs: [plan, build]
+    if: >-
+      ${{ always() && needs.plan.result == 'success' && (needs.build.result == 'success' || needs.build.result == 'skipped') &&
+          (github.event_name == 'pull_request' || github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.5.0"
+
+      - name: Setup Rust
+        run: |
+          set -euo pipefail
+
+          toolchain=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          rustup toolchain install "${toolchain:?rust-toolchain.toml names no channel}" --profile minimal
+          rustup default "$toolchain"
+
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Rust lifecycle tests
+        run: cargo test -p senpi-pty -p senpi-grep --locked
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Build workspace package entries
+        run: npm run build
+
+      - name: Name this machine's prebuild
+        run: echo "HOST=linux-$(node -p process.arch)" >> "${GITHUB_ENV}"
+
+      - name: Download native prebuild
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: native-prebuild-${{ env.HOST }}
+          path: ${{ runner.temp }}/native-prebuild
+
+      - name: Load the prebuilds
+        run: |
+          set -euo pipefail
+
+          prebuilds="${RUNNER_TEMP}/native-prebuild/native/prebuilds/${HOST}"
+          node scripts/probe-native-pty-lifecycle.mjs "${prebuilds}/senpi_pty.${HOST}.node"
+          node scripts/probe-native-grep.mjs "${prebuilds}/senpi_grep.${HOST}.node"
+          mkdir -p "packages/pty/native/prebuilds/${HOST}" "packages/coding-agent/native/prebuilds/${HOST}"
+          cp "${prebuilds}/senpi_pty.${HOST}.node" "packages/pty/native/prebuilds/${HOST}/"
+          cp "${prebuilds}/senpi_grep.${HOST}.node" "packages/coding-agent/native/prebuilds/${HOST}/"
+          # A session that falls back to pipes would pass the suites below without testing the addon.
+          node --input-type=module -e '
+            const { createTerminalSession } = await import(process.cwd() + "/packages/pty/src/index.ts");
+            const session = createTerminalSession({ command: "true" });
+            await session.waitExit();
+            console.log("backend " + session.backend);
+            if (session.backend !== "native") process.exit(1);
+          '
+
+      - name: PTY package tests
+        run: npm run test --workspace @earendil-works/pi-pty
+
+      - name: Terminal extension tests
+        run: node ../../scripts/run-tests.mjs vitest run test/suite/terminal-extension.test.ts test/suite/terminal-settings-notify.test.ts test/suite/regressions/9454-kill-bash-programs-may-remain.test.ts test/suite/regressions/issue-7863-abort-stop-kill-descendant-tree.test.ts
+        working-directory: packages/coding-agent
+
   # Saves each freshly built target under the key plan computed, after checking its record against
   # that key and plan's rustc; a build that resolved another rustc is left unsaved.
   save:
