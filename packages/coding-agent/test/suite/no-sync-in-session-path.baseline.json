@@ -1104,7 +1104,7 @@
 			"file": "src/utils/tools-manager.ts",
 			"callee": "rmSync",
 			"symbol": "downloadTool",
-			"count": 2
+			"count": 1
 		},
 		{
 			"file": "src/utils/tools-manager.ts",

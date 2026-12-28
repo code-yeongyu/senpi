@@ -1,5 +1,5 @@
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
-import { type SpawnSyncReturns, spawnSync } from "child_process";
+import { execFile, type SpawnSyncReturns, spawnSync } from "child_process";
 import { chmodSync, createWriteStream, existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from "fs";
 import { arch, platform } from "os";
 import { join } from "path";
@@ -12,6 +12,7 @@ import { fetchWithRetry } from "./management-http.ts";
 const TOOLS_DIR = getBinDir();
 const NETWORK_TIMEOUT_MS = 10_000;
 const DOWNLOAD_TIMEOUT_MS = 120_000;
+const FLAG_PROBE_TIMEOUT_MS = 5_000;
 
 function isOfflineModeEnabled(): boolean {
 	const value = envValue("OFFLINE");
@@ -24,6 +25,8 @@ interface ToolConfig {
 	repo: string; // GitHub repo (e.g., "sharkdp/fd")
 	binaryName: string; // Name of the binary inside the archive
 	systemBinaryNames?: string[]; // Alternative system command names to try before downloading
+	/** A flag senpi passes that older releases reject. A system binary without it is only the last resort. */
+	requiredFlag?: string;
 	tagPrefix: string; // Prefix for tags (e.g., "v" for v1.0.0, "" for 1.0.0)
 	getAssetName: (version: string, plat: string, architecture: string) => string | null;
 }
@@ -34,6 +37,7 @@ const TOOLS: Record<string, ToolConfig> = {
 		repo: "sharkdp/fd",
 		binaryName: "fd",
 		systemBinaryNames: ["fd", "fdfind"],
+		requiredFlag: "--no-require-git", // fd 8.7; Debian 12 ships 8.6 and Ubuntu 22.04 ships 8.3
 		tagPrefix: "v",
 		getAssetName: (version, plat, architecture) => {
 			if (plat === "darwin") {
@@ -124,6 +128,18 @@ export function getToolPath(tool: "fd" | "rg"): string | null {
 
 	return null;
 }
+
+/** False when `command` is missing or its answer rejects `flag` by name. Any other failure is left to the real run. */
+function knowsFlag(command: string, flag: string): Promise<boolean> {
+	return new Promise((resolve) => {
+		execFile(command, [flag, "--version"], { timeout: FLAG_PROBE_TIMEOUT_MS }, (error, _stdout, stderr) => {
+			resolve(!error || (error.code !== "ENOENT" && !stderr.includes(flag)));
+		});
+	});
+}
+
+/** The system command settled for a PATH, so that a search neither probes it nor asks for a download again. */
+const settledSystemTools = new Map<string, string>();
 
 // Resolve the latest release version from the release page redirect.
 // The api.github.com releases endpoint counts against the anonymous API
@@ -300,22 +316,21 @@ async function downloadTool(tool: "fd" | "rg"): Promise<string> {
 	mkdirSync(TOOLS_DIR, { recursive: true });
 
 	const downloadUrl = `https://github.com/${config.repo}/releases/download/${config.tagPrefix}${version}/${assetName}`;
-	const archivePath = join(TOOLS_DIR, assetName);
 	const binaryExt = plat === "win32" ? ".exe" : "";
 	const binaryPath = join(TOOLS_DIR, config.binaryName + binaryExt);
 
-	// Download
-	await downloadFile(downloadUrl, archivePath);
-
-	// Extract into a unique temp directory. fd and rg downloads can run concurrently
-	// during startup, so sharing a fixed directory causes races.
+	// Download and extract in a unique temp directory. Two searches, or two processes, can
+	// install the same tool at once, so sharing a fixed path causes races.
 	const extractDir = join(
 		TOOLS_DIR,
 		`extract_tmp_${config.binaryName}_${process.pid}_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`,
 	);
+	const archivePath = join(extractDir, assetName);
 	mkdirSync(extractDir, { recursive: true });
 
 	try {
+		await downloadFile(downloadUrl, archivePath);
+
 		if (assetName.endsWith(".tar.gz")) {
 			extractTarGzArchive(archivePath, extractDir, assetName);
 		} else if (assetName.endsWith(".zip")) {
@@ -347,7 +362,6 @@ async function downloadTool(tool: "fd" | "rg"): Promise<string> {
 		}
 	} finally {
 		// Cleanup
-		rmSync(archivePath, { force: true });
 		rmSync(extractDir, { recursive: true, force: true });
 	}
 
@@ -366,7 +380,8 @@ export interface ToolStatus {
 }
 
 /**
- * Ensure a tool is available, downloading if necessary.
+ * Ensure a tool is available, downloading if it is missing or if the system one is too old.
+ * An old system tool is still returned when the newer one cannot be had.
  * Reports progress through `onStatus`; status messages are otherwise silent.
  * Returns the tool path, or undefined if unavailable.
  */
@@ -375,28 +390,42 @@ export async function ensureTool(
 	onStatus?: (status: ToolStatus) => void,
 ): Promise<string | undefined> {
 	const existingPath = getToolPath(tool);
-	if (existingPath) {
-		return existingPath;
-	}
-
 	const config = TOOLS[tool];
 	if (!config) return undefined;
 
+	const settledKey = `${tool}\0${process.env.PATH}`;
+	let reason = `${config.name} not found.`;
+	if (existingPath) {
+		const systemBinaryNames = config.systemBinaryNames ?? [config.binaryName];
+		if (!config.requiredFlag || !systemBinaryNames.includes(existingPath)) return existingPath;
+		const settled = settledSystemTools.get(settledKey);
+		if (settled) return settled;
+		for (const name of systemBinaryNames) {
+			if (!(await knowsFlag(name, config.requiredFlag))) continue;
+			settledSystemTools.set(settledKey, name);
+			return name;
+		}
+		reason = `${config.name} on PATH is too old.`;
+	}
+	const keepExisting = (): string | undefined => {
+		if (existingPath) settledSystemTools.set(settledKey, existingPath);
+		return existingPath ?? undefined;
+	};
+
 	if (isOfflineModeEnabled()) {
-		onStatus?.({ type: "warning", message: `${config.name} not found. Offline mode enabled, skipping download.` });
-		return undefined;
+		onStatus?.({ type: "warning", message: `${reason} Offline mode enabled, skipping download.` });
+		return keepExisting();
 	}
 
 	// On Android/Termux, Linux binaries don't work due to Bionic libc incompatibility.
 	// Users must install via pkg.
 	if (platform() === "android") {
 		const pkgName = TERMUX_PACKAGES[tool] ?? tool;
-		onStatus?.({ type: "warning", message: `${config.name} not found. Install with: pkg install ${pkgName}` });
-		return undefined;
+		onStatus?.({ type: "warning", message: `${reason} Install with: pkg install ${pkgName}` });
+		return keepExisting();
 	}
 
-	// Tool not found - download it
-	onStatus?.({ type: "info", message: `${config.name} not found. Downloading...` });
+	onStatus?.({ type: "info", message: `${reason} Downloading...` });
 
 	try {
 		const path = await downloadTool(tool);
@@ -419,6 +448,6 @@ export async function ensureTool(
 			type: "warning",
 			message: `Failed to download ${config.name}: ${messages.length > 0 ? messages.join(": ") : String(e)}`,
 		});
-		return undefined;
+		return keepExisting();
 	}
 }
