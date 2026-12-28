@@ -17,6 +17,20 @@ const BACKSLASH = 0x5c;
 const MIN_PAYLOAD_BYTES = 32 * 1024;
 const PLACEHOLDER = `senpi-payload-${randomBytes(12).toString("hex")}:`;
 
+/** How much of an image that stays in the file its reader still gets: enough of its start to tell its size. */
+const OMITTED_IMAGE_HEAD_CHARS = 16 * 1024;
+const OMITTED_IMAGE_HEAD = Symbol.for("senpi.omittedImageHead");
+
+/**
+ * The first characters of the base64 of an image that a `withoutImages` read left in the file, or undefined for a
+ * part that was not read that way. It is under a symbol: it follows the part through a spread and is in no serialized
+ * form of it.
+ */
+export function omittedImageHead(part: object): string | undefined {
+	const head: unknown = Reflect.get(part, OMITTED_IMAGE_HEAD);
+	return typeof head === "string" ? head : undefined;
+}
+
 export interface SessionLineReadOptions {
 	/** Leaves long image payloads in the file: the image part keeps its place and type, with an empty `data`. */
 	readonly withoutImages?: boolean;
@@ -79,11 +93,18 @@ export class LinePayloads {
 		return this.line.toString("latin1", start, end);
 	}
 
-	/** Puts every payload `target` still names back as its string; an image's is left empty for `withoutImages`. */
+	/**
+	 * Puts every payload `target` still names back as its string. For `withoutImages` an image's is left empty, and
+	 * the image part gets the head of it (`omittedImageHead`).
+	 */
 	restore(target: object, withoutImages = false): void {
 		eachPlaceholder(target, (node, key, index) => {
 			const omitted = withoutImages && Reflect.get(node, "type") === "image";
 			Reflect.set(node, key, omitted ? "" : this.text(index));
+			if (!omitted) return;
+			const [start, end] = this.ranges[index] ?? [0, 0];
+			const head = this.line.toString("latin1", start, Math.min(end, start + OMITTED_IMAGE_HEAD_CHARS));
+			Object.defineProperty(node, OMITTED_IMAGE_HEAD, { value: head, enumerable: true, configurable: true });
 		});
 	}
 
