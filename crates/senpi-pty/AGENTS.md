@@ -9,6 +9,7 @@ src/lib.rs              N-API exports and ABI marker
 src/session.rs          PTY process/session lifecycle
 src/session_threads.rs  Reader/waiter thread coordination
 src/session_input.rs    Per-session writer thread and bounded input backlog
+src/terminal_io.rs      Reader and writer of the PTY master, and how both stop at the command's exit on Linux
 src/signals.rs          Platform signal/process-tree handling
 src/*_tests.rs          In-crate lifecycle and input tests
 tests/manual_qa.rs      Manual native QA harness
@@ -25,6 +26,7 @@ index.js, index.d.ts    Generated Node loader and types
 ## LIFECYCLE INVARIANTS
 
 - Session exit is reported exactly once despite reader EOF, waiter completion, kill, drop, or startup-error races.
+- A session settles when its shell has exited, also while a program the shell left running still holds the terminal. On Linux only the exit signal in `src/terminal_io.rs` ends the reader then: no EOF comes. Output printed before the exit is never cut.
 - Kill and cleanup terminate the process tree, not only the immediate shell child.
 - Reader/waiter threads cannot outlive released session ownership or call into freed N-API state.
 - Never write to the PTY master on the caller's thread. A child that is not reading its input would block JavaScript, which would then stop draining the child's output; `src/session_input.rs` hands input to a writer thread instead.
